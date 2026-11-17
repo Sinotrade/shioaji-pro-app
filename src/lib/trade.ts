@@ -16,6 +16,7 @@ import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrder
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
+import { APP_LOCKED_MESSAGE, isAppAccessBlocked } from './app-lock';
 import {
     cancelOrders,
     fetchTrades,
@@ -324,6 +325,8 @@ export async function placeQuickOrder(
     let settleHold: ((orderId: string | null | undefined) => void) | null = null;
     const beforeDispatch = () => {
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+        // 按下確認後、送出前被應用程式鎖鎖住：手動單不送（自動的停損停利、觸價照送）
+        if ((opts?.source ?? 'manual') === 'manual' && isAppAccessBlocked()) throw mutationNotStartedError(APP_LOCKED_MESSAGE);
         try {
             opts?.beforeSend?.();
         } catch (e) {
@@ -478,6 +481,8 @@ export async function placeStockExitByShares(
     );
     assertTradingLive();
     if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
+    // 內層兩腳是 source:'auto'，手動的鎖定檢查在這裡
+    if (isAppAccessBlocked()) throw mutationNotStartedError(APP_LOCKED_MESSAGE);
     if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
     const after = await wholeExitBlocked();
