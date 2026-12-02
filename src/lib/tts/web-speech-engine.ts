@@ -84,6 +84,45 @@ export function createWebSpeechEngine(): TtsEngine {
         );
     }
 
+    // ── Chromium 的語音自動播放限制 ──────────────────────────────────────
+    // 頁面取得「使用者互動」之前，`speechSynthesis.speak()` 會被**靜默丟棄**：
+    // 不觸發 onstart、也不觸發 onerror，Promise 永遠不會 settle。
+    // 實測（2026-12-02）：開程式後不碰畫面 → 面板顯示播報中、最近播報也有紀錄，
+    // 但沒有聲音；點一下面板（或 trace 開關）之後立刻正常，且之後每句都在
+    // 36–253ms 內開始發聲。
+    //
+    // 解法：把「使用者在 app 裡的第一下點擊／按鍵」當成解鎖時機，趁那一瞬間
+    // 念一句無聲的字，之後真正的播報才會有聲音。用 capture 階段攔，確保在任何
+    // 元件處理事件之前就執行（那一下可能被 stopPropagation 吃掉）。
+    const UNLOCK_EVENTS = ['pointerdown', 'keydown', 'touchstart'] as const;
+    let unlocked =
+        typeof navigator !== 'undefined' &&
+        navigator.userActivation?.hasBeenActive === true;
+    const unlockSpeech = () => {
+        if (unlocked) return;
+        unlocked = true;
+        for (const type of UNLOCK_EVENTS) {
+            window.removeEventListener(type, unlockSpeech, true);
+        }
+        try {
+            // volume 0 的短句：只為了取得播放許可，聽不到聲音
+            const warmup = new UtteranceCtor(' ');
+            warmup.volume = 0;
+            synth.speak(warmup);
+        } catch {
+            // 解鎖失敗不影響主流程；後續 speak() 仍會照常嘗試
+        }
+    };
+    if (
+        !unlocked &&
+        typeof window !== 'undefined' &&
+        typeof window.addEventListener === 'function'
+    ) {
+        for (const type of UNLOCK_EVENTS) {
+            window.addEventListener(type, unlockSpeech, true);
+        }
+    }
+
     let voices = getVoices(synth);
     const voiceListeners = new Set<(list: TtsVoice[]) => void>();
     const mapVoices = (list: SpeechSynthesisVoice[]): TtsVoice[] =>

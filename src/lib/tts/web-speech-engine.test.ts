@@ -91,6 +91,8 @@ function withSynth<T>(utterances: { utterance: any }[], run: () => T): T {
     const originalWindow = g.window;
     g.window = {
         speechSynthesis: synth,
+        addEventListener: () => {},
+        removeEventListener: () => {},
         SpeechSynthesisUtterance: class {
             constructor(public text: string) {}
             rate = 1;
@@ -148,5 +150,62 @@ it('沒等到 onstart 就 reject(no-start) 並回報 onNoStart，佇列不會卡
         expect(noStart).toEqual([1500]);
     } finally {
         vi.useRealTimers();
+    }
+});
+
+it('第一次使用者互動時念一句無聲語音解鎖（Chromium 自動播放限制）', () => {
+    const spoken: { text: string; volume: number }[] = [];
+    const added = new Map<string, () => void>();
+    const removed: string[] = [];
+    const synth = {
+        getVoices: () => [],
+        addEventListener: () => {},
+        speak: (u: { text: string; volume: number }) => {
+            spoken.push({ text: u.text, volume: u.volume });
+        },
+        cancel: () => {},
+        speaking: false,
+        paused: false,
+    };
+    const g = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in g;
+    const originalWindow = g.window;
+    g.window = {
+        speechSynthesis: synth,
+        addEventListener: (type: string, cb: () => void) => {
+            added.set(type, cb);
+        },
+        removeEventListener: (type: string) => {
+            removed.push(type);
+        },
+        SpeechSynthesisUtterance: class {
+            constructor(public text: string) {}
+            rate = 1;
+            volume = 1;
+            lang = '';
+            voice: unknown = null;
+            onstart: (() => void) | null = null;
+            onend: (() => void) | null = null;
+            onerror: ((e: unknown) => void) | null = null;
+        },
+    };
+    try {
+        createWebSpeechEngine();
+        // 三種互動事件都掛上了
+        expect([...added.keys()].sort()).toEqual(['keydown', 'pointerdown', 'touchstart']);
+        expect(spoken).toHaveLength(0); // 還沒互動前不發聲
+
+        added.get('pointerdown')?.();
+        // 解鎖時送出一句音量 0 的短句，並移除監聽
+        expect(spoken).toHaveLength(1);
+        expect(spoken[0]!.volume).toBe(0);
+        expect(removed.sort()).toEqual(['keydown', 'pointerdown', 'touchstart']);
+
+        // 再一次互動不會重複解鎖
+        added.get('pointerdown')?.();
+        expect(spoken).toHaveLength(1);
+    } finally {
+        if (hadWindow) g.window = originalWindow;
+        else delete g.window;
     }
 });
