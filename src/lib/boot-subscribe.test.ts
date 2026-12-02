@@ -3,13 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     accounts: vi.fn(), health: vi.fn(), subscribe: vi.fn(), notify: vi.fn(), snapshots: vi.fn(),
     simulation: undefined as boolean | undefined,
+    instance: undefined as string | undefined,
     version: 0,
     currentAccounts: [] as import('./types/portfolio').Account[],
     modeChanged: undefined as (() => void) | undefined,
 }));
 vi.mock('./server-info-store', () => ({
     getServerModeVersion: () => mocks.version,
-    knownServerInfo: () => mocks.simulation === undefined ? undefined : { simulation: mocks.simulation },
+    knownServerInfo: () => mocks.simulation === undefined ? undefined : { simulation: mocks.simulation, instance_id: mocks.instance },
     subscribeServerInfo: (listener: () => void) => { mocks.modeChanged = listener; return () => { mocks.modeChanged = undefined; }; },
 }));
 vi.mock('./features', () => ({ agentModule: null }));
@@ -46,6 +47,7 @@ beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     mocks.simulation = undefined;
+    mocks.instance = undefined;
     mocks.version = 0;
     mocks.currentAccounts = [];
     mocks.modeChanged = undefined;
@@ -234,17 +236,38 @@ describe('subscribeTradeReports', () => {
         expect(notice.body).not.toContain('重試');
     });
 
-    it('notifies the missing permission once until the server mode changes', async () => {
+    it('notifies the missing permission once per sidecar instance, even across reconnects', async () => {
         mocks.simulation = false;
+        mocks.instance = 'instance-A';
         mocks.health.mockResolvedValue(health('NotSubscribed'));
         mocks.subscribe.mockRejectedValue(forbidden());
         await expect(subscribeTradeReports()).rejects.toThrow();
         await expect(subscribeTradeReports()).rejects.toThrow();
         expect(mocks.notify).toHaveBeenCalledOnce();
-        // 重啟伺服器（重新登入）後的新模式版本再失敗才會再通知
+        // 一般重連：模式版本遞增、/info 暫時未知，但還是同一個 sidecar → 不再通知
+        mocks.simulation = undefined;
         mocks.version += 1;
         mocks.modeChanged!();
-        await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledTimes(2));
+        mocks.simulation = false;
+        mocks.version += 1;
+        mocks.modeChanged!();
+        await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalledTimes(3));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        // 重啟伺服器（重新登入）：新的 instance 再失敗才會再通知
+        mocks.instance = 'instance-B';
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('notifies again after a successful subscribe', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        await subscribeTradeReports();
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
     });
 
     it('keeps the retry hint for other subscribe failures', async () => {

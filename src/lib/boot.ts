@@ -577,8 +577,17 @@ let tradeSubscriptionInFlight: Promise<void> | null = null;
 let stopTradeSubscriptionMode: (() => void) | undefined;
 let tradeSubscriptionModeQueued = false;
 // 金鑰沒有交易權限（403）時只通知一次：之後的斷線重連、健康檢查還會再呼叫訂閱，
-// 不能每次都跳通知。訂閱成功或伺服器模式／登入改變（重啟伺服器）後才會再通知。
-let noTradePermissionNotified = false;
+// 不能每次都跳通知。一般重連也會讓 getServerModeVersion 遞增，不能拿它判斷；
+// 改看 sidecar 的 instance_id（每次啟動不同）：重啟伺服器（重新登入）或訂閱成功後才會再通知。
+// 舊 sidecar 沒有 instance_id、或重連中 /info 尚未取得時，都視為同一個伺服器。
+let noTradePermissionNotice: { instance?: string } | null = null;
+function shouldNotifyNoTradePermission(): boolean {
+    const instance = knownServerInfo()?.instance_id;
+    const last = noTradePermissionNotice;
+    if (last && (!instance || !last.instance || instance === last.instance)) return false;
+    noTradePermissionNotice = { instance };
+    return true;
+}
 export function subscribeTradeReports(): Promise<void> {
     // Install only once subscriptions are actually used (main window).
     // A new known version must recover even after same-mode reconnects;
@@ -589,7 +598,6 @@ export function subscribeTradeReports(): Promise<void> {
             const next = getServerModeVersion();
             if (next === version) return;
             version = next;
-            noTradePermissionNotified = false;
             if (typeof knownServerInfo()?.simulation !== 'boolean') return;
             void refreshTradingStateForModeChange();
             if (tradeSubscriptionInFlight) tradeSubscriptionModeQueued = true;
@@ -615,12 +623,11 @@ export function subscribeTradeReports(): Promise<void> {
                 const current = query.account(account.account_type as 'S' | 'F', account);
                 if (!subscribed) await subscribeTradeEvents(current);
             }
-            noTradePermissionNotified = false;
+            noTradePermissionNotice = null;
         } catch (error) {
             // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
             if (isNoTradePermissionError(error)) {
-                if (!noTradePermissionNotified) {
-                    noTradePermissionNotified = true;
+                if (shouldNotifyNoTradePermission()) {
                     notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
                 }
             } else {
