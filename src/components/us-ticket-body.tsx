@@ -17,6 +17,7 @@ import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
+import { APP_LOCKED_MESSAGE, isAppAccessBlocked } from '../lib/app-lock';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
@@ -164,6 +165,8 @@ export function UsTicketBody({
                     // 確認視窗期間可能啟動了 Kill Switch：送出前一刻再查一次
                     const lockedNow = checkUsOrderAllowed();
                     if (lockedNow) throw Object.assign(new Error(lockedNow), { tradingGateRejected: true });
+                    // 按下確認後、送出前被應用程式鎖鎖住：手動單不送
+                    if (isAppAccessBlocked()) throw Object.assign(new Error(APP_LOCKED_MESSAGE), { tradingGateRejected: true });
                 },
             });
             observeUsTrade(trade, orderAccount);

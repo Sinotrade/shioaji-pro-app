@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     quote: undefined as unknown,
     live: true,
     locked: null as string | null,
+    appLocked: false,
     confirmManual: false,
     trades: [] as unknown[],
     place: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('../lib/account-store', () => ({
 vi.mock('../hooks/use-us-snapshot', async importOriginal => ({ ...(await importOriginal<object>()), useUsSnapshot: () => mocks.snap }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => false, maskAccountId: (id: string) => id, maskName: (n: string) => n, usePrivacyMoney: () => false, maskMoney: (v: string) => v }));
 vi.mock('../lib/risk', () => ({ checkUsOrderAllowed: () => mocks.locked, getRiskSettings: () => ({ confirmManualOrders: mocks.confirmManual }) }));
+vi.mock('../lib/app-lock', () => ({ isAppAccessBlocked: () => mocks.appLocked, APP_LOCKED_MESSAGE: '應用程式已鎖定，這筆沒有送出' }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: mocks.confirm, accountConfirmLabel: (a: Account) => a.account_id }));
 vi.mock('../lib/server-info-store', async importOriginal => ({ ...(await importOriginal<object>()), captureServerMode: () => () => true, SERVER_MODE_CHANGED_MESSAGE: 'changed' }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn() }));
@@ -83,6 +85,7 @@ beforeAll(async () => { await import('./flash-order-us'); });
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mocks.appLocked = false;
     mocks.snap = null;
     mocks.quote = undefined;
     mocks.live = true;
@@ -183,6 +186,19 @@ it('Kill Switch blocks before sending and again right before dispatch', async ()
     });
     await act(async () => { cell('187.5', 'buy').props.onClick(); });
     expect(mocks.observe).not.toHaveBeenCalled();
+});
+
+it('app lock engaged after the click (e.g. during the confirm): nothing dispatched', async () => {
+    await render();
+    await arm();
+    mocks.place.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, opts: { beforeDispatch: () => void }) => {
+        mocks.appLocked = true;
+        opts.beforeDispatch();
+        return { order: { id: 'x' } };
+    });
+    await act(async () => { cell('187.5', 'buy').props.onClick(); });
+    expect(mocks.observe).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: '應用程式已鎖定，這筆沒有送出' }));
 });
 
 it('disabled when trading is not live or the stock is suspended', async () => {
