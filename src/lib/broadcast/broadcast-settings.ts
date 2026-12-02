@@ -117,14 +117,13 @@ export function setBroadcastSettings(patch: Partial<BroadcastSettings>) {
     listeners.forEach((l) => l());
 }
 
+export function subscribeBroadcastSettings(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
 export function useBroadcastSettings(): BroadcastSettings {
-    return useSyncExternalStore(
-        (l) => {
-            listeners.add(l);
-            return () => {
-                listeners.delete(l);
-            };
-        },
-        getBroadcastSettings,
-    );
+    return useSyncExternalStore(subscribeBroadcastSettings, getBroadcastSettings);
 }

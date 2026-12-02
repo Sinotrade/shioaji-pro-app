@@ -14,11 +14,26 @@ const mocks = vi.hoisted(() => ({
     /** 目前被 retain 住的行情訂閱數 */
     retained: 0,
     speak: vi.fn(async () => {}),
+    cancelAll: vi.fn(),
+    orderListeners: new Set<(ev: unknown) => void>(),
+    noticeListeners: new Set<(n: unknown) => void>(),
+    child: false,
+}));
+
+vi.mock('../window-role', () => ({
+    isChildWindow: () => mocks.child,
+}));
+
+vi.mock('../account-store', () => ({
+    getAccountState: () => ({ accounts: [] }),
 }));
 
 vi.mock('../stream', () => ({
     getQuote: (code: string) => mocks.quotes.get(code),
-    onOrderEvent: () => () => undefined,
+    onOrderEvent: (cb: (ev: unknown) => void) => {
+        mocks.orderListeners.add(cb);
+        return () => mocks.orderListeners.delete(cb);
+    },
     subscribeQuoteStore: (code: string, cb: () => void) => {
         let set = mocks.listeners.get(code);
         if (!set) {
@@ -51,7 +66,10 @@ vi.mock('../quote-ownership', () => ({
 }));
 
 vi.mock('../trade', () => ({
-    onNotice: () => () => undefined,
+    onNotice: (cb: (n: unknown) => void) => {
+        mocks.noticeListeners.add(cb);
+        return () => mocks.noticeListeners.delete(cb);
+    },
 }));
 
 vi.mock('../tts', () => ({
@@ -61,7 +79,7 @@ vi.mock('../tts', () => ({
         reason: undefined,
         speaking: false,
         listVoices: () => [],
-        cancelAll: () => undefined,
+        cancelAll: mocks.cancelAll,
         probe: async () => ({ available: true }),
         speak: mocks.speak,
     }),
@@ -105,6 +123,10 @@ describe('broadcast-hub 的訂閱生命週期', () => {
         mocks.quotes.clear();
         mocks.contracts.clear();
         mocks.speak.mockClear();
+        mocks.cancelAll.mockClear();
+        mocks.orderListeners.clear();
+        mocks.noticeListeners.clear();
+        mocks.child = false;
         mocks.retained = 0;
         mocks.contracts.set('TXFR1', contract);
     });
@@ -197,5 +219,68 @@ describe('broadcast-hub 的訂閱生命週期', () => {
         fireTick('TXFK6');
         await flush();
         expect(mocks.speak).not.toHaveBeenCalled();
+    });
+});
+
+describe('broadcast-hub 的事件來源與總開關', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        mocks.speak.mockClear();
+        mocks.cancelAll.mockClear();
+        mocks.orderListeners.clear();
+        mocks.noticeListeners.clear();
+        mocks.child = false;
+    });
+
+    it('主視窗才接成交與通知事件；popout／托盤視窗不接（避免每個視窗各念一次）', async () => {
+        mocks.child = true;
+        await import('./broadcast-hub');
+        expect(mocks.orderListeners.size).toBe(0);
+        expect(mocks.noticeListeners.size).toBe(0);
+
+        vi.resetModules();
+        mocks.child = false;
+        await import('./broadcast-hub');
+        expect(mocks.orderListeners.size).toBe(1);
+        expect(mocks.noticeListeners.size).toBe(1);
+    });
+
+    it('關掉總開關會打斷正在念的句子並清空佇列', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true });
+        hub.broadcastMessage('測試一');
+        hub.broadcastMessage('測試二');
+        expect(mocks.cancelAll).not.toHaveBeenCalled();
+
+        settings.setBroadcastSettings({ enabled: false });
+        expect(mocks.cancelAll).toHaveBeenCalledTimes(1);
+        await flush();
+        // 第二句已被清掉，不會在關閉後才念出來
+        expect(mocks.speak).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('speakableNoticeText', () => {
+    // 與 lib/privacy.ts 的 secretMoney／secretAccount 相同的標記字元
+    const money = (s: string) => `\u2061${s}\u2063`;
+    const account = (s: string) => `\u2062${s}\u2063`;
+
+    it('隱私關閉時念原值，去掉不可見的標記字元', async () => {
+        const { speakableNoticeText } = await import('./broadcast-hub');
+        const text = `當日虧損 ${money('-5000')}，帳號 ${account('9801234')}`;
+        expect(
+            speakableNoticeText(text, { priv: false, privMoney: false }),
+        ).toBe('當日虧損 -5000，帳號 9801234');
+    });
+
+    it('遮金額／隱私模式開啟時不念出敏感片段', async () => {
+        const { speakableNoticeText } = await import('./broadcast-hub');
+        const text = `當日虧損 ${money('-5000')}，帳號 ${account('9801234')}`;
+        const out = speakableNoticeText(text, { priv: true, privMoney: true });
+        expect(out).not.toContain('5000');
+        expect(out).not.toContain('9801234');
+        expect(out).not.toContain('•');
+        expect(out).toBe('當日虧損 （已隱藏），帳號 （已隱藏）');
     });
 });

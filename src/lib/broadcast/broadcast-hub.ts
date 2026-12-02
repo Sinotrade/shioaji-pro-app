@@ -17,6 +17,9 @@ import type { OrderEventReport } from '../order-report';
 import { retainQuote } from '../quote-ownership';
 import { getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
+import { getAccountState } from '../account-store';
+import { getPrivacyMode, getPrivacyMoney, plainText, revealText } from '../privacy';
+import { isChildWindow } from '../window-role';
 import { getTtsEngine } from '../tts';
 import type { TtsEngine } from '../tts';
 import type { ContractInfo } from '../types/contract';
@@ -42,7 +45,10 @@ import {
     type SymbolBroadcastState,
 } from './broadcast-rule';
 import { toSpeakName } from './broadcast-name';
-import { getBroadcastSettings } from './broadcast-settings';
+import {
+    getBroadcastSettings,
+    subscribeBroadcastSettings,
+} from './broadcast-settings';
 
 export interface BroadcastLogEntry {
     code: string;
@@ -351,11 +357,34 @@ function onOrderEventReport(ev: OrderEventReport) {
 
 // ---- 事件來源 3/3：通知／條件單 ----
 
+// 通知文字可能帶 secretMoney／secretAccount 標記（#268）。念出來、寫進「最近播報」
+// 與 trace 之前要先依目前的隱私開關處理：開著就把敏感片段整段拿掉（不念遮罩符號），
+// 關著就還原成原值（去掉不可見的標記字元）。
+const SPOKEN_MASK = '（已隱藏）';
+// maskMoney → '•••••'；maskAccountId → '••••12'（保留末兩碼）
+const MASKED_RE = /•+[0-9A-Za-z]{0,2}/g;
+
+export function speakableNoticeText(
+    text: string,
+    privacy: { priv: boolean; privMoney: boolean; accountIds?: readonly string[] } = {
+        priv: getPrivacyMode(),
+        privMoney: getPrivacyMoney(),
+        accountIds: getAccountState().accounts.map((a) => a.account_id),
+    },
+): string {
+    if (!privacy.priv && !privacy.privMoney) return plainText(text);
+    return revealText(text, privacy).replace(MASKED_RE, SPOKEN_MASK);
+}
+
 function onNoticeReport(n: AppNotice) {
     const settings = getBroadcastSettings();
     debugNoticeEvent();
     if (!settings.enabled || !settings.noticeEnabled) return;
-    const text = describeNoticeVoice(n);
+    const text = describeNoticeVoice({
+        kind: n.kind,
+        title: speakableNoticeText(n.title ?? ''),
+        body: speakableNoticeText(n.body ?? ''),
+    });
     if (!text) return;
     getQueue().enqueue(text, {});
 }
@@ -375,9 +404,27 @@ export function ensureBroadcastSources() {
     sourcesStarted = true;
     onOrderEvent((ev) => onOrderEventReport(ev));
     onNotice((n) => onNoticeReport(n));
+    // 關掉總開關要立刻安靜：清掉排隊中的句子並打斷正在念的那一句，
+    // 否則關閉後最多還會再念 10 秒的舊佇列。
+    let wasEnabled = getBroadcastSettings().enabled;
+    subscribeBroadcastSettings(() => {
+        const enabled = getBroadcastSettings().enabled;
+        if (wasEnabled && !enabled) stopBroadcast();
+        wasEnabled = enabled;
+    });
 }
 
-ensureBroadcastSources();
+/** 清空佇列並打斷目前的語音（關閉總開關時） */
+export function stopBroadcast() {
+    if (!queue) return;
+    queue.clear();
+    getTtsEngine().cancelAll();
+}
+
+// 只在主視窗接事件來源：popout／托盤視窗也會載入這個模組，且共用同一條
+// 行情／回報 wire，若各自接上會在每個視窗各念一次；而且子視窗的設定只在
+// 開啟時讀一次 localStorage，主視窗關掉播報後子視窗仍會繼續念。
+if (!isChildWindow()) ensureBroadcastSources();
 
 // ---- 手動播報 ----
 

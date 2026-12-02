@@ -565,7 +565,11 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                         <button
                             className={`${styles.toggle} ${styles.toggleOff}`}
                             disabled={traceCount === 0}
-                            onClick={() => downloadBroadcastTrace()}
+                            onClick={() => {
+                                void downloadBroadcastTrace().catch((e) => {
+                                    console.warn('[broadcast] 匯出 trace 失敗', e);
+                                });
+                            }}
                             title='下載這段時間的時間軸與目前狀態（純文字，可直接貼給別人看）'
                         >
                             匯出 trace.txt

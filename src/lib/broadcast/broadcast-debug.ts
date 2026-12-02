@@ -16,6 +16,7 @@
 //   - `dumpBroadcastDebug()` 可把完整快照丟到 console
 
 import { useSyncExternalStore } from 'react';
+import { isTauri } from '../runtime';
 
 /**
  * 為什麼這次沒有播報。
@@ -405,13 +406,16 @@ export function formatBroadcastTrace(
 }
 
 /**
- * 面板「匯出 trace」按鈕：直接下載成 .txt。
+ * 面板「匯出 trace」按鈕：存成 .txt。
  *
- * 為什麼用下載而不是複製到剪貼簿：Edge `--app` 視窗要開 devtools 才看得到
- * console，而 clipboard 在非 https／非使用者手勢下常常沒權限。下載是唯一
- * 兩個都不用管的路徑。開頭加 BOM，Windows 記事本才不會把中文顯示成亂碼。
+ * 為什麼用存檔而不是複製到剪貼簿：Edge `--app` 視窗要開 devtools 才看得到
+ * console，而 clipboard 在非 https／非使用者手勢下常常沒權限。開頭加 BOM，
+ * Windows 記事本才不會把中文顯示成亂碼。
+ *
+ * 桌面版（Tauri webview）不支援 `<a download>`，跟產業全景匯出一樣走存檔對話框；
+ * 網頁版直接下載。使用者取消回傳 null。
  */
-export function downloadBroadcastTrace() {
+export async function downloadBroadcastTrace(): Promise<string | null> {
     flush(); // 確保「目前狀態」是最新值
     const at = Date.now();
     const text = formatBroadcastTrace(trace, at);
@@ -419,17 +423,34 @@ export function downloadBroadcastTrace() {
     const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(
         d.getDate(),
     )}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
-    const blob = new Blob([`\uFEFF${text}`], {
-        type: 'text/plain;charset=utf-8',
-    });
+    const fileName = `broadcast-trace-${stamp}.txt`;
+    const content = `\uFEFF${text}`;
+    if (isTauri) {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const path = await save({
+            title: '匯出語音播報 trace',
+            defaultPath: fileName,
+            filters: [{ name: '文字檔', extensions: ['txt'] }],
+        });
+        if (!path) return null;
+        const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+        await writeTextFile(path, content);
+        return path;
+    }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `broadcast-trace-${stamp}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    } finally {
+        // 同步 revoke 可能讓部分瀏覽器還沒開始下載就失效
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return fileName;
 }
 
 // ---- 記錄點 ----
