@@ -1869,7 +1869,8 @@ export function CandleChart({
     const fillColors = chartFillColors((isLightColor(colors.labelBg) ?? baseMode(themeSettings) === 'light') ? 'light' : 'dark', colors, fillColorMode, { buy: fillBuy, sell: fillSell });
     const fillAccounts = fillScope === 'all' ? orderAccountView.eligible : undefined;
     const fillContext = `${contract.security_type}:${contract.exchange}:${contract.code}:${contract.target_code}|${tf.minutes}|${dayOnly}|${currentProtectionEnv()}`;
-    const fillBarsKey = `${contract.code}|${tf.minutes}|${dayOnly}`;
+    // 和歷史載入的 loadKey 同一種寫法（main 改成 contractLinkKey＋時段鍵）
+    const fillBarsKey = `${contractLinkKey(contract)}|${tf.minutes}|${sessionKey}`;
     // 換組時先清圖再抓歷史：K 棒回來前不能說成「沒有成交」（同組重載保留舊 K 棒，不算）
     const fillBarsLoading = drawnKeyRef.current !== fillBarsKey || (loading && barsRef.current.length === 0);
     const fillListId = useId();
