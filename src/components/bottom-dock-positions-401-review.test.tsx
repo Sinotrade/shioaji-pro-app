@@ -103,3 +103,18 @@ it('the close guard also runs at dispatch, after the order confirmation dialog',
     await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), positions: [{ ...position, id: 9, reconcileReason: '成交待對帳' }] })); });
     expect(() => beforeSend!()).toThrow('待對帳');
 });
+
+it('batch flatten guard still sees a 待對帳 row hidden by a filter change mid-batch', async () => {
+    const first = { ...position };
+    const second = { ...position, code: 'MXF' };
+    let release!: (v: unknown) => void;
+    mocks.place.mockImplementationOnce(() => new Promise(r => { release = r; }));
+    await mount([first, second]);
+    await act(async () => { view!.root.findAllByType('input').find(i => i.props.title === '全選（批次平倉）')!.props.onChange(); });
+    let batch!: Promise<void>;
+    await act(async () => { batch = view!.root.findByType(ConfirmButton).props.onConfirm(); });
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), market: 'S', positions: [first, { ...second, reconcileReason: '成交待對帳' }] })); });
+    await act(async () => { release({ status: { status: 'Submitted' } }); await batch; });
+    await vi.dynamicImportSettled();
+    expect(mocks.place).toHaveBeenCalledTimes(1);
+});

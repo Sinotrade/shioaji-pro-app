@@ -261,8 +261,9 @@ export function PositionsPane({
     };
 
     // 批次平倉逐筆等待送單結果：期間後面的列可能變成待對帳，送單前要看最新的列
-    const rowsRef = useRef(rows);
-    rowsRef.current = rows;
+    // 用未篩選的持倉：批次進行中切換市場／帳戶篩選不能讓待對帳的列躲過檢查
+    const rowsRef = useRef(positions);
+    rowsRef.current = positions;
     // 比對同一本帳（帳戶＋商品＋信用條件），不用列 id：快照換掉推估列時 id 會變
     // 股票列沒帶 cond 時就是現股（同 trading-state 的 bookCondition）
     const bookOf = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id,
