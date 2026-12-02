@@ -426,9 +426,10 @@ function queuePositionRead(account: Account) {
             catch { raise('positions', 'query-failed', `${a.account_type} 持倉查詢失敗，保留上次資料`); }
         }).then(() => { prepareQuotes(); publish(); });
         inFlight = run.finally(() => { inFlight = null; });
-        // A recovery can satisfy positions only if it covers every currently
-        // tradable account. It never satisfies orders or funds.
-        inFlightScopes = new Set(tradableAccounts().every(a => accounts.some(b => accountKey(a) === accountKey(b))) ? ['positions'] : []);
+        // A recovery only adopts snapshots; it never runs a manual refresh's
+        // finalization (query timestamp, shared/unknown-account reasons), so a
+        // manual request of any scope waits for it and then runs on its own.
+        inFlightScopes = new Set();
         inFlightResult = inFlight;
     }, 250);
 }

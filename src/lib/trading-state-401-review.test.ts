@@ -179,7 +179,7 @@ describe('PR #411 review', () => {
         const orders = store.refreshTradingState('orders');
         const all = store.refreshTradingState('all');
         await act(async () => { pending.resolve([baseline()]); await Promise.all([orders, all]); });
-        expect([mocks.positions, mocks.trades, mocks.balance].map((fn, i) => fn.mock.calls.length - before[i]!)).toEqual([0, 1, 1]);
+        expect([mocks.positions, mocks.trades, mocks.balance].map((fn, i) => fn.mock.calls.length - before[i]!)).toEqual([1, 1, 1]);
     });
 
     it('a partial-account recovery cannot swallow a manual positions refresh for all accounts', async () => {
@@ -196,6 +196,26 @@ describe('PR #411 review', () => {
         const refresh = store.refreshTradingState('positions');
         await act(async () => { pending.resolve([baseline()]); await refresh; });
         expect(mocks.positions.mock.calls.slice(before).map(c => c[1].account_id)).toEqual(['a', 'b']);
+    });
+
+    it('a manual positions refresh during a full-account recovery still finalizes the positions tab', async () => {
+        vi.advanceTimersByTime(1500);
+        await emit(stockFill({ account_id: 'missing', trade_id: 'x', exchange_seq: 'm1' }));
+        expect(store.getTradingState().positionIssues.some(i => !i.account)).toBe(true);
+        await stockOrder({ action: 'Sell' });
+        const pending = deferred<unknown[]>();
+        mocks.positions.mockImplementationOnce(() => pending.promise);
+        await emit(stockFill({ action: 'Sell' })); // day-short flag unknown -> recovery read of every tradable account
+        await act(async () => { await vi.advanceTimersByTimeAsync(260); });
+        vi.advanceTimersByTime(1500);
+        const before = mocks.positions.mock.calls.length;
+        const clicked = Date.now();
+        const refresh = store.refreshTradingState('positions');
+        await act(async () => { pending.resolve([baseline()]); await refresh; });
+        // the manual click reads on its own and finalizes the tab instead of joining the recovery read
+        expect(mocks.positions.mock.calls.length).toBe(before + 1);
+        expect(store.getTradingState().positionIssues.some(i => !i.account)).toBe(false);
+        expect(store.getTradingState().queries.positions.updatedAt).toBeGreaterThanOrEqual(clicked);
     });
 
     it('R3 a fill for a non-tradable (unsigned) account does not leave positions 待對帳 forever', async () => {

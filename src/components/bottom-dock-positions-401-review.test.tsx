@@ -1,7 +1,7 @@
 import { reconcileOrdersOnce } from '../test/mock-order-reconciliation';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
-import { createElement } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Account, AccountedPosition } from '../lib/types/portfolio';
@@ -56,4 +56,20 @@ it.each(['blocked', 'sent', 'unknown'])('batch flatten counts blocked rows separ
     expect(notice.body).toContain(`未成立 ${outcome === 'blocked' ? 2 : 1} 筆`);
     expect(notice.body.includes('可能部分送出')).toBe(outcome === 'unknown');
     expect(reconcileOrdersOnce).toHaveBeenCalledTimes(outcome === 'unknown' ? 1 : 0);
+});
+
+it('batch flatten rechecks a later row that became 待對帳 while an earlier order was in flight', async () => {
+    const first = { ...position };
+    const second = { ...position, code: 'MXF' };
+    let release!: (v: unknown) => void;
+    mocks.place.mockImplementationOnce(() => new Promise(r => { release = r; }));
+    await mount([first, second]);
+    await act(async () => { view!.root.findAllByType('input').find(i => i.props.title === '全選（批次平倉）')!.props.onChange(); });
+    let batch!: Promise<void>;
+    await act(async () => { batch = view!.root.findByType(ConfirmButton).props.onConfirm(); });
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), positions: [first, { ...second, reconcileReason: '成交待對帳' }] })); });
+    await act(async () => { release({ status: { status: 'Submitted' } }); await batch; });
+    await vi.dynamicImportSettled();
+    expect(mocks.place).toHaveBeenCalledTimes(1);
+    expect(operationNotice(mocks.notify, '批次平倉請核對委託').body).toContain('未成立 1 筆');
 });

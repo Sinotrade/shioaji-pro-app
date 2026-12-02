@@ -4,7 +4,7 @@ import { canTrade } from '../lib/account-tradable';
 
 import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
@@ -260,9 +260,20 @@ export function PositionsPane({
         setSelected(allSelected ? new Set() : new Set(rows.map(posKey)));
     };
 
+    // 批次平倉逐筆等待送單結果：期間後面的列可能變成待對帳，送單前要看最新的列
+    const rowsRef = useRef(rows);
+    rowsRef.current = rows;
+    const blockIfReconciling = (p: AccountedPosition) => {
+        const key = posKey(p);
+        const latest = rowsRef.current.find((r) => posKey(r) === key);
+        if (p.reconcileReason || latest?.reconcileReason) {
+            throw Object.assign(new Error('此持倉待對帳，請先更新持倉再平倉；未送出委託'), { mutationNotStarted: true });
+        }
+    };
+
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
     const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
-        if (p.reconcileReason) throw Object.assign(new Error('此持倉待對帳，請先更新持倉再平倉；未送出委託'), { mutationNotStarted: true });
+        blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
             throw new Error('持倉帳戶歸屬不明，未送出委託');
@@ -276,6 +287,7 @@ export function PositionsPane({
         }
         const contract = await ensureContract(p.code);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
+        blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         if (isStockPosition(p)) {
             await placeStockExitByShares(contract, exit, p.quantity, account);

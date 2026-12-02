@@ -1659,7 +1659,9 @@ it('clears the cost estimate once the flagged holding goes flat', async () => {
 it('adopts a manual snapshot and clears its cost estimate even when an order report arrives during refresh', async () => {
     await aggregatePartialClose();
     const pending = deferred<unknown[]>();
-    mocks.positions.mockImplementationOnce(() => pending.promise);
+    // The partial close also queues one recovery read; a manual refresh no
+    // longer joins it, so every read in this test waits for the broker answer.
+    mocks.positions.mockImplementation(() => pending.promise);
     vi.advanceTimersByTime(1500);
     let refresh!: Promise<void>;
     await act(async () => { refresh = store.refreshTradingState('positions'); });
