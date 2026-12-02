@@ -1,6 +1,7 @@
 import { getApiBase } from './runtime';
 import type { Trade } from './types/order';
 import { brokerStatusNote, cancelledByQuantity } from './cancel-verification';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 
 export type MutationOutcome = 'confirmed' | 'filled' | 'pending' | 'unknown';
 /** A resolved HTTP request alone is not a broker cancellation acknowledgement.
@@ -28,7 +29,7 @@ function why(reasons: Set<string>): string {
     return reasons.size === 1 ? `（${shown[0]}）` : `（其中一筆：${shown[0]}）`;
 }
 export function cancellationSummary(results: PromiseSettledResult<Trade>[]) {
-    let confirmed = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0;
+    let confirmed = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0, denied = 0;
     const notes = new Map<string, number>();
     // Each failure kind shows its reason (#244: a refused cancel only said
     // "失敗或結果未知"). Server text can carry identity numbers, so they are masked.
@@ -46,6 +47,8 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[]) {
             else if (outcome === 'pending') unconfirmed++; else { unknown++; unknownReasons.add(''); }
         } else if (flag(result.reason, 'mutationNotStarted')) { notSent++; notSentReasons.add(reasonOf(result.reason)); }
         else if (flag(result.reason, 'mutationOutcomeUnknown')) unconfirmed++;
+        // 403：金鑰沒有交易權限，sw 擋下、委託仍在；不是「結果未知」
+        else if (isNoTradePermissionError(result.reason)) denied++;
         else { unknown++; unknownReasons.add(reasonOf(result.reason)); }
     }
     const detail = [...notes].map(([note, n]) => `（${n} 筆${note}）`).join('');
@@ -54,12 +57,13 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[]) {
     if (unconfirmed) parts.push(`已送出未確認 ${unconfirmed} 筆`);
     if (notSent) parts.push(`未送出 ${notSent} 筆${why(notSentReasons)}`);
     if (unknown) parts.push(`失敗或結果未知 ${unknown} 筆${why(unknownReasons)}`);
+    if (denied) parts.push(`${NO_TRADE_PERMISSION}，未刪單 ${denied} 筆`);
     const unresolved = unconfirmed + unknown;
     // Anything not cancelled as asked (not sent, unconfirmed, unknown) is an
     // error tone: a cancel-all that left orders working must not look fine.
     return {
-        kind: unresolved || notSent ? 'err' as const : filled ? 'info' as const : 'ok' as const,
-        body: `${parts.join('；')}。${unresolved ? '未確認項目請手動更新委託核對，勿自動重送。' : notSent ? '未送出的委託仍在，請確認後再處理。' : ''}`,
+        kind: unresolved || notSent || denied ? 'err' as const : filled ? 'info' as const : 'ok' as const,
+        body: `${parts.join('；')}。${unresolved ? '未確認項目請手動更新委託核對，勿自動重送。' : notSent ? '未送出的委託仍在，請確認後再處理。' : ''}${denied ? NO_TRADE_PERMISSION_GUIDANCE : ''}`,
     };
 }
 // Results that cancelOrder read back and confirmed (same id/account, Cancelled,

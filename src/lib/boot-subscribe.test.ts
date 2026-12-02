@@ -218,4 +218,39 @@ describe('subscribeTradeReports', () => {
         expect(mocks.accounts).toHaveBeenCalledTimes(1);
         expect(mocks.subscribe).toHaveBeenCalledTimes(2);
     });
+
+    // sw 對「token 有效但沒有交易權限」回 403；重試不會好，不能叫使用者重試
+    const forbidden = () => Object.assign(new Error("403 Token doesn't have permission"), { status: 403 });
+
+    it('says the key has no trade permission when subscribe answers 403, without asking to retry', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(forbidden());
+        await expect(subscribeTradeReports()).rejects.toMatchObject({ status: 403 });
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        const notice = mocks.notify.mock.calls[0]![0] as { kind: string; title: string; body: string };
+        expect(notice.kind).toBe('err');
+        expect(notice.title).toBe('此金鑰沒有交易權限');
+        expect(notice.body).toContain('「交易」權限');
+        expect(notice.body).not.toContain('重試');
+    });
+
+    it('notifies the missing permission once until the server mode changes', async () => {
+        mocks.simulation = false;
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        // 重啟伺服器（重新登入）後的新模式版本再失敗才會再通知
+        mocks.version += 1;
+        mocks.modeChanged!();
+        await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledTimes(2));
+    });
+
+    it('keeps the retry hint for other subscribe failures', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(Object.assign(new Error('500 Internal Server Error'), { status: 500 }));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
 });

@@ -61,8 +61,8 @@ export interface AccountFunds {
     error?: string;
     /** 券商原始錯誤訊息（tooltip 用） */
     rawError?: string;
-    /** 期貨保證金失敗為暫時性／未開放（TKAP01 6044、503、AS400）；真錯誤時不設 */
-    errorKind?: 'temporary' | 'unavailable';
+    /** 期貨保證金失敗為暫時性／未開放（TKAP01 6044、503、AS400）或金鑰沒有權限（403）；真錯誤時不設 */
+    errorKind?: 'temporary' | 'unavailable' | 'permission';
 }
 
 export interface Margin {

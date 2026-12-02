@@ -56,6 +56,7 @@ import {
 } from './startup-timing';
 import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend-ready';
 import { ensureAccounts, loadAccountsShared } from './account-store';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import { timedAutostart } from './server-actions';
 import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
@@ -575,6 +576,9 @@ async function serverVersionOk(): Promise<boolean> {
 let tradeSubscriptionInFlight: Promise<void> | null = null;
 let stopTradeSubscriptionMode: (() => void) | undefined;
 let tradeSubscriptionModeQueued = false;
+// 金鑰沒有交易權限（403）時只通知一次：之後的斷線重連、健康檢查還會再呼叫訂閱，
+// 不能每次都跳通知。訂閱成功或伺服器模式／登入改變（重啟伺服器）後才會再通知。
+let noTradePermissionNotified = false;
 export function subscribeTradeReports(): Promise<void> {
     // Install only once subscriptions are actually used (main window).
     // A new known version must recover even after same-mode reconnects;
@@ -585,6 +589,7 @@ export function subscribeTradeReports(): Promise<void> {
             const next = getServerModeVersion();
             if (next === version) return;
             version = next;
+            noTradePermissionNotified = false;
             if (typeof knownServerInfo()?.simulation !== 'boolean') return;
             void refreshTradingStateForModeChange();
             if (tradeSubscriptionInFlight) tradeSubscriptionModeQueued = true;
@@ -610,8 +615,17 @@ export function subscribeTradeReports(): Promise<void> {
                 const current = query.account(account.account_type as 'S' | 'F', account);
                 if (!subscribed) await subscribeTradeEvents(current);
             }
+            noTradePermissionNotified = false;
         } catch (error) {
-            notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+            // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
+            if (isNoTradePermissionError(error)) {
+                if (!noTradePermissionNotified) {
+                    noTradePermissionNotified = true;
+                    notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
+                }
+            } else {
+                notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+            }
             throw error;
         }
     })();
