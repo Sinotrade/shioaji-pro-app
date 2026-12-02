@@ -180,6 +180,10 @@ it('cover room: the 當沖先賣 still open, less buys of unknown condition or t
     // a plain sell is no short; a buy before the short sale covers nothing
     expect(R([t('Sell', 3, 3, 0, 'Filled', plain)])).toBe(0);
     expect(R([t('Buy', 1, 1, 0, 'Filled'), t('Sell', 2, 2, 0, 'Filled', short)])).toBe(2);
+    // Codex review P2 (rebase 12/03): a working margin buy will not cover a 現沖先賣;
+    // a working buy of unknown condition still may
+    expect(R([t('Sell', 1, 1, 0, 'Filled', short), t('Buy', 1, 0, 0, 'Submitted', { order_cond: 'MarginTrading' })])).toBe(1);
+    expect(R([t('Sell', 1, 1, 0, 'Filled', short), t('Buy', 1, 0, 0, 'Submitted', { order_cond: undefined })])).toBe(0);
 });
 
 // Codex review P1: a short sale and a buy in the same second — the display

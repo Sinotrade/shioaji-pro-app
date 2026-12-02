@@ -21,6 +21,7 @@ const m = vi.hoisted(() => ({
     positionsAt: null as number | null,
     trades: [] as unknown[],
     ordersAt: null as number | null,
+    ordersReconcile: false,
     place: vi.fn(),
     notify: vi.fn(),
     ensure: vi.fn(),
@@ -45,7 +46,7 @@ vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContrac
 vi.mock('./quote-ownership', () => ({ retainQuote: (...args: unknown[]) => { m.retain(...args); return () => undefined; } }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.positionsAt, needsReconcile: false, error: null },
-        orders: { updatedAt: m.ordersAt, needsReconcile: false, error: null } } }) }));
+        orders: { updatedAt: m.ordersAt, needsReconcile: m.ordersReconcile, error: null } } }) }));
 vi.mock('./shioaji', () => ({ fetchTrades: async () => [] }));
 vi.mock('./protection-env', () => ({
     currentProtectionEnv: () => SIM,
@@ -82,7 +83,7 @@ const bodies = () => m.notify.mock.calls.map(([n]) => `${(n as { title: string }
 beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [S1, F1]; m.positions = []; m.positionsAt = null; m.trades = []; m.ordersAt = null;
+    m.accounts = [S1, F1]; m.positions = []; m.positionsAt = null; m.trades = []; m.ordersAt = null; m.ordersReconcile = false;
     for (const f of [m.place, m.notify, m.ensure, m.retain]) f.mockReset();
     m.ensure.mockResolvedValue(STK);
     let n = 0;
@@ -269,6 +270,38 @@ describe('stock exits re-checked when they fire (#403)', () => {
         await tick(1021);
         expect(m.place).toHaveBeenCalledTimes(2);
         expect([optsOf(0).bypassRisk, optsOf(1).bypassRisk]).toEqual([true, true]);
+    });
+
+    // Codex review P1 (rebase 12/03): two covers crossed by one tick share the
+    // room in admission order — the first stays an exit, only the second is an entry
+    it('two covers fired by one tick: the first admitted keeps the room', async () => {
+        await boot();
+        m.trades = [shortSale(1, 1)]; m.ordersAt = 1;
+        await coverBuy(1);
+        await engine.addTrigger({ code: '2330', condition: 'above', price: 1005, action: 'Buy', quantity: 1, kind: 'stop' }, STK as never);
+        await tick(1011);
+        expect(m.place).toHaveBeenCalledTimes(2);
+        expect(m.place.mock.calls.map(c => (c[4] as { bypassRisk: boolean }).bypassRisk).sort()).toEqual([false, true]);
+    });
+
+    it('two sells of shares held fired by one tick: the first admitted keeps the holding', async () => {
+        await boot();
+        m.positionsAt = 1;
+        m.positions = [{ account: S1, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }];
+        await engine.addTrigger({ code: '2330', condition: 'below', price: 990, action: 'Sell', quantity: 1, kind: 'stop' }, STK as never);
+        await engine.addTrigger({ code: '2330', condition: 'below', price: 995, action: 'Sell', quantity: 1, kind: 'stop' }, STK as never);
+        await tick(989);
+        expect(m.place).toHaveBeenCalledTimes(2);
+        expect(m.place.mock.calls.map(c => (c[4] as { bypassRisk: boolean }).bypassRisk).sort()).toEqual([false, true]);
+    });
+
+    // Codex review P2: an order list waiting for reconciliation may miss the short sale
+    it('an order list that needs reconciling keeps the cover as created', async () => {
+        await boot();
+        m.trades = []; m.ordersAt = 1; m.ordersReconcile = true;
+        await coverBuy(1);
+        await tick(1011);
+        expect(optsOf()).toMatchObject({ bypassRisk: true });
     });
 
     it('unknown orders or positions keep the exit as created', async () => {

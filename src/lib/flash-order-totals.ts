@@ -132,9 +132,10 @@ export function flashOrderTotals(trades: readonly Trade[], matches: (t: Trade) =
  * （可能已是回補）與仍在場上的買單（成交後也會回補）。 */
 export function dayShortCoverRoom(trades: readonly Trade[], matches: (t: Trade) => boolean, since: number,
     conditionsOf: ConditionsOf = recordedConditions): number {
-    const { buy, ds, fills } = collect(trades, matches, true, since, conditionsOf);
+    const { ds, fills, workingCoverBuy } = collect(trades, matches, true, since, conditionsOf);
     const { open } = replay(fills, 'shortsFirst');
-    return Math.max(0, open - ds.unknownBuy - ds.untimedBuy - buy.working);
+    // 仍在場上的買單只扣現股或條件未知的（融資買成交後也不會回補現沖先賣）
+    return Math.max(0, open - ds.unknownBuy - ds.untimedBuy - workingCoverBuy);
 }
 
 function collect(trades: readonly Trade[], matches: (t: Trade) => boolean, stock: boolean, since: number, conditionsOf: ConditionsOf) {
@@ -142,6 +143,7 @@ function collect(trades: readonly Trade[], matches: (t: Trade) => boolean, stock
     const sell = empty();
     const ds = { unknownSell: 0, unknownBuy: 0, untimedSell: 0, untimedBuy: 0 };
     const fills: Fill[] = [];
+    let workingCoverBuy = 0;
     for (const t of trades) {
         if (!counted(t, matches, since)) continue;
         const side = t.order.action === 'Buy' ? buy : sell;
@@ -151,10 +153,12 @@ function collect(trades: readonly Trade[], matches: (t: Trade) => boolean, stock
         side.filled += deal;
         side.cancelled += Math.min(cancel, quantity);
         side.working += workingQty(t);
-        if (!stock || deal <= 0) continue;
+        if (!stock) continue;
         // 條件不明時不猜成現股：不算先賣、也不算回補，另外計數
         const recorded = conditionsOf(t);
         const cond = t.order.order_cond || recorded?.cond;
+        if (t.order.action === 'Buy' && (!cond || cond === 'Cash')) workingCoverBuy += workingQty(t);
+        if (deal <= 0) continue;
         if (t.order.action === 'Buy') {
             if (!cond) ds.unknownBuy += deal;
             else if (cond === 'Cash') ds.untimedBuy += dealFills(t, deal, 'cover', fills); // 融資買不是現沖回補
@@ -165,7 +169,7 @@ function collect(trades: readonly Trade[], matches: (t: Trade) => boolean, stock
             // 一般現股賣出、融資賣、融券賣不影響待回補
         }
     }
-    return { buy, sell, ds, fills };
+    return { buy, sell, ds, fills, workingCoverBuy };
 }
 
 /** 依成交時間重播；同一時間的先賣與買進：`buysFirst` 買進排前面（顯示：寧可多
