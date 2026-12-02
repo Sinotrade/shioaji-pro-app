@@ -209,3 +209,25 @@ it('第一次使用者互動時念一句無聲語音解鎖（Chromium 自動播�
         else delete g.window;
     }
 });
+
+it('not-allowed 會立刻回報 onBlocked（不必等 1.5 秒逾時）', async () => {
+    const sent: { utterance: any }[] = [];
+    const blocked: { reason: string; latency: number }[] = [];
+    const outcome = await withSynth(sent, async () => {
+        const engine = createWebSpeechEngine();
+        const promise = engine.speak('測試', {
+            onBlocked: (reason, latencyMs) =>
+                blocked.push({ reason, latency: latencyMs }),
+        });
+        // Chromium 實測：約 11–29ms 後以 not-allowed 失敗
+        sent[0]!.utterance.onerror({ error: 'not-allowed' });
+        return promise.then(
+            () => 'resolved',
+            (err: Error) => err.message,
+        );
+    });
+    expect(outcome).toBe('not-allowed');
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0]!.reason).toBe('not-allowed');
+    expect(blocked[0]!.latency).toBeGreaterThanOrEqual(0);
+});

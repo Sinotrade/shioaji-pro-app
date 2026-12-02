@@ -637,6 +637,23 @@ export function debugSpeakNoStart(waitedMs: number) {
     });
 }
 
+/**
+ * 瀏覽器明確回報「不允許播放」（Web Speech 的 `not-allowed`）。
+ *
+ * 與 debugSpeakNoStart 的差別：這條有明確錯誤碼、而且來得很快（實測 11–29ms），
+ * 所以面板可以立刻顯示「先點一下畫面」的提示，不必等 1.5 秒的逾時判斷。
+ */
+export function debugSpeakBlocked(reason: string, latencyMs: number) {
+    pushTrace(
+        'speak-nostart',
+        `${reason}（${latencyMs}ms 後失敗）—— 瀏覽器尚未允許語音，先點一下畫面任一處`,
+    );
+    update((d) => {
+        d.speech.blocked = true;
+        d.speech.noStartCount += 1;
+    });
+}
+
 export function debugQueuePending(n: number) {
     update((d) => {
         d.queue.pending = n;

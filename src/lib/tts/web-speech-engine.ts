@@ -85,11 +85,11 @@ export function createWebSpeechEngine(): TtsEngine {
     }
 
     // ── Chromium 的語音自動播放限制 ──────────────────────────────────────
-    // 頁面取得「使用者互動」之前，`speechSynthesis.speak()` 會被**靜默丟棄**：
-    // 不觸發 onstart、也不觸發 onerror，Promise 永遠不會 settle。
-    // 實測（2026-12-02）：開程式後不碰畫面 → 面板顯示播報中、最近播報也有紀錄，
-    // 但沒有聲音；點一下面板（或 trace 開關）之後立刻正常，且之後每句都在
-    // 36–253ms 內開始發聲。
+    // 頁面取得「使用者互動」之前，`speechSynthesis.speak()` 不會發出聲音。
+    // 實測（2026-12-02，Edge/Chromium）：9 次送出全部以
+    //   `onerror: not-allowed` 在 11–29ms 內失敗（不是靜默丟棄）；
+    // 使用者點一下畫面後，同一個引擎立刻正常（52ms／158ms 內開始發聲）。
+    // 少數環境可能完全不回報，所以仍有下面的 1500ms 逾時保護。
     //
     // 解法：把「使用者在 app 裡的第一下點擊／按鍵」當成解鎖時機，趁那一瞬間
     // 念一句無聲的字，之後真正的播報才會有聲音。用 capture 階段攔，確保在任何
@@ -224,6 +224,11 @@ export function createWebSpeechEngine(): TtsEngine {
                     const reason =
                         (event as SpeechSynthesisErrorEvent).error || 'tts-error';
                     console.warn('[tts] 語音播放失敗', reason, event);
+                    // not-allowed＝瀏覽器還沒給播放許可（通常是頁面尚無互動）。
+                    // 這條路徑很快就有答案，直接回報讓 UI 立刻提示，不必等逾時。
+                    if (reason === 'not-allowed') {
+                        options?.onBlocked?.(reason, Date.now() - sentAt);
+                    }
                     settle();
                     reject(new Error(reason));
                 };

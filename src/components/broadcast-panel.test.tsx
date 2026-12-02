@@ -259,6 +259,18 @@ describe('廣播面板版面', () => {
         r.unmount();
     });
 
+    it('偵測到發聲被瀏覽器擋下時，控制卡顯示「先點一下畫面」的提示', async () => {
+        const original = m.debug.speech;
+        m.debug.speech = { blocked: true, noStartCount: 3 };
+        try {
+            const r = await render();
+            expect(textOf(r.toJSON())).toContain('瀏覽器尚未允許語音');
+            r.unmount();
+        } finally {
+            m.debug.speech = original;
+        }
+    });
+
     it('多個語音時才顯示語音選擇（選項含自動挑選）', async () => {
         const r = await render();
         const selects = r.root.findAll((n) => n.type === 'select');

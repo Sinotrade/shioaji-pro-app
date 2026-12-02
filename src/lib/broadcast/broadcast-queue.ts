@@ -14,6 +14,7 @@ import {
     debugDroppedStale,
     debugSpeakFailed,
     debugQueuePending,
+    debugSpeakBlocked,
     debugSpeakCall,
     debugSpeakNoStart,
     debugSpeakStart,
@@ -146,6 +147,8 @@ export class BroadcastQueue {
                     await this.engine.speak(message.text, {
                         onStart: (latencyMs) => debugSpeakStart(latencyMs),
                         onNoStart: (waitedMs) => debugSpeakNoStart(waitedMs),
+                        onBlocked: (reason, latencyMs) =>
+                            debugSpeakBlocked(reason, latencyMs),
                     });
                     debugSpeakingDone(this.now() - startedAt);
                 } catch (err) {

@@ -27,6 +27,12 @@ export interface TtsSpeakOptions {
     onStart?: (latencyMs: number) => void;
     /** 送出後超過時限仍未開始發聲時回呼；參數是已等待的毫秒數 */
     onNoStart?: (waitedMs: number) => void;
+    /**
+     * 被瀏覽器政策擋下而沒有發聲時回呼（Web Speech：`onerror` 的 `not-allowed`）。
+     * 與 onNoStart 分開是因為這條路徑**很快**就回報（實測 11–29ms），
+     * 不需要等逾時，UI 可以立刻提示。
+     */
+    onBlocked?: (reason: string, latencyMs: number) => void;
 }
 
 /** 引擎的實際可用性（由 probe() 非同步取得） */
