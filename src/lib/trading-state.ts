@@ -1130,7 +1130,7 @@ function applyDeal(report: OrderEventReport) {
                 return book;
             };
             let book = replay(1);
-            if (book && fill.account.account_type === 'F') {
+            if (book) {
                 const other = replay(-1);
                 if (!other || book.length !== other.length || book.some((p, i) => {
                     const q = other[i]!;

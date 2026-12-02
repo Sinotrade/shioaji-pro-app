@@ -263,10 +263,12 @@ export function PositionsPane({
     // 批次平倉逐筆等待送單結果：期間後面的列可能變成待對帳，送單前要看最新的列
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
+    // 比對同一本帳（帳戶＋商品＋信用條件），不用列 id：快照換掉推估列時 id 會變
+    const bookOf = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id,
+        p.account?.account_id, p.code, 'cond' in p ? p.cond : undefined]);
     const blockIfReconciling = (p: AccountedPosition) => {
-        const key = posKey(p);
-        const latest = rowsRef.current.find((r) => posKey(r) === key);
-        if (p.reconcileReason || latest?.reconcileReason) {
+        const book = bookOf(p);
+        if (p.reconcileReason || rowsRef.current.some((r) => r.reconcileReason && bookOf(r) === book)) {
             throw Object.assign(new Error('此持倉待對帳，請先更新持倉再平倉；未送出委託'), { mutationNotStarted: true });
         }
     };

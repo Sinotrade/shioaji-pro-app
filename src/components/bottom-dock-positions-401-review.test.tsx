@@ -73,3 +73,18 @@ it('batch flatten rechecks a later row that became 待對帳 while an earlier or
     expect(mocks.place).toHaveBeenCalledTimes(1);
     expect(operationNotice(mocks.notify, '批次平倉請核對委託').body).toContain('未成立 1 筆');
 });
+
+it('batch flatten rechecks by book when a snapshot replaces the later row with a new id', async () => {
+    const first = { ...position };
+    const second = { ...position, code: 'MXF', id: -5 };
+    let release!: (v: unknown) => void;
+    mocks.place.mockImplementationOnce(() => new Promise(r => { release = r; }));
+    await mount([first, second]);
+    await act(async () => { view!.root.findAllByType('input').find(i => i.props.title === '全選（批次平倉）')!.props.onChange(); });
+    let batch!: Promise<void>;
+    await act(async () => { batch = view!.root.findByType(ConfirmButton).props.onConfirm(); });
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), positions: [first, { ...second, id: 7, reconcileReason: '成交待對帳' }] })); });
+    await act(async () => { release({ status: { status: 'Submitted' } }); await batch; });
+    await vi.dynamicImportSettled();
+    expect(mocks.place).toHaveBeenCalledTimes(1);
+});

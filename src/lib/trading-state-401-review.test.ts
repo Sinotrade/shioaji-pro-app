@@ -127,6 +127,29 @@ describe('PR #411 review', () => {
         }
     });
 
+    it('same-second stock buys that cover a cash short and then open a long are not silently priced', async () => {
+        mocks.positions.mockResolvedValue([{ ...baseline(), direction: 'Sell', quantity: 1000, price: 105, yd_quantity: 0 }]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        await stockOrder();
+        await emit(stockFill({ exchange_seq: 'b1', price: 110 }));
+        await emit(stockFill({ exchange_seq: 'b2', price: 100 }));
+        const row = store.getTradingState().positions.find(p => p.code === '2330');
+        expect(row?.reconcileReason ?? store.getTradingState().queries.positions.needsReconcile).toBeTruthy();
+    });
+
+    it('same-second stock buys that only open a long still project without 待對帳', async () => {
+        mocks.positions.mockResolvedValue([]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        await stockOrder();
+        await emit(stockFill({ exchange_seq: 'b1', price: 110 }));
+        await emit(stockFill({ exchange_seq: 'b2', price: 100 }));
+        expect(store.getTradingState().positions).toEqual([expect.objectContaining({ direction: 'Buy', quantity: 2000 })]);
+        expect(store.getTradingState().positions[0]).not.toHaveProperty('reconcileReason');
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+    });
+
     it('a failed futures cover does not poison a later valid opening in the same book', async () => {
         mocks.account.account_type = 'F';
         mocks.positions.mockResolvedValue([]);
