@@ -117,6 +117,22 @@ export function setBroadcastSettings(patch: Partial<BroadcastSettings>) {
     listeners.forEach((l) => l());
 }
 
+// 跨視窗同步：popout 與主視窗共用 localStorage 但不共用模組狀態；
+// 主視窗關掉播報後，已開著的 popout 也要跟著停（`storage` 只在其他視窗觸發）。
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (e: StorageEvent) => {
+        if (e.key !== KEY && e.key !== null) return;
+        try {
+            settings = e.newValue
+                ? sanitize(JSON.parse(e.newValue))
+                : { ...DEFAULT_SETTINGS };
+        } catch {
+            return;
+        }
+        listeners.forEach((l) => l());
+    });
+}
+
 export function subscribeBroadcastSettings(listener: () => void): () => void {
     listeners.add(listener);
     return () => {

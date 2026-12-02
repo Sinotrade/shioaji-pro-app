@@ -248,6 +248,42 @@ describe('broadcast-hub 的診斷 key', () => {
     });
 });
 
+describe('broadcast-hub 的同商品別名', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        mocks.listeners.clear();
+        mocks.quotes.clear();
+        mocks.contracts.clear();
+        mocks.speak.mockClear();
+        mocks.retained = 0;
+        mocks.contracts.set('TXFR1', contract);
+        mocks.contracts.set('TXFK6', contract);
+    });
+
+    it('同一檔商品用兩個代號加入時只訂一份、只念一次；移除其一後另一個接手', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, quoteEnabled: true, cooldownSec: 0 });
+        hub.setBroadcastQuoteCodes(['TXFR1', 'TXFK6']);
+        await flush();
+        expect(mocks.retained).toBe(1);
+        expect(mocks.listeners.get('TXFK6')?.size).toBe(1);
+
+        setTick('TXFK6', 100);
+        fireTick('TXFK6');
+        setTick('TXFK6', 101);
+        fireTick('TXFK6');
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledTimes(1);
+
+        hub.setBroadcastQuoteCodes(['TXFK6']);
+        await flush();
+        await flush();
+        expect(mocks.retained).toBe(1);
+        expect(mocks.listeners.get('TXFK6')?.size).toBe(1);
+    });
+});
+
 describe('broadcast-hub 的事件來源與總開關', () => {
     beforeEach(() => {
         vi.resetModules();
@@ -258,13 +294,14 @@ describe('broadcast-hub 的事件來源與總開關', () => {
         mocks.child = false;
     });
 
-    it('主視窗才接成交與通知事件；popout／托盤視窗不接（避免每個視窗各念一次）', async () => {
+    it('回報只在主視窗接（避免每個視窗各念一次）；通知每個視窗接自己的', async () => {
         mocks.child = true;
         await import('./broadcast-hub');
         expect(mocks.orderListeners.size).toBe(0);
-        expect(mocks.noticeListeners.size).toBe(0);
+        expect(mocks.noticeListeners.size).toBe(1);
 
         vi.resetModules();
+        mocks.noticeListeners.clear();
         mocks.child = false;
         await import('./broadcast-hub');
         expect(mocks.orderListeners.size).toBe(1);

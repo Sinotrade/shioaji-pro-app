@@ -222,6 +222,8 @@ function sync() {
 async function attach(code: string) {
     attaching.add(code);
     let resolved = false;
+    // 與已訂閱的代號是同一檔商品而合併：不要在 finally 重新 sync（會無限重試）
+    let merged = false;
     try {
         let contract: ContractInfo;
         try {
@@ -244,6 +246,21 @@ async function attach(code: string) {
             contractTargetCode: contract.target_code ?? null,
         });
         if (!desiredCodes().has(code)) return;
+        // 同一檔商品用不同代號加了兩次（例如 TXFR1 與 TXFK6）→ 只訂一份，
+        // 否則兩份狀態與去重各自獨立，同一筆行情會念兩次。
+        // 另一個代號移除時 sync() 會重新 attach 這個代號。
+        const twin = [...subscriptions].find(
+            ([other, entry]) => other !== code && entry.contractCode === contract.code,
+        );
+        if (twin) {
+            merged = true;
+            debugContract(code, {
+                name: contract.name || code,
+                resolved: false,
+                error: `與 ${twin[0]} 是同一檔商品，只播報一次`,
+            });
+            return;
+        }
         contractNames.set(code, contract.name || code);
 
         const type: QuoteTypeName = contract.security_type === 'IND' ? 'Quote' : 'Tick';
@@ -272,7 +289,12 @@ async function attach(code: string) {
         // 解析期間商品被移除又加回來 → 這次 attach 會在「已不在清單」時放棄，
         // 要補一次同步，否則這檔商品會停在「沒訂閱」的狀態。
         // 合約解析失敗時不在這裡重試（否則會立刻打轉），交給 scheduleRetry。
-        if (resolved && desiredCodes().has(code) && !subscriptions.has(code)) {
+        if (
+            resolved &&
+            !merged &&
+            desiredCodes().has(code) &&
+            !subscriptions.has(code)
+        ) {
             sync();
         }
     }
@@ -407,10 +429,13 @@ let sourcesStarted = false;
  * 語音播報是 app 級能力，不該因為面板被關掉就不播 ——
  * 所以訂閱在模組載入時就建立，而不是由面板掛載時啟動。
  */
-export function ensureBroadcastSources() {
+export function ensureBroadcastSources(child = false) {
     if (sourcesStarted) return;
     sourcesStarted = true;
-    onOrderEvent((ev) => onOrderEventReport(ev));
+    // 回報經共用 wire 轉送到每個視窗 → 只在主視窗接，避免每個視窗各念一次。
+    // 通知（notify）只在產生它的視窗觸發（例如閃電下單 popout 的檢核失敗），
+    // 所以每個視窗都接自己的通知。
+    if (!child) onOrderEvent((ev) => onOrderEventReport(ev));
     onNotice((n) => onNoticeReport(n));
     // 關掉總開關要立刻安靜：清掉排隊中的句子並打斷正在念的那一句，
     // 否則關閉後最多還會再念 10 秒的舊佇列。
@@ -429,10 +454,9 @@ export function stopBroadcast() {
     getTtsEngine().cancelAll();
 }
 
-// 只在主視窗接事件來源：popout／托盤視窗也會載入這個模組，且共用同一條
-// 行情／回報 wire，若各自接上會在每個視窗各念一次；而且子視窗的設定只在
-// 開啟時讀一次 localStorage，主視窗關掉播報後子視窗仍會繼續念。
-if (!isChildWindow()) ensureBroadcastSources();
+// popout／托盤視窗也會載入這個模組，且共用同一條行情／回報 wire：
+// 子視窗只接自己視窗的通知，回報由主視窗念（設定跨視窗同步見 broadcast-settings）。
+ensureBroadcastSources(isChildWindow());
 
 // ---- 手動播報 ----
 
