@@ -64,6 +64,7 @@ import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
 import { setServerIdentityVerified } from './server-identity';
 import { logNotice, notify } from './trade';
 import { isChildWindow } from './window-role';
+import { appLockLogoutPending } from './app-lock-state';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
 
 let booted = false;
@@ -264,8 +265,10 @@ async function run() {
             const settings = await loadDesktopSettings();
             settingsLoaded = true;
             expectedSettings = settings;
+            // 應用程式鎖等著登出（錯滿 10 次）時不自動啟動：登出停掉伺服器後、刪金鑰前才啟動的
+            // 伺服器沒人會再停
             const autoStart =
-                settings.autoStart && settings.configured;
+                settings.autoStart && settings.configured && !appLockLogoutPending();
             openBootTiming(autoStart);
             if (autoStart) {
                 markStage('probe');

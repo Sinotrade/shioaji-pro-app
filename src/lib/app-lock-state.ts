@@ -75,6 +75,8 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 export const getAppLock = () => state;
 export const useAppLock = () => useSyncExternalStore(subscribe, getAppLock);
 export const isAppAccessBlocked = () => state?.locked === true; // 每次按鍵都會呼叫：只讀模組變數
+// 錯滿 10 次（或按了忘記密碼）、還在等登出：開機不自動啟動伺服器，免得和登出搶著啟停
+export const appLockLogoutPending = () => (state?.failures ?? 0) >= LOGOUT_AFTER;
 
 export const isMac = () => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
 export const lockShortcutLabel = () => (isMac() ? '⇧⌘L' : 'Ctrl+Shift+L');

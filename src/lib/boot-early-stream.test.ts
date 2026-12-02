@@ -239,6 +239,19 @@ describe('early stream at bootstrap', () => {
         expect(m.releaseStream).toHaveBeenCalledWith('boot kept page');
     });
 
+    it('does not autostart while the app lock waits for its forced logout (10 failures)', async () => {
+        await boot(null, async () => {
+            store.set('sj-pro-app-lock', JSON.stringify({ salt: 's', hash: 'h', locked: true, failures: 10 }));
+            const tauri = await import('./tauri');
+            vi.mocked(tauri.loadDesktopSettings).mockResolvedValueOnce({
+                autoStart: true, configured: true, credentialRevision: 'revision', production: false,
+            } as Awaited<ReturnType<typeof tauri.loadDesktopSettings>>);
+        });
+        const tauri = await import('./tauri');
+        await vi.waitFor(() => expect(tauri.serverStatus).toHaveBeenCalled());
+        expect(tauri.serverStart).not.toHaveBeenCalled();
+    });
+
     it('refuses a production listener whose configured CA is inactive', async () => {
         m.navType = 'navigate';
         await boot(null, async () => {

@@ -314,6 +314,16 @@ describe('錯誤次數提醒與第 10 次登出', () => {
         expect(lib.isAppAccessBlocked()).toBe(true);
     });
 
+    it('被暫停的視窗醒來時存檔已被登出清掉（這個視窗只看到 3 次）：一樣重新載入，不拆遮蔽', async () => {
+        await boot({ tauri: true, child: true });
+        await enableAndLock();
+        await failTimes(3);
+        m.store.delete(KEY); // 別的視窗錯滿 10 次、主視窗登出後清掉；排隊的事件讀到的已是空存檔
+        dispatch({ type: 'storage', key: KEY });
+        expect(m.reload).toHaveBeenCalledOnce();
+        expect(lib.isAppAccessBlocked()).toBe(true);
+    });
+
     it('忘記密碼：和第 10 次走同一條路（全部帳號登出），登入畫面說明是 forgot；沒鎖時按了沒作用', async () => {
         await boot({ tauri: true });
         await lib.enableAppLock(PASSWORD);

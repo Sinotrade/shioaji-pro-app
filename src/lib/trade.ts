@@ -423,13 +423,18 @@ export async function placeStockExitByShares(
     if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
     const out: Trade[] = [];
+    // 第一腳送出前一刻再查鎖（等連線初始化的空檔可能被鎖）；第一腳送出後第二腳照送，免得只平一半
+    const beforeSend = () => {
+        if (out.length === 0 && isAppAccessBlocked()) throw new Error(APP_LOCKED_MESSAGE);
+        opts?.beforeSend?.();
+    };
     if (lots > 0) {
         out.push(
             await placeQuickOrder(contract, action, null, lots, {
                 source: 'auto',
                 account: capturedAccount,
                 isAccountCurrent: opts?.isAccountCurrent,
-                beforeSend: opts?.beforeSend,
+                beforeSend,
                 serverMode,
             }),
         );
@@ -450,7 +455,7 @@ export async function placeStockExitByShares(
                     source: 'auto',
                     account: capturedAccount,
                     isAccountCurrent: opts?.isAccountCurrent,
-                    beforeSend: opts?.beforeSend,
+                    beforeSend,
                     serverMode,
                 }),
             );

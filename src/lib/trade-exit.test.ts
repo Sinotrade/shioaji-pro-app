@@ -81,6 +81,18 @@ it.each(['context', 'account'])('rechecks %s before the odd remainder of a stock
     expect((err as { mutationNotStarted?: boolean }).mutationNotStarted).toBeUndefined();
     expect(String(err.message)).toContain('整張分單已送出，零股分單未成立');
 });
+it('app lock engaged while the first leg waits for transport: nothing is sent', async () => {
+    m.stock.mockImplementation(async (_c, _o, _a, opts) => {
+        opts.beforeDispatch();
+        return {};
+    });
+    let calls = 0;
+    const err = await placeStockExitByShares(contract, 'Sell', 1500, account, {
+        isAccountCurrent: () => { if (++calls > 1) lock.blocked = true; return true; },
+    }).then(() => null, e => e);
+    expect(err).toMatchObject({ mutationNotStarted: true });
+    expect(String(err.message)).toContain('應用程式已鎖定');
+});
 it('passes explicit Cover and retains Auto default', async () => {
     const future = {...contract,security_type:'FUT',exchange:'TAIFEX'} as ContractBase;
     m.selected = {...account, account_type:'F'}; m.accounts=[m.selected];
