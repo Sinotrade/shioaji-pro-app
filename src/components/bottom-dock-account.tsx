@@ -53,7 +53,7 @@ import {
 import * as styles from './bottom-dock.css';
 import { AsyncStatus } from './async-status';
 import { AccountQueryFailure, QueryError } from './account-query-failure';
-import { isNoTradePermissionError } from '../lib/trade-permission';
+import { isNoTradePermissionError, permissionKindOnly } from '../lib/trade-permission';
 import type { QueryFailure } from '../lib/trading-state';
 import * as panel from './panel.css';
 import { TwPnlDetail, twRealizedQty } from './tw-account-detail';
@@ -993,7 +993,7 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
     const reserveExpected = !!classifyAccountQueryError(errorReserve);
     // 今日已實現損益（TKAP01 損益後台／r6）同交割：暫時性失敗區塊內有灰字。
     // 模擬環境不走券商後台，錯誤照舊（不分類）
-    const pnlKind = sim ? null : classifyAccountQueryError(errorPnl);
+    const pnlKind = sim ? permissionKindOnly(errorPnl) : classifyAccountQueryError(errorPnl);
     const pnlExpected = !!pnlKind;
     const reportsError = [
         settleExpected ? null : errorSettle,

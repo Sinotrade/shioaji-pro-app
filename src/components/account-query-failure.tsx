@@ -6,7 +6,7 @@
 
 import { RotateCw } from 'lucide-react';
 import { classifyAccountQueryError, type AccountQueryErrorKind } from '../lib/trading-limits-error';
-import { isNoTradePermissionError, NO_ACCOUNT_PERMISSION_GUIDANCE, noAccountPermissionText } from '../lib/trade-permission';
+import { NO_ACCOUNT_PERMISSION_GUIDANCE, noAccountPermissionText } from '../lib/trade-permission';
 import { AsyncStatus } from './async-status';
 import * as styles from './bottom-dock.css';
 
@@ -45,9 +45,8 @@ export function AccountQueryFailure({ what, error, onRetry, kind }: {
     onRetry: () => void;
     kind?: AccountQueryErrorKind;
 }) {
-    // 403（金鑰沒有權限）不論呼叫端給的分類（模擬環境不分類）都要認出來
-    const k = isNoTradePermissionError(error) ? 'permission'
-        : kind === undefined ? classifyAccountQueryError(error) : kind;
+    // 呼叫端給的分類優先（多帳戶合併的訊息夾一筆真錯誤時是 null，不能再從開頭重分類）
+    const k = kind === undefined ? classifyAccountQueryError(error) : kind;
     if (!k) return <QueryError text={`${what}資訊查詢失敗：${error}`} onRetry={onRetry} />;
     // 沒有權限：重試不會好，不給重試按鈕，說明怎麼處理
     if (k === 'permission') {

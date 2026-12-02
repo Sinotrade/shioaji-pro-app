@@ -17,7 +17,7 @@ import * as styles from './pnl-panel.css';
 import { AsyncStatus } from './async-status';
 import { AccountQueryFailure } from './account-query-failure';
 import { classifyAccountQueryError } from '../lib/trading-limits-error';
-import { isNoTradePermissionError, noAccountPermissionText } from '../lib/trade-permission';
+import { noAccountPermissionText, permissionKindOnly } from '../lib/trade-permission';
 import { useServerInfo } from '../lib/server-info-store';
 import { UsRealizedPnlSection } from './us-account-panels';
 import type { ProfitLoss } from '../lib/shioaji';
@@ -109,7 +109,7 @@ export function PnlPanel() {
     // 模擬環境不走券商後台，錯誤照舊（不分類）
     const sim = useServerInfo()?.simulation === true;
     // 403（金鑰沒有權限）模擬環境也一樣要說明
-    const errorKind = sim ? (isNoTradePermissionError(error ?? '') ? 'permission' : null) : classifyAccountQueryError(error);
+    const errorKind = sim ? permissionKindOnly(error) : classifyAccountQueryError(error);
     const controls = <div className={panel.refreshToolbar}>
         {error && data && (errorKind
             ? <span role="status" className={dock.acctHint} title={error}>

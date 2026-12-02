@@ -1,12 +1,13 @@
 // 金鑰沒有交易權限：sw 回 HTTP 403（token 無效、過期仍是 401），sidecar 原樣轉來。
 // 下單、改單、刪單、帳務查詢要說「此金鑰沒有交易／帳務權限」與處理方式，不能叫使用者重試。
-// 只認狀態碼：detail 文字換了一樣要認；其他狀態碼帶 permission 字樣也不能誤認。
+// 以狀態碼判斷：detail 文字換了一樣要認；其他狀態碼帶 permission 字樣也不能誤認。
+// App／sidecar 自己產生的 403（Agent Harness、跨站防護）保留原本的拒絕原因。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiPost } from './api';
 import { orderErrorNotice } from './order-outcome';
 import { cancellationSummary } from './trade-mutations';
 import type { Trade } from './types/order';
-import { classifyAccountQueryError } from './trading-limits-error';
+import { classifyAccountQueryError, pickAccountQueryError } from './trading-limits-error';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -67,5 +68,29 @@ describe('HTTP 403 from the sidecar (key without trade permission)', () => {
         expect(classifyAccountQueryError((e as Error).message)).toBe('permission');
         const unauthorized = await failure('/api/v1/portfolio/account_balance', 401, "Token doesn't have permission");
         expect(classifyAccountQueryError((unauthorized as Error).message)).toBeNull();
+    });
+
+    // App／sidecar 自己的 403（Agent Harness capability、跨站防護、原生視窗權限）與金鑰權限無關
+    it.each([
+        'Missing agent capability',
+        'Agent capability has already been used',
+        'Agent harness verifier is not available',
+        'Unable to read mutation payload',
+        'Forbidden: cross-site request to the local server',
+        '此視窗無權呼叫 Agent 原生命令',
+    ])('keeps the local denial reason for 403 %j', async detail => {
+        const e = await failure('/api/v1/order/place_order', 403, detail);
+        const notice = orderErrorNotice('下單', e);
+        expect(notice.title).toBe('下單失敗');
+        expect(notice.body).toContain(detail);
+        expect(classifyAccountQueryError((e as Error).message)).toBeNull();
+    });
+
+    it('a mixed batch surfaces a real error first, then no permission, before transient failures', () => {
+        const transient = new Error('503 Service Unavailable');
+        const denied = new Error("403 Token doesn't have permission");
+        const broken = new Error('500 Query error: session disconnected');
+        expect(pickAccountQueryError([transient, denied])).toBe(denied);
+        expect(pickAccountQueryError([transient, denied, broken])).toBe(broken);
     });
 });
