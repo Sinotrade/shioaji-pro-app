@@ -127,6 +127,9 @@ function createSettingsAwareEngine(): TtsEngine {
                 rate: options?.rate ?? settings.rate,
                 volume: options?.volume ?? 1,
                 voiceUri: options?.voiceUri || settings.voiceUri || undefined,
+                // 診斷回呼要透傳，否則 queue 收不到「開始發聲 / 沒開始」的通知
+                onStart: options?.onStart,
+                onNoStart: options?.onNoStart,
             });
         },
     };

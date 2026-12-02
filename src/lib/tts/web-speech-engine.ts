@@ -24,6 +24,15 @@ export function rateToSpeed(rate: number): number {
     return Math.min(3, Math.max(0.1, 1 + normalized * 0.1));
 }
 
+/**
+ * 送出 speak() 後等多久還沒 onstart 就判定「沒真的發聲」。
+ *
+ * Chromium 在頁面尚未取得使用者互動前會靜默丟棄 speak()：不觸發 onstart、
+ * 也不觸發 onerror。若不設時限，佇列會永遠 `await` 在第一句上，之後所有
+ * 播報都排隊不動 —— 這正是「log 有播報、卻沒有聲音，切換總開關後才好」的成因。
+ */
+const SPEAK_START_TIMEOUT_MS = 1500;
+
 function getVoices(synth: SpeechSynthesis): SpeechSynthesisVoice[] {
     try {
         return synth.getVoices() ?? [];
@@ -132,6 +141,7 @@ export function createWebSpeechEngine(): TtsEngine {
                     return;
                 }
                 const utterance = new UtteranceCtor(text);
+                const sentAt = Date.now();
                 utterance.lang = 'zh-TW';
                 utterance.rate = rateToSpeed(options?.rate ?? 0);
                 utterance.volume = options?.volume ?? 1;
@@ -141,11 +151,34 @@ export function createWebSpeechEngine(): TtsEngine {
                 const settle = () => {
                     if (current?.utterance === utterance) current = null;
                 };
+
+                // 沒等到 onstart 就當成「沒有真的發聲」：回報原因並放掉佇列，
+                // 否則整個播報會卡在這一句上（使用者只看到 log 一直長）。
+                let started = false;
+                const noStartTimer = setTimeout(() => {
+                    if (started) return;
+                    options?.onNoStart?.(SPEAK_START_TIMEOUT_MS);
+                    settle();
+                    try {
+                        synth.cancel();
+                    } catch {
+                        // 取消失敗不影響下面的 reject
+                    }
+                    reject(new Error('no-start'));
+                }, SPEAK_START_TIMEOUT_MS);
+
+                utterance.onstart = () => {
+                    started = true;
+                    clearTimeout(noStartTimer);
+                    options?.onStart?.(Date.now() - sentAt);
+                };
                 utterance.onend = () => {
+                    clearTimeout(noStartTimer);
                     settle();
                     resolve();
                 };
                 utterance.onerror = (event) => {
+                    clearTimeout(noStartTimer);
                     // 不要靜默吞掉：把原因往上拋。語音失敗（瀏覽器未啟用語音、
                     // 找不到語音、被系統打斷）使用者只會覺得「沒聲音」，
                     // 只有把 reason 傳到上層，診斷層才寫得出「為什麼沒念」。
@@ -160,6 +193,7 @@ export function createWebSpeechEngine(): TtsEngine {
                 current = {
                     utterance,
                     resolve: () => {
+                        clearTimeout(noStartTimer);
                         settle();
                         resolve();
                     },

@@ -23,6 +23,10 @@ export interface TtsSpeakOptions {
     volume?: number;
     /** 指定 voice 的 uri；不給就用 engine 預設的中文語音 */
     voiceUri?: string;
+    /** 真的開始發聲時回呼；參數是「送出 → 開始」的毫秒數 */
+    onStart?: (latencyMs: number) => void;
+    /** 送出後超過時限仍未開始發聲時回呼；參數是已等待的毫秒數 */
+    onNoStart?: (waitedMs: number) => void;
 }
 
 /** 引擎的實際可用性（由 probe() 非同步取得） */

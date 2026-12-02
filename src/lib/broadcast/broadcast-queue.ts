@@ -14,6 +14,9 @@ import {
     debugDroppedStale,
     debugSpeakFailed,
     debugQueuePending,
+    debugSpeakCall,
+    debugSpeakNoStart,
+    debugSpeakStart,
     debugSpeakingDone,
     debugSpoke,
 } from './broadcast-debug';
@@ -137,7 +140,13 @@ export class BroadcastQueue {
                     // 根本進不了佇列，過時丟棄的也走不到這裡），
                     // 讓面板「立刻」看到目前正在播的內容。
                     this.onSpeak?.(message.text, message.symbolCode);
-                    await this.engine.speak(message.text);
+                    // 送出前的環境快照：有沒有使用者互動、語音數量、引擎是否暫停。
+                    // speak() 被瀏覽器丟棄時不會有任何回呼，只能靠這筆事後判斷。
+                    debugSpeakCall(message.text, message.symbolCode);
+                    await this.engine.speak(message.text, {
+                        onStart: (latencyMs) => debugSpeakStart(latencyMs),
+                        onNoStart: (waitedMs) => debugSpeakNoStart(waitedMs),
+                    });
                     debugSpeakingDone(this.now() - startedAt);
                 } catch (err) {
                     // 單次發音失敗不影響後續的句子 —— 但**不可以靜默吞掉**：

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createWebSpeechEngine, rateToSpeed } from './web-speech-engine';
 
 it('maps the abstract rate scale (-10~20) onto the Web Speech speed', () => {
@@ -72,5 +72,81 @@ it('notifies subscribers when the voice list arrives late (Chromium / WebView2)'
     } finally {
         if (hadWindow) g.window = originalWindow;
         else delete g.window;
+    }
+});
+
+function withSynth<T>(utterances: { utterance: any }[], run: () => T): T {
+    const synth = {
+        getVoices: () => [],
+        addEventListener: () => {},
+        speak: (u: unknown) => {
+            utterances.push({ utterance: u });
+        },
+        cancel: () => {},
+        speaking: false,
+        paused: false,
+    };
+    const g = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in g;
+    const originalWindow = g.window;
+    g.window = {
+        speechSynthesis: synth,
+        SpeechSynthesisUtterance: class {
+            constructor(public text: string) {}
+            rate = 1;
+            volume = 1;
+            lang = '';
+            voice: unknown = null;
+            onstart: (() => void) | null = null;
+            onend: (() => void) | null = null;
+            onerror: ((e: unknown) => void) | null = null;
+        },
+    };
+    try {
+        return run();
+    } finally {
+        if (hadWindow) g.window = originalWindow;
+        else delete g.window;
+    }
+}
+
+it('回報 onStart 的延遲（送出 → 開始發聲）', async () => {
+    const sent: { utterance: any }[] = [];
+    const started: number[] = [];
+    await withSynth(sent, async () => {
+        const engine = createWebSpeechEngine();
+        const done = engine.speak('測試', {
+            onStart: (ms) => started.push(ms),
+        });
+        const u = sent[0]!.utterance;
+        u.onstart();
+        u.onend();
+        await done;
+    });
+    expect(started).toHaveLength(1);
+    expect(started[0]).toBeGreaterThanOrEqual(0);
+});
+
+it('沒等到 onstart 就 reject(no-start) 並回報 onNoStart，佇列不會卡住', async () => {
+    vi.useFakeTimers();
+    try {
+        const sent: { utterance: any }[] = [];
+        const noStart: number[] = [];
+        const outcome = withSynth(sent, () => {
+            const engine = createWebSpeechEngine();
+            const promise = engine.speak('測試', {
+                onNoStart: (ms) => noStart.push(ms),
+            });
+            // 完全不觸發 onstart，模擬瀏覽器靜默丟棄 speak()
+            vi.advanceTimersByTime(1600);
+            return promise.then(
+                () => 'resolved',
+                (err: Error) => err.message,
+            );
+        });
+        await expect(outcome).resolves.toBe('no-start');
+        expect(noStart).toEqual([1500]);
+    } finally {
+        vi.useRealTimers();
     }
 });

@@ -100,6 +100,12 @@ export interface BroadcastDebugState {
         testAnnouncements: number;
     };
     targets: Record<string, BroadcastTargetDebug>;
+    /**
+     * 發聲是否真的開始。Chromium 在頁面取得「使用者互動」之前會把
+     * `speechSynthesis.speak()` 靜默丟棄（不觸發 onstart、也不觸發 onerror），
+     * 使用者看到的是「log 有播報、但沒有聲音」。
+     */
+    speech: { blocked: boolean; noStartCount: number };
 }
 
 function emptyTarget(code: string): BroadcastTargetDebug {
@@ -129,6 +135,7 @@ let state: BroadcastDebugState = {
         testAnnouncements: 0,
     },
     targets: {},
+    speech: { blocked: false, noStartCount: 0 },
 };
 
 const listeners = new Set<() => void>();
@@ -204,6 +211,9 @@ export type BroadcastTraceKind =
     | 'subscribe'
     | 'decision'
     | 'speak'
+    | 'speak-call'
+    | 'speak-start'
+    | 'speak-nostart'
     | 'speak-done'
     | 'speak-error'
     | 'no-quote'
@@ -577,6 +587,53 @@ export function debugSpeakingDone(elapsedMs?: number) {
     update((d) => {
         d.queue.speakingText = undefined;
         d.queue.speakingSince = undefined;
+    });
+}
+
+/**
+ * 送出 speak() 之前，把「發聲條件」快照進 trace。
+ *
+ * 為什麼需要：`speak()` 被瀏覽器丟棄時不會有任何回呼，事後完全看不出原因。
+ * 記下當下的 `userActivation.hasBeenActive`、語音數量與 `speechSynthesis` 的
+ * paused／speaking 狀態，才能分辨「規則判定不念」與「瀏覽器不讓它念」。
+ */
+export function debugSpeakCall(text: string, code: string) {
+    const nav =
+        typeof navigator === 'undefined'
+            ? undefined
+            : (navigator as Navigator & {
+                  userActivation?: { hasBeenActive: boolean };
+              });
+    const synth =
+        typeof window === 'undefined' ? undefined : window.speechSynthesis;
+    const facts: string[] = [
+        `已互動=${nav?.userActivation ? (nav.userActivation.hasBeenActive ? '是' : '否') : '未知'}`,
+        `語音數=${synth ? synth.getVoices().length : '未知'}`,
+        `引擎暫停=${synth ? (synth.paused ? '是' : '否') : '未知'}`,
+    ];
+    pushTrace('speak-call', `«${text}» ${facts.join(' · ')}`, code || undefined);
+}
+
+/** 真的開始發聲（onstart）。latency 是「送出 → 開始」的毫秒數。 */
+export function debugSpeakStart(latencyMs: number) {
+    pushTrace('speak-start', `開始發聲（送出後 ${latencyMs}ms）`);
+    update((d) => {
+        d.speech.blocked = false;
+    });
+}
+
+/**
+ * 送出後遲遲沒有開始發聲。常見成因：頁面還沒取得使用者互動
+ * （Chromium 的語音自動播放限制），或語音引擎忙碌／被系統佔用。
+ */
+export function debugSpeakNoStart(waitedMs: number) {
+    pushTrace(
+        'speak-nostart',
+        `送出後 ${waitedMs}ms 仍未開始發聲 —— 瀏覽器可能尚未允許語音（先點一下畫面任一處）`,
+    );
+    update((d) => {
+        d.speech.blocked = true;
+        d.speech.noStartCount += 1;
     });
 }
 

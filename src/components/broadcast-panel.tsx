@@ -263,6 +263,12 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 （「測試語音」不受這個開關影響，所以測試有聲不代表播報有開。）
                             </span>
                         )}
+                        {debug.speech.blocked && (
+                            <span className={styles.warn}>
+                                瀏覽器尚未允許語音 —— 常見原因是頁面還沒有任何互動。
+                                點一下畫面任一處（或下方「測試語音」）之後就會正常播報。
+                            </span>
+                        )}
                         {settings.enabled &&
                             !settings.quoteEnabled &&
                             !settings.dealEnabled &&

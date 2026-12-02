@@ -45,6 +45,7 @@ const m = vi.hoisted(() => ({
             noticeEvents: 0,
             testAnnouncements: 0,
         },
+        speech: { blocked: false, noStartCount: 0 },
         targets: {
             TXFR1: {
                 code: 'TXFR1',
