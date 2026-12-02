@@ -25,6 +25,7 @@ import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin }
 import type { AccountedTrade, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
 import { classifyAccountQueryError } from './trading-limits-error';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, noAccountPermissionText } from './trade-permission';
 
 // Startup timing (#142): each accounting read of the initial refresh is
 // marked with its own duration, so a slow `positions-loaded` shows whether
@@ -95,7 +96,8 @@ export interface TradingQueryStatus {
     failure?: QueryFailure | null;
 }
 export interface QueryFailure {
-    kind: 'temporary' | 'unavailable';
+    /** 'permission'：HTTP 403，金鑰沒有權限（重試不會好） */
+    kind: 'temporary' | 'unavailable' | 'permission';
     /** Raw broker messages, joined for the tooltip. */
     raw: string;
 }
@@ -103,12 +105,17 @@ export interface QueryFailure {
 type FailureKind = QueryFailure['kind'] | null;
 function summarizeFailures(raws: { raw: string; kind: FailureKind }[]): QueryFailure | null {
     if (!raws.length || raws.some(r => !r.kind)) return null;
+    if (raws.some(r => r.kind === 'permission')) {
+        return { kind: 'permission', raw: [...new Set(raws.filter(r => r.kind === 'permission').map(r => r.raw))].join('；') };
+    }
     return { kind: raws.every(r => r.kind === 'unavailable') ? 'unavailable' : 'temporary',
         raw: [...new Set(raws.map(r => r.raw))].join('；') };
 }
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 // 持倉、期貨保證金經券商 TKAP01 損益後台／r6：夜間偶發 503、6044（裸 500）、AS400 未連線
 function classifiedQueryProblem(what: string, raw: string): { kind: FailureKind; text: string | null } {
+    // 403：金鑰沒有權限，模擬／正式都一樣
+    if (isNoTradePermissionError(raw)) return { kind: 'permission', text: noAccountPermissionText(what) };
     // 模擬環境不走券商後台：錯誤照舊，不分類
     if (knownServerInfo()?.simulation === true) return { kind: null, text: null };
     const classified = classifyAccountQueryError(raw);
@@ -117,6 +124,10 @@ function classifiedQueryProblem(what: string, raw: string): { kind: FailureKind;
     const kind = classified === 'unavailable' ? 'unavailable' : 'temporary';
     return { kind, text: kind === 'unavailable' ? `券商${what}服務目前未開放` : `券商${what}暫時查不到資料，稍後再試` };
 }
+// 回報訂閱失敗的狀態文字：403（金鑰沒有交易權限）重試不會好，不叫使用者重試
+const subscribeFailureText = (e: unknown) => isNoTradePermissionError(e)
+    ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
+    : '委託回報訂閱失敗；請使用更新圖示重試';
 const queryScopes: TradingQueryScope[] = ['positions', 'orders', 'account'];
 const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile: false, error: null, reasons: [] });
 export interface TradingState {
@@ -418,7 +429,8 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
                 try { await timed('subscribe', () => subscribeTradeReports()); }
                 catch (e) {
                     subscribed = false;
-                    const message = e instanceof Error ? e.message : String(e);
+                    const message = isNoTradePermissionError(e) ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
+                        : e instanceof Error ? e.message : String(e);
                     for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message]); }
                 }
             }
@@ -466,10 +478,12 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
                         queryAccount(account);
                         // A kept (not rebuilt) view resolves nothing.
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
-                    } catch {
+                    } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
-                        problems.orders.push(['query-failed', `${account.account_type} 委託查詢失敗，保留上次資料`]);
+                        problems.orders.push(['query-failed', isNoTradePermissionError(e)
+                            ? `${account.account_type} ${noAccountPermissionText('委託')}，保留上次資料`
+                            : `${account.account_type} 委託查詢失敗，保留上次資料`]);
                     }
                 });
                 query.assertCurrent();
@@ -486,9 +500,9 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
                             return { account, ...value, updatedAt: Date.now() };
                         } catch (e) {
                             const raw = errorText(e);
-                            // 只有期貨保證金（r6）分類；證券餘額不經這些後台，失敗照舊
-                            const { kind, text } = account.account_type === 'F'
-                                ? classifiedQueryProblem('保證金', raw) : { kind: null as FailureKind, text: null };
+                            // 只有期貨保證金（r6）分類；證券餘額不經這些後台，失敗照舊（403 沒有權限除外）
+                            const { kind, text } = account.account_type === 'F' || isNoTradePermissionError(raw)
+                                ? classifiedQueryProblem(account.account_type === 'S' ? '餘額' : '保證金', raw) : { kind: null as FailureKind, text: null };
                             const error = text
                                 ? `${text}，保留此帳戶上次資料`
                                 : `${account.account_type === 'S' ? '餘額' : '保證金'}查詢失敗，保留此帳戶上次資料`;
@@ -632,7 +646,7 @@ export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
                 // and make sure reports flow again.
                 ordersBaseline = false; baselineLostMark = readMark();
                 try { await subscribeTradeReports(); }
-                catch { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', '委託回報訂閱失敗；請使用更新圖示重試'); }
+                catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e)); }
                 schedulePublish();
             }
             return;
@@ -657,7 +671,7 @@ export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
             // its cache no longer continues this App's authoritative baseline.
             ordersBaseline = false; baselineLostMark = readMark();
             try { await subscribeTradeReports(); }
-            catch { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', '委託回報訂閱失敗；請使用更新圖示重試'); }
+            catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e)); }
         }
         const allHealthy = !notSubscribed && healths.every(h => h?.state === 'Healthy');
         healthyGapStreak = trigger === 'gap' && allHealthy ? healthyGapStreak + 1 : 0;

@@ -1,5 +1,6 @@
 import { RefreshButton } from './refresh-button';
 import { reportOrderError } from '../lib/order-outcome';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { useDisplayBook } from '../hooks/use-display-book';
 // src/components/combo-ticket.tsx — 期貨/選擇權組合單（managed 語意，issue #32）
 //
@@ -639,7 +640,7 @@ export function ComboTicket() {
             await cancelComboOrder(t.order.id);
             notify({ kind: 'ok', title: '🗑 組合刪單已送出', body: t.order.id });
         } catch (e) {
-            notify({
+            notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
                 kind: 'err',
                 title: '組合刪單失敗',
                 body: e instanceof Error ? e.message : String(e),

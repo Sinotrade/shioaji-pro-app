@@ -1460,4 +1460,38 @@ describe('持倉／期貨保證金的券商暫時性失敗（TKAP01 6044、503�
         expect(state.queries.account.failure).toBeNull();
         expect(state.queries.account.error).toContain('餘額查詢失敗');
     });
+
+    // 403：金鑰沒有權限（sw 擋下），模擬／正式都說明原因，不當暫時性也不當一般失敗
+    const forbidden = (message = "403 Token doesn't have permission") => Object.assign(new Error(message), { status: 403 });
+    it('持倉 403：標沒有權限、保留上次資料', async () => {
+        await read('positions');
+        mocks.positions.mockRejectedValueOnce(forbidden());
+        const state = await read('positions');
+        expect(state.positions).toHaveLength(1);
+        expect(state.queries.positions.failure).toEqual({ kind: 'permission', raw: "403 Token doesn't have permission" });
+        expect(state.queries.positions.error).toContain('此金鑰沒有帳務查詢權限，無法查詢持倉');
+        expect(state.queries.positions.error).not.toContain('持倉查詢失敗');
+    });
+    it('證券餘額 403：標沒有權限', async () => {
+        mocks.balance.mockRejectedValueOnce(forbidden('403 Forbidden'));
+        const state = await read('account');
+        expect(state.funds![0]!.errorKind).toBe('permission');
+        expect(state.queries.account.failure).toEqual({ kind: 'permission', raw: '403 Forbidden' });
+        expect(state.queries.account.error).toContain('此金鑰沒有帳務查詢權限，無法查詢餘額');
+    });
+    it('模擬環境的 403 也說明沒有權限', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        mocks.positions.mockRejectedValueOnce(forbidden());
+        const state = await read('positions');
+        expect(state.queries.positions.failure).toMatchObject({ kind: 'permission' });
+        info.forgetServerInfo('http://fixture.invalid');
+    });
+    it('回報訂閱 403：狀態寫沒有交易權限，不叫使用者重試', async () => {
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        const state = await read('positions');
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toContain('此金鑰沒有交易權限，無法訂閱委託回報');
+        expect(state.queries.positions.error).not.toContain('重試');
+    });
 });
