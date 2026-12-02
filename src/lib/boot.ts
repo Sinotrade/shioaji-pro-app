@@ -579,12 +579,17 @@ let tradeSubscriptionModeQueued = false;
 // 金鑰沒有交易權限（403）時只通知一次：之後的斷線重連、健康檢查還會再呼叫訂閱，
 // 不能每次都跳通知。一般重連也會讓 getServerModeVersion 遞增，不能拿它判斷；
 // 改看 sidecar 的 instance_id（每次啟動不同）：重啟伺服器（重新登入）或訂閱成功後才會再通知。
-// 舊 sidecar 沒有 instance_id、或重連中 /info 尚未取得時，都視為同一個伺服器。
+// 舊 sidecar 沒有 instance_id、或重連中 /info 尚未取得時，都視為同一個伺服器；
+// 通知時還不知道 instance 的，之後第一次看到的 instance 就當成它（不再通知），
+// 這樣之後重啟換了 instance 仍認得出來。
 let noTradePermissionNotice: { instance?: string } | null = null;
 function shouldNotifyNoTradePermission(): boolean {
     const instance = knownServerInfo()?.instance_id;
     const last = noTradePermissionNotice;
-    if (last && (!instance || !last.instance || instance === last.instance)) return false;
+    if (last) {
+        if (!instance || instance === last.instance) return false;
+        if (!last.instance) { last.instance = instance; return false; }
+    }
     noTradePermissionNotice = { instance };
     return true;
 }

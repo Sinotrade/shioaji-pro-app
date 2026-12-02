@@ -260,6 +260,19 @@ describe('subscribeTradeReports', () => {
         expect(mocks.notify).toHaveBeenCalledTimes(2);
     });
 
+    it('ties a denial seen before /info to the first known instance, so a later restart still notifies', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow(); // /info 未知
+        mocks.simulation = false;
+        mocks.instance = 'instance-A';
+        await expect(subscribeTradeReports()).rejects.toThrow(); // 同一個 sidecar
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        mocks.instance = 'instance-B';
+        await expect(subscribeTradeReports()).rejects.toThrow(); // 重啟
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
     it('notifies again after a successful subscribe', async () => {
         mocks.health.mockResolvedValue(health('NotSubscribed'));
         mocks.subscribe.mockRejectedValueOnce(forbidden());
