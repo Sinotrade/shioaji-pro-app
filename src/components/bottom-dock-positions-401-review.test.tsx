@@ -88,3 +88,18 @@ it('batch flatten rechecks by book when a snapshot replaces the later row with a
     await vi.dynamicImportSettled();
     expect(mocks.place).toHaveBeenCalledTimes(1);
 });
+
+it('the close guard also runs at dispatch, after the order confirmation dialog', async () => {
+    let beforeSend: (() => void) | undefined;
+    mocks.place.mockImplementationOnce(async (..._args: unknown[]) => {
+        beforeSend = (_args[4] as { beforeSend?: () => void }).beforeSend;
+        return { status: { status: 'Submitted' } };
+    });
+    await mount(position);
+    await click('平');
+    expect(beforeSend).toBeTypeOf('function');
+    expect(() => beforeSend!()).not.toThrow();
+    // a snapshot without the optional cond is the same book; it became 待對帳 while the dialog was open
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), positions: [{ ...position, id: 9, reconcileReason: '成交待對帳' }] })); });
+    expect(() => beforeSend!()).toThrow('待對帳');
+});

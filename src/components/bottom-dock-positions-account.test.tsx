@@ -64,7 +64,7 @@ async function click(label: string) {
 it('closes the row owner with Cover even when another account is selected', async () => {
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
     await mount(position); await click('平');
-    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 3, { account: owner, ocType: 'Cover' }]);
+    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 3, { account: owner, ocType: 'Cover', beforeSend: expect.any(Function) }]);
 });
 it('labels and blocks flattening only a position that needs reconciliation', async () => {
     await mount({ ...position, reconcileReason: '成交無法安全投影' });
@@ -88,7 +88,7 @@ it.each([true, false, undefined])('allows unsigned position exits only when simu
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
     await mount({ ...position, account: unsigned }); await click('平');
     if (simulation === true) {
-        expect(mocks.place.mock.calls[0]![4]).toEqual({ account: unsigned, ocType: 'Cover' });
+        expect(mocks.place.mock.calls[0]![4]).toEqual({ account: unsigned, ocType: 'Cover', beforeSend: expect.any(Function) });
         expect(unsigned.signed).toBe(false);
     } else expect(mocks.place).not.toHaveBeenCalled();
 });
@@ -102,21 +102,21 @@ it.each(['Submitted', 'PartFilled', 'timeout'])('submits exactly one owner-scope
     else mocks.place.mockResolvedValueOnce({ status: { status, deal_quantity: 1 } });
     await mount(position); await click('反');
     expect(mocks.place).toHaveBeenCalledTimes(1);
-    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 6, { account: owner, ocType: 'Auto' }]);
+    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 6, { account: owner, ocType: 'Auto', beforeSend: expect.any(Function) }]);
     if (status === 'timeout') expect(operationNotice(mocks.notify, '反手未完整確認').title).toBe('反手未完整確認');
 });
 it('does not send a second reverse order even when the HTTP response is Filled', async () => {
     mocks.place.mockResolvedValueOnce({ status: { status: 'Filled', deal_quantity: 6 } });
     await mount(position); await click('反');
     expect(mocks.place.mock.calls.map(call => call.slice(1))).toEqual([
-        ['Sell', null, 6, { account: owner, ocType: 'Auto' }],
+        ['Sell', null, 6, { account: owner, ocType: 'Auto', beforeSend: expect.any(Function) }],
     ]);
 });
 it('keeps stock shares and explicit owner in the split-exit helper', async () => {
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '2330', account: stock, quantity: 1500, yd_quantity: 1500, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock, { beforeSend: expect.any(Function) }]);
     await click('反');
     expect(mocks.stock).toHaveBeenCalledTimes(1);
     expect(mocks.place).not.toHaveBeenCalled();
@@ -125,6 +125,6 @@ it('closes a warrant position through the stock exit, not as a market mismatch',
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '030392', account: stock, quantity: 2000, yd_quantity: 2000, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock, { beforeSend: expect.any(Function) }]);
     expect(mocks.notify.mock.calls.flat().join()).not.toContain('不符');
 });

@@ -264,8 +264,9 @@ export function PositionsPane({
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
     // 比對同一本帳（帳戶＋商品＋信用條件），不用列 id：快照換掉推估列時 id 會變
+    // 股票列沒帶 cond 時就是現股（同 trading-state 的 bookCondition）
     const bookOf = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id,
-        p.account?.account_id, p.code, 'cond' in p ? p.cond : undefined]);
+        p.account?.account_id, p.code, isStockPosition(p) ? ('cond' in p ? p.cond ?? 'Cash' : 'Cash') : '']);
     const blockIfReconciling = (p: AccountedPosition) => {
         const book = bookOf(p);
         if (p.reconcileReason || rowsRef.current.some((r) => r.reconcileReason && bookOf(r) === book)) {
@@ -292,10 +293,11 @@ export function PositionsPane({
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         if (isStockPosition(p)) {
-            await placeStockExitByShares(contract, exit, p.quantity, account);
+            // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
+            await placeStockExitByShares(contract, exit, p.quantity, account, { beforeSend: () => blockIfReconciling(p) });
         } else {
             await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover' });
+                { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: () => blockIfReconciling(p) });
         }
         return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
     };
