@@ -59,7 +59,11 @@ export interface BroadcastLogEntry {
 
 const LOG_LIMIT = 50;
 
+// 播報狀態、診斷與佇列去重一律以「面板填的代號」當 key（例如 TXFR1），
+// 不用解析後的合約代碼（TXFK6）—— 兩者混用時，訂閱健康檢查看不到 tick，
+// 會誤報「已訂閱但沒有即時報價」，診斷頁也會多出一個未解析的商品。
 const states = new Map<string, SymbolBroadcastState>();
+const contractNames = new Map<string, string>();
 // 每筆訂閱記住它的合約代碼：移除時要連帶清掉同一個 key 的播報狀態
 // 與行情 store 的 listener（少解除 listener 會造成「移除商品後仍持續播報」）
 const subscriptions = new Map<
@@ -94,7 +98,9 @@ function getQueue(): BroadcastQueue {
                 pushLog({
                     code: symbolCode,
                     name: symbolCode
-                        ? getCachedContract(symbolCode)?.name || symbolCode
+                        ? contractNames.get(symbolCode) ||
+                          getCachedContract(symbolCode)?.name ||
+                          symbolCode
                         : '測試',
                     text,
                     at: Date.now(),
@@ -202,6 +208,7 @@ function sync() {
         // 這檔商品的播報狀態也一併清掉，下次加入時重新從第一筆開始
         states.delete(code);
         states.delete(entry.contractCode);
+        contractNames.delete(code);
     }
 
     for (const code of desired) {
@@ -237,6 +244,7 @@ async function attach(code: string) {
             contractTargetCode: contract.target_code ?? null,
         });
         if (!desiredCodes().has(code)) return;
+        contractNames.set(code, contract.name || code);
 
         const type: QuoteTypeName = contract.security_type === 'IND' ? 'Quote' : 'Tick';
         const release = retainQuote(contract, type);
@@ -308,7 +316,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
     const high = Number(tick?.high ?? index?.high ?? price);
     const low = Number(tick?.low ?? index?.low ?? price);
 
-    const code = contract.code;
+    const code = panelCode;
     debugTick(code, price, high, low);
     debugQuoteArrived(code);
 

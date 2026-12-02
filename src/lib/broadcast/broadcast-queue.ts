@@ -71,7 +71,7 @@ export class BroadcastQueue {
 
         if (options.interrupt) {
             // 急件：清空佇列 + 打斷正在念的話
-            this.queue.length = 0;
+            this.discardPending();
             this.engine.cancelAll();
             this.queue.push({
                 text,
@@ -102,9 +102,28 @@ export class BroadcastQueue {
         void this.pump();
     }
 
-    /** 清空排隊（不影響「上次念了什麼」的去重記憶；清空後同一句話仍不重複播報） */
+    /** 清空排隊。已念過的句子保留去重記憶；被清掉、沒念出來的句子不保留 */
     clear() {
+        this.discardPending();
+    }
+
+    /**
+     * 丟掉排隊中的句子。這些句子沒念出來，所以要一併放掉它們的去重記憶 ——
+     * 否則同一句話（例如一直維持的「漲停」）之後會被當成「念過了」而永遠不念。
+     */
+    private discardPending() {
+        for (const message of this.queue) this.forget(message);
         this.queue.length = 0;
+    }
+
+    /** 這句沒有真的念出來：若它還是該商品「上一句」的去重記憶，就放掉 */
+    private forget(message: QueuedMessage) {
+        if (
+            message.symbolCode &&
+            this.lastTextBySymbol.get(message.symbolCode) === message.text
+        ) {
+            this.lastTextBySymbol.delete(message.symbolCode);
+        }
     }
 
     private async pump() {
@@ -124,13 +143,7 @@ export class BroadcastQueue {
                     // 少了這段，「第二句」被過時丟棄後，之後再排同一句會被
                     // 誤判成「跟上一句一樣」而永久靜音（實測重現：
                     // SPOKEN = ['第一句']，重新排「第二句」仍不發聲）。
-                    if (
-                        message.symbolCode &&
-                        this.lastTextBySymbol.get(message.symbolCode) ===
-                            message.text
-                    ) {
-                        this.lastTextBySymbol.delete(message.symbolCode);
-                    }
+                    this.forget(message);
                     debugDroppedStale(message.symbolCode);
                     continue;
                 }
@@ -154,6 +167,9 @@ export class BroadcastQueue {
                 } catch (err) {
                     // 單次發音失敗不影響後續的句子 —— 但**不可以靜默吞掉**：
                     // 記進 trace，否則使用者只會覺得「怎麼沒聲音」。
+                    // 沒有真的發聲（not-allowed／no-start／引擎錯誤）→ 放掉去重記憶，
+                    // 使用者解鎖語音後，同一句話（例如持續的漲停）還能再念。
+                    this.forget(message);
                     debugSpeakFailed(
                         err instanceof Error ? err.message : String(err),
                         this.now() - startedAt,

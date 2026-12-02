@@ -222,6 +222,32 @@ describe('broadcast-hub 的訂閱生命週期', () => {
     });
 });
 
+describe('broadcast-hub 的診斷 key', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        mocks.listeners.clear();
+        mocks.quotes.clear();
+        mocks.contracts.clear();
+        mocks.contracts.set('TXFR1', contract);
+    });
+
+    it('代號與合約代碼不同時（TXFR1 → TXFK6），tick 記在面板代號上，不誤報沒有報價', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        const debug = await import('./broadcast-debug');
+        settings.setBroadcastSettings({ enabled: true, quoteEnabled: true, cooldownSec: 0 });
+        hub.setBroadcastQuoteCodes(['TXFR1']);
+        await flush();
+        setTick('TXFK6', 100);
+        fireTick('TXFK6');
+        // 診斷快照每 250ms 才換一次參考值
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const targets = debug.getBroadcastDebug().targets;
+        expect(targets.TXFR1?.tickCount).toBe(1);
+        expect(targets.TXFK6).toBeUndefined();
+    });
+});
+
 describe('broadcast-hub 的事件來源與總開關', () => {
     beforeEach(() => {
         vi.resetModules();

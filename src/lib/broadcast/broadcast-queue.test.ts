@@ -213,3 +213,38 @@ it('does not report a message that was dropped by an interrupt', async () => {
     expect(onSpeak).not.toHaveBeenCalledWith('排隊句', '2317');
     expect(onSpeak).toHaveBeenCalledWith('急件', '2330');
 });
+
+it('發聲失敗（例如 not-allowed）的句子不留去重記憶，解鎖後同一句還能再念', async () => {
+    let fail = true;
+    const spoken: string[] = [];
+    const { engine } = makeEngine();
+    engine.speak = async (text: string) => {
+        if (fail) throw new Error('not-allowed');
+        spoken.push(text);
+    };
+    const queue = new BroadcastQueue(engine);
+    queue.enqueue('台積電 1100 漲停', { symbolCode: '2330' });
+    await flush();
+    expect(spoken).toEqual([]);
+
+    fail = false;
+    queue.enqueue('台積電 1100 漲停', { symbolCode: '2330' });
+    await flush();
+    expect(spoken).toEqual(['台積電 1100 漲停']);
+});
+
+it('被急件或 clear() 丟掉、沒念出來的句子不留去重記憶', async () => {
+    const { engine, spoken, finish } = makeEngine();
+    const queue = new BroadcastQueue(engine);
+    queue.enqueue('台積電 1900.0', { symbolCode: '2330' }); // 正在念
+    queue.enqueue('聯電 50.0', { symbolCode: '2303' }); // 排隊中
+    queue.enqueue('急件', { interrupt: true }); // 丟掉排隊中的聯電
+    await flush();
+    expect(spoken).toEqual(['台積電 1900.0', '急件']);
+    finish();
+    await flush();
+
+    queue.enqueue('聯電 50.0', { symbolCode: '2303' });
+    await flush();
+    expect(spoken).toEqual(['台積電 1900.0', '急件', '聯電 50.0']);
+});
