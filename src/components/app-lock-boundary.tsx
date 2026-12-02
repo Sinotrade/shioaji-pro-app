@@ -63,7 +63,9 @@ function LockSurface({ lock }: { lock: AppLockState }) {
         // 第 10 次輸錯時密碼欄已經拿掉：焦點改落在遮蔽層本身
         finally { setBusy(false); setPassword(''); (input.current ?? root.current)?.focus(); }
     }
-    const reminder = problem || (lock.failures >= 5 ? failureText(lock.failures) : '');
+    // 輸錯的提醒跟著共用的次數：別的視窗之後又輸錯時，剩餘次數也要更新
+    const reminder = (problem && problem.startsWith(failureText(0)) ? failureText(lock.failures) : problem)
+        || (lock.failures >= 5 ? failureText(lock.failures) : '');
     const hint = showHint ? lock.hint.trim() : '';
     const described = [hint && `${id}-hint`, reminder && `${id}-problem`].filter(Boolean).join(' ');
 

@@ -488,6 +488,11 @@ export async function placeStockExitByShares(
     const after = await wholeExitBlocked();
     if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
     const out: Trade[] = [];
+    // 第一腳送出前一刻再查鎖（等連線初始化的空檔可能被鎖）；第一腳送出後第二腳照送，免得只平一半
+    const lockedBeforeSend = () => {
+        if (out.length === 0 && isAppAccessBlocked()) throw new Error(APP_LOCKED_MESSAGE);
+        opts?.beforeSend?.();
+    };
     // 每一腳各自標記：兩筆委託、兩組回報，語意要跟著各自的單。
     // 標記在該腳確認、風控都過了、真正送出前才登記（見 voiceIntentSend）。
     const voiceLeg = () =>
@@ -495,7 +500,7 @@ export async function placeStockExitByShares(
             opts?.voiceLabel
                 ? { code: contract.code, label: opts.voiceLabel, account: capturedAccount }
                 : null,
-            opts?.beforeSend,
+            lockedBeforeSend,
         );
     if (lots > 0) {
         const voice = voiceLeg();

@@ -107,8 +107,11 @@ export function initializeAppLock() {
     window.addEventListener('storage', (e) => {
         if (e.key !== KEY && e.key !== null) return;
         const next = load();
-        // 主視窗第 10 次登出後清掉鎖：這個視窗不拆遮蔽，直接重新載入，丟掉登出前的畫面
-        if (!next && (getAppLock()?.failures ?? 0) >= LOGOUT_AFTER) { window.location.reload(); return; }
+        // 主視窗第 10 次登出後清掉鎖：這個視窗不拆遮蔽，直接重新載入，丟掉登出前的畫面。
+        // 鎖著時存檔消失也一樣：被系統暫停的視窗醒來時排隊的事件讀到的已是登出後的存檔，
+        // 記憶體裡的次數可能還沒到 10（停用應用程式鎖要先解鎖，不會走到這裡）
+        const current = getAppLock();
+        if (!next && (current?.locked || (current?.failures ?? 0) >= LOGOUT_AFTER)) { window.location.reload(); return; }
         syncState(next);
         void logoutIfTooManyFailures();
     });
