@@ -1130,7 +1130,9 @@ function applyDeal(report: OrderEventReport) {
                 return book;
             };
             let book = replay(1);
-            if (book) {
+            // Price order only matters inside one exchange second: without a
+            // tied timestamp both replays are identical, so skip the second.
+            if (book && new Set(fills.map(f => f.ts)).size < fills.length) {
                 const other = replay(-1);
                 if (!other || book.length !== other.length || book.some((p, i) => {
                     const q = other[i]!;
