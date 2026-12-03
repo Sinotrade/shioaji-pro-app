@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     chartHasFocus,
     inOrderLabelArea,
+    isTypingTarget,
     orderLineMayTakePointer,
     orderLockKeyOf,
     toolShortcutOf,
@@ -2429,5 +2430,17 @@ describe('畫圖中的十字線模式跟著畫圖走（#313）', () => {
         await act(async () => root.update(createElement(Probe, { ...props, tradeArmed: true })));
         expect(api.tool).toBeNull();
         expect(chart.opts.crosshair.mode).toBe(3);
+    });
+});
+
+describe('isTypingTarget', () => {
+    const el = (tagName: string, role?: string) =>
+        ({ tagName, isContentEditable: false, getAttribute: (n: string) => (n === 'role' ? role ?? null : null) }) as unknown as EventTarget;
+    it('輸入框與共用 Slider 的 thumb 都算控制項：Delete／Esc 不作用到畫圖物件', () => {
+        expect(isTypingTarget(el('INPUT'))).toBe(true);
+        expect(isTypingTarget(el('SPAN', 'slider'))).toBe(true);
+        expect(isTypingTarget(el('BUTTON'))).toBe(false);
+        expect(isTypingTarget(el('DIV'))).toBe(false);
+        expect(isTypingTarget(null)).toBe(false);
     });
 });

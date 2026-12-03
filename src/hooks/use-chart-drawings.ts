@@ -145,7 +145,9 @@ export function isTypingTarget(t: EventTarget | null): boolean {
         (el.tagName === 'INPUT' ||
             el.tagName === 'TEXTAREA' ||
             el.tagName === 'SELECT' ||
-            !!el.isContentEditable)
+            !!el.isContentEditable ||
+            // 共用 Slider 的 thumb（role='slider' 的 span）與原生 range 一樣算控制項
+            el.getAttribute?.('role') === 'slider')
     );
 }
 

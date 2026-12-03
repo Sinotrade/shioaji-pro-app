@@ -17,7 +17,10 @@ function isTyping(): boolean {
         (el.tagName === 'INPUT' ||
             el.tagName === 'TEXTAREA' ||
             el.tagName === 'SELECT' ||
-            (el as HTMLElement).isContentEditable === true)
+            (el as HTMLElement).isContentEditable === true ||
+            // 共用 Slider（Radix）的 thumb 是 role='slider' 的 span，不是 INPUT；
+            // 與原生 range 一樣，焦點在滑桿上時 Esc、B/S 不當交易快捷鍵
+            el.getAttribute?.('role') === 'slider')
     );
 }
 
