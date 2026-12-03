@@ -8,7 +8,8 @@ const tpe = (d: number, h: number, mi = 0) => Date.UTC(2026, 10, d, h - 8, mi); 
 let store: Record<string, string>;
 beforeEach(() => {
     store = {};
-    vi.stubGlobal('localStorage', { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; } });
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; },
+        removeItem: (k: string) => { delete store[k]; }, key: (i: number) => Object.keys(store)[i] ?? null, get length() { return Object.keys(store).length; } });
     resetStockOrderConditionsForTest();
 });
 afterEach(() => { vi.unstubAllGlobals(); resetStockOrderConditionsForTest(); });
@@ -89,22 +90,25 @@ it('ignores corrupt storage', () => {
 });
 
 // QA 12/03 review: a popout window's pending place_order must hold the main
-// window's unknown cash sell too
+// window's unknown cash sell too; concurrent windows never drop each other's marker
 it('a pending stock request is seen by every window of the App until it settles or expires', async () => {
     const { beginStockOrderRequest, stockOrderRequestPending, REQUEST_TTL_MS } = await import('./stock-order-conditions');
     const other = { ...acct, account_id: 'A2' };
     const now = tpe(10, 10);
     // another window wrote this entry; this window has none of its own
-    store['sj-pro-stock-order-requests'] = JSON.stringify({ popout: { account: 'BR:A1:', at: now } });
+    store['sj-pro-stock-order-request:popout'] = JSON.stringify({ account: 'BR:A1:', at: now });
     expect(stockOrderRequestPending(acct, now)).toBe(true);
     expect(stockOrderRequestPending(other, now)).toBe(false);
-    // a closed / crashed window's entry expires
+    // a closed / crashed window's entry expires (and is removed)
     expect(stockOrderRequestPending(acct, now + REQUEST_TTL_MS)).toBe(false);
-    store = {};
+    expect(store['sj-pro-stock-order-request:popout']).toBeUndefined();
     const done = beginStockOrderRequest(other, now);
-    expect(JSON.parse(store['sj-pro-stock-order-requests']!)).toEqual({ [Object.keys(JSON.parse(store['sj-pro-stock-order-requests']!))[0]!]: { account: 'BR:A2:', at: now } });
-    expect(stockOrderRequestPending(other, now)).toBe(true);
+    // a second window registers concurrently: its own key, nothing overwritten
+    store['sj-pro-stock-order-request:popout2'] = JSON.stringify({ account: 'BR:A2:', at: now });
+    expect(Object.keys(store).filter(k => k.startsWith('sj-pro-stock-order-request:'))).toHaveLength(2);
     done(); done();
+    expect(stockOrderRequestPending(other, now)).toBe(true); // popout2 still waits
+    delete store['sj-pro-stock-order-request:popout2'];
     expect(stockOrderRequestPending(other, now)).toBe(false);
-    expect(JSON.parse(store['sj-pro-stock-order-requests']!)).toEqual({});
+    expect(Object.keys(store).filter(k => k.startsWith('sj-pro-stock-order-request:'))).toEqual([]);
 });

@@ -126,28 +126,30 @@ export function resetStockOrderConditionsForTest() {
 // through localStorage (a popout's request is answered there, and the flags
 // reach the main window afterwards); an entry left by a closed or crashed
 // window expires after REQUEST_TTL_MS.
-const REQUESTS_KEY = 'sj-pro-stock-order-requests';
+// One storage key per request: windows never read-modify-write a shared map,
+// so concurrent requests cannot drop each other's marker.
+const REQUEST_PREFIX = 'sj-pro-stock-order-request:';
 export const REQUEST_TTL_MS = 60_000;
 interface RequestEntry { account: string; at: number }
 const ownRequests = new Map<string, RequestEntry>();
 let requestSeq = 0;
 
-function readRequests(nowMs: number): Record<string, RequestEntry> {
-    const out: Record<string, RequestEntry> = {};
+/** Live entries other windows (and this one) stored; expired ones are removed. */
+function storedRequests(nowMs: number): RequestEntry[] {
+    const out: RequestEntry[] = [];
     try {
-        const raw = JSON.parse(globalThis.localStorage?.getItem(REQUESTS_KEY) ?? 'null') as Record<string, unknown> | null;
-        if (raw && typeof raw === 'object') for (const [id, v] of Object.entries(raw)) {
-            const e = v as Partial<RequestEntry> | null;
-            if (e && typeof e.account === 'string' && typeof e.at === 'number' && nowMs - e.at < REQUEST_TTL_MS) out[id] = { account: e.account, at: e.at };
+        const ls = globalThis.localStorage;
+        if (!ls) return out;
+        const keys: string[] = [];
+        for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (k?.startsWith(REQUEST_PREFIX)) keys.push(k); }
+        for (const k of keys) {
+            let e: Partial<RequestEntry> | null = null;
+            try { e = JSON.parse(ls.getItem(k) ?? 'null') as Partial<RequestEntry> | null; } catch { /* malformed: dropped below */ }
+            if (e && typeof e.account === 'string' && typeof e.at === 'number' && nowMs - e.at < REQUEST_TTL_MS) out.push({ account: e.account, at: e.at });
+            else ls.removeItem(k);
         }
     } catch { /* unreadable / unavailable: this window still knows its own */ }
     return out;
-}
-
-function writeRequests(update: (all: Record<string, RequestEntry>) => void, nowMs: number) {
-    const all = readRequests(nowMs);
-    update(all);
-    try { globalThis.localStorage?.setItem(REQUESTS_KEY, JSON.stringify(all)); } catch { /* storage full or unavailable */ }
 }
 
 /** A stock place_order request is about to be sent; call the returned
@@ -156,13 +158,13 @@ export function beginStockOrderRequest(account: AccountRef, nowMs = Date.now()):
     const id = `${nowMs}:${++requestSeq}:${Math.random().toString(36).slice(2)}`;
     const entry = { account: keyOf(account, ''), at: nowMs };
     ownRequests.set(id, entry);
-    writeRequests(all => { all[id] = entry; }, nowMs);
+    try { globalThis.localStorage?.setItem(REQUEST_PREFIX + id, JSON.stringify(entry)); } catch { /* storage full or unavailable */ }
     let ended = false;
     return () => {
         if (ended) return;
         ended = true;
         ownRequests.delete(id);
-        writeRequests(all => { delete all[id]; }, Date.now());
+        try { globalThis.localStorage?.removeItem(REQUEST_PREFIX + id); } catch { /* unavailable: the entry expires */ }
     };
 }
 
@@ -170,5 +172,5 @@ export function beginStockOrderRequest(account: AccountRef, nowMs = Date.now()):
 export function stockOrderRequestPending(account: AccountRef, nowMs = Date.now()): boolean {
     const key = keyOf(account, '');
     for (const e of ownRequests.values()) if (e.account === key) return true;
-    return Object.values(readRequests(nowMs)).some(e => e.account === key);
+    return storedRequests(nowMs).some(e => e.account === key);
 }
