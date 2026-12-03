@@ -1486,7 +1486,8 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
 }
 
 /** #403 A plain stock exit (a flash 回補 buy or a sell of shares held, a
- * chart stop / take — no bracket, not an entry) that, when it fires, is
+ * chart stop / take, a 條件單 panel 觸價單／二擇一 leg／指定時間送單 that
+ * closes what is held — no bracket, not an entry, not 收盤前平倉) that, when it fires, is
  * KNOWN not to reduce anything any more: what it reduces now (a sell: the
  * confirmed cash shares held; a buy: today's 當沖先賣 still to cover, from the
  * order reports) less the unresolved exits of the same side admitted before it is short of
@@ -1494,7 +1495,7 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
  * position). Unknown (no confirmed positions / orders): kept as created. */
 export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'time' | 'account' | 'orderCode' | 'orderLot' | 'action'>,
     rec: Pick<ExitRecord, 'id' | 'quantity' | 'reserveKey'>, nowMs = Date.now()): boolean {
-    if (t.role === 'entry' || t.bracketId || t.time || t.account?.account_type !== 'S' || !t.orderCode) return false;
+    if (t.role === 'entry' || t.bracketId || t.time?.kind === 'flatten' || t.account?.account_type !== 'S' || !t.orderCode) return false;
     const odd = isOddLot(t.orderLot);
     const own = rec.quantity * (odd ? 1 : SHARES_PER_LOT);
     // Exits of the same side share the room in admission order: only the

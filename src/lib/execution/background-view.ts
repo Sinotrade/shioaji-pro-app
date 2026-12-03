@@ -126,12 +126,16 @@ function programForTimeTrigger(t: TriggerOrder, contract: ContractBase): OrderPr
 }
 
 /** #226 二擇一: both legs (same group, environment, account and contract,
- * a known mode) run in the background, or neither. */
+ * a known mode) run in the background, or neither. #403 the legs must also
+ * share their role: the program has one `opens`, so a 二擇一 mixing an
+ * entry leg with an exit leg (a 條件單 panel breakout buy and a sell of
+ * shares held) stays in the window, where each leg keeps its own. */
 export function backgroundGroupEligible(legs: readonly NewTrigger[], contract: ContractBase | undefined): boolean {
     const [first] = legs;
     if (!first?.group || legs.length < 2) return false;
     const mode = first.ocoMode ?? 'trigger';
     if (mode !== 'trigger' && mode !== 'fill') return false;
+    if (legs.some(l => (l.role === 'entry') !== (first.role === 'entry'))) return false;
     return legs.every(l => l.group === first.group && (l.ocoMode ?? 'trigger') === mode && l.env === first.env
         && l.orderCode === first.orderCode && l.account?.account_id === first.account?.account_id
         && l.account?.broker_id === first.account?.broker_id && backgroundEligible(l, contract, true));
