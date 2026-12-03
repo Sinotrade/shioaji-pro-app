@@ -35,6 +35,12 @@ interface Palette {
     // 日內區間軌的引線（影線）：漲跌色往 wickBase 混到 wickShare，霧面淡色但對背景仍過 3:1
     wickBase: string;
     wickShare: string;
+    // focus ring：鍵盤焦點的外框色（強調色半透明），所有控制項共用
+    ring: string;
+    // 浮層陰影：深色底陰影要更重才看得出層次；淺色底收斂
+    shadowSm: string;
+    shadowMd: string;
+    shadowLg: string;
 }
 
 // 深色＝原本的純黑（使用者 2026-09-29 決定只留純黑與淺色）
@@ -64,6 +70,10 @@ const dark: Palette = {
     // 往灰色混：紅 #b85e6e 4.53:1、綠 #4a9d90 6.07:1（對 panel）
     wickBase: '#7e8798',
     wickShare: '50%',
+    ring: 'rgba(61, 139, 255, 0.5)',
+    shadowSm: '0 1px 2px rgba(0, 0, 0, 0.4)',
+    shadowMd: '0 6px 20px rgba(0, 0, 0, 0.35)',
+    shadowLg: '0 18px 48px rgba(0, 0, 0, 0.45)',
 };
 
 const light: Palette = {
@@ -92,6 +102,10 @@ const light: Palette = {
     // 淺色的灰比實體深，往灰混會比實體還搶眼，改往白混：紅 #de4d61 3.93:1、綠 #3ba185 3.17:1
     wickBase: '#ffffff',
     wickShare: '80%',
+    ring: 'rgba(41, 98, 255, 0.45)',
+    shadowSm: '0 1px 2px rgba(16, 24, 40, 0.06)',
+    shadowMd: '0 6px 20px rgba(16, 24, 40, 0.12)',
+    shadowLg: '0 18px 48px rgba(16, 24, 40, 0.18)',
 };
 
 // tw: red = up (台股慣例); intl: green = up
@@ -135,6 +149,8 @@ function makeTokens(p: Palette, convention: 'tw' | 'intl') {
             dangerDim: p.dangerDim,
             // 白字實心底專用（按鈕、徽章）；文字、邊框、點、淡底仍用 danger
             dangerSolid: p.dangerSolid,
+            // 鍵盤焦點外框（:focus-visible），見 docs/DESIGN_SYSTEM.md
+            ring: p.ring,
         },
         space: {
             xs: '0.25rem',
@@ -147,6 +163,38 @@ function makeTokens(p: Palette, convention: 'tw' | 'intl') {
             sm: '0.25rem',
             md: '0.375rem',
             lg: '0.5rem',
+        },
+        // 字級五階：由現有最常用的幾種收斂（交易終端密度，比 shadcn 預設小）
+        fontSize: {
+            xs: '0.6rem', // 角標、徽章、圖例
+            sm: '0.66rem', // 表格、清單、次要說明（最常用）
+            md: '0.72rem', // 控制項文字、一般內文
+            lg: '0.8rem', // 面板標題、對話框內文
+            xl: '1rem', // 對話框標題、強調數字
+        },
+        // 控制項高度：按鈕、輸入框、下拉選單、滑桿的點擊區
+        controlHeight: {
+            sm: '20px',
+            md: '24px',
+        },
+        shadow: {
+            sm: p.shadowSm, // 浮起的按鈕、thumb
+            md: p.shadowMd, // 下拉、popover、tooltip
+            lg: p.shadowLg, // 對話框
+        },
+        // 疊層順序：新元件用這組，舊程式的寫死值遷移時改用
+        zIndex: {
+            raised: '1',
+            sticky: '10',
+            dropdown: '1000',
+            overlay: '2000',
+            modal: '2100',
+            toast: '2200',
+        },
+        motion: {
+            fast: '120ms', // hover、focus、按下
+            normal: '200ms', // 展開、淡入
+            easing: 'cubic-bezier(0.2, 0, 0, 1)',
         },
         font: {
             display:

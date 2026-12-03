@@ -19,6 +19,7 @@ import { dateStrOffset, wallClockToUtc } from '../lib/utils/kbars';
 import * as dock from './bottom-dock.css';
 import * as styles from './replay-panel.css';
 import { AsyncStatus } from './async-status';
+import { Slider } from './ui/slider';
 import {
     appendReplayTrade,
     closeReplayPosition,
@@ -387,14 +388,13 @@ export function ReplayPanelView(p: ReplayPanelViewProps) {
                         {sp.label}
                     </button>
                 ))}
-                <input
-                    type='range'
+                <Slider
                     className={styles.seek}
                     min={0}
                     max={p.tickCount}
                     value={p.cursor}
                     disabled={!p.loaded}
-                    onChange={(e) => p.onSeek(Number(e.target.value))}
+                    onValueChange={p.onSeek}
                     aria-label='回放進度'
                 />
                 <span className={styles.status}>

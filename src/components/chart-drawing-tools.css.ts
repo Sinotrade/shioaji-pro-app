@@ -404,33 +404,10 @@ export const chip = styleVariants({
     ],
 });
 
+// 滑桿本體是 components/ui/slider；這裡只管在列內的寬度
 export const slider = style({
-    WebkitAppearance: 'none',
-    appearance: 'none',
     width: '110px',
-    height: '4px',
-    borderRadius: '2px',
-    background: `linear-gradient(to right, ${vars.color.accent} var(--sj-fill, 50%), ${vars.color.border} var(--sj-fill, 50%))`,
-    outline: 'none',
-    cursor: 'pointer',
-    selectors: {
-        '&::-webkit-slider-thumb': {
-            WebkitAppearance: 'none',
-            appearance: 'none',
-            width: '10px',
-            height: '10px',
-            borderRadius: '50%',
-            background: vars.color.accent,
-            border: 'none',
-        },
-        '&::-moz-range-thumb': {
-            width: '10px',
-            height: '10px',
-            borderRadius: '50%',
-            background: vars.color.accent,
-            border: 'none',
-        },
-    },
+    flexShrink: 0,
 });
 
 export const input = style({
