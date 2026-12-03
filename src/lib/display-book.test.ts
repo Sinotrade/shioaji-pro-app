@@ -22,6 +22,24 @@ describe('display-only L1 fallback', () => {
         expect(displayBook('TXFI6', s, undefined, undefined, true)).toMatchObject({ bids: [{ price: -1, vol: 2 }], asks: [{ price: 0, vol: 3 }] });
         expect(displayBook('TXFI6', snap({ buy_volume: 0, sell_price: NaN }), undefined, undefined, true)).toMatchObject({ bids: [], asks: [] });
     });
+    it('price-0 levels are market orders (市價委託): reported as bidMarket/askMarket, priced levels unchanged', () => {
+        // 實際收到的五檔：2316 漲停（2026-12-03 11:30，sidecar SSE）
+        const up = stream({ code: '2316', bid_price: ['0', '134.5', '134', '133.5', '133'], bid_volume: [1172, 1369, 4, 4, 9],
+            ask_price: ['0', '0', '0', '0', '0'], ask_volume: [0, 0, 0, 0, 0] });
+        const d = displayBook('2316', undefined, up)!;
+        expect(d.bids).toEqual([{ price: 134.5, vol: 1369 }, { price: 134, vol: 4 }, { price: 133.5, vol: 4 }, { price: 133, vol: 9 }]);
+        expect(d.bidMarket).toBe(1172);
+        expect(d.asks).toEqual([]);
+        expect(d.askMarket).toBeUndefined();
+        const down = stream({ code: '2316', bid_price: [], bid_volume: [], ask_price: ['0', '110.5'], ask_volume: [500, 30] });
+        expect(displayBook('2316', undefined, down)).toMatchObject({ askMarket: 500, asks: [{ price: 110.5, vol: 30 }] });
+        // 價差單的 0 元是真價格：不當市價
+        expect(displayBook('2316', undefined, up, undefined, true)!.bidMarket).toBeUndefined();
+        // 整排 0、量 0：沒有市價
+        expect(displayBook('TXFI6', undefined, stream({ bid_price: ['0', '0'], bid_volume: [0, 0] }))!.bidMarket).toBeUndefined();
+        // 快照沒有市價
+        expect(displayBook('TXFI6', snap({ buy_price: 0, buy_volume: 9 }))!.bidMarket).toBeUndefined();
+    });
     it('normalizes Taiwan wall time and nanosecond fractions; unknown stream time cannot replace dated snapshot', () => {
         expect(marketTime('2026/09/12', '09:00:00.123456789')).toBe(Date.parse('2026-09-12T01:00:00.123Z'));
         expect(displayBook('TXFI6', snap(), stream({ date: '', time: '' }))!.source).toBe('snapshot');

@@ -4,6 +4,12 @@ export interface BookLevel { price: number; vol: number }
 export interface DisplayBook {
     bids: BookLevel[];
     asks: BookLevel[];
+    /**
+     * 市價委託量：交易所五檔裡價格 0、量大於 0 的那一檔（漲停時的市價買、跌停時的市價賣；sidecar 照樣送，例
+     * bid_price ["0","134.5",…]、bid_volume [1172,1369,…]）。bids／asks 照舊只放有價格的檔位（委買一、委賣一不受影響）
+     */
+    bidMarket?: number;
+    askMarket?: number;
     source: 'snapshot' | 'stream';
     time?: string;
 }
@@ -26,6 +32,16 @@ function levels(prices: unknown[], volumes: unknown[], allowSigned: boolean): Bo
         return Number.isFinite(price) && Number.isFinite(vol) && vol > 0 && (allowSigned || price > 0) ? [{ price, vol }] : [];
     });
 }
+/** 價格 0、量大於 0 的檔位加起來＝市價委託量（0 元是真價格的價差單不用這個） */
+function marketVolume(prices: unknown[], volumes: unknown[]): number {
+    let total = 0;
+    prices.forEach((raw, i) => {
+        if (raw === null || raw === undefined || raw === '') return;
+        const vol = Number(volumes[i]);
+        if (Number(raw) === 0 && Number.isFinite(vol) && vol > 0) total += vol;
+    });
+    return total;
+}
 /** Display only. Never write this fallback into the streaming/strategy store. */
 export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAsk, targetCode?: string | null, allowSigned = false): DisplayBook | undefined {
     const snap = matchesSnapshot(snapshot, code, targetCode) ? snapshot : undefined;
@@ -34,7 +50,14 @@ export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAs
     const bookTime = marketTime(book?.date, book?.time);
     if (book && (!snap || !Number.isFinite(snapTime) || (Number.isFinite(bookTime) && bookTime >= snapTime))) {
         // A reported empty side is authoritative: never revive it from a snapshot.
-        return { bids: levels(book.bid_price, book.bid_volume, allowSigned), asks: levels(book.ask_price, book.ask_volume, allowSigned), source: 'stream', time: `${book.date} ${book.time}` };
+        const out: DisplayBook = { bids: levels(book.bid_price, book.bid_volume, allowSigned), asks: levels(book.ask_price, book.ask_volume, allowSigned), source: 'stream', time: `${book.date} ${book.time}` };
+        if (!allowSigned) {
+            const bm = marketVolume(book.bid_price, book.bid_volume);
+            const am = marketVolume(book.ask_price, book.ask_volume);
+            if (bm > 0) out.bidMarket = bm;
+            if (am > 0) out.askMarket = am;
+        }
+        return out;
     }
     if (!snap) return undefined;
     return { bids: levels([snap.buy_price], [snap.buy_volume], allowSigned), asks: levels([snap.sell_price], [snap.sell_volume], allowSigned), source: 'snapshot', time: snap.datetime };

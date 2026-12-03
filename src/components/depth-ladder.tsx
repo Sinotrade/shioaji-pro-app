@@ -19,6 +19,9 @@ import * as styles from './depth-ladder.css';
 const TW_LEVELS = [0, 1, 2, 3, 4];
 const US_LEVELS = [0];
 
+/** 五檔的一列；market＝市價委託（交易所五檔裡價格 0 的那一檔） */
+type Row = { price: number; vol: number; market?: boolean };
+
 export function DepthLadder({ code, snapshot, contract }: { code: string; snapshot?: Snapshot; contract?: ContractBase }) {
     const isUs = contract?.region === 'US';
     // 美股的行情／快照 key 是 US:CODE
@@ -28,8 +31,12 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
     const fmt = (v: number) => (isUs ? fmtUsPrice(v) : fmtPrice(v));
 
     const { bids, asks, maxVol, totalBid, totalAsk, spread, spreadRef } = useMemo(() => {
-        const bids = book?.bids ?? [];
-        const asks = book?.asks ?? [];
+        const priced = { bids: book?.bids ?? [], asks: book?.asks ?? [] };
+        // 市價委託（漲停的市價買、跌停的市價賣）排第一列（同交易所揭示的五檔、看盤軟體），
+        // 算進 Σ 和買賣力道；沒有價格，點了不帶價
+        const marketRow = (vol: number | undefined): Row[] => (vol && vol > 0 ? [{ price: NaN, vol, market: true }] : []);
+        const bids: Row[] = [...marketRow(book?.bidMarket), ...priced.bids];
+        const asks: Row[] = [...marketRow(book?.askMarket), ...priced.asks];
         const maxVol = Math.max(
             1,
             ...bids.map((b) => b.vol),
@@ -37,8 +44,9 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
         );
         const totalBid = bids.reduce((s, b) => s + b.vol, 0);
         const totalAsk = asks.reduce((s, a) => s + a.vol, 0);
-        const b1 = bids[0] && bids[0].vol > 0 ? bids[0].price : undefined;
-        const a1 = asks[0] && asks[0].vol > 0 ? asks[0].price : undefined;
+        // 價差照有價格的買一、賣一
+        const b1 = priced.bids[0] && priced.bids[0].vol > 0 ? priced.bids[0].price : undefined;
+        const a1 = priced.asks[0] && priced.asks[0].vol > 0 ? priced.asks[0].price : undefined;
         const digits = isUs ? usPriceDecimals(b1 ?? a1) : 2;
         const spread =
             b1 !== undefined && a1 !== undefined && a1 > b1
@@ -76,8 +84,9 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                             </span>
                             <div
                                 className={styles.barTrack}
+                                title={hasBid && bid.market ? '市價買進委託' : undefined}
                                 onClick={() =>
-                                    hasBid && onPickPrice(bid.price)
+                                    hasBid && !bid.market && onPickPrice(bid.price)
                                 }
                             >
                                 <div
@@ -87,13 +96,14 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                                     }}
                                 />
                                 <span className={styles.priceBid}>
-                                    {hasBid ? fmt(bid.price) : ''}
+                                    {hasBid ? (bid.market ? '市價' : fmt(bid.price)) : ''}
                                 </span>
                             </div>
                             <div
                                 className={styles.barTrack}
+                                title={hasAsk && ask.market ? '市價賣出委託' : undefined}
                                 onClick={() =>
-                                    hasAsk && onPickPrice(ask.price)
+                                    hasAsk && !ask.market && onPickPrice(ask.price)
                                 }
                             >
                                 <div
@@ -103,7 +113,7 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                                     }}
                                 />
                                 <span className={styles.priceAsk}>
-                                    {hasAsk ? fmt(ask.price) : ''}
+                                    {hasAsk ? (ask.market ? '市價' : fmt(ask.price)) : ''}
                                 </span>
                             </div>
                             <span className={styles.volTextRight}>
