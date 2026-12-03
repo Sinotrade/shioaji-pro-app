@@ -378,7 +378,11 @@ function attachPositionProblems(account: Account) {
 function positionProblem(report: OrderEventReport, reason: ReconcileReason, message: string, query = true) {
     const account = dealAccount(report);
     const body = reportBody(report);
-    const code = String(body?.full_code || report.code || '?');
+    // A futures deal may name only the product (TXF): use the contract of its
+    // known order in this account, which is the code the position row has.
+    const known = report.kind === 'deal' && report.market === 'futures' && !body?.full_code && account ? state.trades.find(t => t.order.id === report.tradeId
+        && t.account && accountKey(t.account) === accountKey(account)) : undefined;
+    const code = String(body?.full_code || known?.contract.target_code || known?.contract.code || report.code || '?');
     const condition = report.market === 'stock' && typeof body?.order_cond === 'string' ? body.order_cond : undefined;
     const subaccount = typeof body?.subaccount === 'string' ? body.subaccount : undefined;
     const key = reportKey(report);

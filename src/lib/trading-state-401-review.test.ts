@@ -528,3 +528,18 @@ it('a complete manual refresh clears issues of an account that has since left th
     expect(store.getTradingState().positionIssues).toEqual([]);
     expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
 });
+
+it('an unsafe futures fill without full_code marks the position of its known order\'s contract', async () => {
+    mocks.account.account_type = 'F';
+    mocks.positions.mockResolvedValue([{ id: 1, code: 'TXFI6', direction: 'Buy', quantity: 2, price: 100, last_price: 100, pnl: 0 }]);
+    mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    await futOrder('known', 'Sell', 'Cover');
+    // the deal names only the product code; the order and the position use TXFI6
+    await emit(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+        trade_id: 'known', seqno: 'known', ordno: 'known', exchange_seq: 'k1', broker_id: 'fixture', account_id: 'a',
+        code: 'TXF', action: 'Sell', price: 100, quantity: 1, ts: epoch + 10,
+    } } })!);
+    expect(store.getTradingState().positions.find(p => p.code === 'TXFI6')).toHaveProperty('reconcileReason');
+});
