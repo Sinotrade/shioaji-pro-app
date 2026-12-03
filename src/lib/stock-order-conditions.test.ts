@@ -87,3 +87,24 @@ it('ignores corrupt storage', () => {
     noteStockOrderConditions(acct, { seqno: 'ok' }, {}, tpe(10, 10));
     expect(Object.keys(JSON.parse(store[KEY]!))).toEqual(['BR:A1:ok']);
 });
+
+// QA 12/03 review: a popout window's pending place_order must hold the main
+// window's unknown cash sell too
+it('a pending stock request is seen by every window of the App until it settles or expires', async () => {
+    const { beginStockOrderRequest, stockOrderRequestPending, REQUEST_TTL_MS } = await import('./stock-order-conditions');
+    const other = { ...acct, account_id: 'A2' };
+    const now = tpe(10, 10);
+    // another window wrote this entry; this window has none of its own
+    store['sj-pro-stock-order-requests'] = JSON.stringify({ popout: { account: 'BR:A1:', at: now } });
+    expect(stockOrderRequestPending(acct, now)).toBe(true);
+    expect(stockOrderRequestPending(other, now)).toBe(false);
+    // a closed / crashed window's entry expires
+    expect(stockOrderRequestPending(acct, now + REQUEST_TTL_MS)).toBe(false);
+    store = {};
+    const done = beginStockOrderRequest(other, now);
+    expect(JSON.parse(store['sj-pro-stock-order-requests']!)).toEqual({ [Object.keys(JSON.parse(store['sj-pro-stock-order-requests']!))[0]!]: { account: 'BR:A2:', at: now } });
+    expect(stockOrderRequestPending(other, now)).toBe(true);
+    done(); done();
+    expect(stockOrderRequestPending(other, now)).toBe(false);
+    expect(JSON.parse(store['sj-pro-stock-order-requests']!)).toEqual({});
+});

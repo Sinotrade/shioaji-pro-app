@@ -114,7 +114,10 @@ export function PositionsPane({
     failure = null,
     onRetry,
     twVersion = 0,
+    latestPositions,
 }: {
+    /** 持倉 store 的最新列（未篩選）：store 已標待對帳、畫面還沒重繪時，送單前的檢查也要擋 */
+    latestPositions?: () => AccountedPosition[];
     /** 台股持倉快照版本（查詢時間）：庫存明細的 id 每次查詢重新編號 */
     twVersion?: number;
     positions: AccountedPosition[];
@@ -270,7 +273,7 @@ export function PositionsPane({
         p.account?.account_id, p.code, isStockPosition(p) ? ('cond' in p ? p.cond ?? 'Cash' : 'Cash') : '']);
     const blockIfReconciling = (p: AccountedPosition) => {
         const book = bookOf(p);
-        if (p.reconcileReason || rowsRef.current.some((r) => r.reconcileReason && bookOf(r) === book)) {
+        if (p.reconcileReason || [...rowsRef.current, ...(latestPositions?.() ?? [])].some((r) => r.reconcileReason && bookOf(r) === book)) {
             throw Object.assign(new Error('此持倉待對帳，請先更新持倉再平倉；未送出委託'), { mutationNotStarted: true });
         }
     };

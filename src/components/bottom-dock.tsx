@@ -19,7 +19,7 @@ import {
     usePrivacyMode,
     usePrivacyMoney,
 } from '../lib/privacy';
-import { RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type ReconcileReason } from '../lib/trading-state';
+import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type ReconcileReason } from '../lib/trading-state';
 import { queryDisplayState } from '../lib/query-display-state';
 
 // 待對帳 names its distinct causes (#85); the tooltip keeps the full messages.
@@ -383,6 +383,7 @@ export function BottomDock({
             {tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
+                    latestPositions={() => getTradingState().positions}
                     initialStatus={positionsStatus}
                     failure={positionsFailure}
                     onRetry={() => void refreshTradingState('positions')}

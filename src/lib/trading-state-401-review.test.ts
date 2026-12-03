@@ -513,3 +513,18 @@ describe('PR #411 QA 12/03 background-sent cash sell', () => {
         } finally { done(); }
     });
 });
+
+it('a complete manual refresh clears issues of an account that has since left the account list', async () => {
+    const gone: Account = { ...mocks.account, account_id: 'gone' };
+    mocks.extraAccounts = [gone];
+    await emit(normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: {
+        trade_id: 'g', seqno: 'g', ordno: 'g', exchange_seq: 'g1', broker_id: 'fixture', account_id: 'gone',
+        code: '2330', action: 'Sell', price: 101, quantity: 1, order_lot: 'Common', order_cond: 'Cash', ts: epoch + 10,
+    } } })!);
+    expect(store.getTradingState().positionIssues).toHaveLength(1);
+    mocks.extraAccounts = []; // the account was removed (or turned untradable) after the issue
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(store.getTradingState().positionIssues).toEqual([]);
+    expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+});

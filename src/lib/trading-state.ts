@@ -807,7 +807,11 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                     // accounts the UI cannot represent. They never race or
                     // trigger reads of unrelated accounts. Child accounts stay
                     // visible: parent snapshots cannot reconcile their books.
-                    const cleared = state.positionIssues.filter(i => !i.subaccount && (!i.account || !canTrade(i.account))
+                    // Judge the account as it is now: one removed or turned
+                    // untradable after the issue was raised is not read again.
+                    const accountsNow = getAccountState().accounts;
+                    const cleared = state.positionIssues.filter(i => !i.subaccount && (!i.account
+                        || !canTrade(accountsNow.find(a => accountKey(a) === accountKey(i.account!))))
                         && (reasonState.positions.get(i.reason)?.get(i.cause)?.at ?? Infinity) <= clockBefore);
                     for (const issue of cleared) resolve('positions', [issue.reason], clockBefore, issue.cause);
                     state = { ...state, positionIssues: state.positionIssues.filter(i => !cleared.includes(i)) };

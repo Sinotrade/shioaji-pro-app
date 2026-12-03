@@ -118,3 +118,19 @@ it('batch flatten guard still sees a 待對帳 row hidden by a filter change mid
     await vi.dynamicImportSettled();
     expect(mocks.place).toHaveBeenCalledTimes(1);
 });
+
+it('the dispatch guard reads the latest store rows, not props a deferred publish has not re-rendered yet', async () => {
+    let beforeSend: (() => void) | undefined;
+    mocks.place.mockImplementationOnce(async (..._args: unknown[]) => {
+        beforeSend = (_args[4] as { beforeSend?: () => void }).beforeSend;
+        return { status: { status: 'Submitted' } };
+    });
+    let latest: AccountedPosition[] = [position];
+    await mount(position);
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), latestPositions: () => latest })); });
+    await click('平');
+    expect(() => beforeSend!()).not.toThrow();
+    // the store marked the book 待對帳; React has not been notified yet
+    latest = [{ ...position, reconcileReason: '成交待對帳' }];
+    expect(() => beforeSend!()).toThrow('待對帳');
+});

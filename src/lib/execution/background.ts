@@ -687,7 +687,10 @@ export function startBackgroundExecution(): void {
     started = true;
     const main = isMainWindow();
     setOrderCodeHint((id, account) => orderCodeOf(programs, id, account));
-    setOrderConditionsHint((id, account) => orderConditionsOf(programs, id, account));
+    // only programs of the connected environment: a kept program of the other
+    // environment can reuse a sidecar order id
+    setOrderConditionsHint((id, account) => orderConditionsOf(
+        programs.filter(p => envKeyOf(p.binding) === currentProtectionEnv()), id, account));
     void import('@tauri-apps/api/event').then(({ listen }) => {
         // a change between the first read and the listener being ready would
         // be missed: read again once it listens

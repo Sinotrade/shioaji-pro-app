@@ -118,28 +118,57 @@ export function resetStockOrderConditionsForTest() {
     changed();
 }
 
-// place_order requests of this window whose response (and so the flags
-// above) has not arrived yet, per account. A cash sell fill reported before
-// its response may still turn out to be a 當沖先賣; only while such a request
-// is pending does trading-state keep waiting instead of adopting the broker
-// snapshot (QA 12/03: a fill no window waits for stayed 待對帳).
-const requests = new Map<string, number>();
+// Stock place_order requests whose response (and so the flags above) has not
+// arrived yet, per account. A cash sell fill reported before its response may
+// still turn out to be a 當沖先賣; only while such a request is pending does
+// trading-state keep waiting instead of adopting the broker snapshot (QA 12/03:
+// a fill no window waits for stayed 待對帳). Shared with the other windows
+// through localStorage (a popout's request is answered there, and the flags
+// reach the main window afterwards); an entry left by a closed or crashed
+// window expires after REQUEST_TTL_MS.
+const REQUESTS_KEY = 'sj-pro-stock-order-requests';
+export const REQUEST_TTL_MS = 60_000;
+interface RequestEntry { account: string; at: number }
+const ownRequests = new Map<string, RequestEntry>();
+let requestSeq = 0;
+
+function readRequests(nowMs: number): Record<string, RequestEntry> {
+    const out: Record<string, RequestEntry> = {};
+    try {
+        const raw = JSON.parse(globalThis.localStorage?.getItem(REQUESTS_KEY) ?? 'null') as Record<string, unknown> | null;
+        if (raw && typeof raw === 'object') for (const [id, v] of Object.entries(raw)) {
+            const e = v as Partial<RequestEntry> | null;
+            if (e && typeof e.account === 'string' && typeof e.at === 'number' && nowMs - e.at < REQUEST_TTL_MS) out[id] = { account: e.account, at: e.at };
+        }
+    } catch { /* unreadable / unavailable: this window still knows its own */ }
+    return out;
+}
+
+function writeRequests(update: (all: Record<string, RequestEntry>) => void, nowMs: number) {
+    const all = readRequests(nowMs);
+    update(all);
+    try { globalThis.localStorage?.setItem(REQUESTS_KEY, JSON.stringify(all)); } catch { /* storage full or unavailable */ }
+}
 
 /** A stock place_order request is about to be sent; call the returned
  * function once it settled (after its flags were noted). */
-export function beginStockOrderRequest(account: AccountRef): () => void {
-    const key = keyOf(account, '');
-    requests.set(key, (requests.get(key) ?? 0) + 1);
+export function beginStockOrderRequest(account: AccountRef, nowMs = Date.now()): () => void {
+    const id = `${nowMs}:${++requestSeq}:${Math.random().toString(36).slice(2)}`;
+    const entry = { account: keyOf(account, ''), at: nowMs };
+    ownRequests.set(id, entry);
+    writeRequests(all => { all[id] = entry; }, nowMs);
     let ended = false;
     return () => {
         if (ended) return;
         ended = true;
-        const left = (requests.get(key) ?? 1) - 1;
-        if (left > 0) requests.set(key, left); else requests.delete(key);
+        ownRequests.delete(id);
+        writeRequests(all => { delete all[id]; }, Date.now());
     };
 }
 
-/** This window still waits for a place_order response of the account. */
-export function stockOrderRequestPending(account: AccountRef): boolean {
-    return (requests.get(keyOf(account, '')) ?? 0) > 0;
+/** Some App window still waits for a stock place_order response of the account. */
+export function stockOrderRequestPending(account: AccountRef, nowMs = Date.now()): boolean {
+    const key = keyOf(account, '');
+    for (const e of ownRequests.values()) if (e.account === key) return true;
+    return Object.values(readRequests(nowMs)).some(e => e.account === key);
 }
