@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // 設計系統防退步檢查（docs/DESIGN_SYSTEM.md「自動檢查」）。
 //
 // 失敗（exit 1）：
