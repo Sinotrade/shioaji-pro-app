@@ -78,6 +78,11 @@ const ROW_H = 22; // must match row height in flash-order.css.ts
 const EDGE = 2; // auto-recenter when last price gets this close to the edge
 
 const keyOf = (p: number) => p.toFixed(2);
+// 梯子上漲停價上面／跌停價下面的「市價」列（市價委託量）。
+// rows 裡用正負無限大佔位（不是價格）：拖曳、置中、現價位置都要跳過它
+const MKT_UP = Number.POSITIVE_INFINITY;
+const MKT_DOWN = Number.NEGATIVE_INFINITY;
+const isMktRow = (r: number) => !Number.isFinite(r);
 // #244 One rule for "this order is a chip on the ladder" — the chips and the
 // cancel they trigger (cell click, 全刪 per side) must name the same orders,
 // whoever placed them (this panel, the orders tab, iLeader).
@@ -385,6 +390,50 @@ const FlashRow = memo(function FlashRow({
                 )}
             </div>
             {columns && trigCell('sell', sellMarks)}
+        </div>
+    );
+});
+
+/** 「市價」列——交易所五檔裡價格 0 的市價委託（市價單比限價單先成交）。
+ * 買方在漲停價上面、賣方在跌停價下面；漲停／跌停價在梯子上就固定佔這一列（有沒有市價單都在），
+ * 市價單出現或消失時其他價位不會移動（免得點錯價）。量只顯示、不能點：不下單、不掛觸價；
+ * 自己掛著的市價單照其他價位一樣顯示，點了刪單 */
+const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, onCancelAt }: {
+    side: 'buy' | 'sell';
+    vol: number;
+    pct: number;
+    mine: number;
+    columns: boolean;
+    onCancelAt: (action: Action, price: number) => void;
+}) {
+    const buy = side === 'buy';
+    const word = buy ? '買進' : '賣出';
+    const title = `市價${word}委託${vol > 0 ? ` ${fmtInt(vol)} 張` : '（目前沒有）'}：市價單比限價單先成交。這一列只顯示，不能點`;
+    const volCell = (s: 'buy' | 'sell') => (
+        <div className={styles.mktVol[s]} data-mkt={s} title={title}>
+            {s === side && vol > 0 && <div className={s === 'buy' ? styles.volBarBid : styles.volBarAsk} style={{ width: `${pct}%` }} />}
+            <span className={styles.cellText}>{s === side && vol > 0 ? fmtInt(vol) : ''}</span>
+        </div>
+    );
+    const chip = (s: 'buy' | 'sell') => (
+        <div className={styles.chipCell}>
+            {s === side && mine > 0 && (
+                <button className={styles.orderChip[s]} title={`刪除市價${word}單 ${mine}`} onClick={() => onCancelAt(buy ? 'Buy' : 'Sell', 0)}>
+                    {mine}
+                </button>
+            )}
+        </div>
+    );
+    const trig = columns && <div className={`${styles.trigCell} ${styles.disabledCell}`} title='市價列不能掛觸價' />;
+    return (
+        <div className={`${styles.row.normal} ${columns ? styles.cols7 : ''}`} data-testid={`flash-mkt-${side}`}>
+            {trig}
+            {chip('buy')}
+            {volCell('buy')}
+            <div className={`${styles.priceCell} ${styles.mktPrice}`} title={title}>市價</div>
+            {volCell('sell')}
+            {chip('sell')}
+            {trig}
         </div>
     );
 });
@@ -868,6 +917,8 @@ function FlashOrderTw({
     // bandsVer：tick-bands 到貨時重算 — 盤後沒有行情跳動觸發時，
     // 載入前用 fallback 格算出的 rows 才會被換成正確級距
     const bandsVer = useTickBandsVersion();
+    // 整股才有「市價」列（零股不收市價單；期貨市價單不留在委託簿）
+    const mktRows = market === 'S' && !odd;
     const rows = useMemo(() => {
         if (anchor === null) return [] as number[];
         // the anchor itself must stay inside the price limits
@@ -892,6 +943,10 @@ function FlashOrderTw({
             downs.push(n);
             p = n;
         }
+        // 市價列排在漲停價再上去一格、跌停價再下去一格：只在漲停／跌停價本身排得進來時才帶到
+        // （跟市價量無關，市價單來去不會讓價位移動）
+        if (mktRows && limitUp > 0 && keyOf(ups.length > 0 ? ups[ups.length - 1]! : center) === keyOf(limitUp)) ups.push(MKT_UP);
+        if (mktRows && limitDown > 0 && keyOf(downs.length > 0 ? downs[downs.length - 1]! : center) === keyOf(limitDown)) downs.push(MKT_DOWN);
         let nUp = Math.min(half, ups.length);
         const nDown = Math.min(rowCount - 1 - nUp, downs.length);
         nUp = Math.min(rowCount - 1 - nDown, ups.length);
@@ -900,7 +955,7 @@ function FlashOrderTw({
             center,
             ...downs.slice(0, nDown),
         ];
-    }, [anchor, rowCount, contract, limitUp, limitDown, bandsVer]);
+    }, [anchor, rowCount, contract, limitUp, limitDown, bandsVer, mktRows]);
 
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
@@ -978,17 +1033,20 @@ function FlashOrderTw({
         return map;
     }, [display]);
 
+    // 市價委託（五檔裡價格 0 那一檔）也算進合計與量條比例，跟五檔面板一樣
+    const mktBid = display?.bidMarket ?? 0;
+    const mktAsk = display?.askMarket ?? 0;
     const { maxVol, sumBid, sumAsk } = useMemo(() => {
-        let m = 1;
-        let sb = 0;
-        let sa = 0;
+        let m = Math.max(1, mktBid, mktAsk);
+        let sb = mktBid;
+        let sa = mktAsk;
         for (const v of book.values()) {
             m = Math.max(m, v.bid ?? 0, v.ask ?? 0);
             sb += v.bid ?? 0;
             sa += v.ask ?? 0;
         }
         return { maxVol: m, sumBid: sb, sumAsk: sa };
-    }, [book]);
+    }, [book, mktBid, mktAsk]);
 
     // Stock chips / fills show only the current unit's orders (整股 in 張,
     // 零股 in 股) so a price level never adds lots and shares together.
@@ -1423,7 +1481,9 @@ function FlashOrderTw({
             const el = bodyRef.current;
             if (!el) return null;
             const idx = Math.floor((y - el.getBoundingClientRect().top) / ROW_H);
-            return rowsRef.current[idx] ?? null;
+            const r = rowsRef.current[idx];
+            // 市價列不是價格：拖到那裡不改價
+            return r === undefined || isMktRow(r) ? null : r;
         };
         const cleanup = () => {
             window.removeEventListener('pointermove', move, true);
@@ -1481,6 +1541,8 @@ function FlashOrderTw({
         // 點 300 股的格子不可連帶刪掉同價的整股單（#204）
         const side = action === 'Buy' ? 'buy' : 'sell';
         const unit = contractMarket(contractRef.current.security_type) === 'S' ? oddRef.current : null;
+        // 價格 0＝市價列上自己的市價單
+        const at = price === 0 ? '市價' : fmtPrice(price);
         const targets = tradesRef.current.filter(
             (t) =>
                 accountMatches((t as Trade & { account?: Account }).account ?? t.order.account, capturedAccount) &&
@@ -1489,7 +1551,7 @@ function FlashOrderTw({
         );
         if (targets.length === 0) {
             // never a silent click: the chip was there, say why nothing was sent
-            notify({ kind: 'err', title: '⚡ 刪單', body: `${code} @ ${fmtPrice(price)}：找不到這個價位可刪的委託（可能剛成交或已刪），沒有送出；請到委託分頁核對` });
+            notify({ kind: 'err', title: '⚡ 刪單', body: `${code} @ ${at}：找不到這個價位可刪的委託（可能剛成交或已刪），沒有送出；請到委託分頁核對` });
             return;
         }
         noteOrderTraceEntry(targets.map((t) => t.order.id), 'flash cell');
@@ -1498,7 +1560,7 @@ function FlashOrderTw({
         notify({
             kind: summary.kind,
             title: '⚡ 刪單',
-            body: `${code} @ ${fmtPrice(price)}：${summary.body}`,
+            body: `${code} @ ${at}：${summary.body}`,
         });
         onOrdersChangedRef.current?.();
     }, [cancelGuard]);
@@ -1691,7 +1753,7 @@ function FlashOrderTw({
     const lastKey = last !== null ? keyOf(roundToTick(contract, last)) : '';
     const lastIdx =
         lastKey === '' ? -1 : rows.findIndex((r) => keyOf(r) === lastKey);
-    const topRow = rows[0];
+    const topRow = rows.find((r) => !isMktRow(r));
     const lastAbove =
         lastIdx === -1 && last !== null && topRow !== undefined
             ? last > topRow
@@ -2084,6 +2146,21 @@ function FlashOrderTw({
                     <div className={styles.waiting}>{paused ?? '等待報價…'}</div>
                 )}
                 {!paused && rows.map((price) => {
+                    if (isMktRow(price)) {
+                        const side = price > 0 ? 'buy' as const : 'sell' as const;
+                        const v = side === 'buy' ? mktBid : mktAsk;
+                        return (
+                            <FlashMktRow
+                                key={`mkt-${side}`}
+                                side={side}
+                                vol={v}
+                                pct={v > 0 ? (v / maxVol) * 90 : 0}
+                                mine={myOrders.get(keyOf(0))?.[side] ?? 0}
+                                columns={triggerLayout === 'columns'}
+                                onCancelAt={onCancelAt}
+                            />
+                        );
+                    }
                     const key = keyOf(price);
                     const lv = book.get(key);
                     const mine = myOrders.get(key);
@@ -2151,6 +2228,13 @@ function FlashOrderTw({
                 重算列數、頂端價格位移一檔，游標下的價位會換掉（可能點錯價下單或刪單） */}
             <div className={styles.totalsRow} data-testid='flash-notices'>
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
+                {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
+                {mktBid > 0 && !rows.includes(MKT_UP) && (
+                    <span className={styles.mktNote.buy} title='市價買進委託：市價單比限價單先成交（漲停價在畫面上時顯示在最上面一列）' data-testid='flash-mkt-note-buy'>市價買 {fmtInt(mktBid)}</span>
+                )}
+                {mktAsk > 0 && !rows.includes(MKT_DOWN) && (
+                    <span className={styles.mktNote.sell} title='市價賣出委託：市價單比限價單先成交（跌停價在畫面上時顯示在最下面一列）' data-testid='flash-mkt-note-sell'>市價賣 {fmtInt(mktAsk)}</span>
+                )}
                 {odd && !oddQuote && <span title='尚未收到盤中零股行情；梯形暫以整股成交價置中'>等待零股行情</span>}
                 {otherLotOrders > 0 && (
                     <span title={`梯形只顯示${odd ? '零股' : '整股'}委託；全刪會一併刪除`}>

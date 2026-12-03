@@ -597,6 +597,22 @@ export const cellText = style({
     zIndex: 1,
 });
 
+// 漲停價上面／跌停價下面的「市價」列——量只顯示、不能點（沒有游標手指與底色變化）
+export const mktVol = styleVariants({
+    buy: [cellBase, { justifyContent: 'flex-end', paddingRight: '8px', color: vars.color.up, cursor: 'default' }],
+    sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: '8px', color: vars.color.down, cursor: 'default' }],
+});
+export const mktPrice = style({
+    color: vars.color.mutedForeground,
+    fontSize: '0.66rem',
+    cursor: 'default',
+});
+// 市價列不在畫面上時，提示列寫「市價買／市價賣 N」
+export const mktNote = styleVariants({
+    buy: { color: vars.color.up },
+    sell: { color: vars.color.down },
+});
+
 // floating "back to last price" pill when price leaves the window
 const jumpBase = style({
     position: 'absolute',
@@ -1080,6 +1096,8 @@ export const cols7 = style({
 // narrower cells in the 7-column ladder: volumes keep their digits
 globalStyle(`${cols7} [data-side='buy']`, { paddingRight: 4 });
 globalStyle(`${cols7} [data-side='sell']`, { paddingLeft: 4 });
+globalStyle(`${cols7} [data-mkt='buy']`, { paddingRight: 4 });
+globalStyle(`${cols7} [data-mkt='sell']`, { paddingLeft: 4 });
 globalStyle(`${cols7} > span, ${cols7} > button`, { whiteSpace: 'nowrap', overflow: 'hidden' });
 
 export const trigCell = style([
