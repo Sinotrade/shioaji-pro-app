@@ -41,6 +41,7 @@ import {
 import { CustomIndicatorEditor } from './custom-indicator-editor';
 import { bandColors } from '../lib/price-band';
 import * as styles from './indicator-dialog.css';
+import { Slider } from './ui/slider';
 
 const WIDTHS: (1 | 2 | 3 | 4)[] = [1, 2, 3, 4];
 
@@ -410,16 +411,14 @@ function ColorPanel({
             </div>
             <div className={styles.colorTools}>
                 <span className={styles.colorToolLabel}>透明度</span>
-                <input
-                    type='range'
+                <Slider
                     className={styles.opacitySlider}
                     min={10}
                     max={100}
                     step={5}
+                    aria-label='透明度'
                     value={s.opacity}
-                    onChange={(e) =>
-                        onChange({ opacity: Number(e.target.value) })
-                    }
+                    onValueChange={(v) => onChange({ opacity: v })}
                 />
                 <span className={styles.opacityValue}>{s.opacity}%</span>
             </div>

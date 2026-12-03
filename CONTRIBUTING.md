@@ -5,6 +5,11 @@
 
 開發環境、commit 慣例與品質基線請見 [docs/DEV.md](docs/DEV.md)。
 
+UI 相關的修改（面板、樣式、控制項）請先讀 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)：
+控制項用 `src/components/ui/` 的共用元件（例如滑桿用 `Slider`，不用原生
+`<input type='range'>`），樣式只用 theme token、不寫死色碼，icon 用 `lucide-react`。
+送 PR 前跑 `node scripts/check-design-system.mjs`（CI 也會跑）。
+
 ## 外部 fork PR 的 CI 流程
 
 本 repo 的桌面版（Tauri、AI Agent 等）需要疊入**私有模組**才能完整 build，
@@ -67,6 +72,11 @@ access for low-trust workflow triggers](https://docs.github.com/en/actions/refer
 ---
 
 ## English summary
+
+- UI changes: read [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) first. Use the shared
+  components in `src/components/ui/` (e.g. `Slider` instead of `<input type='range'>`),
+  theme tokens instead of hard-coded colors, and `lucide-react` icons. CI runs
+  `node scripts/check-design-system.mjs`.
 
 - Fork PRs run the public checks automatically: `CI / checks` (the only required
   check) and `web-build`.

@@ -54,7 +54,6 @@ export const speed = styleVariants({
 export const seek = style({
     flex: 1,
     minWidth: 0,
-    accentColor: vars.color.accent,
 });
 
 export const status = style({

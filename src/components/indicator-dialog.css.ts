@@ -552,8 +552,6 @@ export const hexInput = style({
 
 export const opacitySlider = style({
     flex: 1,
-    accentColor: vars.color.accent,
-    cursor: 'pointer',
 });
 
 export const opacityValue = style({

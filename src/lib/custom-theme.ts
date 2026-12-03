@@ -129,5 +129,7 @@ export function customTokens(t: CustomTheme, convention: Convention): Record<str
         danger: CUSTOM_DANGER[t.base].danger,
         dangerDim: alpha(CUSTOM_DANGER[t.base].danger, dim),
         dangerSolid: CUSTOM_DANGER[t.base].dangerSolid,
+        // focus ring 跟使用者挑的強調色走，同 theme.css.ts 的半透明強調色
+        ring: alpha(t.accent, dark ? 0.5 : 0.45),
     };
 }
