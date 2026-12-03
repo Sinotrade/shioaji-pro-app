@@ -314,6 +314,30 @@ it('the protect settings: applying saves them on the panel and locks the ladder'
     expect(button(r, '啟用閃電下單')).toBeDefined();
 });
 
+it('the switch beside the chip turns 自動停損停利 off / on without the editor; unusable rules open the editor instead', async () => {
+    const mountWith = async (protect: NonNullable<FlashOrderOpts['protect']>) => {
+        const onChange = vi.fn();
+        let r!: ReactTestRenderer;
+        await act(async () => {
+            r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: { ...PROTECT, protect }, onOrderOptsChange: onChange }),
+                { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 462, addEventListener() {}, removeEventListener() {} }) });
+        });
+        roots.push(r);
+        const sw = () => r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '自動停損停利開關')[0]!;
+        return { r, onChange, sw };
+    };
+    const on = await mountWith(PROTECT.protect!);
+    expect(on.sw().props['aria-checked']).toBe(true);
+    await act(async () => { on.sw().props.onClick(); });
+    expect(on.onChange).toHaveBeenLastCalledWith(expect.objectContaining({ protect: { ...PROTECT.protect!, on: false } }));
+    expect(on.r.root.findAll(n => n.props.role === 'dialog')).toHaveLength(0);
+    // no take and no trailing stop: cannot be turned on, the editor opens
+    const bad = await mountWith({ on: false, stopTicks: 8, takeTicks: null, trail: null });
+    await act(async () => { bad.sw().props.onClick(); });
+    expect(bad.onChange).not.toHaveBeenCalled();
+    expect(bad.r.root.findAll(n => n.props.role === 'dialog')).toHaveLength(1);
+});
+
 it('平倉 ends this panel\'s 停損停利 first, then closes; an exit out or unknown blocks the close', async () => {
     const order: string[] = [];
     m.stop.mockImplementation(async (scope: unknown) => { order.push('stop'); expect(scope).toEqual({ account: { account_type: 'F', broker_id: 'BR', account_id: 'F5678' }, codes: ['TXFR1'], odd: false }); return { stopped: 2, blocked: [], failed: [],

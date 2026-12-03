@@ -2,7 +2,8 @@
 // 要用跳動點級距（tick-bands），所以不放在 flash-trigger：flash-trigger 沒有 I/O，桌面殼層
 // （tauri.ts 經 flash-account）也會載入它，QA 模式載入時不能碰到 API 位址。
 
-import { protectLegUsesPct, protectTrailUsesPct, protectUsesPct, type FlashProtect, type ProtectTicks } from './flash-trigger';
+import type { TrailRules } from './conditional/trailing';
+import { protectLegUsesPct, protectTrailPartUsesPct, protectTrailUsesPct, protectUsesPct, type FlashProtect, type ProtectTicks } from './flash-trigger';
 import { PCT_MAX_TICKS, pctToTicks } from './pct-ticks';
 import { bandTickFor } from './tick-bands';
 import type { Action } from './types/order';
@@ -28,10 +29,14 @@ export function resolveProtectTicks(p: FlashProtect, at: { contract: TickContrac
         return '跳動點級距載入中，停損停利的百分比還沒辦法換算，這筆沒有送出（請再按一次）';
     }
     const dir: 1 | -1 = at.action === 'Buy' ? 1 : -1;
+    // 換不出來的原因：往下 100% 以上會到 0 以下（等於沒有設）；其他是走太遠或下面已經沒有價
+    const noPrice = (what: string, pct: number | undefined, d: 1 | -1) => (d === -1 && pct !== undefined && pct >= 100
+        ? `${what} ${pct}% 會到 0 以下，等於沒有設（${at.action === 'Buy' ? '買進' : '賣出'}時要小於 100%），這筆沒有送出`
+        : `${what} ${pct ?? '?'}% 換不出合法的價（要走超過 ${PCT_MAX_TICKS.toLocaleString('en-US')} 檔，或下面已經沒有價），這筆沒有送出`);
     let stopTicks = p.stopTicks;
     if (protectLegUsesPct(p, 'stop')) {
         const n = p.stopPct === undefined ? null : pctToTicks(c, ref, p.stopPct, dir === 1 ? -1 : 1);
-        if (n === null) return `停損 ${p.stopPct ?? '?'}% 換不出合法的價（要走超過 ${PCT_MAX_TICKS.toLocaleString('en-US')} 檔，或下面已經沒有價），這筆沒有送出`;
+        if (n === null) return noPrice('停損', p.stopPct, dir === 1 ? -1 : 1);
         stopTicks = n;
     }
     let takeTicks = p.takeTicks;
@@ -39,19 +44,25 @@ export function resolveProtectTicks(p: FlashProtect, at: { contract: TickContrac
         if (p.takePct === null || p.takePct === undefined) takeTicks = null;
         else {
             const n = pctToTicks(c, ref, p.takePct, dir);
-            if (n === null) return `停利 ${p.takePct}% 換不出合法的價（要走超過 ${PCT_MAX_TICKS.toLocaleString('en-US')} 檔，或下面已經沒有價），這筆沒有送出`;
+            if (n === null) return noPrice('停利', p.takePct, dir);
             takeTicks = n;
         }
     }
-    if (!protectTrailUsesPct(p)) return { stopTicks, takeTicks };
-    // 移動停損：啟動（獲利幾 %）往獲利的方向換成檔數；拉回的 % 交給引擎每次創新高（新低）用那個價重算，
-    // 這裡照參考價換的 distanceTicks 是備用（背景執行、算不出來時用）
-    const tp = p.trailPct;
-    if (!tp) return '移動停損的百分比沒有填好，這筆沒有送出';
-    const activateTicks = tp.activate > 0 ? pctToTicks(c, ref, tp.activate, dir) : 0;
-    const distanceTicks = pctToTicks(c, ref, tp.distance, dir === 1 ? -1 : 1);
-    if (activateTicks === null || distanceTicks === null) {
-        return `移動停損的百分比換不出合法的價（要走超過 ${PCT_MAX_TICKS.toLocaleString('en-US')} 檔，或下面已經沒有價），這筆沒有送出`;
+    if (!protectTrailUsesPct(p) || !p.trail) return { stopTicks, takeTicks };
+    // 移動出場：啟動、回吐各看各的單位。啟動（獲利幾 %）往獲利的方向換成檔數；回吐的 % 交給引擎每次創新高
+    // （新低）用那個價重算，這裡照參考價換的 distanceTicks 是備用（背景執行、算不出來時用）
+    const trail: TrailRules = { activateTicks: p.trail.activateTicks, distanceTicks: p.trail.distanceTicks, stepTicks: 1 };
+    if (protectTrailPartUsesPct(p, 'activate')) {
+        const a = p.activatePct;
+        const n = a === undefined ? null : a > 0 ? pctToTicks(c, ref, a, dir) : 0;
+        if (n === null) return noPrice('移動出場的啟動', a, dir);
+        trail.activateTicks = n;
     }
-    return { stopTicks, takeTicks, trail: { activateTicks, distanceTicks, stepTicks: 1, distancePct: tp.distance } };
+    if (protectTrailPartUsesPct(p, 'distance')) {
+        const n = p.distancePct === undefined ? null : pctToTicks(c, ref, p.distancePct, dir === 1 ? -1 : 1);
+        if (n === null) return noPrice('移動出場的回吐', p.distancePct, dir === 1 ? -1 : 1);
+        trail.distanceTicks = n;
+        trail.distancePct = p.distancePct;
+    }
+    return { stopTicks, takeTicks, trail };
 }

@@ -827,10 +827,21 @@ export const menuSegBtn = styleVariants({
     on: [menuSegBase, { color: vars.color.amber, borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.08)', fontWeight: 600 }],
 });
 
-// 自動停損停利的單位（檔／%）：停損、停利、移動停損各兩個小按鈕
+// 自動停損停利的單位（檔／%）、試算方向（買進／賣出）：一個框裡兩格，選中的那格有底色。
+// 不用琥珀色框：那是「套用」這種主要動作的顏色，單位不該比它搶眼
+const protectUnitBase = style({
+    fontFamily: vars.font.body,
+    fontSize: '0.62rem',
+    lineHeight: 1.5,
+    padding: '0 5px',
+    border: 'none',
+    borderRadius: 3,
+    background: 'transparent',
+    cursor: 'pointer',
+});
 export const protectUnit = styleVariants({
-    off: [menuSegBase, { padding: '0 5px', fontSize: '0.64rem', ':hover': { background: vars.color.muted } }],
-    on: [menuSegBase, { padding: '0 5px', fontSize: '0.64rem', color: vars.color.amber, borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.08)', fontWeight: 600 }],
+    off: [protectUnitBase, { color: vars.color.mutedForeground, ':hover': { color: vars.color.foreground } }],
+    on: [protectUnitBase, { color: vars.color.foreground, background: vars.color.borderBright, fontWeight: 700 }],
 });
 
 // 商品列最左邊的種類標籤：「整股｜張」「零股｜股」「股期｜口」
@@ -1044,22 +1055,67 @@ export const protectRow = style({
     whiteSpace: 'nowrap',
 });
 
-// 移動停損兩格各一行（「獲利 N 檔後啟動」「最高點拉回 N 檔出場」），輸入框對齊、不折行
-export const protectSub = style({
+// 停損、停利、移動出場每格一行：｜勾選＋名稱｜輸入框｜檔｜%｜市價出場｜；移動出場標題一行、底下兩行，輸入框對齊、不折行
+export const protectGrid = style({
     display: 'grid',
-    gridTemplateColumns: 'max-content max-content minmax(0, 1fr)',
+    gridTemplateColumns: 'max-content max-content max-content minmax(0, 1fr)',
     alignItems: 'center',
-    gap: '3px 4px',
-    padding: '0 4px 2px 22px',
-    color: vars.color.mutedForeground,
+    gap: '4px 4px',
+    padding: '2px 4px',
     whiteSpace: 'nowrap',
+    // 窄面板：欄距少 1px，最右邊的「≈0.008%」才放得下
+    '@container': { [`${flashContainer} (max-width: 285px)`]: { columnGap: 3 } },
 });
+// 移動出場底下兩行的說明字：靠右貼著輸入框
+export const protectLead = style({ textAlign: 'right', color: vars.color.mutedForeground });
+export const protectFullRow = style({ gridColumn: '1 / -1' });
+// 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「最高價回吐」
+export const protectLeadExtra = style({ '@container': { [`${flashContainer} (max-width: 285px)`]: { display: 'none' } } });
+// 沒有勾選框的那一列（停損一定有）：留勾選框的寬度，名稱對齊
+export const protectNoCheck = style({ paddingLeft: 17 });
+
+// 開關（設定框裡、動作列的按鈕旁邊）：跟「停損停利」按鈕同一套顏色，開＝綠框綠點、關＝灰框灰點
+const protectSwitchBase = style({
+    position: 'relative',
+    flex: 'none',
+    width: 28,
+    height: 16,
+    padding: 0,
+    borderRadius: 999,
+    border: '1px solid',
+    cursor: 'pointer',
+    transition: 'all 0.12s',
+    '::after': {
+        content: '',
+        position: 'absolute',
+        top: 2,
+        width: 10,
+        height: 10,
+        borderRadius: '50%',
+        transition: 'all 0.12s',
+    },
+});
+export const protectSwitch = styleVariants({
+    off: [protectSwitchBase, { background: 'transparent', borderColor: vars.color.border, '::after': { left: 2, background: vars.color.mutedForeground },
+        ':hover': { borderColor: vars.color.borderBright } }],
+    on: [protectSwitchBase, { background: 'rgba(34, 197, 94, 0.08)', borderColor: vars.color.success, '::after': { left: 14, background: vars.color.success } }],
+});
+
+// 每一列最後的小字（用 % 時大約幾檔）、標題旁的「觸發後以市價出場」
+export const protectHint = style({ display: 'inline-block', fontSize: '0.6rem', fontWeight: 400, color: vars.color.mutedForeground });
+// 按鈕列左邊的提示（套用後解除點價即下單）
+export const protectActionsNote = style({ marginRight: 'auto', alignSelf: 'center', fontSize: '0.6rem', lineHeight: 1.3, color: vars.color.mutedForeground });
 
 // 「檔｜%」兩個按鈕黏在一起，不會一個在行尾、一個掉到下一行
 export const protectUnitGroup = style({
     display: 'inline-flex',
     flexShrink: 0,
     whiteSpace: 'nowrap',
+    padding: 1,
+    gap: 1,
+    borderRadius: vars.radius.sm,
+    border: `1px solid ${vars.color.border}`,
+    background: vars.color.inset,
 });
 
 export const protectCheck = style({
@@ -1193,7 +1249,7 @@ export const protectChip = styleVariants({
     on: [protectChipBase, { color: vars.color.success, borderColor: vars.color.success, background: 'rgba(34, 197, 94, 0.08)' }],
     bad: [protectChipBase, { color: vars.color.danger, borderColor: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
 });
-export const protectChipAnchor = style({ position: 'static', display: 'inline-flex', minWidth: 0, marginLeft: 'auto' });
+export const protectChipAnchor = style({ position: 'static', display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, marginLeft: 'auto' });
 
 // several marks in one 觸價 cell: no minimum width, tight padding
 export const markCrowded = style({ gap: 1 });

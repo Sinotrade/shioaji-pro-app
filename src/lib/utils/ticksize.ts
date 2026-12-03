@@ -107,20 +107,6 @@ export function stepPrice(
     return p;
 }
 
-// 同 stepPrice，但往下走到 0 以下時停在最低的合法價（最後一個大於 0 的價）。
-// 括號單停損／停利往下算過頭時用（閃電下單百分比停損設到接近 100%、成交價又比參考價低）
-export function stepPriceFloor(contract: TickContract, price: number, steps: number): number {
-    const p = stepPrice(contract, price, steps);
-    if (p > 0 || steps >= 0) return p;
-    let q = price;
-    for (let i = 0; i < Math.abs(steps); i++) {
-        const next = stepPrice(contract, q, -1);
-        if (!(next > 0)) break;
-        q = next;
-    }
-    return q;
-}
-
 // 價格級距的小數位數（1 → 0、0.05 → 2、0.1 → 1）
 export function tickDecimals(tick: number): number {
     if (!Number.isFinite(tick) || tick <= 0) return 2;

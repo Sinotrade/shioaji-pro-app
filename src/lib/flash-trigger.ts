@@ -37,12 +37,16 @@ export interface FlashProtect {
     /** 停利百分比；null＝不設停利（同 takeTicks null）；takeUnit 'pct' 才用 */
     takePct?: number | null;
     /**
-     * 移動停損用百分比（'pct'）還是檔數（沒有＝檔數）。trail 不是 null 才有移動停損；trail 的檔數留著換回檔數時用。
-     * 啟動的 % 在送進場單那一刻照參考價換成檔數；拉回的 % 每次創新高（空單：新低）都用那個價重算出場價
+     * 移動出場的「獲利達 N 後啟動」用百分比（'pct'）還是檔數（沒有＝檔數），和回吐各選各的。
+     * trail 不是 null 才有移動出場；trail 的檔數留著換回檔數時用。啟動的 % 在送進場單那一刻照參考價換成檔數
      */
-    trailUnit?: 'pct';
-    /** 移動停損的百分比：獲利幾 % 後啟動（0＝成交價以上就開始跟）、最高點（空單：最低點）拉回幾 % 出場 */
-    trailPct?: { activate: number; distance: number };
+    activateUnit?: 'pct';
+    /** 獲利幾 % 後啟動（0＝進場就啟動）；activateUnit 'pct' 才用 */
+    activatePct?: number;
+    /** 移動出場的「從最高獲利價回吐 M」用百分比（'pct'）還是檔數；% 每次創新高（空單：新低）都用那個價重算出場價 */
+    distanceUnit?: 'pct';
+    /** 從最高（空單：最低）價回吐幾 %；distanceUnit 'pct' 才用 */
+    distancePct?: number;
 }
 
 export const DEFAULT_PROTECT: FlashProtect = { on: false, stopTicks: 10, takeTicks: 20, trail: null };
@@ -87,9 +91,10 @@ export function normalizeFlashProtect(v: unknown): FlashProtect | undefined {
     else if (pctOk(o.takePct)) out.takePct = o.takePct;
     if (o.stopUnit === 'pct') out.stopUnit = 'pct';
     if (o.takeUnit === 'pct') out.takeUnit = 'pct';
-    const tp = o.trailPct && typeof o.trailPct === 'object' ? o.trailPct as Record<string, unknown> : null;
-    if (tp && pct0Ok(tp.activate) && pctOk(tp.distance)) out.trailPct = { activate: tp.activate, distance: tp.distance };
-    if (o.trailUnit === 'pct') out.trailUnit = 'pct';
+    if (pct0Ok(o.activatePct)) out.activatePct = o.activatePct;
+    if (pctOk(o.distancePct)) out.distancePct = o.distancePct;
+    if (o.activateUnit === 'pct') out.activateUnit = 'pct';
+    if (o.distanceUnit === 'pct') out.distanceUnit = 'pct';
     // a saved setting that would be refused is kept but never on
     if (flashProtectProblem(out)) out.on = false;
     return out;
@@ -116,22 +121,38 @@ export interface ProtectTicks {
 
 /** 停損或停利這一腳用百分比 */
 export const protectLegUsesPct = (p: FlashProtect, leg: 'stop' | 'take') => (leg === 'stop' ? p.stopUnit === 'pct' : p.takeUnit === 'pct');
-/** 有移動停損、而且用百分比 */
-export const protectTrailUsesPct = (p: FlashProtect) => p.trail !== null && p.trailUnit === 'pct';
+/** 有移動出場、而且啟動或回吐這一格用百分比 */
+export const protectTrailPartUsesPct = (p: FlashProtect, part: 'activate' | 'distance') =>
+    p.trail !== null && (part === 'activate' ? p.activateUnit : p.distanceUnit) === 'pct';
+/** 有移動出場、而且啟動或回吐有一格用百分比 */
+export const protectTrailUsesPct = (p: FlashProtect) => protectTrailPartUsesPct(p, 'activate') || protectTrailPartUsesPct(p, 'distance');
 /** 這組設定有沒有用到百分比（要照送單那一刻的價換成檔數） */
 export const protectUsesPct = (p: FlashProtect): boolean => protectLegUsesPct(p, 'stop') || protectLegUsesPct(p, 'take') || protectTrailUsesPct(p);
-/** 移動停損用百分比、還沒換成檔數時拿來檢查格式的檔數 */
-const TRAIL_CHECK = { activateTicks: 0, distanceTicks: 1, stepTicks: 1 };
 
-/** The bracket a flash entry of `qty` gets. ticks：百分比換好的檔數（沒給＝用設定的檔數；百分比沒換的只拿來檢查格式） */
-export function flashProtectPlan(p: FlashProtect, qty: number, ticks?: ProtectTicks): BracketEntryPlan {
-    const t = ticks ?? { stopTicks: protectLegUsesPct(p, 'stop') ? 1 : p.stopTicks, takeTicks: protectLegUsesPct(p, 'take') ? (p.takePct == null ? null : 1) : p.takeTicks };
+/**
+ * The bracket a flash entry of `qty` gets. ticks：送單那一刻 resolveProtectTicks 換好的檔數，一定要給——
+ * 用 % 的那一格只有它換得出來；ticks.trail 沒有＝移動出場照設定的檔數
+ */
+export function flashProtectPlan(p: FlashProtect, qty: number, ticks: ProtectTicks): BracketEntryPlan {
     return {
-        tiers: [{ quantity: qty, takeTicks: t.takeTicks }],
-        stopTicks: t.stopTicks,
-        trail: t.trail !== undefined ? t.trail : protectTrailUsesPct(p) ? TRAIL_CHECK : p.trail,
+        tiers: [{ quantity: qty, takeTicks: ticks.takeTicks }],
+        stopTicks: ticks.stopTicks,
+        trail: ticks.trail !== undefined ? ticks.trail : p.trail,
         // one tier: after its take there is nothing left to move to cost
         breakeven: null,
+    };
+}
+
+/** 只拿來檢查格式的檔數（還沒有價可以換）：用 % 的那一格放最小的合法檔數，用檔數的照設定。不能拿去送單 */
+function formatCheckTicks(p: FlashProtect): ProtectTicks {
+    return {
+        stopTicks: protectLegUsesPct(p, 'stop') ? 1 : p.stopTicks,
+        takeTicks: protectLegUsesPct(p, 'take') ? (p.takePct == null ? null : 1) : p.takeTicks,
+        trail: p.trail && {
+            ...p.trail,
+            ...(protectTrailPartUsesPct(p, 'activate') ? { activateTicks: 0 } : {}),
+            ...(protectTrailPartUsesPct(p, 'distance') ? { distanceTicks: 1 } : {}),
+        },
     };
 }
 
@@ -139,10 +160,9 @@ export function flashProtectPlan(p: FlashProtect, qty: number, ticks?: ProtectTi
 export function flashProtectProblem(p: FlashProtect): string | null {
     if (protectLegUsesPct(p, 'stop') && !pctOk(p.stopPct)) return `停損百分比須為 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數）`;
     if (protectLegUsesPct(p, 'take') && p.takePct !== null && !pctOk(p.takePct)) return `停利百分比須為 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數），或留空`;
-    if (protectTrailUsesPct(p) && !(p.trailPct && pct0Ok(p.trailPct.activate) && pctOk(p.trailPct.distance))) {
-        return `移動停損的百分比：啟動 0 以上、拉回 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數）`;
-    }
-    return bracketPlanProblem(flashProtectPlan(p, 1));
+    if (protectTrailPartUsesPct(p, 'activate') && !pct0Ok(p.activatePct)) return `移動出場的啟動百分比須為 0 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數）`;
+    if (protectTrailPartUsesPct(p, 'distance') && !pctOk(p.distancePct)) return `移動出場的回吐百分比須為 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數）`;
+    return bracketPlanProblem(flashProtectPlan(p, 1, formatCheckTicks(p)));
 }
 
 const pctText = (v: number) => `${Number(v.toFixed(PROTECT_PCT_DECIMALS))}%`;
@@ -154,8 +174,8 @@ const pctText = (v: number) => `${Number(v.toFixed(PROTECT_PCT_DECIMALS))}%`;
 export function flashProtectText(p: FlashProtect, ticks?: ProtectTicks): string {
     const conv = (n: number | null | undefined) => (ticks && n != null ? `（${n} 檔）` : '');
     const trail = !p.trail ? ''
-        : protectTrailUsesPct(p) && p.trailPct
-            ? `・移動停損拉回 ${pctText(p.trailPct.distance)}${ticks?.trail?.distanceTicks != null ? `（約 ${ticks.trail.distanceTicks} 檔）` : ''}`
+        : protectTrailPartUsesPct(p, 'distance') && p.distancePct !== undefined
+            ? `・移動停損拉回 ${pctText(p.distancePct)}${ticks?.trail?.distanceTicks != null ? `（約 ${ticks.trail.distanceTicks} 檔）` : ''}`
             : `・移動停損拉回 ${p.trail.distanceTicks} 檔`;
     if (!protectUsesPct(p)) {
         const parts = [`損 ${p.stopTicks}`];

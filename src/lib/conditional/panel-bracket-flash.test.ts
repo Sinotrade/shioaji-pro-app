@@ -19,7 +19,7 @@ const { placePanelBracket } = await import('./panel-bracket');
 const { flashProtectPlan } = await import('../flash-trigger');
 const TXF = { code: 'TXFR1', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX', tick: 1 };
 const A = { account_type: 'F', broker_id: 'b', account_id: 'a', person_id: '', signed: true, username: '' };
-const plan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: 16, trail: { activateTicks: 4, distanceTicks: 3, stepTicks: 1 } }, 2);
+const plan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: 16, trail: { activateTicks: 4, distanceTicks: 3, stepTicks: 1 } }, 2, { stopTicks: 8, takeTicks: 16 });
 const opts = () => m.place.mock.calls[0]![4] as Record<string, unknown> & { beforeSend: () => void };
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ describe('flash entry with 自動停損停利', () => {
 
     it('移動停損拉回 %：本視窗帶著 % 給引擎每次創新高重算；背景引擎只認檔數，用送單那一刻換好的', async () => {
         const pctPlan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 },
-            trailUnit: 'pct', trailPct: { activate: 0, distance: 0.2 } }, 2,
+            activateUnit: 'pct', activatePct: 0, distanceUnit: 'pct', distancePct: 0.2 }, 2,
         { stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 96, stepTicks: 1, distancePct: 0.2 } });
         expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
             plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toBe('placed');

@@ -381,17 +381,16 @@ describe('panel brackets — trailing after a re-price (#226)', () => {
     });
 });
 
-// 閃電下單百分比停損設到接近 100%，成交價又比參考價低 → 依成交價算的停損到 0 以下：
-// 停在最低的合法價（台指 1 點），停利照常（原本整組都不掛）
-describe('panel brackets — a stop / take below zero rests at the lowest legal price', () => {
-    it('多單：停損到 0 以下 → 1（最低價），停利照常、沒有「無效」', async () => {
+// 依成交價算的停損／停利到 0 以下：不掛、標示沒有掛保護，不放在最低價（台指 1 點）假裝有保護
+describe('panel brackets — a stop / take below zero is reported, not parked at the lowest price', () => {
+    it('多單：停損到 0 以下 → 沒有掛保護，寫出原因', async () => {
         const [t0] = await tiered({ tiers: [{ quantity: 2, takeTicks: 30 }], stopTicks: 48199, trail: null, breakeven: null });
         await emit(edit(fDeal1!, { price: 48150 })); // 參考 48,200 的停損是 1；成交 48,150 → 48,150 − 48,199 檔 < 0
-        expect(legsOf(t0!.id)).toEqual([['stop', 1, 1], ['take', 48180, 1]]);
-        expect(planOf(t0!.id).issues.map(i => i.code)).not.toContain('lookup-failed');
+        expect(legsOf(t0!.id)).toEqual([]);
+        expect(planOf(t0!.id).issues.some(i => i.code === 'lookup-failed' && i.detail.includes('沒有掛保護'))).toBe(true);
     });
 
-    it('空單：停利到 0 以下 → 1（最低價），停損照常', async () => {
+    it('空單：停利到 0 以下 → 沒有掛保護', async () => {
         await boot();
         const specs = bracket.tierSpecs({ env: m.env!, account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id },
             orderId: 'fixture-f1', seqno: 'fixture-f1', quoteCode: 'TXFR1', orderCode: 'TXFJ6', securityType: 'FUT', exchange: 'TAIFEX',
@@ -400,6 +399,7 @@ describe('panel brackets — a stop / take below zero rests at the lowest legal 
         await flush();
         const id = bracket.getBrackets()[0]!.id;
         await emit(edit(fDeal1!, { price: 48150, action: 'Sell' }));
-        expect(legsOf(id)).toEqual([['stop', 48190, 1], ['take', 1, 1]]);
+        // 不掛（這份測試資料先有一則同類提示，同一種提示只記一次，訊息內容看上面多單那一項）
+        expect(legsOf(id)).toEqual([]);
     });
 });

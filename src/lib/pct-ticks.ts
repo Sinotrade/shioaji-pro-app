@@ -12,17 +12,19 @@ export const PCT_MAX_TICKS = 200_000;
 /**
  * 百分比換成檔數：從 base 往 dir（+1 往上、−1 往下）走，最接近 base ×（1 ＋ dir × pct%）的合法跳動點是第幾檔。
  * 一格一格照交易所的跳動點走（跨級距也對）；一樣近取靠近 base 的那一檔；至少 1 檔。
- * 往下走到最低的合法價還不到（超過 100%、或比最低價還低）：停在最低的合法價。
- * base 已經是最低價（下面沒有價）、往上走超過 maxTicks 回 null
+ * 往下 100% 以上（目標價到 0 以下）回 null：停損停利放在 0 以下等於沒有設，不拿最低價充數。
+ * 目標價大於 0、但比最低的合法價還低：最接近的就是最低的合法價。
+ * base 已經是最低價（下面沒有價）、往上走超過 maxTicks 也回 null
  */
 export function pctToTicks(contract: TickContract, base: number, pct: number, dir: 1 | -1, maxTicks = PCT_MAX_TICKS): number | null {
     if (!(base > 0) || !(pct > 0) || !Number.isFinite(pct)) return null;
     const target = base * (1 + (dir * pct) / 100);
+    if (!(target > 0)) return null;
     let n = 0;
     let px = base;
     while (n < maxTicks) {
         const next = stepPrice(contract, px, dir);
-        // 再走一檔就到 0 以下：px 就是最低的合法價
+        // 再走一檔就到 0 以下：目標比最低價還低，px（最低的合法價）就是最接近的
         if (!(next > 0)) return n > 0 ? n : null;
         if (Math.abs(next - px) < 1e-12) return null;
         if (dir > 0 ? next >= target - 1e-9 : next <= target + 1e-9) {
