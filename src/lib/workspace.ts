@@ -436,8 +436,8 @@ export const BLOCK_META: Record<
         defaultSize: { w: 8, h: 8, minW: 6, minH: 6 },
     },
     chips: {
-        label: '籌碼資訊',
-        description: '法人買賣超與籌碼動向',
+        label: '信用與交易資格',
+        description: '處置／警示、當沖資格、融資券成數與餘額、可借券源',
         category: 'account',
         pinnable: true,
         singleton: false,
