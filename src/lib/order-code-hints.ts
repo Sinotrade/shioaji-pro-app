@@ -32,3 +32,24 @@ export function onOrderCodeHintsChanged(l: () => void): () => void {
     listeners.add(l);
     return () => { listeners.delete(l); };
 }
+
+// The stock credit conditions (order_cond / daytrade_short) an order the
+// background engine sent was placed with. No report or listing carries
+// daytrade_short, and this window never saw the request (QA 12/03: a
+// background 觸價 cash sell stayed 待對帳). Changes use the same
+// orderCodeHintsChanged notification.
+export interface OrderConditionsHint { cond: string; daytradeShort: boolean }
+type ConditionsHint = (tradeId: string, account: Account) => OrderConditionsHint | null;
+let conditionsHint: ConditionsHint | null = null;
+
+export function setOrderConditionsHint(fn: ConditionsHint | null): void {
+    conditionsHint = fn;
+}
+
+export function orderConditionsHint(tradeId: string, account?: Account): OrderConditionsHint | null {
+    try {
+        return conditionsHint?.(tradeId, account) ?? null;
+    } catch {
+        return null;
+    }
+}
