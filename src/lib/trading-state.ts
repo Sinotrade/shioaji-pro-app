@@ -15,6 +15,7 @@ import { applyPositionFill, markPosition, positionFill, reportBody, type Positio
 import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
+import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
@@ -444,6 +445,14 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     const version = accountDealVersions.get(key) ?? 0;
     const dealStart = positionDealSequence;
     const parkedAtStart = new Map([...pendingDeals].filter(([pendingKey]) => positionMetaPending.has(pendingKey)));
+    // A parked cash sell that only lacks the request-only 當沖先賣 flag waits
+    // for this window's own place_order response. With none pending for the
+    // account, no request will ever supply it (sent by the background engine,
+    // another program or computer): this snapshot decides, as for any
+    // classified fill received before it (QA 12/03: stuck 待對帳).
+    const unclaimed = stockOrderRequestPending(account) ? new Set<string>()
+        : new Set([...parkedAtStart].filter(([, report]) => awaitsShortFlag(report)).map(([pendingKey]) => pendingKey));
+    const retired = new Set<string>();
     positionReads.add(key);
     try {
         const positions = await read(() => fetchPositions(account.account_type as 'S' | 'F', query.account(account.account_type as 'S' | 'F', account)));
@@ -472,7 +481,10 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         // sequence and warning until metadata arrives, then query after that.
         const reports = new Map([...recentPositionDeals, ...pendingDeals]);
         for (const report of reports.values()) if (dealAccount(report) && accountKey(dealAccount(report)!) === key && !reportBody(report)?.subaccount) {
-            if (positionMetaPending.has(reportKey(report)) || parkedAtStart.has(reportKey(report))) continue;
+            const parkedKey = reportKey(report);
+            const settle = unclaimed.has(parkedKey) && positionMetaPending.has(parkedKey) && awaitsShortFlag(report);
+            if ((positionMetaPending.has(parkedKey) || parkedAtStart.has(parkedKey)) && !settle) continue;
+            if (settle) retired.add(parkedKey);
             const id = fillIdentity(report);
             if (id) rememberFill(id);
             const eventId = fillEventIdentity(report);
@@ -486,14 +498,14 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         }
         resolveCostEstimate(account);
         const retained = state.positionIssues.filter(p => p.subaccount || !p.account || accountKey(p.account) !== key
-            || positionMetaPending.has(p.reportKey) || parkedAtStart.has(p.reportKey));
+            || ((positionMetaPending.has(p.reportKey) || parkedAtStart.has(p.reportKey)) && !retired.has(p.reportKey)));
         for (const issue of state.positionIssues) if (!retained.includes(issue)) resolve('positions', [issue.reason], undefined, issue.cause);
         state = { ...state, positions: [...state.positions.filter(p => !p.account || accountKey(p.account) !== key), ...rows],
             positionIssues: retained };
         // Reattach retained metadata warnings to the newly adopted rows.
         attachPositionProblems(account);
         const classifiedDuringRead = [...parkedAtStart.values()].filter(report => !positionMetaPending.has(reportKey(report))
-            && dealAccount(report) && accountKey(dealAccount(report)!) === key);
+            && !retired.has(reportKey(report)) && dealAccount(report) && accountKey(dealAccount(report)!) === key);
         for (const report of classifiedDuringRead) positionProblem(report, 'snapshot-boundary', '成交資料於持倉查詢期間補齊，快照是否包含成交待對帳', false);
         const raced = version !== (accountDealVersions.get(key) ?? 0);
         if (raced) {
@@ -518,6 +530,11 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     }
 }
 const recentPositionDeals = new Map<string, OrderEventReport>();
+/** A cash sell whose fill only lacks the request-only 當沖先賣 flag. */
+function awaitsShortFlag(report: OrderEventReport): boolean {
+    const fill = positionFill(report, getAccountState().accounts, state.trades);
+    return fill?.condition === 'Cash' && fill.action === 'Sell' && fill.daytradeShort === undefined;
+}
 const recentPositionDealVersions = new Map<string, number>();
 
 const positionQuotes = new Map<string, { release?: () => void }>();
@@ -1320,6 +1337,16 @@ function start() {
             pendingOrders.delete(key);
             if (pendingReportKeys.delete(key) && pendingReportKeys.size === 0) resolve('orders', ['pending-report'], undefined, MSG.pendingReport);
             releasePendingDeals(pending.id);
+            changed = true;
+        }
+        // a cash sell parked for its 當沖先賣 flag: the engine may now name
+        // the conditions it sent the order with
+        for (const [key, deal] of [...pendingDeals]) {
+            if (deal.kind !== 'deal' || !positionMetaPending.has(key) || orderMetaPending.has(key)) continue;
+            const fill = positionFill(deal, getAccountState().accounts, state.trades);
+            if (fill?.condition !== 'Cash' || fill.action !== 'Sell' || fill.daytradeShort === undefined) continue;
+            pendingDeals.delete(key);
+            applyDeal(deal);
             changed = true;
         }
         if (changed) schedulePublish();

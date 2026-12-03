@@ -292,6 +292,8 @@ describe('PR #411 review', () => {
 
     it('R5 a day-short fill that arrives before the place_order response is not silently dropped by an early recovery snapshot', async () => {
         vi.advanceTimersByTime(1500);
+        // this window's place_order request is still waiting for its response
+        const requestDone = (await import('./stock-order-conditions')).beginStockOrderRequest(mocks.account);
         await stockOrder({ id: 'short', seqno: 'short', ordno: 'short', action: 'Sell' });
         // SSE deal before HTTP response: daytrade_short not yet recorded
         await emit(stockFill({ trade_id: 'short', seqno: 'short', ordno: 'short', action: 'Sell', exchange_seq: 's1' }));
@@ -303,6 +305,7 @@ describe('PR #411 review', () => {
         noteStockOrderConditions(mocks.account, { seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
         const trade = store.getTradingState().trades.find(t => t.order.id === 'short')!;
         await act(async () => { mocks.response!({ trade, account: mocks.account }); vi.advanceTimersByTime(50); });
+        requestDone();
         const s = store.getTradingState();
         const short = s.positions.find(p => p.direction === 'Sell');
         // Either the short is shown, or the book is still visibly 待對帳.
@@ -335,6 +338,8 @@ describe('PR #411 review', () => {
     });
 
     it('a New report after an early snapshot cannot retire a cash sell still awaiting request flags', async () => {
+        // this window's place_order request is still waiting for its response
+        const requestDone = (await import('./stock-order-conditions')).beginStockOrderRequest(mocks.account);
         await emit(stockFill({ action: 'Sell' })); // neither order nor flags yet
         await recovery();
         await stockOrder({ action: 'Sell' }); // wire New omits daytrade_short
@@ -345,6 +350,7 @@ describe('PR #411 review', () => {
         const { noteStockOrderConditions } = await import('./stock-order-conditions');
         noteStockOrderConditions(mocks.account, { seqno: 'new', ordno: 'new' }, { order_cond: 'Cash', daytrade_short: true });
         await act(async () => { mocks.response!({ trade: store.getTradingState().trades[0]!, account: mocks.account }); });
+        requestDone();
         expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
         mocks.positions.mockResolvedValueOnce([baseline(), { ...baseline(), id: 2, direction: 'Sell' }]);
         await recovery();
@@ -406,5 +412,104 @@ describe('PR #411 review', () => {
         for (let i = 0; i < 999; i++) mocks.order!(stockFill({ exchange_seq: `p${i}`, ts: epoch + 10 + i, order_lot: 'Odd' }));
         const ms = vi.getRealSystemTime() - t0;
         expect(ms).toBeLessThan(500); expect(store.getTradingState().positions[0]!.quantity).toBe(1999);
+    });
+});
+
+// ---- QA 12/03: a cash sell the App's background engine sent (觸價單) never
+// had its request flags recorded in this window, so it stayed 待對帳 even
+// after manual 持倉更新 and blocked closing the row. ----
+describe('PR #411 QA 12/03 background-sent cash sell', () => {
+    afterEach(async () => { (await import('./order-code-hints')).setOrderConditionsHint(null); });
+
+    it('a manual positions refresh adopts the broker snapshot and clears the unknown cash sell no window is waiting for', async () => {
+        vi.advanceTimersByTime(1500);
+        await stockOrder({ id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell' });
+        await emit(stockFill({ trade_id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell', exchange_seq: 'bg1' }));
+        expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
+        // broker accounting: the 1 張 sold
+        mocks.positions.mockResolvedValue([]);
+        await recovery();
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        const s = store.getTradingState();
+        expect(s.positions).toEqual([]);
+        expect(s.positionIssues).toEqual([]);
+        expect(s.queries.positions.reasons).not.toContain('unknown-fill');
+        expect(s.queries.positions.needsReconcile).toBe(false);
+        // a late duplicate delivery of the retired fill is not applied again
+        await emit(stockFill({ trade_id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell', exchange_seq: 'bg1' }));
+        expect(store.getTradingState().positions).toEqual([]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+    });
+
+    it('the automatic recovery read alone clears it (no manual refresh needed)', async () => {
+        vi.advanceTimersByTime(1500);
+        await stockOrder({ id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell' });
+        await emit(stockFill({ trade_id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell', exchange_seq: 'bg1' }));
+        mocks.positions.mockResolvedValue([]);
+        await recovery();
+        expect(store.getTradingState().positions).toEqual([]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+    });
+
+    it('projects the sell at once with the credit conditions of the background order that sent it', async () => {
+        const hints = await import('./order-code-hints');
+        hints.setOrderConditionsHint((id, account) => id === 'bg' && account?.account_id === 'a' ? { cond: 'Cash', daytradeShort: false } : null);
+        await stockOrder({ id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell' });
+        const before = mocks.positions.mock.calls.length;
+        await emit(stockFill({ trade_id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell', exchange_seq: 'bg1' }));
+        expect(store.getTradingState().positions).toEqual([]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        await recovery();
+        expect(mocks.positions.mock.calls.length).toBe(before);
+    });
+
+    it('replays a parked sell when the background engine learns its order id after the fill', async () => {
+        await stockOrder({ id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell' });
+        // the recovery read would not see the fill yet: keep it out of this test
+        mocks.positions.mockImplementation(() => new Promise(() => undefined));
+        await emit(stockFill({ trade_id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell', exchange_seq: 'bg1' }));
+        expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
+        const hints = await import('./order-code-hints');
+        hints.setOrderConditionsHint(id => id === 'bg' ? { cond: 'Cash', daytradeShort: true } : null);
+        await act(async () => { hints.orderCodeHintsChanged(); vi.advanceTimersByTime(50); });
+        expect(store.getTradingState().positions.map(p => [p.direction, p.quantity])).toEqual([['Buy', 1000], ['Sell', 1000]]);
+        expect(store.getTradingState().positions.some(p => p.reconcileReason)).toBe(false);
+    });
+
+    it('keeps the original protection while this window still waits for its own place_order response', async () => {
+        const { beginStockOrderRequest, noteStockOrderConditions } = await import('./stock-order-conditions');
+        vi.advanceTimersByTime(1500);
+        const done = beginStockOrderRequest(mocks.account);
+        await stockOrder({ id: 'short', seqno: 'short', ordno: 'short', action: 'Sell' });
+        await emit(stockFill({ trade_id: 'short', seqno: 'short', ordno: 'short', action: 'Sell', exchange_seq: 's1' }));
+        mocks.positions.mockResolvedValueOnce([baseline()]); // broker accounting not caught up
+        await recovery();
+        expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
+        vi.advanceTimersByTime(1500);
+        mocks.positions.mockResolvedValueOnce([baseline()]);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
+        // the response arrives: flags recorded, the parked fill replays
+        noteStockOrderConditions(mocks.account, { seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
+        await act(async () => { mocks.response!({ trade: store.getTradingState().trades.find(t => t.order.id === 'short')!, account: mocks.account }); });
+        done();
+        mocks.positions.mockResolvedValueOnce([baseline(), { ...baseline(), id: 2, direction: 'Sell' }]);
+        await recovery();
+        expect(store.getTradingState().positions.find(p => p.direction === 'Sell')).toMatchObject({ quantity: 1000 });
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+    });
+
+    it('another account\'s pending request does not hold this account\'s unknown sell', async () => {
+        const { beginStockOrderRequest } = await import('./stock-order-conditions');
+        const done = beginStockOrderRequest({ ...mocks.account, account_id: 'other' });
+        try {
+            vi.advanceTimersByTime(1500);
+            await stockOrder({ id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell' });
+            await emit(stockFill({ trade_id: 'bg', seqno: 'bg', ordno: 'bg', action: 'Sell', exchange_seq: 'bg1' }));
+            mocks.positions.mockResolvedValue([]);
+            await recovery();
+            expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        } finally { done(); }
     });
 });

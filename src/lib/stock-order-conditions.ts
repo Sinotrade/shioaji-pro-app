@@ -117,3 +117,29 @@ export function resetStockOrderConditionsForTest() {
     cache = null;
     changed();
 }
+
+// place_order requests of this window whose response (and so the flags
+// above) has not arrived yet, per account. A cash sell fill reported before
+// its response may still turn out to be a 當沖先賣; only while such a request
+// is pending does trading-state keep waiting instead of adopting the broker
+// snapshot (QA 12/03: a fill no window waits for stayed 待對帳).
+const requests = new Map<string, number>();
+
+/** A stock place_order request is about to be sent; call the returned
+ * function once it settled (after its flags were noted). */
+export function beginStockOrderRequest(account: AccountRef): () => void {
+    const key = keyOf(account, '');
+    requests.set(key, (requests.get(key) ?? 0) + 1);
+    let ended = false;
+    return () => {
+        if (ended) return;
+        ended = true;
+        const left = (requests.get(key) ?? 1) - 1;
+        if (left > 0) requests.set(key, left); else requests.delete(key);
+    };
+}
+
+/** This window still waits for a place_order response of the account. */
+export function stockOrderRequestPending(account: AccountRef): boolean {
+    return (requests.get(keyOf(account, '')) ?? 0) > 0;
+}

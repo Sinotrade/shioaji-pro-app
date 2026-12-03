@@ -4,6 +4,7 @@ import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
 import { consumeFifo } from './futures-fifo';
 import { stockOrderConditions } from './stock-order-conditions';
+import { orderConditionsHint } from './order-code-hints';
 
 type Rec = Record<string, unknown>;
 const record = (v: unknown): Rec | undefined => v && typeof v === 'object' ? v as Rec : undefined;
@@ -61,7 +62,10 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
         || (trade.order.ordno && report.ordno && trade.order.ordno !== report.ordno)
         || (type === 'S' && trade.order.order_cond && trade.order.order_cond !== condition))) return null;
     if (!code || !report.tradeId) return null;
-    const recorded = type === 'S' ? stockOrderConditions(account, { seqno: report.seqno, ordno: report.ordno }) : undefined;
+    // Request-only flags: recorded when this App window sent the order, or the
+    // background engine program that sent it (QA 12/03).
+    const recorded = type === 'S' ? stockOrderConditions(account, { seqno: report.seqno, ordno: report.ordno })
+        ?? orderConditionsHint(report.tradeId, account) ?? undefined : undefined;
     return {
         key: `${type}:${account.broker_id}:${account.account_id}:${Math.floor(report.ts / 86400)}:${text(body.exchange_seq)}:${report.tradeId}`,
         tradeId: report.tradeId, account, code, action: report.action as 'Buy' | 'Sell',
