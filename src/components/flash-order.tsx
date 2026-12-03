@@ -25,6 +25,7 @@ import { dayEnd, sessionEnd } from '../lib/conditional/session';
 import { getConditionalSettings } from '../lib/conditional/settings';
 import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, flashProtectPlan, flashProtectText, positionEffect,
     protectConditionProblem, protectEffect, triggerConditionProblem, triggerIntent, triggerKind, triggerSendOf, triggerSendText, type LadderMark } from '../lib/flash-trigger';
+import { resolveProtectTicks } from '../lib/flash-protect-ticks';
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
@@ -1209,13 +1210,16 @@ function FlashOrderTw({
                 if (effect === 'reverse') throw new Error(REVERSE_TEXT);
                 const refPrice = price ?? triggerPriceRef.current;
                 if (!refPrice) throw new Error('尚未收到成交價，無法計算停損停利，這筆沒有送出');
+                // 百分比停損停利：照這筆的參考價換成合法跳動點的檔數（成交後照實際成交價走這麼多檔）
+                const ticks = resolveProtectTicks(prot.protect, { contract: capturedContract, refPrice, action });
+                if (typeof ticks === 'string') throw new Error(ticks);
                 const background = ladderBackgroundRef.current;
                 const result = await flashPlaceBracket({
                     contract: capturedContract,
                     account: capturedAccount,
                     action,
                     entry: price === null ? { type: 'MKT' } : { type: 'LMT', price },
-                    plan: flashProtectPlan(prot.protect, q),
+                    plan: flashProtectPlan(prot.protect, q, ticks),
                     refPrice,
                     order: {
                         orderType: clickOrder.orderType,
@@ -1223,14 +1227,14 @@ function FlashOrderTw({
                         beforeSend: guarded,
                         isAccountCurrent: stillPanelAccount(capturedAccount),
                         serverMode,
-                        confirmNote: `附自動停損停利（${flashProtectText(prot.protect)}${background ? '・背景執行' : ''}）`,
+                        confirmNote: `附自動停損停利（${flashProtectText(prot.protect, ticks)}${background ? '・背景執行' : ''}）`,
                     },
                 });
                 if (result === 'placed' || result === 'trigger') {
                     notify({
                         kind: 'ok',
                         title: `⚡ ${action === 'Buy' ? '買進' : '賣出'}已送出・附停損停利`,
-                        body: `${capturedContract.code} ${q} @ ${price === null ? '市價' : fmtPrice(price)}・${flashProtectText(prot.protect)}（成交後依成交價計算）`,
+                        body: `${capturedContract.code} ${q} @ ${price === null ? '市價' : fmtPrice(price)}・${flashProtectText(prot.protect, ticks)}（成交後依成交價計算）`,
                     });
                 } else if (!result.error.startsWith('進場單已送出')) {
                     // nothing was sent (the entry-out case was already notified)
@@ -1321,19 +1325,22 @@ function FlashOrderTw({
             if (prot.protect.on && intent.role === 'entry' && pEffect !== 'reduce') {
                 if (prot.block) { fail(`${prot.block}（自動停損停利開啟中）`); return; }
                 if (pEffect === 'reverse') { fail(REVERSE_TEXT); return; }
+                // 百分比停損停利：照觸發價換成合法跳動點的檔數
+                const ticks = resolveProtectTicks(prot.protect, { contract: capturedContract, refPrice: price, action });
+                if (typeof ticks === 'string') { fail(ticks); return; }
                 const result = await flashPlaceBracket({
                     contract: capturedContract,
                     account: capturedAccount,
                     action,
                     entry: { type: 'touch', price, condition, send: send ?? { type: 'MKT' }, validity },
-                    plan: flashProtectPlan(prot.protect, q),
+                    plan: flashProtectPlan(prot.protect, q, ticks),
                     refPrice: price,
                     order: futures && clickOrder.octype === 'New' ? { octype: 'New' } : {},
                 });
                 if (typeof result === 'object') { fail(result.error); return; }
                 // the window engine announces its own triggers; the background one does not
                 if (ladderBackgroundRef.current) {
-                    notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect)}` });
+                    notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks)}` });
                 }
                 return;
             }

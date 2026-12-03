@@ -827,6 +827,12 @@ export const menuSegBtn = styleVariants({
     on: [menuSegBase, { color: vars.color.amber, borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.08)', fontWeight: 600 }],
 });
 
+// 自動停損停利的單位（檔／%）：停損、停利、移動停損各兩個小按鈕
+export const protectUnit = styleVariants({
+    off: [menuSegBase, { padding: '0 5px', fontSize: '0.64rem', ':hover': { background: vars.color.muted } }],
+    on: [menuSegBase, { padding: '0 5px', fontSize: '0.64rem', color: vars.color.amber, borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.08)', fontWeight: 600 }],
+});
+
 // 商品列最左邊的種類標籤：「整股｜張」「零股｜股」「股期｜口」
 export const kindTag = style({
     display: 'inline-flex',
@@ -1038,10 +1044,29 @@ export const protectRow = style({
     whiteSpace: 'nowrap',
 });
 
+// 移動停損兩格各一行（「獲利 N 檔後啟動」「最高點拉回 N 檔出場」），輸入框對齊、不折行
 export const protectSub = style({
+    display: 'grid',
+    gridTemplateColumns: 'max-content max-content minmax(0, 1fr)',
+    alignItems: 'center',
+    gap: '3px 4px',
     padding: '0 4px 2px 22px',
-    lineHeight: 1.8,
     color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+});
+
+// 「檔｜%」兩個按鈕黏在一起，不會一個在行尾、一個掉到下一行
+export const protectUnitGroup = style({
+    display: 'inline-flex',
+    flexShrink: 0,
+    whiteSpace: 'nowrap',
+});
+
+export const protectCheck = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    cursor: 'pointer',
 });
 
 export const protectInput = style({

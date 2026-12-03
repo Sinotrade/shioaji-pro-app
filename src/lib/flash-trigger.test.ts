@@ -40,7 +40,7 @@ describe('settings', () => {
 
     it('problems and text', () => {
         expect(flashProtectProblem({ on: true, stopTicks: 5, takeTicks: null, trail: null })).toContain('移動停損');
-        expect(flashProtectText({ on: true, stopTicks: 5, takeTicks: 9, trail: { activateTicks: 1, distanceTicks: 2, stepTicks: 1 } })).toBe('損 5・利 9 檔・移動停損');
+        expect(flashProtectText({ on: true, stopTicks: 5, takeTicks: 9, trail: { activateTicks: 1, distanceTicks: 2, stepTicks: 1 } })).toBe('損 5・利 9 檔・移動停損拉回 2 檔');
     });
 });
 

@@ -120,8 +120,10 @@ export function panelBracketRequest(spec: PanelBackgroundSpec, id = newBracketId
                 ...(e.trigger.send.type === 'LMT' ? { limitTicks: e.trigger.send.ticks } : {}),
                 ...(e.trigger.validity ? { validity: { type: e.trigger.validity.type, until: e.trigger.validity.until } } : {}) } }
             : e.tradeId ? { entry: { tradeId: e.tradeId, seqno: blank(e.seqno), ordno: blank(e.ordno), sentAt: e.sentAt } } : {}),
+        // 背景引擎（App）只認檔數：拉回 % 不送過去，用送單那一刻換好的 distanceTicks
         plan: { tiers: spec.plan.tiers.map(t => ({ quantity: t.quantity, takeTicks: t.takeTicks })), stopTicks: spec.plan.stopTicks,
-            trail: spec.plan.trail, breakeven: spec.plan.breakeven },
+            trail: spec.plan.trail ? { activateTicks: spec.plan.trail.activateTicks, distanceTicks: spec.plan.trail.distanceTicks, stepTicks: spec.plan.trail.stepTicks } : null,
+            breakeven: spec.plan.breakeven },
         tickTable: spec.tickTable,
     };
 }

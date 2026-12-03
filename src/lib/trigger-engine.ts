@@ -87,7 +87,8 @@ import {
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest } from './execution/background-bracket';
 import { sameTradingDay } from './conditional/session';
-import { trailStep, type TrailState } from './conditional/trailing';
+import { trailStep, type TrailRules, type TrailState } from './conditional/trailing';
+import { pctToTicks } from './pct-ticks';
 import { getConditionalSettings } from './conditional/settings';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
@@ -128,7 +129,8 @@ export const TIME_GRACE_MS = 60_000;
 export interface BracketEntryPlan {
     tiers: { quantity: number; takeTicks: number | null }[];
     stopTicks: number;
-    trail: { activateTicks: number; distanceTicks: number; stepTicks: number } | null;
+    /** 介面送的 stepTicks 都是 1（每一跳動點都調整）；distancePct＝拉回 %（閃電下單選 % 時），引擎每次創新高重算 */
+    trail: TrailRules | null;
     breakeven: { afterTier: number; offsetTicks: number } | null;
 }
 
@@ -1821,7 +1823,8 @@ function trailed(t: TriggerOrder, price: number): TriggerOrder | null {
     const rule = (contract as { tick_rule?: string }).tick_rule;
     if (rule && bandTickFor(rule, price) === undefined) return null;
     const long = t.condition === 'below'; // a long position's stop sells below
-    const r = trailStep(long, t.price, t.trail, price, (p, n) => stepPrice(contract, p, n));
+    // 拉回 %：每次用最高（低）價換成最接近的合法跳動點
+    const r = trailStep(long, t.price, t.trail, price, (p, n) => stepPrice(contract, p, n), (p, pct, d) => pctToTicks(contract, p, pct, d));
     if (r.stop === t.price && JSON.stringify(r.state) === JSON.stringify(t.trail)) return null;
     const next: TriggerOrder = { ...t, trail: r.state };
     if (r.stop === t.price) return next;

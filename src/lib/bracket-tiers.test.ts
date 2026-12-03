@@ -216,6 +216,42 @@ describe('panel brackets (#226)', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
+    // 介面送的都是每 1 檔：最高價每多一個跳動點，停損就跟上
+    it('移動停損每一跳動點都調整（每 1 檔）', async () => {
+        await tiered({ tiers: [{ quantity: 2, takeTicks: null }], trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 1 }, breakeven: null });
+        await emit(edit(fDeal1!, { price: 48000 }));
+        await emit(edit(fDeal2!, { price: 48000 }));
+        const plan = bracket.getBrackets()[0]!;
+        await tick(48020); // +20 啟動 → 48,005
+        expect(legsOf(plan.id)).toEqual([['stop', 48005, 2]]);
+        await tick(48021); // 多 1 點就跟 → 48,006
+        expect(legsOf(plan.id)).toEqual([['stop', 48006, 2]]);
+        await tick(48019); // 回檔不動
+        await tick(48023);
+        expect(legsOf(plan.id)).toEqual([['stop', 48008, 2]]);
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    // 拉回 %：每次創新高用那個最高價、照合法跳動點重算（不是用送單那一刻換好的 distanceTicks）
+    it('移動停損拉回 % 跟著最高價重算，碰到就出場一次', async () => {
+        await tiered({ tiers: [{ quantity: 2, takeTicks: null }], trail: { activateTicks: 0, distanceTicks: 99, stepTicks: 1, distancePct: 0.1 }, breakeven: null });
+        await emit(edit(fDeal1!, { price: 48000 }));
+        await emit(edit(fDeal2!, { price: 48000 }));
+        const plan = bracket.getBrackets()[0]!;
+        expect(legsOf(plan.id)).toEqual([['stop', 47960, 2]]);
+        await tick(48010); // 啟動：48,010 × 0.999 ＝ 47,961.99 → 最接近 47,962
+        expect(legsOf(plan.id)).toEqual([['stop', 47962, 2]]);
+        await tick(48600); // 48,600 × 0.999 ＝ 48,551.4 → 48,551（備用的 99 檔會是 48,501）
+        expect(legsOf(plan.id)).toEqual([['stop', 48551, 2]]);
+        await tick(48560);
+        expect(m.place).not.toHaveBeenCalled();
+        await tick(48551);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]![3]).toBe(2);
+        await tick(48500);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('保本: tier 1 takes profit → the other tier\'s stop moves to cost, never back', async () => {
         const [t0, t1] = await tiered();
         await emit(edit(fDeal1!, { price: 48150 }));
@@ -253,6 +289,12 @@ describe('panel brackets (#226)', () => {
             expect(b.bracketPlanProblem(PLAN({ tiers: [1, 2, 3, 4].map(() => ({ quantity: 1, takeTicks: 10 })) }))).toContain('3 層');
             expect(b.bracketPlanProblem(PLAN({ breakeven: { afterTier: 2, offsetTicks: 0 } }))).toContain('保本');
             expect(b.bracketPlanProblem(PLAN())).toBeNull();
+            // 拉回 % 要大於 0；檔數的錯誤訊息不再提「移動」那格
+            const tr = { activateTicks: 0, distanceTicks: 5, stepTicks: 1 };
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0.3 } }))).toBeNull();
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0 } }))).toContain('拉回百分比');
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: Number.NaN } }))).toContain('拉回百分比');
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distanceTicks: 0 } }))).toBe('移動停損的啟動與拉回檔數要填正整數');
         });
     });
 });
@@ -336,5 +378,28 @@ describe('panel brackets — trailing after a re-price (#226)', () => {
         expect(stop().trail?.active).toBe(false);
         await tick(48070);
         expect(stop().trail?.active).toBe(true);
+    });
+});
+
+// 閃電下單百分比停損設到接近 100%，成交價又比參考價低 → 依成交價算的停損到 0 以下：
+// 停在最低的合法價（台指 1 點），停利照常（原本整組都不掛）
+describe('panel brackets — a stop / take below zero rests at the lowest legal price', () => {
+    it('多單：停損到 0 以下 → 1（最低價），停利照常、沒有「無效」', async () => {
+        const [t0] = await tiered({ tiers: [{ quantity: 2, takeTicks: 30 }], stopTicks: 48199, trail: null, breakeven: null });
+        await emit(edit(fDeal1!, { price: 48150 })); // 參考 48,200 的停損是 1；成交 48,150 → 48,150 − 48,199 檔 < 0
+        expect(legsOf(t0!.id)).toEqual([['stop', 1, 1], ['take', 48180, 1]]);
+        expect(planOf(t0!.id).issues.map(i => i.code)).not.toContain('lookup-failed');
+    });
+
+    it('空單：停利到 0 以下 → 1（最低價），停損照常', async () => {
+        await boot();
+        const specs = bracket.tierSpecs({ env: m.env!, account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id },
+            orderId: 'fixture-f1', seqno: 'fixture-f1', quoteCode: 'TXFR1', orderCode: 'TXFJ6', securityType: 'FUT', exchange: 'TAIFEX',
+            action: 'Sell' }, PLAN({ tiers: [{ quantity: 2, takeTicks: 48199 }], stopTicks: 40, trail: null, breakeven: null }));
+        for (const s of specs) await bracket.registerBracket(s);
+        await flush();
+        const id = bracket.getBrackets()[0]!.id;
+        await emit(edit(fDeal1!, { price: 48150, action: 'Sell' }));
+        expect(legsOf(id)).toEqual([['stop', 48190, 1], ['take', 1, 1]]);
     });
 });

@@ -76,6 +76,21 @@ describe('flash entry with 自動停損停利', () => {
             plan: { tiers: [{ quantity: 2, takeTicks: 16 }], stopTicks: 8 } });
     });
 
+    it('移動停損拉回 %：本視窗帶著 % 給引擎每次創新高重算；背景引擎只認檔數，用送單那一刻換好的', async () => {
+        const pctPlan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 },
+            trailUnit: 'pct', trailPct: { activate: 0, distance: 0.2 } }, 2,
+        { stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 96, stepTicks: 1, distancePct: 0.2 } });
+        expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
+            plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toBe('placed');
+        opts().beforeSend();
+        expect(m.register.mock.calls[0]![0]).toMatchObject({ rules: { takeTicks: null, trail: { activateTicks: 0, distanceTicks: 96, stepTicks: 1, distancePct: 0.2 } } });
+        m.place.mockClear();
+        m.supported = true;
+        expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
+            plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toBe('placed');
+        expect(m.create.mock.calls[0]![0].plan.trail).toEqual({ activateTicks: 0, distanceTicks: 96, stepTicks: 1 });
+    });
+
     it('background on but unusable: refused before anything is sent', async () => {
         m.supported = true;
         m.owner = { refused: '背景執行目前無法使用' };

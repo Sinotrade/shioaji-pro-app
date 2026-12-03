@@ -77,7 +77,7 @@ import { ensureContract, getCachedContract } from './contracts-cache';
 import type { TrailState } from './conditional/trailing';
 import { newTrail } from './conditional/trailing';
 import { tierSpecs } from './conditional/bracket-rules';
-import { stepPrice } from './utils/ticksize';
+import { stepPrice, stepPriceFloor } from './utils/ticksize';
 import { bandTickFor, prefetchTickBands } from './tick-bands';
 import type { Trade } from './types/order';
 import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, TradeCacheHealth } from './types/order';
@@ -237,7 +237,7 @@ function arm(p: BracketPlan, edited = false, keepTrail?: TrailState) {
         orderLot: p.market === 'stock' && p.orderLot === 'IntradayOdd' ? 'IntradayOdd' : undefined,
         stopPrice: p.stopPrice, takePrice: p.takePrice, quantity: qty,
         ...(p.rules?.trail && p.base !== undefined
-            ? { trail: keepTrail ?? newTrail(p.base, p.rules.trail.activateTicks, p.rules.trail.distanceTicks, p.rules.trail.stepTicks) } : {}),
+            ? { trail: keepTrail ?? newTrail(p.base, p.rules.trail.activateTicks, p.rules.trail.distanceTicks, p.rules.trail.stepTicks, p.rules.trail.distancePct) } : {}),
     });
 }
 
@@ -272,7 +272,18 @@ function withRulePrices(p: BracketPlan): BracketPlan {
     }
     const dir = p.action === 'Buy' ? 1 : -1;
     let stopPrice = stepPrice(contract, base, -dir * p.rules.stopTicks);
-    const takePrice = p.rules.takeTicks === null ? null : stepPrice(contract, base, dir * p.rules.takeTicks);
+    let takePrice = p.rules.takeTicks === null ? null : stepPrice(contract, base, dir * p.rules.takeTicks);
+    // 往下算到 0 以下（閃電下單百分比停損設到接近 100%、成交價又比參考價低）：停在最低的合法價，
+    // 不要因為這樣整組停損停利都不掛；下面已經沒有價（成交價就是最低價）才照原本的不掛
+    const floored: string[] = [];
+    if (!(stopPrice > 0)) {
+        const f = stepPriceFloor(contract, base, -dir * p.rules.stopTicks);
+        if (f > 0 && f < base) { stopPrice = f; floored.push('停損'); }
+    }
+    if (takePrice !== null && p.rules.takeTicks !== null && !(takePrice > 0)) {
+        const f = stepPriceFloor(contract, base, dir * p.rules.takeTicks);
+        if (f > 0 && f < base) { takePrice = f; floored.push('停利'); }
+    }
     if (p.beArmed && p.rules.breakeven) {
         const be = stepPrice(contract, base, dir * p.rules.breakeven.offsetTicks);
         stopPrice = dir > 0 ? Math.max(stopPrice, be) : Math.min(stopPrice, be);
@@ -281,7 +292,7 @@ function withRulePrices(p: BracketPlan): BracketPlan {
         return addIssue(p, 'lookup-failed', `依成交價 ${base} 算出的停損 ${stopPrice}${takePrice !== null ? `／停利 ${takePrice}` : ''} 無效，沒有掛保護；請自行處理`, now);
     }
     return { ...p, base, baseProvisional: fillBase === null, stopPrice, takePrice, updatedAt: now,
-        edits: [...(p.edits ?? []), { at: now, text: `${fillBase === null ? '委託價' : '成交價'} ${base} → 停損 ${stopPrice}${takePrice !== null ? `、停利 ${takePrice}` : ''}` }] };
+        edits: [...(p.edits ?? []), { at: now, text: `${fillBase === null ? '委託價' : '成交價'} ${base} → 停損 ${stopPrice}${takePrice !== null ? `、停利 ${takePrice}` : ''}${floored.length ? `（${floored.join('、')}算到 0 以下，放在最低價）` : ''}` }] };
 }
 
 /** #226 保本: once tier `afterTier` took its profit, the other tiers' stops

@@ -5,6 +5,7 @@
 // No I/O: orders and triggers go through trigger-engine / panel-bracket.
 
 import { bracketPlanProblem } from './conditional/bracket-rules';
+import type { TrailRules } from './conditional/trailing';
 import { isOddLot } from './odd-lot';
 import type { BracketEntryPlan, TriggerOrder, TriggerSend } from './trigger-engine';
 import { TRIGGER_CREDIT_TEXT, triggerCreditText } from './trigger-credit';
@@ -19,7 +20,29 @@ export interface FlashProtect {
     stopTicks: number;
     /** null: no fixed take — the 移動停損 takes the profit */
     takeTicks: number | null;
+    /**
+     * 移動停損：獲利 activateTicks 檔後啟動，最高點（空單：最低點）拉回 distanceTicks 檔出場。
+     * stepTicks 一律 1＝每一跳動點都調整（介面沒有「每 N 檔移動」；舊設定存的別的數字讀進來也改成 1）
+     */
     trail: { activateTicks: number; distanceTicks: number; stepTicks: number } | null;
+    /**
+     * 停損用百分比（'pct'）還是檔數（沒有＝檔數）。百分比在送出進場單那一刻照當時的參考價換成檔數
+     * （最接近「參考價 ×（1 ∓ 百分比）」的合法跳動點，跨級距照交易所的跳動點），成交後一樣用實際成交價走這麼多檔
+     */
+    stopUnit?: 'pct';
+    /** 停損百分比（1.5＝1.5%）；stopUnit 'pct' 才用，換回檔數時留著 */
+    stopPct?: number;
+    /** 停利用百分比（'pct'）還是檔數（沒有＝檔數） */
+    takeUnit?: 'pct';
+    /** 停利百分比；null＝不設停利（同 takeTicks null）；takeUnit 'pct' 才用 */
+    takePct?: number | null;
+    /**
+     * 移動停損用百分比（'pct'）還是檔數（沒有＝檔數）。trail 不是 null 才有移動停損；trail 的檔數留著換回檔數時用。
+     * 啟動的 % 在送進場單那一刻照參考價換成檔數；拉回的 % 每次創新高（空單：新低）都用那個價重算出場價
+     */
+    trailUnit?: 'pct';
+    /** 移動停損的百分比：獲利幾 % 後啟動（0＝成交價以上就開始跟）、最高點（空單：最低點）拉回幾 % 出場 */
+    trailPct?: { activate: number; distance: number };
 }
 
 export const DEFAULT_PROTECT: FlashProtect = { on: false, stopTicks: 10, takeTicks: 20, trail: null };
@@ -36,6 +59,15 @@ const nonNegInt = (v: unknown, max: number): number | null =>
     typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= max ? v : null;
 
 export const PROTECT_MAX_TICKS = 500;
+/**
+ * 百分比停損停利的小數位數。百分比不設上限：往下超過 100%（多單停損、空單停利）放在最低的合法價
+ */
+export const PROTECT_PCT_DECIMALS = 2;
+
+const pctOk = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 && Math.abs(v * 10 ** PROTECT_PCT_DECIMALS - Math.round(v * 10 ** PROTECT_PCT_DECIMALS)) < 1e-6;
+/** 移動停損的啟動可以是 0（一開始就啟動） */
+const pct0Ok = (v: unknown): v is number => v === 0 || pctOk(v);
 
 /** A saved protect setting, or undefined when it is not one (→ default, off). */
 export function normalizeFlashProtect(v: unknown): FlashProtect | undefined {
@@ -45,10 +77,19 @@ export function normalizeFlashProtect(v: unknown): FlashProtect | undefined {
     if (stop === null) return undefined;
     const take = o.takeTicks === null ? null : posInt(o.takeTicks, PROTECT_MAX_TICKS);
     const t = o.trail && typeof o.trail === 'object' ? o.trail as Record<string, unknown> : null;
+    // 每一跳動點都調整：舊設定的「每 N 檔移動」不管存什麼都改成 1
     const trail = t && nonNegInt(t.activateTicks, PROTECT_MAX_TICKS) !== null && posInt(t.distanceTicks, PROTECT_MAX_TICKS) !== null
-        && posInt(t.stepTicks, PROTECT_MAX_TICKS) !== null
-        ? { activateTicks: t.activateTicks as number, distanceTicks: t.distanceTicks as number, stepTicks: t.stepTicks as number } : null;
+        ? { activateTicks: t.activateTicks as number, distanceTicks: t.distanceTicks as number, stepTicks: 1 } : null;
     const out: FlashProtect = { on: o.on === true, stopTicks: stop, takeTicks: take, trail };
+    // 百分比：單位寫 pct 才算；數字不合法的留著但不能開
+    if (pctOk(o.stopPct)) out.stopPct = o.stopPct;
+    if (o.takePct === null) out.takePct = null;
+    else if (pctOk(o.takePct)) out.takePct = o.takePct;
+    if (o.stopUnit === 'pct') out.stopUnit = 'pct';
+    if (o.takeUnit === 'pct') out.takeUnit = 'pct';
+    const tp = o.trailPct && typeof o.trailPct === 'object' ? o.trailPct as Record<string, unknown> : null;
+    if (tp && pct0Ok(tp.activate) && pctOk(tp.distance)) out.trailPct = { activate: tp.activate, distance: tp.distance };
+    if (o.trailUnit === 'pct') out.trailUnit = 'pct';
     // a saved setting that would be refused is kept but never on
     if (flashProtectProblem(out)) out.on = false;
     return out;
@@ -65,12 +106,30 @@ export function normalizeTriggerSend(v: unknown): FlashTriggerSend | undefined {
     return undefined;
 }
 
-/** The bracket a flash entry of `qty` gets. */
-export function flashProtectPlan(p: FlashProtect, qty: number): BracketEntryPlan {
+/** 停損／停利換成檔數以後（送單那一刻算好的；檔數設定的照原樣） */
+export interface ProtectTicks {
+    stopTicks: number;
+    takeTicks: number | null;
+    /** 移動停損換好的檔數（移動停損用百分比的才有，帶著拉回的 % distancePct；沒有＝照設定的檔數） */
+    trail?: TrailRules | null;
+}
+
+/** 停損或停利這一腳用百分比 */
+export const protectLegUsesPct = (p: FlashProtect, leg: 'stop' | 'take') => (leg === 'stop' ? p.stopUnit === 'pct' : p.takeUnit === 'pct');
+/** 有移動停損、而且用百分比 */
+export const protectTrailUsesPct = (p: FlashProtect) => p.trail !== null && p.trailUnit === 'pct';
+/** 這組設定有沒有用到百分比（要照送單那一刻的價換成檔數） */
+export const protectUsesPct = (p: FlashProtect): boolean => protectLegUsesPct(p, 'stop') || protectLegUsesPct(p, 'take') || protectTrailUsesPct(p);
+/** 移動停損用百分比、還沒換成檔數時拿來檢查格式的檔數 */
+const TRAIL_CHECK = { activateTicks: 0, distanceTicks: 1, stepTicks: 1 };
+
+/** The bracket a flash entry of `qty` gets. ticks：百分比換好的檔數（沒給＝用設定的檔數；百分比沒換的只拿來檢查格式） */
+export function flashProtectPlan(p: FlashProtect, qty: number, ticks?: ProtectTicks): BracketEntryPlan {
+    const t = ticks ?? { stopTicks: protectLegUsesPct(p, 'stop') ? 1 : p.stopTicks, takeTicks: protectLegUsesPct(p, 'take') ? (p.takePct == null ? null : 1) : p.takeTicks };
     return {
-        tiers: [{ quantity: qty, takeTicks: p.takeTicks }],
-        stopTicks: p.stopTicks,
-        trail: p.trail,
+        tiers: [{ quantity: qty, takeTicks: t.takeTicks }],
+        stopTicks: t.stopTicks,
+        trail: t.trail !== undefined ? t.trail : protectTrailUsesPct(p) ? TRAIL_CHECK : p.trail,
         // one tier: after its take there is nothing left to move to cost
         breakeven: null,
     };
@@ -78,14 +137,35 @@ export function flashProtectPlan(p: FlashProtect, qty: number): BracketEntryPlan
 
 /** Why these rules cannot be used (null: fine) — the panel bracket's checks. */
 export function flashProtectProblem(p: FlashProtect): string | null {
+    if (protectLegUsesPct(p, 'stop') && !pctOk(p.stopPct)) return `停損百分比須為 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數）`;
+    if (protectLegUsesPct(p, 'take') && p.takePct !== null && !pctOk(p.takePct)) return `停利百分比須為 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數），或留空`;
+    if (protectTrailUsesPct(p) && !(p.trailPct && pct0Ok(p.trailPct.activate) && pctOk(p.trailPct.distance))) {
+        return `移動停損的百分比：啟動 0 以上、拉回 0.01 以上（最多 ${PROTECT_PCT_DECIMALS} 位小數）`;
+    }
     return bracketPlanProblem(flashProtectPlan(p, 1));
 }
 
-/** One line: 「損 10・利 20 檔・移動停損」. */
-export function flashProtectText(p: FlashProtect): string {
-    const parts = [`損 ${p.stopTicks}`];
-    if (p.takeTicks !== null) parts.push(`利 ${p.takeTicks}`);
-    return `${parts.join('・')} 檔${p.trail ? '・移動停損' : ''}`;
+const pctText = (v: number) => `${Number(v.toFixed(PROTECT_PCT_DECIMALS))}%`;
+
+/**
+ * One line: 「損 10・利 20 檔・移動停損拉回 5 檔」；百分比寫「損 1.5%・利 3%・移動停損拉回 0.5%」（混用時各寫各的單位）。
+ * ticks：送單那一刻換好的檔數（有給就把百分比換成幾檔一起寫，例「損 1.5%（7 檔）」；拉回 % 之後跟著最高價重算，寫「約」）
+ */
+export function flashProtectText(p: FlashProtect, ticks?: ProtectTicks): string {
+    const conv = (n: number | null | undefined) => (ticks && n != null ? `（${n} 檔）` : '');
+    const trail = !p.trail ? ''
+        : protectTrailUsesPct(p) && p.trailPct
+            ? `・移動停損拉回 ${pctText(p.trailPct.distance)}${ticks?.trail?.distanceTicks != null ? `（約 ${ticks.trail.distanceTicks} 檔）` : ''}`
+            : `・移動停損拉回 ${p.trail.distanceTicks} 檔`;
+    if (!protectUsesPct(p)) {
+        const parts = [`損 ${p.stopTicks}`];
+        if (p.takeTicks !== null) parts.push(`利 ${p.takeTicks}`);
+        return `${parts.join('・')} 檔${trail}`;
+    }
+    const stop = protectLegUsesPct(p, 'stop') ? `損 ${pctText(p.stopPct ?? 0)}${conv(ticks?.stopTicks)}` : `損 ${p.stopTicks} 檔`;
+    const takeV = protectLegUsesPct(p, 'take') ? p.takePct : p.takeTicks;
+    const take = takeV == null ? '' : protectLegUsesPct(p, 'take') ? `利 ${pctText(takeV)}${conv(ticks?.takeTicks)}` : `利 ${takeV} 檔`;
+    return `${[stop, take].filter(Boolean).join('・')}${trail}`;
 }
 
 // ---- what a click does ----

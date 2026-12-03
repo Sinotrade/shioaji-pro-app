@@ -535,7 +535,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
     const [tiers, setTiers] = useState<TierRow[]>([{ ticks: '', qty: '3', trail: false }]);
     const [trailOn, setTrailOn] = useState(false);
     // 移動停損距離不預填：第一次使用由使用者填（說明用範例在 placeholder）
-    const [trail, setTrail] = useState({ activate: '', distance: '', step: '' });
+    // 沒有「每 N 檔移動」：一律每一跳動點都調整（stepTicks 1）
+    const [trail, setTrail] = useState({ activate: '', distance: '' });
     const [beOn, setBeOn] = useState(false);
     const [beOffset, setBeOffset] = useState('0');
     const [validity, setValidity] = useState<ValidityState>({ type: defaults.validity, date: '' });
@@ -551,7 +552,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
     const plan: BracketEntryPlan = {
         tiers: tiers.map(t => ({ quantity: int(t.qty), takeTicks: t.trail ? null : int(t.ticks) })),
         stopTicks: st,
-        trail: trailOn ? { activateTicks: int(trail.activate), distanceTicks: int(trail.distance), stepTicks: int(trail.step) } : null,
+        trail: trailOn ? { activateTicks: int(trail.activate), distanceTicks: int(trail.distance), stepTicks: 1 } : null,
         breakeven: beOn ? { afterTier: 1, offsetTicks: int(beOffset) } : null,
     };
     const tierSum = plan.tiers.reduce((s, t) => s + (Number.isFinite(t.quantity) ? t.quantity : 0), 0);
@@ -669,16 +670,10 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
             <div className={styles.formRow}>
                 <span className={styles.label} />
                 <span className={styles.group}>
-                    距最{action === 'Buy' ? '高' : '低'}
-                    <input className={styles.inputNarrow} value={trail.distance} inputMode='numeric' aria-label='移動停損距離檔數' placeholder='例：15'
+                    最{action === 'Buy' ? '高點拉回' : '低點反彈'}
+                    <input className={styles.inputNarrow} value={trail.distance} inputMode='numeric' aria-label='移動停損拉回檔數' placeholder='例：15'
                         disabled={!trailOn} onChange={e => setTrail({ ...trail, distance: e.target.value })} />
-                    檔，
-                </span>
-                <span className={styles.group}>
-                    每
-                    <input className={styles.inputNarrow} value={trail.step} inputMode='numeric' aria-label='移動停損步長檔數' placeholder='例：5'
-                        disabled={!trailOn} onChange={e => setTrail({ ...trail, step: e.target.value })} />
-                    檔移動
+                    檔出場（每一跳動點都調整）
                 </span>
             </div>
             <div className={styles.formRow}>
@@ -699,7 +694,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         成交後停損在成本 {action === 'Buy' ? '−' : '+'}{Number.isFinite(st) && st > 0 ? st : '?'} 檔；
                         {plan.tiers.map((t, i) => t.takeTicks === null ? null
                             : `${action === 'Buy' ? '+' : '−'}${Number.isFinite(t.takeTicks) ? t.takeTicks : '?'} 檔停利 ${Number.isFinite(t.quantity) ? t.quantity : '?'} ${unit}${i < plan.tiers.length - 1 ? '、' : '；'}`)}
-                        {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（距最${action === 'Buy' ? '高' : '低'} ${trail.distance || '?'} 檔、每 ${trail.step || '?'} 檔移動，只往有利方向）。` : ''}
+                        {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（最${action === 'Buy' ? '高點拉回' : '低點反彈'} ${trail.distance || '?'} 檔出場，每一跳動點都調整，只往有利方向）。` : ''}
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
                         {APPROVAL}
                     </>
