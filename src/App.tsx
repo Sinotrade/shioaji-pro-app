@@ -1017,6 +1017,8 @@ const resolveInputContract = (code: string) => resolvePinInput(code, (key) => en
 function MainApp() {
     const {
         items,
+        listItems: watchlistRows,
+        issues: watchlistIssues,
         loading,
         structureBusy,
         loadError,
@@ -1729,7 +1731,9 @@ function MainApp() {
     );
 
     const watchlistProps = {
-        items,
+        // 清單面板顯示每一檔（含查不到的）；其他面板只用查得到的 items
+        items: watchlistRows,
+        issues: watchlistIssues,
         selectedCode: selectedKey,
         onSelect: setSelected,
         onAdd: addSymbol,

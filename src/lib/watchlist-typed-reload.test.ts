@@ -108,10 +108,14 @@ describe('獨立自選新增與重載驗收（全為 mock，不操作伺服器�
         await act(async () => { root?.unmount(); });
         mocks.resolve.mockRejectedValueOnce(new Error('暫時無法取得權證 Base'));
         await mountWatchlist();
-        expect(state.loadError).toBe(true);
+        // 查不到的權證留在清單裡（不鎖編輯），提示是哪一檔，按重試再查
+        expect(state.loadError).toBe(false);
+        expect(state.issues).toEqual([{ key: warrant.code, code: warrant.code, reason: 'resolve' }]);
+        expect(state.listItems[0]?.contract).toMatchObject({ code: warrant.code, security_type: 'WRT' });
         expect(mocks.info).not.toHaveBeenCalled();
         await act(async () => { state.retryLoad(); });
         expect(state.loadError).toBe(false);
+        expect(state.issues).toEqual([]);
         expect(state.items[0]?.contract).toMatchObject({ code: warrant.code, security_type: 'WRT', exchange: 'TSE' });
         expect(mocks.resolve).toHaveBeenCalledWith(warrant.code, 'WRT');
         expect(mocks.add).toHaveBeenCalledTimes(1);
