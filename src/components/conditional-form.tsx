@@ -85,6 +85,15 @@ export function lotProblem(t: { futures: boolean; lot: StockLot }, quantities: n
     return quantities.every(q => Number.isSafeInteger(q) && q >= 1 && q <= ODD_MAX) ? null : `零股數量須為 1～${ODD_MAX} 股`;
 }
 const lotFields = (t: { futures: boolean; lot: StockLot }) => (!t.futures && t.lot === 'IntradayOdd' ? { orderLot: 'IntradayOdd' as const } : {});
+/** #403 a 現股 order that only closes what is held now (a sell within the
+ * shares held, a buy within today's 當沖先賣 to cover) is an exit, as on the
+ * flash ladder: no `role` (no opening risk checks). Otherwise an entry.
+ * Loaded on create: it reads the trading state (positions / orders). */
+async function exitOrEntry(t: Pick<Target, 'contract' | 'account' | 'futures' | 'lot'>, action: 'Buy' | 'Sell', quantity: number): Promise<{ role?: 'entry' }> {
+    if (t.futures || !t.contract) return { role: 'entry' };
+    const { panelRoleFields } = await import('../lib/conditional/exit-intent');
+    return panelRoleFields({ account: t.account, orderCode: t.contract.target_code || t.contract.code, ...lotFields(t), action, quantity });
+}
 
 type Target = ReturnType<typeof useTarget>;
 
@@ -375,7 +384,7 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
     const create = () => void submit(async () => {
         if (problem || !target.contract || !target.account || p === null || typeof sendValue === 'string' || typeof validityValue === 'string') return false;
         const made = await addTrigger({ code: target.contract.code, condition, price: p, action, quantity: q, kind: kindFor(condition, action),
-            role: 'entry', ...lotFields(target), ...(cross ? { cross: true } : {}), ...(source === 'opposite' && !odd ? { source } : {}),
+            ...(await exitOrEntry(target, action, q)), ...lotFields(target), ...(cross ? { cross: true } : {}), ...(source === 'opposite' && !odd ? { source } : {}),
             ...(sendValue.type !== 'MKT' ? { send: sendValue } : {}), ...(validityValue ? { validity: validityValue } : {}) },
             target.contract, { account: target.account });
         if (made) onClose();
@@ -452,11 +461,11 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
     const create = () => void submit(async () => {
         if (problem || !target.contract || !target.account || pu === null || pd === null || typeof sendValue === 'string' || typeof validityValue === 'string') return false;
         const group = `oco:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
-        const base = { code: target.contract.code, role: 'entry' as const, group, ocoMode: mode, ...lotFields(target), ...(validityValue ? { validity: validityValue } : {}),
+        const base = { code: target.contract.code, group, ocoMode: mode, ...lotFields(target), ...(validityValue ? { validity: validityValue } : {}),
             ...(sendValue.type !== 'MKT' ? { send: sendValue } : {}) };
         const made = await addTriggerGroup([
-            { ...base, condition: 'above', price: pu, action: up.action, quantity: qu, kind: kindFor('above', up.action) },
-            { ...base, condition: 'below', price: pd, action: down.action, quantity: qd, kind: kindFor('below', down.action) },
+            { ...base, ...(await exitOrEntry(target, up.action, qu)), condition: 'above', price: pu, action: up.action, quantity: qu, kind: kindFor('above', up.action) },
+            { ...base, ...(await exitOrEntry(target, down.action, qd)), condition: 'below', price: pd, action: down.action, quantity: qd, kind: kindFor('below', down.action) },
         ], target.contract, { account: target.account });
         if (made) onClose();
         return !!made;
@@ -774,7 +783,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
             code: target.contract.code, condition: 'above', price: 0, action: mode === 'send' ? action : 'Sell',
             quantity: mode === 'send' ? q : 0, kind: 'stop',
             time: mode === 'send' ? { kind: 'send', at } : { kind: 'flatten', at, scope },
-            ...(mode === 'send' ? { role: 'entry' as const, ...lotFields(target) } : {}),
+            ...(mode === 'send' ? { ...(await exitOrEntry(target, action, q)), ...lotFields(target) } : {}),
             ...(mode === 'send' && sendValue.type !== 'MKT' ? { send: sendValue } : {}),
         }, target.contract, { account: target.account });
         if (made) onClose();
