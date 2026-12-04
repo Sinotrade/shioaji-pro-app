@@ -284,7 +284,7 @@ describe('panel brackets (#226)', () => {
 
     it('rules are checked before anything is sent', () => {
         return import('./bracket').then(b => {
-            expect(b.bracketPlanProblem(PLAN({ tiers: [{ quantity: 1, takeTicks: null }], trail: null }))).toContain('移動停損');
+            expect(b.bracketPlanProblem(PLAN({ tiers: [{ quantity: 1, takeTicks: null }], trail: null }))).toContain('移動出場');
             expect(b.bracketPlanProblem(PLAN({ stopTicks: 0 }))).toContain('停損');
             expect(b.bracketPlanProblem(PLAN({ tiers: [1, 2, 3, 4].map(() => ({ quantity: 1, takeTicks: 10 })) }))).toContain('3 層');
             expect(b.bracketPlanProblem(PLAN({ breakeven: { afterTier: 2, offsetTicks: 0 } }))).toContain('保本');
@@ -292,9 +292,9 @@ describe('panel brackets (#226)', () => {
             // 拉回 % 要大於 0；檔數的錯誤訊息不再提「移動」那格
             const tr = { activateTicks: 0, distanceTicks: 5, stepTicks: 1 };
             expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0.3 } }))).toBeNull();
-            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0 } }))).toContain('拉回百分比');
-            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: Number.NaN } }))).toContain('拉回百分比');
-            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distanceTicks: 0 } }))).toBe('移動停損的啟動與拉回檔數要填正整數');
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0 } }))).toContain('回吐百分比');
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: Number.NaN } }))).toContain('回吐百分比');
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distanceTicks: 0 } }))).toBe('移動出場的啟動與回吐檔數要填正整數');
         });
     });
 });
@@ -381,16 +381,22 @@ describe('panel brackets — trailing after a re-price (#226)', () => {
     });
 });
 
-// 依成交價算的停損／停利到 0 以下：不掛、標示沒有掛保護，不放在最低價（台指 1 點）假裝有保護
-describe('panel brackets — a stop / take below zero is reported, not parked at the lowest price', () => {
+// 依成交價算的停損到 0 以下：不掛、標示沒有掛保護，不放在最低價（台指 1 點）假裝有保護；只有停利到 0 以下：只掛停損
+describe('panel brackets — a stop below zero is reported, not parked at the lowest price; a bad take keeps the stop', () => {
     it('多單：停損到 0 以下 → 沒有掛保護，寫出原因', async () => {
         const [t0] = await tiered({ tiers: [{ quantity: 2, takeTicks: 30 }], stopTicks: 48199, trail: null, breakeven: null });
         await emit(edit(fDeal1!, { price: 48150 })); // 參考 48,200 的停損是 1；成交 48,150 → 48,150 − 48,199 檔 < 0
         expect(legsOf(t0!.id)).toEqual([]);
         expect(planOf(t0!.id).issues.some(i => i.code === 'lookup-failed' && i.detail.includes('沒有掛保護'))).toBe(true);
+        // 已經成交卻沒有保護：跳一次錯誤通知；之後再成交不重複
+        const lost = () => m.notify.mock.calls.filter(c => (c[0] as { title?: string }).title === '括號單沒有掛保護');
+        expect(lost()).toHaveLength(1);
+        expect(lost()[0]![0]).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有掛保護') });
+        await emit(edit(fDeal2!, { price: 48150 }));
+        expect(lost()).toHaveLength(1);
     });
 
-    it('空單：停利到 0 以下 → 沒有掛保護', async () => {
+    it('空單：只有停利到 0 以下 → 照樣掛停損（不連停損一起丟掉），通知停利無效', async () => {
         await boot();
         const specs = bracket.tierSpecs({ env: m.env!, account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id },
             orderId: 'fixture-f1', seqno: 'fixture-f1', quoteCode: 'TXFR1', orderCode: 'TXFJ6', securityType: 'FUT', exchange: 'TAIFEX',
@@ -399,7 +405,32 @@ describe('panel brackets — a stop / take below zero is reported, not parked at
         await flush();
         const id = bracket.getBrackets()[0]!.id;
         await emit(edit(fDeal1!, { price: 48150, action: 'Sell' }));
-        // 不掛（這份測試資料先有一則同類提示，同一種提示只記一次，訊息內容看上面多單那一項）
+        expect(legsOf(id)).toEqual([['stop', 48190, 1]]);
+        expect(m.notify.mock.calls.filter(c => (c[0] as { title?: string }).title === '括號單停利無效，只掛停損')).toHaveLength(1);
+    });
+
+    const lostNotices = () => m.notify.mock.calls.filter(c => (c[0] as { title?: string }).title === '括號單沒有掛保護');
+    it('分層的括號單：停損掛不上，一筆進場只通知一次（不是每一層各一次）', async () => {
+        const [t0, t1] = await tiered({ tiers: [{ quantity: 1, takeTicks: 30 }, { quantity: 1, takeTicks: 60 }], stopTicks: 48199, trail: null, breakeven: null });
+        await emit(edit(fDeal1!, { price: 48150 }));
+        await emit(edit(fDeal2!, { price: 48150 }));
+        expect([legsOf(t0!.id), legsOf(t1!.id)]).toEqual([[], []]);
+        expect(lostNotices()).toHaveLength(1);
+    });
+
+    it('成交回報還沒帶價、暫用委託價算出停損到 0 以下：先不通知；收到成交價算得出來就照樣掛', async () => {
+        await boot();
+        const [spec] = bracket.tierSpecs({ env: m.env!, account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id },
+            orderId: 'fixture-f1', seqno: 'fixture-f1', quoteCode: 'TXFR1', orderCode: 'TXFJ6', securityType: 'FUT', exchange: 'TAIFEX',
+            action: 'Buy', refPrice: 100 }, PLAN({ tiers: [{ quantity: 2, takeTicks: 30 }], stopTicks: 48100, trail: null, breakeven: null }));
+        await bracket.registerBracket(spec!);
+        await flush();
+        const id = bracket.getBrackets()[0]!.id;
+        await emit(edit(fDeal1!, { price: 0 })); // 暫用 100：100 − 48,100 檔 < 0
         expect(legsOf(id)).toEqual([]);
+        expect(lostNotices()).toHaveLength(0);
+        await emit(edit(fDeal2!, { price: 48150 })); // 成交價 48,150：停損 50、停利 48,180
+        expect(legsOf(id)).toEqual(expect.arrayContaining([['stop', 50, 2], ['take', 48180, 2]]));
+        expect(lostNotices()).toHaveLength(0);
     });
 });

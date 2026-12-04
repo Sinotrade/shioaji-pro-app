@@ -85,10 +85,11 @@ import {
     type BackgroundTriggerOrder,
 } from './execution/background-view';
 import { retainQuote } from './quote-ownership';
-import { panelBracketRequest } from './execution/background-bracket';
+import { panelBracketRequest, rememberPctProgram } from './execution/background-bracket';
 import { sameTradingDay } from './conditional/session';
 import { trailStep, type TrailRules, type TrailState } from './conditional/trailing';
 import { pctToTicks } from './pct-ticks';
+import { PCT_PRICE_LOCKED } from './flash-trigger';
 import { getConditionalSettings } from './conditional/settings';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
@@ -132,6 +133,8 @@ export interface BracketEntryPlan {
     /** 介面送的 stepTicks 都是 1（每一跳動點都調整）；distancePct＝拉回 %（閃電下單選 % 時），引擎每次創新高重算 */
     trail: TrailRules | null;
     breakeven: { afterTier: number; offsetTicks: number } | null;
+    /** 停損停利有用百分比，照送單那一刻的價換成檔數：觸價單的觸發價不能改（改了換算就不準） */
+    fromPct?: boolean;
 }
 
 /** #226 send style: 市價, 範圍市價 (futures), or 觸價後限價 at the trigger
@@ -644,6 +647,7 @@ function applyModify(id: string, patch: TriggerPatch): TriggerOrder {
     const changes: string[] = [];
     if (patch.price !== undefined) {
         if (!Number.isFinite(patch.price) || patch.price <= 0) throw new Error('觸發價必須是正數');
+        if (patch.price !== t.price && t.bracketPlan?.fromPct) throw new Error(PCT_PRICE_LOCKED);
         if (patch.price !== t.price) changes.push(`觸發價 ${fmtPrice(t.price)} → ${fmtPrice(patch.price)}`);
         next.price = patch.price;
     }
@@ -1103,6 +1107,7 @@ export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<vo
     delete next.awaitingRecross;
     delete next.paused;
     if (patch.price !== undefined && (!Number.isFinite(patch.price) || patch.price <= 0)) throw new Error('觸發價必須是正數');
+    if (patch.price !== undefined && patch.price !== row.price && row.bracketPlan?.fromPct) throw new Error(PCT_PRICE_LOCKED);
     if (patch.quantity !== undefined && (!Number.isSafeInteger(patch.quantity) || patch.quantity <= 0)) throw new Error('數量必須是正整數');
     const problem = triggerOptionsProblem(next)
         ?? (next.kind === 'alert' ? null : warrantTriggerProblem(contract, { orderLot: next.orderLot, send: next.send, ...(next.time ? {} : { price: next.price }) }));
@@ -1127,6 +1132,7 @@ export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<vo
                 // keep a 新倉 entry new (#216)
                 ...(level.entry.order.octype === 'New' ? { octype: 'New' as const } : {}) } } });
         if (!request) throw new Error('背景執行：這張括號單無法修改，請取消後重新建立');
+        if (plan.fromPct) rememberPctProgram(request.id); // 換新的那張也記著
         const replaced = await replaceBackgroundBracket(programId, request);
         if (replaced === 'replaced') return;
         throw new Error('refused' in replaced ? `修改未完成：${replaced.refused}`
@@ -1831,7 +1837,7 @@ function trailed(t: TriggerOrder, price: number): TriggerOrder | null {
     // never against the position
     if (long ? r.stop < t.price : r.stop > t.price) return next;
     next.price = r.stop;
-    return withHistory(next, `移動停損${long ? '上移' : '下移'}至 ${fmtPrice(r.stop)}${!t.trail.active ? '（已啟動）' : ''}`, 'ok');
+    return withHistory(next, `移動出場：停損${long ? '上移' : '下移'}至 ${fmtPrice(r.stop)}${!t.trail.active ? '（已啟動）' : ''}`, 'ok');
 }
 
 /** 保本 and other one-way moves of a bracket's stop (main window only):

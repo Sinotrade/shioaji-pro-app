@@ -838,6 +838,7 @@ const protectUnitBase = style({
     borderRadius: 3,
     background: 'transparent',
     cursor: 'pointer',
+    ':disabled': { opacity: 0.4, cursor: 'not-allowed' },
 });
 export const protectUnit = styleVariants({
     off: [protectUnitBase, { color: vars.color.mutedForeground, ':hover': { color: vars.color.foreground } }],
@@ -1047,14 +1048,6 @@ export const protectHead = style({
     borderBottom: `1px solid ${vars.color.border}`,
 });
 
-export const protectRow = style({
-    display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-    padding: '2px 4px',
-    whiteSpace: 'nowrap',
-});
-
 // 停損、停利、移動出場每格一行：｜勾選＋名稱｜輸入框｜檔｜%｜市價出場｜；移動出場標題一行、底下兩行，輸入框對齊、不折行
 export const protectGrid = style({
     display: 'grid',
@@ -1069,7 +1062,7 @@ export const protectGrid = style({
 // 移動出場底下兩行的說明字：靠右貼著輸入框
 export const protectLead = style({ textAlign: 'right', color: vars.color.mutedForeground });
 export const protectFullRow = style({ gridColumn: '1 / -1' });
-// 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「最高價回吐」
+// 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「獲利回吐」（買賣都對）
 export const protectLeadExtra = style({ '@container': { [`${flashContainer} (max-width: 285px)`]: { display: 'none' } } });
 // 沒有勾選框的那一列（停損一定有）：留勾選框的寬度，名稱對齊
 export const protectNoCheck = style({ paddingLeft: 17 });
@@ -1103,6 +1096,17 @@ export const protectSwitch = styleVariants({
 
 // 每一列最後的小字（用 % 時大約幾檔）、標題旁的「觸發後以市價出場」
 export const protectHint = style({ display: 'inline-block', fontSize: '0.6rem', fontWeight: 400, color: vars.color.mutedForeground });
+// 每一列最後的換算（≈230 檔、≈0.02%）：比標題旁的小字再小一號；放不下就換行，不要被切掉變成錯的數字
+export const protectRowHint = style([protectHint, { fontSize: '0.54rem', whiteSpace: 'normal', lineHeight: 1.15 }]);
+// 說明：左邊標籤（一般字色）、右邊一句（淡色），兩欄對齊
+export const protectNoteGrid = style({ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '2px 8px', marginTop: 3 });
+export const protectNoteLabel = style({ color: vars.color.foreground });
+// 黃色的字在淺色主題對比不夠：提醒的字用一般顏色、只有 ⚠ 上色；到 0 以下（擋單）整行紅
+export const protectNotice = styleVariants({
+    warn: { padding: '1px 4px', fontSize: '0.6rem', lineHeight: 1.35, color: vars.color.foreground },
+    bad: { padding: '1px 4px', fontSize: '0.6rem', lineHeight: 1.35, color: vars.color.danger },
+});
+export const protectNoticeIcon = styleVariants({ warn: { color: vars.color.amber }, bad: {} });
 // 按鈕列左邊的提示（套用後解除點價即下單）
 export const protectActionsNote = style({ marginRight: 'auto', alignSelf: 'center', fontSize: '0.6rem', lineHeight: 1.3, color: vars.color.mutedForeground });
 
@@ -1124,6 +1128,8 @@ export const protectCheck = style({
     gap: 4,
     cursor: 'pointer',
 });
+// 勾選框拿掉瀏覽器預設的左右邊距：框 13px＋間距 4px＝停損的 17px 縮排，三個名稱對齊
+globalStyle(`${protectCheck} > input`, { margin: 0 });
 
 export const protectInput = style({
     width: '2.6rem',
@@ -1138,6 +1144,13 @@ export const protectInput = style({
     outline: 'none',
     ':focus': { borderColor: vars.color.accent },
     ':disabled': { opacity: 0.4 },
+});
+
+// 照現價檢查有問題的那一格：黃＝超出漲跌停（不會觸發），紅＝到 0 以下（等於沒有設）。
+// 放在 protectInput 後面才蓋得過它；正在輸入那一格也看得到顏色，另加一圈看出焦點在哪
+export const protectInputFlag = styleVariants({
+    warn: { borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.12)', ':focus': { borderColor: vars.color.amber, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
+    bad: { borderColor: vars.color.danger, background: 'rgba(239, 68, 68, 0.12)', ':focus': { borderColor: vars.color.danger, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
 });
 
 export const protectError = style({

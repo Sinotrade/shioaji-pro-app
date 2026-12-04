@@ -95,6 +95,29 @@ function triggerOrder(send: TriggerSend, stock: boolean, octype?: 'New'): OrderS
     return { priceType: 'MKT', timeInForce: 'IOC', ...cash, ...oc };
 }
 
+// 停損停利用百分比換算的背景括號單（program id）。背景引擎只認檔數、不存這個記號：記在本機，
+// 讀回背景資料時補上（觸價單的觸發價不能改，改了換算就不準）。只留最近的 300 筆
+const PCT_PROGRAMS_KEY = 'shioaji.flash.pctPrograms';
+// 存不了（無痕模式）時只留在這個視窗
+let fallback: string[] = [];
+// 每次都重讀：彈出的閃電面板（另一個視窗）也會寫，不能用讀過一次的舊資料
+function pctProgramIds(): string[] {
+    try {
+        const raw = globalThis.localStorage?.getItem(PCT_PROGRAMS_KEY);
+        if (raw == null) return fallback;
+        const v: unknown = JSON.parse(raw);
+        return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : fallback;
+    } catch {
+        return fallback;
+    }
+}
+export function rememberPctProgram(id: string): void {
+    // 先重讀再加：別的視窗剛記的不會被蓋掉
+    fallback = [...pctProgramIds().filter(x => x !== id), id].slice(-300);
+    try { globalThis.localStorage?.setItem(PCT_PROGRAMS_KEY, JSON.stringify(fallback)); } catch { /* private mode: this window only */ }
+}
+export const isPctProgram = (id: string): boolean => pctProgramIds().includes(id);
+
 export function panelBracketRequest(spec: PanelBackgroundSpec, id = newBracketId()): CreateBracketRequest | null {
     const env = parseEnvKey(spec.env);
     const qty = spec.plan.tiers.reduce((n, t) => n + t.quantity, 0);

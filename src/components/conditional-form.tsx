@@ -629,7 +629,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
             {tiers.map((t, i) => (
                 <div key={i} className={styles.tier}>
                     <span className={styles.muted}>第 {i + 1} 層</span>
-                    {t.trail ? <span className={styles.tone.ok}>移動停損</span> : (
+                    {t.trail ? <span className={styles.tone.ok}>移動出場</span> : (
                         <span>
                             {action === 'Buy' ? '+' : '−'}
                             <input className={styles.inputNarrow} value={t.ticks} inputMode='numeric' aria-label={`第 ${i + 1} 層停利檔數`} placeholder='例：30'
@@ -645,7 +645,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         <label className={styles.check}>
                             <input type='checkbox' checked={t.trail} disabled={trailIdx >= 0 && trailIdx !== i}
                                 onChange={e => { setTier(i, { trail: e.target.checked }); if (e.target.checked) setTrailOn(true); }} />
-                            移動停損
+                            移動出場
                         </label>
                         {tiers.length > 1 && (
                             <button type='button' className={styles.iconButton.plain} aria-label={`刪除第 ${i + 1} 層`}
@@ -657,12 +657,12 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                 </div>
             ))}
             <div className={styles.formRow}>
-                <span className={styles.label}>移動停損</span>
-                <Switch on={trailOn} label='移動停損' onChange={setTrailOn} />
+                <span className={styles.label}>移動出場</span>
+                <Switch on={trailOn} label='移動出場' onChange={setTrailOn} />
                 {/* groups keep each number with its unit when the row wraps */}
                 <span className={styles.group}>
                     獲利
-                    <input className={styles.inputNarrow} value={trail.activate} inputMode='numeric' aria-label='移動停損啟動檔數' placeholder='例：20'
+                    <input className={styles.inputNarrow} value={trail.activate} inputMode='numeric' aria-label='移動出場啟動檔數' placeholder='例：20'
                         disabled={!trailOn} onChange={e => setTrail({ ...trail, activate: e.target.value })} />
                     檔後啟動
                 </span>
@@ -670,8 +670,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
             <div className={styles.formRow}>
                 <span className={styles.label} />
                 <span className={styles.group}>
-                    最{action === 'Buy' ? '高點拉回' : '低點反彈'}
-                    <input className={styles.inputNarrow} value={trail.distance} inputMode='numeric' aria-label='移動停損拉回檔數' placeholder='例：15'
+                    從最高獲利價回吐
+                    <input className={styles.inputNarrow} value={trail.distance} inputMode='numeric' aria-label='移動出場回吐檔數' placeholder='例：15'
                         disabled={!trailOn} onChange={e => setTrail({ ...trail, distance: e.target.value })} />
                     檔出場（每一跳動點都調整）
                 </span>
@@ -694,7 +694,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         成交後停損在成本 {action === 'Buy' ? '−' : '+'}{Number.isFinite(st) && st > 0 ? st : '?'} 檔；
                         {plan.tiers.map((t, i) => t.takeTicks === null ? null
                             : `${action === 'Buy' ? '+' : '−'}${Number.isFinite(t.takeTicks) ? t.takeTicks : '?'} 檔停利 ${Number.isFinite(t.quantity) ? t.quantity : '?'} ${unit}${i < plan.tiers.length - 1 ? '、' : '；'}`)}
-                        {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（最${action === 'Buy' ? '高點拉回' : '低點反彈'} ${trail.distance || '?'} 檔出場，每一跳動點都調整，只往有利方向）。` : ''}
+                        {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動出場（從最高獲利價回吐 ${trail.distance || '?'} 檔出場，每一跳動點都調整，只往有利方向）。` : ''}
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
                         {APPROVAL}
                     </>

@@ -8,7 +8,7 @@ vi.mock('./tick-bands', () => ({
 }));
 
 import { draftProtect, unitHint } from '../components/flash-protect';
-import { resolveProtectTicks } from './flash-protect-ticks';
+import { protectWarnings, resolveProtectTicks, summarizeWarnings } from './flash-protect-ticks';
 import {
     DEFAULT_PROTECT,
     flashProtectPlan,
@@ -17,6 +17,7 @@ import {
     normalizeFlashProtect,
     type FlashProtect,
 } from './flash-trigger';
+import { isPctProgram, rememberPctProgram } from './execution/background-bracket';
 import { pctToTicks } from './pct-ticks';
 import { stepPrice } from './utils/ticksize';
 
@@ -90,13 +91,29 @@ describe('送單那一刻換好檔數（點價、市價、觸價都照這筆的�
     it('用到百分比卻沒有商品資料、參考價、級距表還沒載入：這筆不送，寫原因', () => {
         const p = pct({ stopUnit: 'pct', stopPct: 1 });
         expect(resolveProtectTicks(p, { contract: null, refPrice: 100, action: 'Buy' })).toMatch('商品資料還沒載入');
-        expect(resolveProtectTicks(p, { contract: tmf, refPrice: 0, action: 'Buy' })).toMatch('還沒有參考價');
+        expect(resolveProtectTicks(p, { contract: tmf, refPrice: 0, action: 'Buy' })).toMatch('沒有價格可以換算');
         const banded = { code: 'CDFL6', security_type: 'FUT', exchange: 'TAIFEX', tick: 1, tick_rule: 'notyet' } as unknown as C;
         expect(resolveProtectTicks(p, { contract: banded, refPrice: 1000, action: 'Buy' })).toMatch('跳動點級距載入中');
         const loaded = { ...banded, tick_rule: 'loaded' } as unknown as C;
         expect(resolveProtectTicks(p, { contract: loaded, refPrice: 1000, action: 'Buy' })).toEqual({ stopTicks: 10, takeTicks: 20 });
         // 往上要走超過 20 萬檔：不送，寫原因
         expect(resolveProtectTicks(pct({ takeUnit: 'pct', takePct: 1000 }), { contract: tmf, refPrice: 23000, action: 'Buy' })).toMatch('換不出合法的價');
+    });
+    it('選了 % 但沒有要換算的（停利沒填、啟動 0%）：不用商品、參考價、級距表，也不鎖觸發價', () => {
+        const banded = { code: 'CDFL6', security_type: 'FUT', exchange: 'TAIFEX', tick: 1, tick_rule: 'notyet' } as unknown as C;
+        const noTake = pct({ takeUnit: 'pct', takePct: null, takeTicks: null, trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 1 } });
+        const act0 = pct({ activateUnit: 'pct', activatePct: 0, trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 1 } });
+        for (const contract of [null, banded]) {
+            for (const refPrice of [1000, null, 0]) {
+                expect(resolveProtectTicks(noTake, { contract, refPrice, action: 'Buy' })).toEqual({ stopTicks: 10, takeTicks: null });
+                // 啟動 0%＝進場就啟動：檔數那一格的 8 不能拿來用
+                expect(resolveProtectTicks(act0, { contract, refPrice, action: 'Buy' })).toEqual({ stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 4, stepTicks: 1 } });
+            }
+        }
+        expect(flashProtectPlan(noTake, 1, { stopTicks: 10, takeTicks: null }).fromPct).toBeUndefined();
+        expect(flashProtectPlan(act0, 1, { stopTicks: 10, takeTicks: 20 }).fromPct).toBeUndefined();
+        // 真的有 % 要換的照樣鎖
+        expect(flashProtectPlan(pct({ activateUnit: 'pct', activatePct: 0.5, trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 1 } }), 1, { stopTicks: 10, takeTicks: 20 }).fromPct).toBe(true);
     });
     it('括號單照換好的檔數掛（沒換的只拿來檢查格式）', () => {
         const p = pct({ stopUnit: 'pct', stopPct: 1, takeUnit: 'pct', takePct: 2 });
@@ -109,15 +126,19 @@ describe('送單那一刻換好檔數（點價、市價、觸價都照這筆的�
 });
 
 describe('設定、存檔、文字', () => {
-    it('百分比 0.01 以上不設上限、最多 2 位小數；停利百分比留空要有移動停損（同檔數的規則）', () => {
+    it('百分比 0.01～99.99、最多 2 位小數；停利百分比留空要有移動停損（同檔數的規則）', () => {
         expect(flashProtectProblem(pct({ stopUnit: 'pct', stopPct: 1.23 }))).toBeNull();
         expect(flashProtectProblem(pct({ stopUnit: 'pct', stopPct: 99.99 }))).toBeNull();
-        expect(flashProtectProblem(pct({ stopUnit: 'pct', stopPct: 150 }))).toBeNull();
-        expect(flashProtectProblem(pct({ takeUnit: 'pct', takePct: 500 }))).toBeNull();
+        // 100% 以上：往下到 0 以下等於沒有設，往上當停損也不合理（換算檔數還會拖慢下單）
+        expect(flashProtectProblem(pct({ stopUnit: 'pct', stopPct: 100 }))).toBe('停損百分比須為 0.01～99.99（最多 2 位小數）');
+        expect(flashProtectProblem(pct({ takeUnit: 'pct', takePct: 500 }))).toMatch('停利百分比須為 0.01～99.99');
+        expect(flashProtectProblem(pct({ trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 }, activateUnit: 'pct', activatePct: 100 }))).toMatch('啟動百分比須為 0～99.99');
+        expect(flashProtectProblem(pct({ trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 }, distanceUnit: 'pct', distancePct: 120 }))).toMatch('回吐百分比須為 0.01～99.99');
+        expect(normalizeFlashProtect({ on: true, stopTicks: 10, takeTicks: 20, trail: null, stopUnit: 'pct', stopPct: 150 })).toMatchObject({ on: false, stopUnit: 'pct' });
         expect(flashProtectProblem(pct({ stopUnit: 'pct', stopPct: 0 }))).toMatch('停損百分比');
         expect(flashProtectProblem(pct({ stopUnit: 'pct', stopPct: 1.234 }))).toMatch('停損百分比');
         expect(flashProtectProblem(pct({ takeUnit: 'pct', takePct: 0 }))).toMatch('停利百分比');
-        expect(flashProtectProblem(pct({ takeUnit: 'pct', takePct: null }))).toMatch('移動停損');
+        expect(flashProtectProblem(pct({ takeUnit: 'pct', takePct: null }))).toMatch('移動出場');
         expect(flashProtectProblem(pct({ takeUnit: 'pct', takePct: null, trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 } }))).toBeNull();
     });
     it('存檔讀回：百分比、單位都留著；不合法的讀回來不能開', () => {
@@ -133,7 +154,7 @@ describe('設定、存檔、文字', () => {
         expect(flashProtectText(p)).toBe('損 1.5%・利 3%');
         expect(flashProtectText(p, { stopTicks: 7, takeTicks: 14 })).toBe('損 1.5%（7 檔）・利 3%（14 檔）');
         expect(flashProtectText(pct({ stopUnit: 'pct', stopPct: 1.5 }))).toBe('損 1.5%・利 20 檔');
-        expect(flashProtectText(pct({ takeUnit: 'pct', takePct: null, trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 } }))).toBe('損 10 檔・移動停損拉回 5 檔');
+        expect(flashProtectText(pct({ takeUnit: 'pct', takePct: null, trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 } }))).toBe('損 10 檔・移動出場 進場就啟動、回吐 5 檔');
     });
     it('設定框：選 % 的那一格填百分比；檔數那一格不合法也不擋（留著換回檔數用）', () => {
         const base = { on: true, stop: '10', take: '20', trail: false, activate: '0', distance: '' };
@@ -141,32 +162,40 @@ describe('設定、存檔、文字', () => {
         expect(draftProtect({ ...base, stop: '', stopUnit: 'pct', stopPct: '2' })).toMatchObject({ stopUnit: 'pct', stopPct: 2, stopTicks: DEFAULT_PROTECT.stopTicks });
         expect(draftProtect({ ...base, stopUnit: 'pct', stopPct: '' })).toMatch('停損百分比要填');
         expect(draftProtect({ ...base, stopUnit: 'pct', stopPct: '99.99' })).toMatchObject({ stopUnit: 'pct', stopPct: 99.99 });
-        expect(draftProtect({ ...base, takeUnit: 'pct', takePct: '' })).toMatch('移動停損'); // 停利留空要開移動停損
-        expect(draftProtect({ ...base, stopUnit: 'tick', stopPct: '1.5' })).toEqual({ on: true, stopTicks: 10, takeTicks: 20, trail: null });
+        expect(draftProtect({ ...base, takeUnit: 'pct', takePct: '' })).toMatch('移動出場'); // 停利留空要開移動出場
+        // 選檔數時填過的合法 % 也留著（換回 % 還在），但不會拿來用
+        const kept = draftProtect({ ...base, stopUnit: 'tick', stopPct: '1.5' });
+        expect(kept).toEqual({ on: true, stopTicks: 10, takeTicks: 20, trail: null, stopPct: 1.5 });
+        expect(resolveProtectTicks(kept as FlashProtect, { contract: tmf, refPrice: 23000, action: 'Buy' })).toEqual({ stopTicks: 10, takeTicks: 20 });
+        expect(flashProtectText(kept as FlashProtect)).toBe('損 10・利 20 檔');
     });
 });
 
-describe('設定框每一列最後的換算：% 寫大約幾檔、檔數寫大約幾 %', () => {
-    it('用 %：照現價換成檔數；往上往下各照各的跳動點', () => {
+describe('設定框每一列最後的換算：% 寫大約幾檔、檔數寫大約幾 %（只寫一個數，照買進時那一格的方向）', () => {
+    it('用 %：寫大約幾檔；跨價格級距照那一格的方向（停損往下、停利往上）', () => {
         expect(unitHint({ contract: tmf, price: 23000 }, 'pct', '1', -1)).toBe('≈230 檔');
         expect(unitHint({ contract: tmf, price: 48212 }, 'pct', '3', 1)).toBe('≈1,446 檔');
-        // 100 元：往上 1%＝101（0.5 一檔，2 檔）；往下 1%＝99（0.1 一檔，10 檔）
-        expect(unitHint({ contract: stock, price: 100 }, 'pct', '1', 1)).toBe('≈2 檔');
+        // 100 元：停損往下 1%＝99（0.1 一檔，10 檔）；停利往上 1%＝101（0.5 一檔，2 檔）
         expect(unitHint({ contract: stock, price: 100 }, 'pct', '1', -1)).toBe('≈10 檔');
+        expect(unitHint({ contract: stock, price: 100 }, 'pct', '1', 1)).toBe('≈2 檔');
     });
-    it('用檔數：照現價走幾檔是幾 %；不到 0.01% 多留一位', () => {
+    it('用檔數：照現價走幾檔是幾 %；不到 0.01% 多留一位；那個方向到 0 以下才換另一邊', () => {
         expect(unitHint({ contract: tmf, price: 48212 }, 'tick', '12', 1)).toBe('≈0.02%');
         expect(unitHint({ contract: tmf, price: 48212 }, 'tick', '4', -1)).toBe('≈0.008%');
+        // 100 元 10 檔：停損往下 99.0（1%）、停利往上 105（5%）
         expect(unitHint({ contract: stock, price: 100 }, 'tick', '10', -1)).toBe('≈1%');
-        expect(unitHint({ contract: stock, price: 100 }, 'tick', '2', 1)).toBe('≈1%');
-        // 往下走到 0 以下：不寫
-        expect(unitHint({ contract: stock, price: 0.05 }, 'tick', '9', -1)).toBe('');
+        expect(unitHint({ contract: stock, price: 100 }, 'tick', '10', 1)).toBe('≈5%');
+        expect(unitHint({ contract: stock, price: 0.05 }, 'tick', '9', -1)).toBe('≈180%');
     });
-    it('沒有報價、沒填好、0 就不寫', () => {
+    it('沒有報價、沒填好、0、超過上限（檔數 500、百分比 100）就不寫：亂打的大數字不會拖慢面板', () => {
         expect(unitHint({ contract: tmf, price: null }, 'pct', '1', -1)).toBe('');
         expect(unitHint(undefined, 'tick', '4', -1)).toBe('');
-        expect(unitHint({ contract: tmf, price: 23000 }, 'pct', '', -1)).toBe('');
+        expect(unitHint({ contract: tmf, price: 23000 }, 'pct', '', 1)).toBe('');
         expect(unitHint({ contract: tmf, price: 23000 }, 'tick', '0', 1)).toBe('');
+        expect(unitHint({ contract: tmf, price: 23000 }, 'tick', '501', 1)).toBe('');
+        expect(unitHint({ contract: stock, price: 2300 }, 'tick', '1000000', 1)).toBe('');
+        expect(unitHint({ contract: tmf, price: 23000 }, 'pct', '100', -1)).toBe('');
+        expect(unitHint({ contract: tmf, price: 23000 }, 'pct', '99.99', -1)).toBe('≈22,998 檔');
     });
 });
 
@@ -217,14 +246,17 @@ describe('移動停損用百分比（啟動送單那一刻換成檔數；拉回 
         const distOnly = pct({ trail: tr, distanceUnit: 'pct', distancePct: 0.2 });
         expect(resolveProtectTicks(distOnly, { contract: tmf, refPrice: 23000, action: 'Buy' }))
             .toEqual({ stopTicks: 10, takeTicks: 20, trail: { activateTicks: 20, distanceTicks: 46, stepTicks: 1, distancePct: 0.2 } });
-        expect(flashProtectText(distOnly)).toBe('損 10 檔・利 20 檔・移動停損拉回 0.2%');
+        expect(flashProtectText(distOnly)).toBe('損 10 檔・利 20 檔・移動出場 獲利 20 檔啟動、回吐 0.2%');
         // 啟動 0.5%、回吐 7 檔：回吐照檔數，不帶 %
         const actOnly = pct({ trail: tr, activateUnit: 'pct', activatePct: 0.5 });
         expect(resolveProtectTicks(actOnly, { contract: tmf, refPrice: 23000, action: 'Buy' }))
             .toEqual({ stopTicks: 10, takeTicks: 20, trail: { activateTicks: 115, distanceTicks: 7, stepTicks: 1 } });
-        expect(flashProtectText(actOnly)).toBe('損 10 檔・利 20 檔・移動停損拉回 7 檔');
+        expect(flashProtectText(actOnly)).toBe('損 10 檔・利 20 檔・移動出場 獲利 0.5%啟動、回吐 7 檔');
+        // 送單時連換好的檔數一起寫
+        expect(flashProtectText(actOnly, { stopTicks: 10, takeTicks: 20, trail: { activateTicks: 115, distanceTicks: 7, stepTicks: 1 } }))
+            .toBe('損 10 檔・利 20 檔・移動出場 獲利 0.5%（115 檔）啟動、回吐 7 檔');
         // 用檔數的那一格一樣要合法（不會因為另一格用 % 就不檢查）
-        expect(flashProtectProblem(pct({ trail: { ...tr, distanceTicks: 0 }, activateUnit: 'pct', activatePct: 1 }))).toBe('移動停損的啟動與拉回檔數要填正整數');
+        expect(flashProtectProblem(pct({ trail: { ...tr, distanceTicks: 0 }, activateUnit: 'pct', activatePct: 1 }))).toBe('移動出場的啟動與回吐檔數要填正整數');
         expect(flashProtectProblem(actOnly)).toBeNull();
     });
     it('存檔讀回：舊設定的「每 N 檔移動」不管存什麼都改成每一跳動點；不合法的讀回來不能開；文字寫拉回多少', () => {
@@ -241,10 +273,10 @@ describe('移動停損用百分比（啟動送單那一刻換成檔數；拉回 
         const act = { on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 4, stepTicks: 1 }, activateUnit: 'pct', activatePct: 0.5 };
         expect(normalizeFlashProtect(act)).toEqual(act);
         const p = normalizeFlashProtect(saved)!;
-        expect(flashProtectText(p)).toBe('損 10 檔・利 20 檔・移動停損拉回 0.5%');
+        expect(flashProtectText(p)).toBe('損 10 檔・利 20 檔・移動出場 進場就啟動、回吐 0.5%');
         expect(flashProtectText(p, { stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 115, stepTicks: 1, distancePct: 0.5 } }))
-            .toBe('損 10 檔・利 20 檔・移動停損拉回 0.5%（約 115 檔）');
-        expect(flashProtectText(pct({ trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 } }))).toBe('損 10・利 20 檔・移動停損拉回 5 檔');
+            .toBe('損 10 檔・利 20 檔・移動出場 進場就啟動、回吐 0.5%（約 115 檔）');
+        expect(flashProtectText(pct({ trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 } }))).toBe('損 10・利 20 檔・移動出場 進場就啟動、回吐 5 檔');
     });
     it('設定框：啟動、回吐各選各的單位；選 % 填百分比，檔數那一格不合法也不擋；送出的一律每一跳動點', () => {
         const base = { on: true, stop: '10', take: '20', trail: true, activate: '0', distance: '' };
@@ -253,7 +285,7 @@ describe('移動停損用百分比（啟動送單那一刻換成檔數；拉回 
             .toMatchObject({ trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 }, ...both, activatePct: 0, distancePct: 0.5 });
         expect(draftProtect({ ...base, ...both, distance: '5', activatePct: '1', distancePct: '2' }))
             .toMatchObject({ trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 }, activatePct: 1, distancePct: 2 });
-        expect(draftProtect({ ...base, ...both, activatePct: '0', distancePct: '' })).toBe('移動出場：回吐要填 0.01 以上的 %');
+        expect(draftProtect({ ...base, ...both, activatePct: '0', distancePct: '' })).toBe('移動出場：回吐要填 0.01～99.99 的 %');
         expect(draftProtect({ ...base, ...both, activatePct: '', distancePct: '0.5' })).toBe('移動出場：啟動要填 0 以上的 %');
         expect(draftProtect({ ...base, ...both, activatePct: '0', distancePct: '0' })).toMatch('移動出場的回吐百分比');
         // 混用：啟動 20 檔、回吐 0.3%（回吐的檔數那一格空著，先放 1）；啟動 0.5%、回吐 4 檔
@@ -265,7 +297,139 @@ describe('移動停損用百分比（啟動送單那一刻換成檔數；拉回 
         expect(draftProtect({ ...base, activate: '20', distance: '10' })).toEqual({ on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 20, distanceTicks: 10, stepTicks: 1 } });
         expect(draftProtect({ ...base, distance: '' })).toBe('移動出場：回吐要填 1 以上的整數');
         expect(draftProtect({ ...base, activate: '', distance: '5' })).toBe('移動出場：啟動要填 0 以上的整數');
-        expect(draftProtect({ ...base, distance: '5', distanceUnit: 'tick', distancePct: '0.5' })).toEqual({ on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 } });
+        expect(draftProtect({ ...base, distance: '5', distanceUnit: 'tick', distancePct: '0.5' })).toEqual({ on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 5, stepTicks: 1 }, distancePct: 0.5 });
         expect(draftProtect({ ...base, ...both, trail: false, distancePct: '0.5' })).toEqual({ on: true, stopTicks: 10, takeTicks: 20, trail: null });
+    });
+});
+
+describe('照現價檢查：到 0 以下標紅（送單擋下）、超出漲跌停標黃（只提醒）；設定不分買賣，兩個方向都看', () => {
+    const q = { contract: tmf, price: 48212, limitUp: 53033, limitDown: 43391 };
+    it('都在漲跌停內、價位都大於 0：沒有警告；沒有報價也不檢查', () => {
+        expect(protectWarnings(pct({ stopTicks: 4, takeTicks: 12, trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 1 } }), q)).toEqual([]);
+        expect(protectWarnings(pct({ stopUnit: 'pct', stopPct: 15 }), { contract: tmf, price: null })).toEqual([]);
+        expect(protectWarnings(pct({ stopUnit: 'pct', stopPct: 15 }), undefined)).toEqual([]);
+        // 沒有漲跌停資料就不比
+        expect(protectWarnings(pct({ stopUnit: 'pct', stopPct: 15 }), { contract: tmf, price: 48212 })).toEqual([]);
+    });
+    it('停損超出漲跌停：寫哪一邊、哪個價、目前不會觸發', () => {
+        // 15%＝7,232 檔：買進停損 40,980 低於跌停；賣出停損 55,444 高於漲停
+        const w = protectWarnings(pct({ stopUnit: 'pct', stopPct: 15 }), q);
+        expect(w.map(x => x.text)).toEqual(['買進停損 40,980 超出跌停，今天不會觸發', '賣出停損 55,444 超出漲停，今天不會觸發']);
+        expect(w.every(x => x.row === 'stop' && x.level === 'warn')).toBe(true);
+        // 設定框：兩邊都超出合成一行（價位在格子的提示裡）
+        expect(summarizeWarnings(w)).toEqual([{ row: 'stop', level: 'warn', text: '停損超出漲跌停，今天不會觸發' }]);
+        // 送單時只看那一筆的方向
+        expect(protectWarnings(pct({ stopUnit: 'pct', stopPct: 15 }), q, ['Sell']).map(w => w.text)).toEqual(['賣出停損 55,444 超出漲停，今天不會觸發']);
+    });
+    it('移動出場的啟動價超出漲停：目前不會啟動；回吐不跟漲跌停比', () => {
+        const w = protectWarnings(pct({ trail: { activateTicks: 0, distanceTicks: 4, stepTicks: 1 }, activateUnit: 'pct', activatePct: 12, distanceUnit: 'pct', distancePct: 20 }), q, ['Buy']);
+        expect(w).toEqual([{ row: 'activate', level: 'warn', action: 'Buy', beyond: 'up', text: '買進移動出場啟動價 53,997 超出漲停，今天不會啟動' }]);
+        // 只有一邊：寫哪一邊、哪一停
+        expect(summarizeWarnings(w)).toEqual([{ row: 'activate', level: 'warn', text: '買進移動出場啟動價超出漲停，今天不會啟動' }]);
+    });
+    it('到 0 以下：標紅、說那個方向的單不會送出，送單時擋下；另一個方向照常', () => {
+        const low = { contract: stock, price: 3 }; // 10 元以下每檔 0.01
+        const p = pct({ stopTicks: 300, takeTicks: 20 }); // 3 − 300 × 0.01 ＝ 0
+        expect(protectWarnings(p, low)).toEqual([{ row: 'stop', level: 'bad', action: 'Buy', text: '買進停損會到 0 以下，買進的單不會送出' }]);
+        expect(summarizeWarnings(protectWarnings(p, low))).toEqual([{ row: 'stop', level: 'bad', text: '買進停損會到 0 以下，買進的單不會送出' }]);
+        expect(resolveProtectTicks(p, { contract: stock, refPrice: 3, action: 'Buy' })).toBe('買進停損會到 0 以下，這筆沒有送出');
+        expect(resolveProtectTicks(p, { contract: stock, refPrice: 3, action: 'Sell' })).toEqual({ stopTicks: 300, takeTicks: 20 });
+        // 賣出的停利、買進的回吐也一樣
+        expect(resolveProtectTicks(pct({ stopTicks: 10, takeTicks: 300 }), { contract: stock, refPrice: 3, action: 'Sell' })).toBe('賣出停利會到 0 以下，這筆沒有送出');
+        // 回吐比進場價還大不擋：回吐是從啟動後的最高價往回算（算出來比停損差就不採用），也不亮燈
+        const wideBack = pct({ trail: { activateTicks: 100, distanceTicks: 40, stepTicks: 1 } });
+        expect(resolveProtectTicks(wideBack, { contract: { ...(tmf as object), tick: 0.1 } as unknown as C, refPrice: 3, action: 'Buy' })).toEqual({ stopTicks: 10, takeTicks: 20 });
+        const opt = { contract: { ...(tmf as object), tick: 0.1 } as unknown as C, price: 3 };
+        expect(protectWarnings(wideBack, opt, ['Buy'])).toEqual([]);
+        // 賣出那邊是啟動價到 0 以下（不會啟動）；回吐從來不亮
+        expect(protectWarnings(wideBack, opt).map(w => [w.row, w.level])).toEqual([['activate', 'warn']]);
+        // 賣出的啟動價到 0 以下：不會啟動（停損照樣有）→ 只提醒、照樣送
+        const farStart = pct({ stopTicks: 10, takeTicks: null, trail: { activateTicks: 300, distanceTicks: 5, stepTicks: 1 } });
+        expect(summarizeWarnings(protectWarnings(farStart, low))).toEqual([{ row: 'activate', level: 'warn', text: '賣出移動出場啟動價會到 0 以下，不會啟動' }]);
+        expect(resolveProtectTicks(farStart, { contract: stock, refPrice: 3, action: 'Sell' })).toEqual({ stopTicks: 10, takeTicks: null });
+    });
+});
+
+describe('跳動點固定的商品（指數期）直接算：結果同一檔一檔走', () => {
+    // 有 tick_rule、但級距表還沒載入 → tickSizeFor 每一步都回 contract.tick：就是原本一檔一檔走的算法
+    const walk = (c: C) => ({ ...(c as object), tick_rule: 'notyet' }) as unknown as C;
+    const rand = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    it('pctToTicks、stepPrice 隨機 3,000 組逐筆相同（每檔 1 點、0.5、0.05）', () => {
+        const r = rand(7);
+        for (const tick of [1, 0.5, 0.05]) {
+            const fast = { ...(tmf as object), tick } as unknown as C;
+            for (let i = 0; i < 1000; i++) {
+                const base = Number((Math.ceil((r() * (tick === 1 ? 60000 : 900)) / tick) * tick).toFixed(2)) || tick;
+                const pctV = Number((r() * (r() < 0.2 ? 99.99 : 5) + 0.01).toFixed(2));
+                const dir = r() < 0.5 ? 1 : -1;
+                expect(pctToTicks(fast, base, pctV, dir as 1 | -1), `${tick} ${base} ${pctV} ${dir}`).toBe(pctToTicks(walk(fast), base, pctV, dir as 1 | -1));
+                const steps = Math.round((r() - 0.5) * 4000);
+                expect(stepPrice(fast, base, steps), `${tick} ${base} ${steps}`).toBe(stepPrice(walk(fast), base, steps));
+            }
+        }
+    });
+    it('邊界：往下比最低價還低取最低價、到 0 以下換不出來、走太遠換不出來、一樣近取靠近 base', () => {
+        const fut = (tick: number) => ({ ...(tmf as object), tick }) as unknown as C;
+        for (const [c, base, p, d] of [[fut(1), 3, 85, -1], [fut(1), 3, 90, -1], [fut(1), 1, 50, -1], [fut(1), 23000, 99.99, -1],
+            [fut(1), 23000, 99.99, 1], [fut(1), 20.5, 0.1, 1], [fut(0.5), 100, 0.25, 1], [fut(1), 48212, 50, 1]] as const) {
+            expect(pctToTicks(c, base, p, d), `${base} ${p} ${d}`).toBe(pctToTicks(walk(c), base, p, d));
+        }
+        expect(pctToTicks(fut(1), 23000, 99, 1, 1000)).toBeNull();
+        expect(pctToTicks(walk(fut(1)), 23000, 99, 1, 1000)).toBeNull();
+        // 走 0 檔：價錢原封不動（成交均價不是整數點也一樣，保本 0 檔這類呼叫會用到）
+        expect(stepPrice(fut(1), 48692.456, 0)).toBe(48692.456);
+    });
+    it('台指 99.99% 換算、走 4 萬多檔都不用迴圈（夠快，不會拖慢下單、設定框）', () => {
+        const t0 = performance.now();
+        for (let i = 0; i < 1000; i++) { pctToTicks(tmf, 48212, 99.99, 1); stepPrice(tmf, 48212, -47995); }
+        expect(performance.now() - t0).toBeLessThan(50);
+    });
+});
+
+describe('存檔相容、背景執行的文字、改價鎖', () => {
+    it('外部 PR 暫時用過的格式（trailUnit＋trailPct）轉成各選各的，不會讀成「回吐 1 檔」', () => {
+        const interim = { on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 }, trailUnit: 'pct', trailPct: { activate: 1, distance: 0.5 } };
+        const p = normalizeFlashProtect(interim)!;
+        expect(p).toMatchObject({ on: true, activateUnit: 'pct', activatePct: 1, distanceUnit: 'pct', distancePct: 0.5 });
+        expect(resolveProtectTicks(p, { contract: tmf, refPrice: 23000, action: 'Buy' }))
+            .toEqual({ stopTicks: 10, takeTicks: 20, trail: { activateTicks: 230, distanceTicks: 115, stepTicks: 1, distancePct: 0.5 } });
+        // 單位不是 pct 的舊資料：照檔數，不帶 %
+        expect(normalizeFlashProtect({ ...interim, trailUnit: undefined })).not.toHaveProperty('distanceUnit');
+    });
+    it('背景執行：回吐 % 在送出那一刻換成固定檔數，照實寫', () => {
+        const p = pct({ trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 }, distanceUnit: 'pct', distancePct: 1 });
+        const ticks = { stopTicks: 10, takeTicks: 20, trail: { activateTicks: 0, distanceTicks: 230, stepTicks: 1, distancePct: 1 } };
+        expect(flashProtectText(p, ticks)).toBe('損 10 檔・利 20 檔・移動出場 進場就啟動、回吐 1%（約 230 檔）');
+        expect(flashProtectText(p, ticks, true)).toBe('損 10 檔・利 20 檔・移動出場 進場就啟動、回吐 230 檔（送出時 1%）');
+    });
+    it('停損、停利、啟動用到百分比的括號單記號 fromPct（觸價單之後不能改觸發價）；只用檔數、或只有回吐用 % 的沒有', () => {
+        expect(flashProtectPlan(pct({ stopUnit: 'pct', stopPct: 1 }), 1, { stopTicks: 230, takeTicks: 20 }).fromPct).toBe(true);
+        const act = pct({ trail: { activateTicks: 0, distanceTicks: 4, stepTicks: 1 }, activateUnit: 'pct', activatePct: 0.5 });
+        expect(flashProtectPlan(act, 1, { stopTicks: 10, takeTicks: 20 }).fromPct).toBe(true);
+        expect(flashProtectPlan(pct({}), 1, { stopTicks: 10, takeTicks: 20 })).not.toHaveProperty('fromPct');
+        // 回吐 % 每次創新高照那個價重算，跟觸發價無關：不鎖
+        const back = pct({ trail: { activateTicks: 0, distanceTicks: 4, stepTicks: 1 }, distanceUnit: 'pct', distancePct: 0.3 });
+        expect(flashProtectPlan(back, 1, { stopTicks: 10, takeTicks: 20 })).not.toHaveProperty('fromPct');
+    });
+    it('背景執行的括號單：本機記住用了百分比的 program，讀回背景資料時補上記號', () => {
+        expect(isPctProgram('bkt-pct-1')).toBe(false);
+        rememberPctProgram('bkt-pct-1');
+        expect(isPctProgram('bkt-pct-1')).toBe(true);
+        expect(isPctProgram('bkt-other')).toBe(false);
+    });
+    it('多個視窗共用：另一個視窗（彈出的閃電面板）剛記的看得到，這邊再記也不會蓋掉它', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
+        try {
+            rememberPctProgram('mine-1');
+            // 另一個視窗直接寫進共用的 storage
+            const other = JSON.parse(store.get('shioaji.flash.pctPrograms')!) as string[];
+            store.set('shioaji.flash.pctPrograms', JSON.stringify([...other, 'popout-1']));
+            expect(isPctProgram('popout-1')).toBe(true);
+            rememberPctProgram('mine-2');
+            expect((JSON.parse(store.get('shioaji.flash.pctPrograms')!) as string[]).slice(-3)).toEqual(['mine-1', 'popout-1', 'mine-2']);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

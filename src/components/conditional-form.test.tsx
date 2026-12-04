@@ -105,12 +105,12 @@ describe('NewConditionalDialog', () => {
         await click(r, '加一層');
         await type(r, '第 3 層數量', '1');
         await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.type === 'checkbox')[2]!.props.onChange({ target: { checked: true } }); });
-        expect(text(r.root)).toContain('移動停損的啟動與拉回檔數要填正整數'); // never pre-filled
+        expect(text(r.root)).toContain('移動出場的啟動與回吐檔數要填正整數'); // never pre-filled
         // 沒有「每 N 檔移動」那格：送出的一律每一跳動點都調整（stepTicks 1）
-        expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動停損步長檔數')).toHaveLength(0);
-        await type(r, '移動停損啟動檔數', '20');
-        await type(r, '移動停損拉回檔數', '15');
-        expect(text(r.root)).toContain('最高點拉回 15 檔出場，每一跳動點都調整');
+        expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動出場步長檔數')).toHaveLength(0);
+        await type(r, '移動出場啟動檔數', '20');
+        await type(r, '移動出場回吐檔數', '15');
+        expect(text(r.root)).toContain('從最高獲利價回吐 15 檔出場，每一跳動點都調整');
         await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '保本')[0]!.props.onClick(); });
         await click(r, '建立');
         expect(m.bracket).toHaveBeenCalledTimes(1);

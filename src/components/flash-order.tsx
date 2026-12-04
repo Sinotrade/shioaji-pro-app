@@ -23,9 +23,9 @@ import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, Shiel
 import { useFlashLadder } from '../hooks/use-flash-ladder';
 import { dayEnd, sessionEnd } from '../lib/conditional/session';
 import { getConditionalSettings } from '../lib/conditional/settings';
-import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, flashProtectPlan, flashProtectText, positionEffect,
+import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, flashProtectPlan, flashProtectText, PCT_PRICE_LOCKED, positionEffect,
     protectConditionProblem, protectEffect, triggerConditionProblem, triggerIntent, triggerKind, triggerSendOf, triggerSendText, type LadderMark } from '../lib/flash-trigger';
-import { resolveProtectTicks } from '../lib/flash-protect-ticks';
+import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks';
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
@@ -140,7 +140,7 @@ function MarkChips({ side, price, marks, dragging, onMarkDown, onMarkClick, inli
             type='button'
             key='t'
             data-testid='flash-trigger-mark'
-            className={`${styles.mark[side === 'buy' ? 'triggerBuy' : 'triggerSell']} ${triggers.every(m => m.editable) ? '' : styles.markLocked} ${
+            className={`${styles.mark[side === 'buy' ? 'triggerBuy' : 'triggerSell']} ${triggers.every(m => m.editable && !m.priceLocked) ? '' : styles.markLocked} ${
                 triggers.every(m => m.paused) ? styles.markPaused : ''} ${triggers.some(m => m.pending) ? styles.markPending : ''} ${dragging ? styles.markDragging : ''}`}
             title={triggers.map(m => m.title).join('\n')}
             onPointerDown={e => onMarkDown({ side, price, marks: triggers }, e)}
@@ -979,6 +979,15 @@ function FlashOrderTw({
         return map;
     }, [display]);
 
+    // 點價買在賣價之上（賣在買價之下）會照最佳價成交：百分比停損停利用它換算才準
+    // 只用即時五檔：快照一檔可能是舊的，照舊價換算還不如用點的價
+    const bestRef = useRef<{ bid: number | null; ask: number | null }>({ bid: null, ask: null });
+    const liveBook = display?.source !== 'snapshot';
+    bestRef.current = {
+        bid: liveBook && display?.bids?.length ? Math.max(...display.bids.map(b => b.price)) : null,
+        ask: liveBook && display?.asks?.length ? Math.min(...display.asks.map(a => a.price)) : null,
+    };
+
     const { maxVol, sumBid, sumAsk } = useMemo(() => {
         let m = 1;
         let sb = 0;
@@ -1208,11 +1217,21 @@ function FlashOrderTw({
             if (prot.protect.on && effect !== 'reduce') {
                 if (prot.block) throw new Error(`${prot.block}（自動停損停利開啟中，這筆沒有送出）`);
                 if (effect === 'reverse') throw new Error(REVERSE_TEXT);
-                const refPrice = price ?? triggerPriceRef.current;
-                if (!refPrice) throw new Error('尚未收到成交價，無法計算停損停利，這筆沒有送出');
+                const { bid, ask } = bestRef.current;
+                // 市價：最近成交價；還沒有成交（開盤前、零股還沒撮合）用最佳買賣價、整股成交價，
+                // 都沒有就用交易所今天的參考價（平盤價，商品資料裡就有）
+                const refPrice = price === null
+                    ? triggerPriceRef.current ?? (action === 'Buy' ? ask : bid) ?? lastTradeRef.current ?? (Number(capturedContract.reference) || null)
+                    : action === 'Buy' && ask !== null && price > ask ? ask
+                    : action === 'Sell' && bid !== null && price < bid ? bid : price;
+                if (!refPrice) throw new Error('沒有成交價、五檔或參考價，無法計算停損停利，這筆沒有送出');
                 // 百分比停損停利：照這筆的參考價換成合法跳動點的檔數（成交後照實際成交價走這麼多檔）
                 const ticks = resolveProtectTicks(prot.protect, { contract: capturedContract, refPrice, action });
                 if (typeof ticks === 'string') throw new Error(ticks);
+                // 超出漲跌停只提醒（確認框、送出通知都寫），不擋單
+                const beyond = protectWarnings(prot.protect, { contract: capturedContract, price: refPrice,
+                    limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
+                const beyondText = beyond.length ? `⚠ ${beyond.join('；')}` : '';
                 const background = ladderBackgroundRef.current;
                 const result = await flashPlaceBracket({
                     contract: capturedContract,
@@ -1227,14 +1246,14 @@ function FlashOrderTw({
                         beforeSend: guarded,
                         isAccountCurrent: stillPanelAccount(capturedAccount),
                         serverMode,
-                        confirmNote: `附自動停損停利（${flashProtectText(prot.protect, ticks)}${background ? '・背景執行' : ''}）`,
+                        confirmNote: `附自動停損停利（${flashProtectText(prot.protect, ticks, background)}${background ? '・背景執行' : ''}）${beyondText}`,
                     },
                 });
                 if (result === 'placed' || result === 'trigger') {
                     notify({
                         kind: 'ok',
                         title: `⚡ ${action === 'Buy' ? '買進' : '賣出'}已送出・附停損停利`,
-                        body: `${capturedContract.code} ${q} @ ${price === null ? '市價' : fmtPrice(price)}・${flashProtectText(prot.protect, ticks)}（成交後依成交價計算）`,
+                        body: `${capturedContract.code} ${q} @ ${price === null ? '市價' : fmtPrice(price)}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
                     });
                 } else if (!result.error.startsWith('進場單已送出')) {
                     // nothing was sent (the entry-out case was already notified)
@@ -1338,9 +1357,14 @@ function FlashOrderTw({
                     order: futures && clickOrder.octype === 'New' ? { octype: 'New' } : {},
                 });
                 if (typeof result === 'object') { fail(result.error); return; }
+                // 超出漲跌停只提醒（觸價單沒有確認框）
+                const beyond = protectWarnings(prot.protect, { contract: capturedContract, price,
+                    limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
                 // the window engine announces its own triggers; the background one does not
                 if (ladderBackgroundRef.current) {
-                    notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks)}` });
+                    notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks, true)}${beyond.length ? `⚠ ${beyond.join('；')}` : ''}` });
+                } else if (beyond.length) {
+                    notify({ kind: 'info', title: '⚠ 觸價單的停損停利提醒', body: `${capturedContract.code} ${beyond.join('；')}` });
                 }
                 return;
             }
@@ -1388,6 +1412,11 @@ function FlashOrderTw({
     }, []);
 
     const moveMarks = useCallback(async (g: MarkGroup, price: number) => {
+        // 百分比換算的停損停利：不能改價（先說這個，不要叫人去啟用閃電下單）
+        if (Math.abs(price - g.price) >= 1e-9 && g.marks.some(m => m.priceLocked)) {
+            notify({ kind: 'err', title: '⚡ 觸價單未改價', body: PCT_PRICE_LOCKED });
+            return;
+        }
         if (!armedRef.current) {
             notify({ kind: 'err', title: '⚡ 觸價單未改價', body: '先啟用閃電下單才能拖曳改價' });
             return;
@@ -2001,7 +2030,7 @@ function FlashOrderTw({
                     <FlashProtectStrip
                         compact
                         openRef={openProtectRef}
-                        quote={{ contract, price: triggerPriceRef.current ?? (Number(contract.reference) || null) }}
+                        quote={{ contract, price: triggerPriceRef.current ?? (Number(contract.reference) || null), limitUp, limitDown }}
                         protect={panelOrder.protect}
                         block={protectBlock}
                         protectedQty={ladder.protectedQty > 0 ? maskMoney(String(ladder.protectedQty), privMoney) : null}

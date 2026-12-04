@@ -1,7 +1,7 @@
 // src/lib/pct-ticks.ts — 百分比換成合法跳動點的檔數。
 // 閃電下單的停損停利（送單那一刻換）和移動停損的「拉回 %」（trigger-engine 每次創新高、新低重算）共用。
 
-import { stepPrice } from './utils/ticksize';
+import { fixedTickOf, stepPrice } from './utils/ticksize';
 
 /** 算跳動點要的商品資料（同 stepPrice） */
 type TickContract = Parameters<typeof stepPrice>[0];
@@ -20,6 +20,18 @@ export function pctToTicks(contract: TickContract, base: number, pct: number, di
     if (!(base > 0) || !(pct > 0) || !Number.isFinite(pct)) return null;
     const target = base * (1 + (dir * pct) / 100);
     if (!(target > 0)) return null;
+    // 跳動點固定（指數期等）：直接算，結果同下面一格一格走
+    const fixed = fixedTickOf(contract);
+    if (fixed !== null) {
+        const q = Math.abs(target - base) / fixed;
+        if (Math.ceil(q - 1e-9) > maxTicks) return null; // 要走超過 maxTicks 才到
+        let n = Math.floor(q + 1e-9);
+        if (q - n > 0.5 + 1e-9) n += 1; // 一樣近取靠近 base 的
+        n = Math.max(1, n);
+        if (dir > 0) return n;
+        const lowest = Math.ceil(base / fixed - 1e-9) - 1; // 往下最多走幾檔還大於 0
+        return lowest >= 1 ? Math.min(n, lowest) : null;
+    }
     let n = 0;
     let px = base;
     while (n < maxTicks) {
