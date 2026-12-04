@@ -602,6 +602,9 @@ export const mktVol = styleVariants({
     buy: [cellBase, { justifyContent: 'flex-end', paddingRight: '8px', color: vars.color.up, cursor: 'default' }],
     sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: '8px', color: vars.color.down, cursor: 'default' }],
 });
+// 窄面板放不下市價量：同合計列，從右邊省略成「1…」，完整張數在 tooltip。
+// 靠右對齊的格子若直接裁切會切掉最高位，1,539 看起來像 539
+globalStyle(`${mktVol.buy} > ${cellText}, ${mktVol.sell} > ${cellText}`, { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
 export const mktPrice = style({
     color: vars.color.mutedForeground,
     fontSize: '0.66rem',
@@ -1224,6 +1227,9 @@ export const totVol = styleVariants({
 });
 globalStyle(`${cols7} > ${totVol.bid}`, { paddingRight: 4 });
 globalStyle(`${cols7} > ${totVol.ask}`, { paddingLeft: 4 });
+// 量欄放不下合計（四位數以上、含市價量時常見）：從右邊省略成「19…」，完整數字在 tooltip。
+// 靠右對齊的格子若直接裁切會切掉最高位，1913 看起來像 913
+globalStyle(`${totVol.bid} > span, ${totVol.ask} > span`, { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
 const totMineBase = style([totCell, {
     flexDirection: 'column',
     justifyContent: 'center',
