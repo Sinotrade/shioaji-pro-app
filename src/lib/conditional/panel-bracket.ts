@@ -23,7 +23,7 @@ export function derivedPriceProblem(r: Pick<PanelBracketRequest, 'contract' | 'a
 import { currentProtectionEnv } from '../protection-env';
 import { notify, placeQuickOrder } from '../trade';
 import { backgroundOwnerForNew, backgroundSupported, createBackgroundBracket } from '../execution/background';
-import { panelBracketRequest } from '../execution/background-bracket';
+import { panelBracketRequest, rememberPctProgram } from '../execution/background-bracket';
 import { tickTableOf } from '../execution/background-view';
 import { ensureTickBands } from '../tick-bands';
 import { addTrigger, type BracketEntryPlan, type TriggerSend, type TriggerValidity } from '../trigger-engine';
@@ -170,6 +170,8 @@ async function placeBackgroundPanelBracket(r: PanelBracketRequest, qty: number, 
             entry: { trigger: { condition: r.entry.condition, price: r.entry.price, send: r.entry.send, validity: r.entry.validity,
                 ...(!stock && r.order?.octype === 'New' ? { octype: 'New' as const } : {}) } } });
         if (!request) return { error: '背景執行：括號單缺少帳戶或伺服器資訊' };
+        // 背景引擎只認檔數：回吐 % 也在送出那一刻換成固定檔數，跟停損停利一樣照觸發價換算 → 也不能改觸發價
+        if (r.plan.fromPct || r.plan.trail?.distancePct !== undefined) rememberPctProgram(request.id);
         const created = await createBackgroundBracket(request);
         if (created === 'created') return 'trigger';
         return { error: 'refused' in created ? `背景執行：${created.refused}`

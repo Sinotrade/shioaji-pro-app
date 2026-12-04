@@ -28,12 +28,14 @@ export function bracketPlanProblem(plan: BracketEntryPlan): string | null {
         if (!Number.isSafeInteger(t.quantity) || t.quantity <= 0) return '每層數量必須是正整數';
         if (t.takeTicks !== null && (!Number.isSafeInteger(t.takeTicks) || t.takeTicks <= 0)) return '停利檔數必須是正整數';
     }
-    if (plan.tiers.some(t => t.takeTicks === null) && !plan.trail) return '沒有停利價的那一層需要開啟移動停損';
+    if (plan.tiers.some(t => t.takeTicks === null) && !plan.trail) return '沒有停利價的那一層需要開啟移動出場';
     if (plan.trail) {
-        const { activateTicks, distanceTicks, stepTicks } = plan.trail;
+        const { activateTicks, distanceTicks, stepTicks, distancePct } = plan.trail;
         if (![activateTicks, distanceTicks, stepTicks].every(n => Number.isSafeInteger(n) && n >= 0) || distanceTicks <= 0 || stepTicks <= 0) {
-            return '移動停損的啟動、距離與移動檔數要填正整數';
+            return '移動出場的啟動與回吐檔數要填正整數';
         }
+        // 回吐 %（閃電下單的移動出場選 % 時）
+        if (distancePct !== undefined && !(Number.isFinite(distancePct) && distancePct > 0)) return '移動出場的回吐百分比要大於 0';
     }
     if (plan.breakeven && (!Number.isSafeInteger(plan.breakeven.offsetTicks) || plan.breakeven.offsetTicks < 0
         || plan.breakeven.afterTier < 1 || plan.breakeven.afterTier > plan.tiers.length || plan.tiers[plan.breakeven.afterTier - 1]!.takeTicks === null)) {

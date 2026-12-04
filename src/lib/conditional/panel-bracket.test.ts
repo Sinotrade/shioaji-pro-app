@@ -31,7 +31,7 @@ describe('placePanelBracket', () => {
     it('invalid rules are refused before sending', async () => {
         const r = await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'MKT' },
             plan: { ...plan, tiers: [{ quantity: 1, takeTicks: null }] }, refPrice: 48000 });
-        expect(r).toEqual({ error: expect.stringContaining('移動停損') });
+        expect(r).toEqual({ error: expect.stringContaining('移動出場') });
         expect(m.place).not.toHaveBeenCalled();
     });
 
