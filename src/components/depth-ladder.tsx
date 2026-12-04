@@ -68,8 +68,8 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                 {book?.source === 'snapshot' && <span title={book.time}>快照一檔</span>}
                 <div className={styles.headerRow}>
                     <span>買量</span>
-                    <span style={{ textAlign: 'right' }}>BID</span>
-                    <span>ASK</span>
+                    <span className={styles.headerBid}>BID</span>
+                    <span className={styles.headerAsk}>ASK</span>
                     <span style={{ textAlign: 'right' }}>賣量</span>
                 </div>
                 {levels.map((i) => {
