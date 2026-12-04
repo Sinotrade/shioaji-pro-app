@@ -11,6 +11,7 @@ import { contractLinkKey } from '../lib/contract-key';
 import { contractMarket } from '../lib/contract-market';
 import type { ContractBase } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
+import { depthTotalTitle, marketRowTitle } from '../lib/market-order-text';
 import { setPickedPrice } from '../lib/price-sync';
 import { fmtUsChange, fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { fmtPrice } from '../lib/utils/format';
@@ -66,6 +67,8 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
     const bookLabel = book?.source === 'snapshot' ? '快照一檔' : isUs ? '最佳一檔' : '五檔';
     // 量欄放不下時改寫成萬或「…」（不切最高位），tooltip 寫完整數字與單位
     const unit = isUs ? '股' : contractMarket(contract?.security_type) === 'F' ? '口' : '張';
+    const bidTotalTitle = isUs ? undefined : depthTotalTitle('buy', totalBid, book?.bidMarket ?? 0);
+    const askTotalTitle = isUs ? undefined : depthTotalTitle('sell', totalAsk, book?.askMarket ?? 0);
 
     return (
         <div className={styles.grid} data-levels={levels.length}>
@@ -86,7 +89,7 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                             <FitVol className={styles.volText} value={hasBid ? bid.vol : undefined} align='start' label='買量' unit={unit} />
                             <div
                                 className={styles.barTrack}
-                                title={hasBid && bid.market ? '市價買進委託' : undefined}
+                                title={hasBid && bid.market ? marketRowTitle('buy', bid.vol) : undefined}
                                 onClick={() =>
                                     hasBid && !bid.market && onPickPrice(bid.price)
                                 }
@@ -103,7 +106,7 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                             </div>
                             <div
                                 className={styles.barTrack}
-                                title={hasAsk && ask.market ? '市價賣出委託' : undefined}
+                                title={hasAsk && ask.market ? marketRowTitle('sell', ask.vol) : undefined}
                                 onClick={() =>
                                     hasAsk && !ask.market && onPickPrice(ask.price)
                                 }
@@ -124,18 +127,19 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                 })}
             {/* 三欄（1fr auto 1fr）：兩邊的合計各有固定寬度，放不下時數字縮寫，「Σ買 」不縮 */}
             <div className={styles.totals}>
-                <span className={`${styles.totSide.bid} ${panel.dirText.up}`}>
+                {/* 台股 Σ 的提示註明含多少市價委託（畫面只顯示數字） */}
+                <span className={`${styles.totSide.bid} ${panel.dirText.up}`} title={bidTotalTitle}>
                     <span className={styles.totLabel}>{isUs ? '買' : 'Σ買'}&nbsp;</span>
-                    <FitVol value={totalBid} align='start' label='買量合計' unit={unit} hug />
+                    <FitVol value={totalBid} align='start' label='買量合計' unit={unit} tip={bidTotalTitle} hug />
                 </span>
                 {spread !== null && (
                     <span className={styles.spread} title='買一賣一價差'>
                         價差 {isUs ? fmtUsChange(spread, spreadRef) : fmtPrice(spread)}
                     </span>
                 )}
-                <span className={`${styles.totSide.ask} ${panel.dirText.down}`}>
+                <span className={`${styles.totSide.ask} ${panel.dirText.down}`} title={askTotalTitle}>
                     <span className={styles.totLabel}>{isUs ? '賣' : 'Σ賣'}&nbsp;</span>
-                    <FitVol value={totalAsk} align='end' label='賣量合計' unit={unit} hug />
+                    <FitVol value={totalAsk} align='end' label='賣量合計' unit={unit} tip={askTotalTitle} hug />
                 </span>
             </div>
             <div

@@ -7,6 +7,7 @@
 // 遮金額：我的委託與回補數量照「多／空 N」遮；五檔量是公開行情，不遮。
 import { CheckCheck, CircleHelp, RotateCcw } from 'lucide-react';
 import type { FlashOrderTotals, SideTotals } from '../lib/flash-order-totals';
+import { flashTotalTitle } from '../lib/market-order-text';
 import { maskMoney } from '../lib/privacy';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
 import { FitVol } from './fit-vol';
@@ -88,7 +89,7 @@ function Cover({ t, unit, priv }: { t: FlashOrderTotals; unit: string; priv: boo
         );
 }
 
-export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, odd, unit, priv, cancel }: {
+export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, bidMarket, askMarket, odd, unit, priv, cancel }: {
     /** 七欄（外側觸買／觸賣欄）或五欄，與梯子相同 */
     columns: boolean;
     /** 我的委託合計；null＝「顯示委託合計」關閉 */
@@ -97,6 +98,9 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, odd, unit
     cover: boolean;
     sumBid: number;
     sumAsk: number;
+    /** 合計裡的市價委託量：只寫在提示裡，畫面只顯示合計 */
+    bidMarket: number;
+    askMarket: number;
     /** 零股：五檔量以股計 */
     odd: boolean;
     unit: string;
@@ -104,17 +108,19 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, odd, unit
     /** 點買單／賣單合計＝買全刪／賣全刪 */
     cancel?: SideCancel;
 }) {
+    const bidTitle = flashTotalTitle('buy', sumBid, odd, bidMarket);
+    const askTitle = flashTotalTitle('sell', sumAsk, odd, askMarket);
     return (
         <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.cols5} ${mine ? styles.totGridTall : ''}`} data-testid='flash-totals'>
             {columns && <span className={styles.totEmpty} />}
             {mine ? <Mine side='buy' s={mine.buy} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
-            {/* 量欄放不下時改寫成萬或「…」（不切最高位），完整數字在 tooltip */}
-            <span className={styles.totVol.bid} title={`五檔買量合計 ${fmtInt(sumBid)}${odd ? ' 股' : ''}`} data-testid='flash-tot-bidvol'>
-                <FitVol value={sumBid} align='end' label='五檔買量合計' unit={unit} />
+            {/* 量欄放不下時改寫成萬或「…」（不切最高位）；提示寫完整數字與其中的市價委託量 */}
+            <span className={styles.totVol.bid} title={bidTitle} data-testid='flash-tot-bidvol'>
+                <FitVol value={sumBid} align='end' label='五檔買量合計' unit={unit} tip={bidTitle} />
             </span>
             {mine && cover ? <Cover t={mine} unit={unit} priv={priv} /> : <span className={styles.totCover.none} />}
-            <span className={styles.totVol.ask} title={`五檔賣量合計 ${fmtInt(sumAsk)}${odd ? ' 股' : ''}`} data-testid='flash-tot-askvol'>
-                <FitVol value={sumAsk} align='start' label='五檔賣量合計' unit={unit} />
+            <span className={styles.totVol.ask} title={askTitle} data-testid='flash-tot-askvol'>
+                <FitVol value={sumAsk} align='start' label='五檔賣量合計' unit={unit} tip={askTitle} />
             </span>
             {mine ? <Mine side='sell' s={mine.sell} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
             {columns && <span className={styles.totEmpty} />}

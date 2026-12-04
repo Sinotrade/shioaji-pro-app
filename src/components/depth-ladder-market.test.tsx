@@ -1,7 +1,8 @@
 // 台股五檔的市價委託（漲停的市價買、跌停的市價賣）排第一列、算進 Σ，點了不帶價；有價格的檔位照常可點
 import { createElement } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { marketRowTitle } from '../lib/market-order-text';
 import type { ContractBase } from '../lib/types/contract';
 
 const m = vi.hoisted(() => ({ book: null as unknown, picked: [] as [string, number][] }));
@@ -14,6 +15,9 @@ const stk = { region: 'TW', exchange: 'TSE', code: '2316', security_type: 'STK' 
 let view: ReactTestRenderer | undefined;
 const text = () => JSON.stringify(view!.toJSON());
 const tracks = () => view!.root.findAll(n => n.type === 'div' && typeof n.props.onClick === 'function');
+/** Σ買／Σ賣那一格：title 是提示，children 是畫面上的字 */
+const total = (label: 'Σ買' | 'Σ賣') => view!.root.findAll(n => n.type === 'span' && n.children[0] === label)[0]!;
+const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : shown(c))).join('');
 
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); m.book = null; m.picked = []; });
 afterEach(() => { act(() => view?.unmount()); view = undefined; vi.unstubAllGlobals(); });
@@ -28,6 +32,12 @@ describe('DepthLadder 市價委託（台股）', () => {
         expect(t).toContain('1,172');
         expect(t).toContain('2,558'); // Σ買＝市價 1,172＋有價格的 1,386
         expect(t.indexOf('"市價"')).toBeLessThan(t.indexOf('134.50'));
+        expect(tracks()[0]!.props.title).toBe(marketRowTitle('buy', 1172));
+        expect(tracks()[2]!.props.title).toBeUndefined();
+        // Σ 畫面只有數字，提示註明含多少市價委託
+        expect(shown(total('Σ買'))).toBe('Σ買 2,558');
+        expect(total('Σ買').props.title).toBe('買量合計 2,558 張（含市價買進委託 1,172 張）');
+        expect(total('Σ賣').props.title).toBe('賣量合計 0 張');
         act(() => { tracks()[0]!.props.onClick(); }); // 第一列買方＝市價
         expect(m.picked).toEqual([]);
         act(() => { tracks()[2]!.props.onClick(); }); // 第二列買方＝134.5
@@ -40,6 +50,9 @@ describe('DepthLadder 市價委託（台股）', () => {
         const t = text();
         expect(t).toContain('"市價"');
         expect(t).toContain('530');
+        expect(tracks()[1]!.props.title).toBe(marketRowTitle('sell', 500));
+        expect(shown(total('Σ賣'))).toBe('Σ賣 530');
+        expect(total('Σ賣').props.title).toBe('賣量合計 530 張（含市價賣出委託 500 張）');
         act(() => { tracks()[1]!.props.onClick(); }); // 第一列賣方＝市價
         expect(m.picked).toEqual([]);
     });
@@ -49,6 +62,8 @@ describe('DepthLadder 市價委託（台股）', () => {
         act(() => { view = create(createElement(DepthLadder, { code: '2316', contract: stk })); });
         expect(text()).not.toContain('市價');
         expect(text()).toContain('價差');
+        expect(total('Σ買').props.title).toBe('買量合計 3 張');
+        expect(total('Σ賣').props.title).toBe('賣量合計 2 張');
         act(() => { tracks()[0]!.props.onClick(); });
         expect(m.picked).toEqual([['2316', 100]]);
     });

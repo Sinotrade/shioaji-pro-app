@@ -6,7 +6,7 @@ import { fmtInt } from '../lib/utils/format';
 import { volFit } from '../lib/vol-fit';
 import * as styles from './fit-vol.css';
 
-export function FitVol({ value, align, label, unit, hug = false, className }: {
+export function FitVol({ value, align, label, unit, tip: tipText, hug = false, className }: {
     /** undefined＝空格子（盒子照樣佔位） */
     value: number | undefined;
     /** 數字靠哪一邊（靠右的買量格放不下時，原本被切掉的就是最高位） */
@@ -14,6 +14,8 @@ export function FitVol({ value, align, label, unit, hug = false, className }: {
     /** 縮寫時 tooltip 的名稱與單位：「買量 102,529 張」 */
     label: string;
     unit: string;
+    /** 縮寫時改用這段 tooltip（合計要同時寫出其中的市價委託量，和格子本身的提示一致） */
+    tip?: string;
     /** 盒子寬＝完整數字寬，放不下才縮（前面有「Σ賣 」這類字、要貼著數字時用） */
     hug?: boolean;
     /** 格子本身就是盒子時（五檔的量欄）加上格子的樣式 */
@@ -22,7 +24,7 @@ export function FitVol({ value, align, label, unit, hug = false, className }: {
     const cls = [styles.fitBoxAlign[align], hug ? styles.hug : '', className ?? ''].filter(Boolean).join(' ');
     if (value === undefined) return <span className={cls} />;
     const full = fmtInt(value);
-    const tip = `${label} ${full} ${unit}`;
+    const tip = tipText ?? `${label} ${full} ${unit}`;
     const cands = volFit(value);
     const last = cands.length - 1;
     return (

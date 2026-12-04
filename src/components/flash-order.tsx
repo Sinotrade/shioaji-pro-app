@@ -62,6 +62,7 @@ import { clampLotQuantity, CREDIT_TEXT, creditLabel, isOddLot, ODD_LOT_MAX_SHARE
 import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { contractMarket, isWarrantContract } from '../lib/contract-market';
+import { marketRowTitle } from '../lib/market-order-text';
 import { WARRANT_FLASH_TEXT, warrantExitBySharesProblem, warrantMarketOrderBlock, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import { flashAccountLabels, flashSymbolLabel } from '../lib/flash-display';
 import { flashQtyMemoryText, flashQtySlot, rememberedFlashQty, sanitizeFlashQtySetting, validFlashQty, withRememberedFlashQty, type FlashQtySetting } from '../lib/flash-qty-memory';
@@ -408,7 +409,7 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, o
 }) {
     const buy = side === 'buy';
     const word = buy ? '買進' : '賣出';
-    const title = `市價${word}委託${vol > 0 ? ` ${fmtInt(vol)} 張` : '（目前沒有）'}：市價單比限價單先成交。這一列只顯示，不能點`;
+    const title = marketRowTitle(side, vol);
     const volCell = (s: 'buy' | 'sell') => (
         <div className={styles.mktVol[s]} data-mkt={s} title={title}>
             {s === side && vol > 0 && <div className={s === 'buy' ? styles.volBarBid : styles.volBarAsk} style={{ width: `${pct}%` }} />}
@@ -2256,10 +2257,10 @@ function FlashOrderTw({
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
                 {mktBid > 0 && !rows.includes(MKT_UP) && (
-                    <span className={styles.mktNote.buy} title='市價買進委託：市價單比限價單先成交（漲停價在畫面上時顯示在最上面一列）' data-testid='flash-mkt-note-buy'>市價買 {fmtInt(mktBid)}</span>
+                    <span className={styles.mktNote.buy} title={marketRowTitle('buy', mktBid)} data-testid='flash-mkt-note-buy'>市價買 {fmtInt(mktBid)}</span>
                 )}
                 {mktAsk > 0 && !rows.includes(MKT_DOWN) && (
-                    <span className={styles.mktNote.sell} title='市價賣出委託：市價單比限價單先成交（跌停價在畫面上時顯示在最下面一列）' data-testid='flash-mkt-note-sell'>市價賣 {fmtInt(mktAsk)}</span>
+                    <span className={styles.mktNote.sell} title={marketRowTitle('sell', mktAsk)} data-testid='flash-mkt-note-sell'>市價賣 {fmtInt(mktAsk)}</span>
                 )}
                 {odd && !oddQuote && <span title='尚未收到盤中零股行情；梯形暫以整股成交價置中'>等待零股行情</span>}
                 {otherLotOrders > 0 && (
@@ -2268,7 +2269,7 @@ function FlashOrderTw({
                     </span>
                 )}
             </div>
-            <FlashTotalsRow columns={trigColumns} mine={orderTotals} sumBid={sumBid} sumAsk={sumAsk} odd={odd}
+            <FlashTotalsRow columns={trigColumns} mine={orderTotals} sumBid={sumBid} sumAsk={sumAsk} bidMarket={mktBid} askMarket={mktAsk} odd={odd}
                 unit={bookUnit} priv={privMoney}
                 // 只有整股現股有當沖先賣；期貨、零股、權證的價格欄留空
                 cover={market === 'S' && !odd && !warrant}

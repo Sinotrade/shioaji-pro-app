@@ -33,6 +33,7 @@ vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) 
 import { FlashOrder } from './flash-order';
 import { FitVol } from './fit-vol';
 import * as styles from './flash-order.css';
+import { marketRowTitle } from '../lib/market-order-text';
 
 // 一格 1 元、漲停 110、跌停 90、梯子 21 列
 const stk = { code: '2316', name: '楠梓電', security_type: 'STK', exchange: 'TSE', day_trade: 'Yes', reference: 100, limit_up: 110, limit_down: 90 } as unknown as ContractInfo;
@@ -95,8 +96,11 @@ it('漲停：最上面一列是市價（市價買進的量），算進買量合�
     expect(vols(row)).toEqual(['1,172', '']);
     expect(text(row).endsWith('市價')).toBe(true);
     expect(row.findAll(n => typeof n.props.onClick === 'function')).toHaveLength(0);
+    expect(row.findAll(n => n.props['data-mkt'] === 'buy')[0]!.props.title).toBe(marketRowTitle('buy', 1172));
     expect(byId(r, 'flash-mkt-sell')).toHaveLength(0);
-    expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 3,033');
+    // 畫面只顯示合計，含多少市價委託寫在提示
+    expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 3,033（含市價買進委託 1,172 張）');
+    expect(text(byId(r, 'flash-totals')[0]!)).not.toContain('市價');
     // 已經在梯子上，提示列不再重複
     expect(byId(r, 'flash-mkt-note-buy')).toHaveLength(0);
 });
@@ -110,7 +114,7 @@ it('市價單來去，價位不移動（漲停價在畫面上時市價列一直�
     expect(prices(r)).toEqual(before);
     const row = byId(r, 'flash-mkt-buy')[0]!;
     expect(text(row)).toBe('市價');
-    expect(row.findAll(n => n.props['data-mkt'] === 'buy')[0]!.props.title).toContain('目前沒有');
+    expect(row.findAll(n => n.props['data-mkt'] === 'buy')[0]!.props.title).toBe(marketRowTitle('buy', 0));
     expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 1,861');
 });
 
@@ -124,7 +128,7 @@ it('跌停：最下面一列是市價（市價賣出的量），算進賣量合�
     expect(vols(byId(r, 'flash-mkt-sell')[0]!)).toEqual(['', '500']);
     expect(text(byId(r, 'flash-mkt-sell')[0]!).startsWith('市價')).toBe(true);
     expect(byId(r, 'flash-mkt-buy')).toHaveLength(0);
-    expect(byId(r, 'flash-tot-askvol')[0]!.props.title).toBe('五檔賣量合計 530');
+    expect(byId(r, 'flash-tot-askvol')[0]!.props.title).toBe('五檔賣量合計 530（含市價賣出委託 500 張）');
 });
 
 it('漲停／跌停價不在畫面上（例如開盤前試撮）：沒有市價列，提示列寫市價買／市價賣', async () => {
@@ -134,8 +138,10 @@ it('漲停／跌停價不在畫面上（例如開盤前試撮）：沒有市價�
     expect(prices(r)).not.toContain('市價');
     expect(text(byId(r, 'flash-mkt-note-buy')[0]!)).toBe('市價買 50');
     expect(text(byId(r, 'flash-mkt-note-sell')[0]!)).toBe('市價賣 20');
-    expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 55');
-    expect(byId(r, 'flash-tot-askvol')[0]!.props.title).toBe('五檔賣量合計 23');
+    expect(byId(r, 'flash-mkt-note-buy')[0]!.props.title).toBe(marketRowTitle('buy', 50));
+    expect(byId(r, 'flash-mkt-note-sell')[0]!.props.title).toBe(marketRowTitle('sell', 20));
+    expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 55（含市價買進委託 50 張）');
+    expect(byId(r, 'flash-tot-askvol')[0]!.props.title).toBe('五檔賣量合計 23（含市價賣出委託 20 張）');
 });
 
 it('期貨、盤中零股沒有市價列（漲停價照樣貼在最上面）', async () => {
