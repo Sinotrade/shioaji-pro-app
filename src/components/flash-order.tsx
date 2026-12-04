@@ -458,6 +458,7 @@ export function FlashOrder(props: FlashOrderProps) {
 function FlashOrderTw({
     contract,
     snapshot,
+    focusedPrice,
     trades: allTrades = [],
     positions: allPositions = [],
     onOrdersChanged,
@@ -482,6 +483,8 @@ function FlashOrderTw({
 }: {
     contract: ContractInfo;
     snapshot?: Snapshot;
+    /** 五檔點價開的視窗：價格梯對準這一價、停止跟隨（每個新 seq 都重新對準，同價也是） */
+    focusedPrice?: { code: string; price: number; seq: number };
     trades?: Trade[];
     positions?: AccountedPosition[];
     onOrdersChanged?: () => void;
@@ -1002,6 +1005,16 @@ function FlashOrderTw({
     useEffect(() => {
         maybeRecenter();
     }, [centerPrice, rows, maybeRecenter]);
+
+    // 五檔點價：對準點的價並停止跟隨。只在收到新的點價時套用；零股、暫停時不動
+    const focusCode = focusedPrice?.code;
+    const focusPrice = focusedPrice?.price;
+    const focusSeq = focusedPrice?.seq;
+    useEffect(() => {
+        if (focusPrice === undefined || focusCode !== contract.code || oddRef.current || pausedRef.current) return;
+        setFollow(false);
+        setAnchor(roundToTick(contractRef.current, focusPrice));
+    }, [focusCode, focusPrice, focusSeq, contract.code]);
 
     const recenter = useCallback(() => {
         const lp = lastRef.current;

@@ -1,5 +1,6 @@
 // src/components/depth-ladder.tsx — 5-level bid/ask "energy bars".
-// Clicking a price loads it into the order ticket.
+// Clicking a price loads it into the order ticket; with onPickPrice the App
+// also opens that symbol's 閃電下單 popout at the price.
 //
 // 美股（region US）走同一個元件：行情只有最佳一檔（bidask_stk_us），只畫一列；
 // 即時一檔到達前用美股快照的買賣價墊底（標「快照一檔」）。美股下單面板
@@ -25,11 +26,21 @@ const US_LEVELS = [0];
 /** 五檔的一列；market＝市價委託（交易所五檔裡價格 0 的那一檔） */
 type Row = { price: number; vol: number; market?: boolean };
 
-export function DepthLadder({ code, snapshot, contract }: { code: string; snapshot?: Snapshot; contract?: ContractBase }) {
+export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
+    code: string;
+    snapshot?: Snapshot;
+    contract?: ContractBase;
+    /** 點有價格的檔位（市價列、美股不算）：帶價之外另外通知，App 用來開閃電下單視窗 */
+    onPickPrice?: (price: number) => void;
+}) {
     const isUs = contract?.region === 'US';
     // 美股的行情／快照 key 是 US:CODE
     const key = contract && isUs ? contractLinkKey(contract) : code;
-    const onPickPrice = (price: number) => { if (!isUs) setPickedPrice(code, price); };
+    const pickPrice = (price: number) => {
+        if (isUs) return;
+        setPickedPrice(code, price);
+        onPickPrice?.(price);
+    };
     const { book } = useDisplayBook(key, snapshot, contract);
     const fmt = (v: number) => (isUs ? fmtUsPrice(v) : fmtPrice(v));
 
@@ -91,7 +102,7 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                                 className={styles.barTrack}
                                 title={hasBid && bid.market ? marketRowTitle('buy', bid.vol) : undefined}
                                 onClick={() =>
-                                    hasBid && !bid.market && onPickPrice(bid.price)
+                                    hasBid && !bid.market && pickPrice(bid.price)
                                 }
                             >
                                 <div
@@ -108,7 +119,7 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                                 className={styles.barTrack}
                                 title={hasAsk && ask.market ? marketRowTitle('sell', ask.vol) : undefined}
                                 onClick={() =>
-                                    hasAsk && !ask.market && onPickPrice(ask.price)
+                                    hasAsk && !ask.market && pickPrice(ask.price)
                                 }
                             >
                                 <div

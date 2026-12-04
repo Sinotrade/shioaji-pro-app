@@ -57,6 +57,19 @@ describe('DepthLadder 市價委託（台股）', () => {
         expect(m.picked).toEqual([]);
     });
 
+    it('點買方、賣方有價格的檔位：帶價之外也通知 onPickPrice（開閃電下單）；市價列、空檔都不會', () => {
+        m.book = { source: 'stream', time: 't', bidMarket: 1172, bids: [{ price: 134.5, vol: 1369 }], asks: [{ price: 135, vol: 8 }] };
+        const flash: number[] = [];
+        act(() => { view = create(createElement(DepthLadder, { code: '2316', contract: stk, onPickPrice: (p: number) => { flash.push(p); } })); });
+        act(() => { tracks()[0]!.props.onClick(); }); // 第一列買方＝市價
+        expect(flash).toEqual([]);
+        act(() => { tracks()[1]!.props.onClick(); }); // 第一列賣方＝135
+        act(() => { tracks()[2]!.props.onClick(); }); // 第二列買方＝134.5
+        act(() => { tracks()[3]!.props.onClick(); }); // 第二列賣方沒有委託
+        expect(flash).toEqual([135, 134.5]);
+        expect(m.picked).toEqual([['2316', 135], ['2316', 134.5]]);
+    });
+
     it('沒有市價委託：跟原本一樣五列都是價格', () => {
         m.book = { source: 'stream', time: 't', bids: [{ price: 100, vol: 3 }], asks: [{ price: 100.5, vol: 2 }] };
         act(() => { view = create(createElement(DepthLadder, { code: '2316', contract: stk })); });
