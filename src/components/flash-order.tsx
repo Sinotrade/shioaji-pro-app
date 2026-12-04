@@ -61,7 +61,7 @@ import { fmtClock, fmtCompactInt, fmtInt, fmtPrice, fmtSigned, fmtStockLots } fr
 import { clampLotQuantity, CREDIT_TEXT, creditLabel, isOddLot, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT } from '../lib/odd-lot';
 import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
-import { contractMarket, isWarrantContract } from '../lib/contract-market';
+import { contractMarket, hasMarketLevel, isWarrantContract } from '../lib/contract-market';
 import { marketRowTitle } from '../lib/market-order-text';
 import { WARRANT_FLASH_TEXT, warrantExitBySharesProblem, warrantMarketOrderBlock, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import { flashAccountLabels, flashSymbolLabel } from '../lib/flash-display';
@@ -777,7 +777,8 @@ function FlashOrderTw({
     const openSettingsRef = useRef<((top?: number) => void) | null>(null);
     // 盤中零股是另一個撮合市場：零股模式的五檔、成交價與單量一律取零股
     // 行情（intraday_odd，量以股計），只在這個面板處於零股時才訂閱；
-    // 單位是面板自己的 state，同一檔的整股面板不受影響（#204）
+    // 單位是面板自己的 state，同一檔的整股面板不受影響（#204）。
+    // 零股不收市價單：displayBook 不開 marketLevels，價格 0 的檔位不算市價量
     const oddQuote = useQuote(odd ? contract.code : null, { oddLot: true });
     const oddDisplay = useMemo(
         () => (odd ? displayBook(contract.code, undefined, oddQuote?.bidask, contract.target_code) : undefined),
@@ -937,8 +938,8 @@ function FlashOrderTw({
     // bandsVer：tick-bands 到貨時重算 — 盤後沒有行情跳動觸發時，
     // 載入前用 fallback 格算出的 rows 才會被換成正確級距
     const bandsVer = useTickBandsVersion();
-    // 整股才有「市價」列（零股不收市價單；期貨市價單不留在委託簿）
-    const mktRows = market === 'S' && !odd;
+    // 上市櫃整股股票才有「市價」列（零股不收市價單；期貨市價單不留在委託簿；權證、興櫃沒有市價檔）
+    const mktRows = hasMarketLevel(contract) && !odd;
     const rows = useMemo(() => {
         if (anchor === null) return [] as number[];
         // the anchor itself must stay inside the price limits

@@ -26,19 +26,28 @@ describe('display-only L1 fallback', () => {
         // 實際收到的五檔：2316 漲停（2026-12-03 11:30，sidecar SSE）
         const up = stream({ code: '2316', bid_price: ['0', '134.5', '134', '133.5', '133'], bid_volume: [1172, 1369, 4, 4, 9],
             ask_price: ['0', '0', '0', '0', '0'], ask_volume: [0, 0, 0, 0, 0] });
-        const d = displayBook('2316', undefined, up)!;
+        const d = displayBook('2316', undefined, up, undefined, false, true)!;
         expect(d.bids).toEqual([{ price: 134.5, vol: 1369 }, { price: 134, vol: 4 }, { price: 133.5, vol: 4 }, { price: 133, vol: 9 }]);
         expect(d.bidMarket).toBe(1172);
         expect(d.asks).toEqual([]);
         expect(d.askMarket).toBeUndefined();
         const down = stream({ code: '2316', bid_price: [], bid_volume: [], ask_price: ['0', '110.5'], ask_volume: [500, 30] });
-        expect(displayBook('2316', undefined, down)).toMatchObject({ askMarket: 500, asks: [{ price: 110.5, vol: 30 }] });
+        expect(displayBook('2316', undefined, down, undefined, false, true)).toMatchObject({ askMarket: 500, asks: [{ price: 110.5, vol: 30 }] });
         // 價差單的 0 元是真價格：不當市價
         expect(displayBook('2316', undefined, up, undefined, true)!.bidMarket).toBeUndefined();
+        expect(displayBook('2316', undefined, up, undefined, true, true)!.bidMarket).toBeUndefined();
         // 整排 0、量 0：沒有市價
-        expect(displayBook('TXFI6', undefined, stream({ bid_price: ['0', '0'], bid_volume: [0, 0] }))!.bidMarket).toBeUndefined();
+        expect(displayBook('TXFI6', undefined, stream({ bid_price: ['0', '0'], bid_volume: [0, 0] }), undefined, false, true)!.bidMarket).toBeUndefined();
         // 快照沒有市價
-        expect(displayBook('TXFI6', snap({ buy_price: 0, buy_volume: 9 }))!.bidMarket).toBeUndefined();
+        expect(displayBook('TXFI6', snap({ buy_price: 0, buy_volume: 9 }), undefined, undefined, false, true)!.bidMarket).toBeUndefined();
+    });
+    it('without marketLevels (預設；權證、興櫃、期貨、美股、零股) the price-0 level is dropped and never counted', () => {
+        const up = stream({ code: '030392', bid_price: ['0', '1.35'], bid_volume: [1172, 20], ask_price: ['0'], ask_volume: [500] });
+        const d = displayBook('030392', undefined, up)!;
+        expect(d.bids).toEqual([{ price: 1.35, vol: 20 }]);
+        expect(d.asks).toEqual([]);
+        expect(d.bidMarket).toBeUndefined();
+        expect(d.askMarket).toBeUndefined();
     });
     it('carries the trial (試撮) flag from the stream book only', () => {
         expect(displayBook('TXFI6', snap(), stream({ simtrade: true }))).toMatchObject({ source: 'stream', simtrade: true });
@@ -56,7 +65,7 @@ describe('display-only L1 fallback', () => {
         ['09:13:31.640', '2026-09-12T09:13:31.640000001+08:00', 'snapshot'],
     ])('compares stream %s to snapshot %s below the millisecond and selects %s', (time, datetime, source) => {
         const code = '2316';
-        const book = displayBook(code, snap({ code, datetime }), stream({ code, time, bid_price: ['0'], bid_volume: [21] }));
+        const book = displayBook(code, snap({ code, datetime }), stream({ code, time, bid_price: ['0'], bid_volume: [21] }), undefined, false, true);
         expect(book?.source).toBe(source);
         expect(book?.bidMarket).toBe(source === 'stream' ? 21 : undefined);
     });

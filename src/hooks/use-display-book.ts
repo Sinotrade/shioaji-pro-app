@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { hasMarketLevel } from '../lib/contract-market';
 import { useContract } from '../lib/contracts-cache';
 import { displayBook, matchesSnapshot } from '../lib/display-book';
 import { getMarketSnapshot, pendingMarketSnapshot, subscribeMarketSnapshots } from '../lib/market-snapshot-store';
@@ -42,6 +43,8 @@ export function useDisplayBook(code: string, supplied?: Snapshot, suppliedContra
     const quote = useQuote(code);
     const { snapshot: baseline, contract } = useSnapshotBaseline(code, supplied, suppliedContract);
     const allowSigned = !!(contract && 'combo' in contract && contract.combo);
-    const book = useMemo(() => displayBook(code, baseline, quote?.bidask, contract?.target_code, allowSigned), [code, baseline, quote?.bidask, contract?.target_code, allowSigned]);
+    // 市價檔只有上市櫃整股股票：權證、興櫃、期權、美股、組合商品價格 0 的檔位不算市價
+    const marketLevels = hasMarketLevel(contract);
+    const book = useMemo(() => displayBook(code, baseline, quote?.bidask, contract?.target_code, allowSigned, marketLevels), [code, baseline, quote?.bidask, contract?.target_code, allowSigned, marketLevels]);
     return { quote, snapshot: baseline, book };
 }

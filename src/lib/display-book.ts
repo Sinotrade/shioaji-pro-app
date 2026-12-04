@@ -6,7 +6,8 @@ export interface DisplayBook {
     asks: BookLevel[];
     /**
      * 市價委託量：交易所五檔裡價格 0、量大於 0 的那一檔（漲停時的市價買、跌停時的市價賣；sidecar 照樣送，例
-     * bid_price ["0","134.5",…]、bid_volume [1172,1369,…]）。bids／asks 照舊只放有價格的檔位（委買一、委賣一不受影響）
+     * bid_price ["0","134.5",…]、bid_volume [1172,1369,…]）。bids／asks 照舊只放有價格的檔位（委買一、委賣一不受影響）。
+     * 只有呼叫端開了 marketLevels（hasMarketLevel 的商品）才算
      */
     bidMarket?: number;
     askMarket?: number;
@@ -59,15 +60,18 @@ function marketVolume(prices: unknown[], volumes: unknown[]): number {
     });
     return total;
 }
-/** Display only. Never write this fallback into the streaming/strategy store. */
-export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAsk, targetCode?: string | null, allowSigned = false): DisplayBook | undefined {
+/**
+ * Display only. Never write this fallback into the streaming/strategy store.
+ * marketLevels：價格 0 的檔位算成市價委託量，只給 hasMarketLevel 的商品；預設不算（零股五檔也不算）
+ */
+export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAsk, targetCode?: string | null, allowSigned = false, marketLevels = false): DisplayBook | undefined {
     const snap = matchesSnapshot(snapshot, code, targetCode) ? snapshot : undefined;
     const book = stream && (stream.code === code || stream.code === targetCode) ? stream : undefined;
     if (book && (!snap || canReplaceSnapshotTime(book.date, snap.datetime, book.time))) {
         // A reported empty side is authoritative: never revive it from a snapshot.
         const out: DisplayBook = { bids: levels(book.bid_price, book.bid_volume, allowSigned), asks: levels(book.ask_price, book.ask_volume, allowSigned), source: 'stream', time: `${book.date} ${book.time}` };
         if (book.simtrade) out.simtrade = true;
-        if (!allowSigned) {
+        if (marketLevels && !allowSigned) {
             const bm = marketVolume(book.bid_price, book.bid_volume);
             const am = marketVolume(book.ask_price, book.ask_volume);
             if (bm > 0) out.bidMarket = bm;

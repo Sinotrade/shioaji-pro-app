@@ -1,6 +1,6 @@
 // src/lib/contract-market.ts — 商品歸屬的下單市場（單一判斷來源）
 
-import type { SecurityType } from './types/contract';
+import type { ContractBase, SecurityType } from './types/contract';
 
 export type ContractMarket = 'S' | 'F';
 
@@ -41,6 +41,17 @@ export function isWarrantContract(contract: { security_type?: SecurityType | str
     if (!contract) return false;
     if (contract.security_type === 'WRT') return true;
     return contract.security_type === 'STK' && isWarrantCode(contract.code);
+}
+
+/**
+ * 五檔有沒有「市價」檔（價格 0、量大於 0 的市價委託量）：只有上市、上櫃的整股股票（ETF、ETN、存託憑證也是 STK）。
+ * 權證（含標成 STK 的權證代號）、興櫃、組合商品、美股、期貨選擇權沒有：價格 0 的檔位不當市價、不算進合計。
+ * 盤中零股的五檔也沒有（零股五檔不開這個選項）
+ */
+export function hasMarketLevel(contract: (ContractBase & { combo?: unknown }) | null | undefined): boolean {
+    if (!contract || contract.region === 'US' || contract.combo) return false;
+    if (contract.exchange !== 'TSE' && contract.exchange !== 'OTC') return false;
+    return contract.security_type === 'STK' && !isWarrantContract(contract);
 }
 
 /** 外國標的權證（第六碼 F／Q）：買賣辦法第 7 條「均採無升降幅度限制」。 */
