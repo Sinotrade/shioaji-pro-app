@@ -1,0 +1,251 @@
+// src/ui/ui.css.ts — src/ui 元件自己的樣式（開關沿用 hud-header.css.ts 的 switchTrack，
+// 分段按鈕用 components/controls.css.ts 的 segment）
+
+import { createVar, globalStyle, keyframes, style } from '@vanilla-extract/css';
+import * as controls from '../components/controls.css';
+import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
+import { concentric } from '../lib/radius';
+import { ease, vars } from '../theme.css';
+
+// 進出場用 Base UI 加的 data-starting-style（剛掛上那一刻）與 data-ending-style（關閉中）；
+// 減少動態效果時不位移、不縮放，只留短的淡入，退場直接關
+const fadeIn = keyframes({ from: { opacity: 0 } });
+
+// 展開鈕右側的箭頭：展開時轉向上
+export const chevron = style({
+    flexShrink: 0,
+    color: vars.color.mutedForeground,
+    transition: `transform 0.3s ${ease.out}`,
+    '@media': { [REDUCED_MOTION]: { transition: 'none' } },
+});
+
+globalStyle(`[data-panel-open] > ${chevron}, [data-popup-open] > ${chevron}`, { transform: 'rotate(180deg)' });
+
+// 開關：switchTrack 的圓點用 transition: all 從左滑到右；減少動態效果時只留顏色變化，位置直接跳過去。
+// && 讓權重高過 switchTrack 的 ::after（switchTrack 是既有畫面的樣式，不改那裡）
+export const switchReduced = style({
+    '@media': { [REDUCED_MOTION]: { selectors: { '&&::after': { transition: 'background-color 0.15s' } } } },
+});
+
+// 展開收合：高度從 0 長到內容的高度（--collapsible-panel-height 由 Base UI 量，開完後設回 auto，內容變多不會被裁掉）。
+// 頁面給的 panelClassName 放在裡面一層，內距才不會在高度 0 時露出來
+export const collapsiblePanel = style({
+    height: 'var(--collapsible-panel-height)',
+    overflow: 'hidden',
+    transition: `height 0.3s ${ease.out}, opacity 0.22s`,
+    selectors: { '&[data-starting-style], &[data-ending-style]': { height: 0, opacity: 0 } },
+    '@media': { [REDUCED_MOTION]: { transition: 'opacity 0.22s' } },
+});
+
+// 分頁列：指示線以這裡為基準定位
+export const tabList = style({ position: 'relative' });
+
+// 指示線的位置與長度（--active-tab-* 由 Base UI 量）；顏色、粗細、貼哪一邊由頁面的 indicatorClassName 給
+export const tabIndicator = style({
+    position: 'absolute',
+    transition: `transform 0.3s ${ease.spring}, width 0.3s ${ease.spring}, height 0.3s ${ease.spring}`,
+    selectors: {
+        '&[data-orientation="horizontal"]': { left: 0, width: 'var(--active-tab-width)', transform: 'translateX(var(--active-tab-left))' },
+        '&[data-orientation="vertical"]': { top: 0, height: 'var(--active-tab-height)', transform: 'translateY(var(--active-tab-top))' },
+    },
+    '@media': { [REDUCED_MOTION]: { transition: 'none' } },
+});
+
+// 換頁時內容從新分頁那一邊淡入 10px（data-activation-direction 由 Base UI 加；第一次畫出是 none，不播）
+const tabFrom = createVar();
+const tabIn = keyframes({ from: { opacity: 0, transform: tabFrom } });
+const TAB_MOVED = '&:not([data-activation-direction="none"])';
+export const tabPanel = style({
+    selectors: {
+        '&[data-activation-direction="right"]': { vars: { [tabFrom]: 'translateX(10px)' } },
+        '&[data-activation-direction="left"]': { vars: { [tabFrom]: 'translateX(-10px)' } },
+        '&[data-activation-direction="down"]': { vars: { [tabFrom]: 'translateY(10px)' } },
+        '&[data-activation-direction="up"]': { vars: { [tabFrom]: 'translateY(-10px)' } },
+        [TAB_MOVED]: { animation: `${tabIn} 0.24s ${ease.out}` },
+    },
+    '@media': { [REDUCED_MOTION]: { selectors: { [TAB_MOVED]: { animation: `${fadeIn} 0.12s ease-out` } } } },
+});
+
+// slide={false}：換頁時內容只淡入、不移動（下單相關的分頁用，內容不會在游標底下移動）
+export const tabPanelFade = style({
+    selectors: { [TAB_MOVED]: { animation: `${fadeIn} 0.12s ease-out` } },
+    // 減少動態效果時一樣：本來就沒有位移
+    '@media': { [REDUCED_MOTION]: { selectors: { [TAB_MOVED]: { animation: `${fadeIn} 0.12s ease-out` } } } },
+});
+
+// 下拉選單、浮出內容的進出場：從按鈕那一邊（--transform-origin）放大淡入，退場只淡出。
+// 在按鈕下方時從上面 4px 來，在按鈕上方（data-side="top"）時從下面 4px 來
+const popupFrom = createVar();
+const popupMotion = style({
+    vars: { [popupFrom]: '-4px' },
+    transformOrigin: 'var(--transform-origin)',
+    transition: `opacity 0.18s ${ease.out}, transform 0.18s ${ease.out}`,
+    selectors: {
+        '&[data-side="top"]': { vars: { [popupFrom]: '4px' } },
+        '&[data-starting-style]': { opacity: 0, transform: `translateY(${popupFrom}) scale(0.96)` },
+        '&[data-ending-style]': { opacity: 0, transition: 'opacity 0.1s ease-in' },
+    },
+    '@media': {
+        [REDUCED_MOTION]: {
+            transition: 'opacity 0.12s ease-out',
+            selectors: { '&[data-starting-style]': { transform: 'none' }, '&[data-ending-style]': { transition: 'none' } },
+        },
+    },
+});
+
+// 「看圖解」這類文字鈕
+export const linkTrigger = style({
+    padding: 0,
+    border: 'none',
+    background: 'none',
+    color: vars.color.accent,
+    fontFamily: vars.font.body,
+    fontSize: 'inherit',
+    textDecoration: 'underline',
+    textUnderlineOffset: '3px',
+    cursor: 'pointer',
+    // 滑過加粗底線、按下變淡
+    ':hover': { textDecorationThickness: '2px' },
+    ':active': { opacity: 0.7 },
+});
+
+// z-index 300：蓋在對話框（209–213）上面
+export const positioner = style({ zIndex: 300 });
+
+// 下拉選單：按鈕外觀沿用 components/controls.css.ts 的 select，另外排好內容和箭頭
+export const selectTrigger = style([
+    controls.select,
+    { display: 'flex', alignItems: 'center', gap: vars.space[3], textAlign: 'left' },
+]);
+
+export const selectValue = style({ flex: 1, minWidth: 0 });
+
+export const selectPopup = style([popupMotion, {
+    minWidth: 'var(--anchor-width)',
+    maxHeight: 'var(--available-height)',
+    overflowY: 'auto',
+    padding: vars.space[2],
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.borderBright}`,
+    // 同心圓角：選項用 radius.sm，離邊緣 space[2]
+    borderRadius: concentric(vars.space[2]),
+    boxShadow: vars.shadow.popover,
+    outline: 'none',
+}]);
+
+export const selectGroupLabel = style({
+    padding: `${vars.space[3]} ${vars.space[3]} ${vars.space[1]}`,
+    fontSize: vars.fontSize.subheadline,
+    fontWeight: 600,
+    color: vars.color.mutedForeground,
+});
+
+// 選項：左欄放選中的勾號，沒選中時左欄留空，文字照樣對齊
+export const selectItem = style({
+    display: 'grid',
+    gridTemplateColumns: '14px 1fr',
+    columnGap: vars.space[3],
+    alignItems: 'center',
+    padding: `${vars.space[2]} ${vars.space[3]}`,
+    borderRadius: vars.radius.sm,
+    fontSize: vars.fontSize.body,
+    color: vars.color.foreground,
+    cursor: 'pointer',
+    outline: 'none',
+    selectors: {
+        '&[data-highlighted]': { background: vars.color.muted },
+        '&[data-selected]': { color: vars.color.accent, fontWeight: 600 },
+    },
+    // 觸控時每個選項至少 44px 高；選項上下相鄰，不能用 ::before 往外擴
+    '@media': { [TOUCH]: { minHeight: '44px' } },
+});
+
+export const selectCheck = style({ gridColumn: 1, display: 'flex' });
+
+export const selectItemText = style({ gridColumn: 2, minWidth: 0 });
+
+export const popup = style([popupMotion, {
+    zIndex: 300,
+    padding: vars.space[3],
+    // 浮出內容放在 body 底下，不設字級會變成根字級，比面板的字大
+    fontSize: vars.fontSize.body,
+    color: vars.color.foreground,
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.borderBright}`,
+    borderRadius: concentric(vars.space[3]),
+    boxShadow: vars.shadow.popover,
+    width: `min(36rem, calc(100vw - ${vars.space[8]}))`,
+    maxHeight: `calc(100vh - ${vars.space[8]})`,
+    overflowY: 'auto',
+    boxSizing: 'border-box',
+    outline: 'none',
+}]);
+
+// 對話框的進出場：Dialog 一律合上這兩個，頁面自己排版的對話框也有。進場 0.28 秒從下方 6px、小 4% 開始；退場 0.14 秒淡出並縮到 0.98。
+// 只用 translate、scale 屬性，不動 transform：對話框用 transform 的 -50% 置中。
+// transformOrigin '0 0'：盒子被 -50% 移過，左上角就是畫面上的中心點。不是這樣置中的對話框，在自己的 className 用
+// selectors: { '&&': { transformOrigin: … } } 改：權重要比這裡高，同權重時看 CSS 載入的先後，不一定蓋得過
+export const dialogMotion = style({
+    transformOrigin: '0 0',
+    transition: `opacity 0.28s ${ease.out}, translate 0.28s ${ease.out}, scale 0.28s ${ease.out}`,
+    selectors: {
+        '&[data-starting-style]': { opacity: 0, translate: '0 6px', scale: '0.96' },
+        '&[data-ending-style]': { opacity: 0, scale: '0.98', transition: 'opacity 0.14s ease-in, scale 0.14s ease-in' },
+    },
+    '@media': {
+        [REDUCED_MOTION]: {
+            transition: 'opacity 0.12s ease-out',
+            selectors: {
+                '&[data-starting-style], &[data-ending-style]': { translate: 'none', scale: 'none' },
+                '&[data-ending-style]': { transition: 'none' },
+            },
+        },
+    },
+});
+
+// 遮罩：退場不得比對話框長，Base UI 只等對話框的動畫結束就移除。退場期間遮罩仍擋住點擊（UX-TRADE-10）
+export const backdropMotion = style({
+    transition: 'opacity 0.22s ease-out',
+    selectors: {
+        '&[data-starting-style], &[data-ending-style]': { opacity: 0 },
+        '&[data-ending-style]': { transition: 'opacity 0.14s ease-in' },
+    },
+    '@media': { [REDUCED_MOTION]: { transition: 'opacity 0.12s ease-out', selectors: { '&[data-ending-style]': { transition: 'none' } } } },
+});
+
+// 對話框的預設外觀：頁面沒給 className 時用。置中、最寬 28rem；層級 209–210，在浮出內容（300）下面
+export const dialogBackdrop = style({ position: 'fixed', inset: 0, zIndex: 209, background: vars.color.overlay });
+
+export const dialog = style({
+    position: 'fixed',
+    top: '50%',
+    left: '50%',
+    transform: 'translate(-50%, -50%)',
+    zIndex: 210,
+    display: 'flex',
+    flexDirection: 'column',
+    width: `min(28rem, calc(100vw - ${vars.space[8]}))`,
+    maxHeight: `calc(100vh - ${vars.space[8]})`,
+    fontSize: vars.fontSize.body,
+    color: vars.color.foreground,
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.borderBright}`,
+    borderRadius: vars.radius.lg,
+    boxShadow: vars.shadow.dialog,
+    outline: 'none',
+});
+
+// 標題列：左邊標題、右上 ✕
+export const dialogHeader = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space[4],
+    padding: `${vars.space[4]} ${vars.space[4]} ${vars.space[4]} ${vars.space[5]}`,
+    flexShrink: 0,
+});
+
+export const dialogTitle = style({ margin: 0, fontFamily: vars.font.display, fontSize: vars.fontSize.title2, fontWeight: 600 });
+
+// 內容：有內距，太長時自己捲
+export const dialogBody = style({ padding: `0 ${vars.space[5]} ${vars.space[5]}`, minHeight: 0, overflowY: 'auto' });
