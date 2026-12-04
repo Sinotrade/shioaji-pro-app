@@ -29,6 +29,7 @@ import {
     isBroadcastTraceEnabled,
     setBroadcastTraceEnabled,
     useBroadcastDebug,
+    TRACE_LIMIT,
 } from '../lib/broadcast/broadcast-debug';
 import {
     COOLDOWN_MAX,
@@ -88,10 +89,16 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
     // trace 開關：預設關（診斷用）。狀態放在元件裡是為了讓按鈕立刻反映，
     // 真正的記錄判斷在 broadcast-debug 的 pushTrace()。
     const [traceOn, setTraceOn] = useState(isBroadcastTraceEnabled());
+    const [exportNote, setExportNote] = useState<string | null>(null);
     // 兩個分頁：日常調設定、查問題才進診斷（診斷資訊不再佔用設定頁的版面）
     const [tab, setTab] = useState<'settings' | 'diag'>('settings');
     // 每一輪 render 讀一次長度即可：面板本身會隨 debug 快照更新而重繪
     const traceCount = getBroadcastTrace().length;
+
+    // 開／關用顏色區分（開＝綠、關＝灰），文字本身不變
+    const sw = (v: boolean) => (
+        <span className={v ? styles.swOn : styles.swOff}>{v ? '開' : '關'}</span>
+    );
     const [suggestions, setSuggestions] = useState<ProductSuggestion[]>([]);
     const [probe, setProbe] = useState<TtsProbe | null>(null);
 
@@ -470,14 +477,62 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                 </div>
             ) : (
                 <div className={styles.pane} role='tabpanel' aria-label='診斷'>
-                    <span className={styles.sectionTitle}>開關與佇列</span>
-                    <div className={styles.debugGrid}>
+                    <div className={styles.card}>
+                        <span className={styles.cardHead}>診斷工具</span>
+                        <div className={styles.addRow}>
+                            <button
+                                className={`${styles.toggle} ${
+                                    traceOn ? styles.toggleOn : styles.toggleOff
+                                }`}
+                                onClick={() => {
+                                    const next = !traceOn;
+                                    setBroadcastTraceEnabled(next);
+                                    setTraceOn(next);
+                                }}
+                                title='診斷用。平常關掉即可；要查「為什麼沒聲音」時再打開來記錄時間軸。'
+                            >
+                                {traceOn ? '記錄 trace：開' : '記錄 trace：關'}
+                            </button>
+                            <button
+                                className={`${styles.toggle} ${styles.toggleOff}`}
+                                onClick={() => dumpBroadcastDebug()}
+                            >
+                                診斷（丟到 console）
+                            </button>
+                            <button
+                                className={`${styles.toggle} ${styles.toggleOff}`}
+                                disabled={traceCount === 0}
+                                onClick={() => {
+                                    // 匯出失敗原本只寫 console，使用者完全看不到；
+                                    // 這裡把結果與錯誤顯示在按鈕下方。
+                                    setExportNote(null);
+                                    void downloadBroadcastTrace()
+                                        .then((path) => {
+                                            if (path) setExportNote(`已匯出：${path}`);
+                                        })
+                                        .catch((e: unknown) => {
+                                            const msg = e instanceof Error ? e.message : String(e);
+                                            console.warn('[broadcast] 匯出 trace 失敗', e);
+                                            setExportNote(`匯出失敗：${msg}`);
+                                        });
+                                }}
+                                title='下載這段時間的時間軸與目前狀態（純文字，可直接貼給別人看）'
+                            >
+                                匯出 trace.txt
+                            </button>
+                            {exportNote && <span className={styles.diagNote}>{exportNote}</span>}
+                        </div>
+                        <span className={styles.diagNote}>
+                            已記錄 {traceCount} 筆（上限 {TRACE_LIMIT}）· trace 只在需要查「為什麼沒聲音」時打開；
+                            平常關閉不產生任何記錄成本。
+                        </span>
+                    </div>
+
+                    <div className={styles.debugSwitches}>
                         <span className={styles.debugKey}>開關</span>
                         <span className={styles.debugVal}>
-                            總={debug.switches.enabled ? '開' : '關'} · 行情=
-                            {debug.switches.quote ? '開' : '關'} · 成交=
-                            {debug.switches.deal ? '開' : '關'} · 通知=
-                            {debug.switches.notice ? '開' : '關'}
+                            總={sw(debug.switches.enabled)} · 行情={sw(debug.switches.quote)} · 成交=
+                            {sw(debug.switches.deal)} · 通知={sw(debug.switches.notice)}
                         </span>
 
                         <span className={styles.debugKey}>佇列</span>
@@ -541,43 +596,6 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                         </div>
                     ))}
 
-                    <span className={styles.sectionTitle}>時間軸紀錄</span>
-                    <div className={styles.addRow}>
-                        <button
-                            className={`${styles.toggle} ${
-                                traceOn ? styles.toggleOn : styles.toggleOff
-                            }`}
-                            onClick={() => {
-                                const next = !traceOn;
-                                setBroadcastTraceEnabled(next);
-                                setTraceOn(next);
-                            }}
-                            title='診斷用。平常關掉即可；要查「為什麼沒聲音」時再打開來記錄時間軸。'
-                        >
-                            {traceOn ? '記錄 trace：開' : '記錄 trace：關'}
-                        </button>
-                        <button
-                            className={`${styles.toggle} ${styles.toggleOff}`}
-                            onClick={() => dumpBroadcastDebug()}
-                        >
-                            診斷（丟到 console）
-                        </button>
-                        <button
-                            className={`${styles.toggle} ${styles.toggleOff}`}
-                            disabled={traceCount === 0}
-                            onClick={() => {
-                                void downloadBroadcastTrace().catch((e) => {
-                                    console.warn('[broadcast] 匯出 trace 失敗', e);
-                                });
-                            }}
-                            title='下載這段時間的時間軸與目前狀態（純文字，可直接貼給別人看）'
-                        >
-                            匯出 trace.txt
-                        </button>
-                    </div>
-                    <span className={styles.diagNote}>
-                        trace 只在需要查「為什麼沒聲音」時打開；平常關閉不產生任何記錄成本。
-                    </span>
                 </div>
             )}
         </div>

@@ -302,10 +302,32 @@ export const debugGrid = style({
     lineHeight: 1.6,
 });
 
+// 開關／佇列這一組字級要比其他診斷資訊大：它是最常看的兩列，
+// 0.62rem 在暗色主題下實測看不清楚（使用者回報）。
+export const debugSwitches = style({
+    display: 'grid',
+    gridTemplateColumns: 'auto minmax(0,1fr)',
+    gap: '2px 8px',
+    fontSize: '0.8rem',
+    lineHeight: 1.7,
+});
+
 export const debugKey = style({
     fontFamily: vars.font.body,
     color: vars.color.mutedForeground,
     whiteSpace: 'nowrap',
+});
+
+// 診斷頁的開關狀態：開＝綠、關＝灰。
+// 純文字「開/關」在深色主題下幾乎分不出來，實測時要一眼看出哪一類事件開著。
+export const swOn = style({
+    color: vars.color.success,
+    fontWeight: 700,
+});
+
+export const swOff = style({
+    color: vars.color.mutedForeground,
+    fontWeight: 500,
 });
 
 export const debugVal = style({

@@ -74,6 +74,8 @@ vi.mock('../lib/broadcast/broadcast-hub', () => ({
 }));
 
 vi.mock('../lib/broadcast/broadcast-debug', () => ({
+    // 面板會把上限寫在「已記錄 N 筆（上限 1000）」；mock 必須提供這個常數
+    TRACE_LIMIT: 1000,
     downloadBroadcastTrace: m.download,
     dumpBroadcastDebug: m.dump,
     getBroadcastTrace: () => [],
@@ -251,6 +253,10 @@ describe('廣播面板版面', () => {
 
         const body = textOf(r.toJSON());
         expect(body).toContain('冷卻擋');
+        // 診斷工具（可操作項）必須在計數之前 —— 先前它被放在整頁最底下
+        expect(body.indexOf('診斷工具')).toBeGreaterThan(-1);
+        expect(body.indexOf('診斷工具')).toBeLessThan(body.indexOf('TICK'));
+        expect(body).toContain('已記錄');
         expect(body).toContain('一般報價');
         expect(body).toContain('記錄 trace：關');
         expect(body).toContain('TICK');

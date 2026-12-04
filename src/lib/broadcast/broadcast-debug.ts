@@ -238,7 +238,7 @@ export interface BroadcastTraceEntry {
 // 200 筆在實測中只夠記 2.5 分鐘（冷卻／去重的雜訊佔絕大多數：
 // 一次實測約 2 分半就把 200 筆寫滿，匯出時已滿 200/200、最早只回到 2 分半前）。
 // 1000 筆約 100KB，對記憶體無感，但足以覆蓋一次完整的實測流程。
-const TRACE_LIMIT = 1000;
+export const TRACE_LIMIT = 1000;
 const TRACE_COLLAPSE_MS = 1000;
 
 let trace: BroadcastTraceEntry[] = [];
@@ -433,8 +433,13 @@ export async function downloadBroadcastTrace(): Promise<string | null> {
             filters: [{ name: '文字檔', extensions: ['txt'] }],
         });
         if (!path) return null;
-        const { writeTextFile } = await import('@tauri-apps/plugin-fs');
-        await writeTextFile(path, content);
+        // 與既有匯出（產業全景）走同一條路徑：寫 bytes，不用 writeTextFile。
+        // 桌面殼層的 fs 權限只開 write_file（devkit 能力清單只有 fs:allow-write-file），
+        // 呼叫 writeTextFile() 需要 write_text_file，會被直接拒絕。
+        const { writeFile } = await import('@tauri-apps/plugin-fs');
+        const bytes = new TextEncoder().encode(content);
+        console.info('[Broadcast][Export] write', path, bytes.length, 'bytes');
+        await writeFile(path, bytes);
         return path;
     }
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
