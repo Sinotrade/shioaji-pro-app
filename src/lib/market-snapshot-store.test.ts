@@ -36,3 +36,10 @@ it('does not replace a dated snapshot with an unorderable timestamp', async () =
     await s.observeMarketSnapshots([physical], Promise.resolve([snap('invalid')]));
     expect(s.getMarketSnapshot(physical)!.datetime).toBe('2026-09-12 09:00:00');
 });
+it('keeps the newer snapshot when a response from the same millisecond arrives late', async () => {
+    const s = await import('./market-snapshot-store');
+    const newer = snap('2026-09-12 09:00:00.640999');
+    await s.observeMarketSnapshots([physical], Promise.resolve([newer]));
+    await s.observeMarketSnapshots([physical], Promise.resolve([snap('2026-09-12 09:00:00.640001')]));
+    expect(s.getMarketSnapshot(physical)).toBe(newer);
+});
