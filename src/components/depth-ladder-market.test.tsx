@@ -7,6 +7,7 @@ import type { ContractBase } from '../lib/types/contract';
 
 const m = vi.hoisted(() => ({ book: null as unknown, picked: [] as [string, number][] }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ book: m.book }) }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../lib/price-sync', () => ({ setPickedPrice: (code: string, price: number) => { m.picked.push([code, price]); } }));
 
 import { DepthLadder } from './depth-ladder';
