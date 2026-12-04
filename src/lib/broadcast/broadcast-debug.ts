@@ -223,7 +223,8 @@ export type BroadcastTraceKind =
     | 'notice'
     | 'test'
     | 'dropped'
-    | 'duplicate';
+    | 'duplicate'
+    | 'interrupt';
 
 export interface BroadcastTraceEntry {
     /** 第一次發生的時間（ms epoch） */
@@ -736,11 +737,49 @@ export function debugDealEvent() {
     });
 }
 
-export function debugNoticeEvent() {
-    pushTrace('notice', '收到通知／條件單事件');
+/**
+ * 通知事件。`detail` 是（已依隱私開關處理過的）標題與內容。
+ *
+ * 為什麼要記內容：錯誤類通知只念標題，詳細原因不會出現在任何 speak 行，
+ * 使用者要查原因就只能靠這一筆。沒有它就變成「念不清楚、也查不到」。
+ */
+export function debugNoticeEvent(kind?: string, detail?: string, note?: string) {
+    const base = detail
+        ? `收到通知／條件單事件（${kind ?? '?'}）：${detail}`
+        : '收到通知／條件單事件';
+    pushTrace('notice', note ? `${base} → ${note}` : base);
     update((d) => {
         d.counters.noticeEvents += 1;
     });
+}
+
+/**
+ * 插播（急件）：清掉排隊中的句子並打斷正在念的那一句。
+ *
+ * 為什麼要單獨記一筆：這是「下單打斷行情」**唯一能從 trace 驗證的點**。
+ * 沒有它，trace 只會看到前一句的 speak-done 秒數偏短 ——
+ * 看不出是「被插播打斷」還是「那句話本來就短」。
+ */
+export function debugInterrupted(info: {
+    pendingDropped: number;
+    speakingText?: string;
+    text: string;
+}) {
+    const dropped =
+        info.pendingDropped > 0
+            ? `清掉排隊 ${info.pendingDropped} 句`
+            : '沒有排隊中的句子';
+    const cut = info.speakingText
+        ? `、打斷正在念的「${info.speakingText}」`
+        : '、目前沒有句子在念';
+    pushTrace('interrupt', `插播：${dropped}${cut} → 立刻念 «${info.text}»`);
+    console.info(
+        '[Broadcast][Interrupt]',
+        dropped,
+        cut,
+        '→',
+        info.text,
+    );
 }
 
 export function debugTestAnnouncement() {

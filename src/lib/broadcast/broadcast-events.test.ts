@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DealReport, OrderEventReport, OrderReport } from '../order-report';
-import { describeNoticeVoice, describeOrderVoice } from './broadcast-events';
+import {
+    describeNoticeVoice,
+    describeOrderVoice,
+    stripSpeechSymbols,
+} from './broadcast-events';
 
 function deal(over: Partial<DealReport> = {}): DealReport {
     return {
@@ -51,33 +55,33 @@ function order(over: Partial<OrderReport> = {}): OrderReport {
 }
 
 describe('成交語音', () => {
-    it('說出方向、代碼、數量與成交價', () => {
-        expect(describeOrderVoice(deal())).toBe('買進 2330 1000 張 成交價 1900');
+    it('說出方向、代碼、數量與價格（不念「成交價」三個字）', () => {
+        expect(describeOrderVoice(deal())).toBe('買進 2330 1000 張 1900');
     });
 
     it('賣出用「賣出」而不是買進', () => {
         expect(describeOrderVoice(deal({ action: 'Sell' }))).toBe(
-            '賣出 2330 1000 張 成交價 1900',
+            '賣出 2330 1000 張 1900',
         );
     });
 
     it('期貨的單位是口', () => {
             expect(
                 describeOrderVoice(deal({ market: 'futures', code: 'TXFR1' })),
-            ).toBe('買進 TXFR1 1000 口 成交價 1900');
+            ).toBe('買進 TXFR1 1000 口 1900');
         });
 
         it('美股的單位是股', () => {
             // OrderMarket 在上游 rebase 後多了 'us'；美股沒有「張」，一律念股
             expect(
                 describeOrderVoice(deal({ market: 'us', code: 'AAPL' })),
-            ).toBe('買進 AAPL 1000 股 成交價 1900');
+            ).toBe('買進 AAPL 1000 股 1900');
         });
 
     it('盤後零股的單位是股', () => {
         expect(
             describeOrderVoice(deal({ orderLot: 'Odd', quantity: 55 })),
-        ).toBe('買進 2330 55 股 成交價 1900');
+        ).toBe('買進 2330 55 股 1900');
     });
 
     it('沒有代號就不播報', () => {
@@ -86,7 +90,7 @@ describe('成交語音', () => {
 
     it('小數價格不帶千分位', () => {
         expect(describeOrderVoice(deal({ price: 1900.5 }))).toBe(
-            '買進 2330 1000 張 成交價 1900.5',
+            '買進 2330 1000 張 1900.5',
         );
     });
 });
@@ -94,6 +98,16 @@ describe('成交語音', () => {
 describe('委託語音', () => {
     it('新委託說出方向與內容', () => {
         expect(describeOrderVoice(order())).toBe('委託 買進 2330 1000 張 1900');
+    });
+
+    it('市價單（price 0）念「市價」而不是 0', () => {
+        expect(describeOrderVoice(order({ price: 0, priceType: 'MKT' }))).toBe(
+            '委託 買進 2330 1000 張 市價',
+        );
+    });
+
+    it('限價單仍然念出價格', () => {
+        expect(describeOrderVoice(order({ price: 40530 }))).toBe('委託 買進 2330 1000 張 40530');
     });
 
     it('撤單', () => {
@@ -126,6 +140,67 @@ describe('委託語音', () => {
     });
 });
 
+describe('平倉（ocType=Cover）', () => {
+    it('期貨委託就念得出平倉（ocType 在委託回報裡）', () => {
+        expect(
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Buy',
+                    price: 0,
+                    quantity: 1,
+                    ocType: 'Cover',
+                }),
+            ),
+        ).toBe('平倉委託 買進 MXFL6 1 口 市價');
+    });
+
+    it('成交回報靠呼叫端用 ordno 回查的 ocType（回報本身沒這個欄位）', () => {
+        expect(
+            describeOrderVoice(
+                deal({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Buy',
+                    price: 40900,
+                    quantity: 1,
+                }),
+                { ocType: 'Cover' },
+            ),
+        ).toBe('平倉買進 MXFL6 1 口 40900');
+    });
+
+    it('平倉賣出也一樣（不是只有買進）', () => {
+        expect(
+            describeOrderVoice(
+                deal({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Sell',
+                    price: 40849,
+                    quantity: 2,
+                }),
+                { ocType: 'Cover' },
+            ),
+        ).toBe('平倉賣出 MXFL6 2 口 40849');
+    });
+
+    it('新倉（Auto／未標記）不會多出平倉二字', () => {
+        expect(
+            describeOrderVoice(
+                deal({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Buy',
+                    price: 40900,
+                    quantity: 1,
+                }),
+            ),
+        ).toBe('買進 MXFL6 1 口 40900');
+    });
+});
+
 describe('通知語音', () => {
     it('有標題就會播報', () => {
         expect(
@@ -150,7 +225,52 @@ describe('通知語音', () => {
         ).toBe('收盤前平倉');
     });
 
+    it('錯誤通知只念標題（原因不念，留給畫面與 trace）', () => {
+        // 回歸測試：實測 2026-12-05 00:38:38 這則通知的 body 剛好 40 字，
+        // 命中舊的 40 字上限 → 整句念了 7.1 秒，期間的行情／成交都發不出聲。
+        expect(
+            describeNoticeVoice({
+                kind: 'err',
+                title: '平倉未送出',
+                body: '背景執行的狀態尚未取得。為避免重複出場，這筆沒有送出；請到條件單面板處理後再平倉',
+            }),
+        ).toBe('平倉未送出');
+        // 短的錯誤說明也不念：錯誤類一律只出標題
+        expect(
+            describeNoticeVoice({ kind: 'err', title: '平倉未送出', body: '結果未知' }),
+        ).toBe('平倉未送出');
+    });
+
     it('沒有標題就不播報', () => {
         expect(describeNoticeVoice({ kind: 'info', title: '  ', body: 'x' })).toBeNull();
+    });
+});
+
+describe('語音文字去除 emoji 與裝飾符號', () => {
+    it('去掉通知文案前面的 ⚡ 與 ⏹，中文與數字不動', () => {
+        // 2026-12-05 起連「@」也去掉：TTS 念不出「at」，只會多一個停頓
+        expect(stripSpeechSymbols('⚡ 賣出已送出，MXFR1 1 @ 40,499')).toBe(
+            '賣出已送出，MXFR1 1 40,499',
+        );
+        expect(stripSpeechSymbols('⏹ 平倉單已送出，MXFL6 市價買 1 口')).toBe(
+            '平倉單已送出，MXFL6 市價買 1 口',
+        );
+    });
+
+    it('沒有符號、沒有單號時原樣回傳，不破壞括號與標點', () => {
+        // 只去掉「帶單號」的括號；一般括號（畫面用的補充說明）要留著
+        const t = '買進 MXFL6 1 口 成交價 40530（成交）';
+        expect(stripSpeechSymbols(t)).toBe(t);
+    });
+
+    it('去掉「（送出中 #單號）」與 @ —— 念單號沒有任何意義', () => {
+        // 實測 2026-12-05 01:25:10 這句念了 4.2 秒，其中一半是單號
+        expect(stripSpeechSymbols('⏹ 賣出已送出，MXFR1 1 @ 市價（送出中 #0C805B）')).toBe(
+            '賣出已送出，MXFR1 1 市價',
+        );
+    });
+
+    it('去掉符號後不留多餘空白', () => {
+        expect(stripSpeechSymbols('⚡   平倉未送出')).toBe('平倉未送出');
     });
 });

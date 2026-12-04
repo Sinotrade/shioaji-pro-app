@@ -13,10 +13,12 @@ const mocks = vi.hoisted(() => ({
     contracts: new Map<string, unknown>(),
     /** 目前被 retain 住的行情訂閱數 */
     retained: 0,
-    speak: vi.fn(async () => {}),
+    speak: vi.fn(async (_text: string) => {}),
     cancelAll: vi.fn(),
     orderListeners: new Set<(ev: unknown) => void>(),
     noticeListeners: new Set<(n: unknown) => void>(),
+    /** 實際合約代碼 → 面板代號（MXFL6 → MXFR1），模擬 stream 的 codeAlias */
+    aliases: new Map<string, string>(),
     child: false,
 }));
 
@@ -29,6 +31,7 @@ vi.mock('../account-store', () => ({
 }));
 
 vi.mock('../stream', () => ({
+    getAliasFor: (code: string) => mocks.aliases.get(code),
     getQuote: (code: string) => mocks.quotes.get(code),
     onOrderEvent: (cb: (ev: unknown) => void) => {
         mocks.orderListeners.add(cb);
@@ -111,12 +114,21 @@ function setTick(code: string, price: number) {
     mocks.quotes.set(code, { tick: { close: price, high: price, low: price } });
 }
 
+// 佇列的 pump 是「await speak → 下一句」的非同步鏈；兩個 0ms tick 在機器負載高時
+// 不夠跑完（曾觀察到同一批測試偶發失敗）。放寬到 6 個 tick，讓它穩定收斂。
+// 這批測試會驅動真正的佇列 pump（await speak → 下一句），而佇列是模組層單例。
+// 在整套測試平行跑、機器同時在建置時，主機偶發停頓會讓預設 5 秒逾時誤判
+// （實測：同一輪有 3 支同時失敗、其中一支回報 5021ms）。放寬到 15 秒，
+// 正常情況仍是數十毫秒完成。
+const TEST_TIMEOUT = { timeout: 15000 };
+
 async function flush() {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 6; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    }
 }
 
-describe('broadcast-hub 的訂閱生命週期', () => {
+describe('broadcast-hub 的訂閱生命週期', TEST_TIMEOUT, () => {
     beforeEach(async () => {
         vi.resetModules();
         mocks.listeners.clear();
@@ -222,7 +234,7 @@ describe('broadcast-hub 的訂閱生命週期', () => {
     });
 });
 
-describe('broadcast-hub 的診斷 key', () => {
+describe('broadcast-hub 的診斷 key', TEST_TIMEOUT, () => {
     beforeEach(() => {
         vi.resetModules();
         mocks.listeners.clear();
@@ -248,7 +260,7 @@ describe('broadcast-hub 的診斷 key', () => {
     });
 });
 
-describe('broadcast-hub 的同商品別名', () => {
+describe('broadcast-hub 的同商品別名', TEST_TIMEOUT, () => {
     beforeEach(() => {
         vi.resetModules();
         mocks.listeners.clear();
@@ -284,7 +296,7 @@ describe('broadcast-hub 的同商品別名', () => {
     });
 });
 
-describe('broadcast-hub 的事件來源與總開關', () => {
+describe('broadcast-hub 的事件來源與總開關', TEST_TIMEOUT, () => {
     beforeEach(() => {
         vi.resetModules();
         mocks.speak.mockClear();
@@ -324,7 +336,7 @@ describe('broadcast-hub 的事件來源與總開關', () => {
     });
 });
 
-describe('speakableNoticeText', () => {
+describe('speakableNoticeText', TEST_TIMEOUT, () => {
     // 與 lib/privacy.ts 的 secretMoney／secretAccount 相同的標記字元
     const money = (s: string) => `\u2061${s}\u2063`;
     const account = (s: string) => `\u2062${s}\u2063`;
@@ -346,4 +358,174 @@ describe('speakableNoticeText', () => {
         expect(out).not.toContain('•');
         expect(out).toBe('當日虧損 （已隱藏），帳號 （已隱藏）');
     });
+
+    it('委託／成交回報是最高優先：會插播並打斷正在念的句子', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        mocks.cancelAll.mockClear();
+
+        const ev = {
+            kind: 'deal',
+            market: 'futures',
+            code: 'MXFL6',
+            action: 'Sell',
+            price: 40530,
+            quantity: 1,
+            unitText: '口',
+        };
+        for (const cb of mocks.orderListeners) cb(ev);
+        await flush();
+
+        // 插播語意：清掉排隊中的句子並打斷目前這句（queue.interrupt）
+        expect(mocks.cancelAll).toHaveBeenCalled();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            expect.stringContaining('40530'),
+            expect.anything(),
+        );
+
+        // 收尾：把開關關掉並讓佇列跑完，避免影響同檔後續測試
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+        await flush();
+    });
+
+    it('同一筆委託的「已送出」通知不再念（回報已經念過同一件事）', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'deal',
+                market: 'futures',
+                code: 'MXFL6',
+                action: 'Buy',
+                price: 40900,
+                quantity: 1,
+                ordno: 'O1',
+            });
+        await flush();
+        const afterDeal = mocks.speak.mock.calls.length;
+        expect(afterDeal).toBeGreaterThan(0);
+
+        // 實測 2026-12-05 01:02:34：這則通知讓同一個平倉動作變成 3 句
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: 'MXFL6 市價買 1 口' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterDeal);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('回報是實際合約代碼、通知是面板代號時也能抑制（MXFL6 vs MXFR1）', async () => {
+        // 實測 2026-12-05 01:25:07：回報 code=MXFL6、通知 body「MXFR1 1 @ 市價（送出中 #0C805B）」。
+        // 字串相等比對配不到 → 通知又念了一次、還念了 4.2 秒（含單號）。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        mocks.aliases.set('MXFL9', 'MXFR9');
+
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'deal',
+                market: 'futures',
+                code: 'MXFL9',
+                action: 'Sell',
+                price: 40854,
+                quantity: 1,
+                ordno: 'O5',
+            });
+        await flush();
+        const afterDeal = mocks.speak.mock.calls.length;
+        expect(afterDeal).toBeGreaterThan(0);
+
+        for (const cb of mocks.noticeListeners)
+            cb({
+                kind: 'ok',
+                title: '⚡ 賣出已送出',
+                body: 'MXFR9 1 @ 市價（送出中 #0C805B）',
+            });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterDeal);
+
+        mocks.aliases.clear();
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('沒有對應回報的「已送出」通知照樣念（不能失去唯一那次確認）', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: '2330 市價賣 2 張' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            '平倉單已送出，2330 市價賣 2 張',
+            expect.anything(),
+        );
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('成交回報靠同一張委託書號回查出「平倉」', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL6',
+                action: 'Buy',
+                price: 0,
+                quantity: 1,
+                ordno: 'O9',
+                ocType: 'Cover',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'deal',
+                market: 'futures',
+                code: 'MXFL6',
+                action: 'Buy',
+                price: 40900,
+                quantity: 1,
+                ordno: 'O9',
+            });
+        await flush();
+
+        const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(texts.some((t) => t.includes('平倉委託 買進 MXFL6 1 口 市價'))).toBe(true);
+        expect(texts.some((t) => t.includes('平倉買進 MXFL6 1 口 40900'))).toBe(true);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('通知文案的 emoji 不會被念出來', async () => {
+        // 直接驗「進佇列前」的文字產生：通知走 notify()，每個視窗都可能觸發，
+        // 用純函式驗比等佇列時序穩定。
+        const hub = await import('./broadcast-hub');
+        const privacy = { priv: false, privMoney: false, accountIds: [] as string[] };
+        expect(hub.speakableNoticeText('⚡ 平倉未送出', privacy)).toBe('平倉未送出');
+        expect(hub.speakableNoticeText('⏹ 平倉單已送出，MXFL6 市價買 1 口', privacy)).toBe(
+            '平倉單已送出，MXFL6 市價買 1 口',
+        );
+    });
+
 });

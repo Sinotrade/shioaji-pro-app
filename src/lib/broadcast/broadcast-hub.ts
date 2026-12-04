@@ -15,7 +15,7 @@ import { useSyncExternalStore } from 'react';
 import { getCachedContract, ensureContract } from '../contracts-cache';
 import type { OrderEventReport } from '../order-report';
 import { retainQuote } from '../quote-ownership';
-import { getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
+import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
 import { getAccountState } from '../account-store';
 import { getPrivacyMode, getPrivacyMoney, plainText, revealText } from '../privacy';
@@ -38,7 +38,11 @@ import {
     debugTick,
     getBroadcastDebug,
 } from './broadcast-debug';
-import { describeNoticeVoice, describeOrderVoice } from './broadcast-events';
+import {
+    describeOrderVoice,
+    describeNoticeVoice,
+    stripSpeechSymbols,
+} from './broadcast-events';
 import {
     createSymbolState,
     evaluateBroadcast,
@@ -373,16 +377,81 @@ function onTick(contract: ContractInfo, panelCode: string) {
 
 // ---- 事件來源 2/3：成交／委託回報 ----
 
+// ---- 平倉（ocType=Cover）的 ordno 備忘 ----
+//
+// 成交回報沒有 oc_type 欄位，只能靠同一個委託書號回查「這筆是平倉」。
+// 沒有這層，平倉成交會被念成「買進 MXFL6 1 口」，聽不出是新倉還是出場
+// （實測 2026-12-05 01:02:33 的平倉就是這樣被念掉的）。
+const ocTypeByOrdno = new Map<string, string>();
+const ORDNO_MEMO = 200;
+
+function resolveOcType(ev: OrderEventReport): string | undefined {
+    if ('ocType' in ev) {
+        if (ev.ordno && ev.ocType) {
+            ocTypeByOrdno.set(ev.ordno, ev.ocType);
+            if (ocTypeByOrdno.size > ORDNO_MEMO) {
+                const oldest = ocTypeByOrdno.keys().next().value;
+                if (oldest !== undefined) ocTypeByOrdno.delete(oldest);
+            }
+        }
+        return ev.ocType;
+    }
+    return ev.ordno ? ocTypeByOrdno.get(ev.ordno) : undefined;
+}
+
 function onOrderEventReport(ev: OrderEventReport) {
     const settings = getBroadcastSettings();
     debugDealEvent();
     if (!settings.enabled || !settings.dealEnabled) return;
-    const text = describeOrderVoice(ev);
+    const text = stripSpeechSymbols(
+        describeOrderVoice(ev, { ocType: resolveOcType(ev) }) ?? '',
+    );
     if (!text) return;
     // 不帶 symbolCode → 不做「同商品同句話」去重。
     // 兩筆一樣價位的成交是兩件事，都要念。
     // （SSE 重播的重複由 stream 層的 eventId 去重處理，不靠這裡。）
-    getQueue().enqueue(text, {});
+    //
+    markReportSpoken(ev.code);
+    // interrupt：委託／成交是最高優先。行情播報在盤中幾乎不間斷（實測 4 秒冷卻下
+    // 仍有句子在念），若排隊尾端，成交可能延後數秒才念（實測 23:47:26 的成交
+    // 等到 23:47:33 才發聲，中間被一則通知擋住）。這裡直接插播並打斷目前這句。
+    getQueue().enqueue(text, { interrupt: true });
+}
+
+// ---- 「已送出」通知的重複抑制 ----
+//
+// 一個平倉動作會同時產生 委託回報＋成交回報＋「平倉單已送出」通知。
+// 實測 2026-12-05 01:02:33：三句裡兩句講同一件事，還把行情壓掉 10 秒。
+// 規則：通知若只是複述剛剛已念過的回報（同商品、3 秒內、標題為「…已送出」）就不念。
+// 只在「真的念過同商品回報」時才抑制 —— 沒有回報可念的流程不能失去唯一的那次確認。
+const REPORT_ECHO_MS = 3000;
+const recentReportAt = new Map<string, number>();
+
+function markReportSpoken(code: string) {
+    if (!code) return;
+    const now = Date.now();
+    for (const [c, at] of recentReportAt) {
+        if (now - at > REPORT_ECHO_MS) recentReportAt.delete(c);
+    }
+    recentReportAt.set(code, now);
+    // 回報帶的是**實際合約代碼**（MXFL6），通知寫的是**面板代號**（MXFR1）。
+    // 只記實際代碼，通知就配不到 → 重複念（實測 2026-12-05 01:25:07：
+    // 回報 MXFL6、通知「MXFR1 1 @ 市價（送出中 #0C805B）」，抑制失效，多念 4.2 秒）。
+    // alias 由 stream 的 codeAlias 提供（契約解析時 registerCodeAlias 建立）。
+    const alias = getAliasFor(code);
+    if (alias) recentReportAt.set(alias, now);
+}
+
+function echoesSpokenReport(title: string, body: string): boolean {
+    // 只有「已送出」這類確認句會與回報重複；「未送出／未成立」是錯誤，不在此列
+    if (!title.endsWith('已送出')) return false;
+    const now = Date.now();
+    for (const [code, at] of recentReportAt) {
+        if (now - at <= REPORT_ECHO_MS && (title.includes(code) || body.includes(code))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---- 事件來源 3/3：通知／條件單 ----
@@ -402,19 +471,28 @@ export function speakableNoticeText(
         accountIds: getAccountState().accounts.map((a) => a.account_id),
     },
 ): string {
-    if (!privacy.priv && !privacy.privMoney) return plainText(text);
-    return revealText(text, privacy).replace(MASKED_RE, SPOKEN_MASK);
+    const resolved =
+        !privacy.priv && !privacy.privMoney
+            ? plainText(text)
+            : revealText(text, privacy).replace(MASKED_RE, SPOKEN_MASK);
+    // ⚡／⏹ 這類符號是給畫面看的；念出來只會變成停頓或雜音
+    return stripSpeechSymbols(resolved);
 }
 
 function onNoticeReport(n: AppNotice) {
     const settings = getBroadcastSettings();
-    debugNoticeEvent();
+    const title = speakableNoticeText(n.title ?? '');
+    const body = speakableNoticeText(n.body ?? '');
+    const skip = echoesSpokenReport(title, body)
+        ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
+        : undefined;
+    if (skip) console.info('[Broadcast][NoticeSkip]', title, body);
+    // 先記 trace 再判斷開關（與原本一致：關著也要看得到「有通知進來、只是不念」）。
+    // 記的是已處理隱私的全文 —— 錯誤類只念標題，原因要能在這裡查到。
+    debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, skip);
     if (!settings.enabled || !settings.noticeEnabled) return;
-    const text = describeNoticeVoice({
-        kind: n.kind,
-        title: speakableNoticeText(n.title ?? ''),
-        body: speakableNoticeText(n.body ?? ''),
-    });
+    if (skip) return;
+    const text = describeNoticeVoice({ kind: n.kind, title, body });
     if (!text) return;
     getQueue().enqueue(text, {});
 }

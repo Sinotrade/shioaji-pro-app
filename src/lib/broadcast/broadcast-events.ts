@@ -47,20 +47,66 @@ function unitText(r: { market: OrderMarket; orderLot?: string }): string {
  *
  * 回傳 null 代表這樁事件不值得念（例如沒有方向、沒有代號）。
  */
-export function describeOrderVoice(ev: OrderEventReport): string | null {
+/**
+ * 語音不吃 emoji 與裝飾符號。
+ *
+ * 通知文案是給畫面用的（例如「⚡ 賣出已送出」「⏹ 平倉單已送出」），
+ * 直接念出來會變成「閃電 賣出已送出」，或讓 TTS 在符號處停頓 —— 聽起來像雜訊。
+ * 只處理「要念出去的字串」，畫面顯示不受影響。
+ */
+const SPEECH_SYMBOLS =
+    /[\u2190-\u21FF\u2300-\u23FF\u2600-\u26FF\u2700-\u27BF\u2B00-\u2BFF\uFE0F\u200D]|[\u{1F000}-\u{1FAFF}]/gu;
+
+/**
+ * 通知裡的「（送出中 #0C805B）」是給畫面看的單號：念出來要兩秒，而且沒有人記得起來。
+ * 實測 2026-12-05 01:25:10 «賣出已送出，MXFR1 1 @ 市價（送出中 #0C805B）» 念了 4.2 秒，
+ * 其中一半是單號。同理「1 @ 市價」的 @ 也去掉。
+ */
+const CASE_ID_PARENS = /[（(][^）)]*#[0-9A-Za-z]{4,}[^）)]*[）)]/g;
+
+export function stripSpeechSymbols(text: string): string {
+    return text
+        .replace(CASE_ID_PARENS, '')
+        .replace(SPEECH_SYMBOLS, '')
+        .replace(/ @ /g, ' ')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+}
+
+/**
+ * 期貨「平倉（ocType=Cover）」要念出來。
+ *
+ * 為什麼：平倉與新倉的回報長得一模一樣（都是「買進 MXFL6 1 口 成交價 40900」），
+ * 使用者按下平倉只聽到「買進」會誤以為又開了新倉（實測 2026-12-05 01:02:34）。
+ * 委託回報本身帶 ocType（order-report.ts 的 OrderReport.ocType，Cover = 平倉），
+ * **成交回報沒有這個欄位** → 呼叫端要用同一個 ordno 回查後從 options 傳進來。
+ */
+function coverLabel(ocType?: string): string {
+    return ocType === 'Cover' ? '平倉' : '';
+}
+
+export function describeOrderVoice(
+    ev: OrderEventReport,
+    options: { ocType?: string } = {},
+): string | null {
     const act = actionText(ev.action);
     const code = ev.code;
     if (!code) return null;
 
+    const cover =
+        coverLabel(options.ocType ?? ('ocType' in ev ? ev.ocType : undefined));
     const unit = unitText(ev);
     const qty = speakNumber(ev.quantity);
     const price = speakNumber(ev.price);
 
     if (ev.kind === 'deal') {
-        const parts = [act, code];
+        const parts = [`${cover}${act}`, code];
         if (qty) parts.push(`${qty} ${unit}`);
-        // 價格拿不到時不要把「成交價」單獨留下（會念成「… 張 成交價」）
-        if (price) parts.push('成交價', price);
+        // 價格直接接在數量後面，不念「成交價」三個字：
+        // «賣出 MXFL6 1 口 40828» 與 «… 成交價 40828» 意思一樣，
+        // 但少了三個音節（2.1 倍語速下約 0.5 秒／句）。
+        // 價格拿不到（0）時就只到數量為止，不留孤零零的「成交價」。
+        if (price) parts.push(price);
         return parts.join(' ');
     }
 
@@ -72,33 +118,40 @@ export function describeOrderVoice(ev: OrderEventReport): string | null {
     switch (ev.opType) {
         case 'Cancel': {
             const cut = ev.cancelQuantity > 0 ? ev.cancelQuantity : ev.quantity;
-            return `取消${act} ${code} ${speakNumber(cut)} ${unit}`.trim();
+            return `取消${cover}${act} ${code} ${speakNumber(cut)} ${unit}`.trim();
         }
         case 'UpdatePrice': {
             const to = ev.modifiedPrice > 0 ? ev.modifiedPrice : ev.price;
-            return `改價${act} ${code} ${speakNumber(ev.quantity)} ${unit} ${speakNumber(to)}`.trim();
+            return `改價${cover}${act} ${code} ${speakNumber(ev.quantity)} ${unit} ${speakNumber(to)}`.trim();
         }
         case 'UpdateQty': {
             const cut = ev.cancelQuantity;
             return cut > 0
-                ? `減量${act} ${code} ${speakNumber(cut)} ${unit}`.trim()
+                ? `減量${cover}${act} ${code} ${speakNumber(cut)} ${unit}`.trim()
                 : `數量已更新 ${act} ${code}`.trim();
         }
         default: {
-            const parts = ['委託', act, code];
+            const parts = [`${cover}委託`, act, code];
             if (qty) parts.push(`${qty} ${unit}`);
-            if (price) parts.push(price);
+            // 市價單的 price 是 0（或未提供）→ 念「市價」。
+            // 實測：市價賣出被念成「委託 買進 MXFL6 1 口 0」，聽起來像價格為零。
+            if (ev.price > 0) parts.push(price);
+            else parts.push('市價');
             return parts.join(' ').trim();
         }
     }
 }
 
-/** 通知／條件單事件的語音文案。body 太長就只念 title。 */
+/** 通知／條件單事件的語音文案。 */
 export function describeNoticeVoice(n: BroadcastNotice): string | null {
     const title = n.title?.trim();
     if (!title) return null;
+    // 錯誤類一律只念標題。原因通常是一整句說明，念出來又長、又會把後面的
+    // 行情／成交擋住：實測 2026-12-05 00:38:38「平倉未送出」帶 40 字說明
+    // （剛好等於下面的 40 字上限）→ 念了 7.1 秒。詳細原因留給畫面的通知與 trace。
+    if (n.kind === 'err') return title;
     const body = n.body?.trim() ?? '';
-    // body 太長念起來很吵，只念有點長度上限的
+    // ok／info 只念短說明；太長的同樣只念標題（念起來會太吵）
     if (body && body.length <= 40) return `${title}，${body}`;
     return title;
 }
