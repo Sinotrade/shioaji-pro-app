@@ -28,6 +28,7 @@ vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: vi.fn(), plac
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0, bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 import { DepthLadder } from './depth-ladder';
+import { FitVol } from './fit-vol';
 import { FlashOrder } from './flash-order';
 
 const book = (code: string, bid_price: string[], bid_volume: number[]): SseBidAsk =>
@@ -60,10 +61,11 @@ async function mount(el: ReactElement) {
     return r;
 }
 const flash = (extra: Record<string, unknown>) => createElement(FlashOrder, { trades: [], positions: [], ...extra } as never);
-const shown = (n: ReactTestInstance): string => n.children.map(x => (typeof x === 'string' ? x : shown(x))).join('');
+/** 量的寫法都在 DOM 裡（容器查詢只在瀏覽器生效）：FitVol 取第一個（完整）寫法 */
+const shown = (n: ReactTestInstance): string => n.children.map(x => (typeof x === 'string' ? x.replace(' ', ' ') : x.type === FitVol ? shown(x.children[0] as ReactTestInstance).replace(/…$/, '') : shown(x))).join('');
 const json = (r: ReactTestRenderer) => JSON.stringify(r.toJSON());
 /** 五檔買量合計那一格（台股 Σ買、美股 買；title 是提示，children 是畫面上的字） */
-const bidTotal = (r: ReactTestRenderer, label = 'Σ買') => r.root.findAll(n => n.type === 'span' && n.children[0] === label)[0]!;
+const bidTotal = (r: ReactTestRenderer, label = 'Σ買') => r.root.findAll(n => n.type === 'span' && n.children[0] === label)[0]!.parent!;
 const byId = (r: ReactTestRenderer, id: string) => r.root.findAll(n => n.props['data-testid'] === id && typeof n.type === 'string');
 
 beforeEach(() => {

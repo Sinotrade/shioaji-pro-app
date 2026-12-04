@@ -104,7 +104,7 @@ it('narrow fallback structure: (filled) and the cover label have a class CSS hid
     expect(one('flash-tot-cover').findAll(x => x.props.className === styles.totCoverLabel).map(text)).toEqual(['待補']);
     // 五檔量合計：FitVol 依欄寬只留放得下的寫法（完整 → 萬 → …），縮寫時 tooltip 寫完整數字與單位
     for (const [id, label, align] of [['flash-tot-bidvol', '五檔買量合計', 'end'], ['flash-tot-askvol', '五檔賣量合計', 'start']] as const) {
-        expect(one(id).findAllByType(FitVol).map(f => f.props)).toEqual([{ value: 0, align, label, unit: '張' }]);
+        expect(one(id).findAllByType(FitVol).map(f => f.props)).toEqual([{ value: 0, align, label, unit: '張', tip: `${label} 0` }]);
     }
 });
 

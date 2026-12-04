@@ -10,14 +10,16 @@ vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ book: m.b
 vi.mock('../lib/price-sync', () => ({ setPickedPrice: (code: string, price: number) => { m.picked.push([code, price]); } }));
 
 import { DepthLadder } from './depth-ladder';
+import { FitVol } from './fit-vol';
 
 const stk = { region: 'TW', exchange: 'TSE', code: '2316', security_type: 'STK' } as unknown as ContractBase;
 let view: ReactTestRenderer | undefined;
 const text = () => JSON.stringify(view!.toJSON());
 const tracks = () => view!.root.findAll(n => n.type === 'div' && typeof n.props.onClick === 'function');
 /** Σ買／Σ賣那一格：title 是提示，children 是畫面上的字 */
-const total = (label: 'Σ買' | 'Σ賣') => view!.root.findAll(n => n.type === 'span' && n.children[0] === label)[0]!;
-const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : shown(c))).join('');
+const total = (label: 'Σ買' | 'Σ賣') => view!.root.findAll(n => n.type === 'span' && n.children[0] === label)[0]!.parent!;
+/** 量的寫法都在 DOM 裡（容器查詢只在瀏覽器生效）：FitVol 取第一個（完整）寫法 */
+const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c.replace(' ', ' ') : c.type === FitVol ? shown(c.children[0] as ReactTestInstance).replace(/…$/, '') : shown(c))).join('');
 
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); m.book = null; m.picked = []; });
 afterEach(() => { act(() => view?.unmount()); view = undefined; vi.unstubAllGlobals(); });
