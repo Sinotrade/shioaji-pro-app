@@ -12,6 +12,8 @@ export interface DisplayBook {
     askMarket?: number;
     source: 'snapshot' | 'stream';
     time?: string;
+    /** 試撮的五檔（交易所模擬撮合的揭示）：只有即時五檔會帶，快照沒有 */
+    simtrade?: boolean;
 }
 
 /** Exchange timestamps without offsets are Taiwan local time. */
@@ -64,6 +66,7 @@ export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAs
     if (book && (!snap || canReplaceSnapshotTime(book.date, snap.datetime, book.time))) {
         // A reported empty side is authoritative: never revive it from a snapshot.
         const out: DisplayBook = { bids: levels(book.bid_price, book.bid_volume, allowSigned), asks: levels(book.ask_price, book.ask_volume, allowSigned), source: 'stream', time: `${book.date} ${book.time}` };
+        if (book.simtrade) out.simtrade = true;
         if (!allowSigned) {
             const bm = marketVolume(book.bid_price, book.bid_volume);
             const am = marketVolume(book.ask_price, book.ask_volume);

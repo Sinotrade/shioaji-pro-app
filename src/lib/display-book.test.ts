@@ -40,6 +40,14 @@ describe('display-only L1 fallback', () => {
         // 快照沒有市價
         expect(displayBook('TXFI6', snap({ buy_price: 0, buy_volume: 9 }))!.bidMarket).toBeUndefined();
     });
+    it('carries the trial (試撮) flag from the stream book only', () => {
+        expect(displayBook('TXFI6', snap(), stream({ simtrade: true }))).toMatchObject({ source: 'stream', simtrade: true });
+        expect(displayBook('TXFI6', snap(), stream({ simtrade: false }))!.simtrade).toBeUndefined();
+        expect(displayBook('TXFI6', snap(), stream())!.simtrade).toBeUndefined();
+        // 比快照舊的試撮五檔：顯示快照，不帶試撮
+        expect(displayBook('TXFI6', snap(), stream({ time: '08:59:59', simtrade: true }))).toMatchObject({ source: 'snapshot' });
+        expect(displayBook('TXFI6', snap(), stream({ time: '08:59:59', simtrade: true }))!.simtrade).toBeUndefined();
+    });
     // 同一毫秒內仍要分出先後：較早的五檔不能蓋掉較新的快照（也不能留下舊的市價量）
     it.each([
         ['09:13:31.640001', '2026-09-12 09:13:31.640999', 'snapshot'],
