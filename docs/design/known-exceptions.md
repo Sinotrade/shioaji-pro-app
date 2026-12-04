@@ -1,0 +1,63 @@
+# 已知例外與待做
+
+需要時才查這個檔：改到某個檔案時，在〈已知例外〉用檔名搜尋。規則與例外流程在 [README.md](README.md)〈介面規範〉。
+沒寫檔名的〈…〉，本檔沒有的章節在 [ui-design-system.md](ui-design-system.md)。
+
+## 已知例外
+
+下表列出目前查到、還不符合規則的既有程式，以及規則本身的豁免。新程式不得照這些寫法；改到這些地方時，
+能順便改成合規的就改。「規則」欄在 UI-KIT-1 後面寫的是那一條裡的哪一段；寫「設計變數」的列是既有的樣式檔與 `.tsx`，屬於建議的部分，不是違規。
+這張表不保證列出全部既有違規；改到既有程式時照規則改，或照 README〈例外〉處理。
+
+| 位置 | 規則 | 內容 | 說明 |
+| --- | --- | --- | --- |
+| `src/theme.css.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
+| `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
+| `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``） | UI-KIT-1 設計變數 | 沒用 `vars.fontSize.*` | 逐面板套用時處理 |
+| 既有的 `*.css.ts` 與 `.tsx` | UI-KIT-1 元件、設計變數 | 寫死的色碼、字級、圓角（寫死數值的樣式檔列在 `src/design-rules.test.ts` 的 `STYLE_HARDCODED_ALLOWED`），自己寫的按鈕樣式與自己標的元件角色，沒有逐一列出。寫死的圓角除了 22 處膠囊寫成 `'999px'` 或 `999`，多數是 1–9px 的固定值（例：`'2px'`、`3`）；`apply-guide.css.ts`、`assistant-fab.css.ts` 另有 10、12、14px 與 `'0.9em'` | 逐面板套用時處理；沒有自動檢查 |
+| `.tsx` 裡寫死的色碼 | UI-KIT-1 設計變數 | 11 個檔案：`candle-chart.tsx`、`chain-ui.tsx`、`custom-indicator-editor.tsx`、`feature-gate.tsx`、`intraday-chart.tsx`、`intraday-wall.tsx`、`layout-library.tsx`、`panel-chrome.tsx`、`server-manager.tsx`、`sparkline.tsx`、`watchlist.tsx`。`chain-river.tsx` 用文字比對也會命中，但那是檔案裡自己的函式 `rgb()`、`rgba()`，顏色來自 `vars.color`；`combo-ticket.tsx` 命中的是註解裡的 issue 編號（例：`#139`） | 自動檢查不看 `.tsx` |
+| `.ts` 裡寫死的色碼：`src/hooks/use-chart-drawings.ts`，`src/lib/` 的 `chart-drawing-fib.ts`、`chart-drawing-layer.ts`、`chart-drawings.ts`、`chart-indicators.ts`、`custom-indicators.ts`、`custom-theme.ts`、`heat-scale.ts`、`indicator-defs.ts`、`theme-store.ts` | UI-KIT-1 設計變數 | 圖表、畫線、指標、熱力圖、自訂配色用的色碼 | 自動檢查不看 `.ts`。`custom-theme.ts` 的 `CUSTOM_BASES`、`theme-store.ts` 的 `RG` 依〈色彩〉要寫和 `src/theme.css.ts` 同樣的值；其他逐面板套用時處理 |
+| canvas 取色：`sparkline.tsx`、`chain-river.tsx`（用 `cssColor()` 讀 `vars.color`）、`src/lib/heatmap-export.ts`（顏色來自 `src/lib/heat-scale.ts` 的 `heatPalette()`） | UI-KIT-1 顏色 | 沒用 `getChartColors()` | 逐面板套用時處理 |
+| canvas 圖表文字：`candle-chart.tsx`、`intraday-chart.tsx`、`intraday-wall.tsx`、`opt-payoff.tsx`、`replay-panel.tsx`、`src/lib/chart-highlow.ts`、`src/lib/heatmap-export.ts` | UI-KIT-1 設計變數 | 寫死 JetBrains Mono 與 px 字級 | 圖表字體還沒改成共用設定（〈待做與遷移順序〉） |
+| canvas 圖表的圓角：`chain-river.tsx` 的 `ctx.roundRect`、`src/lib/chart-highlow.ts` 的 `roundRect` | UI-KIT-1 設計變數 | 用 px 數字畫圓角 | canvas 的繪圖 API 只收數字 |
+| `chart-drawing-tools.css.ts` 的 `slider`、`intraday-chart.css.ts` 的 `slider`、`command-palette.css.ts` 的 `input`、`panel-library.css.ts` 的 `searchInput`、`derivative-explorer.css.ts` 的 `select`、`opt-payoff.css.ts` 的 `monthSelect`、`watchlist.css.ts` 的 `typeSelect`（沒有程式使用） | UI-KIT-1 輸入與鍵盤 | 寫了 `outline: 'none'`，沒有替代的焦點樣式 | 〈待做與遷移順序〉 |
+| `custom-indicator-editor.tsx`（2 處）、`indicator-dialog.tsx`、`replay-panel.tsx` | UI-KIT-1 輸入與鍵盤 | 用 `type="number"`；都不是委託內容（指標參數、回放練習的數量） | 〈待做與遷移順序〉 |
+| `server-settings-dialog.tsx` | UI-KIT-1 元件 | 自己做焦點鎖定（監聽 Tab） | 換到 `src/ui` 時，Esc 照 UX-KEY-1 做 ux-guidelines.md〈Esc 對照驗收〉 |
+| `src/hooks/use-poll.ts` 的 `usePoll`（`debug-panel.tsx`、`server-manager.tsx` 使用） | UX-PERF-1 | 視窗隱藏時照樣輪詢 | 逐面板套用時處理 |
+| `watchlist.tsx` 非自訂排序時每 10 秒重新排序的計時器、`debug-panel.tsx` 每秒更新的計時器 | UX-PERF-1 | 視窗隱藏時照樣執行 | 逐面板套用時處理 |
+| `tick-tape.tsx`、`vol-profile.tsx` | UX-PERF-1 | 用 `src/lib/stream.ts` 的 `onAnyTick` 逐筆更新畫面 | 逐面板套用時處理 |
+| 只放圖示、沒有 `aria-label` 的按鈕（清單與數量在 `src/design-rules.test.ts` 的 `ICON_ONLY_ALLOWED`） | UI-KIT-1 輸入與鍵盤 | 只有 `title` 或沒有名稱，螢幕閱讀器與語音控制叫不出來 | 補上 `aria-label` 時把清單數字改小 |
+| 閃電下單合計列（`flash-totals-bar.tsx`）的「買全刪／賣全刪」 | UX-TRADE-10 | 閃電下單啟用時按一下就刪除這個商品、這一邊（買或賣）的委託，沒有第二下確認，不取消停損停利（`flash-order.tsx` 的 `cancelSide`） | 既有行為，維持原樣；要改成兩段式先問維護者 |
+| 閃電下單（`flash-order.tsx`）的「全刪」 | UX-TRADE-10 | 按一下就刪除這個商品的委託，並取消這個面板的停損停利，沒有第二下確認 | 既有行為，維持原樣；要改成兩段式先問維護者 |
+| 閃電下單（`flash-order.tsx`、美股的 `flash-order-us.tsx`）點委託量刪單 | UX-TRADE-10 | 不必先啟用閃電，點一下就刪除這個價位、這一邊的委託，沒有第二下確認 | 既有行為，維持原樣；要改成先啟用或兩段式先問維護者 |
+| 閃電下單（`flash-order.tsx`）的「平倉」 | UX-TRADE-10 | 閃電啟用時按一下就取消這個面板的停損停利並送出平倉單，面板自己沒有第二下確認；「手動下單確認」開啟時才會跳確認視窗 | 既有行為，維持原樣；要改成兩段式先問維護者 |
+| `conditional-dialogs.tsx`「全平並取消」結果畫面的「再平倉剩餘部位」 | UX-TRADE-10 | 按一下就重新查詢委託與持倉，並送出剩餘部位的平倉 | 既有行為，維持原樣；要改成兩段式先問維護者 |
+| `src/lib/custom-indicators.ts` 的 `compute` | UX-PERF-1 | 圖表上的自訂指標在主執行緒同步計算（`runCustom`），沒有量過是否超過 50ms | 量過單次執行時間再處理 |
+| `sector-heatmap.tsx` 側欄排行的 2 處 `motion.button layout`（清單在 `src/design-rules.test.ts` 的 `LAYOUT_ALLOWED`） | UX-PERF-1 | 沒有 `layoutDependency`，每次重繪都重新量版面；跟著行情重排時也播動畫 | 補上 `layoutDependency` 時把清單數字改小 |
+| 既有樣式檔的位移動畫（例：`hud-header.css.ts` 的 `switchTrack` 圓點與 `progressGlider`） | UI-KIT-1 動態 | 減少動態效果時照樣位移（`src/ui` 的 `Switch` 另外處理，圓點不滑） | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
+| `src/ui` 的 `Switch`（外觀是 `hud-header.css.ts` 的 `switchTrack`） | UI-KIT-1 元件 | 開啟狀態滑過時外觀不變（關閉狀態會變） | 改 `switchTrack` 會改到既有畫面的開關，逐面板套用時處理 |
+| 既有樣式檔寫死的曲線（`chain-map`、`odometer`、`orb`、`portfolio-bubbles`、`portfolio-lanes`、`portfolio-sector`、`sector-heatmap` 的 `.css.ts`） | UI-KIT-1 動態 | 寫死 `cubic-bezier()` | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
+| `hud-header.css.ts` 的 `opt`（`custom-theme-editor.tsx`、`settings-dialog.tsx`、`server-manager.tsx` 使用） | UI-KIT-1 元件 | 自己的分段切換樣式（`optBase`），沒用 `controls.css.ts` 的 `segment` | 逐面板套用時處理 |
+| `settings-dialog.tsx`、`background-execution-setting.tsx`、`server-manager.tsx` | UI-KIT-1 元件 | 直接用 `hud.switchTrack` 做開關，沒用 `src/ui` 的 `Switch` | 設定視窗改版時換 |
+| `settings-dialog.tsx` 的「↺ 重設為預設版面」 | UX-TRADE-10 | 按一下就換成預設版面並關閉視窗 | 設定視窗改版時處理 |
+
+自己監聽 Esc 的既有元件，見 ux-guidelines.md〈和一般做法不同的既有元件〉。
+
+---
+
+## 待做與遷移順序
+
+### 待做
+
+- **下單相關畫面需要的參數**（換到該畫面時做）：`HoverPopover` 點外面要擋住（點擊不傳到底下）；委託確認開啟時焦點在「取消」。
+  `src/ui` 目前沒有這兩個參數，要照 ui-design-system.md〈新增 src/ui 元件或參數〉加。
+- **換既有畫面到 `src/ui` 會改到既有的 Esc 寫法**：依 UX-KEY-1，每換一個畫面，都要在 main 與分支上各做一次
+  ux-guidelines.md〈Esc 對照驗收〉，結果相同才可以，並在 PR 說明附上結果。
+- 按鈕、輸入框、標籤與徽章：共用樣式是 `controls.css.ts` 的 `button`、`input`、`tag`，既有畫面還沒換，逐面板換（待做）。
+- 數字輸入框：用 `input` 的 `numeric`，逐面板換；下單相關的最後換，換的時候不改 Enter、不合法值的處理與自動帶價的行為。4 處 `type="number"` 改成文字框。
+- 圖表字體：canvas 圖表的座標軸文字寫死 JetBrains Mono，改成共用設定（待做）。介面字體是 Inter 與 JetBrains Mono（`vars.font`），`index.html` 從 Google Fonts 載入這兩款。
+- 陰影：各檔案原本寫死的陰影是為深色主題調的，淺色下過重。目前只新增 `vars.shadow.*`（`src/ui` 的浮層用 `shadow.popover`），既有檔案寫死的陰影都沒換（2026-12 重數約 49 處，新增的在 `assistant-fab.css.ts`、`bottom-dock-us.css.ts`、`apply-guide.css.ts`；判斷：算法和原本寫的 43 處不同，數字沒有對齊），換了深色畫面也會變。逐面板套用時換（待做）。
+- 目前查到的既有程式不符 UX-PERF-1 的地方，列在〈已知例外〉（沒有逐檔查完），
+  逐面板套用時處理（待做）。
+
+---
