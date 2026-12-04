@@ -9,6 +9,7 @@ import { CheckCheck, CircleHelp, RotateCcw } from 'lucide-react';
 import type { FlashOrderTotals, SideTotals } from '../lib/flash-order-totals';
 import { maskMoney } from '../lib/privacy';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
+import { FitVol } from './fit-vol';
 import * as styles from './flash-order.css';
 
 /** 買全刪／賣全刪：點我的委託合計 */
@@ -96,27 +97,25 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, odd, unit
     cover: boolean;
     sumBid: number;
     sumAsk: number;
-    /** 零股：五檔量以股計，精簡顯示 */
+    /** 零股：五檔量以股計 */
     odd: boolean;
     unit: string;
     priv: boolean;
     /** 點買單／賣單合計＝買全刪／賣全刪 */
     cancel?: SideCancel;
 }) {
-    // ≤230px：不含逗號的短寫（萬以上用「萬」），完整數字在 tooltip
-    const vol = (v: number) => (
-        <>
-            <span className={styles.totWide}>{odd ? fmtCompactInt(v) : fmtInt(v)}</span>
-            <span className={styles.totNarrow}>{v >= 10_000 ? fmtCompactInt(v) : String(Math.round(v))}</span>
-        </>
-    );
     return (
         <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.totCols5} ${mine ? styles.totGridTall : ''}`} data-testid='flash-totals'>
             {columns && <span className={styles.totEmpty} />}
             {mine ? <Mine side='buy' s={mine.buy} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
-            <span className={styles.totVol.bid} title={`五檔買量合計 ${fmtInt(sumBid)}${odd ? ' 股' : ''}`} data-testid='flash-tot-bidvol'>{vol(sumBid)}</span>
+            {/* 量欄放不下時改寫成萬或「…」（不切最高位），完整數字在 tooltip */}
+            <span className={styles.totVol.bid} title={`五檔買量合計 ${fmtInt(sumBid)}${odd ? ' 股' : ''}`} data-testid='flash-tot-bidvol'>
+                <FitVol value={sumBid} align='end' label='五檔買量合計' unit={unit} />
+            </span>
             {mine && cover ? <Cover t={mine} unit={unit} priv={priv} /> : <span className={styles.totCover.none} />}
-            <span className={styles.totVol.ask} title={`五檔賣量合計 ${fmtInt(sumAsk)}${odd ? ' 股' : ''}`} data-testid='flash-tot-askvol'>{vol(sumAsk)}</span>
+            <span className={styles.totVol.ask} title={`五檔賣量合計 ${fmtInt(sumAsk)}${odd ? ' 股' : ''}`} data-testid='flash-tot-askvol'>
+                <FitVol value={sumAsk} align='start' label='五檔賣量合計' unit={unit} />
+            </span>
             {mine ? <Mine side='sell' s={mine.sell} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
             {columns && <span className={styles.totEmpty} />}
         </div>

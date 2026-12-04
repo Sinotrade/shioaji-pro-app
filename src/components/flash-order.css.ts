@@ -18,7 +18,8 @@ const flashContainer = createContainer();
 //            平倉／全刪／停損停利固定在下一列
 //   ≤ 300px  個股期對照列收掉百分比（1口=N張固定靠右，不換行）
 //   ≤ 230px  七欄價格梯全部改比例欄寬，七欄都留得下（最小寬的面板內寬約 204px）
-// 仍放不下時才截斷，全文在 tooltip。
+// 量欄的數字由 FitVol 依欄寬挑放得下的寫法（完整 → 萬 → …），不切位數；價格一律完整。
+// 其他仍放不下時才截斷，全文在 tooltip。
 const NARROW = `${flashContainer} (max-width: 460px)`;
 const TIGHT = `${flashContainer} (max-width: 300px)`;
 const MINIMAL = `${flashContainer} (max-width: 230px)`;
@@ -547,6 +548,9 @@ export const priceCell = style([
     cellBase,
     {
         justifyContent: 'center',
+        // 放不下時靠左（safe），價格不從兩邊被切。放在 @supports 裡：同一條規則寫兩個值時壓縮會
+        // 只留後面那個，不認得 safe 的舊 WebView 就連置中都沒有
+        '@supports': { '(justify-content: safe center)': { justifyContent: 'safe center' } },
         gap: '4px',
         fontWeight: 600,
         borderLeft: `1px solid ${vars.color.border}`,
@@ -571,12 +575,20 @@ export const avgMark = style({
     boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
 });
 
+// 價格一律完整：不縮
+export const priceText = style({ flexShrink: 0 });
+
 // inherits the cell color so it stays readable on filled limit rows
+// 放不下時先縮這個並省略（×1,2…），價格不會被擠掉
 export const lastVol = style({
     fontSize: '0.58rem',
     fontWeight: 400,
     color: 'inherit',
     opacity: 0.75,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
 });
 
 const volBarBase = style({
@@ -602,9 +614,6 @@ export const mktVol = styleVariants({
     buy: [cellBase, { justifyContent: 'flex-end', paddingRight: '8px', color: vars.color.up, cursor: 'default' }],
     sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: '8px', color: vars.color.down, cursor: 'default' }],
 });
-// 窄面板放不下市價量：同合計列，從右邊省略成「1…」，完整張數在 tooltip。
-// 靠右對齊的格子若直接裁切會切掉最高位，1,539 看起來像 539
-globalStyle(`${mktVol.buy} > ${cellText}, ${mktVol.sell} > ${cellText}`, { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
 export const mktPrice = style({
     color: vars.color.mutedForeground,
     fontSize: '0.66rem',
@@ -1199,6 +1208,7 @@ globalStyle(`${markCrowded} > *`, { minWidth: 0, padding: '0 2px' });
 // 觸買｜買單＝我的買委託（成交）｜買量＝五檔買量合計｜價格＝現沖先賣回補狀態｜
 // 賣量＝五檔賣量合計｜賣單＝我的賣委託（成交）｜觸賣。欄寬與梯子共用 COLS／cols7
 // （含 ≤230px 的比例欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
+// 五檔量合計由 FitVol 挑放得下的寫法（完整 → 萬 → …），完整數字在 tooltip。
 // 我的委託兩行：委託量在上、(成交量) 小字在下；≤230px 收掉成交量（在 tooltip）。
 // 回補狀態：圖示＋短字（待補 N／補齊／待確認）；≤230px 只留圖示＋待補數量。
 export const totGrid = style({
@@ -1227,9 +1237,6 @@ export const totVol = styleVariants({
 });
 globalStyle(`${cols7} > ${totVol.bid}`, { paddingRight: 4 });
 globalStyle(`${cols7} > ${totVol.ask}`, { paddingLeft: 4 });
-// 量欄放不下合計（四位數以上、含市價量時常見）：從右邊省略成「19…」，完整數字在 tooltip。
-// 靠右對齊的格子若直接裁切會切掉最高位，1913 看起來像 913
-globalStyle(`${totVol.bid} > span, ${totVol.ask} > span`, { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
 const totMineBase = style([totCell, {
     flexDirection: 'column',
     justifyContent: 'center',
@@ -1266,11 +1273,6 @@ export const totCoverLabel = style({
     fontFamily: vars.font.body,
     '@container': { [MINIMAL]: { display: 'none' } },
 });
-
-// 數字的寬窄兩種寫法：>230px 用千分位；≤230px 欄寬改比例，改用不含逗號／萬為單位的短寫
-export const totWide = style({ '@container': { [MINIMAL]: { display: 'none' } } });
-export const totNarrow = style({ display: 'none', '@container': { [MINIMAL]: { display: 'inline' } } });
-globalStyle(`${totGrid}`, { '@container': { [MINIMAL]: { fontSize: '0.58rem' } } });
 
 // 買全刪／賣全刪：合計格本身是按鈕；不改對齊與高度，只加游標與 hover／focus
 const totMineBtnBase = style({

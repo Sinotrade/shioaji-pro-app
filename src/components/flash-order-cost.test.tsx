@@ -38,8 +38,9 @@ async function render(positions: AccountedPosition[], c: ContractInfo = contract
     let view!: ReactTestRenderer;
     try {
         await act(async () => { view = create(createElement(FlashOrder, { contract: c, trades, positions, reconcilePending })); });
+        // 價格在 priceText 裡（最後一筆的量是另一個 span）
         const avgMarks = view.root.findAll(n => typeof n.type === 'string' && String(n.props.className ?? '').split(' ').includes(styles.avgMark))
-            .map(n => n.children.filter(c => typeof c === 'string').join(''));
+            .map(n => n.findAll(x => x.props.className === styles.priceText).map(x => x.children.join('')).join(''));
         const label = view.root.findAll(n => typeof n.type === 'string' && n.props.className === styles.posMixed)
             .map(n => n.children.join(''));
         return { bar: JSON.stringify(view.toJSON()), avgMarks, label: label[0] ?? null };

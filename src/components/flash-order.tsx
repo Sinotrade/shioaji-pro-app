@@ -71,6 +71,7 @@ import { orderStatusWithNumber } from '../lib/order-status-label';
 import { flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
+import { FitVol } from './fit-vol';
 // 美股分支延遲載入：台股面板（與其測試）不必載入美股下單模組
 const UsFlashOrder = lazy(() => import('./flash-order-us').then(m => ({ default: m.UsFlashOrder })));
 
@@ -215,8 +216,10 @@ interface RowProps {
     sellBlock: string | null;
     /** 信用條件寫進格子提示（融資限價買 …） */
     credit: { buy: string; sell: string };
-    /** odd-lot book: volumes in shares, shown compactly (exact in tooltip) */
+    /** odd-lot book: the last trade's volume in shares, shown compactly (exact in tooltip) */
     compact: boolean;
+    /** 五檔量的單位（張／股／口），量縮寫時寫進 tooltip */
+    unit: string;
     /** trigger: place a 觸價單 at this price instead of a limit order */
     onCell: (action: Action, price: number, trigger: boolean) => void;
     onCancelAt: (action: Action, price: number) => void;
@@ -257,6 +260,7 @@ const FlashRow = memo(function FlashRow({
     sellBlock,
     credit,
     compact,
+    unit,
     onCell,
     onCancelAt,
     layout,
@@ -326,9 +330,7 @@ const FlashRow = memo(function FlashRow({
                         style={{ width: `${bidPct}%` }}
                     />
                 )}
-                <span className={styles.cellText} title={exact(bid)}>
-                    {bid !== undefined ? vol(bid) : ''}
-                </span>
+                <FitVol value={bid} align='end' label='買量' unit={unit} />
                 {!columns && buyMarks.length > 0 && <MarkChips side='buy' price={price} marks={buyMarks} dragging={dragSide === 'buy'} onMarkDown={onMarkDown} onMarkClick={onMarkClick} />}
             </div>
             <div
@@ -347,7 +349,7 @@ const FlashRow = memo(function FlashRow({
                           : undefined
                 }
             >
-                {text}
+                <span className={styles.priceText}>{text}</span>
                 {isLast && lastVol > 0 && (
                     <span className={styles.lastVol} title={exact(lastVol)}>×{vol(lastVol)}</span>
                 )}
@@ -365,9 +367,7 @@ const FlashRow = memo(function FlashRow({
                         style={{ width: `${askPct}%` }}
                     />
                 )}
-                <span className={styles.cellText} title={exact(ask)}>
-                    {ask !== undefined ? vol(ask) : ''}
-                </span>
+                <FitVol value={ask} align='start' label='賣量' unit={unit} />
                 {!columns && sellMarks.length > 0 && <MarkChips side='sell' price={price} marks={sellMarks} dragging={dragSide === 'sell'} onMarkDown={onMarkDown} onMarkClick={onMarkClick} />}
             </div>
             <div className={styles.chipCell}>
@@ -412,7 +412,7 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, o
     const volCell = (s: 'buy' | 'sell') => (
         <div className={styles.mktVol[s]} data-mkt={s} title={title}>
             {s === side && vol > 0 && <div className={s === 'buy' ? styles.volBarBid : styles.volBarAsk} style={{ width: `${pct}%` }} />}
-            <span className={styles.cellText}>{s === side && vol > 0 ? fmtInt(vol) : ''}</span>
+            <FitVol value={s === side && vol > 0 ? vol : undefined} align={s === 'buy' ? 'end' : 'start'} label={s === 'buy' ? '買量' : '賣量'} unit='張' />
         </div>
     );
     const chip = (s: 'buy' | 'sell') => (
@@ -1165,6 +1165,8 @@ function FlashOrderTw({
     const ladder = useFlashLadder({ code: contract.code, odd, account: activeAccount }, market === 'F');
     // #216 觸價單與限價同時可點：外側觸買／觸賣欄（預設）或 Alt＋點買量／賣量
     const triggerLayout = panelOrder.triggerLayout ?? 'columns';
+    // 五檔量的單位：量縮寫時寫進 tooltip
+    const bookUnit = market === 'F' ? '口' : odd ? '股' : '張';
     const trigRef = triggerPriceRef.current;
     // the same entry / exit classification as placing it (QA 10/13: the
     // preview said 附停損停利 for what became a 停損 exit)
@@ -2196,6 +2198,7 @@ function FlashOrderTw({
                             sellBlock={sellBlock}
                             credit={rowCredit}
                             compact={odd}
+                            unit={bookUnit}
                             onCell={onCell}
                             onCancelAt={onCancelAt}
                             layout={triggerLayout}
@@ -2243,7 +2246,7 @@ function FlashOrderTw({
                 )}
             </div>
             <FlashTotalsRow columns={triggerLayout === 'columns'} mine={orderTotals} sumBid={sumBid} sumAsk={sumAsk} odd={odd}
-                unit={market === 'F' ? '口' : odd ? '股' : '張'} priv={privMoney}
+                unit={bookUnit} priv={privMoney}
                 // 只有整股現股有當沖先賣；期貨、零股、權證的價格欄留空
                 cover={market === 'S' && !odd && !warrant}
                 cancel={{ armed: armedView, counts: sideOrderCount, onCancel: onCancelSide }} />

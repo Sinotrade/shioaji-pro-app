@@ -1,0 +1,43 @@
+// src/components/fit-vol.tsx：窄欄的量（閃電下單、五檔）。全部寫法都放進盒子，CSS 容器查詢只留第一個
+// 放得下的（完整 → 萬 → …，見 lib/vol-fit.ts），絕不顯示被切掉位數的數字。不是完整數字時，
+// 那段字的 tooltip 寫完整數字（買量 102,529 張）；完整數字不加 tooltip，滑過去仍是格子本身的提示。
+
+import { fmtInt } from '../lib/utils/format';
+import { volFit } from '../lib/vol-fit';
+import * as styles from './fit-vol.css';
+
+export function FitVol({ value, align, label, unit, hug = false, className }: {
+    /** undefined＝空格子（盒子照樣佔位） */
+    value: number | undefined;
+    /** 數字靠哪一邊（靠右的買量格放不下時，原本被切掉的就是最高位） */
+    align: 'start' | 'end';
+    /** 縮寫時 tooltip 的名稱與單位：「買量 102,529 張」 */
+    label: string;
+    unit: string;
+    /** 盒子寬＝完整數字寬，放不下才縮（前面有「Σ賣 」這類字、要貼著數字時用） */
+    hug?: boolean;
+    /** 格子本身就是盒子時（五檔的量欄）加上格子的樣式 */
+    className?: string;
+}) {
+    const cls = [styles.fitBoxAlign[align], hug ? styles.hug : '', className ?? ''].filter(Boolean).join(' ');
+    if (value === undefined) return <span className={cls} />;
+    const full = fmtInt(value);
+    const tip = `${label} ${full} ${unit}`;
+    const cands = volFit(value);
+    const last = cands.length - 1;
+    return (
+        // 多 1px：版面取整後盒子不會比完整數字窄一點點，害完整數字被換掉
+        <span className={cls} style={hug ? { width: `calc(${cands[0]!.ch}ch + 1px)` } : undefined}>
+            {cands.map((c, i) => (
+                <span
+                    key={c.text}
+                    // 寫法 i：盒子放得下它才顯示（fitMin）、放得下前一個就讓給前一個（fitMax）；「…」只有 fitMax
+                    className={[i < last ? styles.fitMin[c.ch] : '', i > 0 ? `${styles.fitMax[cands[i - 1]!.ch]} ${styles.fitAlt}` : ''].filter(Boolean).join(' ')}
+                    title={c.text === full ? undefined : tip}
+                >
+                    {c.text}
+                </span>
+            ))}
+        </span>
+    );
+}

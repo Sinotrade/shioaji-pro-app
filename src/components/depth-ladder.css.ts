@@ -1,6 +1,6 @@
 // src/components/depth-ladder.css.ts
 
-import { style } from '@vanilla-extract/css';
+import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
 // 最小欄寬放得下六個字：價格「369.50」「23,456」，量「12,345」。
@@ -37,6 +37,7 @@ export const ladderRow = style({
     '@container': { [COMPACT]: COMPACT_ROW },
 });
 
+// 量欄本身就是 FitVol 的盒子：放不下時改寫成萬或「…」，不切位數
 export const volText = style({
     color: vars.color.mutedForeground,
     fontSize: '0.68rem',
@@ -120,15 +121,25 @@ export const headerAsk = style({
     '@container': { [COMPACT]: { paddingLeft: '2px' } },
 });
 
+// 三欄：Σ買｜價差｜Σ賣。兩邊的合計各有固定寬度，FitVol 才能依寬度挑寫法；沒有價差時中間空著
 export const totals = style({
-    display: 'flex',
-    justifyContent: 'space-between',
+    display: 'grid',
+    gridTemplateColumns: '1fr auto 1fr',
+    columnGap: vars.space.xs,
     padding: `4px 2px 0`,
     fontSize: '0.66rem',
     color: vars.color.mutedForeground,
     borderTop: `1px solid ${vars.color.border}`,
     marginTop: '2px',
 });
+
+// 「Σ買 」貼著數字，買方靠左、賣方靠右（同原本的兩端）；格子可以窄到比數字小，數字才會縮寫
+const totSideBase = style({ display: 'flex', alignItems: 'center', minWidth: 0, whiteSpace: 'nowrap' });
+export const totSide = styleVariants({
+    bid: [totSideBase],
+    ask: [totSideBase, { gridColumn: '3', justifyContent: 'flex-end' }],
+});
+export const totLabel = style({ flexShrink: 0 });
 
 export const spread = style({
     fontSize: '0.62rem',

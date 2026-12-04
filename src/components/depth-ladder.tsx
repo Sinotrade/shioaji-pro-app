@@ -8,11 +8,13 @@
 import { useMemo } from 'react';
 import { useDisplayBook } from '../hooks/use-display-book';
 import { contractLinkKey } from '../lib/contract-key';
+import { contractMarket } from '../lib/contract-market';
 import type { ContractBase } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { setPickedPrice } from '../lib/price-sync';
 import { fmtUsChange, fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
-import { fmtInt, fmtPrice } from '../lib/utils/format';
+import { fmtPrice } from '../lib/utils/format';
+import { FitVol } from './fit-vol';
 import * as panel from './panel.css';
 import * as styles from './depth-ladder.css';
 
@@ -62,6 +64,8 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
             : 50;
     const levels = isUs ? US_LEVELS : TW_LEVELS;
     const bookLabel = book?.source === 'snapshot' ? '快照一檔' : isUs ? '最佳一檔' : '五檔';
+    // 量欄放不下時改寫成萬或「…」（不切最高位），tooltip 寫完整數字與單位
+    const unit = isUs ? '股' : contractMarket(contract?.security_type) === 'F' ? '口' : '張';
 
     return (
         <div className={styles.grid} data-levels={levels.length}>
@@ -79,9 +83,7 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                     const hasAsk = !!ask && ask.vol > 0;
                     return (
                         <div key={i} className={styles.ladderRow}>
-                            <span className={styles.volText}>
-                                {hasBid ? fmtInt(bid.vol) : ''}
-                            </span>
+                            <FitVol className={styles.volText} value={hasBid ? bid.vol : undefined} align='start' label='買量' unit={unit} />
                             <div
                                 className={styles.barTrack}
                                 title={hasBid && bid.market ? '市價買進委託' : undefined}
@@ -116,21 +118,24 @@ export function DepthLadder({ code, snapshot, contract }: { code: string; snapsh
                                     {hasAsk ? (ask.market ? '市價' : fmt(ask.price)) : ''}
                                 </span>
                             </div>
-                            <span className={styles.volTextRight}>
-                                {hasAsk ? fmtInt(ask.vol) : ''}
-                            </span>
+                            <FitVol className={styles.volTextRight} value={hasAsk ? ask.vol : undefined} align='end' label='賣量' unit={unit} />
                         </div>
                     );
                 })}
+            {/* 三欄（1fr auto 1fr）：兩邊的合計各有固定寬度，放不下時數字縮寫，「Σ買 」不縮 */}
             <div className={styles.totals}>
-                <span className={panel.dirText.up}>{isUs ? '買' : 'Σ買'} {fmtInt(totalBid)}</span>
+                <span className={`${styles.totSide.bid} ${panel.dirText.up}`}>
+                    <span className={styles.totLabel}>{isUs ? '買' : 'Σ買'}&nbsp;</span>
+                    <FitVol value={totalBid} align='start' label='買量合計' unit={unit} hug />
+                </span>
                 {spread !== null && (
                     <span className={styles.spread} title='買一賣一價差'>
                         價差 {isUs ? fmtUsChange(spread, spreadRef) : fmtPrice(spread)}
                     </span>
                 )}
-                <span className={panel.dirText.down}>
-                    {isUs ? '賣' : 'Σ賣'} {fmtInt(totalAsk)}
+                <span className={`${styles.totSide.ask} ${panel.dirText.down}`}>
+                    <span className={styles.totLabel}>{isUs ? '賣' : 'Σ賣'}&nbsp;</span>
+                    <FitVol value={totalAsk} align='end' label='賣量合計' unit={unit} hug />
                 </span>
             </div>
             <div
