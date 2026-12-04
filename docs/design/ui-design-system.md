@@ -1,0 +1,251 @@
+# 視覺守則（Design System）
+
+本文件是介面框架的參考：用哪個元件、有哪些設計變數、怎麼新增。規則在 [README.md](README.md)〈介面規範〉；操作方式、交易安全、Esc 與快捷鍵見
+[ux-guidelines.md](ux-guidelines.md)。
+
+Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密度維持在桌面 App 的水準（字級見〈字級與字體〉），
+外觀用卡片、膠囊與中性灰，不用網站式的大留白。
+
+數值來源：淺色色票沿用 `src/theme.css.ts` 原本的值，不是取自 Radix Colors（新增的淺色陰影以 Radix 的 slate12 `#1c2024` 為陰影色）。
+
+## 現在必須用什麼（UI-KIT-1）
+
+| 要做的東西 | 現在必須用 | 待做 |
+| --- | --- | --- |
+| 對話框 | `src/ui` 的 `Dialog`：給 `title`（寫出要做什麼事）就有標題列與右上 ✕、置中的預設外觀與遮罩。要自己排版時才給 `className`，並自己放 `DialogTitle` 與右上 ✕（`aria-label` 寫「關閉」）。既有的下單相關對話框（例：委託確認）維持現有寫法；新的下單相關對話框，或要把既有的換到 `Dialog`，先問維護者（原因見 ADR 0008） | — |
+| 分頁 | `src/ui` 的 `Tabs` | — |
+| 開關 | `src/ui` 的 `Switch`（外觀由元件處理，頁面不得直接用 `hud.switchTrack`） | — |
+| 設定的選項 | 二選一用 `Switch`；三到四個短選項用 `Segmented`；更多選項或每項需要說明時用下拉選單 | — |
+| 分段切換 | `src/ui` 的 `Segmented`（外觀是 `controls.css.ts` 的 `segment`；既有程式用的 `hud-header.css.ts` 的 `opt` 是另一份自己的樣式） | — |
+| 單選清單 | `src/ui` 的 `RadioGroup` | — |
+| 浮出內容（滑過出現、點一下固定） | `src/ui` 的 `HoverPopover` | — |
+| 展開收合 | `src/ui` 的 `Collapsible` | — |
+| 下拉選單（選項只有文字） | 原生 `<select>`＋`controls.css.ts` 的 `select` | — |
+| 下拉選單（選項有色塊等內容） | `src/ui` 的 `Select` | — |
+| 選單（`role="menu"`） | `src/ui` 沒有；先照〈新增 src/ui 元件或參數〉加 | — |
+| 按鈕 | `controls.css.ts` 的 `button`（`tone`：一般 `neutral`、主要動作 `primary`、危險動作 `danger`、買賣方向 `up`／`down`；`size`：`sm`／`md`）。處理中與完成的寫法見〈動態〉。既有畫面用的 `panel.css.ts` 的 `btn` 是舊樣式，新程式不用 | — |
+| 圖示按鈕 | `controls.css.ts` 的 `iconButton`；一定要有 `aria-label`，開啟狀態寫 `aria-pressed`（外觀跟著變） | — |
+| 面板 | `PanelChrome`＋`panel.css.ts` 的 `panel`、`panelTitle`、`panelBody` | — |
+| 頂欄項目 | `hud-header.css.ts` 的 `chip` 等 | — |
+| 輸入框、數字輸入框 | `controls.css.ts` 的 `input`；數字（價格、數量、金額）加 `numeric`，不寫 `type="number"`，用 `inputMode`；錯誤的寫法見〈動態〉 | — |
+| 標籤、徽章 | `controls.css.ts` 的 `tag`（`tone`：`neutral`／`accent`／`success`／`danger`／`warning`）；不能點，一定要有文字 | — |
+| 讀取、空資料、錯誤 | `AsyncStatus`（`src/components/async-status.tsx`） | — |
+| 短暫的結果通知 | `notify()`（`src/lib/trade.ts`，`kind`：`ok`／`err`／`info`） | — |
+
+`controls.css.ts` 的 `button`、`iconButton`、`input`、`tag`、`segment` 要呼叫才會得到 class（例：`iconButton()`、`button({ tone: 'primary' })`）；其他樣式直接用。
+
+### `src/ui` 元件的預設行為
+
+| 元件 | 預設行為 | 注意 |
+| --- | --- | --- |
+| `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
+| `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
+| `Switch` | 外觀 `hud.switchTrack`（`hud-header.css.ts`，main 的樣式）：30×16px，可點範圍也是 30×16px；減少動態效果時圓點不滑動，只換顏色；開啟狀態滑過時外觀不變（main 的樣式） | `label` 給輔助技術讀，畫面文字由外層顯示 |
+| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段等寬，選中那一段底下的選取塊會滑過去，選中那一段的字加粗 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
+| `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
+| `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選中的選項左邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
+| `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
+| `Collapsible` | 預設收起；高度用動畫展開收合 | 展開鈕上寫出目前的值；`panelClassName` 套在直接包住內容的那一層。外層是 `overflow: hidden`，`panelClassName` 要留內距，貼邊的焦點外框才不會被切掉 |
+
+### 角色、名稱與狀態
+
+螢幕閱讀器與用無障礙樹操作畫面的 AI agent 讀的是無障礙樹：每個元件的角色、名稱、狀態，讀不到顏色與 class。下表是 `src/ui` 元件與共用樣式在無障礙樹裡的樣子（2026-11-26 在樣本頁用 Edge 的無障礙樹核對），以及頁面要自己寫的部分。
+
+| 元件或樣式 | 角色 | 名稱來自 | 讀得到的狀態 | 頁面要寫 |
+| --- | --- | --- | --- | --- |
+| `Dialog` | `dialog`（有 `aria-modal`） | `title`（自己排版時是 `DialogTitle`） | 開著時，視窗外的內容不在無障礙樹裡 | `title` 或 `DialogTitle` |
+| `Tabs` | `tablist`、`tab`、`tabpanel` | 分頁列是 `label`，每個分頁是 `items` 的 `label` | 每個分頁的 `selected` | `label` |
+| `Switch` | `switch` | `label` | `checked`、`disabled` | `label` |
+| `Segmented` | `group`，每段是 `button` | 整組是 `label`，每段是 `options` 的 `label` | 每段的 `pressed` | `label` |
+| `RadioGroup` | `radiogroup`、`radio` | 整組是 `label`，每列是 `content` 裡的文字 | `checked`、`disabled` | `label`；`content` 要有文字 |
+| `Select` | `combobox`（選單是 `listbox`、`option`） | `label` | `expanded`、目前的值（選中那一項的文字） | `label`；選項的 `content` 要有文字 |
+| `HoverPopover` | `button`（浮出內容是 `dialog`） | `label` | `expanded` | `label` |
+| `Collapsible` | `button` | `label` 裡的文字 | `expanded` | `label` 要有文字 |
+| `button` 樣式 | `button` | 按鈕上的文字 | `disabled`、`busy`（`aria-busy`）。完成（`data-done`）不在無障礙樹裡，靠按鈕上的文字 | 處理中寫 `aria-busy="true"`；完成時把文字換掉（例：「已儲存」） |
+| `iconButton` 樣式 | `button` | `aria-label` | `pressed`（`aria-pressed`） | `aria-label`；開啟狀態寫 `aria-pressed`，外觀會跟著變 |
+| `input` 樣式 | `textbox` | `<label>` 或 `aria-label` | 值、`invalid`（`aria-invalid`）、說明（`aria-describedby` 指到的錯誤文字） | 名稱；錯誤時寫 `aria-invalid="true"`，並用 `aria-describedby` 指到 `fieldError` |
+| 原生 `<select>`＋`select` 樣式 | `combobox` | `<label>` 或 `aria-label` | 目前的值 | 名稱 |
+| `tag` 樣式 | 沒有角色，是一段文字 | — | 文字本身 | 狀態寫成文字，不只靠顏色 |
+
+每個元件的用法範例寫在 `src/ui/types.ts` 各介面上方的註解。
+`src/ui` 的位置偏移（`sideOffset`、`collisionPadding`）在執行時依根字級換算成間距階梯的值，跟字級設定一起縮放。
+頁面測試要用 `src/ui` 時，改用 `src/ui/test-double.tsx`（〈新增 `src/ui` 元件或參數〉）。
+
+---
+
+## 色彩
+
+色彩依用途命名，不依色相命名。淺色主題是原本的色票（`src/theme.css.ts` 的 `light`）；深色主題是純黑色票（`src/theme.css.ts` 的 `dark`）。
+
+| 設計變數 | 用途 | 淺色值 |
+| --- | --- | --- |
+| `background` | 頁面底色（面板之間的縫隙） | `#eef0f3` |
+| `panel` | 面板、卡片底色 | `#ffffff` |
+| `panelRaised` | 面板內的次層區塊、浮層 | `#f7f8fa` |
+| `inset` | 輸入框、分段切換、原生下拉選單的底色；表格斑馬紋 | `#f1f3f6` |
+| `muted` | 滑過的底色（比 `inset` 深一階，放在 `inset` 上也看得出來）；一般按鈕（`controls.css.ts` 的 `button` 的 `neutral`，既有的 `panel.css.ts` 的 `btn` 也是）的底色 | `#e9ecf1` |
+| `foreground` | 主要文字、數字 | `#1c2433` |
+| `mutedForeground` | 次要文字、表頭、說明 | `#5f6b80` |
+| `flat` | 平盤（漲跌為 0）的文字與色塊 | 等於 `mutedForeground` |
+| `border` | 面板邊框、分隔線 | `#dde2e9` |
+| `borderBright` | 滑過時的邊框；浮層邊框 | `#c3ccd9` |
+| `accent`／`accentDim` | 強調：選中（`Segmented` 的選取塊除外，用 `panelRaised` 與 `borderBright`）、連結、既有畫面的焦點邊框或外框（`controls.css.ts` 與 `src/ui` 用瀏覽器預設的外框）；`Dim` 是選中時的淡底 | `#2962ff`／同色 10% |
+| `up`／`upDim`／`upFlash` | 漲、買方向（台式為紅，國際為綠）；`Flash` 只用在價格閃動 | 台式：紅 `#d6213a`／紅 10%／紅 16% |
+| `down`／`downDim`／`downFlash` | 跌、賣方向（台式為綠，國際為紅） | 台式：綠 `#0a8a66`／綠 10%／綠 14% |
+| `wickUp`／`wickDown` | 日內區間軌的引線 | `up`／`down` 80% 混白 |
+| `success`／`successDim` | 狀態：成功（固定綠，不隨漲跌配色翻轉） | 綠 `#0a8a66`／綠 10% |
+| `danger`／`dangerDim` | 狀態：錯誤、斷線、破壞性動作、正式環境警示（朱紅，和漲跌的紅分開，不隨漲跌配色翻轉） | `#c5341a`／同色 10% |
+| `dangerSolid` | 白字的實心底（按鈕、徽章）；文字、邊框、點、淡底仍用 `danger` | `#c5341a`（深色 `#d03a24`） |
+| `amber` | 提醒：模擬環境、版本警示 | `#b97f14` |
+| `overlay` | 對話框後方的遮罩（自訂配色沿用基底主題） | 黑 45% |
+| `magenta` | 舊名稱，值等於 `mutedForeground`，目前沒有程式使用；新程式不用 | — |
+
+`src/lib/custom-theme.ts` 的 `CUSTOM_BASES`、`CUSTOM_DANGER`，`src/lib/theme-store.ts` 的圖表紅綠（`RG`）與 `CHROME`，寫的是和 `src/theme.css.ts` 同樣的值：改 `theme.css.ts` 的對應顏色時一起改。
+
+---
+
+## 字級與字體
+
+### 字級
+
+字級設定改的是根字級：`html` 的 `font-size` 是 16px × 字級設定（`src/lib/theme-store.ts`）。預設字級 115%，根字級 18.4px。
+八級字級都用 rem，跟著根字級縮放。
+
+| 字級（`vars.fontSize.*`） | rem | px（根字級 16px） | px（預設 18.4px） | 用在哪裡 |
+| --- | --- | --- | --- | --- |
+| `largeTitle` | 1.4 | 22.4 | 25.8 | 面板主報價大字 |
+| `title1` | 1.2 | 19.2 | 22.1 | 卡片主要數字（目前沒有程式使用） |
+| `title2` | 0.92 | 14.7 | 16.9 | 對話框標題（`src/ui` 的 `Dialog`）、區塊大標 |
+| `title3` | 0.82 | 13.1 | 15.1 | 目前沒有程式使用（面板標題 `panelTitle` 是 0.68rem，不在八級裡） |
+| `body` | 0.72 | 11.5 | 13.2 | 預設：表格內容、按鈕、輸入框、內文 |
+| `callout` | 0.66 | 10.6 | 12.1 | 表頭、次要資訊、說明文字 |
+| `subheadline` | 0.6 | 9.6 | 11.0 | 標籤、徽章、單位 |
+| `caption` | 0.56 | 9.0 | 10.3 | 時間戳、角標 |
+
+### 字體
+
+- `vars.font.display`、`body` 是 Inter，`mono` 是 JetBrains Mono（`src/theme.css.ts`），由 `index.html` 從 Google Fonts 載入；
+  載入不到時用字體清單後面列的系統字體。
+  `index.html` 載入的 Inter 有 400、500、600、700，JetBrains Mono 只有 400、500、700：`vars.font.mono` 的文字寫 600 時，瀏覽器用 700 顯示。
+
+---
+
+## 間距
+
+### 間距階梯
+
+| 變數 | rem | px（根字級 16px） | px（預設 18.4px） | 舊名稱別名（新樣式檔不用） | 常見用途 |
+| --- | --- | --- | --- | --- | --- |
+| `vars.space[1]` | 0.125 | 2 | 2.3 | — | 分段切換之間、圖示與文字的間隔 |
+| `vars.space[2]` | 0.25 | 4 | 4.6 | `xs` | 同一組元件之間 |
+| `vars.space[3]` | 0.375 | 6 | 6.9 | — | 工具列按鈕之間、表格儲存格左右內距 |
+| `vars.space[4]` | 0.5 | 8 | 9.2 | `sm` | 面板內區塊之間 |
+| `vars.space[5]` | 0.75 | 12 | 13.8 | — | 既有畫面沒有使用；`controls.css.ts` 的 `button`（`md`）與 `src/ui` 的 `Dialog` 有用 |
+| `vars.space[6]` | 1 | 16 | 18.4 | `md` | 面板標題列左右內距（`panel.css.ts` 的 `panelTitle`）、既有對話框的內距（`src/ui` 的 `Dialog` 用 `space[5]`）；面板內容的左右內距（`panelBody` 沒有內距，由各面板自己設） |
+| `vars.space[7]` | 1.5 | 24 | 27.6 | `lg` | 對話框區段之間 |
+| `vars.space[8]` | 2 | 32 | 36.8 | `xl` | 大型空狀態 |
+
+---
+
+## 圓角
+
+### 圓角變數
+
+`src/theme.css.ts` 的預設值：`sm` 0.25rem、`md` 0.375rem、`lg` 0.5rem（main 的值）、`pill` 999px（新增）。
+
+`src/lib/radius.ts` 的 `concentric(內距)` 算容器的圓角：`sm` ＋ 內距。容器裡靠角落、用 `sm` 的元素，圓角就和容器平行。
+
+---
+
+## 陰影
+
+浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。
+
+---
+
+## 動態
+
+動畫只用來說明畫面怎麼變（打開、換到哪裡、出錯、完成）。下單路徑上不得加需要等待的動畫（UX-TRADE-10）。
+
+- CSS 不寫死 `cubic-bezier()`、`linear()`：曲線用 `src/theme.css.ts` 的 `ease.out`（進場、展開）、`ease.spring`（選取塊、指示線；不支援 `linear()` 的 WebView 用 `cubic-bezier`），或 CSS 的關鍵字（退場用 `ease-in`）。時間寫在各自的樣式旁邊。
+- 減少動態效果（`REDUCED_MOTION`）時關掉位移、縮放、改變大小；淡入淡出與顏色變化留著，狀態照樣看得到。
+- `src/ui` 的進出場用 Base UI 加的 `data-starting-style`、`data-ending-style`：元件要一直掛著、用 `open` 開關，開著才掛上的不會播進場。
+
+| 效果 | 寫法 | 數值 | 減少動態效果時 |
+| --- | --- | --- | --- |
+| 分段切換 | `Segmented` 自己處理 | 選取塊滑過去 0.32 秒（`ease.spring`） | 直接跳到選中的那一段 |
+| 開關 | `Switch` 自己處理 | 圓點 0.15 秒滑到另一邊，顏色同時變 | 圓點直接跳過去，只換顏色 |
+| 分頁 | `Tabs` 自己處理；要指示線時給 `indicatorClassName`；下單相關的分頁傳 `slide={false}`，內容只淡入、不移動 | 指示線 0.3 秒（`ease.spring`）；內容 0.24 秒從新分頁那一邊移 10px 淡入 | 指示線直接跳；內容只淡入 0.12 秒 |
+| 展開收合 | `Collapsible` 自己處理 | 高度 0.3 秒（`ease.out`），內容淡入 0.22 秒；箭頭轉 0.3 秒 | 高度直接變、箭頭直接轉，內容照樣淡入 |
+| 對話框 | `Dialog` 自己處理 | 進場 0.28 秒（`ease.out`），從下方 6px、小 4% 開始；退場 0.14 秒淡出並縮到 0.98（`ease-in`）；遮罩 0.22 秒進、0.14 秒退 | 只淡入 0.12 秒，退場直接關 |
+| 下拉選單、浮出內容 | `Select`、`HoverPopover` 自己處理 | 進場 0.18 秒（`ease.out`），從按鈕那一邊移 4px、從 0.96 放大淡入；退場 0.1 秒淡出 | 只淡入 0.12 秒，退場直接關 |
+| 按下按鈕 | `button` 自己處理 | 縮到 0.97，0.14 秒 | 不縮，變淡 |
+| 處理中、完成 | `button` 加 `aria-busy="true"`（處理中。一般按鈕另加 `aria-disabled`，它不擋點擊，處理中時 onClick 直接 return；送單按鈕要真的 `disabled`）、`data-done`（完成，成功色）。內容：處理中放 `Orb` 加文字，完成放 lucide 的 `Check`（`className={drawnCheck}`）加文字；包內容的 span 用 `swapIn`，每個狀態給不同的 `key` | 內容 0.18 秒往上移 3px 淡入；勾號 0.26 秒畫出；完成狀態約 1.4 秒後換回，期間不擋下一次點擊 | 內容只淡入；勾號直接出現 |
+| 輸入錯誤 | `input` 加 `aria-invalid="true"`；使用者送出或離開欄位時加 `inputShake`，`onAnimationEnd` 拿掉；錯誤文字放 `fieldError`（一直掛著、`aria-live="polite"`、用 `aria-describedby` 連到輸入框；沒錯時內容是空字串，出錯時同一次放文字並加 `data-on`） | 晃 0.42 秒、越晃越小；錯誤文字 0.2 秒淡入、0.24 秒往下移 3px | 不晃；錯誤文字只淡入 |
+| 清單增減與重排 | 見下方 | 移動 0.32 秒；新的列 0.28 秒；移除的列 0.14 秒 | 位置直接變，淡入淡出照樣 |
+
+### 清單增減與重排
+
+用 `motion/react`（`package.json` 已有）。外層包 `MotionConfig reducedMotion="user"` 與 `LayoutGroup`；增刪用 `AnimatePresence initial={false}`，`key` 給清單或帳戶的 id，換清單時整個重新掛上、不播動畫。
+每一列是 `motion.div layout="position" layoutDependency={orderKey}`：`orderKey` 是列的 id 依序串起來，只在順序真的改變時才變，載入中不變（載入中新出現的列給 `initial={false}`，不播進場）；沒有 `layoutDependency` 時每次重繪都會重新量版面。
+motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]`（等於 `ease.out`）；新的列從 `opacity: 0, y: 8, scale: 0.98` 開始，0.28 秒；移除的列在原位淡出到 `opacity: 0, scale: 0.98`，0.14 秒、`'easeIn'`，之後其他列才補位。移除中的列用 `useIsPresent()` 設 `inert`。
+
+- 只在使用者操作（新增、移除、改排序方式）與已經節流的重排（例：自選清單每 10 秒依漲跌重排）時播；跟著每筆報價重排的清單不播（UX-PERF-1）。
+- 會送單、刪單、平倉的列（例：委託、持倉）不做位移與淡出，列不能在游標底下移動（UX-TRADE-6、UX-TRADE-10）。
+- 列上已經用原生拖曳（`onDragStart`、`onDragEnd`）的，外面另包一層 `motion.div`，不要把列本身改成 `motion.div`。
+- 要用 `LazyMotion` 時，`features` 用 `domMax`（`domAnimation` 沒有 layout），元素寫成 `m.div`，不是 `motion.div`。
+
+---
+
+## 響應式
+
+### 斷點
+
+`src/lib/breakpoints.ts`：
+
+| 常數 | 值 | 意思 |
+| --- | --- | --- |
+| `TOUCH` | `(pointer: coarse)` | 觸控 |
+| `REDUCED_MOTION` | `(prefers-reduced-motion: reduce)` | 作業系統設定了減少動態效果 |
+
+media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-11-01），既有樣式檔的斷點都直接寫數字（例：`layout-library.css.ts` 的 `screen and (max-width: 1255px)`）。需要其他斷點時，照〈新增設計變數〉加進 `breakpoints.ts`。
+
+---
+
+## 自動檢查
+
+`pnpm test` 會跑 `src/design-rules.test.ts` 與幾個固定現有行為的測試，違反時測試失敗。
+文字比對的範圍是 `src` 下的 `.ts`、`.tsx`（測試檔除外；私有的 `modules/`，例：AI Agent，不在範圍內），先去掉註解再比對（`src/lib/strip-comments.ts`）。
+UX-TRADE-3、`type="number"` 與只有圖示的按鈕（後兩項屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
+寫死顏色、字級、圓角、間距的檢查（UI-KIT-1）只看不在 `STYLE_HARDCODED_ALLOWED` 裡的 `*.css.ts`：清單是 main（`3ef4de0`，2026-11-27）上已經寫死數值的樣式檔，只能拿掉、不能加。
+符合規則的新寫法（例：接了 `requestOrderConfirm` 的新送單入口）也會讓測試失敗：維護者同意後改清單，不算例外。
+
+| 規則 | 檢查 |
+| --- | --- |
+| UX-TRADE-3 | 自動：`design-rules.test.ts` 記送單、刪單、改單、預收券款的 API 路徑、Tauri 命令（背景執行、彈出視窗下單、Agent 核可的 `agent_approval_respond`、Agent 送出的 `agent_harness_post`，以及命令常數 `BRACKET_COMMAND`、`PENDING_CONFIRM_COMMAND`）、`bypassRisk`、送單函式（含平倉的 `runFlatten`、`executeFlatten`，背景執行的建立、修改、重新啟用，閃電的 `flashPlaceBracket`，待確認單的 `resolvePendingTrigger`）、刪單與改單函式（含美股的 `cancelUsTrade`、`reduceUsTrade`）、觸價單與括號單的建立和修改函式（`addTrigger`、`registerBracket`、`modifyTrigger`、`modifyBracket` 等）、`source` 設成 `'auto'`／`'agent'` 出現的檔案與次數；人工：新入口有沒有接上確認 |
+| UX-TRADE-8 | 自動（部分）：`pending-triggers.test.tsx`、`flash-order-side-cancel.test.tsx`（連點不重送）、`candle-chart-order.test.tsx`（拖曳放開只送一次改價、結果不明不重送）、`order-outcome.test.ts`、`popout-order.test.ts`、`bracket.test.ts`（結果不明不重送）、`main-window-commands.test.ts`（主視窗判斷）；人工：新的送單入口 |
+| UX-TRADE-6 | 自動（部分）：`order-confirm.test.ts`、`order-ticket-account.test.tsx`（環境與帳戶傳進確認視窗）、`order-confirm-dialog-focus.test.tsx`（確認視窗只有「取消」設 `autoFocus`）、`price-sync.test.ts`、`flash-order-qty-memory.test.tsx`（不自動改價、改了有通知）、`query-display-state.test.ts`、`option-chain-loading.test.tsx`（資料沒到不顯示 0）；人工：截圖、其他元件、焦點 |
+| UX-TRADE-10 | 自動（部分）：`pending-triggers.test.tsx`、`conditional-panel.test.tsx`（要按兩下）、`risk-defaults.test.ts`（「雙擊 Esc 全部刪單」預設關閉）、`candle-chart-order.test.tsx`（K 線圖上關掉選單或對話框的那一下點擊不會下單）；人工：其他危險動作、其他畫面的浮層、新增的設定、等待的動畫 |
+| UX-KEY-1 | 自動（部分）：`use-hotkeys.test.tsx`（B／S、Ctrl／⌘＋K、`isTyping` 的四種焦點）、`use-chart-drawings.test.ts`（Esc 連按兩下、畫圖快捷鍵）、`candle-chart-order.test.tsx`（Ctrl／⌘＋L）、`use-esc-close.test.ts`、`flash-order-settings.test.tsx`、`product-search-progressive.test.tsx`（Esc）；人工：新增的快捷鍵、單一按鍵送單或刪單、下單相關分頁的 `activateOnFocus`、〈Esc 對照驗收〉（PR 說明附結果）、新寫的元件有沒有用 `useEscClose` |
+| UX-PERF-1 | 自動（部分）：`design-rules.test.ts` 檢查 `src/App.tsx` 至少有 2 處 `PanelErrorBoundary`（主視窗與彈出視窗的面板各一處）、`motion.*` 的 `layout` 動畫有 `layoutDependency`；`server-monitor.test.tsx`（視窗隱藏時暫停）；人工：其他（含計時器與監聽的清除、清單筆數上限） |
+| UX-DATA-4 | 自動（部分）：`flash-order-privacy.test.tsx`、`settings-dialog-accounts.test.tsx`、`notice-center-privacy.test.tsx`；人工：新畫面 |
+| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 出現的檔案與次數、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
+
+表裡寫「人工」的部分，靠看 diff。
+
+---
+
+## 擴充流程
+
+### 新增設計變數
+
+加進 `src/theme.css.ts`：顏色加進 `Palette` 介面、`dark` 與 `light` 兩組值與 `makeTokens`；陰影加進 `Palette` 的 `shadow*`、兩組值與 `makeTokens` 的 `shadow`；字級、圓角加進 `makeTokens` 的 `fontSize`、`radius`；`space` 加進 `SPACE`；斷點加進 `src/lib/breakpoints.ts`；動畫曲線加進 `theme.css.ts` 的 `ease`。
+自訂配色的 `customTokens`（`src/lib/custom-theme.ts`）要產生同名的顏色；刻意沿用基底主題的，加進 `custom-theme.test.ts` 的排除清單。
+加完更新本文件的表格，並重新啟動 Vite 開發伺服器（熱更新只重編 `theme.css.ts`，畫面會出現間距或顏色消失）。PR 說明列出新變數、值與理由。
+
+### 新增 `src/ui` 元件或參數
+
+`src/ui/types.ts` 加介面或參數與 `@example`，`src/ui/base.tsx` 用 Base UI 實作，`src/ui/index.tsx` 匯出，`src/ui/test-double.tsx` 加替身。
+頁面測試需要 UI 元件時，用 `vi.mock('../ui', () => import('../ui/test-double'))`（路徑依測試檔位置調整）。
+會開關的元件，Esc 用 `useEscClose(close, open)`，並在 `onOpenChange` 遇到 `details.reason === 'escape-key'` 時呼叫 `details.cancel()`，照 `base.tsx` 的 `Dialog`（理由見 ADR 0008）。
+最後在〈現在必須用什麼〉、〈`src/ui` 元件的預設行為〉、〈角色、名稱與狀態〉各加一列；有動畫時在〈動態〉的表加一列；`src/ui/index.tsx` 檔頭的元件清單一起改。

@@ -2,6 +2,7 @@ import { canTrade } from './account-tradable';
 import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { createAccountQuery } from './account-query';
 // src/lib/trigger-engine.ts — client-side stop-loss / take-profit triggers.
+// 改觸價判斷或送單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 //
 // Execution model (#102):
 // - ONLY the main window evaluates ticks and sends orders. Popouts, flash
