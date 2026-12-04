@@ -29,6 +29,7 @@ vi.mock('../hooks/use-product-search', () => ({
 }));
 
 import { Watchlist } from './watchlist';
+import * as styles from './watchlist.css';
 import { toUsContractInfo } from '../lib/us/us-contracts';
 import { resetUsMarketClockForTest } from '../hooks/use-us-market-clock';
 
@@ -111,7 +112,8 @@ it('shows the live last price and tick change once quotes arrive', () => {
 it('selects the US row only when the selected key is US:T', () => {
     render({ selectedCode: 'US:T' });
     const sel = (key: string) => String(rowByKey(key).props.className);
-    expect(sel('US:T')).not.toEqual(sel('T'));
+    expect(sel('US:T')).toContain(styles.row.selected);
+    expect(sel('T')).not.toContain(styles.row.selected);
 });
 
 it('main line is the regular price; odd-lot / extended prints do not move it', () => {

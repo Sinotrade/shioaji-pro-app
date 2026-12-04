@@ -1866,11 +1866,22 @@ export function deleteWatchlist(id: string) {
 // the server has no rename endpoint (PUT ignores `name`) — recreate the
 // list under the new name with the same contracts, then drop the old id.
 // Contracts are already in wire format so they round-trip untouched.
-export async function renameWatchlist(list: ServerWatchlist, name: string) {
+// Once the new list exists, a failed delete of the old id is reported as
+// `oldDeleted: false` rather than thrown: throwing would leave a duplicate
+// whose name blocks the retry. Never roll back by deleting the new list.
+export async function renameWatchlist(
+    list: ServerWatchlist,
+    name: string,
+): Promise<ServerWatchlist & { oldDeleted: boolean }> {
     const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', {
         name,
         contracts: list.contracts,
     });
-    await apiDelete<unknown>(`/api/v1/watchlist/${list.id}`);
-    return created;
+    const drop = () => apiDelete<unknown>(`/api/v1/watchlist/${list.id}`);
+    // 404 on the retry means the first delete did go through.
+    const oldDeleted = await drop().catch(drop).then(
+        () => true,
+        (error: unknown) => (error as { status?: unknown } | null)?.status === 404,
+    );
+    return { ...created, oldDeleted };
 }
