@@ -1,4 +1,6 @@
-import { createElement, useLayoutEffect } from 'react';
+import { createElement, useLayoutEffect, type ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Window } from 'happy-dom';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProductSuggestion } from '../lib/product-search';
@@ -20,6 +22,7 @@ import {
 } from './product-search.test-harness';
 import * as watchStyles from './watchlist.css';
 import { useProductSearch } from '../hooks/use-product-search';
+import { ProductSearchDetails } from './product-search-details';
 
 const otcIndex: ProductSuggestion = {
     code: 'IX0043', name: '櫃買指數', security_type: 'IND', exchange: 'OTC', detail: '指數',
@@ -184,10 +187,11 @@ describe.each(kinds)('$kind 商品搜尋', ({ kind }) => {
 
     it('按在保留的舊列上不會把焦點帶離輸入框；沒有舊列時不攔截', async () => {
         mocks.search.mockResolvedValueOnce([otcIndex]).mockImplementation(() => new Promise(() => undefined));
-        const { view } = render(kind);
+        const field = { focus: vi.fn() };
+        const { view } = render(kind, { createNodeMock: (element) => (element.type === 'input' ? field : null) });
         // Inert rows pass the press to the popup frame, which is where the guard sits.
-        const press = () => {
-            const event = { target: {}, preventDefault: vi.fn() };
+        const press = (target: object = {}) => {
+            const event = { target, preventDefault: vi.fn() };
             view.root.findAll((node) => node.type === 'div' && typeof node.props.onMouseDown === 'function')
                 .forEach((node) => node.props.onMouseDown(event));
             return event.preventDefault;
@@ -197,6 +201,8 @@ describe.each(kinds)('$kind 商品搜尋', ({ kind }) => {
         act(() => input(view).props.onChange({ target: { value: '櫃買指' } }));
         expect(staleRow(view, otcIndex.code)).toBeDefined();
         expect(press()).toHaveBeenCalled();
+        // The palette's input sits inside the guarded frame: a press on it must still place the caret.
+        if (kind === 'palette') expect(press(field)).not.toHaveBeenCalled();
     });
 
     it('注音組字期間舊列也原位保留，組字結束、新結果回來才換掉', async () => {
@@ -266,6 +272,27 @@ it('注音組字開始與結束的每一次 commit 都保留舊列，不會空�
     expect(commits.length).toBeGreaterThan(2);
     expect(commits.every((rows) => rows === 2)).toBe(true);
     act(() => view.unmount());
+});
+
+it('自選：Tab 跳過保留中（inert）的完整資訊，結果是新的才進浮層', async () => {
+    mocks.search.mockResolvedValueOnce([otcIndex]).mockImplementation(() => new Promise(() => undefined));
+    // A real DOM node as the popup, filled with the markup React emits for the details, so the real selector runs.
+    const popup = new Window().document.createElement('div') as unknown as HTMLElement;
+    const { view } = render('watchlist', {
+        createNodeMock: (element: ReactElement) => (element.type === 'div'
+            && (element.props as { className?: string }).className === watchStyles.suggestBox ? popup : null),
+    });
+    const tab = () => {
+        popup.innerHTML = renderToStaticMarkup(createElement(ProductSearchDetails, view.root.findByType(ProductSearchDetails).props));
+        const event = { key: 'Tab', shiftKey: false, preventDefault: vi.fn() };
+        act(() => input(view).props.onKeyDown(event));
+        return event.preventDefault;
+    };
+    await query(view, '櫃買');
+    expect(tab()).toHaveBeenCalled();
+    act(() => input(view).props.onChange({ target: { value: '櫃買指' } }));
+    expect(staleRow(view, otcIndex.code)).toBeDefined();
+    expect(tab()).not.toHaveBeenCalled();
 });
 
 it('命令面板直接代碼跳轉失敗後，已離開畫面的舊列不會在下一次打字時冒回來', async () => {
