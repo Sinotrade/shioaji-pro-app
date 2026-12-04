@@ -21,7 +21,7 @@ vi.mock('./sparkline', () => ({ Sparkline: () => null }));
 vi.mock('../lib/limit-style-prefs', () => ({ useLimitStyle: () => 'block' }));
 vi.mock('../hooks/use-product-search', () => ({
     useProductSearch: () => ({
-        suggestions: [], searching: false, searchError: false, activeIdentity: null, setActiveIdentity: () => undefined,
+        suggestions: [], staleSuggestions: [], searching: false, searchError: false, activeIdentity: null, setActiveIdentity: () => undefined,
         renderedVersion: 0, currentVersion: () => 0, isCurrent: () => true, isComposing: () => false, isStale: () => false,
         cancel: () => undefined, clear: () => undefined, change: () => undefined, retry: () => undefined,
         startComposition: () => undefined, endComposition: () => undefined,
