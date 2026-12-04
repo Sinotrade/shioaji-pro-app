@@ -1,0 +1,56 @@
+// src/ui/test-double.tsx — 測試用的 src/ui 替身：react-test-renderer 沒有瀏覽器，
+// UI 套件的元件在這裡跑不起來。替身只畫最基本的按鈕，讓測試檢查頁面自己的邏輯。
+// 用法：vi.mock('../ui', () => import('../ui/test-double'))
+
+import { createElement as h } from 'react';
+import type {
+    CollapsibleProps,
+    DialogProps,
+    DialogTitleProps,
+    HoverPopoverProps,
+    RadioGroupProps,
+    SegmentedProps,
+    SelectProps,
+    SwitchProps,
+    TabsProps,
+} from './types';
+
+export const Dialog = ({ open, onClose, title, children }: DialogProps) =>
+    (open ? h('div', { role: 'dialog' },
+        title === undefined ? null : h('h2', null, title),
+        title === undefined ? null : h('button', { type: 'button', 'aria-label': '關閉', onClick: onClose }),
+        children) : null);
+export const DialogTitle = ({ children }: DialogTitleProps) => h('h2', null, children);
+
+export const Tabs = <T extends string>({ items, value, onChange, children }: TabsProps<T>) =>
+    h('div', null,
+        items.map((i) => h('button', { key: i.value, role: 'tab', 'aria-selected': i.value === value, onClick: () => onChange(i.value) }, i.label)),
+        children);
+
+export const Switch = ({ checked, label, onChange, disabled, title }: SwitchProps) =>
+    h('button', { role: 'switch', 'aria-checked': checked, 'aria-label': label, disabled, title, onClick: () => onChange(!checked) });
+
+export const Segmented = <T extends string | number>({ value, onChange, options, label }: SegmentedProps<T>) =>
+    h('div', { 'aria-label': label },
+        options.map((o) => h('button', { key: String(o.value), 'aria-pressed': o.value === value, onClick: () => { if (o.value !== value) onChange(o.value); } }, o.label)));
+
+export const RadioGroup = ({ value, onChange, label, items }: RadioGroupProps) =>
+    h('div', { role: 'radiogroup', 'aria-label': label },
+        items.map((i) => h('button', {
+            key: i.value, role: 'radio', 'aria-checked': i.value === value,
+            disabled: i.disabled, title: i.title, onClick: () => { if (i.value !== value) onChange(i.value); },
+        }, i.content)));
+
+// 替身一律展開：每組一個 group，選項是按鈕；值不在選項裡時另外畫出 placeholder
+export const Select = ({ value, onChange, label, placeholder, groups }: SelectProps) =>
+    h('div', { role: 'listbox', 'aria-label': label },
+        groups.some((g) => g.items.some((i) => i.value === value)) ? null : h('span', null, placeholder),
+        groups.map((g) => h('div', { key: g.label, role: 'group', 'aria-label': g.label },
+            g.items.map((i) => h('button', {
+                key: i.value, role: 'option', 'aria-selected': i.value === value, onClick: () => onChange(i.value),
+            }, i.content)))));
+
+export const HoverPopover =({ label, children }: HoverPopoverProps) => h('span', null, label, children);
+
+// 替身一律展開，測試看得到裡面的內容
+export const Collapsible = ({ label, children }: CollapsibleProps) => h('div', null, h('button', null, label), children);

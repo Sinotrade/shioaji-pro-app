@@ -58,8 +58,8 @@ describe('custom theme', () => {
     it('covers every theme color token so custom themes never fall back to the base palette', () => {
         const t = CUSTOM_PRESETS[0]!.theme;
         for (const convention of ['tw', 'intl'] as const) {
-            // amber 不在自訂六色內，刻意沿用基底主題
-            const expected = Object.keys(vars.color).filter(k => k !== 'amber').sort();
+            // amber、對話框遮罩不在自訂六色內，刻意沿用基底主題
+            const expected = Object.keys(vars.color).filter(k => k !== 'amber' && k !== 'overlay').sort();
             expect(Object.keys(customTokens(t, convention)).sort()).toEqual(expected);
         }
     });
