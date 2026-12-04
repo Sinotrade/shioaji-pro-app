@@ -121,7 +121,7 @@ export const headerAsk = style({
     '@container': { [COMPACT]: { paddingLeft: '2px' } },
 });
 
-// 三欄：Σ買｜價差｜Σ賣。兩邊的合計各有固定寬度，FitVol 才能依寬度挑寫法；沒有價差時中間空著
+// Σ買｜價差｜Σ賣 兩端對齊（同 main）；合計的寬度跟著數字（FitVol hug），擠不下才縮寫；沒有價差時中間空著
 export const totals = style({
     display: 'flex',
     justifyContent: 'space-between',

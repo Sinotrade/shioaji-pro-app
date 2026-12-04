@@ -11,8 +11,8 @@ import { canReplaceSnapshotTime, displayBook, marketTime } from '../lib/display-
 
 function atLeastSnapshot(event: { date?: string; time?: string; datetime?: string }, snapshot: Snapshot) {
     if (!Number.isFinite(marketTime(snapshot.datetime))) return false;
-    if (event.datetime !== undefined) return canReplaceSnapshotTime(event.datetime, snapshot.datetime);
-    return !!event.date && canReplaceSnapshotTime(event.date, snapshot.datetime, event.time);
+    if (event.datetime !== undefined) return canReplaceSnapshotTime({ date: event.datetime }, snapshot.datetime);
+    return !!event.date && canReplaceSnapshotTime({ date: event.date, time: event.time }, snapshot.datetime);
 }
 
 const withoutUs = (contracts: ContractBase[]) =>

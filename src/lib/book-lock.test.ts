@@ -1,4 +1,4 @@
-// src/lib/book-lock.test.ts — 鎖漲停／鎖跌停判定（驗證組：每次只拿掉一個條件）
+// src/lib/book-lock.test.ts：鎖漲停／鎖跌停判定（驗證組：每次只拿掉一個條件）
 
 import { describe, expect, it } from 'vitest';
 import { bookLockState, MARKET_LOCK_MIN } from './book-lock';

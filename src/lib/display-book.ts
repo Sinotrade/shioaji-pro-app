@@ -30,13 +30,16 @@ function nanosWithinMillisecond(value: string): number {
     return digits ? Number(digits.padEnd(6, '0')) : 0;
 }
 
-/** An undated baseline can be replaced. On a tie, keep the candidate's data. */
-export function canReplaceSnapshotTime(date: string, baseline: string, time?: string): boolean {
+/**
+ * candidate：新資料的時間（date 可以是完整 datetime；date＋time 分開時一起傳）。
+ * An undated baseline can be replaced. On a tie, keep the candidate's data.
+ */
+export function canReplaceSnapshotTime(candidate: { date: string; time?: string }, baseline: string): boolean {
     const baselineMs = marketTime(baseline);
     if (!Number.isFinite(baselineMs)) return true;
-    const candidateMs = marketTime(date, time);
+    const candidateMs = marketTime(candidate.date, candidate.time);
     if (candidateMs !== baselineMs) return candidateMs > baselineMs;
-    return nanosWithinMillisecond(time || date) >= nanosWithinMillisecond(baseline);
+    return nanosWithinMillisecond(candidate.time || candidate.date) >= nanosWithinMillisecond(baseline);
 }
 
 export function matchesSnapshot(snapshot: Snapshot | undefined, code: string, targetCode?: string | null): snapshot is Snapshot {
@@ -67,7 +70,7 @@ function marketVolume(prices: unknown[], volumes: unknown[]): number {
 export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAsk, targetCode?: string | null, allowSigned = false, marketLevels = false): DisplayBook | undefined {
     const snap = matchesSnapshot(snapshot, code, targetCode) ? snapshot : undefined;
     const book = stream && (stream.code === code || stream.code === targetCode) ? stream : undefined;
-    if (book && (!snap || canReplaceSnapshotTime(book.date, snap.datetime, book.time))) {
+    if (book && (!snap || canReplaceSnapshotTime(book, snap.datetime))) {
         // A reported empty side is authoritative: never revive it from a snapshot.
         const out: DisplayBook = { bids: levels(book.bid_price, book.bid_volume, allowSigned), asks: levels(book.ask_price, book.ask_volume, allowSigned), source: 'stream', time: `${book.date} ${book.time}` };
         if (book.simtrade) out.simtrade = true;

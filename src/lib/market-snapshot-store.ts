@@ -20,7 +20,7 @@ export function observeMarketSnapshots(contracts: ContractBase[], request: Promi
             const snapshot = values.find(s => matchesSnapshot(s, c.code, c.target_code));
             if (!snapshot) continue;
             const previous = snapshots.get(cacheKey);
-            if (previous && !canReplaceSnapshotTime(snapshot.datetime, previous.datetime)) continue;
+            if (previous && !canReplaceSnapshotTime({ date: snapshot.datetime }, previous.datetime)) continue;
             snapshots.set(cacheKey, snapshot);
             changed = true;
         }
