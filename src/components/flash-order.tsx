@@ -2284,16 +2284,15 @@ function FlashOrderTw({
                 {lock && <BookLockLabel lock={lock} />}
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
-                {mktBid > 0 && !rows.includes(MKT_UP) && (
-                    <span className={styles.mktNote.buy} title={marketRowTitle('buy', mktBid)} data-testid='flash-mkt-note-buy'>
-                        市價買&nbsp;<FitVol value={mktBid} align='start' label='市價買進委託' unit='張' tip={marketRowTitle('buy', mktBid)} hug />
-                    </span>
-                )}
-                {mktAsk > 0 && !rows.includes(MKT_DOWN) && (
-                    <span className={styles.mktNote.sell} title={marketRowTitle('sell', mktAsk)} data-testid='flash-mkt-note-sell'>
-                        市價賣&nbsp;<FitVol value={mktAsk} align='start' label='市價賣出委託' unit='張' tip={marketRowTitle('sell', mktAsk)} hug />
-                    </span>
-                )}
+                {([['buy', mktBid, MKT_UP, '買'], ['sell', mktAsk, MKT_DOWN, '賣']] as const).map(([side, v, row, word]) => {
+                    if (v <= 0 || rows.includes(row)) return null;
+                    const tip = marketRowTitle(side, v);
+                    return (
+                        <span key={side} className={styles.mktNote[side]} title={tip} data-testid={`flash-mkt-note-${side}`}>
+                            市價{word}&nbsp;<FitVol value={v} align='start' label={`市價${word === '買' ? '買進' : '賣出'}委託`} unit='張' tip={tip} hug />
+                        </span>
+                    );
+                })}
                 {odd && !oddQuote && <span title='尚未收到盤中零股行情；梯形暫以整股成交價置中'>等待零股行情</span>}
                 {otherLotOrders > 0 && (
                     <span title={`梯形只顯示${odd ? '零股' : '整股'}委託；全刪會一併刪除`}>

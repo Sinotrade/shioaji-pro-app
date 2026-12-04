@@ -38,6 +38,12 @@ focusChannel?.addEventListener('message', (e) => {
     if (isCode(win) && isCode(code) && isPrice(price)) apply(win, code, price);
 });
 
+/** 新開的視窗：網址帶的價（price）；不是有效價格就沒有 */
+export function flashFocusFromUrl(code: string | null, price: string | null): FlashFocus | undefined {
+    const p = Number(price);
+    return isCode(code) && isPrice(p) ? { code, price: p, seq: 0 } : undefined;
+}
+
 /** 叫視窗 id 為 win 的閃電下單把價格梯移到 price（每次都是新的 seq，同價也重新對準） */
 export function focusFlashPrice({ win, code, price }: { win: string; code: string; price: number }) {
     apply(win, code, price);

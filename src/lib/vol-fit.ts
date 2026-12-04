@@ -34,18 +34,15 @@ export function volFit(v: number, compact = false): VolCandidate[] {
         if (ch > VOL_FIT_MAX_CH || (prev && ch >= prev.ch)) return;
         out.push({ text, ch });
     };
-    if (compact && v >= 10_000) {
+    const wan = v >= 10_000;
+    if (compact && wan) {
         push(fmtCompactInt(v));
-        push(`${Math.round(v / 10_000)}萬`);
-        out.push({ text: '…', ch: 1 });
-        return out;
-    }
-    push(fmtInt(v));
-    if (v >= 10_000) {
+    } else {
+        push(fmtInt(v));
         const tenths = Math.round(v / 1000); // 單位 0.1 萬
-        push(tenths < 1000 ? `${Math.floor(tenths / 10)}${tenths % 10 ? `.${tenths % 10}` : ''}萬` : `${Math.round(v / 10_000)}萬`);
-        push(`${Math.round(v / 10_000)}萬`);
+        if (wan && tenths < 1000) push(`${Math.floor(tenths / 10)}${tenths % 10 ? `.${tenths % 10}` : ''}萬`);
     }
+    if (wan) push(`${Math.round(v / 10_000)}萬`);
     out.push({ text: '…', ch: 1 });
     return out;
 }

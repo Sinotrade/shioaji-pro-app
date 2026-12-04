@@ -90,7 +90,7 @@ import {
     broadcastSelectCode,
     onBroadcastSelectCode,
 } from './lib/option-pick';
-import { onDepthFlashRequest, openDepthFlash, useFlashFocus } from './lib/flash-focus';
+import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, useFlashFocus } from './lib/flash-focus';
 import { reportDailyPnl } from './lib/risk';
 import {
     fetchSnapshots,
@@ -788,10 +788,7 @@ function BlockView(props: BlockViewProps) {
 // 閃電下單 popout 的視窗 id（issue #139）— 帳戶選擇依此存在本機，URL 不帶帳號
 const POPOUT_WINDOW_ID = popoutQuery.get('win') || null;
 // 五檔點價新開的閃電視窗：網址帶點的價（price），價格梯對準它
-const popoutPrice = Number(popoutQuery.get('price'));
-const POPOUT_FOCUS = POPOUT_CODE && Number.isFinite(popoutPrice) && popoutPrice > 0
-    ? { code: POPOUT_CODE, price: popoutPrice, seq: 0 }
-    : undefined;
+const POPOUT_FOCUS = flashFocusFromUrl(POPOUT_CODE, popoutQuery.get('price'));
 
 function PopoutView({
     type,
