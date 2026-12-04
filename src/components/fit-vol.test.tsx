@@ -46,11 +46,12 @@ it('沒有量：空盒子照樣佔位', () => {
     expect(box.children).toHaveLength(0);
 });
 
-it('hug：盒子寬＝完整數字寬（多 1px），前面的字貼著數字；格子本身是盒子時帶上格子的樣式', () => {
+it('hug：盒子寬＝完整數字寬（多 1px，用負邊界抵掉，不推動旁邊的字），前面的字貼著數字；格子本身是盒子時帶上格子的樣式', () => {
     const box = render({ value: 1_234_567, align: 'end', label: '賣量合計', unit: '張', hug: true, className: 'cell' });
     expect(box.props.className).toBe(`${styles.fitBoxAlign.end} ${styles.hug} cell`);
-    expect(box.props.style).toEqual({ width: 'calc(9ch + 1px)' });
+    expect(box.props.style).toEqual({ width: 'calc(9ch + 1px)', marginInlineStart: '-1px' });
     expect(texts(box)).toEqual(['1,234,567', '123萬', '…']);
+    expect(render({ value: 1_913, align: 'start', label: '買量合計', unit: '張', hug: true }).props.style).toEqual({ width: 'calc(5ch + 1px)', marginInlineEnd: '-1px' });
     expect(render({ value: 5, align: 'end', label: '買量', unit: '張' }).props.style).toBeUndefined();
 });
 

@@ -64,7 +64,7 @@ import { clampLotQuantity, CREDIT_TEXT, creditLabel, isOddLot, ODD_LOT_MAX_SHARE
 import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { contractMarket, hasMarketLevel, isWarrantContract } from '../lib/contract-market';
-import { marketRowTitle } from '../lib/market-order-text';
+import { MARKET_ROW_NO_DATA, marketRowTitle } from '../lib/market-order-text';
 import { WARRANT_FLASH_TEXT, warrantExitBySharesProblem, warrantMarketOrderBlock, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import { flashAccountLabels, flashSymbolLabel } from '../lib/flash-display';
 import { flashQtyMemoryText, flashQtySlot, rememberedFlashQty, sanitizeFlashQtySetting, validFlashQty, withRememberedFlashQty, type FlashQtySetting } from '../lib/flash-qty-memory';
@@ -334,7 +334,7 @@ const FlashRow = memo(function FlashRow({
                         style={{ width: `${bidPct}%` }}
                     />
                 )}
-                <FitVol value={bid} align='end' label='買量' unit={unit} />
+                <FitVol value={bid} align='end' label='買量' unit={unit} compact={compact} />
                 {!columns && buyMarks.length > 0 && <MarkChips side='buy' price={price} marks={buyMarks} dragging={dragSide === 'buy'} onMarkDown={onMarkDown} onMarkClick={onMarkClick} />}
             </div>
             <div
@@ -371,7 +371,7 @@ const FlashRow = memo(function FlashRow({
                         style={{ width: `${askPct}%` }}
                     />
                 )}
-                <FitVol value={ask} align='start' label='賣量' unit={unit} />
+                <FitVol value={ask} align='start' label='賣量' unit={unit} compact={compact} />
                 {!columns && sellMarks.length > 0 && <MarkChips side='sell' price={price} marks={sellMarks} dragging={dragSide === 'sell'} onMarkDown={onMarkDown} onMarkClick={onMarkClick} />}
             </div>
             <div className={styles.chipCell}>
@@ -398,21 +398,23 @@ const FlashRow = memo(function FlashRow({
     );
 });
 
-/** 「市價」列——交易所五檔裡價格 0 的市價委託（市價單比限價單先成交）。
+/** 「市價」列：交易所五檔裡價格 0 的市價委託（依交易所撮合規則，優先於同價位的限價委託）。
  * 買方在漲停價上面、賣方在跌停價下面；漲停／跌停價在梯子上就固定佔這一列（有沒有市價單都在），
  * 市價單出現或消失時其他價位不會移動（免得點錯價）。量只顯示、不能點：不下單、不掛觸價；
- * 自己掛著的市價單照其他價位一樣顯示，點了刪單 */
-const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, onCancelAt }: {
+ * 自己掛著的市價單照其他價位一樣顯示，點了刪單。
+ * noData：只有快照一檔（快照沒有市價委託量），照樣佔位免得串流一到價位就移動，但不寫張數 */
+const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, noData, onCancelAt }: {
     side: 'buy' | 'sell';
     vol: number;
     pct: number;
     mine: number;
     columns: boolean;
+    noData: boolean;
     onCancelAt: (action: Action, price: number) => void;
 }) {
     const buy = side === 'buy';
     const word = buy ? '買進' : '賣出';
-    const title = marketRowTitle(side, vol);
+    const title = noData ? MARKET_ROW_NO_DATA : marketRowTitle(side, vol);
     const volCell = (s: 'buy' | 'sell') => (
         <div className={styles.mktVol[s]} data-mkt={s} title={title}>
             {s === side && vol > 0 && <div className={s === 'buy' ? styles.volBarBid : styles.volBarAsk} style={{ width: `${pct}%` }} />}
@@ -434,7 +436,7 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, o
             {trig}
             {chip('buy')}
             {volCell('buy')}
-            <div className={`${styles.priceCell} ${styles.mktPrice}`} title={title}>市價</div>
+            <div className={`${styles.priceCell} ${styles.mktPrice[side]}`} title={title}>市價</div>
             {volCell('sell')}
             {chip('sell')}
             {trig}
@@ -837,7 +839,7 @@ function FlashOrderTw({
     const expiredNow = () => expiresRef.current !== null && expiresRef.current !== undefined && Date.now() >= expiresRef.current;
     const armedAccountKey = useRef(accountKey);
     // 啟用時的商品與單位：換商品或單位一變（含外部改變）立即失效，不等
-    // effect 解除 — 數量保留時也不會把上一檔的啟用帶到新商品。
+    // effect 解除，數量保留時也不會把上一檔的啟用帶到新商品。
     // 面板寬度換了點法（收起／展開觸價欄）也一樣：Alt＋點不能從觸價單變成限價單
     const armKey = `${contract.code}:${unitKey}:${creditKey}:${orderKey}:${linkKey}:${paused ? 'paused' : ''}:${triggerLayout}`;
     const armedKey = useRef(armKey);
@@ -947,7 +949,7 @@ function FlashOrderTw({
     // 載入前用 fallback 格算出的 rows 才會被換成正確級距
     const bandsVer = useTickBandsVersion();
     // 上市櫃整股股票才有「市價」列（零股不收市價單；期貨市價單不留在委託簿；權證、興櫃沒有市價檔）
-    const mktRows = hasMarketLevel(contract) && !odd;
+    const hasMktRows = hasMarketLevel(contract) && !odd;
     const rows = useMemo(() => {
         if (anchor === null) return [] as number[];
         // the anchor itself must stay inside the price limits
@@ -974,8 +976,8 @@ function FlashOrderTw({
         }
         // 市價列排在漲停價再上去一格、跌停價再下去一格：只在漲停／跌停價本身排得進來時才帶到
         // （跟市價量無關，市價單來去不會讓價位移動）
-        if (mktRows && limitUp > 0 && keyOf(ups.length > 0 ? ups[ups.length - 1]! : center) === keyOf(limitUp)) ups.push(MKT_UP);
-        if (mktRows && limitDown > 0 && keyOf(downs.length > 0 ? downs[downs.length - 1]! : center) === keyOf(limitDown)) downs.push(MKT_DOWN);
+        if (hasMktRows && limitUp > 0 && keyOf(ups.length > 0 ? ups[ups.length - 1]! : center) === keyOf(limitUp)) ups.push(MKT_UP);
+        if (hasMktRows && limitDown > 0 && keyOf(downs.length > 0 ? downs[downs.length - 1]! : center) === keyOf(limitDown)) downs.push(MKT_DOWN);
         let nUp = Math.min(half, ups.length);
         const nDown = Math.min(rowCount - 1 - nUp, downs.length);
         nUp = Math.min(rowCount - 1 - nDown, ups.length);
@@ -984,7 +986,7 @@ function FlashOrderTw({
             center,
             ...downs.slice(0, nDown),
         ];
-    }, [anchor, rowCount, contract, limitUp, limitDown, bandsVer, mktRows]);
+    }, [anchor, rowCount, contract, limitUp, limitDown, bandsVer, hasMktRows]);
 
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
@@ -1011,7 +1013,8 @@ function FlashOrderTw({
         maybeRecenter();
     }, [centerPrice, rows, maybeRecenter]);
 
-    // 五檔點價：對準點的價並停止跟隨。只在收到新的點價時套用；零股、暫停時不動
+    // 五檔點價：對準點的價並停止跟隨。只在收到新的點價時套用；暫停時不動。
+    // 零股也對準（價格級距同整股），單位維持零股：只移價，不替使用者換單位
     const focusCode = focusedPrice?.code;
     const focusPrice = focusedPrice?.price;
     const focusSeq = focusedPrice?.seq;
@@ -1020,7 +1023,7 @@ function FlashOrderTw({
         // 沿用的視窗會被拉到最前面：先鎖定，免得在五檔連點的第二下落在梯子上直接下單
         armedRef.current = false;
         setArmed(false);
-        if (oddRef.current || pausedRef.current) return;
+        if (pausedRef.current) return;
         setFollow(false);
         setAnchor(roundToTick(contractRef.current, focusPrice));
     }, [focusCode, focusPrice, focusSeq, contract.code]);
@@ -2206,6 +2209,7 @@ function FlashOrderTw({
                                 pct={v > 0 ? (v / maxVol) * 90 : 0}
                                 mine={myOrders.get(keyOf(0))?.[side] ?? 0}
                                 columns={trigColumns}
+                                noData={display?.source !== 'stream'}
                                 onCancelAt={onCancelAt}
                             />
                         );

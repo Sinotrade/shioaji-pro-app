@@ -616,15 +616,16 @@ export const cellText = style({
     zIndex: 1,
 });
 
-// 漲停價上面／跌停價下面的「市價」列——量只顯示、不能點（沒有游標手指與底色變化）
+// 漲停價上面／跌停價下面的「市價」列：量只顯示、不能點（沒有游標手指與底色變化）
 export const mktVol = styleVariants({
     buy: [cellBase, { justifyContent: 'flex-end', paddingRight: '8px', color: vars.color.up, cursor: 'default' }],
     sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: '8px', color: vars.color.down, cursor: 'default' }],
 });
-export const mktPrice = style({
-    color: vars.color.mutedForeground,
-    fontSize: '0.66rem',
-    cursor: 'default',
+// 「市價」兩字用同側顏色（買紅賣綠，同五檔的市價列），不用灰字
+const mktPriceBase = style({ fontSize: '0.66rem', cursor: 'default' });
+export const mktPrice = styleVariants({
+    buy: [mktPriceBase, { color: vars.color.up }],
+    sell: [mktPriceBase, { color: vars.color.down }],
 });
 // 市價列不在畫面上時，提示列寫「市價買／市價賣 N」
 // 和鎖漲停標示擠在同一行時讓的是量：數字照量欄的寫法縮（萬、…），不切位數

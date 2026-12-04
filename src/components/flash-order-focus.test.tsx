@@ -1,6 +1,6 @@
 import '../test/mock-order-reconciliation';
 // 五檔點價開的閃電視窗：價格梯對準點的價、停止跟隨；同價再點（新的 seq）也重新對準；
-// 別檔的價、零股不動；只移動價格梯，不送單也不通知
+// 零股也對準（單位不換）；別檔的價不動；只移動價格梯，不送單也不通知
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ const accounts: Account[] = [
     { account_type: 'F', broker_id: 'BR', account_id: 'F1', signed: true, person_id: '', username: '' },
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 100 },
     book: { source: 'stream', time: 't', bids: [{ price: 100, vol: 5 }], asks: [{ price: 101, vol: 3 }] } }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));
@@ -75,13 +75,19 @@ it('同一檔的點價：價格梯對準該價、停止跟隨；不送單也不�
     expect(m.notify).not.toHaveBeenCalled();
 });
 
-it('別檔的點價、零股不動價格梯', async () => {
+it('別檔的點價不動價格梯', async () => {
     const other = await mount({ focusedPrice: { code: '2330', price: 130, seq: 1 } });
     expect(prices(other)).not.toContain('130.00');
     expect(following(other)).toBe(true);
-    const odd = await mount({ lot: 'IntradayOdd', onLotChange: () => undefined, focusedPrice: { code: '2316', price: 130, seq: 1 } });
-    expect(prices(odd)).not.toContain('130.00');
-    expect(following(odd)).toBe(true);
+});
+
+it('零股的視窗也對準點的價（價格級距同整股），單位維持零股；不送單', async () => {
+    const onLotChange = vi.fn();
+    const odd = await mount({ lot: 'IntradayOdd', onLotChange, focusedPrice: { code: '2316', price: 130, seq: 1 } });
+    expect(prices(odd)[10]).toBe('130.00');
+    expect(following(odd)).toBe(false);
+    expect(onLotChange).not.toHaveBeenCalled();
+    expect(m.place).not.toHaveBeenCalled();
 });
 
 it('同價再點（新的 seq）重新對準；新的價移過去', async () => {

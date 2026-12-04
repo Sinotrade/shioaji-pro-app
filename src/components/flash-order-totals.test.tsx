@@ -14,7 +14,7 @@ const accounts: Account[] = [
     { account_type: 'F', broker_id: 'BR', account_id: 'F1', signed: true, person_id: '', username: '' },
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn() }));
@@ -102,9 +102,9 @@ it('narrow fallback structure: (filled) and the cover label have a class CSS hid
     await render({ contract: stock, trades: stockTrades, positions: [] });
     expect(one('flash-tot-buy').findAll(x => x.props.className === styles.totMineFill).map(text)).toEqual(['(20)']);
     expect(one('flash-tot-cover').findAll(x => x.props.className === styles.totCoverLabel).map(text)).toEqual(['待補']);
-    // 五檔量合計：FitVol 依欄寬只留放得下的寫法（完整 → 萬 → …），縮寫時 tooltip 寫完整數字與單位
+    // 五檔量合計：FitVol 依欄寬只留放得下的寫法（完整 → 萬 → …），縮寫時 tooltip 寫完整數字與單位；整股不是 compact（零股才照原本寫萬）
     for (const [id, label, align] of [['flash-tot-bidvol', '五檔買量合計', 'end'], ['flash-tot-askvol', '五檔賣量合計', 'start']] as const) {
-        expect(one(id).findAllByType(FitVol).map(f => f.props)).toEqual([{ value: 0, align, label, unit: '張', tip: `${label} 0` }]);
+        expect(one(id).findAllByType(FitVol).map(f => f.props)).toEqual([{ value: 0, align, label, unit: '張', tip: `${label} 0`, compact: false }]);
     }
 });
 

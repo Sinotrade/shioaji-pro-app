@@ -16,6 +16,7 @@ const accounts: Account[] = [
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
 vi.mock('../hooks/use-stream', () => ({
+    useStreamStatus: () => 'live',
     useTradingLive: () => true,
     useQuote: (code: string | null, o?: { oddLot?: boolean }) => (o?.oddLot ? { tick: { close: '1080', volume: 1 } } : code === '2330' ? { tick: { close: '1085', volume: 1 } } : undefined),
 }));

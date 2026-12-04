@@ -1,4 +1,4 @@
-// 鎖漲停 hook：連線狀態取自 useTradingLive（同閃電下單的啟用條件），漲跌停是不是今天的由成交（沒有成交看快照）推出的參考價判斷
+// 鎖漲停 hook：連線狀態只看這個視窗的報價串流（不看彈出視窗的帳務鏡像），漲跌停是不是今天的由成交（沒有成交看快照）推出的參考價判斷
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -7,8 +7,8 @@ import type { DisplayBook } from '../lib/display-book';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot, SseTick } from '../lib/types/market';
 
-const m = vi.hoisted(() => ({ status: 'live' }));
-vi.mock('./use-stream', () => ({ useTradingLive: () => m.status === 'live' }));
+const m = vi.hoisted(() => ({ status: 'live', tradingLive: true }));
+vi.mock('./use-stream', () => ({ useStreamStatus: () => m.status, useTradingLive: () => m.tradingLive }));
 import { useBookLock } from './use-book-lock';
 
 // 7765 2026-12-03 鎖漲停 369（參考 335.5、跌停 302 是依漲停推算的測試值）
@@ -29,7 +29,7 @@ const run = (p: Parameters<typeof Probe>[0]) => {
     return result;
 };
 
-beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); m.status = 'live'; result = undefined; });
+beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); m.status = 'live'; m.tradingLive = true; result = undefined; });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
 
 it('串流 live、今天的成交 → 鎖漲停', () => {
@@ -39,6 +39,11 @@ it('串流 live、今天的成交 → 鎖漲停', () => {
 it('串流不是 live → null', () => {
     m.status = 'stale';
     expect(run({ contract: stk, quote: today })).toBeNull();
+});
+
+it('彈出視窗的帳務過期（不能下單）但報價串流 live：照樣標示，和主視窗的五檔一致', () => {
+    m.tradingLive = false;
+    expect(run({ contract: stk, quote: today })).toEqual({ side: 'up', trial: false });
 });
 
 it('成交是前一天的（推出的參考價和合約差超過半檔）→ null', () => {

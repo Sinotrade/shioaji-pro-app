@@ -9,9 +9,11 @@ import * as styles from './fit-vol.css';
 // 不支援容器查詢（Safari 15 以前）時只剩完整數字、放不下從右邊省略：完整數字也要有提示
 const NO_CONTAINER_QUERY = typeof CSS !== 'undefined' && !CSS.supports('container-type', 'inline-size');
 
-export function FitVol({ value, align, label, unit, tip: tipText, hug = false, className }: {
+export function FitVol({ value, align, label, unit, tip: tipText, hug = false, compact = false, className }: {
     /** undefined＝空格子（盒子照樣佔位） */
     value: number | undefined;
+    /** 零股的股數：一萬以上照原本一律寫萬（見 lib/vol-fit.ts） */
+    compact?: boolean;
     /** 數字靠哪一邊（靠右的買量格放不下時，原本被切掉的就是最高位） */
     align: 'start' | 'end';
     /** 縮寫時 tooltip 的名稱與單位：「買量 102,529 張」 */
@@ -28,11 +30,12 @@ export function FitVol({ value, align, label, unit, tip: tipText, hug = false, c
     if (value === undefined) return <span className={cls} />;
     const full = fmtInt(value);
     const tip = tipText ?? `${label} ${full} ${unit}`;
-    const cands = volFit(value);
+    const cands = volFit(value, compact);
     const last = cands.length - 1;
     return (
-        // 多 1px：版面取整後盒子不會比完整數字窄一點點，害完整數字被換掉
-        <span className={cls} style={hug ? { width: `calc(${cands[0]!.ch}ch + 1px)` } : undefined}>
+        // 多 1px：版面取整後盒子不會比完整數字窄一點點，害完整數字被換掉。
+        // 那 1px 用負邊界抵掉（靠右的抵在前面、靠左的抵在後面）：旁邊的字（Σ賣）與價差位置和原本一樣
+        <span className={cls} style={hug ? { width: `calc(${cands[0]!.ch}ch + 1px)`, [align === 'end' ? 'marginInlineStart' : 'marginInlineEnd']: '-1px' } : undefined}>
             {cands.map((c, i) => (
                 <span
                     key={c.text}

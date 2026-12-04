@@ -50,4 +50,13 @@ describe('volFit', () => {
         // 10,000,000,000,000 是 18ch：從萬開始
         expect(texts(1e13)).toEqual(['1000000000萬', '…']);
     });
+
+    it('零股（compact）照原本的寫法：一萬以上一律寫萬（同 fmtCompactInt，保留 .0），不放完整數字', () => {
+        const odd = (v: number) => volFit(v, true).map(c => c.text);
+        expect(odd(9_999)).toEqual(['9,999', '…']);
+        expect(odd(12_345)).toEqual(['1.2萬', '1萬', '…']);
+        expect(odd(100_000)).toEqual(['10.0萬', '10萬', '…']);
+        expect(odd(1_234_567)).toEqual(['123萬', '…']);
+        expect(volFit(12_345, true).map(c => c.ch)).toEqual([5, 3, 1]);
+    });
 });

@@ -5,7 +5,7 @@ import '../test/mock-order-reconciliation';
 import { createElement, type ReactElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LOCK_TITLE, TRIAL_LOCK_NOTE } from '../lib/market-order-text';
+import { LOCK_TITLE, MARKET_ROW_NO_DATA, TRIAL_LOCK_NOTE } from '../lib/market-order-text';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot, SseBidAsk } from '../lib/types/market';
 import type { Account } from '../lib/types/portfolio';
@@ -18,6 +18,7 @@ const accounts: Account[] = [
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
 // 整股、零股行情各一份（同一個物件，render 之間參照不變）
 vi.mock('../hooks/use-stream', () => ({
+    useStreamStatus: () => 'live',
     useQuote: (code: string | null, o?: { oddLot?: boolean }) => (code ? (o?.oddLot ? m.odd : m.lot) : undefined),
     useTradingLive: () => true,
 }));
@@ -29,8 +30,10 @@ vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: vi.fn(), plac
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0, bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 import { DepthLadder } from './depth-ladder';
+import * as depthStyles from './depth-ladder.css';
 import { FitVol } from './fit-vol';
 import { FlashOrder } from './flash-order';
+import * as flashStyles from './flash-order.css';
 
 const book = (code: string, bid_price: string[], bid_volume: number[]): SseBidAsk =>
     ({ code, date: '2026-12-03', time: '11:30:35', bid_price, bid_volume, ask_price: [], ask_volume: [] });
@@ -62,8 +65,12 @@ async function mount(el: ReactElement) {
     return r;
 }
 const flash = (extra: Record<string, unknown>) => createElement(FlashOrder, { trades: [], positions: [], ...extra } as never);
-/** 量的寫法都在 DOM 裡（容器查詢只在瀏覽器生效）：FitVol 取第一個（完整）寫法 */
-const shown = (n: ReactTestInstance): string => n.children.map(x => (typeof x === 'string' ? x.replace(' ', ' ') : x.type === FitVol ? shown(x.children[0] as ReactTestInstance).replace(/…$/, '') : shown(x))).join('');
+/** 量的寫法都在 DOM 裡（容器查詢只在瀏覽器生效）：FitVol 取第一個寫法（寬面板顯示的那個） */
+const firstFit = (fit: ReactTestInstance): string => {
+    const box = fit.children[0] as ReactTestInstance;
+    return box.children.length > 0 ? shown(box.children[0] as ReactTestInstance) : '';
+};
+const shown = (n: ReactTestInstance): string => n.children.map(x => (typeof x === 'string' ? x.replace(' ', ' ') : x.type === FitVol ? firstFit(x) : shown(x))).join('');
 const json = (r: ReactTestRenderer) => JSON.stringify(r.toJSON());
 /** 五檔買量合計那一格（台股 Σ買、美股 買；title 是提示，children 是畫面上的字） */
 const bidTotal = (r: ReactTestRenderer, label = 'Σ買') => r.root.findAll(n => n.type === 'span' && n.children[0] === label)[0]!.parent!;
@@ -85,7 +92,8 @@ describe('五檔', () => {
         const r = await mount(createElement(DepthLadder, { code: contract.code, contract, snapshot: snap(contract.code, 134.5) }));
         expect(json(r)).not.toContain('市價');
         expect(shown(bidTotal(r))).toBe('Σ買 1,386');
-        expect(bidTotal(r).props.title).toBe('買量合計 1,386 張');
+        // 提示的單位跟著商品：期貨是口
+        expect(bidTotal(r).props.title).toBe(`買量合計 1,386 ${contract.security_type === 'FUT' ? '口' : '張'}`);
     });
 
     it('美股：價格 0 的檔位不顯示市價，最佳一檔是有價格的那檔', async () => {
@@ -130,6 +138,15 @@ describe('閃電下單', () => {
         expect(byId(r, 'flash-mkt-buy')).toHaveLength(0);
         expect(byId(r, 'flash-mkt-note-buy')).toHaveLength(0);
         expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 1,200 股');
+    });
+
+    it('盤中零股一萬股以上：量照原本一律寫萬（不適用的商品維持現況），提示寫完整股數', async () => {
+        m.lot = { bidask: limitUpBook('2316') };
+        m.odd = { bidask: book('2316', ['134.5', '134'], [12_000, 34_567]) };
+        const r = await mount(flash({ contract: c({}), snapshot: snap('2316', 134.5), lot: 'IntradayOdd', onLotChange: () => {} }));
+        expect(shown(byId(r, 'flash-tot-bidvol')[0]!)).toBe('4.7萬');
+        expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 46,567 股');
+        expect(json(r)).toContain('"1.2萬"');
     });
 
     it('2316：漲停價上面是市價列 1,172，買量合計 2,558', async () => {
@@ -185,5 +202,84 @@ ${TRIAL_LOCK_NOTE}`);
 
     it.each(EXCLUDED)('%s：沒有市價量，不標示', async (_name, contract) => {
         for (const lock of await both(limitUpBook(contract.code), contract, 134.5)) expect(lock).toHaveLength(0);
+    });
+});
+
+describe('試撮旗標隨報價切換（AC3：處置股分盤、瞬間價格穩定措施）', () => {
+    // 測試資料照證交所 MIS 的揭示格式（試撮時 ts=1，帶試撮價量）。Shioaji 串流在這兩種時段是否帶 simtrade 待盤中核對；
+    // 這裡驗的是：報價帶旗標就標試撮，下一筆不帶旗標就照 AC2 重判，不看時鐘
+    const panels = async (first: SseBidAsk) => {
+        m.lot = { bidask: first };
+        const els = [
+            () => createElement(DepthLadder, { code: '7765', contract: stk7765, snapshot: snap('7765', 369) }),
+            () => flash({ contract: stk7765, snapshot: snap('7765', 369) }),
+        ];
+        const rs = [await mount(els[0]!()), await mount(els[1]!())];
+        return {
+            labels: () => rs.map(r => byId(r, 'book-lock').map(shown).join('')),
+            next: async (bidask: SseBidAsk) => {
+                m.lot = { bidask };
+                for (const [i, r] of rs.entries()) await act(async () => r.update(els[i]!()));
+            },
+        };
+    };
+
+    it('處置股分盤集合競價：兩次撮合之間的揭示標「試撮鎖漲停」，撮合後的揭示「試撮」消失，下一段試撮再出現', async () => {
+        const p = await panels({ ...book7765, time: '10:04:30', simtrade: true });
+        expect(p.labels()).toEqual(['試撮鎖漲停', '試撮鎖漲停']);
+        await p.next({ ...book7765, time: '10:05:00' });
+        expect(p.labels()).toEqual(['鎖漲停', '鎖漲停']);
+        await p.next({ ...book7765, time: '10:05:30', simtrade: true });
+        expect(p.labels()).toEqual(['試撮鎖漲停', '試撮鎖漲停']);
+    });
+
+    it('瞬間價格穩定措施：延緩撮合期間標「試撮鎖漲停」，恢復逐筆撮合後賣方出現掛單，兩個面板的標示一起消失', async () => {
+        const p = await panels({ ...book7765, time: '11:30:35', simtrade: true });
+        expect(p.labels()).toEqual(['試撮鎖漲停', '試撮鎖漲停']);
+        await p.next({ ...book7765, time: '11:32:35', ask_price: ['369'], ask_volume: [12] });
+        expect(p.labels()).toEqual(['', '']);
+    });
+});
+
+describe('「市價」字樣用同側顏色（AC8）', () => {
+    it('五檔：市價列的「市價」和同一側的價格同一個樣式（買方紅）', async () => {
+        m.lot = { bidask: book7765 };
+        const r = await mount(createElement(DepthLadder, { code: '7765', contract: stk7765, snapshot: snap('7765', 369) }));
+        const cls = (text: string) => r.root.findAll(n => n.type === 'span' && n.children[0] === text)[0]!.props.className;
+        expect(cls('市價')).toBe(depthStyles.priceBid);
+        expect(cls('369.00')).toBe(depthStyles.priceBid);
+    });
+
+    it('閃電下單：漲停價上面的「市價」用買方色、跌停價下面的用賣方色，不是灰字', async () => {
+        const word = (r: ReactTestRenderer, id: string) => byId(r, id)[0]!.findAll(n => n.type === 'div' && n.children[0] === '市價')[0]!.props.className as string;
+        m.lot = { bidask: book7765 };
+        const up = await mount(flash({ contract: stk7765, snapshot: snap('7765', 369) }));
+        expect(word(up, 'flash-mkt-buy')).toContain(flashStyles.mktPrice.buy);
+        expect(word(up, 'flash-mkt-buy')).not.toContain(flashStyles.mktPrice.sell);
+        // 鎖跌停 302 的五檔：買方沒有掛單，市價賣 800 張
+        m.lot = { bidask: { ...book('7765', [], []), ask_price: ['0', '302', '302.5'], ask_volume: [800, 50, 3] } };
+        const down = await mount(flash({ contract: stk7765, snapshot: snap('7765', 302) }));
+        expect(word(down, 'flash-mkt-sell')).toContain(flashStyles.mktPrice.sell);
+        expect(word(down, 'flash-mkt-sell')).not.toContain(flashStyles.mktPrice.buy);
+    });
+});
+
+describe('只有快照一檔（AC9）', () => {
+    // 收盤後只拿到快照：7765 停在漲停 369 的快照（沒有市價委託量）
+    const lockedSnap = { ...snap('7765', 369), buy_price: 369, buy_volume: 368 } as Snapshot;
+
+    it('五檔沒有市價列；閃電下單的市價列只佔位置（串流一到價位不移動）、不寫張數，提示寫沒有市價委託資料；兩個面板都不標鎖漲停', async () => {
+        const depth = await mount(createElement(DepthLadder, { code: '7765', contract: stk7765, snapshot: lockedSnap }));
+        expect(json(depth)).toContain('快照一檔');
+        expect(json(depth)).not.toContain('"市價"');
+        expect(byId(depth, 'book-lock')).toHaveLength(0);
+
+        const ladder = await mount(flash({ contract: stk7765, snapshot: lockedSnap }));
+        const row = byId(ladder, 'flash-mkt-buy');
+        expect(row).toHaveLength(1);
+        expect(shown(row[0]!)).toBe('市價');
+        expect(row[0]!.findAll(n => n.props.title === MARKET_ROW_NO_DATA).length).toBeGreaterThan(0);
+        expect(json(ladder)).not.toContain('市價買進委託 0 張');
+        expect(byId(ladder, 'book-lock')).toHaveLength(0);
     });
 });

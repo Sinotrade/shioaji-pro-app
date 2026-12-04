@@ -114,13 +114,13 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, bidMarket
         <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.cols5} ${mine ? styles.totGridTall : ''}`} data-testid='flash-totals'>
             {columns && <span className={styles.totEmpty} />}
             {mine ? <Mine side='buy' s={mine.buy} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
-            {/* 量欄放不下時改寫成萬或「…」（不切最高位）；提示寫完整數字與其中的市價委託量 */}
+            {/* 量欄放不下時改寫成萬或「…」（不切最高位）；提示寫完整數字與其中的市價委託量。零股照原本一萬以上寫萬 */}
             <span className={styles.totVol.bid} title={bidTitle} data-testid='flash-tot-bidvol'>
-                <FitVol value={sumBid} align='end' label='五檔買量合計' unit={unit} tip={bidTitle} />
+                <FitVol value={sumBid} align='end' label='五檔買量合計' unit={unit} tip={bidTitle} compact={odd} />
             </span>
             {mine && cover ? <Cover t={mine} unit={unit} priv={priv} /> : <span className={styles.totCover.none} />}
             <span className={styles.totVol.ask} title={askTitle} data-testid='flash-tot-askvol'>
-                <FitVol value={sumAsk} align='start' label='五檔賣量合計' unit={unit} tip={askTitle} />
+                <FitVol value={sumAsk} align='start' label='五檔賣量合計' unit={unit} tip={askTitle} compact={odd} />
             </span>
             {mine ? <Mine side='sell' s={mine.sell} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
             {columns && <span className={styles.totEmpty} />}

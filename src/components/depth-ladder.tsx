@@ -83,8 +83,8 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
     const bookLabel = book?.source === 'snapshot' ? '快照一檔' : isUs ? '最佳一檔' : '五檔';
     // 量欄放不下時改寫成萬或「…」（不切最高位），tooltip 寫完整數字與單位
     const unit = isUs ? '股' : contractMarket(contract?.security_type) === 'F' ? '口' : '張';
-    const bidTotalTitle = isUs ? undefined : depthTotalTitle('buy', totalBid, book?.bidMarket ?? 0);
-    const askTotalTitle = isUs ? undefined : depthTotalTitle('sell', totalAsk, book?.askMarket ?? 0);
+    const bidTotalTitle = isUs ? undefined : depthTotalTitle('buy', totalBid, book?.bidMarket ?? 0, unit);
+    const askTotalTitle = isUs ? undefined : depthTotalTitle('sell', totalAsk, book?.askMarket ?? 0, unit);
 
     return (
         <div className={styles.grid} data-levels={levels.length}>
@@ -141,7 +141,7 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
                         </div>
                     );
                 })}
-            {/* 三欄（1fr auto 1fr）：兩邊的合計各有固定寬度，放不下時數字縮寫，「Σ買 」不縮 */}
+            {/* Σ買｜價差｜Σ賣 兩端對齊（同 main）：合計貼著數字寬（hug），放不下時數字縮寫，「Σ買 」不縮 */}
             <div className={styles.totals}>
                 {/* 台股 Σ 的提示註明含多少市價委託（畫面只顯示數字） */}
                 <span className={`${styles.totSide.bid} ${panel.dirText.up}`} title={bidTotalTitle}>
