@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
     clearBroadcastTrace,
     debugDecision,
+    debugNoticeEvent,
     debugSpeakFailed,
     debugSpeakingDone,
     isBroadcastTraceEnabled,
@@ -52,6 +53,19 @@ describe('trace 開關', () => {
 });
 
 describe('語音播報 trace', () => {
+    it('匯出檔頭寫出匯出當下的真實設定（語速／冷卻／語音）', async () => {
+        // 教訓：trace 沒記語速時，只能拿 DEFAULT_SETTINGS.rate=4 推測，
+        // 而使用者實際是 11（2.1 倍）→ 結論直接錯。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ rate: 11, cooldownSec: 4, voiceUri: '' });
+        try {
+            const text = formatBroadcastTrace();
+            expect(text).toContain('設定：語速 11（2.1 倍）· 冷卻 4 秒 · 語音 自動');
+        } finally {
+            settings.setBroadcastSettings({ rate: 4, cooldownSec: 4, voiceUri: '' });
+        }
+    });
+
     it('沒有任何記錄時也給得出可讀文字，不是空字串', () => {
         const text = formatBroadcastTrace([], Date.UTC(2026, 10, 26, 10, 30, 0));
         expect(text).toContain('[shioaji-pro] 語音播報 trace');
@@ -116,6 +130,20 @@ describe('語音播報 trace', () => {
         expect(text).toMatch(
             /\d{2}:\d{2}:\d{2}\.\d{3}\s+subscribe\s+2330 訂閱 tick/,
         );
+    });
+
+    it('通知事件把標題與內容一起記進 trace（錯誤類只念標題，原因是查這裡）', () => {
+        // 實測 2026-12-05 00:38:38：錯誤通知只念「平倉未送出」，
+        // 7 秒的詳細說明不會出現在任何 speak 行 → 沒有這筆就查不到原因。
+        debugNoticeEvent(
+            'err',
+            '平倉未送出｜背景執行的狀態尚未取得。為避免重複出場，這筆沒有送出；請到條件單面板處理後再平倉',
+        );
+        const trace = getBroadcastTrace();
+        expect(trace).toHaveLength(1);
+        expect(trace.at(0)?.kind).toBe('notice');
+        expect(trace.at(0)?.text).toContain('（err）');
+        expect(trace.at(0)?.text).toContain('背景執行的狀態尚未取得');
     });
 
     it('同商品同種類但內容不同的判定不得被折疊（實測 trace 抓到的 bug）', () => {

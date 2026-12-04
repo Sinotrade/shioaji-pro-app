@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { BroadcastQueue } from './broadcast-queue';
+import {
+    clearBroadcastTrace,
+    getBroadcastTrace,
+    setBroadcastTraceEnabled,
+} from './broadcast-debug';
 import type { TtsEngine } from '../tts';
 
 function makeEngine() {
@@ -164,6 +169,46 @@ it('keeps the dedup memory across an interrupt', async () => {
     queue.enqueue('台積電 1900.0', { symbolCode: '2330' });
     await flush();
     expect(spoken).toEqual(['台積電 1900.0', '急件']);
+});
+
+it('插播會在 trace 留下「清掉幾句、打斷哪一句」的證據（實測靠這行驗打斷）', async () => {
+    setBroadcastTraceEnabled(true);
+    clearBroadcastTrace();
+    try {
+        const { engine, spoken } = makeEngine();
+        const queue = new BroadcastQueue(engine);
+        queue.enqueue('小型台積電期貨 近月 2227', { symbolCode: 'QFFR1' });
+        queue.enqueue('聯電期貨 近月 91.3', { symbolCode: 'CCFR1' });
+        queue.enqueue('委託 賣出 MXFL6 1 口 40499', { interrupt: true });
+        await flush();
+
+        const line = getBroadcastTrace().find((e) => e.kind === 'interrupt');
+        expect(line?.text).toContain('清掉排隊 1 句');
+        expect(line?.text).toContain('打斷正在念的「小型台積電期貨 近月 2227」');
+        expect(line?.text).toContain('«委託 賣出 MXFL6 1 口 40499»');
+        // 記錄不影響行為：急件照樣念，被清掉的排隊句不念
+        expect(spoken).toEqual(['小型台積電期貨 近月 2227', '委託 賣出 MXFL6 1 口 40499']);
+    } finally {
+        setBroadcastTraceEnabled(false);
+        clearBroadcastTrace();
+    }
+});
+
+it('沒有句子在念時插播，trace 也寫得出原因（不是靜靜地什麼都沒有）', () => {
+    setBroadcastTraceEnabled(true);
+    clearBroadcastTrace();
+    try {
+        const { engine } = makeEngine();
+        const queue = new BroadcastQueue(engine);
+        queue.enqueue('急件', { interrupt: true });
+
+        const line = getBroadcastTrace().find((e) => e.kind === 'interrupt');
+        expect(line?.text).toContain('沒有排隊中的句子');
+        expect(line?.text).toContain('目前沒有句子在念');
+    } finally {
+        setBroadcastTraceEnabled(false);
+        clearBroadcastTrace();
+    }
 });
 
 it('ignores an empty announcement', () => {

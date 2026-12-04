@@ -11,6 +11,7 @@
 import type { TtsEngine } from '../tts';
 import {
     debugDuplicateSuppressed,
+    debugInterrupted,
     debugDroppedStale,
     debugSpeakFailed,
     debugQueuePending,
@@ -42,6 +43,12 @@ export class BroadcastQueue {
     private readonly queue: QueuedMessage[] = [];
     private readonly lastTextBySymbol = new Map<string, string>();
     private running = false;
+    /**
+     * 目前正在念的那一句（送進 engine.speak 之後、唸完之前）。
+     * 只用來讓插播能寫出「打斷了哪一句」—— 診斷快照的 speakingText 是節流後的
+     * （250ms），拿它當依據會漏掉剛開始念的句子。
+     */
+    private currentText: string | null = null;
 
     constructor(
         private readonly engine: TtsEngine,
@@ -71,6 +78,9 @@ export class BroadcastQueue {
 
         if (options.interrupt) {
             // 急件：清空佇列 + 打斷正在念的話
+            // 先取快照再清 —— 記錄要在清掉之後就寫不出來了
+            const pendingDropped = this.queue.length;
+            const cutText = this.currentText ?? undefined;
             this.discardPending();
             this.engine.cancelAll();
             this.queue.push({
@@ -78,6 +88,11 @@ export class BroadcastQueue {
                 symbolCode,
                 interrupt: true,
                 requestedAt: this.now(),
+            });
+            debugInterrupted({
+                pendingDropped,
+                speakingText: cutText,
+                text,
             });
             void this.pump();
             return;
@@ -148,6 +163,7 @@ export class BroadcastQueue {
                     continue;
                 }
                 const startedAt = this.now();
+                this.currentText = message.text;
                 try {
                     debugSpoke(message.text, message.symbolCode);
                     // ★ 在 await 之前回報：這一句確定要念了（冷卻／去重擋下的句子
@@ -175,6 +191,9 @@ export class BroadcastQueue {
                         this.now() - startedAt,
                     );
                     debugSpeakingDone(this.now() - startedAt);
+                } finally {
+                    // 唸完／失敗／被打斷都會走到這裡：這句不再是「正在念的」
+                    this.currentText = null;
                 }
             }
         } finally {

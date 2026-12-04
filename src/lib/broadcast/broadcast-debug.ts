@@ -16,6 +16,8 @@
 //   - `dumpBroadcastDebug()` 可把完整快照丟到 console
 
 import { useSyncExternalStore } from 'react';
+import { getBroadcastSettings } from './broadcast-settings';
+import { rateToSpeed } from '../tts/web-speech-engine';
 import { isTauri } from '../runtime';
 
 /**
@@ -362,6 +364,15 @@ export function formatBroadcastTrace(
         `佇列：待播 ${s.queue.pending}${
             s.queue.speakingText ? ` · 正在念「${s.queue.speakingText}」` : ''
         }`,
+    );
+    // 匯出當下讀真實設定（不是 DEFAULT_SETTINGS）：
+    // 沒有這一行，「為什麼念這麼久／為什麼這麼久才念」只能猜。
+    // 實測教訓（2026-12-05）：trace 沒有語速，只能拿預設值推測，結果推錯。
+    const cfg = getBroadcastSettings();
+    lines.push(
+        `設定：語速 ${cfg.rate}（${rateToSpeed(cfg.rate).toFixed(1)} 倍）· 冷卻 ${
+            cfg.cooldownSec
+        } 秒 · 語音 ${cfg.voiceUri || '自動'}`,
     );
     lines.push(
         `計數：tick ${s.counters.ticks} · 判定 ${s.counters.decisions} · 已播 ${s.counters.spoke} · 一般報價 ${s.counters.generalQuotes} · 冷卻擋 ${s.counters.blockedCooldown} · 去重擋 ${s.counters.duplicateSuppressed} · 過時丟棄 ${s.counters.droppedStale} · 成交 ${s.counters.dealEvents} · 通知 ${s.counters.noticeEvents} · 測試 ${s.counters.testAnnouncements}`,
