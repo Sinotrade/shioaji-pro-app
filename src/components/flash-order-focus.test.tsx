@@ -96,3 +96,13 @@ it('同價再點（新的 seq）重新對準；新的價移過去', async () => 
     expect(prices(r)[10]).toBe('70.00');
     expect(m.place).not.toHaveBeenCalled();
 });
+
+it('收到點價先鎖定：沿用的視窗會被拉到最前面，避免在五檔連點的第二下落在梯子上直接下單', async () => {
+    const r = await mount();
+    const armBtn = () => r.root.findAllByType('button').find(b => b.props.className === styles.armBtn.on || b.props.className === styles.armBtn.off)!;
+    await act(async () => { armBtn().props.onClick(); });
+    expect(text(armBtn())).toContain('點價即下單');
+    await show(r, { focusedPrice: { code: '2316', price: 130, seq: 1 } });
+    expect(text(armBtn())).toBe('啟用閃電下單');
+    expect(m.place).not.toHaveBeenCalled();
+});

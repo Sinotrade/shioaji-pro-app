@@ -1015,7 +1015,11 @@ function FlashOrderTw({
     const focusPrice = focusedPrice?.price;
     const focusSeq = focusedPrice?.seq;
     useEffect(() => {
-        if (focusPrice === undefined || focusCode !== contract.code || oddRef.current || pausedRef.current) return;
+        if (focusPrice === undefined || focusCode !== contract.code) return;
+        // 沿用的視窗會被拉到最前面：先鎖定，免得在五檔連點的第二下落在梯子上直接下單
+        armedRef.current = false;
+        setArmed(false);
+        if (oddRef.current || pausedRef.current) return;
         setFollow(false);
         setAnchor(roundToTick(contractRef.current, focusPrice));
     }, [focusCode, focusPrice, focusSeq, contract.code]);
