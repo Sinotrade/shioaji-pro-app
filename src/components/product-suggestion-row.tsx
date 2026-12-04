@@ -1,6 +1,6 @@
 // src/components/product-suggestion-row.tsx：搜尋結果的 option 列（命令面板與自選共用）
 
-import type { MouseEvent, ReactNode, Ref } from 'react';
+import { useId, type MouseEvent, type ReactNode, type Ref } from 'react';
 import type { ProductSuggestion } from '../lib/product-search';
 import { PRODUCT_BADGES, productBadgeType, productDetailText } from '../lib/product-badge-presentation';
 import { ProductBadge } from './product-badge';
@@ -61,5 +61,19 @@ export function ProductSuggestionRow({ item, ...option }: SearchOptionProps & { 
                 {detail && <span className={styles.resultDetail}>{detail}</span>}
             </span>
         </SearchOption>
+    );
+}
+
+/** The previous query's rows, same size and place, while the next search runs: no pointer, keyboard or screen reader reaches them. */
+export function StaleSuggestionRows({ rows, rowClassName }: { rows: ProductSuggestion[]; rowClassName: string }) {
+    const listId = useId();
+    return (
+        <div inert aria-hidden className={styles.staleResults}>
+            {rows.map((item) => {
+                const identity = productIdentity(item);
+                return <ProductSuggestionRow key={identity} item={item} id={optionId(listId, identity)} active={false}
+                    className={rowClassName} onSelect={() => undefined} />;
+            })}
+        </div>
     );
 }
