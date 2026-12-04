@@ -7,15 +7,18 @@
 // 不接點價帶入，美股價格不可點。
 
 import { useMemo } from 'react';
+import { useBookLock } from '../hooks/use-book-lock';
 import { useDisplayBook } from '../hooks/use-display-book';
 import { contractLinkKey } from '../lib/contract-key';
 import { contractMarket } from '../lib/contract-market';
-import type { ContractBase } from '../lib/types/contract';
+import type { ContractBase, ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { depthTotalTitle, marketRowTitle } from '../lib/market-order-text';
 import { setPickedPrice } from '../lib/price-sync';
 import { fmtUsChange, fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { fmtPrice } from '../lib/utils/format';
+import { BookLockLabel } from './book-lock-label';
+import * as lockStyles from './book-lock-label.css';
 import { FitVol } from './fit-vol';
 import * as panel from './panel.css';
 import * as styles from './depth-ladder.css';
@@ -41,7 +44,9 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
         setPickedPrice(code, price);
         onPickPrice?.(price);
     };
-    const { book } = useDisplayBook(key, snapshot, contract);
+    const { book, quote, snapshot: baseline } = useDisplayBook(key, snapshot, contract);
+    // 鎖漲停／鎖跌停（同閃電下單的判定）；呼叫端傳的是完整合約才有漲跌停與參考價
+    const lock = useBookLock(book, contract && 'limit_up' in contract ? (contract as ContractInfo) : undefined, quote, baseline);
     const fmt = (v: number) => (isUs ? fmtUsPrice(v) : fmtPrice(v));
 
     const { bids, asks, maxVol, totalBid, totalAsk, spread, spreadRef } = useMemo(() => {
@@ -162,6 +167,12 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
                     style={{ width: `${bidShare}%` }}
                 />
             </div>
+            {/* 放在最底：標示出現或消失時，上面五列與點價位置不動 */}
+            {lock && (
+                <div className={lockStyles.depthRow}>
+                    <BookLockLabel lock={lock} />
+                </div>
+            )}
         </div>
     );
 }

@@ -45,6 +45,7 @@ import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { displayBook } from '../lib/display-book';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
+import { useBookLock } from '../hooks/use-book-lock';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
@@ -72,6 +73,7 @@ import { orderStatusWithNumber } from '../lib/order-status-label';
 import { flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
+import { BookLockLabel } from './book-lock-label';
 import { FitVol } from './fit-vol';
 // 美股分支延遲載入：台股面板（與其測試）不必載入美股下單模組
 const UsFlashOrder = lazy(() => import('./flash-order-us').then(m => ({ default: m.UsFlashOrder })));
@@ -788,6 +790,8 @@ function FlashOrderTw({
         [odd, contract.code, contract.target_code, oddQuote?.bidask],
     );
     const display = odd ? oddDisplay : lotDisplay;
+    // 鎖漲停／鎖跌停（同五檔的判定）；零股五檔沒有市價量，不會判成鎖住
+    const lock = useBookLock(display, contract, quote, initialSnapshot);
     // 零股約每 5 秒撮合一次 — 顯示最近一次撮合（零股成交）時間
     const oddMatchTime = odd ? fmtClock(oddQuote?.tick?.time) : '';
     const [armed, setArmed] = useState(false);
@@ -2268,13 +2272,18 @@ function FlashOrderTw({
             {/* 提示列一直佔固定一行高：提示出現／消失不改變梯子可用高度，否則 ResizeObserver
                 重算列數、頂端價格位移一檔，游標下的價位會換掉（可能點錯價下單或刪單） */}
             <div className={styles.totalsRow} data-testid='flash-notices'>
+                {lock && <BookLockLabel lock={lock} />}
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
                 {mktBid > 0 && !rows.includes(MKT_UP) && (
-                    <span className={styles.mktNote.buy} title={marketRowTitle('buy', mktBid)} data-testid='flash-mkt-note-buy'>市價買 {fmtInt(mktBid)}</span>
+                    <span className={styles.mktNote.buy} title={marketRowTitle('buy', mktBid)} data-testid='flash-mkt-note-buy'>
+                        市價買&nbsp;<FitVol value={mktBid} align='start' label='市價買進委託' unit='張' tip={marketRowTitle('buy', mktBid)} hug />
+                    </span>
                 )}
                 {mktAsk > 0 && !rows.includes(MKT_DOWN) && (
-                    <span className={styles.mktNote.sell} title={marketRowTitle('sell', mktAsk)} data-testid='flash-mkt-note-sell'>市價賣 {fmtInt(mktAsk)}</span>
+                    <span className={styles.mktNote.sell} title={marketRowTitle('sell', mktAsk)} data-testid='flash-mkt-note-sell'>
+                        市價賣&nbsp;<FitVol value={mktAsk} align='start' label='市價賣出委託' unit='張' tip={marketRowTitle('sell', mktAsk)} hug />
+                    </span>
                 )}
                 {odd && !oddQuote && <span title='尚未收到盤中零股行情；梯形暫以整股成交價置中'>等待零股行情</span>}
                 {otherLotOrders > 0 && (

@@ -627,9 +627,11 @@ export const mktPrice = style({
     cursor: 'default',
 });
 // 市價列不在畫面上時，提示列寫「市價買／市價賣 N」
+// 和鎖漲停標示擠在同一行時讓的是量：數字照量欄的寫法縮（萬、…），不切位數
+const mktNoteBase = style({ display: 'inline-flex', alignItems: 'baseline', minWidth: 0 });
 export const mktNote = styleVariants({
-    buy: { color: vars.color.up },
-    sell: { color: vars.color.down },
+    buy: [mktNoteBase, { color: vars.color.up }],
+    sell: [mktNoteBase, { color: vars.color.down }],
 });
 
 // floating "back to last price" pill when price leaves the window

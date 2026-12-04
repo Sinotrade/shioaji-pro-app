@@ -29,7 +29,9 @@ vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: m.cancel 
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
-vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+// 鎖漲停判定要真的檔位位數（漲停價比對）；梯子的取整與跳檔照舊簡化
+vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<typeof import('../lib/utils/ticksize')>()),
+    roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { FlashOrder } from './flash-order';
 import { FitVol } from './fit-vol';
 import * as styles from './flash-order.css';
@@ -41,6 +43,8 @@ const fut = { code: 'TXFL6', security_type: 'FUT', exchange: 'TAIFEX', reference
 const S = accounts[0]!;
 
 const text = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : text(c))).join('');
+/** 畫面上的字：量（FitVol）取第一個（完整）寫法，容器查詢只在瀏覽器生效 */
+const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c.replace(' ', ' ') : c.type === FitVol ? text((c.children[0] as ReactTestInstance).children[0] as ReactTestInstance) : shown(c))).join('');
 /** 每個量格顯示的完整數字＝FitVol 的第一個寫法（測試環境不跑容器查詢，縮寫與「…」也都在 DOM 裡）；空格子是 '' */
 const vols = (n: ReactTestInstance) => n.findAllByType(FitVol).map(f => {
     const first = (f.children[0] as ReactTestInstance).children[0];
@@ -136,8 +140,8 @@ it('漲停／跌停價不在畫面上（例如開盤前試撮）：沒有市價�
     m.book = { source: 'stream', time: 't', bidMarket: 50, askMarket: 20, bids: [{ price: 100, vol: 5 }], asks: [{ price: 101, vol: 3 }] };
     const r = await mount({ contract: { ...stk, limit_up: 150, limit_down: 50 } });
     expect(prices(r)).not.toContain('市價');
-    expect(text(byId(r, 'flash-mkt-note-buy')[0]!)).toBe('市價買 50');
-    expect(text(byId(r, 'flash-mkt-note-sell')[0]!)).toBe('市價賣 20');
+    expect(shown(byId(r, 'flash-mkt-note-buy')[0]!)).toBe('市價買 50');
+    expect(shown(byId(r, 'flash-mkt-note-sell')[0]!)).toBe('市價賣 20');
     expect(byId(r, 'flash-mkt-note-buy')[0]!.props.title).toBe(marketRowTitle('buy', 50));
     expect(byId(r, 'flash-mkt-note-sell')[0]!.props.title).toBe(marketRowTitle('sell', 20));
     expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 55（含市價買進委託 50 張）');

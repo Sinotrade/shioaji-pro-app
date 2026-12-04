@@ -1,4 +1,4 @@
-// 鎖漲停 hook：串流狀態取自 useStreamStatus，漲跌停是不是今天的由成交（沒有成交看快照）推出的參考價判斷
+// 鎖漲停 hook：連線狀態取自 useTradingLive（同閃電下單的啟用條件），漲跌停是不是今天的由成交（沒有成交看快照）推出的參考價判斷
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,7 +8,7 @@ import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot, SseTick } from '../lib/types/market';
 
 const m = vi.hoisted(() => ({ status: 'live' }));
-vi.mock('./use-stream', () => ({ useStreamStatus: () => m.status }));
+vi.mock('./use-stream', () => ({ useTradingLive: () => m.status === 'live' }));
 import { useBookLock } from './use-book-lock';
 
 // 7765 2026-12-03 鎖漲停 369（參考 335.5、跌停 302 是依漲停推算的測試值）

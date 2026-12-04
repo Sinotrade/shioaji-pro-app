@@ -5,6 +5,7 @@ import '../test/mock-order-reconciliation';
 import { createElement, type ReactElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOCK_TITLE, TRIAL_LOCK_NOTE } from '../lib/market-order-text';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot, SseBidAsk } from '../lib/types/market';
 import type { Account } from '../lib/types/portfolio';
@@ -144,5 +145,45 @@ describe('閃電下單', () => {
         expect(shown(byId(r, 'flash-mkt-buy')[0]!)).toBe('1,539市價');
         expect(byId(r, 'flash-tot-bidvol')[0]!.props.title).toBe('五檔買量合計 1,913（含市價買進委託 1,539 張）');
         expect(shown(byId(r, 'flash-totals')[0]!)).not.toContain('市價');
+    });
+});
+
+describe('鎖漲停標示：五檔與閃電下單對同一筆報價判定相同', () => {
+    /** 同一筆五檔各掛一次兩個面板，回傳各自的標示 */
+    const both = async (bidask: SseBidAsk, contract: ContractInfo, close: number) => {
+        m.lot = { bidask };
+        const depth = await mount(createElement(DepthLadder, { code: contract.code, contract, snapshot: snap(contract.code, close) }));
+        const ladder = await mount(flash({ contract, snapshot: snap(contract.code, close) }));
+        return [byId(depth, 'book-lock'), byId(ladder, 'book-lock')];
+    };
+
+    it('7765 鎖漲停 369：兩個面板都標「鎖漲停」，提示寫判定條件與聲明', async () => {
+        for (const lock of await both(book7765, stk7765, 369)) {
+            expect(lock).toHaveLength(1);
+            expect(shown(lock[0]!)).toBe('鎖漲停');
+            expect(lock[0]!.props.title).toBe(LOCK_TITLE.up);
+            expect(lock[0]!.props['data-trial']).toBeUndefined();
+        }
+    });
+
+    it('試撮的五檔：兩個面板都是「試撮」徽章接「鎖漲停」，提示另起一行加試撮說明', async () => {
+        for (const lock of await both({ ...book7765, simtrade: true }, stk7765, 369)) {
+            expect(shown(lock[0]!)).toBe('試撮鎖漲停');
+            expect(lock[0]!.props['data-trial']).toBe(true);
+            expect(lock[0]!.props.title).toBe(`${LOCK_TITLE.up}
+${TRIAL_LOCK_NOTE}`);
+        }
+    });
+
+    it('賣方還有 1 張、或市價買單只有 1 張：兩個面板都不標', async () => {
+        const withAsk = { ...book7765, ask_price: ['369'], ask_volume: [1] };
+        const oneLot = book('7765', ['0', '369', '368.5'], [1, 368, 1]);
+        for (const bidask of [withAsk, oneLot]) {
+            for (const lock of await both(bidask, stk7765, 369)) expect(lock).toHaveLength(0);
+        }
+    });
+
+    it.each(EXCLUDED)('%s：沒有市價量，不標示', async (_name, contract) => {
+        for (const lock of await both(limitUpBook(contract.code), contract, 134.5)) expect(lock).toHaveLength(0);
     });
 });
