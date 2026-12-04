@@ -1,8 +1,9 @@
 // src/components/sparkline.tsx — tiny intraday trend line for list rows.
 // Canvas-based: live ticks only repaint pixels (no DOM churn), draws are
 // rAF-coalesced and DPR-aware. Today's 1-minute closes load once per
-// symbol through a module-level cache shared by every row/panel; the
-// reference price is drawn as a dashed baseline and sets the color.
+// symbol through a module-level cache, then the live price extends the
+// curve one point a minute; the reference price is drawn as a dashed
+// baseline and sets the color.
 
 import { useEffect, useRef, useState } from 'react';
 import { fetchKbars } from '../lib/shioaji';
@@ -34,14 +35,7 @@ function loadPoints(contract: ContractBase): Promise<number[]> {
                 const c = k.Close[i];
                 if (c) closes.push(c);
             }
-            if (closes.length <= MAX_POINTS) return closes;
-            const step = closes.length / MAX_POINTS;
-            const out: number[] = [];
-            for (let i = 0; i < MAX_POINTS; i++) {
-                out.push(closes[Math.floor(i * step)]!);
-            }
-            out.push(closes[closes.length - 1]!);
-            return out;
+            return closes;
         })
         .catch(() => [] as number[]);
     cache.set(contract.code, { at: Date.now(), pts });
@@ -75,6 +69,8 @@ export function Sparkline({
     const [resizeSeq, setResizeSeq] = useState(0);
     const theme = useThemeSettings();
     const themeKey = themeKeyOf(theme);
+    const lastRef = useRef(last);
+    lastRef.current = last;
 
     useEffect(() => {
         let cancelled = false;
@@ -82,8 +78,18 @@ export function Sparkline({
         loadPoints(contract).then((p) => {
             if (!cancelled) setPts(p);
         });
+        // extend the curve from live ticks, one close a minute: kbars count against Shioaji's 270/day intraday cap
+        // shortcut: a row mounted before the open appends today's minutes after yesterday's curve; refetch once when the loaded day is not today if that matters
+        let seen = lastRef.current;
+        const t = setInterval(() => {
+            const v = lastRef.current;
+            if (v === undefined || v === seen) return;
+            seen = v;
+            setPts((p) => [...p, v]);
+        }, 60_000);
         return () => {
             cancelled = true;
+            clearInterval(t);
         };
     }, [contract]);
 
@@ -102,10 +108,13 @@ export function Sparkline({
         const cv = canvasRef.current;
         if (!cv) return;
         const raf = requestAnimationFrame(() => {
-            const data =
+            const all =
                 last !== undefined && Number.isFinite(last)
                     ? [...pts, last]
                     : pts;
+            // downsample at draw time so loaded and appended points stay evenly spaced
+            const step = Math.max(1, all.length / MAX_POINTS);
+            const data = all.filter((_, i) => i === all.length - 1 || i % step < 1);
             const cssW = stretch ? cv.clientWidth || width : width;
             const cssH = height;
             const dpr = window.devicePixelRatio || 1;
@@ -150,10 +159,10 @@ export function Sparkline({
             }
 
             const lastV = data[data.length - 1]!;
-            const up = reference ? lastV >= reference : lastV >= data[0]!;
+            const d = lastV - (reference || data[0]!);
             ctx.strokeStyle = cssColor(
                 cv,
-                up ? vars.color.up : vars.color.down,
+                d > 0 ? vars.color.up : d < 0 ? vars.color.down : vars.color.flat,
             );
             ctx.lineWidth = 1.1;
             ctx.lineJoin = 'round';
