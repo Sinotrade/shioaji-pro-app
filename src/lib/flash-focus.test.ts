@@ -88,8 +88,9 @@ it('廣播只到同一個視窗 id；每次點價都是新的 seq（同價也是
 
 it('每檔一個視窗：新開的價格帶在網址、帳戶固定為主畫面選擇；同檔再點不重開，改廣播移價；別檔開自己的視窗', async () => {
     const main = await openWindow();
-    const flash = await openWindow();
     await main.openDepthFlash('2330', 1085);
+    // 新視窗在點價之後才載入：先送的移價廣播沒有人聽，價格靠網址
+    const flash = await openWindow();
     expect(m.calls).toHaveLength(1);
     const { type, code, extra } = m.calls[0]!;
     expect({ type, code, price: extra.price }).toEqual({ type: 'flash', code: '2330', price: '1085' });

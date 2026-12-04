@@ -102,7 +102,7 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
                     const hasAsk = !!ask && ask.vol > 0;
                     return (
                         <div key={i} className={styles.ladderRow}>
-                            <FitVol className={styles.volText} value={hasBid ? bid.vol : undefined} align='start' label='買量' unit={unit} />
+                            <FitVol className={styles.volText} value={hasBid ? bid.vol : undefined} align='start' label='買量' unit={unit} tip={hasBid && bid.market ? marketRowTitle('buy', bid.vol) : undefined} />
                             <div
                                 className={styles.barTrack}
                                 title={hasBid && bid.market ? marketRowTitle('buy', bid.vol) : undefined}
@@ -137,7 +137,7 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
                                     {hasAsk ? (ask.market ? '市價' : fmt(ask.price)) : ''}
                                 </span>
                             </div>
-                            <FitVol className={styles.volTextRight} value={hasAsk ? ask.vol : undefined} align='end' label='賣量' unit={unit} />
+                            <FitVol className={styles.volTextRight} value={hasAsk ? ask.vol : undefined} align='end' label='賣量' unit={unit} tip={hasAsk && ask.market ? marketRowTitle('sell', ask.vol) : undefined} />
                         </div>
                     );
                 })}

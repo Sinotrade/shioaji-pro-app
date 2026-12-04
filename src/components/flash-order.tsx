@@ -46,6 +46,7 @@ import { displayBook } from '../lib/display-book';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
 import { useBookLock } from '../hooks/use-book-lock';
+import type { FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
@@ -415,7 +416,7 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, o
     const volCell = (s: 'buy' | 'sell') => (
         <div className={styles.mktVol[s]} data-mkt={s} title={title}>
             {s === side && vol > 0 && <div className={s === 'buy' ? styles.volBarBid : styles.volBarAsk} style={{ width: `${pct}%` }} />}
-            <FitVol value={s === side && vol > 0 ? vol : undefined} align={s === 'buy' ? 'end' : 'start'} label={s === 'buy' ? '買量' : '賣量'} unit='張' />
+            <FitVol value={s === side && vol > 0 ? vol : undefined} align={s === 'buy' ? 'end' : 'start'} label={s === 'buy' ? '買量' : '賣量'} unit='張' tip={title} />
         </div>
     );
     const chip = (s: 'buy' | 'sell') => (
@@ -486,7 +487,7 @@ function FlashOrderTw({
     contract: ContractInfo;
     snapshot?: Snapshot;
     /** 五檔點價開的視窗：價格梯對準這一價、停止跟隨（每個新 seq 都重新對準，同價也是） */
-    focusedPrice?: { code: string; price: number; seq: number };
+    focusedPrice?: FlashFocus;
     trades?: Trade[];
     positions?: AccountedPosition[];
     onOrdersChanged?: () => void;

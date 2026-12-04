@@ -2,6 +2,7 @@
 // 盒子本身是尺寸容器；容器查詢裡的 ch 以盒子自己的字型計算，各面板字級不同也不必另外換算。
 
 import { createContainer, style, styleVariants } from '@vanilla-extract/css';
+import { VOL_FIT_MAX_CH } from '../lib/vol-fit';
 
 const fitBox = createContainer();
 
@@ -28,7 +29,7 @@ export const fitBoxAlign = styleVariants({
 /** 盒子寬＝完整數字寬（寬度由元件給），放不下才縮：前面的字（Σ賣）貼著數字 */
 export const hug = style({ flex: '0 1 auto' });
 
-const CH = Array.from({ length: 16 }, (_, i) => i + 1);
+const CH = Array.from({ length: VOL_FIT_MAX_CH }, (_, i) => i + 1);
 
 /** 寫法寬 n ch：盒子比 n ch 窄就收起來 */
 export const fitMin = styleVariants(Object.fromEntries(CH.map(n => [n, {

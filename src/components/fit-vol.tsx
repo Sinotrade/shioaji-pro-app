@@ -6,6 +6,9 @@ import { fmtInt } from '../lib/utils/format';
 import { volFit } from '../lib/vol-fit';
 import * as styles from './fit-vol.css';
 
+// 不支援容器查詢（Safari 15 以前）時只剩完整數字、放不下從右邊省略：完整數字也要有提示
+const NO_CONTAINER_QUERY = typeof CSS !== 'undefined' && !CSS.supports('container-type', 'inline-size');
+
 export function FitVol({ value, align, label, unit, tip: tipText, hug = false, className }: {
     /** undefined＝空格子（盒子照樣佔位） */
     value: number | undefined;
@@ -35,7 +38,7 @@ export function FitVol({ value, align, label, unit, tip: tipText, hug = false, c
                     key={c.text}
                     // 寫法 i：盒子放得下它才顯示（fitMin）、放得下前一個就讓給前一個（fitMax）；「…」只有 fitMax
                     className={[i < last ? styles.fitMin[c.ch] : '', i > 0 ? `${styles.fitMax[cands[i - 1]!.ch]} ${styles.fitAlt}` : ''].filter(Boolean).join(' ')}
-                    title={c.text === full ? undefined : tip}
+                    title={c.text === full && !NO_CONTAINER_QUERY ? undefined : tip}
                 >
                     {c.text}
                 </span>

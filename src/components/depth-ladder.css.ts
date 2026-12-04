@@ -123,8 +123,8 @@ export const headerAsk = style({
 
 // 三欄：Σ買｜價差｜Σ賣。兩邊的合計各有固定寬度，FitVol 才能依寬度挑寫法；沒有價差時中間空著
 export const totals = style({
-    display: 'grid',
-    gridTemplateColumns: '1fr auto 1fr',
+    display: 'flex',
+    justifyContent: 'space-between',
     columnGap: vars.space.xs,
     padding: `4px 2px 0`,
     fontSize: '0.66rem',
@@ -134,14 +134,16 @@ export const totals = style({
 });
 
 // 「Σ買 」貼著數字，買方靠左、賣方靠右（同原本的兩端）；格子可以窄到比數字小，數字才會縮寫
+// 兩邊照內容寬（寬面板與原本一樣），放不下時縮的是數字（FitVol hug），「Σ買 」與價差不縮
 const totSideBase = style({ display: 'flex', alignItems: 'center', minWidth: 0, whiteSpace: 'nowrap' });
 export const totSide = styleVariants({
     bid: [totSideBase],
-    ask: [totSideBase, { gridColumn: '3', justifyContent: 'flex-end' }],
+    ask: [totSideBase, { justifyContent: 'flex-end' }],
 });
 export const totLabel = style({ flexShrink: 0 });
 
 export const spread = style({
+    flexShrink: 0,
     fontSize: '0.62rem',
     color: vars.color.mutedForeground,
 });

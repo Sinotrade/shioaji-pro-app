@@ -65,12 +65,12 @@ export async function openDepthFlash(code: string, price: number): Promise<void>
     // 沒有對應的閃電面板：同閃電全開的小視窗，帳戶固定為此刻選的帳戶，單位等用預設
     const global = mainFlashSelection();
     const { win } = flashPopoutParams(undefined, global, `depth:${code}`);
-    let created = false;
+    // 已開的視窗：先送移價（收到時先鎖定）再拉到最前面，免得已啟用的梯子先接到五檔連點的第二下。
+    // 新視窗還沒有人聽，這筆訊息沒有作用，價格由網址帶入
+    focusFlashPrice({ win, code, price });
     await openPopout('flash', code, { win, price: String(price) }, () => {
-        created = true;
         reseedPopoutFlashAccounts(win, undefined, global);
     });
-    if (!created) focusFlashPrice({ win, code, price });
 }
 
 /** 主視窗：接原生彈出視窗請代開的五檔點價 */

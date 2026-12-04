@@ -3,7 +3,7 @@
 // 只有滑鼠提示（判定條件與聲明，AC11），不可點；不設 aria-live，報價跳動時不一直朗讀。
 
 import type { BookLock } from '../lib/book-lock';
-import { LOCK_LABEL, lockTitle } from '../lib/market-order-text';
+import { LOCK_LABEL, lockTitle, TRIAL_WORD } from '../lib/market-order-text';
 import * as styles from './book-lock-label.css';
 import { statusBadge } from './quote-board.css';
 
@@ -16,7 +16,7 @@ export function BookLockLabel({ lock }: { lock: BookLock }) {
             data-lock={lock.side}
             data-trial={lock.trial || undefined}
         >
-            {lock.trial && <span className={statusBadge}>試撮</span>}
+            {lock.trial && <span className={statusBadge}>{TRIAL_WORD}</span>}
             {LOCK_LABEL[lock.side]}
         </span>
     );

@@ -29,8 +29,10 @@ export function flashTotalTitle(side: Side, total: number, odd: boolean, market:
 
 /** 鎖漲停／鎖跌停的字樣 */
 export const LOCK_LABEL = { up: '鎖漲停', down: '鎖跌停' } as const;
-/** 試撮五檔的字樣 */
-export const TRIAL_LOCK_LABEL = { up: '試撮鎖漲停', down: '試撮鎖跌停' } as const;
+/** 試撮的徽章字樣（同報價板） */
+export const TRIAL_WORD = '試撮';
+/** 試撮五檔的完整字樣：徽章接鎖漲停／鎖跌停 */
+export const TRIAL_LOCK_LABEL = { up: `${TRIAL_WORD}${LOCK_LABEL.up}`, down: `${TRIAL_WORD}${LOCK_LABEL.down}` } as const;
 
 /** 鎖漲停／鎖跌停的提示；張數門檻與判定用同一個 MARKET_LOCK_MIN */
 export const LOCK_TITLE = {
