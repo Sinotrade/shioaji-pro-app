@@ -40,6 +40,18 @@ describe('display-only L1 fallback', () => {
         // 快照沒有市價
         expect(displayBook('TXFI6', snap({ buy_price: 0, buy_volume: 9 }))!.bidMarket).toBeUndefined();
     });
+    // 同一毫秒內仍要分出先後：較早的五檔不能蓋掉較新的快照（也不能留下舊的市價量）
+    it.each([
+        ['09:13:31.640001', '2026-09-12 09:13:31.640999', 'snapshot'],
+        ['09:13:31.640999', '2026-09-12 09:13:31.640001', 'stream'],
+        ['09:13:31.640001000', '2026-09-12T01:13:31.640001Z', 'stream'],
+        ['09:13:31.640', '2026-09-12T09:13:31.640000001+08:00', 'snapshot'],
+    ])('compares stream %s to snapshot %s below the millisecond and selects %s', (time, datetime, source) => {
+        const code = '2316';
+        const book = displayBook(code, snap({ code, datetime }), stream({ code, time, bid_price: ['0'], bid_volume: [21] }));
+        expect(book?.source).toBe(source);
+        expect(book?.bidMarket).toBe(source === 'stream' ? 21 : undefined);
+    });
     it('normalizes Taiwan wall time and nanosecond fractions; unknown stream time cannot replace dated snapshot', () => {
         expect(marketTime('2026/09/12', '09:00:00.123456789')).toBe(Date.parse('2026-09-12T01:00:00.123Z'));
         expect(displayBook('TXFI6', snap(), stream({ date: '', time: '' }))!.source).toBe('snapshot');

@@ -21,6 +21,21 @@ export function marketTime(date: string | undefined, time?: string): number {
     const normalized = value.replace(/(\.\d{3})\d+/, '$1');
     return Date.parse(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized) ? normalized : `${normalized}+08:00`);
 }
+
+function nanosWithinMillisecond(value: string): number {
+    const digits = value.match(/\.\d{3}(\d{1,6})/)?.[1];
+    return digits ? Number(digits.padEnd(6, '0')) : 0;
+}
+
+/** An undated baseline can be replaced. On a tie, keep the candidate's data. */
+export function canReplaceSnapshotTime(date: string, baseline: string, time?: string): boolean {
+    const baselineMs = marketTime(baseline);
+    if (!Number.isFinite(baselineMs)) return true;
+    const candidateMs = marketTime(date, time);
+    if (candidateMs !== baselineMs) return candidateMs > baselineMs;
+    return nanosWithinMillisecond(time || date) >= nanosWithinMillisecond(baseline);
+}
+
 export function matchesSnapshot(snapshot: Snapshot | undefined, code: string, targetCode?: string | null): snapshot is Snapshot {
     return !!snapshot && (snapshot.code === code || (!!targetCode && snapshot.code === targetCode));
 }
@@ -46,9 +61,7 @@ function marketVolume(prices: unknown[], volumes: unknown[]): number {
 export function displayBook(code: string, snapshot?: Snapshot, stream?: SseBidAsk, targetCode?: string | null, allowSigned = false): DisplayBook | undefined {
     const snap = matchesSnapshot(snapshot, code, targetCode) ? snapshot : undefined;
     const book = stream && (stream.code === code || stream.code === targetCode) ? stream : undefined;
-    const snapTime = marketTime(snap?.datetime);
-    const bookTime = marketTime(book?.date, book?.time);
-    if (book && (!snap || !Number.isFinite(snapTime) || (Number.isFinite(bookTime) && bookTime >= snapTime))) {
+    if (book && (!snap || canReplaceSnapshotTime(book.date, snap.datetime, book.time))) {
         // A reported empty side is authoritative: never revive it from a snapshot.
         const out: DisplayBook = { bids: levels(book.bid_price, book.bid_volume, allowSigned), asks: levels(book.ask_price, book.ask_volume, allowSigned), source: 'stream', time: `${book.date} ${book.time}` };
         if (!allowSigned) {
