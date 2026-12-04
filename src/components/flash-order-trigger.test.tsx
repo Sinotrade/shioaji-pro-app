@@ -142,6 +142,59 @@ it('nothing is placed while locked; the Alt＋點 layout keeps 5 columns and nee
     expect(m.add).toHaveBeenCalledTimes(1);
 });
 
+it('a panel too narrow for the 7 columns uses Alt＋點 (the setting stays 觸價欄); a width change locks the ladder', async () => {
+    const observers: ((entries: { contentRect: { width: number } }[]) => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+        constructor(cb: (entries: { contentRect: { width: number } }[]) => void) { observers.push(cb); }
+        observe() {}
+        disconnect() {}
+    });
+    const resize = async (width: number) => { await act(async () => { for (const cb of observers) cb([{ contentRect: { width } }]); }); };
+    const trigCols = (r: ReactTestRenderer) => r.root.findAll(n => n.type === 'div' && n.props['data-trigger']);
+    const r = await mount();
+    await resize(263);
+    expect(trigCols(r).length).toBeGreaterThan(0);
+    expect(byTestId(r, 'flash-totals')[0]!.children).toHaveLength(7);
+    await resize(262);
+    expect(trigCols(r)).toHaveLength(0);
+    expect(text(r.root)).not.toContain('觸買');
+    expect(byTestId(r, 'flash-totals')[0]!.children).toHaveLength(5);
+    // 選單照樣是使用者選的觸價欄
+    await act(async () => { byTestId(r, 'flash-settings')[0]!.props.onClick(); });
+    const picked = r.root.findAll(n => n.props.role === 'menuitemradio' && n.props['aria-checked'] === true).map(text);
+    expect(picked).toContain('觸價欄');
+    expect(picked).not.toContain('Alt＋點');
+    await arm(r);
+    expect(text(r.root)).toContain('Alt＋點=觸價單');
+    await act(async () => { await cell(r, 'buy', 105).props.onClick({ altKey: true }); });
+    expect(m.add.mock.calls[0]![0]).toMatchObject({ condition: 'above', price: 105, action: 'Buy' });
+    expect(m.place).not.toHaveBeenCalled();
+    // 隱藏（寬 0）不換點法
+    await resize(0);
+    expect(trigCols(r)).toHaveLength(0);
+    // 加寬回七欄：點法變了，先鎖定（Alt＋點不會變成限價單）
+    await resize(400);
+    expect(trigCols(r).length).toBeGreaterThan(0);
+    expect(button(r, '啟用閃電下單')).toBeDefined();
+    await act(async () => { await cell(r, 'buy', 99).props.onClick({ altKey: true }); });
+    expect(m.place).not.toHaveBeenCalled();
+    expect(m.add).toHaveBeenCalledTimes(1);
+});
+
+it('header: every column explains itself in a tooltip; the one-character label for narrow panels sits next to the full one', async () => {
+    const r = await mount();
+    const head = (title: string) => r.root.findAll(n => n.type === 'span' && n.props.title === title)
+        .map(n => (n.children as ReactTestInstance[]).map(text));
+    expect(head('點這一欄＝在該價掛觸價買單')).toEqual([['觸買', '觸']]);
+    // 期貨：委託以口計
+    expect(head('買單：我在此價位的委託口數與今日成交')).toEqual([['買單', '單']]);
+    expect(head('買量：交易所五檔委託量，點一下限價下單')).toEqual([['買量', '量']]);
+    expect(head('賣量：交易所五檔委託量，點一下限價下單')).toEqual([['賣量', '量']]);
+    expect(head('賣單：我在此價位的委託口數與今日成交')).toEqual([['賣單', '單']]);
+    expect(head('點這一欄＝在該價掛觸價賣單')).toEqual([['觸賣', '觸']]);
+    expect(text(button(r, '價格')!)).toBe('價格價');
+});
+
 it('a pending trigger on the ladder: click deletes it, drag moves it, never across the traded price', async () => {
     const mark: LadderMark = { id: 'tg-9', side: 'buy', price: 105, quantity: 2, kind: 'trigger', protects: false, paused: false, pending: false,
         editable: true, background: false, condition: 'above', title: '觸價單' };

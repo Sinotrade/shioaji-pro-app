@@ -87,7 +87,7 @@ it('aligns my 整股 totals under 買單／賣單 in 張, market volume totals u
 
 it('uses the 5-column grid with Alt＋點 triggers', async () => {
     await render({ contract: stock, trades: stockTrades, positions: [], orderOpts: { orderType: 'ROD', octype: 'Auto', futuresPriceType: 'MKT', triggerLayout: 'modifier' }, onOrderOptsChange: () => {} });
-    expect(one('flash-totals').props.className).toContain(styles.totCols5);
+    expect(one('flash-totals').props.className).toContain(styles.cols5);
     expect(one('flash-totals').children).toHaveLength(5);
 });
 
@@ -98,7 +98,7 @@ it('says 補齊 once every day-trade short is covered, and stays empty with no s
     expect(text(one('flash-tot-cover'))).toBe('');
 });
 
-it('narrow fallback structure: (filled) and the cover label have a class CSS hides at ≤230px; the volume totals pick a form that fits', async () => {
+it('narrow fallback structure: (filled) and the cover label have a class CSS hides at ≤262px; the volume totals pick a form that fits', async () => {
     await render({ contract: stock, trades: stockTrades, positions: [] });
     expect(one('flash-tot-buy').findAll(x => x.props.className === styles.totMineFill).map(text)).toEqual(['(20)']);
     expect(one('flash-tot-cover').findAll(x => x.props.className === styles.totCoverLabel).map(text)).toEqual(['待補']);

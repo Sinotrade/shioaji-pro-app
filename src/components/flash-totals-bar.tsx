@@ -105,7 +105,7 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, odd, unit
     cancel?: SideCancel;
 }) {
     return (
-        <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.totCols5} ${mine ? styles.totGridTall : ''}`} data-testid='flash-totals'>
+        <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.cols5} ${mine ? styles.totGridTall : ''}`} data-testid='flash-totals'>
             {columns && <span className={styles.totEmpty} />}
             {mine ? <Mine side='buy' s={mine.buy} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
             {/* 量欄放不下時改寫成萬或「…」（不切最高位），完整數字在 tooltip */}
