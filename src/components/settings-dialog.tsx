@@ -51,7 +51,7 @@ import {
 import { isTauri } from '../lib/runtime';
 import { setUsPnlSession, useUsPnlSession, type UsPnlSession } from '../lib/us/us-pnl-prefs';
 import { setUsTickDetail, useUsTickDetail, type UsTickDetail } from '../lib/us/us-tick-prefs';
-import { setSoundEnabled, soundEnabled } from '../lib/sounds';
+import { setSoundEnabled, useSoundEnabled } from '../lib/sounds';
 import {
     setThemeSettings,
     useThemeSettings,
@@ -266,7 +266,8 @@ function AppearanceSection() {
 }
 
 function SoundPrivacySection() {
-    const [sound, setSound] = useState(soundEnabled());
+    // 與語音播報面板共用同一個開關（lib/sounds.ts 的 store）
+    const sound = useSoundEnabled();
     const priv = usePrivacyMode();
     const privMoney = usePrivacyMoney();
     return (
@@ -279,7 +280,6 @@ function SoundPrivacySection() {
                     title={sound ? '關閉音效' : '開啟成交/警示音效'}
                     onClick={() => {
                         setSoundEnabled(!sound);
-                        setSound(!sound);
                     }}
                 />
             </div>

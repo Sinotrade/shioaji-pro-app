@@ -458,6 +458,11 @@ export const knobLabel = style({
     whiteSpace: 'nowrap',
 });
 
+// 開關按鈕放在 knobRow 的格子裡時要靠左，不要被拉滿整格
+export const rowBtn = style({
+    justifySelf: 'start',
+});
+
 export const knobVal = style({
     fontFamily: vars.font.mono,
     fontSize: '0.68rem',

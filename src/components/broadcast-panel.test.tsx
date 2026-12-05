@@ -25,6 +25,7 @@ const m = vi.hoisted(() => ({
     dump: vi.fn(),
     download: vi.fn(),
     setTrace: vi.fn(),
+    setSound: vi.fn(),
     log: [{ at: Date.now(), code: 'TXFR1', text: '臺股期貨 近月 39343' }],
     voices: [
         { uri: 'v-hanhan', name: 'Microsoft Hanhan', lang: 'zh-TW' },
@@ -91,6 +92,13 @@ vi.mock('../lib/broadcast/broadcast-settings', () => ({
     RATE_MIN: -10,
     setBroadcastSettings: m.setSettings,
     useBroadcastSettings: () => m.settings,
+}));
+
+// 音效開關與設定頁共用同一個 store（lib/sounds.ts）——這裡只需要驗接線
+vi.mock('../lib/sounds', () => ({
+    useSoundEnabled: () => false,
+    soundEnabled: () => false,
+    setSoundEnabled: m.setSound,
 }));
 
 vi.mock('../lib/product-search', () => ({
@@ -234,6 +242,19 @@ describe('廣播面板版面', () => {
         });
         expect(m.urgent).toHaveBeenCalledTimes(1);
         expect(String(at(m.urgent.mock.calls, 0, '急件呼叫')[0])).toContain('語速');
+        r.unmount();
+    });
+
+    it('音效開關放在播報面板，與設定頁共用同一個 store', async () => {
+        const r = await render();
+        const body = textOf(r.toJSON());
+        // 音效與播報是兩套機制：同一頁要能看出「音效關了，播報仍會念」
+        expect(body).toContain('成交／警示音效：關');
+        expect(body).toContain('音效已關');
+        await act(async () => {
+            buttonByText(r, '成交／警示音效：關').props.onClick();
+        });
+        expect(m.setSound).toHaveBeenCalledWith(true);
         r.unmount();
     });
 

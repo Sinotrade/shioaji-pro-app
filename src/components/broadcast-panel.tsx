@@ -11,6 +11,7 @@
 // 面板持有自己的商品清單與播報開關，但全域共用同一個語音引擎與去重表：
 // 設定集中在一處，去重與佇列才能跨商品、跨面板正確運作。
 
+import { setSoundEnabled, useSoundEnabled } from '../lib/sounds';
 import { Volume2, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useContract } from '../lib/contracts-cache';
@@ -198,6 +199,11 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
     );
     // 只有一種語音時不顯示選擇器（單一音色是刻意的設計，選了也沒得選）
     const showVoicePicker = voices.length > 1;
+    // 音效與語音播報是兩套獨立機制（音效＝lib/sounds.ts 的即時合成音，
+    // 由 event-toasts 觸發；播報＝本面板的句子）。
+    // 有些使用者只要「叮」一聲就夠，不一定想聽完整句子，所以在同一頁也放
+    // 這個開關，讓他自己決定「只要音效／只要播報／兩者都要」。
+    const soundOn = useSoundEnabled();
 
     // 已訂閱卻收不到即時報價的商品（最常見原因：當下不是該商品的交易時段）
     const noQuoteTargets = Object.values(debug.targets).filter(
@@ -359,6 +365,31 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 {settings.cooldownSec} 秒
                             </span>
                         </div>
+
+                        <div className={styles.knobRow}>
+                            <span className={styles.knobLabel}>音效</span>
+                            <button
+                                type='button'
+                                aria-pressed={soundOn}
+                                title='成交／警示音效；與「設定 → 音效與隱私」是同一個開關'
+                                className={
+                                    soundOn
+                                        ? `${styles.toggle} ${styles.toggleOn} ${styles.rowBtn}`
+                                        : `${styles.toggle} ${styles.toggleOff} ${styles.rowBtn}`
+                                }
+                                onClick={() => setSoundEnabled(!soundOn)}
+                            >
+                                {soundOn ? '成交／警示音效：開' : '成交／警示音效：關'}
+                            </button>
+                            <span className={styles.knobVal}>
+                                {soundOn ? '音效' : '靜音'}
+                            </span>
+                        </div>
+                        <span className={styles.chipHint}>
+                            {soundOn
+                                ? '成交／警示會先響一聲短音，再（若播報也開著）念出句子。'
+                                : '音效已關；播報仍然會念句子。兩者互不影響。'}
+                        </span>
 
                         {showVoicePicker && (
                             <div className={styles.voiceRow}>
