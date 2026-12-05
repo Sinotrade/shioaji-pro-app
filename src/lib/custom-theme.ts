@@ -109,6 +109,9 @@ export function customTokens(t: CustomTheme, convention: Convention): Record<str
         foreground: fg,
         muted: mix(t.panel, fg, dark ? 0.07 : 0.06),
         mutedForeground: mutedFg,
+        // 同 theme.css.ts：深底疊白、淺底疊文字色
+        controlFill: dark ? alpha('#ffffff', 0.055) : alpha(fg, 0.06),
+        segmentSelected: dark ? alpha('#ffffff', 0.12) : '#ffffff',
         border: mix(t.panel, fg, dark ? 0.1 : 0.12),
         borderBright: mix(t.panel, fg, dark ? 0.18 : 0.22),
         accent: t.accent,

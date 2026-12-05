@@ -16,6 +16,7 @@ import { observeTradeResponse } from './trade-observations';
 import { noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
+// 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
 import { accountFor, getAccountState } from './account-store';
 import { apiDelete, apiGet, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
