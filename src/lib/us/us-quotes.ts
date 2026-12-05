@@ -2,7 +2,7 @@
 //
 // Python：api.subscribe(us_contract, quote_type='tick'|'bidask')，回呼
 // set_on_us_tick_callback／set_on_us_bidask_callback。UsTick：price、volume、
-// session、freshness；UsBidAsk：只有最佳一檔。沒有 snapshot、沒有歷史 K 線／
+// session；UsBidAsk：只有最佳一檔。沒有 snapshot、沒有歷史 K 線／
 // ticks。
 //
 // HTTP（SDK beta MR !507；欄位依 shioaji 原始碼 UsTick／UsBidAsk）：
@@ -72,7 +72,6 @@ export function usTradeDateOf(epochUs: number, session: UsTradingSession | null 
     if (!date || session !== 'Overnight' || time < '20:00:00') return date;
     return nextUsWeekday(date, 1);
 }
-export type UsFreshnessStatus = 'Realtime' | 'Stale' | 'Delayed';
 
 /** feat/198-us-quotes-v3 UsTick（只列用到的欄位） */
 export interface RawUsTick {
@@ -107,7 +106,6 @@ export interface RawUsTick {
     session?: UsTradingSession | number;
     /** 交易日（SDK 有送時優先；沒送就由時間與 session 推，見 usTradeDateOf） */
     trade_date?: string | null;
-    freshness?: { status?: UsFreshnessStatus; stale?: boolean; age_us?: number };
 }
 
 /** feat/198-us-quotes-v3 UsBidAsk：只有最佳一檔 */
@@ -120,15 +118,13 @@ export interface RawUsBidAsk {
     ask_price: string[];
     ask_volume: number[];
     session?: UsTradingSession;
-    freshness?: { status?: UsFreshnessStatus; stale?: boolean };
 }
 
-/** 美股 tick 的額外資訊（session、新鮮度、原始 decimal 價格） */
+/** 美股 tick 的額外資訊（session、原始 decimal 價格） */
 export interface UsTickMeta {
     key: string;
     price: string;
     session: UsTradingSession;
-    freshness: UsFreshnessStatus | null;
     /** epoch ms */
     ts: number;
     /** epoch µs（原值，成交明細顯示用） */
@@ -307,7 +303,6 @@ export function normalizeUsTick(raw: RawUsTick): { tick: SseTick; meta: UsTickMe
             key,
             price,
             session,
-            freshness: raw.freshness?.status ?? null,
             ts: Math.floor(raw.datetime / 1000),
             tsUs: raw.datetime,
             volume: tick.volume,

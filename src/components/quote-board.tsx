@@ -7,7 +7,6 @@ import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { contractLinkKey } from '../lib/contract-key';
 import { usPriceDecimals } from '../lib/us/decimal';
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
-import { getUsTickMeta } from '../lib/us/us-quotes';
 import { usExtTitle as usExtTitleOf, usTickTradeDate } from '../lib/us/us-session-view';
 import { UsSessionIcon } from './us-session-icon';
 import { useBoardTier } from '../hooks/use-board-tier';
@@ -495,9 +494,6 @@ export function QuoteBoard({
     const sector = sectorName === '其他' ? undefined : sectorName;
     const sim = tick?.simtrade === true;
     // 美股狀態徽章：停牌、暫停交易（盤前／盤後改放在副區塊）；放在試撮／快照同一個位置
-    const usMeta = isUs && tick ? getUsTickMeta(quoteKey) : undefined;
-    // 行情不是即時（延遲／過時）：另一個徽章，和停牌並列
-    const usFreshness = usMeta?.freshness === 'Delayed' ? '延遲' : usMeta?.freshness === 'Stale' ? '過時' : undefined;
     const usStatus = isUs ? (usHalt ? usHaltLabel(usHalt) : contract.trading_suspended ? '暫停交易' : undefined) : undefined;
     const usExtDir = usExt?.chg === undefined || usExt.chg === 0 ? 'flat' : usExt.chg > 0 ? 'up' : 'down';
     const usExtTitle = usExt ? usExtTitleOf(usExt, boardPrice) : undefined;
@@ -513,7 +509,6 @@ export function QuoteBoard({
     const priceTitle = [
         usView?.main?.prevClose ? '前一交易日一般盤收盤' : undefined,
         usExt ? `一般盤價；${usExt.label} ${boardPrice(usExt.price)} ${fmtSigned(usExt.chg, changeDigits)} ${fmtPct(usExt.pct)}` : undefined,
-        usFreshness ? `行情${usFreshness}` : undefined,
         isUs && timeText ? '時間為美東時間' : undefined,
         sim ? '試撮揭示價，非成交價' : snapOnly ? `快照 ${snapshot?.datetime?.replace('T', ' ').slice(0, 19) ?? '時間未提供'}，尚未收到即時${isIndex ? '報價' : '成交'}` : undefined,
         timeText ? `更新 ${timeText}` : undefined,
@@ -775,11 +770,6 @@ export function QuoteBoard({
             {usStatus && (
                 <span className={`${styles.statusBadge} ${styles.statusKeep}`} data-testid='us-board-status'>
                     {usStatus}
-                </span>
-            )}
-            {usFreshness && (
-                <span className={`${styles.statusBadge} ${styles.statusKeep}`} data-testid='us-board-freshness'>
-                    {usFreshness}
                 </span>
             )}
             {atLimit && (

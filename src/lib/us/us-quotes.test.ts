@@ -8,9 +8,9 @@ beforeEach(resetUsQuotesForTest);
 
 describe('US quote adapter', () => {
     it('maps a us_tick to the shared tick shape keyed US:CODE', () => {
-        const r = normalizeUsTick({ exchange: 'NASDAQ', code: 'aapl', datetime: T, price: '231.4500', volume: 100, total_volume: 5000, session: 'Regular', freshness: { status: 'Realtime' } });
+        const r = normalizeUsTick({ exchange: 'NASDAQ', code: 'aapl', datetime: T, price: '231.4500', volume: 100, total_volume: 5000, session: 'Regular' });
         expect(r?.tick).toMatchObject({ code: 'US:AAPL', close: '231.4500', volume: 100, total_volume: 5000, date: '2026-11-17', time: '14:30:05', simtrade: false, intraday_odd: false });
-        expect(r?.meta).toMatchObject({ key: 'US:AAPL', price: '231.4500', session: 'Regular', freshness: 'Realtime' });
+        expect(r?.meta).toMatchObject({ key: 'US:AAPL', price: '231.4500', session: 'Regular' });
     });
     it('computes the extended-hours change from the known reference, not the tick close', () => {
         // 2026-11-19 美東盤前 us_tick（ed7f77df sidecar）：close 是最後一筆 updates_last 成交，不是官方收盤
@@ -52,7 +52,7 @@ describe('US quote adapter', () => {
         expect(usSubscriptionBody({ code: 'aapl', exchange: 'NASDAQ' }, 'Tick')).toEqual({ security_type: 'STK', exchange: 'NASDAQ', code: 'AAPL', quote_type: 'Tick' });
     });
     it('notifies listeners per trade with that trade as the latest meta', () => {
-        const meta = (session: 'PreMarket' | 'Regular', s: number) => ({ key: 'US:AAPL', price: String(s), session, freshness: null, ts: T / 1000 + s * 1000, volume: 1 });
+        const meta = (session: 'PreMarket' | 'Regular', s: number) => ({ key: 'US:AAPL', price: String(s), session, ts: T / 1000 + s * 1000, volume: 1 });
         const seen: string[] = [];
         const off = subscribeUsSessionTicks('US:AAPL', () => seen.push(getUsTickMeta('US:AAPL')!.price));
         recordUsTick(meta('PreMarket', 0));
@@ -72,7 +72,7 @@ describe('US extended-hours bars (live only)', () => {
     const hm = (h: number, m: number, s = 0) => D + h * 3600 + m * 60 + s;
     const tick = (isoUtc: string, price: string, volume: number, session: 'PreMarket' | 'Regular' | 'AfterHours') => {
         const ms = Date.parse(`${isoUtc}Z`);
-        recordUsTick({ key: 'US:AAPL', price, session, freshness: null, ts: ms, tsUs: ms * 1000, volume });
+        recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume });
     };
     beforeEach(() => resetUsQuotesForTest());
 
@@ -112,7 +112,7 @@ describe('US extended-hours bars (live only)', () => {
     it('caps the cache across symbols, evicting the one least recently updated', () => {
         const rec = (code: string) => {
             const ms = Date.parse('2026-11-19T13:00:30Z');
-            recordUsTick({ key: `US:${code}`, price: '10', session: 'PreMarket', freshness: null, ts: ms, tsUs: ms * 1000, volume: 1 });
+            recordUsTick({ key: `US:${code}`, price: '10', session: 'PreMarket', ts: ms, tsUs: ms * 1000, volume: 1 });
         };
         for (let i = 0; i < US_EXTENDED_MAX_SYMBOLS; i++) rec(`S${i}`);
         rec('S0'); // S0 又有成交 → 變成最新
@@ -129,7 +129,7 @@ describe('extended-hours memory bars follow the TICL price definition', () => {
     it('odd lots only add volume', () => {
         const ms = (h: number, m: number, sec = 0) => Date.UTC(2026, 10, 18, h + 5, m, sec);
         const rec = (h: number, m: number, price: string, volume: number, oddLot: boolean) =>
-            recordUsTick({ key: 'US:AAPL', price, session: 'PreMarket', freshness: null, ts: ms(h, m, 10), tsUs: ms(h, m, 10) * 1000, volume, updatesLast: false, oddLot });
+            recordUsTick({ key: 'US:AAPL', price, session: 'PreMarket', ts: ms(h, m, 10), tsUs: ms(h, m, 10) * 1000, volume, updatesLast: false, oddLot });
         rec(4, 0, '10', 100, true); // 還沒有整股成交：零股不開 K 棒
         expect(getUsExtendedBars('US:AAPL')).toEqual([]);
         rec(4, 0, '10', 100, false);
