@@ -693,6 +693,72 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('4 碼股號只認完整代號（23300 不會被當成 2330）', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        // 2330 有一筆回報
+        for (const cb of mocks.orderListeners)
+            cb({ kind: 'deal', market: 'stock', code: '2330', action: 'Sell', price: 1900, quantity: 1000, ordno: 'S9' });
+        await flush();
+        mocks.speak.mockClear();
+
+        // 數量裡剛好含 2330（23300）→ 不是同一個商品，不能吞掉這則通知
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⚡ 買進已送出', body: '2317 市價買 23300 股' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalled();
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('4 碼股號是完整代號時仍會抑制（2330 對 2330）', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({ kind: 'deal', market: 'stock', code: '2317', action: 'Sell', price: 100, quantity: 1, ordno: 'T9' });
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⚡ 賣出已送出', body: '2317 市價賣 1 股' });
+        await flush();
+        expect(mocks.speak).not.toHaveBeenCalled();
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('委託書號備忘有市場前綴：不同市場撞號不會互相套用語意', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+
+        // 期貨的平倉委託（ordno 'Z1'）
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
+                code: 'MXFL4', action: 'Buy', price: 0, quantity: 1, ordno: 'Z1',
+                ocType: 'Cover', cancelQuantity: 0, modifiedPrice: 0,
+            });
+        await flush();
+        mocks.speak.mockClear();
+
+        // 美股成交回報剛好同一個書號 → 不該被念成「平倉」
+        for (const cb of mocks.orderListeners)
+            cb({ kind: 'deal', market: 'us', code: 'AAPL', action: 'Buy', price: 190, quantity: 1, ordno: 'Z1' });
+        await flush();
+        const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(texts.some((t) => t.includes('平倉'))).toBe(false);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('通知文案的 emoji 不會被念出來', async () => {
         // 直接驗「進佇列前」的文字產生：通知走 notify()，每個視窗都可能觸發，
         // 用純函式驗比等佇列時序穩定。

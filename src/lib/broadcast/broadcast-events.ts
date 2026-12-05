@@ -37,17 +37,6 @@ function unitText(r: { market: OrderMarket; orderLot?: string }): string {
 }
 
 /**
- * 成交／委託事件的語音文案。
- *
- * - 成交：買進 2330，1000 張，成交價 1900
- * - 委託：委託買進 2330，1000 張，1900
- * - 撤單：取消買進 2330，1000 張
- * - 改價：改價買進 2330，1000 張，1900
- * - 失敗：委託失敗 2330，請檢查
- *
- * 回傳 null 代表這樁事件不值得念（例如沒有方向、沒有代號）。
- */
-/**
  * 語音不吃 emoji 與裝飾符號。
  *
  * 通知文案是給畫面用的（例如「⚡ 賣出已送出」「⏹ 平倉單已送出」），
@@ -105,6 +94,17 @@ function intentTag(
     return coverLabel(options.ocType ?? ('ocType' in ev ? ev.ocType : undefined));
 }
 
+/**
+ * 成交／委託事件的語音文案。
+ *
+ * - 成交：買進 2330 1000 張 1900（不念「成交價」三字，省音節）
+ * - 委託：委託 買進 2330 1000 張 1900（市價單念「市價」）
+ * - 撤單：取消買進 2330 1000 張
+ * - 改價：改價買進 2330 1000 張 1900
+ * - 失敗：委託失敗 2330 請檢查
+ *
+ * 回傳 null 代表這樁事件不值得念（例如沒有代號）。
+ */
 export function describeOrderVoice(
     ev: OrderEventReport,
     options: OrderVoiceOptions = {},

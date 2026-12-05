@@ -165,6 +165,8 @@ function pushLog(entry: BroadcastLogEntry) {
 // ---- 行情清單（由唯一的語音播報面板提供）----
 
 let quoteCodes: string[] = [];
+// onTick 是熱路徑（盤中每秒數十筆）→ 用快取 Set，不要每個 tick 都 new Set(quoteCodes)
+let quoteCodeSet: Set<string> = new Set();
 
 /** 設定要播報行情的商品清單（單一設定中心，不分面板） */
 export function setBroadcastQuoteCodes(codes: string[]) {
@@ -173,6 +175,7 @@ export function setBroadcastQuoteCodes(codes: string[]) {
         return;
     }
     quoteCodes = next;
+    quoteCodeSet = new Set(next);
     sync();
 }
 
@@ -180,6 +183,7 @@ export function setBroadcastQuoteCodes(codes: string[]) {
 export function clearBroadcastQuoteCodes() {
     if (quoteCodes.length === 0) return;
     quoteCodes = [];
+    quoteCodeSet = new Set();
     sync();
 }
 
@@ -191,7 +195,7 @@ export function getBroadcastQuoteCodes(): string[] {
 // ---- 訂閱管理 ----
 
 function desiredCodes(): Set<string> {
-    return new Set(quoteCodes);
+    return quoteCodeSet;
 }
 
 function sync() {
@@ -320,7 +324,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
     //   - 解除 listener 與清單更新之間有時間差
     //   - 其他元件（例如自選清單）仍持有它的行情訂閱時，tick 還是會進來
     // 被移出清單的商品就不該再播報 —— 這是解除 listener 之外的第二道防線。
-    if (!desiredCodes().has(panelCode)) return;
+    if (!quoteCodeSet.has(panelCode)) return;
     const settings = getBroadcastSettings();
     // 開關狀態要在任何 early return 之前先記錄，
     // 否則面板看不出「為什麼沒播報」。
@@ -388,6 +392,14 @@ const ocTypeByOrdno = new Map<string, string>();
 const labelByOrdno = new Map<string, string>();
 const ORDNO_MEMO = 200;
 
+/**
+ * 委託書號只在「同一帳戶、同一交易日」內唯一；跨市場（股票／期貨／美股）
+ * 撞號是可能的（審查發現），所以用「市場 + 書號」當 key。
+ */
+function ordnoKey(ev: { market: string; ordno?: string }): string {
+    return ev.ordno ? `${ev.market}:${ev.ordno}` : '';
+}
+
 function rememberByOrdno(map: Map<string, string>, ordno: string, value: string) {
     if (!ordno || !value) return;
     map.set(ordno, value);
@@ -401,10 +413,10 @@ function rememberByOrdno(map: Map<string, string>, ordno: string, value: string)
 // DealReport 補上 ocType 欄位）而靜默改變語意，kind 是明確的判別欄位。
 function resolveOcType(ev: OrderEventReport): string | undefined {
     if (ev.kind === 'order') {
-        rememberByOrdno(ocTypeByOrdno, ev.ordno, ev.ocType);
+        rememberByOrdno(ocTypeByOrdno, ordnoKey(ev), ev.ocType);
         return ev.ocType;
     }
-    return ev.ordno ? ocTypeByOrdno.get(ev.ordno) : undefined;
+    return ocTypeByOrdno.get(ordnoKey(ev));
 }
 
 function onOrderEventReport(ev: OrderEventReport) {
@@ -421,10 +433,10 @@ function onOrderEventReport(ev: OrderEventReport) {
     if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed) {
         const alias = getAliasFor(ev.code);
         label = takeIntent(ev.code, alias ? [alias] : []);
-        if (label) rememberByOrdno(labelByOrdno, ev.ordno, label);
-    } else if (ev.kind === 'deal' && ev.ordno) {
+        if (label) rememberByOrdno(labelByOrdno, ordnoKey(ev), label);
+    } else if (ev.kind === 'deal') {
         // 成交回報沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
-        label = labelByOrdno.get(ev.ordno);
+        label = labelByOrdno.get(ordnoKey(ev));
     }
     if (!settings.enabled || !settings.dealEnabled) return;
     const text = stripSpeechSymbols(
@@ -466,12 +478,35 @@ function markReportSpoken(code: string) {
     if (alias) recentReportAt.set(alias, now);
 }
 
+/**
+ * 文案裡是否真的提到這個代號。
+ *
+ * 為什麼不能只用 includes：4 碼台股代號（2330、2317）本來就常出現在
+ * 數量／價格／金額裡，子字串比對會讓「已送出」通知被無關商品吞掉
+ * （審查發現）。要求前後不是英數才算命中。
+ *
+ * 刻意不用 RegExp（要跳脫代號裡的符號，反而容易寫錯）：直接掃 indexOf。
+ */
+function mentionsCode(text: string, code: string): boolean {
+    if (!code) return false;
+    const isWordChar = (ch: string) => ch !== '' && /[0-9A-Za-z]/.test(ch);
+    for (let i = text.indexOf(code); i >= 0; i = text.indexOf(code, i + 1)) {
+        const before = i > 0 ? (text[i - 1] ?? '') : '';
+        const after = text[i + code.length] ?? '';
+        if (!isWordChar(before) && !isWordChar(after)) return true;
+    }
+    return false;
+}
+
 function echoesSpokenReport(title: string, body: string): boolean {
     // 只有「已送出」這類確認句會與回報重複；「未送出／未成立」是錯誤，不在此列
     if (!title.endsWith('已送出')) return false;
     const now = Date.now();
     for (const [code, at] of recentReportAt) {
-        if (now - at <= REPORT_ECHO_MS && (title.includes(code) || body.includes(code))) {
+        if (
+            now - at <= REPORT_ECHO_MS &&
+            (mentionsCode(title, code) || mentionsCode(body, code))
+        ) {
             return true;
         }
     }
@@ -510,12 +545,16 @@ function onNoticeReport(n: AppNotice) {
     const skip = echoesSpokenReport(title, body)
         ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
         : undefined;
-    if (skip) console.info('[Broadcast][NoticeSkip]', title, body);
     // 先記 trace 再判斷開關（與原本一致：關著也要看得到「有通知進來、只是不念」）。
     // 記的是已處理隱私的全文 —— 錯誤類只念標題，原因要能在這裡查到。
     debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, skip);
     if (!settings.enabled || !settings.noticeEnabled) return;
-    if (skip) return;
+    if (skip) {
+        // 只在真的會念（通知播報開著）時才留這行 console；總開關關著時
+        // 每次通知都印一行會讓人誤以為播報在運作（審查發現）。
+        console.info('[Broadcast][NoticeSkip]', title, body);
+        return;
+    }
     const text = describeNoticeVoice({ kind: n.kind, title, body });
     if (!text) return;
     getQueue().enqueue(text, {});
