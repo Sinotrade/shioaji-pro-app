@@ -18,7 +18,8 @@
 import { useSyncExternalStore } from 'react';
 import { getBroadcastSettings } from './broadcast-settings';
 import { rateToSpeed } from '../tts/web-speech-engine';
-import { isTauri } from '../runtime';
+import { getApiBase, isTauri } from '../runtime';
+import { isChildWindow } from '../window-role';
 
 /**
  * 為什麼這次沒有播報。
@@ -236,6 +237,8 @@ export interface BroadcastTraceEntry {
     text: string;
     /** 被折疊掉的相同事件數（0 = 只有這一筆） */
     repeat: number;
+    /** 'popout' = 由子視窗轉送過來（見下方跨視窗匯流）；主視窗自己不標 */
+    from?: 'popout';
 }
 
 // 200 筆在實測中只夠記 2.5 分鐘（冷卻／去重的雜訊佔絕大多數：
@@ -278,28 +281,104 @@ export function setBroadcastTraceEnabled(on: boolean) {
     }
 }
 
+/** 實際寫入一筆（本地事件與轉送事件共用；折疊時 `from` 也必須相同才算同一件事） */
+function appendTrace(entry: {
+    at: number;
+    kind: BroadcastTraceKind;
+    code?: string;
+    text: string;
+    from?: 'popout';
+}) {
+    const last = trace[trace.length - 1];
+    if (
+        last &&
+        last.kind === entry.kind &&
+        last.code === entry.code &&
+        last.text === entry.text &&
+        last.from === entry.from &&
+        entry.at - last.at < TRACE_COLLAPSE_MS
+    ) {
+        trace = [...trace.slice(0, -1), { ...last, repeat: last.repeat + 1 }];
+        return;
+    }
+    trace = [...trace, { ...entry, repeat: 0 }].slice(-TRACE_LIMIT);
+}
+
 function pushTrace(kind: BroadcastTraceKind, text: string, code?: string) {
     if (!traceEnabled) return;
     const now = Date.now();
-    const last = trace[trace.length - 1];
     // 折疊的判斷必須含 text：同商品同種類但**內容不同**的兩筆是兩件事。
     // 真實案例：21:14:52.169「不念（first-tick）」與 21:14:52.307「念 «…2160»」
     // 相隔 138ms；只看 (kind, code) 會把「念」吞進「不念」，匯出檔就出現
     // 「只判定不念」卻又有 speak 的自相矛盾。
-    if (
-        last &&
-        last.kind === kind &&
-        last.code === code &&
-        last.text === text &&
-        now - last.at < TRACE_COLLAPSE_MS
-    ) {
-        // 折疊：不新增一行，只把上一筆的次數 +1（參考值一定換新，陣列本身不變長）
-        trace = [...trace.slice(0, -1), { ...last, repeat: last.repeat + 1 }];
+    appendTrace({ at: now, kind, code, text });
+    // 子視窗把每一筆送給主視窗，讓一份 trace.txt 同時包含兩個視窗的發聲。
+    // （子視窗自己沒有廣播面板可以按匯出，見 CHANGELIST 5.6.1）
+    postRelay({ at: now, kind, code, text });
+}
+
+// ---- 跨視窗 trace 匯流（子視窗 → 主視窗）----
+//
+// 為什麼需要：trace 是模組層記憶體，每個 WebView 各記各的；而 popout 不可能
+// 開廣播面板（POPOUT_TYPES 不含 broadcast）→ 子視窗的發聲在匯出檔裡完全看不到。
+// 實測（2026-12-05）：多視窗「一個動作幾句」因此無法用 trace 驗證，只能靠耳朵。
+//
+// 用 repo 既有的 BroadcastChannel 模式（bracket.ts / combo-pick.ts / option-intent 等）。
+const RELAY_CHANNEL = `sj-broadcast-trace:${getApiBase()}`;
+const CHILD_WINDOW = isChildWindow();
+let relay: BroadcastChannel | null = null;
+
+function postRelay(entry: {
+    at: number;
+    kind: BroadcastTraceKind;
+    code?: string;
+    text: string;
+}) {
+    if (!CHILD_WINDOW || !relay) return;
+    try {
+        relay.postMessage(entry);
+    } catch {
+        // 匯流失敗不影響本視窗的 trace（診斷功能不能因為跨視窗而失效）
+    }
+}
+
+function initRelay() {
+    if (typeof BroadcastChannel === 'undefined') return;
+    try {
+        relay = new BroadcastChannel(RELAY_CHANNEL);
+    } catch {
+        relay = null;
         return;
     }
-    trace = [...trace, { at: now, kind, code, text, repeat: 0 }].slice(
-        -TRACE_LIMIT,
-    );
+    if (CHILD_WINDOW) return; // 子視窗只送不收
+    relay.onmessage = (e: MessageEvent<unknown>) => {
+        const d = e.data as {
+            at?: unknown;
+            kind?: unknown;
+            code?: unknown;
+            text?: unknown;
+        } | null;
+        if (!d || typeof d.text !== 'string' || typeof d.kind !== 'string') return;
+        if (typeof d.at !== 'number' || !Number.isFinite(d.at)) return;
+        appendTrace({
+            at: d.at,
+            kind: d.kind as BroadcastTraceKind,
+            code: typeof d.code === 'string' ? d.code : undefined,
+            text: d.text,
+            from: 'popout',
+        });
+    };
+}
+
+initRelay();
+
+// trace 開關存在 localStorage，但每個視窗只在載入時讀一次 → 主視窗打開記錄時，
+// 已經開著的 popout 也要開始記錄，否則「子視窗轉送」永遠沒有資料。
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (e: StorageEvent) => {
+        if (e.key !== TRACE_STORAGE_KEY && e.key !== null) return;
+        traceEnabled = readTraceEnabled();
+    });
 }
 
 export function getBroadcastTrace(): BroadcastTraceEntry[] {
@@ -351,6 +430,10 @@ export function formatBroadcastTrace(
     lines.push(
         `記錄筆數：${entries.length} / ${TRACE_LIMIT}（同一事件 ${TRACE_COLLAPSE_MS}ms 內折疊，次數記在行尾）`,
     );
+    // 跨視窗：子視窗的 trace 由 BroadcastChannel 轉送進來，獨立標記才看得出來源
+    if (entries.some((e) => e.from === 'popout')) {
+        lines.push('來源：主視窗 ＋ 子視窗（`[popout]` = 由 popout 轉送的發聲）');
+    }
     lines.push('');
     lines.push('---- 目前狀態 ----');
     lines.push(
@@ -403,11 +486,14 @@ export function formatBroadcastTrace(
                 : '（trace 記錄未開啟 —— 除錯區的「記錄 trace」打開後才會開始記錄）',
         );
     } else {
-        for (const e of entries) {
+        // 轉送事件比本地事件晚幾毫秒到，照發生時間排序才不會出現「時光倒流」
+        const ordered = [...entries].sort((a, b) => a.at - b.at);
+        for (const e of ordered) {
             const suffix = e.repeat > 0 ? `  (×${e.repeat + 1})` : '';
             const code = e.code ? ` ${e.code}` : '';
+            const origin = e.from === 'popout' ? '[popout] ' : '';
             lines.push(
-                `${clockText(e.at)}  ${e.kind.padEnd(14, ' ')}${code} ${
+                `${clockText(e.at)}  ${origin}${e.kind.padEnd(14, ' ')}${code} ${
                     e.text
                 }${suffix}`,
             );
