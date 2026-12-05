@@ -72,7 +72,8 @@ export const segmentGroup = style({
     position: 'relative',
     background: vars.color.inset,
     border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.md,
+    // 和按鈕同一個圓角：放在工具列角落時才和容器的角對齊（ui-design-system.md〈角落對齊〉）
+    borderRadius: vars.radius.sm,
 });
 
 // 選中那一段底下的選取塊：放在第一格，Segmented 用 transform 移到選中的那一格。
@@ -81,7 +82,8 @@ export const segmentPill = style({
     position: 'absolute',
     gridArea: '1 / 1 / 2 / 2',
     inset: 0,
-    borderRadius: vars.radius.sm,
+    // 和外框同心：外框圓角減去內距與 1px 外框
+    borderRadius: `max(calc(${vars.radius.sm} - ${vars.space[1]} - 1px), 0px)`,
     background: vars.color.panelRaised,
     boxShadow: `inset 0 0 0 1px ${vars.color.borderBright}`,
     transition: `transform 0.32s ${ease.spring}`,

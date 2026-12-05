@@ -155,6 +155,21 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 `src/lib/radius.ts` 的 `concentric(內距)` 算容器的圓角：`sm` ＋ 內距。容器裡靠角落、用 `sm` 的元素，圓角就和容器平行。
 
+### 角落對齊
+
+容器（面板、對話框、浮出選單、工具列）靠角落有帶外框或底色的元件時，兩者的角要對齊：
+
+| 規則 | 寫法 |
+| --- | --- |
+| 角落元件離兩條邊一樣遠 | 上方（或下方）間距 ＝ 側邊間距。間距從容器外緣量到元件外緣，容器的 1px 邊框算在裡面 |
+| 容器圓角 ＝ 角落元件圓角 ＋ 間距 | 角落元件用 `sm`，容器用 `concentric(間距)`，不另外寫死數字。面板（`md`）、對話框（`lg`）的圓角是固定的，反過來排版：角落元件離兩條邊 `md` 減 `sm`、`lg` 減 `sm` |
+| 同一列的控制項同高、同圓角 | 工具列、標題列裡的按鈕、輸入框、分段切換高度相同，置中後上方間距才一樣；外框都用 `sm`。分段切換的外框也是 `sm`，裡面的選取塊是 `sm` 減內距與 1px 外框 |
+| 角落沒有外框或底色時不用對齊 | 純文字、平常沒有底色的圖示按鈕、貼齊容器邊緣的表格列 |
+
+例：工具列貼著面板上緣，左邊是分段切換，右邊是按鈕。兩者同高，離上緣和兩側都是 `md` 減 `sm`，兩個角都和面板同心。
+
+main 的 `md`（0.375rem）只比 `sm` 大 0.125rem，既有面板角落元件的間距大多不是這個值，沒有對齊（known-exceptions.md）。
+
 ---
 
 ## 陰影
@@ -229,7 +244,7 @@ UX-TRADE-3、`type="number"` 與只有圖示的按鈕（後兩項屬 UI-KIT-1）
 | UX-KEY-1 | 自動（部分）：`use-hotkeys.test.tsx`（B／S、Ctrl／⌘＋K、`isTyping` 的四種焦點）、`use-chart-drawings.test.ts`（Esc 連按兩下、畫圖快捷鍵）、`candle-chart-order.test.tsx`（Ctrl／⌘＋L）、`use-esc-close.test.ts`、`flash-order-settings.test.tsx`、`product-search-progressive.test.tsx`（Esc）；人工：新增的快捷鍵、單一按鍵送單或刪單、下單相關分頁的 `activateOnFocus`、〈Esc 對照驗收〉（PR 說明附結果）、新寫的元件有沒有用 `useEscClose` |
 | UX-PERF-1 | 自動（部分）：`design-rules.test.ts` 檢查 `src/App.tsx` 至少有 2 處 `PanelErrorBoundary`（主視窗與彈出視窗的面板各一處）、`motion.*` 的 `layout` 動畫有 `layoutDependency`；`server-monitor.test.tsx`（視窗隱藏時暫停）；人工：其他（含計時器與監聽的清除、清單筆數上限） |
 | UX-DATA-4 | 自動（部分）：`flash-order-privacy.test.tsx`、`settings-dialog-accounts.test.tsx`、`notice-center-privacy.test.tsx`；人工：新畫面 |
-| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 出現的檔案與次數、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
+| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 出現的檔案與次數、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
 
 表裡寫「人工」的部分，靠看 diff。
 
