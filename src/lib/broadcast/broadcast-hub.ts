@@ -48,6 +48,7 @@ import {
     evaluateBroadcast,
     type SymbolBroadcastState,
 } from './broadcast-rule';
+import { takeIntent } from './broadcast-intent';
 import { toSpeakName } from './broadcast-name';
 import {
     getBroadcastSettings,
@@ -383,7 +384,18 @@ function onTick(contract: ContractInfo, panelCode: string) {
 // 沒有這層，平倉成交會被念成「買進 MXFL6 1 口」，聽不出是新倉還是出場
 // （實測 2026-12-05 01:02:33 的平倉就是這樣被念掉的）。
 const ocTypeByOrdno = new Map<string, string>();
+// 下單端標記的語意（反手／股票平倉）同樣要跟著委託書號走，成交句才會一致
+const labelByOrdno = new Map<string, string>();
 const ORDNO_MEMO = 200;
+
+function rememberByOrdno(map: Map<string, string>, ordno: string, value: string) {
+    if (!ordno || !value) return;
+    map.set(ordno, value);
+    if (map.size > ORDNO_MEMO) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+    }
+}
 
 function resolveOcType(ev: OrderEventReport): string | undefined {
     if ('ocType' in ev) {
@@ -403,8 +415,19 @@ function onOrderEventReport(ev: OrderEventReport) {
     const settings = getBroadcastSettings();
     debugDealEvent();
     if (!settings.enabled || !settings.dealEnabled) return;
+    const ocType = resolveOcType(ev);
+    // 委託回報：消耗下單端的一次性標記（反手／股票平倉），並記在委託書號上
+    // 成交回報：沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
+    let label: string | undefined;
+    if ('ocType' in ev) {
+        const alias = getAliasFor(ev.code);
+        label = takeIntent(ev.code, alias ? [alias] : []);
+        if (label) rememberByOrdno(labelByOrdno, ev.ordno, label);
+    } else {
+        label = ev.ordno ? labelByOrdno.get(ev.ordno) : undefined;
+    }
     const text = stripSpeechSymbols(
-        describeOrderVoice(ev, { ocType: resolveOcType(ev) }) ?? '',
+        describeOrderVoice(ev, { ocType, label }) ?? '',
     );
     if (!text) return;
     // 不帶 symbolCode → 不做「同商品同句話」去重。

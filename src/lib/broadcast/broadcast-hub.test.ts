@@ -517,6 +517,113 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('下單端標記「反手」會帶到委託與成交兩句，且只作用一次', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+
+        intent.tagNextReport({ code: 'MXFL7', label: '反手' });
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL7',
+                action: 'Buy',
+                price: 0,
+                quantity: 2,
+                ordno: 'R1',
+                ocType: 'Auto',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'deal',
+                market: 'futures',
+                code: 'MXFL7',
+                action: 'Buy',
+                price: 40849,
+                quantity: 2,
+                ordno: 'R1',
+            });
+        await flush();
+
+        const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(texts.some((t) => t === '反手委託 買進 MXFL7 2 口 市價')).toBe(true);
+        expect(texts.some((t) => t === '反手買進 MXFL7 2 口 40849')).toBe(true);
+
+        // 一次性：下一筆同商品的一般新倉不能再被標成反手
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL7',
+                action: 'Buy',
+                price: 0,
+                quantity: 1,
+                ordno: 'R2',
+                ocType: 'Auto',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+        const again = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(again.some((t) => t.startsWith('反手'))).toBe(false);
+
+        intent.clearIntents();
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('回報晚 11 秒才到，仍念得出「反手」（語意不由時鐘決定）', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+        // 只假造 Date，setTimeout 保持真實（佇列的 pump 靠它）
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-05T02:10:00+08:00'));
+        try {
+            intent.tagNextReport({ code: 'MXFL8', label: '反手' });
+            vi.setSystemTime(new Date('2026-12-05T02:10:11+08:00'));
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL8',
+                    action: 'Buy',
+                    price: 0,
+                    quantity: 2,
+                    ordno: 'R8',
+                    ocType: 'Auto',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            await flush();
+            const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+            expect(texts.some((t) => t.startsWith('反手委託'))).toBe(true);
+        } finally {
+            vi.useRealTimers();
+            intent.clearIntents();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
     it('通知文案的 emoji 不會被念出來', async () => {
         // 直接驗「進佇列前」的文字產生：通知走 notify()，每個視窗都可能觸發，
         // 用純函式驗比等佇列時序穩定。

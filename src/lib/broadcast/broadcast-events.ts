@@ -73,6 +73,13 @@ export function stripSpeechSymbols(text: string): string {
         .trim();
 }
 
+export interface OrderVoiceOptions {
+    /** 平倉語意：委託回報通常自帶 ocType；成交回報要靠 ordno 回查後傳進來 */
+    ocType?: string;
+    /** 回報本身看不出來的語意（反手／股票平倉），由下單端用 tagNextReport 標記 */
+    label?: string;
+}
+
 /**
  * 期貨「平倉（ocType=Cover）」要念出來。
  *
@@ -85,16 +92,28 @@ function coverLabel(ocType?: string): string {
     return ocType === 'Cover' ? '平倉' : '';
 }
 
+/**
+ * 句子前面要加的語意（「平倉」「反手」）。
+ * 下單端標記優先：反手用 ocType=Auto、股票沒有 oc_type，都只能靠標記。
+ */
+function intentTag(
+    options: OrderVoiceOptions,
+    ev: OrderEventReport,
+): string {
+    const label = options.label?.trim();
+    if (label) return label;
+    return coverLabel(options.ocType ?? ('ocType' in ev ? ev.ocType : undefined));
+}
+
 export function describeOrderVoice(
     ev: OrderEventReport,
-    options: { ocType?: string } = {},
+    options: OrderVoiceOptions = {},
 ): string | null {
     const act = actionText(ev.action);
     const code = ev.code;
     if (!code) return null;
 
-    const cover =
-        coverLabel(options.ocType ?? ('ocType' in ev ? ev.ocType : undefined));
+    const cover = intentTag(options, ev);
     const unit = unitText(ev);
     const qty = speakNumber(ev.quantity);
     const price = speakNumber(ev.price);
@@ -131,7 +150,9 @@ export function describeOrderVoice(
                 : `數量已更新 ${act} ${code}`.trim();
         }
         default: {
-            const parts = [`${cover}委託`, act, code];
+            // 語序：語意放在「委託」前面 —— «反手委託 買進 MXFL6 2 口 市價»
+            // （放在動作前面會變成「委託 反手買進」，聽起來不像人話）
+            const parts = [cover ? `${cover}委託` : '委託', act, code];
             if (qty) parts.push(`${qty} ${unit}`);
             // 市價單的 price 是 0（或未提供）→ 念「市價」。
             // 實測：市價賣出被念成「委託 買進 MXFL6 1 口 0」，聽起來像價格為零。

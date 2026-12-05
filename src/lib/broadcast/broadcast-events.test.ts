@@ -201,6 +201,70 @@ describe('平倉（ocType=Cover）', () => {
     });
 });
 
+describe('下單端語意標記（反手／股票平倉）', () => {
+    it('反手：委託句語序是「反手委託 買進」', () => {
+        expect(
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Buy',
+                    price: 0,
+                    quantity: 2,
+                    ocType: 'Auto',
+                }),
+                { label: '反手' },
+            ),
+        ).toBe('反手委託 買進 MXFL6 2 口 市價');
+    });
+
+    it('反手：成交句沿用同一個標記', () => {
+        expect(
+            describeOrderVoice(
+                deal({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Buy',
+                    price: 40849,
+                    quantity: 2,
+                }),
+                { label: '反手' },
+            ),
+        ).toBe('反手買進 MXFL6 2 口 40849');
+    });
+
+    it('股票平倉：沒有 oc_type，靠標記才念得出平倉', () => {
+        expect(
+            describeOrderVoice(
+                deal({
+                    market: 'stock',
+                    code: '2330',
+                    action: 'Sell',
+                    price: 1900,
+                    quantity: 1000,
+                    orderLot: 'Common',
+                }),
+                { label: '平倉' },
+            ),
+        ).toBe('平倉賣出 2330 1000 張 1900');
+    });
+
+    it('標記優先於 ocType（不會拼成「平倉反手」）', () => {
+        expect(
+            describeOrderVoice(
+                deal({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    action: 'Buy',
+                    price: 40849,
+                    quantity: 2,
+                }),
+                { ocType: 'Cover', label: '反手' },
+            ),
+        ).toBe('反手買進 MXFL6 2 口 40849');
+    });
+});
+
 describe('通知語音', () => {
     it('有標題就會播報', () => {
         expect(
