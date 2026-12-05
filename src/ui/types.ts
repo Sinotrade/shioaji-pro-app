@@ -12,6 +12,16 @@ import type { ReactNode } from 'react';
  *     <OrderSummary />
  * </Dialog>
  * ```
+ * 底部有按鈕時給 `actions`：
+ * @example
+ * ```tsx
+ * <Dialog open={open} onClose={onClose} title='清除通知' actions={<>
+ *     <button type='button' className={button()} onClick={onClose}>取消</button>
+ *     <button type='button' className={button({ tone: 'danger' })} onClick={clear}>清除</button>
+ * </>}>
+ *     清除這個帳戶的 24 則通知。
+ * </Dialog>
+ * ```
  * 要自己排版時不給 `title`，改給 `className`、`backdropClassName`，標題與右上 ✕ 由頁面放。進出場的樣式一樣會合上，
  * 縮放以左上角為基準：`className` 要用 `left: 50%`＋`transform: translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然會從左上角縮放：
  * @example
@@ -32,6 +42,11 @@ export interface DialogProps {
     onClose: () => void;
     /** 給了就由元件畫標題列（標題是對話框給螢幕閱讀器的名稱）與右上 ✕ */
     title?: string;
+    /**
+     * 底部的按鈕，有 `title` 時才畫：放在內容下面、不跟著內容捲；按鈕平分寬度、高 2rem，
+     * 離下緣和兩側一樣遠，兩個下角和對話框同心（docs/design/ui-design-system.md〈角落對齊〉）
+     */
+    actions?: ReactNode;
     /** 不給就用預設外觀（置中、最寬 28rem） */
     className?: string;
     /** 不給就用預設的遮罩 */

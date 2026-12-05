@@ -249,3 +249,7 @@ export const dialogTitle = style({ margin: 0, fontFamily: vars.font.display, fon
 
 // 內容：有內距，太長時自己捲
 export const dialogBody = style({ padding: `0 ${vars.space[5]} ${vars.space[5]}`, minHeight: 0, overflowY: 'auto' });
+
+// 底部的按鈕（actions）：平分寬度、高 2rem，離下緣和兩側都是 space[3]，兩個下角和對話框同心（ui-design-system.md〈角落對齊〉）
+export const dialogActions = style({ display: 'flex', gap: vars.space[3], padding: vars.space[3], flexShrink: 0 });
+globalStyle(`${dialogActions} > *`, { flex: 1, minHeight: '2rem' });
