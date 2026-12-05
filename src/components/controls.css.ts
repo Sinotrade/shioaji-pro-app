@@ -64,8 +64,9 @@ export const segmentGroup = style({
     gap: vars.space[1],
     padding: vars.space[1],
     position: 'relative',
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
+    // 軌道只有淡底；外框留著但透明，選取塊的圓角公式（減 1px 外框）不變
+    background: vars.color.controlFill,
+    border: '1px solid transparent',
     // 和按鈕同一個圓角：放在工具列角落時才和容器的角對齊（ui-design-system.md〈角落對齊〉）
     borderRadius: vars.radius.sm,
 });
@@ -78,8 +79,9 @@ export const segmentPill = style({
     inset: 0,
     // 和外框同心：外框圓角減去內距與 1px 外框
     borderRadius: `max(calc(${vars.radius.sm} - ${vars.space[1]} - 1px), 0px)`,
-    background: vars.color.panelRaised,
-    boxShadow: `inset 0 0 0 1px ${vars.color.borderBright}`,
+    // 比軌道亮、帶一點陰影
+    background: vars.color.segmentSelected,
+    boxShadow: vars.shadow.segment,
     transition: `transform 0.32s ${ease.spring}`,
     '@media': { [REDUCED_MOTION]: { transition: 'none' } },
 });
@@ -195,9 +197,11 @@ export const button = recipe({
     },
     variants: {
         tone: {
+            // 和分段切換的軌道同一種淡底，沒有外框
             neutral: {
                 color: vars.color.foreground,
-                background: vars.color.muted,
+                background: vars.color.controlFill,
+                borderColor: 'transparent',
                 selectors: { [HOVER]: { borderColor: vars.color.borderBright, background: vars.color.panelRaised } },
             },
             primary: tinted(vars.color.accent, vars.color.accentDim),

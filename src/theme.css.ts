@@ -17,6 +17,10 @@ interface Palette {
     foreground: string;
     muted: string;
     mutedForeground: string;
+    // 控制項的淡底（分段切換的軌道、一般按鈕）：半透明，放在 panel、panelRaised 上都比底色深一點
+    controlFill: string;
+    // 分段切換選中那一段的選取塊
+    segmentSelected: string;
     border: string;
     borderBright: string;
     accent: string;
@@ -39,6 +43,8 @@ interface Palette {
     // 浮層（選單、提示）與對話框的陰影；淺色需較淡，否則顯得生硬
     shadowPopover: string;
     shadowDialog: string;
+    // 分段切換的選取塊：下方一點陰影加 0.5px 細邊
+    shadowSegment: string;
     // 對話框後方的遮罩
     overlay: string;
 }
@@ -52,6 +58,8 @@ const dark: Palette = {
     foreground: '#d5dbe8',
     muted: '#14181f',
     mutedForeground: '#7e8798',
+    controlFill: 'rgba(255, 255, 255, 0.055)',
+    segmentSelected: 'rgba(255, 255, 255, 0.12)',
     border: '#1a1f29',
     borderBright: '#2a3140',
     accent: '#3d8bff',
@@ -72,6 +80,7 @@ const dark: Palette = {
     wickShare: '50%',
     shadowPopover: '0 12px 32px rgba(0, 0, 0, 0.35)',
     shadowDialog: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    shadowSegment: '0 1px 2px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.06)',
     overlay: 'rgba(0, 0, 0, 0.45)',
 };
 
@@ -83,6 +92,9 @@ const light: Palette = {
     foreground: '#1c2433',
     muted: '#e9ecf1',
     mutedForeground: '#5f6b80',
+    // foreground 6%
+    controlFill: 'rgba(28, 36, 51, 0.06)',
+    segmentSelected: '#ffffff',
     border: '#dde2e9',
     borderBright: '#c3ccd9',
     accent: '#2962ff',
@@ -104,6 +116,7 @@ const light: Palette = {
     // 以 slate12（#1c2024）為陰影色，比純黑柔和
     shadowPopover: '0 8px 24px rgba(28, 32, 36, 0.12)',
     shadowDialog: '0 16px 48px rgba(28, 32, 36, 0.18)',
+    shadowSegment: '0 1px 2px rgba(28, 32, 36, 0.16), 0 0 0 0.5px rgba(28, 32, 36, 0.08)',
     overlay: 'rgba(0, 0, 0, 0.45)',
 };
 
@@ -143,6 +156,8 @@ function makeTokens(p: Palette, convention: 'tw' | 'intl') {
             foreground: p.foreground,
             muted: p.muted,
             mutedForeground: p.mutedForeground,
+            controlFill: p.controlFill,
+            segmentSelected: p.segmentSelected,
             border: p.border,
             borderBright: p.borderBright,
             accent: p.accent,
@@ -184,6 +199,7 @@ function makeTokens(p: Palette, convention: 'tw' | 'intl') {
         shadow: {
             popover: p.shadowPopover,
             dialog: p.shadowDialog,
+            segment: p.shadowSegment,
         },
         radius: {
             sm: '0.25rem',
