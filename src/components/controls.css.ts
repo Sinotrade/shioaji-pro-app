@@ -14,6 +14,8 @@ const fadeIn = keyframes({ from: { opacity: 0 } });
 export const segment = recipe({
     base: {
         flex: 1,
+        // 圓潤（sm 1rem）時兩端是半圓：寬度至少約高度的 1.7 倍，單字的選項也不會變成圓球（ui-design-system.md〈圓角〉）
+        minWidth: '3.5em',
         fontFamily: vars.font.body,
         fontWeight: 500,
         cursor: 'pointer',
@@ -27,17 +29,8 @@ export const segment = recipe({
         selectors: { '&:active:not(:disabled)': { opacity: 0.7 } },
         // 停用
         ':disabled': { opacity: 0.4, cursor: 'default' },
-        // 觸控時可點範圍至少 44×44px：高度用 ::before 擴大、外觀不變；
-        // 相鄰的段沒有空間往旁邊擴大，所以寬度用 minWidth，每段至少 44px。
-        // ::before 從外框內側算起，左右各 -1px 才蓋到 1px 外框，和按鈕一樣寬
-        '@media': {
-            [TOUCH]: {
-                minWidth: '44px',
-                selectors: {
-                    '&::before': { content: "''", position: 'absolute', left: '-1px', right: '-1px', top: '50%', height: '44px', transform: 'translateY(-50%)' },
-                },
-            },
-        },
+        // 觸控時每段本身至少 44×44px。不用 ::before 往外擴：擴出去的範圍會蓋到隔壁，點邊緣時點到隔壁（ui-design-system.md〈觸控〉）
+        '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px' } },
     },
     variants: {
         size: {
@@ -45,7 +38,8 @@ export const segment = recipe({
         },
         active: {
             true: {
-                color: vars.color.accent,
+                // 字用前景色：淺色時強調色字配淡強調色底只有 4.27:1，小字要 4.5:1。選中靠外框、底色與字重分辨
+                color: vars.color.foreground,
                 borderColor: vars.color.accent,
                 background: vars.color.accentDim,
                 fontWeight: 600,
@@ -122,8 +116,9 @@ export const iconButton = recipe({
         },
         // 停用
         ':disabled': { opacity: 0.4, cursor: 'default' },
-        // 觸控時可點範圍 44×44px，外觀不變：::before 從邊框內側算起，22px 加上四邊各 11px
-        '@media': { [TOUCH]: { selectors: { '&::before': { content: "''", position: 'absolute', inset: '-11px' } } } },
+        // 觸控時按鈕本身 44×44px。不用 ::before 往外擴：工具列的圖示按鈕間距只有 4–5px，擴出去會蓋到隔壁，
+        // 點「建立」的右緣會點到旁邊的「刪除」（ui-design-system.md〈觸控〉）
+        '@media': { [TOUCH]: { width: '44px', height: '44px' } },
     },
 });
 

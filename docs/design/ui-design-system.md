@@ -12,7 +12,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 | 要做的東西 | 現在必須用 | 待做 |
 | --- | --- | --- |
-| 對話框 | `src/ui` 的 `Dialog`：給 `title`（寫出要做什麼事）就有標題列與右上 ✕、置中的預設外觀與遮罩。要自己排版時才給 `className`，並自己放 `DialogTitle` 與右上 ✕（`aria-label` 寫「關閉」）。既有的下單相關對話框（例：委託確認）維持現有寫法；新的下單相關對話框，或要把既有的換到 `Dialog`，先問維護者（原因見 ADR 0008） | — |
+| 對話框 | `src/ui` 的 `Dialog`：給 `title`（寫出要做什麼事）就有標題列與右上 ✕、置中的預設外觀與遮罩；底部的按鈕給 `actions`（〈角落對齊〉）。要自己排版時才給 `className`，並自己放 `DialogTitle` 與右上 ✕（`aria-label` 寫「關閉」）。既有的下單相關對話框（例：委託確認）維持現有寫法；新的下單相關對話框，或要把既有的換到 `Dialog`，先問維護者（原因見 ADR 0008） | — |
 | 分頁 | `src/ui` 的 `Tabs` | — |
 | 開關 | `src/ui` 的 `Switch`（外觀由元件處理，頁面不得直接用 `hud.switchTrack`） | — |
 | 設定的選項 | 二選一用 `Switch`；三到四個短選項用 `Segmented`；更多選項或每項需要說明時用下拉選單 | — |
@@ -38,10 +38,10 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 | 元件 | 預設行為 | 注意 |
 | --- | --- | --- |
-| `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
+| `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，平分寬度、高 2rem，離下緣和兩側 `space[3]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
 | `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
 | `Switch` | 外觀 `hud.switchTrack`（`hud-header.css.ts`，main 的樣式）：30×16px，可點範圍也是 30×16px；減少動態效果時圓點不滑動，只換顏色；開啟狀態滑過時外觀不變（main 的樣式） | `label` 給輔助技術讀，畫面文字由外層顯示 |
-| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段等寬，選中那一段底下的選取塊會滑過去，選中那一段的字加粗 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
+| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段等寬、至少 3.5em，選中那一段底下的選取塊（和那一段一樣大）會滑過去，選中那一段的字加粗 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選中的選項左邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
@@ -70,6 +70,16 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 每個元件的用法範例寫在 `src/ui/types.ts` 各介面上方的註解。
 `src/ui` 的位置偏移（`sideOffset`、`collisionPadding`）在執行時依根字級換算成間距階梯的值，跟字級設定一起縮放。
 頁面測試要用 `src/ui` 時，改用 `src/ui/test-double.tsx`（〈新增 `src/ui` 元件或參數〉）。
+
+狀態要跟著實際發生的事：
+
+- `aria-busy` 寫在正在處理的那個按鈕上。同一處有兩個動作時（例：網格下單的「全撤」與「鋪單」），各自記處理中，不共用一個狀態。
+- `aria-invalid` 與錯誤文字只描述欄位目前的值：輸入改變時清掉前一次的錯誤；查詢（例：查代碼）的結果回來時欄位已經改了，就丟掉這次結果。查無資料和查詢失敗寫不同的錯誤文字，錯誤文字用 `aria-describedby` 連到輸入框。
+- 用替身（`test-double.tsx`）的測試只驗得到邏輯；滑動、焦點、觸控、無障礙樹裡的狀態，要在開發頁用真的元件看（〈改面板時的人工驗收〉）。
+
+### 焦點
+
+用瀏覽器預設的焦點外框（`controls.css.ts` 與 `src/ui` 都是）。要拿掉（`outline` 設成 `'none'` 或 `0`）時，同一個元件補 `:focus-visible` 的外框或底色，深淺色都看得到。例：指令面板的輸入框拿掉了外框、沒有補，用鍵盤時看不到焦點在哪。`design-rules.test.ts` 記錄 main 上已有的檔案與次數，新的會擋。
 
 ---
 
@@ -101,6 +111,8 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `magenta` | 舊名稱，值等於 `mutedForeground`，目前沒有程式使用；新程式不用 | — |
 
 `src/lib/custom-theme.ts` 的 `CUSTOM_BASES`、`CUSTOM_DANGER`，`src/lib/theme-store.ts` 的圖表紅綠（`RG`）與 `CHROME`，寫的是和 `src/theme.css.ts` 同樣的值：改 `theme.css.ts` 的對應顏色時一起改。
+
+文字和底色的對比至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算。淺色時 `accent` 的字放在 `accentDim` 上只有 4.27:1，所以選中的字用 `foreground`，靠外框、底色與字重分辨選中（`segment` 已寫好）。淺色時 `button` 的 `primary`、`up`、`down` 與 `tag` 的 `accent`、`success` 也不到 4.5:1（known-exceptions.md）。
 
 ---
 
@@ -149,26 +161,52 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ## 圓角
 
-### 圓角變數
+### 圓角等級
 
-`src/theme.css.ts` 的預設值：`sm` 0.25rem、`md` 0.375rem、`lg` 0.5rem（main 的值）、`pill` 999px（新增）。
+圓角有四個等級，預設是微圓。每個等級只換 `src/theme.css.ts` 的 `radius` 四個值（括號裡是字級 115% 時的 px）：
 
-`src/lib/radius.ts` 的 `concentric(內距)` 算容器的圓角：`sm` ＋ 內距。容器裡靠角落、用 `sm` 的元素，圓角就和容器平行。
+| 等級 | `sm`（控制項） | `md`（面板）、`lg`（對話框） | `pill`（標籤、開關軌道） |
+| --- | --- | --- | --- |
+| 方形 | `0px` | `0px` | `0px` |
+| 一般 | 0.125rem（2.3） | `calc(0.5rem + 1px)`（10.2） | 999px |
+| 微圓（預設） | 0.375rem（6.9） | `calc(0.75rem + 1px)`（14.8） | 999px |
+| 圓潤 | 1rem（18.4） | `calc(1.375rem + 1px)`（26.3） | 999px |
+
+- `md`、`lg` ＝ `sm` ＋ `space[3]`（0.375rem）＋ 1px 邊框。角落元件離容器外緣這個距離時，兩個角同心（〈角落對齊〉）。
+- 圓潤的 `sm` 是 1rem：高度 2rem 以內的控制項（桌面版的按鈕、輸入框、分段切換）兩端是半圓，就是膠囊；比 2rem 高的（觸控時 44px）是圓角 1rem 的矩形。
+- 方形寫 `0px`，不寫 `0`：`calc()` 裡沒有單位的 `0` 不能和長度相加，整條宣告會失效。
+- 只用一般圓弧，不用 CSS `corner-shape`（連續曲率）：連續曲率往內縮時，兩條線在轉角處不等距（45° 處的間距是直邊的 1.19 倍），Mac 版的 WebKit 也不支援。
+- main 的值（`sm` 0.25rem、`md` 0.375rem、`lg` 0.5rem）不在表上，加入圓角設定時換成這張表（known-exceptions.md）。
+
+### 每個元件用哪一個
+
+| 元件 | 圓角 |
+| --- | --- |
+| 按鈕、圖示按鈕、輸入框、下拉選單、分段切換的外框 | `sm` |
+| 分段切換的選取塊 | `sm` 減外框內距與 1px 外框（`segmentPill` 已寫好；圓潤時也是膠囊） |
+| 面板 | `md` |
+| 對話框 | `lg` |
+| 浮出選單、浮出內容 | `concentric(內距)`（`src/lib/radius.ts`：`sm` ＋ 內距；方形時是 0） |
+| 標籤、開關軌道 | `pill` |
+| 表格列、清單列 | 0（貼齊容器邊緣） |
+
+表上沒有的元件，先問維護者，不寫死數字。
+
+膠囊裡不放圓球：分段切換每段至少 3.5em 寬（`segment` 已寫好，約是高度的 1.7 倍），選取塊和那一段一樣寬，不另外畫一顆比那一段小的滑塊。
 
 ### 角落對齊
 
-容器（面板、對話框、浮出選單、工具列）靠角落有帶外框或底色的元件時，兩者的角要對齊：
+容器（面板、對話框、浮出選單、工具列）的角落有帶外框或底色的元件時，兩個角要同心。照這幾步排：
 
-| 規則 | 寫法 |
-| --- | --- |
-| 角落元件離兩條邊一樣遠 | 上方（或下方）間距 ＝ 側邊間距。間距從容器外緣量到元件外緣，容器的 1px 邊框算在裡面 |
-| 容器圓角 ＝ 角落元件圓角 ＋ 間距 | 角落元件用 `sm`，容器用 `concentric(間距)`，不另外寫死數字。面板（`md`）、對話框（`lg`）的圓角是固定的，反過來排版：角落元件離兩條邊 `md` 減 `sm`、`lg` 減 `sm` |
-| 同一列的控制項同高、同圓角 | 工具列、標題列裡的按鈕、輸入框、分段切換高度相同，置中後上方間距才一樣；外框都用 `sm`。分段切換的外框也是 `sm`，裡面的選取塊是 `sm` 減內距與 1px 外框 |
-| 角落沒有外框或底色時不用對齊 | 純文字、平常沒有底色的圖示按鈕、貼齊容器邊緣的表格列 |
+1. 容器內距寫 `space[3]`：角落元件離容器外緣上方（或下方）和側邊都是 `space[3]` 加 1px 邊框。
+2. 角落元件用 `sm`，容器用 `md`（面板）或 `lg`（對話框）。兩者差 `space[3]` 加 1px，等於第 1 步的距離（〈圓角等級〉的表已經算好）。
+3. 同一列的控制項同高（`align-items: stretch`），上方間距才會和側邊一樣。外框都用 `sm`，分段切換的外框也是。
+4. 對話框底部的按鈕給 `Dialog` 的 `actions`：按鈕平分寬度、高 2rem，兩個下角都是按鈕。按鈕只靠右時，左下角沒有東西，右下角的按鈕離邊緣比它的圓角大很多，看起來是兩種半徑。
+5. 量：容器外緣到元件外緣的上方距離、側邊距離、兩者的圓角差（`getComputedStyle(…).borderRadius`），三個數字相同。
 
-例：工具列貼著面板上緣，左邊是分段切換，右邊是按鈕。兩者同高，離上緣和兩側都是 `md` 減 `sm`，兩個角都和面板同心。
+圓潤時膠囊的半徑是高度的一半：比 2rem 矮的元件放在角落，半徑比 `sm` 小，轉角處的間距比直邊窄。放在角落的元件和那一列最高的元件同高。
 
-main 的 `md`（0.375rem）只比 `sm` 大 0.125rem，既有面板角落元件的間距大多不是這個值，沒有對齊（known-exceptions.md）。
+不用對齊：角落是純文字、平常沒有底色的圖示按鈕（例：面板標題列、對話框右上的 ✕）、貼齊容器邊緣的表格列。
 
 ---
 
@@ -225,13 +263,25 @@ motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]
 
 media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-11-01），既有樣式檔的斷點都直接寫數字（例：`layout-library.css.ts` 的 `screen and (max-width: 1255px)`）。需要其他斷點時，照〈新增設計變數〉加進 `breakpoints.ts`。
 
+### 觸控
+
+`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`（`controls.css.ts` 與 `src/ui` 已寫好）。
+
+- 不用 `::before`、`::after` 往外擴大可點範圍：擴出去的範圍會蓋到相鄰的元件，點邊緣時點到隔壁。例：自選清單工具列的圖示按鈕間距 4–5px，點「建立新清單」的右緣會點到「刪除清單」。
+- 相鄰元件的可點範圍不重疊。
+- 量：在最窄的寬度，對每個可點的元件，用 `document.elementFromPoint` 取左緣往內 1px、中央、右緣往內 1px 三個點，三次拿到的都是它自己。
+
+### 寬度不夠時
+
+工具列放不下時，整個控制項換到下一列（`flex-wrap`），不把按鈕或分段切換的文字擠成兩行。例：通知中心的工具列在 190px 寬時，「清除」換到篩選的下一列。
+
 ---
 
 ## 自動檢查
 
 `pnpm test` 會跑 `src/design-rules.test.ts` 與幾個固定現有行為的測試，違反時測試失敗。
 文字比對的範圍是 `src` 下的 `.ts`、`.tsx`（測試檔除外；私有的 `modules/`，例：AI Agent，不在範圍內），先去掉註解再比對（`src/lib/strip-comments.ts`）。
-UX-TRADE-3、`type="number"` 與只有圖示的按鈕（後兩項屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
+UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0）與只有圖示的按鈕（後三項屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
 寫死顏色、字級、圓角、間距的檢查（UI-KIT-1）只看不在 `STYLE_HARDCODED_ALLOWED` 裡的 `*.css.ts`：清單是 main（`3ef4de0`，2026-11-27）上已經寫死數值的樣式檔，只能拿掉、不能加。
 符合規則的新寫法（例：接了 `requestOrderConfirm` 的新送單入口）也會讓測試失敗：維護者同意後改清單，不算例外。
 
@@ -244,9 +294,20 @@ UX-TRADE-3、`type="number"` 與只有圖示的按鈕（後兩項屬 UI-KIT-1）
 | UX-KEY-1 | 自動（部分）：`use-hotkeys.test.tsx`（B／S、Ctrl／⌘＋K、`isTyping` 的四種焦點）、`use-chart-drawings.test.ts`（Esc 連按兩下、畫圖快捷鍵）、`candle-chart-order.test.tsx`（Ctrl／⌘＋L）、`use-esc-close.test.ts`、`flash-order-settings.test.tsx`、`product-search-progressive.test.tsx`（Esc）；人工：新增的快捷鍵、單一按鍵送單或刪單、下單相關分頁的 `activateOnFocus`、〈Esc 對照驗收〉（PR 說明附結果）、新寫的元件有沒有用 `useEscClose` |
 | UX-PERF-1 | 自動（部分）：`design-rules.test.ts` 檢查 `src/App.tsx` 至少有 2 處 `PanelErrorBoundary`（主視窗與彈出視窗的面板各一處）、`motion.*` 的 `layout` 動畫有 `layoutDependency`；`server-monitor.test.tsx`（視窗隱藏時暫停）；人工：其他（含計時器與監聽的清除、清單筆數上限） |
 | UX-DATA-4 | 自動（部分）：`flash-order-privacy.test.tsx`、`settings-dialog-accounts.test.tsx`、`notice-center-privacy.test.tsx`；人工：新畫面 |
-| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 出現的檔案與次數、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
+| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡用負的位置往外擴的 `::before`／`::after`（〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
 
-表裡寫「人工」的部分，靠看 diff。
+表裡寫「人工」的部分，靠看 diff，畫面照下一節。
+
+### 改面板時的人工驗收
+
+自動檢查只比對文字，看不到觸控命中、無障礙樹裡的狀態與畫面。改面板時照這幾步做，PR 說明附截圖與結果：
+
+1. 先重新啟動 Vite 開發伺服器再截圖：熱更新時，新的 `.tsx` 可能配到舊的樣式，畫面不準。
+2. 每個圓角等級（含方形）× 深淺色 × 字級 100% 與 115% 各一張。方形時每個圓角都是 0，用 `getComputedStyle` 量。
+3. 角落對齊：照〈角落對齊〉第 5 步量。
+4. 觸控：照〈觸控〉量尺寸與三個點的命中。
+5. 文字對比：照〈色彩〉算，選中的狀態也算。
+6. 無障礙樹：操作前後，名稱與狀態（`pressed`、`busy`、`invalid`、`expanded`）跟著變（〈角色、名稱與狀態〉）。
 
 ---
 

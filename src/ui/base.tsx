@@ -39,7 +39,7 @@ function spacePx(step: keyof typeof SPACE): number {
     return parseFloat(SPACE[step]) * (root || 16);
 }
 
-export function Dialog({ open, onClose, title, className = css.dialog, backdropClassName = css.dialogBackdrop, children }: DialogProps) {
+export function Dialog({ open, onClose, title, actions, className = css.dialog, backdropClassName = css.dialogBackdrop, children }: DialogProps) {
     useEscClose(onClose, open);
     return (
         <BDialog.Root
@@ -66,6 +66,7 @@ export function Dialog({ open, onClose, title, className = css.dialog, backdropC
                                 </button>
                             </div>
                             <div className={css.dialogBody}>{children}</div>
+                            {actions !== undefined && <div className={css.dialogActions}>{actions}</div>}
                         </>
                     )}
                 </BDialog.Popup>

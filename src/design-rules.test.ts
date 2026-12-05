@@ -152,7 +152,59 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
         },
         fix: '數字輸入框用不寫 type 的文字框加 inputMode（numeric 或 decimal）',
     },
+    {
+        id: 'UI-KIT-1',
+        what: '拿掉焦點外框（outline 設成 none 或 0）',
+        pattern: /\boutline\s*:\s*(?:['"`]none['"`]|['"`]?0['"`]?(?![\w.%]))/g,
+        // main（3ef4de0）上已有的；src/ui 的是浮出內容與對話框的外層，和用 data-highlighted 底色表示焦點的下拉選項
+        allowed: {
+            'src/components/assistant-fab.css.ts': 1,
+            'src/components/bottom-dock-us.css.ts': 2,
+            'src/components/bottom-dock.css.ts': 2,
+            'src/components/candle-chart.css.ts': 1,
+            'src/components/chain-map.css.ts': 1,
+            'src/components/chart-drawing-tools.css.ts': 3,
+            'src/components/chart-order-popover.css.ts': 2,
+            'src/components/command-palette.css.ts': 1,
+            'src/components/conditional-panel.css.ts': 1,
+            'src/components/custom-indicator-editor.css.ts': 3,
+            'src/components/derivative-explorer.css.ts': 2,
+            'src/components/flash-order.css.ts': 2,
+            'src/components/hud-header.css.ts': 1,
+            'src/components/indicator-dialog.css.ts': 4,
+            'src/components/intraday-chart.css.ts': 1,
+            'src/components/layout-library.css.ts': 1,
+            'src/components/market-pulse-panel.css.ts': 1,
+            'src/components/odd-spread.css.ts': 1,
+            'src/components/onboarding-setup.css.ts': 1,
+            'src/components/opt-payoff.css.ts': 1,
+            'src/components/option-expiry-picker.css.ts': 1,
+            'src/components/order-ticket.css.ts': 4,
+            'src/components/panel-chrome.css.ts': 1,
+            'src/components/panel-library.css.ts': 1,
+            'src/components/portfolio-bubbles.css.ts': 3,
+            'src/components/scanner-panel.css.ts': 1,
+            'src/components/server-settings-dialog.css.ts': 2,
+            'src/components/watchlist.css.ts': 3,
+            'src/ui/ui.css.ts': 4,
+        },
+        fix: "不拿掉瀏覽器的焦點外框；一定要拿掉時，同一個元件補 ':focus-visible' 的外框或底色，深淺色都看得到（docs/design/ui-design-system.md〈焦點〉）",
+    },
+    {
+        id: 'UI-KIT-1',
+        what: 'CSS corner-shape（連續曲率）',
+        pattern: /\bcornerShape\b|\bcorner-shape\b/g,
+        allowed: {},
+        fix: '圓角只用一般圓弧：連續曲率往內縮時兩條線在轉角處不等距，Mac 版的 WebKit 也不支援（docs/design/ui-design-system.md〈圓角〉）',
+    },
 ];
+
+// ::before、::after 用負的 inset 或位置往外擴大可點範圍（UI-KIT-1 觸控）：擴出去的範圍會蓋到相鄰的元件。
+// 物件裡有 pointerEvents: 'none' 的是裝飾，不算
+const outwardHitArea = (text: string) =>
+    [...text.matchAll(/['"]&::(?:before|after)['"]\s*:\s*\{[^}]*\}/g)]
+        .map((m) => m[0])
+        .filter((o) => /\b(?:inset|left|right|top|bottom)\s*:\s*['"`]-/.test(o) && !/pointerEvents\s*:\s*['"]none/.test(o));
 
 // 只放 lucide 圖示、沒有 aria-label／aria-labelledby 的 <button>（UI-KIT-1）。用語法樹判斷：title 不算名稱，有 {...props} 的不算
 function iconOnlyButtons(file: string, text: string): number {
@@ -364,6 +416,29 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(count(source, "{ source: 'manual' }")).toBe(0);
         expect(count('type="number" 的輸入框', '<input type="number" />')).toBe(1);
         expect(count('type="number" 的輸入框', '<input inputMode="numeric" />')).toBe(0);
+        const outline = '拿掉焦點外框（outline 設成 none 或 0）';
+        expect(count(outline, "outline: 'none', outline: 0, outline: '0'")).toBe(3);
+        expect(count(outline, "outline: '2px solid', outlineOffset: 0, outline: `0.5px solid`")).toBe(0);
+        expect(count('CSS corner-shape（連續曲率）', "cornerShape: 'squircle', 'corner-shape': 'round'")).toBe(2);
+    });
+
+    it('UI-KIT-1 的判斷：::before、::after 用負的位置往外擴才算', () => {
+        expect(outwardHitArea("'&::before': { content: \"''\", position: 'absolute', inset: '-11px' }")).toHaveLength(1);
+        expect(outwardHitArea("'&::before': { content: \"''\", left: '-1px', right: '-1px', top: '50%' }")).toHaveLength(1);
+        expect(outwardHitArea("'&::after': { content: \"''\", inset: 0 }")).toEqual([]);
+        expect(outwardHitArea("'&::after': { content: \"''\", top: '-1px', pointerEvents: 'none' }")).toEqual([]);
+    });
+
+    it('UI-KIT-1：觸控的可點範圍不用 ::before、::after 往外擴', () => {
+        const bad = [...sources]
+            .filter(([f]) => f.endsWith('.css.ts'))
+            .flatMap(([f, text]) => outwardHitArea(text).map((o) => `${f}：${o.replace(/\s+/g, ' ')}`));
+        expect(
+            bad,
+            '觸控時加大元件本身（minWidth、minHeight 44px），不用 ::before、::after 往外擴：擴出去的範圍會蓋到相鄰的元件，' +
+                '點邊緣時點到隔壁（docs/design/ui-design-system.md〈觸控〉）。裝飾用的加 pointerEvents: \'none\'：\n' +
+                bad.join('\n'),
+        ).toEqual([]);
     });
 
     it('UI-KIT-1：只有 src/ui 可以引用 @base-ui，版本鎖定 1.9.0', () => {

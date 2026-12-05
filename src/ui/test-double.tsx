@@ -15,11 +15,12 @@ import type {
     TabsProps,
 } from './types';
 
-export const Dialog = ({ open, onClose, title, children }: DialogProps) =>
+export const Dialog = ({ open, onClose, title, actions, children }: DialogProps) =>
     (open ? h('div', { role: 'dialog' },
         title === undefined ? null : h('h2', null, title),
         title === undefined ? null : h('button', { type: 'button', 'aria-label': '關閉', onClick: onClose }),
-        children) : null);
+        children,
+        title === undefined ? null : actions) : null);
 export const DialogTitle = ({ children }: DialogTitleProps) => h('h2', null, children);
 
 export const Tabs = <T extends string>({ items, value, onChange, children }: TabsProps<T>) =>
