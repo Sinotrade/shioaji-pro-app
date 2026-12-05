@@ -41,7 +41,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，平分寬度、高 2rem，離下緣和兩側 `space[3]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
 | `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
 | `Switch` | 外觀 `hud.switchTrack`（`hud-header.css.ts`，main 的樣式）：30×16px，可點範圍也是 30×16px；減少動態效果時圓點不滑動，只換顏色；開啟狀態滑過時外觀不變（main 的樣式） | `label` 給輔助技術讀，畫面文字由外層顯示 |
-| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段等寬、至少 3.5em，選中那一段底下的選取塊（和那一段一樣大）會滑過去，選中那一段的字加粗 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
+| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：軌道是 `controlFill` 淡底、沒有外框；每段等寬、至少 3.5em，選中那一段底下的選取塊（`segmentSelected` 加 `shadow.segment`，和那一段一樣大）會滑過去，選中那一段的字用 `foreground` 並加粗。放在 `panel`、`panelRaised` 上（〈色彩〉） | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選中的選項左邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
@@ -92,14 +92,16 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `background` | 頁面底色（面板之間的縫隙） | `#eef0f3` |
 | `panel` | 面板、卡片底色 | `#ffffff` |
 | `panelRaised` | 面板內的次層區塊、浮層 | `#f7f8fa` |
-| `inset` | 輸入框、分段切換、原生下拉選單的底色；表格斑馬紋 | `#f1f3f6` |
-| `muted` | 滑過的底色（比 `inset` 深一階，放在 `inset` 上也看得出來）；一般按鈕（`controls.css.ts` 的 `button` 的 `neutral`，既有的 `panel.css.ts` 的 `btn` 也是）的底色 | `#e9ecf1` |
+| `inset` | 輸入框、單獨用的 `segment`、原生下拉選單的底色；表格斑馬紋 | `#f1f3f6` |
+| `muted` | 滑過的底色（比 `inset` 深一階，放在 `inset` 上也看得出來）；既有的 `panel.css.ts` 的 `btn` 的底色 | `#e9ecf1` |
+| `controlFill` | 控制項的淡底：`Segmented` 的軌道、一般按鈕（`controls.css.ts` 的 `button` 的 `neutral`，沒有外框）。半透明 | `foreground` 6%（深色：白 5.5%） |
+| `segmentSelected` | `Segmented` 的選取塊，陰影用 `vars.shadow.segment` | `#ffffff`（深色：白 12%） |
 | `foreground` | 主要文字、數字 | `#1c2433` |
 | `mutedForeground` | 次要文字、表頭、說明 | `#5f6b80` |
 | `flat` | 平盤（漲跌為 0）的文字與色塊 | 等於 `mutedForeground` |
 | `border` | 面板邊框、分隔線 | `#dde2e9` |
 | `borderBright` | 滑過時的邊框；浮層邊框 | `#c3ccd9` |
-| `accent`／`accentDim` | 強調：選中（`Segmented` 的選取塊除外，用 `panelRaised` 與 `borderBright`）、連結、既有畫面的焦點邊框或外框（`controls.css.ts` 與 `src/ui` 用瀏覽器預設的外框）；`Dim` 是選中時的淡底 | `#2962ff`／同色 10% |
+| `accent`／`accentDim` | 強調：選中（`Segmented` 的選取塊除外，用 `segmentSelected`）、連結、既有畫面的焦點邊框或外框（`controls.css.ts` 與 `src/ui` 用瀏覽器預設的外框）；`Dim` 是選中時的淡底 | `#2962ff`／同色 10% |
 | `up`／`upDim`／`upFlash` | 漲、買方向（台式為紅，國際為綠）；`Flash` 只用在價格閃動 | 台式：紅 `#d6213a`／紅 10%／紅 16% |
 | `down`／`downDim`／`downFlash` | 跌、賣方向（台式為綠，國際為紅） | 台式：綠 `#0a8a66`／綠 10%／綠 14% |
 | `wickUp`／`wickDown` | 日內區間軌的引線 | `up`／`down` 80% 混白 |
@@ -112,7 +114,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 `src/lib/custom-theme.ts` 的 `CUSTOM_BASES`、`CUSTOM_DANGER`，`src/lib/theme-store.ts` 的圖表紅綠（`RG`）與 `CHROME`，寫的是和 `src/theme.css.ts` 同樣的值：改 `theme.css.ts` 的對應顏色時一起改。
 
-文字和底色的對比至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算。淺色時 `accent` 的字放在 `accentDim` 上只有 4.27:1，所以選中的字用 `foreground`，靠外框、底色與字重分辨選中（`segment` 已寫好）。淺色時 `button` 的 `primary`、`up`、`down` 與 `tag` 的 `accent`、`success` 也不到 4.5:1（known-exceptions.md）。
+文字和底色的對比至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算。淺色時 `accent` 的字放在 `accentDim` 上只有 4.27:1，所以選中的字用 `foreground`，靠外框、底色與字重分辨選中（`segment` 已寫好）。淺色時 `button` 的 `primary`、`up`、`down` 與 `tag` 的 `accent`、`success` 也不到 4.5:1（known-exceptions.md）。`Segmented` 未選的字（`mutedForeground`）在 `controlFill` 上：放在 `panel`、`panelRaised` 上是 4.51:1 以上，淺色時放在 `inset` 上只有 4.33:1，所以不放在 `inset` 上。
 
 ---
 
@@ -212,7 +214,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ## 陰影
 
-浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。
+浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。分段切換的選取塊用 `vars.shadow.segment`（下方一點陰影加 0.5px 細邊）。
 
 ---
 
