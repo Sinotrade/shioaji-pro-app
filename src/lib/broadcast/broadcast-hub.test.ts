@@ -624,6 +624,75 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         }
     });
 
+    it('成交播報關著時，下單端的語意標記仍然會被消耗（不會殘留誤標）', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        // 預設值：dealEnabled 關閉。先前 takeIntent 在開關之後，標記永遠沒人取用，
+        // 之後打開成交播報時會被同一商品的其他單吃掉（審查發現）。
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: false });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+        intent.tagNextReport({ code: 'MXFL5', label: '反手' });
+
+        for (const cb of mocks.orderListeners) cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL5',
+                action: 'Buy',
+                price: 0,
+                quantity: 2,
+                ordno: 'X1',
+                ocType: 'Auto',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+
+        // 沒有念（開關關著），但標記已被取用
+        expect(mocks.speak).not.toHaveBeenCalled();
+        expect(intent.takeIntent('MXFL5')).toBeUndefined();
+
+        intent.clearIntents();
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('舊單的 Cancel／改價回報不會搶走語意標記', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+        intent.tagNextReport({ code: 'MXFL5', label: '反手' });
+
+        // 同商品的舊單先送來一筆刪單回報 → 不是「這筆新單」，不能消耗標記
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'Cancel',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL5',
+                action: 'Buy',
+                price: 40849,
+                quantity: 1,
+                ordno: 'OLD9',
+                ocType: 'Auto',
+                cancelQuantity: 1,
+                modifiedPrice: 0,
+            });
+        await flush();
+        expect(intent.takeIntent('MXFL5')).toBe('反手'); // 標記還在
+
+        intent.clearIntents();
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('通知文案的 emoji 不會被念出來', async () => {
         // 直接驗「進佇列前」的文字產生：通知走 notify()，每個視窗都可能觸發，
         // 用純函式驗比等佇列時序穩定。

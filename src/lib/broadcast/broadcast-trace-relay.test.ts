@@ -87,6 +87,15 @@ describe('主視窗：接收子視窗轉送的 trace', () => {
         expect(dbg.getBroadcastTrace()).toHaveLength(0);
     });
 
+    it('主視窗關閉記錄時，轉送進來的 trace 也不寫入（避免匯出檔自相矛盾）', async () => {
+        const dbg = await freshDebug();
+        dbg.setBroadcastTraceEnabled(false);
+        dbg.clearBroadcastTrace();
+        const ch = FakeChannel.latest();
+        ch.onmessage?.({ data: { at: Date.now(), kind: 'speak', text: '«x»' } } as MessageEvent<unknown>);
+        expect(dbg.getBroadcastTrace()).toHaveLength(0);
+    });
+
     it('同內容的事件不會被跨視窗折疊掉（來源不同就是兩件事）', async () => {
         const dbg = await freshDebug();
         dbg.setBroadcastTraceEnabled(true);

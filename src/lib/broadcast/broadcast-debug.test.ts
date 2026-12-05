@@ -11,6 +11,7 @@ import {
     debugQuoteArrived,
     debugSpoke,
     debugSubscribed,
+    debugTick,
     formatBroadcastTrace,
     getBroadcastDebug,
     getBroadcastTrace,
@@ -144,6 +145,20 @@ describe('語音播報 trace', () => {
         expect(trace.at(0)?.kind).toBe('notice');
         expect(trace.at(0)?.text).toContain('（err）');
         expect(trace.at(0)?.text).toContain('背景執行的狀態尚未取得');
+    });
+
+    it('decision 的折疊不受價格影響（否則 1000 筆只夠 30 秒）', () => {
+        // 實測教訓：text 帶 `＠價格`，價格每筆 tick 都變 → 用 text 當折疊鍵等於不折疊
+        debugTick('2330', 100, 100, 100);
+        debugDecision('2330', { status: '', speak: true, text: '台積電 100' });
+        debugTick('2330', 101, 101, 100);
+        debugDecision('2330', { status: '', speak: true, text: '台積電 101' });
+
+        const trace = getBroadcastTrace();
+        expect(trace).toHaveLength(1);
+        expect(trace.at(0)?.repeat).toBe(1);
+        // 價格仍留在匯出文字裡（只是不參與折疊）
+        expect(trace.at(0)?.text).toContain('＠100');
     });
 
     it('同商品同種類但內容不同的判定不得被折疊（實測 trace 抓到的 bug）', () => {

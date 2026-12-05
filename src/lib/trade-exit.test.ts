@@ -55,6 +55,18 @@ it('keeps the captured stock account on both legs after selection changes during
     expect(m.stock.mock.calls[0]![1]).toMatchObject({quantity:1,order_lot:'Common'});
     expect(m.stock.mock.calls[1]![1]).toMatchObject({quantity:200,order_lot:'IntradayOdd',price_type:'LMT'});
 });
+it('股票拆單平倉：整張與零股兩腳各自標記語意（不是只有第一腳）', async () => {
+    const intent = await import('./broadcast/broadcast-intent');
+    intent.clearIntents();
+    await placeStockExitByShares(contract, 'Sell', 1200, account, { voiceLabel: '平倉' });
+    expect(m.stock).toHaveBeenCalledTimes(2);
+    // 兩筆委託 → 兩筆回報 → 兩次取用都必須拿得到「平倉」
+    expect(intent.takeIntent('2330')).toBe('平倉');
+    expect(intent.takeIntent('2330')).toBe('平倉');
+    expect(intent.takeIntent('2330')).toBeUndefined();
+    intent.clearIntents();
+});
+
 it('rechecks connection after confirmation and does not send a leg', async () => {
     m.confirm.mockImplementation(async () => { m.live='connecting'; return true; });
     await expect(placeStockExitByShares(contract,'Sell',1000,account)).rejects.toThrow('LIVE'); expect(m.stock).not.toHaveBeenCalled();

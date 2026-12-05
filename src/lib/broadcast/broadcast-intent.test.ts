@@ -59,6 +59,23 @@ describe('一次性意圖登記簿', () => {
         expect(takeIntent('C24')).toBe('反手');
     });
 
+    it('同一商品可以有兩筆待取用標記（拆單兩腳），先進先出', () => {
+        // 股票平倉會拆成「整張＋零股」兩筆委託，兩腳各自標記
+        tagNextReport({ code: '2330', label: '平倉' });
+        tagNextReport({ code: '2330', label: '平倉' });
+        expect(takeIntent('2330')).toBe('平倉');
+        expect(takeIntent('2330')).toBe('平倉');
+        expect(takeIntent('2330')).toBeUndefined();
+    });
+
+    it('dropIntent 丢掉最近一次標記（失敗的那一腳），不影響先前的', () => {
+        tagNextReport({ code: '2330', label: '平倉' });
+        tagNextReport({ code: '2330', label: '平倉' });
+        dropIntent({ code: '2330' });
+        expect(takeIntent('2330')).toBe('平倉');
+        expect(takeIntent('2330')).toBeUndefined();
+    });
+
     it('面板代號與實際合約代碼都能配到（aliases）', () => {
         tagNextReport({ code: 'MXFR1', label: '平倉' });
         expect(takeIntent('MXFL6', ['MXFR1'])).toBe('平倉');

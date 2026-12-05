@@ -397,15 +397,11 @@ function rememberByOrdno(map: Map<string, string>, ordno: string, value: string)
     }
 }
 
+// 用 ev.kind 而不是 `'ocType' in ev`：屬性存在性判斷會隨型別演進（例如日後
+// DealReport 補上 ocType 欄位）而靜默改變語意，kind 是明確的判別欄位。
 function resolveOcType(ev: OrderEventReport): string | undefined {
-    if ('ocType' in ev) {
-        if (ev.ordno && ev.ocType) {
-            ocTypeByOrdno.set(ev.ordno, ev.ocType);
-            if (ocTypeByOrdno.size > ORDNO_MEMO) {
-                const oldest = ocTypeByOrdno.keys().next().value;
-                if (oldest !== undefined) ocTypeByOrdno.delete(oldest);
-            }
-        }
+    if (ev.kind === 'order') {
+        rememberByOrdno(ocTypeByOrdno, ev.ordno, ev.ocType);
         return ev.ocType;
     }
     return ev.ordno ? ocTypeByOrdno.get(ev.ordno) : undefined;
@@ -414,18 +410,23 @@ function resolveOcType(ev: OrderEventReport): string | undefined {
 function onOrderEventReport(ev: OrderEventReport) {
     const settings = getBroadcastSettings();
     debugDealEvent();
-    if (!settings.enabled || !settings.dealEnabled) return;
+    // 語意備忘一律先處理，**不受播報開關影響**：
+    //   ①開關決定「要不要念」，不是「要不要記」。先前把 takeIntent 放在開關之後，
+    //     成交播報關著（預設值）時標記永遠沒人取用 → 殘留到之後被打開，同一商品的
+    //     下一筆一般新倉會被念成「反手委託 買進 …」（審查發現）。
+    //   ②只有「新委託回報」能消耗標記：Cancel／UpdatePrice／Reject、其他商品的回報
+    //     都不是這筆單，不能把標記搶走（否則舊單成交會被念成反手）。
     const ocType = resolveOcType(ev);
-    // 委託回報：消耗下單端的一次性標記（反手／股票平倉），並記在委託書號上
-    // 成交回報：沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
     let label: string | undefined;
-    if ('ocType' in ev) {
+    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed) {
         const alias = getAliasFor(ev.code);
         label = takeIntent(ev.code, alias ? [alias] : []);
         if (label) rememberByOrdno(labelByOrdno, ev.ordno, label);
-    } else {
-        label = ev.ordno ? labelByOrdno.get(ev.ordno) : undefined;
+    } else if (ev.kind === 'deal' && ev.ordno) {
+        // 成交回報沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
+        label = labelByOrdno.get(ev.ordno);
     }
+    if (!settings.enabled || !settings.dealEnabled) return;
     const text = stripSpeechSymbols(
         describeOrderVoice(ev, { ocType, label }) ?? '',
     );

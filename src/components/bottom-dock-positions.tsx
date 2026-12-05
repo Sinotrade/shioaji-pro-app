@@ -286,11 +286,14 @@ export function PositionsPane({
         // 由下單處標記一次，播報層才會念「反手委託 買進 …」「平倉賣出 …」。
         // 期貨平倉不必標：回報本身已帶 ocType=Cover，播報層自己認得。
         const voiceLabel = isStockPosition(p) ? '平倉' : mode2 === 'reverse' ? '反手' : null;
-        if (voiceLabel) tagNextReport({ code: contract.code, label: voiceLabel });
         try {
             if (isStockPosition(p)) {
-                await placeStockExitByShares(contract, exit, p.quantity, account);
+                // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
+                await placeStockExitByShares(contract, exit, p.quantity, account, {
+                    voiceLabel: voiceLabel ?? undefined,
+                });
             } else {
+                if (voiceLabel) tagNextReport({ code: contract.code, label: voiceLabel });
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
                     { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover' });
             }
@@ -298,7 +301,8 @@ export function PositionsPane({
             // 只有「確定沒送出」才清掉語意標記。送單結果未知時回報可能晚點才到，
             // 那時更需要「反手／平倉」這個語意 —— 語意不由時鐘決定。
             const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true;
-            if (notSent && voiceLabel) dropIntent({ code: contract.code });
+            // 股票分支由 placeStockExitByShares 逐腳清理；這裡只處理期貨（我們自己標的）
+            if (notSent && voiceLabel && !isStockPosition(p)) dropIntent({ code: contract.code });
             throw e;
         }
         return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };

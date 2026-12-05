@@ -239,6 +239,12 @@ export interface BroadcastTraceEntry {
     repeat: number;
     /** 'popout' = 由子視窗轉送過來（見下方跨視窗匯流）；主視窗自己不標 */
     from?: 'popout';
+    /**
+     * 折疊鍵（選填）。沒給就用 text。
+     * 為什麼需要：decision 的 text 帶了當下價格（`＠1900`），價格每筆 tick 都變，
+     * 用 text 當折疊鍵等於完全不折疊 —— 1000 筆只夠 30～100 秒（審查實測）。
+     */
+    key?: string;
 }
 
 // 200 筆在實測中只夠記 2.5 分鐘（冷卻／去重的雜訊佔絕大多數：
@@ -288,13 +294,15 @@ function appendTrace(entry: {
     code?: string;
     text: string;
     from?: 'popout';
+    key?: string;
 }) {
     const last = trace[trace.length - 1];
+    const key = entry.key ?? entry.text;
     if (
         last &&
         last.kind === entry.kind &&
         last.code === entry.code &&
-        last.text === entry.text &&
+        (last.key ?? last.text) === key &&
         last.from === entry.from &&
         entry.at - last.at < TRACE_COLLAPSE_MS
     ) {
@@ -304,17 +312,22 @@ function appendTrace(entry: {
     trace = [...trace, { ...entry, repeat: 0 }].slice(-TRACE_LIMIT);
 }
 
-function pushTrace(kind: BroadcastTraceKind, text: string, code?: string) {
+function pushTrace(
+    kind: BroadcastTraceKind,
+    text: string,
+    code?: string,
+    key?: string,
+) {
     if (!traceEnabled) return;
     const now = Date.now();
     // 折疊的判斷必須含 text：同商品同種類但**內容不同**的兩筆是兩件事。
     // 真實案例：21:14:52.169「不念（first-tick）」與 21:14:52.307「念 «…2160»」
     // 相隔 138ms；只看 (kind, code) 會把「念」吞進「不念」，匯出檔就出現
     // 「只判定不念」卻又有 speak 的自相矛盾。
-    appendTrace({ at: now, kind, code, text });
+    appendTrace({ at: now, kind, code, text, key });
     // 子視窗把每一筆送給主視窗，讓一份 trace.txt 同時包含兩個視窗的發聲。
     // （子視窗自己沒有廣播面板可以按匯出，見 CHANGELIST 5.6.1）
-    postRelay({ at: now, kind, code, text });
+    postRelay({ at: now, kind, code, text, key });
 }
 
 // ---- 跨視窗 trace 匯流（子視窗 → 主視窗）----
@@ -333,6 +346,7 @@ function postRelay(entry: {
     kind: BroadcastTraceKind;
     code?: string;
     text: string;
+    key?: string;
 }) {
     if (!CHILD_WINDOW || !relay) return;
     try {
@@ -357,15 +371,20 @@ function initRelay() {
             kind?: unknown;
             code?: unknown;
             text?: unknown;
+            key?: unknown;
         } | null;
         if (!d || typeof d.text !== 'string' || typeof d.kind !== 'string') return;
         if (typeof d.at !== 'number' || !Number.isFinite(d.at)) return;
+        // 與本地路徑同語意：記錄關閉時不寫入。否則匯出檔頭印「記錄狀態：關」
+        // 卻有一整段時間軸，診斷結論會自相矛盾（審查發現）。
+        if (!traceEnabled) return;
         appendTrace({
             at: d.at,
             kind: d.kind as BroadcastTraceKind,
             code: typeof d.code === 'string' ? d.code : undefined,
             text: d.text,
             from: 'popout',
+            key: typeof d.key === 'string' ? d.key : undefined,
         });
     };
 }
@@ -650,6 +669,8 @@ export function debugDecision(
               }`
             : `不念（原因：${result.reason ?? '?'}${priceText}）`,
         code,
+        // 折疊鍵不含價格：同一商品的同一種判定要能折疊，否則每筆 tick 都是一行
+        `decision|${result.speak}|${result.status}|${result.reason ?? ''}`,
     );
     update((d) => {
         d.counters.decisions += 1;
