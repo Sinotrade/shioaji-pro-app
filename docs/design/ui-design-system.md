@@ -283,7 +283,7 @@ media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-1
 
 `pnpm test` 會跑 `src/design-rules.test.ts` 與幾個固定現有行為的測試，違反時測試失敗。
 文字比對的範圍是 `src` 下的 `.ts`、`.tsx`（測試檔除外；私有的 `modules/`，例：AI Agent，不在範圍內），先去掉註解再比對（`src/lib/strip-comments.ts`）。
-UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0）與只有圖示的按鈕（後三項屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
+UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0）、只有圖示的按鈕與往外擴的 `::before`／`::after`（後四項屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
 寫死顏色、字級、圓角、間距的檢查（UI-KIT-1）只看不在 `STYLE_HARDCODED_ALLOWED` 裡的 `*.css.ts`：清單是 main（`3ef4de0`，2026-11-27）上已經寫死數值的樣式檔，只能拿掉、不能加。
 符合規則的新寫法（例：接了 `requestOrderConfirm` 的新送單入口）也會讓測試失敗：維護者同意後改清單，不算例外。
 
