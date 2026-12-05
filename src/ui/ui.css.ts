@@ -252,4 +252,5 @@ export const dialogBody = style({ padding: `0 ${vars.space[5]} ${vars.space[5]}`
 
 // 底部的按鈕（actions）：平分寬度、高 2rem，離下緣和兩側都是 space[3]，兩個下角和對話框同心（ui-design-system.md〈角落對齊〉）
 export const dialogActions = style({ display: 'flex', gap: vars.space[3], padding: vars.space[3], flexShrink: 0 });
-globalStyle(`${dialogActions} > *`, { flex: 1, minHeight: '2rem' });
+// 觸控時 44px 要寫在這裡：這條比 button 的觸控規則晚載入、權重一樣，只寫 2rem 會蓋掉 button 的 44px
+globalStyle(`${dialogActions} > *`, { flex: 1, minHeight: '2rem', '@media': { [TOUCH]: { minHeight: '44px' } } });

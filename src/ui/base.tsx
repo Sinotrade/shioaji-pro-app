@@ -66,7 +66,7 @@ export function Dialog({ open, onClose, title, actions, className = css.dialog, 
                                 </button>
                             </div>
                             <div className={css.dialogBody}>{children}</div>
-                            {actions !== undefined && <div className={css.dialogActions}>{actions}</div>}
+                            {actions != null && actions !== false && <div className={css.dialogActions}>{actions}</div>}
                         </>
                     )}
                 </BDialog.Popup>
@@ -115,7 +115,7 @@ export function Switch({ checked, label, onChange, disabled, title }: SwitchProp
 }
 
 export function Segmented<T extends string | number>({ value, onChange, options, label }: SegmentedProps<T>) {
-    // shortcut: 選取塊的位置假設每段等寬（segmentGroup 的 minmax(0, 1fr)）；要讓每段依文字長度不同寬時，改成量每段的位置
+    // shortcut: 選取塊的位置假設每段等寬（segmentGroup 的 gridAutoColumns 每格同寬）；要讓每段依文字長度不同寬時，改成量每段的位置
     const selected = options.findIndex((o) => o.value === value);
     return (
         <BToggleGroup
