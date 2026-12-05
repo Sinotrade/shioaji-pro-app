@@ -30,7 +30,8 @@ export const segment = recipe({
         // 停用
         ':disabled': { opacity: 0.4, cursor: 'default' },
         // 觸控時每段本身至少 44×44px。不用 ::before 往外擴：擴出去的範圍會蓋到隔壁，點邊緣時點到隔壁（ui-design-system.md〈觸控〉）
-        '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px' } },
+        // 寬度取 44px 和 3.5em 大的那個：字級 100% 時 3.5em 不到 44px
+        '@media': { [TOUCH]: { minWidth: 'max(44px, 3.5em)', minHeight: '44px' } },
     },
     variants: {
         size: {
@@ -56,11 +57,14 @@ export const segment = recipe({
     defaultVariants: { size: 'md', active: false, pill: false },
 });
 
-// Segmented 的外框：每段等寬
+// Segmented 的外框：每段等寬。每格至少和 segment 的最小寬度一樣（3.5 個 body 字寬，觸控時至少 44px）：
+// 格子比按鈕窄時按鈕會蓋到隔壁一格，點邊緣選到隔壁；寬度不夠時整組超出容器，由外層換行（ui-design-system.md〈寬度不夠時〉）
+const SEGMENT_MIN = `calc(${vars.fontSize.body} * 3.5)`;
 export const segmentGroup = style({
     display: 'grid',
     gridAutoFlow: 'column',
-    gridAutoColumns: 'minmax(0, 1fr)',
+    gridAutoColumns: `minmax(${SEGMENT_MIN}, 1fr)`,
+    '@media': { [TOUCH]: { gridAutoColumns: `minmax(max(44px, ${SEGMENT_MIN}), 1fr)` } },
     gap: vars.space[1],
     padding: vars.space[1],
     position: 'relative',
@@ -83,7 +87,11 @@ export const segmentPill = style({
     background: vars.color.segmentSelected,
     boxShadow: vars.shadow.segment,
     transition: `transform 0.32s ${ease.spring}`,
-    '@media': { [REDUCED_MOTION]: { transition: 'none' } },
+    '@media': {
+        [REDUCED_MOTION]: { transition: 'none' },
+        // 高對比模式會拿掉底色與陰影，選取塊改畫系統色的外框；不畫時選中的那一段只剩字變粗
+        '(forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '-2px' },
+    },
 });
 
 // 圖示按鈕（圓角矩形）：無邊框，滑過才出現底色。開啟狀態寫 aria-pressed="true"，外觀跟著變成強調色：
@@ -202,7 +210,8 @@ export const button = recipe({
                 color: vars.color.foreground,
                 background: vars.color.controlFill,
                 borderColor: 'transparent',
-                selectors: { [HOVER]: { borderColor: vars.color.borderBright, background: vars.color.panelRaised } },
+                // 滑過：同一種淡底再疊一層。不換成 panelRaised：對話框的底就是 panelRaised，淡底會消失
+                selectors: { [HOVER]: { backgroundImage: `linear-gradient(${vars.color.controlFill}, ${vars.color.controlFill})` } },
             },
             primary: tinted(vars.color.accent, vars.color.accentDim),
             danger: tinted(vars.color.danger, vars.color.dangerDim),

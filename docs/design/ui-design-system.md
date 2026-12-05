@@ -41,7 +41,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，平分寬度、高 2rem，離下緣和兩側 `space[3]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
 | `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
 | `Switch` | 外觀 `hud.switchTrack`（`hud-header.css.ts`，main 的樣式）：30×16px，可點範圍也是 30×16px；減少動態效果時圓點不滑動，只換顏色；開啟狀態滑過時外觀不變（main 的樣式） | `label` 給輔助技術讀，畫面文字由外層顯示 |
-| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：軌道是 `controlFill` 淡底、沒有外框；每段等寬、至少 3.5em，選中那一段底下的選取塊（`segmentSelected` 加 `shadow.segment`，和那一段一樣大）會滑過去，選中那一段的字用 `foreground` 並加粗。放在 `panel`、`panelRaised` 上（〈色彩〉） | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
+| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：軌道是 `controlFill` 淡底、沒有外框；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（`segmentSelected` 加 `shadow.segment`，和那一段一樣大）會滑過去，選中那一段的字用 `foreground` 並加粗；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框。放在 `panel`、`panelRaised` 上（〈色彩〉） | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選中的選項左邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
@@ -114,7 +114,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 `src/lib/custom-theme.ts` 的 `CUSTOM_BASES`、`CUSTOM_DANGER`，`src/lib/theme-store.ts` 的圖表紅綠（`RG`）與 `CHROME`，寫的是和 `src/theme.css.ts` 同樣的值：改 `theme.css.ts` 的對應顏色時一起改。
 
-文字和底色的對比至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算。淺色時 `accent` 的字放在 `accentDim` 上只有 4.27:1，所以選中的字用 `foreground`，靠外框、底色與字重分辨選中（`segment` 已寫好）。淺色時 `button` 的 `primary`、`up`、`down` 與 `tag` 的 `accent`、`success` 也不到 4.5:1（known-exceptions.md）。`Segmented` 未選的字（`mutedForeground`）在 `controlFill` 上：放在 `panel`、`panelRaised` 上是 4.51:1 以上，淺色時放在 `inset` 上只有 4.33:1，所以不放在 `inset` 上。
+文字和底色的對比至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算。淺色時 `accent` 的字放在 `accentDim` 上只有 4.27:1，所以選中的字用 `foreground`，靠外框、底色與字重分辨選中（`segment` 已寫好）。對比用元件實際放的底色算：對話框與浮層的底是 `panelRaised`，比 `panel` 低。有顏色的 `button`、`tag` 有幾種組合不到 4.5:1，例：淺色對話框裡的 `danger` 按鈕 4.39:1（known-exceptions.md）。`Segmented` 未選的字（`mutedForeground`）在 `controlFill` 上：放在 `panel`、`panelRaised` 上是 4.51:1 以上，淺色時放在 `inset` 上只有 4.33:1，所以不放在 `inset` 上。
 
 ---
 
@@ -267,7 +267,7 @@ media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-1
 
 ### 觸控
 
-`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`（`controls.css.ts` 與 `src/ui` 已寫好）。
+`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`。已寫好的：`segment`（`Segmented` 每格也是）、`iconButton`、`select`、`input`、`Select` 的選項、`Dialog` 底部的按鈕；`button` 只有高度。其他的列在 known-exceptions.md。
 
 - 不用 `::before`、`::after` 往外擴大可點範圍：擴出去的範圍會蓋到相鄰的元件，點邊緣時點到隔壁。例：自選清單工具列的圖示按鈕間距 4–5px，點「建立新清單」的右緣會點到「刪除清單」。
 - 相鄰元件的可點範圍不重疊。
@@ -296,7 +296,7 @@ UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0�
 | UX-KEY-1 | 自動（部分）：`use-hotkeys.test.tsx`（B／S、Ctrl／⌘＋K、`isTyping` 的四種焦點）、`use-chart-drawings.test.ts`（Esc 連按兩下、畫圖快捷鍵）、`candle-chart-order.test.tsx`（Ctrl／⌘＋L）、`use-esc-close.test.ts`、`flash-order-settings.test.tsx`、`product-search-progressive.test.tsx`（Esc）；人工：新增的快捷鍵、單一按鍵送單或刪單、下單相關分頁的 `activateOnFocus`、〈Esc 對照驗收〉（PR 說明附結果）、新寫的元件有沒有用 `useEscClose` |
 | UX-PERF-1 | 自動（部分）：`design-rules.test.ts` 檢查 `src/App.tsx` 至少有 2 處 `PanelErrorBoundary`（主視窗與彈出視窗的面板各一處）、`motion.*` 的 `layout` 動畫有 `layoutDependency`；`server-monitor.test.tsx`（視窗隱藏時暫停）；人工：其他（含計時器與監聽的清除、清單筆數上限） |
 | UX-DATA-4 | 自動（部分）：`flash-order-privacy.test.tsx`、`settings-dialog-accounts.test.tsx`、`notice-center-privacy.test.tsx`；人工：新畫面 |
-| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡用負的位置往外擴的 `::before`／`::after`（〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
+| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡往外擴的 `::before`／`::after`（負的位置，含數字與 `calc(-…)`；置中的 44px 寬高；寫在 `globalStyle` 的也算。〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
 
 表裡寫「人工」的部分，靠看 diff，畫面照下一節。
 

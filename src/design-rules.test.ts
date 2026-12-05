@@ -155,7 +155,8 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
     {
         id: 'UI-KIT-1',
         what: '拿掉焦點外框（outline 設成 none 或 0）',
-        pattern: /\boutline\s*:\s*(?:['"`]none['"`]|['"`]?0['"`]?(?![\w.%]))/g,
+        // outline、outlineStyle、outlineWidth（鍵加不加引號都算）設成 none、0、0px，後面接 !important 也算
+        pattern: /['"]?\boutline(?:Style|Width)?['"]?\s*:\s*(?:['"`]\s*(?:none|0(?:px)?)(?![\w.%])[^'"`]*['"`]|0(?![\w.%]))/g,
         // main（3ef4de0）上已有的；src/ui 的是浮出內容與對話框的外層，和用 data-highlighted 底色表示焦點的下拉選項
         allowed: {
             'src/components/assistant-fab.css.ts': 1,
@@ -199,12 +200,31 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
     },
 ];
 
-// ::before、::after 用負的 inset 或位置往外擴大可點範圍（UI-KIT-1 觸控）：擴出去的範圍會蓋到相鄰的元件。
+// 從 { 找到對應的 }，回傳 } 後面的位置；${…} 的大括號成對，照樣數得對
+const blockEnd = (text: string, start: number) => {
+    let depth = 0;
+    for (let i = start; i < text.length; i++) {
+        if (text[i] === '{') depth++;
+        else if (text[i] === '}' && --depth === 0) return i + 1;
+    }
+    return text.length;
+};
+
+// ::before、::after 往外擴大可點範圍（UI-KIT-1 觸控）：擴出去的範圍會蓋到相鄰的元件。
+// 算：負的 inset 或位置（字串、數字、calc(-…)），或 44px 的寬高（用 translate(-50%) 置中往外擴）。
+// 選擇器寫在物件的鍵（'&::before'、'::after'、'&::before, &::after'）或 globalStyle 的第一個參數都算；
 // 物件裡有 pointerEvents: 'none' 的是裝飾，不算
 const outwardHitArea = (text: string) =>
-    [...text.matchAll(/['"]&::(?:before|after)['"]\s*:\s*\{[^}]*\}/g)]
-        .map((m) => m[0])
-        .filter((o) => /\b(?:inset|left|right|top|bottom)\s*:\s*['"`]-/.test(o) && !/pointerEvents\s*:\s*['"]none/.test(o));
+    [...text.matchAll(/::(?:before|after)[^'"`\n]*['"`]\s*[:,]\s*\{/g)]
+        .map((m) => text.slice(m.index, blockEnd(text, m.index + m[0].length - 1)))
+        .filter(
+            (o) =>
+                (/\b(?:inset|left|right|top|bottom)\s*:\s*(?:['"`]\s*(?:-|calc\(\s*-)|-\s*\d)/.test(o) ||
+                    /\b(?:width|height|minWidth|minHeight)\s*:\s*['"`]44px/.test(o)) &&
+                !/pointerEvents\s*:\s*['"]none/.test(o),
+        );
+// main（3ef4de0）上已有的：報價看板兩組之間的分隔線（寬 0 加 1px 左框線），不是給人點的範圍
+const OUTWARD_ALLOWED: Record<string, number> = { 'src/components/quote-board.css.ts': 1 };
 
 // 只放 lucide 圖示、沒有 aria-label／aria-labelledby 的 <button>（UI-KIT-1）。用語法樹判斷：title 不算名稱，有 {...props} 的不算
 function iconOnlyButtons(file: string, text: string): number {
@@ -419,6 +439,8 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         const outline = '拿掉焦點外框（outline 設成 none 或 0）';
         expect(count(outline, "outline: 'none', outline: 0, outline: '0'")).toBe(3);
         expect(count(outline, "outline: '2px solid', outlineOffset: 0, outline: `0.5px solid`")).toBe(0);
+        expect(count(outline, "outline: '0px', outline: 'none !important', outlineStyle: 'none', outlineWidth: 0, 'outline': 'none'")).toBe(5);
+        expect(count(outline, "outline: '2px solid Highlight', outlineWidth: '2px', outlineOffset: '-2px'")).toBe(0);
         expect(count('CSS corner-shape（連續曲率）', "cornerShape: 'squircle', 'corner-shape': 'round'")).toBe(2);
     });
 
@@ -427,12 +449,22 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(outwardHitArea("'&::before': { content: \"''\", left: '-1px', right: '-1px', top: '50%' }")).toHaveLength(1);
         expect(outwardHitArea("'&::after': { content: \"''\", inset: 0 }")).toEqual([]);
         expect(outwardHitArea("'&::after': { content: \"''\", top: '-1px', pointerEvents: 'none' }")).toEqual([]);
+        // 鍵不加 &、兩個一起寫、globalStyle、數字、calc(-…)、${…} 在負值前面、置中的 44px 都算
+        expect(outwardHitArea("'::before': { inset: -11 }")).toHaveLength(1);
+        expect(outwardHitArea("'&::before, &::after': { top: '-2px' }")).toHaveLength(1);
+        expect(outwardHitArea('globalStyle(`${a}::after`, { left: `calc(-1 * ${b})` })')).toHaveLength(1);
+        expect(outwardHitArea("'&::before': { left: `${a}`, top: '-1px' }")).toHaveLength(1);
+        expect(outwardHitArea("'&::before': { top: '50%', height: '44px', transform: 'translateY(-50%)' }")).toHaveLength(1);
+        expect(outwardHitArea("'::after': { top: '2px', width: '10px', height: '10px' }")).toEqual([]);
     });
 
     it('UI-KIT-1：觸控的可點範圍不用 ::before、::after 往外擴', () => {
         const bad = [...sources]
             .filter(([f]) => f.endsWith('.css.ts'))
-            .flatMap(([f, text]) => outwardHitArea(text).map((o) => `${f}：${o.replace(/\s+/g, ' ')}`));
+            .flatMap(([f, text]) => {
+                const found = outwardHitArea(text);
+                return found.length > (OUTWARD_ALLOWED[f] ?? 0) ? found.map((o) => `${f}：${o.replace(/\s+/g, ' ')}`) : [];
+            });
         expect(
             bad,
             '觸控時加大元件本身（minWidth、minHeight 44px），不用 ::before、::after 往外擴：擴出去的範圍會蓋到相鄰的元件，' +
