@@ -238,7 +238,7 @@ describe('history and live agree', () => {
         const D6 = D7 - DAY;
         const rec = (iso: string, session: UsTradingSession, price: string) => {
             const ms = etMs(iso);
-            recordUsTick({ key: 'US:QQQ', price, session, freshness: null, ts: ms, tsUs: ms * 1000, volume: 5 });
+            recordUsTick({ key: 'US:QQQ', price, session, ts: ms, tsUs: ms * 1000, volume: 5 });
         };
         rec('2026-12-06T21:00:00', 'Overnight', '500');
         rec('2026-12-07T04:00:05', 'Overnight', '501'); // 夜盤晚到的最後一筆：歸 04:00

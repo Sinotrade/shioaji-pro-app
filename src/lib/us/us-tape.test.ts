@@ -27,11 +27,11 @@ describe('overnight rows carry the trading day (21:00 ET rollover)', () => {
             { ts: us('2026-12-07T00:30:00') / 1000, tsUs: us('2026-12-07T00:30:00'), time: '00:30:00.000000', price: 1, volume: 1, bid: null, ask: null, tickType: 0, session: 'Overnight', oddLot: false },
         ], MAX);
         expect(hist.map(r => r.date)).toEqual(['2026-12-07', '2026-12-07']);
-        const live = usTapeRowFromMeta({ key: 'US:QQQ', price: '1', session: 'Overnight', freshness: null, ts: us('2026-12-06T21:00:01') / 1000, tsUs: us('2026-12-06T21:00:01'), volume: 1 });
+        const live = usTapeRowFromMeta({ key: 'US:QQQ', price: '1', session: 'Overnight', ts: us('2026-12-06T21:00:01') / 1000, tsUs: us('2026-12-06T21:00:01'), volume: 1 });
         expect(live.date).toBe('2026-12-07');
         expect(usTapeDayBreaks([live, ...hist], '2026-12-07').size).toBe(0);
         // 盤後（16:00–20:00）照美東日期
-        expect(usTapeRowFromMeta({ key: 'US:QQQ', price: '1', session: 'AfterHours', freshness: null, ts: us('2026-12-07T19:59:00') / 1000, tsUs: us('2026-12-07T19:59:00'), volume: 1 }).date).toBe('2026-12-07');
+        expect(usTapeRowFromMeta({ key: 'US:QQQ', price: '1', session: 'AfterHours', ts: us('2026-12-07T19:59:00') / 1000, tsUs: us('2026-12-07T19:59:00'), volume: 1 }).date).toBe('2026-12-07');
     });
 });
 
