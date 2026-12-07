@@ -1003,12 +1003,13 @@ export async function addTriggerGroup(legs: NewTrigger[], contract: ContractBase
 
 /** The chart's other side a new chart stop / take pairs with: the latest
  * armed chart exit of the same position (environment, account, product,
- * unit, exit side) of the other kind that is not paired with anything
+ * unit, exit side — a 近月 chart and its month's chart are one position) of
+ * the other kind that is not paired with anything
  * (alone in its group at most) and is not waiting on a fired side. */
 export function chartExitPartner(t: TriggerOrder, list: readonly TriggerOrder[]): TriggerOrder | undefined {
     const lot = (x: Pick<TriggerOrder, 'orderLot'>) => (isOddLot(x.orderLot) ? 'odd' : 'common');
     const candidates = list.filter(x => x.closeOnly && x.id !== t.id && x.kind !== t.kind && (x.kind === 'stop' || x.kind === 'take')
-        && !x.bracketId && x.role !== 'entry' && !x.time && x.env === t.env && x.code === t.code && x.orderCode === t.orderCode
+        && !x.bracketId && x.role !== 'entry' && !x.time && x.env === t.env && x.orderCode === t.orderCode
         && !!x.account && !!t.account && accountRefKey(x.account) === accountRefKey(t.account)
         && x.action === t.action && lot(x) === lot(t) && !x.pending && !x.paused && !x.ocoLock && !x.suspended
         && (!x.group || !list.some(y => y.id !== x.id && y.group === x.group && y.env === x.env)));

@@ -237,6 +237,16 @@ describe('chart stop / take pair as an OCO', () => {
         expect(legs().find(t => t.price === 23150)!.group).toBe(legs().find(t => t.price === 22900)!.group);
     });
 
+    it('the 近月 chart and the month chart of the same contract are one position', async () => {
+        await boot();
+        m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 1, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+        await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
+        await engine.addChartExit({ code: 'TMFL6', condition: 'above', price: 23100, action: 'Sell', quantity: 1, kind: 'take', octype: 'Cover' },
+            { ...TMF, code: 'TMFL6', target_code: null } as never);
+        expect(leg('stop').group).toBeTruthy();
+        expect(leg('take').group).toBe(leg('stop').group);
+    });
+
     it('a side whose partner was removed pairs again with a new one', async () => {
         await boot();
         await longTmf(1);
