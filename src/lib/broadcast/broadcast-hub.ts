@@ -542,9 +542,22 @@ function onNoticeReport(n: AppNotice) {
     const settings = getBroadcastSettings();
     const title = speakableNoticeText(n.title ?? '');
     const body = speakableNoticeText(n.body ?? '');
-    const skip = echoesSpokenReport(title, body)
-        ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
-        : undefined;
+    // 子視窗（popout）不念「已送出」這類確認句：通知只在產生它的視窗觸發
+    // （見 ensureBroadcastSources 的註解），子視窗的 recentReportAt 永遠不會有
+    // 主視窗剛播過的紀錄 → echoesSpokenReport() 在子視窗必然回 false。
+    //
+    // 實測證據 tools/broadcast-trace-20261207-084800.txt：
+    //   行 368 [popout] notice（ok）：賣出已送出｜TXFR1 1 市價      ← 沒有「不念」標記
+    //   行 369 [popout] speak «賣出已送出，TXFR1 1 市價»           ← 子視窗自己念
+    //   同一個動作主視窗已在行 363 念「委託 賣出 …」、行 374 念成交。
+    // 回報本來就只由主視窗念，所以子視窗這句確認是多餘的第 3 句。
+    // 錯誤類（未送出／未成立）不在此列：那是子視窗才知道的失敗，必須念。
+    const childAck = isChildWindow() && title.endsWith('已送出');
+    const skip = childAck
+        ? '不念（子視窗不念「已送出」確認句；回報由主視窗播報）'
+        : echoesSpokenReport(title, body)
+          ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
+          : undefined;
     // 先記 trace 再判斷開關（與原本一致：關著也要看得到「有通知進來、只是不念」）。
     // 記的是已處理隱私的全文 —— 錯誤類只念標題，原因要能在這裡查到。
     debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, skip);

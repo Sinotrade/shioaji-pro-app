@@ -475,6 +475,32 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('子視窗不念「已送出」確認句（回報由主視窗念），錯誤類照念', async () => {
+        // 實測依據 tools/broadcast-trace-20261207-084800.txt 行 368–374：
+        // popout 內下單時通知只在 popout 觸發，而 popout 的 recentReportAt 沒有
+        // 主視窗的紀錄 → 舊的抑制判斷必然失效，一個動作會多念第三句。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.child = true;
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⚡ 賣出已送出', body: 'TXFR1 1 市價' });
+        await flush();
+        expect(mocks.speak).not.toHaveBeenCalled();
+
+        // 「未送出」是子視窗才知道的失敗，不能被上面的規則吞掉
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '⏹ 平倉未送出', body: '背景執行的狀態尚未取得。' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith('平倉未送出', expect.anything());
+
+        mocks.child = false;
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('成交回報靠同一張委託書號回查出「平倉」', async () => {
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
