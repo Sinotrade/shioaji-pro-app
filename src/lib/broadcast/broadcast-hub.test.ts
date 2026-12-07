@@ -341,6 +341,25 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     const money = (s: string) => `\u2061${s}\u2063`;
     const account = (s: string) => `\u2062${s}\u2063`;
 
+    // 每個測試都拿全新的 hub／settings 模組。
+    // 為什麼：這個 describe 原本沒有 beforeEach，測試之間共用模組層狀態
+    //（佇列、settings、recentReportAt…），所以「哪個測試先跑」會決定誰紅。
+    // 實測 `--sequence.shuffle`：seed 42／777 各讓不同測試失敗；CI（Linux、比本機快 6 倍）
+    // 踩到第三個子案例（期貨回報完全沒進佇列 → speak 0 次）。
+    beforeEach(async () => {
+        vi.resetModules();
+        mocks.orderListeners.clear();
+        mocks.noticeListeners.clear();
+        mocks.speak.mockClear();
+        mocks.cancelAll.mockClear();
+        mocks.contracts.clear();
+        mocks.child = false;
+        await import('./broadcast-hub'); // 重新訂閱（reset 之後才 import）
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: false, dealEnabled: false });
+        await flush();
+    });
+
     it('隱私關閉時念原值，去掉不可見的標記字元', async () => {
         const { speakableNoticeText } = await import('./broadcast-hub');
         const text = `當日虧損 ${money('-5000')}，帳號 ${account('9801234')}`;
