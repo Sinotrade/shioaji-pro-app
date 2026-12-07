@@ -100,7 +100,9 @@ it('keeps stock shares and explicit owner in the split-exit helper', async () =>
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '2330', account: stock, quantity: 1500, yd_quantity: 1500, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock]);
+    // 第 4 個參數是語意標記（a7585ba3）：股票平倉在回報裡看不出來，
+    // 由下單處帶 voiceLabel，播報層才念得出「平倉」。拆單時每一腳都要帶。
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock, { voiceLabel: '平倉' }]);
     await click('反');
     expect(mocks.stock).toHaveBeenCalledTimes(1);
     expect(mocks.place).not.toHaveBeenCalled();
@@ -109,6 +111,6 @@ it('closes a warrant position through the stock exit, not as a market mismatch',
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '030392', account: stock, quantity: 2000, yd_quantity: 2000, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock, { voiceLabel: '平倉' }]);
     expect(mocks.notify.mock.calls.flat().join()).not.toContain('不符');
 });
