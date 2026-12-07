@@ -326,3 +326,34 @@ describe('stock exits re-checked when they fire (#403)', () => {
         expect(optsOf(1)).toMatchObject({ bypassRisk: false });
     });
 });
+
+// #403 a 條件單 panel 指定時間送單 that closes shares held is created without a
+// role (an exit): when it fires it is re-checked like any stock exit
+describe('a panel time order that is an exit (#403)', () => {
+    const timedSell = () => engine.addTrigger({ code: '2330', condition: 'above', price: 0, action: 'Sell', quantity: 1, kind: 'stop',
+        time: { kind: 'send', at: Date.now() + 5_000 } }, STK as never);
+    const optsOf = (i = 0) => m.place.mock.calls[i]![4] as { bypassRisk: boolean };
+
+    it('goes out as an exit while the shares are still held', async () => {
+        await boot();
+        m.positionsAt = 1;
+        m.positions = [{ account: S1, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }];
+        await timedSell();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flush();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(optsOf()).toMatchObject({ bypassRisk: true });
+    });
+
+    it('with nothing held any more at the time it goes out with the entry risk checks', async () => {
+        await boot();
+        m.positionsAt = 1;
+        m.positions = [];
+        await timedSell();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flush();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(optsOf()).toMatchObject({ bypassRisk: false });
+        expect(engine.getExits()[0]?.detail).toContain('依進場單套用風控');
+    });
+});

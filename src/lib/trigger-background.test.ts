@@ -645,6 +645,25 @@ describe('#226 二擇一 in the background (step 2)', () => {
         expect(second.program.ocoMode).toBeUndefined();
     });
 
+    // #403 the program has one `opens` for all its legs: a 條件單 panel 二擇一
+    // whose legs differ (a breakout buy entry and a sell of shares held, an
+    // exit) stays in this window, where each leg keeps its own role
+    it('a 二擇一 mixing an entry leg and an exit leg stays in the window; exits only run in the background without opens', async () => {
+        m.enabled = true;
+        await boot();
+        const stk = (action: 'Buy' | 'Sell', condition: 'above' | 'below', price: number, role?: 'entry') => ({ code: '2330', condition, price,
+            action, quantity: 1, kind: 'stop' as const, group: `g-${role ?? 'x'}-${action}`, ocoMode: 'trigger' as const, ...(role ? { role } : {}) });
+        const mixed = [stk('Buy', 'above', 1100, 'entry'), { ...stk('Sell', 'below', 900), group: 'g-entry-Buy' }];
+        await engine.addTriggerGroup(mixed, STK as never);
+        expect(calls('execution_create')).toHaveLength(0);
+        expect(engine.getTriggers().map(t => [t.action, t.role])).toEqual([['Buy', 'entry'], ['Sell', undefined]]);
+        const exits = [stk('Sell', 'above', 1100), { ...stk('Sell', 'below', 900), group: 'g-x-Sell' }];
+        await engine.addTriggerGroup(exits, STK as never);
+        const created = calls('execution_create').map(([, a]) => (a as { program: OrderProgram }).program);
+        expect(created).toHaveLength(1);
+        expect(created[0]!.opens).toBeUndefined();
+    });
+
     it('rows carry the group, the mode and which side a waiting leg waits for', async () => {
         const p = groupProgram('fill');
         p.levels[0] = { ...p.levels[0]!, ocoLock: 'D' };
