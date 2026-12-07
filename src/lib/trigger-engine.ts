@@ -866,7 +866,11 @@ function handleCommand(cmd: Command): unknown {
     if (cmd.op === 'add-chart-exit') {
         const again = cmd.trigger.requestId && triggers.find(x => x.requestId === cmd.trigger.requestId);
         if (again) return again;
-        const t = prepareAdd({ ...cmd.trigger, closeOnly: true });
+        // what this window (the executor) holds now decides, not the sender's copy
+        const room = chartExitRoom(cmd.trigger);
+        if (room !== null && room <= 0) throw new Error('目前的持倉已沒有可以平倉的部位，停損停利沒有建立');
+        const t = prepareAdd({ ...cmd.trigger, closeOnly: true,
+            ...(room !== null && cmd.trigger.quantity > room ? { quantity: room } : {}) });
         delete t.group;
         delete t.ocoMode;
         const partner = chartExitPartner(t, triggers);
@@ -1009,6 +1013,22 @@ export function chartExitPartner(t: TriggerOrder, list: readonly TriggerOrder[])
         && x.action === t.action && lot(x) === lot(t) && !x.pending && !x.paused && !x.ocoLock && !x.suspended
         && (!x.group || !list.some(y => y.id !== x.id && y.group === x.group && y.env === x.env)));
     return candidates.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+}
+
+/** What a chart exit may close now, in its order unit (null: unknown) —
+ * the confirmed position it reduces (futures, a stock sell) or today's
+ * 當沖先賣 still to cover (a stock buy), less nothing reserved. */
+function chartExitRoom(t: Pick<TriggerOrder, 'account' | 'orderCode' | 'action' | 'orderLot'>): number | null {
+    if (!t.account || !t.orderCode) return null;
+    if (t.account.account_type === 'S' && t.action === 'Buy') {
+        const state = getTradingState();
+        const q = state.queries?.orders;
+        if (!q || q.updatedAt === null || q.needsReconcile) return null;
+        return accountCoverRoom(state.trades, t.account, t.orderCode, isOddLot(t.orderLot));
+    }
+    const held = closablePosition(t.account, t.orderCode, t.action);
+    if (held === null) return null;
+    return t.account.account_type === 'S' ? sharesToUnits(held, t.orderLot) : held;
 }
 
 /** A K 線圖 stop / take (see chart-exit): created in this window's engine
@@ -1478,6 +1498,14 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
 export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'closeOnly' | 'account' | 'orderLot'>, reserved: number,
     closable: number | null): { quantity: number; detail?: string } {
     if (!t.bracketId && !t.closeOnly) return { quantity: t.quantity };
+    if (t.account?.account_type === 'F' && !t.bracketId && closable !== null) {
+        // a chart stop / take closes only what is held now (a Cover beyond
+        // the open position would be rejected as a whole)
+        const free = Math.max(0, closable - reserved);
+        if (free <= 0) return { quantity: 0, detail: '已沒有可平倉的部位（或已被其他出場委託保留），未送出' };
+        if (free < t.quantity) return { quantity: free, detail: `持倉只剩 ${secretMoney(`${free} 口`)}可平倉，其餘 ${secretMoney(`${t.quantity - free} 口`)}未送出` };
+        return { quantity: t.quantity };
+    }
     if (t.account?.account_type === 'F') {
         return closable !== null && closable - reserved < t.quantity
             ? { quantity: t.quantity, detail: `持倉顯示可平倉 ${secretMoney(Math.max(0, closable - reserved))}，仍以平倉（Cover）送出由券商檢核` }
@@ -1588,8 +1616,8 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
 
 function planFor(t: TriggerOrder) {
     // a chart 回補 (cash buy covering today's 當沖先賣) is not a position row:
-    // it keeps its size; stockExitOpens decides whether it still covers
-    if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return { quantity: t.quantity };
+    // capped by what is still to cover from the order reports
+    if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t);
     const reserveKey = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
     const closable = t.bracketId || t.closeOnly ? closablePosition(t.account!, t.orderCode!, t.action) : null;
     if (t.account?.account_type !== 'S') return planExitQuantity(t, reservedQuantity(reserveKey), closable);
@@ -1599,6 +1627,26 @@ function planFor(t: TriggerOrder) {
     const reserved = isOddLot(t.orderLot) ? resShares : Math.ceil(resShares / SHARES_PER_LOT);
     return planExitQuantity(t, reserved,
         closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot));
+}
+
+/** A chart 回補 when it fires: today's 當沖先賣 still to cover (the order
+ * reports; working and filled covers already taken off) less the
+ * unresolved exits of the same side whose orders are not listed yet. */
+function chartCoverPlan(t: TriggerOrder): { quantity: number; detail?: string } {
+    const state = getTradingState();
+    const q = state.queries?.orders;
+    if (!q || q.updatedAt === null || q.needsReconcile) return { quantity: t.quantity, detail: '委託未確認，依保護量送出' };
+    const odd = isOddLot(t.orderLot);
+    const unit = odd ? 1 : SHARES_PER_LOT;
+    const key = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
+    const listed = new Set(state.trades.map(x => x.order.id));
+    const others = exits.filter(e => e.reserveKey === key && !isResolved(e) && !(e.orderId && listed.has(e.orderId)))
+        .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
+    const free = Math.floor(Math.max(0, accountCoverRoom(state.trades, t.account!, t.orderCode!, odd) * unit - others) / unit);
+    const u = stockQtyUnit(t.orderLot);
+    if (free <= 0) return { quantity: 0, detail: '今天已沒有待回補的當沖先賣，未送出' };
+    if (free < t.quantity) return { quantity: free, detail: `待回補只剩 ${secretMoney(`${free} ${u}`)}，其餘 ${secretMoney(`${t.quantity - free} ${u}`)}未送出` };
+    return { quantity: t.quantity };
 }
 
 /** How a firing trigger's order goes out: price (null = market), MKP and
@@ -1727,6 +1775,8 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     // #403 a stock exit with nothing left to reduce would open a position:
     // the entry's risk checks apply to it
     const opens = stockExitOpens(t, rec);
+    // a chart stop / take only closes: never sent as a new position
+    if (opens && t.closeOnly) { notSentExit(t, rec, '觸發時已沒有對應的持股或待回補，圖表停損停利只平倉，未送出'); return; }
     if (opens) updateExit(rec.id, e => ({ ...e, detail: `${e.detail ? `${e.detail}；` : ''}觸發時已無對應的持股或待回補，依進場單套用風控` }));
     try {
         const trade = await placeQuickOrder(ctx.contract, t.action, op.price, rec.quantity, {

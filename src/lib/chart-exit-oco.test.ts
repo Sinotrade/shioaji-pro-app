@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
     accounts: [] as Account[],
     positions: [] as unknown[],
     trades: [] as unknown[],
+    coverRoom: 0,
     place: vi.fn(),
     notify: vi.fn(),
     ensure: vi.fn(),
@@ -39,6 +40,8 @@ vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: [],
     queries: { positions: { updatedAt: 1, needsReconcile: false, error: null }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
 vi.mock('./shioaji', () => ({ fetchTrades: async () => m.trades }));
+vi.mock('./flash-order-totals', async (importOriginal) => ({ ...await importOriginal<typeof import('./flash-order-totals')>(),
+    accountCoverRoom: () => m.coverRoom }));
 vi.mock('./protection-env', () => {
     const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
     return {
@@ -89,7 +92,7 @@ async function longTmf(qty = 2) {
 beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = [];
+    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.coverRoom = 0;
     for (const f of [m.place, m.notify, m.ensure]) f.mockReset();
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
     let n = 0;
@@ -173,6 +176,48 @@ describe('chart stop / take pair as an OCO', () => {
         await tick('2330', 990);
         expect(m.place).toHaveBeenCalledTimes(1);
         expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Sell', null, 1]);
+    });
+
+    it('futures: what is still held when it fires caps the Cover; nothing held — not sent', async () => {
+        await boot();
+        await longTmf(3);
+        // two contracts closed elsewhere meanwhile
+        m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 1, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 22900);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Sell', null, 1]);
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover' });
+
+        await boot();
+        await longTmf(1);
+        m.positions = [];
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 22900);
+        expect(m.place).toHaveBeenCalledTimes(1); // only the first case's
+        expect(engine.getExits()[0]).toMatchObject({ status: 'not-sent', detail: expect.stringContaining('已沒有可平倉的部位') });
+    });
+
+    it('stock 回補 of a 當沖先賣: capped by what is still to cover when it fires', async () => {
+        await boot();
+        m.coverRoom = 2;
+        await engine.addChartExit({ code: '2330', condition: 'above', price: 1010, action: 'Buy', quantity: 2, kind: 'stop' }, STK as never);
+        await engine.addChartExit({ code: '2330', condition: 'below', price: 990, action: 'Buy', quantity: 2, kind: 'take' }, STK as never);
+        expect(leg('stop').group).toBe(leg('take').group);
+        m.coverRoom = 1; // one lot covered by hand meanwhile
+        await tick('2330', 1000);
+        await tick('2330', 1010);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', null, 1]);
+    });
+
+    it('the executor re-checks the position: nothing held there — not created', async () => {
+        await boot();
+        m.positions = [];
+        const made = await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
+        expect(made).toBeNull();
+        expect(legs()).toHaveLength(0);
+        m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 1, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+        await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 4, kind: 'stop', octype: 'Cover' }, TMF as never);
+        expect(leg('stop').quantity).toBe(1);
     });
 
     it('does not pair with another product, a same-side leg, or a trigger made elsewhere', async () => {
