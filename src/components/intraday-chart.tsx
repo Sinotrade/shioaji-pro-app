@@ -48,6 +48,7 @@ import {
     usKbarSessions,
     usLiveFallbackSessions,
     usSessionKind,
+    usReferenceCutoff,
 } from '../lib/us/us-chart-session';
 import { PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
 import { colorWithOpacity } from '../lib/indicator-defs';
@@ -1186,11 +1187,16 @@ export function IntradayChart({
                 pastRef.current = past;
                 // 美股：這個交易日的參考價（快照／適用的合約檔），沒有時用
                 // 歷史裡前一個交易日的一般盤最後收盤
-                const usKnownRef = isUs ? usSessionReference(win) : 0;
+                let usKnownRef = isUs ? usSessionReference(win) : 0;
                 const usHistRef = isUs && !usKnownRef
-                    ? pastSessionReference(sessionKindOf(contract), await usRegularForReference(), win)
+                    ? pastSessionReference(sessionKindOf(contract), await usRegularForReference(), {
+                          ...win,
+                          start: usReferenceCutoff(win),
+                      })
                     : null;
                 if (cancelled || !priceSeriesRef.current) return;
+                // 等歷史時快照可能已到（框架還沒落定，快照 effect 套不上）：再讀一次
+                if (isUs && !usKnownRef) usKnownRef = usSessionReference(win);
                 const ref =
                     (isUs
                         ? usKnownRef || usHistRef

@@ -17,6 +17,7 @@ import {
     US_ALL_SESSIONS_LABEL,
     US_CHART_SESSIONS,
     usChartSessionOf,
+    usReferenceCutoff,
     usChartSessionValue,
     usIntradaySessionValue,
     usKbarSessions,
@@ -246,5 +247,16 @@ describe('history and live agree', () => {
         expect(getUsExtendedBars('US:QQQ').map((b) => b.time)).toEqual([hm(D6, 21, 1), hm(D7, 4, 0), hm(D7, 4, 1)]);
         expect(getUsExtendedBars('US:QQQ', ['Overnight']).map((b) => b.close)).toEqual([500, 501]);
         expect(getUsExtendedBars('US:QQQ', ['PreMarket']).map((b) => b.close)).toEqual([502]);
+    });
+});
+
+describe('usReferenceCutoff', () => {
+    // 參考價退路：找「這個交易日開始（前一天 21:00）之前」最後一根一般盤收盤，
+    // 不能用盤別框架的開始（盤後從當天 16:00 開始，會拿到當天收盤）
+    it('cuts at the start of the trading day for every single-session frame', () => {
+        for (const kind of ['US', 'US_PRE', 'US_AFTER', 'US_NIGHT', 'US_ALL'] as const) {
+            const win = sessionWindowFor(kind, hm(D7, 17, 0));
+            expect(usReferenceCutoff(win)).toBe(hm(D7 - DAY, 21, 0));
+        }
     });
 });

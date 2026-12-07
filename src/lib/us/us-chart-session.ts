@@ -12,9 +12,9 @@
 // 走勢 'auto'），其餘是美股專用值。舊版的「含盤前盤後」存的是 'ext'，直接讀成
 // 全時段（存檔不必改寫）。
 
-import type { ChartSessionMode, IntradaySessionMode, SessionKind } from '../intraday-session';
+import type { ChartSessionMode, IntradaySessionMode, SessionKind, SessionWindow } from '../intraday-session';
 import type { UsHistorySession } from './us-history';
-import { isUsExtendedTrade, isUsRegularTrade } from './us-quotes';
+import { isUsExtendedTrade, isUsRegularTrade, US_TRADING_DAY_SHIFT_SEC } from './us-quotes';
 
 export type UsChartSession = 'all' | 'regular' | 'pre' | 'after' | 'overnight';
 
@@ -116,4 +116,13 @@ export function usSessionAcceptsTrade(s: UsChartSession, session: string | null 
         case 'overnight':
             return session === 'Overnight';
     }
+}
+
+/**
+ * 參考價退路的截止點：框架所屬交易日（框架結束日）的開始，即前一天 21:00。
+ * 參考價是前一個交易日的一般盤收盤，所以只能找這之前的一般盤 K；用盤別框架
+ * 的開始（例如盤後的當天 16:00）會拿到當天自己的收盤。
+ */
+export function usReferenceCutoff(win: SessionWindow): number {
+    return Math.floor(win.end / 86400) * 86400 - US_TRADING_DAY_SHIFT_SEC;
 }
