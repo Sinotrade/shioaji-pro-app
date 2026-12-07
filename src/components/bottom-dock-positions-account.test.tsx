@@ -112,3 +112,11 @@ it('closes a warrant position through the stock exit, not as a market mismatch',
     expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock]);
     expect(mocks.notify.mock.calls.flat().join()).not.toContain('不符');
 });
+// 金鑰沒有交易權限（HTTP 403）：sw 擋下、沒有送出 → 說明權限，不報「未完整確認」
+it.each([['平', '平倉'], ['反', '反手']])('a %s rejected with 403 explains the missing trade permission', async (label, action) => {
+    mocks.place.mockRejectedValueOnce(Object.assign(new Error('403 Forbidden'), { status: 403 }));
+    await mount(position); await click(label);
+    const n = operationNotice(mocks.notify, `${action}失敗：此金鑰沒有交易權限`);
+    expect(n).toMatchObject({ kind: 'err', body: expect.stringContaining('API 管理頁') });
+    expect(mocks.notify.mock.calls.flat().map(x => JSON.stringify(x)).join()).not.toMatch(/未完整確認|Forbidden/);
+});

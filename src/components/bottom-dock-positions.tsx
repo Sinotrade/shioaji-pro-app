@@ -3,6 +3,7 @@ import { canTrade } from '../lib/account-tradable';
 // 分帳戶區段、批次市價平倉（arm-lock 防誤觸）
 
 import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT, noTradePermissionNotice } from '../lib/trade-permission';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
@@ -306,9 +307,12 @@ export function PositionsPane({
             });
             onChanged();
         } catch (e) {
-            // 確定一筆都沒送出（mutationNotStarted）就照實說未送出
-            const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true;
-            notify({
+            // 確定一筆都沒送出（mutationNotStarted）就照實說未送出；
+            // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
+            const denied = isNoTradePermissionError(e);
+            const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true || denied;
+            if (denied) notify(noTradePermissionNotice(mode2 === 'close' ? '平倉' : '反手'));
+            else notify({
                 kind: 'err',
                 title: mode2 === 'close' ? (notSent ? '平倉未成立（未送出或被券商拒絕）' : '平倉未完整確認') : (notSent ? '反手未成立（未送出或被券商拒絕）' : '反手未完整確認'),
                 body: notSent ? (e instanceof Error ? e.message : String(e)) : `可能已有部分委託送出或結果未知，請手動核對，勿直接重送。${e instanceof Error ? e.message : String(e)}`,
@@ -332,7 +336,9 @@ export function PositionsPane({
                 ok++;
             } catch (e) {
                 if (!firstErr) {
-                    firstErr = `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
+                    firstErr = isNoTradePermissionError(e)
+                        ? `${p.code}: ${NO_TRADE_PERMISSION_TEXT}`
+                        : `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
                 }
             }
             setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b));

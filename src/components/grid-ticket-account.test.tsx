@@ -171,13 +171,13 @@ it('follow stops with the permission explanation when a refill is rejected with 
     expect(m.future).toHaveBeenCalledTimes(1);
 });
 
-it('follow stops with the permission explanation when a cancel is rejected with 403', async () => {
+it.each([false, true])('follow stops with the permission explanation when a cancel is rejected with 403 (preflight=%s)', async preflight => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
     const { recordGridOwner } = await import('./grid-ticket');
     // 本面板擁有的 90 不在跟隨區間（99–96）→ 跟隨會撤它
     recordGridOwner(accounts[0]!, 'a90', 'grid:p1');
-    m.cancel.mockRejectedValue(forbidden());
+    m.cancel.mockRejectedValue(preflight ? Object.assign(forbidden(), { mutationNotStarted: true }) : forbidden());
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [gridTrade(accounts[0]!, 90, 'a90')], panelId: 'p1' })); });
     await act(async () => { btn('解鎖鋪單').props.onClick(); });
     await act(async () => { btn('動態跟隨現價').props.onClick(); });

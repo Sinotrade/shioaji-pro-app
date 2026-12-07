@@ -492,11 +492,12 @@ export function GridTicket({
                     if (!desired.has(k) && !unresolvedCancels.current.has(t.order.id)) {
                         ops += 1;
                         const denied = await cancelOrder(t.order.id, { beforeSend: beforeDispatch }).then(() => false, (error: unknown) => {
+                            // 403：金鑰沒有交易權限，sw 擋下、委託仍在；重試不會好 → 停止跟隨。
+                            // 先於 mutationNotStarted 判斷：刪單前回讀委託被 403 擋下也會帶這個旗標
+                            if (isNoTradePermissionError(error)) return true;
                             // A refusal before sending may be retried next
                             // cycle; anything else may have reached the broker.
                             if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) return false;
-                            // 403：金鑰沒有交易權限，sw 擋下、委託仍在；重試不會好 → 停止跟隨
-                            if (isNoTradePermissionError(error)) return true;
                             unresolvedCancels.current.add(t.order.id);
                             notify({
                                 kind: 'err',

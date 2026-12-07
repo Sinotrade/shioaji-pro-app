@@ -862,3 +862,13 @@ it('刪單被 403 擋下：說明權限與處理方式，不叫使用者再按�
     expect(notice?.body).not.toContain('重試');
     expect(notice?.body).not.toContain('Forbidden');
 });
+
+it('下單前檢查被 403 擋下（帶 mutationNotStarted）仍說明權限，不顯示 403 原文', async () => {
+    mocks.place.mockRejectedValue(Object.assign(forbidden(), { mutationNotStarted: true }));
+    startSpreadExecution(req());
+    await flush();
+    await flush();
+    expect(record().state.phase).toBe('failed');
+    const n = mocks.notify.mock.calls.map(c => c[0]).find(x => /委託未送出/.test(x.title));
+    expect(n?.body).toContain('此金鑰沒有交易權限');
+});

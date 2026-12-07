@@ -368,9 +368,9 @@ function run(rec: SpreadExecRecord, c: ReturnType<typeof execReduce>['commands']
         } catch (error) {
             const notStarted = !!(error && typeof error === 'object' && 'mutationNotStarted' in error);
             const msg = error instanceof Error ? error.message : String(error);
-            if (notStarted) failPlace(msg);
             // 403：金鑰沒有交易權限，sw 擋下、這筆沒有送出（不是結果不明）
-            else if (isNoTradePermissionError(error)) failPlace(NO_TRADE_PERMISSION_TEXT);
+            if (isNoTradePermissionError(error)) failPlace(NO_TRADE_PERMISSION_TEXT);
+            else if (notStarted) failPlace(msg);
             else {
                 update(rec.id, { type: 'placeUnknown', key: c.key, error: watch.mismatch() ? '回應來自不同的伺服器程序' : msg });
                 if (watch.mismatch()) suspectInstance();
