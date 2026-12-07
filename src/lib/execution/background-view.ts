@@ -40,6 +40,8 @@ export function backgroundRowId(programId: string, levelId: string): string {
  * that places a bracket, odd lots, alerts, bracket legs. */
 export function backgroundEligible(t: NewTrigger, contract: ContractBase | undefined, inGroup = false): boolean {
     if (t.kind !== 'stop' && t.kind !== 'take') return false;
+    // a K 線圖 stop / take pairs with the other side in this window's engine
+    if (t.closeOnly) return false;
     // #226 options the background engine does not have yet
     if (t.bracketPlan) return false;
     // 時間條件: 指定時間送單 at market / range market, or 收盤前平倉 (futures)

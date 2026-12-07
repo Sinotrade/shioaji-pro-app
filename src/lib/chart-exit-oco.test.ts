@@ -1,0 +1,203 @@
+// K 線圖停損停利配成二擇一（addChartExit）：在視窗的觸價引擎跑，一邊成交後
+// 另一邊扣掉成交數量；期貨一律平倉；股票出場以觸發時的持股為上限。
+// 客訴情境（TMF）：多單停利成交、價格回落，停損不能再賣一次變空單。
+// All broker I/O is mocked: no order is sent.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Account } from './types/portfolio';
+
+const F1: Account = { account_type: 'F', broker_id: 'fixture-broker-F', account_id: 'fixture-account-F', person_id: '', signed: true, username: '' };
+const S1: Account = { account_type: 'S', broker_id: 'fixture-broker-S', account_id: 'fixture-account-S', person_id: '', signed: true, username: '' };
+const TMF = { code: 'TMFR1', target_code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' };
+const STK = { code: '2330', target_code: null, security_type: 'STK', exchange: 'TSE', limit_up: 1100, limit_down: 900 };
+const SIM = 'http://sim.invalid|simulation';
+
+const m = vi.hoisted(() => ({
+    tick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
+    accounts: [] as Account[],
+    positions: [] as unknown[],
+    trades: [] as unknown[],
+    place: vi.fn(),
+    notify: vi.fn(),
+    ensure: vi.fn(),
+}));
+
+vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
+vi.mock('./stream', () => ({
+    getStreamStatus: () => 'live',
+    subscribeStatusStore: () => () => undefined,
+    onOrderEvent: () => () => undefined,
+    onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
+    onOddLotTick: () => () => undefined,
+    onAnyBidAsk: () => () => undefined,
+    onStreamEvent: () => () => undefined,
+}));
+vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts,
+    selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null, selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
+vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
+vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
+vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: [],
+    queries: { positions: { updatedAt: 1, needsReconcile: false, error: null }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
+vi.mock('./shioaji', () => ({ fetchTrades: async () => m.trades }));
+vi.mock('./protection-env', () => {
+    const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
+    return {
+        currentProtectionEnv: () => SIM,
+        refreshProtectionEnv: async () => undefined,
+        onProtectionEnvChange: () => () => undefined,
+        envBase,
+        reportEnvMatches: (env: string, base: string) => envBase(env) === base,
+        watchProtectionEnv: () => undefined,
+    };
+});
+
+let engine: typeof import('./trigger-engine');
+
+async function boot() {
+    vi.resetModules();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
+    vi.stubGlobal('location', { search: '' });
+    vi.stubGlobal('navigator', { locks: { request: (_n: string, a: unknown, b?: (lock: object | null) => unknown) => {
+        const cb = (typeof a === 'function' ? a : b) as (lock: object | null) => unknown;
+        if (typeof a === 'function' || !(a as { ifAvailable?: boolean }).ifAvailable) return new Promise(() => undefined);
+        const r = cb({}); return Promise.resolve(r instanceof Promise ? undefined : r); } } });
+    m.tick = null;
+    engine = await import('./trigger-engine');
+    engine.startTriggerEngine();
+    await flush();
+}
+async function flush() { for (let i = 0; i < 6; i++) await Promise.resolve(); await vi.advanceTimersByTimeAsync(0); }
+const tick = async (code: string, close: number) => { m.tick!({ code, close }); await flush(); };
+const legs = () => engine.getTriggers();
+const leg = (kind: 'stop' | 'take') => legs().find(t => t.kind === kind)!;
+const fill = async (rec: { orderId?: string }, status: string, filled: number, cancelled: number) => {
+    const row = { order: { id: rec.orderId, account: null }, status: { status, deal_quantity: filled, cancel_quantity: cancelled,
+        deals: filled ? [{ seq: 's1', quantity: filled, price: 1, ts: 1 }] : [] } };
+    m.trades = [row];
+    engine.applyExitTrade(row as never);
+    await flush();
+};
+
+/** A long TMF position of `qty` protected from the chart: stop 22900 / take 23100. */
+async function longTmf(qty = 2) {
+    m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: qty, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+    await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: qty, kind: 'stop', octype: 'Cover' }, TMF as never);
+    await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23100, action: 'Sell', quantity: qty, kind: 'take', octype: 'Cover' }, TMF as never);
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal('BroadcastChannel', undefined);
+    m.accounts = [F1, S1]; m.positions = []; m.trades = [];
+    for (const f of [m.place, m.notify, m.ensure]) f.mockReset();
+    m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
+    let n = 0;
+    m.place.mockImplementation(async (...args: unknown[]) => {
+        (args[4] as { beforeSend?: () => void } | undefined)?.beforeSend?.();
+        return { order: { id: `exit-${++n}` }, status: { status: 'PendingSubmit' } };
+    });
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('chart stop / take pair as an OCO', () => {
+    it('the second side pairs with the first: one group, 成交後刪對應數量, window engine, close only', async () => {
+        await boot();
+        await longTmf();
+        expect(legs()).toHaveLength(2);
+        expect(leg('stop').group).toBeTruthy();
+        expect(leg('stop').group).toBe(leg('take').group);
+        expect(legs().every(t => t.ocoMode === 'fill' && t.closeOnly && t.octype === 'Cover')).toBe(true);
+        expect(m.notify.mock.calls.map(([n]) => n.title)).toContain('停損停利已配成二擇一');
+    });
+
+    it('TMF long: take fills, price falls back — the stop is gone and never sells again (no short)', async () => {
+        await boot();
+        await longTmf(2);
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100); // take fires
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Sell', null, 2]);
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover', bypassRisk: true });
+        expect(leg('stop').ocoLock).toBeTruthy();
+        await tick('TMFR1', 22800); // locked meanwhile: the stop does not fire
+        expect(m.place).toHaveBeenCalledTimes(1);
+        await fill(engine.getExits()[0]!, 'Filled', 2, 0);
+        expect(legs()).toHaveLength(0);
+        await tick('TMFR1', 22900);
+        await tick('TMFR1', 22700);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('partial fill: the stop keeps only what is still held', async () => {
+        await boot();
+        await longTmf(3);
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100);
+        await fill(engine.getExits()[0]!, 'Cancelled', 2, 1); // IOC: 2 filled, 1 cancelled
+        await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+        expect(legs()).toHaveLength(1);
+        expect(leg('stop').quantity).toBe(1);
+        expect(leg('stop').ocoLock).toBeUndefined();
+        m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 1, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 22900);
+        expect(m.place).toHaveBeenCalledTimes(2);
+        expect(m.place.mock.calls[1]!.slice(1, 4)).toEqual(['Sell', null, 1]);
+    });
+
+    it('TMF short: the stop buys above, the take below; the stop firing removes what filled from the take', async () => {
+        await boot();
+        m.positions = [{ id: 1, code: 'TMFL6', direction: 'Sell', quantity: 1, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+        await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23100, action: 'Buy', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
+        await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Buy', quantity: 1, kind: 'take', octype: 'Cover' }, TMF as never);
+        expect(leg('stop').group).toBe(leg('take').group);
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', null, 1]);
+        await fill(engine.getExits()[0]!, 'Filled', 1, 0);
+        await tick('TMFR1', 22800);
+        expect(legs()).toHaveLength(0);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('stock: a sell exit is capped by the shares still held when it fires', async () => {
+        await boot();
+        m.positions = [{ id: 1, code: '2330', direction: 'Buy', quantity: 2000, price: 1000, last_price: 1000, pnl: 0, yd_quantity: 2000, cond: 'Cash', account: S1 }];
+        await engine.addChartExit({ code: '2330', condition: 'below', price: 990, action: 'Sell', quantity: 2, kind: 'stop' }, STK as never);
+        await engine.addChartExit({ code: '2330', condition: 'above', price: 1010, action: 'Sell', quantity: 2, kind: 'take' }, STK as never);
+        expect(leg('stop').group).toBe(leg('take').group);
+        // one lot sold elsewhere meanwhile
+        m.positions = [{ id: 1, code: '2330', direction: 'Buy', quantity: 1000, price: 1000, last_price: 1000, pnl: 0, yd_quantity: 1000, cond: 'Cash', account: S1 }];
+        await tick('2330', 1000);
+        await tick('2330', 990);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Sell', null, 1]);
+    });
+
+    it('does not pair with another product, a same-side leg, or a trigger made elsewhere', async () => {
+        await boot();
+        m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 2, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
+        // a plain (non-chart) stop does not take part
+        await engine.addTrigger({ code: 'TMFR1', condition: 'above', price: 23200, action: 'Sell', quantity: 1, kind: 'take' }, TMF as never);
+        await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
+        await vi.advanceTimersByTimeAsync(10);
+        await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22800, action: 'Sell', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
+        expect(legs().every(t => !t.group)).toBe(true);
+        // the take pairs with the latest stop only; a third side stays alone
+        await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23100, action: 'Sell', quantity: 1, kind: 'take', octype: 'Cover' }, TMF as never);
+        const grouped = legs().filter(t => t.group);
+        expect(grouped.map(t => t.price).sort()).toEqual([22800, 23100]);
+        await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23150, action: 'Sell', quantity: 1, kind: 'take', octype: 'Cover' }, TMF as never);
+        expect(legs().find(t => t.price === 23150)!.group).toBe(legs().find(t => t.price === 22900)!.group);
+    });
+
+    it('a side whose partner was removed pairs again with a new one', async () => {
+        await boot();
+        await longTmf(1);
+        await engine.removeTrigger(leg('take').id);
+        expect(legs()).toHaveLength(1);
+        await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23200, action: 'Sell', quantity: 1, kind: 'take', octype: 'Cover' }, TMF as never);
+        expect(leg('take').group).toBe(leg('stop').group);
+    });
+});
