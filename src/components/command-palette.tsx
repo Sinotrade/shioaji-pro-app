@@ -10,7 +10,7 @@ import * as styles from './command-palette.css';
 import { resultDetail, resultMeta } from './search-surface.css';
 import { AsyncStatus } from './async-status';
 import { ProductSearchDetails } from './product-search-details';
-import { optionId, ProductSuggestionRow, productIdentity, SearchOption } from './product-suggestion-row';
+import { optionId, ProductSuggestionRow, productIdentity, SearchOption, StaleSuggestionRows } from './product-suggestion-row';
 import { useProductSearch } from '../hooks/use-product-search';
 
 const PANEL_TYPES = Object.keys(BLOCK_META) as BlockType[];
@@ -35,7 +35,9 @@ export function CommandPalette({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
     const search = useProductSearch(value, { limit: 8, enabled: open, progressive: true });
-    const { suggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
+    const { suggestions, staleSuggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
+    // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
+    const stale = staleSuggestions.length > 0;
     const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
     const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -148,7 +150,10 @@ export function CommandPalette({
     return (
         <div className={styles.overlay} onClick={closePalette}
             onMouseMove={(event) => { pointerPosition.current = { x: event.clientX, y: event.clientY }; }}>
-            <div className={styles.box} tabIndex={-1} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => {
+            <div className={styles.box} tabIndex={-1} onClick={(e) => e.stopPropagation()}
+                // Kept rows are inert, so a press on them lands here: keep the focus in the input.
+                onMouseDown={(e) => { if (stale && e.target !== inputRef.current) e.preventDefault(); }}
+                onKeyDown={(e) => {
                 if (e.key !== 'Escape' || search.isComposing() || e.nativeEvent?.isComposing || e.keyCode === 229) return;
                 // Claim the press that closes the palette: focus falls back to the
                 // page, where an unclaimed Esc would arm Esc×2 cancel-all.
@@ -191,9 +196,10 @@ export function CommandPalette({
                         if (e.key === 'Enter') void submit();
                     }}
                 />
-                {rowCount > 0 && (
+                {(rowCount > 0 || stale) && (
                     <div className={styles.results}>
-                        <div id={listId} role='listbox' aria-label='搜尋結果'>
+                        {stale && <StaleSuggestionRows rows={staleSuggestions} rowClassName={styles.result} />}
+                        {rowCount > 0 && <div id={listId} role='listbox' aria-label='搜尋結果'>
                         {suggestions.map((item, index) => {
                             const identity = productIdentity(item);
                             return (
@@ -234,11 +240,11 @@ export function CommandPalette({
                                 </SearchOption>
                             );
                         })}
-                        </div>
+                        </div>}
                         {isTauri && <div role='status' className={styles.hint}>原生版官方名稱更新未啟用，使用券商與內建名稱</div>}
                     </div>
                 )}
-                <ProductSearchDetails item={suggestions[activeIndex]} onToggle={() => revealActiveRow()} />
+                <ProductSearchDetails item={suggestions[activeIndex] ?? staleSuggestions[0]} stale={stale} onToggle={() => revealActiveRow()} />
                 <div className={styles.hint}>
                     <AsyncStatus phase={busy ? 'loading' : error || searchError ? 'error' : searching ? 'loading' : 'idle'}
                         text={busy ? '查詢商品中…' : error ? '找不到此商品代碼' : searchError ? '搜尋失敗，可重試' : searching ? suggestions.length ? '正在補齊關聯商品…' : '搜尋中…' : 'Enter 跳轉 · Esc 關閉'}

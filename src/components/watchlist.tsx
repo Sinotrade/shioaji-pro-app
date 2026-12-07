@@ -50,7 +50,7 @@ import { Sparkline } from './sparkline';
 import { RefreshButton } from './refresh-button';
 import { AsyncStatus } from './async-status';
 import { ProductSearchDetails } from './product-search-details';
-import { optionId, ProductSuggestionRow, productIdentity } from './product-suggestion-row';
+import { optionId, ProductSuggestionRow, productIdentity, StaleSuggestionRows } from './product-suggestion-row';
 import { useAnchoredPopup } from '../hooks/use-anchored-popup';
 import { useProductSearch } from '../hooks/use-product-search';
 import * as panel from './panel.css';
@@ -467,7 +467,9 @@ export function Watchlist({
     // Final rows only: this popup grows upward, so partial rows would shift
     // under the pointer while later sources fill in.
     const search = useProductSearch(input, { limit: 10, resetKey: activeListId });
-    const { suggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
+    const { suggestions, staleSuggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
+    // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
+    const stale = staleSuggestions.length > 0;
     const [addError, setAddError] = useState(false);
     const [addRow, setAddRow] = useState<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -920,13 +922,16 @@ export function Watchlist({
             </div>
             <div ref={setAddRow} className={styles.addRow}>
                 {popupOpen && portal(
-                    <div ref={suggestBoxRef} className={styles.suggestBox} style={popupStyle} onFocus={() => { focusInPopup.current = true; }} onBlur={(e) => {
+                    <div ref={suggestBoxRef} className={styles.suggestBox} style={popupStyle}
+                        // Kept rows are inert, so a press on them lands here: keep the focus in the input.
+                        onMouseDown={(e) => { if (stale) e.preventDefault(); }}
+                        onFocus={() => { focusInPopup.current = true; }} onBlur={(e) => {
                         // A removed row blurs with no next target; only a real move elsewhere ends it.
                         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) focusInPopup.current = false;
                     }} onKeyDown={(e) => {
                         // The popup sits at the end of the page: Tab order runs input → popup → add button.
                         if (e.key === 'Tab') {
-                            const stops = [...e.currentTarget.querySelectorAll<HTMLElement>('summary, button:not([role=option])')];
+                            const stops = [...e.currentTarget.querySelectorAll<HTMLElement>('details:not([inert]) > summary, button:not([role=option])')];
                             const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
                             if (e.target !== edge) return;
                             e.preventDefault();
@@ -956,14 +961,16 @@ export function Watchlist({
                             );
                         })}
                         </div>}
-                        <ProductSearchDetails item={suggestions[activeIndex]} onToggle={(details) => {
+                        {stale && <StaleSuggestionRows rows={staleSuggestions} rowClassName={styles.suggestRow} />}
+                        <ProductSearchDetails item={suggestions[activeIndex] ?? staleSuggestions[0]} stale={stale} onToggle={(details) => {
                             // Opening adds content below the rows; bring it into the popup's view.
                             if (details.open) details.scrollIntoView?.({ block: 'nearest' });
                         }} />
                         {isTauri && <div role='status' className={styles.loadingHint}>原生版官方名稱更新未啟用，使用券商與內建名稱</div>}
                         {(searchError || searching || addError) && <AsyncStatus phase={searchError || addError ? 'error' : 'loading'}
                             text={addError ? '加入自選失敗，可重新搜尋' : searchError ? '搜尋失敗，可重試' : '搜尋中…'}
-                            className={styles.loadingHint}
+                            // Under kept rows a visible line would push the popup up a row per keystroke.
+                            className={stale && !addError ? styles.srOnly : styles.loadingHint}
                             action={searchError || addError ? <button type='button' onMouseDown={(event) => event.preventDefault()} onClick={() => {
                                 setAddError(false);
                                 search.retry();
@@ -1021,7 +1028,7 @@ export function Watchlist({
                         if (e.key === 'Escape') closePopup();
                         // The popup is portaled to the end of the page; Tab reaches its details and retry first.
                         if (e.key === 'Tab' && !e.shiftKey && popupOpen) {
-                            const next = suggestBoxRef.current?.querySelector<HTMLElement>('summary, button:not([role=option])');
+                            const next = suggestBoxRef.current?.querySelector<HTMLElement>('details:not([inert]) > summary, button:not([role=option])');
                             if (next) {
                                 e.preventDefault();
                                 next.focus();
