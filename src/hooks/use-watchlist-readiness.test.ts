@@ -926,6 +926,29 @@ it('never hands out the expired placeholder as the first row, and marks it so th
     expect(state.items.map(({ contract }) => [contract.code, isExpiredMember(contract)])).toEqual([['C', true], ['A', false]]);
 });
 
+it('does not paste a late snapshot onto a member that turned out expired on reload', async () => {
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['A', 'C'].map((code) => ({ code, security_type: 'STK', exchange: 'TSE' })) },
+    ]);
+    let finishOld!: (snaps: { code: string; close: number }[]) => void;
+    mocks.snapshots.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'C']);
+
+    // C is gone by the next read; that read's snapshot batch has only A.
+    mocks.info.mockImplementation(async (code: string) => {
+        if (code === 'C') throw Object.assign(new Error('404 Contract not found: C'), { status: 404 });
+        return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
+    });
+    await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+    const expired = state.items.find(({ contract }) => contract.code === 'C');
+    expect(expired && isExpiredMember(expired.contract)).toBe(true);
+
+    // The first read's snapshot answers last, still carrying C.
+    await act(async () => { finishOld([{ code: 'A', close: 10 }, { code: 'C', close: 20 }]); });
+    expect(state.items.find(({ contract }) => contract.code === 'C')?.snapshot).toBeUndefined();
+});
+
 it('stops at once when the API key has no watchlist permission (403)', async () => {
     mocks.fetchLists.mockRejectedValue(Object.assign(new Error("403 Token doesn't have permission"), { status: 403 }));
     await act(async () => { root = create(createElement(Probe)); });

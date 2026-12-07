@@ -260,7 +260,7 @@ export function useWatchlist() {
                 const byCode = new Map(snaps.map((s) => [s.code, s]));
                 setItems((prev) =>
                     prev.map((i) => {
-                        if (isUsMember(i.contract)) return i;
+                        if (isUsMember(i.contract) || isExpiredMember(i.contract)) return i;
                         const snap =
                             byCode.get(i.contract.code) ??
                             (i.contract.target_code
