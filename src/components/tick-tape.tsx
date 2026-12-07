@@ -17,8 +17,8 @@ import { onAnyTick } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
 import type { HistoryTicks } from '../lib/types/tick';
 import { fmtUsPrice } from '../lib/us/decimal';
-import { isUsHistoryUnavailable, nyDateStr } from '../lib/us/us-history';
-import { getUsTickMeta, subscribeUsSessionTicks } from '../lib/us/us-quotes';
+import { isUsHistoryUnavailable } from '../lib/us/us-history';
+import { getUsTickMeta, subscribeUsSessionTicks, usTradeDateOf } from '../lib/us/us-quotes';
 import { setUsTickDetail, useUsTickDetail } from '../lib/us/us-tick-prefs';
 import {
     loadUsTapeHistory,
@@ -230,8 +230,9 @@ export function TickTape({ contract }: { contract: ContractBase }) {
         return Math.max(5, (sum / rows.length) * BIG_LOT_FACTOR);
     }, [rows]);
 
-    // 美股：明細跨日（盤前的即時列接在前一交易日的歷史上）標日期
-    const dayBreaks = isUs ? usTapeDayBreaks(rows, nyDateStr()) : null;
+    // 美股：明細跨日（盤前的即時列接在前一交易日的歷史上）標日期；列與「今天」
+    // 都用交易日（21:00 以後的夜盤是下一個交易日）
+    const dayBreaks = isUs ? usTapeDayBreaks(rows, usTradeDateOf(Date.now() * 1000, 'Overnight')) : null;
 
     return (
         <div className={panel.panelBody}>

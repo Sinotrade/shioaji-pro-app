@@ -24,7 +24,7 @@ export interface TapeRow {
     tick_type: number; // 1=buy 2=sell 0=unknown
     /** 美股：epoch µs（去重與排序用，保留原始精度） */
     ts?: number;
-    /** 美股：美東日期 YYYY-MM-DD（跨日分隔用） */
+    /** 美股：交易日 YYYY-MM-DD（跨日分隔用；夜盤 21:00 以後是下一個交易日，見 usTradeDateOf） */
     date?: string;
     /** 美股即時列：是不是一般成交（Tick／TICL 的定義，見 isUsTiclTrade）；false＝零股、特殊條件成交 */
     ticl?: boolean;
@@ -43,7 +43,7 @@ export function usTapeRowsFromHistory(ticks: readonly UsHistoryTick[], max: numb
     const out: TapeRow[] = [];
     for (let i = ticks.length - 1; i >= 0 && out.length < max; i--) {
         const t = ticks[i]!;
-        out.push({ id: nextTapeRowId(), ts: t.tsUs, time: fmtTime(t.time), date: nyDateTime(t.tsUs).date, close: String(t.price), volume: t.volume, tick_type: t.tickType });
+        out.push({ id: nextTapeRowId(), ts: t.tsUs, time: fmtTime(t.time), date: usTradeDateOf(t.tsUs, t.session), close: String(t.price), volume: t.volume, tick_type: t.tickType });
     }
     return out;
 }
@@ -51,7 +51,8 @@ export function usTapeRowsFromHistory(ticks: readonly UsHistoryTick[], max: numb
 /** 即時成交 → 明細列（美東時間到微秒） */
 export function usTapeRowFromMeta(meta: UsTickMeta): TapeRow {
     const us = meta.tsUs ?? meta.ts * 1000;
-    const { date, time } = nyDateTime(us);
+    const { time } = nyDateTime(us);
+    const date = usTradeDateOf(us, meta.session);
     return { id: nextTapeRowId(), ts: Math.floor(us), time: `${time}.${String(Math.floor(us) % 1_000_000).padStart(6, '0')}`, date, close: meta.price, volume: meta.volume, tick_type: meta.tickType ?? 0, ticl: isUsTiclTrade(meta) };
 }
 
@@ -116,7 +117,7 @@ export function usTapeDayBreaks(rows: readonly Pick<TapeRow, 'date'>[], today: s
 
 /**
  * 從目前的交易日往前找最近一個有成交的交易日（跳過週末，最多 6 天）。交易日照
- * usTradeDateOf：美東 20:00 之後的夜盤成交歸下一個交易日，所以晚上先查明天（週日
+ * usTradeDateOf：美東 21:00 之後的夜盤成交歸下一個交易日，所以晚上先查明天（週日
  * 晚上查週一）；那天還沒有成交（夜盤還沒開、或這個 sidecar 沒有夜盤）就照舊往前找。
  * detail 是即時訂閱的成交種類（us-tick-prefs）：歷史與即時用同一個定義，去重才對得上。
  * count 遠小於一次上限（US_TICKS_MAX_ROWS），不必用 offset 分頁。
