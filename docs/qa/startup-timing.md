@@ -41,7 +41,7 @@ API Key、Secret、憑證路徑、密碼或伺服器 log。
 | `trading-start` | 交易資料開始載入 | 重新載入進已健康伺服器時，頁面一載入就啟動交易資料（帳戶、持倉、委託），與儀表板第一次 render 重疊 |
 | `account-read` | 帳務查詢完成 | 只記附註：第一次交易資料讀取的每個請求與耗時（`subscribe`、`S1 positions`、`S1 orders`、`S1 balance`、`F1 margin`…，帳戶只以類型＋順序表示）；判斷持倉慢在券商／sidecar 還是頁面 |
 | `app-mounted` | 畫面元件已掛載 | 儀表板第一次 commit 完成（所有面板掛載、effect 已執行） |
-| `workspace-visible` | 交易終端已顯示 | 版面第一個 commit 完成；自選清單仍可在自己的面板中載入，不遮住整個交易終端 |
+| `workspace-visible` | 主畫面已顯示 | 版面第一個 commit 完成；自選清單仍可在自己的面板中載入，不遮住整個主畫面 |
 | `main-thread` | 主執行緒忙碌統計 | 只記附註：從頁面載入（含儀表板第一次 render）到前端就緒，JS 主執行緒被占用的總時間與最長一次卡住（`busy=…ms maxStall=…ms`）；SSE 開啟或第一個事件在主執行緒忙時無法處理，`stream-live` 會一起變晚 |
 | `accounts-loaded` | 帳戶已載入 | 帳戶清單第一次載入完成（附帳戶數） |
 | `positions-loaded` | 持倉已載入 | 第一次交易資料整批查詢結束（訂閱、持倉、委託與帳務）；此階段等待其他查詢，因此各請求耗時應看 `account-read`；失敗或需對帳也算完成並註明 |
