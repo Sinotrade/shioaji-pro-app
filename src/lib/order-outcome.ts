@@ -15,6 +15,7 @@
 // 任何結果都不會自動重送；結果不確定時只自動「更新委託」一次做對帳。
 
 import type { AppNotice } from './trade';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 
 export type OrderErrorKind = 'unknown' | 'not-sent' | 'rejected';
 
@@ -65,6 +66,10 @@ export function orderErrorNotice(label: string, e: unknown): AppNotice & { outco
     }
     if (outcome === 'not-sent') {
         return { kind: 'err', outcome, title: `${label}未送出`, body: detail };
+    }
+    // 金鑰沒有交易權限（HTTP 403）：重試不會好，直接說原因與處理方式
+    if (isNoTradePermissionError(e)) {
+        return { kind: 'err', outcome, title: `${label}失敗：${NO_TRADE_PERMISSION}`, body: NO_TRADE_PERMISSION_GUIDANCE };
     }
     return { kind: 'err', outcome, title: `${label}失敗`, body: detail };
 }

@@ -137,6 +137,7 @@ import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, type ChartOrderAccountView } from './chart-order-popover';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { cancellationSummary } from '../lib/trade-mutations';
 import {
     addTrigger,
@@ -2629,7 +2630,7 @@ export function CandleChart({
                                                     onOrdersChangedRef.current?.();
                                                 })
                                                 .catch((e) =>
-                                                    notify({
+                                                    notify(isNoTradePermissionError(e) ? noTradePermissionNotice('刪單') : {
                                                         kind: 'err',
                                                         title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
                                                         body:

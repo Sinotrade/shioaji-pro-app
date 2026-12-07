@@ -58,3 +58,20 @@ it('模擬環境不分類：裸 500 照舊紅字', async () => {
     expect(text()).toContain('損益資訊查詢失敗：500 Internal Server Error');
     expect(text()).not.toContain('稍後再試');
 });
+
+// 403：金鑰沒有權限，重試不會好 → 說明原因與處理方式、不給重試（模擬環境也一樣）
+it.each([false, true])('403 沒有權限：說明原因、不給重試（simulation=%s）', async (simulation) => {
+    m.simulation = simulation;
+    await render({ data: undefined, loading: false, error: "403 Token doesn't have permission" });
+    expect(text()).toContain('此金鑰沒有帳務查詢權限，無法查詢損益');
+    expect(text()).toContain('API 管理頁');
+    expect(text()).not.toContain('查詢失敗');
+    expect(retry()).toHaveLength(0);
+});
+
+it('403 沒有權限且有舊資料：保留資料並說明原因', async () => {
+    await render({ data: [fut('2026-11-01', 300)], loading: false, error: '403 Forbidden' });
+    expect(text()).toContain('+300');
+    expect(text()).toContain('此金鑰沒有帳務查詢權限，無法查詢損益');
+    expect(text()).not.toContain('查詢失敗');
+});

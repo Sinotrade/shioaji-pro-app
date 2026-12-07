@@ -3,6 +3,7 @@ import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -226,7 +227,7 @@ export function OrderEditor({
                 });
                 onChanged();
             }).catch((err) =>
-                notify({
+                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : {
                     kind: 'err',
                     title: field === 'qty' ? '改量失敗或結果未知' : '改價失敗或結果未知',
                     body: `${err instanceof Error ? err.message : String(err)}；請手動更新委託確認，勿自動重送`,
@@ -440,6 +441,7 @@ export function OrdersPane({
         } catch (error) {
             notify(isCancelUnconfirmed(error)
                 ? { title: '刪單未確認', kind: 'err', body: error.message }
+                : isNoTradePermissionError(error) ? noTradePermissionNotice('刪單')
                 : { title: '刪單失敗或結果未知', kind: 'err', body: `${error instanceof Error ? error.message : String(error)}；請手動更新委託確認，勿自動重送` });
         } finally {
             setCancelling(null);
