@@ -336,6 +336,26 @@ export function normalizeUsBidAsk(raw: RawUsBidAsk): SseBidAsk | null {
     };
 }
 
+// ---- 買賣價新舊（不讓較舊的報價蓋掉畫面上較新的） ----
+//
+// 上游可能把舊的最佳一檔重送成 UPDATE（12/03 ICE 重送當天 05:45–14:14 ET 的 BBO），
+// BidAsk 沒有條件碼能分辨，freshness 也要移除（SDK 1.8.1），所以只比報價本身的
+// datetime（epoch µs），不看本機時鐘。同一商品比已採用的那筆舊就丟掉；相同或更新才
+// 採用。還沒採用過的商品照常採用（畫面上沒有可比的報價）。
+const lastBidAskUs = new Map<string, number>();
+
+/**
+ * 這筆美股 BidAsk 能不能採用：datetime 比同一商品已採用的舊就回 false（不寫 store、
+ * 不通知）；能採用就記下它的時間。時間缺漏（非有限數字或 ≤ 0）時沒得比，照常採用但不改記錄。
+ */
+export function acceptUsBidAsk(key: string, epochUs: number): boolean {
+    if (!Number.isFinite(epochUs) || epochUs <= 0) return true;
+    const last = lastBidAskUs.get(key);
+    if (last !== undefined && epochUs < last) return false;
+    lastBidAskUs.set(key, epochUs);
+    return true;
+}
+
 /** 訂閱 body：與台股同一個 flat 形狀，exchange 決定 region；不帶 intraday_odd */
 export function usSubscriptionBody(
     contract: { code: string; exchange: string | null },
@@ -538,6 +558,7 @@ export const US_SESSION_LABEL: Record<UsTradingSession, string> = {
 export function resetUsQuotesForTest() {
     knownReferences.clear();
     lastMeta.clear();
+    lastBidAskUs.clear();
     sessionListeners.clear();
     extendedBars.clear();
 }
