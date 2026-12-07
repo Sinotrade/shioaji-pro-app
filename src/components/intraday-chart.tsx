@@ -1087,6 +1087,18 @@ export function IntradayChart({
                 // 美股參考價一律取一般盤：只留一般盤的 K 棒（延長時段時歷史本身
                 // 就有延長時段），免得前一天盤後的最後一筆被當成昨收
                 const usRegular = isUs ? all.filter((b) => isUsRegularLabel(b.time)) : all;
+                // 參考價的退路（沒有快照、合約檔參考價時）是前一個交易日的一般盤收盤：
+                // 盤前、盤後、夜盤的歷史不含一般盤，需要時另外抓一般盤歷史（與一般盤圖
+                // 共用快取）；抓不到就照舊往下退
+                const usRegularForReference = async (): Promise<MinBar[]> => {
+                    if (!usSessions || usSessions.includes('Regular')) return usRegular;
+                    try {
+                        const r = await fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision });
+                        return kbarsToMinBars(r).filter((b) => isUsRegularLabel(b.time));
+                    } catch {
+                        return [];
+                    }
+                };
                 // 美股延長時段：SDK 1.8.0 起歷史就照盤別回（kbars 帶 sessions）；
                 // 舊 sidecar 只回一般盤時接上記憶體裡的延長時段 1 分 K（分鐘標籤不重疊）—
                 // 單一延長盤別不要那些一般盤 K 棒
@@ -1173,11 +1185,15 @@ export function IntradayChart({
                 );
                 pastRef.current = past;
                 // 美股：這個交易日的參考價（快照／適用的合約檔），沒有時用
-                // 歷史裡前一個交易日的最後收盤
+                // 歷史裡前一個交易日的一般盤最後收盤
+                const usKnownRef = isUs ? usSessionReference(win) : 0;
+                const usHistRef = isUs && !usKnownRef
+                    ? pastSessionReference(sessionKindOf(contract), await usRegularForReference(), win)
+                    : null;
+                if (cancelled || !priceSeriesRef.current) return;
                 const ref =
                     (isUs
-                        ? usSessionReference(win) ||
-                          pastSessionReference(sessionKindOf(contract), usRegular, win)
+                        ? usKnownRef || usHistRef
                         : (past
                               ? pastSessionReference(sk, all, win)
                               : null) || Number(contract.reference)) ||

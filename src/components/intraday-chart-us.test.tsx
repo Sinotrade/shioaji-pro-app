@@ -313,6 +313,19 @@ describe('IntradayChart (US)', () => {
             expect(lastUpdate()).toEqual({ time: T('2026-12-07T02:32:00'), value: 102 });
         });
 
+        it('single session without snapshot or contract reference: the baseline is still the prior regular close', async () => {
+            vi.setSystemTime(new Date('2026-12-07T07:30:00Z')); // 紐約 12/07 02:30
+            const night = { ...kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]), usExtendedHistory: true };
+            const regular = kbars([['2026-12-04T09:30:00', '2026-12-04T16:00:00', () => 95]]);
+            fetchMock.mockImplementation((_c, _s, _e, opts) => Promise.resolve(opts?.usSessions ? night : regular));
+            mount({ contract: aapl, sessionMode: 'overnight' });
+            await flush();
+            expect(fetchMock.mock.calls.map((c) => c[3]?.usSessions)).toContainEqual(['Overnight']);
+            expect(fetchMock.mock.calls.map((c) => c[3]?.usSessions)).toContainEqual(undefined);
+            expect(price().options.baseValue).toMatchObject({ price: 95 });
+            expect((price().last as any[])[0].time).toBe(T('2026-12-06T21:01:00')); // 畫的仍只有夜盤
+        });
+
         it('extended: the fallback baseline is the prior regular close, never the prior after-hours close', async () => {
             vi.setSystemTime(new Date('2026-11-20T12:00:00Z')); // 紐約 11/20 07:00 盤前
             pushUs('2026-11-19T23:00:30', '105', { session: 'AfterHours', volume: 10 }); // 11/19 盤後 18:01

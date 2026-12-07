@@ -22,7 +22,7 @@
 
 import { isUsSessionKind, sessionWindowFor, type SessionKind } from './intraday-session';
 import { usSessionAcceptsTrade, type UsChartSession } from './us/us-chart-session';
-import { isUsTiclTrade, nyWallClockSec, US_TRADING_DAY_SHIFT_SEC, usMinuteLabel, type UsTickMeta } from './us/us-quotes';
+import { isUsRegularTrade, isUsTiclTrade, nyWallClockSec, US_TRADING_DAY_SHIFT_SEC, usMinuteLabel, usSessionFrame, type UsTickMeta } from './us/us-quotes';
 import { wallClockToUtcPrecise } from './utils/kbars';
 
 export interface ChartTrade {
@@ -50,6 +50,19 @@ export function usChartTrade(meta: Pick<UsTickMeta, 'ts' | 'tsUs' | 'session' | 
     const price = Number(meta.price);
     if (!Number.isFinite(t) || !Number.isFinite(price) || !(meta.volume > 0)) return null;
     if (!usSessionAcceptsTrade(pick, meta.session, t)) return null;
+    // 延長時段的成交夾進自己盤別的框架：界線上晚到／早到的成交（夜盤 04:00:05、
+    // 盤前 09:30:00.5）在全時段也歸自己盤別的最後／第一根，和單一盤別的框架、
+    // 記憶體裡的延長時段 K 棒同一個標籤。一般盤與收盤競價照 usMinuteLabel
+    if (pick !== 'regular' && !isUsRegularTrade(meta.session, t)
+        && (meta.session === 'Overnight' || meta.session === 'PreMarket' || meta.session === 'AfterHours')) {
+        const f = usSessionFrame(meta.session, t);
+        const clamped = Math.min(Math.max(t, f.start), f.end - 0.001);
+        if (clamped !== t) return usTrade(meta, clamped, price);
+    }
+    return usTrade(meta, t, price);
+}
+
+function usTrade(meta: Pick<UsTickMeta, 'session' | 'volume' | 'updatesLast' | 'oddLot'>, t: number, price: number): ChartTrade {
     // 與伺服器 1 分 K 同定義：價格只看一般成交（TICL），零股與特殊條件成交只加量
     return isUsTiclTrade(meta) ? { time: t, price, volume: meta.volume } : { time: t, price, volume: meta.volume, volumeOnly: true };
 }

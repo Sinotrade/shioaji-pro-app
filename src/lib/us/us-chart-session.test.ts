@@ -175,6 +175,20 @@ describe('session filter (session field, never the clock)', () => {
         }
     });
 
+    it('all sessions label a boundary print by its own session, like the single-session frames and the live cache', () => {
+        // 夜盤晚到的 04:00:05 → 04:00（夜盤最後一根），不是盤前第一根 04:01
+        const late = usChartTrade(meta('Overnight', '2026-12-07T04:00:05'), 'all')!;
+        expect(candleMinuteLabel('US_ALL', late.time)).toBe(hm(D7, 4, 0));
+        expect(candleMinuteLabel('US_NIGHT', usChartTrade(meta('Overnight', '2026-12-07T04:00:05'), 'overnight')!.time)).toBe(hm(D7, 4, 0));
+        // 盤前晚到的 09:30:00.5 → 09:30；盤前第一筆 04:00:00 → 04:01
+        expect(candleMinuteLabel('US_ALL', usChartTrade(meta('PreMarket', '2026-12-07T09:30:00.500'), 'all')!.time)).toBe(hm(D7, 9, 30));
+        expect(candleMinuteLabel('US_ALL', usChartTrade(meta('PreMarket', '2026-12-07T04:00:00'), 'all')!.time)).toBe(hm(D7, 4, 1));
+        // 一般盤、收盤競價、盤後照舊
+        expect(candleMinuteLabel('US_ALL', usChartTrade(meta('Regular', '2026-12-07T09:30:00'), 'all')!.time)).toBe(hm(D7, 9, 31));
+        expect(candleMinuteLabel('US_ALL', usChartTrade(meta('AfterHours', '2026-12-07T16:00:01'), 'all')!.time)).toBe(hm(D7, 16, 0));
+        expect(candleMinuteLabel('US_ALL', usChartTrade(meta('AfterHours', '2026-12-07T16:00:20'), 'all')!.time)).toBe(hm(D7, 16, 1));
+    });
+
     it('asks history for the sessions of the pick; regular keeps the default body', () => {
         expect(usKbarSessions('regular')).toBeUndefined();
         expect(usKbarSessions('all')).toEqual(['Overnight', 'PreMarket', 'Regular', 'AfterHours']);
