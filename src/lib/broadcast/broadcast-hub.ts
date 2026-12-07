@@ -390,6 +390,9 @@ function onTick(contract: ContractInfo, panelCode: string) {
 const ocTypeByOrdno = new Map<string, string>();
 // 下單端標記的語意（反手／股票平倉）同樣要跟著委託書號走，成交句才會一致
 const labelByOrdno = new Map<string, string>();
+// 股票的商品名稱也要跟著委託書號走：成交回報（DealReport）沒有 name 欄位，
+// 只能沿用同一筆委託解析出來的名字。
+const nameByOrdno = new Map<string, string>();
 const ORDNO_MEMO = 200;
 
 /**
@@ -450,6 +453,31 @@ function describeDealTrace(ev: OrderEventReport): string {
     return parts.join(' ');
 }
 
+/**
+ * 商品要念的文字（預設是代號）。
+ *
+ * 只有**股票**換成合約名稱，依據 2026-12-07 的實測：
+ *   ① 股票回報的 `name` 是空的（sidecar 的 StockOrder payload 沒帶 contract.name）
+ *   ② 合約快取裡有名字（`cache=台積電`／`cache=長榮`，下單面板載入過合約）
+ *   ③ 成交回報（DealReport）沒有 name 欄位 → 只能沿用同一筆委託的 ordno 備忘
+ *   ④ 期貨快取常缺、名字又含年月（「小型臺指期貨 202612」），念出來太長
+ *
+ * 所以解析順序：回報 name → 同 ordno 備忘 → 合約快取 → 代號；
+ * 期貨與美股一律維持代號（美股代號本身就是給人看的符號）。
+ */
+function resolveSpeakCodeText(ev: OrderEventReport): string {
+    if (ev.market !== 'stock') return ev.code;
+    const raw =
+        (ev.kind === 'order' ? ev.name?.trim() : '') ||
+        nameByOrdno.get(ordnoKey(ev)) ||
+        getCachedContract(ev.code)?.name?.trim() ||
+        '';
+    const spoken = raw ? toSpeakName(raw) : '';
+    // 記在 ordno 上，讓同一筆的成交句沿用（成交回報沒有名稱可用）
+    if (spoken && ev.kind === 'order') rememberByOrdno(nameByOrdno, ordnoKey(ev), spoken);
+    return spoken || ev.code;
+}
+
 function onOrderEventReport(ev: OrderEventReport) {
     const settings = getBroadcastSettings();
     debugDealEvent(describeDealTrace(ev));
@@ -471,7 +499,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     }
     if (!settings.enabled || !settings.dealEnabled) return;
     const text = stripSpeechSymbols(
-        describeOrderVoice(ev, { ocType, label }) ?? '',
+        describeOrderVoice(ev, { ocType, label, codeText: resolveSpeakCodeText(ev) }) ?? '',
     );
     if (!text) return;
     // 不帶 symbolCode → 不做「同商品同句話」去重。

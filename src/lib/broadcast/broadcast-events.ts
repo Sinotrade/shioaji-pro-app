@@ -67,6 +67,15 @@ export interface OrderVoiceOptions {
     ocType?: string;
     /** 回報本身看不出來的語意（反手／股票平倉），由下單端用 tagNextReport 標記 */
     label?: string;
+    /**
+     * 商品要念的文字（預設 `ev.code`）。
+     *
+     * 為什麼需要：股票回報的 `name` 是空的（sidecar 的 StockOrder payload 沒帶
+     * `contract.name`，實測 2026-12-07 10:02／10:15），所以播報只能念代號
+     * 「2330」。合約快取裡卻有名字（實測 `cache=台積電`／`cache=長榮`），
+     * 由 hub 解析好之後從這裡傳進來；期貨仍傳代號（快取常缺、名稱含年月太長）。
+     */
+    codeText?: string;
 }
 
 /**
@@ -110,8 +119,10 @@ export function describeOrderVoice(
     options: OrderVoiceOptions = {},
 ): string | null {
     const act = actionText(ev.action);
-    const code = ev.code;
-    if (!code) return null;
+    const rawCode = ev.code;
+    if (!rawCode) return null;
+    // 商品文字：股票由 hub 解析成合約名稱（「長榮」），沒解析到就退回代號。
+    const code = options.codeText?.trim() || rawCode;
 
     const cover = intentTag(options, ev);
     const unit = unitText(ev);

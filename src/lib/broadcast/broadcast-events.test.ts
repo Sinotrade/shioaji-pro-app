@@ -54,6 +54,35 @@ function order(over: Partial<OrderReport> = {}): OrderReport {
     };
 }
 
+describe('商品文字（codeText）', () => {
+    // 股票回報的 name 是空的（sidecar 沒帶 contract.name），播報要念合約名稱
+    // 只能靠 hub 解析後傳進來。實測 2026-12-07 10:15：cache=長榮。
+    it('委託句用傳入的名稱', () => {
+        expect(describeOrderVoice(order(), { codeText: '長榮' })).toBe(
+            '委託 買進 長榮 1000 張 1900',
+        );
+    });
+
+    it('成交句也用傳入的名稱', () => {
+        expect(describeOrderVoice(deal({ price: 262.5 }), { codeText: '長榮' })).toBe(
+            '買進 長榮 1000 張 262.5',
+        );
+    });
+
+    it('委託失敗句用傳入的名稱', () => {
+        expect(
+            describeOrderVoice(order({ failed: true }), { codeText: '長榮' }),
+        ).toBe('委託失敗 長榮 買進，請檢查');
+    });
+
+    it('沒有 codeText 時維持代號（期貨與 fallback 路徑）', () => {
+        expect(describeOrderVoice(order())).toBe('委託 買進 2330 1000 張 1900');
+        expect(describeOrderVoice(order(), { codeText: '  ' })).toBe(
+            '委託 買進 2330 1000 張 1900',
+        );
+    });
+});
+
 describe('成交語音', () => {
     it('說出方向、代碼、數量與價格（不念「成交價」三個字）', () => {
         expect(describeOrderVoice(deal())).toBe('買進 2330 1000 張 1900');

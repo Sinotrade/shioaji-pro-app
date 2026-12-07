@@ -542,6 +542,87 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('股票播報用合約名稱，成交句靠 ordno 備忘（期貨仍念代號）', async () => {
+        // 實測依據 2026-12-07 10:15 的 trace：股票回報 name=（空）、cache=長榮；
+        // 成交回報沒有 name 欄位 → 只能沿用同一筆委託的名稱。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        await flush();
+        mocks.contracts.set('2603', { code: '2603', name: '長榮' });
+        mocks.contracts.set('MXFL6', { code: 'MXFL6', name: '小型臺指期貨 202612' });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'stock',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: '2603',
+                name: '',
+                action: 'Buy',
+                price: 0,
+                quantity: 1,
+                ordno: 'S9',
+                ocType: '',
+                orderLot: 'Common',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            '委託 買進 長榮 1 張 市價',
+            expect.anything(),
+        );
+
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'deal',
+                market: 'stock',
+                code: '2603',
+                action: 'Buy',
+                price: 262.5,
+                quantity: 1,
+                ordno: 'S9',
+                orderLot: 'Common',
+            });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            '買進 長榮 1 張 262.5',
+            expect.anything(),
+        );
+
+        // 期貨即使快取有名字，仍念代號（名稱含年月，念出來太長）
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL6',
+                name: '',
+                action: 'Buy',
+                price: 0,
+                quantity: 1,
+                ordno: 'F9',
+                ocType: 'Auto',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            '委託 買進 MXFL6 1 口 市價',
+            expect.anything(),
+        );
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('trace 記下回報的 name 與合約快取（判斷名字該從哪裡來）', async () => {
         // 起因：使用者回報股票 2330 被念成「2330」而不是「台積電」（2026-12-07 09:45）。
         // 這一行是判斷「回報沒帶名字」還是「有名字但播報沒用」的唯一依據。
