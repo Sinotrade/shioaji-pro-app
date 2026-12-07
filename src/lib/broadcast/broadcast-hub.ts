@@ -419,9 +419,30 @@ function resolveOcType(ev: OrderEventReport): string | undefined {
     return ocTypeByOrdno.get(ordnoKey(ev));
 }
 
+/**
+ * 回報事件的 trace 摘要（種類／代號／名稱／委託書號）。
+ *
+ * `order` 的 payload 帶 `contract.name`（股票有、期貨為空，見 order-report.ts）；
+ * `deal` 的 `DealReport` 根本沒有 name 欄位。播報句目前一律用代號，所以
+ * 「股票被念成 2330」到底是不是「回報沒帶名字」造成的，只能靠這一行分辨。
+ * 期貨的 name 會是空字串 —— 那也是證據（說明期貨本來就沒有名字可用）。
+ */
+function describeDealTrace(ev: OrderEventReport): string {
+    const parts = [`kind=${ev.kind}`];
+    if (ev.kind === 'order') parts.push(`op=${ev.opType}`);
+    parts.push(`code=${ev.code}`);
+    parts.push(
+        ev.kind === 'order'
+            ? `name=${ev.name?.trim() || '（空）'}`
+            : 'name=（DealReport 無此欄位）',
+    );
+    if (ev.ordno) parts.push(`ordno=${ev.ordno}`);
+    return parts.join(' ');
+}
+
 function onOrderEventReport(ev: OrderEventReport) {
     const settings = getBroadcastSettings();
-    debugDealEvent();
+    debugDealEvent(describeDealTrace(ev));
     // 語意備忘一律先處理，**不受播報開關影響**：
     //   ①開關決定「要不要念」，不是「要不要記」。先前把 takeIntent 放在開關之後，
     //     成交播報關著（預設值）時標記永遠沒人取用 → 殘留到之後被打開，同一商品的

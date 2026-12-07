@@ -542,6 +542,75 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('trace 記下回報的 name（證明「股票有名字、成交回報沒有」）', async () => {
+        // 起因：使用者回報股票 2330 被念成「2330」而不是「台積電」（2026-12-07 09:45）。
+        // 這一行是判斷「回報沒帶名字」還是「有名字但播報沒用」的唯一依據。
+        const dbg = await import('./broadcast-debug');
+        await import('./broadcast-hub');
+        dbg.setBroadcastTraceEnabled(true);
+        dbg.clearBroadcastTrace();
+        try {
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'stock',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: '2330',
+                    name: '台積電',
+                    action: 'Buy',
+                    price: 0,
+                    quantity: 1,
+                    ordno: 'S1',
+                    ocType: '',
+                    orderLot: 'Common',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 0,
+                    quantity: 1,
+                    ordno: 'F1',
+                    ocType: 'Auto',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'deal',
+                    market: 'stock',
+                    code: '2330',
+                    action: 'Buy',
+                    price: 2190,
+                    quantity: 1,
+                    ordno: 'S1',
+                    orderLot: 'Common',
+                });
+
+            const lines = dbg
+                .getBroadcastTrace()
+                .filter((e) => e.kind === 'deal')
+                .map((e) => e.text);
+            expect(lines[0]).toContain('code=2330');
+            expect(lines[0]).toContain('name=台積電'); // 股票委託回報有名字
+            expect(lines[1]).toContain('name=（空）'); // 期貨沒有名字 → 念代號是必然
+            expect(lines[2]).toContain('name=（DealReport 無此欄位）'); // 成交回報根本沒有 name
+        } finally {
+            dbg.setBroadcastTraceEnabled(false);
+            dbg.clearBroadcastTrace();
+        }
+    });
+
     it('成交回報靠同一張委託書號回查出「平倉」', async () => {
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });

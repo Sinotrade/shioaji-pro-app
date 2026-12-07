@@ -871,8 +871,19 @@ export function debugQuoteArrived(code: string) {
     });
 }
 
-export function debugDealEvent() {
-    pushTrace('deal', '收到成交／委託回報');
+/**
+ * 收到一筆成交／委託回報。
+ *
+ * `detail` 是這筆回報的摘要（種類、代號、名稱、委託書號），由 hub 組好傳進來。
+ *
+ * 為什麼要記：播報句目前一律用代號（`describeOrderVoice()` 用 `ev.code`），
+ * 使用者回報股票「2330 念成 2330 而不是台積電」（2026-12-07 09:45）。
+ * 但 trace 先前只寫「收到成交／委託回報」，看不出**回報到底有沒有帶名字** ——
+ * 那正是「回報沒帶 name」與「有 name 但播報沒用它」的分界。多這一欄，
+ * 下一份 trace 就能正面判定，不必再靠型別推論。
+ */
+export function debugDealEvent(detail?: string) {
+    pushTrace('deal', detail ? `收到成交／委託回報 · ${detail}` : '收到成交／委託回報');
     update((d) => {
         d.counters.dealEvents += 1;
     });
