@@ -10,6 +10,7 @@ import {
     debugNoQuote,
     debugQuoteArrived,
     debugSpoke,
+    debugQueued,
     debugSubscribed,
     debugTick,
     formatBroadcastTrace,
@@ -51,6 +52,26 @@ describe('trace 開關', () => {
         debugNoQuote('2330', 'x');
         expect(getBroadcastTrace().length).toBeGreaterThan(0);
         expect(formatBroadcastTrace()).toContain('記錄狀態：開');
+    });
+});
+
+describe('佇列深度（P2-3 觀測）', () => {
+    it('記錄「排在第幾句」，同時寫出佇列與正在念的句數', () => {
+        debugQueued('聯電期貨 近月 88', 'CCFR1', 2, 1);
+        const trace = getBroadcastTrace();
+        expect(trace).toHaveLength(1);
+        expect(trace.at(0)?.kind).toBe('queue');
+        expect(trace.at(0)?.code).toBe('CCFR1');
+        expect(trace.at(0)?.text).toBe(
+            '«聯電期貨 近月 88» 排在第 3 句（前面 2 句：佇列 1 · 正在念 1）',
+        );
+    });
+
+    it('只有佇列在等（沒有正在念的句子）時不寫「正在念 1」', () => {
+        debugQueued('台積電 1900', '2330', 1, 1);
+        expect(getBroadcastTrace().at(0)?.text).toBe(
+            '«台積電 1900» 排在第 2 句（前面 1 句：佇列 1）',
+        );
     });
 });
 

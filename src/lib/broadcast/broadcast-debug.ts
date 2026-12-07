@@ -227,6 +227,7 @@ export type BroadcastTraceKind =
     | 'test'
     | 'dropped'
     | 'duplicate'
+    | 'queue'
     | 'interrupt';
 
 export interface BroadcastTraceEntry {
@@ -704,8 +705,10 @@ export function debugDecision(
     });
 }
 
-export function debugSpoke(text: string, code: string) {
-    pushTrace('speak', `«${text}»`, code || undefined);
+export function debugSpoke(text: string, code: string, pending?: number) {
+    // pending：這句開始念的時候，佇列裡還有幾句在等（undefined = 呼叫端沒提供）
+    const suffix = pending === undefined ? '' : ` · 待播 ${pending}`;
+    pushTrace('speak', `«${text}»${suffix}`, code || undefined);
     update((d) => {
         d.counters.spoke += 1;
         d.queue.speakingText = text;
@@ -812,6 +815,31 @@ export function debugQueuePending(n: number) {
     update((d) => {
         d.queue.pending = n;
     });
+}
+
+/**
+ * 這句行情排進佇列時「排在第幾句」。
+ *
+ * 只在**真的要排隊**時記錄（前面已經有別的句子在等），沒排隊就一行都不寫 ——
+ * 否則每句行情都多一行，2000 筆的額度會被吃掉一大半（實測 decision 已佔 4 成）。
+ *
+ * 為什麼需要：`decision 念 «句»` → `speak-start` 只能算出「等了多久」，
+ * 看不出來是「多商品同時判定擠在一起」還是「同一商品自己連續塞爆」。
+ * 有這個欄位就能直接讀出佇列深度與誰在排。
+ */
+export function debugQueued(
+    text: string,
+    code: string,
+    ahead: number,
+    queued: number,
+) {
+    const parts = [`佇列 ${queued}`];
+    if (ahead > queued) parts.push('正在念 1');
+    pushTrace(
+        'queue',
+        `«${text}» 排在第 ${ahead + 1} 句（前面 ${ahead} 句：${parts.join(' · ')}）`,
+        code || undefined,
+    );
 }
 
 export function debugSpeakFailed(reason: string, elapsedMs?: number) {

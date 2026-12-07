@@ -59,6 +59,33 @@ it('announces the same sentence for different symbols', async () => {
     expect(spoken).toEqual(['漲停', '漲停']);
 });
 
+it('排隊時 trace 記下「排在第幾句」（P2-3 用來分辨誰在排）', async () => {
+    setBroadcastTraceEnabled(true);
+    clearBroadcastTrace();
+    const { engine, spoken, finish } = makeEngine();
+    const queue = new BroadcastQueue(engine);
+    queue.enqueue('第一句', { symbolCode: '1111' }); // 立刻念 → 不需排隊，不記錄
+    queue.enqueue('第二句', { symbolCode: '2222' }); // 正在念 1 句
+    queue.enqueue('第三句', { symbolCode: '3333' }); // 正在念 1 句 ＋ 佇列 1 句
+    expect(spoken).toEqual(['第一句']);
+
+    const queueLines = getBroadcastTrace()
+        .filter((e) => e.kind === 'queue')
+        .map((e) => e.text);
+    expect(queueLines).toEqual([
+        '«第二句» 排在第 2 句（前面 1 句：佇列 0 · 正在念 1）',
+        '«第三句» 排在第 3 句（前面 2 句：佇列 1 · 正在念 1）',
+    ]);
+    // 開始念的那一行帶「待播 N」：N = 念完這句之後還剩幾句
+    const spokenLines = getBroadcastTrace()
+        .filter((e) => e.kind === 'speak')
+        .map((e) => e.text);
+    expect(spokenLines).toEqual(['«第一句» · 待播 0']);
+
+    finish();
+    await flush();
+});
+
 it('一句發聲失敗不會讓後面的句子停擺（失敗要記錄，不可靜默吞掉）', async () => {
     const spoken: string[] = [];
     const engine: TtsEngine = {

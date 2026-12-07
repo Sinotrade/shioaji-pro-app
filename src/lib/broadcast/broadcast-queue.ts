@@ -16,6 +16,7 @@ import {
     debugDroppedStale,
     debugSpeakFailed,
     debugQueuePending,
+    debugQueued,
     debugSpeakBlocked,
     debugSpeakCall,
     debugSpeakNoStart,
@@ -146,6 +147,12 @@ export class BroadcastQueue {
             requestedAt: this.now(),
         });
         debugQueuePending(this.queue.length);
+        // 排在第幾句：前面的句數＝佇列裡的其他句數 ＋（正在念的那一句）。
+        // 沒有要等（ahead === 0）就不記錄，免得每句都多一行把 trace 額度吃光。
+        const ahead = this.queue.length - 1 + (this.currentText ? 1 : 0);
+        if (ahead > 0) {
+            debugQueued(text, symbolCode, ahead, this.queue.length - 1);
+        }
         void this.pump();
     }
 
@@ -209,7 +216,7 @@ export class BroadcastQueue {
                 const startedAt = this.now();
                 this.currentText = message.text;
                 try {
-                    debugSpoke(message.text, message.symbolCode);
+                    debugSpoke(message.text, message.symbolCode, this.queue.length);
                     // ★ 在 await 之前回報：這一句確定要念了（冷卻／去重擋下的句子
                     // 根本進不了佇列，過時丟棄的也走不到這裡），
                     // 讓面板「立刻」看到目前正在播的內容。
