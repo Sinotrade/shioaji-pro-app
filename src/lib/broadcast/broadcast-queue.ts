@@ -11,6 +11,7 @@
 import type { TtsEngine } from '../tts';
 import {
     debugDuplicateSuppressed,
+    debugUrgentSuppressed,
     debugInterrupted,
     debugDroppedStale,
     debugSpeakFailed,
@@ -39,6 +40,22 @@ interface QueuedMessage {
 
 export const STALE_AFTER_MS = 10_000;
 
+/**
+ * 急件去重窗（毫秒）。
+ *
+ * 急件插播刻意「先清佇列再念」，所以它天然不可能靠 `lastTextBySymbol` 去重 ——
+ * 那條記憶只在非插播路徑維護。實測 tools/broadcast-trace-20261207-085902.txt
+ * 行 937–943：同一筆回報在 3ms 內送出兩次，兩個相同的「委託 賣出 TXFL6 1 口 市價」
+ * 都走插播，第二句把第一句換掉（只念 5ms）→ 聽起來是跳針或半句重來。
+ * 因此插播另外記「這句話剛剛排過」的時間，窗內重複就直接丟。
+ *
+ * 窗只有 150ms（實測重複是 1–3ms）：再放寬就會誤擋「使用者真的連下兩張
+ * 同條件的單」——那種情況兩句文字完全一樣，拉長窗口等於吃掉第二張的確認。
+ * 同理，這裡刻意**不看「同一句正在念」**：一句 2 秒的委託還在念時，
+ * 第二張同條件單仍必須念出來。
+ */
+export const URGENT_DEDUP_MS = 150;
+
 export class BroadcastQueue {
     private readonly queue: QueuedMessage[] = [];
     private readonly lastTextBySymbol = new Map<string, string>();
@@ -49,6 +66,11 @@ export class BroadcastQueue {
      * （250ms），拿它當依據會漏掉剛開始念的句子。
      */
     private currentText: string | null = null;
+    /**
+     * 急件「剛剛排過」的時間（文字 → 時間）。只給插播去重用：
+     * 同一句話在 URGENT_DEDUP_MS 內再排一次就直接丟，避免重複回報造成跳針。
+     */
+    private readonly urgentSeenAt = new Map<string, number>();
 
     constructor(
         private readonly engine: TtsEngine,
@@ -77,6 +99,16 @@ export class BroadcastQueue {
         const symbolCode = options.symbolCode ?? '';
 
         if (options.interrupt) {
+            // 急件也要去重：同一句話剛剛才排過（或正在念）就別再插播一次。
+            // 少了這段，任何重複來源都會變成「第一句被換掉、第二句重念」
+            // （實測 broadcast-trace-20261207-085902.txt 行 937–943）。
+            const now = this.now();
+            const seenAt = this.urgentSeenAt.get(text);
+            if (seenAt !== undefined && now - seenAt <= URGENT_DEDUP_MS) {
+                debugUrgentSuppressed(text);
+                return;
+            }
+            this.rememberUrgent(text, now);
             // 急件：清空佇列 + 打斷正在念的話
             // 先取快照再清 —— 記錄要在清掉之後就寫不出來了
             const pendingDropped = this.queue.length;
@@ -87,7 +119,7 @@ export class BroadcastQueue {
                 text,
                 symbolCode,
                 interrupt: true,
-                requestedAt: this.now(),
+                requestedAt: now,
             });
             debugInterrupted({
                 pendingDropped,
@@ -129,6 +161,18 @@ export class BroadcastQueue {
     private discardPending() {
         for (const message of this.queue) this.forget(message);
         this.queue.length = 0;
+    }
+
+    /**
+     * 記下「這句急件剛剛排過」。窗外的舊紀錄順手清掉，避免 map 無限成長
+     * （句子含價格與數量，盤中會一直變）。
+     */
+    private rememberUrgent(text: string, now: number) {
+        this.urgentSeenAt.set(text, now);
+        if (this.urgentSeenAt.size <= 32) return;
+        for (const [key, at] of this.urgentSeenAt) {
+            if (now - at > URGENT_DEDUP_MS) this.urgentSeenAt.delete(key);
+        }
     }
 
     /** 這句沒有真的念出來：若它還是該商品「上一句」的去重記憶，就放掉 */
@@ -178,7 +222,7 @@ export class BroadcastQueue {
                         onNoStart: (waitedMs) => debugSpeakNoStart(waitedMs),
                         onBlocked: (reason, latencyMs) =>
                             debugSpeakBlocked(reason, latencyMs),
-                    });
+            });
                     debugSpeakingDone(this.now() - startedAt);
                 } catch (err) {
                     // 單次發音失敗不影響後續的句子 —— 但**不可以靜默吞掉**：

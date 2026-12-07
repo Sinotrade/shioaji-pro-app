@@ -578,6 +578,14 @@ function onNoticeReport(n: AppNotice) {
 let sourcesStarted = false;
 
 /**
+ * 跨模組實例的接管紀錄（掛在 globalThis，不是模組層）。
+ *
+ * vite 熱更新會重新執行這個模組：舊實例的訂閱還掛在 wire 上，新實例的
+ * `sourcesStarted` 又是 false → 不接管就會變成「每筆回報處理兩次」。
+ */
+const SOURCES_GUARD = '__sjBroadcastSources';
+
+/**
  * 訂閱三類事件來源。冪等。
  *
  * 語音播報是 app 級能力，不該因為面板被關掉就不播 ——
@@ -586,19 +594,42 @@ let sourcesStarted = false;
 export function ensureBroadcastSources(child = false) {
     if (sourcesStarted) return;
     sourcesStarted = true;
+
+    // 開發時 vite 熱更新會重新執行這個模組 → `sourcesStarted` 隨新模組歸零、
+    // 但舊模組的訂閱還掛在 wire 上，於是每筆回報被處理兩次（實測
+    // tools/broadcast-trace-20261207-085902.txt 行 937/941、981/985：
+    // 同一句「委託 賣出 …」在 1–3ms 內被排入兩次）。
+    // 用 window 上的接管紀錄先解除上一代的訂閱，確保永遠只有一份。
+    const scope = globalThis as unknown as Record<string, { dispose: Array<() => void> } | undefined>;
+    const previous = scope[SOURCES_GUARD];
+    if (previous) {
+        for (const dispose of previous.dispose) {
+            try {
+                dispose();
+            } catch (err) {
+                // 解除失敗不該讓整個播報層掛掉，但也不能靜默：留一行 warn。
+                console.warn('[Broadcast][Sources] 解除上一代訂閱失敗', err);
+            }
+        }
+    }
+
+    const dispose: Array<() => void> = [];
     // 回報經共用 wire 轉送到每個視窗 → 只在主視窗接，避免每個視窗各念一次。
     // 通知（notify）只在產生它的視窗觸發（例如閃電下單 popout 的檢核失敗），
     // 所以每個視窗都接自己的通知。
-    if (!child) onOrderEvent((ev) => onOrderEventReport(ev));
-    onNotice((n) => onNoticeReport(n));
+    if (!child) dispose.push(onOrderEvent((ev) => onOrderEventReport(ev)));
+    dispose.push(onNotice((n) => onNoticeReport(n)));
     // 關掉總開關要立刻安靜：清掉排隊中的句子並打斷正在念的那一句，
     // 否則關閉後最多還會再念 10 秒的舊佇列。
     let wasEnabled = getBroadcastSettings().enabled;
-    subscribeBroadcastSettings(() => {
-        const enabled = getBroadcastSettings().enabled;
-        if (wasEnabled && !enabled) stopBroadcast();
-        wasEnabled = enabled;
-    });
+    dispose.push(
+        subscribeBroadcastSettings(() => {
+            const enabled = getBroadcastSettings().enabled;
+            if (wasEnabled && !enabled) stopBroadcast();
+            wasEnabled = enabled;
+        }),
+    );
+    scope[SOURCES_GUARD] = { dispose };
 }
 
 /** 清空佇列並打斷目前的語音（關閉總開關時） */

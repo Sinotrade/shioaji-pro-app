@@ -501,6 +501,47 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('模組被重新執行（熱更新）時會接管舊訂閱，同一筆回報只處理一次', async () => {
+        // 實測依據 tools/broadcast-trace-20261207-085902.txt：
+        // 08:46/08:47 每筆回報 2 筆，改了 hub、熱更新之後 08:57/08:58 變 4 筆
+        // （同一句在 1–3ms 內被排入兩次）→ 舊模組的訂閱沒有被解除。
+        await import('./broadcast-hub');
+        expect(mocks.orderListeners.size).toBe(1);
+
+        vi.resetModules(); // 模擬 vite 熱更新：模組重跑、模組層變數歸零
+        await import('./broadcast-hub');
+        await flush();
+        expect(mocks.orderListeners.size).toBe(1);
+        expect(mocks.noticeListeners.size).toBe(1);
+
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order',
+                market: 'futures',
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL6',
+                action: 'Buy',
+                price: 0,
+                quantity: 1,
+                ordno: 'O1',
+                ocType: 'Auto',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledTimes(1);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('成交回報靠同一張委託書號回查出「平倉」', async () => {
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });

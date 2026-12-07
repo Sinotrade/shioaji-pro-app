@@ -211,6 +211,53 @@ it('沒有句子在念時插播，trace 也寫得出原因（不是靜靜地什�
     }
 });
 
+it('同一句急件在 300ms 內重複排入只念一次（重複回報不會跳針）', async () => {
+    // 實測依據 tools/broadcast-trace-20261207-085902.txt 行 937–943：
+    // 同一筆回報在 3ms 內送出兩次，兩個相同的「委託 賣出 …」都走插播，
+    // 第二句把第一句換掉（只念 5ms）→ 聽起來是跳針。
+    const { engine, spoken, finish } = makeEngine();
+    let clock = 1_000;
+    const queue = new BroadcastQueue(engine, () => clock);
+    const cancelAll = vi.spyOn(engine, 'cancelAll');
+
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    // 第一次插播本來就會 cancelAll（合法），之後的清除才代表「重複也被打斷」
+    cancelAll.mockClear();
+    // 正在念的同一句再插播一次 → 直接丟，連打斷都不做
+    clock += 3;
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價']);
+    expect(cancelAll).not.toHaveBeenCalled();
+
+    // 念完了，但還在 300ms 窗內 → 仍然不重念
+    finish();
+    await flush();
+    clock += 100;
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    await flush();
+    expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價']);
+
+    // 窗外 → 真的新事件，要念
+    clock += 1_000;
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    await flush();
+    expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價', '委託 賣出 TXFL6 1 口 市價']);
+});
+
+it('同一句在窗外（>150ms）仍要念：使用者連下兩張同條件單不能被吃掉', async () => {
+    const { engine, spoken, finish } = makeEngine();
+    let clock = 1_000;
+    const queue = new BroadcastQueue(engine, () => clock);
+
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    clock += 400; // 真人連點至少是這個量級，不是 1–3ms 的重複事件
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    await flush();
+    expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價', '委託 賣出 TXFL6 1 口 市價']);
+    finish();
+    await flush();
+});
+
 it('ignores an empty announcement', () => {
     const { engine, spoken } = makeEngine();
     const queue = new BroadcastQueue(engine);
