@@ -105,3 +105,19 @@ describe('美股委託（usErrorText）', () => {
         expect(usErrorText(await failure('/api/v1/order/place_order', 400, '價格錯誤'))).toBe('價格錯誤');
     });
 });
+
+describe('送出前檢查被 403 擋下（mutationNotStarted）', () => {
+    it('標題維持「未送出」，內文說明沒有交易權限與處理方式', () => {
+        const e = Object.assign(new Error('403 Forbidden'), { mutationNotStarted: true });
+        const notice = orderErrorNotice('下單', e);
+        expect(notice.outcome).toBe('not-sent');
+        expect(notice.title).toBe('下單未送出');
+        expect(notice.body).toContain('此金鑰沒有交易權限');
+        expect(notice.body).toContain('API 管理頁');
+        expect(notice.body).not.toContain('Forbidden');
+    });
+    it('其他未送出原因照原文', () => {
+        const notice = orderErrorNotice('下單', Object.assign(new Error('確認期間帳戶已變更'), { mutationNotStarted: true }));
+        expect(notice).toMatchObject({ title: '下單未送出', body: '確認期間帳戶已變更' });
+    });
+});
