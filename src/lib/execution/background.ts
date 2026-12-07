@@ -17,8 +17,8 @@
 // the window's own trigger engine does (see trigger-engine.ts).
 
 import { useSyncExternalStore } from 'react';
-import { orderCodeHintsChanged, setOrderCodeHint } from '../order-code-hints';
-import { backgroundFills, backgroundFillsIncreased, orderCodeOf } from './background-orders';
+import { orderCodeHintsChanged, setOrderCodeHint, setOrderConditionsHint } from '../order-code-hints';
+import { backgroundFills, backgroundFillsIncreased, orderCodeOf, orderConditionsOf } from './background-orders';
 import { ensureContract } from '../contracts-cache';
 import { isMainWindow } from '../main-window-commands';
 import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
@@ -691,6 +691,10 @@ export function startBackgroundExecution(): void {
     started = true;
     const main = isMainWindow();
     setOrderCodeHint((id, account) => orderCodeOf(programs, id, account));
+    // only programs of the connected environment: a kept program of the other
+    // environment can reuse a sidecar order id
+    setOrderConditionsHint((id, account) => orderConditionsOf(
+        programs.filter(p => envKeyOf(p.binding) === currentProtectionEnv()), id, account));
     void import('@tauri-apps/api/event').then(({ listen }) => {
         // a change between the first read and the listener being ready would
         // be missed: read again once it listens
