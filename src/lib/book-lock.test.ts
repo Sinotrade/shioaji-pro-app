@@ -59,6 +59,11 @@ describe('鎖漲停', () => {
     it('試撮 → trial', () => {
         expect(bookLockState(up({ simtrade: true }), stk7765, ok)).toEqual({ side: 'up', trial: true });
     });
+
+    it('試撮沒有市價量 → 仍是 up；賣方有掛單 → null', () => {
+        expect(bookLockState(up({ simtrade: true, bidMarket: undefined }), stk7765, ok)).toEqual({ side: 'up', trial: true });
+        expect(bookLockState(up({ simtrade: true, bidMarket: undefined, asks: [{ price: 369, vol: 1 }] }), stk7765, ok)).toBeNull();
+    });
 });
 
 describe('鎖跌停', () => {
@@ -94,5 +99,11 @@ describe('鎖跌停', () => {
 
     it('試撮 → trial', () => {
         expect(bookLockState(down({ simtrade: true }), stk2316, ok)).toEqual({ side: 'down', trial: true });
+    });
+
+    it('試撮沒有市價量 → 仍是 down；買方有掛單或賣一不是跌停 → null', () => {
+        expect(bookLockState(down({ simtrade: true, askMarket: undefined }), stk2316, ok)).toEqual({ side: 'down', trial: true });
+        expect(bookLockState(down({ simtrade: true, askMarket: undefined, bids: [{ price: 110.5, vol: 1 }] }), stk2316, ok)).toBeNull();
+        expect(bookLockState(down({ simtrade: true, askMarket: undefined, asks: [{ price: 111, vol: 30 }] }), stk2316, ok)).toBeNull();
     });
 });
