@@ -13,6 +13,7 @@ import {
     debugSubscribed,
     debugTick,
     formatBroadcastTrace,
+    TRACE_LIMIT,
     getBroadcastDebug,
     getBroadcastTrace,
 } from './broadcast-debug';
@@ -98,16 +99,18 @@ describe('語音播報 trace', () => {
         ]);
     });
 
-    it('上限 1000 筆，超過時丟掉最舊的', () => {
-        for (let i = 0; i < 1050; i += 1) {
+    it(`上限 ${TRACE_LIMIT} 筆，超過時丟掉最舊的`, () => {
+        const overflow = 50;
+        for (let i = 0; i < TRACE_LIMIT + overflow; i += 1) {
             // 用不同代碼讓每一筆都是獨立事件，不會被折疊
             debugNoQuote(`C${i}`, 'x');
         }
 
         const trace = getBroadcastTrace();
-        expect(trace).toHaveLength(1000);
-        expect(trace.at(0)?.code).toBe('C50');
-        expect(trace.at(-1)?.code).toBe('C1049');
+        expect(trace).toHaveLength(TRACE_LIMIT);
+        // 最舊的 overflow 筆被丟掉
+        expect(trace.at(0)?.code).toBe(`C${overflow}`);
+        expect(trace.at(-1)?.code).toBe(`C${TRACE_LIMIT + overflow - 1}`);
     });
 
     it('報價只在「沒有 → 有」的轉折記一筆，之後每筆 tick 不灌進來', () => {

@@ -76,7 +76,7 @@ vi.mock('../lib/broadcast/broadcast-hub', () => ({
 
 vi.mock('../lib/broadcast/broadcast-debug', () => ({
     // 面板會把上限寫在「已記錄 N 筆（上限 1000）」；mock 必須提供這個常數
-    TRACE_LIMIT: 1000,
+    TRACE_LIMIT: 2000,
     downloadBroadcastTrace: m.download,
     dumpBroadcastDebug: m.dump,
     getBroadcastTrace: () => [],

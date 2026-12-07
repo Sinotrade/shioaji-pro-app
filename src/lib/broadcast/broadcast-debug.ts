@@ -249,8 +249,9 @@ export interface BroadcastTraceEntry {
 
 // 200 筆在實測中只夠記 2.5 分鐘（冷卻／去重的雜訊佔絕大多數：
 // 一次實測約 2 分半就把 200 筆寫滿，匯出時已滿 200/200、最早只回到 2 分半前）。
-// 1000 筆約 100KB，對記憶體無感，但足以覆蓋一次完整的實測流程。
-export const TRACE_LIMIT = 1000;
+// 2000 筆約 200KB，對記憶體無感；1000 筆實測只夠 13 分鐘（decision 佔 53%），
+// 一次完整的實測流程會被截掉最早的證據，所以放寬到 2000。
+export const TRACE_LIMIT = 2000;
 const TRACE_COLLAPSE_MS = 1000;
 
 let trace: BroadcastTraceEntry[] = [];
@@ -829,6 +830,20 @@ export function debugDroppedStale(code?: string) {
 
 export function debugDuplicateSuppressed(code?: string) {
     pushTrace('duplicate', '去重擋下（同商品同句話）', code);
+    update((d) => {
+        d.counters.duplicateSuppressed += 1;
+    });
+}
+
+/**
+ * 急件（插播）被去重擋下。
+ *
+ * 實測依據 tools/broadcast-trace-20261207-085902.txt 行 937–943：同一筆回報在 3ms 內
+ * 送出兩次，兩個「委託 賣出 …」都走插播路徑 → 第一句被換掉、第二句重念。
+ * 與一般去重分開記，才看得出是「重複來源」而不是「行情重複」。
+ */
+export function debugUrgentSuppressed(text: string) {
+    pushTrace('duplicate', '去重擋下（急件：同一句話剛剛已排入）', text);
     update((d) => {
         d.counters.duplicateSuppressed += 1;
     });
