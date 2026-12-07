@@ -371,6 +371,35 @@ const legendMenuItemBase = style({
 
 export const legendMenuItem = legendMenuItemBase;
 
+// 美股盤別選單：工具列上的盤別鈕往下展開（樣式同圖例選單）
+export const sessionMenuWrap = style({
+    position: 'relative',
+    display: 'inline-flex',
+});
+
+export const sessionMenu = style([
+    {
+        position: 'absolute',
+        top: 'calc(100% + 3px)',
+        left: 0,
+        zIndex: 41,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '1px',
+        minWidth: '6.5rem',
+        background: vars.color.panelRaised,
+        border: `1px solid ${vars.color.borderBright}`,
+        borderRadius: vars.radius.md,
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+        padding: '4px',
+    },
+]);
+
+export const sessionMenuItem = styleVariants({
+    normal: [legendMenuItemBase, { whiteSpace: 'nowrap' }],
+    active: [legendMenuItemBase, { whiteSpace: 'nowrap', background: vars.color.muted }],
+});
+
 export const legendMenuItemDanger = style([
     legendMenuItemBase,
     { color: vars.color.danger },
