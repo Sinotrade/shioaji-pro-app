@@ -94,3 +94,14 @@ describe('HTTP 403 from the sidecar (key without trade permission)', () => {
         expect(pickAccountQueryError([transient, denied, broken])).toBe(broken);
     });
 });
+
+describe('美股委託（usErrorText）', () => {
+    it('403 說明沒有交易權限與處理方式；其他拒單照原文去掉狀態碼', async () => {
+        const { usErrorText } = await import('./us/us-api');
+        const text = usErrorText(await failure('/api/v1/order/place_order', 403, 'Forbidden'));
+        expect(text).toContain('此金鑰沒有交易權限');
+        expect(text).toContain('API 管理頁');
+        expect(text).not.toContain('Forbidden');
+        expect(usErrorText(await failure('/api/v1/order/place_order', 400, '價格錯誤'))).toBe('價格錯誤');
+    });
+});
