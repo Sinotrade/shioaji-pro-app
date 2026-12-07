@@ -420,12 +420,21 @@ function resolveOcType(ev: OrderEventReport): string | undefined {
 }
 
 /**
- * 回報事件的 trace 摘要（種類／代號／名稱／委託書號）。
+ * 回報事件的 trace 摘要（種類／代號／名稱／合約快取／委託書號）。
  *
  * `order` 的 payload 帶 `contract.name`（股票有、期貨為空，見 order-report.ts）；
  * `deal` 的 `DealReport` 根本沒有 name 欄位。播報句目前一律用代號，所以
  * 「股票被念成 2330」到底是不是「回報沒帶名字」造成的，只能靠這一行分辨。
- * 期貨的 name 會是空字串 —— 那也是證據（說明期貨本來就沒有名字可用）。
+ *
+ * `cache=` 是第二個問題的答案：合約快取裡有沒有這檔的名字。
+ * 2026-12-07 10:02 的 trace 證實股票回報的 `name` 是空的（sidecar 沒帶），
+ * 所以下一步只能改用快取 —— 但「快取當下有名字嗎」先前沒有觀測點，
+ * 這欄補上之後才能決定要不要 async `ensureContract()` 補查。
+ *
+ * 三種可能的組合：
+ *   name=（空） cache=台積電   → 快取已有名字，直接取用即可（零 async）
+ *   name=（空） cache=（無）    → 需要背景 ensureContract 補查
+ *   name=台積電 cache=…        → 回報本身有名字（目前實測沒有）
  */
 function describeDealTrace(ev: OrderEventReport): string {
     const parts = [`kind=${ev.kind}`];
@@ -436,6 +445,7 @@ function describeDealTrace(ev: OrderEventReport): string {
             ? `name=${ev.name?.trim() || '（空）'}`
             : 'name=（DealReport 無此欄位）',
     );
+    parts.push(`cache=${getCachedContract(ev.code)?.name?.trim() || '（無）'}`);
     if (ev.ordno) parts.push(`ordno=${ev.ordno}`);
     return parts.join(' ');
 }

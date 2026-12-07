@@ -542,7 +542,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
-    it('trace 記下回報的 name（證明「股票有名字、成交回報沒有」）', async () => {
+    it('trace 記下回報的 name 與合約快取（判斷名字該從哪裡來）', async () => {
         // 起因：使用者回報股票 2330 被念成「2330」而不是「台積電」（2026-12-07 09:45）。
         // 這一行是判斷「回報沒帶名字」還是「有名字但播報沒用」的唯一依據。
         const dbg = await import('./broadcast-debug');
@@ -605,6 +605,38 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             expect(lines[0]).toContain('name=台積電'); // 股票委託回報有名字
             expect(lines[1]).toContain('name=（空）'); // 期貨沒有名字 → 念代號是必然
             expect(lines[2]).toContain('name=（DealReport 無此欄位）'); // 成交回報根本沒有 name
+
+            // cache= 是「快取有沒有名字」的觀測點：決定修法要不要 async ensureContract。
+            // 這三筆送出時 2330 還沒進快取 → （無）
+            expect(lines[0]).toContain('cache=（無）');
+            expect(lines[2]).toContain('cache=（無）');
+
+            // 快取有名字之後（例如使用者開過 2330 的圖或下單面板）→ cache=台積電
+            mocks.contracts.set('2330', { code: '2330', name: '台積電' });
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'stock',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: '2330',
+                    name: '',
+                    action: 'Sell',
+                    price: 0,
+                    quantity: 1,
+                    ordno: 'S2',
+                    ocType: '',
+                    orderLot: 'Common',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            const after = dbg
+                .getBroadcastTrace()
+                .filter((e) => e.kind === 'deal')
+                .map((e) => e.text);
+            expect(after[after.length - 1]).toContain('name=（空）');
+            expect(after[after.length - 1]).toContain('cache=台積電');
         } finally {
             dbg.setBroadcastTraceEnabled(false);
             dbg.clearBroadcastTrace();
