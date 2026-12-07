@@ -286,6 +286,21 @@ describe('廣播面板版面', () => {
         r.unmount();
     });
 
+    it('診斷頁的「診斷（丟到 console）」按鈕會把快照丟出去（接線）', async () => {
+        const r = await render();
+        // 這顆按鈕只存在於診斷頁，先切頁才找得到
+        await act(async () => {
+            buttonByText(r, '診斷').props.onClick();
+        });
+        await act(async () => {
+            buttonByText(r, '丟到 console').props.onClick();
+        });
+        // 只驗接線：按一下＝呼叫一次 dumpBroadcastDebug
+        // （快照內容本身由 broadcast-debug.test.ts 覆蓋，這裡不重複）
+        expect(m.dump).toHaveBeenCalledTimes(1);
+        r.unmount();
+    });
+
     it('偵測到發聲被瀏覽器擋下時，控制卡顯示「先點一下畫面」的提示', async () => {
         const original = m.debug.speech;
         m.debug.speech = { blocked: true, noStartCount: 3 };
