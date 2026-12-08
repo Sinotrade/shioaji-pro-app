@@ -1478,6 +1478,9 @@ export async function openPopout(
         return;
     }
     const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    // 視窗標題用面板名稱，不用內部代號（例：chips → 信用與交易資格）
+    const { BLOCK_META } = await import('./workspace');
+    const title = (BLOCK_META as Record<string, { label: string } | undefined>)[type]?.label ?? type;
     const label = type === 'flash' && extra.win
         ? `popout-flash-${extra.win}`
         : `popout-${type}-${++popoutCounter}`;
@@ -1493,7 +1496,7 @@ export async function openPopout(
         // Tauri's drag-drop interception eats in-page HTML5 drag on
         // WKWebView (watchlist reorder) — no file-drop feature needs it
         dragDropEnabled: false,
-        title: `Shioaji Pro — ${type}${code ? ` · ${code}` : ''}`,
+        title: `Shioaji Pro — ${title}${code ? ` · ${code}` : ''}`,
         width: 900,
         height: 620,
         minWidth: 420,
