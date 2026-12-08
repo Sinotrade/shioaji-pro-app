@@ -94,6 +94,7 @@
             "notices",
             "debug",
             "grid",
+            "gridlite",
             "conditional",
             "heatmap",
             "chainmap",

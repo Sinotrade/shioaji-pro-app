@@ -70,6 +70,7 @@ export type BlockType =
     | 'notices'
     | 'debug'
     | 'grid'
+    | 'gridlite'
     | 'conditional'
     | 'heatmap'
     | 'chainmap'
@@ -542,6 +543,14 @@ export const BLOCK_META: Record<
         pinnable: true,
         singleton: false,
         defaultSize: { w: 5, h: 13, minW: 4, minH: 10 },
+    },
+    gridlite: {
+        label: '簡易蛛網',
+        description: '填上下界、格數、每格數量就能跑的網格：股票做多，期貨做多或做空，可以保留基本部位；要開本機主機（contrib/grid-lite），面板關掉照樣在跑',
+        category: 'trading',
+        pinnable: false,
+        singleton: true,
+        defaultSize: { w: 10, h: 26, minW: 7, minH: 16 },
     },
     conditional: {
         label: '條件單管理',

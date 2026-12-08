@@ -152,6 +152,8 @@ export default defineConfig(({ mode, command }) => {
                 '/api': env.VITE_API_TARGET ?? isolatedApi ?? 'http://127.0.0.1:21322',
                 // 美股帳務能力判斷讀 sidecar 的 /openapi.json（dev 才需要 proxy）
                 '/openapi.json': env.VITE_API_TARGET ?? isolatedApi ?? 'http://127.0.0.1:21322',
+                // 簡易蛛網面板（contrib/grid-lite）：本機 Python 主機的畫面與 API；主機要自己另外開
+                '/gridlite': env.VITE_GRIDLITE_TARGET ?? 'http://127.0.0.1:21346',
             },
         },
         preview: { host: '127.0.0.1' },

@@ -32,6 +32,7 @@ import { PendingConfirmPanel } from './components/pending-confirm';
 import { FeatureGate } from './components/feature-gate';
 import { FlashOrder } from './components/flash-order';
 import { GridTicket } from './components/grid-ticket';
+import { GridLitePanel } from './components/grid-lite';
 import { OddSpread } from './components/odd-spread';
 import { hasLiveSpreadExecution } from './lib/odd-spread-service';
 import { HudHeader } from './components/hud-header';
@@ -515,6 +516,8 @@ function BlockBody({
             ) : (
                 <BlockPlaceholder phase={missingContractPhase} />
             );
+        case 'gridlite':
+            return <GridLitePanel onPick={onSelectCode} />;
         case 'conditional':
             return <ConditionalPanel contract={contract} />;
         case 'heatmap':

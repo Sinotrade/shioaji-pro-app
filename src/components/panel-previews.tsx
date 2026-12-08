@@ -568,6 +568,18 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             ))}
         </Frame>
     ),
+    gridlite: (
+        <Frame>
+            <Ln x={10} y={10} w={56} color={accent} o={0.85} />
+            <rect x='84' y='7' width='26' height='8' rx='4' fill={accent} fillOpacity='0.85' />
+            <Ln x={10} y={24} w={100} color={down} o={0.6} />
+            <Ln x={10} y={32} w={100} color={down} o={0.4} />
+            <Ln x={10} y={40} w={100} o={0.35} />
+            <Ln x={10} y={48} w={100} color={up} o={0.4} />
+            <Ln x={10} y={56} w={100} color={up} o={0.6} />
+            <Ln x={10} y={66} w={60} o={0.3} />
+        </Frame>
+    ),
     conditional: (
         <Frame>
             <Ln x={8} y={9} w={40} color={accent} o={0.8} />

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>簡易蛛網</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="appbar">
+  <button class="iconbtn" id="btnBack" type="button" data-act="back" aria-label="返回" hidden>‹</button>
+  <h1 id="title">簡易蛛網</h1>
+  <span class="grow"></span>
+  <button class="btn ghost" id="btnSettings" type="button" data-act="settings">設定</button>
+  <button class="btn primary" id="btnMain" type="button" data-act="new">＋ 新增網格</button>
+</header>
+<div class="chips" id="chips" aria-live="polite"></div>
+<div class="banner" id="banner" role="status" hidden></div>
+<main id="view"></main>
+
+<dialog id="cfDlg" aria-labelledby="cfTitle">
+  <h2 id="cfTitle"></h2>
+  <ul id="cfLines"></ul>
+  <p class="dlg-env" id="cfEnv" hidden>正式環境：送出的委託都會真的成交</p>
+  <div class="dlg-acts"><button class="btn" id="cfNo" type="button">取消</button><button class="btn primary" id="cfYes" type="button">確定</button></div>
+</dialog>
+
+<dialog id="askDlg" aria-labelledby="askTitle">
+  <h2 id="askTitle"></h2>
+  <p class="dlg-text" id="askText"></p>
+  <input class="in" id="askInput" inputmode="numeric" autocomplete="off" aria-labelledby="askTitle">
+  <p class="fhint bad" id="askErr"></p>
+  <div class="dlg-acts"><button class="btn" id="askNo" type="button">取消</button><button class="btn primary" id="askYes" type="button">確定</button></div>
+</dialog>
+
+<div id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
