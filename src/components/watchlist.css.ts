@@ -520,3 +520,11 @@ export const usHalt = style([usBadge, {
     color: vars.color.danger,
     borderColor: vars.color.danger,
 }]);
+
+// 查不到商品資料的自選列（下市、過期合約…）：只顯示代碼與狀態，淡色
+export const unavailableText = style({
+    color: vars.color.mutedForeground,
+    fontWeight: 500,
+    fontSize: '0.74rem',
+    whiteSpace: 'nowrap',
+});

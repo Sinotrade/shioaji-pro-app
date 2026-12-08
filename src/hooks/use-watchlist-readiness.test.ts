@@ -111,7 +111,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-it('shows a retryable partial list without replacing unresolved server contracts', async () => {
+it('keeps an unresolved server contract in its place and retries it', async () => {
     mocks.fetchLists.mockResolvedValue([
         { id: 'first', name: '我的自選', contracts: ['A', 'B', 'C'].map((code) => ({ code, security_type: 'STK' })) },
     ]);
@@ -120,17 +120,22 @@ it('shows a retryable partial list without replacing unresolved server contracts
         return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
     });
     await act(async () => { root = create(createElement(Probe)); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(state).toMatchObject({ loading: false, loadError: false });
     expect(state.items.map((item) => item.contract.code)).toEqual(['A', 'B']);
+    expect(state.listItems.map((item) => item.contract.code)).toEqual(['A', 'B', 'C']);
+    expect(state.issues).toEqual([{ key: 'C', code: 'C', reason: 'resolve' }]);
     await act(async () => { state.reorderSymbol('A', 'B'); });
-    expect(mocks.sync).not.toHaveBeenCalled();
+    // The PUT keeps the unresolved C instead of dropping it from the server.
+    await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+    expect(mocks.sync.mock.calls[0]?.[1].map((contract: { code: string }) => contract.code)).toEqual(['B', 'A', 'C']);
 
     mocks.info.mockImplementation(async (code: string) => ({
         code, security_type: 'STK', exchange: 'TSE', target_code: null,
     }));
     await act(async () => { state.retryLoad(); });
     expect(state).toMatchObject({ loading: false, loadError: false });
-    expect(state.items.map((item) => item.contract.code)).toEqual(['A', 'B', 'C']);
+    expect(state.items.map((item) => item.contract.code)).toEqual(['B', 'A', 'C']);
+    expect(state.issues).toEqual([]);
 });
 
 it('shows the first resolved product while another watchlist contract is still pending', async () => {
@@ -757,8 +762,9 @@ it('shows an available product when the first watchlist contract fails', async (
     });
 
     await act(async () => { root = create(createElement(Probe)); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(state).toMatchObject({ loading: false, loadError: false });
     expect(state.items.map((item) => item.contract.code)).toEqual(['B']);
+    expect(state.listItems.map((item) => item.contract.code)).toEqual(['A', 'B']);
     expect(mocks.sync).not.toHaveBeenCalled();
 });
 

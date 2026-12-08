@@ -2,7 +2,7 @@
 // on shioaji server ≥1.5.3). Every list is editable; edits sync via PUT.
 // First run migrates the old local list / creates a default one.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ensureContract,
     primeContract,
@@ -28,7 +28,7 @@ import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '.
 import { onContractEvent, registerCodeAlias } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
-import type { ContractInfo, SecurityType } from '../lib/types/contract';
+import type { ContractInfo, Exchange, SecurityType } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { fetchUsSnapshots, type UsSnapshot } from '../lib/us/us-history';
 import { useUsMarketClock } from './use-us-market-clock';
@@ -38,6 +38,16 @@ export interface WatchItem {
     snapshot?: Snapshot;
     /** 美股快照（SDK 1.8.0b1）：沒有即時成交前的價格與漲跌 */
     usSnapshot?: UsSnapshot;
+    /** 清單裡有、但這次查不到商品資料（下市、過期合約…）：只顯示代碼，可刪除、可排序 */
+    unavailable?: boolean;
+}
+
+/** 自選清單載入時有問題的商品：resolve 查不到商品資料、subscribe 行情訂閱失敗 */
+export interface WatchIssue {
+    /** contractLinkKey（台股裸代碼、美股 `US:CODE`） */
+    key: string;
+    code: string;
+    reason: 'resolve' | 'subscribe';
 }
 
 const US_SNAPSHOT_BATCH = 50;
@@ -132,6 +142,45 @@ export function resolveWatchlistContract(
     return resolveContract(base.code, base.security_type);
 }
 
+// 查不到的成員：照伺服器存的原樣保留（security_type／exchange／code／region），
+// 排序存回時原封不動送回，不會因為一檔查不到就把它從清單弄丟。
+// 這些物件不進合約快取、不訂閱行情、不抓快照，也不給其他面板連動。
+const unavailableContracts = new WeakSet<ContractInfo>();
+
+function unavailableContract(base: ServerWatchlistContract): ContractInfo {
+    const us = isUsMember(base);
+    const contract: ContractInfo = {
+        ...(us ? { region: 'US' as const } : {}),
+        exchange: base.exchange as Exchange,
+        code: base.code,
+        security_type: base.security_type ?? null,
+        target_code: null,
+        name: '',
+        currency: us ? 'USD' : 'TWD',
+        limit_up: 0,
+        limit_down: 0,
+        reference: 0,
+        day_trade: '',
+        update_date: '',
+        category: '',
+        margin_trading_balance: 0,
+        short_selling_balance: 0,
+    };
+    unavailableContracts.add(contract);
+    return contract;
+}
+
+const isUnavailable = (contract: ContractInfo) => unavailableContracts.has(contract);
+
+/** 查不到時留一列可辨識的成員，不讓整份清單失敗 */
+function resolveMember(base: ServerWatchlistContract): Promise<ContractInfo> {
+    return resolveWatchlistContract(base).catch(() => unavailableContract(base));
+}
+
+function itemOf(contract: ContractInfo): WatchItem {
+    return isUnavailable(contract) ? { contract, unavailable: true } : { contract };
+}
+
 const membershipKey = (contract: MemberBase) =>
     `${contract.security_type}:${memberLinkKey(contract)}`;
 
@@ -161,6 +210,8 @@ export function useWatchlist() {
     const [structureBusy, setStructureBusy] = useState(false);
     const structureBusyRef = useRef(false);
     const [loadError, setLoadError] = useState(false);
+    // 行情訂閱失敗的商品（連動 key）：只影響行情，不鎖清單編輯
+    const [subscribeFailed, setSubscribeFailed] = useState<string[]>([]);
     const [retryKey, setRetryKey] = useState(0);
     const [serverLists, setServerLists] = useState<ServerWatchlist[]>([]);
     const [activeListId, setActiveListId] = useState<string>('');
@@ -211,7 +262,7 @@ export function useWatchlist() {
     const attachUsSnapshots = useCallback((all: ContractInfo[]) => {
         // 美股快照另外批次抓（載入／加入時一次，之後只在美東時段界線再抓，不輪詢）；
         // 舊 SDK 或非正式環境拿不到就維持「參考價」顯示
-        const us = all.filter(isUsMember);
+        const us = all.filter((contract) => isUsMember(contract) && !isUnavailable(contract));
         for (let i = 0; i < us.length; i += US_SNAPSHOT_BATCH) {
             const batch = us.slice(i, i + US_SNAPSHOT_BATCH);
             fetchUsSnapshots(batch)
@@ -231,7 +282,7 @@ export function useWatchlist() {
 
     const attachSnapshots = useCallback((all: ContractInfo[]) => {
         attachUsSnapshots(all);
-        const contracts = all.filter((contract) => !isUsMember(contract));
+        const contracts = all.filter((contract) => !isUsMember(contract) && !isUnavailable(contract));
         if (contracts.length === 0) return;
         fetchSnapshots(contracts)
             .then((snaps) => {
@@ -441,7 +492,7 @@ export function useWatchlist() {
                         );
                         const authoritative = await Promise.all(list.contracts.map(
                             (base) => previous.get(membershipKey(base)) ??
-                                resolveWatchlistContract(base),
+                                resolveMember(base),
                         ));
                         desiredContracts.current.set(id, authoritative);
                         pendingServerContracts.current.set(id, list.contracts);
@@ -470,7 +521,17 @@ export function useWatchlist() {
             canReplaceList.current = false;
             setLoading(true);
             setLoadError(false);
-            if (!preserveVisible) setItems([]);
+            if (!preserveVisible) {
+                setItems([]);
+                setSubscribeFailed([]);
+            }
+            // A re-read of the visible list keeps a member that resolved
+            // before when only this lookup fails (e.g. a transient error).
+            const visible = new Map(preserveVisible
+                ? itemsRef.current
+                    .filter((item) => !item.unavailable)
+                    .map((item) => [membershipKey(item.contract), item.contract])
+                : []);
             try {
                 const resolutions = list.contracts.map(resolveWatchlistContract);
                 // The linked panels only need one symbol to stop showing
@@ -489,31 +550,39 @@ export function useWatchlist() {
                 const results = await Promise.allSettled(resolutions);
                 finished = true;
                 if (loadSeq.current !== seq) return;
-                const contracts = results
-                    .filter(
-                        (r): r is PromiseFulfilledResult<ContractInfo> =>
-                            r.status === 'fulfilled',
-                    )
-                    .map((r) => r.value);
+                // A member that cannot be resolved (delisted, expired
+                // contract, no permission…) stays in its place as an
+                // unavailable row, so the list can still be edited and saved
+                // without dropping it. Retrying would only fail the same way.
+                const contracts = results.map((result, index) => {
+                    if (result.status === 'fulfilled') return result.value;
+                    const base = list.contracts[index]!;
+                    return visible.get(membershipKey(base)) ?? unavailableContract(base);
+                });
                 const resolveFailed = results.some((r) => r.status === 'rejected');
                 const migrated = !resolveFailed && contracts.some(
                     (contract, index) =>
                         contract.code !== list.contracts[index]?.code,
                 );
-                const subscriptions = await Promise.allSettled(contracts.map(subscribeContract));
+                const available = contracts.filter((contract) => !isUnavailable(contract));
+                // A failed quote subscription only affects quotes, not the
+                // list itself; it is reported by symbol instead of locking.
+                const subscriptions = await Promise.allSettled(available.map(subscribeContract));
                 if (loadSeq.current !== seq) return;
-                if (!preserveVisible || !resolveFailed) {
-                    setItems(contracts.map((c) => ({ contract: c })));
-                    attachSnapshots(contracts);
-                }
-                if (!resolveFailed) desiredContracts.current.set(list.id, contracts);
+                setItems(contracts.map(itemOf));
+                attachSnapshots(available);
+                setSubscribeFailed(available
+                    .filter((_, index) => subscriptions[index]?.status === 'rejected')
+                    .map(memberLinkKey));
+                desiredContracts.current.set(list.id, contracts);
                 if (migrated) {
                     await syncWatchlist(list.id, contracts);
                     await refreshLists();
                 }
                 if (loadSeq.current === seq) {
-                    const complete = !resolveFailed &&
-                        subscriptions.every((r) => r.status === 'fulfilled');
+                    // A US member without its exchange cannot be written
+                    // back (the server would reject the whole list).
+                    const complete = contracts.every((contract) => !isUsMember(contract) || !!contract.exchange);
                     canReplaceList.current = complete;
                     setLoadError(!complete);
                 }
@@ -543,7 +612,8 @@ export function useWatchlist() {
                 // queued mutation settles instead of undoing the local move.
                 const desired = desiredContracts.current.get(listId);
                 canReplaceList.current = !!desired && !failedSaves.current.has(listId);
-                setItems(desired?.map((contract) => ({ contract })) ?? []);
+                setItems(desired?.map(itemOf) ?? []);
+                setSubscribeFailed([]);
                 setLoading(!desired);
                 setLoadError(failedSaves.current.has(listId));
                 if (desired) attachSnapshots(desired);
@@ -680,7 +750,7 @@ export function useWatchlist() {
             desiredContracts.current.set(id, next);
             setItems((prev) => {
                 const byKey = new Map(prev.map((item) => [memberLinkKey(item.contract), item]));
-                return next.map((contract) => byKey.get(memberLinkKey(contract)) ?? { contract });
+                return next.map((contract) => byKey.get(memberLinkKey(contract)) ?? itemOf(contract));
             });
             persistItems(id);
         },
@@ -734,7 +804,7 @@ export function useWatchlist() {
                     // GET; recreate from confirmed local commits in either case.
                     const current = reconcileFailedMembership(id, raw);
                     const authoritative = recovering
-                        ? await Promise.all(current.contracts.map(resolveWatchlistContract))
+                        ? await Promise.all(current.contracts.map(resolveMember))
                         : null;
                     const created = await renameWatchlist(current, trimmed);
                     desiredContracts.current.set(
@@ -753,7 +823,7 @@ export function useWatchlist() {
                     if (recovering) {
                         failedSaves.current.delete(id);
                         if (activeIdRef.current === id) {
-                            setItems((authoritative ?? []).map((contract) => ({ contract })));
+                            setItems((authoritative ?? []).map(itemOf));
                         }
                     }
                     activeIdRef.current = created.id;
@@ -1049,8 +1119,22 @@ export function useWatchlist() {
         };
     }, [loadList]);
 
+    // Other panels (selection, linking, tray, flash) only get resolved
+    // products; the watchlist panel shows every member in order.
+    const available = useMemo(() => items.filter((item) => !item.unavailable), [items]);
+    const issues = useMemo<WatchIssue[]>(() => [
+        ...items
+            .filter((item) => item.unavailable)
+            .map((item) => ({ key: memberLinkKey(item.contract), code: item.contract.code, reason: 'resolve' as const })),
+        ...items
+            .filter((item) => !item.unavailable && subscribeFailed.includes(memberLinkKey(item.contract)))
+            .map((item) => ({ key: memberLinkKey(item.contract), code: item.contract.code, reason: 'subscribe' as const })),
+    ], [items, subscribeFailed]);
+
     return {
-        items,
+        items: available,
+        listItems: items,
+        issues,
         loading: loading || structureBusy,
         structureBusy,
         loadError,

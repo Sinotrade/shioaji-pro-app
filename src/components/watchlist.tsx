@@ -18,6 +18,7 @@ import {
     X,
 } from 'lucide-react';
 import {
+    type ComponentProps,
     memo,
     useCallback,
     useEffect,
@@ -30,7 +31,7 @@ import { limitStateOf } from '../lib/limit-state';
 import { useLimitStyle } from '../lib/limit-style-prefs';
 import { neighborCode } from '../lib/list-move';
 import { useQuote } from '../hooks/use-stream';
-import type { WatchItem } from '../hooks/use-watchlist';
+import type { WatchIssue, WatchItem } from '../hooks/use-watchlist';
 import type { ServerWatchlist } from '../lib/shioaji';
 import { getQuote } from '../lib/stream';
 import { isTauri } from '../lib/runtime';
@@ -379,6 +380,123 @@ const WatchRow = memo(function WatchRow({
     );
 });
 
+type RowProps = ComponentProps<typeof WatchRow>;
+
+/**
+ * 查不到商品資料的自選列（下市、過期合約、權限不足…）：只顯示代碼與「無法載入」，
+ * 不查行情、不能點選連動；可以從清單移除，排序時照常拖曳／上下移。
+ */
+function UnavailableRow({
+    item,
+    dropTarget,
+    spark,
+    arrange,
+    canUp,
+    canDown,
+    canRemove,
+    onMove,
+    onRemove,
+    onDragStart,
+    onDragOver,
+    onDrop,
+    onDragEnd,
+}: Omit<RowProps, 'selected' | 'onSelect'>) {
+    const rowKey = contractLinkKey(item.contract);
+    return (
+        <div
+            data-code={item.contract.code}
+            data-key={rowKey}
+            data-unavailable='resolve'
+            title='查不到這檔商品的資料（可能已下市或合約已到期），可從清單移除'
+            className={`${styles.row.normal} ${spark ? styles.rowSparkCols : ''} ${
+                dropTarget ? styles.dropTarget : ''
+            } ${arrange ? styles.rowArrange : ''}`}
+            draggable={arrange}
+            onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                onDragStart(rowKey);
+            }}
+            onDragOver={(e) => {
+                if (!arrange) return;
+                e.preventDefault();
+                onDragOver(rowKey);
+            }}
+            onDrop={(e) => {
+                if (!arrange) return;
+                e.preventDefault();
+                onDrop();
+            }}
+            onDragEnd={onDragEnd}
+        >
+            {arrange && (
+                <span className={styles.gripHandle}>
+                    <GripVertical size={12} />
+                </span>
+            )}
+            <span className={`${styles.code} ${styles.firstCol}`}>
+                {item.contract.code}
+            </span>
+            {spark && <span className={styles.sparkCell} />}
+            <span className={styles.numCell}>
+                <span className={styles.unavailableText}>無法載入</span>
+            </span>
+            <span className={`${styles.name} ${styles.firstCol}`}>
+                查不到商品資料
+            </span>
+            {arrange ? (
+                <span className={styles.moveCol}>
+                    <button
+                        className={styles.moveBtn}
+                        title='上移'
+                        disabled={!canUp}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onMove(rowKey, -1);
+                        }}
+                    >
+                        <ChevronUp size={11} />
+                    </button>
+                    <button
+                        className={styles.moveBtn}
+                        title='下移'
+                        disabled={!canDown}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onMove(rowKey, 1);
+                        }}
+                    >
+                        <ChevronDown size={11} />
+                    </button>
+                </span>
+            ) : (
+                <button
+                    className={styles.rowRemove}
+                    title='從清單移除'
+                    disabled={!canRemove}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onRemove(rowKey);
+                    }}
+                >
+                    <X size={10} />
+                </button>
+            )}
+        </div>
+    );
+}
+
+const ISSUE_LABEL: Record<WatchIssue['reason'], string> = {
+    resolve: '查不到商品資料',
+    subscribe: '行情訂閱失敗',
+};
+
+/** 「TXFL5（查不到商品資料）、2330（行情訂閱失敗）」 */
+export function watchIssuesText(issues: readonly WatchIssue[]): string {
+    const list = issues.map((issue) => `${issue.code}（${ISSUE_LABEL[issue.reason]}）`).join('、');
+    const removable = issues.some((issue) => issue.reason === 'resolve');
+    return `${issues.length} 檔商品無法載入：${list}。${removable ? '可從清單移除，或' : ''}按重試再載入一次`;
+}
+
 /** 價格變動時遞增（第一次拿到價格不算）；美股自選列用來只依主行價格閃爍 */
 function useMainPriceFlash(price: number | undefined): { seq: number; dir: 'up' | 'down' } {
     const prev = useRef(price);
@@ -426,6 +544,7 @@ export function Watchlist({
     loading,
     structureBusy,
     loadError,
+    issues = [],
     onRetryLoad,
     onReload,
     reloading = false,
@@ -453,7 +572,10 @@ export function Watchlist({
     onDeleteList: () => Promise<unknown>;
     loading: boolean;
     structureBusy: boolean;
+    /** 伺服器讀取或同步失敗：不能用目前清單覆蓋伺服器，排序與建立清單先鎖住 */
     loadError: boolean;
+    /** 個別商品查不到或行情訂閱失敗：只提示是哪幾檔，不鎖清單編輯 */
+    issues?: readonly WatchIssue[];
     onRetryLoad: () => void;
     /** 重新讀取 (#340): pull lists changed outside this panel (Agent / CLI) */
     onReload?: () => unknown;
@@ -774,8 +896,10 @@ export function Watchlist({
                             title={
                                 arrange
                                     ? '完成調整'
-                                    : loading || loadError
-                                      ? '清單尚未完整載入，請先重試'
+                                    : loading
+                                      ? '清單載入中，請稍候'
+                                    : loadError
+                                      ? '自選清單讀取或同步失敗，請先重試'
                                     : sortMode !== 'custom'
                                       ? '依漲跌幅排序中無法調整順序 — 先切回自訂順序'
                                       : '調整順序（拖曳或上下移，存回伺服器）'
@@ -887,32 +1011,42 @@ export function Watchlist({
                             action={<button type="button" onClick={onRetryLoad}>重試</button>}
                             className={styles.loadingHint} />
                     )}
+                    {!loading && !loadError && issues.length > 0 && (
+                        <AsyncStatus phase='error' text={watchIssuesText(issues)}
+                            action={<button type="button" onClick={onRetryLoad}>重試</button>}
+                            className={styles.loadingHint} />
+                    )}
                     {!loading && !loadError && items.length === 0 && (
                         <AsyncStatus phase='empty' text='清單是空的 — 在下方輸入代碼加入'
                             className={styles.loadingHint} />
                     )}
-                    {viewItems.map((item, idx) => (
-                        <WatchRow
-                            key={contractLinkKey(item.contract)}
-                            item={item}
-                            selected={contractLinkKey(item.contract) === selectedCode}
-                            spark={spark}
-                            arrange={arrange && !loading && !loadError}
-                            canUp={idx > 0 && !loading && !loadError}
-                            canDown={idx < viewItems.length - 1 && !loading && !loadError}
-                            canRemove={!loading}
-                            onMove={moveRow}
-                            dropTarget={
-                                arrange && contractLinkKey(item.contract) === dropCode
-                            }
-                            onSelect={onSelect}
-                            onRemove={onRemove}
-                            onDragStart={handleRowDragStart}
-                            onDragOver={setDropTarget}
-                            onDrop={handleDrop}
-                            onDragEnd={clearDragState}
-                        />
-                    ))}
+                    {viewItems.map((item, idx) => {
+                        const rowProps = {
+                            item,
+                            spark,
+                            arrange: arrange && !loading && !loadError,
+                            canUp: idx > 0 && !loading && !loadError,
+                            canDown: idx < viewItems.length - 1 && !loading && !loadError,
+                            canRemove: !loading,
+                            onMove: moveRow,
+                            dropTarget: arrange && contractLinkKey(item.contract) === dropCode,
+                            onRemove,
+                            onDragStart: handleRowDragStart,
+                            onDragOver: setDropTarget,
+                            onDrop: handleDrop,
+                            onDragEnd: clearDragState,
+                        };
+                        return item.unavailable ? (
+                            <UnavailableRow key={contractLinkKey(item.contract)} {...rowProps} />
+                        ) : (
+                            <WatchRow
+                                key={contractLinkKey(item.contract)}
+                                {...rowProps}
+                                selected={contractLinkKey(item.contract) === selectedCode}
+                                onSelect={onSelect}
+                            />
+                        );
+                    })}
                     {loading && items.length > 0 && (
                         <AsyncStatus phase='loading' text='載入其餘商品…' className={styles.loadingHint} />
                     )}
