@@ -41,6 +41,7 @@ import {
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
+import { manualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
@@ -298,6 +299,13 @@ function TwOrderTicket({
         }
     };
 
+    // #478 whether this ticket's order only closes what `account` holds: the
+    // daily-loss limit lets a close through. A bracket entry stays an entry.
+    const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck({
+        account, orderCode: contract.target_code || contract.code, action, quantity: q,
+        ...(isFutures ? { octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort && orderCond === 'Cash' }),
+    });
+
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -310,7 +318,8 @@ function TwOrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
-            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot);
+            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot,
+                () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
@@ -404,6 +413,10 @@ function TwOrderTicket({
             if (!isSelectedAccountUnchanged(orderAccount)) {
                 throw new Error(ACCOUNT_CHANGED_MESSAGE);
             }
+            // #478 after the confirmation, against the account it goes out with:
+            // positions and orders may have moved while it was open
+            const blockedNow = checkOrderAllowed(qty, isFutures ? undefined : orderLot, () => ticketExit(orderAccount, qty, bracketOn));
+            if (blockedNow) throw new Error(blockedNow);
             // when the entry really leaves — after the confirmation and every
             // gate, at the request itself (#184): the background engine files
             // the entry under this time's trading session
@@ -690,7 +703,7 @@ function TwOrderTicket({
                     fail.push(`${label}: ${ACCOUNT_CHANGED_MESSAGE}；已停止後續分倉`);
                     break;
                 }
-                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot);
+                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => ticketExit(account, q, false));
                 if (blocked) {
                     fail.push(`${label}: ${blocked}`);
                     continue;

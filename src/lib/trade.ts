@@ -12,7 +12,8 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
-import { checkOrderAllowed, getRiskSettings } from './risk';
+import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
+import type { ManualExitCheck } from './conditional/exit-intent';
 import {
     cancelOrders,
     fetchTrades,
@@ -166,6 +167,10 @@ export async function placeQuickOrder(
     quantity: number,
     opts?: {
         bypassRisk?: boolean;
+        // #478 the risk checks treat it as an entry whatever it does to the
+        // position (a bracket entry, an entry trigger): otherwise an order
+        // that only closes what is held passes the daily-loss limit
+        riskRole?: 'entry';
         orderLot?: StockOrderLot;
         account?: Account;
         ocType?: FuturesOCType;
@@ -251,8 +256,21 @@ export async function placeQuickOrder(
         if (problem) throw mutationNotStartedError(problem);
     }
     const credit = isFuturesContract(contract) ? undefined : creditLabel(action, orderCond, daytradeShort);
+    // #478 a close of what is held passes the daily-loss limit; read again
+    // after the confirmation (positions and orders may have moved meanwhile).
+    // The classification (and the trading state it reads) loads only when
+    // the limit is reached.
+    const exitCheck = async (): Promise<(() => ManualExitCheck) | undefined> => {
+        if (opts?.bypassRisk || opts?.riskRole === 'entry' || !dailyLossLimitReached()) return undefined;
+        const { manualExitCheck } = await import('./conditional/exit-intent');
+        return () => manualExitCheck({
+            account: capturedAccount, orderCode: contract.target_code || contract.code, action, quantity,
+            ...(odd ? { orderLot: opts?.orderLot } : {}), orderCond, daytradeShort,
+            ...(isFuturesContract(contract) ? { octype: opts?.ocType ?? 'Auto' } : {}),
+        });
+    };
     if (!opts?.bypassRisk) {
-        const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined);
+        const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, await exitCheck());
         if (blocked) throw mutationNotStartedError(blocked);
     }
     if ((opts?.source ?? 'manual') === 'manual') {
@@ -293,7 +311,7 @@ export async function placeQuickOrder(
     }
     if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
     if (capturedAccount && !getAccountState().accounts.some(a => canTrade(a) && a.account_type === capturedAccount.account_type && a.broker_id === capturedAccount.broker_id && a.account_id === capturedAccount.account_id)) throw mutationNotStartedError('帳戶已不可用，請重新確認');
-    if (!opts?.bypassRisk) { const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined); if (blocked) throw mutationNotStartedError(blocked); }
+    if (!opts?.bypassRisk) { const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, await exitCheck()); if (blocked) throw mutationNotStartedError(blocked); }
     const beforeDispatch = () => {
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
         try {

@@ -11,10 +11,11 @@
 // the broker position it reads then, and never opens one.
 
 import { positionEffect, triggerIntent } from '../flash-trigger';
+import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 import { accountCoverRoom } from '../flash-order-totals';
 import { isOddLot, SHARES_PER_LOT } from '../odd-lot';
 import { getTradingState, type TradingState } from '../trading-state';
-import type { Action, StockOrderCond, StockOrderLot } from '../types/order';
+import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot } from '../types/order';
 
 export interface PanelOrderShape {
     account: { account_type: string; broker_id: string; account_id: string } | null | undefined;
@@ -60,4 +61,115 @@ export function panelStockIntent(o: PanelOrderShape, state: TradingState = getTr
  * nothing for an exit (a protective order, as a flash-ladder exit). */
 export function panelRoleFields(o: PanelOrderShape, state?: TradingState, nowMs?: number): { role?: 'entry' } {
     return panelStockIntent(o, state, nowMs) === 'exit' ? {} : { role: 'entry' };
+}
+
+// ---- #478 manual orders under the daily-loss limit ----
+
+/** Why a manual order is not a close the daily-loss limit lets through. */
+export type ManualExitReason =
+    /** positions or orders are not a confirmed snapshot: whether it closes is unknown */
+    | 'unknown'
+    /** 融資／融券／當沖先賣 (stocks) — not a close here */
+    | 'credit'
+    /** a futures 新倉／當沖 position effect */
+    | 'octype'
+    /** nothing held that this side closes */
+    | 'none'
+    /** the stock rows mix credit and cash, or long and short */
+    | 'mixed'
+    /** more than what can be closed now (the whole order is an entry) */
+    | 'over';
+
+export interface ManualExitCheck {
+    role: 'entry' | 'exit';
+    reason?: ManualExitReason;
+    /** what can be closed now, in the order's unit (when positions / orders are known) */
+    room?: number;
+    /** of what is held, the part working orders of the same side already take (order unit) */
+    working?: number;
+    unit: '口' | '張' | '股';
+}
+
+export interface ManualOrderShape extends PanelOrderShape {
+    /** futures: the position effect it goes out with (缺省 自動) */
+    octype?: FuturesOCType;
+}
+
+type AccountKey = { account_type: string; broker_id: string; account_id: string };
+const queryKnown = (q: TradingState['queries'][keyof TradingState['queries']] | undefined) => !!q && q.updatedAt !== null && !q.needsReconcile;
+const sameAccount = (x: Partial<AccountKey> | null | undefined, a: AccountKey) => !!x && x.broker_id === a.broker_id
+    && x.account_id === a.account_id && (x.account_type === undefined || x.account_type === a.account_type);
+
+/** Remaining quantity of working orders of one side (an `each` per order). */
+function workingSide(state: TradingState, a: AccountKey, code: string, action: Action, each: (t: AccountedTrade) => number): number {
+    return state.trades.filter(t => (t.account ? sameAccount(t.account, a) : sameAccount(t.order.account, a))
+        && (t.contract.target_code || t.contract.code) === code && t.order.action === action)
+        .reduce((s, t) => s + remainingWorkingOrderQuantity(t) * each(t), 0);
+}
+
+/**
+ * #478 Whether a manual order (下單面板, 閃電下單, 平倉／反手, Agent…) only
+ * closes what is held now — the daily-loss limit lets those through. The
+ * same classification as a flash-ladder trigger / 條件單 exit (#404, #463,
+ * `triggerIntent`), with what is closable taken from confirmed snapshots
+ * and less what working orders of the same side already take:
+ * - futures: 自動 or 平倉, opposite the net position, within it;
+ * - a 現股 sell within the plain 現股 shares held;
+ * - a 現股 buy within today's 當沖先賣 still to cover (`accountCoverRoom`).
+ * More than that is an entry as a whole (never reduced to fit); unknown
+ * positions or orders are an entry.
+ */
+export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTradingState(), nowMs = Date.now()): ManualExitCheck {
+    const a = o.account;
+    const futures = a?.account_type === 'F';
+    const odd = !futures && isOddLot(o.orderLot);
+    const unit: ManualExitCheck['unit'] = futures ? '口' : odd ? '股' : '張';
+    const entry = (reason: ManualExitReason, more: Partial<ManualExitCheck> = {}): ManualExitCheck => ({ role: 'entry', reason, unit, ...more });
+    if (!a || (a.account_type !== 'S' && a.account_type !== 'F') || !o.orderCode || !(o.quantity > 0)) return entry('none');
+    const code = o.orderCode;
+    const issue = (state.positionIssues ?? []).some(i => i.code === code && (!i.account || sameAccount(i.account, a)));
+    const rows = state.positions.filter(p => p.account && sameAccount(p.account, a) && p.code === code);
+    const positionsKnown = queryKnown(state.queries?.positions) && !issue && !rows.some(p => p.reconcileReason);
+    const ordersKnown = queryKnown(state.queries?.orders);
+    if (futures) {
+        const oc = o.octype ?? 'Auto';
+        if (oc !== 'Auto' && oc !== 'Cover') return entry('octype');
+        if (!positionsKnown || !ordersKnown) return entry('unknown');
+        const net = rows.reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
+        if (positionEffect(net, o.action, 1) === 'open') return entry('none', { room: 0 });
+        const working = workingSide(state, a, code, o.action, () => 1);
+        const room = Math.max(0, Math.abs(net) - working);
+        const effect = positionEffect(o.action === 'Buy' ? -room : room, o.action, o.quantity);
+        if (effect === 'reduce' && triggerIntent({ market: 'F', octype: oc, effect, exitSafe: true }).role === 'exit') {
+            return { role: 'exit', room, unit };
+        }
+        return entry('over', { room, working: Math.min(working, Math.abs(net)) });
+    }
+    const credit = { orderCond: o.orderCond, daytradeShort: o.daytradeShort };
+    if ((o.orderCond && o.orderCond !== 'Cash') || o.daytradeShort) return entry('credit');
+    const per = odd ? 1 : SHARES_PER_LOT;
+    if (o.action === 'Sell') {
+        if (!positionsKnown || !ordersKnown) return entry('unknown');
+        if (rows.length === 0) return entry('none', { room: 0 });
+        // the flash ladder's rule: one direction, whole positive quantities, all 現股
+        const plain = rows.every(p => Number.isInteger(p.quantity) && p.quantity > 0)
+            && new Set(rows.map(p => p.direction)).size === 1 && rows.every(p => 'cond' in p && p.cond === 'Cash');
+        if (!plain) return entry('mixed');
+        const held = rows.reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
+        if (held <= 0) return entry('none', { room: 0 });
+        // shares: 整股 and 零股 sells draw on the same holding
+        const working = workingSide(state, a, code, 'Sell', t => (isOddLot(t.order.order_lot) ? 1 : SHARES_PER_LOT));
+        const roomShares = Math.max(0, held - working);
+        const room = Math.floor(roomShares / per);
+        const role = triggerIntent({ market: 'S', effect: positionEffect(roomShares / per, 'Sell', o.quantity), exitSafe: true,
+            action: 'Sell', qty: o.quantity, credit, coverRoom: 0 }).role;
+        if (role === 'exit') return { role, room, unit };
+        return entry('over', { room, working: Math.ceil(Math.min(working, held) / per) });
+    }
+    if (!ordersKnown) return entry('unknown');
+    // today's 當沖先賣 still to cover: working cash buys already taken off
+    const room = accountCoverRoom(state.trades, a, code, odd, nowMs);
+    const role = triggerIntent({ market: 'S', effect: 'open', exitSafe: false, action: 'Buy', qty: o.quantity, credit, coverRoom: room }).role;
+    if (role === 'exit') return { role, room, unit };
+    return entry(room > 0 ? 'over' : 'none', { room });
 }

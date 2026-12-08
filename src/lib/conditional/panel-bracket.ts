@@ -72,6 +72,7 @@ function entryOrderOptions(r: PanelBracketRequest, futures: boolean, guard: () =
     const o = r.order ?? {};
     return {
         source: 'manual' as const, // 下單確認設定照常適用
+        riskRole: 'entry' as const, // #478 a bracket entry is an entry even when it reduces
         account: r.account,
         beforeSend: () => { o.beforeSend?.(); guard(); },
         ...(o.isAccountCurrent ? { isAccountCurrent: o.isAccountCurrent } : {}),

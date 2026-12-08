@@ -1927,6 +1927,8 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
             // protective exit — never blocked by kill switch; an entry is a
             // new position: kill switch and loss limits apply
             bypassRisk: t.role !== 'entry' && !opens,
+            // #478 the engine already decided: an entry stays an entry for the risk checks
+            riskRole: 'entry',
             source: 'auto', // 使用者可能不在場，不彈確認
             account: ctx.account,
             ocType: t.octype,
@@ -1985,6 +1987,9 @@ async function sendPending(id: string, allowUnpast: boolean) {
     try {
         const trade = await placeQuickOrder(ctx.contract, first.action, op.price, planned.quantity, {
             bypassRisk: !userOrder,
+            // #478 an entry trigger stays an entry; a pending exit passes the
+            // daily-loss limit only while it closes what is held
+            ...(first.role === 'entry' ? { riskRole: 'entry' as const } : {}),
             source: userOrder ? 'manual' : 'auto',
             account: ctx.account,
             ocType: first.octype,
