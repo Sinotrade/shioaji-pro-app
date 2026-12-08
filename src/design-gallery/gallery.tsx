@@ -1,0 +1,435 @@
+// src/design-gallery/gallery.tsx — 元件總覽與「既有下單面板 vs 新元件重組」對照（只在開發頁用，不改既有畫面）
+
+import { Bell, Check, Copy, Download, Lock, Minus, Plus, RefreshCw, Search, Settings, Star, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import * as c from '../components/controls.css';
+import * as ot from '../components/order-ticket.css';
+import * as panel from '../components/panel.css';
+import { Collapsible, Dialog, HoverPopover, RadioGroup, Segmented, Select, Switch, Tabs } from '../ui';
+import * as ui from '../ui/ui.css';
+import { vars } from '../theme.css';
+import * as g from './gallery.css';
+
+const FONT_STEPS = [
+    [1, 11, '角標、徽章、圖例'],
+    [2, 12, '表格、清單、說明'],
+    [3, 13, '預設：控制項、內文'],
+    [4, 14, '面板內的強調數字'],
+    [5, 16, '對話框標題'],
+    [6, 18, '區塊大標'],
+    [7, 20, '卡片主要數字'],
+    [8, 24, '主報價大字'],
+] as const;
+
+const COLORS = [
+    'background', 'panel', 'panelRaised', 'inset', 'muted', 'controlFill', 'border', 'input',
+    'foreground', 'mutedForeground', 'accent', 'ring', 'primary', 'up', 'down', 'success', 'danger', 'amber',
+] as const;
+
+const QUOTES = [
+    { code: '2330', name: '台積電', price: '1,085', chg: '+15', pct: '+1.40%', vol: '28,341', dir: 'up' },
+    { code: '2317', name: '鴻海', price: '212.5', chg: '−3.5', pct: '−1.62%', vol: '41,902', dir: 'down' },
+    { code: '2454', name: '聯發科', price: '1,420', chg: '0', pct: '0.00%', vol: '5,118', dir: 'flat' },
+    { code: 'TXFL6', name: '台指期 12', price: '23,184', chg: '+126', pct: '+0.55%', vol: '96,417', dir: 'up' },
+] as const;
+
+function Card({ title, note, className, children }: { title: string; note?: string; className?: string; children: React.ReactNode }) {
+    return (
+        <section className={`${g.card} ${className ?? ''}`}>
+            <div>
+                <h2 className={g.cardTitle}>{title}</h2>
+                {note && <p className={g.cardNote}>{note}</p>}
+            </div>
+            {children}
+        </section>
+    );
+}
+
+function Overview({ mode }: { mode: string }) {
+    const [seg, setSeg] = useState('LMT');
+    const [tab, setTab] = useState<'quote' | 'depth' | 'ticks'>('quote');
+    const [sw1, setSw1] = useState(true);
+    const [sw2, setSw2] = useState(false);
+    const [radio, setRadio] = useState('cash');
+    const [sel, setSel] = useState<string | null>('tw');
+    const [open, setOpen] = useState(false);
+    return (
+        <div className={g.page}>
+            <header className={g.header}>
+                <h1 className={g.h1}>Shioaji Pro 元件</h1>
+                <span className={g.sub}>shadcn/ui new-york 的外觀 · 交易終端密度 · {mode === 'dark' ? '深色' : '淺色'} · 台式紅漲綠跌 · 字級 115%</span>
+            </header>
+            <div className={g.grid}>
+                <Card title='字級（8 級）' note='預設字級 115% 時的 px；跟著字級設定縮放'>
+                    <div className={g.col}>
+                        {FONT_STEPS.map(([step, px, use]) => (
+                            <div key={step} className={g.typeRow}>
+                                <span className={g.typeMeta}>fontSize[{step}] · {px}px</span>
+                                <span style={{ fontSize: vars.fontSize[step] }}>{use} <span className={g.mono}>1,085.00</span></span>
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+
+                <Card title='色彩' note='依用途命名；漲跌色跟著台式／國際配色翻轉' className={g.wide}>
+                    <div className={g.swatches}>
+                        {COLORS.map((name) => (
+                            <div key={name} className={g.swatch}>
+                                <div className={g.chip} style={{ background: vars.color[name] }} />
+                                <span className={g.swatchName}>{name}</span>
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+
+                <Card title='按鈕 Button' note='tone × size；高度 24／28／32px' className={g.wide}>
+                    <div className={g.row}>
+                        <span className={g.rowLabel}>md</span>
+                        <button type='button' className={c.button({ tone: 'primary' })}>儲存設定</button>
+                        <button type='button' className={c.button()}>取消</button>
+                        <button type='button' className={c.button({ tone: 'outline' })}>匯出</button>
+                        <button type='button' className={c.button({ tone: 'ghost' })}>重設</button>
+                        <button type='button' className={c.button({ tone: 'danger' })}>全部刪單</button>
+                    </div>
+                    <div className={g.row}>
+                        <span className={g.rowLabel}>sm</span>
+                        <button type='button' className={c.button({ tone: 'primary', size: 'sm' })}><Download size={12} aria-hidden />下載</button>
+                        <button type='button' className={c.button({ size: 'sm' })}><RefreshCw size={12} aria-hidden />重新整理</button>
+                        <button type='button' className={c.button({ tone: 'outline', size: 'sm' })}><Copy size={12} aria-hidden />複製</button>
+                        <button type='button' className={c.button({ tone: 'ghost', size: 'sm' })}>更多</button>
+                        <button type='button' className={c.button({ tone: 'danger', size: 'sm' })}><Trash2 size={12} aria-hidden />刪除</button>
+                    </div>
+                    <div className={g.row}>
+                        <span className={g.rowLabel}>lg 買賣</span>
+                        <button type='button' className={c.button({ tone: 'up', size: 'lg' })}>買進 Buy</button>
+                        <button type='button' className={c.button({ tone: 'down', size: 'lg' })}>賣出 Sell</button>
+                        <button type='button' className={c.button({ tone: 'outline', size: 'lg' })}>賣出 Sell</button>
+                    </div>
+                    <div className={g.row}>
+                        <span className={g.rowLabel}>狀態</span>
+                        <button type='button' className={c.button({ tone: 'primary' })} disabled>停用</button>
+                        <button type='button' className={c.button({ tone: 'primary' })} aria-busy='true' aria-disabled='true'>處理中…</button>
+                        <button type='button' className={c.button({ tone: 'outline' })} data-done=''>
+                            <Check size={14} aria-hidden className={c.drawnCheck} />已儲存
+                        </button>
+                    </div>
+                </Card>
+
+                <Card title='圖示按鈕 IconButton' note='一定要有 aria-label；開啟狀態用 aria-pressed'>
+                    <div className={g.row}>
+                        <button type='button' className={c.iconButton()} aria-label='搜尋'><Search size={14} /></button>
+                        <button type='button' className={c.iconButton()} aria-label='通知'><Bell size={14} /></button>
+                        <button type='button' className={c.iconButton()} aria-label='設定'><Settings size={14} /></button>
+                        <button type='button' className={c.iconButton()} aria-label='加入自選' aria-pressed='true'><Star size={14} /></button>
+                        <button type='button' className={c.iconButton({ size: 'md', outline: true })} aria-label='減一檔'><Minus size={14} /></button>
+                        <button type='button' className={c.iconButton({ size: 'md', outline: true })} aria-label='加一檔'><Plus size={14} /></button>
+                        <button type='button' className={c.iconButton()} aria-label='鎖定' disabled><Lock size={14} /></button>
+                    </div>
+                </Card>
+
+                <Card title='輸入框 Input' note='數字加 numeric：等寬、靠右；錯誤寫 aria-invalid'>
+                    <div className={g.field}>
+                        <label className={c.fieldLabel} htmlFor='g-name'>清單名稱</label>
+                        <input id='g-name' className={c.input()} placeholder='例：半導體' />
+                    </div>
+                    <div className={g.row}>
+                        <input aria-label='價格' className={c.input({ numeric: true, size: 'lg' })} defaultValue='1,085.00' inputMode='decimal' />
+                        <input aria-label='數量' className={c.input({ numeric: true })} defaultValue='12' inputMode='numeric' />
+                    </div>
+                    <div className={g.field}>
+                        <input aria-label='觸價' className={c.input({ numeric: true })} defaultValue='0' aria-invalid='true' aria-describedby='g-err' />
+                        <span id='g-err' className={c.fieldError} data-on='' aria-live='polite'>價格要大於 0</span>
+                    </div>
+                    <div className={g.row}>
+                        <input aria-label='小輸入框' className={c.input({ size: 'sm' })} placeholder='sm 24px' />
+                        <input aria-label='停用' className={c.input()} placeholder='停用' disabled />
+                    </div>
+                </Card>
+
+                <Card title='下拉選單 Select' note='只有文字用原生 select；選項有色塊用 src/ui 的 Select'>
+                    <select aria-label='市場' className={c.select} defaultValue='TSE'>
+                        <option value='TSE'>上市 TSE</option>
+                        <option value='OTC'>上櫃 OTC</option>
+                        <option value='FUT'>期貨 TAIFEX</option>
+                    </select>
+                    <Select
+                        label='漲跌配色' value={sel} onChange={setSel} placeholder='選擇配色'
+                        groups={[{ label: '配色', items: [
+                            { value: 'tw', content: <span>台式：<span className={g.up}>紅漲</span><span className={g.down}>綠跌</span></span> },
+                            { value: 'intl', content: <span>國際：綠漲紅跌</span> },
+                        ] }]}
+                    />
+                    <div className={`${ui.selectPopup} ${g.staticLayer}`} role='presentation'>
+                        <div className={ui.selectGroupLabel}>配色（展開時的樣子）</div>
+                        <div className={ui.selectItem} data-selected=''>
+                            <span className={ui.selectItemText}>台式：紅漲綠跌</span>
+                            <span className={ui.selectCheck}><Check size={14} aria-hidden /></span>
+                        </div>
+                        <div className={ui.selectItem} data-highlighted=''>
+                            <span className={ui.selectItemText}>國際：綠漲紅跌</span>
+                        </div>
+                    </div>
+                </Card>
+
+                <Card title='分段切換 Segmented／分頁 Tabs'>
+                    <Segmented label='價別' value={seg} onChange={setSeg}
+                        options={[{ value: 'LMT', label: 'LMT' }, { value: 'MKT', label: 'MKT' }, { value: 'MKP', label: 'MKP' }]} />
+                    <Tabs label='報價分頁' orientation='horizontal' value={tab} onChange={setTab}
+                        items={[{ value: 'quote', label: '報價' }, { value: 'depth', label: '五檔' }, { value: 'ticks', label: '明細' }]}
+                        className={g.tabsRoot} listClassName={c.tabList} panelClassName={g.tabPanel}
+                        tabClassName={(on) => c.tab({ on })} indicatorClassName={c.tabIndicator}>
+                        {tab === 'quote' ? '報價內容' : tab === 'depth' ? '五檔內容' : '成交明細內容'}
+                    </Tabs>
+                </Card>
+
+                <Card title='開關、核取、單選'>
+                    <label className={g.row}><Switch label='括號單' checked={sw1} onChange={setSw1} />括號單（開）</label>
+                    <label className={g.row}><Switch label='閃電下單確認' checked={sw2} onChange={setSw2} />閃電下單確認（關）</label>
+                    <label className={g.row}><Switch label='停用' checked disabled onChange={() => undefined} />停用</label>
+                    <label className={g.row}><input type='checkbox' className={c.checkbox} defaultChecked />顯示零股</label>
+                    <label className={g.row}><input type='checkbox' className={c.checkbox} />只看自選</label>
+                    <RadioGroup label='倉別' value={radio} onChange={setRadio} itemClassName={c.radioItem} dotClassName={() => c.radio}
+                        items={[{ value: 'cash', content: '現股' }, { value: 'margin', content: '融資' }, { value: 'short', content: '融券', disabled: true }]} />
+                </Card>
+
+                <Card title='標籤 Badge'>
+                    <div className={g.row}>
+                        <span className={c.tag()}>委託中</span>
+                        <span className={c.tag({ tone: 'outline' })}>ROD</span>
+                        <span className={c.tag({ tone: 'accent' })}>自選</span>
+                        <span className={c.tag({ tone: 'success' })}>全部成交</span>
+                        <span className={c.tag({ tone: 'danger' })}>正式</span>
+                        <span className={c.tag({ tone: 'warning' })}>模擬</span>
+                        <span className={c.tag({ tone: 'up' })}>漲停</span>
+                        <span className={c.tag({ tone: 'down' })}>跌停</span>
+                    </div>
+                </Card>
+
+                <Card title='對話框 Dialog' note='靜態預覽；按鈕開真的對話框'>
+                    <div className={`${ui.dialog} ${g.staticLayer}`}>
+                        <div className={ui.dialogHeader}>
+                            <h3 className={ui.dialogTitle}>清除通知</h3>
+                            <button type='button' className={c.iconButton()} aria-label='關閉'><span aria-hidden>✕</span></button>
+                        </div>
+                        <div className={ui.dialogBody}>清除這個帳戶的 24 則通知，清除後無法復原。</div>
+                        <div className={ui.dialogActions}>
+                            <button type='button' className={c.button({ tone: 'outline' })}>取消</button>
+                            <button type='button' className={c.button({ tone: 'danger' })}>清除</button>
+                        </div>
+                    </div>
+                    <div className={g.row}>
+                        <button type='button' className={c.button({ tone: 'outline', size: 'sm' })} onClick={() => setOpen(true)}>開啟對話框</button>
+                    </div>
+                    <Dialog open={open} onClose={() => setOpen(false)} title='清除通知' actions={<>
+                        <button type='button' className={c.button({ tone: 'outline' })} onClick={() => setOpen(false)}>取消</button>
+                        <button type='button' className={c.button({ tone: 'danger' })} onClick={() => setOpen(false)}>清除</button>
+                    </>}>
+                        清除這個帳戶的 24 則通知，清除後無法復原。
+                    </Dialog>
+                </Card>
+
+                <Card title='浮出內容 Popover／展開收合'>
+                    <div className={`${ui.popup} ${g.staticLayer}`}>
+                        <strong>括號單</strong>
+                        <div className={g.muted}>成交後自動掛出停損與停利兩張單，一張成交另一張自動刪除。</div>
+                    </div>
+                    <span>說明：<HoverPopover label='看圖解'>括號單的圖解</HoverPopover></span>
+                    <Collapsible label='進階設定' triggerClassName={g.collapsibleTrigger} panelClassName={g.collapsiblePanel}>
+                        分倉、預設數量與快捷鍵
+                    </Collapsible>
+                </Card>
+
+                <Card title='表格 Table' note='列高 24px、字級 12px；數字欄等寬靠右' className={g.wide}>
+                    <table className={c.table}>
+                        <thead>
+                            <tr>
+                                <th className={c.th}>代碼</th>
+                                <th className={c.th}>名稱</th>
+                                <th className={`${c.th} ${c.numCell}`}>成交</th>
+                                <th className={`${c.th} ${c.numCell}`}>漲跌</th>
+                                <th className={`${c.th} ${c.numCell}`}>幅度</th>
+                                <th className={`${c.th} ${c.numCell}`}>總量</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {QUOTES.map((q, i) => {
+                                const dir = q.dir === 'up' ? g.up : q.dir === 'down' ? g.down : g.muted;
+                                return (
+                                    <tr key={q.code} className={c.tr} aria-selected={i === 0 ? 'true' : undefined}>
+                                        <td className={`${c.td} ${g.mono}`}>{q.code}</td>
+                                        <td className={c.td}>{q.name}</td>
+                                        <td className={`${c.td} ${c.numCell} ${dir}`}>{q.price}</td>
+                                        <td className={`${c.td} ${c.numCell} ${dir}`}>{q.chg}</td>
+                                        <td className={`${c.td} ${c.numCell} ${dir}`}>{q.pct}</td>
+                                        <td className={`${c.td} ${c.numCell}`}>{q.vol}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </Card>
+            </div>
+        </div>
+    );
+}
+
+// ---- 下單面板對照：左邊是既有面板的樣式（order-ticket.css.ts，同樣的結構與 class），右邊用新元件重組 ----
+
+const PRICE_TYPES = ['LMT', 'MKT', 'MKP'] as const;
+const ORDER_TYPES = ['ROD', 'IOC', 'FOK'] as const;
+
+function PanelShell({ children }: { children: React.ReactNode }) {
+    return (
+        <div className={`${panel.panel} ${g.panelFrame}`}>
+            <div className={panel.panelTitle}><span className={panel.panelTitleDeco} />下單 · 2330 台積電</div>
+            {children}
+        </div>
+    );
+}
+
+function OldTicket() {
+    const [side, setSide] = useState<'Buy' | 'Sell'>('Buy');
+    const [pt, setPt] = useState<string>('LMT');
+    const [ot2, setOt] = useState<string>('ROD');
+    const [lot, setLot] = useState('整股');
+    const [bracket, setBracket] = useState(false);
+    return (
+        <PanelShell>
+            <div className={ot.body}>
+                <div className={ot.chipRow}>
+                    <button type='button' className={ot.acctChip.dangerMulti}>9A95-1234567（王小明）</button>
+                    <span className={ot.prodTag}>正式</span>
+                </div>
+                <div className={ot.sideTabs}>
+                    <button type='button' className={ot.buyTab[side === 'Buy' ? 'on' : 'off']} onClick={() => setSide('Buy')}>買進 Buy</button>
+                    <button type='button' className={ot.sellTab[side === 'Sell' ? 'on' : 'off']} onClick={() => setSide('Sell')}>賣出 Sell</button>
+                </div>
+                <div className={ot.fieldRow}>
+                    <span className={ot.fieldLabel}>價格</span>
+                    <button type='button' className={ot.stepBtn}>−</button>
+                    <input aria-label='價格' className={ot.numInput} defaultValue='1085' inputMode='decimal' />
+                    <button type='button' className={ot.stepBtn}>+</button>
+                </div>
+                <div className={ot.fieldRow}>
+                    <span className={ot.fieldLabel}>數量（張）</span>
+                    <button type='button' className={ot.stepBtn}>−</button>
+                    <input aria-label='數量' className={ot.numInput} defaultValue='1' inputMode='numeric' />
+                    <button type='button' className={ot.stepBtn}>+</button>
+                </div>
+                <div className={ot.fieldRow}>
+                    <span className={ot.fieldLabel}>價別</span>
+                    <div className={ot.segGroup}>
+                        {PRICE_TYPES.map((p) => <button type='button' key={p} className={ot.seg[pt === p ? 'on' : 'off']} onClick={() => setPt(p)}>{p}</button>)}
+                    </div>
+                </div>
+                <div className={ot.fieldRow}>
+                    <span className={ot.fieldLabel}>效期</span>
+                    <div className={ot.segGroup}>
+                        {ORDER_TYPES.map((o) => <button type='button' key={o} className={ot.seg[ot2 === o ? 'on' : 'off']} onClick={() => setOt(o)}>{o}</button>)}
+                    </div>
+                </div>
+                <div className={ot.fieldRow}>
+                    <span className={ot.fieldLabel}>單位</span>
+                    <div className={ot.segGroup}>
+                        {['整股', '零股'].map((u) => <button type='button' key={u} className={ot.seg[lot === u ? 'on' : 'off']} onClick={() => setLot(u)}>{u}</button>)}
+                    </div>
+                </div>
+                <div className={ot.fieldRow}>
+                    <span className={ot.fieldLabel}>括號單</span>
+                    <div className={ot.segGroup}>
+                        <button type='button' className={ot.seg[bracket ? 'on' : 'off']} onClick={() => setBracket(!bracket)}>{bracket ? '開' : '關'}</button>
+                    </div>
+                </div>
+                <span className={ot.costRow}>預估 1,085,000 · 手續費 1,546</span>
+                <button type='button' className={ot.execBtn[side === 'Buy' ? 'buy' : 'sell']}>
+                    {side === 'Buy' ? '買進' : '賣出'} 1 張 @ 1085
+                </button>
+            </div>
+        </PanelShell>
+    );
+}
+
+function NewTicket() {
+    const [side, setSide] = useState<'Buy' | 'Sell'>('Buy');
+    const [pt, setPt] = useState<string>('LMT');
+    const [ot2, setOt] = useState<string>('ROD');
+    const [lot, setLot] = useState('board');
+    const [bracket, setBracket] = useState(false);
+    const [acct, setAcct] = useState<string | null>('a1');
+    return (
+        <PanelShell>
+            <div className={g.ticket}>
+                <div className={g.acctRow}>
+                    <Select label='下單帳戶' value={acct} onChange={setAcct} placeholder='選擇帳戶'
+                        groups={[{ label: '證券帳戶', items: [
+                            { value: 'a1', content: <span className={g.mono}>9A95-1234567 王小明</span> },
+                            { value: 'a2', content: <span className={g.mono}>9A95-7654321 王小明</span> },
+                        ] }]} />
+                    <span className={c.tag({ tone: 'danger' })}>正式</span>
+                </div>
+                <div className={g.sides}>
+                    <button type='button' aria-pressed={side === 'Buy'} className={c.button({ tone: side === 'Buy' ? 'up' : 'outline', size: 'lg' })} onClick={() => setSide('Buy')}>買進 Buy</button>
+                    <button type='button' aria-pressed={side === 'Sell'} className={c.button({ tone: side === 'Sell' ? 'down' : 'outline', size: 'lg' })} onClick={() => setSide('Sell')}>賣出 Sell</button>
+                </div>
+                <div className={g.ticketRow}>
+                    <span className={c.fieldLabel}>價格</span>
+                    <div className={g.stepper}>
+                        <button type='button' className={c.iconButton({ size: 'lg', outline: true })} aria-label='價格減一檔'><Minus size={14} /></button>
+                        <input aria-label='價格' className={c.input({ numeric: true, size: 'lg' })} defaultValue='1085' inputMode='decimal' />
+                        <button type='button' className={c.iconButton({ size: 'lg', outline: true })} aria-label='價格加一檔'><Plus size={14} /></button>
+                    </div>
+                </div>
+                <div className={g.ticketRow}>
+                    <span className={c.fieldLabel}>數量 張</span>
+                    <div className={g.stepper}>
+                        <button type='button' className={c.iconButton({ size: 'lg', outline: true })} aria-label='數量減一'><Minus size={14} /></button>
+                        <input aria-label='數量（張）' className={c.input({ numeric: true, size: 'lg' })} defaultValue='1' inputMode='numeric' />
+                        <button type='button' className={c.iconButton({ size: 'lg', outline: true })} aria-label='數量加一'><Plus size={14} /></button>
+                    </div>
+                </div>
+                <div className={g.ticketRow}>
+                    <span className={c.fieldLabel}>價別</span>
+                    <Segmented label='價別' value={pt} onChange={setPt} options={PRICE_TYPES.map((p) => ({ value: p, label: p }))} />
+                </div>
+                <div className={g.ticketRow}>
+                    <span className={c.fieldLabel}>效期</span>
+                    <Segmented label='效期' value={ot2} onChange={setOt} options={ORDER_TYPES.map((o) => ({ value: o, label: o }))} />
+                </div>
+                <div className={g.ticketRow}>
+                    <span className={c.fieldLabel}>單位</span>
+                    <Segmented label='單位' value={lot} onChange={setLot} options={[{ value: 'board', label: '整股' }, { value: 'odd', label: '零股' }]} />
+                </div>
+                <div className={g.ticketRow}>
+                    <span className={c.fieldLabel}>括號單</span>
+                    <div className={g.switchRow}>
+                        <Switch label='括號單' checked={bracket} onChange={setBracket} />
+                        <span className={g.muted}>{bracket ? '成交後掛停損停利' : '關閉'}</span>
+                    </div>
+                </div>
+                <div className={g.cost}><span>預估 1,085,000</span><span>手續費 1,546</span></div>
+                <button type='button' className={`${c.button({ tone: side === 'Buy' ? 'up' : 'down', size: 'lg' })} ${g.execFull}`}>
+                    {side === 'Buy' ? '買進' : '賣出'} 1 張 @ 1,085
+                </button>
+            </div>
+        </PanelShell>
+    );
+}
+
+function OrderCompare({ mode }: { mode: string }) {
+    return (
+        <div className={g.page}>
+            <header className={g.header}>
+                <h1 className={g.h1}>下單面板對照</h1>
+                <span className={g.sub}>{mode === 'dark' ? '深色' : '淺色'} · 同樣的欄位與資料；左邊是既有樣式，右邊用新元件重組（只在展示頁，不改既有畫面）</span>
+            </header>
+            <div className={g.compare}>
+                <div className={g.compareCol}><h2 className={g.compareHead}>既有（order-ticket.css.ts）</h2><OldTicket /></div>
+                <div className={g.compareCol}><h2 className={g.compareHead}>新元件（controls.css.ts＋src/ui）</h2><NewTicket /></div>
+            </div>
+        </div>
+    );
+}
+
+export function Gallery({ view, mode }: { view: 'all' | 'order'; mode: string }) {
+    return view === 'order' ? <OrderCompare mode={mode} /> : <Overview mode={mode} />;
+}
