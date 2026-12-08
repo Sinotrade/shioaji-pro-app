@@ -20,6 +20,7 @@ vi.mock('./stream', () => ({ getStreamStatus: () => 'live' }));
 vi.mock('./shioaji', () => ({ placeStockOrder: m.stock, placeFuturesOrder: m.future, fetchTrades: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => false, getTradingState: () => m.state }));
 const { placeQuickOrder, placeStockExitByShares } = await import('./trade');
+const { resetManualExitHolds } = await import('./conditional/exit-intent');
 const { reportDailyPnl, setRiskSettings } = await import('./risk');
 const { plainText } = await import('./privacy');
 const { beginServerInfoRequest, forgetServerInfo, observeServerInfo } = await import('./server-info-store');
@@ -51,8 +52,11 @@ beforeEach(() => {
     m.accounts = [S, F];
     m.onConfirm = null;
     m.confirm.mockResolvedValue(true);
-    m.stock.mockResolvedValue({ order: { id: 's' }, status: { status: 'Submitted' } });
-    m.future.mockResolvedValue({ order: { id: 'f' }, status: { status: 'Submitted' } });
+    resetManualExitHolds();
+    // the transport runs beforeDispatch right before the request leaves
+    let n = 0;
+    m.stock.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => { o?.beforeDispatch?.(); return { order: { id: `s${++n}` }, status: { status: 'Submitted' } }; });
+    m.future.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => { o?.beforeDispatch?.(); return { order: { id: `f${++n}` }, status: { status: 'Submitted' } }; });
     m.state = state();
     setRiskSettings({ enabled: true, maxDailyLoss: 1 });
     reportDailyPnl(-500);
@@ -62,6 +66,7 @@ afterEach(() => { reportDailyPnl(0); setRiskSettings({ enabled: false, maxDailyL
 it('持倉 平倉 (Cover) and a 閃電 opposite click within the futures position go out', async () => {
     m.state = state({ positions: [{ account: F, code: 'TXFL6', direction: 'Buy', quantity: 2 }] });
     await placeQuickOrder(FUT, 'Sell', null, 2, { account: F, ocType: 'Cover' });
+    resetManualExitHolds(); // a separate scenario: the first close is not held here
     await placeQuickOrder(FUT, 'Sell', 17000, 1, { account: F, ocType: 'Auto' });
     expect(m.future).toHaveBeenCalledTimes(2);
 });
@@ -92,6 +97,7 @@ it('a buy covering today\'s 當沖先賣 goes out; a bigger buy is blocked as a 
     m.state = state({ trades: [dayShort(2)] });
     await placeQuickOrder(STK, 'Buy', 100, 2, { account: S });
     expect(m.stock).toHaveBeenCalledTimes(1);
+    resetManualExitHolds();
     const msg = await blocked(placeQuickOrder(STK, 'Buy', 100, 3, { account: S }));
     expect(msg).toContain('本筆 3 張 超過可平倉量 2 張');
 });
@@ -129,4 +135,56 @@ it('read again after the confirmation: a position gone meanwhile blocks the orde
     } finally {
         setRiskSettings({ confirmManualOrders: false });
     }
+});
+
+it('two closes at once cannot both use the same position (the first holds it until the position shows it)', async () => {
+    m.state = state({ positions: [{ account: F, code: 'TXFL6', direction: 'Buy', quantity: 1 }] });
+    let release!: () => void;
+    m.future.mockImplementationOnce(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => {
+        o?.beforeDispatch?.();
+        await new Promise<void>(r => { release = r; });
+        return { order: { id: 'first' }, status: { status: 'Filled' } };
+    });
+    const first = placeQuickOrder(FUT, 'Sell', null, 1, { account: F });
+    await vi.waitFor(() => expect(m.future).toHaveBeenCalledTimes(1));
+    expect(await blocked(placeQuickOrder(FUT, 'Sell', null, 1, { account: F }))).toContain('可平倉量已被在場上同方向的委託');
+    release();
+    await first;
+    // filled, listed, but the deal is not in the positions yet: still held
+    m.state = state({ positions: [{ account: F, code: 'TXFL6', direction: 'Buy', quantity: 1 }],
+        trades: [{ account: F, contract: { code: 'TXFL6' }, order: { id: 'first', action: 'Sell', quantity: 1 }, status: { status: 'Filled', deal_quantity: 1, cancel_quantity: 0 } }] });
+    expect(await blocked(placeQuickOrder(FUT, 'Sell', null, 1, { account: F }))).toContain('可平倉量已被在場上同方向的委託');
+    // the position shows the fill: released, and there is nothing left to close
+    m.state = state({ trades: (m.state as { trades: unknown[] }).trades });
+    expect(await blocked(placeQuickOrder(FUT, 'Sell', null, 1, { account: F }))).toContain('屬於新倉');
+    expect(m.future).toHaveBeenCalledTimes(1);
+});
+
+it('a close refused at dispatch releases its hold', async () => {
+    m.state = state({ positions: [{ account: F, code: 'TXFL6', direction: 'Buy', quantity: 1 }] });
+    m.future.mockImplementationOnce(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => {
+        o?.beforeDispatch?.();
+        throw Object.assign(new Error('refused'), { mutationNotStarted: true });
+    });
+    await expect(placeQuickOrder(FUT, 'Sell', null, 1, { account: F })).rejects.toThrow('refused');
+    await placeQuickOrder(FUT, 'Sell', null, 1, { account: F });
+    expect(m.future).toHaveBeenCalledTimes(2);
+});
+
+it('checked again right before dispatch: a position gone while the transport loads blocks it', async () => {
+    m.state = state({ positions: [{ account: F, code: 'TXFL6', direction: 'Buy', quantity: 1 }] });
+    m.future.mockImplementationOnce(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => {
+        m.state = state();
+        o?.beforeDispatch?.();
+        return { order: { id: 'x' }, status: { status: 'Submitted' } };
+    });
+    expect(await blocked(placeQuickOrder(FUT, 'Sell', null, 1, { account: F }))).toContain('屬於新倉');
+});
+
+it('股數平倉 beyond the shares held sends neither leg', async () => {
+    m.state = state({ positions: [{ account: S, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }] });
+    const msg = await blocked(placeStockExitByShares(STK, 'Sell', 1500, S));
+    expect(msg).toContain('本筆 1500 股 超過可平倉量 1000 股');
+    expect(msg).toContain('尚未送出任何分單');
+    expect(m.stock).not.toHaveBeenCalled();
 });

@@ -100,12 +100,62 @@ const queryKnown = (q: TradingState['queries'][keyof TradingState['queries']] | 
 const sameAccount = (x: Partial<AccountKey> | null | undefined, a: AccountKey) => !!x && x.broker_id === a.broker_id
     && x.account_id === a.account_id && (x.account_type === undefined || x.account_type === a.account_type);
 
-/** Remaining quantity of working orders of one side (an `each` per order). */
-function workingSide(state: TradingState, a: AccountKey, code: string, action: Action, each: (t: AccountedTrade) => number): number {
+/** Remaining quantity of working orders of one side (an `each` per order),
+ * except the orders a close hold still counts. */
+function workingSide(state: TradingState, a: AccountKey, code: string, action: Action, each: (t: AccountedTrade) => number,
+    skip: ReadonlySet<string> = new Set()): number {
     return state.trades.filter(t => (t.account ? sameAccount(t.account, a) : sameAccount(t.order.account, a))
-        && (t.contract.target_code || t.contract.code) === code && t.order.action === action)
+        && (t.contract.target_code || t.contract.code) === code && t.order.action === action && !skip.has(t.order.id))
         .reduce((s, t) => s + remainingWorkingOrderQuantity(t) * each(t), 0);
 }
+
+// ---- closes admitted but not yet in the position view ----
+//
+// A close admitted under the daily-loss limit keeps its quantity until the
+// position view shows it: two closes sent at once (neither in the order list
+// yet), or one filled whose deal has not reached the positions, must not both
+// count the same holding. Released when it was not sent, when the held
+// quantity of that product changes (the fill is in), or after a while.
+
+interface ExitHold { id: number; key: string; units: number; held: number; orderId: string | null; sent: boolean; until: number }
+let holds: ExitHold[] = [];
+let holdSeq = 0;
+const HOLD_PENDING_MS = 120_000;
+const HOLD_SENT_MS = 60_000;
+const holdKey = (a: AccountKey, code: string, action: Action) => `${a.account_type}|${a.broker_id}|${a.account_id}|${code}|${action}`;
+
+/** Signed held quantity (shares for 現股 rows, contracts for futures). */
+function signedHeld(state: TradingState, a: AccountKey, code: string): number {
+    return state.positions.filter(p => p.account && sameAccount(p.account, a) && p.code === code
+        && (a.account_type !== 'S' || ('cond' in p && p.cond === 'Cash')))
+        .reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
+}
+
+function liveHolds(state: TradingState, a: AccountKey, code: string, action: Action, nowMs: number): ExitHold[] {
+    const held = signedHeld(state, a, code);
+    const key = holdKey(a, code, action);
+    holds = holds.filter(h => h.until > nowMs && !(h.key === key && h.sent && h.held !== held));
+    return holds.filter(h => h.key === key);
+}
+
+/** #478 Hold a close's quantity from right before it is sent. Call the
+ * result with the order id once sent, `null` when it was not sent,
+ * `undefined` when the outcome is unknown (kept for a while). */
+export function holdManualExit(o: ManualOrderShape, state: TradingState = getTradingState(), nowMs = Date.now()): (orderId: string | null | undefined) => void {
+    const a = o.account;
+    if (!a || !o.orderCode || !(o.quantity > 0)) return () => undefined;
+    const units = a.account_type === 'S' && !isOddLot(o.orderLot) ? o.quantity * SHARES_PER_LOT : o.quantity;
+    const h: ExitHold = { id: ++holdSeq, key: holdKey(a, o.orderCode, o.action), units, held: signedHeld(state, a, o.orderCode),
+        orderId: null, sent: false, until: nowMs + HOLD_PENDING_MS };
+    holds = [...holds, h];
+    return (orderId) => {
+        if (orderId === null) { holds = holds.filter(x => x.id !== h.id); return; }
+        holds = holds.map(x => x.id !== h.id ? x : { ...x, orderId: orderId ?? null, sent: true, until: Date.now() + HOLD_SENT_MS });
+    };
+}
+
+/** Test hook: forget every hold. */
+export function resetManualExitHolds() { holds = []; }
 
 /**
  * #478 Whether a manual order (下單面板, 閃電下單, 平倉／反手, Agent…) only
@@ -137,7 +187,9 @@ export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTr
         if (!positionsKnown || !ordersKnown) return entry('unknown');
         const net = rows.reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
         if (positionEffect(net, o.action, 1) === 'open') return entry('none', { room: 0 });
-        const working = workingSide(state, a, code, o.action, () => 1);
+        const held = liveHolds(state, a, code, o.action, nowMs);
+        const working = workingSide(state, a, code, o.action, () => 1, new Set(held.flatMap(h => h.orderId ? [h.orderId] : [])))
+            + held.reduce((s, h) => s + h.units, 0);
         const room = Math.max(0, Math.abs(net) - working);
         const effect = positionEffect(o.action === 'Buy' ? -room : room, o.action, o.quantity);
         if (effect === 'reduce' && triggerIntent({ market: 'F', octype: oc, effect, exitSafe: true }).role === 'exit') {
@@ -158,7 +210,9 @@ export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTr
         const held = rows.reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
         if (held <= 0) return entry('none', { room: 0 });
         // shares: 整股 and 零股 sells draw on the same holding
-        const working = workingSide(state, a, code, 'Sell', t => (isOddLot(t.order.order_lot) ? 1 : SHARES_PER_LOT));
+        const held2 = liveHolds(state, a, code, 'Sell', nowMs);
+        const working = workingSide(state, a, code, 'Sell', t => (isOddLot(t.order.order_lot) ? 1 : SHARES_PER_LOT),
+            new Set(held2.flatMap(h => h.orderId ? [h.orderId] : []))) + held2.reduce((s, h) => s + h.units, 0);
         const roomShares = Math.max(0, held - working);
         const room = Math.floor(roomShares / per);
         const role = triggerIntent({ market: 'S', effect: positionEffect(roomShares / per, 'Sell', o.quantity), exitSafe: true,
@@ -166,9 +220,13 @@ export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTr
         if (role === 'exit') return { role, room, unit };
         return entry('over', { room, working: Math.ceil(Math.min(working, held) / per) });
     }
-    if (!ordersKnown) return entry('unknown');
-    // today's 當沖先賣 still to cover: working cash buys already taken off
-    const room = accountCoverRoom(state.trades, a, code, odd, nowMs);
+    if (!positionsKnown || !ordersKnown) return entry('unknown');
+    // today's 當沖先賣 still to cover: working and filled cash buys in the
+    // order list already taken off; closes sent but not listed yet too
+    const listed = new Set(state.trades.map(t => t.order.id));
+    const pending = liveHolds(state, a, code, 'Buy', nowMs).filter(h => !(h.orderId && listed.has(h.orderId)))
+        .reduce((s, h) => s + h.units, 0);
+    const room = Math.max(0, Math.floor((accountCoverRoom(state.trades, a, code, odd, nowMs) * per - pending) / per));
     const role = triggerIntent({ market: 'S', effect: 'open', exitSafe: false, action: 'Buy', qty: o.quantity, credit, coverRoom: room }).role;
     if (role === 'exit') return { role, room, unit };
     return entry(room > 0 ? 'over' : 'none', { room });

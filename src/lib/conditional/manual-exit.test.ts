@@ -100,6 +100,8 @@ describe('manualExitCheck — stocks', () => {
         expect(manualExitCheck(stkOrder('Buy', 3), s, now)).toMatchObject({ role: 'entry', reason: 'over', room: 2 });
         expect(manualExitCheck(stkOrder('Buy', 1), state(), now)).toMatchObject({ role: 'entry', reason: 'none' });
         expect(manualExitCheck(stkOrder('Buy', 1), state({ trades: [dayShort(2)], ordersAt: null }), now).reason).toBe('unknown');
+        // positions not confirmed either: kept blocked
+        expect(manualExitCheck(stkOrder('Buy', 1), state({ trades: [dayShort(2)], positionsAt: null }), now).reason).toBe('unknown');
     });
     it('融資／融券／當沖先賣 are entries; a sell with no position or mixed rows too', () => {
         const s = state({ positions: [stock(5000)] });

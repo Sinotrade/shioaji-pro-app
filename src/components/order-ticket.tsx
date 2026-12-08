@@ -41,7 +41,7 @@ import {
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
-import { manualExitCheck } from '../lib/conditional/exit-intent';
+import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
@@ -301,10 +301,27 @@ function TwOrderTicket({
 
     // #478 whether this ticket's order only closes what `account` holds: the
     // daily-loss limit lets a close through. A bracket entry stays an entry.
-    const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck({
+    const ticketShape = (account: Account | null | undefined, q: number) => ({
         account, orderCode: contract.target_code || contract.code, action, quantity: q,
         ...(isFutures ? { octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort && orderCond === 'Cash' }),
     });
+    const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck(ticketShape(account, q));
+    // #478 checked once more right before the request leaves; a close let
+    // through holds its quantity until the position view shows it
+    const dispatchRisk = (account: Account, q: number, withBracket: boolean) => {
+        let settle: ((orderId: string | null | undefined) => void) | null = null;
+        return {
+            check: () => {
+                let exit: ManualExitCheck | null = null;
+                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => (exit = ticketExit(account, q, withBracket)));
+                if (blocked) throw Object.assign(new Error(blocked), { tradingGateRejected: true });
+                if ((exit as ManualExitCheck | null)?.role === 'exit') settle = holdManualExit(ticketShape(account, q));
+            },
+            settle: (orderId: string | null | undefined) => settle?.(orderId),
+        };
+    };
+    const notStartedOf = (e: unknown) => (e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null)?.mutationNotStarted
+        || (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected ? null : undefined;
 
     const execute = async () => {
         if (!armed) {
@@ -421,11 +438,13 @@ function TwOrderTicket({
             // gate, at the request itself (#184): the background engine files
             // the entry under this time's trading session
             let entrySentAt = 0;
+            const risk = dispatchRisk(orderAccount, qty, bracketOn);
             const dispatch = { beforeDispatch: () => {
                 if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
                 if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
                 assertDayTradeStillAllowed();
                 if (!isSelectedAccountUnchanged(orderAccount)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                risk.check();
                 entrySentAt = Date.now();
             } };
             if (bracketOwner === 'background') {
@@ -437,8 +456,8 @@ function TwOrderTicket({
                 }
             }
             dispatch.beforeDispatch();
-            const trade = isFutures
-                ? await placeFuturesOrder(contract, {
+            const placing = isFutures
+                ? placeFuturesOrder(contract, {
                       action,
                       price: p,
                       quantity: qty,
@@ -446,7 +465,7 @@ function TwOrderTicket({
                       order_type: orderType,
                       octype,
                   }, orderAccount, dispatch)
-                : await placeStockOrder(contract, {
+                : placeStockOrder(contract, {
                       action,
                       price: p,
                       quantity: qty,
@@ -462,6 +481,8 @@ function TwOrderTicket({
                               ? true
                               : undefined,
                   }, orderAccount, dispatch);
+            const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
+                (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
                 kind: 'ok',
                 text: `▸ ${orderStatusWithNumber(trade)}`,
@@ -708,13 +729,15 @@ function TwOrderTicket({
                     fail.push(`${label}: ${blocked}`);
                     continue;
                 }
+                const risk = dispatchRisk(account, q, false);
                 try {
                     const dispatch = { beforeDispatch: () => {
                         beforeDispatch();
                         if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                        risk.check();
                     } };
-                    const trade = isFutures
-                        ? await placeFuturesOrder(
+                    const placing = isFutures
+                        ? placeFuturesOrder(
                               contract,
                               {
                                   action,
@@ -730,7 +753,7 @@ function TwOrderTicket({
                               account,
                               dispatch,
                           )
-                        : await placeStockOrder(
+                        : placeStockOrder(
                               contract,
                               {
                                   action,
@@ -753,6 +776,8 @@ function TwOrderTicket({
                               account,
                               dispatch,
                           );
+                    const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
+                        (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
                     ok.push(
                         `${label} ${q}${qtyUnit} #${trade.order.seqno || trade.order.id.slice(0, 8)}`,
                     );
