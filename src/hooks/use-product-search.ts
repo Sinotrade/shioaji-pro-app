@@ -17,6 +17,7 @@ const usCatalogReady = () => usCatalogStatus() === 'ready';
 const looksLikeUsCode = (raw: string) => /^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(raw.trim());
 
 const currentScope = () => JSON.stringify([getProductCatalogVersion(), getProductNamesVersion()]);
+const NO_ROWS: ProductSuggestion[] = [];
 
 export function useProductSearch(query: string, { limit, enabled = true, resetKey, progressive = false }: {
     limit: number;
@@ -28,6 +29,9 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
     progressive?: boolean;
 }) {
     const [suggestions, setSuggestions] = useState<ProductSuggestion[]>([]);
+    // The last published rows, drawn (never selectable) while the next query is pending,
+    // so the popup does not collapse and grow back on every keystroke.
+    const [lastRows, setLastRows] = useState(NO_ROWS);
     // Selection by product identity survives rows inserted ahead of it.
     const [activeIdentity, setActiveIdentity] = useState<string | null>(null);
     const [searching, setSearching] = useState(false);
@@ -66,6 +70,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         composing.current = false;
         version.current += 1;
         clearRows();
+        setLastRows(NO_ROWS);
         // Closing or unmounting also invalidates a submit still in flight.
         return () => { version.current += 1; };
     }, [enabled]);
@@ -74,6 +79,8 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         const text = query.trim();
         if (!enabled || !text || composing.current) {
             dropRows();
+            // Composing keeps the previous rows on screen; an empty or closed input closes for good.
+            if (!enabled || !text) setLastRows(NO_ROWS);
             setSearchError(false);
             setSearching(enabled && composing.current && !!text);
             return;
@@ -89,6 +96,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         const publish = (rows: ProductSuggestion[]) => {
             rowsScope.current = requestScope;
             setSuggestions(rows);
+            setLastRows(rows);
         };
         clearRows();
         setSearchError(false);
@@ -111,6 +119,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
                     // Ordinary source failures resolve with usable rows in the core.
                     // A rejection (for example a server switch) invalidates every row.
                     clearRows();
+                    setLastRows(NO_ROWS);
                     setSearchError(true);
                     setSearching(false);
                 });
@@ -126,11 +135,14 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
     const clear = () => {
         cancel();
         clearRows();
+        setLastRows(NO_ROWS);
         setSearchError(false);
     };
 
     return {
         suggestions,
+        /** The previous rows while the next search is pending: draw them in place, inert. */
+        staleSuggestions: searching && !suggestions.length ? lastRows : NO_ROWS,
         searching,
         searchError,
         activeIdentity,
@@ -142,12 +154,18 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         isComposing: () => composing.current,
         /** The shown rows predate a catalog or name update and must be fetched again. */
         isStale: () => rowsScope.current !== currentScope(),
-        cancel,
+        /** Stops the search; kept rows leave the screen with it and do not come back. */
+        cancel: () => {
+            cancel();
+            setLastRows(suggestions);
+        },
         /** Esc or a completed submit: drop the rows and any pending search. */
         clear,
-        /** The query is changing: old rows go now, the new search waits for the debounce. */
+        /** The query is changing: old rows stop being selectable now, the new search waits for the debounce. */
         change: (next: string) => {
-            clear();
+            cancel();
+            clearRows();
+            setSearchError(false);
             setSearching(!!next.trim());
         },
         retry: () => {
@@ -159,11 +177,14 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
             composing.current = true;
             cancel();
             clearRows();
+            // The value the search effect sets one commit later; without it the kept rows blink out.
+            setSearching(!!query.trim());
             setAttempt((count) => count + 1);
         },
         endComposition: () => {
             composing.current = false;
             cancel();
+            setSearching(!!query.trim());
             setAttempt((count) => count + 1);
         },
     };
