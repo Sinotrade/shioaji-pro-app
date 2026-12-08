@@ -22,21 +22,22 @@ const snap = (over: Partial<UsSnapshot> = {}): UsSnapshot => ({
 });
 
 describe('usMarketPhase', () => {
-    it('splits the New York day at 04:00, 09:30, 16:00 and 20:00; trading day D = [D-1 20:00, D 20:00)', () => {
+    it('splits the New York day at 04:00, 09:30, 16:00, 20:00 and 21:00; trading day D = [D-1 21:00, D 21:00)', () => {
         expect(at(19, 3, 59)).toEqual({ phase: 'overnight', date: '2026-11-19', lastPost: '2026-11-18' });
         expect(at(19, 4)).toEqual({ phase: 'pre', date: '2026-11-19', lastPost: '2026-11-18' });
         expect(at(19, 9, 29).phase).toBe('pre');
         expect(at(19, 9, 30).phase).toBe('regular');
         expect(at(19, 16)).toEqual({ phase: 'post', date: '2026-11-19', lastPost: '2026-11-19' });
         expect(at(19, 19, 59).phase).toBe('post');
-        // 週四 20:00：夜盤，交易日是週五
-        expect(at(19, 20)).toEqual({ phase: 'overnight', date: '2026-11-20', lastPost: '2026-11-19' });
-        // 週五 20:00 到週日 20:00：收盤，交易日是下週一，保留週五盤後
+        // 週四 20:00–21:00：維護暫停，還是週四；21:00 夜盤，交易日是週五
+        expect(at(19, 20)).toEqual({ phase: 'closed', date: '2026-11-19', lastPost: '2026-11-19' });
+        expect(at(19, 21)).toEqual({ phase: 'overnight', date: '2026-11-20', lastPost: '2026-11-19' });
+        // 週五 20:00 到週日 21:00：收盤，交易日是下週一，保留週五盤後
         expect(at(20, 20)).toEqual({ phase: 'closed', date: '2026-11-23', lastPost: '2026-11-20' });
         expect(at(21, 12)).toEqual({ phase: 'closed', date: '2026-11-23', lastPost: '2026-11-20' }); // 週六
-        expect(at(22, 19, 59).phase).toBe('closed');
-        // 週日 20:00：夜盤開始，交易日週一
-        expect(at(22, 20)).toEqual({ phase: 'overnight', date: '2026-11-23', lastPost: '2026-11-20' });
+        expect(at(22, 20, 30).phase).toBe('closed');
+        // 週日 21:00：夜盤開始，交易日週一
+        expect(at(22, 21)).toEqual({ phase: 'overnight', date: '2026-11-23', lastPost: '2026-11-20' });
         expect(at(23, 2)).toEqual({ phase: 'overnight', date: '2026-11-23', lastPost: '2026-11-20' });
     });
     it('schedules the next check at the next boundary, at most 30 minutes ahead', () => {
@@ -233,8 +234,8 @@ describe('overnight (Nasdaq 23x5, session 4) and trading-day rollover', () => {
         const fri = tick('2026-11-20', { session: 'AfterHours', regular: '353.10', extClose: '354.00', ts: et(20, 19) });
         expect(usSessionView({ tick: fri, snap: null, reference: '349', now: at(21, 12) }).ext).toMatchObject({ closed: true });
         expect(usSessionView({ tick: fri, snap: null, reference: '349', now: at(22, 20, 30) }).ext).toMatchObject({ session: 'AfterHours', closed: true });
-        const sun = tick('2026-11-22', { session: 'Overnight', tradeDate: '2026-11-23', regular: '353.10', extClose: '355', ts: et(22, 20, 31) }, { open: '' });
-        expect(usSessionView({ tick: sun, snap: null, reference: '353.1', now: at(22, 20, 31) }).ext).toMatchObject({ session: 'Overnight', closed: false, price: 355 });
+        const sun = tick('2026-11-22', { session: 'Overnight', tradeDate: '2026-11-23', regular: '353.10', extClose: '355', ts: et(22, 21, 1) }, { open: '' });
+        expect(usSessionView({ tick: sun, snap: null, reference: '353.1', now: at(22, 21, 1) }).ext).toMatchObject({ session: 'Overnight', closed: false, price: 355 });
     });
 
     it('the overnight value carries into pre-market until a pre-market trade arrives', () => {

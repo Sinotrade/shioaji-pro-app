@@ -88,7 +88,9 @@ describe('US extended-hours bars (live only)', () => {
     };
     beforeEach(() => resetUsQuotesForTest());
 
-    it('labels: regular keeps 09:31/16:00 clamps, extended covers 04:01–20:00', () => {
+    it('labels: regular keeps 09:31/16:00 clamps, extended covers 04:01–20:00 and overnight from 21:01', () => {
+        expect(usMinuteLabel(hm(21, 0), true)).toBe(hm(21, 1));
+        expect(usMinuteLabel(hm(23, 59, 30), true)).toBe(D + 86400);
         expect(usMinuteLabel(hm(9, 30))).toBe(hm(9, 31));
         expect(usMinuteLabel(hm(16, 2))).toBe(hm(16, 0)); // 一般盤：收盤寬限內歸 16:00
         expect(usMinuteLabel(hm(16, 0, 1.4), true)).toBe(hm(16, 0)); // 收盤競價
@@ -98,7 +100,11 @@ describe('US extended-hours bars (live only)', () => {
         expect(usMinuteLabel(hm(20, 1), true)).toBe(hm(20, 0));
         expect(isUsExtendedTrade('AfterHours', hm(16, 0, 1))).toBe(false); // 收盤競價屬一般盤
         expect(isUsExtendedTrade('AfterHours', hm(16, 30))).toBe(true);
-        expect(isUsExtendedTrade('PreMarket', hm(3, 59))).toBe(false);
+        // 盤別只看 session，不用時間推
+        expect(isUsExtendedTrade('PreMarket', hm(3, 59))).toBe(true);
+        expect(isUsExtendedTrade('Overnight', hm(22, 0))).toBe(true);
+        expect(isUsExtendedTrade('Regular', hm(10, 0))).toBe(false);
+        expect(isUsExtendedTrade('Unknown', hm(10, 0))).toBe(false);
     });
 
     it('keeps pre-market and after-hours trades as 1-minute bars, never regular trades or the closing cross', () => {

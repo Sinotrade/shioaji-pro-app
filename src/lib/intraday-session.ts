@@ -5,17 +5,20 @@
 // 08:45–13:45 yields labels 08:46 … 13:45.
 
 import type { Region, SecurityType } from './types/contract';
-import { isUsRegularTrade, nyWallClockSec } from './us/us-quotes';
+import { usChartSessionOf } from './us/us-chart-session';
+import { isUsRegularTrade, nyWallClockSec, usSessionFrame } from './us/us-quotes';
 import { nowWallClockUtc } from './utils/kbars';
 
 // 時段框架的種類：台股依商品類別；美股（region US）預設 'US' — 紐約牆鐘
-// 一般盤 09:30–16:00（時間編碼同台股，只是牆鐘換成美東）。圖表選「含盤前
-// 盤後」時用 'US_EXT'：04:00–20:00（盤前盤後沒有歷史，只有即時，見
-// us-quotes 的 getUsExtendedBars）。
-export type SessionKind = SecurityType | 'US' | 'US_EXT';
+// 一般盤 09:30–16:00（時間編碼同台股，只是牆鐘換成美東）。圖表選了其他
+// 盤別時（us-chart-session）：全時段 'US_ALL' 前一天 21:00–20:00、夜盤
+// 'US_NIGHT' 21:00–04:00、盤前 'US_PRE' 04:00–09:30、盤後 'US_AFTER'
+// 16:00–20:00。
+export type UsSessionKind = 'US' | 'US_ALL' | 'US_PRE' | 'US_AFTER' | 'US_NIGHT';
+export type SessionKind = SecurityType | UsSessionKind;
 
-export function isUsSessionKind(kind: SessionKind): kind is 'US' | 'US_EXT' {
-    return kind === 'US' || kind === 'US_EXT';
+export function isUsSessionKind(kind: SessionKind): kind is UsSessionKind {
+    return kind === 'US' || kind === 'US_ALL' || kind === 'US_PRE' || kind === 'US_AFTER' || kind === 'US_NIGHT';
 }
 
 export function sessionKindOf(c: { security_type: SecurityType; region?: Region | string }): SessionKind {
@@ -70,9 +73,16 @@ export function sessionWindowFor(
     if (secType === 'US') {
         return { start: d0 + 9.5 * H, end: d0 + 16 * H, night: false };
     }
-    // 美股含盤前盤後：04:00–20:00
-    if (secType === 'US_EXT') {
-        return { start: d0 + 4 * H, end: d0 + 20 * H, night: false };
+    // 美股全時段：交易日 D＝前一天 21:00 到 D 20:00（夜盤跨午夜接在前一個日曆日
+    // 之後）。20:00 盤後收盤寬限以後算下一個交易日的框架（21:00 開始）
+    if (secType === 'US_ALL') {
+        const d = tod > 20 * H + CLOSE_GRACE ? d0 + DAY : d0;
+        return { start: d - 3 * H, end: d + 20 * H, night: false };
+    }
+    // 美股單一盤別：夜盤 21:00–04:00、盤前 04:00–09:30、盤後 16:00–20:00
+    if (secType === 'US_NIGHT' || secType === 'US_PRE' || secType === 'US_AFTER') {
+        const f = usSessionFrame(secType === 'US_NIGHT' ? 'Overnight' : secType === 'US_PRE' ? 'PreMarket' : 'AfterHours', t);
+        return { start: f.start, end: f.end, night: false };
     }
     if (secType === 'FUT' || secType === 'OPT') {
         if (tod <= 5 * H) {
@@ -150,22 +160,42 @@ export function filterDaySession<T extends { time: number }>(
 }
 
 // 當日走勢的時段選擇：auto = 依資料所在（原行為）；day/night =
-// 使用者手動鎖定，取「有資料的最近一段」該種時段（晚上複盤今天日盤）；
-// ext = 美股含盤前盤後（美股其餘值都是一般盤；台股不認 ext）。
-// 用獨立的 ext 而不沿用 all：K 線的 all 是台股省略的預設值，
-// spec 匯出會剝掉，美股的盤前盤後選擇就會在套版時被洗回一般盤
-export type IntradaySessionMode = 'auto' | 'day' | 'night' | 'ext';
-export type ChartSessionMode = 'all' | 'day' | 'ext';
+// 使用者手動鎖定，取「有資料的最近一段」該種時段（晚上複盤今天日盤）。
+// 美股的盤別（us-chart-session）：ext = 全時段（舊版的「含盤前盤後」，存檔值
+// 沿用）、pre = 盤前、after = 盤後、overnight = 夜盤；其餘值都是一般盤。台股不認
+// 美股的值。用獨立的 ext 而不沿用 all：K 線的 all 是台股省略的預設值，
+// spec 匯出會剝掉，美股的盤別選擇就會在套版時被洗回一般盤
+export const US_SESSION_VALUES = ['ext', 'pre', 'after', 'overnight'] as const;
+export type UsSessionValue = (typeof US_SESSION_VALUES)[number];
+export type IntradaySessionMode = 'auto' | 'day' | 'night' | UsSessionValue;
+export type ChartSessionMode = 'all' | 'day' | UsSessionValue;
+
+const isUsSessionValue = (v: unknown): v is UsSessionValue => (US_SESSION_VALUES as readonly unknown[]).includes(v);
 
 // 存檔讀回的時段值只接受已知值，其餘（舊版/手改/壞檔）退回預設
 export function parseIntradaySessionMode(
     v: unknown,
 ): IntradaySessionMode | undefined {
-    return v === 'auto' || v === 'day' || v === 'night' || v === 'ext' ? v : undefined;
+    return v === 'auto' || v === 'day' || v === 'night' || isUsSessionValue(v) ? v : undefined;
 }
 
 export function parseChartSessionMode(v: unknown): ChartSessionMode | undefined {
-    return v === 'all' || v === 'day' || v === 'ext' ? v : undefined;
+    return v === 'all' || v === 'day' || isUsSessionValue(v) ? v : undefined;
+}
+
+// 換商品後沿用的值只取這個商品認得的：美股只有一般盤（預設值）與四個美股值，
+// 台股的日盤／夜盤鎖定回一般盤；台股不認美股的值，回台股預設
+export function normalizeChartSessionMode(v: ChartSessionMode, us: boolean): ChartSessionMode {
+    if (us) return isUsSessionValue(v) ? v : 'all';
+    return isUsSessionValue(v) ? 'all' : v;
+}
+
+export function normalizeIntradaySessionMode(v: IntradaySessionMode, us: boolean): IntradaySessionMode {
+    if (us) {
+        const s = usChartSessionOf(v);
+        return s === 'regular' ? 'auto' : (v as UsSessionValue);
+    }
+    return isUsSessionValue(v) ? 'auto' : v;
 }
 
 // 商品日盤時間字串（按鈕說明用，不寫死）

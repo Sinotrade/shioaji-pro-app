@@ -91,18 +91,18 @@ describe('chart history request sharing', () => {
         const us = { code: 'AAPL', exchange: 'NASDAQ', security_type: 'STK', region: 'US', target_code: null } as never;
         const bars = Object.assign([{ time: Date.UTC(2026, 10, 24, 4, 1) / 1000, open: 1, high: 1, low: 1, close: 1, volume: 1 }], { extendedHistory: true });
         mocks.us.mockResolvedValue(bars);
-        const ext = await fetchChartHistory(us, '2026-11-20', '2026-11-24', { usExtended: true });
-        expect(mocks.us).toHaveBeenLastCalledWith(us, '2026-11-20', '2026-11-24', { timeoutMs: undefined, extended: true });
+        const ext = await fetchChartHistory(us, '2026-11-20', '2026-11-24', { usSessions: ['PreMarket', 'Regular', 'AfterHours'] });
+        expect(mocks.us).toHaveBeenLastCalledWith(us, '2026-11-20', '2026-11-24', { timeoutMs: undefined, sessions: ['PreMarket', 'Regular', 'AfterHours'] });
         expect(ext.usExtendedHistory).toBe(true);
         expect(ext.datetime).toEqual(['2026-11-24T04:01:00']);
         mocks.us.mockResolvedValue([]);
         const reg = await fetchChartHistory(us, '2026-11-20', '2026-11-24');
         expect(mocks.us).toHaveBeenCalledTimes(2);
-        expect(mocks.us).toHaveBeenLastCalledWith(us, '2026-11-20', '2026-11-24', { timeoutMs: undefined, extended: false });
+        expect(mocks.us).toHaveBeenLastCalledWith(us, '2026-11-20', '2026-11-24', { timeoutMs: undefined, sessions: undefined });
         expect(reg.usExtendedHistory).toBeUndefined();
-        // 台股忽略 usExtended（同一個快取鍵）
+        // 台股忽略 usSessions（同一個快取鍵）
         await fetchChartHistory(contract, '2026-09-01', '2026-09-12');
-        await fetchChartHistory(contract, '2026-09-01', '2026-09-12', { usExtended: true });
+        await fetchChartHistory(contract, '2026-09-01', '2026-09-12', { usSessions: ['Overnight'] });
         expect(mocks.fetch).toHaveBeenCalledOnce();
         vi.doUnmock('./us/us-history');
     });
