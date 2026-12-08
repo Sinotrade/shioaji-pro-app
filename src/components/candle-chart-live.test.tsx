@@ -48,7 +48,7 @@ function pushTick(date: string, time: string, close: number, volume = 3, code = 
 }
 function pushUs(isoUtc: string, price: string, volume = 5, session: 'Regular' | 'AfterHours' | 'PreMarket' = 'Regular') {
     const ms = Date.parse(`${isoUtc}Z`);
-    act(() => recordUsTick({ key: 'US:AAPL', price, session, freshness: null, ts: ms, tsUs: ms * 1000, volume }));
+    act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume }));
 }
 const flush = async () => {
     for (let i = 0; i < 6; i++) await act(async () => {});
@@ -149,7 +149,7 @@ describe('CandleChart live trades', () => {
         act(() => {
             for (let i = 0; i < 50_001; i++) {
                 const ms = base + i;
-                recordUsTick({ key: 'US:AAPL', price: '350', session: 'Regular', freshness: null, ts: ms, tsUs: ms * 1000, volume: 1 });
+                recordUsTick({ key: 'US:AAPL', price: '350', session: 'Regular', ts: ms, tsUs: ms * 1000, volume: 1 });
             }
         });
         fetchMock.mockResolvedValue(kbars([]));
@@ -256,7 +256,7 @@ describe('CandleChart TW buckets stay as main', () => {
 describe('CandleChart US session (一般盤／含盤前盤後)', () => {
     const extTick = (isoUtc: string, price: string, volume: number, session: 'PreMarket' | 'AfterHours') => {
         const ms = Date.parse(`${isoUtc}Z`);
-        act(() => recordUsTick({ key: 'US:AAPL', price, session, freshness: null, ts: ms, tsUs: ms * 1000, volume }));
+        act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume }));
     };
     const toggle = (r: ReactTestRenderer) => r.root.find((n) => n.type === 'button' && n.props['data-testid'] === 'us-session-toggle');
 

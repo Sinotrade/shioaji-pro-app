@@ -375,7 +375,7 @@ describe('US P&L price session setting (含盤前盤後／只用一般盤)', () 
         cost_basis: '1891.2957', market_price: '190.5', market_value: '2000.25', pnl: '108.9543', pnl_pct: '5.76', currency: 'USD', base_currency: 'USD' });
     /** stream 先 recordUsTick（帶 session）再送 onAnyTick */
     const tick = (price: string, session: 'PreMarket' | 'Regular' | 'AfterHours', ts = Date.now()) => {
-        recordUsTick({ key: 'US:AAPL', price, session, freshness: 'Realtime', ts, volume: 1 });
+        recordUsTick({ key: 'US:AAPL', price, session, ts, volume: 1 });
         m.onTick!({ code: 'US:AAPL', close: price });
     };
     const aapl = () => us.getUsTradingState().positions[0]!;
