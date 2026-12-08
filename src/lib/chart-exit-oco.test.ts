@@ -220,21 +220,50 @@ describe('chart stop / take pair as an OCO', () => {
         expect(leg('stop').quantity).toBe(1);
     });
 
-    it('does not pair with another product, a same-side leg, or a trigger made elsewhere', async () => {
+    it('does not pair with another product or a trigger made elsewhere; the same side again replaces the old one', async () => {
         await boot();
         m.positions = [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 2, price: 23000, last_price: 23000, pnl: 0, account: F1 }];
-        // a plain (non-chart) stop does not take part
+        // a plain (non-chart) take does not take part
         await engine.addTrigger({ code: 'TMFR1', condition: 'above', price: 23200, action: 'Sell', quantity: 1, kind: 'take' }, TMF as never);
         await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
         await vi.advanceTimersByTimeAsync(10);
+        // the stop again: the new one replaces the old one
         await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22800, action: 'Sell', quantity: 1, kind: 'stop', octype: 'Cover' }, TMF as never);
+        expect(legs().filter(t => t.closeOnly).map(t => t.price)).toEqual([22800]);
         expect(legs().every(t => !t.group)).toBe(true);
-        // the take pairs with the latest stop only; a third side stays alone
+        // the take pairs with the stop
         await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23100, action: 'Sell', quantity: 1, kind: 'take', octype: 'Cover' }, TMF as never);
-        const grouped = legs().filter(t => t.group);
-        expect(grouped.map(t => t.price).sort()).toEqual([22800, 23100]);
+        const group = leg('stop').group;
+        expect(group).toBeTruthy();
+        expect(legs().filter(t => t.group).map(t => t.price).sort()).toEqual([22800, 23100]);
+        // the take again: it takes the old one's place in the same 二擇一
         await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23150, action: 'Sell', quantity: 1, kind: 'take', octype: 'Cover' }, TMF as never);
-        expect(legs().find(t => t.price === 23150)!.group).toBe(legs().find(t => t.price === 22900)!.group);
+        expect(legs().filter(t => t.closeOnly).map(t => [t.kind, t.price, t.group, t.ocoMode]).sort())
+            .toEqual([['stop', 22800, group, 'fill'], ['take', 23150, group, 'fill']]);
+        expect(legs().find(t => !t.closeOnly)!.group).toBeUndefined();
+        // the replaced take never fires
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23120);
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('a side whose 二擇一 already fired is not replaced (said why); the waiting side is kept', async () => {
+        await boot();
+        await longTmf(2);
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100); // the take fires; the stop waits for its fills
+        expect(leg('stop').ocoLock).toBeTruthy();
+        const made = await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22800, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' }, TMF as never);
+        expect(made).toBeNull();
+        expect(leg('stop').price).toBe(22900);
+        expect(m.notify.mock.calls.map(([n]) => n.body).join()).toContain('正在等成交結果，沒有取代');
+    });
+
+    it('replace refusal: 待確認 or a fired side of its 二擇一', () => {
+        const base = { id: 'a', code: 'TMFR1', condition: 'below' as const, price: 22900, action: 'Sell' as const, quantity: 1, kind: 'stop' as const };
+        expect(engine.chartExitReplaceProblem(base, [])).toBeNull();
+        expect(engine.chartExitReplaceProblem({ ...base, pending: { price: 22890, at: 1 } }, [])).toContain('待確認中');
+        expect(engine.chartExitReplaceProblem(base, [{ ...base, id: 'b', kind: 'take', ocoLock: 'x' }])).toContain('等成交結果');
     });
 
     it('the 近月 chart and the month chart of the same contract are one position', async () => {
