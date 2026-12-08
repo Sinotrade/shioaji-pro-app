@@ -47,6 +47,18 @@ interface Palette {
     shadowSegment: string;
     // 對話框後方的遮罩
     overlay: string;
+    // shadcn 式的語意色（docs/design/ui-design-system.md〈色彩〉）：
+    // 輸入框、下拉選單、核取方塊、開關關閉時的外框與軌道
+    input: string;
+    // 鍵盤焦點的外框（:focus-visible）：強調色半透明
+    ring: string;
+    // 主要動作的實心底與上面的字：深色的強調色太亮，白字不足 4.5:1，改用較深的藍
+    primary: string;
+    primaryForeground: string;
+    // 開關關閉時的圓點
+    thumb: string;
+    // 輸入框、按鈕下方的極淡陰影（shadcn 的 shadow-xs）；深色看不出來，設成 none
+    shadowXs: string;
 }
 
 // 深色＝原本的純黑（使用者 2026-09-29 決定只留純黑與淺色）
@@ -82,6 +94,14 @@ const dark: Palette = {
     shadowDialog: '0 18px 48px rgba(0, 0, 0, 0.45)',
     shadowSegment: '0 1px 2px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.06)',
     overlay: 'rgba(0, 0, 0, 0.45)',
+    // 等於 borderBright：純黑底上 border（#1a1f29）的輸入框邊界看不出來
+    input: '#2a3140',
+    ring: 'rgba(61, 139, 255, 0.5)',
+    // 白字 4.90:1
+    primary: '#2b6be0',
+    primaryForeground: '#ffffff',
+    thumb: '#d5dbe8',
+    shadowXs: 'none',
 };
 
 const light: Palette = {
@@ -118,25 +138,38 @@ const light: Palette = {
     shadowDialog: '0 16px 48px rgba(28, 32, 36, 0.18)',
     shadowSegment: '0 1px 2px rgba(28, 32, 36, 0.16), 0 0 0 0.5px rgba(28, 32, 36, 0.08)',
     overlay: 'rgba(0, 0, 0, 0.45)',
+    input: '#c3ccd9',
+    ring: 'rgba(41, 98, 255, 0.4)',
+    // 白字 4.90:1
+    primary: '#2962ff',
+    primaryForeground: '#ffffff',
+    thumb: '#ffffff',
+    shadowXs: '0 1px 2px rgba(28, 32, 36, 0.05)',
 };
 
-// 間距階梯（docs/design/ui-design-system.md〈間距階梯〉）：space[1]–[8] 為
-// 2/4/6/8/12/16/24/32px（根字級 16px 時），xs–xl 是既有名稱的別名。
-// 匯出給只收 px 數字的地方（src/ui/base.tsx 的定位參數）依根字級換算
-export const SPACE = {
+// 預設字級（115%）時的根字級：16px × 1.15。字級、間距、控制項高度以這個根字級下的 px 訂，
+// 寫成 rem 跟著字級設定縮放（字級 100% 時是 0.87 倍、130% 時是 1.13 倍）
+export const ROOT_PX = 18.4;
+const px = (n: number) => `calc(${n}rem / ${ROOT_PX})`;
+
+// 間距階梯（docs/design/ui-design-system.md〈間距階梯〉）：space[1]–[8] 在預設字級時是
+// 2/4/6/8/12/16/24/32px。xs–xl 是既有畫面用的舊名稱，值不變（例：sm 是 0.5rem，預設字級時 9.2px），新樣式檔不用。
+// SPACE_PX 匯出給只收 px 數字的地方（src/ui/base.tsx 的定位參數），依當時的根字級換算
+export const SPACE_PX = { 1: 2, 2: 4, 3: 6, 4: 8, 5: 12, 6: 16, 7: 24, 8: 32 } as const;
+const SPACE = {
     xs: '0.25rem',
     sm: '0.5rem',
     md: '1rem',
     lg: '1.5rem',
     xl: '2rem',
-    1: '0.125rem',
-    2: '0.25rem',
-    3: '0.375rem',
-    4: '0.5rem',
-    5: '0.75rem',
-    6: '1rem',
-    7: '1.5rem',
-    8: '2rem',
+    1: px(SPACE_PX[1]),
+    2: px(SPACE_PX[2]),
+    3: px(SPACE_PX[3]),
+    4: px(SPACE_PX[4]),
+    5: px(SPACE_PX[5]),
+    6: px(SPACE_PX[6]),
+    7: px(SPACE_PX[7]),
+    8: px(SPACE_PX[8]),
 } as const;
 
 // tw: red = up (台股慣例); intl: green = up
@@ -183,20 +216,34 @@ function makeTokens(p: Palette, convention: 'tw' | 'intl') {
             // 白字實心底專用（按鈕、徽章）；文字、邊框、點、淡底仍用 danger
             dangerSolid: p.dangerSolid,
             overlay: p.overlay,
+            input: p.input,
+            ring: p.ring,
+            primary: p.primary,
+            primaryForeground: p.primaryForeground,
+            thumb: p.thumb,
         },
         space: SPACE,
-        // 八級字級（預設字級 115% 下 ≈ 26/22/17/15/13/12/11/10px）
+        // 八級字級（使用者 2026-12-08 決定）：預設字級時 11/12/13/14/16/18/20/24px。
+        // 1 角標、徽章；2 表格、清單、說明；3 預設（控制項、內文）；4 面板內的強調數字；
+        // 5 對話框標題；6 區塊大標；7 卡片主要數字；8 主報價大字（docs/design/ui-design-system.md〈字級〉）
         fontSize: {
-            largeTitle: '1.4rem',
-            title1: '1.2rem',
-            title2: '0.92rem',
-            title3: '0.82rem',
-            body: '0.72rem',
-            callout: '0.66rem',
-            subheadline: '0.6rem',
-            caption: '0.56rem',
+            1: px(11),
+            2: px(12),
+            3: px(13),
+            4: px(14),
+            5: px(16),
+            6: px(18),
+            7: px(20),
+            8: px(24),
+        },
+        // 控制項高度（按鈕、輸入框、下拉選單、分段切換）：sm 工具列與表格內、md 預設、lg 下單面板的主要欄位與送出
+        controlHeight: {
+            sm: px(24),
+            md: px(28),
+            lg: px(32),
         },
         shadow: {
+            xs: p.shadowXs,
             popover: p.shadowPopover,
             dialog: p.shadowDialog,
             segment: p.shadowSegment,

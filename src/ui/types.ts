@@ -43,8 +43,8 @@ export interface DialogProps {
     /** 給了就由元件畫標題列（標題是對話框給螢幕閱讀器的名稱）與右上 ✕ */
     title?: string;
     /**
-     * 底部的按鈕，有 `title` 時才畫：放在內容下面、不跟著內容捲；按鈕平分寬度、高 2rem，
-     * 離下緣和兩側一樣遠，兩個下角和對話框同心（docs/design/ui-design-system.md〈角落對齊〉）
+     * 底部的按鈕，有 `title` 時才畫：放在內容下面、不跟著內容捲；靠右排、依文字寬度（shadcn 的 DialogFooter），
+     * 主要動作放最後（最右邊）。按鈕用 `button()` 的預設大小（md，28px）
      */
     actions?: ReactNode;
     /** 不給就用預設外觀（置中、最寬 28rem） */
@@ -102,7 +102,7 @@ export interface TabsProps<T extends string> {
 }
 
 /**
- * 沒有樣式參數，外觀由元件決定（頁面不得直接用 `hud.switchTrack`）
+ * 沒有樣式參數，外觀由元件決定（`ui.css.ts` 的 `switchRoot`、`switchThumb`；頁面不得直接用 `hud.switchTrack`）
  * @example
  * ```tsx
  * <div className={css.row}>

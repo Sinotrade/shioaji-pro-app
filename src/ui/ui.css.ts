@@ -1,5 +1,5 @@
-// src/ui/ui.css.ts — src/ui 元件自己的樣式（開關沿用 hud-header.css.ts 的 switchTrack，
-// 分段按鈕用 components/controls.css.ts 的 segment）
+// src/ui/ui.css.ts — src/ui 元件自己的樣式（shadcn/ui new-york 的外觀、交易終端的密度；
+// 分段按鈕用 components/controls.css.ts 的 segment，下拉選單的按鈕用 controls.css.ts 的 selectButton）
 
 import { createVar, globalStyle, keyframes, style } from '@vanilla-extract/css';
 import * as controls from '../components/controls.css';
@@ -21,10 +21,45 @@ export const chevron = style({
 
 globalStyle(`[data-panel-open] > ${chevron}, [data-popup-open] > ${chevron}`, { transform: 'rotate(180deg)' });
 
-// 開關：switchTrack 的圓點用 transition: all 從左滑到右；減少動態效果時只留顏色變化，位置直接跳過去。
-// && 讓權重高過 switchTrack 的 ::after（switchTrack 是既有畫面的樣式，不改那裡）
-export const switchReduced = style({
-    '@media': { [REDUCED_MOTION]: { selectors: { '&&::after': { transition: 'background-color 0.15s' } } } },
+// 開關（shadcn 的 Switch）：軌道 28×16px（字級 115% 時），關閉是 input 色、開啟是 primary；圓點 12px。
+// 開關狀態由 Base UI 的 data-checked／data-unchecked 決定。減少動態效果時圓點不滑動，只換顏色
+const SWITCH_W = `calc(${vars.space[6]} + ${vars.space[5]})`;
+export const switchRoot = style({
+    position: 'relative',
+    display: 'inline-flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    boxSizing: 'border-box',
+    width: SWITCH_W,
+    height: vars.space[6],
+    padding: 0,
+    background: vars.color.input,
+    border: '1px solid transparent',
+    borderRadius: vars.radius.pill,
+    cursor: 'pointer',
+    transition: 'background-color 0.15s, box-shadow 0.12s',
+    selectors: {
+        '&[data-checked]': { background: vars.color.primary },
+        '&:disabled': { opacity: 0.5, cursor: 'default' },
+    },
+    ':focus-visible': { outline: '2px solid transparent', outlineOffset: '2px', boxShadow: `0 0 0 3px ${vars.color.ring}` },
+});
+
+export const switchThumb = style({
+    display: 'block',
+    width: vars.space[5],
+    height: vars.space[5],
+    // 圓點和軌道內緣上下左右都隔 1px
+    translate: '1px 0',
+    borderRadius: vars.radius.pill,
+    background: vars.color.thumb,
+    boxShadow: vars.shadow.xs,
+    transition: `translate 0.15s ${ease.out}, background-color 0.15s`,
+    selectors: {
+        // 軌道寬扣掉兩側 1px 外框、圓點寬與右側 1px 間隔
+        '&[data-checked]': { translate: `calc(${SWITCH_W} - ${vars.space[5]} - 3px) 0`, background: vars.color.primaryForeground },
+    },
+    '@media': { [REDUCED_MOTION]: { transition: 'background-color 0.15s' } },
 });
 
 // 展開收合：高度從 0 長到內容的高度（--collapsible-panel-height 由 Base UI 量，開完後設回 auto，內容變多不會被裁掉）。
@@ -112,9 +147,9 @@ export const linkTrigger = style({
 // z-index 300：蓋在對話框（209–213）上面
 export const positioner = style({ zIndex: 300 });
 
-// 下拉選單：按鈕外觀沿用 components/controls.css.ts 的 select，另外排好內容和箭頭
+// 下拉選單：按鈕外觀是 components/controls.css.ts 的 selectButton，另外排好內容和箭頭
 export const selectTrigger = style([
-    controls.select,
+    controls.selectButton,
     { display: 'flex', alignItems: 'center', gap: vars.space[3], textAlign: 'left' },
 ]);
 
@@ -126,7 +161,7 @@ export const selectPopup = style([popupMotion, {
     overflowY: 'auto',
     padding: vars.space[2],
     background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.borderBright}`,
+    border: `1px solid ${vars.color.border}`,
     // 同心圓角：選項用 radius.sm，離邊緣 space[2]
     borderRadius: concentric(vars.space[2]),
     boxShadow: vars.shadow.popover,
@@ -134,45 +169,47 @@ export const selectPopup = style([popupMotion, {
 }]);
 
 export const selectGroupLabel = style({
-    padding: `${vars.space[3]} ${vars.space[3]} ${vars.space[1]}`,
-    fontSize: vars.fontSize.subheadline,
-    fontWeight: 600,
+    padding: `${vars.space[3]} ${vars.space[4]} ${vars.space[2]}`,
+    fontSize: vars.fontSize[1],
+    fontWeight: 500,
     color: vars.color.mutedForeground,
 });
 
-// 選項：左欄放選中的勾號，沒選中時左欄留空，文字照樣對齊
+// 選項（shadcn 的 SelectItem）：高 24px，右欄放選中的勾號，沒選中時右欄留空
 export const selectItem = style({
     display: 'grid',
-    gridTemplateColumns: '14px 1fr',
-    columnGap: vars.space[3],
+    gridTemplateColumns: '1fr 14px',
+    columnGap: vars.space[4],
     alignItems: 'center',
-    padding: `${vars.space[2]} ${vars.space[3]}`,
+    minHeight: vars.controlHeight.sm,
+    padding: `0 ${vars.space[3]} 0 ${vars.space[4]}`,
     borderRadius: vars.radius.sm,
-    fontSize: vars.fontSize.body,
+    fontSize: vars.fontSize[3],
     color: vars.color.foreground,
     cursor: 'pointer',
     outline: 'none',
     selectors: {
         '&[data-highlighted]': { background: vars.color.muted },
-        '&[data-selected]': { color: vars.color.accent, fontWeight: 600 },
+        '&[data-selected]': { fontWeight: 500 },
     },
     // 觸控時每個選項至少 44px 高；選項上下相鄰，不能用 ::before 往外擴
     '@media': { [TOUCH]: { minHeight: '44px' } },
 });
 
-export const selectCheck = style({ gridColumn: 1, display: 'flex' });
+export const selectCheck = style({ gridColumn: 2, gridRow: 1, display: 'flex', color: vars.color.foreground });
 
-export const selectItemText = style({ gridColumn: 2, minWidth: 0 });
+export const selectItemText = style({ gridColumn: 1, gridRow: 1, minWidth: 0 });
 
 export const popup = style([popupMotion, {
     zIndex: 300,
-    padding: vars.space[3],
+    padding: vars.space[5],
     // 浮出內容放在 body 底下，不設字級會變成根字級，比面板的字大
-    fontSize: vars.fontSize.body,
+    fontSize: vars.fontSize[3],
+    lineHeight: 1.5,
     color: vars.color.foreground,
     background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.borderBright}`,
-    borderRadius: concentric(vars.space[3]),
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
     boxShadow: vars.shadow.popover,
     width: `min(36rem, calc(100vw - ${vars.space[8]}))`,
     maxHeight: `calc(100vh - ${vars.space[8]})`,
@@ -226,7 +263,8 @@ export const dialog = style({
     flexDirection: 'column',
     width: `min(28rem, calc(100vw - ${vars.space[8]}))`,
     maxHeight: `calc(100vh - ${vars.space[8]})`,
-    fontSize: vars.fontSize.body,
+    fontSize: vars.fontSize[3],
+    lineHeight: 1.5,
     color: vars.color.foreground,
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
@@ -235,22 +273,28 @@ export const dialog = style({
     outline: 'none',
 });
 
-// 標題列：左邊標題、右上 ✕
+// 標題列（shadcn 的 DialogHeader）：左邊標題、右上 ✕
 export const dialogHeader = style({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: vars.space[4],
-    padding: `${vars.space[4]} ${vars.space[4]} ${vars.space[4]} ${vars.space[5]}`,
+    padding: `${vars.space[5]} ${vars.space[5]} ${vars.space[4]} ${vars.space[6]}`,
     flexShrink: 0,
 });
 
-export const dialogTitle = style({ margin: 0, fontFamily: vars.font.display, fontSize: vars.fontSize.title2, fontWeight: 600 });
+export const dialogTitle = style({ margin: 0, fontFamily: vars.font.display, fontSize: vars.fontSize[5], fontWeight: 600, lineHeight: 1.25 });
 
 // 內容：有內距，太長時自己捲
-export const dialogBody = style({ padding: `0 ${vars.space[5]} ${vars.space[5]}`, minHeight: 0, overflowY: 'auto' });
+export const dialogBody = style({ padding: `0 ${vars.space[6]} ${vars.space[6]}`, minHeight: 0, overflowY: 'auto', color: vars.color.foreground });
 
-// 底部的按鈕（actions）：平分寬度、高 2rem，離下緣和兩側都是 space[3]，兩個下角和對話框同心（ui-design-system.md〈角落對齊〉）
-export const dialogActions = style({ display: 'flex', gap: vars.space[3], padding: vars.space[3], flexShrink: 0 });
-// 觸控時 44px 要寫在這裡：這條比 button 的觸控規則晚載入、權重一樣，只寫 2rem 會蓋掉 button 的 44px
-globalStyle(`${dialogActions} > *`, { flex: 1, minHeight: '2rem', '@media': { [TOUCH]: { minHeight: '44px' } } });
+// 底部的按鈕（shadcn 的 DialogFooter）：靠右排、依文字寬度，主要動作放最右邊；離下緣和兩側 space[6]
+export const dialogActions = style({
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: vars.space[4],
+    padding: `0 ${vars.space[6]} ${vars.space[6]}`,
+    flexShrink: 0,
+});
+// 觸控時 44px 要寫在這裡：這條比 button 的觸控規則晚載入、權重一樣
+globalStyle(`${dialogActions} > *`, { minWidth: `calc(${vars.space[8]} * 2)`, '@media': { [TOUCH]: { minHeight: '44px' } } });

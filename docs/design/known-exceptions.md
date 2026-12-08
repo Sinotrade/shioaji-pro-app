@@ -13,7 +13,7 @@
 | --- | --- | --- | --- |
 | `src/theme.css.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
 | `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
-| `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``） | UI-KIT-1 設計變數 | 沒用 `vars.fontSize.*` | 逐面板套用時處理 |
+| `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``） | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]` | 逐面板套用時處理 |
 | `src/theme.css.ts` 的 `radius` | UI-KIT-1 設計變數（圓角） | main 的值（`sm` 0.25rem、`md` 0.375rem、`lg` 0.5rem）不是〈圓角等級〉的任何一級：`md`、`lg` 不等於 `sm` ＋ `space[3]` ＋ 1px，`Dialog` 底部的 `actions` 也因此和對話框的角沒有同心 | 加入圓角設定時換成〈圓角等級〉的表 |
 | 既有的面板、對話框與工具列 | UI-KIT-1 設計變數（角落對齊） | 角落元件離兩條邊的間距不是 `space[3]` 加 1px，上方和側邊間距不同，同一列的分段切換與按鈕高度、圓角不同；對話框底部的按鈕靠右，沒有用 `actions`。例：`notice-center.css.ts` 的工具列上方 `4px`、側邊 `space.sm` | 逐面板套用時處理；沒有自動檢查 |
 | `controls.css.ts` 的 `button`（`primary`、`up`、`down`、`danger`）、`tag`（`accent`、`success`、`danger`、`warning`） | UI-KIT-1 顏色（對比） | 字和淡底不到 4.5:1 的組合（`panel` 是面板的底，`panelRaised` 是對話框與浮層的底）：淺色 `panel` 上 `accent` 4.27:1、紅 4.33:1、綠 3.82:1；淺色 `panelRaised` 上 `accent` 4.03:1、紅 4.09:1、綠 3.61:1、`danger` 4.39:1；深色 `panelRaised` 上紅 4.27:1。紅、綠是台式配色的 `up`／`down`（國際配色相反），`success` 是綠。`tag` 的 `warning`（`amber` 字在 `muted` 上）淺色 2.90:1。色票是 main 的值 | 要改色票或字色，待維護者決定 |
@@ -38,8 +38,8 @@
 | `conditional-dialogs.tsx`「全平並取消」結果畫面的「再平倉剩餘部位」 | UX-TRADE-10 | 按一下就重新查詢委託與持倉，並送出剩餘部位的平倉 | 既有行為，維持原樣；要改成兩段式先問維護者 |
 | `src/lib/custom-indicators.ts` 的 `compute` | UX-PERF-1 | 圖表上的自訂指標在主執行緒同步計算（`runCustom`），沒有量過是否超過 50ms | 量過單次執行時間再處理 |
 | `sector-heatmap.tsx` 側欄排行的 2 處 `motion.button layout`（清單在 `src/design-rules.test.ts` 的 `LAYOUT_ALLOWED`） | UX-PERF-1 | 沒有 `layoutDependency`，每次重繪都重新量版面；跟著行情重排時也播動畫 | 補上 `layoutDependency` 時把清單數字改小 |
-| 既有樣式檔的位移動畫（例：`hud-header.css.ts` 的 `switchTrack` 圓點與 `progressGlider`） | UI-KIT-1 動態 | 減少動態效果時照樣位移（`src/ui` 的 `Switch` 另外處理，圓點不滑） | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
-| `src/ui` 的 `Switch`（外觀是 `hud-header.css.ts` 的 `switchTrack`） | UI-KIT-1 元件 | 開啟狀態滑過時外觀不變（關閉狀態會變） | 改 `switchTrack` 會改到既有畫面的開關，逐面板套用時處理 |
+| 既有樣式檔的位移動畫（例：`hud-header.css.ts` 的 `switchTrack` 圓點與 `progressGlider`） | UI-KIT-1 動態 | 減少動態效果時照樣位移（`src/ui` 的 `Switch` 用自己的樣式，圓點不滑） | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
+| 既有畫面的開關（`hud-header.css.ts` 的 `switchTrack`）與 `src/ui` 的 `Switch` 外觀不同 | UI-KIT-1 元件 | 既有的是 30×16px、開啟是強調色淡底加圓點；`Switch` 是 28×16px、開啟是 `primary` 實心 | 逐面板改用 `Switch` 時一起換 |
 | 既有樣式檔寫死的曲線（`chain-map`、`odometer`、`orb`、`portfolio-bubbles`、`portfolio-lanes`、`portfolio-sector`、`sector-heatmap` 的 `.css.ts`） | UI-KIT-1 動態 | 寫死 `cubic-bezier()` | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
 | `hud-header.css.ts` 的 `opt`（`custom-theme-editor.tsx`、`settings-dialog.tsx`、`server-manager.tsx` 使用） | UI-KIT-1 元件 | 自己的分段切換樣式（`optBase`），沒用 `controls.css.ts` 的 `segment` | 逐面板套用時處理 |
 | `settings-dialog.tsx`、`background-execution-setting.tsx`、`server-manager.tsx` | UI-KIT-1 元件 | 直接用 `hud.switchTrack` 做開關，沒用 `src/ui` 的 `Switch` | 設定視窗改版時換 |

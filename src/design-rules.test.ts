@@ -518,7 +518,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(hardCodedStyles("border: '1px solid #444'")).toEqual(['#444']);
         expect(hardCodedStyles("fontSize: 12, borderRadius: '4px'")).toEqual(['fontSize: 12', "borderRadius: '4px'"]);
         expect(hardCodedStyles("gap: 6, padding: '4px 8px', marginTop: '0.5rem'")).toEqual(['gap: 6', "padding: '4px 8px'", "marginTop: '0.5rem'"]);
-        expect(hardCodedStyles('fontSize: vars.fontSize.body, borderRadius: vars.radius.sm, color: vars.color.up, gap: vars.space[2]')).toEqual([]);
+        expect(hardCodedStyles('fontSize: vars.fontSize[3], borderRadius: vars.radius.sm, color: vars.color.up, gap: vars.space[2]')).toEqual([]);
         expect(hardCodedStyles("borderRadius: 0, borderTopLeftRadius: '50%', fontSize: 'inherit', margin: '0 auto', padding: 0")).toEqual([]);
         expect(hardCodedStyles('padding: `0 ${vars.space[5]} ${vars.space[5]}`')).toEqual([]);
         expect(hardCodedStyles('padding: `4px ${vars.space[5]}`')).toHaveLength(1);
@@ -533,7 +533,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
             .map(([f, hits]) => `${f}：${hits.slice(0, 5).join('、')}${hits.length > 5 ? ` 等 ${hits.length} 處` : ''}`);
         expect(
             bad,
-            'UI-KIT-1：新的樣式檔用設計變數：顏色用 vars.color.*，字級用 vars.fontSize.*，圓角用 vars.radius.* 或 concentric()，' +
+            'UI-KIT-1：新的樣式檔用設計變數：顏色用 vars.color.*，字級用 vars.fontSize[1]–[8]，圓角用 vars.radius.* 或 concentric()，' +
                 "間距用 vars.space[1]–[8]（不加圓角或間距寫 0，圓形寫 '50%'）。設計變數沒有合適的值時先問維護者，不得把檔案加進 STYLE_HARDCODED_ALLOWED：\n" +
                 bad.join('\n'),
         ).toEqual([]);

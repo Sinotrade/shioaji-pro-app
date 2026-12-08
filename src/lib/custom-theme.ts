@@ -132,5 +132,12 @@ export function customTokens(t: CustomTheme, convention: Convention): Record<str
         danger: CUSTOM_DANGER[t.base].danger,
         dangerDim: alpha(CUSTOM_DANGER[t.base].danger, dim),
         dangerSolid: CUSTOM_DANGER[t.base].dangerSolid,
+        // 同 theme.css.ts：輸入框外框等於 borderBright；焦點外框是強調色半透明
+        input: mix(t.panel, fg, dark ? 0.18 : 0.22),
+        ring: alpha(t.accent, dark ? 0.5 : 0.4),
+        // 自訂的強調色不一定夠深，白字不保證 4.5:1：實心底往黑混一成五（深色）
+        primary: dark ? mix(t.accent, '#000000', 0.15) : t.accent,
+        primaryForeground: '#ffffff',
+        thumb: dark ? fg : '#ffffff',
     };
 }

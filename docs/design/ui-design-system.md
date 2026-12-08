@@ -6,6 +6,13 @@
 Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密度維持在桌面 App 的水準（字級見〈字級與字體〉），
 外觀用卡片、膠囊與中性灰，不用網站式的大留白。
 
+元件的外觀照 [shadcn/ui](https://ui.shadcn.com)（new-york）的視覺語言：中性底、1px 外框、同一套控制項高度、鍵盤焦點用 3px 的 ring；
+色票沿用 App 原本的值（純黑深色、淺色），所以和既有畫面放在一起不突兀。交易終端要高密度，控制項預設高 28px（shadcn 是 36px），
+工具列與表格內 24px（〈控制項高度〉）。
+
+所有元件的樣子在開發頁 `/design.html` 看（`pnpm dev` 後開啟；網址參數 `theme=dark|light`、`conv=tw|intl`、`scale=1|1.15|1.3`，
+`view=order` 是既有下單面板與新元件重組的對照）。這頁不在 `vite build` 的 input 裡，不會打包進 App。
+
 數值來源：淺色色票沿用 `src/theme.css.ts` 原本的值，不是取自 Radix Colors（新增的淺色陰影以 Radix 的 slate12 `#1c2024` 為陰影色）。
 
 ## 現在必須用什麼（UI-KIT-1）
@@ -13,37 +20,39 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 要做的東西 | 現在必須用 | 待做 |
 | --- | --- | --- |
 | 對話框 | `src/ui` 的 `Dialog`：給 `title`（寫出要做什麼事）就有標題列與右上 ✕、置中的預設外觀與遮罩；底部的按鈕給 `actions`（〈角落對齊〉）。要自己排版時才給 `className`，並自己放 `DialogTitle` 與右上 ✕（`aria-label` 寫「關閉」）。既有的下單相關對話框（例：委託確認）維持現有寫法；新的下單相關對話框，或要把既有的換到 `Dialog`，先問維護者（原因見 ADR 0008） | — |
-| 分頁 | `src/ui` 的 `Tabs` | — |
+| 分頁 | `src/ui` 的 `Tabs`；外觀用 `controls.css.ts` 的 `tabList`（`listClassName`）、`tab({ on })`（`tabClassName`）、`tabIndicator`（`indicatorClassName`） | — |
 | 開關 | `src/ui` 的 `Switch`（外觀由元件處理，頁面不得直接用 `hud.switchTrack`） | — |
+| 核取方塊 | 原生 `<input type="checkbox">`＋`controls.css.ts` 的 `checkbox`，外層包 `<label>` | `src/ui` 的 `Checkbox`（待確認是否要加） |
 | 設定的選項 | 二選一用 `Switch`；三到四個短選項用 `Segmented`；更多選項或每項需要說明時用下拉選單 | — |
 | 分段切換 | `src/ui` 的 `Segmented`（外觀是 `controls.css.ts` 的 `segment`；既有程式用的 `hud-header.css.ts` 的 `opt` 是另一份自己的樣式） | — |
-| 單選清單 | `src/ui` 的 `RadioGroup` | — |
+| 單選清單 | `src/ui` 的 `RadioGroup`；外觀用 `controls.css.ts` 的 `radioItem`（`itemClassName`）、`radio`（`dotClassName`） | — |
 | 浮出內容（滑過出現、點一下固定） | `src/ui` 的 `HoverPopover` | — |
 | 展開收合 | `src/ui` 的 `Collapsible` | — |
 | 下拉選單（選項只有文字） | 原生 `<select>`＋`controls.css.ts` 的 `select` | — |
 | 下拉選單（選項有色塊等內容） | `src/ui` 的 `Select` | — |
 | 選單（`role="menu"`） | `src/ui` 沒有；先照〈新增 src/ui 元件或參數〉加 | — |
-| 按鈕 | `controls.css.ts` 的 `button`（`tone`：一般 `neutral`、主要動作 `primary`、危險動作 `danger`、買賣方向 `up`／`down`；`size`：`sm`／`md`）。處理中與完成的寫法見〈動態〉。既有畫面用的 `panel.css.ts` 的 `btn` 是舊樣式，新程式不用 | — |
-| 圖示按鈕 | `controls.css.ts` 的 `iconButton`；一定要有 `aria-label`，開啟狀態寫 `aria-pressed`（外觀跟著變） | — |
+| 按鈕 | `controls.css.ts` 的 `button`（`tone`：主要動作 `primary`（實心）、一般 `neutral`（淡底，shadcn 的 secondary）、次要 `outline`（外框）、工具列 `ghost`、危險動作 `danger`（實心）、買賣方向 `up`／`down`（實心）；`size`：`sm` 24px／`md` 28px／`lg` 32px）。處理中與完成的寫法見〈動態〉。既有畫面用的 `panel.css.ts` 的 `btn` 是舊樣式，新程式不用 | — |
+| 圖示按鈕 | `controls.css.ts` 的 `iconButton`（`size`：`sm`／`md`／`lg`，正方形；`outline`：有外框，例：下單面板的 −／＋）；一定要有 `aria-label`，開啟狀態寫 `aria-pressed`（外觀跟著變） | — |
 | 面板 | `PanelChrome`＋`panel.css.ts` 的 `panel`、`panelTitle`、`panelBody` | — |
 | 頂欄項目 | `hud-header.css.ts` 的 `chip` 等 | — |
-| 輸入框、數字輸入框 | `controls.css.ts` 的 `input`；數字（價格、數量、金額）加 `numeric`，不寫 `type="number"`，用 `inputMode`；錯誤的寫法見〈動態〉 | — |
-| 標籤、徽章 | `controls.css.ts` 的 `tag`（`tone`：`neutral`／`accent`／`success`／`danger`／`warning`）；不能點，一定要有文字 | — |
+| 輸入框、數字輸入框 | `controls.css.ts` 的 `input`（`size`：`sm`／`md`／`lg`）；欄位名稱用 `fieldLabel`；數字（價格、數量、金額）加 `numeric`，不寫 `type="number"`，用 `inputMode`；錯誤的寫法見〈動態〉 | — |
+| 標籤、徽章 | `controls.css.ts` 的 `tag`（`tone`：`neutral`／`outline`／`accent`／`success`／`danger`／`warning`，價格方向 `up`／`down`）；不能點，一定要有文字 | — |
+| 表格 | `controls.css.ts` 的 `table`、`th`、`td`、`tr`（滑過 `muted`，選中寫 `aria-selected="true"`）、`numCell`（數字欄） | 既有面板的表格逐面板改用 |
 | 讀取、空資料、錯誤 | `AsyncStatus`（`src/components/async-status.tsx`） | — |
 | 短暫的結果通知 | `notify()`（`src/lib/trade.ts`，`kind`：`ok`／`err`／`info`） | — |
 
-`controls.css.ts` 的 `button`、`iconButton`、`input`、`tag`、`segment` 要呼叫才會得到 class（例：`iconButton()`、`button({ tone: 'primary' })`）；其他樣式直接用。
+`controls.css.ts` 的 `button`、`iconButton`、`input`、`tag`、`segment`、`tab` 要呼叫才會得到 class（例：`iconButton()`、`button({ tone: 'primary' })`）；其他樣式直接用。
 
 ### `src/ui` 元件的預設行為
 
 | 元件 | 預設行為 | 注意 |
 | --- | --- | --- |
-| `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，平分寬度、高 2rem，離下緣和兩側 `space[3]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
+| `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，靠右排、依文字寬度（主要動作放最右邊），離下緣和兩側 `space[6]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
 | `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
-| `Switch` | 外觀 `hud.switchTrack`（`hud-header.css.ts`，main 的樣式）：30×16px，可點範圍也是 30×16px；減少動態效果時圓點不滑動，只換顏色；開啟狀態滑過時外觀不變（main 的樣式） | `label` 給輔助技術讀，畫面文字由外層顯示 |
+| `Switch` | 外觀 `ui.css.ts` 的 `switchRoot`、`switchThumb`（shadcn 的 Switch）：28×16px（字級 115% 時），關閉是 `input` 色軌道加 `thumb` 色圓點，開啟是 `primary` 軌道加白圓點；可點範圍也是 28×16px；減少動態效果時圓點不滑動，只換顏色 | `label` 給輔助技術讀，畫面文字由外層顯示 |
 | `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：軌道是 `controlFill` 淡底、沒有外框；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（`segmentSelected` 加 `shadow.segment`，和那一段一樣大）會滑過去，選中那一段的字用 `foreground` 並加粗；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框。放在 `panel`、`panelRaised` 上（〈色彩〉） | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
-| `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選中的選項左邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
+| `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項右邊有勾號（shadcn 的 SelectItem）；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
 | `Collapsible` | 預設收起；高度用動畫展開收合 | 展開鈕上寫出目前的值；`panelClassName` 套在直接包住內容的那一層。外層是 `overflow: hidden`，`panelClassName` 要留內距，貼邊的焦點外框才不會被切掉 |
 
@@ -79,7 +88,9 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ### 焦點
 
-用瀏覽器預設的焦點外框（`controls.css.ts` 與 `src/ui` 都是）。要拿掉（`outline` 設成 `'none'` 或 `0`）時，同一個元件補 `:focus-visible` 的外框或底色，深淺色都看得到。例：指令面板的輸入框拿掉了外框、沒有補，用鍵盤時看不到焦點在哪。`design-rules.test.ts` 記錄 main 上已有的檔案與次數，新的會擋。
+`controls.css.ts` 與 `src/ui` 的控制項用 shadcn 的 ring：`:focus-visible` 時畫 3px 的 `ring` 色外框（`box-shadow`），
+輸入框、下拉選單、核取方塊的外框同時換成 `accent`；`outline` 換成 2px 透明（不是拿掉：高對比模式會拿掉 `box-shadow`，透明的 `outline` 會用系統色畫出來）。
+既有畫面用瀏覽器預設的焦點外框。要拿掉（`outline` 設成 `'none'` 或 `0`）時，同一個元件補 `:focus-visible` 的外框或底色，深淺色都看得到。例：指令面板的輸入框拿掉了外框、沒有補，用鍵盤時看不到焦點在哪。`design-rules.test.ts` 記錄 main 上已有的檔案與次數，新的會擋。
 
 ---
 
@@ -101,7 +112,11 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `flat` | 平盤（漲跌為 0）的文字與色塊 | 等於 `mutedForeground` |
 | `border` | 面板邊框、分隔線 | `#dde2e9` |
 | `borderBright` | 滑過時的邊框；浮層邊框 | `#c3ccd9` |
-| `accent`／`accentDim` | 強調：選中（`Segmented` 的選取塊除外，用 `segmentSelected`）、連結、既有畫面的焦點邊框或外框（`controls.css.ts` 與 `src/ui` 用瀏覽器預設的外框）；`Dim` 是選中時的淡底 | `#2962ff`／同色 10% |
+| `accent`／`accentDim` | 強調：選中（`Segmented` 的選取塊除外，用 `segmentSelected`）、連結、焦點時輸入框的外框；`Dim` 是選中時的淡底 | `#2962ff`／同色 10% |
+| `primary`／`primaryForeground` | 主要動作的實心底與上面的字（`button` 的 `primary`、開關開啟、核取方塊勾選、單選圓點）。深色的 `accent` 太亮，白字只有 3.31:1，所以深色另用較深的藍 | `#2962ff`（深色 `#2b6be0`，白字 4.90:1）／白 |
+| `input` | 輸入框、下拉選單、核取方塊、`outline` 按鈕的外框；開關關閉時的軌道 | `#c3ccd9`（深色 `#2a3140`，等於 `borderBright`） |
+| `ring` | 鍵盤焦點的 3px 外框（〈焦點〉） | `accent` 40%（深色 50%） |
+| `thumb` | 開關關閉時的圓點 | 白（深色：`foreground`） |
 | `up`／`upDim`／`upFlash` | 漲、買方向（台式為紅，國際為綠）；`Flash` 只用在價格閃動 | 台式：紅 `#d6213a`／紅 10%／紅 16% |
 | `down`／`downDim`／`downFlash` | 跌、賣方向（台式為綠，國際為紅） | 台式：綠 `#0a8a66`／綠 10%／綠 14% |
 | `wickUp`／`wickDown` | 日內區間軌的引線 | `up`／`down` 80% 混白 |
@@ -125,16 +140,33 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 字級設定改的是根字級：`html` 的 `font-size` 是 16px × 字級設定（`src/lib/theme-store.ts`）。預設字級 115%，根字級 18.4px。
 八級字級都用 rem，跟著根字級縮放。
 
-| 字級（`vars.fontSize.*`） | rem | px（根字級 16px） | px（預設 18.4px） | 用在哪裡 |
-| --- | --- | --- | --- | --- |
-| `largeTitle` | 1.4 | 22.4 | 25.8 | 面板主報價大字 |
-| `title1` | 1.2 | 19.2 | 22.1 | 卡片主要數字（目前沒有程式使用） |
-| `title2` | 0.92 | 14.7 | 16.9 | 對話框標題（`src/ui` 的 `Dialog`）、區塊大標 |
-| `title3` | 0.82 | 13.1 | 15.1 | 目前沒有程式使用（面板標題 `panelTitle` 是 0.68rem，不在八級裡） |
-| `body` | 0.72 | 11.5 | 13.2 | 預設：表格內容、按鈕、輸入框、內文 |
-| `callout` | 0.66 | 10.6 | 12.1 | 表頭、次要資訊、說明文字 |
-| `subheadline` | 0.6 | 9.6 | 11.0 | 標籤、徽章、單位 |
-| `caption` | 0.56 | 9.0 | 10.3 | 時間戳、角標 |
+字級共八級（使用者 2026-12-08 決定）：預設字級（115%）時是 11、12、13、14、16、18、20、24px。寫成 `calc(Npx 換算的 rem)`
+（`src/theme.css.ts` 的 `px()`：N ÷ 18.4 rem），跟著字級設定縮放；字級 100% 時是表上的 0.87 倍，130% 時是 1.13 倍。
+
+| 字級（`vars.fontSize[n]`） | px（預設 18.4px） | px（字級 100%） | 用在哪裡 |
+| --- | --- | --- | --- |
+| `[1]` | 11 | 9.6 | 角標、徽章（`tag`）、圖例、選單分組標題 |
+| `[2]` | 12 | 10.4 | 表格（`table`）、清單、欄位名稱（`fieldLabel`）、說明與錯誤文字、`sm` 的按鈕與輸入框 |
+| `[3]` | 13 | 11.3 | 預設：控制項（`md` 的按鈕、輸入框、下拉選單、分段切換、分頁）、內文 |
+| `[4]` | 14 | 12.2 | 面板內的強調數字、`lg` 的按鈕與輸入框（下單面板的買賣、價格、送出） |
+| `[5]` | 16 | 13.9 | 對話框標題（`src/ui` 的 `Dialog`） |
+| `[6]` | 18 | 15.7 | 區塊大標 |
+| `[7]` | 20 | 17.4 | 卡片主要數字 |
+| `[8]` | 24 | 20.9 | 面板主報價大字、頁面標題 |
+
+既有畫面的字級多半寫死在 0.56–0.92rem 之間（預設字級時 10.3–16.9px，最常見的是 0.6／0.62／0.66／0.7／0.72rem），逐面板改用時取最接近的一級。
+
+### 控制項高度
+
+`vars.controlHeight`：按鈕、輸入框、下拉選單、分段切換、圖示按鈕共用，同一列的控制項同高。
+
+| 高度 | px（預設 18.4px） | 用在哪裡 |
+| --- | --- | --- |
+| `sm` | 24 | 工具列、表格列、面板標題列裡的控制項；圖示按鈕的預設 |
+| `md` | 28 | 預設：表單、對話框、設定 |
+| `lg` | 32 | 下單面板的買賣切換、價格與數量、送出 |
+
+觸控（`TOUCH`）時一律至少 44px（〈觸控〉）。
 
 ### 字體
 
@@ -148,8 +180,21 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ### 間距階梯
 
-| 變數 | rem | px（根字級 16px） | px（預設 18.4px） | 舊名稱別名（新樣式檔不用） | 常見用途 |
-| --- | --- | --- | --- | --- | --- |
+`space[1]`–`[8]` 和字級一樣以預設字級的 px 訂（N ÷ 18.4 rem），跟著字級設定縮放。`xs`–`xl` 是既有畫面用的舊名稱，
+值不變（例：`sm` 是 0.5rem，預設字級時 9.2px），和新的階梯不完全相等，新樣式檔不用。
+
+| 變數 | px（預設 18.4px） | px（字級 100%） | 常見用途 |
+| --- | --- | --- | --- |
+| `vars.space[1]` | 2 | 1.7 | 分段切換的軌道內距與各段之間、圖示與文字的間隔 |
+| `vars.space[2]` | 4 | 3.5 | 同一組元件之間、選單內距 |
+| `vars.space[3]` | 6 | 5.2 | 按鈕裡圖示與文字、表格儲存格左右內距、`sm` 輸入框的左右內距 |
+| `vars.space[4]` | 8 | 7.0 | 表單欄位之間、`md` 輸入框的左右內距、對話框底部按鈕之間 |
+| `vars.space[5]` | 12 | 10.4 | `md` 按鈕的左右內距、浮出內容的內距、下單面板內距 |
+| `vars.space[6]` | 16 | 13.9 | 對話框的內距、`lg` 按鈕的左右內距、卡片內距 |
+| `vars.space[7]` | 24 | 20.9 | 區段之間 |
+| `vars.space[8]` | 32 | 27.8 | 大型空狀態 |
+
+--- | --- | --- | --- | --- | --- |
 | `vars.space[1]` | 0.125 | 2 | 2.3 | — | 分段切換之間、圖示與文字的間隔 |
 | `vars.space[2]` | 0.25 | 4 | 4.6 | `xs` | 同一組元件之間 |
 | `vars.space[3]` | 0.375 | 6 | 6.9 | — | 工具列按鈕之間、表格儲存格左右內距 |
@@ -203,7 +248,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 1. 容器內距寫 `space[3]`：角落元件離容器外緣上方（或下方）和側邊都是 `space[3]` 加 1px 邊框。
 2. 角落元件用 `sm`，容器用 `md`（面板）或 `lg`（對話框）。兩者差 `space[3]` 加 1px，等於第 1 步的距離（〈圓角等級〉的表已經算好）。
 3. 同一列的控制項同高（`align-items: stretch`），上方間距才會和側邊一樣。外框都用 `sm`，分段切換的外框也是。
-4. 對話框底部的按鈕給 `Dialog` 的 `actions`：按鈕平分寬度、高 2rem，兩個下角都是按鈕。按鈕只靠右時，左下角沒有東西，右下角的按鈕離邊緣比它的圓角大很多，看起來是兩種半徑。
+4. 對話框底部的按鈕給 `Dialog` 的 `actions`：照 shadcn 靠右排、依文字寬度，離下緣和側邊 `space[6]`。按鈕離角落比 `lg` 與 `sm` 的差距遠，不算角落元件，不用同心。
 5. 量：容器外緣到元件外緣的上方距離、側邊距離、兩者的圓角差（`getComputedStyle(…).borderRadius`），三個數字相同。
 
 圓潤時膠囊的半徑是高度的一半：比 2rem 矮的元件放在角落，半徑比 `sm` 小，轉角處的間距比直邊窄。放在角落的元件和那一列最高的元件同高。
@@ -214,7 +259,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ## 陰影
 
-浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。分段切換的選取塊用 `vars.shadow.segment`（下方一點陰影加 0.5px 細邊）。
+輸入框、`outline` 按鈕、核取方塊、開關的圓點用 `vars.shadow.xs`（shadcn 的 shadow-xs；深色時是 none）。浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。分段切換的選取塊用 `vars.shadow.segment`（下方一點陰影加 0.5px 細邊）。
 
 ---
 
@@ -229,7 +274,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 效果 | 寫法 | 數值 | 減少動態效果時 |
 | --- | --- | --- | --- |
 | 分段切換 | `Segmented` 自己處理 | 選取塊滑過去 0.32 秒（`ease.spring`） | 直接跳到選中的那一段 |
-| 開關 | `Switch` 自己處理 | 圓點 0.15 秒滑到另一邊，顏色同時變 | 圓點直接跳過去，只換顏色 |
+| 開關 | `Switch` 自己處理 | 圓點 0.15 秒（`ease.out`）滑到另一邊，顏色同時變 | 圓點直接跳過去，只換顏色 |
 | 分頁 | `Tabs` 自己處理；要指示線時給 `indicatorClassName`；下單相關的分頁傳 `slide={false}`，內容只淡入、不移動 | 指示線 0.3 秒（`ease.spring`）；內容 0.24 秒從新分頁那一邊移 10px 淡入 | 指示線直接跳；內容只淡入 0.12 秒 |
 | 展開收合 | `Collapsible` 自己處理 | 高度 0.3 秒（`ease.out`），內容淡入 0.22 秒；箭頭轉 0.3 秒 | 高度直接變、箭頭直接轉，內容照樣淡入 |
 | 對話框 | `Dialog` 自己處理 | 進場 0.28 秒（`ease.out`），從下方 6px、小 4% 開始；退場 0.14 秒淡出並縮到 0.98（`ease-in`）；遮罩 0.22 秒進、0.14 秒退 | 只淡入 0.12 秒，退場直接關 |
@@ -267,7 +312,7 @@ media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-1
 
 ### 觸控
 
-`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`。已寫好的：`segment`（`Segmented` 每格也是）、`iconButton`、`select`、`input`、`Select` 的選項、`Dialog` 底部的按鈕；`button` 只有高度。其他的列在 known-exceptions.md。
+`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`。已寫好的：`segment`（`Segmented` 每格也是）、`tab`、`iconButton`、`select`、`selectButton`、`input`、`radioItem`、`Select` 的選項、`Dialog` 底部的按鈕；`button` 只有高度。`checkbox` 與 `Switch` 本身不放大，可點範圍是外層的 `<label>`（整列）。其他的列在 known-exceptions.md。
 
 - 不用 `::before`、`::after` 往外擴大可點範圍：擴出去的範圍會蓋到相鄰的元件，點邊緣時點到隔壁。例：自選清單工具列的圖示按鈕間距 4–5px，點「建立新清單」的右緣會點到「刪除清單」。
 - 相鄰元件的可點範圍不重疊。
@@ -317,7 +362,7 @@ UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0�
 
 ### 新增設計變數
 
-加進 `src/theme.css.ts`：顏色加進 `Palette` 介面、`dark` 與 `light` 兩組值與 `makeTokens`；陰影加進 `Palette` 的 `shadow*`、兩組值與 `makeTokens` 的 `shadow`；字級、圓角加進 `makeTokens` 的 `fontSize`、`radius`；`space` 加進 `SPACE`；斷點加進 `src/lib/breakpoints.ts`；動畫曲線加進 `theme.css.ts` 的 `ease`。
+加進 `src/theme.css.ts`：顏色加進 `Palette` 介面、`dark` 與 `light` 兩組值與 `makeTokens`；陰影加進 `Palette` 的 `shadow*`、兩組值與 `makeTokens` 的 `shadow`；字級、控制項高度、圓角加進 `makeTokens` 的 `fontSize`、`controlHeight`、`radius`（px 用 `px()` 換算）；`space` 加進 `SPACE_PX`；斷點加進 `src/lib/breakpoints.ts`；動畫曲線加進 `theme.css.ts` 的 `ease`。
 自訂配色的 `customTokens`（`src/lib/custom-theme.ts`）要產生同名的顏色；刻意沿用基底主題的，加進 `custom-theme.test.ts` 的排除清單。
 加完更新本文件的表格，並重新啟動 Vite 開發伺服器（熱更新只重編 `theme.css.ts`，畫面會出現間距或顏色消失）。PR 說明列出新變數、值與理由。
 

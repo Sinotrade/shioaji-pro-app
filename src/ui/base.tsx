@@ -17,9 +17,8 @@ import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { iconButton, segment, segmentGroup, segmentPill } from '../components/controls.css';
-import * as hud from '../components/hud-header.css';
 import { useEscClose } from '../hooks/use-esc-close';
-import { SPACE, vars } from '../theme.css';
+import { ROOT_PX, SPACE_PX, vars } from '../theme.css';
 import type {
     CollapsibleProps,
     DialogProps,
@@ -34,9 +33,9 @@ import type {
 import * as css from './ui.css';
 
 // Base UI 的定位參數只收 px 數字：依目前的根字級換算間距階梯，跟字級設定一起縮放
-function spacePx(step: keyof typeof SPACE): number {
+function spacePx(step: keyof typeof SPACE_PX): number {
     const root = typeof document === 'undefined' ? NaN : parseFloat(getComputedStyle(document.documentElement).fontSize);
-    return parseFloat(SPACE[step]) * (root || 16);
+    return (SPACE_PX[step] * (root || ROOT_PX)) / ROOT_PX;
 }
 
 export function Dialog({ open, onClose, title, actions, className = css.dialog, backdropClassName = css.dialogBackdrop, children }: DialogProps) {
@@ -100,7 +99,7 @@ export function Tabs<T extends string>(p: TabsProps<T>) {
 
 export function Switch({ checked, label, onChange, disabled, title }: SwitchProps) {
     return (
-        // 套件預設輸出 <span>；switchTrack 是寫給 <button> 的（停用樣式用 :disabled），所以和 main 一樣輸出 <button>
+        // 套件預設輸出 <span>；和 main 一樣輸出 <button>（停用用 :disabled，表單裡不會被當成送出鈕：type='button'）
         <BSwitch.Root
             nativeButton
             render={<button type='button' />}
@@ -109,8 +108,10 @@ export function Switch({ checked, label, onChange, disabled, title }: SwitchProp
             disabled={disabled}
             aria-label={label}
             title={title}
-            className={`${hud.switchTrack[checked ? 'on' : 'off']} ${css.switchReduced}`}
-        />
+            className={css.switchRoot}
+        >
+            <BSwitch.Thumb className={css.switchThumb} />
+        </BSwitch.Root>
     );
 }
 
