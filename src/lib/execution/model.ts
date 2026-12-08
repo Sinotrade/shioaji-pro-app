@@ -431,6 +431,10 @@ export interface IntentResultEvent extends Source {
     type: 'intentResult'; ts: number; key: string;
     outcome: 'accepted' | 'notSent' | 'unknown';
     orderId?: string; detail?: string;
+    /** #479 accepted for fewer than the intent's `qty` (a background chart
+     * stop / take selling cash shares when fewer are held): the quantity
+     * actually sent. Absent (and in events of earlier versions): all of it. */
+    sentQty?: number;
 }
 export interface OrderEvent extends Source {
     type: 'order'; ts: number; orderId: string;
