@@ -128,6 +128,7 @@ import {
     type ChartOrderPanelState,
     type ChartOrderSettings,
 } from '../lib/chart-order-settings';
+import { chartExitPlan } from '../lib/chart-exit';
 import { ensureAccounts, useAccounts } from '../lib/account-store';
 import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from '../lib/order-lot-preference';
 import { accountMatches, resolveFlashAccount } from '../lib/flash-account';
@@ -140,6 +141,7 @@ import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { cancellationSummary } from '../lib/trade-mutations';
 import {
+    addChartExit,
     addTrigger,
     removeTrigger,
     useTriggers,
@@ -632,6 +634,9 @@ export function CandleChart({
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 觸價警示與委託線只有台股（美股委託走下單／閃電面板與委託分頁）
     const triggers = useTriggers().filter((t) => !isUs && t.code === contract.code);
+    // 停損停利二擇一：同組的另一邊（圖上標 OCO）
+    const pairedOf = (t: (typeof triggers)[number]) =>
+        t.group ? triggers.find((x) => x.id !== t.id && x.group === t.group && x.env === t.env) : undefined;
     const workingOrders = useMemo(
         () =>
             isUs ? [] : trades.filter(
@@ -854,29 +859,32 @@ export function CandleChart({
                 notify({ kind: 'err', title: '無法掛觸價單', body: exitBlock });
                 return;
             }
+            // 只保護現有部位（chart-exit）：方向與數量看持倉，沒有持倉不建立；
+            // 停損與停利由觸價引擎配成二擇一
             const fields = chartTriggerFields(settings, market);
             const fixed = view.following ? undefined : { account };
-            if (m === 'stop') {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: below ? 'Sell' : 'Buy',
-                    quantity: qty,
-                    kind: 'stop',
-                    ...fields,
-                }, c, fixed);
-            } else {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: below ? 'Buy' : 'Sell',
-                    quantity: qty,
-                    kind: 'take',
-                    ...fields,
-                }, c, fixed);
+            const plan = chartExitPlan({
+                market, kind: m, account: account as Account, orderCode: c.target_code || c.code,
+                label: c.code, price, ref, qty,
+                ...(fields.orderLot ? { orderLot: fields.orderLot } : {}),
+            });
+            if (!plan.ok) {
+                notify({ kind: 'err', title: `${m === 'stop' ? '停損' : '停利'}未建立`, body: plan.reason });
+                return;
             }
+            if (plan.quantity < qty) {
+                notify({ kind: 'info', title: `${m === 'stop' ? '停損' : '停利'}數量依持倉調整`,
+                    body: `設定 ${qty} ${plan.unit}，持倉只有 ${plan.held} ${plan.unit}，以 ${plan.quantity} ${plan.unit} 建立` });
+            }
+            void addChartExit({
+                code: c.code,
+                condition: plan.condition,
+                price,
+                action: plan.action,
+                quantity: plan.quantity,
+                kind: m,
+                ...fields,
+            }, c, fixed);
         });
 
         chart.subscribeCrosshairMove((param) => {
@@ -2105,7 +2113,7 @@ export function CandleChart({
                 title:
                     t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`,
+                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`,
             }),
         );
         return () => {
@@ -2660,6 +2668,16 @@ export function CandleChart({
                                     {fmtPrice(t.price)}
                                     {t.kind !== 'alert' &&
                                         ` ${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`}
+                                    {pairedOf(t) && (
+                                        <span title={`與${pairedOf(t)!.kind === 'stop' ? '停損' : '停利'} ${fmtPrice(pairedOf(t)!.price)} 配成二擇一：一邊成交後，另一邊自動扣掉成交的數量`}>
+                                            {' '}OCO
+                                        </span>
+                                    )}
+                                    {t.ocoLock && (
+                                        <span title='另一邊已觸發，等它的成交結果再扣掉對應數量，這段期間不會觸發'>
+                                            {' '}等另一邊成交
+                                        </span>
+                                    )}
                                     {t.suspended && (
                                         <span title={t.suspended}> 未啟用</span>
                                     )}

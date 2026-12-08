@@ -30,7 +30,7 @@ export interface ChartOrderSettings {
     lot: ChartOrderLot;
     /** 點價買賣的委託條件（限價）；盤中零股暫時只用 ROD（設定保留） */
     orderType: OrderType;
-    /** 期貨：自動／新倉／平倉／當沖（點價單與停損停利都用） */
+    /** 期貨：自動／新倉／平倉／當沖（點價單用；停損停利一律平倉） */
     octype: FuturesOCType;
     /** 固定帳戶（flashAccountKey 格式）；沒有 = 跟隨主畫面 */
     accountKey?: string;
@@ -136,10 +136,13 @@ function lotText(s: ChartOrderSettings, market: ChartOrderMarket): string {
 /** 停損停利觸發後怎麼送（沿用觸價引擎的既有行為）。 */
 export function chartExitText(s: ChartOrderSettings, market: ChartOrderMarket): string {
     if (market === 'S' && s.lot === 'IntradayOdd') return '觸發後以漲跌停價送零股限價 ROD';
-    if (market === 'F') return `觸發後以市價送出${s.octype === 'Auto' ? '' : `（${octypeLabel(s.octype)}）`}`;
+    if (market === 'F') return '觸發後以市價平倉送出';
     if (chartExitBlocked(s, market)) return '停用：觸發後只能以現股送出，信用條件不是現股';
     return '觸發後以市價送出';
 }
+
+/** 停損停利只保護現有部位（chart-exit）：面板的說明。 */
+export const CHART_EXIT_RULE_TEXT = '只在有持倉時建立，數量以持倉為上限；停損與停利自動配成二擇一，一邊成交後另一邊扣掉成交數量';
 
 /** 面板底部一句話：點下去實際會送什麼。 */
 export function chartOrderSummary(s: ChartOrderSettings, market: ChartOrderMarket, accountLabel: string): string {
@@ -168,8 +171,8 @@ export function chartModeHint(mode: 'buy' | 'sell' | 'stop' | 'take' | 'alert', 
     const oc = eff.octype && eff.octype !== 'Auto' ? `（${octypeLabel(eff.octype)}）` : '';
     if (mode === 'buy') return `點擊價位 → ${chartActionCredit(eff.credit, 'Buy')}限價買進${type} ${what}${oc}`;
     if (mode === 'sell') return `點擊價位 → ${chartActionCredit(eff.credit, 'Sell')}限價賣出${type} ${what}${oc}`;
-    if (mode === 'stop') return `點擊價位 → 停損 ${what}（${chartExitText(s, market)}）`;
-    if (mode === 'take') return `點擊價位 → 停利 ${what}（${chartExitText(s, market)}）`;
+    if (mode === 'stop') return `點擊價位 → 停損，最多 ${what}、以持倉為上限（${chartExitText(s, market)}）`;
+    if (mode === 'take') return `點擊價位 → 停利，最多 ${what}、以持倉為上限（${chartExitText(s, market)}）`;
     return '點擊價位設定到價警示（只通知不下單）';
 }
 
@@ -185,11 +188,11 @@ export function chartPlaceOptions(s: ChartOrderSettings, market: ChartOrderMarke
     };
 }
 
-/** 停損停利：addTrigger 的欄位（零股單位、期貨開平倉）。 */
+/** 停損停利：addChartExit 的欄位（零股單位；期貨一律平倉，不看設定的倉別）。 */
 export function chartTriggerFields(s: ChartOrderSettings, market: ChartOrderMarket) {
     return {
         ...(market === 'S' && s.lot === 'IntradayOdd' ? { orderLot: 'IntradayOdd' as const } : {}),
-        ...(market === 'F' && s.octype !== 'Auto' ? { octype: s.octype } : {}),
+        ...(market === 'F' ? { octype: 'Cover' as const } : {}),
     };
 }
 
