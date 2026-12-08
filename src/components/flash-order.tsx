@@ -1,5 +1,6 @@
 import { canTrade } from '../lib/account-tradable';
 import { reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 // src/components/flash-order.tsx — 閃電下單 price ladder (DOM trader).
@@ -1671,8 +1672,11 @@ function FlashOrderTw({
                     await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
                 }
             } catch (error) {
-                const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted;
+                // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
+                const denied = isNoTradePermissionError(error);
+                const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
                 if (accountChangedBeforeSend(error)) notifyAccountChangedBeforeSend();
+                else if (denied) notify(noTradePermissionNotice('⚡ 平倉'));
                 // 確定一筆都沒送出（例如確認期間伺服器模式變更）：照實說未送出
                 else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: error instanceof Error ? error.message : String(error) });
                 else {

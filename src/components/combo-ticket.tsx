@@ -1,5 +1,6 @@
 import { RefreshButton } from './refresh-button';
 import { reportOrderError } from '../lib/order-outcome';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { useDisplayBook } from '../hooks/use-display-book';
 // src/components/combo-ticket.tsx — 期貨/選擇權組合單（managed 語意，issue #32）
 //
@@ -567,8 +568,9 @@ export function ComboTicket() {
                 });
                 // Active reports update normal orders; combo state can be reconciled manually.
             } catch (e) {
-                // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）
-                if (reportOrderError('組合單到價下單', e, notify) === 'unknown') setWatchOn(false);
+                // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
+                // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
+                if (reportOrderError('組合單到價下單', e, notify) === 'unknown' || isNoTradePermissionError(e)) setWatchOn(false);
             } finally {
                 watchRef.current.firing = false;
             }
@@ -639,7 +641,7 @@ export function ComboTicket() {
             await cancelComboOrder(t.order.id);
             notify({ kind: 'ok', title: '🗑 組合刪單已送出', body: t.order.id });
         } catch (e) {
-            notify({
+            notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
                 kind: 'err',
                 title: '組合刪單失敗',
                 body: e instanceof Error ? e.message : String(e),

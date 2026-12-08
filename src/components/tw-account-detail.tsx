@@ -13,6 +13,7 @@ import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo } from '../lib/server-info-store';
 import type { ProfitLoss, StockProfitLoss } from '../lib/shioaji';
 import { classifyAccountQueryError } from '../lib/trading-limits-error';
+import { permissionKindOnly } from '../lib/trade-permission';
 import {
     fetchTwPositionDetail,
     fetchTwProfitDetail,
@@ -49,7 +50,7 @@ function useDetailError(what: string, retry: () => void) {
     const sim = useServerInfo()?.simulation === true;
     return (error: string) => (error === TW_POSITION_DETAIL_MISMATCH || error === TW_PNL_DETAIL_MISMATCH
         ? <span className={dock.usNote} role='status'>{error} <RetryButton onRetry={retry} /></span>
-        : <AccountQueryFailure what={what} error={error} kind={sim ? null : classifyAccountQueryError(error)} onRetry={retry} />);
+        : <AccountQueryFailure what={what} error={error} kind={sim ? permissionKindOnly(error) : classifyAccountQueryError(error)} onRetry={retry} />);
 }
 
 /** 明細所屬市場的名稱：證券帳戶「台股」、期貨帳戶「期貨／選擇權」 */

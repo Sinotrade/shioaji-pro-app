@@ -2,7 +2,8 @@ import { canTrade } from '../lib/account-tradable';
 // src/components/order-ticket.tsx — buy/sell ticket with two-step EXECUTE.
 // Stock vs futures aware; price autofills from the live quote.
 
-import { classifyOrderError, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, orderErrorNotice, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from '../lib/trade-permission';
 import { Check, ChevronDown, Lock } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
@@ -77,6 +78,16 @@ import { orderStatusWithNumber } from '../lib/order-status-label';
 const acctKey = (a: Account) => `${a.broker_id}-${a.account_id}`;
 
 const UNIT_CHANGED_MESSAGE = '確認期間單位已變更（整股／零股），未送出，請重新確認';
+
+// 送單失敗的面板回饋：金鑰沒有交易權限（HTTP 403）時照 orderErrorNotice 說明原因與處理方式，
+// 其他錯誤照原文顯示
+function sendFailureText(label: string, e: unknown): string {
+    if (isNoTradePermissionError(e)) {
+        const n = orderErrorNotice(label, e);
+        return `✕ ${n.title}\n${n.body}`;
+    }
+    return `✕ ${e instanceof Error ? e.message : String(e)}`;
+}
 
 /**
  * 下單面板：台股現股、期貨、美股共用。美股（region=US）走 UsTicketBody，
@@ -521,10 +532,7 @@ function TwOrderTicket({
                 reportOrderError('下單', e, notify);
                 onPlaced();
             } else {
-                setFeedback({
-                    kind: 'err',
-                    text: `✕ ${e instanceof Error ? e.message : String(e)}`,
-                });
+                setFeedback({ kind: 'err', text: sendFailureText('下單', e) });
             }
         } finally {
             setBusy(false);
@@ -669,6 +677,7 @@ function TwOrderTicket({
             const ok: string[] = [];
             const fail: string[] = [];
             const unknown: string[] = [];
+            let denied = false; // 有帳戶被 403（金鑰沒有交易權限）擋下
             // 逐戶送出（sequential — deterministic order, per-order risk）
             for (const { account, qty: q } of allocation) {
                 // 送出期間才開隱私也要遮：帳號標記成渲染時重遮（#268）
@@ -741,9 +750,14 @@ function TwOrderTicket({
                         reconcileAfterUnknownOutcome();
                         break;
                     }
-                    fail.push(
-                        `${label}: ${e instanceof Error ? e.message : String(e)}`,
-                    );
+                    if (isNoTradePermissionError(e)) {
+                        denied = true;
+                        fail.push(`${label}: ${NO_TRADE_PERMISSION}`);
+                    } else {
+                        fail.push(
+                            `${label}: ${e instanceof Error ? e.message : String(e)}`,
+                        );
+                    }
                     if ((e as { tradingGateRejected?: boolean })?.tradingGateRejected) break;
                 }
             }
@@ -752,6 +766,7 @@ function TwOrderTicket({
                 ...unknown,
                 ...fail,
                 ...(unknown.length > 0 && notSent > 0 ? [`其餘 ${notSent} 戶未送出`] : []),
+                ...(denied ? [NO_TRADE_PERMISSION_GUIDANCE] : []),
             ];
             const clean = problems.length === 0;
             notify({
@@ -777,10 +792,7 @@ function TwOrderTicket({
             );
             if (ok.length > 0 || unknown.length > 0) onPlaced();
         } catch (e) {
-            setFeedback({
-                kind: 'err',
-                text: `✕ ${e instanceof Error ? e.message : String(e)}`,
-            });
+            setFeedback({ kind: 'err', text: sendFailureText('分倉', e) });
         } finally {
             setSplitBusy(false);
         }
