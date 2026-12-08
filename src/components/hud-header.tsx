@@ -275,10 +275,7 @@ export function HudHeader({
             <div className={styles.logoBlock}>
                 <span className={styles.logoMark} aria-hidden="true" />
                 <span className={styles.logoMain}>Shioaji Pro</span>
-                <span className={styles.logoSub}>
-                    交易終端
-                    {appVer && ` · App ${appVer}`}
-                </span>
+                {appVer && <span className={styles.logoSub}>App {appVer}</span>}
             </div>
 
             {simulation !== null &&
