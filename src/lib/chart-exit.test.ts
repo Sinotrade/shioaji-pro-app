@@ -13,7 +13,7 @@ const S1 = { account_type: 'S', broker_id: 'B', account_id: '1111121' };
 const ok = { updatedAt: 1, needsReconcile: false, error: null, reasons: [] };
 
 function state(positions: unknown[], over: Partial<TradingState['queries']> = {}): TradingState {
-    return { queries: { positions: ok, orders: ok, account: ok, ...over }, positions: positions as TradingState['positions'],
+    return { queries: { positions: ok, orders: ok, account: ok, ...over }, positions: positions as TradingState['positions'], positionIssues: [],
         trades: [], updatedAt: 1, loading: false, needsReconcile: false, error: null };
 }
 const fut = (direction: 'Buy' | 'Sell', quantity: number, code = 'TMFL6') => ({ id: 1, code, direction, quantity, price: 0, last_price: 0, pnl: 0, account: F1 });
