@@ -6,14 +6,13 @@
 import {
     AreaSeries,
     HistogramSeries,
-    LineSeries,
     LineStyle,
-    LineType,
     type IChartApi,
     type ISeriesApi,
     type SeriesDataItemTypeMap,
     type UTCTimestamp,
 } from 'lightweight-charts';
+import { addIndicatorLineSeries } from './gapped-line';
 import {
     colorWithOpacity,
     DEF_BY_TYPE,
@@ -125,33 +124,13 @@ export function renderIndicatorSeries(
                 );
                 s.setData(toLineData(pts));
             } else {
-                s = chart.addSeries(
-                    LineSeries,
-                    {
-                        color,
-                        lineWidth: st.width,
-                        lineStyle:
-                            o.kind === 'dashed'
-                                ? LineStyle.Dashed
-                                : LineStyle.Solid,
-                        lineType:
-                            st.plot === 'step'
-                                ? LineType.WithSteps
-                                : LineType.Simple,
-                        crosshairMarkerVisible: false,
-                        ...(st.plot === 'circles'
-                            ? {
-                                  lineVisible: false,
-                                  pointMarkersVisible: true,
-                                  pointMarkersRadius: 1.5,
-                              }
-                            : {}),
-                        ...quiet,
-                        ...priceFormatOpt,
-                    },
-                    pane,
-                );
-                s.setData(toLineData(pts));
+                s = addIndicatorLineSeries(chart, pane, pts, toLineData(pts), {
+                    color,
+                    width: st.width,
+                    dashed: o.kind === 'dashed',
+                    plot: st.plot,
+                    extraOptions: { ...quiet, ...priceFormatOpt },
+                });
             }
             firstSeries ??= s;
         }
