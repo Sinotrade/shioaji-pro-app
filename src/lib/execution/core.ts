@@ -691,6 +691,9 @@ function onReconcile(ctx: Ctx, e: ReconcileEvent) {
                         slot.orderId = row.orderId;
                         slot.status = 'working';
                         slot.detail = 'reconciled';
+                        // #479 sent for fewer and the answer never reached the
+                        // core: the order found is the smaller one
+                        if (Number.isSafeInteger(row.qty) && row.qty > 0 && row.qty < slot.qty) slot.qty = row.qty;
                         drainOrphans(ctx, p, lv, slot);
                     } else if (e.complete) {
                         slot.status = 'notSent';
