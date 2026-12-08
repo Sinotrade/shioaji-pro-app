@@ -16,7 +16,8 @@ vi.hoisted(() => {
     (globalThis as any).document = { addEventListener() {}, removeEventListener() {}, createElement: () => ({ style: {}, getContext: () => null }), body: {} };
 });
 const m = vi.hoisted(() => ({
-    place: vi.fn(), addTrigger: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
+    place: vi.fn(), addTrigger: vi.fn(), addChartExit: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
+    trading: null as unknown,
     click: [] as ((p: unknown) => void)[],
     accounts: [] as Account[],
     roundClose: 100 as number | null,
@@ -44,7 +45,13 @@ vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('../lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('../lib/api')>(), apiPost: m.creditPost }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: m.updatePrice }));
-vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, removeTrigger: vi.fn(), useTriggers: () => [] }));
+vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, addChartExit: m.addChartExit, removeTrigger: vi.fn(), useTriggers: () => [] }));
+// the positions the chart reads (the shared trading-state is mocked out above)
+vi.mock('../lib/chart-exit', async (importOriginal) => {
+    const real = await importOriginal<typeof import('../lib/chart-exit')>();
+    const none = { queries: { positions: { updatedAt: null, needsReconcile: false, error: null, reasons: [] } }, positions: [], trades: [] };
+    return { ...real, chartExitPlan: (r: Parameters<typeof real.chartExitPlan>[0]) => real.chartExitPlan(r, (m.trading ?? none) as never) };
+});
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined,
     useAccounts: () => ({ loaded: true, accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: m.accounts[2] }) }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null, o?: { oddLot?: boolean }) => {
@@ -131,6 +138,12 @@ async function mount(props: Record<string, unknown>) {
     });
     await flush();
 }
+/** Positions the chart's stop / take protect (confirmed snapshot). */
+const known = { updatedAt: 1, needsReconcile: false, error: null, reasons: [] };
+function hold(...rows: { account: Account; code: string; direction?: 'Buy' | 'Sell'; quantity: number; cond?: string }[]) {
+    m.trading = { queries: { positions: known, orders: known, account: known }, trades: [], updatedAt: 1, loading: false, needsReconcile: false, error: null,
+        positions: rows.map((r, i) => ({ id: i, direction: 'Buy', price: 0, last_price: 0, pnl: 0, yd_quantity: 0, ...(r.account.account_type === 'S' ? { cond: 'Cash' } : {}), ...r })) };
+}
 const clickChart = async () => { await act(async () => { m.click.at(-1)!({ point: { x: 10, y: 10 } }); }); await flush(); };
 // react-test-renderer 不派送 DOM 事件；沿實際 host ancestry 執行 capture，
 // 再執行子按鈕事件，保留 stopPropagation 無法阻擋 capture 的時序。
@@ -147,6 +160,8 @@ beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
     m.place.mockReset().mockResolvedValue({ status: { status: 'PendingSubmit' } });
     m.addTrigger.mockReset().mockResolvedValue(null);
+    m.addChartExit.mockReset().mockResolvedValue(null);
+    m.trading = null;
     m.notify.mockReset();
     m.creditPost.mockReset().mockResolvedValue([{ stock_id: '2330', system: 'ALL', update_time: '', margin_unit: 100, short_unit: 50, margin_loan_ratio: 60, short_margin_ratio: 90 }]);
     resetCreditEnquireCache();
@@ -1020,11 +1035,13 @@ describe('chart order settings button', () => {
         expect(opts.orderType).toBeUndefined();
 
         // a stop from the same settings: odd-lot trigger pinned to the chosen account
+        hold({ account: S2, code: '2330', quantity: 800 });
+        m.oddClose = 105;
         await act(async () => { button(view.root, '停損').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger).toHaveBeenCalledTimes(1);
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ quantity: 500, kind: 'stop', orderLot: 'IntradayOdd' });
-        expect(m.addTrigger.mock.calls[0]![2]).toEqual({ account: S2 });
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ quantity: 500, kind: 'stop', action: 'Sell', condition: 'below', orderLot: 'IntradayOdd' });
+        expect(m.addChartExit.mock.calls[0]![2]).toEqual({ account: S2 });
     });
 
     it('round lot IOC following the main account: the order uses IOC and no odd lot', async () => {
@@ -1040,13 +1057,18 @@ describe('chart order settings button', () => {
         expect([action, qty]).toEqual(['Sell', 5]);
         expect(opts).toMatchObject({ orderType: 'IOC', account: S1 });
         expect(opts.orderLot).toBeUndefined();
-        // following the main selection: triggers use the default account path
+        // following the main selection: triggers use the default account path;
+        // 5 張 set but 3 held → the take closes 3
+        hold({ account: S1, code: '2330', quantity: 3000 });
+        m.roundClose = 95;
         await act(async () => { button(view.root, '停利').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[0]![2]).toBeUndefined();
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ kind: 'take', action: 'Sell', condition: 'above', quantity: 3 });
+        expect(m.addChartExit.mock.calls[0]![2]).toBeUndefined();
+        expect(operationNotice(m.notify, '停利數量依持倉調整')).toMatchObject({ body: expect.stringContaining('持倉只有 3 張') });
     });
 
-    it('futures: unit fixed at 口, no 單位 row, 類別 自動／新倉／平倉 flows into orders and stops', async () => {
+    it('futures: unit fixed at 口, no 單位 row, 類別 自動／新倉／平倉 flows into orders; stops always 平倉', async () => {
         await mount({ contract: fut });
         expect(text(chip())).toBe('1 口');
         await act(async () => { chip().props.onClick(); });
@@ -1059,10 +1081,39 @@ describe('chart order settings button', () => {
         await act(async () => { button(view.root, '點價買').props.onClick(); });
         await clickChart();
         expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover', account: F1 });
+        hold({ account: F1, code: 'TXFJ6', quantity: 4 });
+        m.roundClose = 105;
         await act(async () => { button(view.root, '停損').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ quantity: 2, octype: 'Cover' });
-        expect(m.addTrigger.mock.calls[0]![0].orderLot).toBeUndefined();
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ quantity: 2, octype: 'Cover', action: 'Sell', condition: 'below' });
+        expect(m.addChartExit.mock.calls[0]![0].orderLot).toBeUndefined();
+    });
+
+    it('futures stop / take with 自動 settings still go out as 平倉, sized and sided by the position', async () => {
+        // customer case (TMF): 自動 used to let a stop after a filled take open the opposite position
+        hold({ account: F1, code: 'TXFJ6', direction: 'Sell', quantity: 2 });
+        m.roundClose = 95;
+        await mount({ contract: fut, orderSettings: { F: { qty: 5, lot: 'Common', orderType: 'ROD', octype: 'Auto' } }, onOrderSettingsChange: vi.fn() });
+        await act(async () => { button(view.root, '停損').props.onClick(); });
+        await clickChart();
+        // short: the stop buys back above the price, at most the 2 held
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ kind: 'stop', action: 'Buy', condition: 'above', quantity: 2, octype: 'Cover' });
+        // the take on the same side of the price would add to the short: refused
+        await act(async () => { button(view.root, '停利').props.onClick(); });
+        await clickChart();
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(operationNotice(m.notify, '停利未建立')).toMatchObject({ kind: 'err', body: expect.stringContaining('空單的停利價要在現價 95 下方') });
+    });
+
+    it('no position: the chart creates no stop / take and says why', async () => {
+        hold();
+        m.roundClose = 105;
+        await mount({ contract: fut });
+        await act(async () => { button(view.root, '停損').props.onClick(); });
+        await clickChart();
+        expect(m.addChartExit).not.toHaveBeenCalled();
+        expect(m.addTrigger).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有持倉') });
     });
 
     it('Esc closes the popover; a pinned account that disappeared blocks the order', async () => {
@@ -1091,18 +1142,21 @@ describe('chart order settings button', () => {
     it('odd-lot stop/take pick their side from the odd-lot price, not the round-lot one', async () => {
         // round-lot last 105 and odd-lot last 95 straddle the click at 100
         m.roundClose = 105; m.oddClose = 95;
+        hold({ account: S1, code: '2330', quantity: 300 });
         await mount({ contract: stk, orderSettings: { S: { qty: 300, lot: 'IntradayOdd', orderType: 'ROD', octype: 'Auto' } }, onOrderSettingsChange: vi.fn() });
-        await act(async () => { button(view.root, '停損').props.onClick(); });
-        await clickChart();
-        // 100 is ABOVE the odd-lot price → a buy stop on a rise (round-lot would say below/sell)
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ condition: 'above', action: 'Buy', orderLot: 'IntradayOdd', quantity: 300 });
         await act(async () => { button(view.root, '停利').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[1]![0]).toMatchObject({ condition: 'above', action: 'Sell', kind: 'take' });
+        // 100 is ABOVE the odd-lot price → the take of the shares held (round-lot would say below)
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ condition: 'above', action: 'Sell', kind: 'take', orderLot: 'IntradayOdd', quantity: 300 });
+        // a stop above the odd-lot price would never protect the shares: refused
+        await act(async () => { button(view.root, '停損').props.onClick(); });
+        await clickChart();
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ body: expect.stringContaining('現價 95 下方') });
         // alerts keep the round-lot price
         await act(async () => { button(view.root, '警示').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[2]![0]).toMatchObject({ condition: 'below', kind: 'alert' });
+        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ condition: 'below', kind: 'alert' });
     });
 
     it('odd-lot stop without any odd-lot trade yet is refused with 等待零股行情', async () => {
@@ -1395,11 +1449,13 @@ describe('權證：K 線圖停損停利（觸發後市價）', () => {
     });
 
     it('國內標的權證：停損照常掛觸價單', async () => {
+        hold({ account: S1, code: '030392', quantity: 2000 });
+        m.roundClose = 105;
         await mount({ contract: wrt });
         expect(button(view.root, '停損').props.disabled).toBeFalsy();
         await act(async () => { button(view.root, '停損').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger).toHaveBeenCalledTimes(1);
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ code: '030392', kind: 'stop' });
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ code: '030392', kind: 'stop', action: 'Sell', quantity: 1 });
     });
 });
