@@ -33,6 +33,7 @@
 - 公司 proxy 或第三方 Gateway 只寫在 `~/.claude/settings.json` 時，之前按「連接 Claude」約 60 秒後逾時，因為 App 啟動 Claude 時不讀這個檔。
 - 現在 App 啟動的 Claude 會帶入這個檔裡和連線有關的設定：`env`（proxy、Gateway）、`apiKeyHelper`、`model`，以及登入方式、語言等少數無害的設定。權限、hooks、MCP 伺服器、外掛等其他設定仍然不套用，所以 App 的下單確認不會被略過；和 App 自己的設定衝突時以 App 為準。
 - `env` 裡會載入程式或包裝指令的變數不會帶入；proxy 開著時，App 本機連線不走 proxy。Claude 設定說明也會寫出哪些設定會套用。
+- 第一次設定 Claude Code 時，App 下載或安裝執行環境失敗，「複製診斷資訊」會多一欄 `failureDetail`，寫出是哪一步、哪種失敗（例如連不上下載主機、憑證被攔截、下載內容不對、執行檔被防毒擋下），方便回報時判斷原因。只記有沒有使用 proxy，不記位址；家目錄、帳密與網址參數都會遮掉。（#483）
 
 ### 美股圖表可看夜盤：五個盤別（#476）
 
@@ -61,7 +62,7 @@
 - Agent 模擬環境用未簽署期貨帳戶下單（#460）與沿用 Claude 設定（#461）只能在桌面版驗證，以自動測試佐證。
 - 背景持續執行時的圖表停損停利成對、取代與持股不足不送，以自動測試佐證。
 - 本版沒有在正式環境下單驗證。以下尚未驗證：Linux 實機、Windows 原生。
-- 內建 Shioaji 為 1.8.0；本版 private runtime pin 為 `shioaji-pro-desktop@8fd52c2`。
+- 內建 Shioaji 為 1.8.0；本版 private runtime pin 為 `shioaji-pro-desktop@63f8320`。
 
 ---
 
