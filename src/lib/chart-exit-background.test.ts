@@ -211,4 +211,53 @@ describe('chart stop / take in the background engine', () => {
         await engine.addChartExit({ code: '2330', condition: 'above', price: 1010, action: 'Buy', quantity: 1, kind: 'stop' }, STK as never);
         expect(calls('execution_create')).toHaveLength(0);
     });
+
+    it('two quick clicks still make one pair (one at a time)', async () => {
+        await boot();
+        await Promise.all([chart('stop', 22900), chart('take', 23100)]);
+        expect(m.programs).toHaveLength(1);
+        expect(m.programs[0]!.levels).toHaveLength(2);
+        expect(calls('execution_create')).toHaveLength(1);
+    });
+
+    it('the fired side clicked again while the other waits for its fills: refused, nothing made', async () => {
+        await boot();
+        await chart('stop', 22900);
+        await chart('take', 23100);
+        const p = m.programs[0]!;
+        const take = p.levels.find(l => l.entry.type === 'touch' && l.entry.condition === 'above')!;
+        m.programs = [{ ...p, levels: p.levels.map(l => (l.id === take.id ? { ...l, phase: 'working' as const } : { ...l, ocoLock: take.id })) }];
+        m.rev += 1;
+        await bg.refreshBackground();
+        expect(rows().map(r => r.kind)).toEqual(['stop']);
+        const before = m.invoke.mock.calls.length;
+        expect(await chart('take', 23200)).toBeNull();
+        expect(m.invoke.mock.calls.slice(before).some(([c]) => c === 'execution_replace' || c === 'execution_create')).toBe(false);
+        expect(m.notify.mock.calls.at(-1)![0].body).toContain('在等另一邊的成交結果');
+    });
+
+    it('a side left after the other filled is not paired or replaced in place: said to cancel and set again', async () => {
+        await boot();
+        await chart('stop', 22900);
+        await chart('take', 23100);
+        const p = m.programs[0]!;
+        const take = p.levels.find(l => l.entry.type === 'touch' && l.entry.condition === 'above')!;
+        m.programs = [{ ...p, levels: p.levels.map(l => (l.id === take.id ? { ...l, phase: 'done' as const } : l)) }];
+        m.rev += 1;
+        await bg.refreshBackground();
+        const before = m.invoke.mock.calls.length;
+        expect(await chart('stop', 22800)).toBeNull();
+        expect(await chart('take', 23200)).toBeNull();
+        expect(m.invoke.mock.calls.slice(before).some(([c]) => c === 'execution_replace' || c === 'execution_create')).toBe(false);
+        expect(m.notify.mock.calls.at(-1)![0].body).toContain('請先在清單取消');
+    });
+
+    it('replaced from the month chart: the program keeps the chart it was made on', async () => {
+        await boot();
+        await chart('stop', 22900);
+        await engine.addChartExit({ code: 'TMFL6', condition: 'below', price: 22800, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' },
+            { ...TMF, code: 'TMFL6', target_code: null } as never);
+        const [, args] = calls('execution_replace')[0]! as [string, { programId: string; program: OrderProgram }];
+        expect(args.program.binding.contract).toMatchObject({ quoteCode: 'TMFR1', orderCode: 'TMFL6' });
+    });
 });

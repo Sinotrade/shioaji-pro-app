@@ -876,6 +876,8 @@ function handleCommand(cmd: Command): unknown {
         delete t.ocoMode;
         // the same side set again: the new one replaces the old one (and
         // takes its place in its 二擇一); never one that is firing
+        const firing = chartExitBusy(t, triggers.filter(x => sameChartPosition(x, t)));
+        if (firing) throw new Error(firing);
         const old = chartExitSame(t, triggers);
         const mates = old?.group ? triggers.filter(y => y.id !== old.id && y.group === old.group && y.env === old.env) : [];
         if (old) {
@@ -1055,6 +1057,17 @@ export function chartExitReplaceProblem(old: TriggerOrder, mates: readonly Trigg
     return null;
 }
 
+/** Why no chart exit of this position is set now: one of them is firing
+ * (待確認, or waiting on the fired side's fills — the fired side itself is
+ * not listed any more, so a click on it again must not make a new one). */
+export function chartExitBusy(t: Pick<TriggerOrder, 'kind'>, samePosition: readonly TriggerOrder[]): string | null {
+    const firing = samePosition.find(x => x.pending || x.ocoLock);
+    if (!firing) return null;
+    return firing.kind === t.kind
+        ? chartExitReplaceProblem(firing, [])
+        : `${exitWord(firing)} ${firing.price} ${firing.pending ? '待確認中' : '在等另一邊的成交結果'}，這個部位的${exitWord(t)}現在不能設定；請等它處理完再設定`;
+}
+
 function exitWord(t: Pick<TriggerOrder, 'kind'>) { return t.kind === 'stop' ? '停損' : '停利'; }
 
 /** What a chart exit may close now, in its order unit (null: unknown) —
@@ -1112,7 +1125,16 @@ export async function addChartExit(t: NewTrigger, contract: ContractBase, opts?:
  *   or, when it was paired, by the pair of the other side and the new one;
  * - else the other side alone in its own program becomes the pair;
  * - else a program of its own. */
-async function addBackgroundChartExit(prepared: NewTrigger, contract: ContractBase): Promise<TriggerOrder | null> {
+// one chart exit at a time from this window: two quick clicks never both
+// see no other side and create two programs that are not a pair
+let chartExitQueue: Promise<unknown> = Promise.resolve();
+function addBackgroundChartExit(prepared: NewTrigger, contract: ContractBase): Promise<TriggerOrder | null> {
+    const run = chartExitQueue.then(() => addBackgroundChartExitNow(prepared, contract));
+    chartExitQueue = run.catch(() => undefined);
+    return run;
+}
+
+async function addBackgroundChartExitNow(prepared: NewTrigger, contract: ContractBase): Promise<TriggerOrder | null> {
     const word = exitWord(prepared);
     const fail = (body: string) => { notify({ kind: 'err', title: `${word}未建立`, body }); return null; };
     const t: TriggerOrder = { ...prepared, closeOnly: true, id: newId(), createdAt: Date.now() };
@@ -1121,18 +1143,27 @@ async function addBackgroundChartExit(prepared: NewTrigger, contract: ContractBa
     delete t.ocoMode;
     const problem = oddLotTriggerProblem(t) ?? triggerOptionsProblem(t) ?? storedCreditProblem(t);
     if (problem) return fail(problem);
+    await refreshBackground();
     const programs = getBackgroundPrograms();
     const rows = backgroundRows().filter(r => sameChartPosition(r, t));
+    const busy = chartExitBusy(t, rows);
+    if (busy) return fail(busy);
     const old = chartExitSame(t, rows) as BackgroundTriggerOrder | undefined;
+    const programOf = (r: BackgroundTriggerOrder) => programs.find(p => p.id === r.background.programId);
     const mates = old ? rows.filter(r => r.id !== old.id && r.background.programId === old.background.programId) : [];
-    if (old) {
-        const busy = chartExitReplaceProblem(old, mates);
-        if (busy) return fail(busy);
-    }
+    // a program whose other leg already ended (filled) keeps that leg: it is
+    // not replaced by a single one (never both armed, never unarmed) — the
+    // user cancels it and sets it again
+    const ended = (r: BackgroundTriggerOrder) => (programOf(r)?.levels.length ?? 0) > rows.filter(x => x.background.programId === r.background.programId).length;
+    if (old && ended(old)) return fail(`原本的${word} ${old.price} 所在的二擇一另一邊已結束，無法直接取代；請先在清單取消原本的${word}再設定`);
+    const other = rows.find(r => r.kind !== t.kind && ended(r));
+    if (!old && other) return fail(`${exitWord(other)} ${other.price} 所在的二擇一另一邊已結束，無法再配對；請先在清單取消它，再重新設定停損與停利`);
     // a partner of its own (one leg, one program): the pair replaces it in one step
-    const single = (r: BackgroundTriggerOrder) => programs.find(p => p.id === r.background.programId)?.levels.length === 1;
+    const single = (r: BackgroundTriggerOrder) => programOf(r)?.levels.length === 1;
     const partner = (old ? mates.length === 1 ? mates[0] : undefined
         : chartExitPartner(t, rows.filter(single))) as BackgroundTriggerOrder | undefined;
+    // the program keeps the chart it was made on (a 近月 and its month chart are one position)
+    if (old && !partner) t.code = old.code;
     const table = await backgroundTickTable(contract);
     let program: OrderProgram | null;
     if (partner) {

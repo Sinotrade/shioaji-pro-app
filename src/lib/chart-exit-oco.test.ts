@@ -247,6 +247,17 @@ describe('chart stop / take pair as an OCO', () => {
         expect(m.place).not.toHaveBeenCalled();
     });
 
+    it('the fired side clicked again while the other waits for its fills: refused, nothing made', async () => {
+        await boot();
+        await longTmf(2);
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100); // the take fires and leaves the list
+        expect(legs().map(t => t.kind)).toEqual(['stop']);
+        expect(await engine.addChartExit({ code: 'TMFR1', condition: 'above', price: 23200, action: 'Sell', quantity: 2, kind: 'take', octype: 'Cover' }, TMF as never)).toBeNull();
+        expect(legs().map(t => t.kind)).toEqual(['stop']);
+        expect(m.notify.mock.calls.at(-1)![0].body).toContain('在等另一邊的成交結果');
+    });
+
     it('a side whose 二擇一 already fired is not replaced (said why); the waiting side is kept', async () => {
         await boot();
         await longTmf(2);
