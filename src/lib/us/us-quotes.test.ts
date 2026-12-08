@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { US_EXTENDED_MAX_SYMBOLS, getUsExtendedBars, isUsExtendedTrade, usMinuteLabel, getUsTickMeta, subscribeUsSessionTicks, normalizeUsBidAsk, normalizeUsTick, nyDateTime, recordUsTick, resetUsQuotesForTest, usSubscriptionBody, usTickChange, usChangeFrom, usReferenceFor, contractReferenceApplies, noteUsReference } from './us-quotes';
+import { US_EXTENDED_MAX_SYMBOLS, acceptUsBidAsk, getUsExtendedBars, isUsExtendedTrade, usMinuteLabel, getUsTickMeta, subscribeUsSessionTicks, normalizeUsBidAsk, normalizeUsTick, nyDateTime, recordUsTick, resetUsQuotesForTest, usSubscriptionBody, usTickChange, usChangeFrom, usReferenceFor, contractReferenceApplies, noteUsReference } from './us-quotes';
 
 // 2026-11-17 14:30:05 America/New_York（EST, UTC-5）
 const T = Date.UTC(2026, 10, 17, 19, 30, 5) * 1000;
@@ -47,6 +47,18 @@ describe('US quote adapter', () => {
     it('keeps only the best bid/ask level', () => {
         const b = normalizeUsBidAsk({ exchange: 'NYSE', code: 'T', datetime: T, bid_price: ['25.01', '25'], bid_volume: [300, 100], ask_price: ['25.02'], ask_volume: [200] });
         expect(b).toMatchObject({ code: 'US:T', bid_price: ['25.01'], bid_volume: [300], ask_price: ['25.02'], ask_volume: [200] });
+    });
+    it('accepts a BidAsk only when its datetime is not older than the last accepted one for that symbol', () => {
+        expect(acceptUsBidAsk('US:T', T)).toBe(true);
+        expect(acceptUsBidAsk('US:T', T - 1)).toBe(false);
+        expect(acceptUsBidAsk('US:T', T)).toBe(true);
+        expect(acceptUsBidAsk('US:T', T + 1)).toBe(true);
+        expect(acceptUsBidAsk('US:T', T)).toBe(false);
+        // 別的商品各自比；缺時間沒得比，照常採用但不改記錄
+        expect(acceptUsBidAsk('US:AAPL', T - 1_000_000)).toBe(true);
+        expect(acceptUsBidAsk('US:T', Number.NaN)).toBe(true);
+        expect(acceptUsBidAsk('US:T', 0)).toBe(true);
+        expect(acceptUsBidAsk('US:T', T)).toBe(false);
     });
     it('builds the flat subscribe body with the real exchange', () => {
         expect(usSubscriptionBody({ code: 'aapl', exchange: 'NASDAQ' }, 'Tick')).toEqual({ security_type: 'STK', exchange: 'NASDAQ', code: 'AAPL', quote_type: 'Tick' });
