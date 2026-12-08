@@ -19,6 +19,8 @@
 export const NO_TRADE_PERMISSION = '此金鑰沒有交易權限';
 export const NO_TRADE_PERMISSION_GUIDANCE =
     '請至永豐「API 管理頁」為這把金鑰勾選「交易」權限，再重啟伺服器重新登入。行情與商品資料不受影響。';
+/** 一行版（原因＋處理方式），給只有一段內文可放的地方：美股委託、鋪單跟隨、整零價差 */
+export const NO_TRADE_PERMISSION_TEXT = `${NO_TRADE_PERMISSION}。${NO_TRADE_PERMISSION_GUIDANCE}`;
 
 export const NO_ACCOUNT_PERMISSION = '此金鑰沒有帳務查詢權限';
 export const NO_ACCOUNT_PERMISSION_GUIDANCE =

@@ -568,8 +568,9 @@ export function ComboTicket() {
                 });
                 // Active reports update normal orders; combo state can be reconciled manually.
             } catch (e) {
-                // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）
-                if (reportOrderError('組合單到價下單', e, notify) === 'unknown') setWatchOn(false);
+                // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
+                // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
+                if (reportOrderError('組合單到價下單', e, notify) === 'unknown' || isNoTradePermissionError(e)) setWatchOn(false);
             } finally {
                 watchRef.current.firing = false;
             }

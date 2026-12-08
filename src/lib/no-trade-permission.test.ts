@@ -94,3 +94,30 @@ describe('HTTP 403 from the sidecar (key without trade permission)', () => {
         expect(pickAccountQueryError([transient, denied, broken])).toBe(broken);
     });
 });
+
+describe('美股委託（usErrorText）', () => {
+    it('403 說明沒有交易權限與處理方式；其他拒單照原文去掉狀態碼', async () => {
+        const { usErrorText } = await import('./us/us-api');
+        const text = usErrorText(await failure('/api/v1/order/place_order', 403, 'Forbidden'));
+        expect(text).toContain('此金鑰沒有交易權限');
+        expect(text).toContain('API 管理頁');
+        expect(text).not.toContain('Forbidden');
+        expect(usErrorText(await failure('/api/v1/order/place_order', 400, '價格錯誤'))).toBe('價格錯誤');
+    });
+});
+
+describe('送出前檢查被 403 擋下（mutationNotStarted）', () => {
+    it('標題維持「未送出」，內文說明沒有交易權限與處理方式', () => {
+        const e = Object.assign(new Error('403 Forbidden'), { mutationNotStarted: true });
+        const notice = orderErrorNotice('下單', e);
+        expect(notice.outcome).toBe('not-sent');
+        expect(notice.title).toBe('下單未送出');
+        expect(notice.body).toContain('此金鑰沒有交易權限');
+        expect(notice.body).toContain('API 管理頁');
+        expect(notice.body).not.toContain('Forbidden');
+    });
+    it('其他未送出原因照原文', () => {
+        const notice = orderErrorNotice('下單', Object.assign(new Error('確認期間帳戶已變更'), { mutationNotStarted: true }));
+        expect(notice).toMatchObject({ title: '下單未送出', body: '確認期間帳戶已變更' });
+    });
+});
