@@ -609,6 +609,24 @@ describe('background fills reach the window (QA 10/12: 持倉暫未套用, stale
         expect(orderCodeHint('T9')).toBe('TXFJ6');
         expect(orderCodeHint('nope')).toBeNull();
     });
+
+    it('names the stock conditions of a trade the engine sent, only from programs of the current environment', async () => {
+        m.enabled = true;
+        const stock = (id: string, env: 'simulation' | 'production', orderId: string) => {
+            const p = program({ entry: { type: 'touch', condition: 'below', price: 600,
+                order: { priceType: 'MKT', timeInForce: 'IOC', stockCond: 'Cash', stockLot: 'Common', daytradeShort: true } },
+                orders: [slot(orderId, 0)] as never });
+            return { ...p, id, binding: { ...p.binding, env, serverId: env === 'simulation' ? 'http://sim.invalid' : 'http://prod.invalid',
+                account: { accountType: 'S' as const, brokerId: 'b', accountId: 's1' },
+                contract: { market: 'stock' as const, quoteCode: '2330', orderCode: '2330', securityType: 'STK' as const } } };
+        };
+        m.programs = [stock('trg:sim', 'simulation', 'S1'), stock('trg:prod', 'production', 'P1')];
+        await boot();
+        const { orderConditionsHint } = await import('./order-code-hints');
+        expect(orderConditionsHint('S1', { broker_id: 'b', account_id: 's1' })).toEqual({ cond: 'Cash', daytradeShort: true });
+        // a program kept for the other environment never classifies this one's fills
+        expect(orderConditionsHint('P1', { broker_id: 'b', account_id: 's1' })).toBeNull();
+    });
 });
 
 
