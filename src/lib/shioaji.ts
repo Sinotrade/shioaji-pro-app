@@ -13,7 +13,7 @@ import { markConfirmedCancellation, observeTradeMutation } from './trade-mutatio
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
-import { noteStockOrderConditions } from './stock-order-conditions';
+import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
 
@@ -1027,6 +1027,8 @@ export function placeStockOrder(
         ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade });
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('S');
+    // 回應前先到的現股賣出成交可能是當沖先賣：送單期間持倉等這個回應補旗標
+    const requestDone = beginStockOrderRequest(selected);
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
         stock_order: { ...order, account: selected },
@@ -1034,7 +1036,7 @@ export function placeStockOrder(
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
         noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, selected);
-    });
+    }).finally(requestDone);
 }
 
 export function placeFuturesOrder(

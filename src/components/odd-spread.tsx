@@ -11,6 +11,7 @@
 // 行情：hooks/use-odd-spread-feed。
 
 import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, noTradePermissionNotice } from '../lib/trade-permission';
 import { Link2, Link2Off, Minus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts, ensureAccounts } from '../lib/account-store';
@@ -353,12 +354,15 @@ export function OddSpreadView({
             });
             onOrdersChanged?.();
         } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            const notStarted = (e instanceof Error && e.name === 'OrderConfirmCancelled') || !!(e && typeof e === 'object' && 'mutationNotStarted' in e);
+            // 403：金鑰沒有交易權限，sw 擋下、這筆沒有送出（重試不會好）
+            const denied = isNoTradePermissionError(e);
+            const msg = denied ? NO_TRADE_PERMISSION : e instanceof Error ? e.message : String(e);
+            const notStarted = (e instanceof Error && e.name === 'OrderConfirmCancelled') || !!(e && typeof e === 'object' && 'mutationNotStarted' in e) || denied;
             if (notStarted && sent.length === 0) {
                 // 確定一筆都沒送出：解除鎖定
                 if (lockId) clearClickLock(lockId);
-                if (!(e instanceof Error && e.name === 'OrderConfirmCancelled')) notify({ kind: 'err', title: (e as { orderNotConnected?: boolean }).orderNotConnected ? '整零價差點價下單未送出' : '整零價差點價下單失敗', body: msg });
+                if (denied) notify(noTradePermissionNotice('整零價差點價下單'));
+                else if (!(e instanceof Error && e.name === 'OrderConfirmCancelled')) notify({ kind: 'err', title: (e as { orderNotConnected?: boolean }).orderNotConnected ? '整零價差點價下單未送出' : '整零價差點價下單失敗', body: msg });
                 return;
             }
             setArmed(false);
@@ -374,7 +378,7 @@ export function OddSpreadView({
             notify({
                 kind: 'err',
                 title: sent.length > 0 ? '零股拆單只送出部分' : '點價委託結果未確認',
-                body: `${text}：${msg}。點價已鎖定，請先核對委託，勿重送整筆`,
+                body: `${text}：${msg}。點價已鎖定，請先核對委託，勿重送整筆${denied ? `。${NO_TRADE_PERMISSION_GUIDANCE}` : ''}`,
             });
             if (sent.length > 0) onOrdersChanged?.();
         } finally {

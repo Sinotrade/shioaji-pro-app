@@ -18,6 +18,23 @@ describe('usTapeDayBreaks', () => {
     });
 });
 
+describe('overnight rows carry the trading day (21:00 ET rollover)', () => {
+    // 2026-12-06（日）22:00 ET 與 12-07 00:30 ET 的夜盤成交都屬 12-07 交易日：不在午夜切日期
+    const us = (iso: string) => Date.parse(`${iso}-05:00`) * 1000;
+    it('history and live rows of one overnight session share one date', () => {
+        const hist = usTapeRowsFromHistory([
+            { ts: us('2026-12-06T22:00:00') / 1000, tsUs: us('2026-12-06T22:00:00'), time: '22:00:00.000000', price: 1, volume: 1, bid: null, ask: null, tickType: 0, session: 'Overnight', oddLot: false },
+            { ts: us('2026-12-07T00:30:00') / 1000, tsUs: us('2026-12-07T00:30:00'), time: '00:30:00.000000', price: 1, volume: 1, bid: null, ask: null, tickType: 0, session: 'Overnight', oddLot: false },
+        ], MAX);
+        expect(hist.map(r => r.date)).toEqual(['2026-12-07', '2026-12-07']);
+        const live = usTapeRowFromMeta({ key: 'US:QQQ', price: '1', session: 'Overnight', ts: us('2026-12-06T21:00:01') / 1000, tsUs: us('2026-12-06T21:00:01'), volume: 1 });
+        expect(live.date).toBe('2026-12-07');
+        expect(usTapeDayBreaks([live, ...hist], '2026-12-07').size).toBe(0);
+        // 盤後（16:00–20:00）照美東日期
+        expect(usTapeRowFromMeta({ key: 'US:QQQ', price: '1', session: 'AfterHours', ts: us('2026-12-07T19:59:00') / 1000, tsUs: us('2026-12-07T19:59:00'), volume: 1 }).date).toBe('2026-12-07');
+    });
+});
+
 describe('usTapeRowsFromHistory', () => {
     it('puts the newest first and caps the rows', () => {
         const ticks = [1, 2, 3].map(i => ({ ts: i, tsUs: i * 1000, time: `09:30:0${i}.000000`, price: 100 + i, volume: i, bid: null, ask: null, tickType: 1, session: 'Regular' as const, oddLot: false }));
@@ -31,14 +48,14 @@ describe('mergeUsTape', () => {
     const t0 = Date.UTC(2026, 10, 18, 20, 59, 59);
     const hist = usTapeRowsFromHistory([0, 1, 2].map(i => ({ ts: t0 + i, tsUs: (t0 + i) * 1000, time: `15:59:59.00${i}000`, price: 352 + i / 100, volume: 10 + i, bid: null, ask: null, tickType: 0, session: 'Regular' as const, oddLot: false })), MAX);
     it('drops live rows already in history and keeps newer ones on top', () => {
-        const dup = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.02', session: 'Regular', freshness: null, ts: t0 + 2, tsUs: (t0 + 2) * 1000, volume: 12, tickType: 1 });
-        const newer = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.5', session: 'AfterHours', freshness: null, ts: t0 + 5000, tsUs: (t0 + 5000) * 1000 + 7, volume: 3, tickType: 1 });
+        const dup = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.02', session: 'Regular', ts: t0 + 2, tsUs: (t0 + 2) * 1000, volume: 12, tickType: 1 });
+        const newer = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.5', session: 'AfterHours', ts: t0 + 5000, tsUs: (t0 + 5000) * 1000 + 7, volume: 3, tickType: 1 });
         const rows = mergeUsTape([newer, dup], hist, MAX);
         expect(rows.map(r => r.close)).toEqual(['352.5', '352.02', '352.01', '352']);
         expect(rows[0]!.time).toBe('16:00:04.000007');
     });
     it('keeps a same-price same-volume trade in a different microsecond of the same ms', () => {
-        const near = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.02', session: 'Regular', freshness: null, ts: t0 + 2, tsUs: (t0 + 2) * 1000 + 800, volume: 12 });
+        const near = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.02', session: 'Regular', ts: t0 + 2, tsUs: (t0 + 2) * 1000 + 800, volume: 12 });
         expect(mergeUsTape([near], hist, MAX)).toHaveLength(4);
     });
     it('matches a live trade to history parsed from an imprecise ns JSON number (±1 µs)', () => {
@@ -47,17 +64,17 @@ describe('mergeUsTape', () => {
         const parsed = parseUsTicks({ ts: [ns], close: [352.05], volume: [8] })!;
         expect(Math.abs(parsed[0]!.tsUs - 1795012200000016)).toBeLessThanOrEqual(1);
         const h = usTapeRowsFromHistory(parsed, MAX);
-        const live = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.05', session: 'Regular', freshness: null, ts: 1795012200000, tsUs: 1795012200000016, volume: 8 });
+        const live = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.05', session: 'Regular', ts: 1795012200000, tsUs: 1795012200000016, volume: 8 });
         expect(mergeUsTape([live], h, MAX)).toHaveLength(1);
         // 差 2 µs 以上是不同成交
-        const other = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.05', session: 'Regular', freshness: null, ts: 1795012200000, tsUs: 1795012200000019, volume: 8 });
+        const other = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.05', session: 'Regular', ts: 1795012200000, tsUs: 1795012200000019, volume: 8 });
         expect(mergeUsTape([other], h, MAX)).toHaveLength(2);
     });
     it('prefers exact microsecond matches over ±1 µs when live ticks arrive out of order', () => {
         const t = 1795012200000016;
         const mk = (us: number) => ({ ts: Math.floor(us / 1000), tsUs: us, time: '', price: 352.05, volume: 8, bid: null, ask: null, tickType: 0, session: 'Regular' as const, oddLot: false });
         const h = usTapeRowsFromHistory([mk(t), mk(t + 2)], MAX); // 歷史 [t+2, t]
-        const live = [t + 1, t + 2].map(us => usTapeRowFromMeta({ key: 'US:AAPL', price: '352.05', session: 'Regular', freshness: null, ts: Math.floor(us / 1000), tsUs: us, volume: 8 }));
+        const live = [t + 1, t + 2].map(us => usTapeRowFromMeta({ key: 'US:AAPL', price: '352.05', session: 'Regular', ts: Math.floor(us / 1000), tsUs: us, volume: 8 }));
         expect(mergeUsTape(live, h, MAX)).toHaveLength(2);
     });
     it('shows history time from the same rounded microsecond used for dedupe', () => {
@@ -66,7 +83,7 @@ describe('mergeUsTape', () => {
         expect(parsed[0]!.time).toBe('09:30:00.000016');
     });
     it('keeps a live row that only shares the timestamp', () => {
-        const other = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.02', session: 'Regular', freshness: null, ts: t0 + 2, tsUs: (t0 + 2) * 1000, volume: 99 });
+        const other = usTapeRowFromMeta({ key: 'US:AAPL', price: '352.02', session: 'Regular', ts: t0 + 2, tsUs: (t0 + 2) * 1000, volume: 99 });
         expect(mergeUsTape([other], hist, MAX)).toHaveLength(4);
     });
 });

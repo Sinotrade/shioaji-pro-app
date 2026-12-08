@@ -53,6 +53,7 @@ import {
 import * as styles from './bottom-dock.css';
 import { AsyncStatus } from './async-status';
 import { AccountQueryFailure, QueryError } from './account-query-failure';
+import { isNoTradePermissionError, permissionKindOnly } from '../lib/trade-permission';
 import type { QueryFailure } from '../lib/trading-state';
 import * as panel from './panel.css';
 import { TwPnlDetail, twRealizedQty } from './tw-account-detail';
@@ -529,7 +530,9 @@ function LimitsSection({
                     {windowLabel(TRADING_LIMITS_WINDOW)}
                 </span>
             </div>
-            {failed && !kind ? (
+            {failed && isNoTradePermissionError(error ?? '') ? (
+                <AccountQueryFailure what='交易額度' error={error!} kind='permission' onRetry={onRetry} />
+            ) : failed && !kind ? (
                 <QueryError text={`交易額度查詢失敗：${error}`} onRetry={onRetry} />
             ) : limits === undefined && !kind && !offHours ? (
                 <Loading text='載入交易額度' />
@@ -847,7 +850,8 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
     const failedFutures = (selectedFunds ?? []).filter(row => row.account.account_type === 'F' && row.error);
     const futuresFailure = failedFutures.length === 0 ? null : {
         kind: failedFutures.every(row => row.errorKind)
-            ? (failedFutures.every(row => row.errorKind === 'unavailable') ? 'unavailable' as const : 'temporary' as const)
+            ? (failedFutures.some(row => row.errorKind === 'permission') ? 'permission' as const
+                : failedFutures.every(row => row.errorKind === 'unavailable') ? 'unavailable' as const : 'temporary' as const)
             : null,
         raw: [...new Set(failedFutures.map(row => row.rawError ?? row.error!))].join('；'),
     };
@@ -983,13 +987,13 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
     // 否則舊資料看起來像剛更新
     // 額度保留舊資料時只有 AS400 斷線在區塊內有灰字；時段錯誤仍留狀態列（#381）
     const limitsKind = classifyBrokerQueryError(errorLimits);
-    const limitsExpected = limits === undefined ? !!limitsKind : limitsKind === 'unavailable';
+    const limitsExpected = limits === undefined ? !!limitsKind || isNoTradePermissionError(errorLimits ?? '') : limitsKind === 'unavailable';
     // 交割、預收、損益的暫時性失敗不論有無舊資料，區塊內都有灰字提示
     const settleExpected = !!classifyAccountQueryError(errorSettle);
     const reserveExpected = !!classifyAccountQueryError(errorReserve);
     // 今日已實現損益（TKAP01 損益後台／r6）同交割：暫時性失敗區塊內有灰字。
     // 模擬環境不走券商後台，錯誤照舊（不分類）
-    const pnlKind = sim ? null : classifyAccountQueryError(errorPnl);
+    const pnlKind = sim ? permissionKindOnly(errorPnl) : classifyAccountQueryError(errorPnl);
     const pnlExpected = !!pnlKind;
     const reportsError = [
         settleExpected ? null : errorSettle,

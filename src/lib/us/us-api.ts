@@ -17,6 +17,7 @@ import { createAccountQuery } from '../account-query';
 import { apiGet, apiPost } from '../api';
 import { sendOrderMutation } from '../shioaji';
 import { requestUsAccountRefresh } from './us-account-events';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../trade-permission';
 import type { Account } from '../types/portfolio';
 import type { TradeCacheHealth } from '../types/order';
 import type { IntlPosition, UsContractInfo, UsContractRecord, UsOrderReq, UsTrade } from '../types/us';
@@ -140,8 +141,12 @@ export function fetchUsPositions(account: Account): Promise<unknown> {
     return hQuery<unknown>('/api/v1/portfolio/position_unit', account, { region: 'US' });
 }
 
-/** API 錯誤字串去掉前面的 HTTP 狀態碼，拒單訊息照原文顯示 */
+/**
+ * API 錯誤字串去掉前面的 HTTP 狀態碼，拒單訊息照原文顯示。
+ * 金鑰沒有交易權限（HTTP 403）改說明原因與處理方式（同台股下單，見 trade-permission）。
+ */
 export function usErrorText(error: unknown): string {
+    if (isNoTradePermissionError(error)) return NO_TRADE_PERMISSION_TEXT;
     const message = error instanceof Error ? error.message : String(error);
     return message.replace(/^\d{3}\s+/, '').trim() || message;
 }

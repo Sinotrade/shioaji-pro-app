@@ -3,8 +3,9 @@ import { canTrade } from '../lib/account-tradable';
 // 分帳戶區段、批次市價平倉（arm-lock 防誤觸）
 
 import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT, noTradePermissionNotice } from '../lib/trade-permission';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
@@ -16,6 +17,7 @@ import {
     placeStockExitByShares,
 } from '../lib/trade';
 import type { AccountedPosition } from '../lib/types/portfolio';
+import { positionKey as posKey } from '../lib/position-key';
 import {
     fmtInt,
     fmtPrice,
@@ -70,11 +72,6 @@ export interface UsPositionsInput {
 
 type SortMode = 'default' | 'value' | 'pnl' | 'code';
 
-function posKey(p: AccountedPosition): string {
-    const acc = p.account ? `${p.account.broker_id}-${p.account.account_id}` : '';
-    return `${acc}:${p.code}:${p.direction}:${p.id}`;
-}
-
 // 排序用市值：last_price × quantity（期貨無乘數資訊，僅供同類相對排序）
 function sortValue(p: AccountedPosition): number {
     return Math.abs(p.last_price * p.quantity);
@@ -118,7 +115,10 @@ export function PositionsPane({
     failure = null,
     onRetry,
     twVersion = 0,
+    latestPositions,
 }: {
+    /** 持倉 store 的最新列（未篩選）：store 已標待對帳、畫面還沒重繪時，送單前的檢查也要擋 */
+    latestPositions?: () => AccountedPosition[];
     /** 台股持倉快照版本（查詢時間）：庫存明細的 id 每次查詢重新編號 */
     twVersion?: number;
     positions: AccountedPosition[];
@@ -264,8 +264,24 @@ export function PositionsPane({
         setSelected(allSelected ? new Set() : new Set(rows.map(posKey)));
     };
 
+    // 批次平倉逐筆等待送單結果：期間後面的列可能變成待對帳，送單前要看最新的列
+    // 用未篩選的持倉：批次進行中切換市場／帳戶篩選不能讓待對帳的列躲過檢查
+    const rowsRef = useRef(positions);
+    rowsRef.current = positions;
+    // 比對同一本帳（帳戶＋商品＋信用條件），不用列 id：快照換掉推估列時 id 會變
+    // 股票列沒帶 cond 時就是現股（同 trading-state 的 bookCondition）
+    const bookOf = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id,
+        p.account?.account_id, p.code, isStockPosition(p) ? ('cond' in p ? p.cond ?? 'Cash' : 'Cash') : '']);
+    const blockIfReconciling = (p: AccountedPosition) => {
+        const book = bookOf(p);
+        if (p.reconcileReason || [...rowsRef.current, ...(latestPositions?.() ?? [])].some((r) => r.reconcileReason && bookOf(r) === book)) {
+            throw Object.assign(new Error('此持倉待對帳，請先更新持倉再平倉；未送出委託'), { mutationNotStarted: true });
+        }
+    };
+
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
     const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+        blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
             throw new Error('持倉帳戶歸屬不明，未送出委託');
@@ -279,12 +295,14 @@ export function PositionsPane({
         }
         const contract = await ensureContract(p.code);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
+        blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         if (isStockPosition(p)) {
-            await placeStockExitByShares(contract, exit, p.quantity, account);
+            // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
+            await placeStockExitByShares(contract, exit, p.quantity, account, { beforeSend: () => blockIfReconciling(p) });
         } else {
             await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover' });
+                { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: () => blockIfReconciling(p) });
         }
         return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
     };
@@ -306,9 +324,12 @@ export function PositionsPane({
             });
             onChanged();
         } catch (e) {
-            // 確定一筆都沒送出（mutationNotStarted）就照實說未送出
-            const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true;
-            notify({
+            // 確定一筆都沒送出（mutationNotStarted）就照實說未送出；
+            // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
+            const denied = isNoTradePermissionError(e);
+            const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true || denied;
+            if (denied) notify(noTradePermissionNotice(mode2 === 'close' ? '平倉' : '反手'));
+            else notify({
                 kind: 'err',
                 title: mode2 === 'close' ? (notSent ? '平倉未成立（未送出或被券商拒絕）' : '平倉未完整確認') : (notSent ? '反手未成立（未送出或被券商拒絕）' : '反手未完整確認'),
                 body: notSent ? (e instanceof Error ? e.message : String(e)) : `可能已有部分委託送出或結果未知，請手動核對，勿直接重送。${e instanceof Error ? e.message : String(e)}`,
@@ -325,14 +346,18 @@ export function PositionsPane({
         if (targets.length === 0 || busy || busyCode) return;
         setBusy({ done: 0, total: targets.length });
         let ok = 0;
+        let notSent = 0;
         let firstErr = '';
         for (const p of targets) {
             try {
                 await closeOne(p, 'close');
                 ok++;
             } catch (e) {
+                if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;
                 if (!firstErr) {
-                    firstErr = `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
+                    firstErr = isNoTradePermissionError(e)
+                        ? `${p.code}: ${NO_TRADE_PERMISSION_TEXT}`
+                        : `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
                 }
             }
             setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b));
@@ -340,12 +365,13 @@ export function PositionsPane({
         setBusy(null);
         setSelected(new Set());
         const fail = targets.length - ok;
+        const unknown = fail - notSent;
         notify({
             kind: fail > 0 ? 'err' : 'ok',
-            title: '批次平倉請核對委託',
-            body: `已送出 ${ok} 筆 / 未完整確認 ${fail} 筆；可能部分送出，勿直接重送${firstErr ? `｜${firstErr}` : ''}`,
+            title: ok === 0 && unknown === 0 ? '批次平倉未成立（未送出或被券商拒絕）' : '批次平倉請核對委託',
+            body: `已送出 ${ok} 筆 / 未成立 ${notSent} 筆 / 未完整確認 ${unknown} 筆${unknown ? '；可能部分送出，勿直接重送' : ''}${firstErr ? `｜${firstErr}` : ''}`,
         });
-        if (fail > 0) reconcileAfterUnknownOutcome();
+        if (unknown > 0) reconcileAfterUnknownOutcome();
         onChanged();
     };
 
@@ -540,7 +566,7 @@ export function PositionsPane({
                             <td className={styles.td}>
                                 <span className={styles.codeWithToggle}>
                                     {detail && <DetailToggle open={open} what='庫存明細' onToggle={() => toggleDetail(rowKey)} />}
-                                    <span className={styles.codeWithToggleCode}>{p.code}</span>
+                                    <span className={styles.codeWithToggleCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
                                 </span>
                             </td>
                             {sz === 'wide' && (
@@ -703,7 +729,7 @@ export function PositionsPane({
                             <span onClick={(e) => e.stopPropagation()}>
                                 {selectionCell(p)}
                             </span>
-                            <span className={styles.cardCode}>{p.code}</span>
+                            <span className={styles.cardCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
                             <span className={styles.cardName}>
                                 {names[p.code] ?? ''}
                             </span>

@@ -18,7 +18,7 @@ import { forgetServerInfo, knownServerInfo } from './server-info-store';
 import { createSharedStream, type StreamWire } from './shared-stream';
 import { invalidateTradingMirror } from './trading-mirror-lease';
 import { invalidateProductCatalog } from './product-catalog-version';
-import { normalizeUsBidAsk, normalizeUsTick, recordUsTick, type RawUsBidAsk, type RawUsTick } from './us/us-quotes';
+import { acceptUsBidAsk, normalizeUsBidAsk, normalizeUsTick, recordUsTick, type RawUsBidAsk, type RawUsTick } from './us/us-quotes';
 import { postUsStreamAction, probeUsStreamPath, usStreamDataPath, usStreamEventNames, usStreamKindOfEvent, US_STREAM_LEGACY_NAMES, US_STREAM_NAMES } from './us/us-stream-names';
 import { isUsTickFullRejection, isUsTickRegistryKey, noteUsTickFullRejected, rememberUsTickWire, usTickFullKnownAbsent, usTickWire, type UsTickWire } from './us/us-tick-wire';
 import { subscribeUsTickDetail } from './us/us-tick-prefs';
@@ -195,10 +195,17 @@ function handleUsTick(raw: string) {
     ingestTick(parsed.tick);
 }
 
+// 擁有者直接收的 SSE（新舊事件名稱）與彈出視窗經 shared wire 收的都走這裡：
+// 比目前已採用的更舊的買賣價丟掉，不寫 store、不通知 onAnyBidAsk（見 acceptUsBidAsk）
 function handleUsBidAsk(raw: string) {
+    let parsed: RawUsBidAsk;
     let bidask: SseBidAsk | null;
-    try { bidask = normalizeUsBidAsk(JSON.parse(raw) as RawUsBidAsk); } catch { return; }
-    if (bidask) ingestBidAsk(bidask);
+    try {
+        parsed = JSON.parse(raw) as RawUsBidAsk;
+        bidask = normalizeUsBidAsk(parsed);
+    } catch { return; }
+    if (!bidask || !acceptUsBidAsk(bidask.code, Number(parsed.datetime))) return;
+    ingestBidAsk(bidask);
 }
 
 // 美股行情走獨立 SSE（/stream/data/tick_stk_us、/bidask_stk_us；1.8.0 前是 us_tick、

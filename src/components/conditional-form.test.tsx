@@ -10,7 +10,7 @@ const TXF = { code: 'TXFJ6', name: '臺股期貨', security_type: 'FUT', exchang
 
 const S = { ...F, account_type: 'S', account_id: '1234567' };
 const STK = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', tick: 5, target_code: null };
-const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown }));
+const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.add, addTriggerGroup: m.group }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (c: string | null) => c ? (m.contract ?? TXF) : undefined, ensureContract: async () => m.contract ?? TXF }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: F, selectedStock: S }) }));
@@ -19,10 +19,13 @@ vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => true, usePrivacyMoney: 
     maskAccountId: (id: string) => `•••••${id.slice(-2)}` }));
 vi.mock('../lib/stream', () => ({ getQuote: () => ({ tick: { close: 48212 } }), subscribeQuoteStore: () => () => undefined }));
 vi.mock('../hooks/use-esc-close', () => ({ useEscClose: () => undefined }));
+// #403 the positions / orders a panel order is classified against (entry or exit)
+vi.mock('../lib/trading-state', () => ({ getTradingState: () => m.state }));
 vi.mock('../lib/conditional/panel-bracket', () => ({ placePanelBracket: m.bracket, derivedPriceProblem: () => null }));
 
 const { NewConditionalDialog } = await import('./conditional-form');
 const { WARRANT_FLASH_TEXT } = await import('../lib/warrant-rules');
+await import('../lib/conditional/exit-intent');
 
 function render(contract: unknown = TXF) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -37,13 +40,30 @@ const input = (r: ReactTestRenderer, label: string) => r.root.findAll(n => n.typ
 const type = async (r: ReactTestRenderer, label: string, value: string) => {
     await act(async () => { input(r, label).props.onChange({ target: { value } }); });
 };
-const click = async (r: ReactTestRenderer, label: string) => { await act(async () => { button(r, label).props.onClick(); }); };
+// 建立 loads the entry / exit classification on use (#403): let it settle
+const click = async (r: ReactTestRenderer, label: string) => {
+    await act(async () => { button(r, label).props.onClick(); await new Promise(res => setTimeout(res, 0)); });
+};
 
 beforeEach(() => {
     m.add.mockReset().mockResolvedValue({ id: 'x' });
     m.group.mockReset().mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
     m.bracket.mockReset().mockResolvedValue('placed');
+    m.state = tradingState();
 });
+
+// #403 trading state: confirmed positions / orders (null: never read)
+function tradingState(o: { positions?: unknown[]; trades?: unknown[]; positionsAt?: number | null; ordersAt?: number | null } = {}) {
+    return { positions: o.positions ?? [], trades: o.trades ?? [],
+        queries: { positions: { updatedAt: o.positionsAt ?? null, needsReconcile: false, error: null },
+            orders: { updatedAt: o.ordersAt ?? null, needsReconcile: false, error: null } } };
+}
+const held = (shares: number, cond = 'Cash') => ({ account: S, code: '2330', direction: 'Buy', quantity: shares, cond });
+// today's 現股當沖先賣 of `qty` 張, filled a minute ago
+const dayShort = (qty: number) => ({ account: S, contract: { code: '2330' },
+    order: { id: `ds-${qty}`, action: 'Sell', price: 1000, quantity: qty, order_cond: 'Cash', daytrade_short: true },
+    status: { status: 'Filled', order_ts: Date.now() / 1000 - 60, deal_quantity: qty, cancel_quantity: 0,
+        deals: [{ seq: 'd', price: 1000, quantity: qty, ts: Date.now() / 1000 - 60 }] } });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('NewConditionalDialog', () => {
@@ -282,6 +302,109 @@ describe('NewConditionalDialog', () => {
             await click(r, '括號單');
             expect(button(r, '建立').props.disabled).toBe(true);
             expect(text(r.root)).toContain(WARRANT_FLASH_TEXT.foreignProtect);
+        });
+    });
+
+    // #403 an order that only closes what is held now is an exit (no role:
+    // no opening risk checks such as 當日虧損上限), as on the flash ladder;
+    // more than can be closed, or unknown holdings, stay entries
+    describe('stocks: closing orders are exits (#403)', () => {
+        const roleOf = (call = 0) => (m.add.mock.calls[call]![0] as { role?: string }).role;
+        const trigger = async (action: '買進' | '賣出', qty: string, odd = false) => {
+            const r = render(STK);
+            if (odd) await click(r, '盤中零股');
+            await type(r, '觸發價', '990');
+            await click(r, action);
+            await type(r, '數量', qty);
+            await click(r, '建立');
+        };
+
+        it('觸價單 selling within the 現股 held (7 張): exit; more than held: entry', async () => {
+            m.state = tradingState({ positions: [held(7000)], positionsAt: 1 });
+            await trigger('賣出', '1');
+            expect(roleOf(0)).toBeUndefined();
+            await trigger('賣出', '7');
+            expect(roleOf(1)).toBeUndefined();
+            await trigger('賣出', '8');
+            expect(roleOf(2)).toBe('entry');
+        });
+
+        it('觸價單 in 盤中零股 selling shares held: exit', async () => {
+            m.state = tradingState({ positions: [held(7000)], positionsAt: 1 });
+            await trigger('賣出', '300', true);
+            expect(m.add.mock.calls[0]![0]).toMatchObject({ orderLot: 'IntradayOdd', quantity: 300 });
+            expect(roleOf()).toBeUndefined();
+        });
+
+        it('觸價單 buying back today\'s 現股當沖先賣: exit within what is still to cover, entry beyond it', async () => {
+            m.state = tradingState({ trades: [dayShort(2)], ordersAt: 1 });
+            await trigger('買進', '2');
+            expect(roleOf(0)).toBeUndefined();
+            await trigger('買進', '3');
+            expect(roleOf(1)).toBe('entry');
+        });
+
+        it('unknown positions / orders, 融資 holdings, or a buy with nothing short: entry', async () => {
+            await trigger('賣出', '1'); // positions never read
+            expect(roleOf(0)).toBe('entry');
+            m.state = tradingState({ positions: [held(7000, 'MarginTrading')], positionsAt: 1 });
+            await trigger('賣出', '1'); // a 現股 sell does not close a 融資 long
+            expect(roleOf(1)).toBe('entry');
+            m.state = tradingState({ positions: [held(7000)], positionsAt: 1, ordersAt: 1 });
+            await trigger('買進', '1'); // adds to the long
+            expect(roleOf(2)).toBe('entry');
+            m.state = tradingState({ trades: [dayShort(2)] }); // orders never read
+            await trigger('買進', '1');
+            expect(roleOf(3)).toBe('entry');
+        });
+
+        it('二擇一: each leg on its own — 停利／停損 sells of shares held are exits, a breakout buy stays an entry', async () => {
+            m.state = tradingState({ positions: [held(7000)], positionsAt: 1, ordersAt: 1 });
+            const r = render(STK);
+            await click(r, '二擇一');
+            await type(r, '上方價', '1100');
+            await type(r, '下方價', '900');
+            await click(r, '建立'); // 上方 買進 1 (突破), 下方 賣出 1 (跌破)
+            const legs = m.group.mock.calls[0]![0] as { action: string; role?: string }[];
+            expect(legs.map(l => [l.action, l.role])).toEqual([['Buy', 'entry'], ['Sell', undefined]]);
+            const o = render(STK);
+            await click(o, '二擇一');
+            await type(o, '上方價', '1100');
+            await type(o, '下方價', '900');
+            const upSell = o.root.findAll(n => n.props['aria-label'] === '上方買賣' && typeof n.type === 'string')[0]!
+                .findAll(n => n.type === 'button' && text(n) === '賣出')[0]!;
+            await act(async () => { upSell.props.onClick(); });
+            await type(o, '下方數量', '7');
+            await click(o, '建立');
+            const both = m.group.mock.calls[1]![0] as { action: string; quantity: number; role?: string }[];
+            expect(both.map(l => [l.action, l.quantity, l.role])).toEqual([['Sell', 1, undefined], ['Sell', 7, undefined]]);
+        });
+
+        it('指定時間送單 selling shares held: exit; beyond the holding: entry', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-10-12T01:00:00Z')); // 09:00 台北
+            try {
+                m.state = tradingState({ positions: [held(7000)], positionsAt: 1 });
+                const r = render(STK);
+                await click(r, '時間');
+                await click(r, '指定時間');
+                await type(r, '送單時間', '12:00');
+                await type(r, '數量', '2');
+                await click(r, '建立');
+                expect(m.add.mock.calls[0]![0]).toMatchObject({ action: 'Sell', quantity: 2, time: { kind: 'send' } });
+                expect(roleOf(0)).toBeUndefined();
+                await type(r, '數量', '9');
+                await click(r, '建立');
+                expect(roleOf(1)).toBe('entry');
+            } finally { vi.useRealTimers(); }
+        });
+
+        it('futures stay entries (unchanged)', async () => {
+            m.state = tradingState({ positions: [{ account: F, code: 'TXFJ6', direction: 'Buy', quantity: 3 }], positionsAt: 1 });
+            const r = render();
+            await type(r, '觸發價', '47900');
+            await click(r, '建立');
+            expect(roleOf()).toBe('entry');
         });
     });
 });

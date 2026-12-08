@@ -49,9 +49,9 @@ const aapl = { code: 'AAPL', region: 'US', security_type: 'STK', exchange: 'NASD
 const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null, name: '台積電', currency: 'TWD', reference: 1000, limit_up: 1100, limit_down: 900 } as any;
 
 /** isoUtc：UTC 時間（紐約 = UTC−5，11 月） */
-function pushUs(isoUtc: string, price: string, opts: { volume?: number; total?: number; session?: 'Regular' | 'AfterHours' | 'PreMarket' } = {}) {
+function pushUs(isoUtc: string, price: string, opts: { volume?: number; total?: number; session?: 'Regular' | 'AfterHours' | 'PreMarket' | 'Overnight' } = {}) {
     const ms = Date.parse(`${isoUtc}Z`);
-    act(() => recordUsTick({ key: 'US:AAPL', price, session: opts.session ?? 'Regular', freshness: null, ts: Math.floor(ms), tsUs: Math.round(ms * 1000), volume: opts.volume ?? 5, totalVolume: opts.total }));
+    act(() => recordUsTick({ key: 'US:AAPL', price, session: opts.session ?? 'Regular', ts: Math.floor(ms), tsUs: Math.round(ms * 1000), volume: opts.volume ?? 5, totalVolume: opts.total }));
 }
 function setSnapshot(v: unknown) {
     snap.value = v;
@@ -240,7 +240,7 @@ describe('IntradayChart (US)', () => {
         await flush();
         const rec = (iso: string, p: string, volume: number, odd: boolean) => {
             const ms = Date.parse(`${iso}Z`);
-            act(() => recordUsTick({ key: 'US:AAPL', price: p, session: 'Regular', freshness: null, ts: ms, tsUs: ms * 1000, volume, updatesLast: !odd, oddLot: odd }));
+            act(() => recordUsTick({ key: 'US:AAPL', price: p, session: 'Regular', ts: ms, tsUs: ms * 1000, volume, updatesLast: !odd, oddLot: odd }));
         };
         rec('2026-11-19T15:10:10', '120', 3, true); // 零股：只加量，借前一筆的價開這一分
         rec('2026-11-19T15:10:20', '110', 5, false);
@@ -249,7 +249,7 @@ describe('IntradayChart (US)', () => {
         expect(bar.update.mock.calls.at(-1)![0]).toMatchObject({ time: T('2026-11-19T10:11:00'), open: 110, high: 110, low: 108, close: 108 });
     });
 
-    describe('session: 一般盤／含盤前盤後', () => {
+    describe('session: 全時段／一般盤／盤前／盤後／夜盤', () => {
         const filler = () => created.filter((c) => c.kind === 'Line').at(-1)!;
         const vol = () => created.filter((c) => c.kind === 'Histogram').at(-1)!;
         const chip = (r: ReactTestRenderer) => r.root.find((n) => n.type === 'button' && n.props['aria-haspopup'] === 'menu');
@@ -262,20 +262,22 @@ describe('IntradayChart (US)', () => {
             expect(chip(r).children.join('')).toBe('一般盤');
             act(() => chip(r).props.onClick());
             const items = r.root.findAll((n) => n.type === 'button' && n.props.role === 'menuitemradio').map((n) => n.children.join(''));
-            expect(items).toEqual(['一般盤', '含盤前盤後']);
+            expect(items).toEqual(['全時段', '一般盤', '盤前', '盤後', '夜盤']);
+            expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: undefined });
             expect(filler().last.at(0)).toMatchObject({ time: T('2026-11-19T09:31:00') });
         });
 
-        it('extended: x-axis covers 04:00–20:00, extended bars and live after-hours trades are drawn with their volume', async () => {
+        it('all sessions (old ext): x-axis covers the previous 21:00 to 20:00, extended bars and live after-hours trades are drawn with their volume', async () => {
             vi.setSystemTime(new Date('2026-11-19T21:40:00Z')); // 紐約 16:40
             pushUs('2026-11-19T13:00:30', '98', { session: 'PreMarket', volume: 50 }); // 08:01（App 開著時收到）
             fetchMock.mockResolvedValue(kbars([['2026-11-19T09:30:00', '2026-11-19T16:00:00', () => 100]]));
             snap.value = { tradeDate: '2026-11-19', reference: 99 };
             const r = mount({ contract: aapl, sessionMode: 'ext' });
             await flush();
-            expect(chip(r).children.join('')).toBe('含盤前盤後・僅即時');
+            expect(chip(r).children.join('')).toBe('全時段・僅即時');
+            expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: ['Overnight', 'PreMarket', 'Regular', 'AfterHours'] });
             const f = filler().last as any[];
-            expect(f[0].time).toBe(T('2026-11-19T04:01:00'));
+            expect(f[0].time).toBe(T('2026-11-18T21:01:00'));
             expect(f.at(-1).time).toBe(T('2026-11-19T20:00:00'));
             const p = price().last as any[];
             expect(p[0]).toEqual({ time: T('2026-11-19T08:01:00'), value: 98 });
@@ -283,6 +285,45 @@ describe('IntradayChart (US)', () => {
             pushUs('2026-11-19T21:30:10', '101', { session: 'AfterHours', volume: 7 });
             expect(lastUpdate()).toEqual({ time: T('2026-11-19T16:31:00'), value: 101 });
             expect(vol().update.mock.calls.at(-1)![0]).toMatchObject({ time: T('2026-11-19T16:31:00'), value: 7 });
+        });
+
+        it('overnight: 21:00–04:00 across midnight, reference of the next trading day, only overnight trades', async () => {
+            vi.setSystemTime(new Date('2026-12-07T07:30:00Z')); // 紐約 12/07 02:30
+            fetchMock.mockResolvedValue({
+                ...kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]),
+                usExtendedHistory: true,
+            });
+            const r = mount({ contract: aapl, sessionMode: 'overnight' });
+            await flush();
+            // 框架從 12/06 21:00 開始，但屬於 12/07 交易日：那天的快照參考價要套上
+            setSnapshot({ tradeDate: '2026-12-07', reference: 100 });
+            expect(chip(r).children.join('')).toBe('夜盤');
+            expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: ['Overnight'] });
+            const f = filler().last as any[];
+            expect(f[0].time).toBe(T('2026-12-06T21:01:00'));
+            expect(f.at(-1).time).toBe(T('2026-12-07T04:00:00'));
+            expect(price().options.baseValue).toMatchObject({ price: 100 }); // 12/07 交易日的參考價
+            const p = price().last as any[];
+            expect(p[0].time).toBe(T('2026-12-06T21:01:00'));
+            expect(p.at(-1).time).toBe(T('2026-12-07T02:30:00'));
+            const n = price().update.mock.calls.length;
+            pushUs('2026-12-07T07:31:10', '103', { session: 'PreMarket', volume: 3 }); // 標盤前：夜盤不畫
+            expect(price().update.mock.calls.length).toBe(n);
+            pushUs('2026-12-07T07:31:10', '102', { session: 'Overnight', volume: 3 }); // 02:31:10 → 02:32
+            expect(lastUpdate()).toEqual({ time: T('2026-12-07T02:32:00'), value: 102 });
+        });
+
+        it('single session without snapshot or contract reference: the baseline is still the prior regular close', async () => {
+            vi.setSystemTime(new Date('2026-12-07T07:30:00Z')); // 紐約 12/07 02:30
+            const night = { ...kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]), usExtendedHistory: true };
+            const regular = kbars([['2026-12-04T09:30:00', '2026-12-04T16:00:00', () => 95]]);
+            fetchMock.mockImplementation((_c, _s, _e, opts) => Promise.resolve(opts?.usSessions ? night : regular));
+            mount({ contract: aapl, sessionMode: 'overnight' });
+            await flush();
+            expect(fetchMock.mock.calls.map((c) => c[3]?.usSessions)).toContainEqual(['Overnight']);
+            expect(fetchMock.mock.calls.map((c) => c[3]?.usSessions)).toContainEqual(undefined);
+            expect(price().options.baseValue).toMatchObject({ price: 95 });
+            expect((price().last as any[])[0].time).toBe(T('2026-12-06T21:01:00')); // 畫的仍只有夜盤
         });
 
         it('extended: the fallback baseline is the prior regular close, never the prior after-hours close', async () => {

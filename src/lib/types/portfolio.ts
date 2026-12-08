@@ -44,7 +44,7 @@ export type Position = StockPosition | FuturePosition;
 
 // position_unit 回應不含帳戶欄位 — 多帳戶合併查詢時由呼叫端標上來源帳戶，
 // dock 分帳戶檢視／帳戶範圍篩選都靠這個 tag
-export type AccountedPosition = Position & { account?: Account };
+export type AccountedPosition = Position & { account?: Account; reconcileReason?: string };
 
 export interface AccountBalance {
     acc_balance: number;
@@ -61,8 +61,8 @@ export interface AccountFunds {
     error?: string;
     /** 券商原始錯誤訊息（tooltip 用） */
     rawError?: string;
-    /** 期貨保證金失敗為暫時性／未開放（TKAP01 6044、503、AS400）；真錯誤時不設 */
-    errorKind?: 'temporary' | 'unavailable';
+    /** 期貨保證金失敗為暫時性／未開放（TKAP01 6044、503、AS400）或金鑰沒有權限（403）；真錯誤時不設 */
+    errorKind?: 'temporary' | 'unavailable' | 'permission';
 }
 
 export interface Margin {
