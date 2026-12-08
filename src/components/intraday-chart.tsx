@@ -84,6 +84,7 @@ import {
 import * as styles from './intraday-chart.css';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
+import { Slider } from './ui/slider';
 
 interface MinBar {
     time: number;
@@ -2080,23 +2081,14 @@ export function IntradayChart({
                                         >
                                             線寬
                                         </span>
-                                        <input
-                                            type='range'
+                                        <Slider
                                             className={styles.slider}
-                                            style={
-                                                {
-                                                    '--sj-fill': `${(((lineWidth - LINE_WIDTH_MIN) / (LINE_WIDTH_MAX - LINE_WIDTH_MIN)) * 100).toFixed(1)}%`,
-                                                } as React.CSSProperties
-                                            }
                                             min={LINE_WIDTH_MIN}
                                             max={LINE_WIDTH_MAX}
                                             step={0.5}
+                                            aria-label='線寬'
                                             value={lineWidth}
-                                            onChange={(e) =>
-                                                pickLineWidth(
-                                                    Number(e.target.value),
-                                                )
-                                            }
+                                            onValueChange={pickLineWidth}
                                         />
                                         <span
                                             className={styles.widthPreview}

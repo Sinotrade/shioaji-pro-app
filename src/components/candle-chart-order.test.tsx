@@ -1,3 +1,4 @@
+import '../test/mock-ui-slider';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 // #204 K 線圖下單設定：工具列一顆按鈕（數量＋單位）、彈出面板只列適用選項、

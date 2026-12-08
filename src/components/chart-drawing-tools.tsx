@@ -80,6 +80,7 @@ import {
     type FibOptions,
 } from '../lib/chart-drawing-fib';
 import * as styles from './chart-drawing-tools.css';
+import { Slider } from './ui/slider';
 
 const WIDTHS: readonly number[] = LINE_WIDTHS;
 
@@ -544,20 +545,17 @@ export function OpacitySlider({
     onChange: (v: number) => void;
 }) {
     const pct = Math.round(value * 100);
-    const fill = ((pct - min) / (max - min)) * 100;
     return (
         <span className={styles.row}>
             <span className={styles.label}>{label}</span>
-            <input
-                type='range'
+            <Slider
                 className={styles.slider}
                 min={min}
                 max={max}
                 step={max - min > 60 ? 5 : 2}
                 aria-label={label}
                 value={pct}
-                style={{ ['--sj-fill' as string]: `${fill}%` }}
-                onChange={(e) => onChange(Number(e.target.value) / 100)}
+                onValueChange={(v) => onChange(v / 100)}
             />
             <span>{pct}%</span>
         </span>
@@ -1099,8 +1097,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
         <>
             <span className={styles.row}>
                 <span className={styles.label}>色帶</span>
-                <input
-                    type='range'
+                <Slider
                     className={styles.slider}
                     min={0}
                     max={50}
@@ -1108,8 +1105,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                     aria-label='色帶透明度'
                     disabled={locked}
                     value={Math.round(fib.bandOpacity * 100)}
-                    style={{ ['--sj-fill' as string]: `${fib.bandOpacity * 200}%` }}
-                    onChange={(e) => set({ bandOpacity: Number(e.target.value) / 100 })}
+                    onValueChange={(v) => set({ bandOpacity: v / 100 })}
                 />
                 <span>{Math.round(fib.bandOpacity * 100)}%</span>
             </span>

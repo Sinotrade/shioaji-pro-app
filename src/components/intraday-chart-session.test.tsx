@@ -1,3 +1,4 @@
+import '../test/mock-ui-slider';
 // intraday-chart 日盤/夜盤手動切換（issue #73）元件層測試
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';

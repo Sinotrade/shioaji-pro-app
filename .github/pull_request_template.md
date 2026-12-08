@@ -6,6 +6,7 @@
 
 - [ ] `pnpm build`
 - [ ] `pnpm test`
+- [ ] UI 變更已對照 `docs/DESIGN_SYSTEM.md`：控制項用 `src/components/ui/`、不寫死色碼、icon 用 lucide（非 UI 變更可略）
 
 <!--
 外部 fork 貢獻者注意：

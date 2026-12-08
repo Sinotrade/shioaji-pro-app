@@ -56,6 +56,7 @@ import * as chartUi from './intraday-chart.css';
 import * as styles from './intraday-wall.css';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
+import { Slider } from './ui/slider';
 
 // 自訂排列上限：欄 10 × 列 5 = 50 格（訂閱額度與渲染負載的合理天花板）
 const WALL_DIM_MIN = 1;
@@ -1394,24 +1395,15 @@ export function IntradayWallPanel({
                                     >
                                         線寬
                                     </span>
-                                    <input
-                                        type='range'
+                                    <Slider
                                         className={chartUi.slider}
-                                        style={
-                                            {
-                                                '--sj-fill': `${(((targetEff.width - 0.5) / 3.5) * 100).toFixed(1)}%`,
-                                            } as React.CSSProperties
-                                        }
                                         min={0.5}
                                         max={4}
                                         step={0.5}
+                                        aria-label='線寬'
                                         value={targetEff.width}
-                                        onChange={(e) =>
-                                            patchDisp({
-                                                width: Number(
-                                                    e.target.value,
-                                                ),
-                                            })
+                                        onValueChange={(width) =>
+                                            patchDisp({ width })
                                         }
                                     />
                                     <span className={chartUi.sliderVal}>

@@ -39,7 +39,7 @@ function press(key: string, mods: Mods = {}) {
     for (const [l] of [...keyListeners]) l(e as unknown as KeyboardEvent);
 }
 
-function focus(el: { tagName: string; isContentEditable?: boolean } | null) {
+function focus(el: { tagName: string; isContentEditable?: boolean; getAttribute?: (n: string) => string | null } | null) {
     vi.stubGlobal('document', { activeElement: el });
 }
 
@@ -106,6 +106,8 @@ describe('B／S 切換下單方向', () => {
         ['textarea', { tagName: 'TEXTAREA' }],
         ['select', { tagName: 'SELECT' }],
         ['contenteditable', { tagName: 'DIV', isContentEditable: true }],
+        // 共用 Slider 的 thumb：取代原生 range 後仍不觸發
+        ['slider', { tagName: 'SPAN', getAttribute: (n: string) => (n === 'role' ? 'slider' : null) }],
     ])('焦點在 %s 時不觸發', (_name, el) => {
         focus(el);
         press('b');
