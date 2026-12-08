@@ -51,7 +51,7 @@ const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: 
 /** isoUtc：UTC 時間（紐約 = UTC−5，11 月） */
 function pushUs(isoUtc: string, price: string, opts: { volume?: number; total?: number; session?: 'Regular' | 'AfterHours' | 'PreMarket' | 'Overnight' } = {}) {
     const ms = Date.parse(`${isoUtc}Z`);
-    act(() => recordUsTick({ key: 'US:AAPL', price, session: opts.session ?? 'Regular', freshness: null, ts: Math.floor(ms), tsUs: Math.round(ms * 1000), volume: opts.volume ?? 5, totalVolume: opts.total }));
+    act(() => recordUsTick({ key: 'US:AAPL', price, session: opts.session ?? 'Regular', ts: Math.floor(ms), tsUs: Math.round(ms * 1000), volume: opts.volume ?? 5, totalVolume: opts.total }));
 }
 function setSnapshot(v: unknown) {
     snap.value = v;
@@ -240,7 +240,7 @@ describe('IntradayChart (US)', () => {
         await flush();
         const rec = (iso: string, p: string, volume: number, odd: boolean) => {
             const ms = Date.parse(`${iso}Z`);
-            act(() => recordUsTick({ key: 'US:AAPL', price: p, session: 'Regular', freshness: null, ts: ms, tsUs: ms * 1000, volume, updatesLast: !odd, oddLot: odd }));
+            act(() => recordUsTick({ key: 'US:AAPL', price: p, session: 'Regular', ts: ms, tsUs: ms * 1000, volume, updatesLast: !odd, oddLot: odd }));
         };
         rec('2026-11-19T15:10:10', '120', 3, true); // 零股：只加量，借前一筆的價開這一分
         rec('2026-11-19T15:10:20', '110', 5, false);

@@ -117,3 +117,60 @@ export function resetStockOrderConditionsForTest() {
     cache = null;
     changed();
 }
+
+// Stock place_order requests whose response (and so the flags above) has not
+// arrived yet, per account. A cash sell fill reported before its response may
+// still turn out to be a 當沖先賣; only while such a request is pending does
+// trading-state keep waiting instead of adopting the broker snapshot (QA 12/03:
+// a fill no window waits for stayed 待對帳). Shared with the other windows
+// through localStorage (a popout's request is answered there, and the flags
+// reach the main window afterwards); an entry left by a closed or crashed
+// window expires after REQUEST_TTL_MS.
+// One storage key per request: windows never read-modify-write a shared map,
+// so concurrent requests cannot drop each other's marker.
+const REQUEST_PREFIX = 'sj-pro-stock-order-request:';
+export const REQUEST_TTL_MS = 60_000;
+interface RequestEntry { account: string; at: number }
+const ownRequests = new Map<string, RequestEntry>();
+let requestSeq = 0;
+
+/** Live entries other windows (and this one) stored; expired ones are removed. */
+function storedRequests(nowMs: number): RequestEntry[] {
+    const out: RequestEntry[] = [];
+    try {
+        const ls = globalThis.localStorage;
+        if (!ls) return out;
+        const keys: string[] = [];
+        for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (k?.startsWith(REQUEST_PREFIX)) keys.push(k); }
+        for (const k of keys) {
+            let e: Partial<RequestEntry> | null = null;
+            try { e = JSON.parse(ls.getItem(k) ?? 'null') as Partial<RequestEntry> | null; } catch { /* malformed: dropped below */ }
+            if (e && typeof e.account === 'string' && typeof e.at === 'number' && nowMs - e.at < REQUEST_TTL_MS) out.push({ account: e.account, at: e.at });
+            else ls.removeItem(k);
+        }
+    } catch { /* unreadable / unavailable: this window still knows its own */ }
+    return out;
+}
+
+/** A stock place_order request is about to be sent; call the returned
+ * function once it settled (after its flags were noted). */
+export function beginStockOrderRequest(account: AccountRef, nowMs = Date.now()): () => void {
+    const id = `${nowMs}:${++requestSeq}:${Math.random().toString(36).slice(2)}`;
+    const entry = { account: keyOf(account, ''), at: nowMs };
+    ownRequests.set(id, entry);
+    try { globalThis.localStorage?.setItem(REQUEST_PREFIX + id, JSON.stringify(entry)); } catch { /* storage full or unavailable */ }
+    let ended = false;
+    return () => {
+        if (ended) return;
+        ended = true;
+        ownRequests.delete(id);
+        try { globalThis.localStorage?.removeItem(REQUEST_PREFIX + id); } catch { /* unavailable: the entry expires */ }
+    };
+}
+
+/** Some App window still waits for a stock place_order response of the account. */
+export function stockOrderRequestPending(account: AccountRef, nowMs = Date.now()): boolean {
+    const key = keyOf(account, '');
+    for (const e of ownRequests.values()) if (e.account === key) return true;
+    return storedRequests(nowMs).some(e => e.account === key);
+}

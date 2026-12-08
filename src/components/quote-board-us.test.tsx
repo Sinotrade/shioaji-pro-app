@@ -215,23 +215,6 @@ describe('QuoteBoard (US through the TW board)', () => {
         expect(extBlock().props['data-us-ext']).toBe('none');
     });
 
-    it('shows the delayed / stale feed badge on live US quotes', () => {
-        m.usSnap = usSnap();
-        m.quote = { tick: { code: 'US:AAPL', date: '2026-11-19', time: '13:00:01', close: '98.08', open: '84', high: '99', low: '82', total_volume: 10, volume: 1 } };
-        m.meta = { session: 'Regular', freshness: 'Delayed' };
-        mount();
-        expect(text()).toContain('us-board-freshness');
-        expect(text()).toContain('延遲');
-        act(() => view!.unmount());
-        m.meta = { session: 'Regular', freshness: 'Stale' };
-        mount();
-        expect(text()).toContain('過時');
-        act(() => view!.unmount());
-        m.meta = { session: 'Regular', freshness: 'Realtime' };
-        mount();
-        expect(text()).not.toContain('us-board-freshness');
-    });
-
     it('without a live tick, an extended-session snapshot shows the regular close big and its ext price in the ext block', () => {
         atEt(8);
         const s = usSnap({ reference: 98, close: 100, changePrice: 2, changeRate: 2.04, session: 'PreMarket', lastPrice: 105, extClose: 105 });
