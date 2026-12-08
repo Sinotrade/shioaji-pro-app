@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     rename: vi.fn(),
     add: vi.fn(),
     remove: vi.fn(),
+    snapshots: vi.fn(),
     contractEvent: null as null | ((event: { base_changed: boolean; info_changed: boolean; security_type: string }) => void),
 }));
 vi.mock('../lib/shioaji', () => ({
@@ -22,7 +23,7 @@ vi.mock('../lib/shioaji', () => ({
     renameWatchlist: mocks.rename,
     addWatchlistContracts: mocks.add,
     removeWatchlistContracts: mocks.remove,
-    fetchSnapshots: async () => [],
+    fetchSnapshots: mocks.snapshots,
 }));
 vi.mock('../lib/contracts-cache', () => ({
     ensureContract: mocks.resolve,
@@ -39,6 +40,7 @@ vi.mock('../lib/stream', () => ({
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 
 const { useWatchlist } = await import('./use-watchlist');
+const { isExpiredMember } = await import('../lib/watchlist-expired');
 type State = ReturnType<typeof useWatchlist>;
 let state!: State;
 let root: ReactTestRenderer | undefined;
@@ -68,6 +70,7 @@ beforeEach(() => {
     mocks.rename.mockReset().mockResolvedValue(undefined);
     mocks.add.mockReset().mockResolvedValue(undefined);
     mocks.remove.mockReset().mockResolvedValue(undefined);
+    mocks.snapshots.mockReset().mockResolvedValue([]);
     mocks.fetchLists.mockReset().mockResolvedValue([
         { id: 'first', name: '我的自選', contracts: [{ code: '2330', security_type: 'STK' }] },
         { id: 'second', name: '第二組', contracts: [{ code: '2317', security_type: 'STK' }] },
@@ -783,4 +786,208 @@ it('does not create a truncated server list when legacy migration cannot resolve
     expect(state).toMatchObject({ loading: false, loadError: true });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(data.get('sj-pro-watchlist')).toContain('C');
+});
+
+// A list whose member C fails to load (transient error), on a server that applies adds and removes.
+function partlyLoadedServer() {
+    const server = { codes: ['A', 'B', 'C'] };
+    mocks.fetchLists.mockImplementation(async () => [
+        { id: 'first', name: '我的自選', contracts: server.codes.map((code) => ({ code, security_type: 'STK' })) },
+        { id: 'second', name: '第二組', contracts: [{ code: 'X', security_type: 'STK' }] },
+    ]);
+    mocks.info.mockImplementation(async (code: string) => {
+        if (code === 'C') throw new Error('broker unavailable');
+        return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
+    });
+    mocks.add.mockImplementation(async (_id: string, contracts: { code: string }[]) => {
+        server.codes = [...server.codes, ...contracts.map(({ code }) => code)];
+    });
+    mocks.remove.mockImplementation(async (_id: string, contracts: { code: string }[]) => {
+        server.codes = server.codes.filter((code) => !contracts.some((contract) => contract.code === code));
+    });
+    mocks.sync.mockImplementation(async (_id: string, contracts: { code: string }[]) => {
+        server.codes = contracts.map(({ code }) => code);
+    });
+    return server;
+}
+
+it('adding to a partly loaded list never shrinks it to the new rows or replaces the server list', async () => {
+    const server = partlyLoadedServer();
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    await act(async () => { await state.addSymbol('D'); });
+    await act(async () => { await state.addSymbol('E'); });
+    expect(state.serverLists[0]?.contracts.map(({ code }) => code)).toEqual(['A', 'B', 'C', 'D', 'E']);
+
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B', 'D', 'E']);
+});
+
+it('a reorder after adding to a partly loaded list never replaces the server list', async () => {
+    const server = partlyLoadedServer();
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await state.addSymbol('D'); });
+    await act(async () => { await state.addSymbol('E'); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    // The pre-save check read may fail; the save must still not happen.
+    mocks.fetchLists.mockRejectedValueOnce(new Error('GET failed'));
+    await act(async () => { state.reorderSymbol('E', 'D'); });
+    expect(mocks.sync).not.toHaveBeenCalled();
+    expect(server.codes).toEqual(['A', 'B', 'C', 'D', 'E']);
+});
+
+it('a double add to a partly loaded list posts once and shows one row', async () => {
+    const server = partlyLoadedServer();
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await Promise.all([state.addSymbol('D'), state.addSymbol('D')]); });
+    expect(mocks.add).toHaveBeenCalledTimes(1);
+    expect(server.codes).toEqual(['A', 'B', 'C', 'D']);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B', 'D']);
+});
+
+it('removing from a partly loaded list keeps the other rows and the retry state', async () => {
+    const server = partlyLoadedServer();
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await state.removeSymbol('A'); });
+    expect(server.codes).toEqual(['B', 'C']);
+    expect(state.serverLists[0]?.contracts.map(({ code }) => code)).toEqual(['B', 'C']);
+
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B']);
+});
+
+it('renaming a partly loaded list does not invent an empty local copy', async () => {
+    const server = partlyLoadedServer();
+    mocks.rename.mockImplementation(async (list: { contracts: unknown[] }, name: string) => ({
+        ...list, id: 'renamed', name,
+    }));
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { expect(await state.renameCurrentList('新名')).toBe(true); });
+    mocks.fetchLists.mockImplementation(async () => [
+        { id: 'renamed', name: '新名', contracts: server.codes.map((code) => ({ code, security_type: 'STK' })) },
+    ]);
+    await act(async () => { await state.addSymbol('D'); });
+    expect(state.serverLists[0]?.contracts.map(({ code }) => code)).toEqual(['A', 'B', 'C', 'D']);
+});
+
+it('refuses a rename while the list is still loading', async () => {
+    mocks.info.mockImplementation((code: string) => code === '2330'
+        ? new Promise(() => undefined)
+        : Promise.resolve({ code, security_type: 'STK', exchange: 'TSE', target_code: null }));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state.loading).toBe(true);
+    await act(async () => { expect(await state.renameCurrentList('新名')).toBe(false); });
+    expect(mocks.rename).not.toHaveBeenCalled();
+});
+
+it('keeps an expired or delisted member (404) as a row that can be reordered and removed', async () => {
+    const { primeContract } = await import('../lib/contracts-cache');
+    vi.mocked(primeContract).mockClear();
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['A', 'B', 'C'].map((code) => ({ code, security_type: 'STK', exchange: 'TSE' })) },
+    ]);
+    mocks.info.mockImplementation(async (code: string) => {
+        if (code === 'C') throw Object.assign(new Error('404 Contract not found: C'), { status: 404 });
+        return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(state.items.map(({ contract }) => [contract.code, contract.name])).toEqual([
+        ['A', undefined], ['B', undefined], ['C', '已到期或下市'],
+    ]);
+    // The placeholder stays out of the contract cache and the snapshot batch.
+    expect(vi.mocked(primeContract).mock.calls.map(([contract]) => contract.code)).not.toContain('C');
+    expect(mocks.snapshots.mock.calls.map(([contracts]) => contracts.map(({ code }: { code: string }) => code))).toEqual([['A', 'B']]);
+
+    await act(async () => { state.reorderSymbol('C', 'A'); });
+    expect(mocks.sync.mock.calls[0]?.[1].map(({ code }: { code: string }) => code)).toEqual(['C', 'A', 'B']);
+    await act(async () => { await state.removeSymbol('C'); });
+    expect(mocks.remove.mock.calls[0]?.[1]).toMatchObject([{ code: 'C', security_type: 'STK', exchange: 'TSE' }]);
+});
+
+it('never hands out the expired placeholder as the first row, and marks it so the app can skip it', async () => {
+    let finishA!: (value: { code: string; security_type: string; exchange: string; target_code: null }) => void;
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['C', 'A'].map((code) => ({ code, security_type: 'STK', exchange: 'TSE' })) },
+    ]);
+    mocks.info.mockImplementation((code: string) => code === 'C'
+        ? Promise.reject(Object.assign(new Error('404 Contract not found: C'), { status: 404 }))
+        : new Promise((resolve) => { finishA = resolve; }));
+    await act(async () => { root = create(createElement(Probe)); });
+    // Only the 404 has answered: nothing is shown yet.
+    expect(state).toMatchObject({ loading: true, items: [] });
+
+    await act(async () => { finishA({ code: 'A', security_type: 'STK', exchange: 'TSE', target_code: null }); });
+    expect(state.items.map(({ contract }) => [contract.code, isExpiredMember(contract)])).toEqual([['C', true], ['A', false]]);
+});
+
+it('does not paste a late snapshot onto a member that turned out expired on reload', async () => {
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['A', 'C'].map((code) => ({ code, security_type: 'STK', exchange: 'TSE' })) },
+    ]);
+    let finishOld!: (snaps: { code: string; close: number }[]) => void;
+    mocks.snapshots.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'C']);
+
+    // C is gone by the next read; that read's snapshot batch has only A.
+    mocks.info.mockImplementation(async (code: string) => {
+        if (code === 'C') throw Object.assign(new Error('404 Contract not found: C'), { status: 404 });
+        return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
+    });
+    await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+    const expired = state.items.find(({ contract }) => contract.code === 'C');
+    expect(expired && isExpiredMember(expired.contract)).toBe(true);
+
+    // The first read's snapshot answers last, still carrying C.
+    await act(async () => { finishOld([{ code: 'A', close: 10 }, { code: 'C', close: 20 }]); });
+    expect(state.items.find(({ contract }) => contract.code === 'C')?.snapshot).toBeUndefined();
+});
+
+it('stops at once when the API key has no watchlist permission (403)', async () => {
+    mocks.fetchLists.mockRejectedValue(Object.assign(new Error("403 Token doesn't have permission"), { status: 403 }));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(1);
+});
+
+it('keeps retrying a server that is warming up, with no wait after the last attempt', async () => {
+    vi.useFakeTimers();
+    mocks.fetchLists.mockRejectedValue(Object.assign(new Error('503 warming up'), { status: 503 }));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state.loading).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(2);
+    // Nine waits of 1.5 s + 1 s per attempt add up to 49.5 s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(48_000); });
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(10);
+    expect(state).toMatchObject({ loading: false, loadError: true });
+});
+
+it('lands on the renamed list and keeps the old one listed when its delete failed', async () => {
+    const { notify } = await import('../lib/trade');
+    const oldList = { id: 'first', name: '舊名', contracts: [{ code: 'A', security_type: 'STK' }] };
+    let server = [oldList];
+    mocks.fetchLists.mockImplementation(async () => server);
+    mocks.rename.mockImplementation(async (list: typeof oldList, name: string) => {
+        const created = { ...list, id: 'renamed', name };
+        server = [oldList, created];
+        // the follow-up GET fails: the kept old list must come from the local apply
+        mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+        return { ...created, oldDeleted: false };
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { expect(await state.renameCurrentList('新名')).toBe(true); });
+    expect(state.activeListId).toBe('renamed');
+    expect(state.serverLists.map((list) => list.id)).toEqual(['first', 'renamed']);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A']);
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: '已重新命名，舊清單未刪除' }));
+    // later reads still return the old list: it must stay listed
+    await act(async () => { await state.reloadFromServer(); });
+    expect(state.serverLists.map((list) => list.id)).toEqual(['first', 'renamed']);
 });

@@ -10,22 +10,28 @@ const mocks = vi.hoisted(() => ({
     sync: vi.fn(),
     fetchLists: vi.fn(),
     notify: vi.fn(),
+    create: vi.fn(),
+    del: vi.fn(),
+    rename: vi.fn(),
+    remove: vi.fn(),
+    snapshots: vi.fn(),
+    prime: vi.fn(),
 }));
 vi.mock('../lib/shioaji', () => ({
     fetchWatchlists: mocks.fetchLists,
     resolveContract: mocks.resolve,
     fetchContractInfo: mocks.info,
     syncWatchlist: mocks.sync,
-    createWatchlist: vi.fn(),
-    renameWatchlist: vi.fn(),
-    deleteWatchlist: vi.fn(),
+    createWatchlist: mocks.create,
+    renameWatchlist: mocks.rename,
+    deleteWatchlist: mocks.del,
     addWatchlistContracts: vi.fn(),
-    removeWatchlistContracts: vi.fn(),
-    fetchSnapshots: async () => [],
+    removeWatchlistContracts: mocks.remove,
+    fetchSnapshots: mocks.snapshots,
 }));
 vi.mock('../lib/contracts-cache', () => ({
     ensureContract: mocks.resolve,
-    primeContract: vi.fn(),
+    primeContract: mocks.prime,
     refreshCachedContracts: vi.fn(),
 }));
 vi.mock('../lib/stream', () => ({
@@ -69,6 +75,8 @@ beforeEach(() => {
         server = server.map((l) => l.id === id ? list(l.id, l.name, contracts.map((c) => c.code)) : l);
     });
     mocks.notify.mockReset();
+    for (const mock of [mocks.create, mocks.del, mocks.rename, mocks.remove, mocks.prime]) mock.mockReset();
+    mocks.snapshots.mockReset().mockResolvedValue([]);
     server = [list('first', '我的自選', ['A', 'B', 'C']), list('second', '第二組', ['X'])];
     mocks.fetchLists.mockReset().mockImplementation(async () => server.map((l) => ({ ...l, contracts: [...l.contracts] })));
 });
@@ -208,4 +216,240 @@ it('still saves when the server only lags behind this session\'s own add', async
     expect(serverMembershipChanged(stale, [stk('B'), stk('A'), stk('C')])).toBe(true);
     expect(serverMembershipChanged(list('first', 'x', ['A', 'B', 'C']), [stk('A'), stk('C')], new Map([['B', null]]))).toBe(false);
     expect(serverMembershipChanged(stale, [stk('B'), stk('A')])).toBe(false);
+});
+
+it('does not bring a deleted last list back when its load finishes late', async () => {
+    server = [list('only', '我的自選', ['A', 'B'])];
+    const stk = (code: string) => ({ code, security_type: 'STK', exchange: 'TSE', target_code: null });
+    let finishSlow!: () => void;
+    mocks.info.mockImplementation((code: string) => code === 'B'
+        ? new Promise((resolve) => { finishSlow = () => resolve(stk(code)); })
+        : Promise.resolve(stk(code)));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state.loading).toBe(true);
+    server = [];
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '' });
+    await act(async () => { finishSlow(); });
+    expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '' });
+    expect(codes()).toEqual([]);
+});
+
+it('clears a load error when the last list is deleted', async () => {
+    server = [list('only', '我的自選', ['A', 'B'])];
+    mocks.info.mockImplementation(async (code: string) => {
+        if (code === 'B') throw Object.assign(new Error('boom'), { status: 500 });
+        return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state).toMatchObject({ loading: false, loadError: true, activeListId: 'only' });
+    server = [];
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '' });
+});
+
+it('moves to the next list after deleting the active one', async () => {
+    await mount();
+    mocks.del.mockImplementation(async (id: string) => { server = server.filter((l) => l.id !== id); });
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(mocks.del).toHaveBeenCalledWith('first');
+    expect(state).toMatchObject({ activeListId: 'second', loading: false, loadError: false });
+    expect(codes()).toEqual(['X']);
+});
+
+it('says so when removing a symbol, deleting a list or creating a list fails', async () => {
+    await mount();
+    const boom = new Error('500 boom');
+    mocks.remove.mockRejectedValue(boom);
+    await act(async () => { await state.removeSymbol('A'); });
+    expect(codes()).toEqual(['A', 'B', 'C']);
+    mocks.del.mockRejectedValue(boom);
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(state).toMatchObject({ activeListId: 'first', loading: false });
+    mocks.create.mockRejectedValue(boom);
+    // Creating still rejects: the panel keeps the name field open for another try.
+    await act(async () => { await expect(state.createList('新清單')).rejects.toBe(boom); });
+    expect(mocks.notify.mock.calls.map(([note]) => [note.kind, note.title])).toEqual([
+        ['err', '移除失敗'], ['err', '刪除清單失敗'], ['err', '建立清單失敗'],
+    ]);
+});
+
+it('a double click on a row X removes it once and reports no failure', async () => {
+    await mount();
+    // The server rejects removing a code that is no longer in the list.
+    mocks.remove.mockImplementation(async (id: string, contracts: { code: string }[]) => {
+        const target = server.find((l) => l.id === id)!;
+        const gone = contracts.map((c) => c.code);
+        if (!gone.every((code) => target.contracts.some((c) => c.code === code))) throw new Error('400 not a member');
+        server = server.map((l) => l.id === id ? list(l.id, l.name, l.contracts.map((c) => c.code).filter((code) => !gone.includes(code))) : l);
+    });
+    await act(async () => { await Promise.all([state.removeSymbol('A'), state.removeSymbol('A')]); });
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    expect(codes()).toEqual(['B', 'C']);
+    expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it('a double click on a row X while the server fails sends one DELETE and one error', async () => {
+    await mount();
+    mocks.remove.mockRejectedValue(new Error('500'));
+    await act(async () => { await Promise.all([state.removeSymbol('A'), state.removeSymbol('A')]); });
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    expect(mocks.notify.mock.calls.map(([note]) => note.title)).toEqual(['移除失敗']);
+    expect(codes()).toEqual(['A', 'B', 'C']);
+    // A later click tries again.
+    mocks.remove.mockResolvedValue(undefined);
+    await act(async () => { await state.removeSymbol('A'); });
+    expect(mocks.remove).toHaveBeenCalledTimes(2);
+    expect(codes()).toEqual(['B', 'C']);
+});
+
+it('keeps a renamed list selectable when its old list stays and the next read is stale', async () => {
+    await mount();
+    // The old list could not be deleted; the server never shows the new one.
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: name, name, oldDeleted: false }));
+    await act(async () => { expect(await state.renameCurrentList('新名')).toBe(true); });
+    expect(state.activeListId).toBe('新名');
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', '新名']);
+    await act(async () => { expect(await state.renameCurrentList('再改')).toBe(true); });
+    expect(mocks.rename).toHaveBeenLastCalledWith(expect.objectContaining({ id: '新名' }), '再改');
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', '新名', '再改']);
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(mocks.del).toHaveBeenCalledWith('再改');
+});
+
+it.each([
+    ['fails', () => { mocks.fetchLists.mockRejectedValueOnce(new Error('GET failed')); }],
+    ['is stale', () => undefined],
+    ['has it', () => { server = [...server, list('new', '新清單', [])]; }],
+])('shows and selects a new list when the read after creating it %s', async (_case, arrange) => {
+    await mount();
+    mocks.create.mockResolvedValue(list('new', '新清單', []));
+    arrange();
+    await act(async () => { await state.createList('新清單'); });
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', 'new']);
+    expect(state).toMatchObject({ activeListId: 'new', loading: false, loadError: false });
+    expect(codes()).toEqual([]);
+    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'ok', title: '已建立清單' }));
+});
+
+it.each([
+    ['created', async () => {
+        mocks.create.mockResolvedValue(list('new', '新清單', []));
+        await state.createList('新清單');
+    }],
+    ['renamed with its old list kept', async () => {
+        mocks.rename.mockImplementation(async (l: Lists[number]) => ({ ...l, id: 'new', name: '新清單', oldDeleted: false }));
+        await state.renameCurrentList('新清單');
+    }],
+])('keeps a %s list listed through every stale read until the server shows it', async (_case, make) => {
+    await mount();
+    await act(make);
+    expect(state.activeListId).toBe('new');
+    // The add's follow-up read is stale again.
+    await act(async () => { await state.addSymbol('D'); });
+    expect(state.serverLists.map((l) => l.id)).toContain('new');
+    expect(state.activeListId).toBe('new');
+    // Renaming it away must not bring it back once the server shows the new name.
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => {
+        server = [...server, list('z', name, l.contracts.map((c) => c.code))];
+        return { ...l, id: 'z', name, oldDeleted: true };
+    });
+    await act(async () => { expect(await state.renameCurrentList('再改')).toBe(true); });
+    // ...and an outside change to the renamed list still shows.
+    server = [list('first', '我的自選', ['A', 'B', 'C']), list('second', '第二組', ['X']), list('z', '再改', ['Q'])];
+    await act(async () => { emitWatchlistChanged({ source: 'agent' }); });
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', 'z']);
+    expect(state.activeListId).toBe('z');
+    expect(codes()).toEqual(['Q']);
+});
+
+it('drops a created list once a read showed it and the server later deleted it', async () => {
+    await mount();
+    mocks.create.mockImplementation(async (name: string) => {
+        server = [...server, list('new', name, [])];
+        return list('new', name, []);
+    });
+    await act(async () => { await state.createList('新清單'); });
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', 'new']);
+    server = server.filter((l) => l.id !== 'new');
+    await act(async () => { emitWatchlistChanged({ source: 'agent' }); });
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second']);
+});
+
+it('deletes a created list no read has shown once the server says it is already gone', async () => {
+    await mount();
+    mocks.create.mockResolvedValue(list('new', '新清單', []));
+    mocks.fetchLists.mockRejectedValueOnce(new Error('GET failed'));
+    await act(async () => { await state.createList('新清單'); });
+    // Deleted elsewhere before any read showed it; the re-read still lists it.
+    await act(async () => { emitWatchlistChanged({ source: 'agent' }); });
+    expect(state.activeListId).toBe('new');
+    mocks.del.mockRejectedValueOnce(Object.assign(new Error('404'), { status: 404 }));
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second']);
+    expect(state.activeListId).toBe('first');
+    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'ok', title: '已刪除清單' }));
+});
+
+it('seeds the default list from the main window only, never from the tray or a popout', async () => {
+    server = [];
+    mocks.create.mockImplementation(async (name: string, contracts: { code: string }[]) => {
+        server = [list('seeded', name, contracts.map((c) => c.code))];
+    });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { search: '?popout=traypanel' } }));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '' });
+    // 主視窗之後才建好清單：托盤顯示時重讀（retryLoad）就拿到
+    server = [list('seeded', '我的自選', ['2330'])];
+    await act(async () => { state.retryLoad(); });
+    expect(state.activeListId).toBe('seeded');
+    expect(codes()).toEqual(['2330']);
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    await act(async () => { root?.unmount(); });
+    server = [];
+    vi.stubGlobal('window', new EventTarget());
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(mocks.create.mock.calls.map(([name]) => name)).toEqual(['我的自選']);
+    expect(state.activeListId).toBe('seeded');
+    expect(codes()).toEqual(['2330', '2317', '2454', '2603', '0050', 'TXFR1']);
+});
+
+it('keeps the prices on screen during a re-read, except where the reference price changed', async () => {
+    mocks.snapshots.mockResolvedValueOnce(['A', 'B', 'C'].map((code) => ({ code, close: 100 })));
+    await mount();
+    const closes = () => state.items.map((item) => item.snapshot?.close);
+    expect(closes()).toEqual([100, 100, 100]);
+
+    mocks.snapshots.mockReturnValue(new Promise(() => undefined));
+    mocks.info.mockImplementation(async (code: string) => ({
+        code, security_type: 'STK', exchange: 'TSE', target_code: null, reference: code === 'B' ? 9 : undefined,
+    }));
+    await act(async () => { await state.reloadFromServer(); });
+    expect(closes()).toEqual([100, undefined, 100]);
+});
+
+it('drops the old price when a re-read finds a warrant expired', async () => {
+    // A warrant resolves with reference 0, the same as the 已到期或下市 placeholder.
+    server = [{ id: 'first', name: '我的自選', contracts: [{ code: 'A', security_type: 'STK' }, { code: '03001P', security_type: 'WRT' }] }];
+    mocks.resolve.mockImplementation(async (code: string) => ({ code, security_type: 'WRT', exchange: 'TSE', target_code: null, reference: 0 }));
+    mocks.snapshots.mockResolvedValueOnce(['A', '03001P'].map((code) => ({ code, close: 1.5 })));
+    await act(async () => { root = create(createElement(Probe)); });
+    const closes = () => state.items.map((item) => item.snapshot?.close);
+    expect(closes()).toEqual([1.5, 1.5]);
+
+    mocks.snapshots.mockReturnValue(new Promise(() => undefined));
+    mocks.resolve.mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
+    await act(async () => { await state.reloadFromServer(); });
+    expect(state.items.map((item) => item.contract.name)).toEqual([undefined, '已到期或下市']);
+    expect(closes()).toEqual([1.5, undefined]);
+});
+
+it('puts a picked suggestion into the contract cache once', async () => {
+    await mount();
+    mocks.prime.mockClear();
+    const picked = { code: 'D', security_type: 'STK', exchange: 'TSE', target_code: null };
+    await act(async () => { await state.addSymbol('D', 'STK', picked as never); });
+    expect(mocks.prime.mock.calls).toEqual([[picked]]);
 });

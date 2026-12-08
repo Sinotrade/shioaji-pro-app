@@ -25,6 +25,11 @@ const rowBase = style({
     ':hover': {
         background: vars.color.muted,
     },
+    // 往內縮：清單的捲動容器會裁掉畫在列外的外框
+    ':focus-visible': {
+        outline: `2px solid ${vars.color.accent}`,
+        outlineOffset: '-2px',
+    },
 });
 
 export const row = styleVariants({
@@ -260,11 +265,6 @@ export const sparkCell = style({
     padding: '0 4px',
 });
 
-export const removeBtn = style({
-    gridColumn: '1 / -1',
-    display: 'none',
-});
-
 export const listPicker = style({
     display: 'flex',
     alignItems: 'center',
@@ -302,6 +302,7 @@ export const listBtn = style({
     flexShrink: 0,
     ':hover': { color: vars.color.foreground, borderColor: vars.color.borderBright },
     ':disabled': { opacity: 0.45, cursor: 'not-allowed' },
+    selectors: { '&[aria-disabled="true"]': { opacity: 0.45, cursor: 'not-allowed' } },
 });
 
 // 重新讀取 (#340) reuses RefreshButton; doubled selector so the compact
@@ -355,7 +356,8 @@ export const rowRemove = style({
     opacity: 0,
     transition: 'opacity 0.12s',
     selectors: {
-        [`${rowBase}:hover &`]: { opacity: 1 },
+        // 鍵盤焦點在這顆鈕或它的列上時也要看得到（不用 :focus-within，滑鼠點過的列不留著）
+        [`${rowBase}:hover &, ${rowBase}:focus-visible &, &:focus-visible`]: { opacity: 1 },
         '&:hover': { color: vars.color.danger, borderColor: vars.color.danger },
     },
 });
@@ -421,16 +423,6 @@ export const addInput = style({
     },
 });
 
-export const typeSelect = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.72rem',
-    color: vars.color.foreground,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    outline: 'none',
-});
-
 // ---- 漲跌停亮燈樣式 ----
 const solidFill = (tone: string, pct: number) =>
     `color-mix(in srgb, ${tone} ${pct}%, black)`;
@@ -439,9 +431,17 @@ const tintFill = (tone: string) =>
 const tintHover = (tone: string) =>
     `color-mix(in srgb, ${tone} 20%, ${vars.color.panel})`;
 
+// 高對比（forced-colors）會把底色換成系統色，亮燈只剩外框看得出來
+const limitForced = {
+    '@media': {
+        '(forced-colors: active)': { outline: '2px solid CanvasText', outlineOffset: '-2px' },
+    },
+};
+
 // A｜整塊數字區實心底：價格＋漲跌兩行包成圓角色塊（漲跌色壓暗 18%）、
 // 白字；固定寬度讓每列等寬、右緣切齊，負 margin 往列邊界外推但留少許空間
 const limitBlockBase = style({
+    ...limitForced,
     boxSizing: 'border-box',
     // 約容得下 16 字元的漲跌行（-1,175.00 -9.97%）；更長時才撐寬
     minWidth: 'calc(7rem + 16px)',
@@ -464,6 +464,7 @@ globalStyle(`${rowArrange} ${limitBlockBase}`, {
 
 // B｜整列淡底＋右緣 4px 實色色條，字維持漲跌色
 const limitTintBase = style({
+    ...limitForced,
     '::after': {
         content: '""',
         position: 'absolute',
@@ -495,6 +496,7 @@ export const limitTint = styleVariants({
 
 // D｜整列實心（漲跌色壓暗 22%）、白字，名稱略淡
 const limitSolidBase = style({
+    ...limitForced,
     borderBottomColor: 'rgba(0, 0, 0, 0.25)',
 });
 export const limitSolid = styleVariants({
