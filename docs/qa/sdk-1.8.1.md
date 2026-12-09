@@ -84,7 +84,8 @@ SDK 1.7.0 起 session 自癒中 `/health` 就回 503，1.8.1 起 401 斷線（to
 1.8.1 的 `list_trades` 會把每筆沒有序號就被拒的單各自列出，`order.id` 都是空字串。
 
 - `trading-state.ts` cache-only 對帳（`refresh: false`）以 `order.id` 建 Map，多筆空序號會被併成最後一筆。
-  改為：空序號列以整組替換本地的空序號列；快取裡沒有時保留本地列。
+  改為：空序號列以內容（商品、買賣、價格、數量、時間、拒絕代碼）一對一就地比對替換，維持時間順序；
+  快取裡沒有的本地列保留，新的空序號列加在後面。（Codex review 指出整組替換會刪掉快取缺少的列、並打亂順序，已改。）
 - 委託表以 `order.id` 當 React key，多筆空序號共用同一個 key。改用 `twOrderRowKey`，空序號以列表位置區分。
 
 ## 本機驗證
@@ -93,7 +94,7 @@ SDK 1.7.0 起 session 自癒中 `/health` 就回 503，1.8.1 起 401 斷線（to
 | --- | --- |
 | `pnpm tsc -b` | 通過。 |
 | `TZ=UTC pnpm exec vitest run` | 430 files 通過、2 略過；6643 tests 通過、22 略過。 |
-| `TZ=Asia/Taipei pnpm exec vitest run` | 6642 通過、1 失敗：`trading-state-401-review.test.ts` 的 R9 效能測試（999 筆成交 543 ms，門檻 500 ms），當時與另一個工作同時跑。單獨重跑兩次 33/33 通過，與本 PR 改動的程式路徑無關。 |
+| `TZ=Asia/Taipei pnpm exec vitest run` | 430 files 通過、2 略過；6643 tests 通過、22 略過（第一次與另一個工作同時跑時，既有的 R9 效能測試超過 500 ms 門檻一次，重跑通過）。 |
 
 新增／修改的測試：`api.test.ts`（503 報告）、`server-health.test.ts`、`server-manager.test.tsx`（連線中斷）、
 `trading-state.test.ts`（空序號被拒單 cache-only 對帳）、`bottom-dock-orders-row-key.test.tsx`。

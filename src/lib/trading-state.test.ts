@@ -1341,30 +1341,40 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
     // (e.g. 74009 outside order time) are listed as separate trades, all with
     // an empty id. Neither the authoritative read nor a cache-only resync may
     // fold them into one row.
-    it('keeps rejected trades without an order id as separate rows, also across a cache-only resync', async () => {
-        const rejected = (code: string, price: number) => ({
+    it('keeps rejected trades without an order id as separate rows, in order, also across a cache-only resync', async () => {
+        const trade = (id: string, code: string, price: number, ts: number, status = 'Failed') => ({
             contract: { code, security_type: 'STK', exchange: 'TSE', target_code: null },
-            order: { id: '', seqno: '', ordno: '', account: stock, action: 'Buy', price, quantity: 1, order_lot: 'Common', order_cond: 'Cash', price_type: 'LMT', order_type: 'ROD' },
-            status: { id: '', status: 'Failed', status_code: '74009', msg: 'outside order time', order_quantity: 0, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
+            order: { id, seqno: id, ordno: id, account: stock, action: 'Buy', price, quantity: 1, order_lot: 'Common', order_cond: 'Cash', price_type: 'LMT', order_type: 'ROD' },
+            status: { id, status, status_code: id ? '00' : '74009', msg: id ? '' : 'outside order time', order_ts: ts,
+                order_quantity: 0, deal_quantity: status === 'Filled' ? 1 : 0, cancel_quantity: 0, modified_price: 0, deals: [] },
         }) as unknown as import('./types/order').Trade;
-        const rows = [rejected('2884', 30), rejected('2890', 20)];
+        const a = trade('', '2884', 30, epoch + 1), b = trade('s1', '2330', 100, epoch + 2, 'Filled'), c = trade('', '2890', 20, epoch + 3);
+        let rows = [a, b, c];
         mocks.trades.mockImplementation(async (type: string) => type === 'S' ? rows : []);
         vi.advanceTimersByTime(1500);
         await act(async () => { await store.refreshTradingState(); });
-        const listed = () => store.getTradingState().trades.filter(t => t.order.id === '').map(t => `${t.contract.code}@${t.order.price}`).sort();
-        expect(listed()).toEqual(['2884@30', '2890@20']);
-        // Reconnect on the same sidecar: cache-only upsert with the same two rows.
-        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
-        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
-        await vi.waitFor(() => expect(reasons('orders')).not.toContain('disconnect'));
-        expect(mocks.trades.mock.calls.at(-1)?.[2]).toEqual({ refresh: false });
-        expect(listed()).toEqual(['2884@30', '2890@20']);
-        // A cache without them (restarted elsewhere) keeps the local rows.
-        rows.length = 0;
-        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
-        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
-        await vi.waitFor(() => expect(reasons('orders')).not.toContain('disconnect'));
-        expect(listed()).toEqual(['2884@30', '2890@20']);
+        const listed = () => store.getTradingState().trades.filter(t => t.account?.account_id === stock.account_id).map(t => `${t.order.id || '-'}:${t.contract.code}`);
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        const resync = async () => {
+            await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+            await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+            await vi.waitFor(() => expect(reasons('orders')).not.toContain('disconnect'));
+            expect(mocks.trades.mock.calls.at(-1)?.[2]).toEqual({ refresh: false });
+        };
+        // Same rows from the cache: nothing folds, nothing moves.
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        // A cache that lacks some of them keeps the local rows.
+        rows = [c];
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        rows = [];
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        // A new rejection without an id is added after the known ones.
+        rows = [a, b, c, trade('', '2890', 20, epoch + 9)];
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890', '-:2890']);
     });
 
     it('treats a lost subscription after reconnect as a restarted sidecar: resubscribe, no cache resync', async () => {
