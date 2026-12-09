@@ -63,14 +63,16 @@ describe('custom theme', () => {
         }
     });
 
-    it('狀態色固定，不跟自訂顏色與漲跌配色；沒有 success', () => {
+    it('狀態色固定，不跟自訂顏色與漲跌配色；success 不是顏色', () => {
         const t = CUSTOM_PRESETS[0]!.theme;
         for (const convention of ['tw', 'intl'] as const) {
             const k = customTokens(t, convention);
             expect(k.danger).toBe(FIXED.dark.danger);
             expect(k.warning).toBe(FIXED.dark.warning);
             expect(k.info).toBe(FIXED.dark.info);
-            expect(k.success).toBeUndefined();
+            // success 只剩淘汰中的別名，值是一般文字色，不是綠
+            expect(k.success).toBe(k.foreground);
+            expect(k.success).not.toBe(t.green);
             expect(k.danger).not.toBe(k.up);
         }
         expect(customTokens(CUSTOM_BASES.light, 'tw').dangerSolid).toBe('#dc2626');

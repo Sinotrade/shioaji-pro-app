@@ -273,6 +273,10 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
         chart5: f.chart5,
         chart6: f.chart6,
         overlay: f.overlay,
+        // 已淘汰的舊名稱：成功不是顏色（照 shadcn／Sonner），值是一般文字與滑過底，只為了還沒改的私有模組
+        // （shioaji-pro-desktop 的 modules/agent）還能編譯；新程式不用，私有模組改完後移除
+        success: p.foreground,
+        successDim: p.muted,
     };
 }
 

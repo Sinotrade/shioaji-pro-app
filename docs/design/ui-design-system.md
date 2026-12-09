@@ -145,7 +145,7 @@ shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）
 | 圖表系列 / `chart1`–`chart6` | 資料系列與分類色（藍、金、青、紫、橘、灰）；不放紅綠 | `#3d8bff` `#e0a43c` `#19b6c9` `#b06fff` `#ff8a3d` `#8b94a7` | `#2962ff` `#9a6a0c` `#0b7d8c` `#8b3dff` `#c45508` `#6b7385` |
 | 遮罩 / `overlay` | 對話框後方 | 黑 45% | 黑 45% |
 
-已移除：`primary`／`primaryForeground`（和 `accent` 重複）、`success`／`successDim`（成功不是顏色）、`controlFill`、`segmentSelected`、`shadow.segment`、`thumb`、`magenta`；
+已移除：`primary`／`primaryForeground`（和 `accent` 重複）、`success`／`successDim`（成功不是顏色；暫時保留為等於 `foreground`／`muted` 的淘汰別名，只給私有模組 `modules/agent` 編譯，新程式不用）、`controlFill`、`segmentSelected`、`shadow.segment`、`thumb`、`magenta`；
 `theme-store.ts` 的 `CHROME`、`RG` 與 `custom-theme.ts` 的 `CUSTOM_DANGER`（改讀單一來源表）。也沒有美股市場徽章：代碼是字母就看得出美股；真的要標示時用 `muted` 底＋`foreground` 字的中性標籤。
 
 **圖表（canvas）**：`getChartColors()` 的漲跌＝`up`／`down`；成交量紅 45%／綠 40%（淺色 40%／35%）；十字線與座標文字＝`mutedForeground`；格線＝`border` 70%（淺色 90%）；價格標籤底＝`panelRaised`。
