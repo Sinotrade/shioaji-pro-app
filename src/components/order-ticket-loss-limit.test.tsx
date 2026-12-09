@@ -31,6 +31,7 @@ const { OrderTicket } = await import('./order-ticket');
 const { reportDailyPnl, setRiskSettings } = await import('../lib/risk');
 const { plainText } = await import('../lib/privacy');
 const { beginServerInfoRequest, forgetServerInfo, observeServerInfo } = await import('../lib/server-info-store');
+const { resetManualExitHolds } = await import('../lib/conditional/exit-intent');
 
 const contract = { code: 'TMF', name: 'TMF', security_type: 'FUT', exchange: 'TAIFEX', reference: 100 } as unknown as ContractInfo;
 const [A, B] = h.accounts as [Account, Account];
@@ -52,6 +53,7 @@ beforeEach(() => {
     m.future.mockResolvedValue({ status: { status: 'Submitted' }, order: { id: 'o1', seqno: '1' } });
     setRiskSettings({ enabled: true, maxDailyLoss: 1 });
     reportDailyPnl(-500);
+    resetManualExitHolds();
 });
 afterEach(async () => {
     await act(async () => view?.unmount());
@@ -107,4 +109,22 @@ it('分倉: each account is classified on its own position', async () => {
     expect(m.future.mock.calls[0]![2]).toBe(A);
     expect(feedback()).toContain('新倉下單封鎖');
     expect(B).toBeDefined();
+});
+
+it('a close sent and filled leaves no hold behind: the rest of the position closes right after', async () => {
+    // the real placeFuturesOrder runs beforeDispatch once more right before the
+    // request (src/lib/shioaji.ts sendOrderMutation) on top of the ticket's own call
+    m.future.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, opts?: { beforeDispatch?: () => void }) => {
+        opts?.beforeDispatch?.();
+        return { status: { status: 'Submitted' }, order: { id: `o${m.future.mock.calls.length}`, seqno: '1' } };
+    });
+    m.state = held([A]); // short 2
+    await armAndSend(); // buy 1
+    expect(m.future).toHaveBeenCalledTimes(1);
+    // filled: the position view shows short 1, nothing working
+    m.state = { ...held([A]), positions: [{ account: A, code: 'TMF', direction: 'Sell', quantity: 1 }] };
+    await act(async () => view?.unmount());
+    await armAndSend(); // buy the last 1
+    expect(feedback()).not.toContain('新倉下單封鎖');
+    expect(m.future).toHaveBeenCalledTimes(2);
 });

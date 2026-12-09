@@ -307,11 +307,16 @@ function TwOrderTicket({
     });
     const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck(ticketShape(account, q));
     // #478 checked once more right before the request leaves; a close let
-    // through holds its quantity until the position view shows it
+    // through holds its quantity until the position view shows it. `check`
+    // runs on every beforeDispatch call (the ticket's own and the transport's
+    // right before the request): each replaces this order's hold, never adds
+    // a second one that would outlive the fill.
     const dispatchRisk = (account: Account, q: number, withBracket: boolean) => {
         let settle: ((orderId: string | null | undefined) => void) | null = null;
         return {
             check: () => {
+                settle?.(null);
+                settle = null;
                 let exit: ManualExitCheck | null = null;
                 const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => (exit = ticketExit(account, q, withBracket)));
                 if (blocked) throw Object.assign(new Error(blocked), { tradingGateRejected: true });

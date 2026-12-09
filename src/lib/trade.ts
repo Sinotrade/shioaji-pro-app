@@ -328,6 +328,9 @@ export async function placeQuickOrder(
             throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
         }
         if (!opts?.bypassRisk) {
+            // a repeated call replaces this order's hold, never adds a second
+            settleHold?.(null);
+            settleHold = null;
             lastExit = null;
             const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, opts?.riskRole === 'entry' ? undefined : exitFn());
             if (blocked) throw mutationNotStartedError(blocked);
