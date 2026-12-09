@@ -41,6 +41,7 @@ import {
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
+import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
@@ -298,6 +299,35 @@ function TwOrderTicket({
         }
     };
 
+    // #478 whether this ticket's order only closes what `account` holds: the
+    // daily-loss limit lets a close through. A bracket entry stays an entry.
+    const ticketShape = (account: Account | null | undefined, q: number) => ({
+        account, orderCode: contract.target_code || contract.code, action, quantity: q,
+        ...(isFutures ? { octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort && orderCond === 'Cash' }),
+    });
+    const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck(ticketShape(account, q));
+    // #478 checked once more right before the request leaves; a close let
+    // through holds its quantity until the position view shows it. `check`
+    // runs on every beforeDispatch call (the ticket's own and the transport's
+    // right before the request): each replaces this order's hold, never adds
+    // a second one that would outlive the fill.
+    const dispatchRisk = (account: Account, q: number, withBracket: boolean) => {
+        let settle: ((orderId: string | null | undefined) => void) | null = null;
+        return {
+            check: () => {
+                settle?.(null);
+                settle = null;
+                let exit: ManualExitCheck | null = null;
+                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => (exit = ticketExit(account, q, withBracket)));
+                if (blocked) throw Object.assign(new Error(blocked), { tradingGateRejected: true });
+                if ((exit as ManualExitCheck | null)?.role === 'exit') settle = holdManualExit(ticketShape(account, q));
+            },
+            settle: (orderId: string | null | undefined) => settle?.(orderId),
+        };
+    };
+    const notStartedOf = (e: unknown) => (e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null)?.mutationNotStarted
+        || (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected ? null : undefined;
+
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -310,7 +340,8 @@ function TwOrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
-            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot);
+            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot,
+                () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
@@ -404,15 +435,21 @@ function TwOrderTicket({
             if (!isSelectedAccountUnchanged(orderAccount)) {
                 throw new Error(ACCOUNT_CHANGED_MESSAGE);
             }
+            // #478 after the confirmation, against the account it goes out with:
+            // positions and orders may have moved while it was open
+            const blockedNow = checkOrderAllowed(qty, isFutures ? undefined : orderLot, () => ticketExit(orderAccount, qty, bracketOn));
+            if (blockedNow) throw new Error(blockedNow);
             // when the entry really leaves — after the confirmation and every
             // gate, at the request itself (#184): the background engine files
             // the entry under this time's trading session
             let entrySentAt = 0;
+            const risk = dispatchRisk(orderAccount, qty, bracketOn);
             const dispatch = { beforeDispatch: () => {
                 if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
                 if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
                 assertDayTradeStillAllowed();
                 if (!isSelectedAccountUnchanged(orderAccount)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                risk.check();
                 entrySentAt = Date.now();
             } };
             if (bracketOwner === 'background') {
@@ -424,8 +461,8 @@ function TwOrderTicket({
                 }
             }
             dispatch.beforeDispatch();
-            const trade = isFutures
-                ? await placeFuturesOrder(contract, {
+            const placing = isFutures
+                ? placeFuturesOrder(contract, {
                       action,
                       price: p,
                       quantity: qty,
@@ -433,7 +470,7 @@ function TwOrderTicket({
                       order_type: orderType,
                       octype,
                   }, orderAccount, dispatch)
-                : await placeStockOrder(contract, {
+                : placeStockOrder(contract, {
                       action,
                       price: p,
                       quantity: qty,
@@ -449,6 +486,8 @@ function TwOrderTicket({
                               ? true
                               : undefined,
                   }, orderAccount, dispatch);
+            const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
+                (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
                 kind: 'ok',
                 text: `▸ ${orderStatusWithNumber(trade)}`,
@@ -690,18 +729,20 @@ function TwOrderTicket({
                     fail.push(`${label}: ${ACCOUNT_CHANGED_MESSAGE}；已停止後續分倉`);
                     break;
                 }
-                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot);
+                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => ticketExit(account, q, false));
                 if (blocked) {
                     fail.push(`${label}: ${blocked}`);
                     continue;
                 }
+                const risk = dispatchRisk(account, q, false);
                 try {
                     const dispatch = { beforeDispatch: () => {
                         beforeDispatch();
                         if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                        risk.check();
                     } };
-                    const trade = isFutures
-                        ? await placeFuturesOrder(
+                    const placing = isFutures
+                        ? placeFuturesOrder(
                               contract,
                               {
                                   action,
@@ -717,7 +758,7 @@ function TwOrderTicket({
                               account,
                               dispatch,
                           )
-                        : await placeStockOrder(
+                        : placeStockOrder(
                               contract,
                               {
                                   action,
@@ -740,6 +781,8 @@ function TwOrderTicket({
                               account,
                               dispatch,
                           );
+                    const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
+                        (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
                     ok.push(
                         `${label} ${q}${qtyUnit} #${trade.order.seqno || trade.order.id.slice(0, 8)}`,
                     );
