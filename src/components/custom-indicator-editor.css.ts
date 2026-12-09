@@ -213,7 +213,7 @@ export const errorBox = style({
 export const okNote = style({
     fontFamily: vars.font.body,
     fontSize: '0.74rem',
-    color: vars.color.success,
+    color: vars.color.foreground,
 });
 
 export const outputRow = style({

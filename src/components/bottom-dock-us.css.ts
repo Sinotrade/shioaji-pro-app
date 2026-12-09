@@ -10,23 +10,6 @@ export const header = style({
     flexWrap: 'wrap',
 });
 
-/** 「美股」市場徽章：所有美股畫面都標，避免和台股混淆 */
-export const marketBadge = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 3,
-    fontFamily: vars.font.display,
-    fontSize: '0.62rem',
-    fontWeight: 700,
-    letterSpacing: '0.04em',
-    padding: '1px 6px',
-    borderRadius: vars.radius.sm,
-    color: vars.color.accent,
-    background: vars.color.accentDim,
-    border: `1px solid ${vars.color.accent}`,
-    whiteSpace: 'nowrap',
-});
-
 export const accountSelect = style({
     flex: 1,
     minWidth: 0,
@@ -325,7 +308,7 @@ export const dialogTitle = style({
 export const step = styleVariants({
     pending: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.mutedForeground },
     running: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.foreground },
-    ok: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.success },
+    ok: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.foreground },
     err: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.danger },
 });
 

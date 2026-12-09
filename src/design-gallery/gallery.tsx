@@ -22,8 +22,9 @@ const FONT_STEPS = [
 ] as const;
 
 const COLORS = [
-    'background', 'panel', 'panelRaised', 'inset', 'muted', 'controlFill', 'border', 'input',
-    'foreground', 'mutedForeground', 'accent', 'ring', 'primary', 'up', 'down', 'success', 'danger', 'amber',
+    'background', 'panel', 'panelRaised', 'inset', 'muted', 'border', 'input',
+    'foreground', 'mutedForeground', 'accent', 'accentForeground', 'ring', 'up', 'upSolid', 'down', 'downSolid',
+    'warning', 'danger', 'dangerSolid', 'info', 'chart1', 'chart2', 'chart3', 'chart4', 'chart5', 'chart6',
 ] as const;
 
 const QUOTES = [
@@ -197,7 +198,7 @@ function Overview({ mode }: { mode: string }) {
                         <span className={c.tag()}>委託中</span>
                         <span className={c.tag({ tone: 'outline' })}>ROD</span>
                         <span className={c.tag({ tone: 'accent' })}>自選</span>
-                        <span className={c.tag({ tone: 'success' })}>全部成交</span>
+                        <span className={c.tag({ tone: 'info' })}>資訊</span>
                         <span className={c.tag({ tone: 'danger' })}>正式</span>
                         <span className={c.tag({ tone: 'warning' })}>模擬</span>
                         <span className={c.tag({ tone: 'up' })}>漲停</span>

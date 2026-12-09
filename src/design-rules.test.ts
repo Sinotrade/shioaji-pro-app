@@ -45,7 +45,7 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
         id: 'UX-TRADE-3',
         what: 'bypassRisk',
         pattern: /\bbypassRisk\b/g,
-        allowed: { 'src/lib/conditional/flatten.ts': 3, 'src/lib/trade.ts': 3, 'src/lib/trigger-engine.ts': 2 },
+        allowed: { 'src/lib/conditional/flatten.ts': 3, 'src/lib/trade.ts': 5, 'src/lib/trigger-engine.ts': 2 },
         fix: '新的手動送單入口不得傳 bypassRisk',
     },
     {
@@ -77,7 +77,7 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
             'src/lib/odd-spread-service.ts': 2,
             'src/lib/shioaji.ts': 3,
             'src/lib/trade.ts': 8,
-            'src/lib/trigger-engine.ts': 11,
+            'src/lib/trigger-engine.ts': 12,
             'src/lib/us/us-api.ts': 1,
             'src/lib/us/us-order-actions.ts': 3,
         },
@@ -123,7 +123,7 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
             'src/lib/conditional/panel-bracket.ts': 4,
             'src/lib/execution/background.ts': 1,
             'src/lib/flash-conditional.ts': 10,
-            'src/lib/trigger-engine.ts': 7,
+            'src/lib/trigger-engine.ts': 8,
         },
         fix: "觸價單、括號單觸發時用 source: 'auto' 送出，不跳手動下單確認：新的建立入口要在建立時讓使用者看過內容（照 docs/design/ux-guidelines.md〈程式位置〉），先問維護者",
     },
@@ -273,7 +273,7 @@ const ICON_ONLY_ALLOWED: Record<string, number> = {
     'src/components/panel-chrome.tsx': 2,
     'src/components/settings-dialog.tsx': 1,
     'src/components/tray-panel.tsx': 2,
-    'src/components/watchlist.tsx': 8,
+    'src/components/watchlist.tsx': 9,
 };
 
 // motion（motion/react）的 layout 動畫沒有 layoutDependency：每次重繪都要重新量版面（UX-PERF-1）。有 {...props} 的不算

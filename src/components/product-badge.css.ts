@@ -19,9 +19,7 @@ const badge = style({
 });
 
 export const tone = styleVariants(PRODUCT_BADGES, presentation => {
-    const tint = 'blend' in presentation
-        ? `color-mix(in srgb, ${vars.color[presentation.tint]} ${presentation.tintPercent}%, ${vars.color[presentation.blend]})`
-        : vars.color[presentation.tint];
+    const tint = vars.color[presentation.tint];
     return [badge, {
         '@supports': {
             '(background: color-mix(in srgb, currentColor, transparent))': {

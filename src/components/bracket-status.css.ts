@@ -44,7 +44,7 @@ export const head = style({
 export const grow = style({ flex: '1 1 auto' });
 
 export const note = styleVariants({
-    ok: { color: vars.color.success },
+    ok: { color: vars.color.foreground },
     warn: { color: vars.color.amber },
     err: { color: vars.color.danger },
     muted: { color: vars.color.mutedForeground },

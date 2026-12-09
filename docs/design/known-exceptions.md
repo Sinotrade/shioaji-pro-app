@@ -11,16 +11,19 @@
 
 | 位置 | 規則 | 內容 | 說明 |
 | --- | --- | --- | --- |
-| `src/theme.css.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
+| `src/theme.css.ts`、`src/lib/theme-palette.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
 | `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
 | `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``） | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]` | 逐面板套用時處理 |
 | `src/theme.css.ts` 的 `radius` | UI-KIT-1 設計變數（圓角） | main 的值（`sm` 0.25rem、`md` 0.375rem、`lg` 0.5rem）不是〈圓角等級〉的任何一級：`md`、`lg` 不等於 `sm` ＋ `space[3]` ＋ 1px，`Dialog` 底部的 `actions` 也因此和對話框的角沒有同心 | 加入圓角設定時換成〈圓角等級〉的表 |
 | 既有的面板、對話框與工具列 | UI-KIT-1 設計變數（角落對齊） | 角落元件離兩條邊的間距不是 `space[3]` 加 1px，上方和側邊間距不同，同一列的分段切換與按鈕高度、圓角不同；對話框底部的按鈕靠右，沒有用 `actions`。例：`notice-center.css.ts` 的工具列上方 `4px`、側邊 `space.sm` | 逐面板套用時處理；沒有自動檢查 |
-| `controls.css.ts` 的 `button`（`primary`、`up`、`down`、`danger`）、`tag`（`accent`、`success`、`danger`、`warning`） | UI-KIT-1 顏色（對比） | 字和淡底不到 4.5:1 的組合（`panel` 是面板的底，`panelRaised` 是對話框與浮層的底）：淺色 `panel` 上 `accent` 4.27:1、紅 4.33:1、綠 3.82:1；淺色 `panelRaised` 上 `accent` 4.03:1、紅 4.09:1、綠 3.61:1、`danger` 4.39:1；深色 `panelRaised` 上紅 4.27:1。紅、綠是台式配色的 `up`／`down`（國際配色相反），`success` 是綠。`tag` 的 `warning`（`amber` 字在 `muted` 上）淺色 2.90:1。色票是 main 的值 | 要改色票或字色，待維護者決定 |
+| 淺色警示 `warning`（amber-700 `#b45309`）疊在滑過底 `muted` 上 | UI-KIT-1 顏色（對比） | 4.24:1，不到 4.5:1；只發生在警示字所在的列被滑過時。警示標籤用 `warningBg`＋`warningForeground`（6.37:1），不受影響 | 使用者 2026-12-09 指定 amber-700 |
+| 深色錯誤 `danger`（red-400 `#f87171`）和台式「漲」（`#f23645`）同色系 | UI-KIT-1 顏色 | 兩色對比 1.41:1；對齊 Tailwind red 的取捨（main 原本用朱紅避開） | 錯誤一律搭 `CircleX` 圖示或文字說明，不單靠顏色 |
+| 選自訂主題「藍」預設組時，淺色選中的 `accent` 字在 `accentDim` 上 | UI-KIT-1 顏色（對比） | 4.27:1（淡底疊在面板）／3.88:1（疊在凹陷底） | 使用者 2026-12-09 決定沿用：字加粗、靠外框分辨；標準主題（中性強調色）沒有這個問題 |
+| 淺色台式的綠（`down`）當文字 | UI-KIT-1 顏色（對比） | 對 `panel` 4.34:1、對 `panelRaised` 4.08:1；實心賣鈕已用加深的 `downSolid` | 使用者挑的漲跌色，不在這次範圍 |
 | `controls.css.ts` 的 `button`；`src/ui` 的 `Switch`、`Tabs`、`RadioGroup`、`Collapsible`、`linkTrigger` | UI-KIT-1 觸控 | 觸控時不到 44×44px：`button` 只加了高度，`size: 'sm'` 的單字按鈕約 34px 寬；`Switch` 是 main 的樣式，30×16px；`Tabs` 的分頁、`RadioGroup` 的選項、`Collapsible` 的展開鈕樣式由呼叫的地方給（`tabClassName`、`itemClassName`、`triggerClassName`），`linkTrigger` 是文字鈕，這幾個都沒有觸控尺寸 | 逐元件補上；沒有自動檢查 |
 | 既有的 `*.css.ts` 與 `.tsx` | UI-KIT-1 元件、設計變數 | 寫死的色碼、字級、圓角（寫死數值的樣式檔列在 `src/design-rules.test.ts` 的 `STYLE_HARDCODED_ALLOWED`），自己寫的按鈕樣式與自己標的元件角色，沒有逐一列出。寫死的圓角除了 22 處膠囊寫成 `'999px'` 或 `999`，多數是 1–9px 的固定值（例：`'2px'`、`3`）；`apply-guide.css.ts`、`assistant-fab.css.ts` 另有 10、12、14px 與 `'0.9em'` | 逐面板套用時處理；沒有自動檢查 |
 | `.tsx` 裡寫死的色碼 | UI-KIT-1 設計變數 | 11 個檔案：`candle-chart.tsx`、`chain-ui.tsx`、`custom-indicator-editor.tsx`、`feature-gate.tsx`、`intraday-chart.tsx`、`intraday-wall.tsx`、`layout-library.tsx`、`panel-chrome.tsx`、`server-manager.tsx`、`sparkline.tsx`、`watchlist.tsx`。`chain-river.tsx` 用文字比對也會命中，但那是檔案裡自己的函式 `rgb()`、`rgba()`，顏色來自 `vars.color`；`combo-ticket.tsx` 命中的是註解裡的 issue 編號（例：`#139`） | 自動檢查不看 `.tsx` |
-| `.ts` 裡寫死的色碼：`src/hooks/use-chart-drawings.ts`，`src/lib/` 的 `chart-drawing-fib.ts`、`chart-drawing-layer.ts`、`chart-drawings.ts`、`chart-indicators.ts`、`custom-indicators.ts`、`custom-theme.ts`、`heat-scale.ts`、`indicator-defs.ts`、`theme-store.ts` | UI-KIT-1 設計變數 | 圖表、畫線、指標、熱力圖、自訂配色用的色碼 | 自動檢查不看 `.ts`。`custom-theme.ts` 的 `CUSTOM_BASES`、`theme-store.ts` 的 `RG` 依〈色彩〉要寫和 `src/theme.css.ts` 同樣的值；其他逐面板套用時處理 |
+| `.ts` 裡寫死的色碼：`src/hooks/use-chart-drawings.ts`，`src/lib/` 的 `chart-drawing-fib.ts`、`chart-drawing-layer.ts`、`chart-drawings.ts`、`chart-indicators.ts`、`custom-indicators.ts`、`heat-scale.ts`、`indicator-defs.ts`、`theme-palette.ts` | UI-KIT-1 設計變數 | 圖表、畫線、指標、熱力圖、自訂配色用的色碼 | 自動檢查不看 `.ts`。`src/lib/theme-palette.ts` 是色票本身（豁免）；其他逐面板套用時處理 |
 | canvas 取色：`sparkline.tsx`、`chain-river.tsx`（用 `cssColor()` 讀 `vars.color`）、`src/lib/heatmap-export.ts`（顏色來自 `src/lib/heat-scale.ts` 的 `heatPalette()`） | UI-KIT-1 顏色 | 沒用 `getChartColors()` | 逐面板套用時處理 |
 | canvas 圖表文字：`candle-chart.tsx`、`intraday-chart.tsx`、`intraday-wall.tsx`、`opt-payoff.tsx`、`replay-panel.tsx`、`src/lib/chart-highlow.ts`、`src/lib/heatmap-export.ts` | UI-KIT-1 設計變數 | 寫死 JetBrains Mono 與 px 字級 | 圖表字體還沒改成共用設定（〈待做與遷移順序〉） |
 | canvas 圖表的圓角：`chain-river.tsx` 的 `ctx.roundRect`、`src/lib/chart-highlow.ts` 的 `roundRect` | UI-KIT-1 設計變數 | 用 px 數字畫圓角 | canvas 的繪圖 API 只收數字 |
@@ -39,7 +42,6 @@
 | `src/lib/custom-indicators.ts` 的 `compute` | UX-PERF-1 | 圖表上的自訂指標在主執行緒同步計算（`runCustom`），沒有量過是否超過 50ms | 量過單次執行時間再處理 |
 | `sector-heatmap.tsx` 側欄排行的 2 處 `motion.button layout`（清單在 `src/design-rules.test.ts` 的 `LAYOUT_ALLOWED`） | UX-PERF-1 | 沒有 `layoutDependency`，每次重繪都重新量版面；跟著行情重排時也播動畫 | 補上 `layoutDependency` 時把清單數字改小 |
 | 既有樣式檔的位移動畫（例：`hud-header.css.ts` 的 `switchTrack` 圓點與 `progressGlider`） | UI-KIT-1 動態 | 減少動態效果時照樣位移（`src/ui` 的 `Switch` 用自己的樣式，圓點不滑） | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
-| 既有畫面的開關（`hud-header.css.ts` 的 `switchTrack`）與 `src/ui` 的 `Switch` 外觀不同 | UI-KIT-1 元件 | 既有的是 30×16px、開啟是強調色淡底加圓點；`Switch` 是 28×16px、開啟是 `primary` 實心 | 逐面板改用 `Switch` 時一起換 |
 | 既有樣式檔寫死的曲線（`chain-map`、`odometer`、`orb`、`portfolio-bubbles`、`portfolio-lanes`、`portfolio-sector`、`sector-heatmap` 的 `.css.ts`） | UI-KIT-1 動態 | 寫死 `cubic-bezier()` | 逐面板套用時處理；自動檢查只看框架的樣式檔 |
 | `hud-header.css.ts` 的 `opt`（`custom-theme-editor.tsx`、`settings-dialog.tsx`、`server-manager.tsx` 使用） | UI-KIT-1 元件 | 自己的分段切換樣式（`optBase`），沒用 `controls.css.ts` 的 `segment` | 逐面板套用時處理 |
 | `settings-dialog.tsx`、`background-execution-setting.tsx`、`server-manager.tsx` | UI-KIT-1 元件 | 直接用 `hud.switchTrack` 做開關，沒用 `src/ui` 的 `Switch` | 設定視窗改版時換 |

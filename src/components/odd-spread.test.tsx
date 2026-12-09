@@ -136,7 +136,9 @@ it('損益為負（扣手續費、稅後每股）用漲跌配色的 down，不�
     expect(styles.toneColor.neg).toBe(vars.color.down);
     expect(styles.toneColor.pos).toBe(vars.color.up);
     expect(styles.toneColor.neg).not.toBe(vars.color.danger);
-    expect(styles.toneColor.pos).not.toBe(vars.color.success);
+    // 「可執行」按鈕與卡片用選取色，不可借漲跌色
+    expect(styles.onColor).not.toBe(vars.color.up);
+    expect(styles.onColor).not.toBe(vars.color.down);
 });
 
 it('#268 遮金額：虧損確認鈕的文字與 aria-label 不露預估虧損，庫存量也遮', async () => {

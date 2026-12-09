@@ -42,9 +42,9 @@ export const buyTab = styleVariants({
     on: [
         sideBase,
         {
-            color: '#fff',
-            background: vars.color.up,
-            borderColor: vars.color.up,
+            color: vars.color.upForeground,
+            background: vars.color.upSolid,
+            borderColor: vars.color.upSolid,
         },
     ],
 });
@@ -54,9 +54,9 @@ export const sellTab = styleVariants({
     on: [
         sideBase,
         {
-            color: '#fff',
-            background: vars.color.down,
-            borderColor: vars.color.down,
+            color: vars.color.downForeground,
+            background: vars.color.downSolid,
+            borderColor: vars.color.downSolid,
         },
     ],
 });
@@ -217,18 +217,18 @@ export const execBtn = styleVariants({
     buy: [
         execBase,
         {
-            color: '#fff',
-            background: vars.color.up,
-            borderColor: vars.color.up,
+            color: vars.color.upForeground,
+            background: vars.color.upSolid,
+            borderColor: vars.color.upSolid,
             ':hover': { filter: 'brightness(1.1)' },
         },
     ],
     sell: [
         execBase,
         {
-            color: '#fff',
-            background: vars.color.down,
-            borderColor: vars.color.down,
+            color: vars.color.downForeground,
+            background: vars.color.downSolid,
+            borderColor: vars.color.downSolid,
             ':hover': { filter: 'brightness(1.1)' },
         },
     ],

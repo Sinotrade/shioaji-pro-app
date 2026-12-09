@@ -183,13 +183,13 @@ export const approveBtn = style({
     fontFamily: vars.font.display,
     fontSize: '0.8rem',
     fontWeight: 700,
-    color: '#fff',
+    color: vars.color.accentForeground,
     background: vars.color.accent,
     border: 'none',
     borderRadius: vars.radius.sm,
     padding: '9px 0',
     cursor: 'pointer',
-    ':hover': { filter: 'brightness(1.1)' },
+    ':hover': { background: vars.color.accentHover },
     ':disabled': { opacity: 0.4, cursor: 'not-allowed' },
 });
 

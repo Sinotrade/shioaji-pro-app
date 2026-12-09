@@ -71,8 +71,8 @@ export const simBadge = style({
     whiteSpace: 'nowrap',
 });
 
-// 美股標記：代碼後的小字（美股以美元報價、沒有漲跌停）
-export const usBadge = style({
+// 停牌標記：代碼後的小字（美股市場徽章已移除，規格 1.6.2）
+const codeTag = style({
     fontFamily: vars.font.body,
     fontSize: '0.56rem',
     fontWeight: 600,
@@ -518,7 +518,7 @@ export const limitSolid = styleVariants({
 globalStyle(`${limitSolidBase} span`, { color: '#fff' });
 globalStyle(`${limitSolidBase} ${name}`, { color: 'rgba(255, 255, 255, 0.85)' });
 
-export const usHalt = style([usBadge, {
+export const usHalt = style([codeTag, {
     color: vars.color.danger,
     borderColor: vars.color.danger,
 }]);

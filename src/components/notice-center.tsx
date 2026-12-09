@@ -1,7 +1,7 @@
 // src/components/notice-center.tsx — 通知中心: persistent log of every
 // in-app notice and order event (toasts disappear; this keeps history).
 
-import { Check, Dot, X } from 'lucide-react';
+import { CircleCheck, Dot, X } from 'lucide-react';
 import { useState, useSyncExternalStore } from 'react';
 import {
     clearNoticeLog,
@@ -22,7 +22,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 ];
 
 const KIND_ICON = {
-    ok: <Check size={11} />,
+    ok: <CircleCheck size={11} />,
     err: <X size={11} />,
     info: <Dot size={13} />,
 } as const;

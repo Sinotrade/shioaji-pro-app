@@ -21,7 +21,8 @@ export const chevron = style({
 
 globalStyle(`[data-panel-open] > ${chevron}, [data-popup-open] > ${chevron}`, { transform: 'rotate(180deg)' });
 
-// 開關（shadcn 的 Switch）：軌道 28×16px（字級 115% 時），關閉是 input 色、開啟是 primary；圓點 12px。
+// 開關：軌道 28×16px（字級 115% 時），外觀照 App 既有的開關（hud-header.css.ts 的 switchTrack）：
+// 關閉是 inset 底＋border 外框＋次要文字色圓點，開啟是 accentDim 底＋強調色外框＋強調色圓點；圓點 12px。
 // 開關狀態由 Base UI 的 data-checked／data-unchecked 決定。減少動態效果時圓點不滑動，只換顏色
 const SWITCH_W = `calc(${vars.space[6]} + ${vars.space[5]})`;
 export const switchRoot = style({
@@ -33,13 +34,14 @@ export const switchRoot = style({
     width: SWITCH_W,
     height: vars.space[6],
     padding: 0,
-    background: vars.color.input,
-    border: '1px solid transparent',
+    background: vars.color.inset,
+    border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.pill,
     cursor: 'pointer',
     transition: 'background-color 0.15s, box-shadow 0.12s',
     selectors: {
-        '&[data-checked]': { background: vars.color.primary },
+        '&[data-checked]': { background: vars.color.accentDim, borderColor: vars.color.accent },
+        '&[data-unchecked]:hover:not(:disabled)': { borderColor: vars.color.borderBright },
         '&:disabled': { opacity: 0.5, cursor: 'default' },
     },
     ':focus-visible': { outline: '2px solid transparent', outlineOffset: '2px', boxShadow: `0 0 0 3px ${vars.color.ring}` },
@@ -52,12 +54,11 @@ export const switchThumb = style({
     // 圓點和軌道內緣上下左右都隔 1px
     translate: '1px 0',
     borderRadius: vars.radius.pill,
-    background: vars.color.thumb,
-    boxShadow: vars.shadow.xs,
+    background: vars.color.mutedForeground,
     transition: `translate 0.15s ${ease.out}, background-color 0.15s`,
     selectors: {
         // 軌道寬扣掉兩側 1px 外框、圓點寬與右側 1px 間隔
-        '&[data-checked]': { translate: `calc(${SWITCH_W} - ${vars.space[5]} - 3px) 0`, background: vars.color.primaryForeground },
+        '&[data-checked]': { translate: `calc(${SWITCH_W} - ${vars.space[5]} - 3px) 0`, background: vars.color.accent },
     },
     '@media': { [REDUCED_MOTION]: { transition: 'background-color 0.15s' } },
 });
@@ -190,13 +191,14 @@ export const selectItem = style({
     outline: 'none',
     selectors: {
         '&[data-highlighted]': { background: vars.color.muted },
-        '&[data-selected]': { fontWeight: 500 },
+        // 選中：同 App 既有的選單（order-ticket.css.ts 的 acctMenuItem）強調色字＋淡底
+        '&[data-selected]': { color: vars.color.accent, background: vars.color.accentDim, fontWeight: 600 },
     },
     // 觸控時每個選項至少 44px 高；選項上下相鄰，不能用 ::before 往外擴
     '@media': { [TOUCH]: { minHeight: '44px' } },
 });
 
-export const selectCheck = style({ gridColumn: 2, gridRow: 1, display: 'flex', color: vars.color.foreground });
+export const selectCheck = style({ gridColumn: 2, gridRow: 1, display: 'flex' });
 
 export const selectItemText = style({ gridColumn: 1, gridRow: 1, minWidth: 0 });
 

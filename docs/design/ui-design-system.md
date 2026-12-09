@@ -7,13 +7,13 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 外觀用卡片、膠囊與中性灰，不用網站式的大留白。
 
 元件的外觀照 [shadcn/ui](https://ui.shadcn.com)（new-york）的視覺語言：中性底、1px 外框、同一套控制項高度、鍵盤焦點用 3px 的 ring；
-色票沿用 App 原本的值（純黑深色、淺色），所以和既有畫面放在一起不突兀。交易終端要高密度，控制項預設高 28px（shadcn 是 36px），
+底色層級沿用 App 原本的值（純黑深色、淺色）；強調色照 shadcn 預設的中性色（深色近白、淺色近黑），選中、開關、主要按鈕等狀態照 App 既有的慣例（選中＝強調色外框＋`accentDim` 淡底＋強調色字；沒選中＝`border` 色外框＋透明底；一般按鈕＝`muted` 底＋外框；主要按鈕＝強調色實心＋`accentForeground` 字）（使用者 2026-12-09 決定）。交易終端要高密度，控制項預設高 28px（shadcn 是 36px），
 工具列與表格內 24px（〈控制項高度〉）。
 
 所有元件的樣子在開發頁 `/design.html` 看（`pnpm dev` 後開啟；網址參數 `theme=dark|light`、`conv=tw|intl`、`scale=1|1.15|1.3`，
 `view=order` 是既有下單面板與新元件重組的對照）。這頁不在 `vite build` 的 input 裡，不會打包進 App。
 
-數值來源：淺色色票沿用 `src/theme.css.ts` 原本的值，不是取自 Radix Colors（新增的淺色陰影以 Radix 的 slate12 `#1c2024` 為陰影色）。
+數值來源：底色層級沿用 App 原本的值；強調色取自 shadcn v4 neutral；狀態色取自 Tailwind v3.4 的 amber、red、blue；淺色陰影以 Radix 的 slate12 `#1c2024` 為陰影色。所有值都在 `src/lib/theme-palette.ts`（〈色彩〉）。
 
 ## 現在必須用什麼（UI-KIT-1）
 
@@ -31,12 +31,12 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 下拉選單（選項只有文字） | 原生 `<select>`＋`controls.css.ts` 的 `select` | — |
 | 下拉選單（選項有色塊等內容） | `src/ui` 的 `Select` | — |
 | 選單（`role="menu"`） | `src/ui` 沒有；先照〈新增 src/ui 元件或參數〉加 | — |
-| 按鈕 | `controls.css.ts` 的 `button`（`tone`：主要動作 `primary`（實心）、一般 `neutral`（淡底，shadcn 的 secondary）、次要 `outline`（外框）、工具列 `ghost`、危險動作 `danger`（實心）、買賣方向 `up`／`down`（實心）；`size`：`sm` 24px／`md` 28px／`lg` 32px）。處理中與完成的寫法見〈動態〉。既有畫面用的 `panel.css.ts` 的 `btn` 是舊樣式，新程式不用 | — |
+| 按鈕 | `controls.css.ts` 的 `button`（`tone`：主要動作 `primary`（強調色實心）、一般 `neutral`（`muted` 底＋外框，同既有的 `btn`）、次要 `outline`（透明底＋外框）、工具列 `ghost`、危險動作 `danger`（實心）、買賣方向 `up`／`down`（實心）；`size`：`sm` 24px／`md` 28px／`lg` 32px）。處理中與完成的寫法見〈動態〉。既有畫面用的 `panel.css.ts` 的 `btn` 是舊樣式，新程式不用 | — |
 | 圖示按鈕 | `controls.css.ts` 的 `iconButton`（`size`：`sm`／`md`／`lg`，正方形；`outline`：有外框，例：下單面板的 −／＋）；一定要有 `aria-label`，開啟狀態寫 `aria-pressed`（外觀跟著變） | — |
 | 面板 | `PanelChrome`＋`panel.css.ts` 的 `panel`、`panelTitle`、`panelBody` | — |
 | 頂欄項目 | `hud-header.css.ts` 的 `chip` 等 | — |
 | 輸入框、數字輸入框 | `controls.css.ts` 的 `input`（`size`：`sm`／`md`／`lg`）；欄位名稱用 `fieldLabel`；數字（價格、數量、金額）加 `numeric`，不寫 `type="number"`，用 `inputMode`；錯誤的寫法見〈動態〉 | — |
-| 標籤、徽章 | `controls.css.ts` 的 `tag`（`tone`：`neutral`／`outline`／`accent`／`success`／`danger`／`warning`，價格方向 `up`／`down`）；不能點，一定要有文字 | — |
+| 標籤、徽章 | `controls.css.ts` 的 `tag`（`tone`：`neutral`／`outline`／`accent`／`danger`／`warning`／`info`，價格方向 `up`／`down`）；不能點，一定要有文字 | — |
 | 表格 | `controls.css.ts` 的 `table`、`th`、`td`、`tr`（滑過 `muted`，選中寫 `aria-selected="true"`）、`numCell`（數字欄） | 既有面板的表格逐面板改用 |
 | 讀取、空資料、錯誤 | `AsyncStatus`（`src/components/async-status.tsx`） | — |
 | 短暫的結果通知 | `notify()`（`src/lib/trade.ts`，`kind`：`ok`／`err`／`info`） | — |
@@ -49,10 +49,10 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | --- | --- | --- |
 | `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，靠右排、依文字寬度（主要動作放最右邊），離下緣和兩側 `space[6]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
 | `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
-| `Switch` | 外觀 `ui.css.ts` 的 `switchRoot`、`switchThumb`（shadcn 的 Switch）：28×16px（字級 115% 時），關閉是 `input` 色軌道加 `thumb` 色圓點，開啟是 `primary` 軌道加白圓點；可點範圍也是 28×16px；減少動態效果時圓點不滑動，只換顏色 | `label` 給輔助技術讀，畫面文字由外層顯示 |
-| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：軌道是 `controlFill` 淡底、沒有外框；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（`segmentSelected` 加 `shadow.segment`，和那一段一樣大）會滑過去，選中那一段的字用 `foreground` 並加粗；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框。放在 `panel`、`panelRaised` 上（〈色彩〉） | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
+| `Switch` | 外觀 `ui.css.ts` 的 `switchRoot`、`switchThumb`，照既有的 `switchTrack`：28×16px（字級 115% 時），關閉是 `inset` 底＋`border` 外框＋次要文字色圓點，開啟是 `accentDim` 底＋強調色外框＋強調色圓點；可點範圍也是 28×16px；減少動態效果時圓點不滑動，只換顏色 | `label` 給輔助技術讀，畫面文字由外層顯示 |
+| `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段 `border` 色外框、透明底、次要文字色，段與段之間 `space[1]`；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（強調色外框＋`accentDim` 淡底，和那一段一樣大）會滑過去，選中那一段的字用強調色並加粗；不另做灰色的分段樣式；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
-| `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項右邊有勾號（shadcn 的 SelectItem）；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
+| `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項是強調色字＋`accentDim` 淡底，右邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
 | `Collapsible` | 預設收起；高度用動畫展開收合 | 展開鈕上寫出目前的值；`panelClassName` 套在直接包住內容的那一層。外層是 `overflow: hidden`，`panelClassName` 要留內距，貼邊的焦點外框才不會被切掉 |
 
@@ -96,40 +96,66 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ## 色彩
 
-色彩依用途命名，不依色相命名。淺色主題是原本的色票（`src/theme.css.ts` 的 `light`）；深色主題是純黑色票（`src/theme.css.ts` 的 `dark`）。
+色彩依用途命名，不依色相命名。所有值的單一來源是 `src/lib/theme-palette.ts`：標準深色／淺色的值只寫在那張表（`STANDARD`、`FIXED`），
+`src/theme.css.ts`、自訂配色（`custom-theme.ts`）、canvas 圖表（`theme-store.ts` 的 `getChartColors()`）都由同一個 `themeColors()` 推出，不再手抄。
+衍生色（淡底、滑過、上面的字、實心買賣底、引線）一律用 JS 算成固定色碼，**不用 CSS `color-mix()`**：建置目標含 Safari 13–15 的 WKWebView，canvas 也要讀實際色碼。
 
-| 設計變數 | 用途 | 淺色值 |
-| --- | --- | --- |
-| `background` | 頁面底色（面板之間的縫隙） | `#eef0f3` |
-| `panel` | 面板、卡片底色 | `#ffffff` |
-| `panelRaised` | 面板內的次層區塊、浮層 | `#f7f8fa` |
-| `inset` | 輸入框、單獨用的 `segment`、原生下拉選單的底色；表格斑馬紋 | `#f1f3f6` |
-| `muted` | 滑過的底色（比 `inset` 深一階，放在 `inset` 上也看得出來）；既有的 `panel.css.ts` 的 `btn` 的底色 | `#e9ecf1` |
-| `controlFill` | 控制項的淡底：`Segmented` 的軌道、一般按鈕（`controls.css.ts` 的 `button` 的 `neutral`，沒有外框）。半透明 | `foreground` 6%（深色：白 5.5%） |
-| `segmentSelected` | `Segmented` 的選取塊，陰影用 `vars.shadow.segment` | `#ffffff`（深色：白 12%） |
-| `foreground` | 主要文字、數字 | `#1c2433` |
-| `mutedForeground` | 次要文字、表頭、說明 | `#5f6b80` |
-| `flat` | 平盤（漲跌為 0）的文字與色塊 | 等於 `mutedForeground` |
-| `border` | 面板邊框、分隔線 | `#dde2e9` |
-| `borderBright` | 滑過時的邊框；浮層邊框 | `#c3ccd9` |
-| `accent`／`accentDim` | 強調：選中（`Segmented` 的選取塊除外，用 `segmentSelected`）、連結、焦點時輸入框的外框；`Dim` 是選中時的淡底 | `#2962ff`／同色 10% |
-| `primary`／`primaryForeground` | 主要動作的實心底與上面的字（`button` 的 `primary`、開關開啟、核取方塊勾選、單選圓點）。深色的 `accent` 太亮，白字只有 3.31:1，所以深色另用較深的藍 | `#2962ff`（深色 `#2b6be0`，白字 4.90:1）／白 |
-| `input` | 輸入框、下拉選單、核取方塊、`outline` 按鈕的外框；開關關閉時的軌道 | `#c3ccd9`（深色 `#2a3140`，等於 `borderBright`） |
-| `ring` | 鍵盤焦點的 3px 外框（〈焦點〉） | `accent` 40%（深色 50%） |
-| `thumb` | 開關關閉時的圓點 | 白（深色：`foreground`） |
-| `up`／`upDim`／`upFlash` | 漲、買方向（台式為紅，國際為綠）；`Flash` 只用在價格閃動 | 台式：紅 `#d6213a`／紅 10%／紅 16% |
-| `down`／`downDim`／`downFlash` | 跌、賣方向（台式為綠，國際為紅） | 台式：綠 `#0a8a66`／綠 10%／綠 14% |
-| `wickUp`／`wickDown` | 日內區間軌的引線 | `up`／`down` 80% 混白 |
-| `success`／`successDim` | 狀態：成功（固定綠，不隨漲跌配色翻轉） | 綠 `#0a8a66`／綠 10% |
-| `danger`／`dangerDim` | 狀態：錯誤、斷線、破壞性動作、正式環境警示（朱紅，和漲跌的紅分開，不隨漲跌配色翻轉） | `#c5341a`／同色 10% |
-| `dangerSolid` | 白字的實心底（按鈕、徽章）；文字、邊框、點、淡底仍用 `danger` | `#c5341a`（深色 `#d03a24`） |
-| `amber` | 提醒：模擬環境、版本警示 | `#b97f14` |
-| `overlay` | 對話框後方的遮罩（自訂配色沿用基底主題） | 黑 45% |
-| `magenta` | 舊名稱，值等於 `mutedForeground`，目前沒有程式使用；新程式不用 | — |
+**三組顏色分開，不共用來源**
 
-`src/lib/custom-theme.ts` 的 `CUSTOM_BASES`、`CUSTOM_DANGER`，`src/lib/theme-store.ts` 的圖表紅綠（`RG`）與 `CHROME`，寫的是和 `src/theme.css.ts` 同樣的值：改 `theme.css.ts` 的對應顏色時一起改。
+- 強調色（互動）：只負責選中、鍵盤焦點、主要按鈕、開關與勾選、連結（一律加底線）。十字線、停利、資訊、圖表系列都不用強調色。
+- 交易色（漲跌、買賣）：只跟使用者的「紅」「綠」與台式／國際配色走。**紅綠只給漲跌**。
+- 狀態色（警示、錯誤、資訊）：固定，不跟使用者挑的任何顏色。**成功不是顏色**（照 shadcn／Sonner）：成功訊息是一般文字＋lucide `CircleCheck`；「已連線」是中性灰點。
 
-文字和底色的對比至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算。淺色時 `accent` 的字放在 `accentDim` 上只有 4.27:1，所以選中的字用 `foreground`，靠外框、底色與字重分辨選中（`segment` 已寫好）。對比用元件實際放的底色算：對話框與浮層的底是 `panelRaised`，比 `panel` 低。有顏色的 `button`、`tag` 有幾種組合不到 4.5:1，例：淺色對話框裡的 `danger` 按鈕 4.39:1（known-exceptions.md）。`Segmented` 未選的字（`mutedForeground`）在 `controlFill` 上：放在 `panel`、`panelRaised` 上是 4.51:1 以上，淺色時放在 `inset` 上只有 4.33:1，所以不放在 `inset` 上。
+**和 shadcn/ui 的名稱對照**：本專案的 `accent` ＝ shadcn 的 `primary`（`accentForeground` ＝ `primary-foreground`）；shadcn 的 `accent`（選單滑過的淡底）在本專案是 `muted`；
+shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）；shadcn「新增顏色」的 `warning`／`warning-foreground` 是 `warningBg`／`warningForeground`（本專案的 `warning` 保留給文字、圖示、外框）。
+
+下表的值是標準深色／淺色；台式配色（國際配色時漲跌對調）。
+
+| 中文名 / 設計變數 | 用途 | 深色 | 淺色 |
+| --- | --- | --- | --- |
+| 頁面底色 / `background` | 面板之間的縫隙 | `#000000` | `#eef0f3` |
+| 面板 / `panel` | 面板、卡片、圖表底 | `#0a0c10` | `#ffffff` |
+| 浮起層 / `panelRaised` | 浮層、選單、對話框、面板內次層區塊；圖表價格標籤底 | `#10131a` | `#f7f8fa` |
+| 凹陷底 / `inset` | 輸入框、原生下拉選單、表格斑馬紋 | `#040508` | `#f1f3f6` |
+| 滑過底 / `muted` | 滑過的底色、一般按鈕（`neutral`）的底；shadcn 的 `accent`／`secondary` | `#14181f` | `#e9ecf1` |
+| 主要文字 / `foreground` | 文字與數字 | `#d5dbe8` | `#1c2433` |
+| 次要文字 / `mutedForeground` | 表頭、說明、單位；十字線；已連線的點 | `#7e8798` | `#5f6b80` |
+| 平盤 / `flat` | 漲跌為 0 | ＝`mutedForeground` | ＝`mutedForeground` |
+| 邊框 / `border` | 面板邊框、分隔線 | `#1a1f29` | `#dde2e9` |
+| 亮邊框 / `borderBright` | 滑過時的外框、浮層外框 | `#2a3140` | `#c3ccd9` |
+| 輸入框外框 / `input` | 輸入框、下拉、核取、單選的外框（滑過換 `borderBright`，焦點換 `accent`） | ＝`border` | ＝`border` |
+| 強調色 / `accent` | 選中的外框與字、焦點外框、連結、開關開啟、勾選、主要按鈕的底 | `#e5e5e5` | `#171717` |
+| 強調淡底 / `accentDim` | 選中時的淡底 | `accent` 12% | `accent` 10% |
+| 強調前景 / `accentForeground` | 主要按鈕的字、勾號；依對比在 `#fafafa`／`#171717` 中自動選 | `#171717` | `#fafafa` |
+| 強調滑過 / `accentHover` | 主要按鈕滑過（＝shadcn `bg-primary/90`） | `#cfcfd0` | `#2e2e2e` |
+| 焦點光暈 / `ring` | 鍵盤焦點的 3px 光暈（搭配外框換 `accent`，〈焦點〉） | `accent` 25% | `accent` 20% |
+| 漲／買 / `up`、跌／賣 / `down` | 價格、買賣文字與外框、停利標記（`up`） | 紅 `#f23645`／綠 `#16b389` | 紅 `#d6213a`／綠 `#0a8a66` |
+| `upDim`／`downDim` | 買賣淡底、停利標記底 | 13% | 10% |
+| `upFlash`／`downFlash` | 只用在價格閃動 | 紅 20%、綠 18% | 紅 16%、綠 14% |
+| 買實心底 / `upSolid`、賣實心底 / `downSolid` | 買進、賣出的實心按鈕；底色自動加深到白字 ≥ 4.5:1 | `#df323f`／`#118667` | `#d6213a`／`#0a8764` |
+| `upForeground`／`downForeground` | 實心買賣鈕上的字 | 白 | 白 |
+| 漲引線 / `wickUp`、跌引線 / `wickDown` | 日內區間軌的引線 | 往 `mutedForeground` 混 50% | 往 `panel` 混 20% |
+| 警示 / `warning`（舊名 `amber`） | 警示文字與圖示、停損、重新連線中的點 | amber-400 `#fbbf24` | amber-700 `#b45309` |
+| 警示底 / `warningBg`、警示底上的字 / `warningForeground` | 模擬環境、停損標記、警示標籤與橫幅 | `#451a03`／`#fde68a` | `#fef3c7`／`#92400e` |
+| 錯誤 / `danger` | 錯誤文字與圖示、斷線的點、刪單外框 | red-400 `#f87171` | red-700 `#b91c1c` |
+| 錯誤底 / `dangerBg`（舊名 `dangerDim`）、`dangerForeground` | 錯誤標籤與橫幅 | `#450a0a`／`#fecaca` | `#fee2e2`／`#991b1b` |
+| 錯誤實心底 / `dangerSolid` | 白字的危險按鈕、正式環境徽章（shadcn `destructive`） | red-600 `#dc2626` | red-600 `#dc2626` |
+| 資訊 / `info` | 資訊通知的圖示、資訊文字 | blue-400 `#60a5fa` | blue-700 `#1d4ed8` |
+| 資訊底 / `infoBg`、`infoForeground` | 資訊標籤與橫幅 | `#172554`／`#bfdbfe` | `#dbeafe`／`#1e40af` |
+| 圖表系列 / `chart1`–`chart6` | 資料系列與分類色（藍、金、青、紫、橘、灰）；不放紅綠 | `#3d8bff` `#e0a43c` `#19b6c9` `#b06fff` `#ff8a3d` `#8b94a7` | `#2962ff` `#9a6a0c` `#0b7d8c` `#8b3dff` `#c45508` `#6b7385` |
+| 遮罩 / `overlay` | 對話框後方 | 黑 45% | 黑 45% |
+
+已移除：`primary`／`primaryForeground`（和 `accent` 重複）、`success`／`successDim`（成功不是顏色）、`controlFill`、`segmentSelected`、`shadow.segment`、`thumb`、`magenta`；
+`theme-store.ts` 的 `CHROME`、`RG` 與 `custom-theme.ts` 的 `CUSTOM_DANGER`（改讀單一來源表）。也沒有美股市場徽章：代碼是字母就看得出美股；真的要標示時用 `muted` 底＋`foreground` 字的中性標籤。
+
+**圖表（canvas）**：`getChartColors()` 的漲跌＝`up`／`down`；成交量紅 45%／綠 40%（淺色 40%／35%）；十字線與座標文字＝`mutedForeground`；格線＝`border` 70%（淺色 90%）；價格標籤底＝`panelRaised`。
+
+**自訂主題**：使用者挑 6 色（背景、面板、文字、強調色、紅（台式漲／國際跌）、綠（台式跌／國際漲）），每個色票下方寫「會影響：…」；其他 token 由 `customRow()` 推出底色層級，再走同一個 `themeColors()`。
+狀態色、圖表系列色、遮罩與陰影只跟起始底色，不跟使用者挑的顏色。預設組：藍（＝v0.1.62 以前的標準強調色，深 `#3d8bff`／淺 `#2962ff`，依目前起始底色）、深海藍、墨綠、暖灰（強調色改赤陶 `#d9825b`，避開警示色）、黑紫。
+編輯器只提示、不擋儲存：文字對面板 < 4.5:1、強調色對面板 < 3:1（或 < 4.5:1）、紅綠色相差 < 30°、有彩度的強調色和警示／錯誤／紅／綠太接近。已存的自訂主題（含原本選的藍）照原樣載入。
+
+**對比**：文字和底色至少 4.5:1（停用的除外），選中的狀態也算，深淺色都要算；圖形元素與焦點指示 3:1。對比用元件實際放的底色算：對話框與浮層的底是 `panelRaised`。
+標準主題的選中字對淡底：深 12.03、淺 14.63；焦點外框（`accent`）對面板：深 15.54、淺 17.93。未達標的組合列在 known-exceptions.md。
 
 ---
 
@@ -259,7 +285,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 ## 陰影
 
-輸入框、`outline` 按鈕、核取方塊、開關的圓點用 `vars.shadow.xs`（shadcn 的 shadow-xs；深色時是 none）。浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。分段切換的選取塊用 `vars.shadow.segment`（下方一點陰影加 0.5px 細邊）。
+輸入框、`outline` 按鈕、核取方塊、單選圓點用 `vars.shadow.xs`（shadcn 的 shadow-xs；深色時是 none）。浮層（下拉選單、提示框、浮出設定）用 `vars.shadow.popover`；對話框用 `vars.shadow.dialog`，後方遮罩用 `vars.color.overlay`。
 
 ---
 

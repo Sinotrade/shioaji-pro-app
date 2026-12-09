@@ -20,8 +20,12 @@ const focusRing = {
     boxShadow: RING,
 } as const;
 
-// 分段切換的外觀（圓角矩形）。單獨用時每段等寬、各有外框，選中用強調色；
-// src/ui 的 Segmented 用 pill：每段放在 segmentGroup 裡，選中由滑動的 segmentPill 表示
+// 選中的外觀照 App 既有的慣例（order-ticket.css.ts 的 seg、hud-header.css.ts 的 opt）：
+// 選中＝強調色外框＋accentDim 淡底＋強調色字；沒選中＝border 色外框、透明底、次要文字色
+const SELECTED = { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim, fontWeight: 600 } as const;
+
+// 分段切換的每一段（圓角矩形）。單獨用時（pill: false）選中那一段自己畫強調色的外框與淡底；
+// src/ui 的 Segmented 用 pill：選中的外框與淡底由滑動的 segmentPill 畫，那一段本身的外框透明，只換字色
 export const segment = recipe({
     base: {
         flex: 1,
@@ -36,8 +40,8 @@ export const segment = recipe({
         fontWeight: 500,
         lineHeight: 1.2,
         cursor: 'pointer',
-        background: vars.color.inset,
-        border: `1px solid ${vars.color.input}`,
+        background: 'transparent',
+        border: `1px solid ${vars.color.border}`,
         borderRadius: vars.radius.sm,
         color: vars.color.mutedForeground,
         position: 'relative',
@@ -55,37 +59,32 @@ export const segment = recipe({
     },
     variants: {
         size: {
-            // 單獨用時和輸入框同高；放在 segmentGroup 裡時扣掉軌道的內距與外框，整組和輸入框同高
             sm: { padding: `0 ${vars.space[3]}`, minHeight: vars.controlHeight.sm, fontSize: vars.fontSize[2] },
             md: { padding: `0 ${vars.space[4]}`, minHeight: vars.controlHeight.md },
         },
         active: {
-            true: {
-                // 字用前景色：淺色時強調色字配淡強調色底只有 4.27:1，小字要 4.5:1。選中靠外框、底色與字重分辨
-                color: vars.color.foreground,
-                borderColor: vars.color.accent,
-                background: vars.color.accentDim,
-                fontWeight: 600,
+            true: SELECTED,
+            false: {
+                selectors: {
+                    '&:hover:not(:disabled)': { color: vars.color.foreground, borderColor: vars.color.borderBright },
+                },
             },
-            false: { selectors: { '&:hover:not(:disabled)': { color: vars.color.foreground } } },
         },
-        // 外框留著但透明；高度扣掉 segmentGroup 的內距與外框
         pill: {
-            true: { background: 'transparent', borderColor: 'transparent', zIndex: 1 },
+            // 疊在選取塊上面
+            true: { zIndex: 1 },
             false: {},
         },
     },
     compoundVariants: [
-        // 選中那一段：選取塊和底色的對比不高，字另外加粗（沿用 active 的 600），看字也分得出哪一段選中
-        { variants: { pill: true, active: true }, style: { color: vars.color.foreground, background: 'transparent', borderColor: 'transparent' } },
-        { variants: { pill: true, size: 'md' }, style: { minHeight: `calc(${vars.controlHeight.md} - 2 * ${vars.space[1]} - 2px)` } },
-        { variants: { pill: true, size: 'sm' }, style: { minHeight: `calc(${vars.controlHeight.sm} - 2 * ${vars.space[1]} - 2px)` } },
+        // 選中那一段：外框與淡底由選取塊畫（會滑動），這一段的外框透明、底透明，字用強調色
+        { variants: { pill: true, active: true }, style: { color: vars.color.accent, background: 'transparent', borderColor: 'transparent' } },
     ],
     defaultVariants: { size: 'md', active: false, pill: false },
 });
 
-// Segmented 的外框（shadcn 的 TabsList）：每段等寬。每格至少和 segment 的最小寬度一樣（3.5 個字寬，觸控時至少 44px）：
-// 格子比按鈕窄時按鈕會蓋到隔壁一格，點邊緣選到隔壁；寬度不夠時整組超出容器，由外層換行（ui-design-system.md〈寬度不夠時〉）
+// Segmented 的外框：每段等寬、之間隔 space[1]，沒有底色與外框（每段自己有外框）。每格至少和 segment 的最小寬度一樣
+// （3.5 個字寬，觸控時至少 44px）：格子比按鈕窄時按鈕會蓋到隔壁一格；寬度不夠時整組超出容器，由外層換行（〈寬度不夠時〉）
 const SEGMENT_MIN = `calc(${vars.fontSize[3]} * 3.5)`;
 export const segmentGroup = style({
     display: 'grid',
@@ -93,44 +92,33 @@ export const segmentGroup = style({
     gridAutoColumns: `minmax(${SEGMENT_MIN}, 1fr)`,
     '@media': { [TOUCH]: { gridAutoColumns: `minmax(max(44px, ${SEGMENT_MIN}), 1fr)` } },
     gap: vars.space[1],
-    padding: vars.space[1],
     position: 'relative',
-    // 軌道只有淡底；外框留著但透明，選取塊的圓角公式（減 1px 外框）不變
-    background: vars.color.controlFill,
-    border: '1px solid transparent',
-    // 和按鈕同一個圓角：放在工具列角落時才和容器的角對齊（ui-design-system.md〈角落對齊〉）
-    borderRadius: vars.radius.sm,
 });
 
-// 選中那一段底下的選取塊：放在第一格，Segmented 用 transform 移到選中的那一格。
+// 選中那一段底下的選取塊（強調色外框＋淡底）：放在第一格、和一段一樣大，Segmented 用 transform 移到選中的那一格。
 // gridArea 要寫結束線：只寫開始線時，絕對定位的格線子元素會延伸到容器的內距邊緣
 export const segmentPill = style({
     position: 'absolute',
     gridArea: '1 / 1 / 2 / 2',
     inset: 0,
-    // 和外框同心：外框圓角減去內距與 1px 外框
-    borderRadius: `max(calc(${vars.radius.sm} - ${vars.space[1]} - 1px), 0px)`,
-    // 比軌道亮、帶一點陰影
-    background: vars.color.segmentSelected,
-    boxShadow: vars.shadow.segment,
+    boxSizing: 'border-box',
+    borderRadius: vars.radius.sm,
+    background: vars.color.accentDim,
+    border: `1px solid ${vars.color.accent}`,
     transition: `transform 0.32s ${ease.spring}`,
     '@media': {
         [REDUCED_MOTION]: { transition: 'none' },
-        // 高對比模式會拿掉底色與陰影，選取塊改畫系統色的外框；不畫時選中的那一段只剩字變粗
+        // 高對比模式會拿掉底色，選取塊改畫系統色的外框
         '(forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '-2px' },
     },
 });
 
-// 分頁列（shadcn 的 Tabs）：src/ui 的 Tabs 的樣式參數用這三個。外觀和 Segmented 同一套：淡底軌道、
-// 選中那一頁底下有浮起的選取塊（tabIndicator，給 Tabs 的 indicatorClassName，位置由 Tabs 量）
+// 分頁列：src/ui 的 Tabs 的樣式參數用這三個。外觀和 Segmented 一樣：每頁有 border 色外框，
+// 選中那一頁底下的選取塊（tabIndicator，給 Tabs 的 indicatorClassName，位置由 Tabs 量）是強調色外框＋淡底
 export const tabList = style({
     display: 'inline-flex',
     alignItems: 'stretch',
     gap: vars.space[1],
-    padding: vars.space[1],
-    background: vars.color.controlFill,
-    border: '1px solid transparent',
-    borderRadius: vars.radius.sm,
     selectors: { '&[data-orientation="vertical"]': { flexDirection: 'column' } },
 });
 
@@ -142,7 +130,7 @@ export const tab = recipe({
         alignItems: 'center',
         justifyContent: 'center',
         gap: vars.space[2],
-        minHeight: `calc(${vars.controlHeight.md} - 2 * ${vars.space[1]} - 2px)`,
+        minHeight: vars.controlHeight.md,
         padding: `0 ${vars.space[5]}`,
         fontFamily: vars.font.body,
         fontSize: vars.fontSize[3],
@@ -150,31 +138,36 @@ export const tab = recipe({
         whiteSpace: 'nowrap',
         cursor: 'pointer',
         background: 'transparent',
-        border: '1px solid transparent',
-        borderRadius: `max(calc(${vars.radius.sm} - ${vars.space[1]} - 1px), 0px)`,
-        transition: 'color 0.12s, box-shadow 0.12s',
+        border: `1px solid ${vars.color.border}`,
+        borderRadius: vars.radius.sm,
+        transition: 'color 0.12s, border-color 0.12s, box-shadow 0.12s',
         ':focus-visible': focusRing,
         ':disabled': { opacity: 0.5, cursor: 'default' },
         '@media': { [TOUCH]: { minHeight: '44px' } },
     },
     variants: {
         on: {
-            true: { color: vars.color.foreground, fontWeight: 600 },
-            false: { color: vars.color.mutedForeground, selectors: { '&:hover:not(:disabled)': { color: vars.color.foreground } } },
+            // 外框與淡底由 tabIndicator 畫
+            true: { color: vars.color.accent, fontWeight: 600, borderColor: 'transparent' },
+            false: {
+                color: vars.color.mutedForeground,
+                selectors: { '&:hover:not(:disabled)': { color: vars.color.foreground, borderColor: vars.color.borderBright } },
+            },
         },
     },
     defaultVariants: { on: false },
 });
 
-// 選中那一頁底下的選取塊：橫排時上下貼齊軌道的內距，直排時左右貼齊（位置與長度由 src/ui 的 tabIndicator 給）
+// 選中那一頁底下的選取塊：和那一頁一樣大（位置與長度由 src/ui 的 tabIndicator 給）
 export const tabIndicator = style({
     zIndex: 0,
-    background: vars.color.segmentSelected,
-    boxShadow: vars.shadow.segment,
-    borderRadius: `max(calc(${vars.radius.sm} - ${vars.space[1]} - 1px), 0px)`,
+    boxSizing: 'border-box',
+    background: vars.color.accentDim,
+    border: `1px solid ${vars.color.accent}`,
+    borderRadius: vars.radius.sm,
     selectors: {
-        '&[data-orientation="horizontal"]': { top: vars.space[1], bottom: vars.space[1] },
-        '&[data-orientation="vertical"]': { left: vars.space[1], right: vars.space[1] },
+        '&[data-orientation="horizontal"]': { top: 0, bottom: 0 },
+        '&[data-orientation="vertical"]': { left: 0, right: 0 },
     },
     '@media': { '(forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '-2px' } },
 });
@@ -222,7 +215,12 @@ export const iconButton = recipe({
         },
         // outline：有外框的圖示按鈕（例：下單面板的 −／＋）
         outline: {
-            true: { borderColor: vars.color.input, background: vars.color.inset, color: vars.color.foreground },
+            true: {
+                borderColor: vars.color.border,
+                background: vars.color.muted,
+                color: vars.color.foreground,
+                selectors: { '&:hover:not(:disabled)': { borderColor: vars.color.borderBright, background: vars.color.panelRaised } },
+            },
             false: {},
         },
     },
@@ -278,16 +276,16 @@ export const selectButton = style([fieldBase, {
 }]);
 
 // 按鈕（shadcn 的 Button）：tone 是語意。
-// primary 主要動作（實心）、neutral 一般（shadcn 的 secondary，淡底）、outline 次要（外框）、ghost 工具列（滑過才有底色）、
+// primary 主要動作（強調色實心，同 App 既有的主要按鈕）、neutral 一般（muted 底＋外框，同 panel.css.ts 的 btn）、outline 次要（透明底＋外框）、ghost 工具列（滑過才有底色）、
 // danger 危險動作（實心）、up／down 買賣方向（實心，和下單面板的送出鍵一樣）。
 // 處理中（aria-busy="true"）與完成（data-done）時滑過不變
 const HOVER = '&:hover:not(:disabled):not([aria-busy="true"]):not([data-done])';
 const PRESS = '&:active:not(:disabled):not([aria-busy="true"])';
-const solid = (bg: string) => ({
-    color: vars.color.primaryForeground,
+const solid = (bg: string, fg: string) => ({
+    color: fg,
     background: bg,
     borderColor: bg,
-    // 滑過：亮一點（shadcn 是 90% 不透明；這裡的底下不一定是同一種顏色，改用亮度）
+    // 滑過：亮一點（買賣與危險動作沒有 hover 色，用亮度）
     selectors: { [HOVER]: { filter: 'brightness(1.1)' } },
 });
 export const button = recipe({
@@ -313,8 +311,8 @@ export const button = recipe({
             // 送單按鈕要真的 disabled，文字照樣看得清楚
             '&[aria-busy="true"]': { cursor: 'progress' },
             '&[aria-busy="true"]:disabled': { opacity: 1, cursor: 'progress' },
-            // 完成（例：已儲存、已複製）：成功色，內容用 drawnCheck 的勾號加文字
-            '&[data-done]': { color: vars.color.success, background: vars.color.successDim, borderColor: vars.color.success, filter: 'none' },
+            // 完成（例：已儲存、已複製）：成功不是顏色（照 shadcn／Sonner），一般文字配 drawnCheck 的勾號
+            '&[data-done]': { color: vars.color.foreground, background: vars.color.muted, borderColor: vars.color.border, filter: 'none' },
         },
         ':focus-visible': focusRing,
         // 停用
@@ -328,29 +326,37 @@ export const button = recipe({
     },
     variants: {
         tone: {
-            primary: solid(vars.color.primary),
-            // shadcn 的 secondary：和分段切換的軌道同一種淡底，沒有外框
+            // 強調色實心（shadcn 的 primary）：字色 accentForeground 依對比自動配黑或白，滑過用 accentHover
+            primary: {
+                color: vars.color.accentForeground,
+                background: vars.color.accent,
+                borderColor: vars.color.accent,
+                selectors: { [HOVER]: { background: vars.color.accentHover, borderColor: vars.color.accentHover } },
+            },
+            // App 既有的一般按鈕（panel.css.ts 的 btn）：muted 底＋border 外框，滑過外框變亮
             neutral: {
                 color: vars.color.foreground,
-                background: vars.color.controlFill,
-                // 滑過：同一種淡底再疊一層。不換成 panelRaised：對話框的底就是 panelRaised，淡底會消失
-                selectors: { [HOVER]: { backgroundImage: `linear-gradient(${vars.color.controlFill}, ${vars.color.controlFill})` } },
+                background: vars.color.muted,
+                borderColor: vars.color.border,
+                selectors: { [HOVER]: { borderColor: vars.color.borderBright, background: vars.color.panelRaised } },
             },
+            // 透明底＋border 外框（例：買賣切換沒選中的那一邊）
             outline: {
                 color: vars.color.foreground,
                 background: 'transparent',
-                borderColor: vars.color.input,
+                borderColor: vars.color.border,
                 boxShadow: vars.shadow.xs,
-                selectors: { [HOVER]: { background: vars.color.muted } },
+                selectors: { [HOVER]: { borderColor: vars.color.borderBright, background: vars.color.muted } },
             },
             ghost: {
                 color: vars.color.foreground,
                 background: 'transparent',
                 selectors: { [HOVER]: { background: vars.color.muted } },
             },
-            danger: solid(vars.color.dangerSolid),
-            up: solid(vars.color.up),
-            down: solid(vars.color.down),
+            danger: solid(vars.color.dangerSolid, 'white'),
+            // 買賣實心底已加深到白字 ≥ 4.5:1（upSolid／downSolid）
+            up: solid(vars.color.upSolid, vars.color.upForeground),
+            down: solid(vars.color.downSolid, vars.color.downForeground),
         },
         size: {
             sm: { height: vars.controlHeight.sm, padding: `0 ${vars.space[4]}`, fontSize: vars.fontSize[2] },
@@ -477,12 +483,12 @@ export const checkbox = style({
             content: '""',
             width: '0.62em',
             height: '0.62em',
-            background: vars.color.primaryForeground,
+            background: vars.color.accentForeground,
             clipPath: 'polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%)',
             transform: 'scale(0)',
             transition: 'transform 0.12s',
         },
-        '&:checked': { background: vars.color.primary, borderColor: vars.color.primary },
+        '&:checked': { background: vars.color.accent, borderColor: vars.color.accent },
         '&:checked::before': { transform: 'scale(1)' },
         '&:hover:not(:disabled):not(:checked)': { borderColor: vars.color.borderBright },
     },
@@ -523,11 +529,11 @@ export const radio = style({
             width: '0.5em',
             height: '0.5em',
             borderRadius: '50%',
-            background: vars.color.primary,
+            background: vars.color.accent,
             transform: 'scale(0)',
             transition: 'transform 0.12s',
         },
-        '&[data-checked]': { borderColor: vars.color.primary },
+        '&[data-checked]': { borderColor: vars.color.accent },
         '&[data-checked]::after': { transform: 'scale(1)' },
         '&[data-disabled]': { opacity: 0.5, cursor: 'default' },
     },
@@ -552,13 +558,13 @@ export const tag = recipe({
     },
     variants: {
         tone: {
-            neutral: { color: vars.color.foreground, background: vars.color.controlFill },
+            neutral: { color: vars.color.mutedForeground, background: vars.color.muted, borderColor: vars.color.border },
             outline: { color: vars.color.foreground, borderColor: vars.color.input },
             accent: { color: vars.color.accent, background: vars.color.accentDim },
-            success: { color: vars.color.success, background: vars.color.successDim },
-            danger: { color: vars.color.danger, background: vars.color.dangerDim },
-            // 警示（例：模擬環境）：amber 沒有淡底色，用外框
-            warning: { color: vars.color.amber, borderColor: vars.color.amber },
+            // 狀態標籤：shadcn「新增顏色」的底＋字一對（成功不是顏色，沒有 success）
+            danger: { color: vars.color.dangerForeground, background: vars.color.dangerBg },
+            warning: { color: vars.color.warningForeground, background: vars.color.warningBg },
+            info: { color: vars.color.infoForeground, background: vars.color.infoBg },
             // 價格方向（例：漲停、跌停），跟著台式／國際配色翻轉
             up: { color: vars.color.up, background: vars.color.upDim },
             down: { color: vars.color.down, background: vars.color.downDim },

@@ -272,11 +272,6 @@ const WatchRow = memo(function WatchRow({
             )}
             <span className={`${styles.code} ${styles.firstCol}`}>
                 {item.contract.code}
-                {us && (
-                    <span className={styles.usBadge} title='美股，以美元報價'>
-                        美股
-                    </span>
-                )}
                 {halt && (
                     <span className={styles.usHalt} title={usHaltLabel(halt)}>
                         停牌

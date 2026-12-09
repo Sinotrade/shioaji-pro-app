@@ -195,12 +195,11 @@ const cellLockBase = style({
     fontWeight: 700,
     padding: '0 4px',
     borderRadius: vars.radius.sm,
-    color: '#fff',
 });
 
 export const cellLock = styleVariants({
-    up: [cellLockBase, { background: vars.color.up }],
-    down: [cellLockBase, { background: vars.color.down }],
+    up: [cellLockBase, { background: vars.color.upSolid, color: vars.color.upForeground }],
+    down: [cellLockBase, { background: vars.color.downSolid, color: vars.color.downForeground }],
 });
 
 // 顯示設定 popover 的類別分頁籤 — 整排、active 底色＋下劃線，

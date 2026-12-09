@@ -131,9 +131,11 @@ export const signLink = style({
     alignItems: 'center',
     gap: '3px',
     color: vars.color.accent,
-    textDecoration: 'none',
+    // 連結一律加底線：強調色預設是中性色，只靠顏色分不出連結
+    textDecoration: 'underline',
+    textUnderlineOffset: '0.2em',
     selectors: {
-        '&:hover': { textDecoration: 'underline' },
+        '&:hover': { textDecorationThickness: '2px' },
     },
 });
 

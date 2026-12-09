@@ -704,8 +704,8 @@ export const okBtn = style([
     {
         background: vars.color.accent,
         border: `1px solid ${vars.color.accent}`,
-        color: '#0b0e14',
-        ':hover': { opacity: 0.9 },
+        color: vars.color.accentForeground,
+        ':hover': { background: vars.color.accentHover, borderColor: vars.color.accentHover },
     },
 ]);
 

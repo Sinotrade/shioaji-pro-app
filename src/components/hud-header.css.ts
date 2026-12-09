@@ -106,7 +106,8 @@ const ledBase = style({
 });
 
 export const led = styleVariants({
-    live: [ledBase, { background: vars.color.success }],
+    // 連線正常不搶眼（規格 1.6.1）：只有異常狀態才上色
+    live: [ledBase, { background: vars.color.mutedForeground }],
     connecting: [
         ledBase,
         {
@@ -161,9 +162,9 @@ export const simBadge = style({
     fontSize: '0.64rem',
     fontWeight: 600,
     letterSpacing: '0.06em',
-    color: vars.color.amber,
+    color: vars.color.warningForeground,
     border: `1px solid rgba(224, 164, 60, 0.45)`,
-    background: 'rgba(224, 164, 60, 0.08)',
+    background: vars.color.warningBg,
     borderRadius: vars.radius.sm,
     padding: '0 10px',
     height: '25px',
@@ -696,9 +697,9 @@ export const foreignChip = style({
     fontFamily: vars.font.display,
     fontSize: '0.66rem',
     fontWeight: 600,
-    color: vars.color.amber,
+    color: vars.color.warningForeground,
     border: `1px solid rgba(224, 164, 60, 0.45)`,
-    background: 'rgba(224, 164, 60, 0.08)',
+    background: vars.color.warningBg,
     borderRadius: vars.radius.sm,
     padding: '0 4px 0 8px',
     height: '25px',

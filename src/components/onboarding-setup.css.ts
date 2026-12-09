@@ -262,7 +262,8 @@ export const submitBtn = style({
     padding: '11px',
     border: 'none',
     background: vars.color.accent,
-    color: '#0b0e14',
+    color: vars.color.accentForeground,
+    selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover } },
     ':disabled': { opacity: 0.5, cursor: 'default' },
 });
 
