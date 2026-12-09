@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../lib/types/contract';
 
 const m = vi.hoisted(() => ({
-    place: vi.fn(), confirm: vi.fn(), confirmOn: false, locked: false, observe: vi.fn(),
+    place: vi.fn(), confirm: vi.fn(), confirmOn: false, locked: false, appLocked: false, observe: vi.fn(),
     stock: vi.fn(), future: vi.fn(), twRisk: vi.fn(() => null), onPlaced: vi.fn(),
     quote: undefined as unknown,
     snap: null as unknown,
@@ -33,6 +33,7 @@ vi.mock('../lib/us/us-quotes', async importOriginal => ({
 }));
 vi.mock('../lib/us/us-api', () => ({ placeUsOrder: m.place, usErrorText: (e: unknown) => (e instanceof Error ? e.message.replace(/^\d{3}\s+/, '') : String(e)) }));
 vi.mock('../lib/us/us-trading-state', () => ({ observeUsTrade: m.observe }));
+vi.mock('../lib/app-lock', () => ({ isAppAccessBlocked: () => m.appLocked, APP_LOCKED_MESSAGE: '應用程式已鎖定，這筆沒有送出' }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: { broker_id: string; account_id: string }) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({
     checkOrderAllowed: m.twRisk,
@@ -72,7 +73,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    m.confirmOn = false; m.locked = false; m.quote = undefined; m.quoteKeys = [];
+    m.confirmOn = false; m.locked = false; m.appLocked = false; m.quote = undefined; m.quoteKeys = [];
     m.accounts.forEach(a => { a.signed = true; });
     m.place.mockResolvedValue({ order: { id: 't1' }, status: { status: 'PendingSubmit' } });
 });
@@ -215,6 +216,20 @@ it('blocks on the kill switch, before and right before dispatch', async () => {
     await act(async () => { await btn(/確認買進/)!.props.onClick(); });
     expect(m.observe).not.toHaveBeenCalled();
     expect(all()).toContain('風控鎖啟動中');
+});
+
+it('app lock engaged right before dispatch: the order is not sent', async () => {
+    await mount();
+    await act(async () => { input('價格（USD）').props.onChange({ target: { value: '229.5' } }); });
+    m.place.mockImplementationOnce(async (_c: unknown, _o: unknown, _a: unknown, opts: { beforeDispatch: () => void }) => {
+        m.appLocked = true;
+        opts.beforeDispatch();
+        return {};
+    });
+    await act(async () => { await btn(/買進下單/)!.props.onClick(); });
+    await act(async () => { await btn(/確認買進/)!.props.onClick(); });
+    expect(m.observe).not.toHaveBeenCalled();
+    expect(all()).toContain('應用程式已鎖定');
 });
 
 it('marks suspended contracts and disables placing', async () => {
