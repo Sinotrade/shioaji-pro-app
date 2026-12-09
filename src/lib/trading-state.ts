@@ -598,10 +598,18 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     let merged: AccountedTrade[];
     if (mode === 'replace') merged = [...state.trades.filter(t => !matches(t.account)), ...incoming];
     else {
-        const byId = new Map(incoming.map(t => [t.order.id, t]));
-        merged = state.trades.map(t => matches(t.account) && byId.has(t.order.id) ? byId.get(t.order.id)! : t);
-        const known = new Set(state.trades.filter(t => matches(t.account)).map(t => t.order.id));
-        merged.push(...incoming.filter(t => !known.has(t.order.id)));
+        // SDK 1.8.1 (!527): placements rejected before an order id was
+        // assigned all come back with an empty id, one trade each. They have
+        // no identity to match, so the cache's id-less rows replace the local
+        // ones as a set; a cache without any keeps the local rows.
+        const idless = incoming.filter(t => !t.order.id);
+        const identified = incoming.filter(t => t.order.id);
+        const byId = new Map(identified.map(t => [t.order.id, t]));
+        merged = state.trades
+            .filter(t => !(idless.length && matches(t.account) && !t.order.id))
+            .map(t => matches(t.account) && t.order.id && byId.has(t.order.id) ? byId.get(t.order.id)! : t);
+        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => t.order.id));
+        merged.push(...identified.filter(t => !known.has(t.order.id)), ...idless);
     }
     let replayFailed = false;
     for (const report of queryEvents ?? []) {

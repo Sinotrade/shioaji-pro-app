@@ -64,6 +64,13 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
     return 'dead';
 }
 
+/** 台股委託列的 React key。SDK 1.8.1（!527）起，還沒拿到委託序號就被拒的單
+ *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
+ *  不讓多筆空序號共用同一個 key。 */
+export function twOrderRowKey(t: Trade, index: number): string {
+    return t.order.id || `idless:${index}:${t.contract.code}`;
+}
+
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */
 export type OrderRow =
     | { kind: 'tw'; key: string; ts?: number; t: Trade }
@@ -358,7 +365,7 @@ export function OrdersPane({
     const scopedCount = scoped.length + usRows.length;
 
     const allRows = useMemo<OrderRow[]>(() => {
-        const tw = [...scoped].reverse().map((t): OrderRow => ({ kind: 'tw', key: t.order.id, ts: normTs(t.status.order_ts), t }));
+        const tw = [...scoped].reverse().map((t, i): OrderRow => ({ kind: 'tw', key: twOrderRowKey(t, i), ts: normTs(t.status.order_ts), t }));
         return mergeNewestFirst(tw, usRows);
     }, [scoped, usRows]);
 
@@ -590,11 +597,11 @@ export function OrdersPane({
         );
     };
 
-    const twTableRow = (t: Trade) => {
+    const twTableRow = (t: Trade, key: string) => {
                     const st = t.status.status;
                     return (
                         <tr
-                            key={t.order.id}
+                            key={key}
                             className={styles.clickableRow}
                             onClick={() => onSelectCode(t.contract.code)}
                             title='點擊連動圖表與下單面板'
@@ -727,17 +734,17 @@ export function OrdersPane({
             </thead>
             <tbody>
                 {list.map((r) =>
-                    r.kind === 'us' ? usTableRow(r.t, r.key) : twTableRow(r.t),
+                    r.kind === 'us' ? usTableRow(r.t, r.key) : twTableRow(r.t, r.key),
                 )}
             </tbody>
         </table>
     );
 
-    const twCard = (t: Trade) => {
+    const twCard = (t: Trade, key: string) => {
                 const st = t.status.status;
                 return (
                     <div
-                        key={t.order.id}
+                        key={key}
                         className={styles.cardRow}
                         onClick={() => onSelectCode(t.contract.code)}
                         title='點擊連動圖表與下單面板'
@@ -820,7 +827,7 @@ export function OrdersPane({
     const renderCards = (list: OrderRow[]) => (
         <div>
             {list.map((r) =>
-                r.kind === 'us' ? usCard(r.t, r.key) : twCard(r.t),
+                r.kind === 'us' ? usCard(r.t, r.key) : twCard(r.t, r.key),
             )}
         </div>
     );

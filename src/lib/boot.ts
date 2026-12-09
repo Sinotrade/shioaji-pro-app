@@ -60,7 +60,7 @@ import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUID
 import { timedAutostart } from './server-actions';
 import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
-import { serverHealthReady } from './server-health';
+import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
 import { setServerIdentityVerified } from './server-identity';
 import { logNotice, notify } from './trade';
@@ -455,7 +455,17 @@ async function run() {
                 return; // server was up at boot — components loaded normally
             }
             // wrong-version server answering on the persisted port — fall
-            // through to the watchdog: adopt it only after it's replaced
+            // through to the watchdog: adopt it only after it's replaced.
+            // A session that is down (503 report) is waited for too, but
+            // say why: a disconnected one does not come back by itself.
+            const issue = serverHealthIssue(health);
+            if (issue) {
+                notify({
+                    kind: 'info',
+                    title: issue === 'recovering' ? '伺服器行情連線恢復中…' : '伺服器與券商連線中斷',
+                    body: issue === 'recovering' ? '恢復後將自動載入畫面' : `${SERVER_DISCONNECTED_TEXT}；恢復後將自動載入畫面`,
+                });
+            }
         } catch {
             notify({
                 kind: 'info',

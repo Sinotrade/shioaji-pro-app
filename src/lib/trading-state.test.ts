@@ -1337,6 +1337,36 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         expect(mocks.subscribe).toHaveBeenCalledTimes(1);
     });
 
+    // SDK 1.8.1 (!527): placements rejected before an order id was assigned
+    // (e.g. 74009 outside order time) are listed as separate trades, all with
+    // an empty id. Neither the authoritative read nor a cache-only resync may
+    // fold them into one row.
+    it('keeps rejected trades without an order id as separate rows, also across a cache-only resync', async () => {
+        const rejected = (code: string, price: number) => ({
+            contract: { code, security_type: 'STK', exchange: 'TSE', target_code: null },
+            order: { id: '', seqno: '', ordno: '', account: stock, action: 'Buy', price, quantity: 1, order_lot: 'Common', order_cond: 'Cash', price_type: 'LMT', order_type: 'ROD' },
+            status: { id: '', status: 'Failed', status_code: '74009', msg: 'outside order time', order_quantity: 0, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
+        }) as unknown as import('./types/order').Trade;
+        const rows = [rejected('2884', 30), rejected('2890', 20)];
+        mocks.trades.mockImplementation(async (type: string) => type === 'S' ? rows : []);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState(); });
+        const listed = () => store.getTradingState().trades.filter(t => t.order.id === '').map(t => `${t.contract.code}@${t.order.price}`).sort();
+        expect(listed()).toEqual(['2884@30', '2890@20']);
+        // Reconnect on the same sidecar: cache-only upsert with the same two rows.
+        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await vi.waitFor(() => expect(reasons('orders')).not.toContain('disconnect'));
+        expect(mocks.trades.mock.calls.at(-1)?.[2]).toEqual({ refresh: false });
+        expect(listed()).toEqual(['2884@30', '2890@20']);
+        // A cache without them (restarted elsewhere) keeps the local rows.
+        rows.length = 0;
+        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await vi.waitFor(() => expect(reasons('orders')).not.toContain('disconnect'));
+        expect(listed()).toEqual(['2884@30', '2890@20']);
+    });
+
     it('treats a lost subscription after reconnect as a restarted sidecar: resubscribe, no cache resync', async () => {
         mocks.health.mockResolvedValue({ state: 'Unknown', reasons: [{ event_type: 'FuturesOrder', reason: 'NotSubscribed' }] });
         await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });

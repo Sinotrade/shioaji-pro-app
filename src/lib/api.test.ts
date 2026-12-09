@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiPost, shouldProxyAgentHarnessMutation } from './api';
+import { apiGetWithStatus, apiPost, shouldProxyAgentHarnessMutation } from './api';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -88,4 +88,23 @@ it('apiPost hands beforeDispatch the exact URL fetch is called with', async () =
     await apiPost('/api/v1/data/snapshots', {}, { beforeDispatch: (url) => { dispatched = url; } });
     expect(dispatched).toBe(fetchMock.mock.calls[0]![0]);
     expect(dispatched).toMatch(/\/api\/v1\/data\/snapshots$/);
+});
+
+// /health answers 503 with its report while the session is down (SDK 1.8.1:
+// also after a 401 disconnect); the caller reads that report.
+describe('apiGetWithStatus', () => {
+    const isReport = (b: unknown): b is { status: string } => typeof (b as { status?: unknown })?.status === 'string';
+    const respond = (status: number, body: string) => vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status, headers: { 'Content-Type': 'application/json' } })));
+    it('returns the body of a listed status', async () => {
+        respond(503, JSON.stringify({ status: 'unhealthy', session_recovering: false }));
+        await expect(apiGetWithStatus('/api/v1/health', [503], isReport)).resolves.toEqual({ status: 503, body: { status: 'unhealthy', session_recovering: false } });
+    });
+    it('throws like apiGet for other statuses or a body that is not the expected answer', async () => {
+        respond(500, JSON.stringify({ code: 500, message: 'boom' }));
+        await expect(apiGetWithStatus('/api/v1/health', [503], isReport)).rejects.toThrow('500 boom');
+        respond(503, JSON.stringify({ code: 503, message: 'Service Unavailable' }));
+        await expect(apiGetWithStatus('/api/v1/health', [503], isReport)).rejects.toThrow('503 Service Unavailable');
+        respond(503, 'not json');
+        await expect(apiGetWithStatus('/api/v1/health', [503], isReport)).rejects.toThrow(/^503/);
+    });
 });

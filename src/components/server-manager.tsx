@@ -96,6 +96,7 @@ import type { InAppGuideTask } from '../lib/apply-guide-config';
 import * as dialogStyles from './server-settings-dialog.css';
 import { vars } from '../theme.css';
 import type { Health } from '../lib/types/health';
+import { SERVER_DISCONNECTED_TEXT, serverHealthIssue } from '../lib/server-health';
 import { setServerIdentityVerified } from '../lib/server-identity';
 import * as styles from './hud-header.css';
 
@@ -672,13 +673,19 @@ export function ServerManager({
     // 1.7.3+：後端 Solace session 斷線自癒中 — SSE 可能還掛著（甚至
     // 還在收最後的行情）但資料端點全 500，指示燈不能是綠的（#28）
     const sessionRecovering = !!status?.running && !!health?.session_recovering;
+    // SDK 1.8.1+：401（token 被撤銷／封鎖）斷線後 /health 回 503 unhealthy、
+    // 沒有自癒，不會自己回來 — 不能一直顯示「連線中…」，要請使用者重啟
+    const sessionDisconnected = !!status?.running && !busy
+        && serverHealthIssue(health) === 'disconnected';
     // explicit lifecycle so starting/connecting never looks stuck. A LIVE
     // quote stream means the server is up and serving — that must beat a
     // still-pending `busy` (the sidecar `server start` can stay awaited well
     // after the daemon is live), otherwise it sticks on 啟動中 forever.
-    const phase: 'starting' | 'connecting' | 'recovering' | 'ok' | 'down' =
+    const phase: 'starting' | 'connecting' | 'recovering' | 'disconnected' | 'ok' | 'down' =
         sessionRecovering
             ? 'recovering'
+            : sessionDisconnected
+            ? 'disconnected'
             : running && stream === 'live'
               ? 'ok'
               : stream === 'live'
@@ -697,7 +704,9 @@ export function ServerManager({
               ? '連線中…'
               : phase === 'recovering'
                 ? '行情恢復中…'
-                : '伺服器';
+                : phase === 'disconnected'
+                  ? '連線中斷'
+                  : '伺服器';
     const updatePercent =
         updateState.totalBytes && updateState.downloadedBytes !== undefined
             ? Math.min(
@@ -842,8 +851,10 @@ export function ServerManager({
                                     }
                                 />
                             )}
-                            {stageText && phase !== 'ok' && phase !== 'recovering'
+                            {stageText && phase !== 'ok' && phase !== 'recovering' && phase !== 'disconnected'
                                 ? stageText
+                                : phase === 'disconnected'
+                                ? SERVER_DISCONNECTED_TEXT
                                 : phase === 'starting'
                                 ? '啟動中 — 登入與載入合約約需 10–30 秒'
                                 : phase === 'recovering'
@@ -949,7 +960,8 @@ export function ServerManager({
                                     ）不符 — 按「重啟」套用
                                 </span>
                             )}
-                        {status?.running && status.healthy === false && (
+                        {/* 斷線／自癒中已在狀態列說明原因，不再套用「憑證／金鑰」的泛用提示 */}
+                        {status?.running && status.healthy === false && phase !== 'disconnected' && phase !== 'recovering' && (
                             <span
                                 className={styles.emptyHint}
                                 style={{ color: vars.color.danger }}
