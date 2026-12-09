@@ -57,6 +57,8 @@ export const name = style({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
 });
+// 選中的列底是 accentDim：次要文字在上面不到 4.5:1（深 4.19、淺 4.39），名稱改用主要文字色
+globalStyle(`${row.selected} ${name}`, { color: vars.color.foreground });
 
 // 試搓揭示標記 — 價格是試撮值時掛在價格前，開盤自動消失
 export const simBadge = style({

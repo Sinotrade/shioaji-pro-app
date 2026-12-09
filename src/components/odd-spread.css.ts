@@ -95,7 +95,8 @@ const cardBase = style({
 
 export const card = styleVariants({
     idle: [cardBase],
-    good: [cardBase, { borderColor: vars.color.accent, background: vars.color.accentDim }],
+    // 只換外框：卡片裡有次要文字，疊在 accentDim 上不到 4.5:1
+    good: [cardBase, { borderColor: vars.color.accent }],
 });
 
 export const cardTitle = style({
