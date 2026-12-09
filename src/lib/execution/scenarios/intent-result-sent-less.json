@@ -1,7 +1,7 @@
 {
   "schema": "execution-conformance-v1",
   "name": "intent-result-sent-less",
-  "description": "#479 an accepted place whose sentQty is smaller than the intent's qty: the slot takes that quantity (its fills and end follow the order placed, kept across a restart); a sentQty not smaller changes nothing; events without it are unchanged.",
+  "description": "#479 an accepted place whose sentQty is smaller than the intent's qty: the slot takes that quantity and a sentLess notice tells the user (its fills and end follow the order placed, kept across a restart); a sentQty not smaller changes nothing; events without it are unchanged.",
   "covers": [
     "#479",
     "intentResult"
@@ -265,7 +265,10 @@
               }
             }
           }
-        }
+        },
+        "notices": [
+          "sentLess"
+        ]
       }
     },
     {

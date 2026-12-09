@@ -24,7 +24,9 @@ const bracket = (id: string) => ({ id, kind: 'bracket', status: 'running', versi
     levels: [{ id: 't0', phase: 'holding', exit: { type: 'oco' }, orders: [], entry: { type: 'external', orderId: 'x' } }], issues: [] });
 const handledNotes = () => m.notify.mock.calls.map(c => c[0]).filter(n => n.title === '括號單已改由你自行處理');
 
-it('平倉 ends a protection: the notice says why, never 「handledByUser」', async () => {
+/** Starts the main-window listener once (each test may run alone). */
+async function started() {
+    if (m.handlers['execution://notice']) return;
     bg.__setBackgroundInvokeForTest((async (cmd: string) => {
         if (cmd === 'execution_programs') return { revision: 1, programs: ['bkt-1', 'bkt-2'].map(bracket) };
         if (cmd === 'execution_status') return null;
@@ -33,6 +35,10 @@ it('平倉 ends a protection: the notice says why, never 「handledByUser」', a
     bg.startBackgroundExecution();
     await vi.waitFor(() => expect(bg.getBackgroundPrograms().length).toBe(2));
     await vi.waitFor(() => expect(m.handlers['execution://notice']).toBeTruthy());
+}
+
+it('平倉 ends a protection: the notice says why, never 「handledByUser」', async () => {
+    await started();
     const fire = (programId: string, detail: string) =>
         m.handlers['execution://notice']!({ payload: [{ code: 'handled', programId, levelId: 't0', detail }] });
 
@@ -50,4 +56,19 @@ it('平倉 ends a protection: the notice says why, never 「handledByUser」', a
     expect(handledNotes().at(-1).body).toBe('不再追蹤這筆的停損停利；不會送出或刪除任何委託');
     expect(handledNotes()).toHaveLength(3);
     for (const [n] of m.notify.mock.calls) expect(JSON.stringify(n)).not.toContain('handledByUser');
+});
+
+it('#479 a reduced send (sentLess) tells the user what went out, quantities masked like the main window', async () => {
+    const { plainText } = await import('../privacy');
+    await started();
+    const detail = '背景執行：可賣出現股僅 2 張（含其他未成交的同向平倉單後），以 2 張送出，其餘 1 張未保護';
+    m.handlers['execution://notice']!({ payload: [{ code: 'sentLess', programId: 'chart:g1', levelId: 'S', detail }] });
+    const n = m.notify.mock.calls.map(c => c[0]).find(x => x.title === '背景觸價單已減量送出：可賣出現股不足');
+    expect(n).toBeTruthy();
+    expect(n.kind).toBe('err');
+    expect(plainText(n.body)).toBe(detail);
+    expect(n.body).not.toBe(detail); // the quantities are privacy-marked
+    // no detail (never expected from the engine): the title alone
+    m.handlers['execution://notice']!({ payload: [{ code: 'sentLess', programId: 'chart:g1', levelId: 'S', detail: '' }] });
+    expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'err', title: '背景觸價單已減量送出：可賣出現股不足', body: '' });
 });
