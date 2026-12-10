@@ -7,12 +7,14 @@ const mocks = vi.hoisted(() => ({
     version: 0,
     currentAccounts: [] as import('./types/portfolio').Account[],
     modeChanged: undefined as (() => void) | undefined,
+    verified: true,
 }));
 vi.mock('./server-info-store', () => ({
     getServerModeVersion: () => mocks.version,
     knownServerInfo: () => mocks.simulation === undefined ? undefined : { simulation: mocks.simulation, instance_id: mocks.instance },
     subscribeServerInfo: (listener: () => void) => { mocks.modeChanged = listener; return () => { mocks.modeChanged = undefined; }; },
 }));
+vi.mock('./server-identity', () => ({ serverReadsReady: () => mocks.verified, setServerIdentityVerified: vi.fn(), setServerReadsReady: vi.fn() }));
 vi.mock('./features', () => ({ agentModule: null }));
 vi.mock('./runtime', () => ({ EXPECTED_SERVER_VERSION: '', isTauri: false }));
 vi.mock('./shioaji', () => ({
@@ -51,6 +53,7 @@ beforeEach(async () => {
     mocks.version = 0;
     mocks.currentAccounts = [];
     mocks.modeChanged = undefined;
+    mocks.verified = true;
     ({ subscribeTradeReports } = await import('./boot'));
     mocks.accounts.mockResolvedValue([stock, futures]);
     mocks.health.mockResolvedValue(health());
@@ -287,6 +290,35 @@ describe('subscribeTradeReports', () => {
         mocks.health.mockResolvedValue(health('NotSubscribed'));
         mocks.subscribe.mockRejectedValue(Object.assign(new Error('500 Internal Server Error'), { status: 500 }));
         await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
+
+    // App opened with its server not started / stopped / still warming up:
+    // boot has not confirmed a server, so a subscription could only fail on
+    // the connection — nothing is sent and nothing is reported.
+    it('sends nothing and notifies nothing while no server is confirmed', async () => {
+        mocks.verified = false;
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.accounts).not.toHaveBeenCalled();
+        expect(mocks.health).not.toHaveBeenCalled();
+        expect(mocks.subscribe).not.toHaveBeenCalled();
+        expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it('does not report a connection failure once the server went away mid-subscription', async () => {
+        mocks.accounts.mockImplementation(async () => {
+            mocks.verified = false; // stopped / restarting meanwhile
+            throw new TypeError('error sending request for url (http://127.0.0.1:1/api/v1/auth/accounts)');
+        });
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it('still notifies a subscribe failure on a confirmed healthy server', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(new TypeError('error sending request'));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
         expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
     });
 });

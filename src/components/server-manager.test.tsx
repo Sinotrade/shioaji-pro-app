@@ -13,7 +13,7 @@ vi.mock('../lib/tauri', async () => ({
     pickEnvFile: mocks.env, importEnvCandidate: mocks.envCandidate, pickCaFile: mocks.ca,
     subscribeAgentHarnessEnabled: () => () => {}, subscribeAppUpdateState: () => () => {},
     getAppUpdateState: () => updateState, checkForUpdates: vi.fn(), ensureLocalTlsCert: vi.fn(),
-    openLatestRelease: vi.fn(), reloadWhenHealthy: vi.fn(), restartAndInstallUpdate: vi.fn(),
+    openLatestRelease: vi.fn(), reloadWhenHealthy: vi.fn(), reloadIfConfiguredServerHealthy: vi.fn(), restartAndInstallUpdate: vi.fn(),
 }));
 vi.mock('../lib/apply-guide-native', () => ({
     openApplyWindow: mocks.guideOpen, closeApplyWindow: mocks.guideClose, clearApplySiteData: vi.fn(), setApplySaveEnv: vi.fn(),

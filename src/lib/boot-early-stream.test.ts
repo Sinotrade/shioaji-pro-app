@@ -29,10 +29,11 @@ vi.mock('./stream', () => ({ ensureStream: m.ensureStream, holdStream: m.holdStr
 vi.mock('./trade', () => ({ notify: vi.fn(), logNotice: vi.fn() }));
 vi.mock('./frontend-ready', () => ({ appReadySignals: () => [], watchFrontendReady: vi.fn(), startStallProbe: vi.fn() }));
 vi.mock('./trading-state', () => ({ startTradingState: m.startTrading }));
-vi.mock('./account-store', () => ({ ensureAccounts: vi.fn(), loadAccountsShared: vi.fn() }));
+vi.mock('./account-store', () => ({ ensureAccounts: vi.fn(), loadAccountsShared: vi.fn(), getAccountState: vi.fn(() => ({ accounts: [] })) }));
 vi.mock('./shioaji', () => ({
     fetchHealth: vi.fn(async () => ({ status: 'healthy' })),
     fetchInfo: vi.fn(async () => ({ version: '' })),
+    fetchTradeCacheHealth: vi.fn(async () => ({ state: 'Unknown', reasons: [{ event_type: 'StockOrder', reason: 'NotSubscribed' }] })),
     subscribeTradeEvents: vi.fn(),
 }));
 vi.mock('./tauri', () => ({
@@ -41,6 +42,7 @@ vi.mock('./tauri', () => ({
     serverStatus: vi.fn(async () => ({ running: false })),
     serverStart: vi.fn(),
     reloadWhenHealthy: vi.fn(),
+    reloadIfConfiguredServerHealthy: vi.fn(),
     localTlsCertExists: vi.fn(async () => false),
     nativeOwnsHarnessSidecar: vi.fn(async () => false),
     caActive: vi.fn(async () => false),
@@ -262,6 +264,39 @@ describe('early stream at bootstrap', () => {
         expect(m.startTrading).not.toHaveBeenCalled();
     });
 
+    // PM decision: a production CA that is not active only blocks ordering —
+    // reads (trade-report subscription, positions, orders, account) load as before
+    it.each([true, false])('production CA not active (autostart %s): ordering stays blocked, reads and the report subscription run without a toast', async autoStart => {
+        m.navType = 'navigate';
+        const account = { account_type: 'S', broker_id: 'fixture', account_id: 'a', signed: true };
+        await boot(null, async () => {
+            const tauri = await import('./tauri');
+            vi.mocked(tauri.loadDesktopSettings).mockResolvedValueOnce({
+                autoStart, configured: true, credentialRevision: 'revision', production: true,
+                caPath: '/qa/cert.pfx',
+            } as Awaited<ReturnType<typeof tauri.loadDesktopSettings>>);
+            vi.mocked(tauri.serverStatus).mockResolvedValueOnce({
+                running: true, healthy: true, port: 21322, simulation: false,
+                version: EXPECTED_SERVER_VERSION, scheme: 'http',
+            });
+            const accounts = await import('./account-store');
+            vi.mocked(accounts.loadAccountsShared).mockResolvedValue([account] as never);
+            vi.mocked(accounts.getAccountState).mockReturnValue({ accounts: [account] } as never);
+        });
+        const tauri = await import('./tauri');
+        const identity = await import('./server-identity');
+        await vi.waitFor(() => expect(tauri.caActive).toHaveBeenCalledWith(21322, 'http'));
+        await vi.waitFor(() => expect(identity.serverReadsReady()).toBe(true));
+        expect(identity.serverIdentityVerified()).toBe(false); // ordering stays blocked
+        expect(tauri.serverStart).not.toHaveBeenCalled();
+        const { subscribeTradeReports } = await import('./boot');
+        await subscribeTradeReports();
+        const shioaji = await import('./shioaji');
+        expect(shioaji.subscribeTradeEvents).toHaveBeenCalledOnce();
+        const trade = await import('./trade');
+        expect(trade.notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
+
     // #285 — another program's server is used only in the right environment
     // and on the same account; otherwise never adopted, never read
     const prodElsewhere = { running: true, healthy: true, port: 21322, simulation: false, version: EXPECTED_SERVER_VERSION, scheme: 'http' as const };
@@ -457,7 +492,8 @@ describe('early stream at bootstrap', () => {
         // the App's own port stays readable; the reload lands on its own server
         const runtime = await import('./runtime');
         expect(runtime.foreignServerPortBlocked()).toBeNull();
-        await vi.waitFor(() => expect(tauri.reloadWhenHealthy).toHaveBeenCalled());
+        // a page kept after the 90 s wait keeps watching (it reads nothing until boot verifies)
+        await vi.waitFor(() => expect(tauri.reloadWhenHealthy).toHaveBeenCalledWith(90_000, tauri.reloadIfConfiguredServerHealthy));
         vi.mocked(tauri.ownsServer).mockResolvedValue(true);
     });
 });

@@ -68,6 +68,7 @@ import {
     loadDesktopSettings,
     reloadDesktopSettings,
     openLatestRelease,
+    reloadIfConfiguredServerHealthy,
     reloadWhenHealthy,
     restartAndInstallUpdate,
     saveDesktopSettings,
@@ -113,7 +114,7 @@ import * as styles from './hud-header.css';
 const serverActionDeps: ServerActionDeps = {
     serverStart,
     serverStop,
-    reloadWhenHealthy: () => reloadWhenHealthy(),
+    reloadWhenHealthy: () => reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy),
     reloadAfterFailedStop: () => {
         // A refused stop may leave the old listener healthy or warming.
         // Reboot the page; boot verifies identity and keeps watching if it
