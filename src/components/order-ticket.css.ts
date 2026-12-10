@@ -166,7 +166,7 @@ export const ruleNote = style({
     fontFamily: vars.font.body,
     fontSize: '0.62rem',
     lineHeight: 1.35,
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 const iconToggleBase = style({
@@ -220,7 +220,7 @@ export const execBtn = styleVariants({
             color: vars.color.upForeground,
             background: vars.color.upSolid,
             borderColor: vars.color.upSolid,
-            ':hover': { filter: 'brightness(1.1)' },
+            ':hover': { background: vars.color.upSolidHover, borderColor: vars.color.upSolidHover },
         },
     ],
     sell: [
@@ -229,15 +229,15 @@ export const execBtn = styleVariants({
             color: vars.color.downForeground,
             background: vars.color.downSolid,
             borderColor: vars.color.downSolid,
-            ':hover': { filter: 'brightness(1.1)' },
+            ':hover': { background: vars.color.downSolidHover, borderColor: vars.color.downSolidHover },
         },
     ],
     armed: [
         execBase,
         {
-            color: '#1a1304',
-            background: vars.color.amber,
-            borderColor: vars.color.amber,
+            color: vars.color.warningSolidForeground,
+            background: vars.color.warning,
+            borderColor: vars.color.warning,
             animation: 'pulse-glow 0.9s infinite',
         },
     ],
@@ -326,7 +326,7 @@ export const acctMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
+    boxShadow: vars.shadow.popover,
 });
 
 const acctMenuItemBase = style({

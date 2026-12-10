@@ -4,6 +4,7 @@ import { createContainer, globalStyle, style, styleVariants } from '@vanilla-ext
 import type { BoardTier } from '../lib/board-tier';
 import { RAIL_CHARS, RAIL_METRICS, railCellsRem } from '../lib/day-range';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const board = style({
     display: 'flex',
@@ -164,7 +165,7 @@ export const tipCell = style({ cursor: 'help' });
 export const tipLabel = style({
     textDecorationLine: 'underline',
     textDecorationStyle: 'dotted',
-    textDecorationColor: 'color-mix(in srgb, currentColor 10%, transparent)',
+    textDecorationColor: tint('foreground', 0.1),
     textUnderlineOffset: '2px',
 });
 // 第三種：量比的標籤和數值是相鄰的兩格，滑過數值時標籤也要恢復
@@ -215,7 +216,7 @@ export const limitCount = styleVariants({
         {
             color: vars.color.up,
             fontWeight: 700,
-            background: `color-mix(in srgb, ${vars.color.up} 12%, transparent)`,
+            background: tint('up', 0.12),
         },
     ],
     down: [
@@ -223,7 +224,7 @@ export const limitCount = styleVariants({
         {
             color: vars.color.down,
             fontWeight: 700,
-            background: `color-mix(in srgb, ${vars.color.down} 12%, transparent)`,
+            background: tint('down', 0.12),
         },
     ],
     zero: [limitCountBase, { color: vars.color.mutedForeground }],
@@ -450,9 +451,9 @@ export const railTrack = style({ fill: vars.color.borderBright });
 export const railNotch = style({ fill: vars.color.borderBright });
 // 參考線、停板端線
 export const railMark = style({ fill: vars.color.mutedForeground });
-// 平盤（參考價）：點線，比刻度與次要文字亮一階（往前景色混四成，跟著深淺色與自訂配色）
+// 平盤（參考價）：點線，用前景色，比刻度與次要文字亮一階（跟著深淺色與自訂配色）
 export const railRef = style({
-    stroke: `color-mix(in srgb, ${vars.color.mutedForeground} 60%, ${vars.color.foreground})`,
+    stroke: vars.color.foreground,
     strokeWidth: 1,
     strokeDasharray: '2 2',
 });
@@ -497,10 +498,10 @@ export const sectorTag = style({
     fontFamily: vars.font.display,
     fontSize: '0.62rem',
     fontWeight: 500,
-    // 文字往前景色混一成半：淺色主題原本的藍對淡藍底只有 4.27:1，混過之後兩個主題都有 5:1 以上
-    color: `color-mix(in srgb, ${vars.color.accent} 85%, ${vars.color.foreground})`,
+    // 文字用前景色：強調色字對淡強調色底在藍色預設組只有 4.27:1；底色與外框仍用強調色
+    color: vars.color.foreground,
     background: vars.color.accentDim,
-    border: `1px solid color-mix(in srgb, ${vars.color.accent} 35%, transparent)`,
+    border: `1px solid ${tint('accent', 0.35)}`,
     borderRadius: vars.radius.sm,
     padding: '1px 6px',
     whiteSpace: 'nowrap',
@@ -564,8 +565,8 @@ export const statusBadge = style({
     fontSize: '0.56rem',
     fontWeight: 600,
     padding: '0 3px',
-    color: vars.color.amber,
-    border: `1px solid ${vars.color.amber}`,
+    color: vars.color.warning,
+    border: `1px solid ${vars.color.warning}`,
     borderRadius: vars.radius.sm,
     whiteSpace: 'nowrap',
 });

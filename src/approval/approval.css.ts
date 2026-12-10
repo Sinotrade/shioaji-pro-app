@@ -61,7 +61,7 @@ export const envBadge = styleVariants({
         fontWeight: 700,
         padding: '2px 8px',
         borderRadius: vars.radius.sm,
-        color: '#fff',
+        color: vars.color.dangerSolidForeground,
         background: vars.color.dangerSolid,
         border: `1px solid ${vars.color.dangerSolid}`,
     },

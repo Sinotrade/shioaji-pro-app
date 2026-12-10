@@ -117,7 +117,7 @@ function FillRing({ t }: { t: Trade }) {
     const color =
         st === 'Filled'
             ? vars.color.foreground // 成功不是顏色，同 statusChip.ok
-            : vars.color.amber;
+            : vars.color.warning;
     return (
         <svg width={14} height={14} viewBox='0 0 14 14' aria-hidden>
             <circle

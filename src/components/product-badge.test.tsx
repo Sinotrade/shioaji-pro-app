@@ -82,16 +82,16 @@ describe('純顯示商品標籤', () => {
             const row = state === 'selected' ? over(palette[PRODUCT_SEARCH_ACTIVE.background]!, panel)
                 : state === 'hover' ? rgb(palette.muted!) : panel;
             const text = rgb(palette.foreground!);
-            // Row/detail text and transparent color-mix fallback share the same foreground/background.
-            expect(contrast(text, row), '列文字與透明 fallback 共用 foreground').toBeGreaterThanOrEqual(4.5);
+            // Row/detail text and the badge label share the same foreground; the badge tint sits under the label.
+            expect(contrast(text, row), '列文字與標籤文字共用 foreground').toBeGreaterThanOrEqual(4.5);
             const tints = new Set<string>();
             for (const [type, presentation] of Object.entries(PRODUCT_BADGES)) {
                 const tint = rgb(palette[presentation.tint]!);
                 tints.add(tint.map(value => value.toFixed(3)).join(','));
-                // normal: panelRaised → badge fill; selected: panelRaised → accentDim → badge fill.
+                // normal: panelRaised → badge fill layer; selected: panelRaised → accentDim → badge fill layer.
                 const fill = composite(tint, row, PRODUCT_BADGE_ALPHA.fill / 100);
                 expect(contrast(text, fill), type).toBeGreaterThanOrEqual(4.5);
-                // Numeric inequality catches identical paint, not human-perceptual distinction.
+                // The edge layer sits on the fill layer (::after over ::before). Numeric inequality catches identical paint, not human-perceptual distinction.
                 const edge = composite(tint, fill, PRODUCT_BADGE_ALPHA.edge / 100);
                 expect(edge, `${type} 邊框僅驗數值不等於列底色`).not.toEqual(row);
             }

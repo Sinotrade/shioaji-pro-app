@@ -2,6 +2,7 @@
 
 import { keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const header = style({
     display: 'flex',
@@ -59,7 +60,7 @@ export const logoSub = style({
 
 // server 版本與 app 期望不一致的警示（hover 有完整說明）
 export const versionWarn = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 600,
     cursor: 'help',
 });
@@ -111,7 +112,7 @@ export const led = styleVariants({
     connecting: [
         ledBase,
         {
-            background: vars.color.amber,
+            background: vars.color.warning,
             animation: `${blink} 1s infinite`,
         },
     ],
@@ -126,7 +127,7 @@ export const led = styleVariants({
     stale: [
         ledBase,
         {
-            background: vars.color.amber,
+            background: vars.color.warning,
             animation: `${blink} 0.6s infinite`,
         },
     ],
@@ -153,7 +154,7 @@ export const progressGlider = style({
     bottom: 0,
     width: '40%',
     borderRadius: '2px',
-    background: `linear-gradient(90deg, transparent, ${vars.color.amber}, transparent)`,
+    background: `linear-gradient(90deg, transparent, ${vars.color.warning}, transparent)`,
     animation: `${slide} 1.3s ease-in-out infinite`,
 });
 
@@ -163,7 +164,7 @@ export const simBadge = style({
     fontWeight: 600,
     letterSpacing: '0.06em',
     color: vars.color.warningForeground,
-    border: `1px solid rgba(224, 164, 60, 0.45)`,
+    border: `1px solid ${tint('warning', 0.45)}`,
     background: vars.color.warningBg,
     borderRadius: vars.radius.sm,
     padding: '0 10px',
@@ -180,7 +181,7 @@ export const prodBadge = style({
     fontWeight: 700,
     letterSpacing: '0.06em',
     // 正式環境固定用 danger 系（白字實心底用 dangerSolid）：不能用 up（國際配色下 up 會變綠）
-    color: '#fff',
+    color: vars.color.dangerSolidForeground,
     background: vars.color.dangerSolid,
     border: `1px solid ${vars.color.dangerSolid}`,
     borderRadius: vars.radius.sm,
@@ -211,7 +212,7 @@ export const popover = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 32px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     padding: vars.space.md,
     display: 'flex',
     flexDirection: 'column',
@@ -289,7 +290,7 @@ export const killBtnOff = style([
 export const killBtnOn = style([
     killBase,
     {
-        color: '#fff',
+        color: vars.color.dangerSolidForeground,
         borderColor: vars.color.dangerSolid,
         background: vars.color.dangerSolid,
         animation: 'pulse-glow 1.2s infinite',
@@ -302,7 +303,7 @@ export const killHeaderOn = style({
     fontFamily: vars.font.display,
     fontSize: '0.66rem',
     fontWeight: 700,
-    color: '#fff',
+    color: vars.color.dangerSolidForeground,
     background: vars.color.dangerSolid,
     border: `1px solid ${vars.color.dangerSolid}`,
     borderRadius: vars.radius.sm,
@@ -641,7 +642,7 @@ export const srvDialogBackdrop = style({
     position: 'fixed',
     inset: 0,
     zIndex: 209,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
 });
 
 export const srvDialog = style({
@@ -659,7 +660,7 @@ export const srvDialog = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     padding: vars.space.md,
 });
 
@@ -698,7 +699,7 @@ export const foreignChip = style({
     fontSize: '0.66rem',
     fontWeight: 600,
     color: vars.color.warningForeground,
-    border: `1px solid rgba(224, 164, 60, 0.45)`,
+    border: `1px solid ${tint('warning', 0.45)}`,
     background: vars.color.warningBg,
     borderRadius: vars.radius.sm,
     padding: '0 4px 0 8px',

@@ -7,7 +7,7 @@ export const overlay = style({
     position: 'fixed',
     inset: 0,
     zIndex: 2200,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -20,7 +20,7 @@ export const dialog = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.5)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
 });
 
@@ -51,7 +51,7 @@ export const envBadge = styleVariants({
         fontWeight: 700,
         padding: '2px 8px',
         borderRadius: vars.radius.sm,
-        color: '#fff',
+        color: vars.color.dangerSolidForeground,
         background: vars.color.dangerSolid,
         border: `1px solid ${vars.color.dangerSolid}`,
     },
@@ -142,7 +142,7 @@ export const confirmBtn = styleVariants({
         borderRadius: vars.radius.sm,
         padding: '8px 0',
         cursor: 'pointer',
-        ':hover': { filter: 'brightness(1.1)' },
+        ':hover': { background: vars.color.upSolidHover },
     },
     down: {
         flex: 2,
@@ -155,6 +155,6 @@ export const confirmBtn = styleVariants({
         borderRadius: vars.radius.sm,
         padding: '8px 0',
         cursor: 'pointer',
-        ':hover': { filter: 'brightness(1.1)' },
+        ':hover': { background: vars.color.downSolidHover },
     },
 });

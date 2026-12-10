@@ -281,12 +281,12 @@ export const selectButton = style([fieldBase, {
 // 處理中（aria-busy="true"）與完成（data-done）時滑過不變
 const HOVER = '&:hover:not(:disabled):not([aria-busy="true"]):not([data-done])';
 const PRESS = '&:active:not(:disabled):not([aria-busy="true"])';
-const solid = (bg: string, fg: string) => ({
+const solid = (bg: string, fg: string, hover: string) => ({
     color: fg,
     background: bg,
     borderColor: bg,
-    // 滑過：亮一點（買賣與危險動作沒有 hover 色，用亮度）
-    selectors: { [HOVER]: { filter: 'brightness(1.1)' } },
+    // 滑過：換成對應的 *SolidHover token（不用 filter: brightness()）
+    selectors: { [HOVER]: { background: hover, borderColor: hover } },
 });
 export const button = recipe({
     base: {
@@ -312,7 +312,7 @@ export const button = recipe({
             '&[aria-busy="true"]': { cursor: 'progress' },
             '&[aria-busy="true"]:disabled': { opacity: 1, cursor: 'progress' },
             // 完成（例：已儲存、已複製）：成功不是顏色（照 shadcn／Sonner），一般文字配 drawnCheck 的勾號
-            '&[data-done]': { color: vars.color.foreground, background: vars.color.muted, borderColor: vars.color.border, filter: 'none' },
+            '&[data-done]': { color: vars.color.foreground, background: vars.color.muted, borderColor: vars.color.border },
         },
         ':focus-visible': focusRing,
         // 停用
@@ -353,10 +353,10 @@ export const button = recipe({
                 background: 'transparent',
                 selectors: { [HOVER]: { background: vars.color.muted } },
             },
-            danger: solid(vars.color.dangerSolid, 'white'),
+            danger: solid(vars.color.dangerSolid, vars.color.dangerSolidForeground, vars.color.dangerSolidHover),
             // 買賣實心底已加深到白字 ≥ 4.5:1（upSolid／downSolid）
-            up: solid(vars.color.upSolid, vars.color.upForeground),
-            down: solid(vars.color.downSolid, vars.color.downForeground),
+            up: solid(vars.color.upSolid, vars.color.upForeground, vars.color.upSolidHover),
+            down: solid(vars.color.downSolid, vars.color.downForeground, vars.color.downSolidHover),
         },
         size: {
             sm: { height: vars.controlHeight.sm, padding: `0 ${vars.space[4]}`, fontSize: vars.fontSize[2] },

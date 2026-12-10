@@ -60,7 +60,7 @@ export const pop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
 });
 
 // narrow panels (閃電下單): the popover spans the host row (the nearest

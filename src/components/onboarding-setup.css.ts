@@ -82,7 +82,7 @@ export const card = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     padding: vars.space.xl,
 });
 

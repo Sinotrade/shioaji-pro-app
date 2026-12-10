@@ -100,6 +100,14 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 `src/theme.css.ts`、自訂配色（`custom-theme.ts`）、canvas 圖表（`theme-store.ts` 的 `getChartColors()`）都由同一個 `themeColors()` 推出，不再手抄。
 衍生色（淡底、滑過、上面的字、實心買賣底、引線）一律用 JS 算成固定色碼，**不用 CSS `color-mix()`**：建置目標含 Safari 13–15 的 WKWebView，canvas 也要讀實際色碼。
 
+**樣式檔只用 token（UI-KIT-1，`src/design-rules.test.ts` 自動檢查 `src/` 與私有 `modules/`）**
+
+- 不寫 `color-mix()`，也不寫死色碼、`rgb()`／`rgba()`／`hsl()`、`'white'`、`'black'`；唯一例外是申請引導自己的色票（known-exceptions.md）。
+- 透明淡色用 `src/ui/tint.ts` 的 `tint('up', 0.12)`：每個可淡化的 token（`foreground`、`mutedForeground`、`panel`、`panelRaised`、`border`、`accent`、`up`、`down`、`warning`、`danger`、`info`）另有一個 `…Rgb` 變數（`'r, g, b'`，JS 算好），組成 `rgba(var(--x), a)`，舊版 WebView 也看得懂。透明度可以是 CSS 變數（`tint('up', 'var(--heat)')`）。
+- 要蓋住底下內容的不透明淡底用 `upBg`／`downBg`；其他不透明的混色加到 `theme-palette.ts` 的 `themeColors()`，不要在樣式檔裡混。
+- 實心鈕上的字用對應的 `*Foreground`（`accentForeground`、`upForeground`、`dangerSolidForeground`、`warningSolidForeground`），不寫 `'#fff'`；滑過用 `*Hover`（`accentHover`、`upSolidHover`、`downSolidHover`、`dangerSolidHover`），不用 `filter: brightness()`。
+- 陰影用 `vars.shadow.xs`／`sm`／`popover`／`dialog`，對話框後方用 `vars.color.overlay`。
+
 **三組顏色分開，不共用來源**
 
 - 強調色（互動）：只負責選中、鍵盤焦點、主要按鈕、開關與勾選、連結（一律加底線）。十字線、停利、資訊、圖表系列都不用強調色。
@@ -130,22 +138,29 @@ shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）
 | 強調滑過 / `accentHover` | 主要按鈕滑過（＝shadcn `bg-primary/90`） | `#cfcfd0` | `#2e2e2e` |
 | 焦點光暈 / `ring` | 鍵盤焦點的 3px 光暈（搭配外框換 `accent`，〈焦點〉） | `accent` 25% | `accent` 20% |
 | 漲／買 / `up`、跌／賣 / `down` | 價格、買賣文字與外框、停利標記（`up`） | 紅 `#f23645`／綠 `#16b389` | 紅 `#d6213a`／綠 `#0a8a66` |
-| `upDim`／`downDim` | 買賣淡底、停利標記底 | 13% | 10% |
+| `upDim`／`downDim` | 買賣淡底、停利標記底（透明） | 13% | 10% |
+| `upBg`／`downBg` | 不透明的漲跌淡底（＝`upDim` 疊在面板上）：整列底色、固定欄 | `#281117`／`#0c2220` | `#fbe9eb`／`#e7f3f0` |
+| `upMuted`／`downMuted` | 次要的漲跌字與圖形（圖例、氣泡圖標籤）；往 `mutedForeground` 混 20% | `#db4656`／`#2baa8c` | `#be3048`／`#1b846b` |
 | `upFlash`／`downFlash` | 只用在價格閃動 | 紅 20%、綠 18% | 紅 16%、綠 14% |
 | 買實心底 / `upSolid`、賣實心底 / `downSolid` | 買進、賣出的實心按鈕；底色自動加深到白字 ≥ 4.5:1 | `#df323f`／`#118667` | `#d6213a`／`#0a8764` |
 | `upForeground`／`downForeground` | 實心買賣鈕上的字 | 白 | 白 |
+| `upSolidHover`／`downSolidHover` | 實心買賣鈕滑過（同 `accentHover` 的算法，白字仍 ≥ 4.5） | `#ca2e3a`／`#107a5e` | `#da374e`／`#097a5a` |
 | 漲引線 / `wickUp`、跌引線 / `wickDown` | 日內區間軌的引線 | 往 `mutedForeground` 混 50% | 往 `panel` 混 20% |
-| 警示 / `warning`（舊名 `amber`） | 警示文字與圖示、停損、重新連線中的點 | amber-400 `#fbbf24` | amber-700 `#b45309` |
+| 警示 / `warning` | 警示文字與圖示、停損、重新連線中的點、作用中的工具鈕 | amber-400 `#fbbf24` | amber-700 `#b45309` |
+| 警示實心底上的字 / `warningSolidForeground` | 底色是 `warning` 時的字（照 `accentForeground` 的算法挑） | `#171717` | `#fafafa` |
 | 警示底 / `warningBg`、警示底上的字 / `warningForeground` | 模擬環境、停損標記、警示標籤與橫幅 | `#451a03`／`#fde68a` | `#fef3c7`／`#92400e` |
 | 錯誤 / `danger` | 錯誤文字與圖示、斷線的點、刪單外框 | red-400 `#f87171` | red-700 `#b91c1c` |
 | 錯誤底 / `dangerBg`（舊名 `dangerDim`）、`dangerForeground` | 錯誤標籤與橫幅 | `#450a0a`／`#fecaca` | `#fee2e2`／`#991b1b` |
 | 錯誤實心底 / `dangerSolid` | 白字的危險按鈕、正式環境徽章（shadcn `destructive`） | red-600 `#dc2626` | red-600 `#dc2626` |
+| `dangerSolidForeground`／`dangerSolidHover` | 危險實心鈕的字（白字 ≥ 4.5 時用白）與滑過 | 白／`#c72324` | 白／`#c62222` |
 | 資訊 / `info` | 資訊通知的圖示、資訊文字 | blue-400 `#60a5fa` | blue-700 `#1d4ed8` |
 | 資訊底 / `infoBg`、`infoForeground` | 資訊標籤與橫幅 | `#172554`／`#bfdbfe` | `#dbeafe`／`#1e40af` |
 | 圖表系列 / `chart1`–`chart6` | 資料系列與分類色（藍、金、青、紫、橘、灰）；不放紅綠 | `#3d8bff` `#e0a43c` `#19b6c9` `#b06fff` `#ff8a3d` `#8b94a7` | `#2962ff` `#9a6a0c` `#0b7d8c` `#8b3dff` `#c45508` `#6b7385` |
+| 程式碼 / `codeKeyword`、`codeNumber`、`codeString` | Agent 程式碼區塊的關鍵字、數字、字串；由 `chart1`、`chart2` 與中性米色加深到在 `inset` 上 ≥ 4.5（不放紅綠） | `#3d8bff` `#e0a43c` `#c4b598`（6.15／9.26／10.10） | `#2860fa` `#94660c` `#51607a`（4.56／4.54／5.72） |
 | 遮罩 / `overlay` | 對話框後方 | 黑 45% | 黑 45% |
+| 透明淡色用 / `…Rgb` | `tint()` 用的 `'r, g, b'`，不直接當顏色用 | — | — |
 
-已移除：`primary`／`primaryForeground`（和 `accent` 重複）、`success`／`successDim`（成功不是顏色；暫時保留為等於 `foreground`／`muted` 的淘汰別名，只給私有模組 `modules/agent` 編譯，新程式不用）、`controlFill`、`segmentSelected`、`shadow.segment`、`thumb`、`magenta`；
+已移除：`primary`／`primaryForeground`（和 `accent` 重複）、`success`／`successDim`（成功不是顏色）、舊名 `amber`（改叫 `warning`）、`controlFill`、`segmentSelected`、`shadow.segment`、`thumb`、`magenta`；
 `theme-store.ts` 的 `CHROME`、`RG` 與 `custom-theme.ts` 的 `CUSTOM_DANGER`（改讀單一來源表）。也沒有美股市場徽章：代碼是字母就看得出美股；真的要標示時用 `muted` 底＋`foreground` 字的中性標籤。
 
 **圖表（canvas）**：`getChartColors()` 的漲跌＝`up`／`down`；成交量紅 45%／綠 40%（淺色 40%／35%）；十字線與座標文字＝`mutedForeground`；格線＝`border` 70%（淺色 90%）；價格標籤底＝`panelRaised`。
@@ -367,7 +382,7 @@ UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0�
 | UX-KEY-1 | 自動（部分）：`use-hotkeys.test.tsx`（B／S、Ctrl／⌘＋K、`isTyping` 的四種焦點）、`use-chart-drawings.test.ts`（Esc 連按兩下、畫圖快捷鍵）、`candle-chart-order.test.tsx`（Ctrl／⌘＋L）、`use-esc-close.test.ts`、`flash-order-settings.test.tsx`、`product-search-progressive.test.tsx`（Esc）；人工：新增的快捷鍵、單一按鍵送單或刪單、下單相關分頁的 `activateOnFocus`、〈Esc 對照驗收〉（PR 說明附結果）、新寫的元件有沒有用 `useEscClose` |
 | UX-PERF-1 | 自動（部分）：`design-rules.test.ts` 檢查 `src/App.tsx` 至少有 2 處 `PanelErrorBoundary`（主視窗與彈出視窗的面板各一處）、`motion.*` 的 `layout` 動畫有 `layoutDependency`；`server-monitor.test.tsx`（視窗隱藏時暫停）；人工：其他（含計時器與監聽的清除、清單筆數上限） |
 | UX-DATA-4 | 自動（部分）：`flash-order-privacy.test.tsx`、`settings-dialog-accounts.test.tsx`、`notice-center-privacy.test.tsx`；人工：新畫面 |
-| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距，`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡往外擴的 `::before`／`::after`（負的位置，含數字與 `calc(-…)`；置中的 44px 寬高；寫在 `globalStyle` 的也算。〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
+| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距；所有 `*.css.ts`（含既有的與私有 `modules/`）不得有 `color-mix()`（`.ts`／`.tsx` 也查）或寫死的顏色（色碼、`rgb()`／`rgba()`／`hsl()`、`'white'`、`'black'`；`tint()` 的 `rgba(var(…))` 不算；申請引導的色票例外），`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡往外擴的 `::before`／`::after`（負的位置，含數字與 `calc(-…)`；置中的 44px 寬高；寫在 `globalStyle` 的也算。〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
 
 表裡寫「人工」的部分，靠看 diff，畫面照下一節。
 

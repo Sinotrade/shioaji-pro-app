@@ -9,17 +9,16 @@
 import { keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { BAND_LINE_PX, CHIP_LINE_PX } from '../lib/portfolio-lanes-layout';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 const mono = { fontFamily: vars.font.mono, fontVariantNumeric: 'tabular-nums' } as const;
 const ellipsis = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const;
 const reduce = { '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none', animation: 'none' } } } as const;
-const tint = (color: string, pct: number) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
-const soft = (color: string, pct: number) => `color-mix(in oklab, ${color} ${pct}%, ${vars.color.mutedForeground})`;
 const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 export const tone = styleVariants({
-    up: { color: soft(vars.color.up, 80) },
-    down: { color: soft(vars.color.down, 80) },
+    up: { color: vars.color.upMuted },
+    down: { color: vars.color.downMuted },
     flat: { color: vars.color.mutedForeground },
 });
 
@@ -43,7 +42,7 @@ export const windows = style({
     display: 'inline-flex',
     padding: '1px',
     borderRadius: vars.radius.md,
-    background: tint(vars.color.foreground, 5),
+    background: tint('foreground', 0.05),
     flexShrink: 0,
 });
 const windowBase = style({
@@ -60,7 +59,7 @@ const windowBase = style({
     selectors: { '&:focus-visible': { outline: `1px solid ${vars.color.accent}` } },
 });
 export const windowBtn = styleVariants({
-    on: [windowBase, { background: vars.color.panelRaised, color: vars.color.foreground, boxShadow: `0 0 0 1px ${tint(vars.color.foreground, 8)}` }],
+    on: [windowBase, { background: vars.color.panelRaised, color: vars.color.foreground, boxShadow: `0 0 0 1px ${tint('foreground', 0.08)}` }],
     off: [windowBase, { selectors: { '&:hover': { color: vars.color.foreground } } }],
 });
 
@@ -82,9 +81,9 @@ export const canvas = style({ position: 'absolute', inset: 0, width: '100%', hei
 export const rows = style({ position: 'relative', margin: `2px ${vars.space.md}` });
 
 const flash = keyframes({
-    '0%': { boxShadow: `inset 0 0 0 1px ${tint(vars.color.amber, 0)}`, background: tint(vars.color.amber, 0) },
-    '18%': { boxShadow: `inset 0 0 0 1px ${tint(vars.color.amber, 55)}`, background: tint(vars.color.amber, 7) },
-    '100%': { boxShadow: `inset 0 0 0 1px ${tint(vars.color.amber, 0)}`, background: tint(vars.color.amber, 0) },
+    '0%': { boxShadow: `inset 0 0 0 1px ${tint('warning', 0)}`, background: tint('warning', 0) },
+    '18%': { boxShadow: `inset 0 0 0 1px ${tint('warning', 0.55)}`, background: tint('warning', 0.07) },
+    '100%': { boxShadow: `inset 0 0 0 1px ${tint('warning', 0)}`, background: tint('warning', 0) },
 });
 
 const rowBase = style({
@@ -104,12 +103,12 @@ const rowBase = style({
     // the river engine writes translateY every frame: no CSS transform transition
     transition: 'opacity 300ms ease, background 300ms ease',
     willChange: 'transform',
-    selectors: { '&:hover': { opacity: 1, background: tint(vars.color.foreground, 2.5) } },
+    selectors: { '&:hover': { opacity: 1, background: tint('foreground', 0.025) } },
     '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 });
 export const row = styleVariants({
     plain: [rowBase],
-    on: [rowBase, { background: tint(vars.color.foreground, 4), boxShadow: `inset 0 0 0 1px ${tint(vars.color.accent, 38)}` }],
+    on: [rowBase, { background: tint('foreground', 0.04), boxShadow: `inset 0 0 0 1px ${tint('accent', 0.38)}` }],
     off: [rowBase, { opacity: 0.6 }],
 });
 export const flip = style({
@@ -140,7 +139,7 @@ export const nameBtn = style({
 export const nameText = style({ fontSize: '0.8rem', fontWeight: 560, ...ellipsis });
 export const nameNone = style({ color: vars.color.mutedForeground, fontWeight: 500 });
 export const count = style({ ...mono, fontSize: '0.6rem', color: vars.color.mutedForeground, flexShrink: 0 });
-export const flipMark = style({ display: 'inline-flex', alignSelf: 'center', color: vars.color.amber, flexShrink: 0 });
+export const flipMark = style({ display: 'inline-flex', alignSelf: 'center', color: vars.color.warning, flexShrink: 0 });
 
 // line 2 under the name: the group's own change today
 export const sub = style({
@@ -190,14 +189,14 @@ export const chip = style({
     fontSize: '0.62rem',
     lineHeight: '15px',
     borderRadius: vars.radius.sm,
-    background: tint(vars.color.foreground, 4.5),
+    background: tint('foreground', 0.045),
     color: vars.color.foreground,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
     flexShrink: 0,
     overflow: 'hidden',
     selectors: {
-        '&:hover': { background: tint(vars.color.foreground, 9) },
+        '&:hover': { background: tint('foreground', 0.09) },
         '&:focus-visible': { outline: `1px solid ${vars.color.accent}` },
     },
 });
@@ -209,7 +208,7 @@ export const chipWeight = style({
     left: 0,
     bottom: 0,
     height: '1.5px',
-    background: tint(vars.color.foreground, 32),
+    background: tint('foreground', 0.32),
     transition: `width 800ms ${ease}`,
     ...reduce,
 });

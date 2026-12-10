@@ -70,9 +70,10 @@ describe('custom theme', () => {
             expect(k.danger).toBe(FIXED.dark.danger);
             expect(k.warning).toBe(FIXED.dark.warning);
             expect(k.info).toBe(FIXED.dark.info);
-            // success 只剩淘汰中的別名，值是一般文字色，不是綠
-            expect(k.success).toBe(k.foreground);
-            expect(k.success).not.toBe(t.green);
+            // 成功不是顏色：沒有 success、successDim；警示也沒有舊名稱 amber
+            expect(k).not.toHaveProperty('success');
+            expect(k).not.toHaveProperty('successDim');
+            expect(k).not.toHaveProperty('amber');
             expect(k.danger).not.toBe(k.up);
         }
         expect(customTokens(CUSTOM_BASES.light, 'tw').dangerSolid).toBe('#dc2626');
@@ -100,8 +101,18 @@ describe('custom theme', () => {
                 expect(contrast(k.accentForeground!, k.accentHover!), `${t.accent} hover`).toBeGreaterThanOrEqual(4.5);
                 expect(contrast('#ffffff', k.upSolid!)).toBeGreaterThanOrEqual(4.5);
                 expect(contrast('#ffffff', k.downSolid!)).toBeGreaterThanOrEqual(4.5);
+                // 滑過不用 filter: brightness()：買賣、危險實心鈕的滑過底也要 ≥ 4.5
+                expect(contrast(k.upForeground!, k.upSolidHover!)).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(k.downForeground!, k.downSolidHover!)).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(k.dangerSolidForeground!, k.dangerSolid!)).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(k.dangerSolidForeground!, k.dangerSolidHover!)).toBeGreaterThanOrEqual(4.5);
+                // Agent 程式碼區塊的語法色在程式碼底（inset）上 ≥ 4.5
+                for (const c of [k.codeKeyword!, k.codeNumber!, k.codeString!]) expect(contrast(c, k.inset!), c).toBeGreaterThanOrEqual(4.5);
             }
         }
+        // 中間亮度的自訂底色（例：灰 #bbbbbb）也要挑對方向，不能一律往白混
+        const grey = customTokens({ ...CUSTOM_BASES.dark, background: '#bbbbbb', panel: '#bbbbbb' }, 'tw');
+        for (const c of [grey.codeKeyword!, grey.codeNumber!, grey.codeString!]) expect(contrast(c, grey.inset!), c).toBeGreaterThanOrEqual(4.5);
     });
 
     it('標準主題的衍生值符合規格', () => {
@@ -114,6 +125,14 @@ describe('custom theme', () => {
         expect(l.wickUp).toBe('#de4d61');
         expect(d.wickUp).toMatch(/^#[0-9a-f]{6}$/);
         expect(themeColors(STANDARD.dark, 'intl').upSolid).toBe('#118667');
+        // 危險實心鈕：紅 600 上白字 4.83，字用白
+        expect([d.dangerSolidForeground, l.dangerSolidForeground]).toEqual(['#ffffff', '#ffffff']);
+        // 不透明淡底＝ upDim 疊在面板上；透明淡色的 'r, g, b'
+        expect(d.upBg).toMatch(/^#[0-9a-f]{6}$/);
+        expect(d.upRgb).toBe('242, 54, 69');
+        expect(l.warningRgb).toBe('180, 83, 9');
+        // 所有值都是算好的色碼、rgba() 或 'r, g, b'，沒有 color-mix()
+        for (const v of [...Object.values(d), ...Object.values(l)]) expect(v).not.toMatch(/color-mix/);
     });
 
     it('編輯器：六色標籤與「會影響」說明；只提示不擋', () => {

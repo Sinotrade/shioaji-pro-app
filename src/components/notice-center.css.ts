@@ -74,7 +74,7 @@ export const row = style({
     columnGap: vars.space.sm,
     alignItems: 'baseline',
     padding: `4px ${vars.space.sm}`,
-    borderBottom: `1px solid rgba(127, 127, 127, 0.08)`,
+    borderBottom: `1px solid ${vars.color.border}`,
 });
 
 const iconBase = style({

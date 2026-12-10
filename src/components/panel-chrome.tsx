@@ -5,6 +5,7 @@ import { Check, ChevronDown, ExternalLink, Link2, Pin, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { LinkGroupId } from '../lib/flash-link';
 import type { LinkMode } from '../lib/workspace';
+import { vars } from '../theme.css';
 import * as panel from './panel.css';
 import * as styles from './panel-chrome.css';
 
@@ -237,4 +238,5 @@ export function PanelChrome({
     );
 }
 
-export const GROUP_COLOR: Record<LinkGroupId, string> = { A: '#8b5cf6', B: '#ec4899', C: '#06b6d4' };
+// 連動群組色（圖表系列色，和 panel-chrome.css.ts 的 GROUP_COLORS 同一組）
+export const GROUP_COLOR: Record<LinkGroupId, string> = { A: vars.color.chart4, B: vars.color.chart5, C: vars.color.chart3 };

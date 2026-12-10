@@ -78,6 +78,26 @@ export function hoverOf(accent: string, panel: string, fg: string): string {
     return mix(accent, luminance(fg) > 0.5 ? '#000000' : WHITE, 0.1);
 }
 
+/** 實心底上的字：白字對比 ≥ 4.5 時用白，不然照 onAccent 挑 */
+export function onSolid(solid: string): string {
+    return contrast(WHITE, solid) >= 4.5 ? WHITE : onAccent(solid);
+}
+
+/** 讓 c 在 bg 上當文字也 ≥ min：往黑或白（對 bg 對比較高的那一個）混，每次 1%；本來就夠時原樣回傳 */
+export function readableOn(c: string, bg: string, min = 4.5): string {
+    const to = contrast(WHITE, bg) >= contrast('#000000', bg) ? WHITE : '#000000';
+    for (let i = 0; i <= 100; i++) {
+        const s = mix(c, to, i / 100);
+        if (contrast(s, bg) >= min) return s;
+    }
+    return to;
+}
+
+/** CSS 的 rgba(var(--x), a) 用：'r, g, b'（舊版 WKWebView 沒有 color-mix()，透明淡色一律這樣寫） */
+export function channels(hex: string): string {
+    return rgb(hex).join(', ');
+}
+
 /** 白字實心底：c 往黑混，每次 1%，直到白字對比 ≥ 4.5:1；本來就夠時原樣回傳 */
 export function solidFor(c: string): string {
     for (let i = 0; i <= 100; i++) {
@@ -173,8 +193,11 @@ export const FIXED = {
         chart4: '#b06fff',
         chart5: '#ff8a3d',
         chart6: '#8b94a7',
+        // Agent 程式碼區塊的字串色（中性暖米色；不放紅綠）
+        codeString: '#c4b598',
         overlay: 'rgba(0, 0, 0, 0.45)',
         shadowXs: 'none',
+        shadowSm: '0 1px 3px rgba(0, 0, 0, 0.35)',
         shadowPopover: '0 12px 32px rgba(0, 0, 0, 0.35)',
         shadowDialog: '0 18px 48px rgba(0, 0, 0, 0.45)',
     },
@@ -195,9 +218,11 @@ export const FIXED = {
         chart4: '#8b3dff',
         chart5: '#c45508',
         chart6: '#6b7385',
+        codeString: '#51607a',
         overlay: 'rgba(0, 0, 0, 0.45)',
         // 以 slate12（#1c2024）為陰影色，比純黑柔和
         shadowXs: '0 1px 2px rgba(28, 32, 36, 0.05)',
+        shadowSm: '0 1px 3px rgba(28, 32, 36, 0.15)',
         shadowPopover: '0 8px 24px rgba(28, 32, 36, 0.12)',
         shadowDialog: '0 16px 48px rgba(28, 32, 36, 0.18)',
     },
@@ -218,6 +243,7 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
     const accentForeground = onAccent(p.accent);
     const upSolid = solidFor(up);
     const downSolid = solidFor(down);
+    const dangerSolidForeground = onSolid(f.dangerSolid);
     return {
         background: p.background,
         panel: p.panel,
@@ -240,21 +266,29 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
         up,
         upDim: alpha(up, dim),
         upFlash: alpha(up, upFlashA),
+        // 不透明的淡底（疊在面板上的 upDim）：要蓋住底下內容的格子（固定欄、整列底色）用這個
+        upBg: mix(p.panel, up, dim),
+        // 次要的漲跌字（圖例、氣泡圖標籤）：往次要文字色混兩成，比 up 安靜
+        upMuted: mix(up, p.mutedForeground, 0.2),
         upSolid,
+        upSolidHover: hoverOf(upSolid, p.panel, WHITE),
         upForeground: WHITE,
         down,
         downDim: alpha(down, dim),
         downFlash: alpha(down, downFlashA),
+        downBg: mix(p.panel, down, dim),
+        downMuted: mix(down, p.mutedForeground, 0.2),
         downSolid,
+        downSolidHover: hoverOf(downSolid, p.panel, WHITE),
         downForeground: WHITE,
         // 日內區間軌的引線：深底往次要文字色混一半、淺底往面板混兩成（霧面淡色，對面板仍過 3:1）
         wickUp: dark ? mix(up, p.mutedForeground, 0.5) : mix(up, p.panel, 0.2),
         wickDown: dark ? mix(down, p.mutedForeground, 0.5) : mix(down, p.panel, 0.2),
         // 狀態色固定，不跟漲跌配色翻轉，也不跟自訂的紅綠或強調色
         warning: f.warning,
-        // 舊名稱，等於 warning
-        amber: f.warning,
         warningBg: f.warningBg,
+        // 實心 warning 底（作用中的工具鈕、標記）上的字：照 onAccent 在 #fafafa 與 #171717 中挑
+        warningSolidForeground: onAccent(f.warning),
         warningForeground: f.warningForeground,
         danger: f.danger,
         dangerBg: f.dangerBg,
@@ -262,6 +296,9 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
         dangerDim: f.dangerBg,
         dangerForeground: f.dangerForeground,
         dangerSolid: f.dangerSolid,
+        // 實心危險鈕的字與滑過：字依底色自動選（白字夠 4.5 用白），滑過同主要按鈕的算法，不用 filter: brightness()
+        dangerSolidForeground,
+        dangerSolidHover: hoverOf(f.dangerSolid, p.panel, dangerSolidForeground),
         info: f.info,
         infoBg: f.infoBg,
         infoForeground: f.infoForeground,
@@ -272,13 +309,41 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
         chart4: f.chart4,
         chart5: f.chart5,
         chart6: f.chart6,
+        // Agent 程式碼區塊的語法色：在程式碼底（inset）上當文字一律 ≥ 4.5（不放紅綠）
+        codeKeyword: readableOn(f.chart1, p.inset),
+        codeNumber: readableOn(f.chart2, p.inset),
+        codeString: readableOn(f.codeString, p.inset),
         overlay: f.overlay,
-        // 已淘汰的舊名稱：成功不是顏色（照 shadcn／Sonner），值是一般文字與滑過底，只為了還沒改的私有模組
-        // （shioaji-pro-desktop 的 modules/agent）還能編譯；新程式不用，私有模組改完後移除
-        success: p.foreground,
-        successDim: p.muted,
+        // 透明淡色用的 'r, g, b'：寫成 rgba(var(--x), a)（src/ui/tint.ts 的 tint()），舊版 WKWebView 沒有 color-mix()
+        foregroundRgb: channels(p.foreground),
+        mutedForegroundRgb: channels(p.mutedForeground),
+        panelRgb: channels(p.panel),
+        panelRaisedRgb: channels(p.panelRaised),
+        borderRgb: channels(p.border),
+        accentRgb: channels(p.accent),
+        upRgb: channels(up),
+        downRgb: channels(down),
+        warningRgb: channels(f.warning),
+        dangerRgb: channels(f.danger),
+        infoRgb: channels(f.info),
     };
 }
+
+/** 有 'r, g, b' 版本、可以用 tint() 做透明淡色的 token */
+export const TINTABLE = [
+    'foreground',
+    'mutedForeground',
+    'panel',
+    'panelRaised',
+    'border',
+    'accent',
+    'up',
+    'down',
+    'warning',
+    'danger',
+    'info',
+] as const;
+export type Tintable = (typeof TINTABLE)[number];
 
 export type ColorTokens = ReturnType<typeof themeColors>;
 

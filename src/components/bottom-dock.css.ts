@@ -95,7 +95,7 @@ export const th = style({
 export const td = style({
     textAlign: 'right',
     padding: `4px ${vars.space.sm}`,
-    borderBottom: `1px solid rgba(34, 43, 55, 0.5)`,
+    borderBottom: `1px solid ${vars.color.border}`,
     selectors: {
         '&:first-child': { textAlign: 'left' },
     },
@@ -207,7 +207,7 @@ export const fillTrack = style({
 export const fillBar = style({
     display: 'block',
     height: '100%',
-    background: vars.color.amber,
+    background: vars.color.warning,
 });
 
 export const emptyState = style({
@@ -705,7 +705,7 @@ export const batchExec = styleVariants({
     confirm: [
         batchBtnBase,
         {
-            color: '#fff',
+            color: vars.color.dangerSolidForeground,
             background: vars.color.dangerSolid,
             border: `1px solid ${vars.color.dangerSolid}`,
         },
@@ -729,7 +729,7 @@ export const busyRow = style({
     fontFamily: vars.font.mono,
     fontSize: '0.66rem',
     fontVariantNumeric: 'tabular-nums',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 // ---- 分帳戶區段 header ----
@@ -782,7 +782,7 @@ export const cardRow = style({
     flexDirection: 'column',
     gap: '2px',
     padding: `4px ${vars.space.sm}`,
-    borderBottom: `1px solid rgba(34, 43, 55, 0.5)`,
+    borderBottom: `1px solid ${vars.color.border}`,
     cursor: 'pointer',
     ':hover': { background: vars.color.muted },
 });

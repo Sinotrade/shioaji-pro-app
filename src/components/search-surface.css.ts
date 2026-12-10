@@ -1,6 +1,7 @@
 import { createContainer, createVar, keyframes, style, type StyleRule } from '@vanilla-extract/css';
 import { PRODUCT_SEARCH_ACTIVE } from '../lib/product-badge-presentation';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 // One bounded surface per search popup; children retain their own opaque text.
 export const searchSurface = {
@@ -11,10 +12,10 @@ export const searchSurface = {
     WebkitBackdropFilter: 'none',
     backdropFilter: 'none',
     '@supports': {
-        '((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) and (background: color-mix(in srgb, currentColor, transparent))': {
+        '(backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))': {
             '@media': {
                 '(prefers-reduced-transparency: no-preference) and (forced-colors: none)': {
-                    background: `color-mix(in srgb, ${vars.color.panelRaised} 90%, transparent)`,
+                    background: tint('panelRaised', 0.9),
                     WebkitBackdropFilter: 'blur(12px)',
                     backdropFilter: 'blur(12px)',
                 },

@@ -1447,19 +1447,19 @@ export function SectorHeatmap({
                                                     style={
                                                         {
                                                             width: `${(ratio * 100).toFixed(1)}%`,
-                                                            '--bar-color':
+                                                            '--bar-rgb':
                                                                 entry.pct_chg >
                                                                 0
                                                                     ? vars.color
-                                                                          .up
+                                                                          .upRgb
                                                                     : entry.pct_chg <
                                                                         0
                                                                       ? vars
                                                                             .color
-                                                                            .down
+                                                                            .downRgb
                                                                       : vars
                                                                             .color
-                                                                            .flat,
+                                                                            .mutedForegroundRgb,
                                                         } as CSSProperties
                                                     }
                                                 />

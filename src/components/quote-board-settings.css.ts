@@ -22,7 +22,7 @@ export const pop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     fontFamily: vars.font.body,
     fontSize: '0.72rem',
     color: vars.color.foreground,
@@ -138,7 +138,7 @@ export const row = style({
     padding: '2px 4px 2px 8px',
     minHeight: '1.6rem',
     selectors: {
-        '&:hover': { background: `color-mix(in srgb, ${vars.color.muted} 55%, transparent)` },
+        '&:hover': { background: vars.color.muted },
     },
 });
 

@@ -158,7 +158,7 @@ function FundsSection({
         : risk < 100
           ? vars.color.danger
           : risk < 200
-            ? vars.color.amber
+            ? vars.color.warning
             : vars.color.foreground; // 安全 = 前景色（成功不是顏色；不隨漲跌配色翻轉）
 
     const totalAssets =

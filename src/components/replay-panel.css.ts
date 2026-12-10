@@ -88,7 +88,7 @@ globalStyle(`${practiceActions} input`, { width: 42, color: vars.color.foregroun
 const practiceButton = style({ padding: '4px 7px', borderRadius: vars.radius.sm, cursor: 'pointer', fontWeight: 700, fontSize: '0.64rem', selectors: { '&:disabled': { opacity: 0.4, cursor: 'not-allowed' } } });
 export const practiceBuy = style([practiceButton, { color: vars.color.upForeground, background: vars.color.upSolid, border: `1px solid ${vars.color.upSolid}` }]);
 export const practiceSell = style([practiceButton, { color: vars.color.downForeground, background: vars.color.downSolid, border: `1px solid ${vars.color.downSolid}` }]);
-export const practiceFlat = style([practiceButton, { color: vars.color.amber, background: vars.color.inset, border: `1px solid ${vars.color.amber}` }]);
+export const practiceFlat = style([practiceButton, { color: vars.color.warning, background: vars.color.inset, border: `1px solid ${vars.color.warning}` }]);
 export const practiceNote = style({ marginTop: 4, color: vars.color.mutedForeground, fontSize: '0.56rem' });
 export const chartArea = style({ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' });
 export const emptyOverlay = style({ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' });
