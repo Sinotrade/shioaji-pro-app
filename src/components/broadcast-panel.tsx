@@ -13,7 +13,7 @@
 // 標籤、圖示用 controls.css.ts；圖示只用 lucide（UI-KIT-1）。
 
 import { CircleCheck, TriangleAlert, Volume2, X } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { setSoundEnabled, useSoundEnabled } from '../lib/sounds';
 import { useContract } from '../lib/contracts-cache';
 import { useQuote } from '../hooks/use-stream';
@@ -63,12 +63,65 @@ export interface BroadcastPanelProps {
     onCodesChange: (codes: string[]) => void;
 }
 
+/**
+ * 「行情狀態」底下的子選項：沒有狀態詞的一般報價（預設關）與它的冷卻。
+ * 冷卻只對一般報價生效，所以只在一般報價打開時出現。
+ */
+function QuotePlainRows({
+    quoteOn,
+    plainOn,
+    cooldownSec,
+}: {
+    quoteOn: boolean;
+    plainOn: boolean;
+    cooldownSec: number;
+}) {
+    return (
+        <div className={styles.subRows}>
+            <label className={styles.row}>
+                <span className={styles.rowText}>
+                    <span className={styles.rowLabel}>一般報價</span>
+                    <span className={styles.hint}>
+                        沒有狀態詞時也念現價（例如「台積電 1900」），每檔每隔冷卻秒數最多一次
+                    </span>
+                </span>
+                <Switch
+                    label='一般報價'
+                    checked={plainOn}
+                    disabled={!quoteOn}
+                    onChange={(on) => setBroadcastSettings({ quotePlainEnabled: on })}
+                />
+            </label>
+            {quoteOn && plainOn && (
+                <div className={styles.row}>
+                    <label className={c.fieldLabel} htmlFor='broadcast-cooldown'>
+                        冷卻
+                    </label>
+                    <input
+                        id='broadcast-cooldown'
+                        className={styles.slider}
+                        type='range'
+                        min={COOLDOWN_MIN}
+                        max={COOLDOWN_MAX}
+                        step={1}
+                        value={cooldownSec}
+                        onChange={(e) =>
+                            setBroadcastSettings({ cooldownSec: Number(e.target.value) })
+                        }
+                    />
+                    <span className={styles.value}>{cooldownSec} 秒</span>
+                </div>
+            )}
+        </div>
+    );
+}
+
 /** 三類事件：名稱 / 說明 / 設定欄位 */
 const EVENT_ROWS = [
     {
         key: 'quoteEnabled' as const,
         label: '行情狀態',
-        hint: '創新高／破新低／漲跌停（需在下方指定商品）',
+        hint: '只念創新高／破新低／漲跌停等狀態（需在下方指定商品）',
     },
     {
         key: 'dealEnabled' as const,
@@ -286,17 +339,26 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 )}
 
                             {EVENT_ROWS.map((row) => (
-                                <label key={row.key} className={styles.row}>
-                                    <span className={styles.rowText}>
-                                        <span className={styles.rowLabel}>{row.label}</span>
-                                        <span className={styles.hint}>{row.hint}</span>
-                                    </span>
-                                    <Switch
-                                        label={row.label}
-                                        checked={settings[row.key]}
-                                        onChange={(on) => setBroadcastSettings({ [row.key]: on })}
-                                    />
-                                </label>
+                                <Fragment key={row.key}>
+                                    <label className={styles.row}>
+                                        <span className={styles.rowText}>
+                                            <span className={styles.rowLabel}>{row.label}</span>
+                                            <span className={styles.hint}>{row.hint}</span>
+                                        </span>
+                                        <Switch
+                                            label={row.label}
+                                            checked={settings[row.key]}
+                                            onChange={(on) => setBroadcastSettings({ [row.key]: on })}
+                                        />
+                                    </label>
+                                    {row.key === 'quoteEnabled' && (
+                                        <QuotePlainRows
+                                            quoteOn={settings.quoteEnabled}
+                                            plainOn={settings.quotePlainEnabled}
+                                            cooldownSec={settings.cooldownSec}
+                                        />
+                                    )}
+                                </Fragment>
                             ))}
 
                             <div className={styles.row}>
@@ -318,26 +380,6 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 <span className={styles.value}>{settings.rate}</span>
                             </div>
 
-                            <div className={styles.row}>
-                                <label className={c.fieldLabel} htmlFor='broadcast-cooldown'>
-                                    冷卻
-                                </label>
-                                <input
-                                    id='broadcast-cooldown'
-                                    className={styles.slider}
-                                    type='range'
-                                    min={COOLDOWN_MIN}
-                                    max={COOLDOWN_MAX}
-                                    step={1}
-                                    value={settings.cooldownSec}
-                                    onChange={(e) =>
-                                        setBroadcastSettings({
-                                            cooldownSec: Number(e.target.value),
-                                        })
-                                    }
-                                />
-                                <span className={styles.value}>{settings.cooldownSec} 秒</span>
-                            </div>
 
                             <label className={styles.row}>
                                 <span className={styles.rowText}>
@@ -468,27 +510,30 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                             ))}
                         </section>
                     </>
-                ) : diagOn ? (
-                    <Suspense fallback={<p className={styles.hint}>載入診斷工具…</p>}>
-                        <BroadcastDiagnosticsPane />
-                    </Suspense>
                 ) : (
-                    <section className={styles.section} aria-label='診斷'>
-                        <h3 className={styles.sectionTitle}>診斷記錄</h3>
-                        <p className={styles.hint}>
-                            查「為什麼沒聲音」時才需要：打開後記錄播報的時間軸與每個商品的狀態，可匯出成文字檔。
-                            平常關著不載入、不記錄。匯出的內容帳號一律遮蔽。
-                        </p>
-                        <div className={styles.actions}>
-                            <button
-                                type='button'
-                                className={c.button({ tone: 'neutral', size: 'sm' })}
-                                onClick={() => setBroadcastDiagnosticsEnabled(true)}
-                            >
-                                開啟診斷記錄
-                            </button>
-                        </div>
-                    </section>
+                    <>
+                        <section className={styles.section} aria-label='診斷記錄'>
+                            <label className={styles.row}>
+                                <span className={styles.rowText}>
+                                    <span className={styles.rowLabel}>診斷記錄</span>
+                                    <span className={styles.hint}>
+                                        查「為什麼沒聲音」時才需要：記錄播報的時間軸與每個商品的狀態，可匯出成文字檔。
+                                        平常關著不載入、不記錄。匯出的內容帳號一律遮蔽。
+                                    </span>
+                                </span>
+                                <Switch
+                                    label='診斷記錄'
+                                    checked={diagOn}
+                                    onChange={(on) => setBroadcastDiagnosticsEnabled(on)}
+                                />
+                            </label>
+                        </section>
+                        {diagOn && (
+                            <Suspense fallback={<p className={styles.hint}>載入診斷工具…</p>}>
+                                <BroadcastDiagnosticsPane />
+                            </Suspense>
+                        )}
+                    </>
                 )}
             </Tabs>
         </div>

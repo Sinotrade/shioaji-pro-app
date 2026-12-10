@@ -343,8 +343,6 @@ function onTick(contract: ContractInfo, panelCode: string) {
         deal: settings.dealEnabled,
         notice: settings.noticeEnabled,
     });
-    if (!settings.enabled || !settings.quoteEnabled) return;
-
     const quote = getQuote(contract.code);
     const tick = quote?.tick;
     const index = quote?.index;
@@ -356,10 +354,14 @@ function onTick(contract: ContractInfo, panelCode: string) {
     const high = Number(tick?.high ?? index?.high ?? price);
     const low = Number(tick?.low ?? index?.low ?? price);
 
+    // 「報價有沒有進來」與播報開關無關：總開關關著時報價照樣在進來，
+    // 不能因此被判成「已訂閱但沒有即時報價」。
     const code = panelCode;
     tickSeen.add(code);
     debugTick(code, price, high, low);
     debugQuoteArrived(code);
+
+    if (!settings.enabled || !settings.quoteEnabled) return;
 
     const state = states.get(code) ?? createSymbolState();
     const decision = evaluateBroadcast(
@@ -375,6 +377,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
         {
             cooldownMs: settings.cooldownSec * 1000,
             now: Date.now(),
+            plainQuotes: settings.quotePlainEnabled,
         },
     );
     states.set(code, decision.state);

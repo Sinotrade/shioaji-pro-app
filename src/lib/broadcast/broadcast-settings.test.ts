@@ -24,6 +24,7 @@ it('starts disabled with the documented defaults', async () => {
         cooldownSec: 4,
         voiceUri: '',
         quoteEnabled: false,
+        quotePlainEnabled: false,
         dealEnabled: false,
         noticeEnabled: false,
     });

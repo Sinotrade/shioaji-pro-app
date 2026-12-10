@@ -2,7 +2,7 @@
 //
 // 只在使用者打開「診斷記錄」時才由 broadcast-panel 以 lazy() 載入；這個檔案與它引用的
 // broadcast-debug.ts 都不會進主程式。內容與原本面板的診斷頁相同：
-// 診斷工具（關閉、丟到 console、匯出 trace）、開關與佇列、計數、商品狀態。
+// 診斷工具（丟到 console、匯出 trace；開關在面板的「診斷記錄」）、開關與佇列、計數、商品狀態。
 
 import { TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -13,7 +13,6 @@ import {
     TRACE_LIMIT,
     useBroadcastDebug,
 } from '../lib/broadcast/broadcast-debug';
-import { setBroadcastDiagnosticsEnabled } from '../lib/broadcast/broadcast-diagnostics';
 import { syncBroadcastDebugSwitches } from '../lib/broadcast/broadcast-hub';
 import { resolveBroadcastText } from '../lib/broadcast/broadcast-privacy';
 import { usePrivacyMoney } from '../lib/privacy';
@@ -43,20 +42,13 @@ export default function BroadcastDiagnosticsPane() {
                     <button
                         type='button'
                         className={c.button({ tone: 'outline', size: 'sm' })}
-                        onClick={() => setBroadcastDiagnosticsEnabled(false)}
-                    >
-                        關閉診斷記錄
-                    </button>
-                    <button
-                        type='button'
-                        className={c.button({ tone: 'neutral', size: 'sm' })}
                         onClick={() => dumpBroadcastDebug()}
                     >
                         診斷（丟到 console）
                     </button>
                     <button
                         type='button'
-                        className={c.button({ tone: 'neutral', size: 'sm' })}
+                        className={c.button({ tone: 'outline', size: 'sm' })}
                         disabled={traceCount === 0}
                         onClick={() => {
                             // 匯出結果與錯誤顯示在按鈕下方（原本只寫 console，使用者看不到）

@@ -70,17 +70,18 @@ export interface BroadcastDecision {
     /**
      * 這次「沒有播報」的原因。
      *
-     * 注意：**「沒有狀態詞」不是不播報的原因** ——
-     * 沒有狀態詞時照樣會播（「台積電 1900.0」），只是受冷卻限制。
-     * 所以不播報只有兩種原因。
+     * 沒有狀態詞的一般報價（「台積電 1900.0」）只有在 `plainQuotes` 打開時才念，
+     * 且受冷卻限制；沒打開時原因是 'plain-off'。
      */
-    reason?: 'first-tick' | 'cooldown';
+    reason?: 'first-tick' | 'cooldown' | 'plain-off';
 }
 
 export interface BroadcastRuleOptions {
     /** 冷卻時間（毫秒）；只對「沒有狀態詞」的一般播報生效 */
     cooldownMs: number;
     now: number;
+    /** 沒有狀態詞的一般報價要不要念（預設 true，面板設定預設關） */
+    plainQuotes?: boolean;
 }
 
 export function evaluateBroadcast(
@@ -121,6 +122,17 @@ export function evaluateBroadcast(
     if (tick.low > 0 && tick.low < lastLow) lastLow = tick.low;
 
     const statusText = STATUS_TEXT[status];
+
+    // 一般報價（沒有狀態詞）關著：不念，但現價照樣往前走（下一筆的比較基準）
+    if (statusText === '' && options.plainQuotes === false) {
+        return {
+            state: { lastPrice: tick.price, lastHigh, lastLow, lastSpeakAt },
+            status: '',
+            text: '',
+            speak: false,
+            reason: 'plain-off',
+        };
+    }
 
     // 智慧冷卻：只有「沒有狀態詞」的一般播報受冷卻限制。
     // 有狀態詞 = 重要事件（漲停／創新高…），要立刻念，不等冷卻。

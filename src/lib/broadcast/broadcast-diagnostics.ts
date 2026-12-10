@@ -37,6 +37,7 @@ export function loadBroadcastDiagnostics(): Promise<DebugModule> {
         loading = import('./broadcast-debug').then((m) => {
             sink = m;
             m.setBroadcastTraceEnabled(enabled);
+            if (enabled) replayTargets();
             return m;
         });
     }
@@ -48,14 +49,16 @@ export function isBroadcastDiagnosticsEnabled(): boolean {
 }
 
 export function setBroadcastDiagnosticsEnabled(on: boolean) {
-    enabled = on;
     try {
         globalThis.localStorage?.setItem(STORAGE_KEY, on ? '1' : '0');
     } catch {
         // 存不起來不影響本次 session
     }
-    // 已載入時直接切換；還沒載入時，載入完成會套用當下的開關
+    const wasOn = enabled;
+    enabled = on;
+    // 已載入時直接切換；還沒載入時，載入完成會套用當下的開關並補上商品狀態
     sink?.setBroadcastTraceEnabled(on);
+    if (on && !wasOn && sink) replayTargets();
     if (on) void loadBroadcastDiagnostics();
     enabledListeners.forEach((l) => l());
 }
@@ -80,7 +83,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         const next = readEnabled();
         if (next === enabled) return;
         enabled = next;
-        // broadcast-debug 自己也聽 storage 事件更新 trace 開關；這裡只負責載入
+        // broadcast-debug 自己也聽 storage 事件更新 trace 開關；這裡只負責載入與補狀態
+        if (next && sink) replayTargets();
         if (next) void loadBroadcastDiagnostics();
         enabledListeners.forEach((l) => l());
     });
@@ -129,8 +133,9 @@ export function useBroadcastStatus(): BroadcastStatus {
     );
 }
 
-/** 商品移出播報清單：拿掉它的「沒有即時報價」提示 */
+/** 商品移出播報清單：拿掉它的「沒有即時報價」提示與合約／訂閱快照 */
 export function forgetBroadcastTarget(code: string) {
+    targetSnapshot.delete(code);
     if (status.noQuote.includes(code)) {
         setStatus({ ...status, noQuote: status.noQuote.filter((c) => c !== code) });
     }
@@ -150,8 +155,34 @@ function forward<K extends keyof DebugModule>(name: K): Fn<K> {
 }
 
 export const debugSwitches = forward('debugSwitches');
-export const debugContract = forward('debugContract');
-export const debugSubscribed = forward('debugSubscribed');
+// 合約解析與訂閱只在加入商品時發生一次。診斷是之後才打開的話，那一刻早就過了 →
+// 診斷頁會一直顯示「合約=失敗 · 訂閱=無」，與實際（正在念）矛盾。
+// 所以這兩個狀態一律在這裡留最新的一份（每檔商品一筆，很小），打開診斷時補給診斷層。
+type ContractArgs = Parameters<DebugModule['debugContract']>;
+type SubscribedArgs = Parameters<DebugModule['debugSubscribed']>;
+const targetSnapshot = new Map<string, { contract?: ContractArgs; subscribed?: SubscribedArgs }>();
+const traceContract = forward('debugContract');
+const traceSubscribed = forward('debugSubscribed');
+
+export function debugContract(...args: ContractArgs) {
+    const [code] = args;
+    targetSnapshot.set(code, { ...targetSnapshot.get(code), contract: args });
+    traceContract(...args);
+}
+
+export function debugSubscribed(...args: SubscribedArgs) {
+    const [code] = args;
+    targetSnapshot.set(code, { ...targetSnapshot.get(code), subscribed: args });
+    traceSubscribed(...args);
+}
+
+function replayTargets() {
+    if (!sink) return;
+    for (const snap of targetSnapshot.values()) {
+        if (snap.contract) sink.debugContract(...snap.contract);
+        if (snap.subscribed) sink.debugSubscribed(...snap.subscribed);
+    }
+}
 export const debugTick = forward('debugTick');
 export const debugDecision = forward('debugDecision');
 export const debugSpoke = forward('debugSpoke');

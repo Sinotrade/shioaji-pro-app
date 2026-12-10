@@ -262,6 +262,43 @@ describe('broadcast-hub 的診斷 key', TEST_TIMEOUT, () => {
         expect(targets.TXFK6).toBeUndefined();
         diag.setBroadcastDiagnosticsEnabled(false);
     });
+
+    it('先加商品、之後才打開診斷：商品狀態要顯示合約 OK 與已訂閱（不是「合約=失敗 · 訂閱=無」）', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        const diag = await import('./broadcast-diagnostics');
+        diag.setBroadcastDiagnosticsEnabled(false);
+        settings.setBroadcastSettings({ enabled: true, quoteEnabled: true, cooldownSec: 0 });
+        hub.setBroadcastQuoteCodes(['TXFR1']);
+        await flush();
+        // 播報期間才打開診斷
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const debug = await diag.loadBroadcastDiagnostics();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const t = debug.getBroadcastDebug().targets.TXFR1;
+        expect(t?.contractResolved).toBe(true);
+        expect(t?.subscribedTypes).toEqual(['Tick']);
+        diag.setBroadcastDiagnosticsEnabled(false);
+    });
+
+    it('總開關關著時報價照樣進來：不能被判成「已訂閱但沒有即時報價」', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const hub = await import('./broadcast-hub');
+            const settings = await import('./broadcast-settings');
+            const diag = await import('./broadcast-diagnostics');
+            settings.setBroadcastSettings({ enabled: false, quoteEnabled: true });
+            hub.setBroadcastQuoteCodes(['TXFR1']);
+            await vi.advanceTimersByTimeAsync(0);
+            setTick('TXFK6', 100);
+            fireTick('TXFK6');
+            await vi.advanceTimersByTimeAsync(9_000);
+            expect(diag.getBroadcastStatus().noQuote).toEqual([]);
+            hub.clearBroadcastQuoteCodes();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe('broadcast-hub 的同商品別名', TEST_TIMEOUT, () => {

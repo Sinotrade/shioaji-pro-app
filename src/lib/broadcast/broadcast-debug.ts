@@ -31,7 +31,8 @@ import { resolveBroadcastText } from './broadcast-privacy';
  */
 export type BroadcastSkipReason =
     | 'first-tick' // 第一筆 tick，只用來定基準
-    | 'cooldown'; // 被冷卻擋下（一定是「無狀態詞的一般播報」）
+    | 'cooldown' // 被冷卻擋下（一定是「無狀態詞的一般播報」）
+    | 'plain-off'; // 沒有狀態詞，且「一般報價」沒打開
 
 export interface BroadcastTargetDebug {
     code: string;

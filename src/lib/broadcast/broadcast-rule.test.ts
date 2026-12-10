@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createSymbolState,
     evaluateBroadcast,
@@ -254,4 +254,29 @@ it('advances the high/low watermark even when the cooldown blocks the speech', (
     expect(blocked.speak).toBe(false);
     expect(blocked.state.lastHigh).toBe(106);
     expect(blocked.state.lastPrice).toBe(100); // 沒念就不更新
+});
+
+describe('一般報價（沒有狀態詞）是獨立選項', () => {
+    const limits = {};
+    it('plainQuotes 關閉時不念一般報價，原因 plain-off；狀態詞照念', () => {
+        let state = createSymbolState();
+        const opts = { cooldownMs: 0, now: 0, plainQuotes: false };
+        state = evaluateBroadcast(state, { price: 100, high: 105, low: 95 }, limits, '台指', opts).state;
+        const plain = evaluateBroadcast(state, { price: 101, high: 105, low: 95 }, limits, '台指', { ...opts, now: 10_000 });
+        expect(plain.speak).toBe(false);
+        expect(plain.reason).toBe('plain-off');
+        // 現價照樣往前走、高低點基準不動
+        expect(plain.state.lastPrice).toBe(101);
+        const high = evaluateBroadcast(plain.state, { price: 106, high: 106, low: 95 }, limits, '台指', { ...opts, now: 20_000 });
+        expect(high.speak).toBe(true);
+        expect(high.text).toContain('創新高');
+    });
+    it('plainQuotes 打開時一般報價照冷卻念', () => {
+        let state = createSymbolState();
+        const opts = { cooldownMs: 4_000, now: 0, plainQuotes: true };
+        state = evaluateBroadcast(state, { price: 100, high: 105, low: 95 }, limits, '台指', opts).state;
+        const plain = evaluateBroadcast(state, { price: 101, high: 105, low: 95 }, limits, '台指', { ...opts, now: 10_000 });
+        expect(plain.speak).toBe(true);
+        expect(plain.text).toBe('台指 101');
+    });
 });

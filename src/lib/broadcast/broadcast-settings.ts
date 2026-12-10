@@ -20,12 +20,17 @@ export interface BroadcastSettings {
      * rate=10 仍然是 2.0 倍，行為不變，只是多了更快的檔位。
      */
     rate: number;
-    /** 冷卻秒數，0 ~ 60；只對「沒有狀態詞」的一般播報生效 */
+    /** 冷卻秒數，0 ~ 60；只對「沒有狀態詞」的一般報價生效 */
     cooldownSec: number;
     /** 指定語音 uri；空字串 = 自動挑中文語音 */
     voiceUri: string;
     /** 行情狀態播報（創新高／破新低／漲跌停） */
     quoteEnabled: boolean;
+    /**
+     * 也念沒有狀態詞的一般報價（「台積電 1900」），每檔每隔冷卻秒數最多一次。
+     * 行情狀態要先打開才有作用。預設關：只開「行情狀態」時只念狀態詞。
+     */
+    quotePlainEnabled: boolean;
     /** 成交／委託回報播報 */
     dealEnabled: boolean;
     /** 通知／條件單觸發播報 */
@@ -42,6 +47,7 @@ export const DEFAULT_SETTINGS: BroadcastSettings = {
     voiceUri: '',
     // 三類事件全部預設關：一次全開會被轟炸，由使用者逐一開啟
     quoteEnabled: false,
+    quotePlainEnabled: false,
     dealEnabled: false,
     noticeEnabled: false,
 };
@@ -88,6 +94,7 @@ function sanitize(raw: Partial<BroadcastSettings> | null): BroadcastSettings {
         voiceUri:
             typeof raw.voiceUri === 'string' ? raw.voiceUri : DEFAULT_SETTINGS.voiceUri,
         quoteEnabled: bool(raw.quoteEnabled, DEFAULT_SETTINGS.quoteEnabled),
+        quotePlainEnabled: bool(raw.quotePlainEnabled, DEFAULT_SETTINGS.quotePlainEnabled),
         dealEnabled: bool(raw.dealEnabled, DEFAULT_SETTINGS.dealEnabled),
         noticeEnabled: bool(raw.noticeEnabled, DEFAULT_SETTINGS.noticeEnabled),
     };

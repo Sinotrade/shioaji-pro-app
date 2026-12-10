@@ -83,6 +83,15 @@ export const row = style({
     minHeight: vars.controlHeight.md,
 });
 
+// 「行情狀態」底下的子選項：縮排並以左邊線表示從屬
+export const subRows = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[3],
+    paddingLeft: vars.space[5],
+    borderLeft: `1px solid ${vars.color.border}`,
+});
+
 export const rowText = style({
     display: 'flex',
     flexDirection: 'column',

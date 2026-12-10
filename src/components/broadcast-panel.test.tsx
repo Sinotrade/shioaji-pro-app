@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
     settings: {
         enabled: true,
         quoteEnabled: true,
+        quotePlainEnabled: false,
         dealEnabled: false,
         noticeEnabled: false,
         rate: 4,
@@ -207,6 +208,8 @@ beforeEach(() => {
     m.status = { speechBlocked: false, noQuote: [] };
     m.settings.enabled = true;
     m.settings.dealEnabled = false;
+    m.settings.quoteEnabled = true;
+    m.settings.quotePlainEnabled = false;
 });
 
 describe('廣播面板版面', () => {
@@ -239,21 +242,45 @@ describe('廣播面板版面', () => {
         r.unmount();
     });
 
-    it('語速與冷卻滑桿直接寫入設定', async () => {
+    it('語速滑桿直接寫入設定；冷卻只在「一般報價」打開時出現', async () => {
         const r = await render();
-        const sliders = r.root.findAll((n) => n.type === 'input' && n.props.type === 'range');
-        expect(sliders).toHaveLength(2);
-
+        let sliders = r.root.findAll((n) => n.type === 'input' && n.props.type === 'range');
+        // 預設只念狀態詞：沒有冷卻滑桿
+        expect(sliders).toHaveLength(1);
         await act(async () => {
             at(sliders, 0, '語速滑桿').props.onChange({ target: { value: '12' } });
         });
         expect(m.setSettings).toHaveBeenCalledWith({ rate: 12 });
+        r.unmount();
 
+        m.settings.quotePlainEnabled = true;
+        const r2 = await render();
+        sliders = r2.root.findAll((n) => n.type === 'input' && n.props.type === 'range');
+        expect(sliders).toHaveLength(2);
+        const cooldown = sliders.find((n) => n.props.id === 'broadcast-cooldown');
+        expect(cooldown).toBeDefined();
         await act(async () => {
-            at(sliders, 1, '冷卻滑桿').props.onChange({ target: { value: '7' } });
+            cooldown!.props.onChange({ target: { value: '7' } });
         });
         expect(m.setSettings).toHaveBeenCalledWith({ cooldownSec: 7 });
+        r2.unmount();
+    });
+
+    it('一般報價是獨立選項、預設關；行情狀態關著時不能開', async () => {
+        const r = await render();
+        const plain = switchByLabel(r, '一般報價');
+        expect(plain.props['aria-checked']).toBe(false);
+        expect(plain.props.disabled).toBeFalsy();
+        await act(async () => {
+            plain.props.onClick();
+        });
+        expect(m.setSettings).toHaveBeenCalledWith({ quotePlainEnabled: true });
         r.unmount();
+
+        m.settings.quoteEnabled = false;
+        const r2 = await render();
+        expect(switchByLabel(r2, '一般報價').props.disabled).toBe(true);
+        r2.unmount();
     });
 
     it('測試語音不受總開關影響（關閉時仍會發聲）', async () => {
@@ -282,7 +309,7 @@ describe('廣播面板版面', () => {
         r.unmount();
     });
 
-    it('診斷是選配：預設關，診斷頁只有「開啟診斷記錄」，不載入計數', async () => {
+    it('診斷是選配：預設關，診斷頁只有「診斷記錄」開關，不載入計數', async () => {
         const r = await render();
         expect(textOf(r.toJSON())).toContain('播報控制');
         expect(textOf(r.toJSON())).not.toContain('冷卻擋');
@@ -297,8 +324,10 @@ describe('廣播面板版面', () => {
         const body = textOf(r.toJSON());
         expect(body).not.toContain('冷卻擋');
         expect(body).not.toContain('播報控制');
+        const diagSwitch = switchByLabel(r, '診斷記錄');
+        expect(diagSwitch.props['aria-checked']).toBe(false);
         await act(async () => {
-            buttonByText(r, '開啟診斷記錄').props.onClick();
+            diagSwitch.props.onClick();
         });
         expect(m.setDiag).toHaveBeenCalledWith(true);
         r.unmount();
@@ -321,8 +350,11 @@ describe('廣播面板版面', () => {
         expect(body).toContain('已記錄');
         expect(body).toContain('一般報價');
         expect(body).not.toContain('播報控制');
+        // 開關狀態用 Switch 表示；診斷工具的按鈕都是同一種樣式
+        const diagSwitch = switchByLabel(r, '診斷記錄');
+        expect(diagSwitch.props['aria-checked']).toBe(true);
         await act(async () => {
-            buttonByText(r, '關閉診斷記錄').props.onClick();
+            diagSwitch.props.onClick();
         });
         expect(m.setDiag).toHaveBeenCalledWith(false);
         r.unmount();
