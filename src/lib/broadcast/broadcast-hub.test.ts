@@ -271,6 +271,11 @@ describe('broadcast-hub 的診斷 key', TEST_TIMEOUT, () => {
         settings.setBroadcastSettings({ enabled: true, quoteEnabled: true, cooldownSec: 0 });
         hub.setBroadcastQuoteCodes(['TXFR1']);
         await flush();
+        // 報價已經在進來（實測：報價進來曾把合約／訂閱快照一起清掉）
+        setTick('TXFK6', 100);
+        fireTick('TXFK6');
+        setTick('TXFK6', 101);
+        fireTick('TXFK6');
         // 播報期間才打開診斷
         diag.setBroadcastDiagnosticsEnabled(true);
         const debug = await diag.loadBroadcastDiagnostics();

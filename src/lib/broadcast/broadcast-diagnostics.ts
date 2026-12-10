@@ -136,6 +136,11 @@ export function useBroadcastStatus(): BroadcastStatus {
 /** 商品移出播報清單：拿掉它的「沒有即時報價」提示與合約／訂閱快照 */
 export function forgetBroadcastTarget(code: string) {
     targetSnapshot.delete(code);
+    clearNoQuote(code);
+}
+
+/** 報價進來了：只拿掉「沒有即時報價」提示（合約／訂閱快照要留著） */
+function clearNoQuote(code: string) {
     if (status.noQuote.includes(code)) {
         setStatus({ ...status, noQuote: status.noQuote.filter((c) => c !== code) });
     }
@@ -226,6 +231,6 @@ export function debugNoQuote(code: string, reason: string) {
 }
 
 export function debugQuoteArrived(code: string) {
-    forgetBroadcastTarget(code);
+    clearNoQuote(code);
     traceQuoteArrived(code);
 }
