@@ -80,7 +80,7 @@ export const liveDot = style({
     width: '6px',
     height: '6px',
     borderRadius: '50%',
-    background: vars.color.success,
+    background: vars.color.mutedForeground,
 });
 export const liveDotPartial = style({
     width: '6px',

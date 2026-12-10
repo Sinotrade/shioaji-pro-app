@@ -91,10 +91,10 @@ it('renders the US T and TW T as separate rows keyed by link key', () => {
     expect(onRemove).toHaveBeenCalledWith('US:T');
 });
 
-it('shows the 美股 marker and the reference price until the first tick', () => {
+it('shows the reference price until the first tick, without a 美股 market badge', () => {
     render();
     const us = text(rowByKey('US:T'));
-    expect(us).toContain('美股');
+    expect(us).not.toContain('美股');
     expect(us).toContain('參考 24.10');
     expect(us).toContain('USD');
     expect(us).toContain('AT&T');

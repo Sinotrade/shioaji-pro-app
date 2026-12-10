@@ -3,8 +3,8 @@
 // content instead of raw event dumps; size follows the 通知大小 setting.
 
 import {
-    BadgeCheck,
     CircleAlert,
+    CircleCheck,
     Info,
     Receipt,
 } from 'lucide-react';
@@ -28,7 +28,7 @@ interface ToastItem {
 
 const KIND_ICON: Record<ToastKind, React.ReactNode> = {
     deal: <Receipt size={15} />,
-    ok: <BadgeCheck size={15} />,
+    ok: <CircleCheck size={16} />,
     err: <CircleAlert size={15} />,
     info: <Info size={15} />,
 };

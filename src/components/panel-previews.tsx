@@ -334,7 +334,7 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
     // 整零價差：上方兩張試算卡，下方左整股、右零股的共用價格梯
     oddspread: (
         <Frame>
-            <rect x='8' y='8' width='50' height='20' rx='2' fill={vars.color.success} fillOpacity='0.25' stroke={vars.color.success} strokeOpacity='0.8' />
+            <rect x='8' y='8' width='50' height='20' rx='2' fill={accent} fillOpacity='0.25' stroke={accent} strokeOpacity='0.8' />
             <rect x='62' y='8' width='50' height='20' rx='2' fill={muted} fillOpacity='0.15' />
             {[0, 1, 2, 3, 4].map((i) => (
                 <g key={i}>

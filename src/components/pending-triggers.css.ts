@@ -98,8 +98,8 @@ const tag = style({
     padding: '1px 6px',
     borderRadius: vars.radius.sm,
 });
-export const kindStop = style([tag, { color: vars.color.amber, background: ['rgba(224, 164, 60, 0.14)', `color-mix(in srgb, ${vars.color.amber} 14%, transparent)`] }]);
-export const kindTake = style([tag, { color: vars.color.accent, background: vars.color.accentDim }]);
+export const kindStop = style([tag, { color: vars.color.warningForeground, background: vars.color.warningBg }]);
+export const kindTake = style([tag, { color: vars.color.up, background: vars.color.upDim }]);
 
 // 台股慣例：買進紅、賣出綠 — follows the user's up/down colour convention
 export const buy = style({ fontWeight: 700, color: vars.color.up });

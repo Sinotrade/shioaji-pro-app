@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { vars } from '../theme.css';
-import { CUSTOM_BASES, CUSTOM_DANGER, CUSTOM_PRESETS, customTokens, isCustomTheme, mix } from './custom-theme';
+import { CUSTOM_BASES, CUSTOM_COLOR_FIELDS, CUSTOM_PRESETS, customPresets, customThemeHints, customTokens, isCustomTheme, mix } from './custom-theme';
+import { BLUE_ACCENT, FIXED, STANDARD, contrast, themeColors } from './theme-palette';
 
 describe('custom theme', () => {
     it('內建基底與 preset 的引線色對面板對比至少 3:1', () => {
@@ -12,7 +13,7 @@ describe('custom theme', () => {
             });
             return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
         };
-        for (const theme of [...Object.values(CUSTOM_BASES), ...CUSTOM_PRESETS.map(preset => preset.theme)]) {
+        for (const theme of [...Object.values(CUSTOM_BASES), ...customPresets('dark').map(preset => preset.theme), ...customPresets('light').map(preset => preset.theme)]) {
             for (const convention of ['tw', 'intl'] as const) {
                 const tokens = customTokens(theme, convention);
                 for (const key of ['wickUp', 'wickDown']) {
@@ -58,30 +59,70 @@ describe('custom theme', () => {
     it('covers every theme color token so custom themes never fall back to the base palette', () => {
         const t = CUSTOM_PRESETS[0]!.theme;
         for (const convention of ['tw', 'intl'] as const) {
-            // amber 不在自訂六色內，刻意沿用基底主題
-            const expected = Object.keys(vars.color).filter(k => k !== 'amber').sort();
-            expect(Object.keys(customTokens(t, convention)).sort()).toEqual(expected);
+            expect(Object.keys(customTokens(t, convention)).sort()).toEqual(Object.keys(vars.color).sort());
         }
     });
 
-    it('keeps status colors fixed regardless of the price-color convention', () => {
+    it('狀態色固定，不跟自訂顏色與漲跌配色；success 不是顏色', () => {
         const t = CUSTOM_PRESETS[0]!.theme;
         for (const convention of ['tw', 'intl'] as const) {
             const k = customTokens(t, convention);
-            expect(k.success).toBe(t.green);
-            expect(k.danger).toBe(CUSTOM_DANGER[t.base].danger);
-            expect(k.successDim).toMatch(/^rgba\(/);
-            expect(k.dangerDim).toMatch(/^rgba\(/);
+            expect(k.danger).toBe(FIXED.dark.danger);
+            expect(k.warning).toBe(FIXED.dark.warning);
+            expect(k.info).toBe(FIXED.dark.info);
+            // success 只剩淘汰中的別名，值是一般文字色，不是綠
+            expect(k.success).toBe(k.foreground);
+            expect(k.success).not.toBe(t.green);
+            expect(k.danger).not.toBe(k.up);
+        }
+        expect(customTokens(CUSTOM_BASES.light, 'tw').dangerSolid).toBe('#dc2626');
+    });
+
+    it('標準主題與自訂起點讀同一張表；預設強調色是 shadcn neutral，藍是預設組', () => {
+        expect(CUSTOM_BASES.dark.accent).toBe('#e5e5e5');
+        expect(CUSTOM_BASES.light.accent).toBe('#171717');
+        for (const base of ['dark', 'light'] as const) {
+            expect(CUSTOM_BASES[base].red).toBe(STANDARD[base].red);
+            const blue = customPresets(base)[0]!;
+            expect(blue.name).toBe('藍');
+            expect(blue.theme).toEqual({ ...CUSTOM_BASES[base], accent: BLUE_ACCENT[base] });
+        }
+        // 暖灰的強調色不再等於警示色
+        expect(CUSTOM_PRESETS.find(p => p.name === '暖灰')!.theme.accent).toBe('#d9825b');
+    });
+
+    it('主要按鈕的字、買賣實心鈕的白字都 ≥ 4.5:1', () => {
+        const themes = [...Object.values(CUSTOM_BASES), ...customPresets('dark').map(p => p.theme), ...customPresets('light').map(p => p.theme)];
+        for (const t of themes) {
+            for (const convention of ['tw', 'intl'] as const) {
+                const k = customTokens(t, convention);
+                expect(contrast(k.accentForeground!, k.accent!), `${t.accent}`).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(k.accentForeground!, k.accentHover!), `${t.accent} hover`).toBeGreaterThanOrEqual(4.5);
+                expect(contrast('#ffffff', k.upSolid!)).toBeGreaterThanOrEqual(4.5);
+                expect(contrast('#ffffff', k.downSolid!)).toBeGreaterThanOrEqual(4.5);
+            }
         }
     });
 
-    it('keeps the error color vermilion, separate from the user-picked price red', () => {
-        for (const base of ['dark', 'light'] as const) {
-            const t = { ...CUSTOM_BASES[base] };
-            const k = customTokens(t, 'tw');
-            expect(k.danger).not.toBe(k.up);
-            expect(k.danger).toBe(base === 'dark' ? '#ff6a4d' : '#c5341a');
-            expect(k.dangerSolid).toBe(base === 'dark' ? '#d03a24' : '#c5341a');
-        }
+    it('標準主題的衍生值符合規格', () => {
+        const d = themeColors(STANDARD.dark, 'tw');
+        const l = themeColors(STANDARD.light, 'tw');
+        expect([d.accentForeground, d.accentHover]).toEqual(['#171717', '#cfcfd0']);
+        expect([l.accentForeground, l.accentHover]).toEqual(['#fafafa', '#2e2e2e']);
+        expect([d.upSolid, d.downSolid, l.upSolid, l.downSolid]).toEqual(['#df323f', '#118667', '#d6213a', '#0a8764']);
+        // main 的 color-mix() 改成 JS 算好的 hex，值相同
+        expect(l.wickUp).toBe('#de4d61');
+        expect(d.wickUp).toMatch(/^#[0-9a-f]{6}$/);
+        expect(themeColors(STANDARD.dark, 'intl').upSolid).toBe('#118667');
+    });
+
+    it('編輯器：六色標籤與「會影響」說明；只提示不擋', () => {
+        expect(CUSTOM_COLOR_FIELDS.map(f => f.label)).toEqual(['背景', '面板', '文字', '強調色', '紅（台式漲／國際跌）', '綠（台式跌／國際漲）']);
+        expect(CUSTOM_COLOR_FIELDS.every(f => f.affects.length > 0)).toBe(true);
+        expect(customThemeHints(CUSTOM_BASES.dark)).toEqual([]);
+        expect(customThemeHints(CUSTOM_BASES.light)).toEqual([]);
+        expect(customThemeHints({ ...CUSTOM_BASES.dark, foreground: '#202020' })).toContain('文字和面板太接近，可能看不清楚');
+        expect(customThemeHints({ ...CUSTOM_BASES.dark, red: '#ff0000', green: '#ff3300' })).toContain('漲跌顏色太接近');
+        expect(customThemeHints({ ...CUSTOM_BASES.dark, accent: '#fbbf24' })).toContain('強調色和警示／漲跌色接近，選中狀態可能被誤認');
     });
 });

@@ -134,7 +134,7 @@ export const live = style({
     whiteSpace: 'nowrap',
 });
 
-export const liveOn = style({ color: vars.color.success });
+export const liveOn = style({ color: vars.color.mutedForeground });
 
 export const stale = style({
     fontSize: '0.56rem',
@@ -155,9 +155,9 @@ const markBase = style({
     height: '6px',
 });
 
-// 產業鏈＝實心方塊、題材＝空心圓：結構語意，用 accent／muted 不用 up/down
+// 產業鏈＝實心方塊、題材＝空心圓：結構語意，用圖表系列色 chart1／muted 不用 up/down
 export const kindMark = styleVariants({
-    chain: [markBase, { background: vars.color.accent, borderRadius: '1px' }],
+    chain: [markBase, { background: vars.color.chart1, borderRadius: '1px' }],
     theme: [markBase, { border: `1px solid ${vars.color.mutedForeground}`, borderRadius: '50%' }],
     industry: [markBase, { border: `1px dashed ${vars.color.mutedForeground}`, borderRadius: '1px' }],
 });
@@ -244,9 +244,9 @@ const tierBase = style({
     letterSpacing: '0.04em',
 });
 
-// 上中下游用 accent／前景／muted 區分 — 非價格語意，不用 up/down
+// 上中下游用 chart1／前景／muted 區分 — 非價格語意，不用 up/down
 export const tierTag = styleVariants({
-    upstream: [tierBase, { color: vars.color.accent }],
+    upstream: [tierBase, { color: vars.color.chart1 }],
     midstream: [tierBase, { color: vars.color.foreground }],
     downstream: [tierBase, { color: vars.color.mutedForeground }],
 });
@@ -543,7 +543,7 @@ export const nextBar = style({
 export const nextBarTrack = style({ fill: 'none', stroke: vars.color.border, strokeWidth: 2 });
 export const nextBarArc = style({
     fill: 'none',
-    stroke: vars.color.success,
+    stroke: vars.color.foreground,
     strokeWidth: 2,
     strokeLinecap: 'round',
     transition: 'stroke-dashoffset 1s linear',

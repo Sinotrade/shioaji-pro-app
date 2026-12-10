@@ -90,9 +90,9 @@ export const simChip = style({
     fontWeight: 600,
     padding: '1px 6px',
     borderRadius: vars.radius.sm,
-    color: vars.color.amber,
+    color: vars.color.warningForeground,
     border: '1px solid rgba(224, 164, 60, 0.45)',
-    background: 'rgba(224, 164, 60, 0.08)',
+    background: vars.color.warningBg,
     alignSelf: 'center',
     whiteSpace: 'nowrap',
 });
@@ -126,12 +126,11 @@ const lockBase = style({
     fontWeight: 700,
     padding: '0 6px',
     borderRadius: vars.radius.sm,
-    color: '#fff',
 });
 
 export const lockPrice = styleVariants({
-    up: [lockBase, { background: vars.color.up }],
-    down: [lockBase, { background: vars.color.down }],
+    up: [lockBase, { background: vars.color.upSolid, color: vars.color.upForeground }],
+    down: [lockBase, { background: vars.color.downSolid, color: vars.color.downForeground }],
 });
 
 export const kv = style({

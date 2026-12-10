@@ -105,7 +105,7 @@ export const chip = style({
 
 export const chipTone = styleVariants({
     neutral: {},
-    accent: { background: vars.color.accentDim, color: vars.color.accent },
+    accent: { background: vars.color.infoBg, color: vars.color.infoForeground },
     // 第三方資料標示：琥珀色，與漲跌／狀態色分開
     thirdParty: {
         background: 'transparent',

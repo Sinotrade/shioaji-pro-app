@@ -53,15 +53,14 @@ const limitBadgeBase = style({
     fontSize: '0.66rem',
     fontWeight: 700,
     letterSpacing: '0.08em',
-    color: '#fff',
     borderRadius: vars.radius.sm,
     padding: '3px 8px',
     alignSelf: 'center',
 });
 
 export const limitBadge = styleVariants({
-    up: [limitBadgeBase, { background: vars.color.up }],
-    down: [limitBadgeBase, { background: vars.color.down }],
+    up: [limitBadgeBase, { background: vars.color.upSolid, color: vars.color.upForeground }],
+    down: [limitBadgeBase, { background: vars.color.downSolid, color: vars.color.downForeground }],
 });
 
 // 有階梯的看板（指數、個股共用）：data-tier 由 useBoardTier 依面板大小設定（目標是標題列加看板

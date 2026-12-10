@@ -36,7 +36,8 @@ const toastBase = style({
 
 export const toast = styleVariants({
     deal: [toastBase, { borderLeft: `4px solid ${vars.color.amber}` }],
-    ok: [toastBase, { borderLeft: `4px solid ${vars.color.success}` }],
+    // 成功不是顏色（規格 1.6.1）：不加色條，靠圖示與標題文字表達
+    ok: [toastBase],
     err: [
         toastBase,
         {
@@ -45,7 +46,7 @@ export const toast = styleVariants({
             boxShadow: `0 10px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 106, 77, 0.25)`,
         },
     ],
-    info: [toastBase, { borderLeft: `4px solid ${vars.color.accent}` }],
+    info: [toastBase, { borderLeft: `4px solid ${vars.color.info}` }],
 });
 
 const iconBase = style({
@@ -64,14 +65,14 @@ export const icon = styleVariants({
         iconBase,
         { color: vars.color.amber, background: 'rgba(224, 164, 60, 0.14)' },
     ],
-    ok: [iconBase, { color: vars.color.success, background: vars.color.successDim }],
+    ok: [iconBase, { color: vars.color.foreground }],
     err: [
         iconBase,
         { color: vars.color.danger, background: vars.color.dangerDim },
     ],
     info: [
         iconBase,
-        { color: vars.color.accent, background: vars.color.accentDim },
+        { color: vars.color.info, background: vars.color.infoBg },
     ],
 });
 

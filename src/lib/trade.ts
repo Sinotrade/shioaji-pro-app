@@ -6,6 +6,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
 import { cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
+// 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
 import { getAccountState } from './account-store';
 import { trackActivity } from './activity';

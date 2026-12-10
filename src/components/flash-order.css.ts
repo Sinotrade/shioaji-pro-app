@@ -231,8 +231,8 @@ export const oddBanner = style({
     padding: `2px ${vars.space.sm}`,
     fontFamily: vars.font.body,
     fontSize: '0.62rem',
-    color: vars.color.amber,
-    background: 'rgba(224, 164, 60, 0.08)',
+    color: vars.color.warningForeground,
+    background: vars.color.warningBg,
     borderBottom: `1px solid ${vars.color.border}`,
     lineHeight: 1.35,
     flexShrink: 0,
@@ -465,7 +465,7 @@ export const orderChip = styleVariants({
             color: vars.color.up,
             borderColor: vars.color.up,
             background: vars.color.upDim,
-            ':hover': { color: '#fff', background: vars.color.up },
+            ':hover': { color: vars.color.upForeground, background: vars.color.upSolid, borderColor: vars.color.upSolid },
         },
     ],
     sell: [
@@ -474,7 +474,7 @@ export const orderChip = styleVariants({
             color: vars.color.down,
             borderColor: vars.color.down,
             background: vars.color.downDim,
-            ':hover': { color: '#fff', background: vars.color.down },
+            ':hover': { color: vars.color.downForeground, background: vars.color.downSolid, borderColor: vars.color.downSolid },
         },
     ],
 });
@@ -490,13 +490,12 @@ const fillBase = style({
     padding: '3px 3px',
     textAlign: 'center',
     borderRadius: vars.radius.sm,
-    color: '#fff',
     cursor: 'default',
 });
 
 export const fillBadge = styleVariants({
-    buy: [fillBase, { background: vars.color.up, opacity: 0.85 }],
-    sell: [fillBase, { background: vars.color.down, opacity: 0.85 }],
+    buy: [fillBase, { background: vars.color.upSolid, color: vars.color.upForeground, opacity: 0.85 }],
+    sell: [fillBase, { background: vars.color.downSolid, color: vars.color.downForeground, opacity: 0.85 }],
 });
 
 export const buyCell = style([
@@ -556,13 +555,13 @@ export const priceCell = style([
 
 // limit-up/down rows: price cell filled solid in the limit color
 export const bandUp = style({
-    background: vars.color.up,
-    color: '#fff',
+    background: vars.color.upSolid,
+    color: vars.color.upForeground,
     fontWeight: 700,
 });
 export const bandDown = style({
-    background: vars.color.down,
-    color: '#fff',
+    background: vars.color.downSolid,
+    color: vars.color.downForeground,
     fontWeight: 700,
 });
 
@@ -769,7 +768,7 @@ const creditTagBase = style({
 });
 
 export const creditTag = styleVariants({
-    ok: [creditTagBase, { color: vars.color.amber, borderColor: vars.color.amber, background: amberDim }],
+    ok: [creditTagBase, { color: vars.color.warningForeground, borderColor: vars.color.warning, background: vars.color.warningBg }],
     bad: [creditTagBase, { color: vars.color.danger, borderColor: vars.color.danger, textDecoration: 'line-through' }],
 });
 
@@ -786,7 +785,7 @@ const creditBannerBase = style({
 });
 
 export const creditBanner = styleVariants({
-    ok: [creditBannerBase, { color: vars.color.amber, background: amberDim }],
+    ok: [creditBannerBase, { color: vars.color.warningForeground, background: vars.color.warningBg }],
     bad: [creditBannerBase, { color: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
 });
 
@@ -950,7 +949,7 @@ export const mark = styleVariants({
     triggerBuy: [markBase, { color: vars.color.up, borderColor: vars.color.up, borderStyle: 'dashed', background: vars.color.panel, cursor: 'grab' }],
     triggerSell: [markBase, { color: vars.color.down, borderColor: vars.color.down, borderStyle: 'dashed', background: vars.color.panel, cursor: 'grab' }],
     stop: [markBase, { color: vars.color.amber, borderColor: vars.color.amber, background: amberDim, cursor: 'help' }],
-    take: [markBase, { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim, cursor: 'help' }],
+    take: [markBase, { color: vars.color.up, borderColor: vars.color.up, background: vars.color.upDim, cursor: 'help' }],
 });
 
 export const markLocked = style({ cursor: 'help' });
@@ -991,7 +990,7 @@ const protectBase = style({
 
 export const protectStrip = styleVariants({
     off: [protectBase, { color: vars.color.mutedForeground, background: 'transparent', ':hover': { color: vars.color.foreground } }],
-    on: [protectBase, { color: vars.color.success, background: 'rgba(34, 197, 94, 0.07)' }],
+    on: [protectBase, { color: vars.color.accent, background: vars.color.accentDim }],
     bad: [protectBase, { color: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
 });
 
@@ -1165,7 +1164,7 @@ const protectChipBase = style({
 export const protectChipText = style({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
 export const protectChip = styleVariants({
     off: [protectChipBase, { color: vars.color.mutedForeground, borderColor: vars.color.border, background: 'transparent' }],
-    on: [protectChipBase, { color: vars.color.success, borderColor: vars.color.success, background: 'rgba(34, 197, 94, 0.08)' }],
+    on: [protectChipBase, { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim }],
     bad: [protectChipBase, { color: vars.color.danger, borderColor: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
 });
 export const protectChipAnchor = style({ position: 'static', display: 'inline-flex', minWidth: 0, marginLeft: 'auto' });

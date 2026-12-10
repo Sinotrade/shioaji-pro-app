@@ -197,3 +197,18 @@ if (typeof (globalThis as any).ResizeObserver !== 'function') {
     }
     (globalThis as any).ResizeObserver = ResizeObserverFallback;
 }
+
+// WeakRef — Safari 14.1+ 才有；@base-ui/react 打開浮層（Dialog、Select、Popover）時用到。
+// 退回成一般參照，元素不會被回收（Base UI 最多只留 20 個元素）。
+if (typeof globalThis.WeakRef !== 'function') {
+    class WeakRefFallback<T extends object> {
+        private target: T;
+        constructor(target: T) {
+            this.target = target;
+        }
+        deref(): T {
+            return this.target;
+        }
+    }
+    (globalThis as any).WeakRef = WeakRefFallback;
+}

@@ -134,7 +134,7 @@ function TierChart({
             ctx.arc(sx(now), y(last), 2.5, 0, Math.PI * 2);
             ctx.fill();
             if (hover !== null && hover >= start && hover < start + slots) {
-                ctx.fillStyle = cssColor(el, vars.color.accent);
+                ctx.fillStyle = cssColor(el, vars.color.chart1);
                 ctx.fillRect(Math.round(sx(hover)), 0, 1, h);
             }
         },

@@ -133,15 +133,16 @@ export const statusChip = styleVariants({
     ok: [
         chipBase,
         {
-            color: vars.color.success,
-            background: vars.color.successDim,
+            // shadcn secondary：成功不是顏色（規格 1.6.1）
+            color: vars.color.foreground,
+            background: vars.color.muted,
         },
     ],
     pending: [
         chipBase,
         {
-            color: vars.color.amber,
-            background: 'rgba(224, 164, 60, 0.12)',
+            color: vars.color.warningForeground,
+            background: vars.color.warningBg,
         },
     ],
     bad: [

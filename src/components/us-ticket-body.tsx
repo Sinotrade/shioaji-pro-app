@@ -7,7 +7,7 @@
 // 送單規則見 lib/us/us-order-rules.ts；Kill Switch 是美股唯一的風控檢查。
 
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
-import { AlertTriangle, Globe, Info } from 'lucide-react';
+import { AlertTriangle, Info } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
@@ -57,15 +57,6 @@ export function sanitizeUsPriceInput(raw: string): string {
     const int = s.slice(0, dot);
     const frac = s.slice(dot + 1).replace(/\./g, '').slice(0, US_PRICE_MAX_DECIMALS);
     return `${int}.${frac}`;
-}
-
-function UsBadge() {
-    return (
-        <span className={styles.marketBadge} title='美國股市（複委託）'>
-            <Globe size={11} aria-hidden />
-            美股
-        </span>
-    );
 }
 
 export function UsTicketBody({
@@ -181,7 +172,8 @@ export function UsTicketBody({
     const header = (
         <div className={styles.infoCard} aria-label='美股商品資訊'>
             <span className={styles.infoName}>{code}{contract.name && contract.name !== code ? ` ${contract.name}` : ''}</span>
-            <span className={styles.header}><UsBadge /></span>
+            {/* 不標市場徽章（規格 1.6.2：代碼已看得出市場）；保留格位維持兩欄排版 */}
+            <span />
             <span className={styles.infoMeta}>{[exchange, contract.currency || 'USD'].filter(Boolean).join(' · ')}</span>
             {suspended || halt ? <span className={`${styles.infoMeta} ${styles.warn}`} style={{ textAlign: 'right' }} data-testid='us-halt'>{halt ? usHaltLabel(halt) : '暫停交易'}</span> : <span />}
             <div className={styles.priceLine} aria-label='美股報價'>
