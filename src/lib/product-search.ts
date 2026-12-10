@@ -18,7 +18,8 @@ import { getProductNamesVersion } from './product-names-version';
 import { SearchRequestCache } from './search-request';
 import { getProductCatalogVersion, subscribeProductCatalog } from './product-catalog-version';
 import { loadIndexSuggestions } from './index-catalog';
-import { usLinkKey } from './contract-key';
+import { usIndexLinkKey, usLinkKey } from './contract-key';
+import { cachedUsIndexInfo, loadUsIndexInfo, searchUsIndices, toUsIndexContractInfo, usIndexCatalogStatus } from './us/us-indices';
 import { cachedUsInfo, loadUsInfo, searchUsCodes, usCatalogStatus, usContractName, toUsContractInfo } from './us/us-contracts';
 
 export interface ProductSuggestion {
@@ -31,13 +32,15 @@ export interface ProductSuggestion {
     contract?: ContractInfo;
     /** 美股建議為 'US'；省略即台股 */
     region?: 'TW' | 'US';
-    /** 連動 key（contractLinkKey）：美股 `US:AAPL`；省略時即台股裸代碼 */
+    /** 連動 key（contractLinkKey）：美股 `US:AAPL`、美股指數 `US:IND:COMP`；省略時即台股裸代碼 */
     key?: string;
 }
 
-/** 建議的連動 key：美股 `US:CODE`，台股裸代碼 */
-export function suggestionLinkKey(item: Pick<ProductSuggestion, 'code' | 'region' | 'key'>): string {
-    return item.key ?? (item.region === 'US' ? usLinkKey(item.code) : item.code);
+/** 建議的連動 key：美股 `US:CODE`、美股指數 `US:IND:CODE`，台股裸代碼 */
+export function suggestionLinkKey(item: Pick<ProductSuggestion, 'code' | 'region' | 'key'> & { security_type?: ProductSuggestion['security_type'] }): string {
+    if (item.key) return item.key;
+    if (item.region !== 'US') return item.code;
+    return item.security_type === 'IND' ? usIndexLinkKey(item.code) : usLinkKey(item.code);
 }
 
 /** 美股代碼前綴搜尋最多併入的列數 */
@@ -63,6 +66,46 @@ function usSuggestion(record: { code: string; exchange: string }): ProductSugges
         key: usLinkKey(code),
         contract,
     };
+}
+
+/** 美股指數建議：標「指數」（不可下單），和同代碼個股（COMP）分開列 */
+function usIndexSuggestion(record: { code: string; exchange: string }): ProductSuggestion {
+    const code = record.code.toUpperCase();
+    const contract = toUsIndexContractInfo(code, cachedUsIndexInfo(code), record);
+    return {
+        code,
+        name: contract.name || code,
+        security_type: 'IND',
+        exchange: contract.exchange ?? record.exchange,
+        detail: `美股指數 · ${contract.exchange ?? record.exchange}`,
+        region: 'US',
+        key: usIndexLinkKey(code),
+        contract,
+    };
+}
+
+/**
+ * 美股指數命中（34 檔，清單由 useProductSearch 在搜尋打開時載入）：代碼、英文名稱、
+ * 中文別名都可找；名稱逐筆查（今日快取），最多等 US_NAME_WAIT_MS。
+ */
+export async function searchUsIndexSuggestions(rawQuery: string, limit = US_SUGGESTION_LIMIT, signal?: AbortSignal): Promise<ProductSuggestion[]> {
+    if (usIndexCatalogStatus() !== 'ready') return [];
+    const hits = searchUsIndices(rawQuery, limit);
+    if (!hits.length) return [];
+    const missing = hits.filter(hit => !cachedUsIndexInfo(hit.code));
+    if (missing.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+            Promise.allSettled(missing.map(hit => loadUsIndexInfo(hit.code))),
+            new Promise<void>(resolve => {
+                timer = setTimeout(resolve, US_NAME_WAIT_MS);
+                signal?.addEventListener('abort', () => resolve(), { once: true });
+            }),
+        ]);
+        if (timer) clearTimeout(timer);
+    }
+    if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError');
+    return hits.map(usIndexSuggestion);
 }
 
 /**
@@ -96,9 +139,11 @@ export async function searchUsSuggestions(rawQuery: string, limit = US_SUGGESTIO
 export function mergeUsSuggestions(tw: ProductSuggestion[], us: ProductSuggestion[], rawQuery: string, limit: number): ProductSuggestion[] {
     if (!us.length) return tw.slice(0, limit);
     const q = rawQuery.trim().toUpperCase();
-    const exact = us.find(row => row.code === q);
+    // 同代碼的美股指數與個股（COMP）都排最前：指數在前，個股緊接在後
+    const exact = us.filter(row => row.code === q)
+        .sort((a, b) => (a.security_type === 'IND' ? 0 : 1) - (b.security_type === 'IND' ? 0 : 1));
     const twExact = tw.some(row => row.code.toUpperCase() === q);
-    const lead = exact && !twExact ? [exact] : [];
+    const lead = exact.length && !twExact ? exact : [];
     const rest = us.filter(row => !lead.includes(row));
     const usSlots = Math.min(rest.length, Math.max(limit - lead.length - tw.length, Math.min(3, rest.length)));
     const twSlots = Math.max(0, limit - lead.length - usSlots);
@@ -550,10 +595,15 @@ export async function searchProducts(
             priority, stocks: stockMatches, futures, options: optionRows, warrants, indices: indices.rows,
         }, limit);
         // 美股代碼命中（清單已載入才有）：讀取失敗不影響台股結果
-        const usRows = await searchUsSuggestions(rawQuery, US_SUGGESTION_LIMIT, signal).catch(error => {
+        const [usIndexRows, usStockRows] = await Promise.all([
+            searchUsIndexSuggestions(rawQuery, US_SUGGESTION_LIMIT, signal),
+            searchUsSuggestions(rawQuery, US_SUGGESTION_LIMIT, signal),
+        ].map(p => p.catch(error => {
             if (signal.aborted) throw error;
             return [] as ProductSuggestion[];
-        });
+        })));
+        // 美股指數先（只有 34 檔，命中多半就是要找的）；個股在後
+        const usRows = [...usIndexRows!, ...usStockRows!];
         assertScope();
         const result = mergeUsSuggestions(twResult, usRows, rawQuery, limit);
         // A failed primary futures source must not pass a lone index as complete.

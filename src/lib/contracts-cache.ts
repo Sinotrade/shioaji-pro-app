@@ -8,6 +8,7 @@ import { prefetchTickBands } from './tick-bands';
 import type { ContractInfo, SecurityType } from './types/contract';
 import { contractLinkKey, isUsKey, parseContractLinkKey } from './contract-key';
 import { resolveUsContract } from './us/us-contracts';
+import { resolveUsIndexContract } from './us/us-indices';
 
 // 期權合約一進 cache 就預取級距表 — 面板首次渲染（要等行情快照）前
 // bands 已就緒，render 期的 lazy prefetch 只是最後防線
@@ -35,7 +36,7 @@ function typedKey(code: string, type: SecurityType | undefined) {
 }
 
 function rememberContract(contract: ContractInfo, requestedCode = contract.code) {
-    // 美股只存 `US:CODE`：不可佔用裸代碼，否則台股同名代碼會解析成美股
+    // 美股只存 `US:CODE`（指數 `US:IND:CODE`）：不可佔用裸代碼，否則台股同名代碼會解析成美股
     if (contract.region === 'US') {
         cache.set(contractLinkKey(contract), contract);
         return;
@@ -121,7 +122,8 @@ export async function ensureContract(
     code: string,
     type?: SecurityType,
 ): Promise<ContractInfo> {
-    const hit = type ? typedCache.get(typedKey(code, type)) : cache.get(code);
+    // 美股 key 本身帶型別（US:CODE／US:IND:CODE），只存在 cache
+    const hit = type && !isUsKey(code) ? typedCache.get(typedKey(code, type)) : cache.get(code);
     if (hit) {
         if (hit.target_code) {
             registerCodeAlias(hit.target_code, hit.code);
@@ -134,7 +136,10 @@ export async function ensureContract(
 
     const task = isUsKey(code) ? (async () => {
         // 美股：商品資訊（名稱、前一日參考價、交易所），不打 region=TW 查詢
-        const contract = await resolveUsContract(parseContractLinkKey(code).code);
+        const parsed = parseContractLinkKey(code);
+        const contract = parsed.securityType === 'IND'
+            ? await resolveUsIndexContract(parsed.code)
+            : await resolveUsContract(parsed.code);
         rememberContract(contract);
         emit();
         return contract;

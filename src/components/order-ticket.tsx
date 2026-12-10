@@ -101,6 +101,16 @@ export function OrderTicket({
     contract: ContractInfo;
     onPlaced: () => void;
 }) {
+    if (contract.security_type === 'IND' && isUsContract(contract)) {
+        // 美股指數（US:IND）不可下單：不可進美股下單面板（送單 body 寫死 STK，會變成同代碼個股的委託）
+        return (
+            <div className={styles.body}>
+                <span className={styles.costRow}>
+                    指數商品僅提供即時行情與分析，不支援下單
+                </span>
+            </div>
+        );
+    }
     if (isUsContract(contract)) {
         return <UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} />;
     }

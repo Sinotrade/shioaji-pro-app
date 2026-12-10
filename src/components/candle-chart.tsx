@@ -312,6 +312,9 @@ export function CandleChart({
     const [localSessionMode, setLocalSessionMode] =
         useState<ChartSessionMode | undefined>(propMode);
     const usContract = contract.region === 'US';
+    // 美股指數（SDK 1.8.1）：K 線只有一般盤，沒有逐筆成交 — 即時 K 棒由 quote_idx 併入（同台股指數），
+    // 不顯示盤別選單
+    const usIndex = usContract && contract.security_type === 'IND';
     // 換商品後沿用的值只取這個商品認得的（台股不認美股盤別、美股不認僅日盤）
     const sessionPick = normalizeChartSessionMode(
         (onSessionModeChange ? propMode : localSessionMode) ?? 'all',
@@ -321,7 +324,7 @@ export function CandleChart({
     const dayOnly = canDayOnly && sessionPick === 'day';
     // 美股盤別：歷史帶對應的 sessions（舊 sidecar 不認，延長時段退回只畫 App
     // 開著時收到的成交）；即時成交依 session 欄位併入
-    const usPick = usChartSessionOf(usContract ? sessionPick : undefined);
+    const usPick = usChartSessionOf(usContract && !usIndex ? sessionPick : undefined);
     const usExtended = usContract && usPick !== 'regular';
     // 選了延長時段但 sidecar 沒給延長時段歷史（≤1.8.0b3）：提示只有即時
     const [usExtLiveOnly, setUsExtLiveOnly] = useState(false);
@@ -1308,27 +1311,27 @@ export function CandleChart({
         setHistoryError(false);
     };
     useEffect(() => {
-        // 美股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏），
-        // 改用下方的逐筆通知
-        if (isUs) return;
+        // 美股個股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏），
+        // 改用下方的逐筆通知。美股指數沒有逐筆，和台股指數一樣用 quote_idx（時間是美東牆鐘）
+        if (isUs && !usIndex) return;
         if (!liveQuote || liveQuote.code !== quoteKey) return;
         // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
         // Y 軸尺度撐爆（issue #5），一律排除
         if ('simtrade' in liveQuote && liveQuote.simtrade) return;
         const trade = twChartTrade(liveQuote.date, liveQuote.time, Number(liveQuote.close), quote?.tick?.volume ?? 0);
         if (trade) applyTradeRef.current(trade);
-    }, [liveQuote, quote?.tick?.volume, quoteKey, isUs, tf.minutes, dayOnly]);
+    }, [liveQuote, quote?.tick?.volume, quoteKey, isUs, usIndex, tf.minutes, dayOnly]);
     // 美股：每筆成交（recordUsTick 的通知，帶 session 與單筆量）依 session 欄位
     // 只併選定盤別的成交（一般盤＝一般盤＋收盤競價；與歷史查的 sessions 一致）。
     // 零股、特殊條件成交只加量（usChartTrade 的 volumeOnly）
     useEffect(() => {
-        if (!isUs) return;
+        if (!isUs || usIndex) return;
         return subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
             const trade = meta ? usChartTrade(meta, usPick) : null;
             if (trade) applyTradeRef.current(trade);
         });
-    }, [isUs, quoteKey, usPick]);
+    }, [isUs, usIndex, quoteKey, usPick]);
 
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
     const [customVer, setCustomVer] = useState(0);
@@ -2372,7 +2375,7 @@ export function CandleChart({
                         {sessionBtn.label}
                     </button>
                 )}
-                {isUs && (
+                {isUs && !usIndex && (
                     // 美股盤別：同一個位置的一顆鈕，顯示目前盤別，點開選單五選一
                     // （與走勢圖的時段選單同一組選項）。一般盤以外亮起
                     <span className={styles.sessionMenuWrap}>

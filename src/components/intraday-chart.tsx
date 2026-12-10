@@ -370,7 +370,9 @@ export function IntradayChart({
         useState<IntradaySessionMode>(propMode ?? 'auto');
     // 美股也開放：五個盤別（一般盤＝auto 預設）
     const usContract = contract.region === 'US';
-    const canPickSession = usContract || supportsSessionSplit(contract);
+    // 美股指數（SDK 1.8.1）：只有一般盤、沒有逐筆成交 — 即時由 quote_idx 併入（同台股指數），不開盤別選單
+    const usIndex = usContract && contract.security_type === 'IND';
+    const canPickSession = (usContract && !usIndex) || supportsSessionSplit(contract);
     const pickedMode: IntradaySessionMode = canPickSession
         ? onSessionModeChange
             ? (propMode ?? 'auto')
@@ -379,7 +381,7 @@ export function IntradayChart({
     // 換商品後沿用的值只取這個商品認得的：美股只有一般盤（auto）與美股盤別，
     // 台股不認美股盤別
     const sessionMode: IntradaySessionMode = normalizeIntradaySessionMode(pickedMode, usContract);
-    const usPick = usChartSessionOf(usContract ? sessionMode : undefined);
+    const usPick = usChartSessionOf(usContract && !usIndex ? sessionMode : undefined);
     const sessionModeRef = useRef(sessionMode);
     sessionModeRef.current = sessionMode;
     const historyLoadRef = useRef({
@@ -900,10 +902,12 @@ export function IntradayChart({
         // 換商品或換時段選擇：清掉前一段殘影 — 載入（或載入卡住/
         // 失敗）期間不能在「日盤」標籤下繼續掛著夜盤走勢；同商品同
         // 時段的設定/主題重載不清，切換才不閃
-        if (!drawnKeyRef.current.startsWith(`${contract.code}|`)) {
+        // 用連動 key：COMP 個股（US:COMP）與 COMP 指數（US:IND:COMP）切換時要清
+        const drawnId = contractLinkKey(contract);
+        if (!drawnKeyRef.current.startsWith(`${drawnId}|`)) {
             pendingWinRef.current = null;
         }
-        const drawnKey = `${contract.code}|${sessionMode}`;
+        const drawnKey = `${drawnId}|${sessionMode}`;
         if (drawnKeyRef.current !== drawnKey) {
             drawnKeyRef.current = drawnKey;
             clearSeries();
@@ -1560,18 +1564,19 @@ export function IntradayChart({
         return false;
     };
     useEffect(() => {
-        // 美股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏）
-        if (isUs) return;
+        // 美股個股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏）。
+        // 美股指數沒有逐筆，和台股指數一樣用 quote_idx（時間是美東牆鐘）
+        if (isUs && !usIndex) return;
         if (!liveQuote || liveQuote.code !== quoteKey) return;
         processLiveRef.current(liveQuote, quote?.tick, quote?.index);
         // NOTE: 依賴 liveQuote 物件本身而非 quote.seq — seq 在 bidask 更新
         // 也會跳，若當 dep 會把同一筆 tick 的量重複累加
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [liveQuote, quoteKey, isUs]);
+    }, [liveQuote, quoteKey, isUs, usIndex]);
     // 美股：每筆成交（帶 session 與單筆量）。只畫一般盤（含收盤競價）；
     // 參考價不從成交回推（price_chg 不帶），用快照／合約檔的參考價
     useEffect(() => {
-        if (!isUs) return;
+        if (!isUs || usIndex) return;
         return subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
             if (!meta) return;
@@ -1594,7 +1599,7 @@ export function IntradayChart({
             } as SseTick;
             processLiveRef.current(tick, tick, undefined, { t, missed, volumeOnly: trade.volumeOnly });
         });
-    }, [isUs, quoteKey, sk, usPick]);
+    }, [isUs, usIndex, quoteKey, sk, usPick]);
     // 快照晚到：當天的參考價補上（只在畫的就是快照那個交易日時）
     useEffect(() => {
         const win = sessionRef.current;

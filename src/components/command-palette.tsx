@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { primeContract } from '../lib/contracts-cache';
 import { isTauri } from '../lib/runtime';
-import type { ProductSuggestion } from '../lib/product-search';
+import { suggestionLinkKey, type ProductSuggestion } from '../lib/product-search';
 import { BLOCK_META, type BlockType } from '../lib/workspace';
 import type { SecurityType } from '../lib/types/contract';
 import * as styles from './command-palette.css';
@@ -137,7 +137,7 @@ export function CommandPalette({
             // 美股建議的合約若還沒查到參考價就不預放快取，讓跳轉時查完整商品資訊
             if (item?.contract && (item.region !== 'US' || item.contract.us_reference)) primeContract(item.contract);
             // 美股建議一律帶 key（US:CODE）；台股建議的 key 就是裸代碼
-            if (item?.region === 'US') await onJump(item.key ?? `US:${item.code}`);
+            if (item?.region === 'US') await onJump(suggestionLinkKey(item));
             else await onJump(code, item?.security_type);
             if (search.isCurrent(submitVersion)) onClose();
         } catch {

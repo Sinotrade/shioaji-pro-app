@@ -83,8 +83,11 @@ export type UsHistorySession = 'PreMarket' | 'Regular' | 'AfterHours' | 'Overnig
 /** 成交明細：全部時段（今天盤前的成交重開 App 也看得到） */
 export const US_TAPE_SESSIONS: readonly UsHistorySession[] = ['PreMarket', 'Regular', 'AfterHours', 'Overnight'];
 
-function usContractBody(c: Pick<ContractBase, 'code' | 'exchange'>) {
-    return { security_type: 'STK', region: 'US', exchange: c.exchange, code: c.code.trim().toUpperCase() };
+/** 美股請求用的合約：security_type 省略＝個股；美股指數（SDK 1.8.1）帶 IND */
+export type UsBodyContract = Pick<ContractBase, 'code' | 'exchange'> & { security_type?: ContractBase['security_type'] };
+
+function usContractBody(c: UsBodyContract) {
+    return { security_type: c.security_type === 'IND' ? 'IND' : 'STK', region: 'US', exchange: c.exchange, code: c.code.trim().toUpperCase() };
 }
 
 async function usPost<T>(path: string, body: unknown, parse: (raw: unknown) => T | null, opts?: { timeoutMs?: number }): Promise<T> {
@@ -216,7 +219,7 @@ export function splitDateRange(start: string, end: string, maxDays = US_KBARS_MA
 export type UsKbars = Candle[] & { extendedHistory?: boolean };
 
 /** kbars 請求的 body：sessions 給了才帶（各盤別要的 sessions 見 us-chart-session usKbarSessions） */
-export function usKbarsBody(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, sessions?: readonly UsHistorySession[]): Record<string, unknown> {
+export function usKbarsBody(contract: UsBodyContract, start: string, end: string, sessions?: readonly UsHistorySession[]): Record<string, unknown> {
     const body: Record<string, unknown> = { contract: usContractBody(contract), start, end };
     if (sessions) body.sessions = [...sessions];
     return body;
@@ -243,7 +246,7 @@ function parseUsKbarsWithSessions(raw: unknown, wanted?: readonly UsHistorySessi
 }
 
 /** 美股 1 分 K；超過 30 天的區間依序分段抓再合併。sessions 省略＝一般盤 */
-export async function fetchUsKbars(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, opts?: { timeoutMs?: number; sessions?: readonly UsHistorySession[] }): Promise<UsKbars> {
+export async function fetchUsKbars(contract: UsBodyContract, start: string, end: string, opts?: { timeoutMs?: number; sessions?: readonly UsHistorySession[] }): Promise<UsKbars> {
     const wanted = opts?.sessions;
     const extended = wanted !== undefined;
     const parts: Candle[][] = [];
@@ -356,7 +359,7 @@ export interface UsTicksQuery {
 }
 
 /** ticks 請求的 body；美股專用參數只在有給時才帶（台股不經這裡） */
-export function usTicksBody(contract: Pick<ContractBase, 'code' | 'exchange'>, date: string, q: UsTicksQuery = {}): Record<string, unknown> {
+export function usTicksBody(contract: UsBodyContract, date: string, q: UsTicksQuery = {}): Record<string, unknown> {
     const body: Record<string, unknown> = { contract: usContractBody(contract), date };
     if (q.lastCnt) {
         body.query_type = 'LastCount';
@@ -369,7 +372,9 @@ export function usTicksBody(contract: Pick<ContractBase, 'code' | 'exchange'>, d
 }
 
 /** date 是美東交易日（YYYY-MM-DD）；lastCnt 給定時只取最後 N 筆 */
-export function fetchUsTicks(contract: Pick<ContractBase, 'code' | 'exchange'>, date: string, opts?: UsTicksQuery & { timeoutMs?: number }): Promise<UsHistoryTick[]> {
+export function fetchUsTicks(contract: UsBodyContract, date: string, opts?: UsTicksQuery & { timeoutMs?: number }): Promise<UsHistoryTick[]> {
+    // 指數沒有逐筆成交，伺服器回 400（validation error）：不發請求
+    if (contract.security_type === 'IND') return Promise.reject(new Error('美股指數沒有逐筆成交'));
     return usPost('/api/v1/data/ticks', usTicksBody(contract, date, opts), parseUsTicks, opts);
 }
 
@@ -378,6 +383,8 @@ export function fetchUsTicks(contract: Pick<ContractBase, 'code' | 'exchange'>, 
 export interface UsSnapshot {
     code: string;
     exchange: string;
+    /** SDK 1.8.1 起：STK 或 IND（美股指數）；舊 sidecar 沒帶＝STK */
+    securityType?: 'STK' | 'IND';
     /** epoch ms（UTC） */
     ts: number | null;
     /** 美東交易日 */
@@ -420,6 +427,7 @@ export function parseUsSnapshotRow(row: unknown): UsSnapshot | null {
     return {
         code: r.code,
         exchange: String(r.exchange ?? ''),
+        securityType: r.security_type === 'IND' ? 'IND' : 'STK',
         ts: tsMs,
         tradeDate: typeof r.trade_date === 'string' ? r.trade_date : '',
         open: num(r.open),
@@ -452,7 +460,7 @@ export function parseUsSnapshots(raw: unknown, count: number): (UsSnapshot | nul
     return rows;
 }
 
-export function fetchUsSnapshots(contracts: Pick<ContractBase, 'code' | 'exchange'>[]): Promise<(UsSnapshot | null)[]> {
+export function fetchUsSnapshots(contracts: UsBodyContract[]): Promise<(UsSnapshot | null)[]> {
     if (contracts.length === 0) return Promise.resolve([]);
     return usPost('/api/v1/data/snapshots', { contracts: contracts.map(usContractBody) }, raw => parseUsSnapshots(raw, contracts.length));
 }
@@ -464,8 +472,8 @@ export function fetchUsSnapshots(contracts: Pick<ContractBase, 'code' | 'exchang
 const SNAPSHOT_TTL_MS = 15_000;
 const snapshotCache = new Map<string, { at: number; promise: Promise<UsSnapshot | null> }>();
 
-export function fetchUsSnapshotShared(contract: Pick<ContractBase, 'code' | 'exchange'>, nowMs = Date.now(), opts?: { force?: boolean }): Promise<UsSnapshot | null> {
-    const key = `${baseKey(getApiBase())}|${contract.exchange}|${contract.code.trim().toUpperCase()}`;
+export function fetchUsSnapshotShared(contract: UsBodyContract, nowMs = Date.now(), opts?: { force?: boolean }): Promise<UsSnapshot | null> {
+    const key = `${baseKey(getApiBase())}|${contract.security_type === 'IND' ? 'IND' : 'STK'}|${contract.exchange}|${contract.code.trim().toUpperCase()}`;
     const hit = snapshotCache.get(key);
     // force（美東時段界線後重抓）：不用快取，但抓到的結果照樣給其他面板共用
     if (hit && !opts?.force && nowMs - hit.at < SNAPSHOT_TTL_MS) return hit.promise;

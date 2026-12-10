@@ -152,6 +152,20 @@ describe('availability and fetch', () => {
         m.post.mockResolvedValueOnce([row]);
         await expect(fetchUsSnapshotShared(AAPL, 100_001)).resolves.toMatchObject({ code: 'AAPL' });
     });
+    it('US index (SDK 1.8.1): kbars and snapshots carry IND; the COMP index and the COMP stock never share a snapshot; ticks are never requested', async () => {
+        const COMP_IND = { code: 'COMP', exchange: 'NASDAQ', security_type: 'IND' } as const;
+        m.post.mockResolvedValueOnce({ datetime: ['2026-12-08T14:31:00'], Open: [1], High: [1], Low: [1], Close: [1], Volume: [0] });
+        await fetchUsKbars(COMP_IND, '2026-12-08', '2026-12-08');
+        expect(m.post.mock.calls[0]![1]).toMatchObject({ contract: { security_type: 'IND', region: 'US', exchange: 'NASDAQ', code: 'COMP' } });
+        // 1.8.1 sidecar 的實際快照列
+        m.post.mockResolvedValueOnce([{ region: 'US', security_type: 'IND', code: 'COMP', exchange: 'NASDAQ', close: 24063.3819, reference: 24026.1049, trade_date: '2026-12-09', buy_price: null, sell_price: null }]);
+        await expect(fetchUsSnapshotShared(COMP_IND, 1000)).resolves.toMatchObject({ securityType: 'IND', close: 24063.3819 });
+        m.post.mockResolvedValueOnce([{ region: 'US', security_type: 'STK', code: 'COMP', exchange: 'NYSE', close: 11.345 }]);
+        await expect(fetchUsSnapshotShared({ code: 'COMP', exchange: 'NYSE' }, 1001)).resolves.toMatchObject({ securityType: 'STK', close: 11.345 });
+        expect(m.post.mock.calls[2]![1]).toEqual({ contracts: [{ security_type: 'STK', region: 'US', exchange: 'NYSE', code: 'COMP' }] });
+        await expect(fetchUsTicks(COMP_IND, '2026-12-09')).rejects.toThrow('美股指數沒有逐筆成交');
+        expect(m.post).toHaveBeenCalledTimes(3);
+    });
     it('sends LastCount for ticks', async () => {
         m.post.mockResolvedValueOnce({ datetime: [], close: [], volume: [] });
         await fetchUsTicks(AAPL, '2026-11-18', { lastCnt: 120 });
