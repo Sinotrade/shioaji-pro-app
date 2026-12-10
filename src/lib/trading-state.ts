@@ -779,7 +779,18 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
         if (scope !== 'all') channel?.postMessage({ kind: 'refresh', scope });
         return Promise.resolve();
     }
-    return refreshTradingScopes(scope === 'all' ? queryScopes : [scope]);
+    // #489: a fill parked for its unknown order cannot be classified from a
+    // position snapshot; the order comes only from an orders read.
+    const scopes: TradingQueryScope[] = scope === 'all' ? queryScopes
+        : scope === 'positions' && positionsAwaitOrder() ? ['positions', 'orders'] : [scope];
+    return refreshTradingScopes(scopes);
+}
+function positionsAwaitOrder(): boolean {
+    for (const [key, deal] of pendingDeals) {
+        const owner = dealAccount(deal);
+        if (deal.kind === 'deal' && positionMetaPending.has(key) && owner && !orderInView(deal.tradeId, owner)) return true;
+    }
+    return false;
 }
 
 function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
@@ -875,8 +886,10 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         // refresh:true runs update_status(account) (accounting quota).
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
+                        const awaiting = dealsAwaitingOrder(account);
                         // A kept (not rebuilt) view resolves nothing.
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
+                        else replayDealsWithOrder(account, awaiting);
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1368,6 +1381,27 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     } else {
         positionProblem(report, 'unknown-fill', '成交無法安全投影，等待一次對帳');
         releasePositionMeta(key);
+    }
+}
+const orderInView = (tradeId: string, account: Account) => state.trades.some(t => t.order.id === tradeId && t.account && accountKey(t.account) === accountKey(account));
+/** #489: parked fills of this account whose order is not in the view (its
+ *  place_order reply was lost, e.g. timed out). */
+function dealsAwaitingOrder(account: Account): Set<string> {
+    const keys = new Set<string>();
+    for (const [key, deal] of pendingDeals) {
+        const owner = dealAccount(deal);
+        if (deal.kind === 'deal' && owner && accountKey(owner) === accountKey(account) && !orderInView(deal.tradeId, account)) keys.add(key);
+    }
+    return keys;
+}
+/** An authoritative orders read supplied the order those fills waited for:
+ *  replay them as a late place_order reply would (releasePendingDeals). */
+function replayDealsWithOrder(account: Account, keys: ReadonlySet<string>) {
+    for (const key of keys) {
+        const deal = pendingDeals.get(key);
+        if (!deal || deal.kind !== 'deal' || !orderInView(deal.tradeId, account)) continue;
+        pendingDeals.delete(key);
+        applyDeal(deal);
     }
 }
 function releasePendingDeals(tradeId: string) {
