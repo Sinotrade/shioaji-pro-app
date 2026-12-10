@@ -75,7 +75,7 @@ import type { HistoryTicks } from './types/tick';
 import { contractMarket } from './contract-market';
 import { todayStr } from './utils/date';
 import { profitLossCacheKey, withProfitLossCache } from './profit-loss-cache-lock';
-import { usLinkKey } from './contract-key';
+import { usIndexLinkKey, usLinkKey } from './contract-key';
 import { ensureWarrantContracts, warrantContractsReady } from './warrant-preload';
 import { US_QUOTE_TYPES, usSubscriptionBody } from './us/us-quotes';
 import { isUsTickFullRejection, noteUsTickFullRejected, rememberedUsTickWire, rememberUsTickWire, usTickWire } from './us/us-tick-wire';
@@ -97,6 +97,49 @@ export function isUsContract(c: Pick<ContractBase, 'region'> | null | undefined)
 }
 
 const US_NO_QUOTES = '美股這個版本沒有即時行情';
+const US_INDEX_QUOTE_ONLY = '美股指數只有指數報價，沒有逐筆與五檔';
+
+/** 美股指數（SDK 1.8.1，NASDAQ）：不可下單、只有 quote_idx 報價 */
+export function isUsIndexContract(c: Pick<ContractBase, 'region' | 'security_type'> | null | undefined): boolean {
+    return c?.region === 'US' && c.security_type === 'IND';
+}
+
+/**
+ * 美股指數訂閱：任何 quote_type 伺服器都訂 IS/v1/IDX/NASDAQ/{code}，推送走既有的
+ * quote_idx SSE（不需要美股 SSE）。只接受 Quote，和台股指數（subscribeContractQuotes）一致；
+ * 登記 key 用 `US:IND:CODE`，重連重播不和台股或同代碼個股相撞。
+ */
+function usIndexSubscriptionBody(contract: ContractBase) {
+    return {
+        security_type: 'IND',
+        region: 'US',
+        exchange: contract.exchange ?? 'NASDAQ',
+        code: contract.code.trim().toUpperCase(),
+        target_code: null,
+        quote_type: 'Quote',
+        intraday_odd: false,
+    };
+}
+
+function subscribeUsIndexQuote(contract: ContractBase, quoteType: QuoteTypeName, oddLot: boolean) {
+    if (oddLot || quoteType !== 'Quote') return Promise.reject(new Error(US_INDEX_QUOTE_ONLY));
+    const body = usIndexSubscriptionBody(contract);
+    return apiPost<SubscriptionResponse>('/api/v1/stream/subscribe', body).then((response) => {
+        if (!response.success) throw new Error(response.message || '行情訂閱失敗');
+        registerSubscriptionRaw(usIndexLinkKey(body.code), 'Quote', body);
+        return response;
+    });
+}
+
+function unsubscribeUsIndexQuote(contract: ContractBase, quoteType: QuoteTypeName, oddLot: boolean) {
+    if (oddLot || quoteType !== 'Quote') return Promise.resolve({ success: true, message: '' } as SubscriptionResponse);
+    const { quote_type, intraday_odd, ...key } = usIndexSubscriptionBody(contract);
+    return apiPost<SubscriptionResponse>('/api/v1/stream/unsubscribe', { ...key, quote_type, intraday_odd }).then((response) => {
+        if (!response.success) throw new Error(response.message || '取消行情訂閱失敗');
+        unregisterSubscription(usIndexLinkKey(key.code), 'Quote');
+        return response;
+    });
+}
 const US_TW_ORDER_PATH = '美股請用下單或閃電面板下單；這個下單路徑只支援台股';
 
 function contractKey(c: ContractBase) {
@@ -622,6 +665,7 @@ export function subscribeQuote(
     const oddLot = options?.oddLot === true;
     // 美股：只有 Tick／BidAsk，沒有零股分流。逐筆（Tick）預設訂 Tick（TICL）；使用者選
     // 「完整成交」時訂 TickFull，舊 sidecar 拒收時退回 Tick（見 us/us-tick-wire.ts）
+    if (isUsIndexContract(contract)) return subscribeUsIndexQuote(contract, quoteType, oddLot);
     if (isUsContract(contract)) {
         if (oddLot || quoteType === 'Quote') return Promise.reject(new Error(US_NO_QUOTES));
         return subscribeUsQuote(contract, quoteType);
@@ -659,6 +703,7 @@ export function unsubscribeQuote(
     options?: QuoteSubscribeOptions,
 ) {
     const oddLot = options?.oddLot === true;
+    if (isUsIndexContract(contract)) return unsubscribeUsIndexQuote(contract, quoteType, oddLot);
     if (isUsContract(contract)) {
         if (oddLot || quoteType === 'Quote') return Promise.resolve({ success: true, message: '' } as SubscriptionResponse);
         return unsubscribeUsQuote(contract, quoteType);

@@ -8,6 +8,7 @@
 //    storage 事件把另一個 window 的寫入同步回來。
 
 import { useSyncExternalStore } from 'react';
+import { contractLinkKey } from './contract-key';
 import type { ContractBase } from './types/contract';
 import { defaultFibOptions, sanitizeFibOptions, type FibOptions } from './chart-drawing-fib';
 import { applyChanges, type HistoryStep } from './chart-drawing-history';
@@ -312,8 +313,8 @@ export function drawingSymbolKey(
     share: boolean,
 ): string {
     const code = contract.code.toUpperCase();
-    // 美股與台股代碼分開存（連動 key 同樣加 US: 前綴）
-    if (contract.region === 'US') return `US:${code}`;
+    // 美股與台股代碼分開存（同連動 key：個股 US:CODE、指數 US:IND:CODE）
+    if (contract.region === 'US') return contractLinkKey({ code, region: 'US', security_type: contract.security_type });
     if (!share || contract.security_type !== 'FUT') return code;
     const m = FUT_CODE.exec(code);
     return m ? m[1]! : code;

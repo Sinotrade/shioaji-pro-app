@@ -40,6 +40,16 @@ export function fetchUsContractInfo(code: string, opts?: { signal?: AbortSignal 
     return apiGet<UsContractInfo>(`/api/v1/data/contracts/${encodeURIComponent(code.trim().toUpperCase())}/info?region=US`, opts);
 }
 
+/** 美股指數清單（SDK 1.8.1 起，NASDAQ 34 檔） */
+export function fetchUsIndexList(opts?: { signal?: AbortSignal }) {
+    return apiGet<UsContractsResponse>('/api/v1/data/contracts?security_type=IND&region=US', opts);
+}
+
+/** 美股指數商品資訊（dataset US/IND）：代碼可能和個股相同（COMP），一定要帶 security_type=IND */
+export function fetchUsIndexInfo(code: string, opts?: { signal?: AbortSignal }) {
+    return apiGet<UsContractInfo>(`/api/v1/data/contracts/${encodeURIComponent(code.trim().toUpperCase())}/info?region=US&security_type=IND`, opts);
+}
+
 /** 送單用的合約 key：exchange 一定要帶（NASDAQ／NYSE／BATS／TXSE） */
 export function usContractKey(c: { code: string; exchange: string | null }) {
     return { security_type: 'STK', region: 'US', exchange: c.exchange, code: c.code, target_code: null };
@@ -66,11 +76,13 @@ function ensureUsAccepted(t: UsTrade): UsTrade {
 }
 
 export function placeUsOrder(
-    contract: { code: string; exchange: string | null },
+    contract: { code: string; exchange: string | null; security_type?: string | null },
     order: UsOrderReq,
     account: Account,
     opts?: { beforeDispatch?: () => void },
 ): Promise<UsTrade> {
+    // 指數不可下單：usContractKey 寫死 STK，指數合約流到這裡會變成同代碼個股（COMP）的委託
+    if (contract.security_type === 'IND') return Promise.reject(Object.assign(new Error('指數不能下單'), { mutationNotStarted: true as const }));
     let h: Account;
     try { h = requireH(account); } catch (e) { return Promise.reject(e); }
     if (!contract.exchange) return Promise.reject(Object.assign(new Error('缺少美股交易所，未送出'), { mutationNotStarted: true as const }));

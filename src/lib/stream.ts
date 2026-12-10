@@ -7,6 +7,7 @@ import { serverUrlBlocked } from './server-read-gate';
 import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
+import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
 import {
     normalizeOrderEvent,
     type OrderEventReport,
@@ -445,10 +446,29 @@ export function normalizeIndexQuote(raw: string): SseIndexQuote {
     };
 }
 
+/**
+ * quote_idx 的 store key：台股指數是裸代碼；美股指數（SDK 1.8.1，exchange NASDAQ）
+ * 是 `US:IND:CODE`，不可寫進台股 key 空間（COMP 也是 NYSE 個股代碼）。
+ */
+export function indexQuoteKey(index: Pick<SseIndexQuote, 'code' | 'exchange'>): string {
+    return isUsIndexExchange(index.exchange) ? usIndexLinkKey(index.code) : index.code;
+}
+
+// 美股指數的 Time 帶時區（09:47:22.115000-05:00）：拆掉時區，date／time 保持美東牆鐘，
+// 和美股逐筆的 nyDateTime 一致
+const TIME_OFFSET = /([+-]\d{2}:?\d{2}|Z)$/;
+
 function handleIndexQuote(raw: string) {
     const index = normalizeIndexQuote(raw);
     if (!index.code || !Number.isFinite(Number(index.close))) return;
-    const prev = quotes.get(index.code);
+    const us = isUsIndexExchange(index.exchange);
+    const key = indexQuoteKey(index);
+    // 美股指數：code 換成連動 key（同美股逐筆 tick.code＝US:CODE），圖表以 code 對 store key
+    if (us) {
+        index.time = index.time.replace(TIME_OFFSET, '');
+        index.code = key;
+    }
+    const prev = quotes.get(key);
     const previousClose = prev?.index ? Number(prev.index.close) : undefined;
     const close = Number(index.close);
     const moved = previousClose !== undefined && close !== previousClose;
@@ -458,7 +478,7 @@ function handleIndexQuote(raw: string) {
             : close > previousClose
               ? 1
               : -1;
-    quotes.set(index.code, {
+    quotes.set(key, {
         tick: prev?.tick,
         bidask: prev?.bidask,
         index,
@@ -466,8 +486,9 @@ function handleIndexQuote(raw: string) {
         seq: (prev?.seq ?? 0) + 1,
         flashSeq: (prev?.flashSeq ?? 0) + (moved ? 1 : 0),
     });
-    emitQuote(index.code);
-    rememberIndexClose(index);
+    emitQuote(key);
+    // 收盤報價備援只給台股（存漲跌家數；美股指數沒有家數）
+    if (!us) rememberIndexClose(index);
 }
 
 // registry of every quote subscription made this session — replayed after
