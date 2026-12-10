@@ -8,7 +8,7 @@ export const backdrop = style({
     position: 'fixed',
     inset: 0,
     zIndex: 212,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
 });
 
 export const shell = style({
@@ -27,7 +27,7 @@ export const dialog = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
 });
 
@@ -181,7 +181,7 @@ export const actionBtn = styleVariants({
         {
             width: 'auto',
             padding: '0 6px',
-            color: '#fff',
+            color: vars.color.dangerSolidForeground,
             background: vars.color.dangerSolid,
             borderColor: vars.color.dangerSolid,
             fontSize: '0.6rem',
@@ -226,7 +226,7 @@ export const flyout = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.dialog,
     // shell 是置中 680px：flyout 右緣 = vw/2 + 340 + 8 + 280，
     // vw < 1256 就會被視窗右緣裁切 — 塞不下就整個藏起來
     '@media': {

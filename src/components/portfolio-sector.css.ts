@@ -45,7 +45,7 @@ export const alignFill = style({
     inset: 0,
     right: 'auto',
     borderRadius: '2px',
-    background: `color-mix(in oklab, ${vars.color.up} 70%, ${vars.color.mutedForeground})`,
+    background: vars.color.upMuted,
     transition: 'width 0.6s cubic-bezier(0.22, 1, 0.36, 1)',
     '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 });
@@ -76,7 +76,7 @@ export const alert = style({
     '@media': { '(prefers-reduced-motion: reduce)': { animation: 'none' } },
 });
 export const status = style({ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '10px', flexShrink: 0 });
-export const alertIcon = style({ color: vars.color.amber, flexShrink: 0 });
+export const alertIcon = style({ color: vars.color.warning, flexShrink: 0 });
 export const alertTime = style({ ...mono, color: vars.color.mutedForeground });
 export const alertName = style({ color: vars.color.foreground, fontWeight: 600 });
 

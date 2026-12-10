@@ -2,6 +2,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const wrap = style({
     display: 'flex',
@@ -83,7 +84,7 @@ export const pop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
 });
 
@@ -184,8 +185,8 @@ export const cellSim = style({
     fontWeight: 600,
     padding: '0 2px',
     borderRadius: vars.radius.sm,
-    color: vars.color.amber,
-    border: '1px solid rgba(224, 164, 60, 0.45)',
+    color: vars.color.warning,
+    border: `1px solid ${tint('warning', 0.45)}`,
     whiteSpace: 'nowrap',
     flexShrink: 0,
 });
@@ -195,12 +196,11 @@ const cellLockBase = style({
     fontWeight: 700,
     padding: '0 4px',
     borderRadius: vars.radius.sm,
-    color: '#fff',
 });
 
 export const cellLock = styleVariants({
-    up: [cellLockBase, { background: vars.color.up }],
-    down: [cellLockBase, { background: vars.color.down }],
+    up: [cellLockBase, { background: vars.color.upSolid, color: vars.color.upForeground }],
+    down: [cellLockBase, { background: vars.color.downSolid, color: vars.color.downForeground }],
 });
 
 // 顯示設定 popover 的類別分頁籤 — 整排、active 底色＋下劃線，

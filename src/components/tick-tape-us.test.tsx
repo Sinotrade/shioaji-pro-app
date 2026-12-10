@@ -54,7 +54,7 @@ describe('TickTape (US) history follows the tick-detail setting', () => {
         const onTick = m.subscribe.mock.calls[0]![1] as () => void;
         const trade = (sec: number, price: string, odd: boolean) => act(() => {
             const ms = Date.UTC(2026, 10, 25, 15, 0, sec);
-            recordUsTick({ key: 'US:AAPL', price, session: 'Regular', freshness: null, ts: ms, tsUs: ms * 1000, volume: odd ? 3 : 100, updatesLast: !odd, oddLot: odd });
+            recordUsTick({ key: 'US:AAPL', price, session: 'Regular', ts: ms, tsUs: ms * 1000, volume: odd ? 3 : 100, updatesLast: !odd, oddLot: odd });
             onTick();
         });
         const text = () => JSON.stringify(r!.toJSON());

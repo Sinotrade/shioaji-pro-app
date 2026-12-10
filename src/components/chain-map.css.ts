@@ -5,6 +5,7 @@
 
 import { globalStyle, keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 const ellipsis = {
     overflow: 'hidden',
@@ -134,11 +135,11 @@ export const live = style({
     whiteSpace: 'nowrap',
 });
 
-export const liveOn = style({ color: vars.color.success });
+export const liveOn = style({ color: vars.color.mutedForeground });
 
 export const stale = style({
     fontSize: '0.56rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
     whiteSpace: 'nowrap',
 });
 
@@ -155,9 +156,9 @@ const markBase = style({
     height: '6px',
 });
 
-// 產業鏈＝實心方塊、題材＝空心圓：結構語意，用 accent／muted 不用 up/down
+// 產業鏈＝實心方塊、題材＝空心圓：結構語意，用圖表系列色 chart1／muted 不用 up/down
 export const kindMark = styleVariants({
-    chain: [markBase, { background: vars.color.accent, borderRadius: '1px' }],
+    chain: [markBase, { background: vars.color.chart1, borderRadius: '1px' }],
     theme: [markBase, { border: `1px solid ${vars.color.mutedForeground}`, borderRadius: '50%' }],
     industry: [markBase, { border: `1px dashed ${vars.color.mutedForeground}`, borderRadius: '1px' }],
 });
@@ -244,9 +245,9 @@ const tierBase = style({
     letterSpacing: '0.04em',
 });
 
-// 上中下游用 accent／前景／muted 區分 — 非價格語意，不用 up/down
+// 上中下游用 chart1／前景／muted 區分 — 非價格語意，不用 up/down
 export const tierTag = styleVariants({
-    upstream: [tierBase, { color: vars.color.accent }],
+    upstream: [tierBase, { color: vars.color.chart1 }],
     midstream: [tierBase, { color: vars.color.foreground }],
     downstream: [tierBase, { color: vars.color.mutedForeground }],
 });
@@ -506,7 +507,7 @@ export const outChainDot = style({
 
 export const evidenceTag = style({
     fontSize: '0.5rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const footer = style({
@@ -529,8 +530,6 @@ const reduce = { '@media': { '(prefers-reduced-motion: reduce)': { transition: '
 /** Applied when the viewer asked for reduced motion (also covered by the media query). */
 export const still = style({ transition: 'none !important', animation: 'none !important' });
 
-const tint = (color: string, pct: number) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
-
 export const nextBar = style({
     display: 'inline-flex',
     alignItems: 'center',
@@ -543,7 +542,7 @@ export const nextBar = style({
 export const nextBarTrack = style({ fill: 'none', stroke: vars.color.border, strokeWidth: 2 });
 export const nextBarArc = style({
     fill: 'none',
-    stroke: vars.color.success,
+    stroke: vars.color.foreground,
     strokeWidth: 2,
     strokeLinecap: 'round',
     transition: 'stroke-dashoffset 1s linear',
@@ -561,10 +560,9 @@ export const kpiLabel = style({ fontSize: '0.58rem', color: vars.color.mutedFore
 
 const RANK_COLUMNS = 'minmax(110px, 180px) minmax(0, 1fr) 92px';
 // muted direction colours: the values and lanes sit back, the data reads
-const soft = (color: string, pct: number) => `color-mix(in oklab, ${color} ${pct}%, ${vars.color.mutedForeground})`;
 export const rankTone = styleVariants({
-    up: { color: soft(vars.color.up, 78) },
-    down: { color: soft(vars.color.down, 78) },
+    up: { color: vars.color.upMuted },
+    down: { color: vars.color.downMuted },
     flat: { color: vars.color.mutedForeground },
 });
 export const rankKpis = style({
@@ -639,16 +637,16 @@ const rankRowBase = style({
 });
 // the selected lane stays at full strength with a faint outline; the others step back
 export const rankRow = styleVariants({
-    on: [rankRowBase, { background: tint(vars.color.foreground, 4), boxShadow: `inset 0 0 0 1px ${tint(vars.color.foreground, 10)}` }],
+    on: [rankRowBase, { background: tint('foreground', 0.04), boxShadow: `inset 0 0 0 1px ${tint('foreground', 0.1)}` }],
     off: [rankRowBase, { opacity: 0.65 }],
 });
 export const rankName = style({ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, fontSize: '0.78rem', fontWeight: 500, color: vars.color.foreground });
 export const rankNameText = style({ ...ellipsis });
 export const rankDot = styleVariants({
-    chain: { width: '7px', height: '7px', borderRadius: '50%', flexShrink: 0, background: soft(vars.color.accent, 70) },
-    theme: { width: '7px', height: '7px', borderRadius: '50%', flexShrink: 0, background: soft(vars.color.amber, 70) },
+    chain: { width: '7px', height: '7px', borderRadius: '50%', flexShrink: 0, background: vars.color.accent },
+    theme: { width: '7px', height: '7px', borderRadius: '50%', flexShrink: 0, background: vars.color.warning },
     // 細產業: a square, apart from the chains' and themes' dots
-    industry: { width: '7px', height: '7px', borderRadius: '1px', flexShrink: 0, background: soft(vars.color.foreground, 60) },
+    industry: { width: '7px', height: '7px', borderRadius: '1px', flexShrink: 0, background: vars.color.mutedForeground },
 });
 export const rankTrack = style({ position: 'relative', height: '22px', minWidth: 0 });
 
@@ -685,7 +683,7 @@ export const rotState = style({
     padding: '2px 8px',
     border: `1px solid ${vars.color.border}`,
     borderRadius: '999px',
-    background: tint(vars.color.panel, 88),
+    background: tint('panel', 0.88),
     backdropFilter: 'blur(4px)',
     cursor: 'default',
     fontFamily: vars.font.body,
@@ -696,20 +694,27 @@ export const rotStateLabel = style({ fontSize: '0.58rem', color: vars.color.mute
 export const rotStateCount = style({ ...mono, fontSize: '0.72rem', fontWeight: 700 });
 
 // two hues, diverging: inflow warm (up), outflow cool (down); the weaker
-// quadrant of each side is the same hue pulled towards grey
-const stateColor = {
+// quadrant of each side is the same hue pulled towards grey (wickUp / wickDown)
+const stateStrong = {
     leading: vars.color.up,
-    weakening: `color-mix(in oklab, ${vars.color.up} 58%, ${vars.color.mutedForeground})`,
-    improving: `color-mix(in oklab, ${vars.color.down} 58%, ${vars.color.mutedForeground})`,
+    weakening: vars.color.wickUp,
+    improving: vars.color.wickDown,
     lagging: vars.color.down,
 } as const;
+// muted state colours: the hue reads, it does not shout
+const stateColor = {
+    leading: vars.color.upMuted,
+    weakening: vars.color.wickUp,
+    improving: vars.color.wickDown,
+    lagging: vars.color.downMuted,
+} as const;
+// the side each state belongs to, for transparent washes (tint() only takes the base tokens)
+const stateTone = { leading: 'up', weakening: 'up', improving: 'down', lagging: 'down' } as const;
 type StateKey = keyof typeof stateColor;
 const perState = <T>(fn: (color: string, key: StateKey) => T) =>
     Object.fromEntries((Object.keys(stateColor) as StateKey[]).map((k) => [k, fn(stateColor[k], k)])) as Record<StateKey, T>;
 
-// muted state colours: the hue reads, it does not shout
-const mutedState = (c: string) => soft(c, 92);
-export const rotDot = styleVariants(perState((c) => ({ width: '7px', height: '7px', borderRadius: '50%', background: mutedState(c) })));
+export const rotDot = styleVariants(perState((c) => ({ width: '7px', height: '7px', borderRadius: '50%', background: c })));
 export const rotCorner = style({
     fill: vars.color.mutedForeground,
     fontSize: '10px',
@@ -722,39 +727,41 @@ export const rotCorner = style({
     strokeLinejoin: 'round',
     pointerEvents: 'none',
 });
-export const rotCornerDot = styleVariants(perState((c) => ({ fill: mutedState(c), opacity: 0.9 })));
-export const rotGrid = style({ stroke: tint(vars.color.border, 38) });
-export const rotAxis = style({ stroke: tint(vars.color.mutedForeground, 38) });
+export const rotCornerDot = styleVariants(perState((c) => ({ fill: c, opacity: 0.9 })));
+export const rotGrid = style({ stroke: tint('border', 0.38) });
+export const rotAxis = style({ stroke: tint('mutedForeground', 0.38) });
 export const rotTick = style({ fill: vars.color.mutedForeground, fontSize: '10.5px', fontFamily: vars.font.mono });
 export const rotCaption = style({ fill: vars.color.mutedForeground, fontSize: '11px', fontFamily: vars.font.body });
-export const rotTrail = styleVariants(perState((c) => ({ stroke: mutedState(c), fill: 'none', strokeWidth: 1.2, strokeLinecap: 'round' })));
-export const rotTrailDot = styleVariants(perState((c) => ({ fill: mutedState(c) })));
+export const rotTrail = styleVariants(perState((c) => ({ stroke: c, fill: 'none', strokeWidth: 1.2, strokeLinecap: 'round' })));
+export const rotTrailDot = styleVariants(perState((c) => ({ fill: c })));
 export const rotBubble = style({ cursor: 'pointer', outline: 'none' });
 export const rotLabel = style({ pointerEvents: 'none' });
 export const rotFill = styleVariants(
     perState((c) => ({
-        fill: tint(mutedState(c), 66),
-        stroke: tint(mutedState(c), 90),
+        fill: c,
+        fillOpacity: 0.66,
+        stroke: c,
+        strokeOpacity: 0.9,
         strokeWidth: 1,
         transition: 'r 900ms cubic-bezier(0.22, 1, 0.36, 1), fill 600ms ease, stroke 600ms ease',
-        selectors: { [`${rotBubble}:hover &, ${rotBubble}:focus-visible &`]: { fill: tint(mutedState(c), 62) } },
+        selectors: { [`${rotBubble}:hover &, ${rotBubble}:focus-visible &`]: { fillOpacity: 0.62 } },
         ...reduce,
     })),
 );
 // warm-up: no quadrant yet, so no hue — the grey says "not classified"
 export const rotFillWarm = style({
-    fill: tint(vars.color.mutedForeground, 22),
-    stroke: tint(vars.color.mutedForeground, 55),
+    fill: tint('mutedForeground', 0.22),
+    stroke: tint('mutedForeground', 0.55),
     strokeWidth: 1,
     transition: 'r 900ms cubic-bezier(0.22, 1, 0.36, 1), fill 600ms ease, stroke 600ms ease',
-    selectors: { [`${rotBubble}:hover &, ${rotBubble}:focus-visible &`]: { fill: tint(vars.color.mutedForeground, 32) } },
+    selectors: { [`${rotBubble}:hover &, ${rotBubble}:focus-visible &`]: { fill: tint('mutedForeground', 0.32) } },
     ...reduce,
 });
 const ring = keyframes({ from: { transform: 'scale(1)', opacity: 0.55 }, to: { transform: 'scale(1.8)', opacity: 0 } });
 export const rotPulse = styleVariants(
     perState((c) => ({
         fill: 'none',
-        stroke: mutedState(c),
+        stroke: c,
         strokeWidth: 1,
         transformBox: 'fill-box',
         transformOrigin: 'center',
@@ -762,7 +769,7 @@ export const rotPulse = styleVariants(
         ...reduce,
     })),
 );
-export const rotSelected = style({ fill: 'none', stroke: tint(vars.color.foreground, 70), strokeWidth: 1.2 });
+export const rotSelected = style({ fill: 'none', stroke: tint('foreground', 0.7), strokeWidth: 1.2 });
 const labelBase = {
     fontFamily: vars.font.body,
     pointerEvents: 'none',
@@ -773,7 +780,7 @@ const labelBase = {
 } as const;
 export const rotName = style({ ...labelBase, fill: vars.color.foreground, fontSize: '9.5px', fontWeight: 600 });
 export const rotValue = styleVariants(
-    perState((c) => ({ ...labelBase, fill: mutedState(c), color: mutedState(c), fontSize: '9px', fontWeight: 600, fontFamily: vars.font.mono })),
+    perState((c) => ({ ...labelBase, fill: c, color: c, fontSize: '9px', fontWeight: 600, fontFamily: vars.font.mono })),
 );
 export const rotValueWarm = style({ ...labelBase, fill: vars.color.mutedForeground, fontSize: '9px', fontWeight: 600, fontFamily: vars.font.mono });
 export const rotWarm = style({
@@ -791,7 +798,7 @@ export const rotWarm = style({
     color: vars.color.mutedForeground,
     border: `1px dashed ${vars.color.border}`,
     borderRadius: '999px',
-    background: tint(vars.color.panel, 88),
+    background: tint('panel', 0.88),
     backdropFilter: 'blur(4px)',
     pointerEvents: 'auto',
     cursor: 'help',
@@ -816,7 +823,7 @@ export const rotEmpty = style({
     lineHeight: 1.6,
     color: vars.color.mutedForeground,
     padding: '8px 12px',
-    background: tint(vars.color.panel, 85),
+    background: tint('panel', 0.85),
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
 });
@@ -833,7 +840,7 @@ export const rotFoot = style({
     pointerEvents: 'none',
 });
 export const rotFootName = style({ color: vars.color.foreground, fontWeight: 650 });
-export const rotFootValue = styleVariants(perState((c) => ({ ...mono, color: mutedState(c) })));
+export const rotFootValue = styleVariants(perState((c) => ({ ...mono, color: c })));
 
 // ---- 熱力 ----
 
@@ -860,7 +867,7 @@ export const heatScale = style({
     width: '120px',
     height: '6px',
     borderRadius: '3px',
-    background: `linear-gradient(90deg in oklab, color-mix(in oklab, ${vars.color.down} 54%, ${vars.color.panelRaised}), ${vars.color.panelRaised} 50%, color-mix(in oklab, ${vars.color.up} 54%, ${vars.color.panelRaised}))`,
+    background: `linear-gradient(90deg, ${tint('down', 0.54)}, ${tint('down', 0)} 50%, ${tint('up', 0)} 50%, ${tint('up', 0.54)}), ${vars.color.panelRaised}`,
 });
 export const heatScaleEnd = style({ ...mono, fontSize: '0.54rem' });
 export const heatLegendNote = style({ minWidth: 0, ...ellipsis });
@@ -889,7 +896,7 @@ export const listPane = style({
     background: vars.color.panel,
     // a row focused by the arrow keys never hides under the sticky header
     scrollPaddingTop: '1.6rem',
-    border: `1px solid ${tint(vars.color.border, 70)}`,
+    border: `1px solid ${tint('border', 0.7)}`,
     borderRadius: '3px',
 });
 export const listTable = style({ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', ...mono, fontSize: '0.66rem', lineHeight: 1.35 });
@@ -925,12 +932,12 @@ export const listSort = style({
 });
 export const listRow = style({
     cursor: 'pointer',
-    borderBottom: `1px solid ${tint(vars.color.border, 50)}`,
+    borderBottom: `1px solid ${tint('border', 0.5)}`,
     selectors: { '&:hover': { background: vars.color.muted } },
 });
 // a light tint, hovered or not, keeps the up / down figures readable (red ≥ 4.5:1 on both themes; the light
 // theme's green is 4.34:1 even on plain white); the ▶ and the bar carry the selection
-export const listRowOn = style({ background: tint(vars.color.accent, 8), selectors: { '&:hover': { background: tint(vars.color.accent, 8) } } });
+export const listRowOn = style({ background: tint('accent', 0.08), selectors: { '&:hover': { background: tint('accent', 0.08) } } });
 globalStyle(`${listRowOn} > td:first-child`, { boxShadow: `inset 3px 0 0 ${vars.color.accent}` });
 export const listTd = style({ padding: '3px 6px', textAlign: 'right', ...ellipsis });
 export const listTdName = style([listTd, { textAlign: 'left' }]);
@@ -961,7 +968,7 @@ const heatTileBase = style({
     position: 'absolute',
     overflow: 'hidden',
     padding: 0,
-    border: `1px solid ${tint(vars.color.border, 70)}`,
+    border: `1px solid ${tint('border', 0.7)}`,
     borderRadius: '3px',
     textAlign: 'left',
     cursor: 'pointer',
@@ -976,11 +983,28 @@ const heatTileBase = style({
     },
     ...reduce,
 });
+// the up / down wash sits on a layer above the neutral surface (--heat is its alpha), so the colour still
+// fades over 900 ms; the label, bars and sheen come later in the tile and paint above it
+const heatWash = (wash: string) => ({
+    background: vars.color.panelRaised,
+    selectors: {
+        '&::before': {
+            content: '""',
+            position: 'absolute',
+            inset: 0,
+            borderRadius: 'inherit',
+            pointerEvents: 'none',
+            background: wash,
+            transition: 'background-color 900ms ease',
+        },
+        [`${still}&::before`]: { transition: 'none' },
+    },
+    '@media': { '(prefers-reduced-motion: reduce)': { selectors: { '&::before': { transition: 'none' } } } },
+} as const);
 export const heatTile = styleVariants({
-    // oklab mixing: perceptually even steps from the neutral surface
-    in: [heatTileBase, { background: `color-mix(in oklab, ${vars.color.up} var(--heat), ${vars.color.panelRaised})` }],
-    out: [heatTileBase, { background: `color-mix(in oklab, ${vars.color.down} var(--heat), ${vars.color.panelRaised})` }],
-    flat: [heatTileBase, { background: vars.color.panelRaised }],
+    in: [heatTileBase, heatWash(tint('up', 'var(--heat)'))],
+    out: [heatTileBase, heatWash(tint('down', 'var(--heat)'))],
+    flat: [heatTileBase, heatWash('transparent')],
 });
 export const heatTileOn = style({ boxShadow: `inset 0 0 0 1.5px ${vars.color.accent}`, borderColor: 'transparent' });
 
@@ -992,7 +1016,7 @@ export const heatSheen = style({
     position: 'absolute',
     inset: 0,
     pointerEvents: 'none',
-    background: `linear-gradient(100deg, transparent 20%, ${tint(vars.color.foreground, 22)} 50%, transparent 80%)`,
+    background: `linear-gradient(100deg, transparent 20%, ${tint('foreground', 0.22)} 50%, transparent 80%)`,
     animation: `${sheen} 1.1s ease-out forwards`,
     ...reduce,
 });
@@ -1025,10 +1049,10 @@ export const heatBars = style({
 });
 const heatBarBase = style({ flex: 1, minHeight: '2px', borderRadius: '1px', transition: 'height 600ms ease', ...reduce });
 export const heatBar = styleVariants({
-    in: [heatBarBase, { background: `color-mix(in srgb, ${vars.color.up} 80%, ${vars.color.foreground})` }],
-    out: [heatBarBase, { background: `color-mix(in srgb, ${vars.color.down} 80%, ${vars.color.foreground})` }],
-    flat: [heatBarBase, { background: tint(vars.color.foreground, 45) }],
-    none: [heatBarBase, { height: '2px', background: tint(vars.color.foreground, 20) }],
+    in: [heatBarBase, { background: vars.color.up }],
+    out: [heatBarBase, { background: vars.color.down }],
+    flat: [heatBarBase, { background: tint('foreground', 0.45) }],
+    none: [heatBarBase, { height: '2px', background: tint('foreground', 0.2) }],
 });
 
 // ---- 金流明細卡 ----
@@ -1094,7 +1118,7 @@ export const cardDrawer = style({
     right: 0,
     bottom: 0,
     zIndex: 3,
-    boxShadow: `0 8px 28px ${tint('#000000', 35)}`,
+    boxShadow: vars.shadow.dialog,
 });
 export const cardClose = style({
     display: 'inline-flex',
@@ -1108,20 +1132,20 @@ export const cardClose = style({
     background: 'transparent',
     color: vars.color.mutedForeground,
     cursor: 'pointer',
-    selectors: { '&:hover': { color: vars.color.foreground, background: tint(vars.color.foreground, 8) } },
+    selectors: { '&:hover': { color: vars.color.foreground, background: tint('foreground', 0.08) } },
 });
 export const cardHead = style({ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 });
 export const cardTitle = style({ fontSize: '0.86rem', fontWeight: 700, color: vars.color.foreground, ...ellipsis, flex: 1, minWidth: 0 });
 export const cardBadge = styleVariants(
-    perState((c) => ({
+    perState((_, k) => ({
         flexShrink: 0,
         fontSize: '0.6rem',
         fontWeight: 700,
         padding: '2px 7px',
         borderRadius: '999px',
-        color: c,
-        background: tint(c, 14),
-        boxShadow: `inset 0 0 0 1px ${tint(c, 40)}`,
+        color: stateStrong[k],
+        background: tint(stateTone[k], 0.14),
+        boxShadow: `inset 0 0 0 1px ${tint(stateTone[k], 0.4)}`,
     })),
 );
 export const cardStats = style({ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' });
@@ -1132,11 +1156,11 @@ export const cardFlowValue = style({ ...mono, fontSize: '1.3rem', fontWeight: 70
 // fixed: the member list below keeps its own minimum, so a short card scrolls instead of flattening the chart
 export const cardChart = style({ position: 'relative', height: '72px', flexShrink: 0 });
 export const cardSvg = style({ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' });
-export const cardShade = style({ fill: tint(vars.color.mutedForeground, 8) });
-export const cardZero = style({ stroke: tint(vars.color.mutedForeground, 45), strokeWidth: 1, strokeDasharray: '2 3' });
+export const cardShade = style({ fill: tint('mutedForeground', 0.08) });
+export const cardZero = style({ stroke: tint('mutedForeground', 0.45), strokeWidth: 1, strokeDasharray: '2 3' });
 export const cardArea = styleVariants({
-    up: { fill: tint(vars.color.up, 14) },
-    down: { fill: tint(vars.color.down, 14) },
+    up: { fill: tint('up', 0.14) },
+    down: { fill: tint('down', 0.14) },
 });
 export const cardLine = styleVariants({
     up: { fill: 'none', stroke: vars.color.up, strokeWidth: 1.6 },
@@ -1157,8 +1181,8 @@ const endBase = style({
     ...reduce,
 });
 export const cardEnd = styleVariants({
-    up: [endBase, { background: vars.color.up, vars: { '--end-glow': tint(vars.color.up, 60) }, filter: `drop-shadow(0 0 4px ${vars.color.up})` }],
-    down: [endBase, { background: vars.color.down, vars: { '--end-glow': tint(vars.color.down, 60) }, filter: `drop-shadow(0 0 4px ${vars.color.down})` }],
+    up: [endBase, { background: vars.color.up, vars: { '--end-glow': tint('up', 0.6) }, filter: `drop-shadow(0 0 4px ${vars.color.up})` }],
+    down: [endBase, { background: vars.color.down, vars: { '--end-glow': tint('down', 0.6) }, filter: `drop-shadow(0 0 4px ${vars.color.down})` }],
 });
 export const cardCaption = style({ fontSize: '0.56rem', color: vars.color.mutedForeground, marginTop: '-4px' });
 export const cardEmpty = style({ fontSize: '0.62rem', color: vars.color.mutedForeground, padding: '4px 0' });

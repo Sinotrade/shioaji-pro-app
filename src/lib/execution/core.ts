@@ -519,6 +519,7 @@ function onIntentResult(ctx: Ctx, e: IntentResultEvent) {
     if (slot.status !== 'pendingSubmit') return; // duplicate or stale result
     if (e.outcome === 'accepted' && e.orderId) {
         slot.orderId = e.orderId;
+        sentLess(ctx, p, lv, slot, e);
         slot.status = slot.filled >= slot.qty ? 'filled' : 'working';
         drainOrphans(ctx, p, lv, slot);
     } else if (e.outcome === 'notSent') {
@@ -534,6 +535,18 @@ function onIntentResult(ctx: Ctx, e: IntentResultEvent) {
     settle(ctx, p, lv);
     ensureCancels(ctx, p, false); // an entry accepted after stop must be cancelled too
     refreshStopping(p);
+}
+
+/** #479 an accepted place sent for fewer than its slot asked: the slot is
+ * that order from now on (its fills, its end follow the order actually
+ * placed) and the user is told (`sentLess`, detail: the send's own text,
+ * else empty). Anything not smaller changes nothing. */
+function sentLess(ctx: Ctx, p: OrderProgram, lv: Level, slot: OrderSlot, e: IntentResultEvent) {
+    const q = e.sentQty;
+    if (q === undefined || !Number.isSafeInteger(q) || q <= 0 || q >= slot.qty) return;
+    slot.qty = q;
+    if (e.detail !== undefined) slot.detail = e.detail;
+    notice(ctx, 'sentLess', p, lv.id, e.detail ?? '');
 }
 
 function applyOrder(ctx: Ctx, p: OrderProgram, lv: Level, slot: OrderSlot, e: OrderEvent) {
@@ -680,6 +693,9 @@ function onReconcile(ctx: Ctx, e: ReconcileEvent) {
                         slot.orderId = row.orderId;
                         slot.status = 'working';
                         slot.detail = 'reconciled';
+                        // #479 sent for fewer and the answer never reached the
+                        // core: the order found is the smaller one
+                        if (Number.isSafeInteger(row.qty) && row.qty > 0 && row.qty < slot.qty) slot.qty = row.qty;
                         drainOrphans(ctx, p, lv, slot);
                     } else if (e.complete) {
                         slot.status = 'notSent';

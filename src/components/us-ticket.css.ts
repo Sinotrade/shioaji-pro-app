@@ -10,23 +10,6 @@ export const header = style({
     flexWrap: 'wrap',
 });
 
-/** 「美股」市場徽章：所有美股畫面都標，避免和台股混淆 */
-export const marketBadge = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 3,
-    fontFamily: vars.font.display,
-    fontSize: '0.62rem',
-    fontWeight: 700,
-    letterSpacing: '0.04em',
-    padding: '1px 6px',
-    borderRadius: vars.radius.sm,
-    color: vars.color.accent,
-    background: vars.color.accentDim,
-    border: `1px solid ${vars.color.accent}`,
-    whiteSpace: 'nowrap',
-});
-
 export const accountSelect = style({
     flex: 1,
     minWidth: 0,
@@ -90,7 +73,7 @@ export const notice = style({
 });
 
 export const warn = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const unit = style({

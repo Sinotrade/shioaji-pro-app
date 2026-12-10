@@ -94,6 +94,9 @@ it('keeps the boot health → subscription path guarded during native module loa
     const health = vi.spyOn(shioaji, 'fetchTradeCacheHealth').mockResolvedValue({
         reasons: [{ reason: 'NotSubscribed' }],
     } as Awaited<ReturnType<typeof shioaji.fetchTradeCacheHealth>>);
+    // boot confirmed this server (otherwise nothing is subscribed at all)
+    const identity = new Map([['sj-pro-server-identity-verified', '1']]);
+    vi.stubGlobal('localStorage', { getItem: (key: string) => identity.get(key) ?? null, setItem: vi.fn() });
     const { subscribeTradeReports } = await import('./boot');
     const pending = subscribeTradeReports();
     const rejected = expect(pending).rejects.toThrow('已變更');

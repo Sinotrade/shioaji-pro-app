@@ -2,6 +2,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const wrap = style({
     display: 'flex',
@@ -113,9 +114,9 @@ export const modeBtn = styleVariants({
     armed: [
         modeBase,
         {
-            color: '#1a1304',
-            background: vars.color.amber,
-            borderColor: vars.color.amber,
+            color: vars.color.warningSolidForeground,
+            background: vars.color.warning,
+            borderColor: vars.color.warning,
             fontWeight: 600,
         },
     ],
@@ -151,8 +152,8 @@ export const modeHint = style({
     fontFamily: vars.font.body,
     fontSize: '0.66rem',
     fontWeight: 600,
-    color: '#1a1304',
-    background: vars.color.amber,
+    color: vars.color.warningSolidForeground,
+    background: vars.color.warning,
     borderRadius: vars.radius.sm,
     padding: '2px 10px',
     pointerEvents: 'none',
@@ -169,7 +170,7 @@ export const drawHint = style([
     modeHint,
     {
         color: vars.color.foreground,
-        background: 'color-mix(in srgb, ' + vars.color.panelRaised + ' 92%, transparent)',
+        background: tint('panelRaised', 0.92),
         border: `1px solid ${vars.color.border}`,
         fontWeight: 500,
     },
@@ -259,7 +260,7 @@ const legendItemBase = style({
     alignItems: 'center',
     gap: '6px',
     padding: '1px 4px 1px 6px',
-    background: 'color-mix(in srgb, ' + vars.color.panel + ' 72%, transparent)',
+    background: tint('panel', 0.72),
     borderRadius: vars.radius.sm,
     fontFamily: vars.font.mono,
     fontSize: '0.62rem',
@@ -349,7 +350,7 @@ export const legendMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+    boxShadow: vars.shadow.popover,
     padding: '4px',
 });
 
@@ -371,6 +372,35 @@ const legendMenuItemBase = style({
 });
 
 export const legendMenuItem = legendMenuItemBase;
+
+// 美股盤別選單：工具列上的盤別鈕往下展開（樣式同圖例選單）
+export const sessionMenuWrap = style({
+    position: 'relative',
+    display: 'inline-flex',
+});
+
+export const sessionMenu = style([
+    {
+        position: 'absolute',
+        top: 'calc(100% + 3px)',
+        left: 0,
+        zIndex: 41,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '1px',
+        minWidth: '6.5rem',
+        background: vars.color.panelRaised,
+        border: `1px solid ${vars.color.borderBright}`,
+        borderRadius: vars.radius.md,
+        boxShadow: vars.shadow.popover,
+        padding: '4px',
+    },
+]);
+
+export const sessionMenuItem = styleVariants({
+    normal: [legendMenuItemBase, { whiteSpace: 'nowrap' }],
+    active: [legendMenuItemBase, { whiteSpace: 'nowrap', background: vars.color.muted }],
+});
 
 export const legendMenuItemDanger = style([
     legendMenuItemBase,
@@ -399,7 +429,7 @@ export const ohlcRow = style({
     padding: '1px 6px',
     // 最大寬度由元件依圖表寬度給（讓開右側價格軸）；真的放不下才換行
     width: 'fit-content',
-    background: 'color-mix(in srgb, ' + vars.color.panel + ' 72%, transparent)',
+    background: tint('panel', 0.72),
     borderRadius: vars.radius.sm,
     fontFamily: vars.font.mono,
     fontSize: '0.64rem',

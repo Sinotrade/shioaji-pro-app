@@ -4,9 +4,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
-
-const dangerMix = (pct: number, fallback: string) =>
-    [fallback, `color-mix(in srgb, ${vars.color.danger} ${pct}%, transparent)`];
+import { tint } from '../ui/tint';
 
 export const panel = style({
     position: 'fixed',
@@ -22,7 +20,7 @@ export const panel = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.danger}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     zIndex: 1001,
     fontFamily: vars.font.body,
     fontSize: '0.74rem',
@@ -67,7 +65,7 @@ export const banner = style({
     padding: '6px 8px',
     borderRadius: vars.radius.sm,
     color: vars.color.danger,
-    background: dangerMix(10, 'rgba(255, 106, 77, 0.1)'),
+    background: tint('danger', 0.1),
     border: `1px solid ${vars.color.border}`,
     fontWeight: 600,
     lineHeight: 1.5,
@@ -201,7 +199,8 @@ export const primary = style({
     borderRadius: vars.radius.sm,
     border: `1px solid ${vars.color.accent}`,
     background: vars.color.accent,
-    color: vars.color.background,
+    color: vars.color.accentForeground,
+    selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover, borderColor: vars.color.accentHover } },
     ':disabled': {
         cursor: 'default',
         background: 'transparent',
@@ -212,7 +211,7 @@ export const primary = style({
 
 export const note = styleVariants({
     muted: { color: vars.color.mutedForeground, lineHeight: 1.5 },
-    warn: { color: vars.color.amber, lineHeight: 1.5 },
+    warn: { color: vars.color.warning, lineHeight: 1.5 },
     err: { color: vars.color.danger, lineHeight: 1.5 },
 });
 

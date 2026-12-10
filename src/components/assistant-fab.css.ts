@@ -1,6 +1,7 @@
 // src/components/assistant-fab.css.ts — 首次設定的 AI 助理：圓形浮鈕＋展開面板。
 
 import { keyframes, style } from '@vanilla-extract/css';
+import { vars } from '../theme.css';
 import { g, GUIDE_FONT } from './apply-guide.css';
 
 const ring = { outline: `3px solid ${g.accent}`, outlineOffset: 3 } as const;
@@ -13,8 +14,9 @@ export const fab = style({
     position: 'fixed', zIndex: 1010, width: FAB_SIZE, height: FAB_SIZE, borderRadius: '50%',
     display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, cursor: 'pointer',
     border: `2px solid ${g.surface}`, background: g.accent, color: g.onAccent,
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     selectors: {
+        // 申請引導的色票（g）沒有滑過色，這裡沿用 brightness（docs/design/known-exceptions.md）
         '&:hover': { filter: 'brightness(1.08)' },
         '&:focus-visible': ring,
         '&[aria-expanded="true"]': { background: g.surface, color: g.text, borderColor: g.control },
@@ -27,7 +29,7 @@ export const hint = style({
     position: 'fixed', zIndex: 1010, display: 'flex', alignItems: 'center', gap: '0.25em',
     minHeight: 44, padding: '0 0.4em 0 1em', borderRadius: 999,
     background: g.surface, color: g.text, border: `1px solid ${g.control}`,
-    boxShadow: '0 6px 18px rgba(0, 0, 0, 0.25)', fontSize: '0.92em', fontWeight: 650, whiteSpace: 'nowrap',
+    boxShadow: vars.shadow.popover, fontSize: '0.92em', fontWeight: 650, whiteSpace: 'nowrap',
     animation: `${pop} 220ms ease-out`,
     '@media': { [noMotion]: { animation: 'none' } },
 });
@@ -44,7 +46,7 @@ export const hintClose = style({
 export const panel = style({
     position: 'fixed', zIndex: 1009, display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
     background: g.surface, border: `1px solid ${g.control}`, borderRadius: 14,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.45)', overflow: 'hidden',
+    boxShadow: g.shadow, overflow: 'hidden',
     selectors: { '&[hidden]': { display: 'none' }, '&:focus': { outline: 'none' } },
 });
 export const panelHeader = style({

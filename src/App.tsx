@@ -67,6 +67,7 @@ import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
 import { useWatchlist } from './hooks/use-watchlist';
+import { isExpiredMember } from './lib/watchlist-expired';
 import { markWorkspaceVisible } from './lib/frontend-ready';
 import { trackActivity } from './lib/activity';
 import { registerAgentAppCommandHost } from './lib/agent-app-command';
@@ -1075,16 +1076,16 @@ function MainApp() {
         [],
     );
 
-    // first loaded watchlist item becomes the active symbol
+    // first loaded watchlist item becomes the active symbol; an expired placeholder row never does (no panel can open it)
     useEffect(() => {
-        const first = items[0];
+        const first = items.find((item) => !isExpiredMember(item.contract));
         if (!selected && first) {
             setSelected(first.contract);
             return;
         }
         if (selected) {
             const refreshed = items.find(
-                (item) => contractLinkKey(item.contract) === contractLinkKey(selected),
+                (item) => contractLinkKey(item.contract) === contractLinkKey(selected) && !isExpiredMember(item.contract),
             );
             // 只在 items 的物件就是 contract cache 的最新物件時才採用 —
             // 若其他面板（權證/個股期/走勢牆）對同一檔 prime 了另一個物
@@ -1134,7 +1135,7 @@ function MainApp() {
     const selectByCode = useCallback(
         async (code: string) => {
             // code 是連動 key：台股裸代碼、美股 US:CODE
-            const existing = items.find((i) => contractLinkKey(i.contract) === code);
+            const existing = items.find((i) => contractLinkKey(i.contract) === code && !isExpiredMember(i.contract));
             if (existing) {
                 setSelected(existing.contract);
                 return;
@@ -1643,7 +1644,7 @@ function MainApp() {
                 // 美股用 US:CODE（例 US:AAPL）；台股照舊裸代碼
                 resolveContract: async (code) => {
                     const existing = itemsRef.current.find(
-                        (item) => contractLinkKey(item.contract) === code,
+                        (item) => contractLinkKey(item.contract) === code && !isExpiredMember(item.contract),
                     );
                     return existing?.contract ?? ensureContract(code);
                 },
@@ -1718,7 +1719,7 @@ function MainApp() {
     const jumpToCode = useCallback(
         async (key: string, securityType?: SecurityType) => {
             const us = isUsKey(key);
-            const existing = items.find((i) => contractLinkKey(i.contract) === key &&
+            const existing = items.find((i) => contractLinkKey(i.contract) === key && !isExpiredMember(i.contract) &&
                 (us || !securityType || i.contract.security_type === securityType));
             if (existing) {
                 setSelected(existing.contract);
@@ -1777,7 +1778,7 @@ function MainApp() {
                 workspaceUndo={workspaceUndo}
                 onUndoWorkspace={undoWorkspaceChange}
                 flashCodes={items
-                    .filter((i) => i.contract.security_type !== 'IND')
+                    .filter((i) => i.contract.security_type !== 'IND' && !isExpiredMember(i.contract))
                     .map((i) => i.contract.code)}
             />
 <EventToasts />

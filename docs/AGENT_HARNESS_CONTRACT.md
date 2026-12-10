@@ -131,10 +131,13 @@ whole visible layout as one JSON document, described by
   `h`, optional `pin` (contract code), `link_group` (flash panels only) and
   `settings`, plus optional `link_groups`. Rows are 30 px. Settings in v1:
   chart `interval` (`1m`/`5m`/`15m`/`60m`/`1D`), `session`
-  (`all`/`day`/`ext`), `ohlc`, `high_low`; intraday `session`
-  (`auto`/`day`/`night`/`ext`). `day` and `night` apply to TAIFEX futures and
-  options; `ext` adds US pre-market and after-hours (live trades only; US
-  history is regular-session only) and is ignored for Taiwan contracts; chainmap `view` (`rank`/`rotation`/`heat`)
+  (`all`/`day`/`ext`/`pre`/`after`/`overnight`), `ohlc`, `high_low`; intraday
+  `session` (`auto`/`day`/`night`/`ext`/`pre`/`after`/`overnight`). `day` and
+  `night` apply to TAIFEX futures and options. For US contracts `all` (chart)
+  and `auto` (intraday) are the regular session, `ext` is every session
+  (overnight, pre-market, regular, after-hours; ET trading day from 21:00 the
+  day before to 20:00), and `pre`/`after`/`overnight` show only that session;
+  the US values are ignored for Taiwan contracts; chainmap `view` (`rank`/`rotation`/`heat`)
   and `kind` (`all`/`chain`/`theme`/`industry`); holdingmap `form` (`bubble`/`lanes`)
   and `grouping` (`sector`/`chain`/`theme`). An absent chart or intraday
   setting means the default; an absent chainmap or holdingmap setting follows

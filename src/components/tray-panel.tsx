@@ -7,8 +7,12 @@ import { Maximize2, Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '../hooks/use-query';
 import { useQuote } from '../hooks/use-stream';
+import { useUsMarketClock } from '../hooks/use-us-market-clock';
+import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import type { WatchItem } from '../hooks/use-watchlist';
 import { useWatchlist } from '../hooks/use-watchlist';
+import { isExpiredMember } from '../lib/watchlist-expired';
+import { contractLinkKey } from '../lib/contract-key';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { isTauri } from '../lib/runtime';
 import {
@@ -16,8 +20,10 @@ import {
 } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
 import { useTradingState } from '../lib/trading-state';
+import { positionKey } from '../lib/position-key';
 import { queryDisplayState } from '../lib/query-display-state';
 import type { ScannerItem } from '../lib/types/market';
+import { fmtUsPrice } from '../lib/us/decimal';
 import {
     fmtInt,
     fmtPct,
@@ -70,38 +76,56 @@ async function pickCode(code: string) {
 }
 
 function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
-    const quote = useQuote(item.contract.code);
+    // link key: bare code for TW, `US:CODE` for US (quotes and the main window both use it)
+    const linkKey = contractLinkKey(item.contract);
+    const us = item.contract.region === 'US';
+    // 查無商品的代碼不訂閱、不抓走勢：每次掛載都會再送一次必失敗的查詢
+    const expired = isExpiredMember(item.contract);
+    const quote = useQuote(expired ? null : linkKey);
     const tick = quote?.tick;
     const index = quote?.index;
-    const close = tick
-        ? Number(tick.close)
-        : index
-          ? Number(index.close)
-          : item.snapshot?.close;
+    const usClock = useUsMarketClock();
+    // US rows: same regular-session line as the main watchlist; null = no price yet
+    const usMain = us
+        ? usSessionViewFor(item.contract, tick, item.usSnapshot ?? null, usClock).main
+        : null;
+    const close = us
+        ? usMain?.price
+        : tick
+          ? Number(tick.close)
+          : index
+            ? Number(index.close)
+            : item.snapshot?.close || undefined;
     const ref = index ? Number(index.reference) : item.contract.reference;
-    const pct =
-        close !== undefined && ref
-            ? ((close - ref) / ref) * 100
-            : (item.snapshot?.change_rate ?? 0);
-    const dir = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+    const pct = us
+        ? usMain?.pct
+        : close !== undefined && ref
+          ? ((close - ref) / ref) * 100
+          : close === undefined ? undefined : item.snapshot?.change_rate;
+    const dir = !pct ? 'flat' : pct > 0 ? 'up' : 'down';
     return (
         <button
             className={spark ? styles.rowSpark : styles.row}
-            onClick={() => void pickCode(item.contract.code)}
+            // 已到期或下市的替代列不能連動成主視窗的目前商品
+            disabled={expired}
+            onClick={() => void pickCode(linkKey)}
         >
             <span className={styles.code}>{item.contract.code}</span>
             <span className={styles.name}>{item.contract.name}</span>
-            {spark && (
+            {/* US has no kbars here: keep the grid cell so the price stays in its column */}
+            {spark && (us || expired) && <span />}
+            {spark && !us && !expired && (
                 <Sparkline
                     contract={item.contract}
-                    last={close}
+                    // 試撮價不進走勢圖（可能是漲跌停價，會撐爆刻度），列上照常顯示
+                    last={tick?.simtrade ? undefined : close}
                     reference={ref || undefined}
                     height={18}
                     stretch
                 />
             )}
             <span className={`${styles.num} ${panel.dirText[dir]}`}>
-                {fmtPrice(close)}
+                {us ? fmtUsPrice(close) : fmtPrice(close)}
             </span>
             <span className={`${styles.numSm} ${panel.dirText[dir]}`}>
                 {fmtPct(pct)}
@@ -117,7 +141,22 @@ export function TrayPanel() {
     );
     const [gearOpen, setGearOpen] = useState(false);
     const privMoney = usePrivacyMoney();
-    const { items, loading: watchlistLoading, loadError: watchlistError } = useWatchlist();
+    const { items, loading: watchlistLoading, loadError: watchlistError, retryLoad } = useWatchlist();
+    // Only the main window creates the default list, and nothing polls: while
+    // the tray has no rows, read again each time it is shown.
+    const watchlistIdle = items.length === 0 && !watchlistLoading;
+    useEffect(() => {
+        if (!watchlistIdle) return;
+        const onShow = () => {
+            if (document.visibilityState === 'visible') retryLoad();
+        };
+        window.addEventListener('focus', onShow);
+        document.addEventListener('visibilitychange', onShow);
+        return () => {
+            window.removeEventListener('focus', onShow);
+            document.removeEventListener('visibilitychange', onShow);
+        };
+    }, [watchlistIdle, retryLoad]);
 
     const portfolio = useTradingState();
     const positionsQuery = portfolio.queries.positions;
@@ -245,7 +284,7 @@ export function TrayPanel() {
                                 p.pnl > 0 ? 'up' : p.pnl < 0 ? 'down' : 'flat';
                             return (
                                 <button
-                                    key={`${p.code}-${p.id}`}
+                                    key={positionKey(p)}
                                     className={styles.row}
                                     onClick={() =>
                                         void pickCode(
@@ -285,7 +324,7 @@ export function TrayPanel() {
                         <span className={styles.sectionTitle}>自選清單</span>
                         {items.slice(0, 10).map((item) => (
                             <WatchMini
-                                key={item.contract.code}
+                                key={contractLinkKey(item.contract)}
                                 item={item}
                                 spark={spark}
                             />

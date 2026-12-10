@@ -82,7 +82,7 @@ export const card = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     padding: vars.space.xl,
 });
 
@@ -262,7 +262,8 @@ export const submitBtn = style({
     padding: '11px',
     border: 'none',
     background: vars.color.accent,
-    color: '#0b0e14',
+    color: vars.color.accentForeground,
+    selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover } },
     ':disabled': { opacity: 0.5, cursor: 'default' },
 });
 

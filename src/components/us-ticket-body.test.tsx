@@ -46,7 +46,7 @@ vi.mock('../lib/shioaji', () => ({
     placeStockOrder: m.stock,
 }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
-vi.mock('../lib/server-info-store', async importOriginal => ({ ...(await importOriginal<object>()), captureServerMode: () => () => true, SERVER_MODE_CHANGED_MESSAGE: 'changed' }));
+vi.mock('../lib/server-info-store', async importOriginal => ({ ...(await importOriginal<object>()), captureServerMode: () => () => true, SERVER_MODE_CHANGED_MESSAGE: 'changed', getServerModeVersion: () => 0 }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
@@ -85,7 +85,9 @@ async function mount(contract: ContractInfo = aapl) {
 it('renders the US body inside the shared ticket, without TW-only fields', async () => {
     await mount();
     const t = all();
-    expect(t).toContain('美股');
+    // 規格 1.6.2：商品資訊卡不標「美股」市場徽章（代碼已看得出市場）
+    const info = view.root.find(n => n.type === 'div' && n.props['aria-label'] === '美股商品資訊');
+    expect(text(info)).not.toContain('美股');
     expect(t).toContain('AAPL');
     expect(t).toContain('Apple Inc.');
     expect(t).toContain('NASDAQ · USD');

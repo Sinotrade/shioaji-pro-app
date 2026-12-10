@@ -2,6 +2,7 @@
 
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 import {
     resultActive, resultCodeWeight, resultDetailSize, resultTextSize, searchResults, searchSurface,
 } from './search-surface.css';
@@ -24,6 +25,11 @@ const rowBase = style({
     transition: 'background 0.12s, border-color 0.12s',
     ':hover': {
         background: vars.color.muted,
+    },
+    // 往內縮：清單的捲動容器會裁掉畫在列外的外框
+    ':focus-visible': {
+        outline: `2px solid ${vars.color.accent}`,
+        outlineOffset: '-2px',
     },
 });
 
@@ -52,6 +58,8 @@ export const name = style({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
 });
+// 選中的列底是 accentDim：次要文字在上面不到 4.5:1（深 4.19、淺 4.39），名稱改用主要文字色
+globalStyle(`${row.selected} ${name}`, { color: vars.color.foreground });
 
 // 試搓揭示標記 — 價格是試撮值時掛在價格前，開盤自動消失
 export const simBadge = style({
@@ -61,13 +69,13 @@ export const simBadge = style({
     padding: '0 3px',
     marginRight: 3,
     borderRadius: vars.radius.sm,
-    color: vars.color.amber,
-    border: '1px solid rgba(224, 164, 60, 0.45)',
+    color: vars.color.warning,
+    border: `1px solid ${tint('warning', 0.45)}`,
     whiteSpace: 'nowrap',
 });
 
-// 美股標記：代碼後的小字（美股以美元報價、沒有漲跌停）
-export const usBadge = style({
+// 停牌標記：代碼後的小字（美股市場徽章已移除，規格 1.6.2）
+const codeTag = style({
     fontFamily: vars.font.body,
     fontSize: '0.56rem',
     fontWeight: 600,
@@ -260,11 +268,6 @@ export const sparkCell = style({
     padding: '0 4px',
 });
 
-export const removeBtn = style({
-    gridColumn: '1 / -1',
-    display: 'none',
-});
-
 export const listPicker = style({
     display: 'flex',
     alignItems: 'center',
@@ -302,6 +305,7 @@ export const listBtn = style({
     flexShrink: 0,
     ':hover': { color: vars.color.foreground, borderColor: vars.color.borderBright },
     ':disabled': { opacity: 0.45, cursor: 'not-allowed' },
+    selectors: { '&[aria-disabled="true"]': { opacity: 0.45, cursor: 'not-allowed' } },
 });
 
 // 重新讀取 (#340) reuses RefreshButton; doubled selector so the compact
@@ -332,7 +336,7 @@ export const listBtnOn = style({
 });
 
 export const listBtnDanger = style({
-    color: '#fff',
+    color: vars.color.dangerSolidForeground,
     background: vars.color.dangerSolid,
     borderColor: vars.color.dangerSolid,
     fontSize: '0.6rem',
@@ -355,7 +359,8 @@ export const rowRemove = style({
     opacity: 0,
     transition: 'opacity 0.12s',
     selectors: {
-        [`${rowBase}:hover &`]: { opacity: 1 },
+        // 鍵盤焦點在這顆鈕或它的列上時也要看得到（不用 :focus-within，滑鼠點過的列不留著）
+        [`${rowBase}:hover &, ${rowBase}:focus-visible &, &:focus-visible`]: { opacity: 1 },
         '&:hover': { color: vars.color.danger, borderColor: vars.color.danger },
     },
 });
@@ -388,7 +393,7 @@ export const suggestBox = style({
     zIndex: 30,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 -6px 18px rgba(0, 0, 0, 0.3)',
+    boxShadow: vars.shadow.popover,
     maxHeight: 'min(24rem, 50vh)',
     overflowX: 'hidden',
     overflowY: 'auto',
@@ -421,27 +426,22 @@ export const addInput = style({
     },
 });
 
-export const typeSelect = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.72rem',
-    color: vars.color.foreground,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    outline: 'none',
-});
-
 // ---- 漲跌停亮燈樣式 ----
-const solidFill = (tone: string, pct: number) =>
-    `color-mix(in srgb, ${tone} ${pct}%, black)`;
-const tintFill = (tone: string) =>
-    `color-mix(in srgb, ${tone} 14%, ${vars.color.panel})`;
-const tintHover = (tone: string) =>
-    `color-mix(in srgb, ${tone} 20%, ${vars.color.panel})`;
+// 實心底用主題的 upSolid／downSolid（已加深到白字 ≥ 4.5:1），淡底用不透明的 upBg／downBg；
+// 淡底滑過＝面板上疊兩成漲跌色（舊版 WKWebView 沒有 color-mix()，用 linear-gradient 疊色）
+const tintHover = (tone: 'up' | 'down') => `linear-gradient(${tint(tone, 0.2)}, ${tint(tone, 0.2)}), ${vars.color.panel}`;
 
-// A｜整塊數字區實心底：價格＋漲跌兩行包成圓角色塊（漲跌色壓暗 18%）、
+// 高對比（forced-colors）會把底色換成系統色，亮燈只剩外框看得出來
+const limitForced = {
+    '@media': {
+        '(forced-colors: active)': { outline: '2px solid CanvasText', outlineOffset: '-2px' },
+    },
+};
+
+// A｜整塊數字區實心底：價格＋漲跌兩行包成圓角色塊（主題的 upSolid／downSolid）、
 // 白字；固定寬度讓每列等寬、右緣切齊，負 margin 往列邊界外推但留少許空間
 const limitBlockBase = style({
+    ...limitForced,
     boxSizing: 'border-box',
     // 約容得下 16 字元的漲跌行（-1,175.00 -9.97%）；更長時才撐寬
     minWidth: 'calc(7rem + 16px)',
@@ -450,10 +450,11 @@ const limitBlockBase = style({
     borderRadius: vars.radius.md,
 });
 export const limitBlock = styleVariants({
-    up: [limitBlockBase, { background: solidFill(limitTone.up, 82) }],
-    down: [limitBlockBase, { background: solidFill(limitTone.down, 82) }],
+    up: [limitBlockBase, { background: vars.color.upSolid }],
+    down: [limitBlockBase, { background: vars.color.downSolid }],
 });
-globalStyle(`${limitBlockBase} span`, { color: '#fff' });
+globalStyle(`${limitBlock.up} span`, { color: vars.color.upForeground });
+globalStyle(`${limitBlock.down} span`, { color: vars.color.downForeground });
 // 排序模式左右各讓出把手與上移／下移鈕的空間 — 色塊不外推、內距收窄，
 // 改用較小但仍一致的固定寬度（約 16 字元漲跌行＋內距），每列仍等寬
 globalStyle(`${rowArrange} ${limitBlockBase}`, {
@@ -464,6 +465,7 @@ globalStyle(`${rowArrange} ${limitBlockBase}`, {
 
 // B｜整列淡底＋右緣 4px 實色色條，字維持漲跌色
 const limitTintBase = style({
+    ...limitForced,
     '::after': {
         content: '""',
         position: 'absolute',
@@ -478,45 +480,50 @@ export const limitTint = styleVariants({
     up: [
         limitTintBase,
         {
-            background: tintFill(limitTone.up),
-            ':hover': { background: tintHover(limitTone.up) },
+            background: vars.color.upBg,
+            ':hover': { background: tintHover('up') },
             selectors: { '&::after': { background: limitTone.up } },
         },
     ],
     down: [
         limitTintBase,
         {
-            background: tintFill(limitTone.down),
-            ':hover': { background: tintHover(limitTone.down) },
+            background: vars.color.downBg,
+            ':hover': { background: tintHover('down') },
             selectors: { '&::after': { background: limitTone.down } },
         },
     ],
 });
 
-// D｜整列實心（漲跌色壓暗 22%）、白字，名稱略淡
+// D｜整列實心（主題的 upSolid／downSolid）、白字，名稱略淡
 const limitSolidBase = style({
-    borderBottomColor: 'rgba(0, 0, 0, 0.25)',
+    ...limitForced,
+    borderBottomColor: vars.color.border,
 });
 export const limitSolid = styleVariants({
     up: [
         limitSolidBase,
         {
-            background: solidFill(limitTone.up, 78),
-            ':hover': { background: solidFill(limitTone.up, 70) },
+            background: vars.color.upSolid,
+            ':hover': { background: vars.color.upSolidHover },
         },
     ],
     down: [
         limitSolidBase,
         {
-            background: solidFill(limitTone.down, 78),
-            ':hover': { background: solidFill(limitTone.down, 70) },
+            background: vars.color.downSolid,
+            ':hover': { background: vars.color.downSolidHover },
         },
     ],
 });
-globalStyle(`${limitSolidBase} span`, { color: '#fff' });
-globalStyle(`${limitSolidBase} ${name}`, { color: 'rgba(255, 255, 255, 0.85)' });
+globalStyle(`${limitSolid.up} span`, { color: vars.color.upForeground });
+globalStyle(`${limitSolid.down} span`, { color: vars.color.downForeground });
+// 名稱和代碼同色、不加透明度：實心底只保證不透明的白字 ≥ 4.5（upSolid／downSolid）；
+// 選擇器要和選中列的名稱規則同權重、寫在後面才蓋得過
+globalStyle(`${limitSolid.up} ${name}`, { color: vars.color.upForeground });
+globalStyle(`${limitSolid.down} ${name}`, { color: vars.color.downForeground });
 
-export const usHalt = style([usBadge, {
+export const usHalt = style([codeTag, {
     color: vars.color.danger,
     borderColor: vars.color.danger,
 }]);

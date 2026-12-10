@@ -13,7 +13,7 @@ vi.mock('./agent-harness-state', () => ({ isAgentHarnessEnabled: () => m.harness
 vi.mock('./server-identity', () => ({ serverIdentityVerified: () => true }));
 vi.mock('./stream', () => ({ getStreamStatus: () => 'live' }));
 vi.mock('./activity', () => ({ trackActivity: vi.fn() }));
-vi.mock('./risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: false }) }));
+vi.mock('./risk', () => ({ dailyLossLimitReached: () => false, checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: false }) }));
 
 let release: () => void;
 let trade: typeof import('./trade');

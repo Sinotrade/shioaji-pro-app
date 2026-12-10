@@ -8,6 +8,7 @@
 //    only) with market lots and a limit-price odd remainder.
 // It never opens a position: every order closes a position that was just
 // read, never more; a product whose cancel is not confirmed is not closed.
+// 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
 import { createAccountQuery } from '../account-query';
 import { canTrade } from '../account-tradable';

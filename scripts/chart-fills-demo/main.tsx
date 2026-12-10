@@ -365,7 +365,7 @@ function Preview() {
         '--preview-border': vars.color.border,
         '--preview-accent': vars.color.accent,
         '--preview-accent-dim': vars.color.accentDim,
-        '--preview-amber': vars.color.amber,
+        '--preview-amber': vars.color.warning,
     } as CSSProperties;
     const addFill = () => {
         if (!selectedStock || added) return;

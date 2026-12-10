@@ -111,11 +111,23 @@ export function escape(view: ReactTestRenderer, kind: SurfaceKind, extra: Record
     return event;
 }
 
+/** Inside an inert subtree: drawn, but no pointer, keyboard or screen reader reaches it. */
+export function isInert(node: ReactTestInstance): boolean {
+    for (let current: ReactTestInstance | null = node; current; current = current.parent) if (current.props.inert) return true;
+    return false;
+}
+
+/** A button the user can press. */
 export function row(view: ReactTestRenderer, value: string) {
-    return view.root.findAllByType('button').find((node) => text(node).includes(value));
+    return view.root.findAllByType('button').find((node) => !isInert(node) && text(node).includes(value));
+}
+/** A previous query's row, kept in place while the next search runs. */
+export function staleRow(view: ReactTestRenderer, value: string) {
+    return view.root.findAllByType('button').find((node) => isInert(node) && text(node).includes(value));
 }
 export const listbox = (view: ReactTestRenderer) => view.root.find((node) => typeof node.type === 'string' && node.props.role === 'listbox');
-export const optionNodes = (view: ReactTestRenderer) => view.root.findAll((node) => typeof node.type === 'string' && node.props.role === 'option');
+export const optionNodes = (view: ReactTestRenderer) =>
+    view.root.findAll((node) => typeof node.type === 'string' && node.props.role === 'option' && !isInert(node));
 /** The keyboard row, which aria-selected marks. */
 export const activeText = (view: ReactTestRenderer) => text(optionNodes(view).find((node) => node.props['aria-selected'])!);
 

@@ -50,10 +50,10 @@ export const dirText = styleVariants({
     flat: { color: vars.color.flat },
 });
 
-// 非價格的狀態文字（下單回饋、驗證錯誤、風險警示）：固定綠／紅，
+// 非價格的狀態文字（下單回饋、驗證錯誤、風險警示）：成功用前景色、錯誤固定紅，
 // 不可用 dirText（up/down 會隨台股／國際配色翻轉）
 export const statusText = styleVariants({
-    ok: { color: vars.color.success },
+    ok: { color: vars.color.foreground },
     err: { color: vars.color.danger },
 });
 

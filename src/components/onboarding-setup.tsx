@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { registerOnboardingAppStateHost } from '../lib/agent-app-command';
 import { agentModule } from '../lib/features';
 import { validateDesktopSettings } from '../lib/server-diagnostics';
-import { isTauri, loadDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, serverStop, serverStart, reloadWhenHealthy, openServerLogFolder, EMPTY_DESKTOP_SETTINGS, type CredentialDraft, type DesktopSettings } from '../lib/tauri';
+import { isTauri, loadDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, serverStop, serverStart, reloadIfConfiguredServerHealthy, reloadWhenHealthy, openServerLogFolder, EMPTY_DESKTOP_SETTINGS, type CredentialDraft, type DesktopSettings } from '../lib/tauri';
 import { classifyServerStart, type ServerStartError } from '../lib/server-start-error';
 import { ServerStartErrorPanel } from './server-start-error-panel';
 import { clearStoredSpawnKeyHash } from '../lib/spawn-keys';
@@ -92,7 +92,7 @@ export function OnboardingSetup() {
         setBusy(true); setError('');
         void closeApplyWindow();
         try {
-            const result = await timedOnboarding({ save: async () => {}, start: () => serverStart(target), reloadWhenHealthy });
+            const result = await timedOnboarding({ save: async () => {}, start: () => serverStart(target), reloadWhenHealthy: () => reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy) });
             if (!result.ok) {
                 if (result.error) { setErrorText(''); setStartError({ error: result.error, logPath: result.logPath }); }
                 else setError('伺服器啟動失敗，請確認帳號設定、網路與憑證後重試。');

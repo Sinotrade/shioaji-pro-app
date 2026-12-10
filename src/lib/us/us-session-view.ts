@@ -10,7 +10,8 @@
 // - 一般盤沒有副行。盤後結束後保留最後的盤後價、轉灰，直到新交易日的資料
 //   （夜盤或盤前成交）出現；沒有夜盤資料時（2026-12-06 前、週末）照 04:00 換日清掉。
 //
-// 交易日 D＝[D−1 20:00, D 20:00) ET：夜盤 20:00–24:00 的成交屬於下一個交易日。
+// 交易日 D＝[D−1 21:00, D 21:00) ET：夜盤 21:00–24:00 的成交屬於下一個交易日；
+// 20:00–21:00 是維護暫停（沒有成交），仍是當天。
 //
 // 資料（SDK UsTick）：close／open／high／low／price_chg／pct_chg 是一般盤狀態，只有
 // updates_last 的成交會動（零股、盤前盤後夜盤不動；收盤競價 session 可能是盤後但
@@ -19,28 +20,28 @@
 
 import type { SseTick } from '../types/market';
 import type { UsSnapshot } from './us-history';
-import { nextUsWeekday, nyDateTime, usChangeFrom, US_SESSION_LABEL } from './us-quotes';
+import { nextUsWeekday, nyDateTime, usChangeFrom, US_DAY_ROLL_HOUR, US_SESSION_LABEL } from './us-quotes';
 
 /**
  * 美東時鐘的時段：
  * - pre 04:00–09:30、regular 09:30–16:00、post 16:00–20:00（週一到週五）
- * - overnight 夜盤：週日到週四 20:00 起到隔天 04:00（2026-12-06 前沒有夜盤成交，
+ * - overnight 夜盤：週日到週四 21:00 起到隔天 04:00（2026-12-06 前沒有夜盤成交，
  *   這段等於收盤：保留轉灰的盤後價）
- * - closed：週五 20:00 到週日 20:00
+ * - closed：20:00–21:00 維護暫停（交易日仍是當天），以及週五 20:00 到週日 21:00
  */
 export type UsClockPhase = 'pre' | 'regular' | 'post' | 'overnight' | 'closed';
 
 export interface UsClock {
     phase: UsClockPhase;
-    /** 目前的交易日（夜盤 20:00 後是下一個交易日；週末是下週一） */
+    /** 目前的交易日（夜盤 21:00 後是下一個交易日；週末是下週一） */
     date: string;
     /** 最近一段已開始的盤後屬於哪個交易日（收盤、夜盤時保留它的盤後價用） */
     lastPost: string;
 }
 
 const H = 3600;
-/** 時段界線（美東當地，距午夜秒數）；20:00 同時是盤後結束與夜盤開始 */
-export const US_SESSION_BOUNDARIES = [4 * H, 9.5 * H, 16 * H, 20 * H] as const;
+/** 時段界線（美東當地，距午夜秒數）：盤前、一般盤、盤後、盤後結束（維護暫停）、夜盤開始（換日） */
+export const US_SESSION_BOUNDARIES = [4 * H, 9.5 * H, 16 * H, 20 * H, US_DAY_ROLL_HOUR * H] as const;
 
 const prevWeekday = (d: string) => {
     let t = Date.parse(`${d}T00:00:00Z`) - 86_400_000;
@@ -55,12 +56,14 @@ export function usMarketPhase(nowMs: number): UsClock {
     const [hh, mm, ss] = time.split(':').map(Number) as [number, number, number];
     const tod = hh * H + mm * 60 + ss;
     const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
-    const [pre, open, close, end] = US_SESSION_BOUNDARIES;
-    // 週五 20:00 到週日 20:00：收盤，交易日是下週一，保留週五的盤後
-    if (dow === 6 || (dow === 0 && tod < end) || (dow === 5 && tod >= end)) {
+    const [pre, open, close, end, roll] = US_SESSION_BOUNDARIES;
+    // 週五 20:00 到週日 21:00：收盤，交易日是下週一，保留週五的盤後
+    if (dow === 6 || (dow === 0 && tod < roll) || (dow === 5 && tod >= end)) {
         return { phase: 'closed', date: nextUsWeekday(date, dow === 5 ? 1 : 0), lastPost: dow === 5 ? date : prevWeekday(date) };
     }
-    if (tod >= end) {
+    // 週一到週四 20:00–21:00：維護暫停，還是今天的交易日，保留今天的盤後
+    if (tod >= end && tod < roll) return { phase: 'closed', date, lastPost: date };
+    if (tod >= roll) {
         // 週日到週四晚上：夜盤，交易日是下一個平日；盤後是今天的（週日是上週五的）
         return { phase: 'overnight', date: nextUsWeekday(date, 1), lastPost: dow === 0 ? prevWeekday(date) : date };
     }

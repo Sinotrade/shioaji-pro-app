@@ -25,12 +25,14 @@ import {
     useMemo,
     useRef,
     useState,
+    type RefObject,
 } from 'react';
 import { limitStateOf } from '../lib/limit-state';
 import { useLimitStyle } from '../lib/limit-style-prefs';
 import { neighborCode } from '../lib/list-move';
 import { useQuote } from '../hooks/use-stream';
 import type { WatchItem } from '../hooks/use-watchlist';
+import { isExpiredMember } from '../lib/watchlist-expired';
 import type { ServerWatchlist } from '../lib/shioaji';
 import { getQuote } from '../lib/stream';
 import { isTauri } from '../lib/runtime';
@@ -38,19 +40,19 @@ import type { ContractInfo } from '../lib/types/contract';
 import type { SecurityType } from '../lib/types/contract';
 import type { ProductSuggestion } from '../lib/product-search';
 import { fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
+import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { contractLinkKey } from '../lib/contract-key';
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
-import type { UsSnapshot } from '../lib/us/us-history';
 import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import { useUsMarketClock } from '../hooks/use-us-market-clock';
-import { usExtTitle, usMarketPhase, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
+import { usExtTitle, usMarketPhase, type UsExtLine } from '../lib/us/us-session-view';
 import { UsSessionIcon } from './us-session-icon';
-import type { SseTick } from '../lib/types/market';
+import type { Snapshot, SseIndexQuote, SseTick } from '../lib/types/market';
 import { Sparkline } from './sparkline';
 import { RefreshButton } from './refresh-button';
 import { AsyncStatus } from './async-status';
 import { ProductSearchDetails } from './product-search-details';
-import { optionId, ProductSuggestionRow, productIdentity } from './product-suggestion-row';
+import { optionId, ProductSuggestionRow, productIdentity, StaleSuggestionRows } from './product-suggestion-row';
 import { useAnchoredPopup } from '../hooks/use-anchored-popup';
 import { useProductSearch } from '../hooks/use-product-search';
 import * as panel from './panel.css';
@@ -62,37 +64,30 @@ type SortMode = 'custom' | 'desc' | 'asc';
 
 const isUs = (contract: ContractInfo) => contract.region === 'US';
 
-/**
- * 美股自選列（SDK 1.8 tick_stk_us，store key `US:CODE`）：主行是一般盤價與對參考價的
- * 漲跌（盤前是前一日收盤與它的漲跌），副行是盤前／盤後價（見 us-session-view）。
- * 和報價板同一個 usSessionViewFor。沒有任何價格時 main 為 null（畫面顯示「參考」）。
- */
-export function usRowView(
-    contract: ContractInfo,
-    tick: SseTick | undefined,
-    snap: UsSnapshot | null | undefined,
-    now: UsClock,
-) {
-    return usSessionViewFor(contract, tick, snap ?? null, now);
+// 參考價跟著報價推（同報價板）：權證的合約參考價是 0；App 跨夜開著時合約已換新交易日、報價還是前一天的
+function twRef(contract: ContractInfo, tick?: SseTick, index?: SseIndexQuote, snap?: Snapshot): number {
+    if (index) return Number(index.reference);
+    const derived = tick
+        ? tick.price_chg ? Number(tick.close) - Number(tick.price_chg) : NaN
+        : snap ? snap.close - snap.change_price : NaN;
+    return Number.isFinite(derived) && derived > 0 ? derived : contract.reference;
 }
 
 // live percent change for sorting — quote first, snapshot fallback
-// 美股：用主行（一般盤）的漲跌幅，盤前盤後價不影響排序；沒有價格就是 0
-function pctOf(item: WatchItem): number {
+// 美股：用主行（一般盤）的漲跌幅，盤前盤後價不影響排序；沒有價格回 undefined（排在最後）
+function pctOf(item: WatchItem): number | undefined {
     if (isUs(item.contract)) {
-        return usRowView(item.contract, getQuote(contractLinkKey(item.contract))?.tick, item.usSnapshot, usMarketPhase(Date.now())).main?.pct ?? 0;
+        return usSessionViewFor(item.contract, getQuote(contractLinkKey(item.contract))?.tick, item.usSnapshot ?? null, usMarketPhase(Date.now())).main?.pct;
     }
     const q = getQuote(item.contract.code);
-    const ref = q?.index
-        ? Number(q.index.reference)
-        : item.contract.reference;
+    const ref = twRef(item.contract, q?.tick, q?.index, item.snapshot);
     const close = q?.tick
         ? Number(q.tick.close)
         : q?.index
           ? Number(q.index.close)
-          : item.snapshot?.close;
+          : item.snapshot?.close || undefined;
     if (close !== undefined && ref) return ((close - ref) / ref) * 100;
-    return item.snapshot?.change_rate ?? 0;
+    return close === undefined ? undefined : item.snapshot?.change_rate;
 }
 
 const WatchRow = memo(function WatchRow({
@@ -131,22 +126,34 @@ const WatchRow = memo(function WatchRow({
 }) {
     // 連動 key：台股裸代碼、美股 `US:CODE`（美股 T 不會和任何台股代碼撞名）
     const rowKey = contractLinkKey(item.contract);
+    // 已到期或下市的替代列只能移除、排序，不能選成目前商品
+    const expired = isExpiredMember(item.contract);
     const us = isUs(item.contract);
     const halt = useUsHalt(us ? item.contract : null);
-    const quote = useQuote(rowKey);
+    // 查無商品的代碼不訂閱、不抓走勢：每次掛載都會再送一次必失敗的查詢
+    const quote = useQuote(expired ? null : rowKey);
     const tick = quote?.tick;
     const index = quote?.index;
-    // 美股：主行一般盤價（即時優先，盤前或沒有即時成交時用快照），副行盤前／盤後
+    // 美股自選列（SDK 1.8 tick_stk_us，store key `US:CODE`）：主行是一般盤價與對參考價的漲跌（即時優先，
+    // 沒有即時成交時用快照；盤前是前一日收盤與它的漲跌），副行是盤前／盤後價（見 us-session-view）。
+    // 和報價板同一個 usSessionViewFor。沒有任何價格時 main 為 null（畫面顯示「參考」）。
     const usClock = useUsMarketClock();
-    const usView = us ? usRowView(item.contract, tick, item.usSnapshot, usClock) : null;
+    const usView = us ? usSessionViewFor(item.contract, tick, item.usSnapshot ?? null, usClock) : null;
     const usQuote = usView?.main ?? null;
 
+    // 今天還沒成交的快照收盤是 0（同報價板）：當成沒有價格，不算成 -100%、不進走勢圖
     const close = tick
         ? Number(tick.close)
         : index
           ? Number(index.close)
-          : item.snapshot?.close;
-    const ref = index ? Number(index.reference) : item.contract.reference;
+          : item.snapshot?.close || undefined;
+    const ref = twRef(item.contract, tick, index, item.snapshot);
+    // 固定小數位（同報價板）：尾數 0 被省略時靠右的數字會左右跳；指數兩位，500 以上依跳動級距
+    const priceDigits = item.contract.security_type === 'IND'
+        ? 2
+        : close !== undefined && Math.abs(close) >= 500
+          ? tickDecimals(tickSizeFor(item.contract, close))
+          : undefined;
     const chg = tick?.price_chg
         ? Number(tick.price_chg)
         : index
@@ -159,7 +166,7 @@ const WatchRow = memo(function WatchRow({
     const pct =
         chg !== undefined && ref
             ? (chg / ref) * 100
-            : item.snapshot?.change_rate;
+            : close === undefined ? undefined : item.snapshot?.change_rate;
 
     const dir = chg === undefined || chg === 0 ? 'flat' : chg > 0 ? 'up' : 'down';
     // 漲跌停亮燈（與報價看板／走勢共用 limitStateOf：指數、興櫃不亮）
@@ -194,10 +201,12 @@ const WatchRow = memo(function WatchRow({
     // every real deal — the row itself stays mounted (hover state survives)
     // 美股：只在主行（一般盤價）變動時閃，零股、盤前盤後成交不閃
     const usFlash = useMainPriceFlash(us ? usQuote?.price : undefined);
+    // 掛載時已有的成交、方向未定（lastDir 0）的成交都不閃，與美股列一致
+    const mountFlashSeq = useRef(quote?.flashSeq);
     const flashSeq = us ? usFlash.seq : quote?.flashSeq;
     const flashDir = us
         ? usFlash.seq ? usFlash.dir : null
-        : !quote?.flashSeq
+        : !quote?.flashSeq || quote.flashSeq === mountFlashSeq.current || quote.lastDir === 0
         ? null
         : quote.lastDir === -1
           ? ('down' as const)
@@ -218,8 +227,17 @@ const WatchRow = memo(function WatchRow({
             }`}
             // 只有排序模式才能拖 — 平常 draggable 會跟點擊選擇打架還會誤拖
             draggable={arrange}
+            tabIndex={arrange || expired ? undefined : 0}
+            aria-current={selected || undefined}
             onClick={() => {
-                if (!arrange) onSelect(item.contract);
+                if (!arrange && !expired) onSelect(item.contract);
+            }}
+            // 只接列本身的按鍵：列內的移除／上下移鈕有自己的 Enter、空白鍵
+            onKeyDown={(e) => {
+                if (arrange || expired || e.target !== e.currentTarget) return;
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                onSelect(item.contract);
             }}
             onDragStart={(e) => {
                 e.dataTransfer.effectAllowed = 'move';
@@ -254,23 +272,19 @@ const WatchRow = memo(function WatchRow({
             )}
             <span className={`${styles.code} ${styles.firstCol}`}>
                 {item.contract.code}
-                {us && (
-                    <span className={styles.usBadge} title='美股，以美元報價'>
-                        美股
-                    </span>
-                )}
                 {halt && (
                     <span className={styles.usHalt} title={usHaltLabel(halt)}>
                         停牌
                     </span>
                 )}
             </span>
-            {spark && us && <span className={styles.sparkCell} />}
-            {spark && !us && !blockWide && (
+            {spark && (us || expired) && <span className={styles.sparkCell} />}
+            {spark && !us && !expired && !blockWide && (
                 <span className={styles.sparkCell}>
                     <Sparkline
                         contract={item.contract}
-                        last={close}
+                        // 試撮價不進走勢圖（可能是漲跌停價，會撐爆刻度），列上照常顯示
+                        last={tick?.simtrade ? undefined : close}
                         reference={ref || undefined}
                         height={26}
                         stretch
@@ -281,7 +295,7 @@ const WatchRow = memo(function WatchRow({
                 className={`${styles.numCell} ${
                     lit && limitStyle === 'block' ? styles.limitBlock[lit] : ''
                 } ${blockWide ? styles.numCellWide : ''}`}
-                title={lit ? `${limitLabel} ${fmtPrice(close)}` : undefined}
+                title={lit ? `${limitLabel} ${fmtPrice(close, priceDigits)}` : undefined}
             >
                 {us ? (
                     usQuote ? (
@@ -324,7 +338,7 @@ const WatchRow = memo(function WatchRow({
                             {tick?.simtrade ? (
                                 <span className={styles.simBadge}>試搓</span>
                             ) : null}
-                            {fmtPrice(close)}
+                            {fmtPrice(close, priceDigits)}
                         </span>
                         <span className={`${styles.change} ${panel.dirText[dir]}`}>
                             {fmtSigned(chg)} {fmtPct(pct)}
@@ -467,7 +481,9 @@ export function Watchlist({
     // Final rows only: this popup grows upward, so partial rows would shift
     // under the pointer while later sources fill in.
     const search = useProductSearch(input, { limit: 10, resetKey: activeListId });
-    const { suggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
+    const { suggestions, staleSuggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
+    // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
+    const stale = staleSuggestions.length > 0;
     const [addError, setAddError] = useState(false);
     const [addRow, setAddRow] = useState<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -535,11 +551,25 @@ export function Watchlist({
     const [renameValue, setRenameValue] = useState('');
     const renameBusy = useRef(false);
     const renameEscaped = useRef(false);
+    // 剛被拒絕的名稱：失焦時不再送一次（否則多跳一次錯誤提示、卡在編輯狀態）
+    const renameRejected = useRef<string | null>(null);
     const activeList = serverLists.find((l) => l.id === activeListId);
+    // 用鍵盤離開改名／建立後，焦點回到開啟它的按鈕，不掉到 <body>
+    const renameBtnRef = useRef<HTMLButtonElement>(null);
+    const createBtnRef = useRef<HTMLButtonElement>(null);
+    const refocus = useRef<RefObject<HTMLButtonElement | null> | null>(null);
+    useEffect(() => {
+        if (creating || renaming) return;
+        const btn = refocus.current?.current;
+        refocus.current = null;
+        // 只在焦點掉到 <body> 時補回；使用者已移到別處就不搶
+        if (btn && btn.ownerDocument.activeElement === btn.ownerDocument.body) btn.focus();
+    }, [creating, renaming]);
 
     const startRename = () => {
-        if (!activeList) return;
+        if (loading || !activeList) return;
         renameEscaped.current = false;
+        renameRejected.current = null;
         setRenameValue(activeList.name);
         setRenaming(true);
     };
@@ -556,6 +586,7 @@ export function Watchlist({
             const ok = await onRenameList(name);
             // rejected (duplicate name) → stay in edit so the user can fix it
             if (ok) setRenaming(false);
+            else renameRejected.current = name;
         } finally {
             renameBusy.current = false;
         }
@@ -574,16 +605,43 @@ export function Watchlist({
     // 排序模式（調整順序）：grip/上下移/拖曳僅在此模式；與 % 排序互斥
     const [arrange, setArrange] = useState(false);
     const [sortTick, setSortTick] = useState(0);
+    const listRef = useRef<HTMLDivElement>(null);
+    // 最近一次在清單上移動游標、按鍵或移入焦點的時間；停著不動超過一輪就照常重排
+    const listActiveAt = useRef(0);
+    const markListActive = () => { listActiveAt.current = Date.now(); };
     useEffect(() => {
         if (sortMode === 'custom') return;
-        const t = setInterval(() => setSortTick((v) => v + 1), 10000);
+        const t = setInterval(() => {
+            // 游標或焦點在清單上、且 10 秒內有動作時先不重排：列一換位，下一下會點到別檔的移除鈕
+            const list = listRef.current;
+            // 不用 :focus-visible：Safari 15.4 前的 WKWebView 不認得，會丟 SyntaxError 讓排序停住
+            if (list?.matches(':hover, :focus-within')
+                && Date.now() - listActiveAt.current < 10000) return;
+            setSortTick((v) => v + 1);
+        }, 10000);
         return () => clearInterval(t);
     }, [sortMode]);
+    const frozenPct = useRef({ stamp: '', pct: new Map<string, number | undefined>() });
     const viewItems = useMemo(() => {
         if (sortMode === 'custom') return items;
-        const sorted = [...items].sort((a, b) => pctOf(b) - pctOf(a));
-        if (sortMode === 'asc') sorted.reverse();
-        return sorted;
+        // 漲跌幅只在計時或換方向時更新：移除、補上快照這類清單變動不會讓其他列換位
+        const stamp = `${sortMode}:${sortTick}`;
+        if (frozenPct.current.stamp !== stamp) frozenPct.current = { stamp, pct: new Map() };
+        const pcts = frozenPct.current.pct;
+        const dir = sortMode === 'asc' ? 1 : -1;
+        // stable sort: ties keep the custom order in both directions; rows with no price go last
+        return items
+            .map((item) => {
+                const key = contractLinkKey(item.contract);
+                // 還沒有價格的列（快照晚到）每次都重算，有了就定住
+                if (pcts.get(key) === undefined) pcts.set(key, pctOf(item));
+                return { item, pct: pcts.get(key) };
+            })
+            .sort((a, b) =>
+                a.pct === undefined ? (b.pct === undefined ? 0 : 1)
+                : b.pct === undefined ? -1
+                : dir * (a.pct - b.pct))
+            .map((x) => x.item);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [items, sortMode, sortTick]);
     const setDropTarget = useCallback((code: string) => {
@@ -605,6 +663,13 @@ export function Watchlist({
         clearDragState();
     }, [activeListId, clearDragState]);
 
+    // 每次亮起「確認?」各自計時 2.5 秒；先被解除（換清單、重新讀取、已刪除）就取消計時
+    useEffect(() => {
+        if (!confirmDelete) return;
+        const t = setTimeout(() => setConfirmDelete(false), 2500);
+        return () => clearTimeout(t);
+    }, [confirmDelete]);
+
     // An Agent change waits until 調整順序 / inline rename / create is done.
     // busy: an add is resolving the code; confirmDelete: the second click
     // must still delete the list the user armed it on
@@ -614,6 +679,9 @@ export function Watchlist({
         onHoldReload(true);
         return () => onHoldReload(false);
     }, [editing, onHoldReload]);
+
+    // 改名、刪除只鎖住清單、不讀商品；重新讀取（reloading）才真的在載入
+    const fetching = loading && (!structureBusy || reloading);
 
     const handleRowDragStart = useCallback((code: string) => {
         if (arrange) dragCode.current = code;
@@ -674,13 +742,18 @@ export function Watchlist({
         }
     };
 
+    const closeCreate = () => {
+        refocus.current = createBtnRef;
+        setCreating(false);
+        setNewName('');
+    };
+
     const submitNewList = async () => {
         const name = newName.trim();
         if (!name || loading || loadError) return;
         try {
             await onCreateList(name);
-            setCreating(false);
-            setNewName('');
+            closeCreate();
         } catch {
             // notified upstream
         }
@@ -699,7 +772,7 @@ export function Watchlist({
                             onChange={(e) => setNewName(e.target.value)}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') submitNewList();
-                                if (e.key === 'Escape') setCreating(false);
+                                if (e.key === 'Escape') closeCreate();
                             }}
                         />
                         <button
@@ -707,6 +780,13 @@ export function Watchlist({
                             onClick={submitNewList}
                         >
                             建立
+                        </button>
+                        <button
+                            className={styles.listBtn}
+                            title='取消'
+                            onClick={closeCreate}
+                        >
+                            <X size={12} />
                         </button>
                     </>
                 ) : renaming ? (
@@ -718,14 +798,24 @@ export function Watchlist({
                         onChange={(e) => setRenameValue(e.target.value)}
                         onFocus={(e) => e.currentTarget.select()}
                         onKeyDown={(e) => {
-                            if (e.key === 'Enter') void commitRename();
+                            if (e.key === 'Enter') {
+                                refocus.current = renameBtnRef;
+                                void commitRename();
+                            }
                             if (e.key === 'Escape') {
                                 renameEscaped.current = true;
+                                refocus.current = renameBtnRef;
                                 setRenaming(false);
                             }
                         }}
                         onBlur={() => {
                             if (renameEscaped.current) return;
+                            // 焦點是使用者自己移走的，不搶回來
+                            refocus.current = null;
+                            if (renameValue.trim() === renameRejected.current) {
+                                setRenaming(false);
+                                return;
+                            }
                             void commitRename();
                         }}
                     />
@@ -760,8 +850,11 @@ export function Watchlist({
                             />
                         )}
                         <button
+                            ref={renameBtnRef}
                             className={styles.listBtn}
                             title='重新命名清單'
+                            // 不用 disabled：清單一忙按鈕就停用，會把鍵盤焦點丟到 <body>
+                            aria-disabled={loading || !activeList}
                             onClick={startRename}
                         >
                             <Pencil size={12} />
@@ -843,6 +936,7 @@ export function Watchlist({
                             <TrendingUp size={12} />
                         </button>
                         <button
+                            ref={createBtnRef}
                             className={styles.listBtn}
                             title='建立新清單'
                             disabled={loading || loadError}
@@ -859,16 +953,15 @@ export function Watchlist({
                                     ? '再按一次確認刪除整個清單'
                                     : '刪除目前清單'
                             }
+                            // 同改名鈕：確認後清單立刻變忙，disabled 會把焦點丟到 <body>
+                            aria-disabled={loading || !activeList}
                             onClick={() => {
+                                if (loading || !activeList) return;
                                 if (confirmDelete) {
                                     setConfirmDelete(false);
                                     void onDeleteList();
                                 } else {
                                     setConfirmDelete(true);
-                                    setTimeout(
-                                        () => setConfirmDelete(false),
-                                        2500,
-                                    );
                                 }
                             }}
                         >
@@ -878,19 +971,24 @@ export function Watchlist({
                 )}
             </div>
             <div className={panel.panelBody}>
-                <div className={styles.list}>
-                    {loading && items.length === 0 && (
+                <div ref={listRef} className={styles.list} onPointerMove={markListActive} onKeyDown={markListActive} onFocus={markListActive}>
+                    {fetching && items.length === 0 && (
                         <AsyncStatus phase='loading' text='載入清單…' className={styles.loadingHint} />
                     )}
-                    {!loading && loadError && (
+                    {!fetching && loadError && (
                         <AsyncStatus phase='error' text='自選清單讀取或同步失敗。'
-                            action={<button type="button" onClick={onRetryLoad}>重試</button>}
+                            action={<button type="button" disabled={loading} onClick={onRetryLoad}>重試</button>}
                             className={styles.loadingHint} />
                     )}
-                    {!loading && !loadError && items.length === 0 && (
+                    {!fetching && !loadError && items.length === 0 && (activeListId ? (
                         <AsyncStatus phase='empty' text='清單是空的 — 在下方輸入代碼加入'
                             className={styles.loadingHint} />
-                    )}
+                    ) : (
+                        // 沒有清單時下方輸入框是停用的，改給建立清單的入口
+                        <AsyncStatus phase='empty' text='還沒有自選清單'
+                            action={<button type="button" disabled={loading} onClick={() => setCreating(true)}>建立清單</button>}
+                            className={styles.loadingHint} />
+                    ))}
                     {viewItems.map((item, idx) => (
                         <WatchRow
                             key={contractLinkKey(item.contract)}
@@ -913,20 +1011,23 @@ export function Watchlist({
                             onDragEnd={clearDragState}
                         />
                     ))}
-                    {loading && items.length > 0 && (
+                    {fetching && items.length > 0 && (
                         <AsyncStatus phase='loading' text='載入其餘商品…' className={styles.loadingHint} />
                     )}
                 </div>
             </div>
             <div ref={setAddRow} className={styles.addRow}>
                 {popupOpen && portal(
-                    <div ref={suggestBoxRef} className={styles.suggestBox} style={popupStyle} onFocus={() => { focusInPopup.current = true; }} onBlur={(e) => {
+                    <div ref={suggestBoxRef} className={styles.suggestBox} style={popupStyle}
+                        // Kept rows are inert, so a press on them lands here: keep the focus in the input.
+                        onMouseDown={(e) => { if (stale) e.preventDefault(); }}
+                        onFocus={() => { focusInPopup.current = true; }} onBlur={(e) => {
                         // A removed row blurs with no next target; only a real move elsewhere ends it.
                         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) focusInPopup.current = false;
                     }} onKeyDown={(e) => {
                         // The popup sits at the end of the page: Tab order runs input → popup → add button.
                         if (e.key === 'Tab') {
-                            const stops = [...e.currentTarget.querySelectorAll<HTMLElement>('summary, button:not([role=option])')];
+                            const stops = [...e.currentTarget.querySelectorAll<HTMLElement>('details:not([inert]) > summary, button:not([role=option])')];
                             const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
                             if (e.target !== edge) return;
                             e.preventDefault();
@@ -956,14 +1057,16 @@ export function Watchlist({
                             );
                         })}
                         </div>}
-                        <ProductSearchDetails item={suggestions[activeIndex]} onToggle={(details) => {
+                        {stale && <StaleSuggestionRows rows={staleSuggestions} rowClassName={styles.suggestRow} />}
+                        <ProductSearchDetails item={suggestions[activeIndex] ?? staleSuggestions[0]} stale={stale} onToggle={(details) => {
                             // Opening adds content below the rows; bring it into the popup's view.
                             if (details.open) details.scrollIntoView?.({ block: 'nearest' });
                         }} />
                         {isTauri && <div role='status' className={styles.loadingHint}>原生版官方名稱更新未啟用，使用券商與內建名稱</div>}
                         {(searchError || searching || addError) && <AsyncStatus phase={searchError || addError ? 'error' : 'loading'}
                             text={addError ? '加入自選失敗，可重新搜尋' : searchError ? '搜尋失敗，可重試' : '搜尋中…'}
-                            className={styles.loadingHint}
+                            // Under kept rows a visible line would push the popup up a row per keystroke.
+                            className={stale && !addError ? styles.srOnly : styles.loadingHint}
                             action={searchError || addError ? <button type='button' onMouseDown={(event) => event.preventDefault()} onClick={() => {
                                 setAddError(false);
                                 search.retry();
@@ -975,7 +1078,7 @@ export function Watchlist({
                 <input
                     ref={inputRef}
                     className={styles.addInput}
-                    placeholder='股票、期貨、指數或美股（如 台積電期、AAPL）'
+                    placeholder='股票、期貨、指數或美股（如 台積電期、AAPL、蘋果）'
                     role='combobox'
                     aria-autocomplete='list'
                     aria-expanded={suggestions.length > 0}
@@ -1021,7 +1124,7 @@ export function Watchlist({
                         if (e.key === 'Escape') closePopup();
                         // The popup is portaled to the end of the page; Tab reaches its details and retry first.
                         if (e.key === 'Tab' && !e.shiftKey && popupOpen) {
-                            const next = suggestBoxRef.current?.querySelector<HTMLElement>('summary, button:not([role=option])');
+                            const next = suggestBoxRef.current?.querySelector<HTMLElement>('details:not([inert]) > summary, button:not([role=option])');
                             if (next) {
                                 e.preventDefault();
                                 next.focus();

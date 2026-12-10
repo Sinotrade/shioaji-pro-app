@@ -47,7 +47,7 @@ export const empty = style({ padding: '5px 0', color: vars.color.mutedForeground
 // 工具列上的「成交待對帳／暫停」提示（成交來源未確認時標記整批隱藏，需要讓人看得出原因）
 export const pendingNote = style({
     display: 'inline-flex', alignItems: 'center', padding: '0 6px', whiteSpace: 'nowrap',
-    fontSize: '0.68rem', color: vars.color.amber,
+    fontSize: '0.68rem', color: vars.color.warning,
 });
 
 // ── 圖例列與設定面板（圖例列「成交」或「指標」裡的「成交標記」打開） ──

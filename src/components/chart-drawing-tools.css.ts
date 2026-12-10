@@ -56,10 +56,10 @@ export const railBtn = styleVariants({
         btnBase,
         {
             boxShadow: `0 0 0 1px ${vars.color.foreground}`,
-            color: '#1a1304',
-            background: vars.color.amber,
-            borderColor: vars.color.amber,
-            ':hover': { color: '#1a1304', background: vars.color.amber },
+            color: vars.color.warningSolidForeground,
+            background: vars.color.warning,
+            borderColor: vars.color.warning,
+            ':hover': { color: vars.color.warningSolidForeground, background: vars.color.warning },
         },
     ],
     active: [btnBase, { color: vars.color.foreground, background: vars.color.muted }],
@@ -130,7 +130,7 @@ export const pop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 10px 26px rgba(0, 0, 0, 0.4)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
     fontFamily: vars.font.body,
     fontSize: '0.7rem',
@@ -196,7 +196,7 @@ export const starBtn = styleVariants({
         background: 'transparent',
         border: 'none',
         color: vars.color.mutedForeground,
-        ':hover': { color: vars.color.amber },
+        ':hover': { color: vars.color.warning },
     },
     on: {
         display: 'inline-flex',
@@ -204,7 +204,7 @@ export const starBtn = styleVariants({
         cursor: 'pointer',
         background: 'transparent',
         border: 'none',
-        color: vars.color.amber,
+        color: vars.color.warning,
     },
 });
 
@@ -224,7 +224,7 @@ export const tip = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
+    boxShadow: vars.shadow.popover,
 });
 
 // ── 浮動物件工具列 ───────────────────────────────────────────────────
@@ -239,7 +239,7 @@ export const floatBar = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     fontFamily: vars.font.body,
     fontSize: '0.68rem',
     color: vars.color.foreground,
@@ -298,7 +298,7 @@ export const overlay = style({
     position: 'fixed',
     inset: 0,
     zIndex: 2000,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
     display: 'flex',
     alignItems: 'flex-start',
     justifyContent: 'center',
@@ -313,7 +313,7 @@ export const dialog = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.5)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
     fontFamily: vars.font.body,
     color: vars.color.foreground,
