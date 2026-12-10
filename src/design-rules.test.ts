@@ -200,6 +200,14 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
     },
 ];
 
+// 連線正常色 ok：只用於連線／運作正常狀態，不用於行情漲跌與損益（docs/design/ui-design-system.md〈色彩〉）。
+// 列出可以用的檔案與次數；新的地方要用之前先問維護者，確認是連線或運作狀態才加進清單
+const OK_COLOR = /\bcolor(?:\.ok(?:Bg|Foreground|Rgb)?\b|\[\s*['"`]ok(?:Bg|Foreground|Rgb)?['"`]\s*\])|\btint\(\s*['"`]ok['"`]/g;
+const OK_COLOR_ALLOWED: Record<string, number> = {
+    // 頂欄「伺服器」按鈕與浮層的連線指示點（led.live）
+    'src/components/hud-header.css.ts': 1,
+};
+
 // 從 { 找到對應的 }，回傳 } 後面的位置；${…} 的大括號成對，照樣數得對
 const blockEnd = (text: string, start: number) => {
     let depth = 0;
@@ -795,6 +803,22 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
                 '遮罩用 vars.color.overlay；沒有合適的 token 時先問維護者，在 src/lib/theme-palette.ts 加 token（docs/design/ui-design-system.md〈色彩〉）：\n' +
                 more.join('\n'),
         ).toEqual([]);
+    });
+
+    it('UI-KIT-1：連線正常色 ok 只用於連線／運作正常狀態，不用於行情漲跌與損益', () => {
+        const more = [...sources, ...moduleSources]
+            .map(([file, text]): [string, number] => [file, text.match(OK_COLOR)?.length ?? 0])
+            .filter(([file, n]) => n > (OK_COLOR_ALLOWED[file] ?? 0))
+            .map(([file, n]) => `${file}：清單 ${OK_COLOR_ALLOWED[file] ?? 0} 處，現在 ${n} 處`);
+        expect(
+            more,
+            'UI-KIT-1：vars.color.ok／okBg／okForeground／tint(\'ok\') 只用於連線／運作正常狀態（伺服器、行情串流的指示點），' +
+                '不用於行情漲跌、損益、買賣與一般的成功通知（成功不是顏色）。確實是連線狀態時先問維護者再加進 OK_COLOR_ALLOWED：\n' +
+                more.join('\n'),
+        ).toEqual([]);
+        // 判斷本身：這幾種寫法都算
+        expect("a: vars.color.ok, b: vars.color.okBg, c: tint('ok', 0.2), d: vars.color['okRgb']".match(OK_COLOR)).toHaveLength(4);
+        expect('vars.color.okay, tone: ok'.match(OK_COLOR)).toBeNull();
     });
 
     it('UI-KIT-1 的判斷：emoji、寫死 px 的字級、寫死的 z-index、lucide 寫死大小', () => {

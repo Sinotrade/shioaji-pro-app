@@ -41,7 +41,7 @@ update_status。ADR 0002 當時「cache-only Trade HTTP API 不是本次前提�
   不連續：清除基準、執行上述 health 檢查與必要的訂閱、不信任 cache，直到下一次權威查詢。cache 重建只新增或更新列，**不刪除**本地
   委託；本地仍有效但 cache 沒有的委託會保留並標示待對帳，同時清除基準。
 - **心跳 watchdog**：sidecar 每 30 秒送 heartbeat。經 proxy 的 EventSource 在 sidecar 死亡後可能不會關閉，
-  因此超過 2 個週期加 15 秒沒有 heartbeat 或任何事件時，狀態改為 `stale`（頁首與 Debug 顯示 STALE，非 LIVE），
+  因此超過 2 個週期加 15 秒沒有 heartbeat 或任何事件時，狀態改為 `stale`（頂欄「伺服器」按鈕的點轉黃、浮層與 Debug 顯示 STALE，非 LIVE），
   關閉連線並沿用既有退避重連。`stale` 與 `down` 一樣觸發委託／持倉／帳務的「串流中斷（可能漏收回報）」原因；
   重連走同一條 health／重啟偵測路徑。watchdog 本身不發任何 HTTP 查詢。
 - **watchdog 邊界**：每次暫停恢復只給一次寬限：檢查晚到（間隔 > 15 秒）、而前一次檢查準時、且當時尚未

@@ -172,8 +172,9 @@ export const STANDARD: Record<Base, PaletteRow> = {
 export const BLUE_ACCENT: Record<Base, string> = { dark: '#3d8bff', light: '#2962ff' };
 
 /**
- * 只跟起始底色的固定色：狀態色（Tailwind v3.4 amber、red、blue）、圖表系列色、遮罩與陰影。
- * 不跟使用者挑的任何顏色。成功不是顏色（照 shadcn／Sonner），沒有 success
+ * 只跟起始底色的固定色：狀態色（Tailwind v3.4 amber、red、blue、green）、圖表系列色、遮罩與陰影。
+ * 不跟使用者挑的任何顏色。成功不是顏色（照 shadcn／Sonner），沒有 success；
+ * ok（連線／運作正常）只用於連線與伺服器狀態的指示點，不用於行情漲跌與損益、一般的成功通知
  */
 export const FIXED = {
     dark: {
@@ -187,6 +188,10 @@ export const FIXED = {
         info: '#60a5fa', // blue-400
         infoBg: '#172554', // blue-950
         infoForeground: '#bfdbfe', // blue-200
+        // 連線／運作正常：Tailwind green（色相 142°），和跌的綠 #16b389（164°）分得開；emerald（158°）太近不用
+        ok: '#4ade80', // green-400
+        okBg: '#052e16', // green-950
+        okForeground: '#bbf7d0', // green-200
         chart1: '#3d8bff',
         chart2: '#e0a43c',
         chart3: '#19b6c9',
@@ -212,6 +217,10 @@ export const FIXED = {
         info: '#1d4ed8', // blue-700
         infoBg: '#dbeafe', // blue-100
         infoForeground: '#1e40af', // blue-800
+        // 和跌的綠 #0a8a66（163°）分得開
+        ok: '#15803d', // green-700
+        okBg: '#dcfce7', // green-100
+        okForeground: '#166534', // green-800
         chart1: '#2962ff',
         chart2: '#9a6a0c',
         chart3: '#0b7d8c',
@@ -302,6 +311,10 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
         info: f.info,
         infoBg: f.infoBg,
         infoForeground: f.infoForeground,
+        // 連線／運作正常（伺服器運行中且行情即時）的指示點；只用於連線與運作狀態，不用於行情漲跌與損益
+        ok: f.ok,
+        okBg: f.okBg,
+        okForeground: f.okForeground,
         // 圖表資料系列（產業鏈、分組、多系列圖）：固定，不放紅綠，避免和漲跌混淆
         chart1: f.chart1,
         chart2: f.chart2,
@@ -326,6 +339,7 @@ export function themeColors(p: PaletteRow, convention: PriceConvention) {
         warningRgb: channels(f.warning),
         dangerRgb: channels(f.danger),
         infoRgb: channels(f.info),
+        okRgb: channels(f.ok),
     };
 }
 
@@ -342,6 +356,7 @@ export const TINTABLE = [
     'warning',
     'danger',
     'info',
+    'ok',
 ] as const;
 export type Tintable = (typeof TINTABLE)[number];
 

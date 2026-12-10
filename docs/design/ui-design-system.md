@@ -16,7 +16,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 所有元件的樣子在開發頁 `/design.html` 看（`pnpm dev` 後開啟；網址參數 `theme=dark|light`、`conv=tw|intl`、`scale=1|1.15|1.3|1.5`，
 `view=order` 是既有下單面板與新元件重組的對照）。這頁不在 `vite build` 的 input 裡，不會打包進 App。
 
-數值來源：底色層級沿用 App 原本的值；強調色取自 shadcn v4 neutral；狀態色取自 Tailwind v3.4 的 amber、red、blue；淺色陰影以 Radix 的 slate12 `#1c2024` 為陰影色。所有值都在 `src/lib/theme-palette.ts`（〈色彩〉）。
+數值來源：底色層級沿用 App 原本的值；強調色取自 shadcn v4 neutral；狀態色取自 Tailwind v3.4 的 amber、red、blue、green；淺色陰影以 Radix 的 slate12 `#1c2024` 為陰影色。所有值都在 `src/lib/theme-palette.ts`（〈色彩〉）。
 
 ## 現在必須用什麼（Required components，UI-KIT-1）
 
@@ -131,7 +131,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 **樣式檔只用 token（UI-KIT-1，`src/design-rules.test.ts` 自動檢查 `src/` 與私有 `modules/`）**
 
 - 不寫 `color-mix()`，也不寫死色碼、`rgb()`／`rgba()`／`hsl()`、`'white'`、`'black'`；唯一例外是申請引導自己的色票（known-exceptions.md）。
-- 透明淡色用 `src/ui/tint.ts` 的 `tint('up', 0.12)`：每個可淡化的 token（`foreground`、`mutedForeground`、`panel`、`panelRaised`、`border`、`accent`、`up`、`down`、`warning`、`danger`、`info`）另有一個 `…Rgb` 變數（`'r, g, b'`，JS 算好），組成 `rgba(var(--x), a)`，舊版 WebView 也看得懂。透明度可以是 CSS 變數（`tint('up', 'var(--heat)')`）。
+- 透明淡色用 `src/ui/tint.ts` 的 `tint('up', 0.12)`：每個可淡化的 token（`foreground`、`mutedForeground`、`panel`、`panelRaised`、`border`、`accent`、`up`、`down`、`warning`、`danger`、`info`、`ok`）另有一個 `…Rgb` 變數（`'r, g, b'`，JS 算好），組成 `rgba(var(--x), a)`，舊版 WebView 也看得懂。透明度可以是 CSS 變數（`tint('up', 'var(--heat)')`）。
 - 要蓋住底下內容的不透明淡底用 `upBg`／`downBg`；其他不透明的混色加到 `theme-palette.ts` 的 `themeColors()`，不要在樣式檔裡混。
 - 實心鈕上的字用對應的 `*Foreground`（`accentForeground`、`upForeground`、`dangerSolidForeground`、`warningSolidForeground`），不寫 `'#fff'`；滑過用 `*Hover`（`accentHover`、`upSolidHover`、`downSolidHover`、`dangerSolidHover`），不用 `filter: brightness()`。
 - 陰影用 `vars.shadow.xs`／`sm`／`popover`／`dialog`，對話框後方用 `vars.color.overlay`。
@@ -140,7 +140,8 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 
 - 強調色（互動）：只負責選中、鍵盤焦點、主要按鈕、開關與勾選、連結（一律加底線）。十字線、停利、資訊、圖表系列都不用強調色。
 - 交易色（漲跌、買賣）：只跟使用者的「紅」「綠」與台式／國際配色走。**紅綠只給漲跌**。
-- 狀態色（警示、錯誤、資訊）：固定，不跟使用者挑的任何顏色。**成功不是顏色**（照 shadcn／Sonner）：成功訊息是一般文字＋lucide `CircleCheck`；「已連線」是中性灰點。
+- 狀態色（警示、錯誤、資訊、連線正常）：固定，不跟使用者挑的任何顏色。**成功不是顏色**（照 shadcn／Sonner）：成功訊息是一般文字＋lucide `CircleCheck`。
+- **連線正常色 `ok`：只用於連線／運作正常狀態，不用於行情漲跌與損益**，也不用於一般的成功通知、完成按鈕、已儲存等結果。目前只用在頂欄「伺服器」按鈕的指示點（伺服器運行中且行情即時）與浮層裡兩層狀態的點（使用者 2026-12-10 決定：中性灰點看不清楚）。值取 Tailwind green（色相 142°），刻意避開和跌的綠（`#16b389`／`#0a8a66`，色相約 164°）相近的 emerald（158°）。
 
 **和 shadcn/ui 的名稱對照**：本專案的 `accent` ＝ shadcn 的 `primary`（`accentForeground` ＝ `primary-foreground`）；shadcn 的 `accent`（選單滑過的淡底）在本專案是 `muted`；
 shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）；shadcn「新增顏色」的 `warning`／`warning-foreground` 是 `warningBg`／`warningForeground`（本專案的 `warning` 保留給文字、圖示、外框）。
@@ -155,7 +156,7 @@ shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）
 | 凹陷底 / `inset` | 輸入框、原生下拉選單、表格斑馬紋 | `#040508` | `#f1f3f6` |
 | 滑過底 / `muted` | 滑過的底色、一般按鈕（`neutral`）的底；shadcn 的 `accent`／`secondary` | `#14181f` | `#e9ecf1` |
 | 主要文字 / `foreground` | 文字與數字 | `#d5dbe8` | `#1c2433` |
-| 次要文字 / `mutedForeground` | 表頭、說明、單位；十字線；已連線的點 | `#7e8798` | `#5f6b80` |
+| 次要文字 / `mutedForeground` | 表頭、說明、單位；十字線 | `#7e8798` | `#5f6b80` |
 | 平盤 / `flat` | 漲跌為 0 | ＝`mutedForeground` | ＝`mutedForeground` |
 | 邊框 / `border` | 面板邊框、分隔線 | `#1a1f29` | `#dde2e9` |
 | 亮邊框 / `borderBright` | 滑過時的外框、浮層外框 | `#2a3140` | `#c3ccd9` |
@@ -183,6 +184,8 @@ shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）
 | `dangerSolidForeground`／`dangerSolidHover` | 危險實心鈕的字（白字 ≥ 4.5 時用白）與滑過 | 白／`#c72324` | 白／`#c62222` |
 | 資訊 / `info` | 資訊通知的圖示、資訊文字 | blue-400 `#60a5fa` | blue-700 `#1d4ed8` |
 | 資訊底 / `infoBg`、`infoForeground` | 資訊標籤與橫幅 | `#172554`／`#bfdbfe` | `#dbeafe`／`#1e40af` |
+| 連線正常 / `ok` | **只用於連線／運作正常狀態，不用於行情漲跌與損益**：頂欄「伺服器」按鈕的點（伺服器運行中且行情即時）、伺服器浮層的「運行中」與「行情串流 即時」的點 | green-400 `#4ade80`（跌 `#16b389`） | green-700 `#15803d`（跌 `#0a8a66`） |
+| 連線正常底 / `okBg`、`okForeground` | 預留給連線正常的標籤與橫幅（同 `infoBg` 的一組底＋字；目前沒有畫面使用） | `#052e16`／`#bbf7d0` | `#dcfce7`／`#166534` |
 | 圖表系列 / `chart1`–`chart6` | 資料系列與分類色（藍、金、青、紫、橘、灰）；不放紅綠 | `#3d8bff` `#e0a43c` `#19b6c9` `#b06fff` `#ff8a3d` `#8b94a7` | `#2962ff` `#9a6a0c` `#0b7d8c` `#8b3dff` `#c45508` `#6b7385` |
 | 程式碼 / `codeKeyword`、`codeNumber`、`codeString` | Agent 程式碼區塊的關鍵字、數字、字串；由 `chart1`、`chart2` 與中性米色加深到在 `inset` 上 ≥ 4.5（不放紅綠） | `#3d8bff` `#e0a43c` `#c4b598`（6.15／9.26／10.10） | `#2860fa` `#94660c` `#51607a`（4.56／4.54／5.72） |
 | 遮罩 / `overlay` | 對話框後方 | 黑 45% | 黑 45% |

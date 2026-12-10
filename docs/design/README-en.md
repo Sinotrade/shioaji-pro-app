@@ -65,6 +65,7 @@ Never hard-code px sizes in new code; at 150% the layout must not break.
 | `vars.shadow.xs/sm/popover/dialog` | per theme | inputs and outline buttons / — / popovers / dialogs. New panels use a 1px border, no shadow |
 | `vars.duration.fast/base/slow` | 120, 180, 300 ms | colors and borders / popovers / expand, sliding indicators. Nothing over 400 ms except loading and the price flash. Curves: `ease.out`, `ease.spring` or CSS keywords |
 | `vars.color.*` | see ui-design-system.md "色彩" | never `color-mix()` or raw colors; translucent tints with `tint()` |
+| `vars.color.ok` (+ `okBg`, `okForeground`, `okRgb`) | dark green-400 `#4ade80`, light green-700 `#15803d` | connection / running-healthy state only (只用於連線／運作正常狀態，不用於行情漲跌與損益): the dot on the header 伺服器 button and the two status rows in its popover. Never for prices, P&L, buy/sell or generic success toasts; kept apart from the `down` green (`#16b389` / `#0a8a66`) |
 
 ## Trading display
 
