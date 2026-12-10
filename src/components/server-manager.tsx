@@ -98,6 +98,7 @@ import { vars } from '../theme.css';
 import type { Health } from '../lib/types/health';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue } from '../lib/server-health';
 import {
+    type IndicatorTone,
     indicatorLabel,
     indicatorTone,
     SERVER_LAYER_LABEL,
@@ -131,6 +132,9 @@ function fmtTokenRemaining(seconds: unknown): string {
     if (seconds >= 7200) return `${Math.round(seconds / 3600)}h`;
     return `${Math.max(1, Math.round(seconds / 60))}m`;
 }
+
+// 指示點：綠（ok）、黃閃（warn）、紅閃（down）；三種都是同一個點，只換顏色
+const LED_OF_TONE: Record<IndicatorTone, 'live' | 'connecting' | 'down'> = { ok: 'live', warn: 'connecting', down: 'down' };
 
 export function ServerManager({
     open,
@@ -791,13 +795,7 @@ export function ServerManager({
                 data-tone={tone}
             >
                 {/* 連線指示點一直都在（頂欄已沒有另外的 LIVE 標籤），更新中時圖示接在後面 */}
-                {tone === 'warn' ? (
-                    <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
-                ) : (
-                    <span
-                        className={styles.led[tone === 'ok' ? 'live' : 'down']}
-                    />
-                )}
+                <span className={styles.led[LED_OF_TONE[tone]]} />
                 {updateState.phase === 'downloading' ||
                 updateState.phase === 'installing' ? (
                     <Orb size={12} variant='sweep' style={{ color: vars.color.warning }} />
@@ -858,11 +856,7 @@ export function ServerManager({
                         )}
                         {/* 兩層分開顯示：伺服器本身、行情串流（頂欄的點取兩層中較差的那一個） */}
                         <div className={styles.srvPhaseRow} data-layer='server' data-tone={layerTone}>
-                            {layerTone === 'warn' ? (
-                                <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
-                            ) : (
-                                <span className={styles.led[layerTone === 'ok' ? 'live' : 'down']} />
-                            )}
+                            <span className={styles.led[LED_OF_TONE[layerTone]]} />
                             <span className={styles.srvLayerName}>伺服器</span>
                             <span>
                                 {stageText && (layer === 'starting' || layer === 'warming')
