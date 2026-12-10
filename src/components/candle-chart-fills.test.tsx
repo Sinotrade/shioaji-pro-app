@@ -33,9 +33,12 @@ vi.mock('../lib/chart-fill-marks', async (importOriginal) => ({
         }
     },
 }));
-vi.mock('../lib/account-store', () => ({ ensureAccounts: () => {},
-    useAccounts: () => ({ loaded: true, accounts: captured.accounts ?? [A, B, ...(captured.futuresAccount ? [captured.futuresAccount] : [])], selectedStock: captured.account, selectedFutures: captured.futuresAccount }),
-}));
+vi.mock('../lib/account-store', () => {
+    const state = () => ({ loaded: true, accounts: captured.accounts ?? [A, B, ...(captured.futuresAccount ? [captured.futuresAccount] : [])], selectedStock: captured.account, selectedFutures: captured.futuresAccount });
+    // trading-state reads the accounts while modules load, before A and B exist
+    const early = () => { try { return state(); } catch { return { loaded: false, accounts: [], selectedStock: null, selectedFutures: null }; } };
+    return { ensureAccounts: () => {}, useAccounts: state, getAccountState: early, subscribeAccounts: () => () => {} };
+});
 vi.mock('../lib/trigger-engine', () => ({ useTriggers: () => [], addTrigger: vi.fn(), removeTrigger: vi.fn() }));
 
 let quote: any = undefined;

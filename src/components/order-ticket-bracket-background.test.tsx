@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../lib/account-store', () => {
     const state = () => ({ accounts: h.accounts, selectedStock: null, selectedFutures: h.accounts[0], loaded: true });
-    return { useAccounts: state, getAccountState: state, selectAccount: vi.fn() };
+    return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
 });
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: h.confirm, accountConfirmLabel: () => 'acct' }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: h.confirmManualOrders }) }));

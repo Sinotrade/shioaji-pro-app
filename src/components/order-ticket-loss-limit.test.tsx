@@ -14,7 +14,7 @@ const m = vi.hoisted(() => ({ future: vi.fn(), state: null as unknown }));
 const h = vi.hoisted(() => ({ accounts: ['A', 'B'].map(id => ({ account_type: 'F', broker_id: 'BR', account_id: `99887766${id}`, signed: true, person_id: '', username: '' })) }));
 vi.mock('../lib/account-store', () => {
     const state = () => ({ accounts: h.accounts, selectedStock: null, selectedFutures: h.accounts[0], loaded: true });
-    return { useAccounts: state, getAccountState: state, selectAccount: vi.fn() };
+    return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
 });
 vi.mock('../lib/trading-state', async (orig) => ({ ...(await orig<typeof import('../lib/trading-state')>()), getTradingState: () => m.state }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: async () => true, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));

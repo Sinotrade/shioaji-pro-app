@@ -1582,7 +1582,15 @@ function start() {
         if (parkedTimer) return;
         parkedTimer = setTimeout(() => {
             parkedTimer = null;
-            if (reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing')) void checkTradeCacheHealth('parked');
+            const check = () => {
+                if (reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing')) void checkTradeCacheHealth('parked');
+            };
+            // A read in flight (e.g. the scoped position recovery the same parked
+            // fill queued) would make the health check skip its cache resync:
+            // check once it has settled, and only if the report is still parked.
+            const busy = inFlight ?? resyncInFlight;
+            if (busy) void busy.catch(() => undefined).finally(check);
+            else check();
         }, 1500);
     };
     // A skipped event_id may still arrive late: surface it (and read the

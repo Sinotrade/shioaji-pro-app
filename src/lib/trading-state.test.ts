@@ -2463,8 +2463,11 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
         expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
         expect(remainingWorkingOrderQuantity(row())).toBe(1);
         expect(seqs()).toEqual(['f1']);
-        expect(held('TXFI6')).toBe(2); // f1 and f2, each once
-        expect(reasons()).toEqual([]);
+        // The parked f1 queued main's scoped position recovery read, so it now sits across that
+        // snapshot: positions hold only f2 and ask for one reconcile, never count f1 twice.
+        expect(held('TXFI6')).toBe(1);
+        expect(store.getTradingState().queries.orders.reasons).toEqual([]);
+        expect(store.getTradingState().queries.positions.reasons).toEqual(['snapshot-boundary']);
     });
 
     it('code hints: a parked New re-projected onto a read-back row replays the parked fill as detail only', async () => {
