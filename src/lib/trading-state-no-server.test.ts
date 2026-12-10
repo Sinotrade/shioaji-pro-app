@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./account-store', () => ({ useAccounts: () => ({ accounts: [mocks.account], selectedStock: mocks.account, selectedFutures: null }), getAccountState: () => ({ accounts: [mocks.account] }), refreshAccounts: vi.fn(), subscribeAccounts: () => () => undefined }));
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://fixture.invalid', isTauri: true }));
 vi.mock('./server-identity', () => ({
-    serverIdentityVerified: () => mocks.verified,
+    serverReadsReady: () => mocks.verified,
     subscribeServerIdentity: (cb: () => void) => { mocks.identityChanged = cb; return vi.fn(); },
 }));
 vi.mock('./boot', () => ({ subscribeTradeReports: mocks.subscribe }));

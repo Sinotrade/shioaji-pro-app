@@ -14,7 +14,7 @@ vi.mock('./server-info-store', () => ({
     knownServerInfo: () => mocks.simulation === undefined ? undefined : { simulation: mocks.simulation, instance_id: mocks.instance },
     subscribeServerInfo: (listener: () => void) => { mocks.modeChanged = listener; return () => { mocks.modeChanged = undefined; }; },
 }));
-vi.mock('./server-identity', () => ({ serverIdentityVerified: () => mocks.verified, setServerIdentityVerified: vi.fn() }));
+vi.mock('./server-identity', () => ({ serverReadsReady: () => mocks.verified, setServerIdentityVerified: vi.fn(), setServerReadsReady: vi.fn() }));
 vi.mock('./features', () => ({ agentModule: null }));
 vi.mock('./runtime', () => ({ EXPECTED_SERVER_VERSION: '', isTauri: false }));
 vi.mock('./shioaji', () => ({

@@ -7,7 +7,7 @@ import { getAccountState, refreshAccounts, useAccounts } from './account-store';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { getApiBase } from './runtime';
 import { subscribeTradeReports } from './boot';
-import { serverIdentityVerified, subscribeServerIdentity } from './server-identity';
+import { serverReadsReady, subscribeServerIdentity } from './server-identity';
 import { retainQuote } from './quote-ownership';
 import { onTradeResponse } from './trade-observations';
 import { fetchAccountBalance, fetchMargin, fetchPositions, fetchTradeCacheHealth, fetchTrades } from './shioaji';
@@ -686,7 +686,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
     // No server confirmed by boot (not started, stopped, warming up): every
     // read could only fail on the connection. Keep the last view and report
     // nothing; the first read runs once boot confirms the server.
-    if (!serverIdentityVerified()) return Promise.resolve();
+    if (!serverReadsReady()) return Promise.resolve();
     if (inFlight) {
         const missing = requested.filter(key => !inFlightScopes.has(key));
         if (!missing.length) return inFlightResult ?? inFlight;
@@ -925,7 +925,7 @@ const HEALTH_REASONS: Partial<Record<string, Problem>> = {
  *  timer. When every cache is Healthy on the same sidecar instance, the orders
  *  view is resynced cache-only (refresh:false) without accounting quota. */
 export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
-    if (isMirror || !serverIdentityVerified()) return Promise.resolve();
+    if (isMirror || !serverReadsReady()) return Promise.resolve();
     if (healthInFlight) {
         // Coalesce bursts into one follow-up; a reconnect outranks the rest.
         if (!healthQueued || trigger === 'reconnect') healthQueued = trigger;
@@ -1494,7 +1494,7 @@ function start() {
     // a live stream proves nothing: no first read, and a drop is no report gap.
     const statusChanged = () => {
         const live = getStreamStatus() === 'live';
-        const confirmed = serverIdentityVerified();
+        const confirmed = serverReadsReady();
         if (live && !hasConnected) { if (confirmed) { hasConnected = true; void refreshTradingState(); } }
         else if (live && downSinceLive) {
             downSinceLive = false;

@@ -14,6 +14,7 @@ import {
     sameServerVersion,
     foreignServerPortBlocked,
     getApiPort,
+    getApiScheme,
     isTauri,
     setApiPort,
     setApiScheme,
@@ -63,7 +64,7 @@ import { refreshTradingStateForModeChange, startTradingState } from './trading-s
 import { watchProtectionEnv } from './protection-env';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
-import { serverIdentityVerified, setServerIdentityVerified } from './server-identity';
+import { serverReadsReady, setServerIdentityVerified, setServerReadsReady } from './server-identity';
 import { logNotice, notify } from './trade';
 import { isChildWindow } from './window-role';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
@@ -97,6 +98,17 @@ async function matchesServerIdentity(status: ServerStatus | null, settings: Desk
         return false;
     }
     return true;
+}
+
+// A healthy server of the configured mode, version and scheme whose CA is
+// not active: let the trading stores read it, as they did before reads were
+// gated on boot (ordering stays blocked until the CA is ready). Only when it
+// answers where this page already points; otherwise the watchdog reloads.
+function markReadsReady(status: ServerStatus) {
+    if (status.port && status.port !== getApiPort()) return;
+    if (status.scheme && status.scheme !== getApiScheme()) return;
+    if (status.port && foreignServerPortBlocked() === status.port) return;
+    setServerReadsReady();
 }
 
 async function serverCaReady(status: ServerStatus, settings: DesktopSettings): Promise<boolean> {
@@ -294,6 +306,8 @@ async function run() {
                     if (!(await serverCaReady(status, settings))) {
                         notify({ kind: 'err', title: 'CA 尚未啟用',
                             body: '正式環境 CA 未通過，交易已暫停。請檢查憑證並在伺服器面板手動重啟以套用設定。' });
+                        // only ordering waits for the CA: reads load as before
+                        markReadsReady(status);
                     } else {
                         // daemon survived from a previous run (possibly on a
                         // non-default port) — make sure the API base follows it
@@ -404,9 +418,11 @@ async function run() {
                 const status = await serverStatus();
                 const foreign = status?.running ? await foreignServerCheck(status, settings) : null;
                 const own = await ownsServer(status);
-                const adopt = !!status?.healthy && !foreign && await matchesServerIdentity(status, settings, own) &&
-                    await serverCaReady(status, settings);
+                const readable = !!status?.healthy && !foreign && await matchesServerIdentity(status, settings, own);
+                const adopt = readable && !!status && await serverCaReady(status, settings);
                 decideForeignBlock(status, own, adopt);
+                // production CA not active: ordering stays blocked, reads load as before
+                if (readable && !adopt && status) markReadsReady(status);
                 if (adopt && status) {
                     noteAdopted(status, own);
                     releaseServerReads();
@@ -625,7 +641,7 @@ export function subscribeTradeReports(): Promise<void> {
     // warming up): a subscription can only fail on the connection, which is
     // not a report problem. Send nothing and say nothing; the trading store
     // subscribes once boot confirms the server.
-    if (!serverIdentityVerified()) return Promise.reject(new Error('伺服器尚未就緒'));
+    if (!serverReadsReady()) return Promise.reject(new Error('伺服器尚未就緒'));
     const run = (async () => {
         try {
             const accounts = await loadAccountsShared();
@@ -647,7 +663,7 @@ export function subscribeTradeReports(): Promise<void> {
             noTradePermissionNotice = null;
         } catch (error) {
             // the server went away meanwhile (stopped or restarting)
-            if (!serverIdentityVerified()) throw error;
+            if (!serverReadsReady()) throw error;
             // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
             if (isNoTradePermissionError(error)) {
                 if (shouldNotifyNoTradePermission()) {
