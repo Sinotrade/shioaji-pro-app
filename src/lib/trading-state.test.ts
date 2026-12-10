@@ -2495,9 +2495,18 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
         expect(row().status).toMatchObject({ status: 'Filled', deal_quantity: 2 });
         expect(reasons()).toEqual([]);
     });
-    it('once the order is read back (update_status), its live fills add again', async () => {
+    it('a read that still omits the counted fill keeps the floor: A arriving after it counts once', async () => {
+        await respond(readRow(2, 1));
+        mocks.trades.mockResolvedValue([readRow(2, 1)]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(sized('A', 1));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['A']);
+    });
+    it('once a read lists every fill it counts, live fills add again', async () => {
         await respond(readRow(3, 1));
-        mocks.trades.mockResolvedValue([readRow(3, 1)]);
+        mocks.trades.mockResolvedValue([readRow(3, 1, [detail('A')])]);
         vi.advanceTimersByTime(1500);
         await act(async () => { await store.refreshTradingState('orders'); });
         await emit(sized('B', 1, epoch + 3));

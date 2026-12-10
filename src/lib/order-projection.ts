@@ -121,11 +121,7 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     // Trade.order.quantity is the original quantity (cancels accumulate in
     // cancel_quantity). HTTP status.order_quantity is not: 1.7.6 simulation
     // returns 0 for filled and reduced rows from both refresh modes.
-    if (quantity + old.status.cancel_quantity > old.order.quantity) {
-        // A read can list a fill under another seq than its report (REST vs SSE): the same
-        // price and quantity under a second apart is that fill, not an overfill.
-        return floor && held.some(d => d.price === detail.price && d.quantity === detail.quantity && Math.abs(d.ts - detail.ts) < 1) ? rows : null;
-    }
+    if (quantity + old.status.cancel_quantity > old.order.quantity) return null;
     // Counted by the read already: add only the detail, quantity and status stay as read.
     if (quantity === old.status.deal_quantity) {
         return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });

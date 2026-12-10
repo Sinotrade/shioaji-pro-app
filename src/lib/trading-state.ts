@@ -728,8 +728,10 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const applied = !queryOverflow && !replayFailed;
     if (applied) {
         state = { ...state, trades: merged };
-        // These rows are now as read back, no longer as the order response left them.
-        for (const t of incoming) if (t.order.id) responseGaps.delete(orderKey(account, t.order.id));
+        // A read that lists every fill it counts ends the response's gap; one that still
+        // omits details may count a fill whose report is on its way, so the floor stays.
+        for (const t of merged) if (t.order.id && matches(t.account)
+            && t.status.deal_quantity <= (t.status.deals ?? []).reduce((n, d) => n + d.quantity, 0)) responseGaps.delete(orderKey(account, t.order.id));
     }
     return applied;
 }
@@ -1128,6 +1130,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         if (base !== getApiBase()) return;
         query.assertCurrent();
         const saved = state.trades;
+        const savedGaps = new Set(responseGaps);
         const problems: Problem[] = [];
         const merged = accounts.every((account, i) => mergeOrders(account, rows[i]!, accounts, problems, 'upsert'));
         // A local working order the cache does not know means the cache does
@@ -1145,6 +1148,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         if (!merged || queryOverflow || eventSequence !== before.eventsBefore
             || connectionEpoch !== before.epochBefore || getStreamStatus() !== 'live') {
             state = { ...state, trades: saved };
+            responseGaps.clear(); savedGaps.forEach(key => responseGaps.add(key));
             return;
         }
         resolve('orders', CACHE_RESYNC_RESOLVES, before.clockBefore);

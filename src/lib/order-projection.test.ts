@@ -283,13 +283,10 @@ describe('projectTradeDeal floor: deal_quantity read back without every detail',
         }
     });
 
-    it('a read that lists the fill under another seq (REST vs SSE) is that fill, not an overfill', () => {
+    it('an overfill stays visible (null), even for a fill that looks like a listed one under another seq', () => {
         const rows = read(0, [], 1).map(t => ({ ...t, status: { ...t.status, status: 'Filled' as const, deal_quantity: 1,
             deals: [{ seq: '1', ts: 1789200001, quantity: 1, price: 101 }] } }));
-        expect(apply(rows, fill('000001'))).toBe(rows);
-        // a really different fill still overfills
-        expect(apply(rows, deal(stock, { exchange_seq: '000002', price: 102 }))).toBeNull();
-        // without floor (live, report-built rows) the overfill is reported as before
+        expect(apply(rows, fill('000001'))).toBeNull();
         expect(projectTradeDeal(rows, fill('000001'))).toBeNull();
     });
 
