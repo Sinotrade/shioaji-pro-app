@@ -105,7 +105,7 @@ export const sideHeadNarrow = style({
 export const td = style({
     textAlign: 'right',
     padding: `2px 6px`,
-    borderBottom: `1px solid rgba(127, 127, 127, 0.08)`,
+    borderBottom: `1px solid ${vars.color.border}`,
     whiteSpace: 'nowrap',
     '@container': { [TIGHT]: { paddingLeft: 3, paddingRight: 3 } },
 });
@@ -127,7 +127,7 @@ export const strike = style({
     fontWeight: 700,
     color: vars.color.foreground,
     background: vars.color.muted,
-    borderBottom: `1px solid rgba(127, 127, 127, 0.08)`,
+    borderBottom: `1px solid ${vars.color.border}`,
 });
 
 export const atmStrike = style({

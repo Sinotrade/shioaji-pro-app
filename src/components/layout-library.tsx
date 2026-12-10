@@ -33,12 +33,12 @@ import { vars } from '../theme.css';
 import * as hud from './hud-header.css';
 import * as styles from './layout-library.css';
 
-// 分類→色票：market 藍（accent）、trading 琥珀、account 綠、
+// 分類→色票：market 藍（accent）、trading 琥珀、account 青（chart3）、
 // derivatives 紫、tools 灰。theme-vars 相容（紫色三主題皆可讀）。
 const CATEGORY_COLORS: Record<PanelCategory, string> = {
     market: vars.color.accent,
-    trading: vars.color.amber,
-    account: vars.color.success,
+    trading: vars.color.warning,
+    account: vars.color.chart3,
     derivatives: '#8b5cf6',
     tools: vars.color.mutedForeground,
 };

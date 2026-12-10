@@ -1,12 +1,13 @@
 import type { SecurityType } from './types/contract';
 
 // Presentation only: these labels never establish a tradable identity.
+// 分類色用固定的圖表系列色（chart1–6），不跟強調色：強調色預設是中性色，也可能被自訂成紅或綠
 export const PRODUCT_BADGES = {
-    STK: { label: '股票', tint: 'accent' },
-    ETF: { label: 'ETF', tint: 'amber', blend: 'foreground', tintPercent: 85 },
-    FUT: { label: '期貨', tint: 'accent', blend: 'foreground', tintPercent: 75 },
-    OPT: { label: '選擇權', tint: 'accent', blend: 'foreground', tintPercent: 50 },
-    WRT: { label: '權證', tint: 'amber', blend: 'foreground', tintPercent: 25 },
+    STK: { label: '股票', tint: 'chart1' },
+    ETF: { label: 'ETF', tint: 'chart2' },
+    FUT: { label: '期貨', tint: 'chart3' },
+    OPT: { label: '選擇權', tint: 'chart4' },
+    WRT: { label: '權證', tint: 'chart5' },
     IND: { label: '指數', tint: 'mutedForeground' },
 } as const;
 

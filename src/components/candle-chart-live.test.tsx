@@ -48,7 +48,7 @@ function pushTick(date: string, time: string, close: number, volume = 3, code = 
 }
 function pushUs(isoUtc: string, price: string, volume = 5, session: 'Regular' | 'AfterHours' | 'PreMarket' = 'Regular') {
     const ms = Date.parse(`${isoUtc}Z`);
-    act(() => recordUsTick({ key: 'US:AAPL', price, session, freshness: null, ts: ms, tsUs: ms * 1000, volume }));
+    act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume }));
 }
 const flush = async () => {
     for (let i = 0; i < 6; i++) await act(async () => {});
@@ -149,7 +149,7 @@ describe('CandleChart live trades', () => {
         act(() => {
             for (let i = 0; i < 50_001; i++) {
                 const ms = base + i;
-                recordUsTick({ key: 'US:AAPL', price: '350', session: 'Regular', freshness: null, ts: ms, tsUs: ms * 1000, volume: 1 });
+                recordUsTick({ key: 'US:AAPL', price: '350', session: 'Regular', ts: ms, tsUs: ms * 1000, volume: 1 });
             }
         });
         fetchMock.mockResolvedValue(kbars([]));
@@ -253,22 +253,46 @@ describe('CandleChart TW buckets stay as main', () => {
     });
 });
 
-describe('CandleChart US session (一般盤／含盤前盤後)', () => {
-    const extTick = (isoUtc: string, price: string, volume: number, session: 'PreMarket' | 'AfterHours') => {
+describe('CandleChart US session (全時段／一般盤／盤前／盤後／夜盤)', () => {
+    const extTick = (isoUtc: string, price: string, volume: number, session: 'PreMarket' | 'AfterHours' | 'Overnight' | 'Regular') => {
         const ms = Date.parse(`${isoUtc}Z`);
-        act(() => recordUsTick({ key: 'US:AAPL', price, session, freshness: null, ts: ms, tsUs: ms * 1000, volume }));
+        act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume }));
     };
     const toggle = (r: ReactTestRenderer) => r.root.find((n) => n.type === 'button' && n.props['data-testid'] === 'us-session-toggle');
+    const menuItems = (r: ReactTestRenderer) => r.root.findAll((n) => n.type === 'button' && n.props.role === 'menuitemradio');
 
-    it('defaults to regular hours, reusing the session toggle button', async () => {
+    it('defaults to regular hours; the session button opens a five-way menu', async () => {
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));
         fetchMock.mockResolvedValue(kbars([['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352]]));
-        const r = mount({ contract: aapl, interval: '1m' });
+        const onSessionModeChange = vi.fn();
+        const r = mount({ contract: aapl, interval: '1m', onSessionModeChange });
         await flush();
-        expect(toggle(r).props['aria-pressed']).toBe(true);
+        expect(toggle(r).props.children).toBe('一般盤');
+        expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: undefined });
         const n = updates().length;
         extTick('2026-11-19T21:30:10', '355', 7, 'AfterHours'); // 16:30 盤後 → 一般盤不畫
         expect(updates().length).toBe(n);
+        act(() => toggle(r).props.onClick());
+        expect(menuItems(r).map((b) => [b.props.children, b.props['aria-checked']])).toEqual([
+            ['全時段', false], ['一般盤', true], ['盤前', false], ['盤後', false], ['夜盤', false],
+        ]);
+        act(() => menuItems(r)[4]!.props.onClick());
+        expect(onSessionModeChange).toHaveBeenLastCalledWith('overnight');
+        expect(menuItems(r)).toHaveLength(0); // 選完收起
+    });
+
+    it('overnight: asks history for Overnight only and draws only overnight trades', async () => {
+        vi.setSystemTime(new Date('2026-12-07T08:00:00Z')); // 12-07 03:00 ET
+        fetchMock.mockResolvedValue({ ...kbars([['2026-12-07T02:00:00', '2026-12-07T02:10:00', () => 600]]), usExtendedHistory: true });
+        const r = mount({ contract: aapl, interval: '1m', sessionMode: 'overnight', onSessionModeChange: () => {} });
+        await flush();
+        expect(toggle(r).props.children).toBe('夜盤');
+        expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: ['Overnight'] });
+        const n = updates().length;
+        extTick('2026-12-07T08:30:00', '700', 3, 'PreMarket'); // 03:30 標盤前 → 不畫（看 session，不看時間）
+        expect(updates().length).toBe(n);
+        extTick('2026-12-07T07:10:30', '601', 3, 'Overnight'); // 02:10:30 ET → 02:11
+        expect(updates().at(-1)).toMatchObject({ time: T('2026-12-07T02:11:00'), close: 601 });
     });
 
     it('extended hours: merges the extended bars seen so far with regular history, then draws live after-hours trades', async () => {
@@ -280,7 +304,7 @@ describe('CandleChart US session (一般盤／含盤前盤後)', () => {
         const onSessionModeChange = vi.fn();
         const r = mount({ contract: aapl, interval: '1m', sessionMode: 'ext', onSessionModeChange });
         await flush();
-        expect(toggle(r).props['aria-pressed']).toBe(false);
+        expect(toggle(r).props.children).toBe('全時段'); // 舊版的含盤前盤後（ext）＝全時段
         expect(r.root.findAll((n) => n.props['data-testid'] === 'us-extended-note').length).toBeGreaterThan(0);
         const data = lastData();
         expect(data[0]).toMatchObject({ time: T('2026-11-19T08:01:00'), open: 340, close: 341 });
@@ -294,17 +318,17 @@ describe('CandleChart US session (一般盤／含盤前盤後)', () => {
         await flush();
         expect(fetchMock.mock.calls.length).toBe(fetches);
         act(() => toggle(r).props.onClick());
+        act(() => menuItems(r).find((b) => b.props.children === '一般盤')!.props.onClick());
         expect(onSessionModeChange).toHaveBeenCalledWith('all'); // all 是預設，spec 省略後仍是一般盤
     });
 
-    it('extended hours with SDK extended history: no 盤前盤後僅即時 note', async () => {
+    it('extended hours with SDK extended history: no 延長時段僅即時 note', async () => {
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));
         fetchMock.mockResolvedValue({ ...kbars([['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352]]), usExtendedHistory: true });
         const r = mount({ contract: aapl, interval: '1m', sessionMode: 'ext', onSessionModeChange: () => {} });
         await flush();
-        expect(toggle(r).props['aria-pressed']).toBe(false);
         expect(r.root.findAll((n) => n.props['data-testid'] === 'us-extended-note')).toHaveLength(0);
-        expect(toggle(r).props.title).not.toContain('沒有盤前盤後歷史');
+        expect(toggle(r).props.title).not.toContain('沒有延長時段歷史');
     });
 
     it('paging older history uses the regular-history boundary, not an older extended bar in the cache', async () => {

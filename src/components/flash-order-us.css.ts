@@ -17,4 +17,4 @@ export const refNote = style({
     textOverflow: 'ellipsis',
 });
 
-export const warn = style({ color: vars.color.amber });
+export const warn = style({ color: vars.color.warning });

@@ -245,6 +245,8 @@ describe('palette 分段搜尋', () => {
         expect(session.signal.aborted).toBe(false);
         act(() => session.onUpdate([stock]));
         expect(row(view, '2330')).toBeDefined();
+        // Partial rows are live: no kept copy of them, and the details line is not inert.
+        expect(view.root.findAll((node) => node.props.inert === true)).toHaveLength(0);
         expect(text(view.root)).toContain('正在補齊關聯商品');
         act(() => session.onUpdate([stock, future]));
         expect(row(view, 'CDFR1')).toBeDefined();

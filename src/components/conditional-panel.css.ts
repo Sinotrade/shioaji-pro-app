@@ -2,6 +2,7 @@
 
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const root = style({
     display: 'flex',
@@ -48,8 +49,8 @@ const pillBase = style({
 
 export const pill = styleVariants({
     plain: [pillBase],
-    ok: [pillBase, { color: vars.color.success }],
-    warn: [pillBase, { color: vars.color.amber }],
+    ok: [pillBase, { color: vars.color.foreground }],
+    warn: [pillBase, { color: vars.color.warning }],
     err: [pillBase, { color: vars.color.danger }],
     muted: [pillBase, { color: vars.color.mutedForeground }],
 });
@@ -78,17 +79,17 @@ export const button = styleVariants({
     primary: [buttonBase, {
         background: vars.color.accent,
         borderColor: vars.color.accent,
-        color: '#fff',
+        color: vars.color.accentForeground,
         fontWeight: 600,
-        selectors: { '&:hover:not(:disabled)': { background: vars.color.accent, borderColor: vars.color.accent, filter: 'brightness(1.08)' } },
+        selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover, borderColor: vars.color.accentHover } },
     }],
     danger: [buttonBase, { borderColor: vars.color.danger, color: vars.color.danger }],
     dangerSolid: [buttonBase, {
         background: vars.color.dangerSolid,
         borderColor: vars.color.dangerSolid,
-        color: '#fff',
+        color: vars.color.dangerSolidForeground,
         fontWeight: 600,
-        selectors: { '&:hover:not(:disabled)': { background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid, filter: 'brightness(1.08)' } },
+        selectors: { '&:hover:not(:disabled)': { background: vars.color.dangerSolidHover, borderColor: vars.color.dangerSolidHover } },
     }],
 });
 
@@ -113,7 +114,7 @@ const iconButtonBase = style({
 export const iconButton = styleVariants({
     plain: [iconButtonBase],
     danger: [iconButtonBase, { color: vars.color.danger }],
-    dangerSolid: [iconButtonBase, { color: '#fff', background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid }],
+    dangerSolid: [iconButtonBase, { color: vars.color.dangerSolidForeground, background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid }],
     active: [iconButtonBase, { borderColor: vars.color.accent, color: vars.color.accent }],
 });
 
@@ -195,7 +196,7 @@ globalStyle(`${section} td`, {
 });
 
 export const rowAlert = style({});
-globalStyle(`${rowAlert} td`, { background: `color-mix(in srgb, ${vars.color.danger} 8%, transparent)` });
+globalStyle(`${rowAlert} td`, { background: tint('danger', 0.08) });
 export const rowSelected = style({});
 globalStyle(`${rowSelected} td`, { background: vars.color.inset });
 export const rowClickable = style({ cursor: 'pointer' });
@@ -207,8 +208,8 @@ export const up = style({ color: vars.color.up });
 export const down = style({ color: vars.color.down });
 
 export const tone = styleVariants({
-    ok: { color: vars.color.success },
-    warn: { color: vars.color.amber },
+    ok: { color: vars.color.foreground },
+    warn: { color: vars.color.warning },
     err: { color: vars.color.danger },
     muted: { color: vars.color.mutedForeground },
 });
@@ -295,9 +296,9 @@ const segBase = style({
 
 export const segItem = styleVariants({
     off: [segBase],
-    on: [segBase, { background: vars.color.accent, color: '#fff', fontWeight: 600 }],
-    buy: [segBase, { background: vars.color.up, color: '#fff', fontWeight: 600 }],
-    sell: [segBase, { background: vars.color.down, color: '#fff', fontWeight: 600 }],
+    on: [segBase, { background: vars.color.accent, color: vars.color.accentForeground, fontWeight: 600 }],
+    buy: [segBase, { background: vars.color.upSolid, color: vars.color.upForeground, fontWeight: 600 }],
+    sell: [segBase, { background: vars.color.downSolid, color: vars.color.downForeground, fontWeight: 600 }],
 });
 
 export const summary = style({
@@ -314,7 +315,7 @@ export const summary = style({
 
 export const message = styleVariants({
     err: { color: vars.color.danger, marginTop: '6px' },
-    warn: { color: vars.color.amber, marginTop: '6px' },
+    warn: { color: vars.color.warning, marginTop: '6px' },
     muted: { color: vars.color.mutedForeground, marginTop: '6px' },
 });
 
@@ -324,8 +325,8 @@ export const historyItem = style({ display: 'flex', alignItems: 'flex-start', ga
 const dotBase = style({ width: '7px', height: '7px', marginTop: '5px', borderRadius: '50%', flex: 'none', background: vars.color.mutedForeground });
 export const dot = styleVariants({
     plain: [dotBase],
-    ok: [dotBase, { background: vars.color.success }],
-    warn: [dotBase, { background: vars.color.amber }],
+    ok: [dotBase, { background: vars.color.foreground }],
+    warn: [dotBase, { background: vars.color.warning }],
     err: [dotBase, { background: vars.color.danger }],
 });
 
@@ -379,7 +380,7 @@ export const overlay = style({
     alignItems: 'center',
     justifyContent: 'center',
     padding: '16px',
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
 });
 
 export const dialog = style({
@@ -391,7 +392,7 @@ export const dialog = style({
     color: vars.color.foreground,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 16px 40px rgba(0, 0, 0, 0.4)',
+    boxShadow: vars.shadow.dialog,
     fontFamily: vars.font.body,
     fontSize: '0.75rem',
     overflow: 'hidden',
@@ -482,7 +483,7 @@ const switchBase = style({
             width: '13px',
             height: '13px',
             borderRadius: '50%',
-            background: '#fff',
+            background: vars.color.mutedForeground,
             top: '2px',
             left: '2px',
             transition: 'left 0.12s',
@@ -491,7 +492,7 @@ const switchBase = style({
 });
 
 export const switchOff = style([switchBase]);
-export const switchOn = style([switchBase, { background: vars.color.accent, selectors: { '&::after': { left: '15px' } } }]);
+export const switchOn = style([switchBase, { background: vars.color.accent, selectors: { '&::after': { left: '15px', background: vars.color.accentForeground } } }]);
 
 // ---- settings ----
 
@@ -557,22 +558,22 @@ const opButtonBase = style({
 });
 export const opButton = styleVariants({
     plain: [opButtonBase, { selectors: { '&:hover:not(:disabled)': { background: vars.color.muted } } }],
-    primary: [opButtonBase, { background: vars.color.accent, borderColor: vars.color.accent, color: '#fff', fontWeight: 600 }],
+    primary: [opButtonBase, { background: vars.color.accent, borderColor: vars.color.accent, color: vars.color.accentForeground, fontWeight: 600, selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover, borderColor: vars.color.accentHover } } }],
     danger: [opButtonBase, { borderColor: vars.color.danger, color: vars.color.danger, fontWeight: 600 }],
 });
 const opsNoteBase = style({ fontSize: '0.64rem', maxWidth: '212px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
 export const opsNote = styleVariants({
-    ok: [opsNoteBase, { color: vars.color.success }],
+    ok: [opsNoteBase, { color: vars.color.foreground }],
     err: [opsNoteBase, { color: vars.color.danger }],
     danger: [opsNoteBase, { color: vars.color.danger }],
     muted: [opsNoteBase, { color: vars.color.mutedForeground }],
-    warn: [opsNoteBase, { color: vars.color.amber }],
+    warn: [opsNoteBase, { color: vars.color.warning }],
 });
 export const moreAnchor = style({ position: 'relative', display: 'inline-flex' });
 export const moreBackdrop = style({ position: 'fixed', inset: 0, zIndex: 40 });
 export const moreMenu = style({
     position: 'absolute', top: 'calc(100% + 2px)', right: 0, zIndex: 41, display: 'flex', flexDirection: 'column', minWidth: '96px', padding: '3px',
-    background: vars.color.panelRaised, border: `1px solid ${vars.color.borderBright}`, borderRadius: vars.radius.md, boxShadow: '0 8px 20px rgba(0,0,0,.3)',
+    background: vars.color.panelRaised, border: `1px solid ${vars.color.borderBright}`, borderRadius: vars.radius.md, boxShadow: vars.shadow.popover,
 });
 export const moreItem = style({
     padding: '4px 8px', fontSize: '0.7rem', textAlign: 'left', border: 'none', background: 'transparent', color: vars.color.foreground,
@@ -599,7 +600,7 @@ globalStyle(`${table} ${opsCell}`, {
     boxShadow: `inset 1px 0 0 ${vars.color.border}`,
 });
 globalStyle(`${table} th${opsCell}`, { zIndex: 2 });
-const alertTint = `color-mix(in srgb, ${vars.color.danger} 8%, transparent)`;
+const alertTint = tint('danger', 0.08);
 globalStyle(`${rowAlert} td${opsCell}`, {
     background: `linear-gradient(${alertTint}, ${alertTint}), ${vars.color.panel}`,
 });
@@ -624,7 +625,7 @@ const runnerBase = style({
     cursor: 'help',
 });
 export const runner = styleVariants({
-    background: [runnerBase, { color: vars.color.success }],
+    background: [runnerBase, { color: vars.color.foreground }],
     window: [runnerBase, { color: vars.color.mutedForeground }],
 });
 
@@ -646,7 +647,10 @@ export const linkButton = style({
     color: vars.color.accent,
     font: 'inherit',
     cursor: 'pointer',
-    selectors: { '&:hover': { textDecoration: 'underline' } },
+    // 連結一律加底線：強調色預設是中性色，只靠顏色分不出連結
+    textDecoration: 'underline',
+    textUnderlineOffset: '0.2em',
+    selectors: { '&:hover': { textDecorationThickness: '2px' } },
 });
 globalStyle(`${table} td${opsCell}`, { paddingLeft: '6px', paddingRight: '6px' });
 export const opsRow = style({ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' });

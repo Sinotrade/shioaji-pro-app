@@ -35,6 +35,7 @@ import type {
     MarketDaily,
     Sources,
     Theme,
+    UsNameRecord,
 } from './types';
 
 export const SHIOAJI_DATA_BASE_URL = 'https://sinotrade.github.io/shioaji-data/';
@@ -57,6 +58,8 @@ export const SUPPORTED_MAJOR = {
     'global/entities': 1,
     'global/sources': 1,
     'global/taxonomy': 1,
+    'us/company_info': 1,
+    'us/etf_info': 1,
 } as const satisfies Record<'manifest' | 'company' | 'financials' | DatasetKey, number>;
 
 export type CompanyDataErrorCode =
@@ -169,6 +172,8 @@ export interface DatasetTypes {
     'global/entities': Entity[];
     'global/sources': Sources;
     'global/taxonomy': Record<string, unknown>;
+    'us/company_info': UsNameRecord[];
+    'us/etf_info': UsNameRecord[];
 }
 
 const MANIFEST_KEY = MANIFEST_STORE_KEY;

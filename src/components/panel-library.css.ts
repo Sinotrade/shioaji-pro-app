@@ -5,7 +5,7 @@ export const backdrop = style({
     position: 'fixed',
     inset: 0,
     zIndex: 200,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
 });
 
 export const shell = style({
@@ -24,7 +24,7 @@ export const dialog = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
 });
 
@@ -42,7 +42,7 @@ export const previewFlyout = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.dialog,
     '@media': {
         'screen and (max-width: 1100px)': {
             display: 'none',

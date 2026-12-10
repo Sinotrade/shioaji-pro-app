@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     notify: vi.fn(),
     loadUsInfo: vi.fn(),
     resolveUs: vi.fn(),
+    usSnapshots: vi.fn(),
 }));
 vi.mock('../lib/shioaji', () => ({
     fetchWatchlists: mocks.fetchLists,
@@ -39,6 +40,7 @@ vi.mock('../lib/stream', () => ({
     registerCodeAlias: vi.fn(),
 }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
+vi.mock('../lib/us/us-history', async (original) => ({ ...await original<object>(), fetchUsSnapshots: mocks.usSnapshots }));
 vi.mock('../lib/us/us-contracts', async (original) => ({
     ...await original<object>(),
     loadUsInfo: mocks.loadUsInfo,
@@ -87,6 +89,7 @@ beforeEach(() => {
     mocks.loadUsInfo.mockReset().mockImplementation(async (code: string) => usInfo(code, 'NYSE', '24.1'));
     mocks.resolveUs.mockReset().mockImplementation(async (code: string) => toUsContractInfo(code, usInfo(code, 'NASDAQ', '1')));
     mocks.snapshots.mockReset().mockResolvedValue([]);
+    mocks.usSnapshots.mockReset().mockRejectedValue(new Error('unavailable'));
     mocks.add.mockReset().mockImplementation(async (id: string, contracts: Member[]) => {
         server = server.map((l) => l.id === id ? { ...l, contracts: [...l.contracts, ...contracts.map((c) => ({
             code: c.code, security_type: c.security_type, exchange: c.exchange ?? '', ...(c.region === 'US' ? { region: 'US' } : {}),
@@ -214,4 +217,14 @@ it('keeps the newer US snapshot when an older response arrives late', async () =
     expect(isNewerUsSnapshot(snap(200), snap(100))).toBe(true);
     expect(isNewerUsSnapshot(snap(null), snap(100))).toBe(false);
     expect(isNewerUsSnapshot(snap(100), snap(null))).toBe(true);
+});
+
+it('keeps a US row snapshot on screen during a re-read', async () => {
+    mocks.usSnapshots.mockResolvedValueOnce([{ code: 'T', close: 25, ts: 1 }]);
+    await mount();
+    const usClose = () => state.items[1]?.usSnapshot?.close;
+    expect(usClose()).toBe(25);
+    mocks.usSnapshots.mockReturnValue(new Promise(() => undefined));
+    await act(async () => { await state.reloadFromServer(); });
+    expect(usClose()).toBe(25);
 });

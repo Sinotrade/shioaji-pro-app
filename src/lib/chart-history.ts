@@ -2,7 +2,7 @@ import { getApiBase } from './runtime';
 import { fetchKbars } from './shioaji';
 import type { ContractBase } from './types/contract';
 import type { Candle, KBars } from './types/market';
-import { fetchUsKbars, type UsKbars } from './us/us-history';
+import { fetchUsKbars, type UsHistorySession, type UsKbars } from './us/us-history';
 
 let revision = 0;
 // Shared across mounted charts: a manual refresh must not reuse another
@@ -35,22 +35,22 @@ export function usCandlesToKbars(bars: readonly Candle[] | UsKbars): ChartKBars 
 }
 
 /**
- * 圖表歷史。美股要了含盤前盤後（usExtended）時，usExtendedHistory 表示
- * sidecar 有沒有真的給延長時段（舊 sidecar 忽略 sessions，只回一般盤 —
- * 這時圖表退回用記憶體裡 App 開著時收到的盤前盤後 K 棒）。
+ * 圖表歷史。美股要了一般盤以外的盤別（usSessions）時，usExtendedHistory 表示
+ * sidecar 有沒有真的照 sessions 給（舊 sidecar 忽略 sessions，只回一般盤 —
+ * 這時圖表退回用記憶體裡 App 開著時收到的延長時段 K 棒）。
  */
 export type ChartKBars = KBars & { usExtendedHistory?: boolean };
 
 export interface ChartHistoryOpts {
     timeoutMs?: number;
     revision?: number;
-    /** 美股含盤前盤後（kbars 帶 sessions）；台股忽略 */
-    usExtended?: boolean;
+    /** 美股要的盤別（kbars 的 sessions；省略＝一般盤，見 us-chart-session usKbarSessions）；台股忽略 */
+    usSessions?: readonly UsHistorySession[];
 }
 
 /** 依 region 取 1 分 K：台股 /data/kbars；美股走 us-history（一次最多 30 天，自動分段） */
 function fetchMinuteKbars(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts): Promise<ChartKBars> {
-    if (contract.region === 'US') return fetchUsKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, extended: opts?.usExtended === true }).then(usCandlesToKbars);
+    if (contract.region === 'US') return fetchUsKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, sessions: opts?.usSessions }).then(usCandlesToKbars);
     return fetchKbars(contract, start, end, { timeoutMs: opts?.timeoutMs });
 }
 
@@ -81,11 +81,11 @@ function marketToday(contract: ContractBase, nowMs: number): string {
  * 點，中間的成交變成缺口。失敗（403 等）與空結果照舊一直沿用，不因重建重打。
  * 純過去的範圍不會再變，也一直沿用。 */
 export function fetchChartHistory(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts, nowMs = Date.now()) {
-    const usExtended = contract.region === 'US' && opts?.usExtended === true;
-    const key = JSON.stringify([getApiBase(), contract, start, end, opts?.revision ?? 0, usExtended]);
+    const usSessions = contract.region === 'US' ? opts?.usSessions : undefined;
+    const key = JSON.stringify([getApiBase(), contract, start, end, opts?.revision ?? 0, usSessions ?? null]);
     const hit = requests.get(key);
     if (hit && !(hit.live && hit.hasData && nowMs - hit.at > LIVE_HISTORY_TTL_MS)) return hit.promise;
-    const promise = fetchMinuteKbars(contract, start, end, { ...opts, usExtended });
+    const promise = fetchMinuteKbars(contract, start, end, { ...opts, usSessions });
     // 範圍的結束日到了商品所在市場的今天，才算「含當日」
     const entry: CachedHistory = { at: nowMs, live: end >= marketToday(contract, nowMs), hasData: false, promise };
     promise.then(

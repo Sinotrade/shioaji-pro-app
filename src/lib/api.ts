@@ -301,6 +301,22 @@ export async function apiGet<T>(path: string, opts?: { signal?: AbortSignal; hea
     return res.json() as Promise<T>;
 }
 
+/** GET whose listed non-2xx statuses still answer with a body the caller reads
+ *  (e.g. /health: 503 carries the same health report while the session is down).
+ *  `accept` decides whether that body is such an answer; otherwise it throws
+ *  like apiGet. */
+export async function apiGetWithStatus<T>(path: string, statuses: readonly number[], accept: (body: unknown) => body is T,
+    opts?: { signal?: AbortSignal; headers?: HeadersInit }): Promise<{ status: number; body: T }> {
+    const res = await doFetch(base() + path, opts);
+    if (res.ok) return { status: res.status, body: await res.json() as T };
+    if (!statuses.includes(res.status)) await throwApiError(res);
+    const copy = res.clone();
+    let body: unknown;
+    try { body = await res.json(); } catch { await throwApiError(copy); }
+    if (!accept(body)) await throwApiError(copy);
+    return { status: res.status, body: body as T };
+}
+
 export async function apiPost<T>(
     path: string,
     body: unknown,

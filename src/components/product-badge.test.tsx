@@ -1,9 +1,9 @@
 import { createElement } from 'react';
-import { readFileSync } from 'node:fs';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PRODUCT_BADGES, PRODUCT_BADGE_ALPHA, PRODUCT_SEARCH_ACTIVE, productBadgeType, productDetailText } from '../lib/product-badge-presentation';
 import { CUSTOM_PRESETS, customTokens } from '../lib/custom-theme';
+import { STANDARD, themeColors } from '../lib/theme-palette';
 import { ProductBadge } from './product-badge';
 
 let view: ReactTestRenderer | undefined;
@@ -34,16 +34,11 @@ function contrast(first: RGB, second: RGB) {
     return (high! + 0.05) / (low! + 0.05);
 }
 
-// Read the actual base palettes, then apply the same custom overrides as theme-store.
-// Custom themes inherit amber from their base; price convention must not affect badge tones.
-const themeSource = readFileSync(new URL('../theme.css.ts', import.meta.url), 'utf8');
-const basePalette = (mode: 'dark' | 'light'): Record<string, string> => Object.fromEntries(
-    [...themeSource.match(new RegExp(`const ${mode}: Palette = \\{([\\s\\S]*?)\\n\\};`))![1]!.matchAll(/(\w+): '([^']+)'/g)]
-        .map(match => [match[1]!, match[2]!]),
-);
+// 標準主題直接讀單一來源表；自訂主題用 theme-store 同一個推導
+const basePalette = (mode: 'dark' | 'light', convention: 'tw' | 'intl'): Record<string, string> => themeColors(STANDARD[mode], convention);
 const themes = (['tw', 'intl'] as const).flatMap(convention => [
-    ...(['dark', 'light'] as const).map(mode => ({ name: `${mode}-${convention}`, palette: basePalette(mode) })),
-    ...CUSTOM_PRESETS.map(preset => ({ name: `${preset.name}-${convention}`, palette: { ...basePalette(preset.theme.base), ...customTokens(preset.theme, convention) } })),
+    ...(['dark', 'light'] as const).map(mode => ({ name: `${mode}-${convention}`, palette: basePalette(mode, convention) })),
+    ...CUSTOM_PRESETS.map(preset => ({ name: `${preset.name}-${convention}`, palette: customTokens(preset.theme, convention) })),
 ]);
 
 describe('純顯示商品標籤', () => {
@@ -87,17 +82,16 @@ describe('純顯示商品標籤', () => {
             const row = state === 'selected' ? over(palette[PRODUCT_SEARCH_ACTIVE.background]!, panel)
                 : state === 'hover' ? rgb(palette.muted!) : panel;
             const text = rgb(palette.foreground!);
-            // Row/detail text and transparent color-mix fallback share the same foreground/background.
-            expect(contrast(text, row), '列文字與透明 fallback 共用 foreground').toBeGreaterThanOrEqual(4.5);
+            // Row/detail text and the badge label share the same foreground; the badge tint sits under the label.
+            expect(contrast(text, row), '列文字與標籤文字共用 foreground').toBeGreaterThanOrEqual(4.5);
             const tints = new Set<string>();
             for (const [type, presentation] of Object.entries(PRODUCT_BADGES)) {
-                const tint = 'blend' in presentation ? composite(rgb(palette[presentation.tint]!), rgb(palette[presentation.blend]!), presentation.tintPercent / 100)
-                    : rgb(palette[presentation.tint]!);
+                const tint = rgb(palette[presentation.tint]!);
                 tints.add(tint.map(value => value.toFixed(3)).join(','));
-                // normal: panelRaised → badge fill; selected: panelRaised → accentDim → badge fill.
+                // normal: panelRaised → badge fill layer; selected: panelRaised → accentDim → badge fill layer.
                 const fill = composite(tint, row, PRODUCT_BADGE_ALPHA.fill / 100);
                 expect(contrast(text, fill), type).toBeGreaterThanOrEqual(4.5);
-                // Numeric inequality catches identical paint, not human-perceptual distinction.
+                // The edge layer sits on the fill layer (::after over ::before). Numeric inequality catches identical paint, not human-perceptual distinction.
                 const edge = composite(tint, fill, PRODUCT_BADGE_ALPHA.edge / 100);
                 expect(edge, `${type} 邊框僅驗數值不等於列底色`).not.toEqual(row);
             }

@@ -46,7 +46,23 @@ export type DatasetKey =
     | 'tw/revenue'
     | 'global/entities'
     | 'global/sources'
-    | 'global/taxonomy';
+    | 'global/taxonomy'
+    | 'us/company_info'
+    | 'us/etf_info';
+
+/**
+ * One row of `us/company_info` / `us/etf_info`: the Taiwan Chinese name of a US
+ * stock or ETF. code / exchange use the SDK's US contract format (BRK.B, NYSE).
+ * name_zh is the common Taiwan name (a few are English brands, e.g. Meta);
+ * aliases hold other names and nicknames. English names are not here: the SDK
+ * is their source.
+ */
+export interface UsNameRecord {
+    code: string;
+    exchange: string;
+    name_zh: string | null;
+    aliases: string[];
+}
 
 /** Research confidence: `official` = exchange data only, no AI research. */
 export type Confidence = 'official' | 'ai_cross_checked' | (string & {});

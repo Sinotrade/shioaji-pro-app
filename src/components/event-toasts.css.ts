@@ -3,6 +3,7 @@
 
 import { keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 const slideIn = keyframes({
     from: { transform: 'translateX(110%)', opacity: 0 },
@@ -30,22 +31,24 @@ const toastBase = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.55)',
+    boxShadow: vars.shadow.popover,
     animation: `${slideIn} 0.22s ease-out`,
 });
 
 export const toast = styleVariants({
-    deal: [toastBase, { borderLeft: `4px solid ${vars.color.amber}` }],
-    ok: [toastBase, { borderLeft: `4px solid ${vars.color.success}` }],
+    deal: [toastBase, { borderLeft: `4px solid ${vars.color.warning}` }],
+    // 成功不是顏色（規格 1.6.1）：不加色條，靠圖示與標題文字表達
+    ok: [toastBase],
     err: [
         toastBase,
         {
             borderLeft: `4px solid ${vars.color.danger}`,
             background: vars.color.panelRaised,
-            boxShadow: `0 10px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 106, 77, 0.25)`,
+            boxShadow: `${vars.shadow.popover}, 0 0 0 1px ${tint('danger', 0.25)}`,
         },
     ],
-    info: [toastBase, { borderLeft: `4px solid ${vars.color.accent}` }],
+    warn: [toastBase, { borderLeft: `4px solid ${vars.color.warning}` }],
+    info: [toastBase, { borderLeft: `4px solid ${vars.color.info}` }],
 });
 
 const iconBase = style({
@@ -62,16 +65,20 @@ const iconBase = style({
 export const icon = styleVariants({
     deal: [
         iconBase,
-        { color: vars.color.amber, background: 'rgba(224, 164, 60, 0.14)' },
+        { color: vars.color.warning, background: tint('warning', 0.14) },
     ],
-    ok: [iconBase, { color: vars.color.success, background: vars.color.successDim }],
+    ok: [iconBase, { color: vars.color.foreground }],
     err: [
         iconBase,
         { color: vars.color.danger, background: vars.color.dangerDim },
     ],
+    warn: [
+        iconBase,
+        { color: vars.color.warning, background: tint('warning', 0.14) },
+    ],
     info: [
         iconBase,
-        { color: vars.color.accent, background: vars.color.accentDim },
+        { color: vars.color.info, background: vars.color.infoBg },
     ],
 });
 

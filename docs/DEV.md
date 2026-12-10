@@ -77,6 +77,9 @@ test coverage 門檻、quality metrics 等。落地時更新本節。
   必須附真實 payload 的回歸測試。
 - 詞彙表在根目錄 [CONTEXT.md](../CONTEXT.md)；重大架構決策記
   [docs/adr/](adr/)。設計文件在 [docs/design/](design/)。
+- 做 UI 變更（改到 `*.css.ts`、`src/ui`、`src` 底下會改變畫面的 `.tsx`，或 App 使用者看得到的文字），或改到送單、刪單、改單、Esc、快捷鍵的程式之前，
+  先整份讀 [docs/design/README.md](design/README.md)〈介面規範〉，再照它的讀法讀相關章節。
+  這類變更的 AI review 要把 diff 對照〈介面規範〉的規則，按規則編號列出違反的項目。
 
 ## 與私有 repo 的關係
 

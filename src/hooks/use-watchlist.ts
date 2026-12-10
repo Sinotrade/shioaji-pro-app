@@ -25,9 +25,11 @@ import {
 import { contractLinkKey, isUsKey, usLinkKey } from '../lib/contract-key';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
-import { onContractEvent, registerCodeAlias } from '../lib/stream';
+import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
+import { expiredMembers, isExpiredMember } from '../lib/watchlist-expired';
+import { isChildWindow } from '../lib/window-role';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { fetchUsSnapshots, type UsSnapshot } from '../lib/us/us-history';
@@ -119,6 +121,10 @@ async function restoreUsMember(base: MemberBase & { exchange?: string | null }):
     return contract;
 }
 
+const primeMember = (contract: ContractInfo) => {
+    if (!expiredMembers.has(contract)) primeContract(contract);
+};
+
 export function resolveWatchlistContract(
     base: ServerWatchlistContract,
 ): Promise<ContractInfo> {
@@ -126,10 +132,30 @@ export function resolveWatchlistContract(
     // The watchlist already contains a Base contract. Fetch only the typed
     // details; preserve the generic lookup for legacy/missing types and WRT,
     // whose Info endpoint requires an underlying shard.
-    if (base.security_type && base.security_type !== 'WRT') {
-        return fetchContractInfo(base.code, base.security_type);
-    }
-    return resolveContract(base.code, base.security_type);
+    const lookup = base.security_type && base.security_type !== 'WRT'
+        ? fetchContractInfo(base.code, base.security_type)
+        : resolveContract(base.code, base.security_type);
+    // A 404 never recovers on retry: keep the member as a removable row so
+    // one expired or delisted contract cannot leave the list stuck in error.
+    return lookup.catch((error: unknown) => {
+        if ((error as { status?: unknown } | null)?.status !== 404) throw error;
+        const expired = {
+            ...base,
+            target_code: null,
+            name: '已到期或下市',
+            currency: 'TWD',
+            reference: 0,
+            limit_up: 0,
+            limit_down: 0,
+            day_trade: '',
+            update_date: '',
+            category: '',
+            margin_trading_balance: 0,
+            short_selling_balance: 0,
+        } as ContractInfo;
+        expiredMembers.add(expired);
+        return expired;
+    });
 }
 
 const membershipKey = (contract: MemberBase) =>
@@ -173,8 +199,11 @@ export function useWatchlist() {
     const refreshApplied = useRef(0);
     const pendingServerContracts = useRef(new Map<string, ServerWatchlist['contracts']>());
     const pendingRenames = useRef(new Map<string, ServerWatchlist>());
+    const pendingCreates = useRef(new Map<string, ServerWatchlist>());
     const pendingDeletions = useRef(new Set<string>());
     const committedMembership = useRef(new Map<string, Map<string, ContractInfo | null>>());
+    // `${listId}:${key}` of removals queued or in flight: a double click on X sends one DELETE.
+    const removing = useRef(new Set<string>());
     const committedOrder = useRef(new Map<string, ContractInfo[]>());
     const desiredContracts = useRef(new Map<string, ContractInfo[]>());
     const mutationTails = useRef(new Map<string, Promise<void>>());
@@ -201,13 +230,6 @@ export function useWatchlist() {
         setRetryKey((key) => key + 1);
     }, []);
 
-    const subscribeContract = useCallback(async (contract: ContractInfo) => {
-        if (contract.target_code) {
-            registerCodeAlias(contract.target_code, contract.code);
-        }
-        primeContract(contract);
-    }, []);
-
     const attachUsSnapshots = useCallback((all: ContractInfo[]) => {
         // 美股快照另外批次抓（載入／加入時一次，之後只在美東時段界線再抓，不輪詢）；
         // 舊 SDK 或非正式環境拿不到就維持「參考價」顯示
@@ -231,14 +253,14 @@ export function useWatchlist() {
 
     const attachSnapshots = useCallback((all: ContractInfo[]) => {
         attachUsSnapshots(all);
-        const contracts = all.filter((contract) => !isUsMember(contract));
+        const contracts = all.filter((contract) => !isUsMember(contract) && !expiredMembers.has(contract));
         if (contracts.length === 0) return;
         fetchSnapshots(contracts)
             .then((snaps) => {
                 const byCode = new Map(snaps.map((s) => [s.code, s]));
                 setItems((prev) =>
                     prev.map((i) => {
-                        if (isUsMember(i.contract)) return i;
+                        if (isUsMember(i.contract) || isExpiredMember(i.contract)) return i;
                         const snap =
                             byCode.get(i.contract.code) ??
                             (i.contract.target_code
@@ -280,6 +302,14 @@ export function useWatchlist() {
         return { ...list, contracts: [...anchored, ...byKey.values()] };
     }, []);
 
+    const reconcileFailedMembership = useCallback((id: string, list: ServerWatchlist) => {
+        const changes = committedMembership.current.get(id);
+        if (!changes?.size) return keepCommittedOrder(id, list);
+        const unchanged = list.contracts.filter((contract) => !changes.has(memberLinkKey(contract)));
+        const added = [...changes.values()].flatMap((contract) => contract ? [toWire(contract)] : []);
+        return keepCommittedOrder(id, { ...list, contracts: [...unchanged, ...added] });
+    }, [keepCommittedOrder]);
+
     const refreshLists = useCallback(async (): Promise<ServerWatchlist[]> => {
         const request = ++refreshRequest.current;
         let lists = await fetchWatchlists();
@@ -287,6 +317,11 @@ export function useWatchlist() {
         // this keeps the just-saved list available for its deferred reload.
         // Once a newer response has applied, an older one cannot replace it.
         if (request < refreshApplied.current) return serverListsRef.current;
+        // A list this session created stays listed until a GET shows it.
+        for (const [id, created] of pendingCreates.current) {
+            if (lists.some((list) => list.id === id)) pendingCreates.current.delete(id);
+            else lists = [...lists, created];
+        }
         for (const [oldId, renamed] of pendingRenames.current) {
             if (lists.some((list) => list.id === renamed.id) &&
                 !lists.some((list) => list.id === oldId)) {
@@ -303,14 +338,7 @@ export function useWatchlist() {
             // A single successful GET is not a consistency barrier: a later
             // read can still come from an older server snapshot. Keep this
             // session's confirmed membership edits until they are superseded.
-            const unconfirmed = committedMembership.current.get(list.id);
-            const membership = unconfirmed?.size
-                ? { ...list, contracts: [
-                    ...list.contracts.filter((contract) => !unconfirmed.has(memberLinkKey(contract))),
-                    ...[...unconfirmed.values()].flatMap((contract) => contract ? [toWire(contract)] : []),
-                ] }
-                : list;
-            const reconciled = keepCommittedOrder(list.id, membership);
+            const reconciled = reconcileFailedMembership(list.id, list);
             const expected = pendingServerContracts.current.get(list.id);
             if (!expected) return reconciled;
             if (expected.length === reconciled.contracts.length && expected.every((contract, index) =>
@@ -325,7 +353,7 @@ export function useWatchlist() {
         serverListsRef.current = lists;
         setServerLists(lists);
         return lists;
-    }, [keepCommittedOrder]);
+    }, [reconcileFailedMembership]);
 
     const applyLocalLists = useCallback((lists: ServerWatchlist[]) => {
         // A server mutation has committed. Invalidate older GET responses so
@@ -341,14 +369,6 @@ export function useWatchlist() {
             ? { ...list, contracts: pendingServerContracts.current.get(id)! }
             : list));
     }, [applyLocalLists]);
-
-    const reconcileFailedMembership = useCallback((id: string, list: ServerWatchlist) => {
-        const changes = committedMembership.current.get(id);
-        if (!changes?.size) return keepCommittedOrder(id, list);
-        const unchanged = list.contracts.filter((contract) => !changes.has(memberLinkKey(contract)));
-        const added = [...changes.values()].flatMap((contract) => contract ? [toWire(contract)] : []);
-        return keepCommittedOrder(id, { ...list, contracts: [...unchanged, ...added] });
-    }, [keepCommittedOrder]);
 
     const enqueueMutation = useCallback((id: string, task: () => Promise<void>) => {
         pendingMutations.current.set(id, (pendingMutations.current.get(id) ?? 0) + 1);
@@ -479,10 +499,10 @@ export function useWatchlist() {
                 // Editing stays locked until every contract has been checked.
                 let finished = false;
                 if (!preserveVisible) {
-                    void Promise.any(resolutions).then(async (first) => {
+                    // An expired placeholder must not be the row the panels open on.
+                    void Promise.any(resolutions.map((p) => p.then((c) => (isExpiredMember(c) ? Promise.reject(c) : c)))).then((first) => {
                         if (loadSeq.current !== seq || finished) return;
-                        await subscribeContract(first);
-                        if (loadSeq.current !== seq || finished) return;
+                        primeMember(first);
                         setItems([{ contract: first }]);
                     }).catch(() => undefined);
                 }
@@ -500,10 +520,21 @@ export function useWatchlist() {
                     (contract, index) =>
                         contract.code !== list.contracts[index]?.code,
                 );
-                const subscriptions = await Promise.allSettled(contracts.map(subscribeContract));
-                if (loadSeq.current !== seq) return;
+                contracts.forEach(primeMember);
                 if (!preserveVisible || !resolveFailed) {
-                    setItems(contracts.map((c) => ({ contract: c })));
+                    setItems((prev) => {
+                        // A re-read keeps the prices on screen until the new snapshots
+                        // arrive; a changed reference makes the old TW snapshot wrong.
+                        const old = new Map(prev.map((item) => [memberLinkKey(item.contract), item]));
+                        return contracts.map((contract) => {
+                            const shown = old.get(memberLinkKey(contract));
+                            return {
+                                contract,
+                                snapshot: shown && !isExpiredMember(contract) && shown.contract.reference === contract.reference ? shown.snapshot : undefined,
+                                usSnapshot: shown?.usSnapshot,
+                            };
+                        });
+                    });
                     attachSnapshots(contracts);
                 }
                 if (!resolveFailed) desiredContracts.current.set(list.id, contracts);
@@ -512,10 +543,8 @@ export function useWatchlist() {
                     await refreshLists();
                 }
                 if (loadSeq.current === seq) {
-                    const complete = !resolveFailed &&
-                        subscriptions.every((r) => r.status === 'fulfilled');
-                    canReplaceList.current = complete;
-                    setLoadError(!complete);
+                    canReplaceList.current = !resolveFailed;
+                    setLoadError(resolveFailed);
                 }
             } catch {
                 if (loadSeq.current === seq) setLoadError(true);
@@ -523,7 +552,7 @@ export function useWatchlist() {
                 if (loadSeq.current === seq) setLoading(false);
             }
         },
-        [subscribeContract, attachSnapshots, refreshLists],
+        [attachSnapshots, refreshLists],
     );
 
     const setActiveList = useCallback(
@@ -597,19 +626,19 @@ export function useWatchlist() {
                     '組合商品暫不支援加入自選，請使用「組合商品」面板',
                 );
             }
-            if (resolved) primeContract(contract);
+            primeContract(contract);
             if (items.some((i) => memberLinkKey(i.contract) === key)) {
                 return contract;
             }
-            await subscribeContract(contract);
             // Resolution can outlive a rename that replaced this list ID.
             // Do not queue a POST against the retired list.
             if (structureBusyRef.current || activeIdRef.current !== id) {
                 throw new Error('自選清單已切換，請重新新增商品');
             }
             await enqueueMutation(id, async () => {
-                const desired = desiredContracts.current.get(id) ?? [];
-                if (desired.some((item) => memberLinkKey(item) === key)) return;
+                const desired = desiredContracts.current.get(id);
+                // A partly loaded list has no local copy; this session's confirmed adds still catch a double add.
+                if (desired?.some((item) => memberLinkKey(item) === key) || committedMembership.current.get(id)?.get(key)) return;
                 await addWatchlistContracts(id, [contract]);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
                 const changes = committedMembership.current.get(id) ?? new Map();
@@ -617,8 +646,12 @@ export function useWatchlist() {
                 committedMembership.current.set(id, changes);
                 // A move can update the desired order while POST is in flight.
                 const latest = desiredContracts.current.get(id) ?? desired;
-                desiredContracts.current.set(id, [...latest, contract]);
-                patchLocalContracts(id, desiredContracts.current.get(id) ?? []);
+                // A partly loaded list has no full local copy to extend:
+                // inventing one from [] would later replace the server list.
+                if (latest) {
+                    desiredContracts.current.set(id, [...latest, contract]);
+                    patchLocalContracts(id, desiredContracts.current.get(id)!);
+                }
                 if (activeIdRef.current === id) {
                     setItems((prev) => [...prev, { contract }]);
                     attachSnapshots([contract]);
@@ -630,7 +663,6 @@ export function useWatchlist() {
         [
             items,
             loading,
-            subscribeContract,
             attachSnapshots,
             enqueueMutation,
             patchLocalContracts,
@@ -645,20 +677,26 @@ export function useWatchlist() {
             const item = items.find((i) => memberLinkKey(i.contract) === key);
             if (!item) return;
             const id = activeIdRef.current;
-            if (id) {
+            if (id && !removing.current.has(`${id}:${key}`)) {
+                removing.current.add(`${id}:${key}`);
+                // The row's X drops this promise: report the failure here.
                 await enqueueMutation(id, async () => {
                     await removeWatchlistContracts(id, [item.contract]);
                     const changes = committedMembership.current.get(id) ?? new Map();
                     changes.set(key, null);
                     committedMembership.current.set(id, changes);
-                    const desired = desiredContracts.current.get(id) ?? [];
-                    desiredContracts.current.set(id, desired.filter((contract) => memberLinkKey(contract) !== key));
-                    patchLocalContracts(id, desiredContracts.current.get(id) ?? []);
+                    const desired = desiredContracts.current.get(id);
+                    if (desired) {
+                        desiredContracts.current.set(id, desired.filter((contract) => memberLinkKey(contract) !== key));
+                        patchLocalContracts(id, desiredContracts.current.get(id)!);
+                    }
                     if (activeIdRef.current === id) {
                         setItems((prev) => prev.filter((i) => memberLinkKey(i.contract) !== key));
                     }
                     await refreshLists().catch(() => undefined);
-                });
+                })
+                    .catch(() => notify({ kind: 'err', title: '移除失敗', body: '與伺服器同步時發生錯誤' }))
+                    .finally(() => removing.current.delete(`${id}:${key}`));
             }
         },
         [items, loading, enqueueMutation, patchLocalContracts, refreshLists],
@@ -689,8 +727,17 @@ export function useWatchlist() {
 
     const createList = useCallback(
         async (name: string) => {
-            const wl = await createWatchlist(name, []);
-            const lists = await refreshLists();
+            const wl = await createWatchlist(name, []).catch((error: unknown) => {
+                notify({ kind: 'err', title: '建立清單失敗', body: '與伺服器同步時發生錯誤' });
+                // Rethrown so the name field stays open for another try.
+                throw error;
+            });
+            // The list now exists: a failed or stale read must not hide it,
+            // or the next try would create a second list with the same name.
+            pendingCreates.current.set(wl.id, wl);
+            const fetched = await refreshLists().catch(() => serverListsRef.current);
+            const lists = fetched.some((list) => list.id === wl.id) ? fetched : [...fetched, wl];
+            if (lists !== fetched) applyLocalLists(lists);
             setActiveList(wl.id, lists);
             notify({
                 kind: 'ok',
@@ -698,7 +745,7 @@ export function useWatchlist() {
                 body: `「${name}」已建立並切換`,
             });
         },
-        [refreshLists, setActiveList],
+        [refreshLists, applyLocalLists, setActiveList],
     );
 
     // rename = recreate + delete on the server (no rename endpoint), so the
@@ -712,6 +759,11 @@ export function useWatchlist() {
             if (!id || !list || !trimmed) return false;
             if (structureBusyRef.current) return false;
             if (trimmed === list.name) return true;
+            // A load that finishes mid-rename would leave reorder silently off.
+            if (loading) {
+                notify({ kind: 'info', title: '清單載入中', body: '請等清單載入完成再重新命名' });
+                return false;
+            }
             if (serverLists.some((l) => l.id !== id && l.name === trimmed)) {
                 notify({
                     kind: 'err',
@@ -724,6 +776,7 @@ export function useWatchlist() {
             canReplaceList.current = false;
             structureBusyRef.current = true;
             setStructureBusy(true);
+            let oldKept = false;
             try {
                 await enqueueMutation(id, async () => {
                     // A preceding queued move may have changed the contracts
@@ -736,11 +789,11 @@ export function useWatchlist() {
                     const authoritative = recovering
                         ? await Promise.all(current.contracts.map(resolveWatchlistContract))
                         : null;
-                    const created = await renameWatchlist(current, trimmed);
-                    desiredContracts.current.set(
-                        created.id,
-                        authoritative ?? desiredContracts.current.get(id) ?? [],
-                    );
+                    const { oldDeleted, ...created } = await renameWatchlist(current, trimmed);
+                    oldKept = oldDeleted === false;
+                    // No full local copy (partly loaded list): keep none.
+                    const desired = authoritative ?? desiredContracts.current.get(id);
+                    if (desired) desiredContracts.current.set(created.id, desired);
                     desiredContracts.current.delete(id);
                     pendingServerContracts.current.delete(id);
                     const membership = committedMembership.current.get(id);
@@ -749,7 +802,12 @@ export function useWatchlist() {
                     const order = committedOrder.current.get(id);
                     if (order) committedOrder.current.set(created.id, order);
                     committedOrder.current.delete(id);
-                    pendingRenames.current.set(id, created);
+                    // The old list could not be deleted: leave it listed so
+                    // the user can delete it, instead of hiding it as renamed.
+                    if (!oldKept) {
+                        pendingRenames.current.set(id, created);
+                        pendingCreates.current.delete(id);
+                    } else pendingCreates.current.set(created.id, created);
                     if (recovering) {
                         failedSaves.current.delete(id);
                         if (activeIdRef.current === id) {
@@ -759,15 +817,19 @@ export function useWatchlist() {
                     activeIdRef.current = created.id;
                     setActiveListId(created.id);
                     localStorage.setItem(ACTIVE_KEY, created.id);
-                    applyLocalLists(serverListsRef.current.map((candidate) => candidate.id === id
-                        ? created : candidate));
+                    applyLocalLists(serverListsRef.current.flatMap((candidate) => candidate.id === id
+                        ? (oldKept ? [candidate, created] : [created]) : [candidate]));
                     await refreshLists().catch(() => undefined);
                     if (deferredContractEvents.current.delete(id)) {
                         replayContractEvent.current(created.id);
                     }
                 });
                 if (activeIdRef.current !== id) canReplaceList.current = wasReplaceable;
-                notify({
+                notify(oldKept ? {
+                    kind: 'info',
+                    title: '已重新命名，舊清單未刪除',
+                    body: `「${list.name}」還留著，可切換到該清單後刪除`,
+                } : {
                     kind: 'ok',
                     title: '已重新命名',
                     body: `「${list.name}」→「${trimmed}」`,
@@ -788,7 +850,7 @@ export function useWatchlist() {
                 queueMicrotask(() => flushDeferredReload.current());
             }
         },
-        [serverLists, enqueueMutation, applyLocalLists, reconcileFailedMembership, refreshLists],
+        [serverLists, loading, enqueueMutation, applyLocalLists, reconcileFailedMembership, refreshLists],
     );
 
     const deleteCurrentList = useCallback(async () => {
@@ -802,7 +864,13 @@ export function useWatchlist() {
         let lists: ServerWatchlist[] = [];
         try {
             await enqueueMutation(id, async () => {
-                await deleteWatchlist(id);
+                // 404: already deleted elsewhere (same rule as renameWatchlist's old id).
+                try {
+                    await deleteWatchlist(id);
+                } catch (error) {
+                    if ((error as { status?: unknown } | null)?.status !== 404) throw error;
+                }
+                pendingCreates.current.delete(id);
                 desiredContracts.current.delete(id);
                 pendingServerContracts.current.delete(id);
                 committedMembership.current.delete(id);
@@ -813,9 +881,10 @@ export function useWatchlist() {
                 applyLocalLists(serverListsRef.current.filter((candidate) => candidate.id !== id));
                 lists = await refreshLists().catch(() => serverListsRef.current);
             });
-        } catch (error) {
+        } catch {
             if (activeIdRef.current === id) canReplaceList.current = wasReplaceable;
-            throw error;
+            notify({ kind: 'err', title: '刪除清單失敗', body: '與伺服器同步時發生錯誤' });
+            return;
         } finally {
             structureBusyRef.current = false;
             setStructureBusy(false);
@@ -831,10 +900,15 @@ export function useWatchlist() {
         if (fallback) {
             setActiveList(fallback.id, lists);
         } else {
+            // No list left: a load still running for the deleted list must
+            // not bring its rows back or leave the panel loading forever.
+            ++loadSeq.current;
             activeIdRef.current = '';
             localStorage.removeItem(ACTIVE_KEY);
             setItems([]);
             setActiveListId('');
+            setLoading(false);
+            setLoadError(false);
         }
     }, [serverLists, enqueueMutation, applyLocalLists, refreshLists, setActiveList]);
 
@@ -957,6 +1031,9 @@ export function useWatchlist() {
                         break;
                     } catch (e) {
                         lastErr = e;
+                        // 403 = this API key has no watchlist permission;
+                        // waiting cannot change that. No sleep after the last try.
+                        if ((e as { status?: unknown } | null)?.status === 403 || attempt === 9) break;
                         // A healthy HTTP server can still be waiting for its
                         // Shioaji session. Keep retrying in the background;
                         // the terminal itself never waits for this one list.
@@ -966,7 +1043,9 @@ export function useWatchlist() {
                     }
                 }
                 if (lastErr) throw lastErr;
-                if (lists.length === 0) {
+                // Only the main window seeds: the tray or a popout seeding too
+                // could create a second default list.
+                if (lists.length === 0 && !isChildWindow()) {
                     // first run — migrate the old local list or use defaults
                     let seed = DEFAULT_SYMBOLS as {
                         code: string;

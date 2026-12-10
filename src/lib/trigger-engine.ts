@@ -2,6 +2,7 @@ import { canTrade } from './account-tradable';
 import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { createAccountQuery } from './account-query';
 // src/lib/trigger-engine.ts — client-side stop-loss / take-profit triggers.
+// 改觸價判斷或送單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 //
 // Execution model (#102):
 // - ONLY the main window evaluates ticks and sends orders. Popouts, flash
@@ -84,6 +85,7 @@ import {
     triggerRowsFromPrograms,
     type BackgroundTriggerOrder,
 } from './execution/background-view';
+import type { OrderProgram } from './execution/model';
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest } from './execution/background-bracket';
 import { sameTradingDay } from './conditional/session';
@@ -94,6 +96,7 @@ import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
 import { getTradingState } from './trading-state';
+import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
@@ -182,6 +185,11 @@ export interface TriggerOrder {
     /** #263 現股當沖先賣 (a cash sell entry), fixed at creation */
     daytradeShort?: boolean;
     bracketId?: string;
+    /** A K 線圖 stop / take created against a held position: it only closes
+     * (futures Cover), is capped by what is still held when it fires (as a
+     * bracket exit), and pairs with the chart's other side as an OCO that
+     * takes off what filled (addChartExit). Runs in this window's engine. */
+    closeOnly?: true;
     suspended?: string; // reason this trigger will not execute
     createdAt?: number;
     requestId?: string; // sender-generated; a re-applied add returns the same trigger
@@ -345,6 +353,8 @@ type Command =
     | { op: 'resume'; id: string }
     | { op: 'modify'; id: string; patch: TriggerPatch }
     | { op: 'add-group'; triggers: NewTrigger[] }
+    // a chart stop / take: added and paired with the other side in one executor step
+    | { op: 'add-chart-exit'; trigger: NewTrigger }
     // #226 二擇一: every leg in one executor step (no tick in between)
     | { op: 'group'; action: 'pause' | 'resume' | 'remove'; ids: string[] }
     | { op: 'modify-group'; patches: { id: string; patch: TriggerPatch }[] };
@@ -855,6 +865,50 @@ function handleCommand(cmd: Command): unknown {
         if (getConditionalSettings().notify) notify({ kind: 'info', title: '二擇一已設', body: made.map(describe).join('；') });
         return made;
     }
+    if (cmd.op === 'add-chart-exit') {
+        const again = cmd.trigger.requestId && triggers.find(x => x.requestId === cmd.trigger.requestId);
+        if (again) return again;
+        // what this window (the executor) holds now decides, not the sender's copy
+        const room = chartExitRoom(cmd.trigger);
+        if (room !== null && room <= 0) throw new Error('目前的持倉已沒有可以平倉的部位，停損停利沒有建立');
+        const t = prepareAdd({ ...cmd.trigger, closeOnly: true,
+            ...(room !== null && cmd.trigger.quantity > room ? { quantity: room } : {}) });
+        delete t.group;
+        delete t.ocoMode;
+        // the same side set again: the new one replaces the old one (and
+        // takes its place in its 二擇一); never one that is firing
+        const firing = chartExitBusy(t, triggers.filter(x => sameChartPosition(x, t)));
+        if (firing) throw new Error(firing);
+        const old = chartExitSame(t, triggers);
+        const mates = old?.group ? triggers.filter(y => y.id !== old.id && y.group === old.group && y.env === old.env) : [];
+        if (old) {
+            const busy = chartExitReplaceProblem(old, mates);
+            if (busy) throw new Error(busy);
+        }
+        const rest = old ? triggers.filter(x => x.id !== old.id) : triggers;
+        const partner = mates.length === 1 ? mates[0] : chartExitPartner(t, rest);
+        if (old) {
+            restoreCheck.delete(old.id);
+            recordEnded(old, 'cancelled', `由新的${exitWord(t)} ${t.price} 取代`);
+        }
+        if (!partner) {
+            triggers = [...rest, t];
+            commit();
+            if (old) notify({ kind: 'info', title: `${exitWord(t)}已取代`, body: `${old.price} → ${describe(t)}` });
+            else if (getConditionalSettings().notify) notify({ kind: 'info', title: kindLabel(t), body: describe(t) });
+            return t;
+        }
+        // the other side joins: one OCO that takes off what actually filled
+        const group = partner.group ?? `chart-${partner.id}`;
+        const other = t.kind === 'stop' ? '停損' : '停利';
+        const paired = withHistory({ ...t, group, ocoMode: 'fill' }, `與${t.kind === 'stop' ? '停利' : '停損'} ${partner.price} 配成二擇一`);
+        triggers = [...rest.map(x => x.id === partner.id
+            ? withHistory({ ...x, group, ocoMode: 'fill' as const }, `與${other} ${t.price} 配成二擇一`) : x), paired];
+        commit();
+        notify({ kind: 'info', title: old ? `${exitWord(t)}已取代，仍與另一邊二擇一` : '停損停利已配成二擇一',
+            body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量` });
+        return paired;
+    }
     if (cmd.op === 'remove') {
         // A bracket's OCO pair belongs to its plan: removing one side here
         // would leave the plan believing it is protected (and could re-arm).
@@ -963,6 +1017,182 @@ export async function addTriggerGroup(legs: NewTrigger[], contract: ContractBase
         notify({ kind: 'err', title: '二擇一未確認', body: e instanceof Error ? e.message : String(e) });
         return null;
     }
+}
+
+/** The chart's other side a new chart stop / take pairs with: the latest
+ * armed chart exit of the same position (environment, account, product,
+ * unit, exit side — a 近月 chart and its month's chart are one position) of
+ * the other kind that is not paired with anything
+ * (alone in its group at most) and is not waiting on a fired side. */
+export function chartExitPartner(t: TriggerOrder, list: readonly TriggerOrder[]): TriggerOrder | undefined {
+    const candidates = list.filter(x => sameChartPosition(x, t) && x.id !== t.id && x.kind !== t.kind
+        && !x.pending && !x.paused && !x.ocoLock && !x.suspended
+        && (!x.group || !list.some(y => y.id !== x.id && y.group === x.group && y.env === x.env)));
+    return candidates.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+}
+
+/** A chart exit of the same position (environment, account, product, unit,
+ * exit side) as `t`. */
+function sameChartPosition(x: TriggerOrder, t: Pick<TriggerOrder, 'env' | 'account' | 'orderCode' | 'action' | 'orderLot'>): boolean {
+    const lot = (y: Pick<TriggerOrder, 'orderLot'>) => (isOddLot(y.orderLot) ? 'odd' : 'common');
+    return !!x.closeOnly && (x.kind === 'stop' || x.kind === 'take') && !x.bracketId && x.role !== 'entry' && !x.time
+        && x.env === t.env && x.orderCode === t.orderCode && !!x.account && !!t.account
+        && accountRefKey(x.account) === accountRefKey(t.account) && x.action === t.action && lot(x) === lot(t);
+}
+
+/** The chart exit a new one of the same side replaces (the same position,
+ * the same kind; the latest if several). */
+export function chartExitSame(t: TriggerOrder, list: readonly TriggerOrder[]): TriggerOrder | undefined {
+    return list.filter(x => sameChartPosition(x, t) && x.id !== t.id && x.kind === t.kind)
+        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+}
+
+/** Why the chart exit `old` (and its 二擇一 `mates`) cannot be replaced now:
+ * one of them is firing (待確認, or waiting on the other side's order). */
+export function chartExitReplaceProblem(old: TriggerOrder, mates: readonly TriggerOrder[]): string | null {
+    const word = exitWord(old);
+    if (old.pending) return `原本的${word} ${old.price} 待確認中，沒有取代；請先處理待確認`;
+    if (old.ocoLock || mates.some(y => y.pending || y.ocoLock)) {
+        return `原本的${word} ${old.price} 所在的二擇一有一邊已觸發，正在等成交結果，沒有取代；請等它處理完再設定`;
+    }
+    return null;
+}
+
+/** Why no chart exit of this position is set now: one of them is firing
+ * (待確認, or waiting on the fired side's fills — the fired side itself is
+ * not listed any more, so a click on it again must not make a new one). */
+export function chartExitBusy(t: Pick<TriggerOrder, 'kind'>, samePosition: readonly TriggerOrder[]): string | null {
+    const firing = samePosition.find(x => x.pending || x.ocoLock);
+    if (!firing) return null;
+    return firing.kind === t.kind
+        ? chartExitReplaceProblem(firing, [])
+        : `${exitWord(firing)} ${firing.price} ${firing.pending ? '待確認中' : '在等另一邊的成交結果'}，這個部位的${exitWord(t)}現在不能設定；請等它處理完再設定`;
+}
+
+function exitWord(t: Pick<TriggerOrder, 'kind'>) { return t.kind === 'stop' ? '停損' : '停利'; }
+
+/** What a chart exit may close now, in its order unit (null: unknown) —
+ * the confirmed position it reduces (futures, a stock sell) or today's
+ * 當沖先賣 still to cover (a stock buy), less nothing reserved. */
+function chartExitRoom(t: Pick<TriggerOrder, 'account' | 'orderCode' | 'action' | 'orderLot'>): number | null {
+    if (!t.account || !t.orderCode) return null;
+    if (t.account.account_type === 'S' && t.action === 'Buy') {
+        const state = getTradingState();
+        const q = state.queries?.orders;
+        if (!q || q.updatedAt === null || q.needsReconcile) return null;
+        return accountCoverRoom(state.trades, t.account, t.orderCode, isOddLot(t.orderLot));
+    }
+    const held = closablePosition(t.account, t.orderCode, t.action);
+    if (held === null) return null;
+    return t.account.account_type === 'S' ? sharesToUnits(held, t.orderLot) : held;
+}
+
+/** A K 線圖 stop / take (see chart-exit), paired with the chart's other side
+ * of the same position as an OCO (二擇一, 成交後刪對應數量); a new one of the
+ * same side replaces the old one. The position's chart exits have one
+ * owner: where they already run (this window's engine, or the background
+ * engine), else the 「背景持續執行」 setting decides as for any trigger. */
+export async function addChartExit(t: NewTrigger, contract: ContractBase, opts?: { account?: Account }): Promise<TriggerOrder | null> {
+    const prepared = withContext({ ...t, closeOnly: true }, contract, opts?.account);
+    if (typeof prepared === 'string') {
+        notify({ kind: 'err', title: '觸價單未建立', body: prepared });
+        return null;
+    }
+    const position = prepared as TriggerOrder;
+    const inWindow = snapshot.triggers.some(x => sameChartPosition(x, position));
+    const inBackground = backgroundRows().some(x => sameChartPosition(x, position));
+    if (backgroundSupported() && !inWindow && (inBackground || backgroundEligible(prepared, contract))) {
+        const owner = await backgroundOwnerForNew();
+        if (owner === 'background') return addBackgroundChartExit(prepared, contract);
+        if (owner !== 'window' || inBackground) {
+            // the pair runs in the background: never split it into this window
+            notify({ kind: 'err', title: `${exitWord(prepared)}未建立`,
+                body: owner === 'window' ? '這個部位的停損停利在背景執行，背景持續執行已關閉；請先在清單取消原本的停損停利再設定' : owner.refused });
+            return null;
+        }
+    }
+    const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : newId();
+    try {
+        return await bus.send({ op: 'add-chart-exit', trigger: { ...prepared, requestId } }) as TriggerOrder;
+    } catch (e) {
+        notify({ kind: 'err', title: '觸價單未確認', body: e instanceof Error ? e.message : String(e) });
+        return null;
+    }
+}
+
+/** A K 線圖 stop / take in the background engine, as this window's
+ * add-chart-exit does it, each in one engine step (`execution_replace`):
+ * - the same side again: its program is replaced — by the new side alone,
+ *   or, when it was paired, by the pair of the other side and the new one;
+ * - else the other side alone in its own program becomes the pair;
+ * - else a program of its own. */
+// one chart exit at a time from this window: two quick clicks never both
+// see no other side and create two programs that are not a pair
+let chartExitQueue: Promise<unknown> = Promise.resolve();
+function addBackgroundChartExit(prepared: NewTrigger, contract: ContractBase): Promise<TriggerOrder | null> {
+    const run = chartExitQueue.then(() => addBackgroundChartExitNow(prepared, contract));
+    chartExitQueue = run.catch(() => undefined);
+    return run;
+}
+
+async function addBackgroundChartExitNow(prepared: NewTrigger, contract: ContractBase): Promise<TriggerOrder | null> {
+    const word = exitWord(prepared);
+    const fail = (body: string) => { notify({ kind: 'err', title: `${word}未建立`, body }); return null; };
+    const t: TriggerOrder = { ...prepared, closeOnly: true, id: newId(), createdAt: Date.now() };
+    delete t.requestId;
+    delete t.group;
+    delete t.ocoMode;
+    const problem = oddLotTriggerProblem(t) ?? triggerOptionsProblem(t) ?? storedCreditProblem(t);
+    if (problem) return fail(problem);
+    await refreshBackground();
+    const programs = getBackgroundPrograms();
+    const rows = backgroundRows().filter(r => sameChartPosition(r, t));
+    const busy = chartExitBusy(t, rows);
+    if (busy) return fail(busy);
+    const old = chartExitSame(t, rows) as BackgroundTriggerOrder | undefined;
+    const programOf = (r: BackgroundTriggerOrder) => programs.find(p => p.id === r.background.programId);
+    const mates = old ? rows.filter(r => r.id !== old.id && r.background.programId === old.background.programId) : [];
+    // a program whose other leg already ended (filled) keeps that leg: it is
+    // not replaced by a single one (never both armed, never unarmed) — the
+    // user cancels it and sets it again
+    const ended = (r: BackgroundTriggerOrder) => (programOf(r)?.levels.length ?? 0) > rows.filter(x => x.background.programId === r.background.programId).length;
+    if (old && ended(old)) return fail(`原本的${word} ${old.price} 所在的二擇一另一邊已結束，無法直接取代；請先在清單取消原本的${word}再設定`);
+    const other = rows.find(r => r.kind !== t.kind && ended(r));
+    if (!old && other) return fail(`${exitWord(other)} ${other.price} 所在的二擇一另一邊已結束，無法再配對；請先在清單取消它，再重新設定停損與停利`);
+    // a partner of its own (one leg, one program): the pair replaces it in one step
+    const single = (r: BackgroundTriggerOrder) => programOf(r)?.levels.length === 1;
+    const partner = (old ? mates.length === 1 ? mates[0] : undefined
+        : chartExitPartner(t, rows.filter(single))) as BackgroundTriggerOrder | undefined;
+    // the program keeps the chart it was made on (a 近月 and its month chart are one position)
+    if (old && !partner) t.code = old.code;
+    const table = await backgroundTickTable(contract);
+    let program: OrderProgram | null;
+    if (partner) {
+        const group = newId();
+        const other: TriggerOrder = { ...partner, id: newId(), group, ocoMode: 'fill' };
+        delete (other as Partial<BackgroundTriggerOrder>).background;
+        delete other.awaitingRecross;
+        delete other.paused;
+        program = programForNewGroup([other, { ...t, group, ocoMode: 'fill' }], contract, table);
+    } else {
+        const made = await backgroundProgram(t, contract);
+        if (typeof made === 'string') return fail(made);
+        program = made;
+    }
+    if (!program) return fail('背景執行：停損停利缺少帳戶或伺服器資訊');
+    const replaces = old ?? partner;
+    const result = replaces ? await replaceBackgroundTrigger(replaces.background.programId, program) : await createBackgroundTrigger(program);
+    if (result !== 'created' && result !== 'replaced') {
+        if ('refused' in result) return fail(`背景執行：${result.refused}`);
+        notify({ kind: 'err', title: `${word}建立結果未確認`, body: `背景執行：${result.unconfirmed}；請先看觸價單清單是否已有這張，不要直接重掛` });
+        return null;
+    }
+    const made = backgroundRows().filter(r => r.background.programId === program.id);
+    if (old) notify({ kind: 'info', title: partner ? `${word}已取代，仍與另一邊二擇一（背景執行）` : `${word}已取代（背景執行）`, body: `${old.price} → ${describe(t)}` });
+    else if (partner) notify({ kind: 'info', title: '停損停利已配成二擇一（背景執行）',
+        body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量` });
+    else notify({ kind: 'info', title: `${kindLabel(t)}（背景執行）`, body: describe(t) });
+    return made.find(r => r.kind === t.kind) ?? { ...t, id: backgroundRowId(program.id, t.id) };
 }
 
 /** The contract's tick table for the engine (bands loaded if needed). */
@@ -1402,16 +1632,25 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
 }
 
 /** Decide the exit quantity for a firing trigger.
- * - manual triggers keep their own sizing (they may be entries);
+ * - manual triggers keep their own sizing (they may be entries); a chart
+ *   stop / take (closeOnly) is sized like a bracket exit;
  * - futures bracket exits are Cover orders: the broker rejects closing more
  *   than the open position, and a lagging position snapshot must not block
  *   a stop — so they are never reduced here, only annotated;
  * - stock bracket exits are Cash sells that could otherwise open a day-trade
  *   short: capped by the confirmed Cash position minus reserved exits, and
  *   refused while the position is unknown and another exit is unresolved. */
-export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'account' | 'orderLot'>, reserved: number,
+export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'closeOnly' | 'account' | 'orderLot'>, reserved: number,
     closable: number | null): { quantity: number; detail?: string } {
-    if (!t.bracketId) return { quantity: t.quantity };
+    if (!t.bracketId && !t.closeOnly) return { quantity: t.quantity };
+    if (t.account?.account_type === 'F' && !t.bracketId && closable !== null) {
+        // a chart stop / take closes only what is held now (a Cover beyond
+        // the open position would be rejected as a whole)
+        const free = Math.max(0, closable - reserved);
+        if (free <= 0) return { quantity: 0, detail: '已沒有可平倉的部位（或已被其他出場委託保留），未送出' };
+        if (free < t.quantity) return { quantity: free, detail: `持倉只剩 ${secretMoney(`${free} 口`)}可平倉，其餘 ${secretMoney(`${t.quantity - free} 口`)}未送出` };
+        return { quantity: t.quantity };
+    }
     if (t.account?.account_type === 'F') {
         return closable !== null && closable - reserved < t.quantity
             ? { quantity: t.quantity, detail: `持倉顯示可平倉 ${secretMoney(Math.max(0, closable - reserved))}，仍以平倉（Cover）送出由券商檢核` }
@@ -1484,9 +1723,48 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
     return { rec, siblings, gk };
 }
 
+/** #403 A plain stock exit (a flash 回補 buy or a sell of shares held, a
+ * chart stop / take, a 條件單 panel 觸價單／二擇一 leg／指定時間送單 that
+ * closes what is held — no bracket, not an entry, not 收盤前平倉) that, when it fires, is
+ * KNOWN not to reduce anything any more: what it reduces now (a sell: the
+ * confirmed cash shares held; a buy: today's 當沖先賣 still to cover, from the
+ * order reports) less the unresolved exits of the same side admitted before it is short of
+ * it. It then goes out with the risk checks of an entry (it would open a
+ * position). Unknown (no confirmed positions / orders): kept as created. */
+export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'time' | 'account' | 'orderCode' | 'orderLot' | 'action'>,
+    rec: Pick<ExitRecord, 'id' | 'quantity' | 'reserveKey'>, nowMs = Date.now()): boolean {
+    if (t.role === 'entry' || t.bracketId || t.time?.kind === 'flatten' || t.account?.account_type !== 'S' || !t.orderCode) return false;
+    const odd = isOddLot(t.orderLot);
+    const own = rec.quantity * (odd ? 1 : SHARES_PER_LOT);
+    // Exits of the same side share the room in admission order: only the
+    // ones admitted before this one count against it (two exits reserved on
+    // the same tick must not each push the other out of the room).
+    const at = exits.findIndex(e => e.id === rec.id);
+    const earlier = (at < 0 ? exits : exits.slice(0, at))
+        .filter(e => e.reserveKey === rec.reserveKey && e.id !== rec.id && !isResolved(e));
+    const shares = (list: readonly ExitRecord[]) => list
+        .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
+    if (t.action === 'Sell') {
+        const held = closablePosition(t.account, t.orderCode, 'Sell');
+        return held !== null && held - shares(earlier) < own;
+    }
+    const state = getTradingState();
+    const q = state.queries?.orders;
+    if (!q || q.updatedAt === null || q.needsReconcile) return false;
+    const room = accountCoverRoom(state.trades, t.account, t.orderCode, odd, nowMs) * (odd ? 1 : SHARES_PER_LOT);
+    // the cover room already takes off working buys and filled covers: an
+    // exit whose order is in the order list is counted there, not again here
+    const listed = new Set(state.trades.map(x => x.order.id));
+    const others = shares(earlier.filter(e => !(e.orderId && listed.has(e.orderId))));
+    return room - others < own;
+}
+
 function planFor(t: TriggerOrder) {
+    // a chart 回補 (cash buy covering today's 當沖先賣) is not a position row:
+    // capped by what is still to cover from the order reports
+    if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t);
     const reserveKey = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
-    const closable = t.bracketId ? closablePosition(t.account!, t.orderCode!, t.action) : null;
+    const closable = t.bracketId || t.closeOnly ? closablePosition(t.account!, t.orderCode!, t.action) : null;
     if (t.account?.account_type !== 'S') return planExitQuantity(t, reservedQuantity(reserveKey), closable);
     // Stocks: holdings and reservations are compared in shares, then expressed
     // in this exit's unit (whole lots for 整股, shares for 零股).
@@ -1494,6 +1772,26 @@ function planFor(t: TriggerOrder) {
     const reserved = isOddLot(t.orderLot) ? resShares : Math.ceil(resShares / SHARES_PER_LOT);
     return planExitQuantity(t, reserved,
         closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot));
+}
+
+/** A chart 回補 when it fires: today's 當沖先賣 still to cover (the order
+ * reports; working and filled covers already taken off) less the
+ * unresolved exits of the same side whose orders are not listed yet. */
+function chartCoverPlan(t: TriggerOrder): { quantity: number; detail?: string } {
+    const state = getTradingState();
+    const q = state.queries?.orders;
+    if (!q || q.updatedAt === null || q.needsReconcile) return { quantity: t.quantity, detail: '委託未確認，依保護量送出' };
+    const odd = isOddLot(t.orderLot);
+    const unit = odd ? 1 : SHARES_PER_LOT;
+    const key = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
+    const listed = new Set(state.trades.map(x => x.order.id));
+    const others = exits.filter(e => e.reserveKey === key && !isResolved(e) && !(e.orderId && listed.has(e.orderId)))
+        .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
+    const free = Math.floor(Math.max(0, accountCoverRoom(state.trades, t.account!, t.orderCode!, odd) * unit - others) / unit);
+    const u = stockQtyUnit(t.orderLot);
+    if (free <= 0) return { quantity: 0, detail: '今天已沒有待回補的當沖先賣，未送出' };
+    if (free < t.quantity) return { quantity: free, detail: `待回補只剩 ${secretMoney(`${free} ${u}`)}，其餘 ${secretMoney(`${t.quantity - free} ${u}`)}未送出` };
+    return { quantity: t.quantity };
 }
 
 /** How a firing trigger's order goes out: price (null = market), MKP and
@@ -1619,11 +1917,19 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     if (typeof op === 'string') { notSentExit(t, rec, op); return; }
     // the condition may have lapsed while the contract was being checked
     if (t.validity && Date.now() >= t.validity.until) { notSentExit(t, rec, '有效期已過，未送出'); return; }
+    // #403 a stock exit with nothing left to reduce would open a position:
+    // the entry's risk checks apply to it
+    const opens = stockExitOpens(t, rec);
+    // a chart stop / take only closes: never sent as a new position
+    if (opens && t.closeOnly) { notSentExit(t, rec, '觸發時已沒有對應的持股或待回補，圖表停損停利只平倉，未送出'); return; }
+    if (opens) updateExit(rec.id, e => ({ ...e, detail: `${e.detail ? `${e.detail}；` : ''}觸發時已無對應的持股或待回補，依進場單套用風控` }));
     try {
         const trade = await placeQuickOrder(ctx.contract, t.action, op.price, rec.quantity, {
             // protective exit — never blocked by kill switch; an entry is a
             // new position: kill switch and loss limits apply
-            bypassRisk: t.role !== 'entry',
+            bypassRisk: t.role !== 'entry' && !opens,
+            // #478 the engine already decided: an entry stays an entry for the risk checks
+            riskRole: 'entry',
             source: 'auto', // 使用者可能不在場，不彈確認
             account: ctx.account,
             ocType: t.octype,
@@ -1682,6 +1988,9 @@ async function sendPending(id: string, allowUnpast: boolean) {
     try {
         const trade = await placeQuickOrder(ctx.contract, first.action, op.price, planned.quantity, {
             bypassRisk: !userOrder,
+            // #478 an entry trigger stays an entry; a pending exit passes the
+            // daily-loss limit only while it closes what is held
+            ...(first.role === 'entry' ? { riskRole: 'entry' as const } : {}),
             source: userOrder ? 'manual' : 'auto',
             account: ctx.account,
             ocType: first.octype,

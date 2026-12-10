@@ -21,7 +21,7 @@ vi.mock('./sparkline', () => ({ Sparkline: () => null }));
 vi.mock('../lib/limit-style-prefs', () => ({ useLimitStyle: () => 'block' }));
 vi.mock('../hooks/use-product-search', () => ({
     useProductSearch: () => ({
-        suggestions: [], searching: false, searchError: false, activeIdentity: null, setActiveIdentity: () => undefined,
+        suggestions: [], staleSuggestions: [], searching: false, searchError: false, activeIdentity: null, setActiveIdentity: () => undefined,
         renderedVersion: 0, currentVersion: () => 0, isCurrent: () => true, isComposing: () => false, isStale: () => false,
         cancel: () => undefined, clear: () => undefined, change: () => undefined, retry: () => undefined,
         startComposition: () => undefined, endComposition: () => undefined,
@@ -29,6 +29,7 @@ vi.mock('../hooks/use-product-search', () => ({
 }));
 
 import { Watchlist } from './watchlist';
+import * as styles from './watchlist.css';
 import { toUsContractInfo } from '../lib/us/us-contracts';
 import { resetUsMarketClockForTest } from '../hooks/use-us-market-clock';
 
@@ -90,10 +91,10 @@ it('renders the US T and TW T as separate rows keyed by link key', () => {
     expect(onRemove).toHaveBeenCalledWith('US:T');
 });
 
-it('shows the 美股 marker and the reference price until the first tick', () => {
+it('shows the reference price until the first tick, without a 美股 market badge', () => {
     render();
     const us = text(rowByKey('US:T'));
-    expect(us).toContain('美股');
+    expect(us).not.toContain('美股');
     expect(us).toContain('參考 24.10');
     expect(us).toContain('USD');
     expect(us).toContain('AT&T');
@@ -111,7 +112,8 @@ it('shows the live last price and tick change once quotes arrive', () => {
 it('selects the US row only when the selected key is US:T', () => {
     render({ selectedCode: 'US:T' });
     const sel = (key: string) => String(rowByKey(key).props.className);
-    expect(sel('US:T')).not.toEqual(sel('T'));
+    expect(sel('US:T')).toContain(styles.row.selected);
+    expect(sel('T')).not.toContain(styles.row.selected);
 });
 
 it('main line is the regular price; odd-lot / extended prints do not move it', () => {

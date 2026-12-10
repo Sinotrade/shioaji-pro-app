@@ -2,6 +2,7 @@
 
 import { keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const wrap = style({
     display: 'flex',
@@ -541,20 +542,21 @@ export const barHalfPos = style([barHalf, {}]);
 
 export const barFillNeg = style({
     height: '100%',
-    background: `color-mix(in srgb, ${vars.color.down} 55%, transparent)`,
+    background: tint('down', 0.55),
     borderRadius: '1px 0 0 1px',
 });
 
 export const barFillPos = style({
     height: '100%',
-    background: `color-mix(in srgb, ${vars.color.up} 55%, transparent)`,
+    background: tint('up', 0.55),
     borderRadius: '0 1px 1px 0',
 });
 
 // 成交值排行的單向 bar — 長度＝成交值、顏色跟該股漲跌方向
 export const barFillAmount = style({
     height: '100%',
-    background: `color-mix(in srgb, var(--bar-color, ${vars.color.flat}) 55%, transparent)`,
+    // --bar-rgb：該股漲跌方向的 'r, g, b'（vars.color.upRgb／downRgb／mutedForegroundRgb，由元件設定）
+    background: `rgba(var(--bar-rgb, ${vars.color.mutedForegroundRgb}), 0.55)`,
     borderRadius: '1px',
     alignSelf: 'center',
 });

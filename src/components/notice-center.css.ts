@@ -74,7 +74,7 @@ export const row = style({
     columnGap: vars.space.sm,
     alignItems: 'baseline',
     padding: `4px ${vars.space.sm}`,
-    borderBottom: `1px solid rgba(127, 127, 127, 0.08)`,
+    borderBottom: `1px solid ${vars.color.border}`,
 });
 
 const iconBase = style({
@@ -85,8 +85,9 @@ const iconBase = style({
 });
 
 export const icon = styleVariants({
-    ok: [iconBase, { color: vars.color.success }],
+    ok: [iconBase, { color: vars.color.foreground }],
     err: [iconBase, { color: vars.color.danger }],
+    warn: [iconBase, { color: vars.color.warning }],
     info: [iconBase, { color: vars.color.mutedForeground }],
 });
 

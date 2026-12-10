@@ -2,6 +2,7 @@
 
 import { keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const header = style({
     display: 'flex',
@@ -59,7 +60,7 @@ export const logoSub = style({
 
 // server 版本與 app 期望不一致的警示（hover 有完整說明）
 export const versionWarn = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 600,
     cursor: 'help',
 });
@@ -105,12 +106,27 @@ const ledBase = style({
     flexShrink: 0,
 });
 
+// 網頁版（沒有伺服器按鈕）的串流指示點：和按鈕同高，只放點
+export const webStreamDot = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: vars.space[3],
+    height: HEADER_ITEM_H,
+    padding: `0 ${vars.space[2]}`,
+    fontSize: vars.fontSize[2],
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+});
+
 export const led = styleVariants({
-    live: [ledBase, { background: vars.color.success }],
+    // 連線正常用 ok 綠（只用於連線／運作正常狀態，不用於行情漲跌與損益）：
+    // 頂欄只剩「伺服器」按鈕上的這一個點，正常時也要一眼看得出來（使用者 2026-12-10 決定）
+    live: [ledBase, { background: vars.color.ok }],
     connecting: [
         ledBase,
         {
-            background: vars.color.amber,
+            background: vars.color.warning,
             animation: `${blink} 1s infinite`,
         },
     ],
@@ -125,7 +141,7 @@ export const led = styleVariants({
     stale: [
         ledBase,
         {
-            background: vars.color.amber,
+            background: vars.color.warning,
             animation: `${blink} 0.6s infinite`,
         },
     ],
@@ -152,7 +168,7 @@ export const progressGlider = style({
     bottom: 0,
     width: '40%',
     borderRadius: '2px',
-    background: `linear-gradient(90deg, transparent, ${vars.color.amber}, transparent)`,
+    background: `linear-gradient(90deg, transparent, ${vars.color.warning}, transparent)`,
     animation: `${slide} 1.3s ease-in-out infinite`,
 });
 
@@ -161,9 +177,9 @@ export const simBadge = style({
     fontSize: '0.64rem',
     fontWeight: 600,
     letterSpacing: '0.06em',
-    color: vars.color.amber,
-    border: `1px solid rgba(224, 164, 60, 0.45)`,
-    background: 'rgba(224, 164, 60, 0.08)',
+    color: vars.color.warningForeground,
+    border: `1px solid ${tint('warning', 0.45)}`,
+    background: vars.color.warningBg,
     borderRadius: vars.radius.sm,
     padding: '0 10px',
     height: '25px',
@@ -179,7 +195,7 @@ export const prodBadge = style({
     fontWeight: 700,
     letterSpacing: '0.06em',
     // 正式環境固定用 danger 系（白字實心底用 dangerSolid）：不能用 up（國際配色下 up 會變綠）
-    color: '#fff',
+    color: vars.color.dangerSolidForeground,
     background: vars.color.dangerSolid,
     border: `1px solid ${vars.color.dangerSolid}`,
     borderRadius: vars.radius.sm,
@@ -210,7 +226,7 @@ export const popover = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 32px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     padding: vars.space.md,
     display: 'flex',
     flexDirection: 'column',
@@ -288,7 +304,7 @@ export const killBtnOff = style([
 export const killBtnOn = style([
     killBase,
     {
-        color: '#fff',
+        color: vars.color.dangerSolidForeground,
         borderColor: vars.color.dangerSolid,
         background: vars.color.dangerSolid,
         animation: 'pulse-glow 1.2s infinite',
@@ -301,7 +317,7 @@ export const killHeaderOn = style({
     fontFamily: vars.font.display,
     fontSize: '0.66rem',
     fontWeight: 700,
-    color: '#fff',
+    color: vars.color.dangerSolidForeground,
     background: vars.color.dangerSolid,
     border: `1px solid ${vars.color.dangerSolid}`,
     borderRadius: vars.radius.sm,
@@ -517,7 +533,7 @@ export const clock = style({
 });
 
 // 窄視窗先依優先序收起純資訊，頂欄仍放不下時換行，保留全部
-// 互動按鈕與 LIVE，避免控制項被裁切。被收起
+// 互動按鈕與伺服器狀態點，避免控制項被裁切。被收起
 // 的資訊各有替代入口：加權/基差可加自選或開行情面板、銀行水位在帳務
 // dock、時鐘看系統列；這幾項本來就能在 設定 → 頂欄顯示 手動關閉。
 // 報價位數會變（加權省略尾數 0、基差正負與位數），頂欄可換行時寬度一變
@@ -574,6 +590,22 @@ export const srvPhaseRow = style({
     fontSize: '0.76rem',
     fontWeight: 600,
     color: vars.color.foreground,
+});
+
+// 浮層裡兩層狀態（伺服器、行情串流）的名稱欄：固定寬度讓兩列的狀態文字對齊
+export const srvLayerName = style({
+    flexShrink: 0,
+    minWidth: '4.5em',
+    color: vars.color.mutedForeground,
+    fontWeight: 500,
+});
+
+export const srvLayerCode = style({
+    marginLeft: 'auto',
+    fontFamily: vars.font.mono,
+    fontSize: vars.fontSize[1],
+    fontWeight: 500,
+    color: vars.color.mutedForeground,
 });
 
 export const switchRow = style({
@@ -640,7 +672,7 @@ export const srvDialogBackdrop = style({
     position: 'fixed',
     inset: 0,
     zIndex: 209,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
 });
 
 export const srvDialog = style({
@@ -658,7 +690,7 @@ export const srvDialog = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     padding: vars.space.md,
 });
 
@@ -696,9 +728,9 @@ export const foreignChip = style({
     fontFamily: vars.font.display,
     fontSize: '0.66rem',
     fontWeight: 600,
-    color: vars.color.amber,
-    border: `1px solid rgba(224, 164, 60, 0.45)`,
-    background: 'rgba(224, 164, 60, 0.08)',
+    color: vars.color.warningForeground,
+    border: `1px solid ${tint('warning', 0.45)}`,
+    background: vars.color.warningBg,
     borderRadius: vars.radius.sm,
     padding: '0 4px 0 8px',
     height: '25px',

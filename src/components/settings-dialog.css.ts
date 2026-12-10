@@ -11,7 +11,7 @@ export const backdrop = style({
     position: 'fixed',
     inset: 0,
     zIndex: 209,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
 });
 
 export const dialog = style({
@@ -29,7 +29,7 @@ export const dialog = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    boxShadow: vars.shadow.dialog,
     padding: vars.space.md,
 });
 
@@ -116,7 +116,7 @@ export const acctUnsigned = style({
 export const unsignedTag = style({
     marginLeft: '6px',
     fontSize: '0.6rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const signLinks = style({
@@ -131,9 +131,11 @@ export const signLink = style({
     alignItems: 'center',
     gap: '3px',
     color: vars.color.accent,
-    textDecoration: 'none',
+    // 連結一律加底線：強調色預設是中性色，只靠顏色分不出連結
+    textDecoration: 'underline',
+    textUnderlineOffset: '0.2em',
     selectors: {
-        '&:hover': { textDecoration: 'underline' },
+        '&:hover': { textDecorationThickness: '2px' },
     },
 });
 

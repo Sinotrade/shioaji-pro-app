@@ -19,6 +19,15 @@ import type { Level, OrderProgram, OrderSpec, TickBand } from './model';
 
 export const BACKGROUND_ID_PREFIX = 'bg:';
 
+/** A K 線圖停損停利 (`closeOnly`, chart-exit) run by the background engine:
+ * its program id starts with this, so its rows come back as chart exits
+ * (they pair with the chart's other side; a new one of the same side
+ * replaces them). Nothing else differs: futures go out Cover, a stock sell
+ * passes the engine's send-time holding check like any protective trigger. */
+export const CHART_EXIT_PROGRAM_PREFIX = 'chart:';
+
+const chartProgramId = (t: Pick<TriggerOrder, 'closeOnly'>, id: string) => (t.closeOnly ? `${CHART_EXIT_PROGRAM_PREFIX}${id}` : id);
+
 export interface BackgroundRef {
     programId: string;
     levelId: string;
@@ -40,6 +49,10 @@ export function backgroundRowId(programId: string, levelId: string): string {
  * that places a bracket, odd lots, alerts, bracket legs. */
 export function backgroundEligible(t: NewTrigger, contract: ContractBase | undefined, inGroup = false): boolean {
     if (t.kind !== 'stop' && t.kind !== 'take') return false;
+    // a K 線圖 回補 of today's 當沖先賣 is not a position row the engine can
+    // check at send: it stays in this window (its cover room comes from the
+    // order reports)
+    if (t.closeOnly && t.account?.account_type === 'S' && t.action === 'Buy') return false;
     // #226 options the background engine does not have yet
     if (t.bracketPlan) return false;
     // 時間條件: 指定時間送單 at market / range market, or 收盤前平倉 (futures)
@@ -126,12 +139,16 @@ function programForTimeTrigger(t: TriggerOrder, contract: ContractBase): OrderPr
 }
 
 /** #226 二擇一: both legs (same group, environment, account and contract,
- * a known mode) run in the background, or neither. */
+ * a known mode) run in the background, or neither. #403 the legs must also
+ * share their role: the program has one `opens`, so a 二擇一 mixing an
+ * entry leg with an exit leg (a 條件單 panel breakout buy and a sell of
+ * shares held) stays in the window, where each leg keeps its own. */
 export function backgroundGroupEligible(legs: readonly NewTrigger[], contract: ContractBase | undefined): boolean {
     const [first] = legs;
     if (!first?.group || legs.length < 2) return false;
     const mode = first.ocoMode ?? 'trigger';
     if (mode !== 'trigger' && mode !== 'fill') return false;
+    if (legs.some(l => (l.role === 'entry') !== (first.role === 'entry'))) return false;
     return legs.every(l => l.group === first.group && (l.ocoMode ?? 'trigger') === mode && l.env === first.env
         && l.orderCode === first.orderCode && l.account?.account_id === first.account?.account_id
         && l.account?.broker_id === first.account?.broker_id && backgroundEligible(l, contract, true));
@@ -152,7 +169,7 @@ export function programForNewGroup(legs: readonly TriggerOrder[], contract: Cont
         if (!fill || lv.entry.type !== 'touch' || lv.entry.order.priceType !== 'LMT') return lv;
         return { ...lv, entry: { ...lv.entry, order: { ...lv.entry.order, timeInForce: 'IOC' as const } } };
     });
-    return { ...programs[0]!, id: `grp:${first.group}:${first.id}`, levels, ocoLevels: true,
+    return { ...programs[0]!, id: chartProgramId(first, `grp:${first.group}:${first.id}`), levels, ocoLevels: true,
         ...(fill ? { ocoMode: 'fill' as const } : {}),
         ...(programs.some(p => p.opens) ? { opens: true } : {}) };
 }
@@ -168,9 +185,11 @@ export function programForNewTrigger(t: TriggerOrder, contract: ContractBase, ti
     const stockLot = isStock(contract) ? (t.orderLot === 'IntradayOdd' ? 'IntradayOdd' as const : 'Common' as const) : undefined;
     const ticks = t.send?.type === 'LMT' ? t.send.ticks : null;
     if (ticks !== null && ticks !== 0 && !tickTable) return null;
+    // a chart stop / take only closes: futures always Cover
+    const base = t.closeOnly && !stockLot ? { ...lv.entry.order, octype: 'Cover' as const } : lv.entry.order;
     const entry = {
         ...lv.entry,
-        order: sendOrder(lv.entry.order, t.send, stockLot, t),
+        order: sendOrder(base, t.send, stockLot, t),
         ...(t.cross ? { cross: true } : {}),
         // 對手價: a sell watches the best bid, a buy the best ask; 零股: its trades
         ...(stockLot === 'IntradayOdd' ? { feed: 'odd' as const }
@@ -179,7 +198,7 @@ export function programForNewTrigger(t: TriggerOrder, contract: ContractBase, ti
         ...(t.validity ? { validity: { type: t.validity.type, until: t.validity.until } } : {}),
     };
     const at = t.createdAt ?? Date.now();
-    return { ...p, binding: { ...p.binding, contract: { ...p.binding.contract, securityType: engineSecurityType(contract) } },
+    return { ...p, id: chartProgramId(t, p.id), binding: { ...p.binding, contract: { ...p.binding.contract, securityType: engineSecurityType(contract) } },
         levels: [{ ...lv, entry, recross: [] }],
         ...(t.role === 'entry' ? { opens: true } : {}),
         ...(tickTable ? { tickTable } : {}),
@@ -235,6 +254,9 @@ function row(p: OrderProgram, lv: Level): BackgroundTriggerOrder | null {
         // 二擇一: one group per program; a waiting side names the row it waits for
         ...(p.ocoLevels ? { group: p.id, ocoMode: p.ocoMode === 'fill' ? 'fill' as const : 'trigger' as const } : {}),
         ...(lv.ocoLock ? { ocoLock: backgroundRowId(p.id, lv.ocoLock) } : {}),
+        // a K 線圖停損停利: futures Cover (kept by a modify)
+        ...(p.id.startsWith(CHART_EXIT_PROGRAM_PREFIX) ? { closeOnly: true as const,
+            ...(e.order.octype === 'Cover' ? { octype: 'Cover' as const } : {}) } : {}),
         background: { programId: p.id, levelId: lv.id },
     };
 }

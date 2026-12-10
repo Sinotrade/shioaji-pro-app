@@ -3,6 +3,7 @@
 import type { LayoutItem } from 'react-grid-layout';
 import { isLinkGroup, LINK_GROUPS, type LinkGroupId } from './flash-link';
 import { decodeQuoteBoardFields, encodeQuoteBoardFields } from './quote-board-fields';
+import { parseChartSessionMode, parseIntradaySessionMode } from './intraday-session';
 
 // 版面座標底座（儲存基準）：288 欄 = 傳統 24 欄 × 12。
 // - 撰寫/舊存檔仍是 24 欄語意，載入時 ×12 無損升階
@@ -129,8 +130,10 @@ export interface Block {
     wallRows?: number;
     // 時段選擇（issue #73）— K 線全盤/僅日盤、當日走勢自動/日盤/夜盤，
     // 跟版面一起持久化；缺省 = 全盤 / 自動
-    chartSession?: 'all' | 'day' | 'ext';
-    intradaySession?: 'auto' | 'day' | 'night' | 'ext';
+    // 美股的盤別（全時段 ext／盤前 pre／盤後 after／夜盤 overnight）也存在這兩欄，
+    // 一般盤是各自的預設值（見 us-chart-session）
+    chartSession?: import('./intraday-session').ChartSessionMode;
+    intradaySession?: import('./intraday-session').IntradaySessionMode;
     // K 線週期（#331）— 跟版面一起持久化；缺省 = 5m
     chartInterval?: ChartInterval;
     // K 線圖下單設定（#204，每市場一組）— 跟版面一起持久化
@@ -279,9 +282,8 @@ export function popoutSessionParam(block: Block): Record<string, string> {
 export function popoutSessionFromQuery(q: URLSearchParams): SessionConfigPatch {
     const v = q.get('session');
     return {
-        chartSession: v === 'all' || v === 'day' || v === 'ext' ? v : undefined,
-        intradaySession:
-            v === 'auto' || v === 'day' || v === 'night' || v === 'ext' ? v : undefined,
+        chartSession: parseChartSessionMode(v),
+        intradaySession: parseIntradaySessionMode(v),
         chartInterval: isChartInterval(q.get('interval'))
             ? (q.get('interval') as ChartInterval)
             : undefined,
@@ -436,8 +438,8 @@ export const BLOCK_META: Record<
         defaultSize: { w: 8, h: 8, minW: 6, minH: 6 },
     },
     chips: {
-        label: '籌碼資訊',
-        description: '法人買賣超與籌碼動向',
+        label: '信用與交易資格',
+        description: '處置／警示、當沖資格、融資券成數與餘額、可借券源',
         category: 'account',
         pinnable: true,
         singleton: false,

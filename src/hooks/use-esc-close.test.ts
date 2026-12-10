@@ -1,8 +1,10 @@
 // modal Esc stack 語意：只關最上層、一律 preventDefault（Esc-Esc 全刪單
 // 防護依 defaultPrevented 判斷）、空栈時卸掉 window listener。
 
+import { createElement } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { escStackDepth, pushEscHandler } from './use-esc-close';
+import { escStackDepth, pushEscHandler, useEscClose } from './use-esc-close';
 
 type Listener = (e: KeyboardEvent) => void;
 
@@ -88,6 +90,28 @@ describe('pushEscHandler', () => {
         expect(captureListeners.length).toBe(1);
         cleanup();
         expect(captureListeners.length).toBe(0);
+    });
+
+    it('useEscClose(onClose, open)：關著不攔 Esc（刪單熱鍵照常），開著才攔', async () => {
+        // src/ui 的 Dialog 一直掛著、用 open 控制顯示
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const onClose = vi.fn();
+        const Box = ({ open }: { open: boolean }) => {
+            useEscClose(onClose, open);
+            return null;
+        };
+        let view!: ReactTestRenderer;
+        await act(async () => { view = create(createElement(Box, { open: false })); });
+        expect(captureListeners.length).toBe(0);
+
+        await act(async () => view.update(createElement(Box, { open: true })));
+        const e = dispatchEsc();
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(e.preventDefault).toHaveBeenCalled();
+
+        await act(async () => view.update(createElement(Box, { open: false })));
+        expect(captureListeners.length).toBe(0);
+        await act(async () => view.unmount());
     });
 
     it('handler 觸發關閉（呼叫端 unmount → cleanup）後下一下 Esc 給下層', () => {

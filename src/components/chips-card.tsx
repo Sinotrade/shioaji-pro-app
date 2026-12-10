@@ -1,6 +1,6 @@
 import { RefreshButton } from './refresh-button';
-// src/components/chips-card.tsx — 個股籌碼卡: margin/short quota, lending
-// sources, regulatory punish flag (stocks only)
+// src/components/chips-card.tsx — 信用與交易資格卡: margin/short quota, lending
+// sources, day-trade eligibility, regulatory punish flag (stocks only)
 
 import { useCallback } from 'react';
 import { useQuery } from '../hooks/use-query';
@@ -62,15 +62,15 @@ export function ChipsCard({ contract }: { contract: ContractInfo }) {
 
     if (contract.security_type !== 'STK') {
         return (
-            <div className={dock.emptyState}>籌碼資訊僅支援股票商品</div>
+            <div className={dock.emptyState}>信用與交易資格僅支援股票商品</div>
         );
     }
     const control = <div className={panel.refreshToolbar}>
         {(error || data?.errors.length) ? <span role="status">{error || data?.errors.join("；")}</span> : null}
-        <RefreshButton label="更新籌碼" loading={loading} onClick={() => void refresh()} />
+        <RefreshButton label="更新信用與交易資格" loading={loading} onClick={() => void refresh()} />
     </div>;
     if (!data) return <div className={panel.panelBody}>{control}<div className={dock.emptyState}>
-        <AsyncStatus phase={error ? 'error' : 'loading'} text={error ? '籌碼資訊無法取得' : '載入籌碼資訊…'} />
+        <AsyncStatus phase={error ? 'error' : 'loading'} text={error ? '信用與交易資格無法取得' : '載入信用與交易資格…'} />
     </div></div>;
 
     const items: { label: string; value: string; warn?: boolean }[] = [

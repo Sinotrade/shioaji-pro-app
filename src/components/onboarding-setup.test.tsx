@@ -8,7 +8,7 @@ vi.mock('../lib/features', () => ({ agentModule: { Panel: mocks.panel, ensureDef
 vi.mock('../lib/tauri', async () => ({
     ...await import('../lib/desktop-credentials'), isTauri: true,
     loadDesktopSettings: mocks.load, saveCredentialProfile: mocks.save, selectCredentialProfile: mocks.select,
-    pickCaFile: vi.fn(), pickEnvFile: vi.fn(), importEnvCandidate: vi.fn(), reloadWhenHealthy: mocks.reload, serverStart: mocks.start,
+    pickCaFile: vi.fn(), pickEnvFile: vi.fn(), importEnvCandidate: vi.fn(), reloadWhenHealthy: mocks.reload, reloadIfConfiguredServerHealthy: vi.fn(), serverStart: mocks.start,
     serverStop: mocks.stop, logoutCredentialProfile: mocks.logout, openServerLogFolder: mocks.openLogs,
 }));
 import { EMPTY_DESKTOP_SETTINGS, type DesktopSettings } from '../lib/desktop-credentials';
