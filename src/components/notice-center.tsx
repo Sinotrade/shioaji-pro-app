@@ -11,6 +11,7 @@ import {
 import { useRevealText } from '../lib/privacy-text';
 import * as dock from './bottom-dock.css';
 import * as styles from './notice-center.css';
+import { icon } from './controls.css';
 
 type Filter = 'all' | 'ok' | 'err' | 'warn' | 'info';
 
@@ -25,7 +26,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 const KIND_ICON = {
     ok: <CircleCheck size={11} />,
     err: <X size={11} />,
-    warn: <TriangleAlert size={11} />,
+    warn: <TriangleAlert className={icon.inline} />,
     info: <Dot size={13} />,
 } as const;
 

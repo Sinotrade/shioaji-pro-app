@@ -17,6 +17,7 @@ import { useRevealText } from '../lib/privacy-text';
 import { useToastScale } from '../lib/toast-prefs';
 import { onNotice } from '../lib/trade';
 import * as styles from './event-toasts.css';
+import { icon } from './controls.css';
 
 type ToastKind = 'deal' | 'ok' | 'err' | 'warn' | 'info';
 
@@ -31,7 +32,7 @@ const KIND_ICON: Record<ToastKind, React.ReactNode> = {
     deal: <Receipt size={15} />,
     ok: <CircleCheck size={16} />,
     err: <CircleAlert size={15} />,
-    warn: <TriangleAlert size={15} />,
+    warn: <TriangleAlert className={icon.md} />,
     info: <Info size={15} />,
 };
 
