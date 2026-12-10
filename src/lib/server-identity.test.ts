@@ -32,3 +32,14 @@ it('invalidates the mode and retires earlier info requests when the main starts 
     info.observeServerInfo(old, { simulation: true } as import('./shioaji').ServerInfo);
     expect(info.knownServerInfo()).toBeUndefined();
 });
+
+it('tells this window\'s trading stores when boot confirms or drops the server', async () => {
+    const { serverIdentityVerified, setServerIdentityVerified, subscribeServerIdentity } = await import('./server-identity');
+    const seen: boolean[] = [];
+    const stop = subscribeServerIdentity(() => seen.push(serverIdentityVerified()));
+    setServerIdentityVerified(true);
+    setServerIdentityVerified(false);
+    stop();
+    setServerIdentityVerified(true);
+    expect(seen).toEqual([true, false]);
+});

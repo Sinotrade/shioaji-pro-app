@@ -62,7 +62,7 @@ import { refreshTradingStateForModeChange, startTradingState } from './trading-s
 import { watchProtectionEnv } from './protection-env';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
-import { setServerIdentityVerified } from './server-identity';
+import { serverIdentityVerified, setServerIdentityVerified } from './server-identity';
 import { logNotice, notify } from './trade';
 import { isChildWindow } from './window-role';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
@@ -620,6 +620,11 @@ export function subscribeTradeReports(): Promise<void> {
         });
     }
     if (tradeSubscriptionInFlight) return tradeSubscriptionInFlight;
+    // No healthy server confirmed by boot (not started, stopped, still
+    // warming up): a subscription can only fail on the connection, which is
+    // not a report problem. Send nothing and say nothing; the trading store
+    // subscribes once boot confirms the server.
+    if (!serverIdentityVerified()) return Promise.reject(new Error('伺服器尚未就緒'));
     const run = (async () => {
         try {
             const accounts = await loadAccountsShared();
@@ -640,6 +645,8 @@ export function subscribeTradeReports(): Promise<void> {
             }
             noTradePermissionNotice = null;
         } catch (error) {
+            // the server went away meanwhile (stopped or restarting)
+            if (!serverIdentityVerified()) throw error;
             // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
             if (isNoTradePermissionError(error)) {
                 if (shouldNotifyNoTradePermission()) {
