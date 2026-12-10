@@ -103,13 +103,20 @@ function closeLabel(contract: ContractBase, label: number) {
     return label > end && label <= end + CLOSE_GRACE ? end : label;
 }
 
+// 近月不是逐月掛牌的期貨（期交所各契約交易規則的交割月份）：往前推 1、2 個月會推出不存在的月份。
+// 黃金期貨 GDF、新臺幣計價黃金期貨 TGF：連續六個偶數月份；匯率 XEF／XJF／XBF／XAF 與
+// 美國、英國指數 UDF／SPF／UNF／SXF／F1F：只掛季月
+const NON_MONTHLY_FUTURES = new Set(['GDF', 'TGF', 'XEF', 'XJF', 'XBF', 'XAF', 'UDF', 'SPF', 'UNF', 'SXF', 'F1F']);
+
 // 連續月別名（TXFR1／TXFR2）換月前後的月份。previous：別名換月前指向的合約（target 前 1 個月）；
-// near：到期決定換月的近月（R1 就是 previous，R2 是 target 前 2 個月）。其他格式回 null。
+// near：到期決定換月的近月（R1 就是 previous，R2 是 target 前 2 個月）。其他格式，
+// 或近月不是逐月掛牌的商品（NON_MONTHLY_FUTURES），回 null（不推不存在的月份）。
 export function rolloverCodes(contract: ContractBase): { previous: string; near: string } | null {
     const alias = contract.security_type === 'FUT' ? /R([12])$/.exec(contract.code) : null;
     const target = /^([A-Z0-9]+)([A-L])(\d)$/.exec(contract.target_code ?? '');
     if (!alias || !target) return null;
-    const [, root, letter = '', year] = target;
+    const [, root = '', letter = '', year] = target;
+    if (NON_MONTHLY_FUTURES.has(root)) return null;
     const back = (months: number) => {
         const month = MONTH_CODES.indexOf(letter) - months;
         // 跨年：年個位數減 1（0 變 9）

@@ -663,6 +663,12 @@ describe('rolloverCodes', () => {
         expect(of(code, target)).toEqual({ previous, near });
     });
 
+    it.each([
+        ['TGFR1', 'TGFH6'], ['TGFR2', 'TGFL6'], ['GDFR1', 'GDFB7'], ['XEFR1', 'XEFC7'], ['UDFR1', 'UDFL6'], ['SPFR2', 'SPFC7'], ['F1FR1', 'F1FI6'],
+    ])('%s → %s：近月不是逐月掛牌（偶數月、季月），推不出上一個月份，回 null', (code, target) => {
+        expect(of(code, target)).toBeNull();
+    });
+
     it('不是期貨連續月別名，或 target_code 不是「根代碼＋月份字母 A–L＋年個位數」時回 null', () => {
         expect(of('TXFK6', null)).toBeNull();
         expect(of('TXFK6', 'TXFK6')).toBeNull();
