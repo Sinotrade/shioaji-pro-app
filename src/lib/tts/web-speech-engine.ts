@@ -114,12 +114,13 @@ export function createWebSpeechEngine(): TtsEngine {
             window.removeEventListener(type, unlockSpeech, true);
         }
         try {
+            // 同樣只用本機語音：沒有本機語音就不暖機（不交給可能是雲端的預設語音）
+            const local = pickVoice(getVoices(synth));
+            if (!local) return;
             // volume 0 的短句：只為了取得播放許可，聽不到聲音
             const warmup = new UtteranceCtor(' ');
             warmup.volume = 0;
-            // 同樣只用本機語音（空白一格也不交給可能是雲端的預設語音）
-            const local = pickVoice(getVoices(synth));
-            if (local) warmup.voice = local;
+            warmup.voice = local;
             synth.speak(warmup);
         } catch {
             // 解鎖失敗不影響主流程；後續 speak() 仍會照常嘗試
@@ -176,11 +177,11 @@ export function createWebSpeechEngine(): TtsEngine {
         async probe(): Promise<TtsProbe> {
             // Web Speech 的可用性在建構時就定了（speechSynthesis 存不存在），
             // probe 只是把結論原樣交出去；未來原生引擎才需要真的去查檔案。
+            // 沒有本機語音＝念不出來（不用雲端語音），要如實回報不可用
             const list = voices.length ? voices : getVoices(synth);
-            return {
-                available: true,
-                reason: list.length ? undefined : NO_LOCAL_VOICE,
-            };
+            return list.length
+                ? { available: true }
+                : { available: false, reason: NO_LOCAL_VOICE };
         },
 
         speak(text: string, options?: TtsSpeakOptions): Promise<void> {

@@ -158,14 +158,14 @@ it('沒等到 onstart 就 reject(no-start) 並回報 onNoStart，佇列不會卡
 });
 
 it('第一次使用者互動時念一句無聲語音解鎖（Chromium 自動播放限制）', () => {
-    const spoken: { text: string; volume: number }[] = [];
+    const spoken: { text: string; volume: number; voice?: unknown }[] = [];
     const added = new Map<string, () => void>();
     const removed: string[] = [];
     const synth = {
-        getVoices: () => [],
+        getVoices: () => [LOCAL_ZH],
         addEventListener: () => {},
-        speak: (u: { text: string; volume: number }) => {
-            spoken.push({ text: u.text, volume: u.volume });
+        speak: (u: { text: string; volume: number; voice?: unknown }) => {
+            spoken.push({ text: u.text, volume: u.volume, voice: u.voice });
         },
         cancel: () => {},
         speaking: false,
@@ -203,6 +203,7 @@ it('第一次使用者互動時念一句無聲語音解鎖（Chromium 自動播�
         // 解鎖時送出一句音量 0 的短句，並移除監聽
         expect(spoken).toHaveLength(1);
         expect(spoken[0]!.volume).toBe(0);
+        expect(spoken[0]!.voice).toBe(LOCAL_ZH); // 暖機也指定本機語音
         expect(removed.sort()).toEqual(['keydown', 'pointerdown', 'touchstart']);
 
         // 再一次互動不會重複解鎖
@@ -257,9 +258,49 @@ it('只有雲端語音時不念（不交給瀏覽器預設語音）', async () =
     const outcome = await withSynth(sent, async () => {
         const engine = createWebSpeechEngine();
         const probe = await engine.probe();
+        // 念不出來就如實回報不可用（面板顯示「語音不可用」與原因）
+        expect(probe.available).toBe(false);
         expect(probe.reason).toContain('本機語音');
         return engine.speak('測試').then(() => 'resolved', (err: Error) => err.message);
     }, [CLOUD_ZH]);
     expect(outcome).toBe('no-local-voice');
     expect(sent).toHaveLength(0);
+});
+
+it('只有雲端語音時，第一次互動也不送暖機句（空白也不交給雲端語音）', () => {
+    const spoken: unknown[] = [];
+    const added = new Map<string, () => void>();
+    const synth = {
+        getVoices: () => [CLOUD_ZH],
+        addEventListener: () => {},
+        speak: (u: unknown) => {
+            spoken.push(u);
+        },
+        cancel: () => {},
+        speaking: false,
+        paused: false,
+    };
+    const g = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in g;
+    const originalWindow = g.window;
+    g.window = {
+        speechSynthesis: synth,
+        addEventListener: (type: string, cb: () => void) => {
+            added.set(type, cb);
+        },
+        removeEventListener: () => {},
+        SpeechSynthesisUtterance: class {
+            constructor(public text: string) {}
+            volume = 1;
+            voice: unknown = null;
+        },
+    };
+    try {
+        createWebSpeechEngine();
+        added.get('pointerdown')?.();
+        expect(spoken).toHaveLength(0);
+    } finally {
+        if (hadWindow) g.window = originalWindow;
+        else delete g.window;
+    }
 });

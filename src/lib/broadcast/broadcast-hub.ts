@@ -419,6 +419,18 @@ function reportBody(ev: OrderEventReport): Rec | undefined {
 }
 
 /**
+ * 期貨回報的完整代碼（contract.full_code，例如 QEFI6）。正式環境的期貨委託回報
+ * `code` 可能只有商品根代碼（QEF），下單端標記用的是完整代碼 → 兩個都要能對上。
+ */
+function reportFullCode(ev: OrderEventReport): string | undefined {
+    if (ev.market !== 'futures') return undefined;
+    const body = reportBody(ev);
+    const src = ev.kind === 'order' ? asRec(body?.contract) : body;
+    const full = str(src?.full_code);
+    return full && full !== ev.code ? full : undefined;
+}
+
+/**
  * 回報所屬的帳戶：委託回報在 order.account，成交回報在最外層的 broker_id／account_id。
  * 帳號只拿來當 key，不會念出來、也不會寫進 trace。
  */
@@ -541,9 +553,11 @@ function onOrderEventReport(ev: OrderEventReport) {
     const ocType = resolveOcType(ev);
     let label: string | undefined;
     if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed) {
-        const alias = getAliasFor(ev.code);
+        const full = reportFullCode(ev);
+        const aliases = [getAliasFor(ev.code), full, full ? getAliasFor(full) : undefined]
+            .filter((c): c is string => !!c);
         // 只取同一帳戶的標記：同商品另一個帳戶的單不能把「反手」拿走
-        label = takeIntent(ev.code, alias ? [alias] : [], reportAccount(ev));
+        label = takeIntent(ev.code, aliases, reportAccount(ev));
         if (label) rememberByOrdno(labelByOrdno, ordnoKey(ev), label);
     } else if (ev.kind === 'deal') {
         // 成交回報沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查

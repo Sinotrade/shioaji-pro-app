@@ -304,6 +304,10 @@ it('沒有事件識別的急件不做文字去重：使用者連下兩張同條�
     clock += 3;
     queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
     await flush();
+    // 急件不打斷急件：第二張排在第一張念完之後
+    expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價']);
+    finish();
+    await flush();
     expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價', '委託 賣出 TXFL6 1 口 市價']);
     finish();
     await flush();
@@ -390,4 +394,32 @@ it('被急件或 clear() 丟掉、沒念出來的句子不留去重記憶', asyn
     queue.enqueue('聯電 50.0', { symbolCode: '2303' });
     await flush();
     expect(spoken).toEqual(['台積電 1900.0', '急件', '聯電 50.0']);
+});
+
+it('念行情時同時到兩筆成交（文字相同、事件不同）：第二筆不會把第一筆清掉，兩筆都念完', async () => {
+    const { engine, spoken, finish } = makeEngine();
+    const queue = new BroadcastQueue(engine);
+    queue.enqueue('台積電 1900.0', { symbolCode: '2330' });
+    queue.enqueue('一般句', { symbolCode: '2317' });
+    // 同一個同步批次裡到達（第一筆還沒開始念）
+    queue.enqueue('買進 MXFL6 1 口 40800', { interrupt: true, dedupeKey: 'e-1' });
+    queue.enqueue('買進 MXFL6 1 口 40800', { interrupt: true, dedupeKey: 'e-2' });
+    await flush();
+    expect(spoken).toEqual(['台積電 1900.0', '買進 MXFL6 1 口 40800']);
+    // 第一筆念到一半，第三筆急件來：不打斷正在念的急件，排在後面
+    queue.enqueue('賣出 MXFL6 1 口 40810', { interrupt: true, dedupeKey: 'e-3' });
+    await flush();
+    expect(spoken).toEqual(['台積電 1900.0', '買進 MXFL6 1 口 40800']);
+    finish();
+    await flush();
+    finish();
+    await flush();
+    finish();
+    await flush();
+    expect(spoken).toEqual([
+        '台積電 1900.0',
+        '買進 MXFL6 1 口 40800',
+        '買進 MXFL6 1 口 40800',
+        '賣出 MXFL6 1 口 40810',
+    ]);
 });

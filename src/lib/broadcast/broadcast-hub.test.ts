@@ -463,8 +463,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         for (const cb of mocks.orderListeners) cb(ev);
         await flush();
 
-        // 插播語意：清掉排隊中的句子並打斷目前這句（queue.interrupt）
-        expect(mocks.cancelAll).toHaveBeenCalled();
+        // 插播語意（queue.interrupt）：清掉排隊的一般句子、打斷正在念的一般句子；
+        // 這裡沒有句子在念，所以不必 cancel（打斷的細節由 broadcast-queue.test 驗）
         expect(mocks.speak).toHaveBeenCalledWith(
             expect.stringContaining('40530'),
             expect.anything(),
@@ -956,6 +956,29 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         expect(texts).toContain('反手委託 買進 MXFL9 2 口 市價');
         expect(texts).toContain('買進 MXFL9 2 口 40800');
         expect(texts).toContain('反手買進 MXFL9 2 口 40800');
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('正式環境期貨委託回報 code 只有根代碼（QEF）時，用 full_code 對到「反手」標記', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+        intent.tagNextReport({ code: 'QEFI6', label: '反手' });
+        for (const cb of mocks.orderListeners)
+            cb({
+                kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
+                code: 'QEF', action: 'Sell', price: 0, quantity: 2, ordno: 'Q1', ocType: 'Auto',
+                cancelQuantity: 0, modifiedPrice: 0, eventId: '',
+                raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q1' } },
+            });
+        await flush();
+        const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(texts.some((t) => t.startsWith('反手委託 賣出'))).toBe(true);
+        // 標記已被取用，不殘留
+        expect(intent.takeIntent('QEFI6')).toBeUndefined();
         settings.setBroadcastSettings({ enabled: false });
         await flush();
     });

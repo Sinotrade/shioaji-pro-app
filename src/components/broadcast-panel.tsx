@@ -111,17 +111,6 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
     const [suggestions, setSuggestions] = useState<ProductSuggestion[]>([]);
     const [probe, setProbe] = useState<TtsProbe | null>(null);
 
-    // 引擎的「實際能不能用」是非同步才知道的（原生引擎要看模型在不在），
-    // 所以面板要先問一次 probe() 再顯示狀態，不能只信同步的 available。
-    useEffect(() => {
-        let active = true;
-        void engine.probe().then((result) => {
-            if (active) setProbe(result);
-        });
-        return () => {
-            active = false;
-        };
-    }, [engine]);
 
     // 把開關的實際值同步到診斷層（診斷開著時；沒有 tick 時也要看得到）
     useEffect(() => {
@@ -202,6 +191,18 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
     );
     // 只有一種語音時不顯示選擇器（選了也沒得選）
     const showVoicePicker = voices.length > 1;
+
+    // 引擎的「實際能不能用」是非同步才知道的（原生引擎要看模型在不在；
+    // Web Speech 要等本機語音清單載入），所以清單變動時重新 probe。
+    useEffect(() => {
+        let active = true;
+        void engine.probe().then((result) => {
+            if (active) setProbe(result);
+        });
+        return () => {
+            active = false;
+        };
+    }, [engine, voices.length]);
     // 音效與語音播報是兩套獨立機制（音效＝lib/sounds.ts 的即時合成音；播報＝本面板的句子）。
     // 有些使用者只要「叮」一聲就夠，所以同一頁也放這個開關。
     const soundOn = useSoundEnabled();

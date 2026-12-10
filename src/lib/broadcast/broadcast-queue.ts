@@ -71,6 +71,8 @@ export class BroadcastQueue {
      * （250ms），拿它當依據會漏掉剛開始念的句子。
      */
     private currentText: string | null = null;
+    /** 正在念的是不是急件（急件不被下一筆急件打斷） */
+    private currentInterrupt = false;
     /**
      * 急件「剛剛排過」的時間（事件識別 → 時間）。只給插播去重用：
      * 同一個事件在 URGENT_DEDUP_MS 內再排一次就直接丟，避免重複回報造成跳針。
@@ -118,12 +120,16 @@ export class BroadcastQueue {
                 }
                 this.rememberUrgent(key, now);
             }
-            // 急件：清空佇列 + 打斷正在念的話
+            // 急件：清掉排隊中的一般句子 + 打斷正在念的一般句子。
+            // 急件之間不互相清掉、也不互相打斷：兩筆成交同時到，兩筆都要念完。
             // 先取快照再清 —— 記錄要在清掉之後就寫不出來了
-            const pendingDropped = this.queue.length;
-            const cutText = this.currentText ?? undefined;
-            this.discardPending();
-            this.engine.cancelAll();
+            const pendingDropped = this.queue.filter((m) => !m.interrupt).length;
+            const cutText =
+                this.currentText !== null && !this.currentInterrupt
+                    ? this.currentText
+                    : undefined;
+            this.discardPending((m) => !m.interrupt);
+            if (cutText !== undefined) this.engine.cancelAll();
             this.queue.push({
                 text,
                 symbolCode,
@@ -173,9 +179,14 @@ export class BroadcastQueue {
      * 丟掉排隊中的句子。這些句子沒念出來，所以要一併放掉它們的去重記憶 ——
      * 否則同一句話（例如一直維持的「漲停」）之後會被當成「念過了」而永遠不念。
      */
-    private discardPending() {
-        for (const message of this.queue) this.forget(message);
+    private discardPending(match: (m: QueuedMessage) => boolean = () => true) {
+        const keep: QueuedMessage[] = [];
+        for (const message of this.queue) {
+            if (match(message)) this.forget(message);
+            else keep.push(message);
+        }
         this.queue.length = 0;
+        this.queue.push(...keep);
     }
 
     /**
@@ -223,6 +234,7 @@ export class BroadcastQueue {
                 }
                 const startedAt = this.now();
                 this.currentText = message.text;
+                this.currentInterrupt = message.interrupt;
                 try {
                     debugSpoke(message.text, message.symbolCode, this.queue.length);
                     // ★ 在 await 之前回報：這一句確定要念了（冷卻／去重擋下的句子
@@ -253,6 +265,7 @@ export class BroadcastQueue {
                 } finally {
                     // 唸完／失敗／被打斷都會走到這裡：這句不再是「正在念的」
                     this.currentText = null;
+                    this.currentInterrupt = false;
                 }
             }
         } finally {
