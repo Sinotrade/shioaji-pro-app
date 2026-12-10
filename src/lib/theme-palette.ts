@@ -83,9 +83,9 @@ export function onSolid(solid: string): string {
     return contrast(WHITE, solid) >= 4.5 ? WHITE : onAccent(solid);
 }
 
-/** 讓 c 在 bg 上當文字也 ≥ min：淺底往黑、深底往白混，每次 1%；本來就夠時原樣回傳 */
+/** 讓 c 在 bg 上當文字也 ≥ min：往黑或白（對 bg 對比較高的那一個）混，每次 1%；本來就夠時原樣回傳 */
 export function readableOn(c: string, bg: string, min = 4.5): string {
-    const to = luminance(bg) > 0.5 ? '#000000' : WHITE;
+    const to = contrast(WHITE, bg) >= contrast('#000000', bg) ? WHITE : '#000000';
     for (let i = 0; i <= 100; i++) {
         const s = mix(c, to, i / 100);
         if (contrast(s, bg) >= min) return s;

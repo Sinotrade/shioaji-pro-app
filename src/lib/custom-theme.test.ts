@@ -110,6 +110,9 @@ describe('custom theme', () => {
                 for (const c of [k.codeKeyword!, k.codeNumber!, k.codeString!]) expect(contrast(c, k.inset!), c).toBeGreaterThanOrEqual(4.5);
             }
         }
+        // 中間亮度的自訂底色（例：灰 #bbbbbb）也要挑對方向，不能一律往白混
+        const grey = customTokens({ ...CUSTOM_BASES.dark, background: '#bbbbbb', panel: '#bbbbbb' }, 'tw');
+        for (const c of [grey.codeKeyword!, grey.codeNumber!, grey.codeString!]) expect(contrast(c, grey.inset!), c).toBeGreaterThanOrEqual(4.5);
     });
 
     it('標準主題的衍生值符合規格', () => {

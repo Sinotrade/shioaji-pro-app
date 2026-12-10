@@ -518,9 +518,10 @@ export const limitSolid = styleVariants({
 });
 globalStyle(`${limitSolid.up} span`, { color: vars.color.upForeground });
 globalStyle(`${limitSolid.down} span`, { color: vars.color.downForeground });
-// 名稱略淡：字色同上再加 opacity 0.85（原本是白字 85%）；選擇器要和選中列的名稱規則同權重、寫在後面才蓋得過
-globalStyle(`${limitSolid.up} ${name}`, { color: vars.color.upForeground, opacity: 0.85 });
-globalStyle(`${limitSolid.down} ${name}`, { color: vars.color.downForeground, opacity: 0.85 });
+// 名稱和代碼同色、不加透明度：實心底只保證不透明的白字 ≥ 4.5（upSolid／downSolid）；
+// 選擇器要和選中列的名稱規則同權重、寫在後面才蓋得過
+globalStyle(`${limitSolid.up} ${name}`, { color: vars.color.upForeground });
+globalStyle(`${limitSolid.down} ${name}`, { color: vars.color.downForeground });
 
 export const usHalt = style([codeTag, {
     color: vars.color.danger,
