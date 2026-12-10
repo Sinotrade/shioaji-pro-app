@@ -8,14 +8,14 @@ import { useState } from 'react';
 import { useServerAttachment } from '../lib/server-adoption';
 import { validateDesktopSettings } from '../lib/server-diagnostics';
 import { timedStart, type ServerActionDeps } from '../lib/server-actions';
-import { loadDesktopSettings, reloadWhenHealthy, serverStart, serverStop } from '../lib/tauri';
+import { loadDesktopSettings, reloadIfConfiguredServerHealthy, reloadWhenHealthy, serverStart, serverStop } from '../lib/tauri';
 import { notify } from '../lib/trade';
 import * as styles from './hud-header.css';
 
 const deps: ServerActionDeps = {
     serverStart,
     serverStop,
-    reloadWhenHealthy: () => reloadWhenHealthy(),
+    reloadWhenHealthy: () => reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy),
     reloadAfterFailedStop: () => setTimeout(() => globalThis.window?.location?.reload?.(), 0),
     scheduleReload: (ms) => setTimeout(() => globalThis.window?.location?.reload?.(), ms),
 };

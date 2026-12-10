@@ -1,6 +1,6 @@
 // src/lib/header-items.ts — 頂欄項目自訂：哪些 header 項目要顯示。
-// 可開關項＝行情列各 chip、銀行水位、LIVE、時鐘、全開、版面。
-// 固定不可關（不在此列）＝logo、模擬/正式徽章、伺服器、風控、
+// 可開關項＝行情列各 chip、銀行水位、時鐘、全開、版面。
+// 固定不可關（不在此列）＝logo、模擬/正式徽章、伺服器（含連線狀態點）、風控、
 // ＋新增面板、設定。Persisted（缺省全開）。
 
 import { useSyncExternalStore } from 'react';
@@ -11,7 +11,6 @@ export type HeaderItemKey =
     | 'marketIndex'
     | 'marketBasis'
     | 'bankBalance'
-    | 'liveStatus'
     | 'layoutLibrary'
     | 'flashAll'
     | 'clock';
@@ -20,7 +19,6 @@ export const HEADER_ITEMS: { key: HeaderItemKey; label: string }[] = [
     { key: 'marketIndex', label: '加權指數' },
     { key: 'marketBasis', label: '期現基差' },
     { key: 'bankBalance', label: '銀行水位' },
-    { key: 'liveStatus', label: 'LIVE 連線狀態' },
     { key: 'layoutLibrary', label: '版面（版面庫）' },
     { key: 'flashAll', label: '全開（閃電下單）' },
     { key: 'clock', label: '時鐘' },
@@ -32,7 +30,6 @@ const DEFAULTS: HeaderItemsState = {
     marketIndex: true,
     marketBasis: true,
     bankBalance: true,
-    liveStatus: true,
     layoutLibrary: true,
     flashAll: true,
     clock: true,

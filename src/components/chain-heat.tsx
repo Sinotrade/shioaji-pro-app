@@ -412,6 +412,7 @@ function HeatTile({
     const pctText = tile.pct === null ? null : fmtSignedPct(tile.pct);
     const { fit, showValue, showBars } = heatTileContent(rect.w, rect.h, tile.name, pctText, tile.code);
     // near zero stays on the neutral surface; the strongest moves reach 54 %
+    // (--heat is the up/down tint alpha, 0–0.54, over panelRaised)
     // (text keeps AA contrast on both themes)
     const style = {
         left: rect.x,
@@ -419,7 +420,7 @@ function HeatTile({
         width: rect.w,
         height: rect.h,
         fontSize: fit.fontSize,
-        '--heat': `${(Math.round(level * HEAT_LEVELS) / HEAT_LEVELS) * 54}%`,
+        '--heat': String((Math.round(level * HEAT_LEVELS) / HEAT_LEVELS) * 0.54),
     } as CSSProperties;
     const peak = Math.max(1, ...cell.amounts);
     // the colour first: today's change; then size (turnover) and the number (net flow)

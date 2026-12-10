@@ -4,9 +4,10 @@
 // 目錄／名稱目錄改版，都會取消在途查詢，晚到的結果一律不採用。progressive
 // 時先顯示已完成來源的部分結果，其餘來源補齊後再換成最終結果。
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { searchProducts, type ProductSuggestion } from '../lib/product-search';
 import { ensureUsContracts, subscribeUsContracts, usCatalogStatus } from '../lib/us/us-contracts';
+import { ensureUsNames, hasUsNameHit, subscribeUsNames, usNamesVersion, wantsUsNameData } from '../lib/us/us-names';
 import { getProductCatalogVersion, useProductCatalogVersion } from '../lib/product-catalog-version';
 import { getProductNamesVersion } from '../lib/product-names-version';
 import { PRODUCT_SEARCH_DEBOUNCE_MS } from '../lib/search-request';
@@ -17,6 +18,7 @@ const usCatalogReady = () => usCatalogStatus() === 'ready';
 const looksLikeUsCode = (raw: string) => /^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(raw.trim());
 
 const currentScope = () => JSON.stringify([getProductCatalogVersion(), getProductNamesVersion()]);
+const NO_ROWS: ProductSuggestion[] = [];
 
 export function useProductSearch(query: string, { limit, enabled = true, resetKey, progressive = false }: {
     limit: number;
@@ -28,6 +30,9 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
     progressive?: boolean;
 }) {
     const [suggestions, setSuggestions] = useState<ProductSuggestion[]>([]);
+    // The last published rows, drawn (never selectable) while the next query is pending,
+    // so the popup does not collapse and grow back on every keystroke.
+    const [lastRows, setLastRows] = useState(NO_ROWS);
     // Selection by product identity survives rows inserted ahead of it.
     const [activeIdentity, setActiveIdentity] = useState<string | null>(null);
     const [searching, setSearching] = useState(false);
@@ -40,10 +45,17 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
     const rowsScope = useRef('');
     const catalogVersion = useProductCatalogVersion();
     const namesVersion = useProductNamesVersion();
-    // 美股清單（約 1.3 萬檔代碼）在第一次輸入像美股代碼的字時才載入；
+    // 美股清單（約 1.3 萬檔代碼）在第一次輸入像美股代碼、或命中美股名稱（apple、蘋果）時才載入；
     // 載入完成後重查一次，讓美股命中併進結果
     const usReady = useSyncExternalStore(subscribeUsContracts, usCatalogReady, usCatalogReady);
-    const wantsUs = enabled && looksLikeUsCode(query);
+    // 美股名稱資料（shioaji-data）在第一次輸入中文或英文字時才讀；讀到或改版後重查一次。讀不到就只是沒有名稱命中
+    const usNames = useSyncExternalStore(subscribeUsNames, usNamesVersion, usNamesVersion);
+    const wantsNameData = enabled && wantsUsNameData(query);
+    useEffect(() => {
+        if (wantsNameData) void ensureUsNames();
+    }, [wantsNameData, query]);
+    const nameHit = useMemo(() => enabled && hasUsNameHit(query), [enabled, query, usNames]);
+    const wantsUs = enabled && (looksLikeUsCode(query) || nameHit);
     useEffect(() => {
         if (wantsUs && !usReady) void ensureUsContracts().catch(() => undefined);
     }, [wantsUs, usReady]);
@@ -66,6 +78,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         composing.current = false;
         version.current += 1;
         clearRows();
+        setLastRows(NO_ROWS);
         // Closing or unmounting also invalidates a submit still in flight.
         return () => { version.current += 1; };
     }, [enabled]);
@@ -74,6 +87,8 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         const text = query.trim();
         if (!enabled || !text || composing.current) {
             dropRows();
+            // Composing keeps the previous rows on screen; an empty or closed input closes for good.
+            if (!enabled || !text) setLastRows(NO_ROWS);
             setSearchError(false);
             setSearching(enabled && composing.current && !!text);
             return;
@@ -89,6 +104,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         const publish = (rows: ProductSuggestion[]) => {
             rowsScope.current = requestScope;
             setSuggestions(rows);
+            setLastRows(rows);
         };
         clearRows();
         setSearchError(false);
@@ -111,6 +127,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
                     // Ordinary source failures resolve with usable rows in the core.
                     // A rejection (for example a server switch) invalidates every row.
                     clearRows();
+                    setLastRows(NO_ROWS);
                     setSearchError(true);
                     setSearching(false);
                 });
@@ -121,16 +138,19 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
             request.abort();
             if (controller.current === request) controller.current = null;
         };
-    }, [enabled, query, attempt, catalogVersion, namesVersion, resetKey, limit, progressive, usReady]);
+    }, [enabled, query, attempt, catalogVersion, namesVersion, resetKey, limit, progressive, usReady, usNames]);
 
     const clear = () => {
         cancel();
         clearRows();
+        setLastRows(NO_ROWS);
         setSearchError(false);
     };
 
     return {
         suggestions,
+        /** The previous rows while the next search is pending: draw them in place, inert. */
+        staleSuggestions: searching && !suggestions.length ? lastRows : NO_ROWS,
         searching,
         searchError,
         activeIdentity,
@@ -142,12 +162,18 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
         isComposing: () => composing.current,
         /** The shown rows predate a catalog or name update and must be fetched again. */
         isStale: () => rowsScope.current !== currentScope(),
-        cancel,
+        /** Stops the search; kept rows leave the screen with it and do not come back. */
+        cancel: () => {
+            cancel();
+            setLastRows(suggestions);
+        },
         /** Esc or a completed submit: drop the rows and any pending search. */
         clear,
-        /** The query is changing: old rows go now, the new search waits for the debounce. */
+        /** The query is changing: old rows stop being selectable now, the new search waits for the debounce. */
         change: (next: string) => {
-            clear();
+            cancel();
+            clearRows();
+            setSearchError(false);
             setSearching(!!next.trim());
         },
         retry: () => {
@@ -159,11 +185,14 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
             composing.current = true;
             cancel();
             clearRows();
+            // The value the search effect sets one commit later; without it the kept rows blink out.
+            setSearching(!!query.trim());
             setAttempt((count) => count + 1);
         },
         endComposition: () => {
             composing.current = false;
             cancel();
+            setSearching(!!query.trim());
             setAttempt((count) => count + 1);
         },
     };

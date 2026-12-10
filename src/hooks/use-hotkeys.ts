@@ -2,6 +2,7 @@
 // B/S: switch order tickets to buy/sell · Esc Esc: cancel all orders
 // (opt-in via 風控 settings, default off) · Cmd/Ctrl+K: symbol palette.
 // Ignored while typing in form fields.
+// 改 Esc 或快捷鍵之前，先讀 docs/design/ux-guidelines.md〈Esc〉〈鍵盤與快捷鍵〉。
 
 import { useEffect } from 'react';
 import { noteEscPress, resetEscCancelArm } from '../lib/esc-cancel-arm';
@@ -10,6 +11,7 @@ import { cancelAllOrders, notify } from '../lib/trade';
 
 export const TICKET_ACTION_EVENT = 'sj-ticket-action';
 
+// 焦點在輸入框、多行文字、原生下拉選單或可編輯區時為真；新的單鍵快捷鍵照這個判斷不作用
 function isTyping(): boolean {
     const el = document.activeElement;
     return (

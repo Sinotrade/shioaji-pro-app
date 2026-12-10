@@ -1,10 +1,12 @@
 // src/lib/risk.ts — kill-switch risk controls. Every order path calls
-// checkOrderAllowed() before sending; breaching the daily-loss limit or
-// flipping the manual lock blocks all order entries.
+// checkOrderAllowed() before sending; the manual lock blocks every order,
+// the daily-loss limit blocks new entries (a close of what is held still
+// goes out, #478).
 
 import { useSyncExternalStore } from 'react';
 import { isOddLot, riskLots } from './odd-lot';
 import { secretMoney } from './privacy';
+import type { ManualExitCheck } from './conditional/exit-intent';
 import type { StockOrderLot } from './types/order';
 
 export interface RiskSettings {
@@ -108,9 +110,50 @@ export function useRiskSettings(): RiskSettings {
     return useSyncExternalStore(subscribeRiskSettings, getRiskSettings);
 }
 
+/** The daily-loss limit is reached: entries are blocked (closes still go out, #478). */
+export function dailyLossLimitReached(): boolean {
+    return settings.enabled && settings.maxDailyLoss > 0 && dailyPnl <= -settings.maxDailyLoss;
+}
+
+/** #478 How a position can still be closed while the daily-loss limit blocks entries. */
+export const LOSS_LIMIT_EXIT_HOW = '平倉不受此限：期貨反向或平倉、賣出持有的現股、買進回補今日當沖先賣，數量不超過可平倉量即可送出';
+
+function dailyLossText(quantity: number, exit: ManualExitCheck | null | undefined): string {
+    // 這段文字會進 toast 與通知中心：開啟遮金額時不顯示金額，之後才開也會重遮（#268）
+    const head = `當日虧損 ${secretMoney(Math.round(dailyPnl))} 已達上限 -${secretMoney(settings.maxDailyLoss)}，新倉下單封鎖`;
+    if (!exit) return `${head}。${LOSS_LIMIT_EXIT_HOW}（請用下單面板、閃電下單或持倉的平倉鈕）`;
+    const u = exit.unit;
+    const q = (n: number) => secretMoney(`${n} ${u}`);
+    switch (exit.reason) {
+        case 'unknown':
+            return `${head}。持倉或委託尚未確認，無法判斷這筆是否為平倉，暫不放行；請等持倉與委託更新完成後再送。${LOSS_LIMIT_EXIT_HOW}`;
+        case 'credit':
+            return `${head}。融資、融券與當沖先賣不算平倉。${LOSS_LIMIT_EXIT_HOW}`;
+        case 'octype':
+            return `${head}。期貨倉別「新倉」「當沖」不算平倉，平倉請把倉別改成自動或平倉`;
+        case 'mixed':
+            return `${head}。這檔持倉含信用部位或多空並存，無法判斷為平倉。${LOSS_LIMIT_EXIT_HOW}`;
+        case 'over': {
+            const room = exit.room ?? 0;
+            const working = exit.working ?? 0;
+            if (room <= 0 && working > 0) {
+                return `${head}。可平倉量已被在場上同方向的委託（${q(working)}）佔用，這筆整筆視為新倉；要平倉請先刪除或減量那些委託`;
+            }
+            const taken = working > 0 ? `（已扣掉在場上同方向委託 ${q(working)}）` : '';
+            return `${head}。本筆 ${q(quantity)} 超過可平倉量 ${q(room)}${taken}，整筆視為新倉；把數量改成 ${q(room)} 以內即可平倉`;
+        }
+        default:
+            return `${head}。這筆沒有可平掉的部位，屬於新倉。${LOSS_LIMIT_EXIT_HOW}`;
+    }
+}
+
 // returns an error message when the order must be blocked, null when OK.
 // maxQty is set in 張／口; odd lots (股) are compared as a fraction of 張.
-export function checkOrderAllowed(quantity: number, orderLot?: StockOrderLot | string | null): string | null {
+// `exit` (#478): whether the order only closes what is held (exit-intent
+// `manualExitCheck`), read only when the daily-loss limit is reached; the
+// limit lets a close through. Without it the order is an entry.
+export function checkOrderAllowed(quantity: number, orderLot?: StockOrderLot | string | null,
+    exit?: () => ManualExitCheck | null): string | null {
     if (settings.locked) {
         return '風控鎖啟動中 — 所有下單已封鎖';
     }
@@ -120,9 +163,10 @@ export function checkOrderAllowed(quantity: number, orderLot?: StockOrderLot | s
             ? `超過單筆上限 ${settings.maxQty} 張（本筆 ${quantity} 股）`
             : `超過單筆上限 ${settings.maxQty}（本筆 ${quantity}）`;
     }
-    if (settings.maxDailyLoss > 0 && dailyPnl <= -settings.maxDailyLoss) {
-        // 這段文字會進 toast 與通知中心：開啟遮金額時不顯示金額，之後才開也會重遮（#268）
-        return `當日虧損 ${secretMoney(Math.round(dailyPnl))} 已達上限 -${secretMoney(settings.maxDailyLoss)}，下單封鎖`;
+    if (dailyLossLimitReached()) {
+        const check = exit?.() ?? null;
+        if (check?.role === 'exit') return null;
+        return dailyLossText(quantity, check);
     }
     return null;
 }

@@ -66,7 +66,9 @@ import {
     getAppUpdateState,
     isTauri,
     loadDesktopSettings,
+    reloadDesktopSettings,
     openLatestRelease,
+    reloadIfConfiguredServerHealthy,
     reloadWhenHealthy,
     restartAndInstallUpdate,
     saveDesktopSettings,
@@ -88,16 +90,31 @@ import { notify } from '../lib/trade';
 import { Orb } from './orb';
 import { ServerEnvNotice } from './server-env-notice';
 import { ServerSettingsDialog, type ServerConnectionSettings } from './server-settings-dialog';
+import { ApplyGuidePanel } from './apply-guide-panel';
+import { onApplyGuideRequest, requestApplyGuide } from '../lib/apply-guide-reentry';
+import { listenApplyGuide } from '../lib/apply-guide-native';
+import type { InAppGuideTask } from '../lib/apply-guide-config';
 import * as dialogStyles from './server-settings-dialog.css';
 import { vars } from '../theme.css';
 import type { Health } from '../lib/types/health';
+import { SERVER_DISCONNECTED_TEXT, serverHealthIssue } from '../lib/server-health';
+import {
+    type IndicatorTone,
+    indicatorLabel,
+    indicatorTone,
+    SERVER_LAYER_LABEL,
+    serverLayer,
+    serverLayerTone,
+    STREAM_CODE,
+    STREAM_LABEL,
+} from '../lib/connection-indicator';
 import { setServerIdentityVerified } from '../lib/server-identity';
 import * as styles from './hud-header.css';
 
 const serverActionDeps: ServerActionDeps = {
     serverStart,
     serverStop,
-    reloadWhenHealthy: () => reloadWhenHealthy(),
+    reloadWhenHealthy: () => reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy),
     reloadAfterFailedStop: () => {
         // A refused stop may leave the old listener healthy or warming.
         // Reboot the page; boot verifies identity and keeps watching if it
@@ -116,6 +133,9 @@ function fmtTokenRemaining(seconds: unknown): string {
     if (seconds >= 7200) return `${Math.round(seconds / 3600)}h`;
     return `${Math.max(1, Math.round(seconds / 60))}m`;
 }
+
+// 指示點：綠（ok）、黃閃（warn）、紅閃（down）；三種都是同一個點，只換顏色
+const LED_OF_TONE: Record<IndicatorTone, 'live' | 'connecting' | 'down'> = { ok: 'live', warn: 'connecting', down: 'down' };
 
 export function ServerManager({
     open,
@@ -139,6 +159,42 @@ export function ServerManager({
     const logoutInFlight = useRef(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const settingsButton = useRef<HTMLButtonElement>(null);
+    // App 裡的「申請／下載憑證導覽」面板：undefined＝關著；null＝先選要做的事
+    // 每次要求都是新的一次（同一件事再按一次也要切過去）；undefined：面板關著
+    const [guideRequest, setGuideRequest] = useState<{ task: InAppGuideTask | null; seq: number } | undefined>(undefined);
+    // 從導覽「到帳號設定」：打開伺服器設定並直接編輯這個帳號
+    const [editProfileId, setEditProfileId] = useState<string | undefined>(undefined);
+    const toggleRef = useRef(onToggle);
+    toggleRef.current = onToggle;
+    // 申請視窗存好金鑰或憑證：不管導覽面板還開著沒，都重新讀帳號資料
+    // （面板關掉後原生端才存完時，設定畫面也不會拿舊的資料）
+    // 重新讀取可能重疊（連續存兩次）：只有最後發出的那一次能更新畫面，較舊的結果晚到也不蓋掉
+    // 被後來的讀取取代的那一次改等最新的：回來時畫面上一定已經是最新的帳號資料
+    const settingsRead = useRef<Promise<void> | null>(null);
+    const refreshSettings = useCallback(async (): Promise<void> => {
+        const read: Promise<void> = reloadDesktopSettings().then(fresh => { if (settingsRead.current === read) setSettings(fresh); });
+        settingsRead.current = read;
+        for (let current = read; ;) {
+            await current;
+            const latest: Promise<void> = settingsRead.current ?? current;
+            if (latest === current) return;
+            current = latest;
+        }
+    }, []);
+    useEffect(() => {
+        let active = true;
+        let off: (() => void) | undefined;
+        void listenApplyGuide(event => {
+            if (event.kind === 'imported' || event.kind === 'ca-attached') {
+                void refreshSettings().catch(() => undefined);
+            }
+        }).then(unlisten => { if (active) off = unlisten; else unlisten(); });
+        return () => { active = false; off?.(); };
+    }, []);
+    useEffect(() => onApplyGuideRequest(task => {
+        setSettingsOpen(false); toggleRef.current(false);
+        setGuideRequest(current => ({ task, seq: (current?.seq ?? 0) + 1 }));
+    }), []);
     const [settingsLoaded, setSettingsLoaded] = useState(false);
     const [settingsLoadError, setSettingsLoadError] = useState('');
     const [savedForRestart, setSavedForRestart] = useState(false);
@@ -631,13 +687,19 @@ export function ServerManager({
     // 1.7.3+：後端 Solace session 斷線自癒中 — SSE 可能還掛著（甚至
     // 還在收最後的行情）但資料端點全 500，指示燈不能是綠的（#28）
     const sessionRecovering = !!status?.running && !!health?.session_recovering;
+    // SDK 1.8.1+：401（token 被撤銷／封鎖）斷線後 /health 回 503 unhealthy、
+    // 沒有自癒，不會自己回來 — 不能一直顯示「連線中…」，要請使用者重啟
+    const sessionDisconnected = !!status?.running && !busy
+        && serverHealthIssue(health) === 'disconnected';
     // explicit lifecycle so starting/connecting never looks stuck. A LIVE
     // quote stream means the server is up and serving — that must beat a
     // still-pending `busy` (the sidecar `server start` can stay awaited well
     // after the daemon is live), otherwise it sticks on 啟動中 forever.
-    const phase: 'starting' | 'connecting' | 'recovering' | 'ok' | 'down' =
+    const phase: 'starting' | 'connecting' | 'recovering' | 'disconnected' | 'ok' | 'down' =
         sessionRecovering
             ? 'recovering'
+            : sessionDisconnected
+            ? 'disconnected'
             : running && stream === 'live'
               ? 'ok'
               : stream === 'live'
@@ -649,14 +711,23 @@ export function ServerManager({
                     : 'down';
     // current start/restart/stop/switch stage, when one is being timed
     const stageText = describeActiveStage(timingRun);
+    // 頂欄只留一個指示點：伺服器與行情串流取最差的那一層（src/lib/connection-indicator.ts）
+    const tone = indicatorTone(phase, stream);
+    const layer = serverLayer(phase, !!status?.running, status?.healthy);
+    const layerTone = serverLayerTone(layer);
+    // 頂欄已沒有 LIVE 標籤：異常時按鈕上的字要說出狀態，不能只靠點的顏色
     const phaseLabel =
         phase === 'starting'
             ? '啟動中…'
             : phase === 'connecting'
-              ? '連線中…'
+              ? stream === 'down' ? '行情中斷' : '連線中…'
               : phase === 'recovering'
                 ? '行情恢復中…'
-                : '伺服器';
+                : phase === 'disconnected'
+                  ? '連線中斷'
+                  : phase === 'down'
+                    ? '伺服器未運行'
+                    : '伺服器';
     const updatePercent =
         updateState.totalBytes && updateState.downloadedBytes !== undefined
             ? Math.min(
@@ -694,6 +765,7 @@ export function ServerManager({
                 : updateState.phase === 'external'
                   ? `新版 v${updateState.version}`
                   : phaseLabel;
+    const buttonLabel = indicatorLabel(updateNeedsAttention ? updateHeaderLabel : phaseLabel, layer, stream);
     const updateBusy =
         updateState.phase === 'checking' ||
         updateState.phase === 'available' ||
@@ -720,23 +792,20 @@ export function ServerManager({
                     gap: '6px',
                 }}
                 onClick={() => onToggle(!open)}
+                aria-label={buttonLabel}
+                title={buttonLabel}
+                data-tone={tone}
             >
+                {/* 連線指示點一直都在（頂欄已沒有另外的 LIVE 標籤），更新中時圖示接在後面 */}
+                <span className={styles.led[LED_OF_TONE[tone]]} />
                 {updateState.phase === 'downloading' ||
                 updateState.phase === 'installing' ? (
-                    <Orb size={12} variant='sweep' style={{ color: 'var(--amber, #e0a43c)' }} />
+                    <Orb size={12} variant='sweep' style={{ color: vars.color.warning }} />
                 ) : updateState.phase === 'ready' ? (
                     <Download size={11} />
                 ) : updateState.phase === 'external' ? (
                     <ExternalLink size={11} />
-                ) : phase === 'starting' ||
-                  phase === 'connecting' ||
-                  phase === 'recovering' ? (
-                    <Orb size={12} variant='ring' style={{ color: 'var(--amber, #e0a43c)' }} />
-                ) : (
-                    <span
-                        className={styles.led[phase === 'ok' ? 'live' : 'down']}
-                    />
-                )}
+                ) : null}
                 {updateNeedsAttention ? updateHeaderLabel : phaseLabel}
             </button>
             {open && (
@@ -781,43 +850,39 @@ export function ServerManager({
                         {serverVersionMismatch && (
                             <span
                                 className={styles.emptyHint}
-                                style={{ color: 'var(--amber, #e0a43c)' }}
+                                style={{ color: vars.color.warning }}
                             >
                                 ⚠ Server v{serverVersion} 與本版要求 v
                                 {EXPECTED_SERVER_VERSION} 不符
                             </span>
                         )}
-                        <div className={styles.srvPhaseRow}>
-                            {phase === 'starting' ||
-                            phase === 'connecting' ||
-                            phase === 'recovering' ? (
-                                <Orb size={12} variant='ring' style={{ color: 'var(--amber, #e0a43c)' }} />
-                            ) : (
-                                <span
-                                    className={
-                                        styles.led[
-                                            phase === 'ok' ? 'live' : 'down'
-                                        ]
-                                    }
-                                />
-                            )}
-                            {stageText && phase !== 'ok' && phase !== 'recovering'
-                                ? stageText
-                                : phase === 'starting'
-                                ? '啟動中 — 登入與載入合約約需 10–30 秒'
-                                : phase === 'recovering'
-                                  ? `行情連線中斷 — 自動恢復中${
-                                        health?.session_recovery_attempts
-                                            ? `（第 ${health.session_recovery_attempts} 次重試）`
-                                            : '…'
-                                    }`
-                                  : phase === 'connecting'
-                                    ? status?.running
-                                        ? '已啟動，等待行情連線'
-                                        : '連線中'
-                                    : status?.running
-                                      ? '運行中'
-                                      : '未運行'}
+                        {/* 兩層分開顯示：伺服器本身、行情串流（頂欄的點取兩層中較差的那一個） */}
+                        <div className={styles.srvPhaseRow} data-layer='server' data-tone={layerTone}>
+                            <span className={styles.led[LED_OF_TONE[layerTone]]} />
+                            <span className={styles.srvLayerName}>伺服器</span>
+                            <span>
+                                {stageText && (layer === 'starting' || layer === 'warming' || layer === 'connecting' || layer === 'stopped')
+                                    ? stageText
+                                    : layer === 'disconnected'
+                                    ? SERVER_DISCONNECTED_TEXT
+                                    : layer === 'starting'
+                                    ? '啟動中 — 登入與載入合約約需 10–30 秒'
+                                    : layer === 'recovering'
+                                      ? `行情連線中斷 — 自動恢復中${
+                                            health?.session_recovery_attempts
+                                                ? `（第 ${health.session_recovery_attempts} 次重試）`
+                                                : '…'
+                                        }`
+                                      : layer === 'warming'
+                                        ? '已啟動，暖機中'
+                                        : SERVER_LAYER_LABEL[layer]}
+                            </span>
+                        </div>
+                        <div className={styles.srvPhaseRow} data-layer='stream' data-tone={stream === 'live' ? 'ok' : stream === 'down' ? 'down' : 'warn'}>
+                            <span className={styles.led[stream]} />
+                            <span className={styles.srvLayerName}>行情串流</span>
+                            <span>{STREAM_LABEL[stream]}</span>
+                            <span className={styles.srvLayerCode}>{STREAM_CODE[stream]}</span>
                         </div>
                         {status?.running && (
                             <div className={styles.srvChipRow}>
@@ -834,7 +899,7 @@ export function ServerManager({
                                     style={
                                         status.simulation
                                             ? {
-                                                  color: 'var(--amber, #e0a43c)',
+                                                  color: vars.color.warning,
                                               }
                                             : {
                                                   // 正式環境固定 danger 紅（theme token，不隨漲跌配色翻轉）
@@ -908,7 +973,8 @@ export function ServerManager({
                                     ）不符 — 按「重啟」套用
                                 </span>
                             )}
-                        {status?.running && status.healthy === false && (
+                        {/* 斷線／自癒中已在狀態列說明原因，不再套用「憑證／金鑰」的泛用提示 */}
+                        {status?.running && status.healthy === false && phase !== 'disconnected' && phase !== 'recovering' && (
                             <span
                                 className={styles.emptyHint}
                                 style={{ color: vars.color.danger }}
@@ -956,7 +1022,7 @@ export function ServerManager({
                                     status.scheme === 'http' && (
                                         <span
                                             style={{
-                                                color: 'var(--amber, #e0a43c)',
+                                                color: vars.color.warning,
                                             }}
                                         >
                                             （待重啟套用）
@@ -1028,7 +1094,7 @@ export function ServerManager({
                         {!settings.configured && (
                             <span
                                 className={styles.emptyHint}
-                                style={{ color: 'var(--amber, #e0a43c)' }}
+                                style={{ color: vars.color.warning }}
                             >
                                 尚未設定 API 金鑰 — 請開啟設定完成初始化
                             </span>
@@ -1138,10 +1204,11 @@ export function ServerManager({
                     </div>
                     {settingsOpen && <ServerSettingsDialog
                         settings={settings} status={status} busy={busy || httpsBusy}
+                        initialEditId={editProfileId} onOpenGuide={() => requestApplyGuide(null)}
                         switching={switching ? envNotice?.text : undefined} applyOnSwitch={applyOnSwitch}
                         pendingApply={savedForRestart || (!!status?.running && status.simulation === settings.production)}
                         onSave={saveConnectionSettings} onProfileAction={profileAction} onImported={setSettings} onClose={() => {
-                            setSettingsOpen(false);
+                            setSettingsOpen(false); setEditProfileId(undefined);
                             // macOS does not necessarily focus a button on click.
                             // Restore explicitly after the popover becomes visible.
                             requestAnimationFrame(() => settingsButton.current?.focus());
@@ -1177,6 +1244,19 @@ export function ServerManager({
 
                 </>
             )}
+            {guideRequest && <ApplyGuidePanel settings={settings} request={guideRequest}
+                onClose={() => setGuideRequest(undefined)}
+                onChanged={() => { void refreshSettings().catch(() => undefined); }}
+                onOpenAccount={profileId => {
+                    // 先讀最新的帳號資料（剛設定的憑證路徑），編輯畫面才不會帶著舊的路徑存回去；
+                    // 讀不到就不打開，請使用者再按一次
+                    void refreshSettings().then(() => {
+                        setEditProfileId(profileId || undefined); setReadyLines([]);
+                        toggleRef.current(true); setSettingsOpen(true);
+                    }, (e: unknown) => {
+                        notify({ kind: 'err', title: '帳號資料讀取失敗', body: `${e instanceof Error ? e.message : String(e)}。請再按一次打開帳號設定。` });
+                    });
+                }} />}
         </div>
     );
 }

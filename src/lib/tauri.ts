@@ -42,7 +42,7 @@ import {
 import { FAST_START_SCHEDULE, STOP_SCHEDULE, pollDelay, pollUntil, throttled } from './poll-until';
 import { serverHealthReady } from './server-health';
 import { BINARY_PROBLEM_TEXT, classifyServerStart, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
-import { serverIdentityVerified, setServerIdentityVerified } from './server-identity';
+import { serverIdentityVerified, serverReadsReady, setServerIdentityVerified } from './server-identity';
 import {
     boundPorts,
     freePortAfterStop,
@@ -76,7 +76,7 @@ import {
     subscribeTiming,
 } from './startup-timing';
 import { loadDesktopSettings, saveDesktopSettings, importCredentialEnv, type DesktopSettings, type CredentialEnvironment } from './desktop-credentials';
-export { loadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
+export { loadDesktopSettings, reloadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
 export type { DesktopSettings, CredentialProfile, CredentialDraft } from './desktop-credentials';
 import { isChildWindow } from './window-role';
 import { newPopoutWindowId } from './flash-account';
@@ -295,7 +295,12 @@ export async function nativeOwnsHarnessSidecar(port: number): Promise<boolean> {
 let harnessRecoveryInFlight: Promise<StartResult | null> | null = null;
 let harnessRecoveryReloaded = false;
 let harnessFailureWatch: object | null = null;
-function reloadIfConfiguredServerHealthy(): void {
+/** Keeps watching, without a time limit, until a server matching the saved
+ *  settings is healthy, then reloads so boot verifies it. Use as the
+ *  onTimeout of reloadWhenHealthy: until boot verifies a server this page
+ *  sends no trading reads, so a page kept after the 90 s wait must not stay
+ *  dark once a slow server comes up. */
+export function reloadIfConfiguredServerHealthy(): void {
     if (harnessFailureWatch || isChildWindow()) return;
     const watch = {};
     harnessFailureWatch = watch;
@@ -328,7 +333,10 @@ function reloadIfConfiguredServerHealthy(): void {
                     !!candidate.port && await nativeOwnsHarnessSidecar(candidate.port))) return false;
                 // another program's server: the same environment and account only (#285)
                 if (await foreignServerCheck(candidate, settings)) return false;
-                return !settings.production || !settings.caPath ||
+                // CA only gates ordering: a page that cannot read yet reloads once the
+                // server is healthy even with CA inactive (boot then opens reads only);
+                // a page that already reads waits for CA before reloading again.
+                return !settings.production || !settings.caPath || !serverReadsReady() ||
                     (!!candidate.port && await caActive(candidate.port, scheme));
             });
             if (harnessFailureWatch !== watch || !status?.running) return;
@@ -783,7 +791,7 @@ export async function serverPersonHash(
  * AND the spawned process must still be alive (or the native shell owns it
  * in this App process) — a record left behind by a sidecar that exited
  * proves nothing about whoever listens on that port now (#285). The isolated
- * dev port (VITE_DEV_SERVER_PORT, dev builds only) counts as this App's: the
+ * dev port (VITE_DEV_SERVER_PORT, dev and QA builds only) counts as this App's: the
  * developer chose exactly that server for this dev App.
  */
 export async function ownsServer(status: ServerStatus | null | undefined): Promise<boolean> {
@@ -1478,6 +1486,9 @@ export async function openPopout(
         return;
     }
     const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    // 視窗標題用面板名稱，不用內部代號（例：chips → 信用與交易資格）
+    const { BLOCK_META } = await import('./workspace');
+    const title = (BLOCK_META as Record<string, { label: string } | undefined>)[type]?.label ?? type;
     const label = type === 'flash' && extra.win
         ? `popout-flash-${extra.win}`
         : `popout-${type}-${++popoutCounter}`;
@@ -1493,7 +1504,7 @@ export async function openPopout(
         // Tauri's drag-drop interception eats in-page HTML5 drag on
         // WKWebView (watchlist reorder) — no file-drop feature needs it
         dragDropEnabled: false,
-        title: `Shioaji Pro — ${type}${code ? ` · ${code}` : ''}`,
+        title: `Shioaji Pro — ${title}${code ? ` · ${code}` : ''}`,
         width: 900,
         height: 620,
         minWidth: 420,
@@ -1666,9 +1677,9 @@ function updateDownloadProgress(event: DownloadEvent) {
 
 export async function checkForUpdates(silent: boolean) {
     if (!isTauri || updateInFlight) return;
-    // dev build（vite dev / target/debug）不檢查更新 — 否則 dev 環境會
-    // 下載正式版並在重啟時把 debug app 換掉
-    if (import.meta.env.DEV) {
+    // dev build（vite dev）與 QA bundle（vite build --mode qa）不檢查更新 —
+    // 否則會下載正式版並在重啟時把 dev／QA app 換掉
+    if (import.meta.env.DEV || import.meta.env.MODE === 'qa') {
         if (!silent) {
             notify({
                 kind: 'info',

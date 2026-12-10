@@ -441,6 +441,20 @@ describe('buildWorkspaceFromSpec', () => {
         expect('chartOhlc' in chart).toBe(false);
     });
 
+    it.each(['pre', 'after', 'overnight'] as const)('keeps the US %s session through export, validation and rebuild', (session) => {
+        const ws = base();
+        ws.blocks.push({ id: 'intra', type: 'intraday', pin: null, intradaySession: session });
+        ws.layout.push({ i: 'intra', x: 0, y: 16, w: 120, h: 14 });
+        const chart = ws.blocks.find((b) => b.id === 'chart')!;
+        chart.chartSession = session;
+        const spec = workspaceToSpec(ws);
+        expect(spec.panels.find((p) => p.id === 'chart')!.settings).toMatchObject({ session });
+        expect(spec.panels.find((p) => p.id === 'intra')!.settings).toEqual({ session });
+        const next = buildWorkspaceFromSpec(ws, valid(spec, ws).normalized);
+        expect(next.blocks.find((b) => b.id === 'chart')!.chartSession).toBe(session);
+        expect(next.blocks.find((b) => b.id === 'intra')!.intradaySession).toBe(session);
+    });
+
     it('keeps the US extended-hours session through export, validation and rebuild', () => {
         const ws = base();
         ws.blocks.push({ id: 'intra', type: 'intraday', pin: null, intradaySession: 'ext' });

@@ -7,7 +7,7 @@ vi.mock('./runtime', () => ({ getApiBase: () => m.base }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedStock: m.selected, selectedFutures: m.selected?.account_type === 'F' ? m.selected : undefined }) }));
 vi.mock('./activity', () => ({ trackActivity: vi.fn() }));
 vi.mock('./order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
-vi.mock('./risk', () => ({ checkOrderAllowed: m.risk, getRiskSettings: () => ({ confirmManualOrders: true }) }));
+vi.mock('./risk', () => ({ dailyLossLimitReached: () => false, checkOrderAllowed: m.risk, getRiskSettings: () => ({ confirmManualOrders: true }) }));
 vi.mock('./stream', () => ({ getStreamStatus: () => m.live }));
 vi.mock('./shioaji', () => ({ placeStockOrder: m.stock, placeFuturesOrder: m.future, fetchTrades: m.fetch, cancelOrder: m.cancel, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancel(id))), fetchTradeCacheHealth: m.health }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous }));
@@ -181,7 +181,7 @@ it('odd lots: a market order is refused before confirmation or sending', async (
 });
 it('odd lots: a limit order goes out as IntradayOdd LMT ROD in shares; risk sees the lot', async () => {
     await placeQuickOrder(contract, 'Buy', 100, 300, { orderLot: 'IntradayOdd' });
-    expect(m.risk).toHaveBeenCalledWith(300, 'IntradayOdd');
+    expect(m.risk).toHaveBeenCalledWith(300, 'IntradayOdd', undefined);
     expect(m.confirm.mock.calls[0]![0]).toMatchObject({ unit: '股', quantity: 300, note: expect.stringContaining('盤中零股') });
     expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 300, price: 100, price_type: 'LMT', order_type: 'ROD', order_lot: 'IntradayOdd' });
 });

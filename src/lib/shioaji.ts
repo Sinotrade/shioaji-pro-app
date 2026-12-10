@@ -13,12 +13,13 @@ import { markConfirmedCancellation, observeTradeMutation } from './trade-mutatio
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
-import { noteStockOrderConditions } from './stock-order-conditions';
+import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
+// 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
 import { accountFor, getAccountState } from './account-store';
-import { apiDelete, apiGet, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
+import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
 import {
     registerCapabilitySubscription,
     registerSubscription,
@@ -129,9 +130,16 @@ function streamContractKey(c: ContractBase) {
 
 // ---- health / info / auth ----
 
-// signal: lets a poller abort a hung probe so attempts never overlap
+const isHealthReport = (body: unknown): body is Health =>
+    typeof body === 'object' && body !== null && typeof (body as { status?: unknown }).status === 'string';
+
+// signal: lets a poller abort a hung probe so attempts never overlap.
+// /health answers 503 with the same report while the broker session is
+// recovering, and (SDK 1.8.1+) after it disconnected on a 401 (token revoked
+// or banned): read that report instead of treating the server as unreachable,
+// so the panel can say why. serverHealthReady still rejects it.
 export function fetchHealth(opts?: { signal?: AbortSignal }) {
-    return apiGet<Health>('/api/v1/health', opts);
+    return apiGetWithStatus<Health>('/api/v1/health', [503], isHealthReport, opts).then(r => r.body);
 }
 
 export function fetchInfo() {
@@ -1027,6 +1035,8 @@ export function placeStockOrder(
         ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade });
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('S');
+    // 回應前先到的現股賣出成交可能是當沖先賣：送單期間持倉等這個回應補旗標
+    const requestDone = beginStockOrderRequest(selected);
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
         stock_order: { ...order, account: selected },
@@ -1034,7 +1044,7 @@ export function placeStockOrder(
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
         noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, selected);
-    });
+    }).finally(requestDone);
 }
 
 export function placeFuturesOrder(
@@ -1866,11 +1876,22 @@ export function deleteWatchlist(id: string) {
 // the server has no rename endpoint (PUT ignores `name`) — recreate the
 // list under the new name with the same contracts, then drop the old id.
 // Contracts are already in wire format so they round-trip untouched.
-export async function renameWatchlist(list: ServerWatchlist, name: string) {
+// Once the new list exists, a failed delete of the old id is reported as
+// `oldDeleted: false` rather than thrown: throwing would leave a duplicate
+// whose name blocks the retry. Never roll back by deleting the new list.
+export async function renameWatchlist(
+    list: ServerWatchlist,
+    name: string,
+): Promise<ServerWatchlist & { oldDeleted: boolean }> {
     const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', {
         name,
         contracts: list.contracts,
     });
-    await apiDelete<unknown>(`/api/v1/watchlist/${list.id}`);
-    return created;
+    const drop = () => apiDelete<unknown>(`/api/v1/watchlist/${list.id}`);
+    // 404 on the retry means the first delete did go through.
+    const oldDeleted = await drop().catch(drop).then(
+        () => true,
+        (error: unknown) => (error as { status?: unknown } | null)?.status === 404,
+    );
+    return { ...created, oldDeleted };
 }

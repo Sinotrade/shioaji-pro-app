@@ -10,23 +10,6 @@ export const header = style({
     flexWrap: 'wrap',
 });
 
-/** 「美股」市場徽章：所有美股畫面都標，避免和台股混淆 */
-export const marketBadge = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 3,
-    fontFamily: vars.font.display,
-    fontSize: '0.62rem',
-    fontWeight: 700,
-    letterSpacing: '0.04em',
-    padding: '1px 6px',
-    borderRadius: vars.radius.sm,
-    color: vars.color.accent,
-    background: vars.color.accentDim,
-    border: `1px solid ${vars.color.accent}`,
-    whiteSpace: 'nowrap',
-});
-
 export const accountSelect = style({
     flex: 1,
     minWidth: 0,
@@ -73,7 +56,7 @@ export const suggestions = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
+    boxShadow: vars.shadow.popover,
     maxHeight: 260,
     overflowY: 'auto',
 });
@@ -182,7 +165,7 @@ export const notice = style({
 });
 
 export const warn = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const unit = style({
@@ -231,7 +214,7 @@ export const hint = style({
     gap: 6,
     padding: '3px 10px',
     fontSize: '0.68rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const table = style({
@@ -298,7 +281,7 @@ export const backdrop = style({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    background: 'rgba(0,0,0,0.45)',
+    background: vars.color.overlay,
 });
 
 export const dialog = style({
@@ -310,7 +293,7 @@ export const dialog = style({
     background: vars.color.panel,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 12px 36px rgba(0,0,0,0.45)',
+    boxShadow: vars.shadow.dialog,
     color: vars.color.foreground,
 });
 
@@ -325,7 +308,7 @@ export const dialogTitle = style({
 export const step = styleVariants({
     pending: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.mutedForeground },
     running: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.foreground },
-    ok: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.success },
+    ok: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.foreground },
     err: { display: 'flex', gap: 8, fontSize: '0.74rem', color: vars.color.danger },
 });
 

@@ -3,15 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     accounts: vi.fn(), health: vi.fn(), subscribe: vi.fn(), notify: vi.fn(), snapshots: vi.fn(),
     simulation: undefined as boolean | undefined,
+    instance: undefined as string | undefined,
     version: 0,
     currentAccounts: [] as import('./types/portfolio').Account[],
     modeChanged: undefined as (() => void) | undefined,
+    verified: true,
 }));
 vi.mock('./server-info-store', () => ({
     getServerModeVersion: () => mocks.version,
-    knownServerInfo: () => mocks.simulation === undefined ? undefined : { simulation: mocks.simulation },
+    knownServerInfo: () => mocks.simulation === undefined ? undefined : { simulation: mocks.simulation, instance_id: mocks.instance },
     subscribeServerInfo: (listener: () => void) => { mocks.modeChanged = listener; return () => { mocks.modeChanged = undefined; }; },
 }));
+vi.mock('./server-identity', () => ({ serverReadsReady: () => mocks.verified, setServerIdentityVerified: vi.fn(), setServerReadsReady: vi.fn() }));
 vi.mock('./features', () => ({ agentModule: null }));
 vi.mock('./runtime', () => ({ EXPECTED_SERVER_VERSION: '', isTauri: false }));
 vi.mock('./shioaji', () => ({
@@ -46,9 +49,11 @@ beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     mocks.simulation = undefined;
+    mocks.instance = undefined;
     mocks.version = 0;
     mocks.currentAccounts = [];
     mocks.modeChanged = undefined;
+    mocks.verified = true;
     ({ subscribeTradeReports } = await import('./boot'));
     mocks.accounts.mockResolvedValue([stock, futures]);
     mocks.health.mockResolvedValue(health());
@@ -217,5 +222,103 @@ describe('subscribeTradeReports', () => {
         await Promise.all([a, b]);
         expect(mocks.accounts).toHaveBeenCalledTimes(1);
         expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+    });
+
+    // sw 對「token 有效但沒有交易權限」回 403；重試不會好，不能叫使用者重試
+    const forbidden = () => Object.assign(new Error("403 Token doesn't have permission"), { status: 403 });
+
+    it('says the key has no trade permission when subscribe answers 403, without asking to retry', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(forbidden());
+        await expect(subscribeTradeReports()).rejects.toMatchObject({ status: 403 });
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        const notice = mocks.notify.mock.calls[0]![0] as { kind: string; title: string; body: string };
+        expect(notice.kind).toBe('err');
+        expect(notice.title).toBe('此金鑰沒有交易權限');
+        expect(notice.body).toContain('「交易」權限');
+        expect(notice.body).not.toContain('重試');
+    });
+
+    it('notifies the missing permission once per sidecar instance, even across reconnects', async () => {
+        mocks.simulation = false;
+        mocks.instance = 'instance-A';
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        // 一般重連：模式版本遞增、/info 暫時未知，但還是同一個 sidecar → 不再通知
+        mocks.simulation = undefined;
+        mocks.version += 1;
+        mocks.modeChanged!();
+        mocks.simulation = false;
+        mocks.version += 1;
+        mocks.modeChanged!();
+        await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalledTimes(3));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        // 重啟伺服器（重新登入）：新的 instance 再失敗才會再通知
+        mocks.instance = 'instance-B';
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('ties a denial seen before /info to the first known instance, so a later restart still notifies', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow(); // /info 未知
+        mocks.simulation = false;
+        mocks.instance = 'instance-A';
+        await expect(subscribeTradeReports()).rejects.toThrow(); // 同一個 sidecar
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        mocks.instance = 'instance-B';
+        await expect(subscribeTradeReports()).rejects.toThrow(); // 重啟
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('notifies again after a successful subscribe', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        await subscribeTradeReports();
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the retry hint for other subscribe failures', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(Object.assign(new Error('500 Internal Server Error'), { status: 500 }));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
+
+    // App opened with its server not started / stopped / still warming up:
+    // boot has not confirmed a server, so a subscription could only fail on
+    // the connection — nothing is sent and nothing is reported.
+    it('sends nothing and notifies nothing while no server is confirmed', async () => {
+        mocks.verified = false;
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.accounts).not.toHaveBeenCalled();
+        expect(mocks.health).not.toHaveBeenCalled();
+        expect(mocks.subscribe).not.toHaveBeenCalled();
+        expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it('does not report a connection failure once the server went away mid-subscription', async () => {
+        mocks.accounts.mockImplementation(async () => {
+            mocks.verified = false; // stopped / restarting meanwhile
+            throw new TypeError('error sending request for url (http://127.0.0.1:1/api/v1/auth/accounts)');
+        });
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it('still notifies a subscribe failure on a confirmed healthy server', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(new TypeError('error sending request'));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
     });
 });

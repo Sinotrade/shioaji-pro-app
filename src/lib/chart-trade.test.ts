@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barTimeOfLabel, candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, usTradeMinuteLabel } from './chart-trade';
+import { barTimeOfLabel, candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, usKindMinuteLabel } from './chart-trade';
 import { aggregate } from './utils/kbars';
 
 const D = Date.UTC(2026, 10, 18) / 1000; // 牆鐘編碼的當天 00:00
@@ -8,15 +8,15 @@ const hm = (h: number, m: number, s = 0) => D + h * 3600 + m * 60 + s;
 describe('US minute labels', () => {
     it('puts the closing cross (16:00:00–16:00:15) in the 16:00 bar for every timeframe', () => {
         const t = hm(16, 0, 1.445);
-        expect(usTradeMinuteLabel(t)).toBe(hm(16, 0));
+        expect(usKindMinuteLabel('US', t)).toBe(hm(16, 0));
         for (const m of [1, 5, 60]) expect(candleBarTime('US', t, m)).toBe(hm(16, 0));
         expect(candleBarTime('US', hm(16, 0, 14.9), 1)).toBe(hm(16, 0));
     });
     it('uses close-label-right with precise seconds and puts the 09:30 open in 09:31', () => {
-        expect(usTradeMinuteLabel(hm(10, 18, 30))).toBe(hm(10, 19));
-        expect(usTradeMinuteLabel(hm(10, 19, 0))).toBe(hm(10, 19));
-        expect(usTradeMinuteLabel(hm(10, 19, 0.2))).toBe(hm(10, 20));
-        expect(usTradeMinuteLabel(hm(9, 30))).toBe(hm(9, 31));
+        expect(usKindMinuteLabel('US', hm(10, 18, 30))).toBe(hm(10, 19));
+        expect(usKindMinuteLabel('US', hm(10, 19, 0))).toBe(hm(10, 19));
+        expect(usKindMinuteLabel('US', hm(10, 19, 0.2))).toBe(hm(10, 20));
+        expect(usKindMinuteLabel('US', hm(9, 30))).toBe(hm(9, 31));
     });
     it('matches aggregate() for the labels history uses', () => {
         const labels = [hm(9, 31), hm(9, 35), hm(9, 36), hm(10, 0), hm(10, 1), hm(16, 0)];
@@ -65,8 +65,8 @@ describe('trade adapters', () => {
         expect(usChartTrade({ ts: ms(10, 0, 0), session: 'Regular', price: '351.9', volume: 3, updatesLast: false, oddLot: true })).toMatchObject({ volume: 3, volumeOnly: true });
         expect(usChartTrade({ ts: ms(10, 0, 0), session: 'Regular', price: '349', volume: 9000, updatesLast: false, oddLot: false })?.volumeOnly).toBe(true);
         // 延長時段：整股算價格（updates_last 一律 false），零股只加量
-        expect(usChartTrade({ ts: ms(4, 10, 0), session: 'PreMarket', price: '350', volume: 100, updatesLast: false, oddLot: false }, true)?.volumeOnly).toBeUndefined();
-        expect(usChartTrade({ ts: ms(4, 10, 0), session: 'PreMarket', price: '350.1', volume: 5, updatesLast: false, oddLot: true }, true)?.volumeOnly).toBe(true);
+        expect(usChartTrade({ ts: ms(4, 10, 0), session: 'PreMarket', price: '350', volume: 100, updatesLast: false, oddLot: false }, 'all')?.volumeOnly).toBeUndefined();
+        expect(usChartTrade({ ts: ms(4, 10, 0), session: 'PreMarket', price: '350.1', volume: 5, updatesLast: false, oddLot: true }, 'all')?.volumeOnly).toBe(true);
         // 收盤競價（AfterHours 16:00:01，updates_last=false 的整股）照算價格
         expect(usChartTrade({ ts: ms(16, 0, 1), session: 'AfterHours', price: '354.07', volume: 5600, updatesLast: false, oddLot: false })?.volumeOnly).toBeUndefined();
         // 舊 sidecar 沒有這兩個欄位：全部算

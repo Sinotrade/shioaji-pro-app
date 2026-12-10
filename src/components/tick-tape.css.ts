@@ -2,6 +2,7 @@
 
 import { style } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const tape = style({
     fontFamily: vars.font.mono,
@@ -16,14 +17,14 @@ export const tapeRow = style({
     gridTemplateColumns: '7.6rem 1fr 3.4rem',
     columnGap: vars.space.sm,
     padding: `2px ${vars.space.sm}`,
-    borderBottom: `1px solid rgba(34, 43, 55, 0.45)`,
+    borderBottom: `1px solid ${vars.color.border}`,
 });
 
 // big-lot rows pop with a subtle amber wash + bold volume
 export const tapeRowBig = style([
     tapeRow,
     {
-        background: 'rgba(224, 164, 60, 0.07)',
+        background: tint('warning', 0.07),
     },
 ]);
 
@@ -39,7 +40,7 @@ export const vol = style({
 export const volBig = style([
     vol,
     {
-        color: vars.color.amber,
+        color: vars.color.warning,
         fontWeight: 700,
     },
 ]);

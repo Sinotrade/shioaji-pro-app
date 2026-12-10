@@ -1,0 +1,13 @@
+[
+{"aliases":[],"code":"AAAU","exchange":"BATS","name_zh":"Goldman Sachs實體黃金ETF"},
+{"aliases":[],"code":"ACSI","exchange":"BATS","name_zh":"美國客戶滿意度ETF"},
+{"aliases":["白銀正2ETF"],"code":"AGQ","exchange":"NYSE","name_zh":"ProShares二倍做多白銀ETF"},
+{"aliases":["貝萊德比特幣ETF","iShares比特幣ETF"],"code":"IBIT","exchange":"NASDAQ","name_zh":"iShares比特幣信託ETF"},
+{"aliases":[],"code":"QQQ","exchange":"NASDAQ","name_zh":"Invesco那斯達克100指數ETF"},
+{"aliases":[],"code":"SMH","exchange":"NASDAQ","name_zh":"VanEck半導體ETF"},
+{"aliases":["每日三倍做多半導體指數型基金"],"code":"SOXL","exchange":"NYSE","name_zh":"Direxion每日三倍做多半導體ETF"},
+{"aliases":[],"code":"SOXX","exchange":"NASDAQ","name_zh":"iShares半導體ETF"},
+{"aliases":[],"code":"SPY","exchange":"NYSE","name_zh":"SPDR標普500指數ETF"},
+{"aliases":["3倍做多QQQ"],"code":"TQQQ","exchange":"NASDAQ","name_zh":"ProShares三倍做多那斯達克指數ETF"},
+{"aliases":[],"code":"VOO","exchange":"NYSE","name_zh":"Vanguard標普500指數ETF"}
+]

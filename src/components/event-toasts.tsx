@@ -3,10 +3,11 @@
 // content instead of raw event dumps; size follows the 通知大小 setting.
 
 import {
-    BadgeCheck,
     CircleAlert,
+    CircleCheck,
     Info,
     Receipt,
+    TriangleAlert,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { describeOrderReport } from '../lib/order-report';
@@ -16,8 +17,9 @@ import { useRevealText } from '../lib/privacy-text';
 import { useToastScale } from '../lib/toast-prefs';
 import { onNotice } from '../lib/trade';
 import * as styles from './event-toasts.css';
+import { icon } from './controls.css';
 
-type ToastKind = 'deal' | 'ok' | 'err' | 'info';
+type ToastKind = 'deal' | 'ok' | 'err' | 'warn' | 'info';
 
 interface ToastItem {
     id: number;
@@ -28,8 +30,9 @@ interface ToastItem {
 
 const KIND_ICON: Record<ToastKind, React.ReactNode> = {
     deal: <Receipt size={15} />,
-    ok: <BadgeCheck size={15} />,
+    ok: <CircleCheck size={16} />,
     err: <CircleAlert size={15} />,
+    warn: <TriangleAlert className={icon.md} />,
     info: <Info size={15} />,
 };
 
@@ -52,7 +55,7 @@ export function EventToasts({ onEvent }: { onEvent?: () => void }) {
             setToasts((prev) => [...prev.slice(-4), { id, kind, title, lines }]);
             setTimeout(
                 () => setToasts((prev) => prev.filter((t) => t.id !== id)),
-                kind === 'err' ? 9000 : 6000,
+                kind === 'err' || kind === 'warn' ? 9000 : 6000,
             );
         };
         const offOrder = onOrderEvent((ev) => {
@@ -65,10 +68,10 @@ export function EventToasts({ onEvent }: { onEvent?: () => void }) {
         });
         const offNotice = onNotice((n) => {
             const kind: ToastKind =
-                n.kind === 'err' ? 'err' : n.kind === 'ok' ? 'ok' : 'info';
+                n.kind === 'err' ? 'err' : n.kind === 'warn' ? 'warn' : n.kind === 'ok' ? 'ok' : 'info';
             push(kind, n.title, n.body ? [{ text: n.body }] : []);
             if (n.kind === 'err') playError();
-            else if (n.title.includes('警示')) playAlert();
+            else if (n.kind === 'warn' || n.title.includes('警示')) playAlert();
             else if (n.kind === 'ok') playOrder();
             if (n.kind === 'ok') onEventRef.current?.();
         });

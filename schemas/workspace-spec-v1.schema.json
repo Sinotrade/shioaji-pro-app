@@ -253,7 +253,10 @@
           "enum": [
             "all",
             "day",
-            "ext"
+            "ext",
+            "pre",
+            "after",
+            "overnight"
           ],
           "default": "all"
         },
@@ -276,7 +279,10 @@
             "auto",
             "day",
             "night",
-            "ext"
+            "ext",
+            "pre",
+            "after",
+            "overnight"
           ],
           "default": "auto"
         }

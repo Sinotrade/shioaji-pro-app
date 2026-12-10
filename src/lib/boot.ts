@@ -14,6 +14,7 @@ import {
     sameServerVersion,
     foreignServerPortBlocked,
     getApiPort,
+    getApiScheme,
     isTauri,
     setApiPort,
     setApiScheme,
@@ -38,6 +39,7 @@ import {
     localTlsCertExists,
     markTrayReadyOnReload,
     nativeOwnsHarnessSidecar,
+    reloadIfConfiguredServerHealthy,
     reloadWhenHealthy,
     serverStart,
     serverStatus,
@@ -56,12 +58,13 @@ import {
 } from './startup-timing';
 import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend-ready';
 import { ensureAccounts, loadAccountsShared } from './account-store';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import { timedAutostart } from './server-actions';
 import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
-import { serverHealthReady } from './server-health';
+import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
-import { setServerIdentityVerified } from './server-identity';
+import { serverReadsReady, setServerIdentityVerified, setServerReadsReady } from './server-identity';
 import { logNotice, notify } from './trade';
 import { isChildWindow } from './window-role';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
@@ -95,6 +98,17 @@ async function matchesServerIdentity(status: ServerStatus | null, settings: Desk
         return false;
     }
     return true;
+}
+
+// A healthy server of the configured mode, version and scheme whose CA is
+// not active: let the trading stores read it, as they did before reads were
+// gated on boot (ordering stays blocked until the CA is ready). Only when it
+// answers where this page already points; otherwise the watchdog reloads.
+function markReadsReady(status: ServerStatus) {
+    if (status.port && status.port !== getApiPort()) return;
+    if (status.scheme && status.scheme !== getApiScheme()) return;
+    if (status.port && foreignServerPortBlocked() === status.port) return;
+    setServerReadsReady();
 }
 
 async function serverCaReady(status: ServerStatus, settings: DesktopSettings): Promise<boolean> {
@@ -292,6 +306,8 @@ async function run() {
                     if (!(await serverCaReady(status, settings))) {
                         notify({ kind: 'err', title: 'CA 尚未啟用',
                             body: '正式環境 CA 未通過，交易已暫停。請檢查憑證並在伺服器面板手動重啟以套用設定。' });
+                        // only ordering waits for the CA: reads load as before
+                        markReadsReady(status);
                     } else {
                         // daemon survived from a previous run (possibly on a
                         // non-default port) — make sure the API base follows it
@@ -380,8 +396,8 @@ async function run() {
                         });
                         // sequential, immediate-first health poll (was a
                         // 2 s interval whose first check waited 2 s)
-                        void reloadWhenHealthy().then((reloading) => {
-                            // health wait gave up: this page stays
+                        void reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy).then((reloading) => {
+                            // health wait gave up: this page stays (and keeps watching)
                             if (!reloading) releaseStream('health wait ended');
                         });
                         return;
@@ -402,9 +418,11 @@ async function run() {
                 const status = await serverStatus();
                 const foreign = status?.running ? await foreignServerCheck(status, settings) : null;
                 const own = await ownsServer(status);
-                const adopt = !!status?.healthy && !foreign && await matchesServerIdentity(status, settings, own) &&
-                    await serverCaReady(status, settings);
+                const readable = !!status?.healthy && !foreign && await matchesServerIdentity(status, settings, own);
+                const adopt = readable && !!status && await serverCaReady(status, settings);
                 decideForeignBlock(status, own, adopt);
+                // production CA not active: ordering stays blocked, reads load as before
+                if (readable && !adopt && status) markReadsReady(status);
                 if (adopt && status) {
                     noteAdopted(status, own);
                     releaseServerReads();
@@ -454,7 +472,17 @@ async function run() {
                 return; // server was up at boot — components loaded normally
             }
             // wrong-version server answering on the persisted port — fall
-            // through to the watchdog: adopt it only after it's replaced
+            // through to the watchdog: adopt it only after it's replaced.
+            // A session that is down (503 report) is waited for too, but
+            // say why: a disconnected one does not come back by itself.
+            const issue = serverHealthIssue(health);
+            if (issue) {
+                notify({
+                    kind: 'info',
+                    title: issue === 'recovering' ? '伺服器行情連線恢復中…' : '伺服器與券商連線中斷',
+                    body: issue === 'recovering' ? '恢復後將自動載入畫面' : `${SERVER_DISCONNECTED_TEXT}；恢復後將自動載入畫面`,
+                });
+            }
         } catch {
             notify({
                 kind: 'info',
@@ -575,6 +603,23 @@ async function serverVersionOk(): Promise<boolean> {
 let tradeSubscriptionInFlight: Promise<void> | null = null;
 let stopTradeSubscriptionMode: (() => void) | undefined;
 let tradeSubscriptionModeQueued = false;
+// 金鑰沒有交易權限（403）時只通知一次：之後的斷線重連、健康檢查還會再呼叫訂閱，
+// 不能每次都跳通知。一般重連也會讓 getServerModeVersion 遞增，不能拿它判斷；
+// 改看 sidecar 的 instance_id（每次啟動不同）：重啟伺服器（重新登入）或訂閱成功後才會再通知。
+// 舊 sidecar 沒有 instance_id、或重連中 /info 尚未取得時，都視為同一個伺服器；
+// 通知時還不知道 instance 的，之後第一次看到的 instance 就當成它（不再通知），
+// 這樣之後重啟換了 instance 仍認得出來。
+let noTradePermissionNotice: { instance?: string } | null = null;
+function shouldNotifyNoTradePermission(): boolean {
+    const instance = knownServerInfo()?.instance_id;
+    const last = noTradePermissionNotice;
+    if (last) {
+        if (!instance || instance === last.instance) return false;
+        if (!last.instance) { last.instance = instance; return false; }
+    }
+    noTradePermissionNotice = { instance };
+    return true;
+}
 export function subscribeTradeReports(): Promise<void> {
     // Install only once subscriptions are actually used (main window).
     // A new known version must recover even after same-mode reconnects;
@@ -592,6 +637,11 @@ export function subscribeTradeReports(): Promise<void> {
         });
     }
     if (tradeSubscriptionInFlight) return tradeSubscriptionInFlight;
+    // No healthy server confirmed by boot (not started, stopped, still
+    // warming up): a subscription can only fail on the connection, which is
+    // not a report problem. Send nothing and say nothing; the trading store
+    // subscribes once boot confirms the server.
+    if (!serverReadsReady()) return Promise.reject(new Error('伺服器尚未就緒'));
     const run = (async () => {
         try {
             const accounts = await loadAccountsShared();
@@ -610,8 +660,18 @@ export function subscribeTradeReports(): Promise<void> {
                 const current = query.account(account.account_type as 'S' | 'F', account);
                 if (!subscribed) await subscribeTradeEvents(current);
             }
+            noTradePermissionNotice = null;
         } catch (error) {
-            notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+            // the server went away meanwhile (stopped or restarting)
+            if (!serverReadsReady()) throw error;
+            // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
+            if (isNoTradePermissionError(error)) {
+                if (shouldNotifyNoTradePermission()) {
+                    notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
+                }
+            } else {
+                notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+            }
             throw error;
         }
     })();

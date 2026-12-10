@@ -3,12 +3,13 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const overlay = style({
     position: 'fixed',
     inset: 0,
     zIndex: 2100, // 蓋在指標選擇器之上
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
     display: 'flex',
     alignItems: 'flex-start',
     justifyContent: 'center',
@@ -23,7 +24,7 @@ export const dialog = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.5)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
 });
 
@@ -203,8 +204,8 @@ export const errorBox = style({
     fontFamily: vars.font.mono,
     fontSize: '0.74rem',
     color: vars.color.danger,
-    background: 'rgba(255, 77, 106, 0.08)',
-    border: '1px solid rgba(255, 77, 106, 0.35)',
+    background: tint('danger', 0.08),
+    border: `1px solid ${tint('danger', 0.35)}`,
     borderRadius: vars.radius.md,
     padding: '8px 12px',
     whiteSpace: 'pre-wrap',
@@ -213,7 +214,7 @@ export const errorBox = style({
 export const okNote = style({
     fontFamily: vars.font.body,
     fontSize: '0.74rem',
-    color: vars.color.success,
+    color: vars.color.foreground,
 });
 
 export const outputRow = style({
@@ -247,7 +248,7 @@ export const swatch = style({
     width: '16px',
     height: '16px',
     borderRadius: '3px',
-    border: '1px solid rgba(255,255,255,0.12)',
+    border: `1px solid ${vars.color.borderBright}`,
     cursor: 'pointer',
     padding: 0,
     ':hover': { outline: `2px solid ${vars.color.accent}` },
