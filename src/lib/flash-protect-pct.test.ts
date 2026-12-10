@@ -437,6 +437,17 @@ describe('存檔相容、背景執行的文字、改價鎖', () => {
             vi.unstubAllGlobals();
         }
     });
+    it('存不進 storage（空間滿）：剛記的這個視窗仍讀得到，存著的舊清單也還在', () => {
+        const store = new Map<string, string>([['shioaji.flash.pctPrograms', JSON.stringify([['old-1', 1]])]]);
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: () => { throw new Error('QuotaExceededError'); } });
+        try {
+            rememberPctProgram('new-1', 2);
+            expect(isPctProgram('new-1')).toBe(true);
+            expect(isPctProgram('old-1')).toBe(true);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
     it('不設筆數上限：還在跑的單一直記著；只清已結束的，和清單裡已經沒有、記下超過一小時的', () => {
         const store = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });

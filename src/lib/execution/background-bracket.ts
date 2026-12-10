@@ -103,24 +103,27 @@ const PCT_PROGRAMS_KEY = 'shioaji.flash.pctPrograms';
 export const PCT_PROGRAM_ABSENT_MS = 60 * 60_000;
 /** [program id, 記下的時間] */
 type PctEntry = [string, number];
-// 存不了（無痕模式）時只留在這個視窗
-let fallback: PctEntry[] = [];
+// 存不了（無痕模式、空間滿）時只留在這個視窗：讀的時候和存著的合在一起，剛記的不會讀不到
+let unsaved: PctEntry[] = [];
 // 每次都重讀：彈出的閃電面板（另一個視窗）也會寫，不能用讀過一次的舊資料
 function pctEntries(): PctEntry[] {
+    let stored: PctEntry[] = [];
     try {
         const raw = globalThis.localStorage?.getItem(PCT_PROGRAMS_KEY);
-        if (raw == null) return fallback;
-        const v: unknown = JSON.parse(raw);
-        return Array.isArray(v)
-            ? v.filter((x): x is PctEntry => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'number')
-            : fallback;
-    } catch {
-        return fallback;
-    }
+        const v: unknown = raw == null ? [] : JSON.parse(raw);
+        if (Array.isArray(v)) stored = v.filter((x): x is PctEntry => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'number');
+    } catch { /* unreadable: this window's own only */ }
+    const ids = new Set(stored.map(([id]) => id));
+    return [...stored, ...unsaved.filter(([id]) => !ids.has(id))];
 }
 function savePctEntries(next: PctEntry[]): void {
-    fallback = next;
-    try { globalThis.localStorage?.setItem(PCT_PROGRAMS_KEY, JSON.stringify(next)); } catch { /* private mode: this window only */ }
+    try {
+        if (!globalThis.localStorage) throw new Error('no storage');
+        globalThis.localStorage.setItem(PCT_PROGRAMS_KEY, JSON.stringify(next));
+        unsaved = [];
+    } catch {
+        unsaved = next;
+    }
 }
 export function rememberPctProgram(id: string, now = Date.now()): void {
     // 先重讀再加：別的視窗剛記的不會被蓋掉
