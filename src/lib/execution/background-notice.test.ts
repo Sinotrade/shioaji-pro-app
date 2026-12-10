@@ -61,14 +61,15 @@ it('平倉 ends a protection: the notice says why, never 「handledByUser」', a
 it('#479 a reduced send (sentLess) tells the user what went out, quantities masked like the main window', async () => {
     const { plainText } = await import('../privacy');
     await started();
-    const detail = '背景執行：可賣出現股僅 2 張（含其他未成交的同向平倉單後），以 2 張送出，其餘 1 張未保護';
-    m.handlers['execution://notice']!({ payload: [{ code: 'sentLess', programId: 'chart:g1', levelId: 'S', detail }] });
+    const shown = '可賣出現股僅 2 張（含其他未成交的同向平倉單後），以 2 張送出，其餘 1 張未保護；另有 500 股零股未賣出，請自行處理';
+    m.handlers['execution://notice']!({ payload: [{ code: 'sentLess', programId: 'chart:g1', levelId: 'S', detail: `背景執行：${shown}` }] });
     const n = m.notify.mock.calls.map(c => c[0]).find(x => x.title === '背景觸價單已減量送出：可賣出現股不足');
     expect(n).toBeTruthy();
-    expect(n.kind).toBe('err');
-    expect(plainText(n.body)).toBe(detail);
-    expect(n.body).not.toBe(detail); // the quantities are privacy-marked
+    expect(n.kind).toBe('warn'); // a partial protection, not a failure
+    expect(plainText(n.body)).toBe(shown); // 「背景執行：」 dropped: the title says it
+    // every quantity (lots and the odd shares) is privacy-marked
+    expect(n.body.match(/\u2061/g)).toHaveLength(4);
     // no detail (never expected from the engine): the title alone
     m.handlers['execution://notice']!({ payload: [{ code: 'sentLess', programId: 'chart:g1', levelId: 'S', detail: '' }] });
-    expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'err', title: '背景觸價單已減量送出：可賣出現股不足', body: '' });
+    expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'warn', title: '背景觸價單已減量送出：可賣出現股不足', body: '' });
 });

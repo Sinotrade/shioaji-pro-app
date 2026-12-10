@@ -87,6 +87,7 @@ const iconBase = style({
 export const icon = styleVariants({
     ok: [iconBase, { color: vars.color.foreground }],
     err: [iconBase, { color: vars.color.danger }],
+    warn: [iconBase, { color: vars.color.warning }],
     info: [iconBase, { color: vars.color.mutedForeground }],
 });
 

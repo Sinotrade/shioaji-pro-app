@@ -722,8 +722,11 @@ export function startBackgroundExecution(): void {
                     const title = bracket ? (BRACKET_NOTICE_TEXT[n.code] ?? BRACKET_FIRED_TEXT[n.code]) : NOTICE_TEXT[n.code];
                     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
                     const body = noticeBody(n.code, n.detail, byFlatten) ?? '';
-                    if (title) notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title,
-                        body: n.code === 'sentLess' ? secretQuantities(body) : body });
+                    if (!title) continue;
+                    // #479 a reduced send is a partial protection: a warning; the
+                    // title already says 背景, the engine's 「背景執行：」 is dropped
+                    if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
+                    else notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body });
                 }
             });
         }

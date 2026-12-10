@@ -36,7 +36,8 @@ import {
 } from './types/order';
 
 export interface AppNotice {
-    kind: 'ok' | 'err' | 'info';
+    /** warn: a partial outcome the user should look at (not a failure). */
+    kind: 'ok' | 'err' | 'warn' | 'info';
     title: string;
     body: string;
 }
