@@ -149,7 +149,7 @@ export function UsTicketBody({
                 if (!approved) throw new Error('已取消下單');
             }
             if (!sameServerMode()) throw new Error(SERVER_MODE_CHANGED_MESSAGE);
-            const trade = await placeUsOrder({ code, exchange }, order, orderAccount, {
+            const trade = await placeUsOrder({ code, exchange, security_type: contract.security_type }, order, orderAccount, {
                 beforeDispatch: () => {
                     if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
                     // 確認視窗期間可能啟動了 Kill Switch：送出前一刻再查一次

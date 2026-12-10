@@ -147,7 +147,7 @@ it('clicking a buy cell sends an H-account LMT DAY order at the row price, witho
     await act(async () => { cell('187.52', 'buy').props.onClick(); });
     expect(mocks.place).toHaveBeenCalledTimes(1);
     const [contract, order, account, opts] = mocks.place.mock.calls[0]!;
-    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ' });
+    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ', security_type: 'STK' });
     expect(order).toEqual({ action: 'Buy', price: '187.52', quantity: 1, price_type: 'LMT', time_in_force: 'DAY' });
     for (const k of ['order_lot', 'order_cond', 'daytrade_short', 'custom_field']) expect(order).not.toHaveProperty(k);
     expect(account).toBe(H);

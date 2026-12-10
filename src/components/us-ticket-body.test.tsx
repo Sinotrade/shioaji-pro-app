@@ -176,7 +176,7 @@ it('arms then places a US-only order with {code, exchange}', async () => {
     await act(async () => { await btn(/確認買進/)!.props.onClick(); });
     expect(m.place).toHaveBeenCalledTimes(1);
     const [contract, order, account] = m.place.mock.calls[0]!;
-    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ' });
+    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ', security_type: 'STK' });
     expect(order).toEqual({ action: 'Buy', price: '229.5', quantity: 3, price_type: 'LMT', time_in_force: 'DAY' });
     for (const k of ['order_lot', 'order_cond', 'daytrade_short', 'custom_field']) expect(order).not.toHaveProperty(k);
     expect(account.account_type).toBe('H');

@@ -22,7 +22,7 @@ import { getApiBase } from '../runtime';
 import { getServerModeVersion, subscribeServerInfo } from '../server-info-store';
 import { ensureStream, getStreamStatus, onAnyTick, onOrderEvent, onUsTickStreamReset, subscribeStatusStore } from '../stream';
 import { retainQuote } from '../quote-ownership';
-import { usLinkKey } from '../contract-key';
+import { isUsIndexKey, usLinkKey } from '../contract-key';
 import type { Account } from '../types/portfolio';
 import type { OrderStatusName } from '../types/order';
 import type { AccountedUsTrade, IntlPosition, UsAmount, UsDeal, UsTrade } from '../types/us';
@@ -798,7 +798,8 @@ function clearUsTickMarks() {
  * tsMs 是成交本身的時間（決定美東日期），缺值才用收到時間。
  */
 export function onUsPositionTick(tick: { code: string; close: string; simtrade?: boolean }, session?: string, tsMs?: number) {
-    if (tick.simtrade || !tick.code.startsWith('US:')) return;
+    // 美股指數（US:IND:CODE）不會有持倉
+    if (tick.simtrade || !tick.code.startsWith('US:') || isUsIndexKey(tick.code)) return;
     const code = tick.code.slice(3).toUpperCase();
     const price = decNormalize(tick.close);
     if (!price || !decIsPositive(price)) return;

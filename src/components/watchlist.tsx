@@ -38,12 +38,13 @@ import { getQuote } from '../lib/stream';
 import { isTauri } from '../lib/runtime';
 import type { ContractInfo } from '../lib/types/contract';
 import type { SecurityType } from '../lib/types/contract';
-import type { ProductSuggestion } from '../lib/product-search';
+import { suggestionLinkKey, type ProductSuggestion } from '../lib/product-search';
 import { fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { contractLinkKey } from '../lib/contract-key';
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { usSessionViewFor } from '../hooks/use-us-snapshot';
+import { usSnapshotToTw } from '../lib/us/us-adapter';
 import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { usExtTitle, usMarketPhase, type UsExtLine } from '../lib/us/us-session-view';
 import { UsSessionIcon } from './us-session-icon';
@@ -62,7 +63,15 @@ const SPARK_KEY = 'sj-pro-watchlist-spark';
 
 type SortMode = 'custom' | 'desc' | 'asc';
 
-const isUs = (contract: ContractInfo) => contract.region === 'US';
+// 美股個股走一般盤／盤前盤後那一套；美股指數（US:IND）和台股指數一樣看 quote_idx，快照改用美股快照
+const isUs = (contract: ContractInfo) => contract.region === 'US' && contract.security_type !== 'IND';
+const isUsIndex = (contract: ContractInfo) => contract.region === 'US' && contract.security_type === 'IND';
+
+/** 列的快照：台股用台股快照；美股指數用美股快照（轉成台股形狀，key US:IND:CODE） */
+function rowSnapshot(item: WatchItem): Snapshot | undefined {
+    if (item.snapshot) return item.snapshot;
+    return isUsIndex(item.contract) && item.usSnapshot ? usSnapshotToTw(item.usSnapshot) : undefined;
+}
 
 // 參考價跟著報價推（同報價板）：權證的合約參考價是 0；App 跨夜開著時合約已換新交易日、報價還是前一天的
 function twRef(contract: ContractInfo, tick?: SseTick, index?: SseIndexQuote, snap?: Snapshot): number {
@@ -79,15 +88,16 @@ function pctOf(item: WatchItem): number | undefined {
     if (isUs(item.contract)) {
         return usSessionViewFor(item.contract, getQuote(contractLinkKey(item.contract))?.tick, item.usSnapshot ?? null, usMarketPhase(Date.now())).main?.pct;
     }
-    const q = getQuote(item.contract.code);
-    const ref = twRef(item.contract, q?.tick, q?.index, item.snapshot);
+    const q = getQuote(contractLinkKey(item.contract));
+    const snapshot = rowSnapshot(item);
+    const ref = twRef(item.contract, q?.tick, q?.index, snapshot);
     const close = q?.tick
         ? Number(q.tick.close)
         : q?.index
           ? Number(q.index.close)
-          : item.snapshot?.close || undefined;
+          : snapshot?.close || undefined;
     if (close !== undefined && ref) return ((close - ref) / ref) * 100;
-    return close === undefined ? undefined : item.snapshot?.change_rate;
+    return close === undefined ? undefined : snapshot?.change_rate;
 }
 
 const WatchRow = memo(function WatchRow({
@@ -129,6 +139,8 @@ const WatchRow = memo(function WatchRow({
     // 已到期或下市的替代列只能移除、排序，不能選成目前商品
     const expired = isExpiredMember(item.contract);
     const us = isUs(item.contract);
+    const usIndex = isUsIndex(item.contract);
+    const rowSnap = useMemo(() => rowSnapshot(item), [item]);
     const halt = useUsHalt(us ? item.contract : null);
     // 查無商品的代碼不訂閱、不抓走勢：每次掛載都會再送一次必失敗的查詢
     const quote = useQuote(expired ? null : rowKey);
@@ -146,8 +158,8 @@ const WatchRow = memo(function WatchRow({
         ? Number(tick.close)
         : index
           ? Number(index.close)
-          : item.snapshot?.close || undefined;
-    const ref = twRef(item.contract, tick, index, item.snapshot);
+          : rowSnap?.close || undefined;
+    const ref = twRef(item.contract, tick, index, rowSnap);
     // 固定小數位（同報價板）：尾數 0 被省略時靠右的數字會左右跳；指數兩位，500 以上依跳動級距
     const priceDigits = item.contract.security_type === 'IND'
         ? 2
@@ -166,14 +178,14 @@ const WatchRow = memo(function WatchRow({
     const pct =
         chg !== undefined && ref
             ? (chg / ref) * 100
-            : close === undefined ? undefined : item.snapshot?.change_rate;
+            : close === undefined ? undefined : rowSnap?.change_rate;
 
     const dir = chg === undefined || chg === 0 ? 'flat' : chg > 0 ? 'up' : 'down';
     // 漲跌停亮燈（與報價看板／走勢共用 limitStateOf：指數、興櫃不亮）
     // 無即時 tick 時退回快照收盤：快照隱含的參考價（close − change_price）
     // 須等於合約今天的參考價，才確定是同一交易日；昨日快照（例如開盤前）
     // 只顯示價格、不亮燈
-    const snap = item.snapshot;
+    const snap = rowSnap;
     const limitPx =
         tick || index
             ? close
@@ -185,7 +197,7 @@ const WatchRow = memo(function WatchRow({
               ? snap.close
               : undefined;
     // 美股沒有漲跌停（limit_up／limit_down 為 0），不亮燈
-    const atLimit = us ? null : limitStateOf(item.contract, limitPx);
+    const atLimit = us || usIndex ? null : limitStateOf(item.contract, limitPx);
     const limitLabel = atLimit === 'up' ? '漲停' : atLimit === 'down' ? '跌停' : '';
     // 亮燈樣式（設定 → 外觀，全域）；「不標示」時 lit 為 null
     const limitStyle = useLimitStyle();
@@ -216,7 +228,7 @@ const WatchRow = memo(function WatchRow({
         <div
             data-code={item.contract.code}
             data-key={rowKey}
-            data-region={us ? 'US' : undefined}
+            data-region={us || usIndex ? 'US' : undefined}
             data-limit={atLimit ?? undefined}
             className={`${styles.row[selected ? 'selected' : 'normal']} ${
                 lit && limitStyle === 'tint' ? styles.limitTint[lit] : ''
@@ -278,8 +290,9 @@ const WatchRow = memo(function WatchRow({
                     </span>
                 )}
             </span>
-            {spark && (us || expired) && <span className={styles.sparkCell} />}
-            {spark && !us && !expired && !blockWide && (
+            {/* 小線圖只抓台股走勢：美股（含指數）留空欄 */}
+            {spark && (us || usIndex || expired) && <span className={styles.sparkCell} />}
+            {spark && !us && !usIndex && !expired && !blockWide && (
                 <span className={styles.sparkCell}>
                     <Sparkline
                         contract={item.contract}
@@ -729,8 +742,8 @@ export function Watchlist({
         submitBusy.current = true;
         setBusy(true);
         try {
-            // 美股建議以 `US:CODE` 加入（不帶型別，避免以 region=TW 查詢）
-            if (item?.region === 'US') await onAdd(item.key ?? `US:${item.code}`, undefined, item.contract);
+            // 美股建議以連動 key（`US:CODE`／指數 `US:IND:CODE`）加入（不帶型別，避免以 region=TW 查詢）
+            if (item?.region === 'US') await onAdd(suggestionLinkKey(item), undefined, item.contract);
             else if (item) await onAdd(item.code, item.security_type, item.contract);
             else await onAdd(code);
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setInput('');

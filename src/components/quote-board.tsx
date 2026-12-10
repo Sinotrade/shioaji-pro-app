@@ -180,7 +180,10 @@ export function QuoteBoard({
     );
     const [settingsAt, setSettingsAt] = useState<SettingsAnchor | null>(null);
     const closeSettings = useCallback(() => setSettingsAt(null), []);
-    const isUs = contract.region === 'US';
+    // 美股指數（SDK 1.8.1）：報價走 quote_idx（store key US:IND:CODE）、沒有成交與五檔，
+    // 不走美股個股的一般盤／盤前盤後那一套；台股指數的家數、成交金額也沒有，看板改用個股版面的開高低與量
+    const isUsIndex = contract.region === 'US' && contract.security_type === 'IND';
+    const isUs = contract.region === 'US' && !isUsIndex;
     const quoteKey = contractLinkKey(contract);
     const quote = useQuote(quoteKey, { narrow: true });
     const { snapshot } = useSnapshotBaseline(quoteKey, suppliedSnapshot, contract);
@@ -190,12 +193,14 @@ export function QuoteBoard({
     const tick = quote?.tick;
     const index = quote?.index;
     const isIndex = contract.security_type === 'IND';
+    // 看板版面：台股指數看家數與成交金額；美股指數沒有這些，用個股版面（開、高低、量）
+    const indexBoard = isIndex && !isUsIndex;
     const showI = (f: IndexField) => isShown(fields.index, f);
     const showS = (f: StockField) => isShown(fields.stock, f);
     // 沒有即時報價時（收盤後重新整理、重開），家數與時間改用本機留下的收盤那筆；價格與金額仍看快照
     const recalled = useMemo(
-        () => (isIndex && !index ? recalledIndexClose(contract.code, snapshot?.datetime) : undefined),
-        [isIndex, index, contract.code, snapshot?.datetime],
+        () => (isIndex && !isUsIndex && !index ? recalledIndexClose(contract.code, snapshot?.datetime) : undefined),
+        [isIndex, isUsIndex, index, contract.code, snapshot?.datetime],
     );
     const counts = index ?? recalled;
     // 指數沒有成交，看有沒有即時 quote_idx：沒有時現價來自快照（家數可能是讀回的收盤那筆），一樣標快照
@@ -381,7 +386,8 @@ export function QuoteBoard({
                 isTransientError,
             ).then((k) => previousSessionAmount(k, session)),
         `index-prev-amount:${contract.code}:${session}`,
-        isIndex && (index !== undefined || snapshot !== undefined),
+        // 美股指數沒有成交金額（fetchKbars 也只查台股）
+        isIndex && !isUsIndex && (index !== undefined || snapshot !== undefined),
     );
     const previous = previousQuery.data;
     const volumeChange = volumeChangeOf(estimate, previous);
@@ -500,8 +506,8 @@ export function QuoteBoard({
     // 指數與個股各自記收合偏好
     const { tier, toggle } = useBoardTier(
         boardRef,
-        isIndex ? 'sj-index-board-mode' : 'sj-stock-board-mode',
-        isIndex ? BOARD_TIERS : range ? RAIL_TIERS : STOCK_TIERS,
+        indexBoard ? 'sj-index-board-mode' : 'sj-stock-board-mode',
+        indexBoard ? BOARD_TIERS : range ? RAIL_TIERS : STOCK_TIERS,
     );
     const richBoard = isRichTier(tier);
     // 參考價、更新時間收進漲跌與現價的滑過提示
@@ -509,7 +515,7 @@ export function QuoteBoard({
     const priceTitle = [
         usView?.main?.prevClose ? '前一交易日一般盤收盤' : undefined,
         usExt ? `一般盤價；${usExt.label} ${boardPrice(usExt.price)} ${fmtSigned(usExt.chg, changeDigits)} ${fmtPct(usExt.pct)}` : undefined,
-        isUs && timeText ? '時間為美東時間' : undefined,
+        (isUs || isUsIndex) && timeText ? '時間為美東時間' : undefined,
         sim ? '試撮揭示價，非成交價' : snapOnly ? `快照 ${snapshot?.datetime?.replace('T', ' ').slice(0, 19) ?? '時間未提供'}，尚未收到即時${isIndex ? '報價' : '成交'}` : undefined,
         timeText ? `更新 ${timeText}` : undefined,
     ].filter(Boolean).join('\n') || undefined;
@@ -518,14 +524,14 @@ export function QuoteBoard({
     // 讀屏：指數的快照說明在價格提示、讀回註記在家數組提示，標題屬性讀屏多半不念，一併放進補充文字
     const details = [
         ref ? `參考 ${boardPrice(ref)}` : undefined,
-        isIndex ? [snapOnly ? priceTitle : undefined, volumeTitle].filter(Boolean).join('\n') : priceTitle,
-        isIndex ? (counts ? breadthGroupTitle : undefined) : showRatio ? ratioTitle : undefined,
+        indexBoard ? [snapOnly ? priceTitle : undefined, volumeTitle].filter(Boolean).join('\n') : priceTitle,
+        indexBoard ? (counts ? breadthGroupTitle : undefined) : showRatio ? ratioTitle : undefined,
         sessionNote,
         limitTitle,
     ].filter(Boolean).join('，').replace(/[\n｜]+/g, '，');
     // 會畫區間軌的商品還沒有開高低（盤前、合約已換日而報價還是前一天）：wide 只在單列放得下時用，
     // 免得高窄面板盤前報價欄先長成兩列、08:30 或 09:00 再縮回
-    const railPending = !isIndex && showS('rail') && !range && contract.security_type !== 'OPT' && hasPriceLimits(contract);
+    const railPending = !indexBoard && showS('rail') && !range && contract.security_type !== 'OPT' && hasPriceLimits(contract);
 
     // ---- 自訂欄位：依面板設定決定畫哪些格子、什麼順序（降級規則看格子的優先度 class，和順序無關） ----
     const indexCells: Partial<Record<IndexField, ReactNode>> = {
@@ -746,7 +752,7 @@ export function QuoteBoard({
     return (
         <div
             ref={boardRef}
-            className={`${styles.board} ${styles.boardTiered} ${isIndex ? styles.boardIndex : styles.boardStock}${railPending ? ` ${styles.boardRailPending}` : ''} drag-handle`}
+            className={`${styles.board} ${styles.boardTiered} ${indexBoard ? styles.boardIndex : styles.boardStock}${railPending ? ` ${styles.boardRailPending}` : ''} drag-handle`}
             // 看板上按右鍵直接打開自訂欄位（精簡階梯沒有齒輪按鈕時也找得到）
             onContextMenu={(e) => {
                 if ((e.target as Element).closest('button')) return;
@@ -819,7 +825,7 @@ export function QuoteBoard({
                 </div>
             )}
 
-            {isIndex ? (
+            {indexBoard ? (
                 <>
                     {(leadChange || leadAmount !== undefined) && (
                         <span className={styles.leadTag} title={volumeTitle}>
@@ -927,7 +933,7 @@ export function QuoteBoard({
                 <QuoteBoardSettings
                     anchor={settingsAt}
                     fields={fields}
-                    currentKind={isIndex ? 'index' : 'stock'}
+                    currentKind={indexBoard ? 'index' : 'stock'}
                     onChange={setFields}
                     onClose={closeSettings}
                 />

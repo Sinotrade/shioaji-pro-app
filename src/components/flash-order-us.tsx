@@ -234,7 +234,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                 if (lockedNow) throw Object.assign(new Error(lockedNow), { tradingGateRejected: true });
             };
             gate();
-            const trade = await placeUsOrder({ code: contract.code, exchange: contract.exchange }, order, orderAccount, { beforeDispatch: gate });
+            const trade = await placeUsOrder({ code: contract.code, exchange: contract.exchange, security_type: contract.security_type }, order, orderAccount, { beforeDispatch: gate });
             observeUsTrade(trade, orderAccount);
             notify({ kind: 'ok', title: `⚡ 美股限價${side}`, body: `${contract.code} ${order.quantity} 股 @ ${order.price} USD（DAY）` });
         } catch (e) {

@@ -117,6 +117,14 @@ describe('mergeUsSuggestions', () => {
         const merged = search.mergeUsSuggestions(tw, [row('AA', 'US'), row('AAL', 'US'), row('AAP', 'US'), row('AAPL', 'US')], 'aa', 8);
         expect(merged.map(r => r.key ?? r.code)).toEqual(['US:AA', 'AA0', 'AA1', 'AA2', 'AA3', 'US:AAL', 'US:AAP', 'US:AAPL']);
     });
+    it('lists the COMP index and the COMP stock as two rows, index first', async () => {
+        const search = await import('./product-search');
+        const index = { ...row('COMP', 'US'), security_type: 'IND' as const, exchange: 'NASDAQ', key: 'US:IND:COMP' };
+        const merged = search.mergeUsSuggestions([], [row('COMP', 'US'), row('COMPX', 'US'), index], 'comp', 8);
+        expect(merged.map(r => r.key)).toEqual(['US:IND:COMP', 'US:COMP', 'US:COMPX']);
+        expect(search.suggestionLinkKey({ code: 'COMP', region: 'US', security_type: 'IND' })).toBe('US:IND:COMP');
+        expect(search.suggestionLinkKey({ code: 'COMP', region: 'US', security_type: 'STK' })).toBe('US:COMP');
+    });
     it('returns TW rows untouched when there are no US hits', async () => {
         const { search } = await load();
         const tw = [row('2330'), row('2317')];

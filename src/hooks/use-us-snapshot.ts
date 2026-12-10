@@ -27,9 +27,11 @@ export function isNewerSnapshot(row: Pick<UsSnapshot, 'tradeDate' | 'ts'>, curre
     return row.ts === null || current.ts === null || row.ts >= current.ts;
 }
 
-export function useUsSnapshot(contract: Pick<ContractInfo, 'code' | 'exchange'>, enabled: boolean): UsSnapshot | null {
+export function useUsSnapshot(contract: Pick<ContractInfo, 'code' | 'exchange'> & { security_type?: ContractInfo['security_type'] }, enabled: boolean): UsSnapshot | null {
     const [snap, setSnap] = useState<{ key: string; phase: string; row: UsSnapshot } | null>(null);
-    const key = `${contract.exchange}:${contract.code}`;
+    // 美股指數（US:IND）和同代碼個股（COMP）分開
+    const index = contract.security_type === 'IND';
+    const key = `${index ? 'IND:' : ''}${contract.exchange}:${contract.code}`;
     // 美東時段界線（04:00、09:30、16:00、20:00 ET）一過再抓一次，沒有即時成交時也會換到
     // 正確的盤前／盤後狀態；重抓期間照用舊的那筆，看板不會先清空再補回
     const clock = useUsMarketClock();
@@ -41,7 +43,8 @@ export function useUsSnapshot(contract: Pick<ContractInfo, 'code' | 'exchange'>,
         let cancelled = false;
         const load = (force: boolean) => fetchUsSnapshotShared(contract, Date.now(), { force })
             .then(row => {
-                if (row?.tradeDate) noteUsReference(usLinkKey(contract.code), row.tradeDate, row.reference);
+                // 參考價表只給個股（美股指數的漲跌基準是 quote_idx／快照自己的 reference）
+                if (row?.tradeDate && !index) noteUsReference(usLinkKey(contract.code), row.tradeDate, row.reference);
                 if (cancelled || !row || !usSnapshotHasData(row)) return;
                 // 晚回來的舊請求不蓋掉較新的快照（先比交易日再比時間）
                 setSnap(prev => (prev?.key === key && !isNewerSnapshot(row, prev.row) ? { ...prev, phase } : { key, phase, row }));

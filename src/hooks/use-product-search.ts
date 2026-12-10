@@ -7,12 +7,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { searchProducts, type ProductSuggestion } from '../lib/product-search';
 import { ensureUsContracts, subscribeUsContracts, usCatalogStatus } from '../lib/us/us-contracts';
+import { ensureUsIndices, subscribeUsIndices, usIndexCatalogStatus } from '../lib/us/us-indices';
 import { getProductCatalogVersion, useProductCatalogVersion } from '../lib/product-catalog-version';
 import { getProductNamesVersion } from '../lib/product-names-version';
 import { PRODUCT_SEARCH_DEBOUNCE_MS } from '../lib/search-request';
 import { useProductNamesVersion } from './use-product-names-version';
 
 const usCatalogReady = () => usCatalogStatus() === 'ready';
+const usIndexReady = () => usIndexCatalogStatus() === 'ready';
 // 與 product-search 的 looksLikeUsCode 相同：英文字母開頭才可能是美股代碼
 const looksLikeUsCode = (raw: string) => /^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(raw.trim());
 
@@ -51,6 +53,13 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
     useEffect(() => {
         if (wantsUs && !usReady) void ensureUsContracts().catch(() => undefined);
     }, [wantsUs, usReady]);
+    // 美股指數清單（34 筆）在第一次輸入非純數字時載入：代碼與中文別名（那斯達克、費半）都要找得到；
+    // 台股數字代碼不觸發
+    const usIndicesReady = useSyncExternalStore(subscribeUsIndices, usIndexReady, usIndexReady);
+    const wantsUsIndex = enabled && /[^\d\s]/.test(query.trim());
+    useEffect(() => {
+        if (wantsUsIndex && !usIndicesReady) void ensureUsIndices().catch(() => undefined);
+    }, [wantsUsIndex, usIndicesReady]);
 
     // A fresh array on purpose: the re-render refreshes renderedVersion after a version bump.
     const dropRows = () => setSuggestions([]);
@@ -130,7 +139,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
             request.abort();
             if (controller.current === request) controller.current = null;
         };
-    }, [enabled, query, attempt, catalogVersion, namesVersion, resetKey, limit, progressive, usReady]);
+    }, [enabled, query, attempt, catalogVersion, namesVersion, resetKey, limit, progressive, usReady, usIndicesReady]);
 
     const clear = () => {
         cancel();
