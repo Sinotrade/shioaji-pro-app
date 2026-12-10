@@ -321,14 +321,14 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                             )}
                             {!settings.enabled && (
                                 <Warning>
-                                    語音播報目前是關閉的，打開右上角的開關才會播報。
-                                    「測試語音」不受這個開關影響，測試有聲不代表播報有開。
+                                    {'語音播報目前是關閉的，打開右上角的開關才會播報。' +
+                                        '「測試語音」不受這個開關影響，測試有聲不代表播報有開。'}
                                 </Warning>
                             )}
                             {status.speechBlocked && (
                                 <Warning>
-                                    瀏覽器尚未允許語音，常見原因是頁面還沒有任何互動。
-                                    點一下畫面任一處（或下方「測試語音」）之後就會正常播報。
+                                    {'瀏覽器尚未允許語音，常見原因是頁面還沒有任何互動。' +
+                                        '點一下畫面任一處（或下方「測試語音」）之後就會正常播報。'}
                                 </Warning>
                             )}
                             {settings.enabled &&
@@ -517,8 +517,8 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 <span className={styles.rowText}>
                                     <span className={styles.rowLabel}>診斷記錄</span>
                                     <span className={styles.hint}>
-                                        查「為什麼沒聲音」時才需要：記錄播報的時間軸與每個商品的狀態，可匯出成文字檔。
-                                        平常關著不載入、不記錄。匯出的內容帳號一律遮蔽。
+                                        {'查「為什麼沒聲音」時才需要：記錄播報的時間軸與每個商品的狀態，可匯出成文字檔。' +
+                                            '平常關著不載入、不記錄。匯出的內容帳號一律遮蔽。'}
                                     </span>
                                 </span>
                                 <Switch
