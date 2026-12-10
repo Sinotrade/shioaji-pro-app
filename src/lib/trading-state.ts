@@ -1237,7 +1237,9 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     const knownOrder = state.trades.some(t => t.order.id === report.tradeId && t.account && account
         && accountKey(t.account) === accountKey(account));
     const fill = positionFill(report, getAccountState().accounts, state.trades);
-    const trades = projectTradeDeal(state.trades, report, replayed || (!!report.tradeId && responseGaps.has(orderKey(account, report.tradeId))));
+    // responseGaps is empty on the common path: skip building the key for every fill.
+    const floor = replayed || (responseGaps.size > 0 && !!report.tradeId && responseGaps.has(orderKey(account, report.tradeId)));
+    const trades = projectTradeDeal(state.trades, report, floor);
     if (trades) {
         state = { ...state, trades };
         if (orderMetaPending.delete(key) && orderMetaPending.size === 0) resolve('orders', ['metadata-missing'], undefined, MSG.orderMeta);

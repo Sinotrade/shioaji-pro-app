@@ -112,9 +112,6 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (code !== (old.contract.target_code || old.contract.code)) return null;
     const held = old.status.deals ?? [];
     if (held.some(d => d.seq === seq)) return rows;
-    const detail = { seq, ts: report.ts, quantity: report.quantity, price: report.price };
-    // 股票成交回報也帶 order_cond：委託列還沒有時補上
-    const cond = report.market === 'stock' && typeof body?.order_cond === 'string' && body.order_cond && !old.order.order_cond ? body.order_cond : undefined;
     const quantity = floor
         ? Math.max(old.status.deal_quantity, held.reduce((sum, d) => sum + d.quantity, 0) + report.quantity)
         : old.status.deal_quantity + report.quantity;
@@ -122,6 +119,9 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     // cancel_quantity). HTTP status.order_quantity is not: 1.7.6 simulation
     // returns 0 for filled and reduced rows from both refresh modes.
     if (quantity + old.status.cancel_quantity > old.order.quantity) return null;
+    const detail = { seq, ts: report.ts, quantity: report.quantity, price: report.price };
+    // 股票成交回報也帶 order_cond：委託列還沒有時補上
+    const cond = report.market === 'stock' && typeof body?.order_cond === 'string' && body.order_cond && !old.order.order_cond ? body.order_cond : undefined;
     // Counted by the read already: add only the detail, quantity and status stay as read.
     if (quantity === old.status.deal_quantity) {
         return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
