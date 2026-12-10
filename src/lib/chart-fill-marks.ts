@@ -45,8 +45,9 @@ const SIDE_STEPS = [0, -1, 1];
 // 同一根又買又賣、一般位置都放不下時的備援：上下再錯開幾格（畫連接線），兩邊的標籤都留得住。
 // 買先往下、賣先往上（離對方的錨點遠一點）。只有單一方向的 K 棒維持原規則（放不下只留錨點）
 const FALLBACK_STEPS: Record<FillAction, readonly number[]> = { Buy: [1, -1, 2, -2, 3, -3], Sell: [-1, 1, -2, 2, -3, 3] };
-// 同一根又買又賣、兩邊錨點範圍上下重疊時（日 K 一根的價格區間被壓得很扁）：買右移、賣左移到三角形不相疊
-export const FILL_SPLIT_WIDE_PX = FILL_TRI_W / 2 + FILL_TRI_RING + 1;
+// 同一根又買又賣、兩邊錨點範圍上下重疊時（日 K 一根的價格區間被壓得很扁）：買移到 K 棒最低點下方、賣移到最高點上方，
+// 和 K 棒隔這麼多 px（左右錯開會跑到隔壁那根上，日 K 一根只有幾 px 寬）
+export const FILL_BAR_GAP_PX = 2;
 
 export type FillAction = 'Buy' | 'Sell';
 /** dot：只畫三角形；side：三角形＋買／賣；price：三角形＋價格 */
@@ -171,11 +172,12 @@ export function layoutFillMarks(
 }
 
 /**
- * 同一根又買又賣：買整組右移、賣整組左移（只有一個方向就不動）。平常只移 FILL_SPLIT_PX；
- * 兩邊錨點範圍上下真的重疊（超過外框寬，例如日 K 把整根的價格壓在幾個像素內）時移到三角形不相疊（FILL_SPLIT_WIDE_PX），
- * 錨點仍在真實成交價的高度。
+ * 同一根又買又賣：買整組右移、賣整組左移 FILL_SPLIT_PX（只有一個方向就不動），錨點仍在成交價。
+ * 兩邊錨點範圍上下真的重疊（超過外框寬，例如日 K 把整根的價格壓在幾個像素內）而且知道這根 K 棒的上下緣（bars，pane y）時，
+ * 改成買 ▲ 尖端在 K 棒最低點下方、賣 ▼ 尖端在最高點上方（像分 K 上買在下、賣在上），不畫區間線，標籤跟著錨點；
+ * 標籤字串仍是成交均價。不知道 K 棒範圍就維持左右錯開。
  */
-export function splitSameBar(column: FillMarkPoint[]): void {
+export function splitSameBar(column: FillMarkPoint[], bars?: ReadonlyMap<number, { top: number; bottom: number }>): void {
     const byTime = new Map<number, FillMarkPoint[]>();
     for (const p of column) {
         const list = byTime.get(p.time);
@@ -190,8 +192,16 @@ export function splitSameBar(column: FillMarkPoint[]): void {
             const a = anchorBox(b), c = anchorBox(s);
             return Math.min(a.y + a.h, c.y + c.h) - Math.max(a.y, c.y) > FILL_TRI_RING * 2;
         }));
-        const dx = clash ? FILL_SPLIT_WIDE_PX : FILL_SPLIT_PX;
-        for (const p of list) p.x += p.action === 'Buy' ? dx : -dx;
+        const bar = clash ? bars?.get(list[0]!.time) : undefined;
+        for (const p of list) {
+            if (!bar) {
+                p.x += p.action === 'Buy' ? FILL_SPLIT_PX : -FILL_SPLIT_PX;
+                continue;
+            }
+            p.y = p.action === 'Buy' ? bar.bottom + FILL_BAR_GAP_PX : bar.top - FILL_BAR_GAP_PX;
+            delete p.ys;
+            delete p.ly;
+        }
     }
 }
 
@@ -385,6 +395,7 @@ export class FillMarksLayer implements ISeriesPrimitive<Time> {
             const barWidth = logical ? mediaSize.width / (logical.to - logical.from + 1) : undefined;
             // K 棒太窄只畫三角形：多價位組只換兩端的座標（錨點範圍用），命中時才換全部
             const narrow = barWidth !== undefined && barWidth < FILL_MIN_BAR_PX;
+            let candles: FillCandleRect[] = [];
             if (range) {
                 const from = range.from as number;
                 const to = range.to as number;
@@ -415,7 +426,8 @@ export class FillMarksLayer implements ISeriesPrimitive<Time> {
                     const ly = series.priceToCoordinate(g.labelPrice ?? g.price);
                     if (ys.length === list.length && ly !== null) column.push({ ...g, x, y, ys, ly });
                 }
-                splitSameBar(column);
+                candles = barWidth !== undefined && barWidth >= FILL_MIN_BAR_PX ? candleRects(series, timeScale, logical, barWidth) : [];
+                splitSameBar(column, new Map(candles.map((c) => [c.time, { top: c.y, bottom: c.y + c.h }])));
             }
             this._column = column;
             this._marks = [];
@@ -436,8 +448,7 @@ export class FillMarksLayer implements ISeriesPrimitive<Time> {
                 style: this._style.style,
                 barWidth,
                 blocked: this._avoid?.() ?? [],
-                candles: barWidth !== undefined && barWidth >= FILL_MIN_BAR_PX && this._style.style !== 'dot'
-                    ? candleRects(series, timeScale, logical, barWidth) : [],
+                candles,
             });
             this._marks = marks;
             const { up, down, labelBg, shape } = this._style;

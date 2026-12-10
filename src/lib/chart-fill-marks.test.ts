@@ -13,7 +13,7 @@ import {
     FILL_LABEL_STEP,
     FILL_MIN_BAR_PX,
     FILL_SPLIT_PX,
-    FILL_SPLIT_WIDE_PX,
+    FILL_BAR_GAP_PX,
     FILL_TICK_W,
     FILL_TRI_H,
     FILL_TRI_RING,
@@ -930,27 +930,31 @@ describe('同一根又買又賣（#431 日 K QA）', () => {
     const at = (x: number, y: number, action: FillAction, ys?: number[]): FillMarkPoint =>
         ({ key: `${action}${x}${y}`, time: 600, price: 100, action, text: action === 'Buy' ? '均 39,338.5 2口' : '均 38,761.8 6口', x, y, ...(ys ? { ys, ly: (ys[0]! + ys[ys.length - 1]!) / 2 } : {}) });
 
-    it('兩邊錨點範圍上下重疊（日 K 把整根價格壓扁）：買右移、賣左移到三角形不相疊；不重疊仍只移 2px；單一方向不動', () => {
-        // 買區間 y 100～96、賣區間 y 104～101（日 K 上相差十幾點只差幾個像素）
+    it('兩邊錨點範圍上下重疊（日 K 把整根價格壓扁）：買 ▲ 移到 K 棒最低點下方、賣 ▼ 移到最高點上方，不畫區間線；左右不動（不會跑到隔壁那根）', () => {
+        // 買區間 y 100～96、賣區間 y 104～101（日 K 上相差幾百點只差幾個像素）；這根 K 棒 y 80～130
+        const bars = new Map([[600, { top: 80, bottom: 130 }]]);
         const squashed = [at(200, 100, 'Buy', [100, 96]), at(200, 101, 'Sell', [104, 101])];
-        splitSameBar(squashed);
-        expect(squashed.map((p) => p.x)).toEqual([200 + FILL_SPLIT_WIDE_PX, 200 - FILL_SPLIT_WIDE_PX]);
-        const a = squashed.map((p) => ({ x: p.x - FILL_TRI_W / 2 - FILL_TRI_RING, w: FILL_TRI_W + FILL_TRI_RING * 2 }));
-        expect(a[1]!.x + a[1]!.w).toBeLessThan(a[0]!.x); // 左右不相疊
-        expect(squashed.map((p) => p.y)).toEqual([100, 101]); // 高度仍是成交價
-        // 同價買賣：買往下長、賣往上長，只在尖端外框交會，不算重疊
+        splitSameBar(squashed, bars);
+        expect(squashed.map((p) => [p.x, p.y, p.ys, p.ly])).toEqual([[200, 130 + FILL_BAR_GAP_PX, undefined, undefined], [200, 80 - FILL_BAR_GAP_PX, undefined, undefined]]);
+        expect(overlap(box(squashed[0]!), box(squashed[1]!))).toBe(false);
+        expect(squashed.map((p) => p.text)).toEqual(['均 39,338.5 2口', '均 38,761.8 6口']); // 標籤仍是成交均價
+        // 不知道 K 棒範圍：維持左右錯開 2px、高度不變
+        const unknown = [at(200, 100, 'Buy', [100, 96]), at(200, 101, 'Sell', [104, 101])];
+        splitSameBar(unknown);
+        expect(unknown.map((p) => [p.x, p.y])).toEqual([[200 + FILL_SPLIT_PX, 100], [200 - FILL_SPLIT_PX, 101]]);
+        // 同價買賣：買往下長、賣往上長，只在尖端外框交會，不算重疊：仍在成交價、左右錯開 2px
         const samePrice = [at(200, 100, 'Buy'), at(200, 100, 'Sell')];
-        splitSameBar(samePrice);
-        expect(samePrice.map((p) => p.x)).toEqual([200 + FILL_SPLIT_PX, 200 - FILL_SPLIT_PX]);
+        splitSameBar(samePrice, bars);
+        expect(samePrice.map((p) => [p.x, p.y])).toEqual([[200 + FILL_SPLIT_PX, 100], [200 - FILL_SPLIT_PX, 100]]);
         const single = [at(200, 100, 'Buy'), { ...at(200, 120, 'Buy'), key: 'b2' }];
-        splitSameBar(single);
-        expect(single.map((p) => p.x)).toEqual([200, 200]);
+        splitSameBar(single, bars);
+        expect(single.map((p) => [p.x, p.y])).toEqual([[200, 100], [200, 120]]);
     });
 
     it('兩邊的標籤都留得住：一般位置都放不下時，買往下、賣往上錯開並畫連接線（只有同棒又買又賣才這樣）', () => {
         const textWidth = (s: string) => s.length * 7;
         const pane = { width: 260, height: 200 };
-        const marks = [at(240 + FILL_SPLIT_WIDE_PX, 100, 'Buy', [100, 96]), at(240 - FILL_SPLIT_WIDE_PX, 101, 'Sell', [104, 101])];
+        const marks = [at(240 + FILL_SPLIT_PX, 100, 'Buy', [100, 96]), at(240 - FILL_SPLIT_PX, 101, 'Sell', [104, 101])];
         for (const style of ['price', 'side'] as const) {
             const out = layoutFillMarks(marks, pane, { textWidth, style });
             expect(out.every((m) => m.label !== null)).toBe(true);
@@ -1016,4 +1020,38 @@ describe('標籤避開其他 K 棒', () => {
         layer.paneViews()[0]!.renderer()!.draw({ useMediaCoordinateSpace: (f: any) => f({ context: ctx, mediaSize: { width: 400, height: 200 } }) } as never);
         expect(texts[0]).toBeGreaterThan(260);
     });
+
+    it('圖層：同一根買賣錨點重疊時，從 series 讀這根 K 棒的最高最低，買畫在最低點下方、賣畫在最高點上方', () => {
+        const bars = new Map<number, { time: number; high: number; low: number }>([[6, { time: 360, high: 140, low: 60 }]]);
+        const timeScale = {
+            getVisibleRange: () => ({ from: 0, to: 6000 }),
+            getVisibleLogicalRange: () => ({ from: 0, to: 9 }),
+            timeToCoordinate: (t: number) => t / 60 * 40 + 20,
+            logicalToCoordinate: (i: number) => i * 40 + 20,
+        };
+        const series = { priceToCoordinate: (v: number) => 200 - v, dataByIndex: (i: number) => bars.get(i) ?? null };
+        const layer = new FillMarksLayer();
+        layer.attached({ series, chart: { timeScale: () => timeScale }, requestUpdate: vi.fn() } as never);
+        layer.setStyle({ up: '#f00', down: '#0f0', labelBg: '#111', style: 'price' });
+        layer.setGroups([
+            { key: 'b', time: 360, price: 100, action: 'Buy', text: '均 102 2口', labelPrice: 102, members: [{ key: 'b100', price: 100 }, { key: 'b104', price: 104 }] },
+            { key: 's', time: 360, price: 103, action: 'Sell', text: '均 102 2口', labelPrice: 102, members: [{ key: 's101', price: 101 }, { key: 's103', price: 103 }] },
+        ]);
+        const tips: number[][] = [];
+        let path: number[][] = [];
+        const ctx: any = new Proxy({}, {
+            get: (t: any, p: string) => p === 'measureText' ? (s: string) => ({ width: s.length * 7 })
+                : p in t ? t[p] : (...args: any[]) => {
+                    if (p === 'beginPath') path = [];
+                    else if (p === 'moveTo' || p === 'lineTo') path.push(args);
+                    else if (p === 'fill' && path.length === 3) tips.push(path[0]!);
+                },
+            set: (t: any, p, v) => { t[p] = v; return true; },
+        });
+        layer.paneViews()[0]!.renderer()!.draw({ useMediaCoordinateSpace: (f: any) => f({ context: ctx, mediaSize: { width: 400, height: 200 } }) } as never);
+        expect(tips).toEqual([[260, 140 + FILL_BAR_GAP_PX], [260, 60 - FILL_BAR_GAP_PX]]);
+        expect(layer.hitAt(260, 145)).toBe('b');
+        expect(layer.hitAt(260, 55)).toBe('s');
+    });
 });
+
