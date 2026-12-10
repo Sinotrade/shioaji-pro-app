@@ -23,13 +23,19 @@ import {
     debugSpeakStart,
     debugSpeakingDone,
     debugSpoke,
-} from './broadcast-debug';
+} from './broadcast-diagnostics';
 
 export interface BroadcastEnqueueOptions {
     /** 商品代碼；同一商品同句話會被去重。系統訊息可留空 */
     symbolCode?: string;
     /** 急件：清空佇列並打斷目前的語音 */
     interrupt?: boolean;
+    /**
+     * 急件的事件識別（例如回報的 event_id）。同一個識別在 URGENT_DEDUP_MS 內
+     * 再排一次就丟。沒有識別就不去重 —— 文字相同不代表是同一件事
+     * （兩筆同價同量的成交念出來一模一樣，但兩筆都要念）。
+     */
+    dedupeKey?: string;
 }
 
 interface QueuedMessage {
@@ -44,18 +50,16 @@ export const STALE_AFTER_MS = 10_000;
 /**
  * 急件去重窗（毫秒）。
  *
- * 急件插播刻意「先清佇列再念」，所以它天然不可能靠 `lastTextBySymbol` 去重 ——
- * 那條記憶只在非插播路徑維護。實測 tools/broadcast-trace-20261207-085902.txt
- * 行 937–943：同一筆回報在 3ms 內送出兩次，兩個相同的「委託 賣出 TXFL6 1 口 市價」
- * 都走插播，第二句把第一句換掉（只念 5ms）→ 聽起來是跳針或半句重來。
- * 因此插播另外記「這句話剛剛排過」的時間，窗內重複就直接丟。
+ * 急件插播刻意「先清佇列再念」，所以它天然不可能靠 `lastTextBySymbol` 去重。
+ * 實測 tools/broadcast-trace-20261207-085902.txt 行 937–943：同一筆回報在 3ms 內
+ * 處理兩次（開發時熱更新留下兩份訂閱），第二句把第一句換掉 → 聽起來是跳針。
  *
- * 窗只有 150ms（實測重複是 1–3ms）：再放寬就會誤擋「使用者真的連下兩張
- * 同條件的單」——那種情況兩句文字完全一樣，拉長窗口等於吃掉第二張的確認。
- * 同理，這裡刻意**不看「同一句正在念」**：一句 2 秒的委託還在念時，
- * 第二張同條件單仍必須念出來。
+ * 去重只看**事件識別**（`dedupeKey`，例如回報的 event_id），不看文字：
+ * 兩筆同價同量的成交、使用者連下兩張同條件的單，念出來的文字完全一樣，
+ * 但都是真的事件，必須各念一次（審查發現：以文字去重會漏念第二筆成交）。
+ * 識別相同就一定是同一件事，所以窗可以放寬到秒級。
  */
-export const URGENT_DEDUP_MS = 150;
+export const URGENT_DEDUP_MS = 5_000;
 
 export class BroadcastQueue {
     private readonly queue: QueuedMessage[] = [];
@@ -68,8 +72,8 @@ export class BroadcastQueue {
      */
     private currentText: string | null = null;
     /**
-     * 急件「剛剛排過」的時間（文字 → 時間）。只給插播去重用：
-     * 同一句話在 URGENT_DEDUP_MS 內再排一次就直接丟，避免重複回報造成跳針。
+     * 急件「剛剛排過」的時間（事件識別 → 時間）。只給插播去重用：
+     * 同一個事件在 URGENT_DEDUP_MS 內再排一次就直接丟，避免重複回報造成跳針。
      */
     private readonly urgentSeenAt = new Map<string, number>();
 
@@ -100,16 +104,20 @@ export class BroadcastQueue {
         const symbolCode = options.symbolCode ?? '';
 
         if (options.interrupt) {
-            // 急件也要去重：同一句話剛剛才排過（或正在念）就別再插播一次。
+            // 急件也要去重：同一個事件剛剛才排過（或正在念）就別再插播一次。
             // 少了這段，任何重複來源都會變成「第一句被換掉、第二句重念」
             // （實測 broadcast-trace-20261207-085902.txt 行 937–943）。
+            // 只認事件識別；沒有識別的急件（測試語音等）一律照念。
             const now = this.now();
-            const seenAt = this.urgentSeenAt.get(text);
-            if (seenAt !== undefined && now - seenAt <= URGENT_DEDUP_MS) {
-                debugUrgentSuppressed(text);
-                return;
+            const key = options.dedupeKey;
+            if (key) {
+                const seenAt = this.urgentSeenAt.get(key);
+                if (seenAt !== undefined && now - seenAt <= URGENT_DEDUP_MS) {
+                    debugUrgentSuppressed(text);
+                    return;
+                }
+                this.rememberUrgent(key, now);
             }
-            this.rememberUrgent(text, now);
             // 急件：清空佇列 + 打斷正在念的話
             // 先取快照再清 —— 記錄要在清掉之後就寫不出來了
             const pendingDropped = this.queue.length;
@@ -172,13 +180,13 @@ export class BroadcastQueue {
 
     /**
      * 記下「這句急件剛剛排過」。窗外的舊紀錄順手清掉，避免 map 無限成長
-     * （句子含價格與數量，盤中會一直變）。
+     * （每個事件一個識別，盤中會一直增加）。
      */
-    private rememberUrgent(text: string, now: number) {
-        this.urgentSeenAt.set(text, now);
+    private rememberUrgent(key: string, now: number) {
+        this.urgentSeenAt.set(key, now);
         if (this.urgentSeenAt.size <= 32) return;
-        for (const [key, at] of this.urgentSeenAt) {
-            if (now - at > URGENT_DEDUP_MS) this.urgentSeenAt.delete(key);
+        for (const [k, at] of this.urgentSeenAt) {
+            if (now - at > URGENT_DEDUP_MS) this.urgentSeenAt.delete(k);
         }
     }
 

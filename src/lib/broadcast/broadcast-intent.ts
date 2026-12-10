@@ -16,12 +16,27 @@
 //   也必須念出「反手」，不能用時間把它判斷成「過期、不標了」。
 //   所以：
 //     1. 取用時**不看時間**（只有下面那個很寬的安全上限）
-//     2. 確定「這筆單沒送出」時由呼叫端主動 dropIntent() 清掉，避免標記套到下一筆單
+//     2. 標記在「確認、風控都過了、真正送出前」才登記（voiceIntentSend），
+//        確定「這筆單沒送出」時只撤回自己那一筆
 //     3. SAFETY_MS 只防「送出後永遠沒有回報」的殘留（連線斷、App 被關），不是語意時效
+//   標記以「帳戶＋商品」為 key：同商品在兩個帳戶各有一筆單時，語意不能互相搶走。
 
 interface PendingIntent {
+    id: number;
     label: string;
     at: number;
+}
+
+/** 標記所屬的帳戶（回報帶的 broker_id／account_id） */
+export interface IntentAccount {
+    broker_id: string;
+    account_id: string;
+}
+
+export interface VoiceIntent {
+    code: string;
+    label: string;
+    account?: IntentAccount | null;
 }
 
 /**
@@ -33,16 +48,15 @@ interface PendingIntent {
 export const INTENT_SAFETY_MS = 10 * 60_000;
 
 /**
- * 同時最多記住幾個商品（超過丟最舊的）。
+ * 同時最多記住幾組（帳戶＋商品）（超過丟最舊的）。
  *
- * 注意：這**不是**語音佇列的長度、也與播報延遲無關。pending 以商品代碼為 key，
- * 而且每筆單的第一次回報就會取用掉，正常情況同時存在的商品數是 0～1。
- * 這裡只是防「送出後完全沒有回報」的殘留。
+ * 注意：這**不是**語音佇列的長度、也與播報延遲無關。每筆單的第一次回報
+ * 就會取用掉，正常情況同時存在的只有 0～1 組。這裡只是防「送出後完全沒有回報」的殘留。
  */
 const MAX_PENDING = 20;
 
 /**
- * 每個商品可以累積幾筆待取用的標記（FIFO）。
+ * 每組（帳戶＋商品）可以累積幾筆待取用的標記（FIFO）。
  *
  * 為什麼不是「一商品一筆」：股票平倉在股數不是 1000 整數倍時會拆成
  * 「整張市價＋零股限價」兩筆委託（trade.ts 的 placeStockExitByShares），
@@ -51,33 +65,62 @@ const MAX_PENDING = 20;
 const MAX_PER_CODE = 4;
 
 const pending = new Map<string, PendingIntent[]>();
+let nextId = 1;
 
-/** 送出委託**之前**呼叫：告訴播報層「接下來這個商品的那一筆單是反手／平倉」 */
-export function tagNextReport(intent: { code: string; label: string }): void {
-    if (!intent.code || !intent.label) return;
+/** 帳戶＋商品的 key。沒有帳戶時只配得到同樣沒有帳戶的回報 */
+function intentKey(code: string, account?: IntentAccount | null): string {
+    const acct =
+        account?.broker_id && account.account_id
+            ? `${account.broker_id}:${account.account_id}`
+            : '-';
+    return `${acct}|${code}`;
+}
+
+/**
+ * 登記一筆語意標記。一般呼叫端請用 `voiceIntentSend`（會在送出前一刻才登記）。
+ *
+ * 回傳「撤回這一筆」的函式：只撤回自己這一筆，不會動到同商品其他還在等回報的標記。
+ */
+export function tagNextReport(intent: VoiceIntent): () => void {
+    if (!intent.code || !intent.label) return () => undefined;
     const now = Date.now();
     for (const [k, queue] of pending) {
         if (queue.every((p) => now - p.at > INTENT_SAFETY_MS)) pending.delete(k);
     }
-    const queue = pending.get(intent.code) ?? [];
-    queue.push({ label: intent.label, at: now });
+    const key = intentKey(intent.code, intent.account);
+    const queue = pending.get(key) ?? [];
+    const id = nextId++;
+    queue.push({ id, label: intent.label, at: now });
     while (queue.length > MAX_PER_CODE) queue.shift();
-    pending.set(intent.code, queue);
+    pending.set(key, queue);
     while (pending.size > MAX_PENDING) {
         const oldest = pending.keys().next().value;
         if (oldest === undefined) break;
         pending.delete(oldest);
     }
+    return () => {
+        const q = pending.get(key);
+        if (!q) return;
+        const i = q.findIndex((p) => p.id === id);
+        if (i >= 0) q.splice(i, 1);
+        if (q.length === 0) pending.delete(key);
+    };
 }
 
 /**
  * 回報進來時取用（一次性，先進先出）。**不因時間而失效** —— 交易語意不能輸給時鐘。
  *
  * `aliases` 讓「面板用 MXFR1、回報用 MXFL6」這種情況也配得到（呼叫端傳 getAliasFor 的結果）。
+ * `account` 是回報帶的帳戶：只取用同一帳戶的標記。
  */
-export function takeIntent(code: string, aliases: readonly string[] = []): string | undefined {
+export function takeIntent(
+    code: string,
+    aliases: readonly string[] = [],
+    account?: IntentAccount | null,
+): string | undefined {
     const now = Date.now();
-    for (const key of [code, ...aliases]) {
+    for (const c of [code, ...aliases]) {
+        const key = intentKey(c, account);
         const queue = pending.get(key);
         if (!queue || queue.length === 0) continue;
         const hit = queue.shift();
@@ -90,20 +133,36 @@ export function takeIntent(code: string, aliases: readonly string[] = []): strin
 }
 
 /**
- * 明確放棄標記：呼叫端**確定這筆單沒有送出**時使用
- * （例如下單前的風控阻擋、`mutationNotStarted === true`）。
+ * 把語意標記接到下單函式既有的 `beforeSend`（placeQuickOrder 在確認視窗與風控之後、
+ * 真正送出前呼叫）。
  *
- * 丢掉的是**最近一次**標記 —— 呼叫端都是在失敗的那一筆送出之前才標記的。
+ * 為什麼不在呼叫下單函式之前就標：確認視窗可能開很久，期間同帳戶同商品的另一筆單
+ * （例如閃電下單）的回報會把標記拿走 → 那筆被念成「反手」，真正的反手反而沒有語意；
+ * 確認視窗按取消時也不該留下標記。
  *
- * 為什麼要由呼叫端決定、而不是時間到就作廢：送單「結果未知」時回報可能晚點才到，
- * 那時候更需要「反手」這個語意。只有確定沒送出才該清。
+ * - `beforeSend`：先跑呼叫端原本的檢查（丟例外＝不送，也不標），通過才標記
+ * - `settle(e)`：下單失敗時呼叫；只有「確定沒送出」（mutationNotStarted）才撤回，
+ *   結果未知時回報可能晚點才到，那時更需要語意
  */
-export function dropIntent(intent: { code: string }): void {
-    if (!intent.code) return;
-    const queue = pending.get(intent.code);
-    if (!queue || queue.length === 0) return;
-    queue.pop();
-    if (queue.length === 0) pending.delete(intent.code);
+export function voiceIntentSend(
+    intent: VoiceIntent | null | undefined,
+    beforeSend?: () => void,
+): { beforeSend: () => void; settle: (e: unknown) => void } {
+    let release: (() => void) | null = null;
+    return {
+        beforeSend: () => {
+            beforeSend?.();
+            // 同一筆單再走到送出前：換掉自己先前那筆，不會多標
+            release?.();
+            release = intent?.label ? tagNextReport(intent) : null;
+        },
+        settle: (e: unknown) => {
+            const notSent =
+                (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true;
+            if (notSent) release?.();
+            release = null;
+        },
+    };
 }
 
 /** 測試用：清空登記簿 */

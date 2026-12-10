@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { BroadcastQueue } from './broadcast-queue';
+import { BroadcastQueue, URGENT_DEDUP_MS } from './broadcast-queue';
+import { clearBroadcastTrace, getBroadcastTrace } from './broadcast-debug';
 import {
-    clearBroadcastTrace,
-    getBroadcastTrace,
-    setBroadcastTraceEnabled,
-} from './broadcast-debug';
+    loadBroadcastDiagnostics,
+    setBroadcastDiagnosticsEnabled,
+} from './broadcast-diagnostics';
 import type { TtsEngine } from '../tts';
 
 function makeEngine() {
@@ -39,6 +39,12 @@ function makeEngine() {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+// 診斷層是選配：打開開關並等它載入，佇列的記錄點才會轉給它
+async function setBroadcastTraceEnabled(on: boolean) {
+    setBroadcastDiagnosticsEnabled(on);
+    if (on) await loadBroadcastDiagnostics();
+}
+
 it('does not repeat the exact same sentence for one symbol', async () => {
     const { engine, spoken } = makeEngine();
     const queue = new BroadcastQueue(engine);
@@ -60,7 +66,7 @@ it('announces the same sentence for different symbols', async () => {
 });
 
 it('排隊時 trace 記下「排在第幾句」（P2-3 用來分辨誰在排）', async () => {
-    setBroadcastTraceEnabled(true);
+    await setBroadcastTraceEnabled(true);
     clearBroadcastTrace();
     const { engine, spoken, finish } = makeEngine();
     const queue = new BroadcastQueue(engine);
@@ -199,7 +205,7 @@ it('keeps the dedup memory across an interrupt', async () => {
 });
 
 it('插播會在 trace 留下「清掉幾句、打斷哪一句」的證據（實測靠這行驗打斷）', async () => {
-    setBroadcastTraceEnabled(true);
+    await setBroadcastTraceEnabled(true);
     clearBroadcastTrace();
     try {
         const { engine, spoken } = makeEngine();
@@ -216,13 +222,13 @@ it('插播會在 trace 留下「清掉幾句、打斷哪一句」的證據（實
         // 記錄不影響行為：急件照樣念，被清掉的排隊句不念
         expect(spoken).toEqual(['小型台積電期貨 近月 2227', '委託 賣出 MXFL6 1 口 40499']);
     } finally {
-        setBroadcastTraceEnabled(false);
+        await setBroadcastTraceEnabled(false);
         clearBroadcastTrace();
     }
 });
 
-it('沒有句子在念時插播，trace 也寫得出原因（不是靜靜地什麼都沒有）', () => {
-    setBroadcastTraceEnabled(true);
+it('沒有句子在念時插播，trace 也寫得出原因（不是靜靜地什麼都沒有）', async () => {
+    await setBroadcastTraceEnabled(true);
     clearBroadcastTrace();
     try {
         const { engine } = makeEngine();
@@ -233,51 +239,69 @@ it('沒有句子在念時插播，trace 也寫得出原因（不是靜靜地什�
         expect(line?.text).toContain('沒有排隊中的句子');
         expect(line?.text).toContain('目前沒有句子在念');
     } finally {
-        setBroadcastTraceEnabled(false);
+        await setBroadcastTraceEnabled(false);
         clearBroadcastTrace();
     }
 });
 
-it('同一句急件在 300ms 內重複排入只念一次（重複回報不會跳針）', async () => {
+it('同一個事件（相同 dedupeKey）重複排入只念一次（重複回報不會跳針）', async () => {
     // 實測依據 tools/broadcast-trace-20261207-085902.txt 行 937–943：
-    // 同一筆回報在 3ms 內送出兩次，兩個相同的「委託 賣出 …」都走插播，
+    // 同一筆回報在 3ms 內處理兩次，兩個相同的「委託 賣出 …」都走插播，
     // 第二句把第一句換掉（只念 5ms）→ 聽起來是跳針。
     const { engine, spoken, finish } = makeEngine();
     let clock = 1_000;
     const queue = new BroadcastQueue(engine, () => clock);
     const cancelAll = vi.spyOn(engine, 'cancelAll');
 
-    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true, dedupeKey: 'order:e1' });
     // 第一次插播本來就會 cancelAll（合法），之後的清除才代表「重複也被打斷」
     cancelAll.mockClear();
-    // 正在念的同一句再插播一次 → 直接丟，連打斷都不做
+    // 正在念的同一事件再插播一次 → 直接丟，連打斷都不做
     clock += 3;
-    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true, dedupeKey: 'order:e1' });
     expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價']);
     expect(cancelAll).not.toHaveBeenCalled();
 
-    // 念完了，但還在 300ms 窗內 → 仍然不重念
+    // 念完了，但還在窗內 → 仍然不重念
     finish();
     await flush();
-    clock += 100;
-    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    clock += 1_000;
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true, dedupeKey: 'order:e1' });
     await flush();
     expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價']);
 
-    // 窗外 → 真的新事件，要念
-    clock += 1_000;
-    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
+    // 窗外 → 當成新事件
+    clock += URGENT_DEDUP_MS + 1;
+    queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true, dedupeKey: 'order:e1' });
     await flush();
     expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價', '委託 賣出 TXFL6 1 口 市價']);
+    finish();
+    await flush();
 });
 
-it('同一句在窗外（>150ms）仍要念：使用者連下兩張同條件單不能被吃掉', async () => {
+it('兩筆同價同量的成交（文字相同、事件不同）3ms 內到也要各念一次', async () => {
+    const { engine, spoken, finish } = makeEngine();
+    let clock = 1_000;
+    const queue = new BroadcastQueue(engine, () => clock);
+
+    queue.enqueue('成交 買進 TXFL6 1 口 23000', { interrupt: true, dedupeKey: 'deal:e1' });
+    clock += 3;
+    queue.enqueue('成交 買進 TXFL6 1 口 23000', { interrupt: true, dedupeKey: 'deal:e2' });
+    await flush();
+    finish();
+    await flush();
+    expect(spoken).toEqual(['成交 買進 TXFL6 1 口 23000', '成交 買進 TXFL6 1 口 23000']);
+    finish();
+    await flush();
+});
+
+it('沒有事件識別的急件不做文字去重：使用者連下兩張同條件單不能被吃掉', async () => {
     const { engine, spoken, finish } = makeEngine();
     let clock = 1_000;
     const queue = new BroadcastQueue(engine, () => clock);
 
     queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
-    clock += 400; // 真人連點至少是這個量級，不是 1–3ms 的重複事件
+    clock += 3;
     queue.enqueue('委託 賣出 TXFL6 1 口 市價', { interrupt: true });
     await flush();
     expect(spoken).toEqual(['委託 賣出 TXFL6 1 口 市價', '委託 賣出 TXFL6 1 口 市價']);

@@ -20,6 +20,7 @@ import { getBroadcastSettings } from './broadcast-settings';
 import { rateToSpeed } from '../tts/web-speech-engine';
 import { getApiBase, isTauri } from '../runtime';
 import { isChildWindow } from '../window-role';
+import { resolveBroadcastText } from './broadcast-privacy';
 
 /**
  * 為什麼這次沒有播報。
@@ -528,8 +529,9 @@ export function formatBroadcastTrace(
             );
         }
     }
-    // 去掉每行行尾空白：對齊用的 padEnd 與選填欄位會在行尾留下空白
-    return lines.join('\n').replace(/[ \t]+$/gm, '');
+    // 去掉每行行尾空白：對齊用的 padEnd 與選填欄位會在行尾留下空白。
+    // 記錄裡的句子帳號已遮、金額留標記：匯出這一刻才依遮金額開關處理（中途打開也會遮）
+    return resolveBroadcastText(lines.join('\n').replace(/[ \t]+$/gm, ''));
 }
 
 /**
@@ -956,9 +958,9 @@ export function debugInterrupted(info: {
     console.info(
         '[Broadcast][Interrupt]',
         dropped,
-        cut,
+        resolveBroadcastText(cut),
         '→',
-        info.text,
+        resolveBroadcastText(info.text),
     );
 }
 
@@ -994,7 +996,10 @@ export function dumpBroadcastDebug() {
     const s = getBroadcastDebug();
     console.group('[broadcast] 診斷快照');
     console.log('開關', s.switches);
-    console.log('佇列', s.queue);
+    console.log('佇列', {
+        ...s.queue,
+        speakingText: s.queue.speakingText && resolveBroadcastText(s.queue.speakingText),
+    });
     console.log('計數', s.counters);
     console.table(
         Object.values(s.targets).map((t) => ({
@@ -1006,7 +1011,7 @@ export function dumpBroadcastDebug() {
             最後價: t.lastPrice ?? '—',
             最後判定: t.lastStatus ?? '—',
             未播原因: t.lastSkipReason ?? '—',
-            已播: t.lastSpokeText ?? '—',
+            已播: t.lastSpokeText ? resolveBroadcastText(t.lastSpokeText) : '—',
         })),
     );
     console.groupEnd();

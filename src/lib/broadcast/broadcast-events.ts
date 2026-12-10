@@ -12,7 +12,7 @@ import type { OrderEventReport, OrderMarket } from '../order-report';
 
 /** 通知事件（與 lib/trade.ts 的 AppNotice 同形，這裡只宣告需要的欄位） */
 export interface BroadcastNotice {
-    kind: 'ok' | 'err' | 'info';
+    kind: 'ok' | 'err' | 'warn' | 'info';
     title: string;
     body: string;
 }
@@ -183,7 +183,7 @@ export function describeNoticeVoice(n: BroadcastNotice): string | null {
     // （剛好等於下面的 40 字上限）→ 念了 7.1 秒。詳細原因留給畫面的通知與 trace。
     if (n.kind === 'err') return title;
     const body = n.body?.trim() ?? '';
-    // ok／info 只念短說明；太長的同樣只念標題（念起來會太吵）
+    // ok／warn／info 只念短說明；太長的同樣只念標題（念起來會太吵）
     if (body && body.length <= 40) return `${title}，${body}`;
     return title;
 }

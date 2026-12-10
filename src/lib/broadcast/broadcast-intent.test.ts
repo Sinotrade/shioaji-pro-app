@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     INTENT_SAFETY_MS,
     clearIntents,
-    dropIntent,
     tagNextReport,
     takeIntent,
+    voiceIntentSend,
 } from './broadcast-intent';
 
 // 這裡鎖的是「語意不由時鐘決定」這個規則：
@@ -42,9 +42,9 @@ describe('一次性意圖登記簿', () => {
         expect(takeIntent('MXFL6')).toBeUndefined();
     });
 
-    it('確定沒送出時 dropIntent 會清掉，不會誤標下一筆', () => {
-        tagNextReport({ code: 'MXFL6', label: '反手' });
-        dropIntent({ code: 'MXFL6' });
+    it('確定沒送出時撤回會清掉，不會誤標下一筆', () => {
+        const release = tagNextReport({ code: 'MXFL6', label: '反手' });
+        release();
         expect(takeIntent('MXFL6')).toBeUndefined();
     });
 
@@ -68,12 +68,47 @@ describe('一次性意圖登記簿', () => {
         expect(takeIntent('2330')).toBeUndefined();
     });
 
-    it('dropIntent 丢掉最近一次標記（失敗的那一腳），不影響先前的', () => {
+    it('撤回只撤自己那一筆（失敗的那一腳），不影響同商品其他標記', () => {
         tagNextReport({ code: '2330', label: '平倉' });
+        const second = tagNextReport({ code: '2330', label: '反手' });
         tagNextReport({ code: '2330', label: '平倉' });
-        dropIntent({ code: '2330' });
+        second();
+        expect(takeIntent('2330')).toBe('平倉');
         expect(takeIntent('2330')).toBe('平倉');
         expect(takeIntent('2330')).toBeUndefined();
+    });
+
+    it('標記以帳戶＋商品為 key：同商品別的帳戶的回報拿不走', () => {
+        const a = { broker_id: '9A95', account_id: '1111111' };
+        const b = { broker_id: '9A95', account_id: '2222222' };
+        tagNextReport({ code: 'MXFL6', label: '反手', account: a });
+        expect(takeIntent('MXFL6', [], b)).toBeUndefined();
+        expect(takeIntent('MXFL6')).toBeUndefined();
+        expect(takeIntent('MXFL6', [], a)).toBe('反手');
+    });
+
+    it('voiceIntentSend：送出前一刻才標記；原本的檢查丟例外就不標', () => {
+        const acct = { broker_id: 'b', account_id: 'a' };
+        const blocked = voiceIntentSend({ code: 'MXFL6', label: '反手', account: acct }, () => {
+            throw new Error('待對帳');
+        });
+        expect(() => blocked.beforeSend()).toThrow('待對帳');
+        expect(takeIntent('MXFL6', [], acct)).toBeUndefined();
+
+        const ok = voiceIntentSend({ code: 'MXFL6', label: '反手', account: acct });
+        // 還沒走到送出前：沒有標記（確認視窗開著的期間不能被別的回報拿走）
+        expect(takeIntent('MXFL6', [], acct)).toBeUndefined();
+        ok.beforeSend();
+        ok.beforeSend(); // 重走一次不會多標
+        ok.settle(Object.assign(new Error('unknown'), { mutationOutcomeUnknown: true }));
+        // 結果未知：保留語意
+        expect(takeIntent('MXFL6', [], acct)).toBe('反手');
+        expect(takeIntent('MXFL6', [], acct)).toBeUndefined();
+
+        const notSent = voiceIntentSend({ code: 'MXFL6', label: '反手', account: acct });
+        notSent.beforeSend();
+        notSent.settle(Object.assign(new Error('risk'), { mutationNotStarted: true }));
+        expect(takeIntent('MXFL6', [], acct)).toBeUndefined();
     });
 
     it('面板代號與實際合約代碼都能配到（aliases）', () => {

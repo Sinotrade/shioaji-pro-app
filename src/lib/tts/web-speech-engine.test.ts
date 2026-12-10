@@ -26,7 +26,7 @@ it('notifies subscribers when the voice list arrives late (Chromium / WebView2)'
     // 桌面版（WebView2 158 實測）首次 getVoices() 回空陣列，之後才發 voiceschanged。
     // 面板若只讀一次清單，「語音選擇」就永遠不會出現 —— 這個測試鎖住訂閱行為。
     const listeners = new Map<string, () => void>();
-    let voices: { voiceURI: string; name: string; lang: string }[] = [];
+    let voices: { voiceURI: string; name: string; lang: string; localService: boolean }[] = [];
     const synth = {
         getVoices: () => voices,
         addEventListener: (type: string, cb: () => void) => {
@@ -60,13 +60,13 @@ it('notifies subscribers when the voice list arrives late (Chromium / WebView2)'
         // 訂閱當下就回呼一次（此時系統還沒載入語音）
         expect(seen).toEqual([[]]);
 
-        voices = [{ voiceURI: 'hanhan', name: 'Microsoft Hanhan', lang: 'zh-TW' }];
+        voices = [{ voiceURI: 'hanhan', name: 'Microsoft Hanhan', lang: 'zh-TW', localService: true }];
         listeners.get('voiceschanged')?.();
         expect(seen.at(-1)).toEqual(['Microsoft Hanhan']);
 
         // 解除訂閱後不再更新
         unsubscribe();
-        voices = [{ voiceURI: 'yating', name: 'Microsoft Yating', lang: 'zh-TW' }];
+        voices = [{ voiceURI: 'yating', name: 'Microsoft Yating', lang: 'zh-TW', localService: true }];
         listeners.get('voiceschanged')?.();
         expect(seen.at(-1)).toEqual(['Microsoft Hanhan']);
     } finally {
@@ -75,9 +75,13 @@ it('notifies subscribers when the voice list arrives late (Chromium / WebView2)'
     }
 });
 
-function withSynth<T>(utterances: { utterance: any }[], run: () => T): T {
+type FakeVoice = { voiceURI: string; name: string; lang: string; localService: boolean };
+const LOCAL_ZH: FakeVoice = { voiceURI: 'hanhan', name: 'Microsoft Hanhan', lang: 'zh-TW', localService: true };
+const CLOUD_ZH: FakeVoice = { voiceURI: 'google-zh', name: 'Google 國語', lang: 'zh-TW', localService: false };
+
+function withSynth<T>(utterances: { utterance: any }[], run: () => T, voices: FakeVoice[] = [LOCAL_ZH]): T {
     const synth = {
-        getVoices: () => [],
+        getVoices: () => voices,
         addEventListener: () => {},
         speak: (u: unknown) => {
             utterances.push({ utterance: u });
@@ -230,4 +234,32 @@ it('not-allowed 會立刻回報 onBlocked（不必等 1.5 秒逾時）', async (
     expect(blocked).toHaveLength(1);
     expect(blocked[0]!.reason).toBe('not-allowed');
     expect(blocked[0]!.latency).toBeGreaterThanOrEqual(0);
+});
+
+it('語音清單只列本機語音（localService）；雲端語音不出現', () => {
+    const names = withSynth([], () => createWebSpeechEngine().listVoices().map((v) => v.name), [CLOUD_ZH, LOCAL_ZH]);
+    expect(names).toEqual(['Microsoft Hanhan']);
+});
+
+it('先前存的是雲端語音：改用本機語音念，不送到雲端', async () => {
+    const sent: { utterance: any }[] = [];
+    await withSynth(sent, async () => {
+        const engine = createWebSpeechEngine();
+        const done = engine.speak('測試', { voiceUri: CLOUD_ZH.voiceURI });
+        sent[0]!.utterance.onend();
+        await done;
+    }, [CLOUD_ZH, LOCAL_ZH]);
+    expect(sent[0]!.utterance.voice).toBe(LOCAL_ZH);
+});
+
+it('只有雲端語音時不念（不交給瀏覽器預設語音）', async () => {
+    const sent: { utterance: any }[] = [];
+    const outcome = await withSynth(sent, async () => {
+        const engine = createWebSpeechEngine();
+        const probe = await engine.probe();
+        expect(probe.reason).toContain('本機語音');
+        return engine.speak('測試').then(() => 'resolved', (err: Error) => err.message);
+    }, [CLOUD_ZH]);
+    expect(outcome).toBe('no-local-voice');
+    expect(sent).toHaveLength(0);
 });

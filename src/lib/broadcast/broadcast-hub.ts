@@ -18,7 +18,7 @@ import { retainQuote } from '../quote-ownership';
 import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
 import { getAccountState } from '../account-store';
-import { getPrivacyMode, getPrivacyMoney, plainText, revealText } from '../privacy';
+import { getPrivacyMoney } from '../privacy';
 import { isChildWindow } from '../window-role';
 import { getTtsEngine } from '../tts';
 import type { TtsEngine } from '../tts';
@@ -36,8 +36,12 @@ import {
     debugSwitches,
     debugTestAnnouncement,
     debugTick,
-    getBroadcastDebug,
-} from './broadcast-debug';
+    forgetBroadcastTarget,
+} from './broadcast-diagnostics';
+import {
+    protectBroadcastText,
+    resolveBroadcastText,
+} from './broadcast-privacy';
 import {
     describeOrderVoice,
     describeNoticeVoice,
@@ -48,7 +52,7 @@ import {
     evaluateBroadcast,
     type SymbolBroadcastState,
 } from './broadcast-rule';
-import { takeIntent } from './broadcast-intent';
+import { takeIntent, type IntentAccount } from './broadcast-intent';
 import { toSpeakName } from './broadcast-name';
 import {
     getBroadcastSettings,
@@ -58,6 +62,7 @@ import {
 export interface BroadcastLogEntry {
     code: string;
     name: string;
+    /** 帳號已遮；金額保留標記 —— 顯示前用 resolveBroadcastText() 依目前的遮金額開關處理 */
     text: string;
     at: number;
 }
@@ -80,6 +85,8 @@ const subscriptions = new Map<
 const attaching = new Set<string>();
 // 「訂閱了卻沒資料」的判定計時器
 const noQuoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// 收到過 tick 的商品（面板代號）：「已訂閱但沒有即時報價」的判定只看這裡，不靠診斷層
+const tickSeen = new Set<string>();
 /** 訂閱後多久還沒收到 tick 就判定「這個環境沒有這種商品的即時報價」 */
 const NO_QUOTE_GRACE_MS = 8000;
 // 這個陣列的參考值必須在沒有新播報時保持穩定 —— useSyncExternalStore
@@ -140,7 +147,8 @@ function createSettingsAwareEngine(): TtsEngine {
         probe: () => engine.probe(),
         speak: (text, options) => {
             const settings = getBroadcastSettings();
-            return engine.speak(text, {
+            // 念的這一刻才依「現在」的遮金額開關處理：排隊中途打開遮金額，這句也會遮
+            return engine.speak(resolveBroadcastText(text), {
                 rate: options?.rate ?? settings.rate,
                 volume: options?.volume ?? 1,
                 voiceUri: options?.voiceUri || settings.voiceUri || undefined,
@@ -218,6 +226,8 @@ function sync() {
         states.delete(code);
         states.delete(entry.contractCode);
         contractNames.delete(code);
+        tickSeen.delete(code);
+        forgetBroadcastTarget(code);
     }
 
     for (const code of desired) {
@@ -283,8 +293,7 @@ async function attach(code: string) {
         // 沒有這段，使用者只會看到「沒聲音」，分不出是沒開關還是沒資料。
         const timer = setTimeout(() => {
             noQuoteTimers.delete(code);
-            const t = getBroadcastDebug().targets[code];
-            if (!t || t.tickCount > 0) return;
+            if (!subscriptions.has(code) || tickSeen.has(code)) return;
             debugNoQuote(
                 code,
                 '已訂閱但沒有即時報價 —— 可能是該商品當下沒有成交，或不在交易時段（台股盤中 09:00–13:30、盤後定價 14:00–14:30；期貨另有夜盤），語音播報不會有聲',
@@ -348,6 +357,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
     const low = Number(tick?.low ?? index?.low ?? price);
 
     const code = panelCode;
+    tickSeen.add(code);
     debugTick(code, price, high, low);
     debugQuoteArrived(code);
 
@@ -395,12 +405,53 @@ const labelByOrdno = new Map<string, string>();
 const nameByOrdno = new Map<string, string>();
 const ORDNO_MEMO = 200;
 
+type Rec = Record<string, unknown>;
+const asRec = (v: unknown): Rec | undefined =>
+    v && typeof v === 'object' ? (v as Rec) : undefined;
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** 回報的原始內容（SSE 包在 data.StockOrder 等之下；同 portfolio-projection 的 reportBody） */
+function reportBody(ev: OrderEventReport): Rec | undefined {
+    const raw = asRec(ev.raw);
+    const data = asRec(raw?.data);
+    const prefix = ev.market === 'stock' ? 'Stock' : ev.market === 'us' ? 'Intl' : 'Futures';
+    return data ? asRec(data[`${prefix}${ev.kind === 'deal' ? 'Deal' : 'Order'}`]) : raw;
+}
+
 /**
- * 委託書號只在「同一帳戶、同一交易日」內唯一；跨市場（股票／期貨／美股）
- * 撞號是可能的（審查發現），所以用「市場 + 書號」當 key。
+ * 回報所屬的帳戶：委託回報在 order.account，成交回報在最外層的 broker_id／account_id。
+ * 帳號只拿來當 key，不會念出來、也不會寫進 trace。
  */
-function ordnoKey(ev: { market: string; ordno?: string }): string {
-    return ev.ordno ? `${ev.market}:${ev.ordno}` : '';
+function reportAccount(ev: OrderEventReport): IntentAccount | null {
+    const body = reportBody(ev);
+    const src = ev.kind === 'order' ? asRec(asRec(body?.order)?.account) : body;
+    const broker_id = str(src?.broker_id);
+    const account_id = str(src?.account_id);
+    return broker_id && account_id ? { broker_id, account_id } : null;
+}
+
+/**
+ * 委託書號只在「同一帳戶、同一交易日」內唯一：兩個帳戶（含跨市場的股票／期貨／美股）
+ * 撞號是可能的（審查發現），所以用「市場 + 帳戶 + 書號」當 key。
+ */
+function ordnoKey(ev: OrderEventReport): string {
+    if (!ev.ordno) return '';
+    const acct = reportAccount(ev);
+    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ev.ordno}`;
+}
+
+/**
+ * 急件去重用的事件識別：同一筆回報重複處理才算重複。
+ * 優先用 event_id（Shioaji 1.7.6+）；成交沒有 event_id 時用交易所序號。
+ * 都沒有就不去重 —— 文字相同的兩筆成交是兩件事，寧可多念不可漏念。
+ */
+function reportEventKey(ev: OrderEventReport): string | undefined {
+    if (ev.eventId) return `${ev.kind}:${ev.market}:${ev.eventId}`;
+    if (ev.kind !== 'deal') return undefined;
+    const seq = str(reportBody(ev)?.exchange_seq);
+    if (!seq) return undefined;
+    const acct = reportAccount(ev);
+    return `deal:${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ev.ordno}:${seq}`;
 }
 
 function rememberByOrdno(map: Map<string, string>, ordno: string, value: string) {
@@ -491,7 +542,8 @@ function onOrderEventReport(ev: OrderEventReport) {
     let label: string | undefined;
     if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed) {
         const alias = getAliasFor(ev.code);
-        label = takeIntent(ev.code, alias ? [alias] : []);
+        // 只取同一帳戶的標記：同商品另一個帳戶的單不能把「反手」拿走
+        label = takeIntent(ev.code, alias ? [alias] : [], reportAccount(ev));
         if (label) rememberByOrdno(labelByOrdno, ordnoKey(ev), label);
     } else if (ev.kind === 'deal') {
         // 成交回報沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
@@ -510,7 +562,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     // interrupt：委託／成交是最高優先。行情播報在盤中幾乎不間斷（實測 4 秒冷卻下
     // 仍有句子在念），若排隊尾端，成交可能延後數秒才念（實測 23:47:26 的成交
     // 等到 23:47:33 才發聲，中間被一則通知擋住）。這裡直接插播並打斷目前這句。
-    getQueue().enqueue(text, { interrupt: true });
+    getQueue().enqueue(text, { interrupt: true, dedupeKey: reportEventKey(ev) });
 }
 
 // ---- 「已送出」通知的重複抑制 ----
@@ -574,33 +626,41 @@ function echoesSpokenReport(title: string, body: string): boolean {
 
 // ---- 事件來源 3/3：通知／條件單 ----
 
-// 通知文字可能帶 secretMoney／secretAccount 標記（#268）。念出來、寫進「最近播報」
-// 與 trace 之前要先依目前的隱私開關處理：開著就把敏感片段整段拿掉（不念遮罩符號），
-// 關著就還原成原值（去掉不可見的標記字元）。
-const SPOKEN_MASK = '（已隱藏）';
-// maskMoney → '•••••'；maskAccountId → '••••12'（保留末兩碼）
-const MASKED_RE = /•+[0-9A-Za-z]{0,2}/g;
+// 通知文字可能帶 secretMoney／secretAccount 標記（#268），也可能直接寫出帳號
+//（例如分倉送單的 `broker_id-account_id`）。規則見 broadcast-privacy.ts：
+// 帳號一律遮（不跟隱私開關走），金額跟遮金額開關、在念／顯示／匯出的那一刻才決定。
 
+/**
+ * 通知文字念出來的樣子（帳號一律遮，金額依遮金額開關）。
+ *
+ * `privacy.priv` 保留在參數裡只為相容：帳號不論隱私模式開關都遮。
+ */
 export function speakableNoticeText(
     text: string,
-    privacy: { priv: boolean; privMoney: boolean; accountIds?: readonly string[] } = {
-        priv: getPrivacyMode(),
+    privacy: { priv?: boolean; privMoney: boolean; accountIds?: readonly string[] } = {
         privMoney: getPrivacyMoney(),
         accountIds: getAccountState().accounts.map((a) => a.account_id),
     },
 ): string {
-    const resolved =
-        !privacy.priv && !privacy.privMoney
-            ? plainText(text)
-            : revealText(text, privacy).replace(MASKED_RE, SPOKEN_MASK);
+    const accountIds = privacy.accountIds ?? [];
+    return resolveBroadcastText(protectNoticeText(text, accountIds), {
+        privMoney: privacy.privMoney,
+        accountIds,
+    });
+}
+
+/** 通知進播報層時的處理：帳號遮掉、金額留標記、去掉念不出來的符號 */
+function protectNoticeText(text: string, accountIds?: readonly string[]): string {
     // ⚡／⏹ 這類符號是給畫面看的；念出來只會變成停頓或雜音
-    return stripSpeechSymbols(resolved);
+    return stripSpeechSymbols(protectBroadcastText(text, accountIds));
 }
 
 function onNoticeReport(n: AppNotice) {
     const settings = getBroadcastSettings();
-    const title = speakableNoticeText(n.title ?? '');
-    const body = speakableNoticeText(n.body ?? '');
+    // 存進佇列／紀錄／trace 的是「帳號已遮、金額留標記」的文字，
+    // 念、顯示、匯出時才依當下的遮金額開關處理（中途打開也會遮）
+    const title = protectNoticeText(n.title ?? '');
+    const body = protectNoticeText(n.body ?? '');
     // 子視窗（popout）不念「已送出」這類確認句：通知只在產生它的視窗觸發
     // （見 ensureBroadcastSources 的註解），子視窗的 recentReportAt 永遠不會有
     // 主視窗剛播過的紀錄 → echoesSpokenReport() 在子視窗必然回 false。
@@ -624,7 +684,7 @@ function onNoticeReport(n: AppNotice) {
     if (skip) {
         // 只在真的會念（通知播報開著）時才留這行 console；總開關關著時
         // 每次通知都印一行會讓人誤以為播報在運作（審查發現）。
-        console.info('[Broadcast][NoticeSkip]', title, body);
+        console.info('[Broadcast][NoticeSkip]', resolveBroadcastText(title), resolveBroadcastText(body));
         return;
     }
     const text = describeNoticeVoice({ kind: n.kind, title, body });

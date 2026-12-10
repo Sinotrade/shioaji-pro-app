@@ -246,7 +246,10 @@ describe('broadcast-hub 的診斷 key', TEST_TIMEOUT, () => {
     it('代號與合約代碼不同時（TXFR1 → TXFK6），tick 記在面板代號上，不誤報沒有報價', async () => {
         const hub = await import('./broadcast-hub');
         const settings = await import('./broadcast-settings');
-        const debug = await import('./broadcast-debug');
+        // 診斷層是選配：打開並載入後才有商品狀態可看
+        const diag = await import('./broadcast-diagnostics');
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const debug = await diag.loadBroadcastDiagnostics();
         settings.setBroadcastSettings({ enabled: true, quoteEnabled: true, cooldownSec: 0 });
         hub.setBroadcastQuoteCodes(['TXFR1']);
         await flush();
@@ -257,6 +260,7 @@ describe('broadcast-hub 的診斷 key', TEST_TIMEOUT, () => {
         const targets = debug.getBroadcastDebug().targets;
         expect(targets.TXFR1?.tickCount).toBe(1);
         expect(targets.TXFK6).toBeUndefined();
+        diag.setBroadcastDiagnosticsEnabled(false);
     });
 });
 
@@ -360,12 +364,74 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
-    it('隱私關閉時念原值，去掉不可見的標記字元', async () => {
+    it('隱私模式關閉時：金額念原值，帳號仍一律遮（不跟隱私開關走）', async () => {
         const { speakableNoticeText } = await import('./broadcast-hub');
         const text = `當日虧損 ${money('-5000')}，帳號 ${account('9801234')}`;
         expect(
             speakableNoticeText(text, { priv: false, privMoney: false }),
-        ).toBe('當日虧損 -5000，帳號 9801234');
+        ).toBe('當日虧損 -5000，帳號 （已隱藏）');
+    });
+
+    it('分倉送單的「分公司-帳號」沒有標記、也不在帳戶清單時照樣遮', async () => {
+        const { speakableNoticeText } = await import('./broadcast-hub');
+        const out = speakableNoticeText('分倉送出 9A95-9801234 買 1 口', {
+            priv: false,
+            privMoney: false,
+        });
+        expect(out).not.toContain('9801234');
+        expect(out).toBe('分倉送出 9A95-（已隱藏） 買 1 口');
+        // 已知帳戶清單裡的帳號即使單獨出現也遮
+        expect(
+            speakableNoticeText('帳戶 1234567 已登入', { privMoney: false, accountIds: ['1234567'] }),
+        ).toBe('帳戶 （已隱藏） 已登入');
+    });
+
+    it('遮金額中途打開：排隊中的句子念出來時也遮，紀錄與 trace 匯出也跟著遮', async () => {
+        const hub = await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        const privacy = await import('../privacy');
+        const { resolveBroadcastText } = await import('./broadcast-privacy');
+        const diag = await import('./broadcast-diagnostics');
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        privacy.setPrivacyMoney(false);
+        try {
+            settings.setBroadcastSettings({ enabled: true, noticeEnabled: true });
+            // 第一句佔住發聲，第二句（帶金額）排隊
+            let release: () => void = () => undefined;
+            mocks.speak.mockClear();
+            mocks.speak.mockImplementationOnce(
+                () => new Promise<void>((r) => { release = r; }),
+            );
+            hub.broadcastMessage('第一句');
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '當日損益', body: `損益 ${money('-5000')}，帳號 ${account('9801234')}` });
+            await flush();
+            // 排隊中途打開遮金額
+            privacy.setPrivacyMoney(true);
+            release();
+            await flush();
+            const spokenTexts = mocks.speak.mock.calls.map((c) => String(c[0]));
+            const second = spokenTexts.find((t) => t.includes('損益'));
+            expect(second).toBeDefined();
+            expect(second).not.toContain('5000');
+            expect(second).not.toContain('9801234');
+            // 最近播報：存的是保留標記的文字，顯示時依目前開關遮
+            const entry = hub.getBroadcastLog().find((e) => e.text.includes('損益'));
+            expect(entry).toBeDefined();
+            expect(entry!.text).not.toContain('9801234');
+            expect(resolveBroadcastText(entry!.text)).not.toContain('5000');
+            // trace 匯出：帳號一律遮、金額依匯出當下的開關
+            const exported = dbg.formatBroadcastTrace();
+            expect(exported).not.toContain('9801234');
+            expect(exported).not.toContain('5000');
+            expect(exported).not.toMatch(/[\u2061-\u2063]/);
+        } finally {
+            privacy.setPrivacyMoney(false);
+            diag.setBroadcastDiagnosticsEnabled(false);
+            dbg.clearBroadcastTrace();
+        }
     });
 
     it('遮金額／隱私模式開啟時不念出敏感片段', async () => {
@@ -645,9 +711,10 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     it('trace 記下回報的 name 與合約快取（判斷名字該從哪裡來）', async () => {
         // 起因：使用者回報股票 2330 被念成「2330」而不是「台積電」（2026-12-07 09:45）。
         // 這一行是判斷「回報沒帶名字」還是「有名字但播報沒用」的唯一依據。
-        const dbg = await import('./broadcast-debug');
+        const diag = await import('./broadcast-diagnostics');
         await import('./broadcast-hub');
-        dbg.setBroadcastTraceEnabled(true);
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
         dbg.clearBroadcastTrace();
         try {
             for (const cb of mocks.orderListeners)
@@ -738,7 +805,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             expect(after[after.length - 1]).toContain('name=（空）');
             expect(after[after.length - 1]).toContain('cache=台積電');
         } finally {
-            dbg.setBroadcastTraceEnabled(false);
+            diag.setBroadcastDiagnosticsEnabled(false);
             dbg.clearBroadcastTrace();
         }
     });
@@ -849,6 +916,66 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         expect(again.some((t) => t.startsWith('反手'))).toBe(false);
 
         intent.clearIntents();
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('「反手」標記只給同一帳戶的回報；委託書號備忘也分帳戶', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+        const A = { broker_id: 'F002000', account_id: '1111111' };
+        const B = { broker_id: 'F002000', account_id: '2222222' };
+        // 回報的原始內容：委託帳戶在 order.account，成交帳戶在最外層
+        const order = (acct: typeof A, ordno: string) => ({
+            kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
+            code: 'MXFL9', action: 'Buy', price: 0, quantity: 2, ordno, ocType: 'Auto',
+            cancelQuantity: 0, modifiedPrice: 0, eventId: '',
+            raw: { order: { ordno, account: acct } },
+        });
+        const deal = (acct: typeof A, ordno: string, seq: string) => ({
+            kind: 'deal', market: 'futures', code: 'MXFL9', action: 'Buy', price: 40800,
+            quantity: 2, ordno, eventId: '', raw: { ...acct, ordno, exchange_seq: seq },
+        });
+        // 帳戶 A 標了反手，但帳戶 B 同商品的單先回報 → B 不能拿走
+        intent.tagNextReport({ code: 'MXFL9', label: '反手', account: A });
+        for (const cb of mocks.orderListeners) cb(order(B, 'X1'));
+        await flush();
+        for (const cb of mocks.orderListeners) cb(order(A, 'X1'));
+        await flush();
+        // 兩個帳戶的委託書號相同（不同帳戶可能撞號）：成交的語意各自對到自己的委託
+        for (const cb of mocks.orderListeners) cb(deal(B, 'X1', 's1'));
+        await flush();
+        for (const cb of mocks.orderListeners) cb(deal(A, 'X1', 's2'));
+        await flush();
+
+        const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(texts).toContain('委託 買進 MXFL9 2 口 市價');
+        expect(texts).toContain('反手委託 買進 MXFL9 2 口 市價');
+        expect(texts).toContain('買進 MXFL9 2 口 40800');
+        expect(texts).toContain('反手買進 MXFL9 2 口 40800');
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('兩筆同價同量的成交（文字相同、事件不同）連續到達都要念', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        const fill = (eventId: string) => ({
+            kind: 'deal', market: 'futures', code: 'MXFL9', action: 'Sell', price: 40700,
+            quantity: 1, ordno: 'Y1', eventId, raw: {},
+        });
+        for (const cb of mocks.orderListeners) cb(fill('e-1'));
+        for (const cb of mocks.orderListeners) cb(fill('e-2'));
+        // 同一個事件重複處理才去重
+        for (const cb of mocks.orderListeners) cb(fill('e-2'));
+        await flush();
+        await flush();
+        const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
+        expect(texts.filter((t) => t === '賣出 MXFL9 1 口 40700')).toHaveLength(2);
         settings.setBroadcastSettings({ enabled: false });
         await flush();
     });

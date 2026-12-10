@@ -33,13 +33,22 @@ export function rateToSpeed(rate: number): number {
  */
 const SPEAK_START_TIMEOUT_MS = 1500;
 
+/**
+ * 只取**本機**語音（`localService === true`）。
+ *
+ * 雲端語音（例如 Chrome 的「Google 國語」、Edge 的「… Online (Natural)」）會把
+ * 要念的文字送到語音服務商；播報內容有商品、價格、委託與成交，不能離開這台電腦。
+ * 所以清單、自動挑選與使用者先前存的選擇，一律只在本機語音裡找。
+ */
 function getVoices(synth: SpeechSynthesis): SpeechSynthesisVoice[] {
     try {
-        return synth.getVoices() ?? [];
+        return (synth.getVoices() ?? []).filter((v) => v.localService === true);
     } catch {
         return [];
     }
 }
+
+const NO_LOCAL_VOICE = '系統沒有可用的本機語音（雲端語音會把播報內容送出，不使用）';
 
 function pickVoice(
     voices: SpeechSynthesisVoice[],
@@ -108,6 +117,9 @@ export function createWebSpeechEngine(): TtsEngine {
             // volume 0 的短句：只為了取得播放許可，聽不到聲音
             const warmup = new UtteranceCtor(' ');
             warmup.volume = 0;
+            // 同樣只用本機語音（空白一格也不交給可能是雲端的預設語音）
+            const local = pickVoice(getVoices(synth));
+            if (local) warmup.voice = local;
             synth.speak(warmup);
         } catch {
             // 解鎖失敗不影響主流程；後續 speak() 仍會照常嘗試
@@ -167,9 +179,7 @@ export function createWebSpeechEngine(): TtsEngine {
             const list = voices.length ? voices : getVoices(synth);
             return {
                 available: true,
-                reason: list.length
-                    ? undefined
-                    : '系統沒有可用的語音（voice 清單是空的）',
+                reason: list.length ? undefined : NO_LOCAL_VOICE,
             };
         },
 
@@ -179,13 +189,19 @@ export function createWebSpeechEngine(): TtsEngine {
                     resolve();
                     return;
                 }
+                // 一定要指定一個本機語音：不指定時瀏覽器用預設語音，預設語音可能是雲端的
+                if (!voices.length) voices = getVoices(synth);
+                const voice = pickVoice(voices, options?.voiceUri);
+                if (!voice) {
+                    reject(new Error('no-local-voice'));
+                    return;
+                }
                 const utterance = new UtteranceCtor(text);
                 const sentAt = Date.now();
                 utterance.lang = 'zh-TW';
                 utterance.rate = rateToSpeed(options?.rate ?? 0);
                 utterance.volume = options?.volume ?? 1;
-                const voice = pickVoice(voices, options?.voiceUri);
-                if (voice) utterance.voice = voice;
+                utterance.voice = voice;
 
                 const settle = () => {
                     if (current?.utterance === utterance) current = null;

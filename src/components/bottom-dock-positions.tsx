@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { dropIntent, tagNextReport } from '../lib/broadcast/broadcast-intent';
+import { voiceIntentSend } from '../lib/broadcast/broadcast-intent';
 // src/components/bottom-dock-positions.tsx — 持倉 tab：響應式欄位、
 // 分帳戶區段、批次市價平倉（arm-lock 防誤觸）
 
@@ -300,29 +300,29 @@ export function PositionsPane({
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         // 語音播報的語意：反手與「股票平倉」在回報裡看不出來
         //（反手用 ocType=Auto，與一般新倉相同；股票沒有 oc_type 欄位），
-        // 由下單處標記一次，播報層才會念「反手委託 買進 …」「平倉賣出 …」。
+        // 由下單處標記，播報層才會念「反手委託 買進 …」「平倉賣出 …」。
         // 期貨平倉不必標：回報本身已帶 ocType=Cover，播報層自己認得。
+        // 標記在確認視窗與風控之後、真正送出前才登記（voiceIntentSend），並帶帳戶。
         const voiceLabel = isStockPosition(p) ? '平倉' : mode2 === 'reverse' ? '反手' : null;
-        try {
-            if (isStockPosition(p)) {
-                // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
-                // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
-                await placeStockExitByShares(contract, exit, p.quantity, account, {
-                    beforeSend: () => blockIfReconciling(p),
-                    voiceLabel: voiceLabel ?? undefined,
-                });
-            } else {
-                if (voiceLabel) tagNextReport({ code: contract.code, label: voiceLabel });
+        if (isStockPosition(p)) {
+            // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
+            // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
+            await placeStockExitByShares(contract, exit, p.quantity, account, {
+                beforeSend: () => blockIfReconciling(p),
+                voiceLabel: voiceLabel ?? undefined,
+            });
+        } else {
+            const voice = voiceIntentSend(
+                voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
+                () => blockIfReconciling(p),
+            );
+            try {
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: () => blockIfReconciling(p) });
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend });
+            } catch (e) {
+                voice.settle(e);
+                throw e;
             }
-        } catch (e) {
-            // 只有「確定沒送出」才清掉語意標記。送單結果未知時回報可能晚點才到，
-            // 那時更需要「反手／平倉」這個語意 —— 語意不由時鐘決定。
-            const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true;
-            // 股票分支由 placeStockExitByShares 逐腳清理；這裡只處理期貨（我們自己標的）
-            if (notSent && voiceLabel && !isStockPosition(p)) dropIntent({ code: contract.code });
-            throw e;
         }
         return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
     };

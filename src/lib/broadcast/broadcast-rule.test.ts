@@ -73,6 +73,35 @@ it('announces a new high', () => {
     expect(decision.text).toBe('台積電 105，創新高');
 });
 
+it('第一筆 tick 就建立最高／最低價基準：第二筆就創新高／破新低也念得出來', () => {
+    const first = evaluateBroadcast(
+        createSymbolState(),
+        { price: 100, high: 101, low: 99 },
+        NO_LIMITS,
+        '台積電',
+        { cooldownMs: 4000, now: 1000 },
+    );
+    expect(first.state.lastHigh).toBe(101);
+    expect(first.state.lastLow).toBe(99);
+    const up = evaluateBroadcast(
+        first.state,
+        { price: 102, high: 102, low: 99 },
+        NO_LIMITS,
+        '台積電',
+        { cooldownMs: 4000, now: 2000 },
+    );
+    expect(up.status).toBe('new-high');
+    expect(up.text).toBe('台積電 102，創新高');
+    const down = evaluateBroadcast(
+        first.state,
+        { price: 98, high: 101, low: 98 },
+        NO_LIMITS,
+        '台積電',
+        { cooldownMs: 4000, now: 2000 },
+    );
+    expect(down.status).toBe('new-low');
+});
+
 it('announces a new low', () => {
     let state: SymbolBroadcastState = createSymbolState();
     const base = { price: 100, high: 100, low: 100 };

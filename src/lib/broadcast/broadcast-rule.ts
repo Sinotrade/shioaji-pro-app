@@ -92,10 +92,17 @@ export function evaluateBroadcast(
 ): BroadcastDecision {
     let { lastPrice, lastHigh, lastLow, lastSpeakAt } = state;
 
-    // 第一筆只拿來定基準，不播報
+    // 第一筆只拿來定基準，不播報。最高／最低價的基準也在這一筆建立：
+    // 否則第二筆才用「第二筆自己的 high／low」當基準，第二筆就創新高時
+    // tick.high 等於基準 → 判斷不出「創新高」（審查發現）。
     if (lastPrice === -1) {
         return {
-            state: { ...state, lastPrice: tick.price },
+            state: {
+                ...state,
+                lastPrice: tick.price,
+                lastHigh: tick.high > 0 ? tick.high : lastHigh,
+                lastLow: tick.low > 0 ? tick.low : lastLow,
+            },
             status: '',
             text: '',
             speak: false,

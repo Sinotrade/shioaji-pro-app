@@ -15,6 +15,9 @@ class FakeChannel {
         this.posted.push(data);
     }
     close() {}
+    // 其他模組（trade-mutations 等）也會開 BroadcastChannel 並掛 listener
+    addEventListener() {}
+    removeEventListener() {}
     static reset() {
         FakeChannel.instances.length = 0;
     }
