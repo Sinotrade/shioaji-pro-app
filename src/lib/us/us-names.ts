@@ -12,7 +12,7 @@
 
 import table from '../data/us-names.json';
 import { normalizeStockSearchText } from '../stock-index';
-import { companyData, MANIFEST_TTL_MS, OFFLINE_RETRY_MS, type CompanyDataClient } from '../company-data';
+import { companyData, isCompanyDataError, MANIFEST_TTL_MS, OFFLINE_RETRY_MS, type CompanyDataClient } from '../company-data';
 import type { UsNameRecord } from '../company-data/types';
 
 interface EnRow {
@@ -138,7 +138,10 @@ async function loadZhNames(client: UsNamesClient): Promise<void> {
         buildIndex(currentFiles);
         publish();
     }
-    nextCheckAt = clock() + (results.every(result => result.status === 'fulfilled') ? MANIFEST_TTL_MS : OFFLINE_RETRY_MS);
+    // 只有網路類的失敗才在 OFFLINE_RETRY_MS 後重試；manifest 沒列這個資料集等永久性錯誤照 TTL 再查
+    const transient = results.some(result => result.status === 'rejected'
+        && (!isCompanyDataError(result.reason) || result.reason.code === 'network' || result.reason.code === 'offline'));
+    nextCheckAt = clock() + (transient ? OFFLINE_RETRY_MS : MANIFEST_TTL_MS);
 }
 
 /**
@@ -252,7 +255,11 @@ export function hasUsNameHit(query: string): boolean {
     return searchUsNames(query, 1).length > 0;
 }
 
-/** 這個輸入要不要先讀 shioaji-data 中文名（含中文字才需要） */
-export function wantsUsZhNames(query: string): boolean {
-    return CJK.test(query);
+/**
+ * 這個輸入要不要先讀 shioaji-data 名稱：含中文字，或不是純數字的 2 字以上輸入
+ * （資料裡也有英文品牌名，例如 facebook → META、bofa → BAC）。台股數字代碼不讀。
+ */
+export function wantsUsNameData(query: string): boolean {
+    const text = query.trim();
+    return CJK.test(text) || (text.length >= MIN_QUERY_LENGTH && /[A-Za-z]/.test(text));
 }

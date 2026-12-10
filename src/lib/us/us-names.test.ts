@@ -334,5 +334,10 @@ describe('loading Chinese names from shioaji-data', () => {
         await ensureUsNames();
         expect(searchUsNames('蘋果')).toEqual(['AAPL']);
         expect(searchUsNames('白銀正2')).toEqual([]);
+        // 資料集不在 manifest 是永久性的：照 TTL 再查，不是每 60 秒重試
+        const requests = host.requests.length;
+        clock += OFFLINE_RETRY_MS + 1;
+        await ensureUsNames();
+        expect(host.requests.length).toBe(requests);
     });
 });

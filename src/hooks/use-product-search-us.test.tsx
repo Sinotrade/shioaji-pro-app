@@ -64,12 +64,26 @@ describe('when useProductSearch loads the US catalog', () => {
         expect(mocks.ensure).toHaveBeenCalledTimes(1);
     });
 
-    it('does not read shioaji-data for code or digit input', () => {
+    it('does not read shioaji-data for Taiwan digit codes', () => {
         const getDataset = vi.fn(() => new Promise(() => undefined));
         setUsNamesSourceForTest({ getDataset } as never);
         typed('2330');
-        typed('AAPL');
         expect(getDataset).not.toHaveBeenCalled();
+    });
+
+    it('reads shioaji-data for English input too, so its English brand names (facebook → META) work from a fresh start', async () => {
+        const pending: ((value: unknown) => void)[] = [];
+        const getDataset = vi.fn(() => new Promise(r => { pending.push(r); }));
+        setUsNamesSourceForTest({ getDataset } as never);
+        typed('facebook inc');
+        expect(getDataset).toHaveBeenCalledTimes(2);
+        expect(mocks.ensure).not.toHaveBeenCalled();
+        await act(async () => {
+            pending[0]!({ data: usCompanies, meta: { sha256: 'a'.repeat(64) } });
+            pending[1]!({ data: [], meta: { sha256: 'b'.repeat(64) } });
+            await new Promise(r => setTimeout(r, 0));
+        });
+        expect(mocks.ensure).toHaveBeenCalledTimes(1);
     });
 
     it('loads it once when the query changes from one name to another', () => {
