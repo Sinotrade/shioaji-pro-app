@@ -1,0 +1,639 @@
+{
+  "schema": "execution-conformance-v1",
+  "name": "stock-limit-price-on-tick-grid",
+  "description": "#395 a stock (or ETF) limit goes out on the exchange tick grid of the program's tickTable, never at a worse price than asked: a buy limit rounds down, a sell limit rounds up; a price already on the grid is unchanged. Covers a touch entry, an OCO exit leg and the ETF table.",
+  "covers": [
+    "#395",
+    "ticks",
+    "send"
+  ],
+  "steps": [
+    {
+      "event": {
+        "type": "connection",
+        "ts": 1000,
+        "live": true,
+        "env": "simulation",
+        "serverId": "local-a"
+      }
+    },
+    {
+      "event": {
+        "type": "command",
+        "ts": 1001,
+        "id": "c1001",
+        "command": {
+          "op": "create",
+          "program": {
+            "id": "t1",
+            "kind": "trigger",
+            "binding": {
+              "env": "simulation",
+              "serverId": "local-a",
+              "account": {
+                "accountType": "S",
+                "brokerId": "9A95",
+                "accountId": "0001"
+              },
+              "contract": {
+                "market": "stock",
+                "quoteCode": "2330",
+                "orderCode": "2330",
+                "securityType": "STK"
+              }
+            },
+            "version": 1,
+            "status": "running",
+            "pauseReason": null,
+            "hold": null,
+            "ocoLevels": false,
+            "levels": [
+              {
+                "id": "L1",
+                "side": "Buy",
+                "qty": 1,
+                "entry": {
+                  "type": "touch",
+                  "condition": "above",
+                  "price": 600.5,
+                  "order": {
+                    "priceType": "LMT",
+                    "timeInForce": "ROD",
+                    "stockCond": "Cash",
+                    "stockLot": "Common"
+                  }
+                },
+                "exit": null,
+                "phase": "idle",
+                "check": null,
+                "recross": [],
+                "pending": null,
+                "orders": [],
+                "position": 0,
+                "entryFilled": 0,
+                "unprotected": 0,
+                "cycles": 0,
+                "detail": null
+              }
+            ],
+            "generator": null,
+            "cycle": {
+              "rearmAfterExit": false,
+              "maxCycles": null,
+              "partialFill": "immediate"
+            },
+            "bounds": {
+              "upper": null,
+              "lower": null,
+              "onBreakUpper": "none",
+              "onBreakLower": "none"
+            },
+            "session": {
+              "resumeRule": "confirm",
+              "longDisconnectMs": 60000,
+              "silentStallMs": 90000
+            },
+            "risk": {
+              "maxWorkingEntries": null
+            },
+            "hooks": [],
+            "intentSeq": 0,
+            "issues": [],
+            "createdAt": 0,
+            "updatedAt": 0,
+            "tickTable": [
+              {
+                "min": 0,
+                "max": 10,
+                "tick": 0.01
+              },
+              {
+                "min": 10,
+                "max": 50,
+                "tick": 0.05
+              },
+              {
+                "min": 50,
+                "max": 100,
+                "tick": 0.1
+              },
+              {
+                "min": 100,
+                "max": 500,
+                "tick": 0.5
+              },
+              {
+                "min": 500,
+                "max": 1000,
+                "tick": 1
+              },
+              {
+                "min": 1000,
+                "max": null,
+                "tick": 5
+              }
+            ],
+            "opens": true
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "command",
+        "ts": 1002,
+        "id": "c1002",
+        "command": {
+          "op": "create",
+          "program": {
+            "id": "t2",
+            "kind": "trigger",
+            "binding": {
+              "env": "simulation",
+              "serverId": "local-a",
+              "account": {
+                "accountType": "S",
+                "brokerId": "9A95",
+                "accountId": "0001"
+              },
+              "contract": {
+                "market": "stock",
+                "quoteCode": "0050",
+                "orderCode": "0050",
+                "securityType": "STK"
+              }
+            },
+            "version": 1,
+            "status": "running",
+            "pauseReason": null,
+            "hold": null,
+            "ocoLevels": false,
+            "levels": [
+              {
+                "id": "L1",
+                "side": "Sell",
+                "qty": 1,
+                "entry": {
+                  "type": "touch",
+                  "condition": "below",
+                  "price": 150.03,
+                  "order": {
+                    "priceType": "LMT",
+                    "timeInForce": "ROD",
+                    "stockCond": "Cash",
+                    "stockLot": "Common"
+                  }
+                },
+                "exit": null,
+                "phase": "idle",
+                "check": null,
+                "recross": [],
+                "pending": null,
+                "orders": [],
+                "position": 0,
+                "entryFilled": 0,
+                "unprotected": 0,
+                "cycles": 0,
+                "detail": null
+              }
+            ],
+            "generator": null,
+            "cycle": {
+              "rearmAfterExit": false,
+              "maxCycles": null,
+              "partialFill": "immediate"
+            },
+            "bounds": {
+              "upper": null,
+              "lower": null,
+              "onBreakUpper": "none",
+              "onBreakLower": "none"
+            },
+            "session": {
+              "resumeRule": "confirm",
+              "longDisconnectMs": 60000,
+              "silentStallMs": 90000
+            },
+            "risk": {
+              "maxWorkingEntries": null
+            },
+            "hooks": [],
+            "intentSeq": 0,
+            "issues": [],
+            "createdAt": 0,
+            "updatedAt": 0,
+            "tickTable": [
+              {
+                "min": 0,
+                "max": 50,
+                "tick": 0.01
+              },
+              {
+                "min": 50,
+                "max": null,
+                "tick": 0.05
+              }
+            ],
+            "opens": true
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "command",
+        "ts": 1003,
+        "id": "c1003",
+        "command": {
+          "op": "create",
+          "program": {
+            "id": "t3",
+            "kind": "trigger",
+            "binding": {
+              "env": "simulation",
+              "serverId": "local-a",
+              "account": {
+                "accountType": "S",
+                "brokerId": "9A95",
+                "accountId": "0001"
+              },
+              "contract": {
+                "market": "stock",
+                "quoteCode": "2330",
+                "orderCode": "2330",
+                "securityType": "STK"
+              }
+            },
+            "version": 1,
+            "status": "running",
+            "pauseReason": null,
+            "hold": null,
+            "ocoLevels": false,
+            "levels": [
+              {
+                "id": "L1",
+                "side": "Sell",
+                "qty": 1,
+                "entry": {
+                  "type": "touch",
+                  "condition": "below",
+                  "price": 590,
+                  "order": {
+                    "priceType": "LMT",
+                    "timeInForce": "ROD",
+                    "stockCond": "Cash",
+                    "stockLot": "Common"
+                  }
+                },
+                "exit": null,
+                "phase": "idle",
+                "check": null,
+                "recross": [],
+                "pending": null,
+                "orders": [],
+                "position": 0,
+                "entryFilled": 0,
+                "unprotected": 0,
+                "cycles": 0,
+                "detail": null
+              }
+            ],
+            "generator": null,
+            "cycle": {
+              "rearmAfterExit": false,
+              "maxCycles": null,
+              "partialFill": "immediate"
+            },
+            "bounds": {
+              "upper": null,
+              "lower": null,
+              "onBreakUpper": "none",
+              "onBreakLower": "none"
+            },
+            "session": {
+              "resumeRule": "confirm",
+              "longDisconnectMs": 60000,
+              "silentStallMs": 90000
+            },
+            "risk": {
+              "maxWorkingEntries": null
+            },
+            "hooks": [],
+            "intentSeq": 0,
+            "issues": [],
+            "createdAt": 0,
+            "updatedAt": 0,
+            "tickTable": [
+              {
+                "min": 0,
+                "max": 10,
+                "tick": 0.01
+              },
+              {
+                "min": 10,
+                "max": 50,
+                "tick": 0.05
+              },
+              {
+                "min": 50,
+                "max": 100,
+                "tick": 0.1
+              },
+              {
+                "min": 100,
+                "max": 500,
+                "tick": 0.5
+              },
+              {
+                "min": 500,
+                "max": 1000,
+                "tick": 1
+              },
+              {
+                "min": 1000,
+                "max": null,
+                "tick": 5
+              }
+            ],
+            "opens": true
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "command",
+        "ts": 1004,
+        "id": "c1004",
+        "command": {
+          "op": "create",
+          "program": {
+            "id": "b1",
+            "kind": "bracket",
+            "binding": {
+              "env": "simulation",
+              "serverId": "local-a",
+              "account": {
+                "accountType": "S",
+                "brokerId": "9A95",
+                "accountId": "0001"
+              },
+              "contract": {
+                "market": "stock",
+                "quoteCode": "2330",
+                "orderCode": "2330",
+                "securityType": "STK"
+              }
+            },
+            "version": 1,
+            "status": "running",
+            "pauseReason": null,
+            "hold": null,
+            "ocoLevels": false,
+            "levels": [
+              {
+                "id": "L1",
+                "side": "Buy",
+                "qty": 1,
+                "entry": {
+                  "type": "external",
+                  "orderId": "o-entry"
+                },
+                "exit": {
+                  "type": "oco",
+                  "stop": {
+                    "price": 590.5,
+                    "condition": "below"
+                  },
+                  "take": {
+                    "price": 620.5,
+                    "condition": "above"
+                  },
+                  "order": {
+                    "priceType": "LMT",
+                    "timeInForce": "ROD",
+                    "stockCond": "Cash",
+                    "stockLot": "Common"
+                  }
+                },
+                "phase": "working",
+                "check": null,
+                "recross": [],
+                "pending": null,
+                "orders": [
+                  {
+                    "key": "simulation/local-a/b1/L1/entry/0/ext",
+                    "role": "entry",
+                    "leg": "entry",
+                    "cycle": 0,
+                    "qty": 1,
+                    "status": "working",
+                    "orderId": "o-entry",
+                    "filled": 0,
+                    "fills": {},
+                    "fillTs": {},
+                    "detail": null,
+                    "acknowledged": true,
+                    "cancel": null
+                  }
+                ],
+                "position": 0,
+                "entryFilled": 0,
+                "unprotected": 0,
+                "cycles": 0,
+                "detail": null
+              }
+            ],
+            "generator": null,
+            "cycle": {
+              "rearmAfterExit": false,
+              "maxCycles": null,
+              "partialFill": "immediate"
+            },
+            "bounds": {
+              "upper": null,
+              "lower": null,
+              "onBreakUpper": "none",
+              "onBreakLower": "none"
+            },
+            "session": {
+              "resumeRule": "confirm",
+              "longDisconnectMs": 60000,
+              "silentStallMs": 90000
+            },
+            "risk": {
+              "maxWorkingEntries": null
+            },
+            "hooks": [],
+            "intentSeq": 0,
+            "issues": [],
+            "createdAt": 0,
+            "updatedAt": 0,
+            "tickTable": [
+              {
+                "min": 0,
+                "max": 10,
+                "tick": 0.01
+              },
+              {
+                "min": 10,
+                "max": 50,
+                "tick": 0.05
+              },
+              {
+                "min": 50,
+                "max": 100,
+                "tick": 0.1
+              },
+              {
+                "min": 100,
+                "max": 500,
+                "tick": 0.5
+              },
+              {
+                "min": 500,
+                "max": 1000,
+                "tick": 1
+              },
+              {
+                "min": 1000,
+                "max": null,
+                "tick": 5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "deal",
+        "ts": 1005,
+        "env": "simulation",
+        "serverId": "local-a",
+        "orderId": "o-entry",
+        "eventId": null,
+        "seq": "s1",
+        "account": {
+          "brokerId": "9A95",
+          "accountId": "0001"
+        },
+        "code": "2330",
+        "action": "Buy",
+        "qty": 1,
+        "price": 600
+      },
+      "expect": {
+        "programs": {
+          "b1": {
+            "levels": {
+              "L1": {
+                "phase": "holding",
+                "position": 1,
+                "entryFilled": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "tick",
+        "ts": 1006,
+        "env": "simulation",
+        "serverId": "local-a",
+        "code": "2330",
+        "price": 601
+      },
+      "expect": {
+        "intents": [
+          {
+            "kind": "place",
+            "key": "simulation/local-a/t1/L1/entry/0/0",
+            "programId": "t1",
+            "role": "entry",
+            "leg": "entry",
+            "action": "Buy",
+            "qty": 1,
+            "price": 600,
+            "orderCode": "2330"
+          }
+        ]
+      },
+      "note": "buy 600.5 (band 500-1000, tick 1) goes out at 600"
+    },
+    {
+      "event": {
+        "type": "tick",
+        "ts": 1007,
+        "env": "simulation",
+        "serverId": "local-a",
+        "code": "2330",
+        "price": 590
+      },
+      "expect": {
+        "intents": [
+          {
+            "kind": "place",
+            "key": "simulation/local-a/t3/L1/entry/0/0",
+            "programId": "t3",
+            "role": "entry",
+            "leg": "entry",
+            "action": "Sell",
+            "qty": 1,
+            "price": 590,
+            "orderCode": "2330"
+          },
+          {
+            "kind": "place",
+            "key": "simulation/local-a/b1/L1/stop/0/0",
+            "programId": "b1",
+            "role": "exit",
+            "leg": "stop",
+            "action": "Sell",
+            "qty": 1,
+            "price": 591,
+            "orderCode": "2330"
+          }
+        ],
+        "programs": {
+          "b1": {
+            "levels": {
+              "L1": {
+                "phase": "exiting"
+              }
+            }
+          }
+        }
+      },
+      "note": "on the grid unchanged; the OCO stop sells 590.5 at 591"
+    },
+    {
+      "event": {
+        "type": "tick",
+        "ts": 1008,
+        "env": "simulation",
+        "serverId": "local-a",
+        "code": "0050",
+        "price": 150
+      },
+      "expect": {
+        "intents": [
+          {
+            "kind": "place",
+            "key": "simulation/local-a/t2/L1/entry/0/0",
+            "programId": "t2",
+            "role": "entry",
+            "leg": "entry",
+            "action": "Sell",
+            "qty": 1,
+            "price": 150.05,
+            "orderCode": "0050"
+          }
+        ]
+      },
+      "note": "ETF >= 50 ticks 0.05: sell 150.03 goes out at 150.05"
+    }
+  ]
+}
