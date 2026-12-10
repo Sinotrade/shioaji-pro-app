@@ -41,6 +41,7 @@ vi.mock('./tauri', () => ({
     serverStatus: vi.fn(async () => ({ running: false })),
     serverStart: vi.fn(),
     reloadWhenHealthy: vi.fn(),
+    reloadIfConfiguredServerHealthy: vi.fn(),
     localTlsCertExists: vi.fn(async () => false),
     nativeOwnsHarnessSidecar: vi.fn(async () => false),
     caActive: vi.fn(async () => false),
@@ -457,7 +458,8 @@ describe('early stream at bootstrap', () => {
         // the App's own port stays readable; the reload lands on its own server
         const runtime = await import('./runtime');
         expect(runtime.foreignServerPortBlocked()).toBeNull();
-        await vi.waitFor(() => expect(tauri.reloadWhenHealthy).toHaveBeenCalled());
+        // a page kept after the 90 s wait keeps watching (it reads nothing until boot verifies)
+        await vi.waitFor(() => expect(tauri.reloadWhenHealthy).toHaveBeenCalledWith(90_000, tauri.reloadIfConfiguredServerHealthy));
         vi.mocked(tauri.ownsServer).mockResolvedValue(true);
     });
 });

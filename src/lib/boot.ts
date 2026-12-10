@@ -38,6 +38,7 @@ import {
     localTlsCertExists,
     markTrayReadyOnReload,
     nativeOwnsHarnessSidecar,
+    reloadIfConfiguredServerHealthy,
     reloadWhenHealthy,
     serverStart,
     serverStatus,
@@ -381,8 +382,8 @@ async function run() {
                         });
                         // sequential, immediate-first health poll (was a
                         // 2 s interval whose first check waited 2 s)
-                        void reloadWhenHealthy().then((reloading) => {
-                            // health wait gave up: this page stays
+                        void reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy).then((reloading) => {
+                            // health wait gave up: this page stays (and keeps watching)
                             if (!reloading) releaseStream('health wait ended');
                         });
                         return;

@@ -295,7 +295,12 @@ export async function nativeOwnsHarnessSidecar(port: number): Promise<boolean> {
 let harnessRecoveryInFlight: Promise<StartResult | null> | null = null;
 let harnessRecoveryReloaded = false;
 let harnessFailureWatch: object | null = null;
-function reloadIfConfiguredServerHealthy(): void {
+/** Keeps watching, without a time limit, until a server matching the saved
+ *  settings is healthy, then reloads so boot verifies it. Use as the
+ *  onTimeout of reloadWhenHealthy: until boot verifies a server this page
+ *  sends no trading reads, so a page kept after the 90 s wait must not stay
+ *  dark once a slow server comes up. */
+export function reloadIfConfiguredServerHealthy(): void {
     if (harnessFailureWatch || isChildWindow()) return;
     const watch = {};
     harnessFailureWatch = watch;

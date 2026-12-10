@@ -13,9 +13,10 @@ const listeners = new Set<() => void>();
 export function setServerIdentityVerified(verified: boolean): void {
     if (!isTauri) return;
     if (!verified) forgetServerInfo(getApiBase());
+    const changed = serverIdentityVerified() !== verified;
     try { localStorage.setItem(KEY, verified ? '1' : '0'); }
     catch { /* unavailable storage keeps desktop mutations blocked */ }
-    listeners.forEach(listener => listener());
+    if (changed) listeners.forEach(listener => listener());
 }
 
 export function serverIdentityVerified(): boolean {
