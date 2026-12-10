@@ -42,7 +42,7 @@ import {
 import { FAST_START_SCHEDULE, STOP_SCHEDULE, pollDelay, pollUntil, throttled } from './poll-until';
 import { serverHealthReady } from './server-health';
 import { BINARY_PROBLEM_TEXT, classifyServerStart, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
-import { serverIdentityVerified, setServerIdentityVerified } from './server-identity';
+import { serverIdentityVerified, serverReadsReady, setServerIdentityVerified } from './server-identity';
 import {
     boundPorts,
     freePortAfterStop,
@@ -333,7 +333,10 @@ export function reloadIfConfiguredServerHealthy(): void {
                     !!candidate.port && await nativeOwnsHarnessSidecar(candidate.port))) return false;
                 // another program's server: the same environment and account only (#285)
                 if (await foreignServerCheck(candidate, settings)) return false;
-                return !settings.production || !settings.caPath ||
+                // CA only gates ordering: a page that cannot read yet reloads once the
+                // server is healthy even with CA inactive (boot then opens reads only);
+                // a page that already reads waits for CA before reloading again.
+                return !settings.production || !settings.caPath || !serverReadsReady() ||
                     (!!candidate.port && await caActive(candidate.port, scheme));
             });
             if (harnessFailureWatch !== watch || !status?.running) return;
