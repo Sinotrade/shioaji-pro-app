@@ -1050,8 +1050,14 @@ describe('標籤避開其他 K 棒', () => {
         });
         layer.paneViews()[0]!.renderer()!.draw({ useMediaCoordinateSpace: (f: any) => f({ context: ctx, mediaSize: { width: 400, height: 200 } }) } as never);
         expect(tips).toEqual([[260, 140 + FILL_BAR_GAP_PX], [260, 60 - FILL_BAR_GAP_PX]]);
-        expect(layer.hitAt(260, 145)).toBe('b');
-        expect(layer.hitAt(260, 55)).toBe('s');
+        // 命中回傳錨點那端的價位鍵（買最低價、賣最高價），提示框查得到
+        expect(layer.hitAt(260, 145)).toBe('b100');
+        expect(layer.hitAt(260, 55)).toBe('s103');
+        // 拖價格軸讓這根的高低點出 pane：不移，照舊在成交價左右錯開（不會整組消失）
+        bars.set(6, { time: 360, high: 260, low: -60 });
+        tips.length = 0;
+        layer.paneViews()[0]!.renderer()!.draw({ useMediaCoordinateSpace: (f: any) => f({ context: ctx, mediaSize: { width: 400, height: 200 } }) } as never);
+        expect(tips).toEqual([[260 + FILL_SPLIT_PX, 100], [260 - FILL_SPLIT_PX, 97]]);
     });
 });
 

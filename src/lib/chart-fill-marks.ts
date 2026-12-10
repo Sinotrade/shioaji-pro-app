@@ -100,7 +100,9 @@ function anchorBox(p: { x: number; y: number; action: FillAction; ys?: readonly 
 // 命中的鍵：多價位組回傳 y 最接近游標的價位（hook 用每價分組列滑過明細），其他就是組鍵
 // 窄 K 棒時 ys 只有兩端：命中那一組才換出全部價位的座標
 function keyAt(m: FillMarkPoint, y: number, coord: (price: number) => number | null): string {
-    if (!m.members || !m.ys) return m.key;
+    if (!m.members) return m.key;
+    // 移到 K 棒上下緣的多價位組（splitSameBar）沒有區間線：回傳錨點那端的價位鍵（買最低價、賣最高價），提示框才查得到
+    if (!m.ys) return (m.action === 'Buy' ? m.members[0]! : m.members[m.members.length - 1]!).key;
     const ys = m.ys.length === m.members.length ? m.ys : m.members.map((member) => coord(member.price) ?? NaN);
     let best = 0;
     for (let i = 1; i < ys.length; i += 1) if (Math.abs(ys[i]! - y) < Math.abs(ys[best]! - y)) best = i;
@@ -175,9 +177,9 @@ export function layoutFillMarks(
  * 同一根又買又賣：買整組右移、賣整組左移 FILL_SPLIT_PX（只有一個方向就不動），錨點仍在成交價。
  * 兩邊錨點範圍上下真的重疊（超過外框寬，例如日 K 把整根的價格壓在幾個像素內）而且知道這根 K 棒的上下緣（bars，pane y）時，
  * 改成買 ▲ 尖端在 K 棒最低點下方、賣 ▼ 尖端在最高點上方（像分 K 上買在下、賣在上），不畫區間線，標籤跟著錨點；
- * 標籤字串仍是成交均價。不知道 K 棒範圍就維持左右錯開。
+ * 標籤字串仍是成交均價。不知道 K 棒範圍、或移過去會出 pane（拖價格軸讓這根的高低點在畫面外）就維持左右錯開。
  */
-export function splitSameBar(column: FillMarkPoint[], bars?: ReadonlyMap<number, { top: number; bottom: number }>): void {
+export function splitSameBar(column: FillMarkPoint[], bars?: ReadonlyMap<number, { top: number; bottom: number }>, paneHeight = Infinity): void {
     const byTime = new Map<number, FillMarkPoint[]>();
     for (const p of column) {
         const list = byTime.get(p.time);
@@ -192,7 +194,9 @@ export function splitSameBar(column: FillMarkPoint[], bars?: ReadonlyMap<number,
             const a = anchorBox(b), c = anchorBox(s);
             return Math.min(a.y + a.h, c.y + c.h) - Math.max(a.y, c.y) > FILL_TRI_RING * 2;
         }));
-        const bar = clash ? bars?.get(list[0]!.time) : undefined;
+        const found = clash ? bars?.get(list[0]!.time) : undefined;
+        const bar = found && found.top - FILL_BAR_GAP_PX - FILL_TRI_H - FILL_TRI_RING >= 0
+            && found.bottom + FILL_BAR_GAP_PX + FILL_TRI_H + FILL_TRI_RING <= paneHeight ? found : undefined;
         for (const p of list) {
             if (!bar) {
                 p.x += p.action === 'Buy' ? FILL_SPLIT_PX : -FILL_SPLIT_PX;
@@ -427,7 +431,7 @@ export class FillMarksLayer implements ISeriesPrimitive<Time> {
                     if (ys.length === list.length && ly !== null) column.push({ ...g, x, y, ys, ly });
                 }
                 candles = barWidth !== undefined && barWidth >= FILL_MIN_BAR_PX ? candleRects(series, timeScale, logical, barWidth) : [];
-                splitSameBar(column, new Map(candles.map((c) => [c.time, { top: c.y, bottom: c.y + c.h }])));
+                splitSameBar(column, new Map(candles.map((c) => [c.time, { top: c.y, bottom: c.y + c.h }])), mediaSize.height);
             }
             this._column = column;
             this._marks = [];
