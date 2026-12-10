@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { vars } from '../theme.css';
 import { CUSTOM_BASES, CUSTOM_COLOR_FIELDS, CUSTOM_PRESETS, customPresets, customThemeHints, customTokens, isCustomTheme, mix } from './custom-theme';
-import { BLUE_ACCENT, FIXED, STANDARD, contrast, themeColors } from './theme-palette';
+import { BLUE_ACCENT, FIXED, STANDARD, contrast, hueSat, themeColors } from './theme-palette';
 
 describe('custom theme', () => {
     it('內建基底與 preset 的引線色對面板對比至少 3:1', () => {
@@ -70,6 +70,7 @@ describe('custom theme', () => {
             expect(k.danger).toBe(FIXED.dark.danger);
             expect(k.warning).toBe(FIXED.dark.warning);
             expect(k.info).toBe(FIXED.dark.info);
+            expect(k.ok).toBe(FIXED.dark.ok);
             // 成功不是顏色：沒有 success、successDim；警示也沒有舊名稱 amber
             expect(k).not.toHaveProperty('success');
             expect(k).not.toHaveProperty('successDim');
@@ -77,6 +78,25 @@ describe('custom theme', () => {
             expect(k.danger).not.toBe(k.up);
         }
         expect(customTokens(CUSTOM_BASES.light, 'tw').dangerSolid).toBe('#dc2626');
+    });
+
+    it('連線正常色 ok 在面板上看得清楚，而且和跌（台式）／漲（國際）的綠分得開', () => {
+        for (const base of ['dark', 'light'] as const) {
+            const ok = FIXED[base].ok;
+            const panel = STANDARD[base].panel;
+            // 指示點是圖形：對面板與浮起層至少 3:1（實際深色約 11、淺色約 5）
+            expect(contrast(ok, panel), `${base} ok on panel`).toBeGreaterThanOrEqual(3);
+            expect(contrast(ok, STANDARD[base].panelRaised), `${base} ok on panelRaised`).toBeGreaterThanOrEqual(3);
+            // 和行情的綠色相差 ≥ 15°（emerald 只差約 6°，所以用 green）
+            const diff = Math.abs(hueSat(ok).hue - hueSat(STANDARD[base].green).hue);
+            expect(diff, `${base} ok vs green hue`).toBeGreaterThanOrEqual(15);
+            for (const convention of ['tw', 'intl'] as const) {
+                const k = themeColors(STANDARD[base], convention);
+                expect(k.ok).not.toBe(k.down);
+                expect(k.ok).not.toBe(k.up);
+                expect(contrast(k.okForeground, k.okBg)).toBeGreaterThanOrEqual(4.5);
+            }
+        }
     });
 
     it('標準主題與自訂起點讀同一張表；預設強調色是 shadcn neutral，藍是預設組', () => {

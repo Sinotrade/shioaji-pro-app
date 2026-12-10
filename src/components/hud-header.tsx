@@ -29,14 +29,8 @@ import { externalServerLabel, useServerAttachment } from '../lib/server-adoption
 import { SettingsDialog } from './settings-dialog';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
+import { STREAM_LABEL } from '../lib/connection-indicator';
 import * as styles from './hud-header.css';
-
-const STATUS_LABEL = {
-    live: 'LIVE',
-    connecting: 'SYNC',
-    down: 'LOST',
-    stale: 'STALE',
-} as const;
 
 function Menu({
     label,
@@ -302,11 +296,17 @@ export function HudHeader({
                 </div>
             )}
 
-            {headerItems.liveStatus && (
-                <div className={styles.chip}>
+            {/* 連線狀態只有一個點：桌面版在「伺服器」按鈕上（伺服器與行情串流合成）；
+                網頁版沒有伺服器按鈕，只放串流的點 */}
+            {!isTauri && (
+                <span
+                    className={styles.webStreamDot}
+                    role='img'
+                    aria-label={`行情串流：${STREAM_LABEL[streamStatus]}`}
+                    title={`行情串流：${STREAM_LABEL[streamStatus]}`}
+                >
                     <span className={styles.led[streamStatus]} />
-                    <span>{STATUS_LABEL[streamStatus]}</span>
-                </div>
+                </span>
             )}
 
             <ServerManager

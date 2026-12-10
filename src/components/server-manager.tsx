@@ -97,6 +97,15 @@ import * as dialogStyles from './server-settings-dialog.css';
 import { vars } from '../theme.css';
 import type { Health } from '../lib/types/health';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue } from '../lib/server-health';
+import {
+    indicatorLabel,
+    indicatorTone,
+    SERVER_LAYER_LABEL,
+    serverLayer,
+    serverLayerTone,
+    STREAM_CODE,
+    STREAM_LABEL,
+} from '../lib/connection-indicator';
 import { setServerIdentityVerified } from '../lib/server-identity';
 import * as styles from './hud-header.css';
 
@@ -697,8 +706,14 @@ export function ServerManager({
                     : 'down';
     // current start/restart/stop/switch stage, when one is being timed
     const stageText = describeActiveStage(timingRun);
+    // 頂欄只留一個指示點：伺服器與行情串流取最差的那一層（src/lib/connection-indicator.ts）
+    const tone = indicatorTone(phase, stream);
+    const layer = serverLayer(phase, !!status?.running, status?.healthy);
+    const layerTone = serverLayerTone(layer);
     const phaseLabel =
-        phase === 'starting'
+        tone === 'down' && phase !== 'disconnected'
+            ? '伺服器'
+            : phase === 'starting'
             ? '啟動中…'
             : phase === 'connecting'
               ? '連線中…'
@@ -744,6 +759,7 @@ export function ServerManager({
                 : updateState.phase === 'external'
                   ? `新版 v${updateState.version}`
                   : phaseLabel;
+    const buttonLabel = indicatorLabel(updateNeedsAttention ? updateHeaderLabel : phaseLabel, layer, stream);
     const updateBusy =
         updateState.phase === 'checking' ||
         updateState.phase === 'available' ||
@@ -770,7 +786,18 @@ export function ServerManager({
                     gap: '6px',
                 }}
                 onClick={() => onToggle(!open)}
+                aria-label={buttonLabel}
+                title={buttonLabel}
+                data-tone={tone}
             >
+                {/* 連線指示點一直都在（頂欄已沒有另外的 LIVE 標籤），更新中時圖示接在後面 */}
+                {tone === 'warn' ? (
+                    <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
+                ) : (
+                    <span
+                        className={styles.led[tone === 'ok' ? 'live' : 'down']}
+                    />
+                )}
                 {updateState.phase === 'downloading' ||
                 updateState.phase === 'installing' ? (
                     <Orb size={12} variant='sweep' style={{ color: vars.color.warning }} />
@@ -778,15 +805,7 @@ export function ServerManager({
                     <Download size={11} />
                 ) : updateState.phase === 'external' ? (
                     <ExternalLink size={11} />
-                ) : phase === 'starting' ||
-                  phase === 'connecting' ||
-                  phase === 'recovering' ? (
-                    <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
-                ) : (
-                    <span
-                        className={styles.led[phase === 'ok' ? 'live' : 'down']}
-                    />
-                )}
+                ) : null}
                 {updateNeedsAttention ? updateHeaderLabel : phaseLabel}
             </button>
             {open && (
@@ -837,39 +856,37 @@ export function ServerManager({
                                 {EXPECTED_SERVER_VERSION} 不符
                             </span>
                         )}
-                        <div className={styles.srvPhaseRow}>
-                            {phase === 'starting' ||
-                            phase === 'connecting' ||
-                            phase === 'recovering' ? (
+                        {/* 兩層分開顯示：伺服器本身、行情串流（頂欄的點取兩層中較差的那一個） */}
+                        <div className={styles.srvPhaseRow} data-layer='server' data-tone={layerTone}>
+                            {layerTone === 'warn' ? (
                                 <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
                             ) : (
-                                <span
-                                    className={
-                                        styles.led[
-                                            phase === 'ok' ? 'live' : 'down'
-                                        ]
-                                    }
-                                />
+                                <span className={styles.led[layerTone === 'ok' ? 'live' : 'down']} />
                             )}
-                            {stageText && phase !== 'ok' && phase !== 'recovering' && phase !== 'disconnected'
-                                ? stageText
-                                : phase === 'disconnected'
-                                ? SERVER_DISCONNECTED_TEXT
-                                : phase === 'starting'
-                                ? '啟動中 — 登入與載入合約約需 10–30 秒'
-                                : phase === 'recovering'
-                                  ? `行情連線中斷 — 自動恢復中${
-                                        health?.session_recovery_attempts
-                                            ? `（第 ${health.session_recovery_attempts} 次重試）`
-                                            : '…'
-                                    }`
-                                  : phase === 'connecting'
-                                    ? status?.running
-                                        ? '已啟動，等待行情連線'
-                                        : '連線中'
-                                    : status?.running
-                                      ? '運行中'
-                                      : '未運行'}
+                            <span className={styles.srvLayerName}>伺服器</span>
+                            <span>
+                                {stageText && (layer === 'starting' || layer === 'warming')
+                                    ? stageText
+                                    : layer === 'disconnected'
+                                    ? SERVER_DISCONNECTED_TEXT
+                                    : layer === 'starting'
+                                    ? '啟動中 — 登入與載入合約約需 10–30 秒'
+                                    : layer === 'recovering'
+                                      ? `行情連線中斷 — 自動恢復中${
+                                            health?.session_recovery_attempts
+                                                ? `（第 ${health.session_recovery_attempts} 次重試）`
+                                                : '…'
+                                        }`
+                                      : layer === 'warming'
+                                        ? '已啟動，暖機中'
+                                        : SERVER_LAYER_LABEL[layer]}
+                            </span>
+                        </div>
+                        <div className={styles.srvPhaseRow} data-layer='stream' data-tone={stream === 'live' ? 'ok' : stream === 'down' ? 'down' : 'warn'}>
+                            <span className={styles.led[stream]} />
+                            <span className={styles.srvLayerName}>行情串流</span>
+                            <span>{STREAM_LABEL[stream]}</span>
+                            <span className={styles.srvLayerCode}>{STREAM_CODE[stream]}</span>
                         </div>
                         {status?.running && (
                             <div className={styles.srvChipRow}>

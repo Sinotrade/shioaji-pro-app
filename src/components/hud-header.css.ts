@@ -106,9 +106,19 @@ const ledBase = style({
     flexShrink: 0,
 });
 
+// 網頁版（沒有伺服器按鈕）的串流指示點：和按鈕同高，只放點
+export const webStreamDot = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: HEADER_ITEM_H,
+    padding: `0 ${vars.space[2]}`,
+});
+
 export const led = styleVariants({
-    // 連線正常不搶眼（規格 1.6.1）：只有異常狀態才上色
-    live: [ledBase, { background: vars.color.mutedForeground }],
+    // 連線正常用 ok 綠（只用於連線／運作正常狀態，不用於行情漲跌與損益）：
+    // 頂欄只剩「伺服器」按鈕上的這一個點，正常時也要一眼看得出來（使用者 2026-12-10 決定）
+    live: [ledBase, { background: vars.color.ok }],
     connecting: [
         ledBase,
         {
@@ -519,7 +529,7 @@ export const clock = style({
 });
 
 // 窄視窗先依優先序收起純資訊，頂欄仍放不下時換行，保留全部
-// 互動按鈕與 LIVE，避免控制項被裁切。被收起
+// 互動按鈕與伺服器狀態點，避免控制項被裁切。被收起
 // 的資訊各有替代入口：加權/基差可加自選或開行情面板、銀行水位在帳務
 // dock、時鐘看系統列；這幾項本來就能在 設定 → 頂欄顯示 手動關閉。
 // 報價位數會變（加權省略尾數 0、基差正負與位數），頂欄可換行時寬度一變
@@ -576,6 +586,22 @@ export const srvPhaseRow = style({
     fontSize: '0.76rem',
     fontWeight: 600,
     color: vars.color.foreground,
+});
+
+// 浮層裡兩層狀態（伺服器、行情串流）的名稱欄：固定寬度讓兩列的狀態文字對齊
+export const srvLayerName = style({
+    flexShrink: 0,
+    minWidth: '4.5em',
+    color: vars.color.mutedForeground,
+    fontWeight: 500,
+});
+
+export const srvLayerCode = style({
+    marginLeft: 'auto',
+    fontFamily: vars.font.mono,
+    fontSize: vars.fontSize[1],
+    fontWeight: 500,
+    color: vars.color.mutedForeground,
 });
 
 export const switchRow = style({
