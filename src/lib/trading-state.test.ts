@@ -1960,6 +1960,32 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         expect(row.status.deals.map(d => d.seq)).toEqual(['000001']);
         expect(row.status.deal_quantity).toBe(1);
     });
+    it('a parked report is checked again when a racing report discarded the first cache resync (at most 3 checks)', async () => {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        await deliver(byId('v1:FD:FSTREAM:RESET1:8'));
+        let raced = false;
+        mocks.trades.mockClear().mockImplementation(async (type: string) => {
+            // the first cache read races an unrelated report: that resync is discarded
+            if (!raced) { raced = true; mocks.order!(order('unrelated', 100, epoch + 9)); }
+            return type === 'F' ? [otherWindowFill()] : store.getTradingState().trades.filter(t => t.order.id === 'unrelated');
+        });
+        mocks.health.mockClear();
+        for (let i = 0; i < 4; i += 1) await act(async () => { vi.advanceTimersByTime(1500); await Promise.resolve(); await Promise.resolve(); vi.advanceTimersByTime(50); });
+        await vi.waitFor(() => expect(reasons('orders')).toEqual([]));
+        expect(raced).toBe(true);
+        expect(mocks.trades.mock.calls.every(c => c[2]?.refresh === false)).toBe(true);
+        expect(store.getTradingState().trades.find(t => t.order.id === 'fx05')!.status.deal_quantity).toBe(1);
+    });
+    it('a report the cache never resolves stops after 3 checks (no polling)', async () => {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        mocks.trades.mockClear().mockResolvedValue([]);
+        // the cache is not Healthy: no resync, the report stays parked
+        mocks.health.mockClear().mockResolvedValue({ state: 'Unhealthy', reasons: [] });
+        for (let i = 0; i < 10; i += 1) await act(async () => { vi.advanceTimersByTime(1500); await Promise.resolve(); await Promise.resolve(); vi.advanceTimersByTime(50); });
+        expect(reasons('orders')).toContain('pending-report');
+        // health is read once per tradable account per check
+        expect(mocks.health.mock.calls.length).toBe(3 * 2);
+    });
     // Review repro: a 2-lot order from another window, its first 1-lot fill arrives before the
     // order is known. The automatic cache read must never count that fill twice, whatever the
     // cache already shows (it reached the cache before or after the read).
@@ -2422,6 +2448,60 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
         expect(remainingWorkingOrderQuantity(row())).toBe(1);
         expect(held()).toBe(2000);
         expect(reasons()).toEqual([]);
+    });
+
+    // Review repro (#431): quantity 2, fills A then B. The late order response reflects A only
+    // (deal_quantity 1, deals []), while B's report beat the response and was parked.
+    const sized = (seq: string, quantity: number, ts = epoch + 2) => {
+        const raw = fill(seq).raw as { data: { StockDeal: Record<string, unknown> } };
+        return normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: { ...raw.data.StockDeal, quantity, ts } } })!;
+    };
+    const respond = async (trade: import('./types/order').Trade) => {
+        await act(async () => { mocks.response!({ trade, account: mocks.account }); vi.advanceTimersByTime(50); });
+    };
+    it('response late, report first: parked B replays as 1 lot, A arriving after makes 2 (never 3, never stuck at 1)', async () => {
+        await emit(sized('B', 1, epoch + 3));
+        await respond(readRow(2, 1));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['B']);
+        await emit(sized('A', 1, epoch + 2));
+        expect(row().status).toMatchObject({ status: 'Filled', deal_quantity: 2 });
+        expect(seqs()).toEqual(['B', 'A']);
+        expect(remainingWorkingOrderQuantity(row())).toBe(0);
+        expect(held()).toBe(3000);
+        expect(reasons()).toEqual([]);
+    });
+    it.each([3, 4].flatMap(quantity => [
+        { name: 'both parked, reports reversed (B then A)', before: ['B', 'A'], after: [] as string[] },
+        { name: 'both parked in order (A then B)', before: ['A', 'B'], after: [] as string[] },
+        { name: 'B parked, A after the response', before: ['B'], after: ['A'] },
+        { name: 'nothing parked, A and B after the response', before: [] as string[], after: ['A', 'B'] },
+    ].map(c => ({ ...c, quantity }))))('unequal fills (A 2 lots, B 1 lot), order of $quantity, response counts A only: $name ends at 3 without overfill', async ({ before, after, quantity }) => {
+        const fills = { A: sized('A', 2, epoch + 2), B: sized('B', 1, epoch + 3) } as Record<string, OrderEventReport>;
+        for (const seq of before) await emit(fills[seq]!);
+        await respond(readRow(quantity, 2));
+        for (const seq of after) await emit(fills[seq]!);
+        expect(row().status).toMatchObject({ deal_quantity: 3, status: quantity === 3 ? 'Filled' : 'PartFilled' });
+        expect([...seqs()].sort()).toEqual(['A', 'B']);
+        expect(held()).toBe(4000);
+        expect(reasons()).toEqual([]);
+    });
+    it('response counts A, A arrives after it: counted once (was 2 on main)', async () => {
+        await respond(readRow(2, 1));
+        await emit(sized('A', 1));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['A']);
+        await emit(sized('B', 1, epoch + 3));
+        expect(row().status).toMatchObject({ status: 'Filled', deal_quantity: 2 });
+        expect(reasons()).toEqual([]);
+    });
+    it('once the order is read back (update_status), its live fills add again', async () => {
+        await respond(readRow(3, 1));
+        mocks.trades.mockResolvedValue([readRow(3, 1)]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(sized('B', 1, epoch + 3));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 2 });
     });
 
     it('order report after update_status: a parked fill the read counted only adds its detail', async () => {

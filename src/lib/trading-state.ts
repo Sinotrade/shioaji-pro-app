@@ -371,6 +371,12 @@ const pendingOrders = new Map<string, OrderEventReport>();
 const orderMetaPending = new Set<string>();
 const positionMetaPending = new Set<string>();
 const pendingReportKeys = new Set<string>();
+// Orders whose row an order response created with filled quantity it does not list
+// (deal_quantity above its deals). The response may predate a fill whose report beat it,
+// or count one whose report is still on its way: every deal onto such a row, live or
+// replayed, uses the floor rule (projectTradeDeal). A later read of the order replaces it.
+const responseGaps = new Set<string>();
+const orderKey = (account: Account, id: string) => `${accountKey(account)}:${id}`;
 let queryEvents: OrderEventReport[] | null = null;
 let queryOverflow = false;
 let connectionEpoch = 0;
@@ -398,7 +404,7 @@ function ensurePositionEnvironment() {
     snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
-    pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear();
+    pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear();
     ++positionDealSequence;
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
@@ -720,7 +726,11 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     }
     if (replayFailed) problems.push(['projection-failed', '委託更新期間有無法銜接的回報，保留本地資料待確認']);
     const applied = !queryOverflow && !replayFailed;
-    if (applied) state = { ...state, trades: merged };
+    if (applied) {
+        state = { ...state, trades: merged };
+        // These rows are now as read back, no longer as the order response left them.
+        for (const t of incoming) if (t.order.id) responseGaps.delete(orderKey(account, t.order.id));
+    }
     return applied;
 }
 
@@ -1017,6 +1027,7 @@ const HEALTH_MAX_INTERVAL_MS = 60000;
 let healthyGapStreak = 0;
 // Set while the store runs: a report was parked (see start)
 let onParked: () => void = () => {};
+const PARKED_CHECKS = 3;
 const HEALTH_REASONS: Partial<Record<string, Problem>> = {
     SequenceGap: ['sequence-gap', '伺服器委託快取偵測到回報跳號；請手動對帳'],
     PendingReport: ['pending-report', '伺服器有尚未關聯的回報；請手動對帳'],
@@ -1202,12 +1213,14 @@ function releasePositionMeta(key: string) {
     if (!orderMetaPending.has(key) && !pendingDeals.has(key)) pendingDealVersions.delete(key);
 }
 /** `replayed`: the deal comes from pendingDeals (parked for a missing order row
- *  or contract), so it reached us before any read that built the row it now
- *  meets: deals arriving during an update_status read are applied by
- *  mergeOrders' queryEvents replay (unflagged), and any report during a cache
- *  resync discards that resync. Such a row may already count it; then
- *  projectTradeDeal adds only the detail. Positions need no flag: seenFills
- *  and the snapshot cutoff already apply each fill at most once. */
+ *  or contract), so it reached us before the read that built the row it now
+ *  meets (cache, update_status, order response): deals arriving during an
+ *  update_status read are applied by mergeOrders' queryEvents replay
+ *  (unflagged), and any report during a cache resync discards that resync.
+ *  Such a row may or may not count it already, and so may a row an order
+ *  response created (responseGaps) for a live deal: both use projectTradeDeal's
+ *  floor rule, which never counts one fill twice. Positions need no flag:
+ *  seenFills and the snapshot cutoff already apply each fill at most once. */
 function applyDeal(report: OrderEventReport, replayed = false) {
     if (report.kind !== 'deal') return;
     ensurePositionEnvironment();
@@ -1220,7 +1233,7 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     const knownOrder = state.trades.some(t => t.order.id === report.tradeId && t.account && account
         && accountKey(t.account) === accountKey(account));
     const fill = positionFill(report, getAccountState().accounts, state.trades);
-    const trades = projectTradeDeal(state.trades, report, replayed);
+    const trades = projectTradeDeal(state.trades, report, replayed || (!!report.tradeId && responseGaps.has(orderKey(account, report.tradeId))));
     if (trades) {
         state = { ...state, trades };
         if (orderMetaPending.delete(key) && orderMetaPending.size === 0) resolve('orders', ['metadata-missing'], undefined, MSG.orderMeta);
@@ -1454,7 +1467,14 @@ function start() {
                 custom_field: t.order.custom_field || trade.order.custom_field,
                 price_type: t.order.price_type || trade.order.price_type,
                 order_type: t.order.order_type || trade.order.order_type } }) };
-        } else state = { ...state, trades: [...state.trades, { ...trade, account }] };
+        } else {
+            state = { ...state, trades: [...state.trades, { ...trade, account }] };
+            const listed = (Array.isArray(trade.status.deals) ? trade.status.deals : []).reduce((n, d) => n + d.quantity, 0);
+            if (trade.order.id && trade.status.deal_quantity > listed) {
+                if (responseGaps.size >= 1000) responseGaps.delete(responseGaps.values().next().value!);
+                responseGaps.add(orderKey(account, trade.order.id));
+            }
+        }
         // A native New event can omit full_code before the HTTP response has
         // supplied canonical metadata. Replay only the same account/id and code.
         const pendingKey = `${account.account_type === 'S' ? 'stock' : 'futures'}:${account.broker_id}:${account.account_id}:${trade.order.id}`;
@@ -1578,12 +1598,21 @@ function start() {
     // manual read. Give the order's own response a short grace, then let the cache-only health
     // path (refresh:false, no accounting quota) resync it. Bursts share one check.
     let parkedTimer: ReturnType<typeof setTimeout> | null = null;
-    onParked = () => {
+    // A cache resync is discarded when any report arrives during it, so one check can come
+    // back empty-handed: check again (still cache-only, no accounting quota), at most
+    // PARKED_CHECKS times per parked burst, while the report stays parked.
+    let parkedChecks = 0;
+    const stillParked = () => reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing');
+    const scheduleParkedCheck = () => {
         if (parkedTimer) return;
         parkedTimer = setTimeout(() => {
             parkedTimer = null;
             const check = () => {
-                if (reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing')) void checkTradeCacheHealth('parked');
+                if (!stillParked()) return;
+                parkedChecks += 1;
+                void checkTradeCacheHealth('parked').then(() => {
+                    if (stillParked() && parkedChecks < PARKED_CHECKS) scheduleParkedCheck();
+                });
             };
             // A read in flight (e.g. the scoped position recovery the same parked
             // fill queued) would make the health check skip its cache resync:
@@ -1592,6 +1621,10 @@ function start() {
             if (busy) void busy.catch(() => undefined).finally(check);
             else check();
         }, 1500);
+    };
+    onParked = () => {
+        parkedChecks = 0;
+        scheduleParkedCheck();
     };
     // A skipped event_id may still arrive late: surface it (and read the
     // cache-only health) only if it is still missing after a short grace.

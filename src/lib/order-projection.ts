@@ -88,13 +88,17 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     return old ? rows.map(t => t === old ? next : t) : [...rows, next];
 }
 
-/** `replayed`: a parked deal applied later. It reached us before the row it
- * now meets was read back (cache, update_status, order response), so that
- * row may already count it in deal_quantity while `deals` omits its detail.
- * Report-built rows keep deal_quantity equal to the listed deals; quantity
- * beyond them came from such a read. When it covers this deal, only add the
- * detail: quantity and status already include it. Live deals always add. */
-export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventReport, replayed = false): AccountedTrade[] | null {
+/** `floor`: the row's deal_quantity came from a read (order response, cache,
+ * update_status) that may already count this deal while `deals` omits its
+ * detail, or may not count it yet. A read counts whole fills, so its
+ * deal_quantity is a lower bound and so is the sum of the distinct details we
+ * hold: the row becomes max(deal_quantity, details + this deal). It never
+ * counts one fill twice, whatever the order the response and the reports
+ * arrive in; a fill the read counted but we have not seen yet raises it later.
+ * Used for parked deals replayed onto a read-back row and for live deals on a
+ * row an order response created with an unexplained quantity (trading-state).
+ * Without `floor` (report-built rows, live deals) a deal always adds. */
+export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventReport, floor = false): AccountedTrade[] | null {
     if (report.kind !== 'deal' || report.market === 'us' || !report.ts || report.quantity <= 0 || report.price <= 0) return null;
     const body = reportBody(report);
     if (body?.subaccount) return null;
@@ -111,15 +115,21 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     const detail = { seq, ts: report.ts, quantity: report.quantity, price: report.price };
     // 股票成交回報也帶 order_cond：委託列還沒有時補上
     const cond = report.market === 'stock' && typeof body?.order_cond === 'string' && body.order_cond && !old.order.order_cond ? body.order_cond : undefined;
-    // Before the overfill check: a Filled read-back row is not an overfill.
-    if (replayed && old.status.deal_quantity - held.reduce((sum, d) => sum + d.quantity, 0) >= report.quantity) {
-        return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
-    }
-    const quantity = old.status.deal_quantity + report.quantity;
+    const quantity = floor
+        ? Math.max(old.status.deal_quantity, held.reduce((sum, d) => sum + d.quantity, 0) + report.quantity)
+        : old.status.deal_quantity + report.quantity;
     // Trade.order.quantity is the original quantity (cancels accumulate in
     // cancel_quantity). HTTP status.order_quantity is not: 1.7.6 simulation
     // returns 0 for filled and reduced rows from both refresh modes.
-    if (quantity + old.status.cancel_quantity > old.order.quantity) return null;
+    if (quantity + old.status.cancel_quantity > old.order.quantity) {
+        // A read can list a fill under another seq than its report (REST vs SSE): the same
+        // price and quantity under a second apart is that fill, not an overfill.
+        return floor && held.some(d => d.price === detail.price && d.quantity === detail.quantity && Math.abs(d.ts - detail.ts) < 1) ? rows : null;
+    }
+    // Counted by the read already: add only the detail, quantity and status stay as read.
+    if (quantity === old.status.deal_quantity) {
+        return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
+    }
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
         status: statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
         deals: [...held, detail] } });
