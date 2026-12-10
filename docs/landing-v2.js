@@ -62,7 +62,7 @@
       setLinks('dl-linux', [/\.AppImage$/, /\.deb$/, /\.rpm$/]);
       var ua = navigator.userAgent, url = null, label = null;
       if (/Macintosh/.test(ua)) { url = asset(/aarch64\.dmg$/); label = '下載 macOS 版（Apple Silicon）'; }
-      else if (/Windows/.test(ua)) { url = asset(/\.msi$/); label = '下載 Windows 版'; }
+      else if (/Windows/.test(ua)) { url = asset(/setup\.exe$/i) || asset(/\.msi$/); label = '下載 Windows 版'; }
       else if (/Linux/.test(ua) && !/Android/.test(ua)) { url = asset(/\.AppImage$/); label = '下載 Linux 版'; }
       if (url) {
         document.getElementById('cta-dl').href = url;

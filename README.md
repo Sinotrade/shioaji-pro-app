@@ -101,7 +101,7 @@ Shioaji 1.7.1 的即時計算指數、成分股與產業貢獻，現在整合成
 ## Desktop App 桌面版（推薦）
 
 到 [Releases](https://github.com/Sinotrade/shioaji-pro-app/releases) 下載對應平台安裝檔
-（macOS `.dmg`、Windows `.msi`、Linux `.AppImage`/`.deb`/`.rpm`）。桌面版特色：
+（macOS `.dmg`、Windows `.exe`/`.msi`、Linux `.AppImage`/`.deb`/`.rpm`）。桌面版特色：
 
 系統需求：macOS 13.3+（Apple Silicon / Intel）、Windows 10/11 x64、Linux x86_64。
 
