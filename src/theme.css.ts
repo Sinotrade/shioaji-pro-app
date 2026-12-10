@@ -63,6 +63,33 @@ function makeTokens(base: Base, convention: 'tw' | 'intl') {
             md: px(28),
             lg: px(32),
         },
+        // 資料列高（使用者 2026-12-10 決定）：一般表格與清單 24px（＝controlHeight.sm），
+        // 五檔、閃電價梯、成交明細 22px（docs/design/ui-design-system.md〈列高〉）
+        rowHeight: {
+            base: px(24),
+            dense: px(22),
+        },
+        // 圖示大小（使用者 2026-12-10 決定）：sm 控制項（24px）裡 14px，md／lg 控制項裡 16px；夾在文字裡的用 1em。
+        // lucide 的 size 屬性收不到 CSS 變數，用 controls.css.ts 的 icon.sm／icon.md（docs/design/ui-design-system.md〈圖示〉）
+        iconSize: {
+            sm: px(14),
+            md: px(16),
+        },
+        // 層級（docs/design/ui-design-system.md〈層級〉）：面板內的堆疊直接寫 1–9，10 以上一律用這裡的名字
+        z: {
+            panelOverlay: '40',
+            header: '100',
+            dialog: '200',
+            popover: '300',
+            toast: '400',
+            confirm: '500',
+        },
+        // 動態時間（docs/design/ui-design-system.md〈動態〉）：顏色與外框 fast、浮層 base、展開與選取塊 slow
+        duration: {
+            fast: '120ms',
+            base: '180ms',
+            slow: '300ms',
+        },
         shadow: {
             xs: f.shadowXs,
             sm: f.shadowSm,
