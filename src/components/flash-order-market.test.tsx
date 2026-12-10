@@ -11,7 +11,7 @@ import type { Trade } from '../lib/types/order';
 import type { LadderMark } from '../lib/flash-trigger';
 
 const m = vi.hoisted(() => ({
-    book: undefined as unknown, close: 110, quote: undefined as unknown,
+    book: undefined as unknown, close: 110, quote: undefined as unknown, oddQuote: undefined as unknown,
     marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(),
     cancel: vi.fn(), notify: vi.fn(), place: vi.fn(), add: vi.fn(), modify: vi.fn(), remove: vi.fn(),
 }));
@@ -20,7 +20,8 @@ const accounts: Account[] = [
     { account_type: 'F', broker_id: 'BR', account_id: 'F1', signed: true, person_id: '', username: '' },
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
-vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useTradingLive: () => true,
+    useQuote: (code: string | null, opts?: { oddLot?: boolean }) => (code && opts?.oddLot ? m.oddQuote : undefined) }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: m.quote, snapshot: { close: m.close }, book: m.book }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: m.marks, protectedQty: 0, background: false }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModifyTrigger: m.modify, flashRemoveTrigger: m.remove,
@@ -76,6 +77,7 @@ beforeEach(() => {
     m.book = undefined;
     m.close = 110;
     m.quote = undefined;
+    m.oddQuote = undefined;
     m.marks = new Map();
     m.modify.mockResolvedValue(undefined);
     m.cancel.mockResolvedValue([{ status: 'rejected', reason: new Error('測試') }]);
@@ -194,4 +196,16 @@ it('觸價單拖到市價列不改價（拖到漲停價照常改）', async () =
     expect(m.modify).not.toHaveBeenCalled();
     await drag(1);
     expect(m.modify).toHaveBeenCalledWith('tg-9', { price: 110 });
+});
+
+it('零股不判定鎖漲停：試撮的零股五檔買一在漲停、賣方沒掛單，也不標（整股同樣的五檔會標試撮鎖漲停）', async () => {
+    // 試撮旗標＋買一＝漲停＋賣方空：試撮不看市價量門檻，整股會標「試撮 鎖漲停」
+    m.book = limitUpBook({ simtrade: true });
+    const lot = await mount({ contract: stk });
+    expect(byId(lot, 'book-lock')).toHaveLength(1);
+    // 零股：同樣的揭示（以股計）不標
+    m.oddQuote = { bidask: { code: '2316', date: '2026-12-07', time: '13:29:00', simtrade: true,
+        bid_price: ['110', '109'], bid_volume: [5000, 300], ask_price: [], ask_volume: [] } };
+    const odd = await mount({ contract: stk, lot: 'IntradayOdd', onLotChange: () => {} });
+    expect(byId(odd, 'book-lock')).toHaveLength(0);
 });

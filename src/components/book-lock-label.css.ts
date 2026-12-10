@@ -1,34 +1,30 @@
 // src/components/book-lock-label.css.ts：鎖漲停／鎖跌停標示（UI/UX 2026-12-04 規格）。
-// 不加新顏色：漲停用買側紅、跌停用賣側綠；只是行情狀態，不做成按鈕的樣子（無框、無底色、預設游標）
+// 標籤用共用的 tag（controls.css.ts，UI-KIT-1）：鎖漲停／鎖跌停用價格方向 up／down，試撮用 warning。
+// 只是行情狀態，不可點（預設游標）；放在一行高的提示列／五檔底下，上下內距收成 0 才放得下。
 
-import { style, styleVariants } from '@vanilla-extract/css';
+import { style } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
-const base = style({
+/** 試撮徽章＋鎖漲停標籤排成一列 */
+export const group = style({
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 3,
+    gap: vars.space[1],
     flexShrink: 0,
     whiteSpace: 'nowrap',
-    fontFamily: vars.font.body,
-    fontWeight: 700,
     cursor: 'default',
 });
 
-export const label = styleVariants({
-    up: [base, { color: vars.color.up }],
-    down: [base, { color: vars.color.down }],
+/** tag 的上下內距收掉：提示列只有一行高 */
+export const inline = style({
+    paddingTop: 0,
+    paddingBottom: 0,
 });
-
-/** 試撮：前面是報價板同款「試撮」徽章，後面的字一般字重 */
-export const trial = style({ fontWeight: 400 });
 
 /** 五檔：買賣力道細條下方一行置中；沒有標示時整行不出現 */
 export const depthRow = style({
     display: 'flex',
     justifyContent: 'center',
     alignItems: 'center',
-    height: 16,
-    marginTop: 2,
-    fontSize: '0.66rem',
+    marginTop: vars.space[1],
 });

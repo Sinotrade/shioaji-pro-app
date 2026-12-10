@@ -91,7 +91,7 @@ import {
     broadcastSelectCode,
     onBroadcastSelectCode,
 } from './lib/option-pick';
-import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, useFlashFocus } from './lib/flash-focus';
+import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus } from './lib/flash-focus';
 import { reportDailyPnl } from './lib/risk';
 import {
     fetchSnapshots,
@@ -661,9 +661,10 @@ function comboBlockMessage(type: BlockType): string | null {
     return null;
 }
 
-// 五檔點價也開這檔的閃電下單視窗（lib/flash-focus.ts）；組合商品不能用閃電下單，只帶價
+// 設定「點價開閃電下單」開啟時，五檔點價也開這檔的閃電下單視窗（lib/flash-focus.ts 的 pickDepthPrice）；
+// 預設關閉，只帶價（同原本）。組合商品不能用閃電下單，只帶價
 function depthFlash(contract: ContractInfo): ((price: number) => void) | undefined {
-    return contract.combo ? undefined : (price) => void openDepthFlash(contract.code, price);
+    return contract.combo ? undefined : (price) => pickDepthPrice(contract.code, price);
 }
 
 interface BlockViewProps {
@@ -923,6 +924,7 @@ function PopoutView({
                     <LiveFlashOrder
                         contract={contract}
                         focusedPrice={flashFocus}
+                        focusWin={POPOUT_WINDOW_ID}
                         trades={tradesState.data ?? []}
                         positions={popoutPositionsState.data ?? []}
                         onOrdersChanged={() => {

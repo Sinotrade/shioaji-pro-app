@@ -67,14 +67,14 @@ it('廣播只到同一個視窗 id；每次點價都是新的 seq（同價也是
     const one = watch(await openWindow(), 'w1');
     const two = watch(await openWindow(), 'w2');
     expect(one).toEqual([null]);
-    act(() => main.focusFlashPrice({ win: 'w1', code: '2330', price: 1085 }));
+    act(() => { void main.focusFlashPrice({ win: 'w1', code: '2330', price: 1085 }); });
     const first = one.at(-1)!;
     expect(first).toMatchObject({ code: '2330', price: 1085 });
-    act(() => main.focusFlashPrice({ win: 'w1', code: '2330', price: 1085 }));
+    act(() => { void main.focusFlashPrice({ win: 'w1', code: '2330', price: 1085 }); });
     expect(one.at(-1)).toMatchObject({ code: '2330', price: 1085 });
     expect(one.at(-1)!.seq).toBeGreaterThan(first.seq);
     expect(two).toEqual([null]); // 沒有重畫
-    act(() => main.focusFlashPrice({ win: 'w2', code: '2317', price: 150 }));
+    act(() => { void main.focusFlashPrice({ win: 'w2', code: '2317', price: 150 }); });
     expect(two.at(-1)).toMatchObject({ code: '2317', price: 150 });
     expect(one.at(-1)!.price).toBe(1085);
     // 格式不對的訊息（市價列沒有價格等）不套用
@@ -139,4 +139,57 @@ it('原生版彈出視窗不自己建立視窗，請主視窗代開', async () =
     sender.postMessage({ code: '2330', price: Number.NaN });
     sender.postMessage({ code: '', price: 1085 });
     expect(requests).toHaveLength(1);
+});
+
+it('鎖定時序：接收端在 listener 裡同步鎖定並回 ack，開啟端收到 ack 才拉視窗；沒有面板時逾時照常開', async () => {
+    const main = await openWindow();
+    // 第一次點：新視窗，沒有人回 ack，逾時後開
+    expect(await main.focusFlashPrice({ win: 'nobody', code: '2330', price: 1 })).toBe(false);
+    await main.openDepthFlash('2330', 1085);
+    const win = m.calls[0]!.extra.win!;
+
+    const flash = await openWindow();
+    const events: string[] = [];
+    const lock = vi.fn(() => { events.push(`lock(open=${m.calls.length})`); });
+    function Panel() { flash.useFlashFocusLock(win, lock); return null; }
+    act(() => { roots.push(create(createElement(Panel))); });
+    // 別的視窗 id 不鎖
+    expect(await main.focusFlashPrice({ win: 'other', code: '2330', price: 1080 })).toBe(false);
+    expect(lock).not.toHaveBeenCalled();
+
+    const started = Date.now();
+    await main.openDepthFlash('2330', 1080);
+    // 鎖定時還沒呼叫 openPopout（第二次）；收到 ack 就開，不等逾時
+    expect(events).toEqual(['lock(open=1)']);
+    expect(m.calls).toHaveLength(2);
+    expect(Date.now() - started).toBeLessThan(main.FLASH_FOCUS_ACK_MS);
+
+    // 面板關掉（卸載）後不再鎖、也不回 ack
+    act(() => roots.pop()!.unmount());
+    expect(await main.focusFlashPrice({ win, code: '2330', price: 1075 })).toBe(false);
+    expect(lock).toHaveBeenCalledTimes(1);
+});
+
+it('同一個視窗裡的面板：直接同步鎖定，不等 ack', async () => {
+    const one = await openWindow();
+    const lock = vi.fn();
+    function Panel() { one.useFlashFocusLock('w-local', lock); return null; }
+    act(() => { roots.push(create(createElement(Panel))); });
+    const p = one.focusFlashPrice({ win: 'w-local', code: '2330', price: 1085 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(await p).toBe(true);
+});
+
+it('設定「點價開閃電下單」預設關閉：五檔點價只帶價、不開視窗；開啟後才開', async () => {
+    const main = await openWindow();
+    const prefs = await import('./depth-flash-prefs');
+    expect(prefs.getDepthClickFlash()).toBe(false);
+    main.pickDepthPrice('2330', 1085);
+    await new Promise(r => setTimeout(r, main.FLASH_FOCUS_ACK_MS + 50));
+    expect(m.calls).toEqual([]);
+    prefs.setDepthClickFlash(true);
+    expect(localStorage.getItem(prefs.DEPTH_CLICK_FLASH_KEY)).toBe('1');
+    main.pickDepthPrice('2330', 1085);
+    await new Promise(r => setTimeout(r, main.FLASH_FOCUS_ACK_MS + 50));
+    expect(m.calls).toMatchObject([{ type: 'flash', code: '2330', extra: { price: '1085' } }]);
 });

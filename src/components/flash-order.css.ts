@@ -618,11 +618,11 @@ export const cellText = style({
 
 // 漲停價上面／跌停價下面的「市價」列：量只顯示、不能點（沒有游標手指與底色變化）
 export const mktVol = styleVariants({
-    buy: [cellBase, { justifyContent: 'flex-end', paddingRight: '8px', color: vars.color.up, cursor: 'default' }],
-    sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: '8px', color: vars.color.down, cursor: 'default' }],
+    buy: [cellBase, { justifyContent: 'flex-end', paddingRight: vars.space[4], color: vars.color.up, cursor: 'default' }],
+    sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: vars.space[4], color: vars.color.down, cursor: 'default' }],
 });
 // 「市價」兩字用同側顏色（買紅賣綠，同五檔的市價列），不用灰字
-const mktPriceBase = style({ fontSize: '0.66rem', cursor: 'default' });
+const mktPriceBase = style({ fontSize: vars.fontSize[2], cursor: 'default' });
 export const mktPrice = styleVariants({
     buy: [mktPriceBase, { color: vars.color.up }],
     sell: [mktPriceBase, { color: vars.color.down }],

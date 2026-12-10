@@ -47,7 +47,7 @@ import { displayBook } from '../lib/display-book';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
 import { useBookLock } from '../hooks/use-book-lock';
-import type { FlashFocus } from '../lib/flash-focus';
+import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
@@ -465,6 +465,7 @@ function FlashOrderTw({
     contract,
     snapshot,
     focusedPrice,
+    focusWin,
     trades: allTrades = [],
     positions: allPositions = [],
     onOrdersChanged,
@@ -491,6 +492,8 @@ function FlashOrderTw({
     snapshot?: Snapshot;
     /** 五檔點價開的視窗：價格梯對準這一價、停止跟隨（每個新 seq 都重新對準，同價也是） */
     focusedPrice?: FlashFocus;
+    /** 這個彈出視窗的 id：五檔點價送到這個視窗時，在 BroadcastChannel 的 listener 裡同步鎖定（lib/flash-focus.ts） */
+    focusWin?: string | null;
     trades?: Trade[];
     positions?: AccountedPosition[];
     onOrdersChanged?: () => void;
@@ -794,8 +797,9 @@ function FlashOrderTw({
         [odd, contract.code, contract.target_code, oddQuote?.bidask],
     );
     const display = odd ? oddDisplay : lotDisplay;
-    // 鎖漲停／鎖跌停（同五檔的判定）；零股五檔沒有市價量，不會判成鎖住
-    const lock = useBookLock(display, contract, quote, initialSnapshot);
+    // 鎖漲停／鎖跌停（同五檔的判定）。零股不判定：零股沒有市價委託，試撮時判定不看市價量門檻，
+    // 零股的試撮五檔會被誤標成鎖漲停（book-lock.ts）
+    const lock = useBookLock(odd ? undefined : display, contract, quote, initialSnapshot);
     // 零股約每 5 秒撮合一次 — 顯示最近一次撮合（零股成交）時間
     const oddMatchTime = odd ? fmtClock(oddQuote?.tick?.time) : '';
     const [armed, setArmed] = useState(false);
@@ -1019,6 +1023,11 @@ function FlashOrderTw({
     const focusCode = focusedPrice?.code;
     const focusPrice = focusedPrice?.price;
     const focusSeq = focusedPrice?.seq;
+    // 收到點價的當下同步鎖定（不等下面的 effect）：開啟端等這裡鎖定後才把視窗拉到最前面
+    useFlashFocusLock(focusWin, () => {
+        armedRef.current = false;
+        setArmed(false);
+    });
     useEffect(() => {
         if (focusPrice === undefined || focusCode !== contract.code) return;
         // 沿用的視窗會被拉到最前面：先鎖定，免得在五檔連點的第二下落在梯子上直接下單

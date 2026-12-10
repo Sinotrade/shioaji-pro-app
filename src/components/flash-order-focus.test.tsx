@@ -112,3 +112,30 @@ it('收到點價先鎖定：沿用的視窗會被拉到最前面，避免在五�
     expect(text(armBtn())).toBe('啟用閃電下單');
     expect(m.place).not.toHaveBeenCalled();
 });
+
+// 鎖定時序：沿用的視窗被拉到最前面時，五檔連點的第二下可能在 React 重畫（effect 鎖定）之前落在梯子上。
+// 收到點價就在 flash-focus 的 listener 裡同步鎖定：同一個 act 裡（React 還沒重畫），舊的點擊處理也不送單
+const buyCell = (r: ReactTestRenderer, price: number) =>
+    r.root.findAll(n => n.type === 'div' && n.props['data-side'] === 'buy').find(n => text(n.parent!).includes(`${price}.00`))!;
+const armAndFocusThenClick = async (r: ReactTestRenderer) => {
+    const { focusFlashPrice } = await import('../lib/flash-focus');
+    const armBtn = r.root.findAllByType('button').find(b => b.props.className === styles.armBtn.on || b.props.className === styles.armBtn.off)!;
+    await act(async () => { armBtn.props.onClick(); });
+    const stale = buyCell(r, 100).props.onClick as (e: { altKey: boolean }) => Promise<void> | void;
+    await act(async () => {
+        void focusFlashPrice({ win: 'w-sync', code: '2316', price: 130 });
+        await stale({ altKey: false });
+    });
+};
+
+it('收到點價在 listener 裡同步鎖定：React 重畫前落在梯子上的點擊也不送單', async () => {
+    const r = await mount({ focusWin: 'w-sync' });
+    await armAndFocusThenClick(r);
+    expect(m.place).not.toHaveBeenCalled();
+});
+
+it('對照：不是點價送到的視窗（沒有 focusWin）照常下單，確認上一個測試量的是同步鎖定', async () => {
+    const r = await mount();
+    await armAndFocusThenClick(r);
+    expect(m.place).toHaveBeenCalledTimes(1);
+});

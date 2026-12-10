@@ -1,6 +1,7 @@
 // src/components/depth-ladder.tsx — 5-level bid/ask "energy bars".
 // Clicking a price loads it into the order ticket; with onPickPrice the App
-// also opens that symbol's 閃電下單 popout at the price.
+// also opens that symbol's 閃電下單 popout at the price when the 「點價開閃電下單」
+// setting is on (default off: ticket only, same as before).
 //
 // 美股（region US）走同一個元件：行情只有最佳一檔（bidask_stk_us），只畫一列；
 // 即時一檔到達前用美股快照的買賣價墊底（標「快照一檔」）。美股下單面板
