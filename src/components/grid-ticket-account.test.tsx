@@ -146,3 +146,45 @@ it('stops the batch (signed account) when the server mode changes between grid o
     expect(sent).toBe(1);
     expect(m.notify.mock.calls.some(c => c[0].kind === 'err' && c[0].body.includes('伺服器或模式'))).toBe(true);
 });
+
+// 金鑰沒有交易權限（HTTP 403）：其餘價位、之後每輪都會被擋 → 鋪單停在第一筆、跟隨停止並說明
+const forbidden = () => Object.assign(new Error('403 Forbidden'), { status: 403 });
+it('lay-out stops after the first 403 and explains the missing trade permission', async () => {
+    m.future.mockRejectedValue(forbidden());
+    await render();
+    await act(async () => { await btn('鋪 ').props.onClick(); });
+    expect(m.future).toHaveBeenCalledTimes(1);
+    const failed = m.notify.mock.calls.map(c => c[0]).filter(n => /^鋪單 @/.test(n.title));
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ title: expect.stringContaining('失敗：此金鑰沒有交易權限'), body: expect.stringContaining('API 管理頁') });
+});
+
+it('follow stops with the permission explanation when a refill is rejected with 403', async () => {
+    m.future.mockRejectedValue(forbidden());
+    await render();
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.future).toHaveBeenCalledTimes(1);
+    expect(operationNotice(m.notify, '鋪單跟隨已停止')).toMatchObject({ body: expect.stringContaining('此金鑰沒有交易權限') });
+    expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(m.future).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])('follow stops with the permission explanation when a cancel is rejected with 403 (preflight=%s)', async preflight => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+    const { recordGridOwner } = await import('./grid-ticket');
+    // 本面板擁有的 90 不在跟隨區間（99–96）→ 跟隨會撤它
+    recordGridOwner(accounts[0]!, 'a90', 'grid:p1');
+    m.cancel.mockRejectedValue(preflight ? Object.assign(forbidden(), { mutationNotStarted: true }) : forbidden());
+    await act(async () => { view = create(createElement(GridTicket, { contract, trades: [gridTrade(accounts[0]!, 90, 'a90')], panelId: 'p1' })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.cancel).toHaveBeenCalledTimes(1);
+    expect(m.future).not.toHaveBeenCalled();
+    expect(m.notify.mock.calls.some(c => c[0].title === '鋪單跟隨：刪單未確認')).toBe(false);
+    expect(operationNotice(m.notify, '鋪單跟隨已停止')).toMatchObject({ body: expect.stringContaining('此金鑰沒有交易權限') });
+    expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
+});

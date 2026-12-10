@@ -4,7 +4,8 @@
 //   - POST /api/v1/data/kbars：1 分 K，欄位與台股同（datetime／Open…）。美股的
 //     時間是 UTC 的「K 棒結束時間」（台股是台北牆鐘）；日 K 目前回空。預設只有
 //     一般盤；SDK 1.8.0 起可帶 sessions（PreMarket／Regular／AfterHours／
-//     Overnight）含延長時段，回應多一個 Session 欄。K 棒由一般成交（TICL）組成：
+//     Overnight）含延長時段，回應多一個 Session 欄（圖表各盤別要的 sessions
+//     見 us-chart-session）。K 棒由一般成交（TICL）組成：
 //     開高低收只看一般成交，量另含零股。
 //   - POST /api/v1/data/ticks：UsTicks（ts 為 UTC epoch ns，另有 session、
 //     updates_last、odd_lot；bid／ask 可能是 null）。預設只有一般盤（含收盤競價
@@ -81,11 +82,6 @@ export function isUsHistoryUnavailable(e: unknown): e is UsHistoryUnavailable {
 export type UsHistorySession = 'PreMarket' | 'Regular' | 'AfterHours' | 'Overnight';
 /** 成交明細：全部時段（今天盤前的成交重開 App 也看得到） */
 export const US_TAPE_SESSIONS: readonly UsHistorySession[] = ['PreMarket', 'Regular', 'AfterHours', 'Overnight'];
-/**
- * K 線「含盤前盤後」：04:00–20:00。夜盤（20:00–04:00）不在圖表的時段框架裡，
- * 即時成交也不畫夜盤，歷史就不要 — 否則重新載入前後的 K 棒不一樣。
- */
-export const US_EXTENDED_KBAR_SESSIONS: readonly UsHistorySession[] = ['PreMarket', 'Regular', 'AfterHours'];
 
 function usContractBody(c: Pick<ContractBase, 'code' | 'exchange'>) {
     return { security_type: 'STK', region: 'US', exchange: c.exchange, code: c.code.trim().toUpperCase() };
@@ -213,33 +209,47 @@ export function splitDateRange(start: string, end: string, maxDays = US_KBARS_MA
 }
 
 /**
- * 美股 1 分 K 的結果；extendedHistory＝要了延長時段而且 sidecar 真的給了
+ * 美股 1 分 K 的結果；extendedHistory＝要了 sessions 而且 sidecar 真的照做
  * （回應帶 Session 欄）。舊 sidecar 忽略 sessions 只回一般盤時是 false，
- * 圖表就退回用記憶體裡的盤前盤後 K 棒（us-quotes getUsExtendedBars）。
+ * 圖表就退回用記憶體裡的延長時段 K 棒（us-quotes getUsExtendedBars）。
  */
 export type UsKbars = Candle[] & { extendedHistory?: boolean };
 
-/** kbars 請求的 body（extended＝含盤前盤後，見 US_EXTENDED_KBAR_SESSIONS） */
-export function usKbarsBody(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, extended = false): Record<string, unknown> {
+/** kbars 請求的 body：sessions 給了才帶（各盤別要的 sessions 見 us-chart-session usKbarSessions） */
+export function usKbarsBody(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, sessions?: readonly UsHistorySession[]): Record<string, unknown> {
     const body: Record<string, unknown> = { contract: usContractBody(contract), start, end };
-    if (extended) body.sessions = [...US_EXTENDED_KBAR_SESSIONS];
+    if (sessions) body.sessions = [...sessions];
     return body;
 }
 
-function parseUsKbarsWithSessions(raw: unknown): { bars: Candle[]; sessions: boolean } | null {
-    const bars = parseUsKbars(raw);
-    if (!bars) return null;
+/**
+ * 解析 kbars，回應有 Session 欄時只留 wanted 的盤別（伺服器應已照 sessions 過濾，
+ * 這裡再守一次，畫面與即時的篩法才一致）。
+ */
+function parseUsKbarsWithSessions(raw: unknown, wanted?: readonly UsHistorySession[]): { bars: Candle[]; sessions: boolean } | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const r = raw as Record<string, unknown>;
-    return { bars, sessions: Array.isArray(r.Session) || Array.isArray(r.session) };
+    const col = Array.isArray(r.Session) ? r.Session : Array.isArray(r.session) ? r.session : null;
+    if (!col || !wanted) {
+        const bars = parseUsKbars(raw);
+        return bars ? { bars, sessions: col !== null } : null;
+    }
+    // 逐列的盤別要跟著時間欄位走：先篩列再解析（parseUsKbars 會排序、丟壞列）
+    const keep = col.map((v) => (wanted as readonly string[]).includes(usSessionOf(v) ?? ''));
+    const filtered: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r)) filtered[k] = Array.isArray(v) && v.length === col.length ? v.filter((_, i) => keep[i]) : v;
+    const bars = parseUsKbars(filtered);
+    return bars ? { bars, sessions: true } : null;
 }
 
-/** 美股 1 分 K；超過 30 天的區間依序分段抓再合併 */
-export async function fetchUsKbars(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, opts?: { timeoutMs?: number; extended?: boolean }): Promise<UsKbars> {
-    const extended = opts?.extended === true;
+/** 美股 1 分 K；超過 30 天的區間依序分段抓再合併。sessions 省略＝一般盤 */
+export async function fetchUsKbars(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, opts?: { timeoutMs?: number; sessions?: readonly UsHistorySession[] }): Promise<UsKbars> {
+    const wanted = opts?.sessions;
+    const extended = wanted !== undefined;
     const parts: Candle[][] = [];
     let sessions = true;
     for (const [a, b] of splitDateRange(start, end)) {
-        const r = await usPost('/api/v1/data/kbars', usKbarsBody(contract, a, b, extended), parseUsKbarsWithSessions, opts);
+        const r = await usPost('/api/v1/data/kbars', usKbarsBody(contract, a, b, wanted), (raw) => parseUsKbarsWithSessions(raw, wanted), opts);
         parts.push(r.bars);
         sessions &&= r.sessions;
     }

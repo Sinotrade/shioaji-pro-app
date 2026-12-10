@@ -3,6 +3,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const section = style({
     border: `1px solid ${vars.color.border}`,
@@ -42,7 +43,7 @@ export const dirChip = styleVariants({
         fontSize: '0.66rem',
         fontWeight: 700,
         color: vars.color.up,
-        background: `color-mix(in srgb, ${vars.color.up} 14%, transparent)`,
+        background: tint('up', 0.14),
     },
     sell: {
         width: '24px',
@@ -54,7 +55,7 @@ export const dirChip = styleVariants({
         fontSize: '0.66rem',
         fontWeight: 700,
         color: vars.color.down,
-        background: `color-mix(in srgb, ${vars.color.down} 14%, transparent)`,
+        background: tint('down', 0.14),
     },
     none: {
         width: '24px',

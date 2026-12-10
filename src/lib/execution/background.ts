@@ -17,14 +17,15 @@
 // the window's own trigger engine does (see trigger-engine.ts).
 
 import { useSyncExternalStore } from 'react';
-import { orderCodeHintsChanged, setOrderCodeHint } from '../order-code-hints';
-import { backgroundFills, backgroundFillsIncreased, orderCodeOf } from './background-orders';
+import { orderCodeHintsChanged, setOrderCodeHint, setOrderConditionsHint } from '../order-code-hints';
+import { backgroundFills, backgroundFillsIncreased, orderCodeOf, orderConditionsOf } from './background-orders';
 import { ensureContract } from '../contracts-cache';
 import { isMainWindow } from '../main-window-commands';
 import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
 import { notify } from '../trade';
+import { secretMoney } from '../privacy';
 import { envKeyOf } from './adapter';
 import { programFinished } from './background-view';
 import {
@@ -516,6 +517,9 @@ const NOTICE_TEXT: Record<string, string> = {
     fired: '背景觸價單已觸發',
     needsConfirm: '背景觸價單待確認：恢復盯價時已穿價，未自動送單',
     notSent: '背景觸價單未送出',
+    // #479 a chart stop / take on cash shares sent what is held (detail:
+    // 「可賣出現股僅 X 張…其餘 Y 張未保護」, as the main window says)
+    sentLess: '背景觸價單已減量送出：可賣出現股不足',
     unknown: '背景觸價單送出結果不明（不會自動重送）',
     'session.lapsed': '背景觸價單：盤別已結束',
     expired: '背景條件單已到期或時間已過，沒有送出',
@@ -532,6 +536,12 @@ const BRACKET_FIRED_TEXT: Record<string, string> = {
     notSent: '背景括號單出場未送出',
     unknown: '背景括號單出場送出結果不明（不會自動重送）',
 };
+
+/** The quantities of a reduced send (「2 張」「300 股」) are masked like the
+ * main window's (遮金額). */
+function secretQuantities(text: string): string {
+    return text.replace(/\d+ [張股]/g, q => secretMoney(q));
+}
 
 const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
 
@@ -639,7 +649,11 @@ export const RISK_PUSH_MS = 2000;
 let lastRisk = '';
 /** The App's risk settings (kill switch / lock, per-order cap, daily loss
  * limit and the day's P&L, whether that P&L was read): on every change and
- * as a heartbeat (`force`). Main window only (the App refuses others). */
+ * as a heartbeat (`force`). Main window only (the App refuses others).
+ * #403 `dailyPnlEstimate`: the daily P&L the window's own risk check uses
+ * (risk.ts `getDailyPnl`: every position's unrealized P&L plus the futures
+ * settled P&L) — the engine checks an opening entry of any account against
+ * it, as the window does. */
 let riskQueue: Promise<void> = Promise.resolve();
 export function pushBackgroundRisk(force = false): Promise<void> {
     if (!isTauri) return Promise.resolve();
@@ -652,7 +666,7 @@ export function pushBackgroundRisk(force = false): Promise<void> {
 
 async function pushRiskNow(force: boolean): Promise<void> {
     // loaded on use: risk.ts reads window / localStorage when imported
-    const [{ getRiskSettings }, { getTradingState }] = await Promise.all([import('../risk'), import('../trading-state')]);
+    const [{ getRiskSettings, getDailyPnl }, { getTradingState }] = await Promise.all([import('../risk'), import('../trading-state')]);
     const s = getRiskSettings();
     const t = getTradingState();
     // one account's P&L: the futures account whose margin was read ("F:<broker>:<account>"),
@@ -667,7 +681,7 @@ async function pushRiskNow(force: boolean): Promise<void> {
     const pnlKnown = pnlAccount !== null && t.margin !== undefined && t.queries.positions.updatedAt !== null
         && !t.queries.positions.needsReconcile && !t.queries.account.needsReconcile && getStreamStatus() === 'live';
     const risk = { enabled: s.enabled, maxQty: s.maxQty, maxDailyLoss: s.maxDailyLoss, locked: s.locked,
-        dailyPnl, pnlKnown, pnlAccount };
+        dailyPnl, pnlKnown, pnlAccount, dailyPnlEstimate: getDailyPnl() };
     const key = JSON.stringify(risk);
     if (!force && key === lastRisk) return;
     await invoke<void>('execution_set_risk', { risk });
@@ -687,6 +701,10 @@ export function startBackgroundExecution(): void {
     started = true;
     const main = isMainWindow();
     setOrderCodeHint((id, account) => orderCodeOf(programs, id, account));
+    // only programs of the connected environment: a kept program of the other
+    // environment can reuse a sidecar order id
+    setOrderConditionsHint((id, account) => orderConditionsOf(
+        programs.filter(p => envKeyOf(p.binding) === currentProtectionEnv()), id, account));
     void import('@tauri-apps/api/event').then(({ listen }) => {
         // a change between the first read and the listener being ready would
         // be missed: read again once it listens
@@ -703,7 +721,12 @@ export function startBackgroundExecution(): void {
                         || n.code.startsWith('bracket.') || n.code === 'protectedAgain';
                     const title = bracket ? (BRACKET_NOTICE_TEXT[n.code] ?? BRACKET_FIRED_TEXT[n.code]) : NOTICE_TEXT[n.code];
                     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
-                    if (title) notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body: noticeBody(n.code, n.detail, byFlatten) ?? '' });
+                    const body = noticeBody(n.code, n.detail, byFlatten) ?? '';
+                    if (!title) continue;
+                    // #479 a reduced send is a partial protection: a warning; the
+                    // title already says 背景, the engine's 「背景執行：」 is dropped
+                    if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
+                    else notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body });
                 }
             });
         }

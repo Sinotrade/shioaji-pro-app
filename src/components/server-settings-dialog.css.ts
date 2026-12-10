@@ -1,26 +1,19 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 // 尺寸一律用 em：伺服器設定 dialog 是 1rem，首次設定卡片字級較小，
 // 同一組元件在兩處都能等比例縮放，對齊關係不變。
 const CONTROL = '2.25em'; // 輸入框、按鈕、分段切換同高
 const CONTROL_SM = '2em'; // 列表列尾按鈕
-const tint = (color: string, pct: number) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
-// 舊版 WKWebView（Safari 13–16.1）不支援 color-mix。含 var() 的宣告在計算值
-// 階段才失效，不會退回前一個值，所以 rgba 放基本樣式、color-mix 只在 @supports 內覆寫。
-const SUPPORTS_MIX = '(color: color-mix(in srgb, red 50%, transparent))';
-const mixed = (props: Record<'borderColor' | 'background', [string, string]>) => ({
-    borderColor: props.borderColor[0], background: props.background[0],
-    '@supports': { [SUPPORTS_MIX]: { borderColor: props.borderColor[1], background: props.background[1] } },
-});
 const focusRing = { outline: `2px solid ${vars.color.accent}`, outlineOffset: 2 } as const;
 
-export const backdrop = style({ position: 'fixed', inset: 0, zIndex: 209, background: 'rgba(0,0,0,.45)' });
+export const backdrop = style({ position: 'fixed', inset: 0, zIndex: 209, background: vars.color.overlay });
 export const dialog = style({
     position: 'fixed', inset: '5vh auto auto 50%', transform: 'translateX(-50%)', zIndex: 210,
     width: 'min(44rem, calc(100vw - 24px))', maxHeight: '90dvh', display: 'flex', flexDirection: 'column',
     color: vars.color.foreground, background: vars.color.panelRaised, border: `1px solid ${vars.color.borderBright}`,
-    borderRadius: vars.radius.md, boxShadow: '0 18px 48px rgba(0,0,0,.4)', fontSize: '1rem',
+    borderRadius: vars.radius.md, boxShadow: vars.shadow.dialog, fontSize: '1rem',
     selectors: { '&:focus': { outline: 'none' } },
 });
 export const header = style({ flexShrink: 0, padding: '1em 1.25em', borderBottom: `1px solid ${vars.color.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75em' });
@@ -102,8 +95,8 @@ const badgeBase = {
     fontSize: '0.75em', fontWeight: 650, letterSpacing: '0.04em', lineHeight: 1,
     borderRadius: vars.radius.sm, whiteSpace: 'nowrap', flexShrink: 0,
 } as const;
-export const simBadge = style({ ...badgeBase, color: vars.color.amber, border: '1px solid', ...mixed({ borderColor: ['rgba(224, 164, 60, 0.45)', tint(vars.color.amber, 50)], background: ['rgba(224, 164, 60, 0.08)', tint(vars.color.amber, 10)] }) });
-export const prodBadge = style({ ...badgeBase, color: '#fff', background: vars.color.dangerSolid, border: `1px solid ${vars.color.dangerSolid}` });
+export const simBadge = style({ ...badgeBase, color: vars.color.warningForeground, border: '1px solid', borderColor: tint('warning', 0.5), background: vars.color.warningBg });
+export const prodBadge = style({ ...badgeBase, color: vars.color.dangerSolidForeground, background: vars.color.dangerSolid, border: `1px solid ${vars.color.dangerSolid}` });
 
 export const profileList = style({
     listStyle: 'none', margin: 0, padding: 0, containerType: 'inline-size',
@@ -131,8 +124,8 @@ export const activeTag = style({ color: vars.color.accent, fontSize: '0.8125em',
 export const profileMeta = style({ display: 'flex', alignItems: 'center', columnGap: '0.5em', rowGap: '0.125em', flexWrap: 'wrap', color: vars.color.mutedForeground, fontSize: '0.8125em', lineHeight: 1.5 });
 export const metaItem = style({ display: 'inline-flex', alignItems: 'center', gap: '0.3em', whiteSpace: 'nowrap' });
 export const metaDot = style({ width: 3, height: 3, borderRadius: '50%', background: vars.color.mutedForeground, opacity: 0.6, flexShrink: 0 });
-export const metaOk = style([metaItem, { color: vars.color.success }]);
-export const metaWarn = style([metaItem, { color: vars.color.amber }]);
+export const metaOk = style([metaItem, { color: vars.color.foreground }]);
+export const metaWarn = style([metaItem, { color: vars.color.warning }]);
 export const metaDanger = style([metaItem, { color: vars.color.danger, fontWeight: 600 }]);
 export const mono = style({ fontFamily: vars.font.mono, letterSpacing: '0.04em' });
 export const profileActions = style({
@@ -155,8 +148,8 @@ export const confirmStrip = style({
 export const confirmText = style({ flex: '1 1 16em', margin: 0, fontSize: '0.875em', lineHeight: 1.6, minWidth: 0 });
 export const confirmButtons = style({ display: 'flex', gap: '0.375em', marginLeft: 'auto' });
 export const confirmDanger = style([smallButton, {
-    background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid, color: '#fff', fontWeight: 600,
-    selectors: { '&:hover:not(:disabled)': { borderColor: vars.color.dangerSolid, filter: 'brightness(1.08)' } },
+    background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid, color: vars.color.dangerSolidForeground, fontWeight: 600,
+    selectors: { '&:hover:not(:disabled)': { background: vars.color.dangerSolidHover, borderColor: vars.color.dangerSolidHover } },
 }]);
 export const confirmPrimary = style([smallButton, {
     background: vars.color.accentDim, borderColor: vars.color.accent, color: vars.color.accent, fontWeight: 600,
@@ -171,7 +164,7 @@ export const empty = style({
 });
 export const emptyIcon = style({
     width: '2.5em', height: '2.5em', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-    background: vars.color.accentDim, color: vars.color.accent, marginBottom: '0.375em',
+    background: vars.color.infoBg, color: vars.color.infoForeground, marginBottom: '0.375em',
 });
 export const emptyTitle = style({ margin: 0, fontWeight: 650 });
 export const emptyAction = style({ marginTop: '0.625em' });
@@ -186,14 +179,14 @@ export const calloutBody = style({ display: 'flex', flexDirection: 'column', gap
 export const calloutTitle = style({ margin: 0, fontWeight: 650 });
 export const calloutText = style({ margin: 0 });
 export const calloutActions = style({ display: 'flex', gap: '0.375em', flexWrap: 'wrap', marginTop: '0.375em' });
-export const calloutDanger = style([calloutBase, { ...mixed({ borderColor: ['rgba(255, 106, 77, 0.45)', tint(vars.color.danger, 40)], background: ['rgba(255, 106, 77, 0.08)', tint(vars.color.danger, 8)] }), color: vars.color.danger }]);
-export const calloutWarn = style([calloutBase, { ...mixed({ borderColor: ['rgba(224, 164, 60, 0.45)', tint(vars.color.amber, 45)], background: ['rgba(224, 164, 60, 0.08)', tint(vars.color.amber, 9)] }), color: vars.color.amber }]);
+export const calloutDanger = style([calloutBase, { borderColor: tint('danger', 0.4), background: tint('danger', 0.08), color: vars.color.danger }]);
+export const calloutWarn = style([calloutBase, { borderColor: tint('warning', 0.45), background: vars.color.warningBg, color: vars.color.warningForeground }]);
 const spin = keyframes({ to: { transform: 'rotate(360deg)' } });
 export const status = style({
     display: 'flex', alignItems: 'center', gap: '0.4em', margin: 0, fontSize: '0.875em', lineHeight: 1.6, color: vars.color.mutedForeground,
     selectors: { '&:empty': { display: 'none' } },
 });
-export const statusOk = style({ color: vars.color.success, flexShrink: 0 });
+export const statusOk = style({ color: vars.color.foreground, flexShrink: 0 });
 export const spinner = style({ flexShrink: 0, animation: `${spin} 0.9s linear infinite` });
 
 // ── 編輯表單 ────────────────────────────────────────────────────────
@@ -206,7 +199,7 @@ export const card = style({
 export const cardHead = style({ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.25em 0.75em', flexWrap: 'wrap' });
 export const cardTitle = style({ margin: 0, fontSize: '0.875em', lineHeight: 1.4, fontWeight: 650, color: vars.color.mutedForeground, display: 'flex', alignItems: 'center', gap: '0.4em' });
 export const cardAside = style({ fontSize: '0.8125em', lineHeight: 1.4, color: vars.color.mutedForeground });
-export const cardAsideWarn = style([cardAside, { color: vars.color.amber, fontWeight: 600 }]);
+export const cardAsideWarn = style([cardAside, { color: vars.color.warning, fontWeight: 600 }]);
 export const segmented = style({
     display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3, padding: 3, height: CONTROL, boxSizing: 'border-box',
     border: `1px solid ${vars.color.borderBright}`, borderRadius: vars.radius.sm, background: vars.color.inset, width: '100%', maxWidth: '22em',
@@ -221,8 +214,8 @@ export const segment = style({
         '&:disabled': { cursor: 'default', opacity: 0.6 },
     },
 });
-export const segmentSim = style([segment, { color: vars.color.amber, ...mixed({ borderColor: ['rgba(224, 164, 60, 0.5)', tint(vars.color.amber, 55)], background: ['rgba(224, 164, 60, 0.1)', tint(vars.color.amber, 12)] }), fontWeight: 650, selectors: { '&:hover:not(:disabled)': { color: vars.color.amber } } }]);
-export const segmentProd = style([segment, { color: '#fff', background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid, fontWeight: 650, selectors: { '&:hover:not(:disabled)': { color: '#fff' } } }]);
+export const segmentSim = style([segment, { color: vars.color.warning, borderColor: tint('warning', 0.55), background: tint('warning', 0.12), fontWeight: 650, selectors: { '&:hover:not(:disabled)': { color: vars.color.warning } } }]);
+export const segmentProd = style([segment, { color: vars.color.dangerSolidForeground, background: vars.color.dangerSolid, borderColor: vars.color.dangerSolid, fontWeight: 650, selectors: { '&:hover:not(:disabled)': { color: vars.color.dangerSolidForeground } } }]);
 export const fieldNote = style({ margin: 0, fontSize: '0.8125em', lineHeight: 1.5, color: vars.color.mutedForeground });
 export const fieldNoteDanger = style([fieldNote, { color: vars.color.danger, display: 'flex', alignItems: 'center', gap: '0.375em', fontWeight: 600 }]);
 export const importBox = style({
@@ -242,6 +235,8 @@ export const fileNameSet = style([fileName, { borderStyle: 'solid', color: vars.
 export const fileNameText = style({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 });
 export const linkButton = style({
     border: 0, padding: 0, background: 'transparent', color: vars.color.accent, cursor: 'pointer', fontSize: '1em',
+    // 連結一律加底線（強調色預設是中性色）
+    textDecoration: 'underline', textUnderlineOffset: '0.2em',
     display: 'inline-flex', alignItems: 'center', gap: '0.25em',
     selectors: { '&:disabled': { opacity: .5, cursor: 'default' }, '&:focus-visible': focusRing },
 });

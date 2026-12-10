@@ -6,6 +6,8 @@
 // 2. 一律 preventDefault — use-hotkeys 的 Esc-Esc 全刪單（escCancelAll）
 //    以 e.defaultPrevented 判斷「這下 Esc 已被 dialog 吃掉」，關閉
 //    dialog 的那一下絕不能武裝刪單視窗（settings-dialog 同一模式）。
+// 新寫的元件用這裡或 src/ui（docs/design/README.md〈介面規範〉的 UX-KEY-1）；既有元件改用這裡時，
+// Esc 的結果要和 main 相同，照〈Esc 對照驗收〉在 main 與分支各做一次（UX-KEY-1）。
 
 import { useEffect, useRef } from 'react';
 
@@ -43,18 +45,20 @@ export function pushEscHandler(h: Handler): () => void {
     };
 }
 
-// mount 即入栈（modal 都是條件渲染，mount = 開啟）；close callback
-// 走 ref，父層 re-render 換新 closure 不用重掛
-export function useEscClose(onClose: Handler) {
+// 預設 mount 即入栈（modal 多是條件渲染，mount = 開啟）；一直掛著、用 open
+// 控制顯示的元件（例如 src/ui 的 Dialog）傳 active，開著才入栈 — 關著也入栈
+// 會吃掉每一下 Esc，刪單熱鍵就失效。close callback 走 ref，父層 re-render
+// 換新 closure 不用重掛
+export function useEscClose(onClose: Handler, active = true) {
     const ref = useRef(onClose);
     ref.current = onClose;
     useEffect(
         // 無 DOM 的環境（node 測試）沒有 window，不入栈
         () =>
-            typeof window === 'undefined'
+            typeof window === 'undefined' || !active
                 ? undefined
                 : pushEscHandler(() => ref.current()),
-        [],
+        [active],
     );
 }
 

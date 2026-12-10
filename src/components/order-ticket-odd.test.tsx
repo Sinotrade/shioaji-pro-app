@@ -102,7 +102,7 @@ it.each([['盤中零股', 'IntradayOdd'], ['盤後零股', 'Odd']])('%s: margin/
     await act(async () => { qtyInput().props.onChange({ target: { value: '350' } }); });
     await act(async () => { await exec().props.onClick(); });
     await act(async () => { await exec().props.onClick(); });
-    expect(m.risk).toHaveBeenCalledWith(350, lot);
+    expect(m.risk).toHaveBeenCalledWith(350, lot, expect.any(Function));
     expect(m.confirm.mock.calls[0]![0]).toMatchObject({ unit: '股', quantity: 350, note: expect.stringContaining(label) });
     expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 350, price_type: 'LMT', order_type: 'ROD', order_lot: lot, order_cond: undefined, daytrade_short: undefined });
 });

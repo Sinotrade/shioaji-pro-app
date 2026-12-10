@@ -2,10 +2,13 @@ import type { ProductSuggestion } from '../lib/product-search';
 import { PRODUCT_BADGES, productBadgeType, productDetailText } from '../lib/product-badge-presentation';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import * as styles from './product-search-details.css';
+import { staleResults } from './search-surface.css';
 
 /** Native disclosure for the active result only. It never resolves or submits a product. */
-export function ProductSearchDetails({ item, onToggle }: {
+export function ProductSearchDetails({ item, stale = false, onToggle }: {
     item?: ProductSuggestion;
+    /** The previous query's first row, kept so the popup keeps its size; not reachable. */
+    stale?: boolean;
     onToggle?: (details: HTMLDetailsElement) => void;
 }) {
     if (!item) return null;
@@ -16,7 +19,8 @@ export function ProductSearchDetails({ item, onToggle }: {
         || (item.security_type === 'WRT' ? item.detail.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] : undefined);
     const warningCount = item.detail.split(' · ').filter(part => part === '交易日期待確認').length;
     return (
-        <details className={styles.disclosure} onToggle={event => onToggle?.(event.currentTarget)} onKeyDown={event => {
+        <details className={stale ? `${styles.disclosure} ${staleResults}` : styles.disclosure}
+            inert={stale} aria-hidden={stale || undefined} onToggle={event => onToggle?.(event.currentTarget)} onKeyDown={event => {
             if (event.key === 'Tab') return;
             if (event.key === 'Escape') {
                 // Never a cancel-all press. Collapsed details hand Esc to the popup owner.

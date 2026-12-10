@@ -19,9 +19,9 @@ import type { OrderEventReport } from '../lib/order-report';
 import { appVersion } from '../lib/tauri';
 import * as dockStyles from './bottom-dock.css';
 import * as styles from './debug-panel.css';
+import { STREAM_CODE } from '../lib/connection-indicator';
 import { ServerMonitor } from './server-monitor';
 
-const STATUS_LABEL = { live: 'LIVE', connecting: 'SYNC', down: 'LOST', stale: 'STALE' };
 
 export function DebugPanel() {
     const stream = useStreamStatus();
@@ -84,7 +84,7 @@ export function DebugPanel() {
         },
         {
             label: 'SSE 行情流',
-            value: STATUS_LABEL[stream],
+            value: STREAM_CODE[stream],
             warn: stream !== 'live',
         },
         {
@@ -124,7 +124,7 @@ export function DebugPanel() {
 
     return (
         <div className={styles.wrap}>
-            <div className={styles.connection}><strong>SSE {STATUS_LABEL[stream]}</strong><span>心跳 {hbAge === null ? '未知' : `${hbAge}s 前`}（約 30s 一次）· 成交更新 {rate} 筆/秒</span></div>
+            <div className={styles.connection}><strong>SSE {STREAM_CODE[stream]}</strong><span>心跳 {hbAge === null ? '未知' : `${hbAge}s 前`}（約 30s 一次）· 成交更新 {rate} 筆/秒</span></div>
             <ServerMonitor />
             <details className={styles.details}><summary>App 與連線診斷</summary>
             <div className={styles.grid}>

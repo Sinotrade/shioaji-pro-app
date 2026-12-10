@@ -1,0 +1,143 @@
+// 托盤自選清單：美股列用連動 key（US:CODE）取報價與點選，價格、漲跌幅取美股快照
+import { createElement } from 'react';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const m = vi.hoisted(() => ({ items: [] as unknown[], loading: false, retryLoad: vi.fn(), useQuote: vi.fn(), emit: vi.fn() }));
+vi.mock('../hooks/use-watchlist', () => ({
+    useWatchlist: () => ({ items: m.items, loading: m.loading, loadError: null, retryLoad: m.retryLoad }),
+}));
+vi.mock('../hooks/use-stream', () => ({ useQuote: m.useQuote }));
+vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: [], loading: false, error: null, updatedAt: 1, refresh: vi.fn() }) }));
+vi.mock('../lib/trading-state', () => ({
+    useTradingState: () => ({ positions: [], queries: { positions: { updatedAt: 1, error: null, needsReconcile: false, reasons: [] } } }),
+}));
+vi.mock('../lib/runtime', async original => ({ ...await original<object>(), isTauri: true }));
+vi.mock('@tauri-apps/api/event', () => ({ emit: m.emit }));
+vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: { getByLabel: async () => null } }));
+vi.mock('./sparkline', () => ({ Sparkline: () => 'SPARK' }));
+import { expiredMembers } from '../lib/watchlist-expired';
+import { Sparkline } from './sparkline';
+import { TrayPanel } from './tray-panel';
+
+const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
+let view: ReactTestRenderer | undefined;
+const row = (code: string) => view!.root.findAllByType('button').find(b => text(b).startsWith(code))!;
+const render = async () => { await act(async () => { view = create(createElement(TrayPanel)); }); };
+
+const tw = { contract: { code: '2330', name: '台積電', reference: 1000 }, snapshot: { close: 1010, change_rate: 1 } };
+const usContract = { code: 'AAPL', name: 'Apple', region: 'US', us_reference: '188.19', reference_date: '2026-12-02' };
+const usSnapshot = {
+    code: 'AAPL', exchange: 'NASDAQ', ts: 1, tradeDate: '2026-12-03', open: 189, high: 191, low: 188, close: 190.5,
+    reference: 188.19, changePrice: 2.31, changeRate: 1.23, totalVolume: 1, buyPrice: null, sellPrice: null,
+    buyVolume: null, sellVolume: null, session: 'Regular', lastPrice: 190.5,
+};
+
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    m.loading = false;
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
+    m.useQuote.mockReturnValue(undefined);
+});
+afterEach(async () => { await act(async () => view?.unmount()); view = undefined; vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+it('reads a US row by its link key and shows the US snapshot price and change', async () => {
+    m.items = [tw, { contract: usContract, usSnapshot }];
+    await render();
+    const quoted = m.useQuote.mock.calls.map(c => c[0]);
+    expect(quoted).toContain('US:AAPL');
+    expect(quoted).not.toContain('AAPL');
+    expect(quoted).toContain('2330');
+    expect(text(row('AAPL'))).toBe('AAPLApple190.50+1.23%');
+    // 小線圖模式是 5 欄：美股不畫線圖但要留空格，價格才不會跑到線圖欄
+    expect(row('AAPL').findAllByType('span')).toHaveLength(5);
+    // 台股列照舊：裸代碼、有小線圖
+    expect(text(row('2330'))).toBe('2330台積電SPARK1,010+1.00%');
+});
+
+it('shows — instead of a made-up 0.00% when a US row has no price yet', async () => {
+    m.items = [{ contract: usContract }];
+    await render();
+    expect(text(row('AAPL'))).toBe('AAPLApple——');
+});
+
+// 只有主視窗會建立預設清單，托盤又不輪詢：沒有任何列時，每次顯示就重讀一次
+it('reads the watchlist again when the tray is shown with no rows', async () => {
+    m.items = [];
+    await render();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(m.retryLoad).toHaveBeenCalledTimes(1);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(m.retryLoad).toHaveBeenCalledTimes(2);
+});
+
+it('does not re-read on show while rows are on screen, while loading, or while hidden', async () => {
+    m.items = [tw];
+    await render();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => view?.unmount());
+    m.items = [];
+    m.loading = true;
+    await render();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => view?.unmount());
+    m.loading = false;
+    (document as unknown as { visibilityState: string }).visibilityState = 'hidden';
+    await render();
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(m.retryLoad).not.toHaveBeenCalled();
+});
+
+it('an expired or delisted placeholder row cannot be picked into the main window', async () => {
+    const gone = { code: 'TXF202001', name: '已到期或下市', reference: 0 };
+    expiredMembers.add(gone as never);
+    m.items = [{ contract: gone }, tw];
+    await render();
+    expect(row('TXF202001').props.disabled).toBe(true);
+    expect(row('2330').props.disabled).toBe(false);
+    // 不訂閱、不抓走勢圖（每次掛載都會再送必失敗的查詢），但留著線圖欄位
+    expect(m.useQuote.mock.calls.map(c => c[0])).not.toContain('TXF202001');
+    expect(text(row('TXF202001'))).not.toContain('SPARK');
+    expect(text(row('TXF202001'))).not.toContain('0.00%');
+    expect(row('TXF202001').findAllByType('span')).toHaveLength(5);
+});
+
+it('keeps a 試撮 (simtrade) price out of the sparkline but still shows it in the row', async () => {
+    m.items = [tw];
+    m.useQuote.mockReturnValue({ tick: { close: '1020', simtrade: true } });
+    await render();
+    expect(row('2330').findByType(Sparkline).props.last).toBeUndefined();
+    expect(text(row('2330'))).toContain('1,020');
+});
+
+it('shows no price and no %, not -100% or 0%, for a TW snapshot that has not traded today (close 0)', async () => {
+    m.items = [{ contract: { code: '2330', name: '台積電', reference: 35.5 }, snapshot: { close: 0, change_price: 0, change_rate: 0 } }];
+    await render();
+    expect(row('2330').findByType(Sparkline).props.last).toBeUndefined();
+    expect(text(row('2330'))).not.toContain('0.00%');
+});
+
+it('clicking a US row sends its link key to the main window', async () => {
+    m.items = [{ contract: usContract, usSnapshot }];
+    await render();
+    await act(async () => { row('AAPL').props.onClick(); });
+    await vi.waitFor(() => expect(m.emit).toHaveBeenCalledWith('tray-pick-code', 'US:AAPL'));
+});
+
+it('formats a US row price as a US price, not a TW one', async () => {
+    m.items = [{ contract: usContract, usSnapshot: { ...usSnapshot, close: 520.5, lastPrice: 520.5 } }];
+    await render();
+    expect(text(row('AAPL'))).toContain('520.50');
+});
+
+// 台股 T 與美股 T 同在清單：列 key 用連動 key，不撞名
+it('keys a TW T row and a US T row apart (no duplicate React key)', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    m.items = [{ contract: { code: 'T', name: '台測', reference: 100 } }, { contract: { code: 'T', name: 'AT&T', region: 'US' } }];
+    await render();
+    expect(view!.root.findAllByType('button').filter(b => text(b).startsWith('T'))).toHaveLength(2);
+    expect(err.mock.calls.flat().join(' ')).not.toMatch(/same key/);
+    err.mockRestore();
+});

@@ -105,12 +105,12 @@ export const chip = style({
 
 export const chipTone = styleVariants({
     neutral: {},
-    accent: { background: vars.color.accentDim, color: vars.color.accent },
+    accent: { background: vars.color.infoBg, color: vars.color.infoForeground },
     // 第三方資料標示：琥珀色，與漲跌／狀態色分開
     thirdParty: {
         background: 'transparent',
-        color: vars.color.amber,
-        boxShadow: `inset 0 0 0 1px ${vars.color.amber}`,
+        color: vars.color.warning,
+        boxShadow: `inset 0 0 0 1px ${vars.color.warning}`,
     },
     official: {
         background: 'transparent',
@@ -497,8 +497,8 @@ globalStyle(`${chart} text`, {
 });
 
 // 年增率線：琥珀色，不用漲跌色（營收成長不是價格方向）
-export const yoyLine = style({ stroke: vars.color.amber });
-export const yoySwatch = style({ background: vars.color.amber, height: '2px' });
+export const yoyLine = style({ stroke: vars.color.warning });
+export const yoySwatch = style({ background: vars.color.warning, height: '2px' });
 
 export const legend = style({
     display: 'flex',
@@ -597,7 +597,7 @@ export const stale = style({
     display: 'inline-flex',
     alignItems: 'center',
     gap: '4px',
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 600,
     whiteSpace: 'nowrap',
 });

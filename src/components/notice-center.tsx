@@ -1,7 +1,7 @@
 // src/components/notice-center.tsx — 通知中心: persistent log of every
 // in-app notice and order event (toasts disappear; this keeps history).
 
-import { Check, Dot, X } from 'lucide-react';
+import { CircleCheck, Dot, TriangleAlert, X } from 'lucide-react';
 import { useState, useSyncExternalStore } from 'react';
 import {
     clearNoticeLog,
@@ -11,19 +11,22 @@ import {
 import { useRevealText } from '../lib/privacy-text';
 import * as dock from './bottom-dock.css';
 import * as styles from './notice-center.css';
+import { icon } from './controls.css';
 
-type Filter = 'all' | 'ok' | 'err' | 'info';
+type Filter = 'all' | 'ok' | 'err' | 'warn' | 'info';
 
 const FILTERS: { key: Filter; label: string }[] = [
     { key: 'all', label: '全部' },
     { key: 'ok', label: '成功' },
     { key: 'err', label: '錯誤' },
+    { key: 'warn', label: '警告' },
     { key: 'info', label: '訊息' },
 ];
 
 const KIND_ICON = {
-    ok: <Check size={11} />,
+    ok: <CircleCheck size={11} />,
     err: <X size={11} />,
+    warn: <TriangleAlert className={icon.inline} />,
     info: <Dot size={13} />,
 } as const;
 

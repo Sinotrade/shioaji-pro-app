@@ -2,6 +2,7 @@
 
 import { style } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const panel = style({
     position: 'fixed',
@@ -18,7 +19,7 @@ export const panel = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.danger}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.55)',
+    boxShadow: vars.shadow.dialog,
     zIndex: 1001,
     fontFamily: vars.font.body,
 });
@@ -62,7 +63,7 @@ export const dot = style({
     height: '8px',
     borderRadius: '50%',
     background: vars.color.danger,
-    boxShadow: ['0 0 0 3px rgba(255, 106, 77, 0.25)', `0 0 0 3px color-mix(in srgb, ${vars.color.danger} 25%, transparent)`],
+    boxShadow: `0 0 0 3px ${tint('danger', 0.25)}`,
 });
 
 export const hint = style({
@@ -98,8 +99,8 @@ const tag = style({
     padding: '1px 6px',
     borderRadius: vars.radius.sm,
 });
-export const kindStop = style([tag, { color: vars.color.amber, background: ['rgba(224, 164, 60, 0.14)', `color-mix(in srgb, ${vars.color.amber} 14%, transparent)`] }]);
-export const kindTake = style([tag, { color: vars.color.accent, background: vars.color.accentDim }]);
+export const kindStop = style([tag, { color: vars.color.warningForeground, background: vars.color.warningBg }]);
+export const kindTake = style([tag, { color: vars.color.up, background: vars.color.upDim }]);
 
 // 台股慣例：買進紅、賣出綠 — follows the user's up/down colour convention
 export const buy = style({ fontWeight: 700, color: vars.color.up });
@@ -135,10 +136,10 @@ export const fact = style({
 export const factLabel = style({ fontSize: '0.66rem', color: vars.color.mutedForeground });
 export const factValue = style({ fontSize: '0.84rem', fontWeight: 600 });
 export const factPast = style([factValue, { color: vars.color.danger }]);
-export const factUnpast = style([factValue, { color: vars.color.amber }]);
+export const factUnpast = style([factValue, { color: vars.color.warning }]);
 export const factMuted = style([factValue, { color: vars.color.mutedForeground }]);
 
-export const message = style({ fontSize: '0.72rem', lineHeight: 1.5, color: vars.color.amber });
+export const message = style({ fontSize: '0.72rem', lineHeight: 1.5, color: vars.color.warning });
 
 export const actions = style({
     display: 'flex',
@@ -164,7 +165,6 @@ export const button = style({
 export const primary = style([button, {
     borderColor: vars.color.danger,
     color: vars.color.danger,
-    // color-mix needs Safari 16.2+; older WKWebView keeps the rgba fallback
-    background: ['rgba(255, 106, 77, 0.12)', `color-mix(in srgb, ${vars.color.danger} 12%, transparent)`],
-    ':hover': { borderColor: vars.color.danger, background: ['rgba(255, 106, 77, 0.22)', `color-mix(in srgb, ${vars.color.danger} 22%, transparent)`] },
+    background: tint('danger', 0.12),
+    ':hover': { borderColor: vars.color.danger, background: tint('danger', 0.22) },
 }]);

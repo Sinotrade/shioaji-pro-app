@@ -1,5 +1,6 @@
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const root = style({
     position: 'relative',
@@ -80,13 +81,13 @@ export const liveDot = style({
     width: '6px',
     height: '6px',
     borderRadius: '50%',
-    background: vars.color.success,
+    background: vars.color.mutedForeground,
 });
 export const liveDotPartial = style({
     width: '6px',
     height: '6px',
     borderRadius: '50%',
-    background: vars.color.amber,
+    background: vars.color.warning,
 });
 export const signalRuleFilters = style({
     position: 'absolute',
@@ -103,7 +104,7 @@ export const signalRuleFilters = style({
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
     background: vars.color.panelRaised,
-    boxShadow: '0 12px 32px rgba(0, 0, 0, 0.38)',
+    boxShadow: vars.shadow.popover,
     overflow: 'auto',
 });
 export const signalRuleMenuHeader = style({
@@ -256,14 +257,14 @@ export const error = style({
     gap: '5px',
     padding: `4px ${vars.space.sm}`,
     color: vars.color.danger,
-    background: `color-mix(in srgb, ${vars.color.danger} 12%, transparent)`,
+    background: tint('danger', 0.12),
 });
 export const gap = style({
     display: 'flex',
     alignItems: 'center',
     gap: '5px',
     padding: `4px ${vars.space.sm}`,
-    color: vars.color.amber,
+    color: vars.color.warning,
     borderBottom: `1px solid ${vars.color.border}`,
 });
 export const summary = style({
@@ -314,8 +315,8 @@ export const contractCode = style({
     fontSize: '0.57rem',
 });
 export const simtrade = style({
-    color: vars.color.amber,
-    border: `1px solid ${vars.color.amber}`,
+    color: vars.color.warning,
+    border: `1px solid ${vars.color.warning}`,
     borderRadius: vars.radius.sm,
     padding: '0 4px',
 });
@@ -481,10 +482,8 @@ const sideRowBase = style({
     border: 0,
     borderBottom: `1px solid ${vars.color.border}`,
     backgroundColor: 'transparent',
-    backgroundImage: `linear-gradient(
-        color-mix(in srgb, var(--bar-color) 15%, transparent),
-        color-mix(in srgb, var(--bar-color) 15%, transparent)
-    )`,
+    // --bar-rgb：vars.color.upRgb／downRgb（'r, g, b'，由元件設定）
+    backgroundImage: 'linear-gradient(rgba(var(--bar-rgb), 0.15), rgba(var(--bar-rgb), 0.15))',
     backgroundRepeat: 'no-repeat',
     backgroundSize: 'var(--bar-size, 0%) 100%',
     fontFamily: vars.font.mono,
@@ -528,7 +527,8 @@ export const rowButton = rowButtonBase;
 // extend right of it, losers left. Fixed-width gradient images anchored
 // with edge-offset syntax avoid background-position percentage semantics
 // (percentages resolve against container minus image size).
-const barFill = `color-mix(in srgb, var(--bar-color, transparent) 15%, transparent)`;
+// --bar-rgb：vars.color.upRgb／downRgb（'r, g, b'，由元件設定）；沒設時整個漸層無效，不畫 bar
+const barFill = 'rgba(var(--bar-rgb), 0.15)';
 const barGradRight = `linear-gradient(to right, ${barFill} 0 var(--bar-size, 0rem), transparent var(--bar-size, 0rem))`;
 const barGradLeft = `linear-gradient(to left, ${barFill} 0 var(--bar-size, 0rem), transparent var(--bar-size, 0rem))`;
 // axis from the right edge: padding 0.5rem + 漲跌幅 4.25rem + half gap
@@ -565,8 +565,9 @@ export const treemapTile = style({
     justifyContent: 'space-between',
     padding: '5px 6px',
     color: vars.color.foreground,
-    background: `color-mix(in srgb, var(--heat-color) var(--heat-alpha), ${vars.color.panel})`,
-    border: `1px solid color-mix(in srgb, var(--heat-color) 58%, ${vars.color.border})`,
+    // --heat-rgb：熱度色的 'r, g, b'（vars.color.upRgb／downRgb）；--heat-alpha：0–1 的透明度。疊在面板上是不透明底
+    background: `linear-gradient(rgba(var(--heat-rgb), var(--heat-alpha)), rgba(var(--heat-rgb), var(--heat-alpha))), ${vars.color.panel}`,
+    border: '1px solid rgba(var(--heat-rgb), 0.58)',
     fontVariantNumeric: 'tabular-nums',
     overflow: 'hidden',
     transition: 'filter 120ms ease',

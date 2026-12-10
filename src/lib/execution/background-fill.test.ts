@@ -2,7 +2,7 @@
 // order code for its report pipeline, and a positions / orders read after a
 // background fill (QA 10/12: 持倉暫未套用 banner and stale rows).
 import { expect, it } from 'vitest';
-import { backgroundFills, backgroundFillsIncreased, orderCodeOf } from './background-orders';
+import { backgroundFills, backgroundFillsIncreased, orderCodeOf, orderConditionsOf } from './background-orders';
 import type { OrderProgram } from './model';
 
 const program = (id: string, orderId: string | null, filled: number, code = 'TXFJ6', accountId = 'a1') => ({
@@ -27,4 +27,21 @@ it('a fill is noticed per order, even when another program disappears in the sam
     // p (1 lot) removed, q fills 1: the total is unchanged but q filled
     expect(backgroundFillsIncreased(before, backgroundFills([program('q', 'T2', 1)]))).toBe(true);
     expect(backgroundFillsIncreased(before, backgroundFills([program('r', 'T3', 1)]))).toBe(true);
+});
+
+it('orderConditionsOf: the stock credit conditions the background order was sent with', () => {
+    const stock = (id: string, orderId: string, role: 'entry' | 'exit', entryOrder: object | null, exitOrder: object | null, accountId = 'a1') => ({
+        id, binding: { account: { accountType: 'S', brokerId: 'b', accountId }, contract: { orderCode: '2330', quoteCode: '2330' } },
+        levels: [{ entry: entryOrder ? { type: 'touch', order: entryOrder } : { type: 'position' },
+            exit: exitOrder ? { type: 'oco', order: exitOrder } : null, orders: [{ key: 'k', role, orderId, filled: 0 }] }],
+    }) as unknown as OrderProgram;
+    const cash = { priceType: 'MKT', stockCond: 'Cash', stockLot: 'Common' };
+    expect(orderConditionsOf([stock('p', 'T1', 'entry', cash, null)], 'T1', A1)).toEqual({ cond: 'Cash', daytradeShort: false });
+    expect(orderConditionsOf([stock('p', 'T1', 'entry', { ...cash, daytradeShort: true }, null)], 'T1', A1)).toEqual({ cond: 'Cash', daytradeShort: true });
+    expect(orderConditionsOf([stock('p', 'T1', 'exit', null, { ...cash, stockCond: 'MarginTrading' })], 'T1', A1)).toEqual({ cond: 'MarginTrading', daytradeShort: false });
+    // unknown: no stock condition in the spec, another account, another id, ambiguous
+    expect(orderConditionsOf([stock('p', 'T1', 'entry', { priceType: 'MKT' }, null)], 'T1', A1)).toBeNull();
+    expect(orderConditionsOf([stock('p', 'T1', 'entry', cash, null, 'other')], 'T1', A1)).toBeNull();
+    expect(orderConditionsOf([stock('p', 'T1', 'entry', cash, null)], 'T2', A1)).toBeNull();
+    expect(orderConditionsOf([stock('p', 'T1', 'entry', cash, null), stock('q', 'T1', 'entry', { ...cash, daytradeShort: true }, null)], 'T1', A1)).toBeNull();
 });

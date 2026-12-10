@@ -52,7 +52,7 @@ export const value = style({
 export const valueWarn = style([
     value,
     {
-        color: vars.color.amber,
+        color: vars.color.warning,
     },
 ]);
 

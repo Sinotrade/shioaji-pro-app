@@ -1,0 +1,319 @@
+// 自選列的鍵盤選取、漲跌幅參考價、成交閃爍、價格小數位，以及依漲跌幅排序的順序
+import { createElement } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+const store = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+});
+const quotes: Record<string, any> = {};
+const quoted: (string | null)[] = [];
+vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (quoted.push(code), code ? quotes[code] : undefined) }));
+vi.mock('../lib/stream', () => ({ getQuote: (code: string) => quotes[code] }));
+vi.mock('./sparkline', () => ({ Sparkline: () => 'SPARK' }));
+vi.mock('../lib/limit-style-prefs', () => ({ useLimitStyle: () => 'block' }));
+vi.mock('../hooks/use-product-search', () => ({
+    useProductSearch: () => ({
+        suggestions: [], staleSuggestions: [], searching: false, searchError: false, activeIdentity: null, setActiveIdentity: () => undefined,
+        renderedVersion: 0, currentVersion: () => 0, isCurrent: () => true, isComposing: () => false, isStale: () => false,
+        cancel: () => undefined, clear: () => undefined, change: () => undefined, retry: () => undefined,
+        startComposition: () => undefined, endComposition: () => undefined,
+    }),
+}));
+
+import { expiredMembers } from '../lib/watchlist-expired';
+import { Sparkline } from './sparkline';
+import { Watchlist } from './watchlist';
+import * as styles from './watchlist.css';
+
+function item(code: string, over: Record<string, unknown> = {}, snapshot?: Record<string, unknown>) {
+    return {
+        contract: {
+            exchange: 'TSE', code, security_type: 'STK', target_code: null, name: `商品${code}`, currency: 'TWD',
+            limit_up: 110, limit_down: 90, reference: 100, day_trade: 'Yes', update_date: '', category: '',
+            margin_trading_balance: 0, short_selling_balance: 0, ...over,
+        },
+        snapshot,
+    } as any;
+}
+
+function tick(code: string, close: number, chg: number, state: Record<string, unknown> = {}) {
+    quotes[code] = { tick: { code, close: String(close), price_chg: String(chg), volume: 1, total_volume: 1 }, lastDir: 0, flashSeq: 0, ...state };
+}
+
+let r: ReactTestRenderer | null = null;
+// 清單容器的假節點：react-test-renderer 沒有 DOM，游標是否在清單上由測試決定
+let hovered = false;
+let focused = false;
+// 舊 WKWebView（Safari 15.4 前）不認得 :focus-visible，選擇器一放進去就丟 SyntaxError
+const listNode = { matches: (selector: string) => {
+    if (selector !== ':hover, :focus-within') throw new SyntaxError('The string did not match the expected pattern.');
+    return hovered || focused;
+} };
+afterEach(() => {
+    act(() => r?.unmount());
+    r = null;
+    hovered = false;
+    focused = false;
+    for (const k of Object.keys(quotes)) delete quotes[k];
+    quoted.length = 0;
+    store.clear();
+    vi.useRealTimers();
+});
+
+function render(items: any[], props: Record<string, unknown> = {}) {
+    const handlers = { onSelect: vi.fn(), onRemove: vi.fn(), onReorder: vi.fn() };
+    act(() => {
+        r = create(createElement(Watchlist, {
+            items,
+            selectedCode: null,
+            onAdd: async () => {},
+            serverLists: [{ id: 'w', name: 'W', contracts: [] } as any],
+            activeListId: 'w',
+            onSelectList: () => {},
+            onCreateList: async () => {},
+            onRenameList: async () => true,
+            onDeleteList: async () => {},
+            loading: false,
+            structureBusy: false,
+            loadError: false,
+            onRetryLoad: () => {},
+            ...handlers,
+            ...props,
+        }), { createNodeMock: (el) => ((el.props as any).className === styles.list ? listNode : null) });
+    });
+    return handlers;
+}
+
+const rowOf = (code: string) => r!.root.find((n) => n.type === 'div' && n.props['data-code'] === code);
+const codes = () => r!.root.findAll((n) => n.type === 'div' && typeof n.props['data-code'] === 'string').map((n) => n.props['data-code']);
+const text = (node: any): string => node.findAll(() => true)
+    .flatMap((n: any) => (n.children ?? []).filter((c: unknown) => typeof c === 'string')).join('|');
+const button = (title: string) => r!.root.find((n) => n.type === 'button' && n.props.title === title);
+const listDiv = () => r!.root.find((n) => n.type === 'div' && n.props.className === styles.list);
+// 在清單上動一下（游標移動、按鍵、焦點移入）後再到下一輪：暫停只認 10 秒內的動作
+const tickWhileActive = (handler: 'onPointerMove' | 'onKeyDown' | 'onFocus') => {
+    act(() => { vi.advanceTimersByTime(5000); });
+    act(() => listDiv().props[handler]());
+    act(() => { vi.advanceTimersByTime(5000); });
+};
+const overlays = (code: string) => rowOf(code).findAll((n) => n.type === 'span' && String(n.props.className ?? '').includes('flashOverlay'));
+// 同一批商品換新物件重畫（WatchRow 是 memo，行情由 mock 的 useQuote 提供）
+const rerender = (items: any[]) => act(() => r!.update(createElement(Watchlist, { ...(r!.root.props as any), items })));
+
+it('列可用鍵盤選取：Tab 可停、Enter／空白鍵選取，列內按鈕的按鍵不會變成選取', () => {
+    const first = item('2330');
+    const { onSelect } = render([first, item('2317')], { selectedCode: '2330' });
+    const row = rowOf('2330');
+    expect(row.props.tabIndex).toBe(0);
+    expect(row.props['aria-current']).toBe(true);
+    expect(rowOf('2317').props['aria-current']).toBeUndefined();
+    const press = (key: string, target: unknown = row) => {
+        const preventDefault = vi.fn();
+        act(() => row.props.onKeyDown({ key, target, currentTarget: row, preventDefault }));
+        return preventDefault;
+    };
+    expect(press('Enter')).toHaveBeenCalled();
+    expect(press(' ')).toHaveBeenCalled();
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith(first.contract);
+    // 焦點在「從清單移除」上按 Enter：不選取、也不擋掉按鈕自己的動作
+    const remove = row.find((n) => n.type === 'button' && n.props.title === '從清單移除');
+    expect(press('Enter', remove)).not.toHaveBeenCalled();
+    expect(press('ArrowDown')).not.toHaveBeenCalled();
+    expect(onSelect).toHaveBeenCalledTimes(2);
+});
+
+it('調整順序時列不進 Tab 順序、按鍵不選取', () => {
+    const { onSelect } = render([item('2330')]);
+    act(() => button('調整順序（拖曳或上下移，存回伺服器）').props.onClick());
+    const row = rowOf('2330');
+    expect(row.props.tabIndex).toBeUndefined();
+    act(() => row.props.onKeyDown({ key: 'Enter', target: row, currentTarget: row, preventDefault: () => undefined }));
+    expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，也不進 Tab 順序，但可以移除', () => {
+    const gone = item('TXF202001', { name: '已到期或下市' });
+    expiredMembers.add(gone.contract);
+    const { onSelect, onRemove } = render([gone, item('2330')]);
+    const row = rowOf('TXF202001');
+    expect(row.props.tabIndex).toBeUndefined();
+    act(() => row.props.onClick());
+    act(() => row.props.onKeyDown({ key: 'Enter', target: row, currentTarget: row, preventDefault: () => undefined }));
+    expect(onSelect).not.toHaveBeenCalled();
+    act(() => row.find((n) => n.type === 'button' && n.props.title === '從清單移除').props.onClick({ stopPropagation: () => undefined }));
+    expect(onRemove).toHaveBeenCalledWith('TXF202001');
+    // 一般列照常可選
+    act(() => rowOf('2330').props.onClick());
+    expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
+it('已到期或下市的替代列不訂閱報價、不抓走勢圖，但留著走勢圖欄位', () => {
+    store.set('sj-pro-watchlist-spark', '1');
+    const gone = item('TXF202001', { name: '已到期或下市' });
+    expiredMembers.add(gone.contract);
+    render([gone, item('2330')]);
+    expect(quoted).not.toContain('TXF202001');
+    expect(quoted).toContain(null);
+    expect(text(rowOf('TXF202001'))).not.toContain('SPARK');
+    expect(rowOf('TXF202001').findAll((n) => n.type === 'span' && n.props.className === styles.sparkCell)).toHaveLength(1);
+    expect(text(rowOf('2330'))).toContain('SPARK');
+});
+
+it('試撮價不進走勢圖：列上照常顯示，線圖只收真成交', () => {
+    store.set('sj-pro-watchlist-spark', '1');
+    tick('2330', 105, 5);
+    quotes['2330'].tick.simtrade = true;
+    tick('2317', 102, 2);
+    render([item('2330'), item('2317')]);
+    expect(rowOf('2330').findByType(Sparkline).props.last).toBeUndefined();
+    expect(text(rowOf('2330')).split('|')).toContain('105.00');
+    expect(rowOf('2317').findByType(Sparkline).props.last).toBe(102);
+});
+
+it('權證（合約參考價 0）的漲跌幅跟著即時成交算，不停在載入時的快照值', () => {
+    tick('03011T', 1.15, 0.15);
+    render([item('03011T', { security_type: 'WRT', reference: 0, limit_up: 0, limit_down: 0 }, { close: 1.02, change_price: 0.02, change_rate: 2 })]);
+    const row = text(rowOf('03011T'));
+    expect(row).toContain('+15.00%');
+    expect(row).not.toContain('+2.00%');
+});
+
+it('跨夜留下的前一日成交：漲跌幅用成交自己的參考價，排序和顯示一致', () => {
+    // 合約已換成今天的參考價 110，store 裡還是昨天收 110、漲 10 的 tick
+    tick('2002', 110, 10);
+    tick('2003', 105, 5);
+    render([item('2003'), item('2002', { reference: 110, limit_up: 121, limit_down: 99 })]);
+    expect(text(rowOf('2002'))).toContain('+10.00%');
+    act(() => button('依漲跌幅排序').props.onClick());
+    expect(codes()).toEqual(['2002', '2003']);
+});
+
+it('只有快照時漲跌幅用快照自己的參考價', () => {
+    render([item('2330', { reference: 110 }, { close: 110, change_price: 10, change_rate: 10 })]);
+    expect(text(rowOf('2330'))).toContain('+10.00|');
+    expect(text(rowOf('2330'))).toContain('+10.00%');
+});
+
+it('今天還沒成交的快照（收盤 0）當成沒有價格：不顯示 -100% 或 0%、兩種排序都排最後，也不進走勢圖', () => {
+    store.set('sj-pro-watchlist-spark', '1');
+    tick('A', 99, -1);
+    render([item('B', { reference: 35.5 }, { close: 0, change_price: 0, change_rate: 0 }), item('A')]);
+    expect(rowOf('B').findByType(Sparkline).props.last).toBeUndefined();
+    expect(rowOf('B').findByType(Sparkline).props.reference).toBe(35.5);
+    expect(text(rowOf('B'))).not.toContain('0.00%');
+    act(() => button('依漲跌幅排序').props.onClick());
+    expect(codes()).toEqual(['A', 'B']);
+    act(() => button('漲幅在前 — 點擊改跌幅在前').props.onClick());
+    expect(codes()).toEqual(['A', 'B']);
+});
+
+it('台股列只在掛載後的新成交閃爍，方向未定的成交不閃', () => {
+    tick('2330', 99, -1, { lastDir: -1, flashSeq: 3 });
+    render([item('2330')]);
+    expect(overlays('2330')).toHaveLength(0); // 掛載時已有的成交
+    tick('2330', 98, -2, { lastDir: -1, flashSeq: 4 });
+    rerender([item('2330')]);
+    expect(overlays('2330')).toHaveLength(1);
+    expect(String(overlays('2330')[0]!.props.className)).toContain('down');
+    tick('2330', 98, -2, { lastDir: 0, flashSeq: 5 });
+    rerender([item('2330')]);
+    expect(overlays('2330')).toHaveLength(0);
+});
+
+it('指數與小數跳動的期貨價格固定小數位，整數跳動的股票不變', () => {
+    quotes['101'] = { index: { close: '23456.1', reference: '23000' }, lastDir: 0, flashSeq: 0 };
+    tick('EXF', 2345.1, 5.1);
+    tick('2330', 1100, 0);
+    render([
+        item('101', { security_type: 'IND' }),
+        item('EXF', { security_type: 'FUT', exchange: 'TAIFEX', tick: 0.05, reference: 2340, limit_up: 2574, limit_down: 2106 }),
+        item('2330', { reference: 1100, limit_up: 1210, limit_down: 990 }),
+    ]);
+    expect(text(rowOf('101'))).toContain('23,456.10');
+    expect(text(rowOf('EXF'))).toContain('2,345.10');
+    expect(text(rowOf('2330')).split('|')).toContain('1,100');
+});
+
+it('依漲跌幅排序：同漲跌幅維持自訂順序，沒有價格的列排最後', () => {
+    tick('A', 100, 0);
+    tick('B', 100, 0);
+    tick('D', 98, -2);
+    render([item('C'), item('X', { region: 'US', exchange: 'NASDAQ', currency: 'USD' }), item('A'), item('B'), item('D')]);
+    act(() => button('依漲跌幅排序').props.onClick());
+    expect(codes()).toEqual(['A', 'B', 'D', 'C', 'X']);
+    act(() => button('漲幅在前 — 點擊改跌幅在前').props.onClick());
+    expect(codes()).toEqual(['D', 'A', 'B', 'C', 'X']);
+});
+
+it('依漲跌幅排序中，游標在清單上時不重排，移開後才更新', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    tick('A', 101, 1);
+    tick('B', 103, 3);
+    render([item('A'), item('B')]);
+    act(() => button('依漲跌幅排序').props.onClick());
+    expect(codes()).toEqual(['B', 'A']);
+    tick('A', 105, 5);
+    hovered = true;
+    tickWhileActive('onPointerMove');
+    expect(codes()).toEqual(['B', 'A']);
+    hovered = false;
+    // 鍵盤焦點停在列上同樣暫停
+    focused = true;
+    tickWhileActive('onKeyDown');
+    expect(codes()).toEqual(['B', 'A']);
+    // 從工具列按 Tab 進到列上：那下按鍵落在工具列，只有焦點移入算動作
+    tickWhileActive('onFocus');
+    expect(codes()).toEqual(['B', 'A']);
+    focused = false;
+    act(() => { vi.advanceTimersByTime(10000); });
+    expect(codes()).toEqual(['A', 'B']);
+});
+
+it('依漲跌幅排序中，游標或焦點停在清單上一輪沒動就照常重排', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    tick('A', 101, 1);
+    tick('B', 103, 3);
+    render([item('A'), item('B')]);
+    act(() => button('依漲跌幅排序').props.onClick());
+    act(() => listDiv().props.onPointerMove());
+    hovered = true;
+    tick('A', 107, 7);
+    act(() => { vi.advanceTimersByTime(10000); });
+    expect(codes()).toEqual(['A', 'B']);
+    hovered = false;
+    // 用 Enter 選了列、焦點留在列上
+    act(() => listDiv().props.onFocus());
+    focused = true;
+    tick('B', 109, 9);
+    act(() => { vi.advanceTimersByTime(10000); });
+    expect(codes()).toEqual(['B', 'A']);
+});
+
+it('依漲跌幅排序中移除一列或補上快照：其他列不換位，新有價格的列自己就位', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    tick('A', 101, 1);
+    tick('B', 103, 3);
+    tick('C', 102, 2);
+    const [a, b, c, d] = [item('A'), item('B'), item('C'), item('D')];
+    render([a, b, c, d]);
+    act(() => button('依漲跌幅排序').props.onClick());
+    expect(codes()).toEqual(['B', 'C', 'A', 'D']);
+    // 游標停在清單上，A 漲到最前面；此時移除 C
+    tick('A', 105, 5);
+    hovered = true;
+    tickWhileActive('onPointerMove');
+    rerender([a, b, d]);
+    expect(codes()).toEqual(['B', 'A', 'D']);
+    // D 的快照晚到：D 依自己的漲跌幅就位，A、B 不動
+    rerender([a, b, item('D', {}, { close: 104, change_price: 4, change_rate: 4 })]);
+    expect(codes()).toEqual(['D', 'B', 'A']);
+    hovered = false;
+    act(() => { vi.advanceTimersByTime(10000); });
+    expect(codes()).toEqual(['A', 'D', 'B']);
+});

@@ -25,7 +25,7 @@ const rowBase = style({
 
 export const row = styleVariants({
     ok: [rowBase, { border: `1px solid ${vars.color.border}` }],
-    warn: [rowBase, { border: `1px solid ${vars.color.amber}` }],
+    warn: [rowBase, { border: `1px solid ${vars.color.warning}` }],
     err: [rowBase, { border: `1px solid ${vars.color.danger}` }],
 });
 
@@ -44,8 +44,8 @@ export const head = style({
 export const grow = style({ flex: '1 1 auto' });
 
 export const note = styleVariants({
-    ok: { color: vars.color.success },
-    warn: { color: vars.color.amber },
+    ok: { color: vars.color.foreground },
+    warn: { color: vars.color.warning },
     err: { color: vars.color.danger },
     muted: { color: vars.color.mutedForeground },
 });

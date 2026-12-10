@@ -8,7 +8,7 @@ export const overlay = style({
     position: 'fixed',
     inset: 0,
     zIndex: 2000,
-    background: 'rgba(0, 0, 0, 0.45)',
+    background: vars.color.overlay,
     display: 'flex',
     alignItems: 'flex-start',
     justifyContent: 'center',
@@ -23,7 +23,7 @@ export const dialog = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.5)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
 });
 
@@ -242,7 +242,7 @@ export const starBtn = styleVariants({
             selectors: {
                 [`${row}:hover &`]: { opacity: 1 },
             },
-            ':hover': { color: vars.color.amber },
+            ':hover': { color: vars.color.warning },
         },
     ],
     active: [
@@ -252,7 +252,7 @@ export const starBtn = styleVariants({
             cursor: 'pointer',
             background: 'transparent',
             border: 'none',
-            color: vars.color.amber,
+            color: vars.color.warning,
             padding: '3px',
             borderRadius: vars.radius.sm,
             flexShrink: 0,
@@ -291,7 +291,7 @@ export const settingsDialog = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.5)',
+    boxShadow: vars.shadow.dialog,
     overflow: 'hidden',
 });
 
@@ -414,7 +414,7 @@ export const previewSwatch = style({
     width: '12px',
     height: '12px',
     borderRadius: '3px',
-    border: '1px solid rgba(255,255,255,0.15)',
+    border: `1px solid ${vars.color.borderBright}`,
 });
 
 export const previewLine = style({
@@ -507,7 +507,7 @@ const gridSwatchBase = style({
     height: '18px',
     borderRadius: '3px',
     cursor: 'pointer',
-    border: '1px solid rgba(255,255,255,0.08)',
+    border: `1px solid ${vars.color.border}`,
     padding: 0,
     ':hover': { transform: 'scale(1.15)' },
 });
@@ -605,7 +605,7 @@ export const defaultsMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+    boxShadow: vars.shadow.popover,
     padding: '4px',
 });
 
@@ -704,8 +704,8 @@ export const okBtn = style([
     {
         background: vars.color.accent,
         border: `1px solid ${vars.color.accent}`,
-        color: '#0b0e14',
-        ':hover': { opacity: 0.9 },
+        color: vars.color.accentForeground,
+        ':hover': { background: vars.color.accentHover, borderColor: vars.color.accentHover },
     },
 ]);
 

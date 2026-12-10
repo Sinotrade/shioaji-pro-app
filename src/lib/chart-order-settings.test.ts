@@ -35,7 +35,7 @@ describe('chart order settings', () => {
         const lot = normalizeChartOrder({ qty: 2, orderType: 'IOC' }, 'S');
         expect(chartOrderSummary(lot, 'S', '跟隨主畫面 ••••21')).toBe('點價買／賣以 IOC 限價送出 2 張，帳號 跟隨主畫面 ••••21；停損停利觸發後以市價送出。');
         const fut = normalizeChartOrder({ qty: 1, octype: 'Cover', orderType: 'FOK' }, 'F');
-        expect(chartOrderSummary(fut, 'F', '••••07')).toBe('點價買／賣以 FOK 限價送出 1 口（平倉），帳號 ••••07；停損停利觸發後以市價送出（平倉）。');
+        expect(chartOrderSummary(fut, 'F', '••••07')).toBe('點價買／賣以 FOK 限價送出 1 口（平倉），帳號 ••••07；停損停利觸發後以市價平倉送出。');
     });
 
     it('hints the armed click in the chip unit', () => {
@@ -89,7 +89,9 @@ describe('chart order credit and day-trade conditions', () => {
         const dt = normalizeChartOrder({ octype: 'DayTrade' }, 'F');
         expect(dt.octype).toBe('DayTrade');
         expect(chartPlaceOptions(dt, 'F')).toEqual({ ocType: 'DayTrade' });
-        expect(chartTriggerFields(dt, 'F')).toEqual({ octype: 'DayTrade' });
+        // stops / takes protect what is held: always 平倉, whatever the click 倉別
+        expect(chartTriggerFields(dt, 'F')).toEqual({ octype: 'Cover' });
+        expect(chartTriggerFields(normalizeChartOrder({}, 'F'), 'F')).toEqual({ octype: 'Cover' });
         expect(chartOrderChipLabel(dt, 'F')).toBe('1 口·當沖');
     });
 

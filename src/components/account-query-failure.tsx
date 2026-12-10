@@ -2,9 +2,11 @@
 // 交割、預收、今日／歷史已實現損益、持倉、期貨保證金都經券商 TKAP01 損益後台或 r6，
 // 夜間偶發 503、TKAP01 6044（目前以裸 500 Internal Server Error 回）、AS400 未連線。
 // 這些暫時性／未開放失敗用灰字＋小重試（原始訊息放 title），其他才是紅字錯誤。
+// HTTP 403（金鑰沒有權限）說明原因與處理方式，不給重試。
 
 import { RotateCw } from 'lucide-react';
 import { classifyAccountQueryError, type AccountQueryErrorKind } from '../lib/trading-limits-error';
+import { NO_ACCOUNT_PERMISSION_GUIDANCE, noAccountPermissionText } from '../lib/trade-permission';
 import { AsyncStatus } from './async-status';
 import * as styles from './bottom-dock.css';
 
@@ -29,6 +31,7 @@ export function QueryError({ text, onRetry }: { text: string; onRetry: () => voi
 
 /** 暫時性／未開放失敗的灰字文案 */
 export function accountQueryHintText(what: string, kind: Exclude<AccountQueryErrorKind, null>): string {
+    if (kind === 'permission') return noAccountPermissionText(what);
     return kind === 'unavailable' ? `券商${what}服務目前未開放` : '券商暫時查不到資料，稍後再試';
 }
 
@@ -42,8 +45,17 @@ export function AccountQueryFailure({ what, error, onRetry, kind }: {
     onRetry: () => void;
     kind?: AccountQueryErrorKind;
 }) {
+    // 呼叫端給的分類優先（多帳戶合併的訊息夾一筆真錯誤時是 null，不能再從開頭重分類）
     const k = kind === undefined ? classifyAccountQueryError(error) : kind;
     if (!k) return <QueryError text={`${what}資訊查詢失敗：${error}`} onRetry={onRetry} />;
+    // 沒有權限：重試不會好，不給重試按鈕，說明怎麼處理
+    if (k === 'permission') {
+        return (
+            <span className={styles.acctHint} role='status' title={error}>
+                {accountQueryHintText(what, k)}。{NO_ACCOUNT_PERMISSION_GUIDANCE}
+            </span>
+        );
+    }
     return (
         <span className={styles.acctHint} title={error}>
             {accountQueryHintText(what, k)}

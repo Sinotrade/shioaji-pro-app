@@ -6,6 +6,8 @@
 // verbatim. All three parts are required: a bare "Query fail", or any QCredit
 // failure without a window (session lost, timeout), must stay a real error.
 
+import { isNoTradePermissionError } from './trade-permission';
+
 const QCREDIT_QUERY_FAIL = /\bQCredit\s*:?\s*Query\s*fail\b/i;
 const START_TIME = /\bStartTime\s*[=:]\s*\d+/i;
 const END_TIME = /\bEndTime\s*[=:]\s*\d+/i;
@@ -59,15 +61,19 @@ const BARE_500 = /^500(\s+Internal\s+Server\s+Error)?$/i;
 // 6044 必須跟 TKAP01／錯誤碼欄位相鄰，避免帳號、數量等其他數字誤判
 const TKAP01_NO_TRADE_STATUS = /無法取得交易狀態|\bTKAP01\D{0,8}6044\b|\berror_?code\W{0,4}6044\b/i;
 
-export type AccountQueryErrorKind = BrokerQueryErrorKind | 'temporary';
+// 'permission'：HTTP 403，金鑰沒有帳務／交易權限 → 說明原因、不給重試（重試不會好）
+export type AccountQueryErrorKind = BrokerQueryErrorKind | 'temporary' | 'permission';
 
 /**
- * 多帳戶／多支查詢並行時，挑出要拋出的那個錯誤：只要有一個不是暫時性的真錯誤就拋它，
- * 全部都是暫時性才拋第一個。避免先到的 503 蓋掉同一批裡真正的錯誤。
+ * 多帳戶／多支查詢並行時，挑出要拋出的那個錯誤：只要有一個不是暫時性的真錯誤就拋它；
+ * 其次是 403 沒有權限（重試不會好）；全部都是暫時性才拋第一個。
+ * 避免先到的 503 蓋掉同一批裡真正的錯誤或沒有權限。
  */
 export function pickAccountQueryError(reasons: readonly unknown[]): unknown {
     const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
-    return reasons.find(e => !classifyAccountQueryError(text(e))) ?? reasons[0];
+    return reasons.find(e => !classifyAccountQueryError(text(e)))
+        ?? reasons.find(e => classifyAccountQueryError(text(e)) === 'permission')
+        ?? reasons[0];
 }
 
 /** 等所有查詢結束；有失敗就依 pickAccountQueryError 拋出，否則回傳全部結果 */
@@ -79,6 +85,7 @@ export async function settleAccountQueries<T extends unknown[]>(queries: [...{ [
 }
 
 export function classifyAccountQueryError(message: string | null | undefined): AccountQueryErrorKind {
+    if (message && isNoTradePermissionError(message)) return 'permission';
     const broker = classifyBrokerQueryError(message);
     if (broker || !message) return broker;
     const m = message.trim();

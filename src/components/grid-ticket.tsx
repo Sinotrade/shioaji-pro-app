@@ -5,6 +5,7 @@
 // custom_field so only our own orders are touched.
 
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
 import { canTrade } from '../lib/account-tradable';
 
@@ -345,6 +346,8 @@ export function GridTicket({
             } catch (e) {
                 // 結果不確定就停止後續鋪單：先對帳，不在閘道異常時繼續送
                 if (reportOrderError(`鋪單 @${fmtPrice(price)} `, e, notify) === 'unknown') break;
+                // 金鑰沒有交易權限（403）：其餘價位也會被擋，不再逐筆送
+                if (isNoTradePermissionError(e)) break;
                 if ((e as { tradingGateRejected?: boolean })?.tradingGateRejected) break;
             }
         }
@@ -488,17 +491,22 @@ export function GridTicket({
                     const k = keyOf(t.status.modified_price || t.order.price);
                     if (!desired.has(k) && !unresolvedCancels.current.has(t.order.id)) {
                         ops += 1;
-                        await cancelOrder(t.order.id, { beforeSend: beforeDispatch }).catch((error: unknown) => {
+                        const denied = await cancelOrder(t.order.id, { beforeSend: beforeDispatch }).then(() => false, (error: unknown) => {
+                            // 403：金鑰沒有交易權限，sw 擋下、委託仍在；重試不會好 → 停止跟隨。
+                            // 先於 mutationNotStarted 判斷：刪單前回讀委託被 403 擋下也會帶這個旗標
+                            if (isNoTradePermissionError(error)) return true;
                             // A refusal before sending may be retried next
                             // cycle; anything else may have reached the broker.
-                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) return;
+                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) return false;
                             unresolvedCancels.current.add(t.order.id);
                             notify({
                                 kind: 'err',
                                 title: '鋪單跟隨：刪單未確認',
                                 body: `${t.contract.code} @${fmtPrice(t.status.modified_price || t.order.price)}：${error instanceof Error ? error.message : String(error)}。此筆不再自動處理，請手動更新委託核對`,
                             });
+                            return false;
                         });
+                        if (denied) { stop(NO_TRADE_PERMISSION_TEXT); return; }
                     }
                 }
                 const now = Date.now();
@@ -519,6 +527,8 @@ export function GridTicket({
                         }
                         ops += 1;
                         const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, beforeDispatch }).then(() => null, (e: unknown) => e);
+                        // 金鑰沒有交易權限（403）：之後每輪都會被擋，停止跟隨並說明
+                        if (failure !== null && isNoTradePermissionError(failure)) { stop(NO_TRADE_PERMISSION_TEXT); return; }
                         // 結果不確定：委託可能已成立。停止跟隨，不然 recentPlace 過期後會把它當成缺單再補一次
                         if (failure !== null && classifyOrderError(failure) === 'unknown') {
                             reportOrderError(`鋪單跟隨 @${fmtPrice(Number(k))} `, failure, notify);

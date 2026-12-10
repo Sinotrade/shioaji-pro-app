@@ -830,3 +830,45 @@ it('刪單以剛讀到的伺服器列送出：本地舊列（屬於別筆）不�
     await flush();
     expect(mocks.cancelRows.map(r => [r.order.id, r.order.custom_field])).toEqual([['X', tags[0]], ['N2', tags[1]]]);
 });
+
+// 金鑰沒有交易權限（HTTP 403）：sw 擋下、沒有送出 → 不當成結果不明，說明原因與處理方式
+const forbidden = () => Object.assign(new Error('403 Forbidden'), { status: 403 });
+it('下單被 403 擋下（金鑰沒有交易權限）→ 確定未送出、說明權限，不當成結果不明', async () => {
+    mocks.place.mockRejectedValue(forbidden());
+    startSpreadExecution(req());
+    await flush();
+    await flush();
+    expect(record().state.phase).toBe('failed');
+    expect(record().state.slots.some(s => s.status === 'unknown')).toBe(false);
+    const n = mocks.notify.mock.calls.map(c => c[0]).find(x => /委託未送出/.test(x.title));
+    expect(n?.body).toContain('此金鑰沒有交易權限');
+    expect(n?.body).toContain('API 管理頁');
+    expect(n?.body).not.toContain('Forbidden');
+});
+
+it('刪單被 403 擋下：說明權限與處理方式，不叫使用者再按取消重試', async () => {
+    let n = 0;
+    mocks.place.mockImplementation(async (_c: unknown, _a: string, price: number, quantity: number) => trade(`T${++n}`, price, quantity, 0, 'Submitted', undefined));
+    const id = startSpreadExecution(req());
+    await flush();
+    await flush();
+    mocks.cancel.mockResolvedValueOnce([{ status: 'rejected', reason: forbidden() }]);
+    spreadExecAction(id, { type: 'cancel' });
+    await flush();
+    await flush();
+    const notice = mocks.notify.mock.calls.map(c => c[0]).find(x => x.title === '整零價差：刪單失敗');
+    expect(notice?.body).toContain('此金鑰沒有交易權限');
+    expect(notice?.body).toContain('API 管理頁');
+    expect(notice?.body).not.toContain('重試');
+    expect(notice?.body).not.toContain('Forbidden');
+});
+
+it('下單前檢查被 403 擋下（帶 mutationNotStarted）仍說明權限，不顯示 403 原文', async () => {
+    mocks.place.mockRejectedValue(Object.assign(forbidden(), { mutationNotStarted: true }));
+    startSpreadExecution(req());
+    await flush();
+    await flush();
+    expect(record().state.phase).toBe('failed');
+    const n = mocks.notify.mock.calls.map(c => c[0]).find(x => /委託未送出/.test(x.title));
+    expect(n?.body).toContain('此金鑰沒有交易權限');
+});

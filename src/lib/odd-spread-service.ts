@@ -46,6 +46,7 @@ import { cancelVerifiedOrder, fetchInfo, fetchTrades } from './shioaji';
 import { checkInstance, instanceFromResponse, type InstanceCheck } from './server-instance';
 import { getLastHeartbeat, getQuote, HEARTBEAT_PERIOD_MS, streamConnectionEpoch, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, NO_TRADE_PERMISSION_TEXT } from './trade-permission';
 import { getTradingState, subscribeTradingState } from './trading-state';
 import { candidateTrades, reconcileEvents, slotTag, tradeReport } from './odd-spread-reconcile';
 import type { ContractInfo } from './types/contract';
@@ -324,8 +325,10 @@ function run(rec: SpreadExecRecord, c: ReturnType<typeof execReduce>['commands']
             }
             const r = results[0];
             const ok = r?.status === 'fulfilled';
-            const error = !r ? '沒有回應' : r.status === 'rejected' ? (r.reason instanceof Error ? r.reason.message : String(r.reason)) : undefined;
-            if (!ok) notify({ kind: 'err', title: '整零價差：刪單失敗', body: `${rec.contract.code}：${error}；原單可能仍會成交，請在面板再按「取消」重試` });
+            const denied = r?.status === 'rejected' && isNoTradePermissionError(r.reason);
+            const error = !r ? '沒有回應' : r.status === 'rejected' ? (denied ? NO_TRADE_PERMISSION : r.reason instanceof Error ? r.reason.message : String(r.reason)) : undefined;
+            // 403：金鑰沒有交易權限，重試不會好 → 說明處理方式，不叫使用者再按取消
+            if (!ok) notify({ kind: 'err', title: '整零價差：刪單失敗', body: denied ? `${rec.contract.code}：${NO_TRADE_PERMISSION}；原單可能仍會成交。${NO_TRADE_PERMISSION_GUIDANCE}` : `${rec.contract.code}：${error}；原單可能仍會成交，請在面板再按「取消」重試` });
             update(rec.id, { type: 'cancelResult', key: c.key, ok, ...(error ? { error } : {}) });
         })();
         return;
@@ -365,7 +368,9 @@ function run(rec: SpreadExecRecord, c: ReturnType<typeof execReduce>['commands']
         } catch (error) {
             const notStarted = !!(error && typeof error === 'object' && 'mutationNotStarted' in error);
             const msg = error instanceof Error ? error.message : String(error);
-            if (notStarted) failPlace(msg);
+            // 403：金鑰沒有交易權限，sw 擋下、這筆沒有送出（不是結果不明）
+            if (isNoTradePermissionError(error)) failPlace(NO_TRADE_PERMISSION_TEXT);
+            else if (notStarted) failPlace(msg);
             else {
                 update(rec.id, { type: 'placeUnknown', key: c.key, error: watch.mismatch() ? '回應來自不同的伺服器程序' : msg });
                 if (watch.mismatch()) suspectInstance();

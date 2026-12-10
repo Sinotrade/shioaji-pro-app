@@ -558,6 +558,23 @@ describe('#226 conditional orders in the background (step 1: triggers)', () => {
         await bg.pushBackgroundRisk(true);
         expect(last()).toMatchObject({ pnlKnown: false });
     });
+
+    it('#403 the daily P&L estimate the window checks is pushed too, for every account and whether or not it is confirmed', async () => {
+        m.enabled = true;
+        vi.stubGlobal('window', new EventTarget());
+        await boot();
+        const { reportDailyPnl } = await import('./risk');
+        // the window's estimate (all positions + futures settle), not yet confirmed and no futures account selected
+        reportDailyPnl(8500, false);
+        m.trading = { ...m.trading, marginAccount: undefined, margin: undefined, positions: [{ account: S1, pnl: 8500 }] as never };
+        await bg.pushBackgroundRisk(true);
+        const last = () => (calls('execution_set_risk').at(-1)![1] as { risk: Record<string, unknown> }).risk;
+        expect(last()).toMatchObject({ dailyPnlEstimate: 8500, pnlKnown: false, pnlAccount: null });
+        // a change of the estimate is pushed on its own (not only on the heartbeat)
+        reportDailyPnl(-12000, true);
+        await flush();
+        expect(last()).toMatchObject({ dailyPnlEstimate: -12000 });
+    });
 });
 
 describe('background fills reach the window (QA 10/12: 持倉暫未套用, stale positions)', () => {
@@ -591,6 +608,24 @@ describe('background fills reach the window (QA 10/12: 持倉暫未套用, stale
         const { orderCodeHint } = await import('./order-code-hints');
         expect(orderCodeHint('T9')).toBe('TXFJ6');
         expect(orderCodeHint('nope')).toBeNull();
+    });
+
+    it('names the stock conditions of a trade the engine sent, only from programs of the current environment', async () => {
+        m.enabled = true;
+        const stock = (id: string, env: 'simulation' | 'production', orderId: string) => {
+            const p = program({ entry: { type: 'touch', condition: 'below', price: 600,
+                order: { priceType: 'MKT', timeInForce: 'IOC', stockCond: 'Cash', stockLot: 'Common', daytradeShort: true } },
+                orders: [slot(orderId, 0)] as never });
+            return { ...p, id, binding: { ...p.binding, env, serverId: env === 'simulation' ? 'http://sim.invalid' : 'http://prod.invalid',
+                account: { accountType: 'S' as const, brokerId: 'b', accountId: 's1' },
+                contract: { market: 'stock' as const, quoteCode: '2330', orderCode: '2330', securityType: 'STK' as const } } };
+        };
+        m.programs = [stock('trg:sim', 'simulation', 'S1'), stock('trg:prod', 'production', 'P1')];
+        await boot();
+        const { orderConditionsHint } = await import('./order-code-hints');
+        expect(orderConditionsHint('S1', { broker_id: 'b', account_id: 's1' })).toEqual({ cond: 'Cash', daytradeShort: true });
+        // a program kept for the other environment never classifies this one's fills
+        expect(orderConditionsHint('P1', { broker_id: 'b', account_id: 's1' })).toBeNull();
     });
 });
 
@@ -626,6 +661,25 @@ describe('#226 二擇一 in the background (step 2)', () => {
         const second = calls('execution_create').at(-1)![1] as { program: OrderProgram };
         expect(second.program.ocoLevels).toBe(true);
         expect(second.program.ocoMode).toBeUndefined();
+    });
+
+    // #403 the program has one `opens` for all its legs: a 條件單 panel 二擇一
+    // whose legs differ (a breakout buy entry and a sell of shares held, an
+    // exit) stays in this window, where each leg keeps its own role
+    it('a 二擇一 mixing an entry leg and an exit leg stays in the window; exits only run in the background without opens', async () => {
+        m.enabled = true;
+        await boot();
+        const stk = (action: 'Buy' | 'Sell', condition: 'above' | 'below', price: number, role?: 'entry') => ({ code: '2330', condition, price,
+            action, quantity: 1, kind: 'stop' as const, group: `g-${role ?? 'x'}-${action}`, ocoMode: 'trigger' as const, ...(role ? { role } : {}) });
+        const mixed = [stk('Buy', 'above', 1100, 'entry'), { ...stk('Sell', 'below', 900), group: 'g-entry-Buy' }];
+        await engine.addTriggerGroup(mixed, STK as never);
+        expect(calls('execution_create')).toHaveLength(0);
+        expect(engine.getTriggers().map(t => [t.action, t.role])).toEqual([['Buy', 'entry'], ['Sell', undefined]]);
+        const exits = [stk('Sell', 'above', 1100), { ...stk('Sell', 'below', 900), group: 'g-x-Sell' }];
+        await engine.addTriggerGroup(exits, STK as never);
+        const created = calls('execution_create').map(([, a]) => (a as { program: OrderProgram }).program);
+        expect(created).toHaveLength(1);
+        expect(created[0]!.opens).toBeUndefined();
     });
 
     it('rows carry the group, the mode and which side a waiting leg waits for', async () => {
