@@ -134,14 +134,15 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
     const listed = shown ? rows.filter(fill => fill.time === shown.time).length : 0;
     const lineId = useId();
     const boxRef = useRef<HTMLDivElement>(null);
-    const lineRef = useRef<HTMLDivElement>(null);
+    const topRef = useRef<HTMLDivElement>(null);
     // 只在打開（或換成另一根）時捲一次：相依只放 time，新回報換了 fills、待確認時摘要行暫時消失都不再捲。
-    // 摘要行 sticky、top 抵掉容器上內距，黏住時頂端就是容器內緣：第一筆標亮的列捲到它下緣
+    // 標題與摘要行是同一個 sticky 區塊（stickyTop），黏在清單頂端：第一筆標亮的列捲到這個區塊的下緣，
+    // 上面的列整列藏在區塊後面，不會露出半列
     const scrollKey = tooltip ? undefined : focus?.time;
     useLayoutEffect(() => {
-        const box = boxRef.current, line = lineRef.current;
-        const row = box && line ? box.querySelector<HTMLElement>('tr[aria-current]') : null;
-        if (row) box!.scrollTop += row.getBoundingClientRect().top - box!.getBoundingClientRect().top - box!.clientTop - line!.offsetHeight;
+        const box = boxRef.current, top = topRef.current;
+        const row = scrollKey !== undefined && box && top ? box.querySelector<HTMLElement>('tr[aria-current]') : null;
+        if (row) box!.scrollTop += row.getBoundingClientRect().top - top!.getBoundingClientRect().bottom;
     }, [scrollKey]);
     const row = (fill: ChartFill, focused: boolean) => <FillRow key={fill.id} fill={fill} dateless={tooltip && dateless} up={up} down={down} allAccounts={allAccounts} privacy={privacy} tooltip={tooltip} compact={compact} multiCode={multiCode} focused={focused} />;
     // 說明只指向摘要（和未列提示），不含「×」按鈕的名稱
@@ -149,12 +150,13 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
         aria-describedby={shown ? (listed < shown.fills.length ? `${lineId}-s ${lineId}-n` : `${lineId}-s`) : undefined}
         className={tooltip ? (compact ? `${styles.tooltip} ${styles.tooltipCompact}` : styles.tooltip) : styles.details}
         role={tooltip ? 'tooltip' : 'region'} aria-label={tooltip ? '此 K 棒成交' : '已載入成交明細'} data-fill-details={tooltip ? 'hover' : 'list'}>
+        <div ref={topRef} data-fill-top className={tooltip ? undefined : styles.stickyTop}>
         <div className={styles.header}>
             <strong>{waiting ? note ?? '成交資料待確認' : `${tooltip ? '此 K 棒成交' : '已載入成交'} · ${count}`}</strong>
             {allAccounts ? <span className={styles.muted}>全部帳戶</span>
                 : accountId && <span className={styles.muted}>帳戶 {maskAccountId(accountId, privacy)}</span>}
         </div>
-        {shown && <div data-fill-focus ref={lineRef} className={styles.focusLine}>
+        {shown && <div data-fill-focus className={styles.focusLine}>
             <span id={`${lineId}-s`}>{shown.label} 這根：{parts.map((part, i) => <Fragment key={part.key}>
                 {i > 0 && '；'}<span style={{ color: part.action === 'Buy' ? up : down }}>{part.text}</span>
             </Fragment>)}</span>
@@ -164,6 +166,7 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
             <button type="button" className={styles.focusClear} aria-label="取消標示這根 K 棒" title="取消標示這根 K 棒"
                 onClick={() => { onClearFocus?.(); boxRef.current?.focus({ preventScroll: true }); }}><X aria-hidden className={icon.inline} /></button>
         </div>}
+        </div>
         {summaries.map(sum => <div key={sum.key} data-fill-summary={sum.key} style={{ color: sum.action === 'Buy' ? up : down }}>
             {summaryText(sum, multiCode, decimalsFor)}
         </div>)}

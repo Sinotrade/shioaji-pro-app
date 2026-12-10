@@ -13,12 +13,15 @@ import {
     FILL_LABEL_STEP,
     FILL_MIN_BAR_PX,
     FILL_SPLIT_PX,
+    FILL_SPLIT_WIDE_PX,
     FILL_TICK_W,
     FILL_TRI_H,
     FILL_TRI_RING,
     FILL_TRI_W,
     FillMarksLayer,
     highLowAvoid,
+    splitSameBar,
+    type FillCandleRect,
     layoutFillMarks,
     type FillAction,
     type FillMarkPoint,
@@ -920,5 +923,97 @@ describe('FillMarksLayer', () => {
         expect(again.calls.filter((c) => c.op === 'arc')).toHaveLength(ANCHORS.length * 2);
         expect(again.measured).toEqual([]);
         expect(before).toBeGreaterThan(0);
+    });
+});
+
+describe('同一根又買又賣（#431 日 K QA）', () => {
+    const at = (x: number, y: number, action: FillAction, ys?: number[]): FillMarkPoint =>
+        ({ key: `${action}${x}${y}`, time: 600, price: 100, action, text: action === 'Buy' ? '均 39,338.5 2口' : '均 38,761.8 6口', x, y, ...(ys ? { ys, ly: (ys[0]! + ys[ys.length - 1]!) / 2 } : {}) });
+
+    it('兩邊錨點範圍上下重疊（日 K 把整根價格壓扁）：買右移、賣左移到三角形不相疊；不重疊仍只移 2px；單一方向不動', () => {
+        // 買區間 y 100～96、賣區間 y 104～101（日 K 上相差十幾點只差幾個像素）
+        const squashed = [at(200, 100, 'Buy', [100, 96]), at(200, 101, 'Sell', [104, 101])];
+        splitSameBar(squashed);
+        expect(squashed.map((p) => p.x)).toEqual([200 + FILL_SPLIT_WIDE_PX, 200 - FILL_SPLIT_WIDE_PX]);
+        const a = squashed.map((p) => ({ x: p.x - FILL_TRI_W / 2 - FILL_TRI_RING, w: FILL_TRI_W + FILL_TRI_RING * 2 }));
+        expect(a[1]!.x + a[1]!.w).toBeLessThan(a[0]!.x); // 左右不相疊
+        expect(squashed.map((p) => p.y)).toEqual([100, 101]); // 高度仍是成交價
+        // 同價買賣：買往下長、賣往上長，只在尖端外框交會，不算重疊
+        const samePrice = [at(200, 100, 'Buy'), at(200, 100, 'Sell')];
+        splitSameBar(samePrice);
+        expect(samePrice.map((p) => p.x)).toEqual([200 + FILL_SPLIT_PX, 200 - FILL_SPLIT_PX]);
+        const single = [at(200, 100, 'Buy'), { ...at(200, 120, 'Buy'), key: 'b2' }];
+        splitSameBar(single);
+        expect(single.map((p) => p.x)).toEqual([200, 200]);
+    });
+
+    it('兩邊的標籤都留得住：一般位置都放不下時，買往下、賣往上錯開並畫連接線（只有同棒又買又賣才這樣）', () => {
+        const textWidth = (s: string) => s.length * 7;
+        const pane = { width: 260, height: 200 };
+        const marks = [at(240 + FILL_SPLIT_WIDE_PX, 100, 'Buy', [100, 96]), at(240 - FILL_SPLIT_WIDE_PX, 101, 'Sell', [104, 101])];
+        for (const style of ['price', 'side'] as const) {
+            const out = layoutFillMarks(marks, pane, { textWidth, style });
+            expect(out.every((m) => m.label !== null)).toBe(true);
+            const [buy, sell] = [out.find((m) => m.action === 'Buy')!, out.find((m) => m.action === 'Sell')!];
+            expect(buy.leader).toBe(true);
+            expect(overlap(buy.label!, sell.label!)).toBe(false);
+            for (const m of out) for (const o of out) expect(overlap(m.label!, box(o))).toBe(false);
+        }
+        // 只有買的那根：一般位置放不下照舊只留錨點
+        const lone = layoutFillMarks([{ ...marks[0]!, ys: undefined, ly: undefined, x: 258 }], pane, { textWidth, style: 'price', blocked: [{ x: 0, y: 0, w: 255, h: 200 }] });
+        expect(lone[0]!.label).toBeNull();
+    });
+});
+
+describe('標籤避開其他 K 棒', () => {
+    const textWidth = (s: string) => s.length * 11;
+    const candle = (time: number, x: number, y: number, h: number): FillCandleRect => ({ time, x: x - 4, y, w: 8, h });
+
+    it('同一高度那側壓到別根 K 棒時先換另一側；自己那根不算', () => {
+        const p = pt(200, 100, 'Sell');
+        // 賣偏好左側：左邊那根 K 棒正好在標籤高度；自己那根（time 200）蓋住錨點也不算
+        const candles = [candle(180, 180, 80, 40), candle(200, 200, 60, 80)];
+        const [m] = layoutFillMarks([p], pane, { textWidth, style: 'price', candles });
+        expect(m!.label).toEqual(rightAt(p, 0));
+        // 沒有 K 棒資料：照舊放偏好側
+        expect(layoutFillMarks([p], pane, { textWidth, style: 'price' })[0]!.label).toEqual(leftAt(p, 0));
+    });
+
+    it('兩側都會壓到 K 棒、又沒有備援位置時，照舊放在偏好側（標籤是半透明玻璃），不會因此不畫', () => {
+        const p = pt(200, 100, 'Sell');
+        const candles = [candle(180, 180, 0, 200), candle(220, 220, 0, 200)];
+        expect(layoutFillMarks([p], pane, { textWidth, style: 'price', candles })[0]!.label).toEqual(leftAt(p, 0));
+    });
+
+    it('買／賣樣式：同一高度兩側都壓 K 棒時，先上下錯開一格找沒壓到的位置', () => {
+        const p = pt(200, 100, 'Buy');
+        const candles = [candle(220, 220, 95, 10), candle(180, 180, 95, 10)];
+        const [m] = layoutFillMarks([p], pane, { textWidth, style: 'side', candles });
+        expect(m!.label).toEqual(rightAt(p, -1));
+        expect(m!.leader).toBe(true);
+    });
+
+    it('圖層從 series 讀畫面內的 K 棒（最高到最低）交給版面（series 沒有 dataByIndex 時不避開，見上面其他圖層測試）', () => {
+        const bars = new Map<number, { time: number; high: number; low: number }>([[5, { time: 300, high: 140, low: 60 }], [6, { time: 360, high: 105, low: 95 }]]);
+        const timeScale = {
+            getVisibleRange: () => ({ from: 0, to: 6000 }),
+            getVisibleLogicalRange: () => ({ from: 0, to: 9 }),
+            timeToCoordinate: (t: number) => t / 60 * 40 + 20,
+            logicalToCoordinate: (i: number) => i * 40 + 20,
+        };
+        const series = { priceToCoordinate: (v: number) => 200 - v, dataByIndex: (i: number) => bars.get(i) ?? null };
+        const layer = new FillMarksLayer();
+        layer.attached({ series, chart: { timeScale: () => timeScale }, requestUpdate: vi.fn() } as never);
+        layer.setStyle({ up: '#f00', down: '#0f0', labelBg: '#111', style: 'side' });
+        // 賣在 time 360（x 260）：偏好左側同高度會壓到 time 300 那根（x 204～236、y 60～140）→ 改放右側
+        layer.setGroups([{ key: 's', time: 360, price: 100, action: 'Sell', text: '賣' }]);
+        const texts: number[] = [];
+        const ctx: any = new Proxy({}, {
+            get: (t: any, p: string) => p === 'measureText' ? (s: string) => ({ width: s.length * 11 })
+                : p in t ? t[p] : (...args: any[]) => { if (p === 'fillText') texts.push(args[1]); },
+            set: (t: any, p, v) => { t[p] = v; return true; },
+        });
+        layer.paneViews()[0]!.renderer()!.draw({ useMediaCoordinateSpace: (f: any) => f({ context: ctx, mediaSize: { width: 400, height: 200 } }) } as never);
+        expect(texts[0]).toBeGreaterThan(260);
     });
 });

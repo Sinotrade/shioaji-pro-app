@@ -42,6 +42,11 @@ export const FILL_SPLIT_PX = 2; // 同一根又買又賣：買整組右移、賣
 const FILL_WIDTH_CACHE_MAX = 512; // 字寬快取上限（均價字串隨成交改變）
 export const FILL_LABEL_GLASS_ALPHA = 0.5; // 標籤底色半透明（玻璃）：底下的 K 棒透得出來
 const SIDE_STEPS = [0, -1, 1];
+// 同一根又買又賣、一般位置都放不下時的備援：上下再錯開幾格（畫連接線），兩邊的標籤都留得住。
+// 買先往下、賣先往上（離對方的錨點遠一點）。只有單一方向的 K 棒維持原規則（放不下只留錨點）
+const FALLBACK_STEPS: Record<FillAction, readonly number[]> = { Buy: [1, -1, 2, -2, 3, -3], Sell: [-1, 1, -2, 2, -3, 3] };
+// 同一根又買又賣、兩邊錨點範圍上下重疊時（日 K 一根的價格區間被壓得很扁）：買右移、賣左移到三角形不相疊
+export const FILL_SPLIT_WIDE_PX = FILL_TRI_W / 2 + FILL_TRI_RING + 1;
 
 export type FillAction = 'Buy' | 'Sell';
 /** dot：只畫三角形；side：三角形＋買／賣；price：三角形＋價格 */
@@ -49,6 +54,8 @@ export type FillMarkStyle = 'dot' | 'side' | 'price';
 /** 標記形狀。外接範圍都一樣（寬 FILL_TRI_W、高 FILL_TRI_H；買在成交價下方、賣在上方），版面與命中不分形狀 */
 export type FillMarkShape = 'triangle' | 'arrow' | 'circle' | 'diamond';
 export interface FillRect { x: number; y: number; w: number; h: number }
+/** K 棒（含影線）的範圍：標籤優先避開，放不下才允許壓在上面（標籤是半透明玻璃）。time 是那根 K 棒，自己那根不算 */
+export interface FillCandleRect extends FillRect { time: number }
 export interface FillMarkGroup {
     key: string;
     time: number;
@@ -107,7 +114,7 @@ function keyAt(m: FillMarkPoint, y: number, coord: (price: number) => number | n
 export function layoutFillMarks(
     points: readonly FillMarkPoint[],
     pane: { width: number; height: number },
-    opts: { textWidth: (text: string) => number; style: FillMarkStyle; barWidth?: number; blocked?: readonly FillRect[] },
+    opts: { textWidth: (text: string) => number; style: FillMarkStyle; barWidth?: number; blocked?: readonly FillRect[]; candles?: readonly FillCandleRect[] },
 ): FillMarkLayout[] {
     const marks = points
         .filter((p) => {
@@ -126,28 +133,90 @@ export function layoutFillMarks(
     const placed: FillRect[] = [];
     const steps = opts.style === 'side' ? SIDE_STEPS : [0];
     // 兩兩比對 O(n²)，n 已被 FILL_LABEL_MAX 封頂；要放寬上限再改空間索引
+    const candles = opts.candles ?? [];
+    const sidesAt = new Map<number, number>();
+    for (const p of marks) sidesAt.set(p.time, (sidesAt.get(p.time) ?? 0) | (p.action === 'Buy' ? 1 : 2));
     const free = (r: FillRect) =>
         r.x >= FILL_EDGE_PX && r.y >= FILL_EDGE_PX
         && r.x + r.w <= pane.width - FILL_EDGE_PX && r.y + r.h <= pane.height - FILL_EDGE_PX
         && !placed.some((o) => overlaps(r, o)) && !blocked.some((o) => overlaps(r, o))
         && !anchors.some((o) => overlaps(r, o));
+    // 候選順序：①一般位置（偏好側再另一側；price 只同一高度、side 再上下 1 格）且不壓別根 K 棒 →
+    // ②（同棒又買又賣才有）備援上下錯開且不壓 K 棒 → ③一般位置、可壓 K 棒 → ④備援、可壓 K 棒；都不行只留錨點
     return marks.map((p) => {
         if (!p.text || p.dimmed) return { ...p, label: null, leader: false };
         const w = opts.textWidth(p.text) + FILL_LABEL_PAD_X * 2;
         const right = p.x + FILL_TRI_W / 2 + FILL_LABEL_GAP;
         const left = p.x - FILL_TRI_W / 2 - FILL_LABEL_GAP - w;
         const ly = p.ly ?? p.y;
-        for (const x of p.action === 'Buy' ? [right, left] : [left, right]) {
-            for (const k of steps) {
-                const label = { x, y: ly - FILL_LABEL_H / 2 + k * FILL_LABEL_STEP, w, h: FILL_LABEL_H };
-                if (free(label)) {
-                    placed.push(label);
-                    return { ...p, label, leader: k !== 0 || !!p.ys };
+        const sides = p.action === 'Buy' ? [right, left] : [left, right];
+        const clear = (r: FillRect) => !candles.some((c) => c.time !== p.time && overlaps(r, c));
+        const extra = sidesAt.get(p.time) === 3 ? FALLBACK_STEPS[p.action] : [];
+        const tiers: [readonly number[], boolean][] = candles.length
+            ? [[steps, true], [extra, true], [steps, false], [extra, false]]
+            : [[steps, false], [extra, false]];
+        for (const [ks, avoidCandles] of tiers) {
+            for (const x of sides) {
+                for (const k of ks) {
+                    const label = { x, y: ly - FILL_LABEL_H / 2 + k * FILL_LABEL_STEP, w, h: FILL_LABEL_H };
+                    if (free(label) && (!avoidCandles || clear(label))) {
+                        placed.push(label);
+                        return { ...p, label, leader: k !== 0 || !!p.ys };
+                    }
                 }
             }
         }
         return { ...p, label: null, leader: false };
     });
+}
+
+/**
+ * 同一根又買又賣：買整組右移、賣整組左移（只有一個方向就不動）。平常只移 FILL_SPLIT_PX；
+ * 兩邊錨點範圍上下真的重疊（超過外框寬，例如日 K 把整根的價格壓在幾個像素內）時移到三角形不相疊（FILL_SPLIT_WIDE_PX），
+ * 錨點仍在真實成交價的高度。
+ */
+export function splitSameBar(column: FillMarkPoint[]): void {
+    const byTime = new Map<number, FillMarkPoint[]>();
+    for (const p of column) {
+        const list = byTime.get(p.time);
+        if (list) list.push(p);
+        else byTime.set(p.time, [p]);
+    }
+    for (const list of byTime.values()) {
+        const buys = list.filter((p) => p.action === 'Buy');
+        const sells = list.filter((p) => p.action === 'Sell');
+        if (!buys.length || !sells.length) continue;
+        const clash = buys.some((b) => sells.some((s) => {
+            const a = anchorBox(b), c = anchorBox(s);
+            return Math.min(a.y + a.h, c.y + c.h) - Math.max(a.y, c.y) > FILL_TRI_RING * 2;
+        }));
+        const dx = clash ? FILL_SPLIT_WIDE_PX : FILL_SPLIT_PX;
+        for (const p of list) p.x += p.action === 'Buy' ? dx : -dx;
+    }
+}
+
+type CandleBar = { time: unknown; high?: number; low?: number };
+/** 畫面內每根 K 棒（含影線）的範圍，寬度取 K 棒間距的 80%；series 不給資料就回空陣列 */
+function candleRects(
+    series: ISeriesApi<SeriesType>,
+    timeScale: ReturnType<IChartApi['timeScale']>,
+    logical: { from: number; to: number } | null,
+    barWidth: number,
+): FillCandleRect[] {
+    const byIndex = (series as unknown as { dataByIndex?: (i: number) => CandleBar | null }).dataByIndex;
+    if (!logical || typeof byIndex !== 'function') return [];
+    const out: FillCandleRect[] = [];
+    const w = barWidth * 0.8;
+    for (let i = Math.max(0, Math.floor(logical.from)); i <= Math.ceil(logical.to); i += 1) {
+        const bar = byIndex.call(series, i);
+        if (!bar || typeof bar.time !== 'number' || !(bar.high! > 0) || !(bar.low! > 0)) continue;
+        const x = timeScale.logicalToCoordinate(i as never);
+        const top = series.priceToCoordinate(bar.high!);
+        const bottom = series.priceToCoordinate(bar.low!);
+        if (x === null || top === null || bottom === null) continue;
+        out.push({ time: bar.time, x: x - w / 2, y: Math.min(top, bottom), w, h: Math.abs(bottom - top) });
+    }
+    return out;
 }
 
 /**
@@ -346,10 +415,7 @@ export class FillMarksLayer implements ISeriesPrimitive<Time> {
                     const ly = series.priceToCoordinate(g.labelPrice ?? g.price);
                     if (ys.length === list.length && ly !== null) column.push({ ...g, x, y, ys, ly });
                 }
-                // 同一根又買又賣：買整組右移、賣整組左移（只有一個方向就不動）
-                const sides = new Map<number, number>();
-                for (const p of column) sides.set(p.time, (sides.get(p.time) ?? 0) | (p.action === 'Buy' ? 1 : 2));
-                for (const p of column) if (sides.get(p.time) === 3) p.x += p.action === 'Buy' ? FILL_SPLIT_PX : -FILL_SPLIT_PX;
+                splitSameBar(column);
             }
             this._column = column;
             this._marks = [];
@@ -370,6 +436,8 @@ export class FillMarksLayer implements ISeriesPrimitive<Time> {
                 style: this._style.style,
                 barWidth,
                 blocked: this._avoid?.() ?? [],
+                candles: barWidth !== undefined && barWidth >= FILL_MIN_BAR_PX && this._style.style !== 'dot'
+                    ? candleRects(series, timeScale, logical, barWidth) : [],
             });
             this._marks = marks;
             const { up, down, labelBg, shape } = this._style;

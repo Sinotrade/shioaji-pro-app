@@ -24,10 +24,15 @@ export const details = style({
 export const header = style({
     display: 'flex', alignItems: 'center', gap: vars.space[4], flexWrap: 'wrap', marginBottom: vars.space[2],
 });
-// 清單的「這根 K 棒」摘要行：捲動時黏在清單頂端。sticky 停在容器的內容框，top 要抵掉清單的上內距 space[3]，
-// 否則上方會露出一條列（Chromium、WebKit 實測）
-export const focusLine = style({
+// 清單的標題列與「這根 K 棒」摘要行：同一個 sticky 區塊，捲動時一起黏在清單頂端，各佔自己的高度，列不會壓到它們。
+// sticky 停在容器的內容框，top 抵掉清單的上內距 space[3]；負上邊距＋同量上內距讓區塊從容器內緣畫起，
+// 黏住後上方不會露出捲上去的列（Chromium、WebKit 實測）
+export const stickyTop = style({
     position: 'sticky', top: `calc(-1 * ${vars.space[3]})`, zIndex: 1, background: vars.color.panel,
+    // flow-root：子元素的下邊距留在區塊裡（底色蓋住），不穿出去讓列從縫隙露出
+    display: 'flow-root', marginTop: `calc(-1 * ${vars.space[3]})`, paddingTop: vars.space[3],
+});
+export const focusLine = style({
     display: 'flex', alignItems: 'center', gap: vars.space[4], flexWrap: 'wrap', marginBottom: vars.space[2],
 });
 // 標亮的列：全站的選取底色

@@ -314,10 +314,15 @@ describe('chart-fill-details.css.ts', () => {
         expect(details).toContain(':focus-visible');
     });
 
-    it('「這根 K 棒」摘要行黏在清單頂端（top 抵掉清單上內距 space[3]、不透明底色）；標亮的列用選取底色', () => {
-        expect(block('focusLine')).toContain("position: 'sticky'");
-        expect(block('focusLine')).toContain('top: `calc(-1 * ${vars.space[3]})`');
-        expect(block('focusLine')).toContain('background: vars.color.panel');
+    it('標題與「這根 K 棒」摘要行是同一個 sticky 區塊黏在清單頂端（top 抵掉清單上內距 space[3]、從容器內緣畫起、不透明底色、邊距留在區塊內）；標亮的列用選取底色', () => {
+        const top = block('stickyTop');
+        expect(top).toContain("position: 'sticky'");
+        expect(top).toContain('top: `calc(-1 * ${vars.space[3]})`');
+        expect(top).toContain('marginTop: `calc(-1 * ${vars.space[3]})`');
+        expect(top).toContain('paddingTop: vars.space[3]');
+        expect(top).toContain("display: 'flow-root'");
+        expect(top).toContain('background: vars.color.panel');
+        expect(block('focusLine')).not.toContain('sticky');
         expect(block('details')).toContain('padding: `${vars.space[3]} ${vars.space[5]}`'); // top 綁著這個上內距
         expect(block('focusRow')).toContain('vars.color.accentDim');
     });
@@ -342,7 +347,7 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
     const described = (r: ReactTestRenderer) => String(root(r).props['aria-describedby']).split(' ')
         .map(id => text(r.root.find(n => typeof n.type === 'string' && n.props.id === id))).join(' ');
     const current = (r: ReactTestRenderer) => rows(r).filter(row => row.props['aria-current'] === 'true').map(row => row.props['data-fill-id']);
-    // 清單容器與摘要行的 DOM 替身：容器記下每次設定的 scrollTop，摘要行高 20px
+    // 清單容器與頂端 sticky 區塊（標題＋摘要行）的 DOM 替身：容器記下每次設定的 scrollTop，區塊下緣在 150
     const dom = () => {
         let top = 0;
         const scrolls = vi.fn();
@@ -354,11 +359,11 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
             querySelector: () => ({ getBoundingClientRect: () => ({ top: 400 }) }),
             focus: vi.fn(),
         };
-        const line = { offsetHeight: 20, getBoundingClientRect: () => ({ bottom: 150 }) };
+        const sticky = { getBoundingClientRect: () => ({ bottom: 150 }) };
         const options: TestRendererOptions = {
             createNodeMock: (el: ReactElement) => {
                 const props = el.props as Record<string, unknown>;
-                return props['data-fill-details'] ? box : props['data-fill-focus'] !== undefined ? line : null;
+                return props['data-fill-details'] ? box : props['data-fill-top'] !== undefined ? sticky : null;
             },
         };
         return { box, scrolls, options };
@@ -454,13 +459,13 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         expect(root(r).props['aria-describedby']).toBeUndefined();
     });
 
-    it('打開時捲一次，第一筆標亮的列捲到摘要行下緣；新回報、待確認再確認都不再捲，換一根才再捲', () => {
+    it('打開時捲一次，第一筆標亮的列捲到標題＋摘要區塊的下緣（上面的列整列藏在區塊後面）；新回報、待確認再確認都不再捲，換一根才再捲', () => {
         const { scrolls, options } = dom();
         const bar = [fill(0), fill(1)];
         const focus: Focus = { time: 0, label: '10:25', fills: bar };
         const r = render({ fills: bar, focus }, options);
-        // 列上緣 400 − 容器上緣 100 − 容器上框 1 − 摘要行高 20
-        expect(scrolls.mock.calls).toEqual([[279]]);
+        // 列上緣 400 − sticky 區塊下緣 150
+        expect(scrolls.mock.calls).toEqual([[250]]);
         // 新回報：同一根多一筆、focus 換成新物件
         const more = [...bar, fill(2)];
         const update = (props: Partial<Parameters<typeof ChartFillDetails>[0]>) => act(() => r.update(element(props)));
@@ -479,6 +484,18 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         const plain = dom();
         render({ fills: bar }, plain.options);
         expect(plain.scrolls).not.toHaveBeenCalled();
+    });
+
+    it('標題與摘要行包在同一個頂端區塊裡（摘要行不再自己 sticky、不會壓到第一列）；tooltip 的頂端區塊不 sticky', () => {
+        const bar = [fill(0), fill(1)];
+        const r = render({ fills: bar, focus: { time: 0, label: '10:25', fills: bar } });
+        const top = r.root.find(n => n.type === 'div' && n.props['data-fill-top'] !== undefined);
+        expect(top.props.className).toBe(styles.stickyTop);
+        expect(top.findAll(n => n.type === 'div' && n.props['data-fill-focus'])).toHaveLength(1);
+        expect(text(top)).toContain('已載入成交');
+        expect(top.findAll(n => n.type === 'table')).toHaveLength(0);
+        const tip = render({ fills: bar, tooltip: true });
+        expect(tip.root.find(n => n.type === 'div' && n.props['data-fill-top'] !== undefined).props.className).toBeUndefined();
     });
 
     it('打開時不搬焦點；摘要行是清單的說明；「×」先取消、再把焦點還給清單容器且不捲動', () => {
