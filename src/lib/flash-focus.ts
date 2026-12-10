@@ -10,7 +10,7 @@
 // 鎖定時序：已啟用的閃電視窗被拉到最前面時，五檔連點的第二下可能直接落在梯子上。所以
 // 1. 接收端在 BroadcastChannel 的 listener 裡同步鎖定（useFlashFocusLock 登記的函式），不等 React 的 effect；
 // 2. 接收端鎖定後回 ack，開啟端收到 ack 才呼叫 openPopout 拉視窗。新開的視窗（還沒有人聽）等不到 ack，
-//    逾時後照常開：新視窗本來就是鎖定的。
+//    逾時後照常開新視窗（新視窗本來就是鎖定的）；已開的視窗沒回 ack 就不拉到最前面，只移價。
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { getDepthClickFlash } from './depth-flash-prefs';
@@ -132,11 +132,12 @@ export async function openDepthFlash(code: string, price: number): Promise<void>
     const global = mainFlashSelection();
     const { win } = flashPopoutParams(undefined, global, `depth:${code}`);
     // 已開的視窗：先送移價，等面板同步鎖定並回 ack 才拉到最前面，免得已啟用的梯子先接到五檔連點的第二下。
-    // 新視窗還沒有人聽，等到逾時才開，價格由網址帶入（新視窗本來就是鎖定的）
-    await focusFlashPrice({ win, code, price });
+    // 新視窗還沒有人聽，等到逾時才開，價格由網址帶入（新視窗本來就是鎖定的）。
+    // 逾時而視窗其實已開（面板忙、訊息延遲）：不拉到最前面，免得在鎖定前接到第二下
+    const locked = await focusFlashPrice({ win, code, price });
     await openPopout('flash', code, { win, price: String(price) }, () => {
         reseedPopoutFlashAccounts(win, undefined, global);
-    });
+    }, locked);
 }
 
 /**

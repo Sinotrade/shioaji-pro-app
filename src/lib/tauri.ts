@@ -1461,6 +1461,8 @@ export async function openPopout(
     // 面板設定帶進彈出視窗當初始值（例：session = 圖表時段選擇）
     extra: Record<string, string> = {},
     onCreated?: () => void,
+    // false：視窗已開時不拉到最前面（五檔點價沒收到閃電下單面板的鎖定 ack 時，lib/flash-focus.ts）
+    raiseExisting = true,
 ) {
     const qs = new URLSearchParams({ popout: type, code: code ?? '', ...extra });
     if (!isTauri) {
@@ -1480,7 +1482,7 @@ export async function openPopout(
         if (opened?.location.href === 'about:blank') {
             onCreated?.();
             opened.location.replace(`${window.location.pathname}?${qs}`);
-        } else {
+        } else if (raiseExisting) {
             opened?.focus();
         }
         return;
@@ -1494,6 +1496,7 @@ export async function openPopout(
         : `popout-${type}-${++popoutCounter}`;
     const existing = await WebviewWindow.getByLabel(label);
     if (existing) {
+        if (!raiseExisting) return;
         await existing.show();
         await existing.setFocus();
         return;

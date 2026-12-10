@@ -14,14 +14,19 @@ const m = vi.hoisted(() => ({
     // 已開著的視窗 id：openPopout 只聚焦、不呼叫 onCreated（同 web／原生的重用）
     open: new Set<string>(),
     calls: [] as { type: string; code: string | null; extra: Record<string, string> }[],
+    // 已開的視窗被拉到最前面的次數（raiseExisting）
+    raised: [] as string[],
 }));
 vi.mock('./runtime', async (importOriginal) => ({ ...await importOriginal<object>(), get isTauri() { return m.tauri; } }));
 vi.mock('./window-role', () => ({ isChildWindow: () => m.child }));
 vi.mock('./order-account', () => ({ mainFlashSelection: () => ({ S: m.stock, F: null }) }));
 vi.mock('./tauri', () => ({
-    openPopout: async (type: string, code: string | null, extra: Record<string, string> = {}, onCreated?: () => void) => {
+    openPopout: async (type: string, code: string | null, extra: Record<string, string> = {}, onCreated?: () => void, raiseExisting = true) => {
         m.calls.push({ type, code, extra });
-        if (m.open.has(extra.win!)) return;
+        if (m.open.has(extra.win!)) {
+            if (raiseExisting) m.raised.push(extra.win!);
+            return;
+        }
         m.open.add(extra.win!);
         onCreated?.();
     },
@@ -54,6 +59,7 @@ beforeEach(() => {
     m.child = false;
     m.open.clear();
     m.calls = [];
+    m.raised = [];
     FakeChannel.all = [];
     const store = new Map<string, string>();
     vi.stubGlobal('BroadcastChannel', FakeChannel);
@@ -162,12 +168,17 @@ it('鎖定時序：接收端在 listener 裡同步鎖定並回 ack，開啟端�
     // 鎖定時還沒呼叫 openPopout（第二次）；收到 ack 就開，不等逾時
     expect(events).toEqual(['lock(open=1)']);
     expect(m.calls).toHaveLength(2);
+    expect(m.raised).toEqual([win]);
     expect(Date.now() - started).toBeLessThan(main.FLASH_FOCUS_ACK_MS);
 
     // 面板關掉（卸載）後不再鎖、也不回 ack
     act(() => roots.pop()!.unmount());
     expect(await main.focusFlashPrice({ win, code: '2330', price: 1075 })).toBe(false);
     expect(lock).toHaveBeenCalledTimes(1);
+    // 視窗還開著但沒回 ack（面板忙、訊息延遲）：逾時後不拉到最前面
+    await main.openDepthFlash('2330', 1070);
+    expect(m.calls).toHaveLength(3);
+    expect(m.raised).toEqual([win]);
 });
 
 it('同一個視窗裡的面板：直接同步鎖定，不等 ack', async () => {
