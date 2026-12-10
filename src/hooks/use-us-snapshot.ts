@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import type { ContractInfo } from '../lib/types/contract';
 import { fetchUsSnapshotShared, nyDateStr, type UsSnapshot } from '../lib/us/us-history';
-import { usLinkKey } from '../lib/contract-key';
+import { usIndexLinkKey, usLinkKey } from '../lib/contract-key';
 import { noteUsReference, usReferenceFor } from '../lib/us/us-quotes';
 import type { SseTick } from '../lib/types/market';
 import { useUsMarketClock } from './use-us-market-clock';
@@ -43,8 +43,9 @@ export function useUsSnapshot(contract: Pick<ContractInfo, 'code' | 'exchange'> 
         let cancelled = false;
         const load = (force: boolean) => fetchUsSnapshotShared(contract, Date.now(), { force })
             .then(row => {
-                // 參考價表只給個股（美股指數的漲跌基準是 quote_idx／快照自己的 reference）
-                if (row?.tradeDate && !index) noteUsReference(usLinkKey(contract.code), row.tradeDate, row.reference);
+                // 參考價表以連動 key 分開記：指數記在 US:IND:CODE，不會蓋到同代碼個股；
+                // 走勢圖快照比歷史早到時靠這筆當漲跌基準
+                if (row?.tradeDate) noteUsReference(index ? usIndexLinkKey(contract.code) : usLinkKey(contract.code), row.tradeDate, row.reference);
                 if (cancelled || !row || !usSnapshotHasData(row)) return;
                 // 晚回來的舊請求不蓋掉較新的快照（先比交易日再比時間）
                 setSnap(prev => (prev?.key === key && !isNewerSnapshot(row, prev.row) ? { ...prev, phase } : { key, phase, row }));

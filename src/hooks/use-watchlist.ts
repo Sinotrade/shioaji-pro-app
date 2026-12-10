@@ -22,7 +22,7 @@ import {
     type ServerWatchlist,
     type ServerWatchlistContract,
 } from '../lib/shioaji';
-import { contractLinkKey, isUsKey, usLinkKey } from '../lib/contract-key';
+import { contractLinkKey, isUsKey, usIndexLinkKey, usLinkKey } from '../lib/contract-key';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
@@ -253,7 +253,7 @@ export function useWatchlist() {
                     if (byKey.size === 0) return;
                     setItems((prev) => prev.map((i) => {
                         const row = isUsMember(i.contract) ? byKey.get(contractLinkKey(i.contract)) : undefined;
-                        if (row?.tradeDate && row.securityType !== 'IND') noteUsReference(usLinkKey(row.code), row.tradeDate, row.reference);
+                        if (row?.tradeDate) noteUsReference(row.securityType === 'IND' ? usIndexLinkKey(row.code) : usLinkKey(row.code), row.tradeDate, row.reference);
                         return row && isNewerUsSnapshot(row, i.usSnapshot) ? { ...i, usSnapshot: row } : i;
                     }));
                 })
