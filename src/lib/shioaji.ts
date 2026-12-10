@@ -19,7 +19,7 @@ import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
 import { accountFor, getAccountState } from './account-store';
-import { apiDelete, apiGet, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
+import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
 import {
     registerCapabilitySubscription,
     registerSubscription,
@@ -130,9 +130,16 @@ function streamContractKey(c: ContractBase) {
 
 // ---- health / info / auth ----
 
-// signal: lets a poller abort a hung probe so attempts never overlap
+const isHealthReport = (body: unknown): body is Health =>
+    typeof body === 'object' && body !== null && typeof (body as { status?: unknown }).status === 'string';
+
+// signal: lets a poller abort a hung probe so attempts never overlap.
+// /health answers 503 with the same report while the broker session is
+// recovering, and (SDK 1.8.1+) after it disconnected on a 401 (token revoked
+// or banned): read that report instead of treating the server as unreachable,
+// so the panel can say why. serverHealthReady still rejects it.
 export function fetchHealth(opts?: { signal?: AbortSignal }) {
-    return apiGet<Health>('/api/v1/health', opts);
+    return apiGetWithStatus<Health>('/api/v1/health', [503], isHealthReport, opts).then(r => r.body);
 }
 
 export function fetchInfo() {

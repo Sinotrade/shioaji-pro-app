@@ -1,7 +1,7 @@
 import { createElement, type ReactElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ load: vi.fn(), reread: vi.fn(), save: vi.fn(), profile: vi.fn(), select: vi.fn(), remove: vi.fn(), logout: vi.fn(), start: vi.fn(), stop: vi.fn(), status: vi.fn(), env: vi.fn(), envCandidate: vi.fn(), ca: vi.fn(), notify: vi.fn(), info: vi.fn(), prepare: vi.fn(), reload: vi.fn(), guideOpen: vi.fn(), guideClose: vi.fn(), guideHandlers: [] as ((event: { kind: string }) => void)[] }));
+const mocks = vi.hoisted(() => ({ load: vi.fn(), reread: vi.fn(), save: vi.fn(), profile: vi.fn(), select: vi.fn(), remove: vi.fn(), logout: vi.fn(), start: vi.fn(), stop: vi.fn(), status: vi.fn(), env: vi.fn(), envCandidate: vi.fn(), ca: vi.fn(), notify: vi.fn(), info: vi.fn(), prepare: vi.fn(), reload: vi.fn(), guideOpen: vi.fn(), guideClose: vi.fn(), health: vi.fn(), guideHandlers: [] as ((event: { kind: string }) => void)[] }));
 vi.mock('../lib/tauri', async () => ({
     ...await import('../lib/desktop-credentials'),
     isTauri: true, appVersion: async () => 'dev · test',
@@ -25,7 +25,7 @@ vi.mock('../lib/apply-guide-native', () => ({
     },
 }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
-vi.mock('../lib/shioaji', () => ({ fetchHealth: async () => null, fetchInfo: mocks.info, fetchAccounts: async () => [], fetchCaExpire: vi.fn() }));
+vi.mock('../lib/shioaji', () => ({ fetchHealth: (...args: unknown[]) => mocks.health(...args), fetchInfo: mocks.info, fetchAccounts: async () => [], fetchCaExpire: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 import { EMPTY_DESKTOP_SETTINGS, type DesktopSettings } from '../lib/desktop-credentials';
 import { ServerManager } from './server-manager';
@@ -58,6 +58,7 @@ describe('credential profiles in server settings', () => {
         mocks.status.mockResolvedValue({ running: true, healthy: true, simulation: true, scheme: 'http', port: 12345 });
         mocks.start.mockResolvedValue({ ok: true, output: '', port: 12345, attached: true });
         mocks.stop.mockResolvedValue({ ok: true, output: '' }); mocks.info.mockResolvedValue({ simulation: true });
+        mocks.health.mockReset().mockResolvedValue(null);
     });
     afterEach(async () => { if (view) await act(async () => view.unmount()); endTiming('abandoned', 'test ended'); vi.unstubAllGlobals(); });
     const text = () => JSON.stringify(view.toJSON());
@@ -337,6 +338,17 @@ describe('credential profiles in server settings', () => {
         await open(); mocks.info.mockRejectedValue(new Error('offline')); await click('檢查目前帳戶');
         expect(text()).toContain('環境：未知'); expect(text()).not.toContain('環境：⚠ 正式');
     });
+    // SDK 1.8.1：token 被撤銷／封鎖（401）後 /health 回 503 unhealthy 且不自癒
+    it('names a disconnected session instead of waiting on 連線中… forever', async () => {
+        mocks.status.mockResolvedValue({ running: true, healthy: false, simulation: true, scheme: 'http', port: 12345 });
+        mocks.health.mockResolvedValue({ status: 'unhealthy', version: '1.8.1', timestamp: '', session_recovering: false, session_recovery_attempts: 0 });
+        await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); });
+        await act(async () => { await vi.waitFor(() => expect(text()).toContain('連線中斷')); });
+        expect(text()).toContain('不會自動恢復；請重新啟動伺服器重新登入');
+        expect(text()).not.toContain('已啟動，等待行情連線');
+        expect(text()).not.toContain('伺服器不健康');
+    });
+
     it('includes the Agent runtime exit cause in copied server diagnostics', async () => {
         const copy = vi.fn(async (_text: string) => undefined);
         vi.stubGlobal('navigator', { platform: 'test', clipboard: { writeText: copy } });

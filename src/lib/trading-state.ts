@@ -584,6 +584,14 @@ const tradableAccounts = () => getAccountState().accounts.filter(a => canTrade(a
 
 type Problem = [ReconcileReason, string];
 
+/** Content identity of a trade rejected before it got an order id: the same
+ *  rejection read again from the cache has the same contract, side, price,
+ *  quantity, time and reject code. */
+function idlessKey(t: Trade): string {
+    return JSON.stringify([t.contract.code, t.contract.target_code ?? null, t.order.action, t.order.price, t.order.quantity,
+        t.status.order_ts ?? null, t.status.status_code ?? null, t.status.msg ?? null]);
+}
+
 /** Merge one account's HTTP rows and replay reports received meanwhile.
  *  Returns whether the merge was applied; false keeps the previous view
  *  (a replay could not connect, or too many reports raced the read).
@@ -598,10 +606,21 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     let merged: AccountedTrade[];
     if (mode === 'replace') merged = [...state.trades.filter(t => !matches(t.account)), ...incoming];
     else {
-        const byId = new Map(incoming.map(t => [t.order.id, t]));
-        merged = state.trades.map(t => matches(t.account) && byId.has(t.order.id) ? byId.get(t.order.id)! : t);
-        const known = new Set(state.trades.filter(t => matches(t.account)).map(t => t.order.id));
-        merged.push(...incoming.filter(t => !known.has(t.order.id)));
+        // SDK 1.8.1 (!527): placements rejected before an order id was
+        // assigned all come back with an empty id, one trade each. Match
+        // those by content instead (one-to-one, in place, so the list stays
+        // chronological); unmatched local ones are kept like any other order.
+        const identified = incoming.filter(t => t.order.id);
+        const byId = new Map(identified.map(t => [t.order.id, t]));
+        const idless = new Map<string, AccountedTrade[]>();
+        for (const t of incoming) if (!t.order.id) idless.set(idlessKey(t), [...idless.get(idlessKey(t)) ?? [], t]);
+        merged = state.trades.map(t => {
+            if (!matches(t.account)) return t;
+            if (t.order.id) return byId.get(t.order.id) ?? t;
+            return idless.get(idlessKey(t))?.shift() ?? t;
+        });
+        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => t.order.id));
+        merged.push(...identified.filter(t => !known.has(t.order.id)), ...[...idless.values()].flat());
     }
     let replayFailed = false;
     for (const report of queryEvents ?? []) {
