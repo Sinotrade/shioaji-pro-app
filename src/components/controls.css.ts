@@ -4,7 +4,7 @@
 // 預設高度 28px（字級 115% 時），工具列與表格內 24px。
 // 舊面板之後改用時沿用自己的匯出名稱、組合這裡的 recipe。
 
-import { globalStyle, keyframes, style } from '@vanilla-extract/css';
+import { globalStyle, keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
 import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
 import { ease, vars } from '../theme.css';
@@ -170,6 +170,15 @@ export const tabIndicator = style({
         '&[data-orientation="vertical"]': { left: 0, right: 0 },
     },
     '@media': { '(forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '-2px' } },
+});
+
+// lucide 圖示的大小（docs/design/ui-design-system.md〈圖示〉）：sm 控制項（24px）裡用 icon.sm（14px），
+// md／lg 控制項裡用 icon.md（16px），夾在文字裡的用 icon.inline（1em）。都跟著字級設定縮放。
+// lucide 的 size 屬性收不到 CSS 變數：寫 className={icon.sm}，不寫 size={12}；線寬用 lucide 預設的 2，不寫 strokeWidth
+export const icon = styleVariants({
+    sm: { width: vars.iconSize.sm, height: vars.iconSize.sm, flexShrink: 0 },
+    md: { width: vars.iconSize.md, height: vars.iconSize.md, flexShrink: 0 },
+    inline: { width: '1em', height: '1em', flexShrink: 0, verticalAlign: '-0.125em' },
 });
 
 // 圖示按鈕（shadcn 的 ghost＋icon）：無邊框，滑過才出現底色。開啟狀態寫 aria-pressed="true"，外觀跟著變成強調色：
@@ -398,7 +407,7 @@ export const input = recipe({
             '&::placeholder': { color: vars.color.mutedForeground },
             // 錯誤：外框用錯誤色，滑過也不變；焦點外框也換成錯誤色
             '&[aria-invalid="true"], &[aria-invalid="true"]:hover:not(:disabled)': { borderColor: vars.color.danger },
-            '&[aria-invalid="true"]:focus-visible': { boxShadow: `0 0 0 3px ${vars.color.dangerDim}` },
+            '&[aria-invalid="true"]:focus-visible': { boxShadow: `0 0 0 3px ${vars.color.dangerBg}` },
         },
         ':focus-visible': { ...focusRing, borderColor: vars.color.accent },
         // 停用

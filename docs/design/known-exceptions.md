@@ -13,8 +13,7 @@
 | --- | --- | --- | --- |
 | `src/theme.css.ts`、`src/lib/theme-palette.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
 | `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
-| `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``） | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]` | 逐面板套用時處理 |
-| `src/theme.css.ts` 的 `radius` | UI-KIT-1 設計變數（圓角） | main 的值（`sm` 0.25rem、`md` 0.375rem、`lg` 0.5rem）不是〈圓角等級〉的任何一級：`md`、`lg` 不等於 `sm` ＋ `space[3]` ＋ 1px，`Dialog` 底部的 `actions` 也因此和對話框的角沒有同心 | 加入圓角設定時換成〈圓角等級〉的表 |
+| `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``）；SVG 的 `fontSize` 屬性 | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]`；寫成 px 的不跟字級設定縮放 | px 的清單與次數在 `src/design-rules.test.ts` 的 `PX_FONT_SIZE_ALLOWED`；逐面板套用時處理 |
 | 既有的面板、對話框與工具列 | UI-KIT-1 設計變數（角落對齊） | 角落元件離兩條邊的間距不是 `space[3]` 加 1px，上方和側邊間距不同，同一列的分段切換與按鈕高度、圓角不同；對話框底部的按鈕靠右，沒有用 `actions`。例：`notice-center.css.ts` 的工具列上方 `4px`、側邊 `space.sm` | 逐面板套用時處理；沒有自動檢查 |
 | `apply-guide.css.ts`（申請引導，`assistant-fab.css.ts` 也用它的色票 `g`） | UI-KIT-1 | 自己的色票：Shioaji logo 藏青（2026-11-25 owner 選定），40 處寫死的色碼與陰影；浮鈕滑過用 `filter: brightness(1.08)`（色票沒有滑過色） | 申請流程在登入前、獨立於 App 主題；清單與次數在 `src/design-rules.test.ts` 的 `RAW_COLOR_ALLOWED` |
 | 熱力圖、市場脈動的磚塊滑過（`sector-heatmap.css.ts`、`market-pulse-panel.css.ts`） | UI-KIT-1 | 用 `filter: brightness()`：磚塊顏色隨資料連續變化，沒有對應的 `*Hover` token | 不是按鈕，維持原樣 |
@@ -23,7 +22,7 @@
 | 選自訂主題「藍」預設組時，淺色選中的 `accent` 字在 `accentDim` 上 | UI-KIT-1 顏色（對比） | 4.27:1（淡底疊在面板）／3.88:1（疊在凹陷底） | 使用者 2026-12-09 決定沿用：字加粗、靠外框分辨；標準主題（中性強調色）沒有這個問題 |
 | 淺色台式的綠（`down`）當文字 | UI-KIT-1 顏色（對比） | 對 `panel` 4.34:1、對 `panelRaised` 4.08:1；實心賣鈕已用加深的 `downSolid` | 使用者挑的漲跌色，不在這次範圍 |
 | `controls.css.ts` 的 `button`；`src/ui` 的 `Switch`、`Tabs`、`RadioGroup`、`Collapsible`、`linkTrigger` | UI-KIT-1 觸控 | 觸控時不到 44×44px：`button` 只加了高度，`size: 'sm'` 的單字按鈕約 34px 寬；`Switch` 是 main 的樣式，30×16px；`Tabs` 的分頁、`RadioGroup` 的選項、`Collapsible` 的展開鈕樣式由呼叫的地方給（`tabClassName`、`itemClassName`、`triggerClassName`），`linkTrigger` 是文字鈕，這幾個都沒有觸控尺寸 | 逐元件補上；沒有自動檢查 |
-| 既有的 `*.css.ts` 與 `.tsx` | UI-KIT-1 元件、設計變數 | 寫死的色碼、字級、圓角（寫死數值的樣式檔列在 `src/design-rules.test.ts` 的 `STYLE_HARDCODED_ALLOWED`），自己寫的按鈕樣式與自己標的元件角色，沒有逐一列出。寫死的圓角除了 22 處膠囊寫成 `'999px'` 或 `999`，多數是 1–9px 的固定值（例：`'2px'`、`3`）；`apply-guide.css.ts`、`assistant-fab.css.ts` 另有 10、12、14px 與 `'0.9em'` | 逐面板套用時處理；沒有自動檢查 |
+| 既有的 `*.css.ts` 與 `.tsx` | UI-KIT-1 元件、設計變數 | 寫死的色碼、字級、圓角（寫死數值的樣式檔列在 `src/design-rules.test.ts` 的 `STYLE_HARDCODED_ALLOWED`），自己寫的按鈕樣式與自己標的元件角色，沒有逐一列出。寫死的圓角除了 22 處膠囊寫成 `'999px'` 或 `999`（標籤改用 `sm`，使用者 2026-12-10 決定），多數是 1–9px 的固定值（例：`'2px'`、`3`）；`apply-guide.css.ts`、`assistant-fab.css.ts` 另有 10、12、14px 與 `'0.9em'` | 逐面板套用時處理；沒有自動檢查 |
 | `.tsx` 裡寫死的色碼 | UI-KIT-1 設計變數 | 9 個檔案：`candle-chart.tsx`、`chain-ui.tsx`、`custom-indicator-editor.tsx`、`feature-gate.tsx`、`intraday-chart.tsx`、`intraday-wall.tsx`、`layout-library.tsx`、`sparkline.tsx`、`watchlist.tsx`。`chain-river.tsx` 用文字比對也會命中，但那是檔案裡自己的函式 `rgb()`、`rgba()`，顏色來自 `vars.color`；`combo-ticket.tsx` 命中的是註解裡的 issue 編號（例：`#139`） | 自動檢查不看 `.tsx` |
 | `.ts` 裡寫死的色碼：`src/hooks/use-chart-drawings.ts`，`src/lib/` 的 `chart-drawing-fib.ts`、`chart-drawing-layer.ts`、`chart-drawings.ts`、`chart-indicators.ts`、`custom-indicators.ts`、`heat-scale.ts`、`indicator-defs.ts`、`theme-palette.ts` | UI-KIT-1 設計變數 | 圖表、畫線、指標、熱力圖、自訂配色用的色碼 | 自動檢查不看 `.ts`。`src/lib/theme-palette.ts` 是色票本身（豁免）；其他逐面板套用時處理 |
 | canvas 取色：`sparkline.tsx`、`chain-river.tsx`（用 `cssColor()` 讀 `vars.color`）、`src/lib/heatmap-export.ts`（顏色來自 `src/lib/heat-scale.ts` 的 `heatPalette()`） | UI-KIT-1 顏色 | 沒用 `getChartColors()` | 逐面板套用時處理 |
@@ -48,6 +47,17 @@
 | `hud-header.css.ts` 的 `opt`（`custom-theme-editor.tsx`、`settings-dialog.tsx`、`server-manager.tsx` 使用） | UI-KIT-1 元件 | 自己的分段切換樣式（`optBase`），沒用 `controls.css.ts` 的 `segment` | 逐面板套用時處理 |
 | `settings-dialog.tsx`、`background-execution-setting.tsx`、`server-manager.tsx` | UI-KIT-1 元件 | 直接用 `hud.switchTrack` 做開關，沒用 `src/ui` 的 `Switch` | 設定視窗改版時換 |
 | `settings-dialog.tsx` 的「↺ 重設為預設版面」 | UX-TRADE-10 | 按一下就換成預設版面並關閉視窗 | 設定視窗改版時處理 |
+| 既有程式裡的 emoji 與符號字元（通知標題的 ⚡🎯🧩🗑✏️📈🟢🔴🔗🔒🚀♻️🚨、提示文字前的 ⚠、當狀態的 ✓✕✗、當漲跌或排序箭頭的 ▲▼、↺）；清單與次數在 `src/design-rules.test.ts` 的 `EMOJI_ALLOWED` | UI-KIT-1 圖示 | 圖示只用 lucide；▲▼ 只允許在主報價大字旁 | 逐面板換成 lucide 圖示（`TriangleAlert`、`Check`、`X`、`RotateCcw`、`ArrowUp`／`ArrowDown`）或正負號時把清單數字改小；通知的圖示改由 `kind` 決定 |
+| 寫死的 z-index（37 種值，例：`src/ui` 的 `Dialog` 209–210、浮層 300、通知 1000、指令面板 2000、委託確認 2200）；清單與次數在 `src/design-rules.test.ts` 的 `RAW_Z_INDEX_ALLOWED` | UI-KIT-1 設計變數（層級） | 沒用 `vars.z.*`；指令面板與指標設定（2000）比 `src/ui` 浮層（300）高，裡面放 `Select` 會被蓋住 | 逐面板換成 `vars.z.*`（ui-design-system.md〈層級〉） |
+| lucide 圖示寫死 `size` 數字（17 種，6–34px）或改 `strokeWidth`（10 種）；清單與次數在 `src/design-rules.test.ts` 的 `LUCIDE_ALLOWED`（`src/ui/base.tsx` 與 `design-gallery` 也在清單上） | UI-KIT-1 圖示 | 不跟字級設定縮放 | 逐面板換成 `icon.sm`／`icon.md`／`icon.inline` |
+| 面板標題列（`panel.css.ts` 的 `panelTitle`：0.68rem、字距 0.08em、大寫、上下 7px） | UI-KIT-1 設計變數 | 不在八級字級上，字距與大寫和〈字重、行高、字距〉不同 | 使用者 2026-12-10 決定維持現況（保留強調色短條） |
+| 主報價（`quote-board.css.ts` 的主價 1.9rem） | UI-KIT-1 設計變數 | 不在八級字級上 | 照〈字級〉改成跟面板寬度縮放（24–40px）時處理；▲▼ 在報價板允許 |
+| 價格閃動（`watchlist` 的 `flash-up`／`flash-down`） | UI-KIT-1 動態 | 減少動態效果時照樣閃；報價表、T 字報價不閃；沒有節流 | 照〈價格閃動〉做（含「自選清單閃動」設定，待做） |
+| 列高：五檔（`depth-ladder`）寫死 22px，其他表格用 padding 撐高 | UI-KIT-1 設計變數 | 沒用 `vars.rowHeight.*`，字級調大時文字會被切 | 逐面板套用時處理 |
+| 停用的外觀：`opacity` 0.3–0.6、`cursor: not-allowed` 27 處 | UI-KIT-1 元件 | 規則是 `opacity: 0.5`＋`cursor: default` | 逐面板套用時處理 |
+| `:focus` 69 處（滑鼠點也出現焦點外框） | UI-KIT-1 輸入與鍵盤 | 規則是 `:focus-visible` | 逐面板套用時處理 |
+| 數字格式：約 45 個各自的格式函式 | UI-KIT-1 | 千分位、萬／億、K／M、空值各面板不同 | `src/lib/format.ts` 建好後逐面板換（〈數字格式〉） |
+| 畫面用字：「買進／賣出」與「買／賣」、`LMT`／`MKT` 與「限價／市價」混用 | UX-TRADE-6 | 沒照 terminology.md | 逐面板改 |
 
 自己監聽 Esc 的既有元件，見 ux-guidelines.md〈和一般做法不同的既有元件〉。
 
@@ -64,6 +74,13 @@
 - 按鈕、輸入框、標籤與徽章：共用樣式是 `controls.css.ts` 的 `button`、`input`、`tag`，既有畫面還沒換，逐面板換（待做）。
 - 數字輸入框：用 `input` 的 `numeric`，逐面板換；下單相關的最後換，換的時候不改 Enter、不合法值的處理與自動帶價的行為。4 處 `type="number"` 改成文字框。
 - 圖表字體：canvas 圖表的座標軸文字寫死 JetBrains Mono，改成共用設定（待做）。介面字體是 Inter 與 JetBrains Mono（`vars.font`），`index.html` 從 Google Fonts 載入這兩款。
+- **設計系統定案（2026-12-10）後要做的元件與設定**（ui-design-system.md 對應章節已寫好規格）：
+  - 字級設定加 150%「特大」（`src/lib/theme-store.ts` 的 `FontScale` 目前只有 1／1.15／1.3）；做好之前截圖用開發者工具把 `html` 的 `font-size` 設成 24px。
+  - 設定〈顯示〉加「自選清單閃動」：整列閃（預設）／只閃價格格／不閃；報價表、T 字報價改成只閃最新價那一格；同一列或同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。
+  - `src/ui` 加 `Tooltip`、`Menu`、`ContextMenu`、按鈕兩段式與確認對話框、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。
+  - `src/lib/format.ts` 共用格式函式（〈數字格式〉）。
+  - 字體：清單加 `'PingFang TC'`、`'Microsoft JhengHei'`；Inter 與 JetBrains Mono 隨 App 打包（不從 Google Fonts 載入）；JetBrains Mono 補載 600；`display` 與 `body` 併成 `sans`。
+  - 通知（`event-toasts`）照色彩 v3 換樣式：拿掉色條與彩色外光，只有圖示帶色；標題拿掉 emoji。
 - 陰影：各檔案原本寫死的陰影是為深色主題調的，淺色下過重。目前只新增 `vars.shadow.*`（`src/ui` 的浮層用 `shadow.popover`），既有檔案寫死的陰影都沒換（2026-12 重數約 49 處，新增的在 `assistant-fab.css.ts`、`bottom-dock-us.css.ts`、`apply-guide.css.ts`；判斷：算法和原本寫的 43 處不同，數字沒有對齊），換了深色畫面也會變。逐面板套用時換（待做）。
 - 目前查到的既有程式不符 UX-PERF-1 的地方，列在〈已知例外〉（沒有逐檔查完），
   逐面板套用時處理（待做）。

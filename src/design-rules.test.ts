@@ -310,6 +310,215 @@ function layoutWithoutDependency(file: string, text: string): number {
 // 目前已有的，補上 layoutDependency 時把數字改小
 const LAYOUT_ALLOWED: Record<string, number> = { 'src/components/sector-heatmap.tsx': 2 };
 
+// emoji 與當圖示用的符號字元（UI-KIT-1 圖示）：圖示只用 lucide。▲▼ 只允許放在主報價大字旁（quote-board），
+// 其他地方的漲跌寫正負號、排序箭頭用 lucide 的 ArrowUp／ArrowDown（docs/design/ui-design-system.md〈圖示〉〈漲跌的寫法〉）
+// ©®™ 是一般文字，不算；國旗（區域指示符號）與數字鍵帽（U+20E3）算
+const EMOJI = /(?![©®™])\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}\u20E3]|[✓✕✗▲▼△▽↺]/gu;
+// 主報價大字（報價板）：▲▼ 可以放在主價旁，不算
+const MAIN_QUOTE_FILES = new Set(['src/components/quote-board.tsx']);
+// 目前已有的（2026-12-10），換成 lucide 圖示或正負號時把數字改小
+const EMOJI_ALLOWED: Record<string, number> = {
+    'src/components/bottom-dock-orders.tsx': 2,
+    'src/components/bottom-dock-positions.tsx': 2,
+    'src/components/candle-chart.tsx': 2,
+    'src/components/chain-heat.tsx': 3,
+    'src/components/chips-card.tsx': 1,
+    'src/components/combo-list.tsx': 1,
+    'src/components/combo-ticket.tsx': 9,
+    'src/components/custom-theme-editor.tsx': 2,
+    'src/components/debug-panel.tsx': 1,
+    'src/components/flash-order-us.tsx': 10,
+    'src/components/flash-order.tsx': 36,
+    'src/components/foreign-server-chip.tsx': 2,
+    'src/components/grid-ticket.tsx': 4,
+    'src/components/odd-spread.tsx': 5,
+    'src/components/opt-payoff.tsx': 1,
+    'src/components/order-ticket.tsx': 12,
+    'src/components/server-manager.tsx': 19,
+    'src/components/settings-dialog.tsx': 3,
+    'src/components/tray-panel.tsx': 2,
+    'src/design-gallery/gallery.tsx': 1,
+    'src/lib/boot.ts': 7,
+    'src/lib/flash-flatten-restore.ts': 8,
+    'src/lib/tauri.ts': 5,
+    'src/lib/trade.ts': 1,
+};
+
+// .tsx 行內樣式與 SVG 屬性寫死 px 的字級（UI-KIT-1 設計變數）：fontSize: 11、fontSize: '12px'、fontSize={10}。
+// rem 寫法與 vars.fontSize[n] 不算；canvas 的 ctx.font 不在這裡查（known-exceptions.md）
+// 物件的鍵（加不加引號）與 JSX 屬性（fontSize=…，等號前後沒有空白）才算；const fontSize = 12 這種變數不算
+const PX_FONT_SIZE =
+    /\bfontSize['"]?\s*:\s*(?:\d+(?:\.\d+)?(?![\w.%'"`])|['"`]\s*\d+(?:\.\d+)?px\b)|\bfontSize=\{?\s*(?:\d+(?:\.\d+)?(?![\w.%])|['"`]\s*\d+(?:\.\d+)?(?:px)?['"`])/g;
+// 目前已有的（2026-12-10）
+const PX_FONT_SIZE_ALLOWED: Record<string, number> = {
+    'src/components/bottom-dock.tsx': 2,
+    'src/components/candle-chart.tsx': 1,
+    'src/components/intraday-chart.tsx': 1,
+    'src/components/intraday-wall.tsx': 1,
+    'src/components/layout-library.tsx': 4,
+    'src/components/replay-panel.tsx': 1,
+};
+
+// 寫死的 z-index（UI-KIT-1 層級）：10 以上用 vars.z.*；面板內的堆疊 0–9 可以直接寫
+const RAW_Z_INDEX = /\bz(?:Index|-index)['"]?\s*:\s*['"`]?\s*(?:[1-9][\d_]*\d|\d+(?:\.\d+)?e\d+)\b/g;
+// 目前已有的（2026-12-10），換成 vars.z.* 時把數字改小
+const RAW_Z_INDEX_ALLOWED: Record<string, number> = {
+    'src/components/apply-guide.css.ts': 1,
+    'src/components/assistant-fab.css.ts': 3,
+    'src/components/bottom-dock-us.css.ts': 2,
+    'src/components/candle-chart.css.ts': 3,
+    'src/components/chart-drawing-tools.css.ts': 3,
+    'src/components/chart-order-popover.css.ts': 2,
+    'src/components/command-palette.css.ts': 1,
+    'src/components/conditional-panel.css.ts': 3,
+    'src/components/custom-indicator-editor.css.ts': 1,
+    'src/components/derivative-explorer.css.ts': 1,
+    'src/components/event-toasts.css.ts': 1,
+    'src/components/flash-order.css.ts': 3,
+    'src/components/hud-header.css.ts': 4,
+    'src/components/indicator-dialog.css.ts': 2,
+    'src/components/intraday-chart.css.ts': 3,
+    'src/components/intraday-wall.css.ts': 2,
+    'src/components/layout-library.css.ts': 2,
+    'src/components/market-pulse-panel.css.ts': 2,
+    'src/components/onboarding-setup.css.ts': 1,
+    'src/components/option-expiry-picker.css.ts': 1,
+    'src/components/order-confirm-dialog.css.ts': 1,
+    'src/components/order-ticket.css.ts': 1,
+    'src/components/panel-chrome.css.ts': 2,
+    'src/components/panel-library.css.ts': 2,
+    'src/components/pending-confirm.css.ts': 2,
+    'src/components/pending-triggers.css.ts': 2,
+    'src/components/quote-board-settings.css.ts': 2,
+    'src/components/server-settings-dialog.css.ts': 2,
+    'src/components/settings-dialog.css.ts': 2,
+    'src/components/watchlist.css.ts': 1,
+    'src/grid.css.ts': 1,
+    'src/ui/ui.css.ts': 4,
+};
+
+// lucide 圖示寫死大小或線寬（UI-KIT-1 圖示）：size 是數字（size={12}、size="12"），或 strokeWidth 不是 2。
+// 用語法樹判斷，只看從 lucide-react 引入的元件；size="1em" 與 size={變數} 不算
+function lucideHardCoded(file: string, text: string): number {
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const icons = new Set<string>();
+    const namespaces = new Set<string>();
+    for (const st of sf.statements) {
+        if (!ts.isImportDeclaration(st) || (st.moduleSpecifier as ts.StringLiteral).text !== 'lucide-react') continue;
+        const b = st.importClause?.namedBindings;
+        if (b && ts.isNamedImports(b)) b.elements.forEach((e) => icons.add(e.name.text));
+        // import * as L from 'lucide-react' 的 <L.X />
+        if (b && ts.isNamespaceImport(b)) namespaces.add(b.name.text);
+    }
+    if (!icons.size && !namespaces.size) return 0;
+    const isLucide = (tag: string) => icons.has(tag) || (tag.includes('.') && namespaces.has(tag.split('.')[0]!));
+    const value = (a: ts.JsxAttribute): string | null => {
+        const init = a.initializer;
+        if (!init) return null;
+        if (ts.isStringLiteral(init)) return init.text;
+        if (ts.isJsxExpression(init) && init.expression) {
+            const e = init.expression;
+            if (ts.isNumericLiteral(e) || ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
+        }
+        return null;
+    };
+    let n = 0;
+    const visit = (node: ts.Node) => {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && isLucide(node.tagName.getText(sf))) {
+            for (const a of node.attributes.properties) {
+                if (!ts.isJsxAttribute(a)) continue;
+                const name = a.name.getText(sf);
+                const v = value(a);
+                if (name === 'size' && v !== null && /^\d+(?:\.\d+)?(?:px)?$/.test(v.trim())) n++;
+                else if (name === 'strokeWidth' && !(v !== null && Number(v) === 2)) n++;
+            }
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return n;
+}
+// 目前已有的（2026-12-10），換成 icon.sm／icon.md 時把數字改小
+const LUCIDE_ALLOWED: Record<string, number> = {
+    'src/components/account-detail.tsx': 4,
+    'src/components/account-query-failure.tsx': 1,
+    'src/components/app-error-boundary.tsx': 3,
+    'src/components/apply-guide.tsx': 59,
+    'src/components/assistant-fab.tsx': 5,
+    'src/components/background-bracket-status.tsx': 5,
+    'src/components/bottom-dock-account.tsx': 4,
+    'src/components/bottom-dock-orders.tsx': 2,
+    'src/components/bottom-dock-positions.tsx': 2,
+    'src/components/bottom-dock-shared.tsx': 2,
+    'src/components/bottom-dock-us.tsx': 1,
+    'src/components/candle-chart.tsx': 21,
+    'src/components/chain-detail.tsx': 5,
+    'src/components/chain-feed.tsx': 2,
+    'src/components/chain-map.tsx': 2,
+    'src/components/chain-rank-card.tsx': 1,
+    'src/components/chain-rank.tsx': 4,
+    'src/components/chain-rotation.tsx': 1,
+    'src/components/chart-drawing-tools.tsx': 29,
+    'src/components/chart-order-popover.tsx': 2,
+    'src/components/child-setup-notice.tsx': 4,
+    'src/components/combo-ticket.tsx': 5,
+    'src/components/company-panel.tsx': 21,
+    'src/components/conditional-dialogs.tsx': 4,
+    'src/components/conditional-form.tsx': 5,
+    'src/components/conditional-panel.tsx': 26,
+    'src/components/conditional-ui.tsx': 1,
+    'src/components/credential-profiles.tsx': 30,
+    'src/components/custom-indicator-editor.tsx': 4,
+    'src/components/custom-theme-editor.tsx': 1,
+    'src/components/event-toasts.tsx': 4,
+    'src/components/external-link.tsx': 1,
+    'src/components/feature-gate.tsx': 2,
+    'src/components/flash-link-host.tsx': 15,
+    'src/components/flash-order-us.tsx': 4,
+    'src/components/flash-order.tsx': 12,
+    'src/components/flash-protect.tsx': 1,
+    'src/components/flash-quick-menu.tsx': 9,
+    'src/components/flash-totals-bar.tsx': 3,
+    'src/components/foreign-server-chip.tsx': 1,
+    'src/components/grid-ticket.tsx': 2,
+    'src/components/hud-header.tsx': 6,
+    'src/components/indicator-dialog.tsx': 14,
+    'src/components/intraday-chart.tsx': 1,
+    'src/components/intraday-wall.tsx': 4,
+    'src/components/layout-library.tsx': 5,
+    'src/components/market-pulse-panel.tsx': 11,
+    'src/components/notice-center.tsx': 3,
+    'src/components/odd-spread.tsx': 6,
+    'src/components/onboarding-setup.tsx': 1,
+    'src/components/opt-payoff.tsx': 2,
+    'src/components/option-chain.tsx': 1,
+    'src/components/order-ticket.tsx': 5,
+    'src/components/panel-chrome.tsx': 9,
+    'src/components/panel-error-boundary.tsx': 2,
+    'src/components/panel-library.tsx': 4,
+    'src/components/pending-confirm.tsx': 13,
+    'src/components/portfolio-lanes.tsx': 2,
+    'src/components/portfolio-sector.tsx': 6,
+    'src/components/quote-board-settings.tsx': 8,
+    'src/components/quote-board.tsx': 1,
+    'src/components/replay-panel.tsx': 3,
+    'src/components/sector-heatmap.tsx': 3,
+    'src/components/server-env-notice.tsx': 2,
+    'src/components/server-manager.tsx': 16,
+    'src/components/server-settings-dialog.tsx': 1,
+    'src/components/server-start-error-panel.tsx': 2,
+    'src/components/settings-dialog.tsx': 11,
+    'src/components/stock-futures-panel.tsx': 1,
+    'src/components/tick-tape.tsx': 1,
+    'src/components/tray-panel.tsx': 2,
+    'src/components/us-account-panels.tsx': 2,
+    'src/components/us-ticket-body.tsx': 2,
+    'src/components/warrant-panel.tsx': 1,
+    'src/components/watchlist.tsx': 14,
+    'src/design-gallery/gallery.tsx': 17,
+    'src/ui/base.tsx': 4,
+};
+
 // 框架的樣式檔：動態效果的兩項檢查只看這些（UI-KIT-1 動態）
 const isFrameworkStyle = (f: string) => f === 'src/components/controls.css.ts' || /^src\/ui\/[^/]+\.css\.ts$/.test(f);
 
@@ -585,6 +794,68 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
             '顏色用 vars.color.*（實心鈕的字 *Foreground、滑過 *Hover、淡底 *Bg）、透明淡色用 tint()、陰影用 vars.shadow.*、' +
                 '遮罩用 vars.color.overlay；沒有合適的 token 時先問維護者，在 src/lib/theme-palette.ts 加 token（docs/design/ui-design-system.md〈色彩〉）：\n' +
                 more.join('\n'),
+        ).toEqual([]);
+    });
+
+    it('UI-KIT-1 的判斷：emoji、寫死 px 的字級、寫死的 z-index、lucide 寫死大小', () => {
+        const n = (re: RegExp, s: string) => s.match(re)?.length ?? 0;
+        expect(n(EMOJI, "notify({ title: '⚡ 閃電下單' }), '⚠ 正式', '✓ 完成', '🟢'")).toBe(4);
+        expect(n(EMOJI, "'▲ 1.25', '↺ 重設', '✕'")).toBe(3);
+        expect(n(EMOJI, "'+1.25', '−0.80%', '—', '買進／賣出', '⌘K', '·', '© 2026'")).toBe(0);
+        expect(n(EMOJI, "'🇹🇼', '1️⃣'")).toBe(3);
+        expect(n(PX_FONT_SIZE, "style={{ fontSize: 11 }}, { fontSize: '12px' }, <text fontSize={10}>, <text fontSize=\"9\">, { 'fontSize': 12 }")).toBe(5);
+        expect(n(PX_FONT_SIZE, 'const fontSize = 12; let x = { size: 12 }')).toBe(0);
+        expect(n(PX_FONT_SIZE, "style={{ fontSize: vars.fontSize[2] }}, { fontSize: '0.66rem' }, { fontSize: `${s}rem` }, { fontSize: '1em' }")).toBe(0);
+        expect(n(RAW_Z_INDEX, "zIndex: 1000, zIndex: '300', 'z-index': 50, zIndex: 1_000, zIndex: 1e3")).toBe(5);
+        expect(n(RAW_Z_INDEX, 'zIndex: 1, zIndex: 9, zIndex: vars.z.dialog, zIndex: 0')).toBe(0);
+        const src = (jsx: string) => `import { X } from 'lucide-react';\nexport const A = () => (${jsx});`;
+        expect(lucideHardCoded('a.tsx', src('<X size={12} />'))).toBe(1);
+        expect(lucideHardCoded('a.tsx', src('<X size="14" strokeWidth={1.5} />'))).toBe(2);
+        expect(lucideHardCoded('a.tsx', src('<X className={icon.sm} />'))).toBe(0);
+        expect(lucideHardCoded('a.tsx', src('<X size="1em" strokeWidth={2} />'))).toBe(0);
+        expect(lucideHardCoded('a.tsx', src('<X size={s} />'))).toBe(0);
+        expect(lucideHardCoded('a.tsx', `export const A = () => <Y size={12} />;`)).toBe(0);
+        expect(lucideHardCoded('a.tsx', "import * as L from 'lucide-react';\nexport const A = () => <L.X size={12} strokeWidth={1.5} />;")).toBe(2);
+    });
+
+    it.each([
+        {
+            what: 'emoji 與當圖示用的符號字元（✓✕✗⚠↺ 等；▲▼ 只放主報價大字旁）',
+            files: (f: string) => /\.tsx?$/.test(f),
+            count: (f: string, t: string) => (MAIN_QUOTE_FILES.has(f) ? t.replace(/[▲▼]/g, '') : t).match(EMOJI)?.length ?? 0,
+            allowed: EMOJI_ALLOWED,
+            fix: '圖示只用 lucide（警示 TriangleAlert、勾 Check、叉 X、重設 RotateCcw），通知的圖示由 notify() 的 kind 決定；漲跌寫正負號，排序箭頭用 ArrowUp／ArrowDown（docs/design/ui-design-system.md〈圖示〉）',
+        },
+        {
+            what: '.tsx 寫死 px 的字級',
+            files: (f: string) => f.endsWith('.tsx'),
+            count: (_f: string, t: string) => t.match(PX_FONT_SIZE)?.length ?? 0,
+            allowed: PX_FONT_SIZE_ALLOWED,
+            fix: '字級用 vars.fontSize[1]–[8]（rem，跟著字級設定縮放；字級 150% 時版面不能破），寫在 *.css.ts（docs/design/ui-design-system.md〈字級〉）',
+        },
+        {
+            what: '寫死 10 以上的 z-index',
+            files: (f: string) => /\.tsx?$/.test(f),
+            count: (_f: string, t: string) => t.match(RAW_Z_INDEX)?.length ?? 0,
+            allowed: RAW_Z_INDEX_ALLOWED,
+            fix: '層級用 vars.z.*（panelOverlay、header、dialog、popover、toast、confirm）；面板內的堆疊寫 1–9（docs/design/ui-design-system.md〈層級〉）',
+        },
+        {
+            what: 'lucide 圖示寫死 size 數字或改 strokeWidth',
+            files: (f: string) => f.endsWith('.tsx'),
+            count: (f: string) => lucideHardCoded(f, readFileSync(resolve(ROOT, f), 'utf8')),
+            allowed: LUCIDE_ALLOWED,
+            fix: '圖示大小用 controls.css.ts 的 icon.sm（14px，sm 控制項裡）、icon.md（16px，md／lg 控制項裡）或 icon.inline（1em，夾在文字裡），寫成 className；線寬用 lucide 預設的 2（docs/design/ui-design-system.md〈圖示〉）',
+        },
+    ])('UI-KIT-1：$what 只在清單裡的檔案出現，次數不超過清單', ({ files, count, allowed, fix }) => {
+        const more = [...sources]
+            .filter(([f]) => files(f))
+            .map(([f, t]): [string, number] => [f, count(f, t)])
+            .filter(([f, n]) => n > (allowed[f] ?? 0))
+            .map(([f, n]) => `${f}：清單 ${allowed[f] ?? 0} 處，現在 ${n} 處`);
+        expect(
+            more,
+            `UI-KIT-1：${fix}。確實需要時先問維護者（docs/design/README.md〈例外〉），同意後才改 src/design-rules.test.ts 的清單：\n${more.join('\n')}`,
         ).toEqual([]);
     });
 

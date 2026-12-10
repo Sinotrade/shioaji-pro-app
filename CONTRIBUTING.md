@@ -5,6 +5,22 @@
 
 開發環境、commit 慣例與品質基線請見 [docs/DEV.md](docs/DEV.md)。
 
+## 畫面變更 / UI changes
+
+改到畫面（`*.css.ts`、`src/ui`、會改變畫面的 `.tsx`、App 使用者看得到的文字）時：
+
+1. 先讀 [docs/design/README.md](docs/design/README.md)〈介面規範〉（英文摘要：[docs/design/README-en.md](docs/design/README-en.md)），照 [ui-design-system.md](docs/design/ui-design-system.md) 的元件與設計變數做，畫面文字照 [terminology.md](docs/design/terminology.md)。
+2. 改到既有檔案時，用檔名搜尋 [known-exceptions.md](docs/design/known-exceptions.md)。
+3. 不寫死顏色、字級、間距、圓角、z-index、圖示大小；不用 emoji（圖示只用 lucide）；所有尺寸用 rem，字級 150% 時版面不能破。
+4. `pnpm test` 的 `src/design-rules.test.ts` 要過。清單（`*_ALLOWED`）的檔案或次數只能變少；要變多先在 PR 問維護者（〈例外〉）。
+5. **截圖**：每個改到的面板 4 張：深色、淺色、最窄寬度、字級 150%（特大）。截圖前先重新啟動 Vite、開隱私模式，不露帳號與金額。設定裡還沒有 150% 時，在開發者工具把 `html` 的 `font-size` 設成 `24px`。
+6. 新增元件、設計變數或例外，PR 說明寫出來。
+
+When your PR changes the UI: read [docs/design/README-en.md](docs/design/README-en.md) (English summary of the rules,
+component chooser and tokens), follow the components and tokens, keep UI text in Traditional Chinese per
+[terminology.md](docs/design/terminology.md), make `src/design-rules.test.ts` pass without growing its allowlists, and attach
+4 screenshots per changed panel (dark, light, narrowest width, 150% font scale) with privacy mode on.
+
 ## 外部 fork PR 的 CI 流程
 
 本 repo 的桌面版（Tauri、AI Agent 等）需要疊入**私有模組**才能完整 build，
@@ -67,6 +83,8 @@ access for low-trust workflow triggers](https://docs.github.com/en/actions/refer
 ---
 
 ## English summary
+
+- UI changes: see "畫面變更 / UI changes" above and [docs/design/README-en.md](docs/design/README-en.md).
 
 - Fork PRs run the public checks automatically: `CI / checks` (the only required
   check) and `web-build`.
