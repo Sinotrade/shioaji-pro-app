@@ -67,14 +67,27 @@ describe('credential profiles in server settings', () => {
     const open = async () => { await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); }); await click('完整設定'); };
     const field = (index: number) => view.root.findByType(CredentialProfiles).findAllByType('input')[index]!;
     const change = async (index: number, value: string) => { await act(async () => field(index).props.onChange({ target: { value } })); };
+    const layerRows = () => view.root.findAll(node => node.type === 'div' && node.props['data-layer'] !== undefined);
+    const rowText = (row: ReturnType<typeof layerRows>[number]) => JSON.stringify(row.children.map(c => typeof c === 'string' ? c : c.children));
+    const trigger = () => view.root.findAllByType('button').find(node => node.props['data-tone'] !== undefined)!;
     it('頂欄只有一個指示點：按鈕說出兩層狀態，浮層分開列出伺服器與行情串流', async () => {
         await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); });
-        const trigger = view.root.findAllByType('button').find(node => node.props['data-tone'] !== undefined)!;
-        expect(trigger.props['data-tone']).toBe('ok');
-        expect(trigger.props['aria-label']).toBe('伺服器：伺服器運行中，行情串流即時');
-        const rows = view.root.findAll(node => node.type === 'div' && node.props['data-layer'] !== undefined);
+        expect(trigger().props['data-tone']).toBe('ok');
+        expect(trigger().props['aria-label']).toBe('伺服器：伺服器運行中，行情串流即時');
+        const rows = layerRows();
         expect(rows.map(r => [r.props['data-layer'], r.props['data-tone']])).toEqual([['server', 'ok'], ['stream', 'ok']]);
-        expect(text()).toContain('運行中'); expect(text()).toContain('行情串流'); expect(text()).toContain('LIVE');
+        expect(rowText(rows[0]!)).toContain('運行中');
+        expect(rowText(rows[1]!)).toContain('即時');
+        expect(rowText(rows[1]!)).toContain('LIVE');
+    });
+    it('伺服器狀態未確認但串流有資料：黃點、伺服器那一列是「連線中」，不是紅的「未運行」', async () => {
+        mocks.status.mockResolvedValue({ running: false });
+        await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); });
+        expect(trigger().props['data-tone']).toBe('warn');
+        const rows = layerRows();
+        expect(rows.map(r => r.props['data-tone'])).toEqual(['warn', 'ok']);
+        expect(rowText(rows[0]!)).toContain('連線中');
+        expect(rowText(rows[0]!)).not.toContain('未運行');
     });
     it('lists names, masked keys, environments and CA state without preloading secrets', async () => {
         await open(); expect(text()).toContain('主帳號'); expect(text()).toContain('備用帳號'); expect(text()).toContain('••••1234');

@@ -35,6 +35,9 @@ describe('頂欄的單一連線指示點', () => {
         expect(serverLayer('ok', true, true)).toBe('running');
         expect(serverLayer('connecting', true, undefined)).toBe('warming');
         expect(serverLayer('down', false, undefined)).toBe('stopped');
+        // 狀態還沒讀到或伺服器狀態未確認、串流有動靜：連線中（黃），不是未運行
+        expect(serverLayer('connecting', false, undefined)).toBe('connecting');
+        expect(serverLayerTone('connecting')).toBe('warn');
         expect(serverLayer('starting', false, undefined)).toBe('starting');
         expect(serverLayer('disconnected', true, false)).toBe('disconnected');
         expect(serverLayerTone('running')).toBe('ok');

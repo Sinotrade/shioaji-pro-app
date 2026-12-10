@@ -301,11 +301,13 @@ export function HudHeader({
             {!isTauri && (
                 <span
                     className={styles.webStreamDot}
-                    role='img'
+                    role='status'
                     aria-label={`行情串流：${STREAM_LABEL[streamStatus]}`}
                     title={`行情串流：${STREAM_LABEL[streamStatus]}`}
                 >
-                    <span className={styles.led[streamStatus]} />
+                    <span className={styles.led[streamStatus]} aria-hidden />
+                    {/* 不正常時寫出狀態，不只靠顏色 */}
+                    {streamStatus !== 'live' && <span aria-hidden>{STREAM_LABEL[streamStatus]}</span>}
                 </span>
             )}
 

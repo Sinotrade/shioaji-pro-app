@@ -202,7 +202,7 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
 
 // 連線正常色 ok：只用於連線／運作正常狀態，不用於行情漲跌與損益（docs/design/ui-design-system.md〈色彩〉）。
 // 列出可以用的檔案與次數；新的地方要用之前先問維護者，確認是連線或運作狀態才加進清單
-const OK_COLOR = /\bcolor\.ok(?:Bg|Foreground|Rgb)?\b|\btint\(\s*['"`]ok['"`]/g;
+const OK_COLOR = /\bcolor(?:\.ok(?:Bg|Foreground|Rgb)?\b|\[\s*['"`]ok(?:Bg|Foreground|Rgb)?['"`]\s*\])|\btint\(\s*['"`]ok['"`]/g;
 const OK_COLOR_ALLOWED: Record<string, number> = {
     // 頂欄「伺服器」按鈕與浮層的連線指示點（led.live）
     'src/components/hud-header.css.ts': 1,
@@ -817,7 +817,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
                 more.join('\n'),
         ).toEqual([]);
         // 判斷本身：這幾種寫法都算
-        expect("a: vars.color.ok, b: vars.color.okBg, c: tint('ok', 0.2)".match(OK_COLOR)).toHaveLength(3);
+        expect("a: vars.color.ok, b: vars.color.okBg, c: tint('ok', 0.2), d: vars.color['okRgb']".match(OK_COLOR)).toHaveLength(4);
         expect('vars.color.okay, tone: ok'.match(OK_COLOR)).toBeNull();
     });
 

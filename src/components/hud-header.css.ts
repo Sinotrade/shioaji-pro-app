@@ -111,8 +111,12 @@ export const webStreamDot = style({
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: vars.space[3],
     height: HEADER_ITEM_H,
     padding: `0 ${vars.space[2]}`,
+    fontSize: vars.fontSize[2],
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
 });
 
 export const led = styleVariants({

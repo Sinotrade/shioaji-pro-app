@@ -714,18 +714,19 @@ export function ServerManager({
     const tone = indicatorTone(phase, stream);
     const layer = serverLayer(phase, !!status?.running, status?.healthy);
     const layerTone = serverLayerTone(layer);
+    // 頂欄已沒有 LIVE 標籤：異常時按鈕上的字要說出狀態，不能只靠點的顏色
     const phaseLabel =
-        tone === 'down' && phase !== 'disconnected'
-            ? '伺服器'
-            : phase === 'starting'
+        phase === 'starting'
             ? '啟動中…'
             : phase === 'connecting'
-              ? '連線中…'
+              ? stream === 'down' ? '行情中斷' : '連線中…'
               : phase === 'recovering'
                 ? '行情恢復中…'
                 : phase === 'disconnected'
                   ? '連線中斷'
-                  : '伺服器';
+                  : phase === 'down'
+                    ? '伺服器未運行'
+                    : '伺服器';
     const updatePercent =
         updateState.totalBytes && updateState.downloadedBytes !== undefined
             ? Math.min(
@@ -859,7 +860,7 @@ export function ServerManager({
                             <span className={styles.led[LED_OF_TONE[layerTone]]} />
                             <span className={styles.srvLayerName}>伺服器</span>
                             <span>
-                                {stageText && (layer === 'starting' || layer === 'warming')
+                                {stageText && (layer === 'starting' || layer === 'warming' || layer === 'connecting' || layer === 'stopped')
                                     ? stageText
                                     : layer === 'disconnected'
                                     ? SERVER_DISCONNECTED_TEXT

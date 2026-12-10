@@ -11,9 +11,9 @@ export type ServerPhase = 'starting' | 'connecting' | 'recovering' | 'disconnect
 export type IndicatorTone = 'ok' | 'warn' | 'down';
 
 /** 浮層裡「伺服器」那一層的狀態 */
-export type ServerLayer = 'starting' | 'warming' | 'running' | 'recovering' | 'disconnected' | 'stopped';
+export type ServerLayer = 'starting' | 'connecting' | 'warming' | 'running' | 'recovering' | 'disconnected' | 'stopped';
 
-/** 行情串流的中文狀態（LIVE／SYNC／STALE／LOST 是 debug 面板與 log 的代號） */
+/** 行情串流的中文狀態（代號 LIVE／SYNC／STALE／LOST 見 STREAM_CODE，debug 面板也用） */
 export const STREAM_LABEL: Record<StreamStatus, string> = {
     live: '即時',
     connecting: '同步中',
@@ -45,7 +45,9 @@ export function serverLayer(phase: ServerPhase, running: boolean, healthy: boole
     if (phase === 'starting') return 'starting';
     if (phase === 'recovering') return 'recovering';
     if (phase === 'disconnected') return 'disconnected';
-    if (!running) return 'stopped';
+    // 只有生命週期判定停止才算未運行；狀態還沒讀到、或串流有動靜但伺服器狀態未確認時是「連線中」
+    if (phase === 'down') return 'stopped';
+    if (!running) return 'connecting';
     return healthy ? 'running' : 'warming';
 }
 
@@ -57,6 +59,7 @@ export function serverLayerTone(layer: ServerLayer): IndicatorTone {
 
 export const SERVER_LAYER_LABEL: Record<ServerLayer, string> = {
     starting: '啟動中',
+    connecting: '連線中',
     warming: '暖機中',
     running: '運行中',
     recovering: '行情恢復中',
