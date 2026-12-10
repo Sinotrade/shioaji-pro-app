@@ -1054,7 +1054,7 @@ describe('標籤避開其他 K 棒', () => {
         expect(layer.hitAt(260, 145)).toBe('b100');
         expect(layer.hitAt(260, 55)).toBe('s103');
         // 拖價格軸讓這根的高低點出 pane：不移，照舊在成交價左右錯開（不會整組消失）
-        bars.set(6, { time: 360, high: 260, low: -60 });
+        bars.set(6, { time: 360, high: 260, low: 60 }); // 最高點投影到 y −60（pane 外）
         tips.length = 0;
         layer.paneViews()[0]!.renderer()!.draw({ useMediaCoordinateSpace: (f: any) => f({ context: ctx, mediaSize: { width: 400, height: 200 } }) } as never);
         expect(tips).toEqual([[260 + FILL_SPLIT_PX, 100], [260 - FILL_SPLIT_PX, 97]]);
