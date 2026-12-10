@@ -1,7 +1,9 @@
 import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef } from 'react';
+import { X } from 'lucide-react';
 import { fillDecimals, fillPriceText, priceKey, type ChartFill } from '../lib/chart-fills';
 import { maskAccountId } from '../lib/privacy';
 import * as styles from './chart-fill-details.css';
+import { icon } from './controls.css';
 
 // 固定台北時區。價格是商品報價，不以帳戶金額遮罩處理。
 // 來源帶小數秒才顯示到毫秒；先四捨五入，免得浮點誤差把 .123 顯示成 .122
@@ -53,11 +55,11 @@ function fillSummaries(fills: readonly Pick<ChartFill, 'code' | 'action' | 'unit
         .sort((a, b) => (a.action === b.action ? 0 : a.action === 'Buy' ? -1 : 1) || a.code.localeCompare(b.code));
 }
 
-// 摘要文字（提示框均價摘要與清單「這根 K 棒」共用）：2 個以上價位「▲ 買 22 口 · 均 46,464.4 · 46,458～46,474」，
-// 1 個價位「▲ 買 3 口 · 46,459」；價格位數同圖表、均價最多多 1 位（沒給位數就不補 0、最多 8 位）
+// 摘要文字（提示框均價摘要與清單「這根 K 棒」共用）：2 個以上價位「買 22 口 · 均 46,464.4 · 46,458～46,474」，
+// 1 個價位「買 3 口 · 46,459」（方向寫字、用買賣色，不加 ▲▼：UI-KIT-1 ▲▼ 只放主報價大字旁）；價格位數同圖表、均價最多多 1 位（沒給位數就不補 0、最多 8 位）
 function summaryText(sum: FillSummary, withCode: boolean, decimalsFor?: (price: number) => number) {
     const price = (p: number) => fillPriceText(p, fillDecimals(decimalsFor, p));
-    const head = `${withCode ? `${sum.code} ` : ''}${sum.action === 'Buy' ? '▲ 買' : '▼ 賣'} ${QTY_FORMAT.format(sum.quantity)} ${sum.unit}`;
+    const head = `${withCode ? `${sum.code} ` : ''}${sum.action === 'Buy' ? '買' : '賣'} ${QTY_FORMAT.format(sum.quantity)} ${sum.unit}`;
     if (!sum.multi) return `${head} · ${price(sum.low)}`;
     const min = fillDecimals(decimalsFor, sum.avg);
     return `${head} · 均 ${fillPriceText(sum.avg, min, decimalsFor ? min + 1 : 8)} · ${price(sum.low)}～${price(sum.high)}`;
@@ -160,7 +162,7 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
                 {listed ? `此棒另有 ${QTY_FORMAT.format(shown.fills.length - listed)} 筆未列於目前清單` : '此棒成交未列於目前清單'}
             </span>}
             <button type="button" className={styles.focusClear} aria-label="取消標示這根 K 棒" title="取消標示這根 K 棒"
-                onClick={() => { onClearFocus?.(); boxRef.current?.focus({ preventScroll: true }); }}>×</button>
+                onClick={() => { onClearFocus?.(); boxRef.current?.focus({ preventScroll: true }); }}><X aria-hidden className={icon.inline} /></button>
         </div>}
         {summaries.map(sum => <div key={sum.key} data-fill-summary={sum.key} style={{ color: sum.action === 'Buy' ? up : down }}>
             {summaryText(sum, multiCode, decimalsFor)}
@@ -198,7 +200,7 @@ const FillRow = memo(function FillRow({ fill, dateless, up, down, allAccounts, p
         {/* 窄提示框：日期和時間放不下時分兩行（日 K 不省月日），數量欄才不會被裁掉 */}
         <td className={tooltip && compact ? styles.tooltipTime : styles.cell}>{fillClock(fill.ts, dateless, tooltip && compact)}</td>
         <td className={styles.cell} style={{ color: fill.action === 'Buy' ? up : down }}>
-            {fill.action === 'Buy' ? '▲ 買' : '▼ 賣'}
+            {fill.action === 'Buy' ? '買' : '賣'}
         </td>
         {!tooltip && multiCode && <td className={styles.cell}>{fill.code}</td>}
         <td className={styles.number}>{PRICE_FORMAT.format(fill.price)}</td>

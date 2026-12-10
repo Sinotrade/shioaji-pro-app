@@ -2,12 +2,13 @@
 //
 // 形狀（FillMarkShape）：triangle 三角形（預設）／arrow 箭頭／circle 圓點／diamond 菱形
 // 標籤（FillMarkStyle）：dot 不標／side 買賣／price 價格（預設）
-// 顏色（ChartFillColor）：distinct 買賣各一色（預設藍買橘賣，可各自換色）／candle 同 K 棒
+// 顏色（ChartFillColor）：candle 同 K 棒漲跌色（預設）／distinct 買賣各一色（沒自選時藍買橘賣，可各自換色）
 // 帳戶範圍：active 目前帳戶（預設）／all 同一市場的全部帳戶
 // 圖表可能在彈出視窗、設定在主視窗改 — 以同源 storage 事件同步其他視窗
 
 import { useSyncExternalStore } from 'react';
 import type { FillMarkShape, FillMarkStyle } from './chart-fill-marks';
+import { FIXED } from './theme-palette';
 
 export type ChartFillScope = 'active' | 'all';
 /** 成交標記在一張圖上的狀態（各圖自己的，不是全域偏好）：on 顯示／hidden 暫時隱藏（圖例列留著）／off 已移除（從「指標」加回） */
@@ -28,12 +29,11 @@ export const CHART_FILL_BUY_KEY = 'sj-pro-chart-fill-buy';
 export const CHART_FILL_SELL_KEY = 'sj-pro-chart-fill-sell';
 const HEX = /^#[0-9a-f]{6}$/i;
 
-// 進出點的顏色：藍／橘是色覺差異也分得開的一對，和 K 棒的紅綠、十字線的藍（#3d8bff／#2962ff）都不同色相。
-// 淺色底用深一階、橘偏琥珀，離台股漲色 #d6213a 遠一點（ΔE2000 32，綠色盲模擬 8）；
-// 在標籤底色（panelRaised #f7f8fa）上對比 5.58:1，深色組在 #10131a 上 8 以上
+// 「買賣各一色」沒自選的那一邊：theme-palette 的 fillBuy／fillSell（UI-KIT-1 顏色只從 theme-palette 來）。
+// 預設是「跟 K 棒同色」（UI-KIT-1：買賣方向用 up／down）
 const FILL_PALETTE: Record<'dark' | 'light', { buy: string; sell: string }> = {
-    dark: { buy: '#38bdf8', sell: '#fb923c' },
-    light: { buy: '#0369a1', sell: '#8a5a00' },
+    dark: { buy: FIXED.dark.fillBuy, sell: FIXED.dark.fillSell },
+    light: { buy: FIXED.light.fillBuy, sell: FIXED.light.fillSell },
 };
 /** #rrggbb 是不是淺色（相對亮度 > 0.5）；解析不了回 null */
 export function isLightColor(hex: string): boolean | null {
@@ -101,7 +101,7 @@ function preference<T extends string>(key: string, valid: readonly T[] | RegExp,
 const style = preference(CHART_FILL_STYLE_KEY, CHART_FILL_STYLES, 'price');
 const shape = preference(CHART_FILL_SHAPE_KEY, CHART_FILL_SHAPES, 'triangle');
 const scope = preference(CHART_FILL_SCOPE_KEY, CHART_FILL_SCOPES, 'active');
-const color = preference(CHART_FILL_COLOR_KEY, CHART_FILL_COLORS, 'distinct');
+const color = preference(CHART_FILL_COLOR_KEY, CHART_FILL_COLORS, 'candle');
 const buy = preference<string>(CHART_FILL_BUY_KEY, HEX, '');
 const sell = preference<string>(CHART_FILL_SELL_KEY, HEX, '');
 

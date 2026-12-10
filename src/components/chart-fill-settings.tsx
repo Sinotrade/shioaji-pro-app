@@ -3,7 +3,8 @@
 // 形狀、標籤、顏色與帳戶範圍是全域偏好，所有 K 線圖（含彈出視窗）一起換，點了就生效；這張圖要不要畫
 // （顯示／隱藏／移除）在圖例列。外觀沿用圖表下單設定的列（chart-order-popover）與畫圖工具的色盤。
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Circle, Diamond, Triangle } from 'lucide-react';
 import { DRAWING_PALETTE } from '../lib/chart-drawings';
 import type { FillMarkShape, FillMarkStyle } from '../lib/chart-fill-marks';
 import {
@@ -13,14 +14,20 @@ import {
 import * as drawStyles from './chart-drawing-tools.css';
 import * as styles from './chart-fill-details.css';
 import * as popStyles from './chart-order-popover.css';
+import { icon } from './controls.css';
 
-/** 形狀的示意字元與名稱：[買, 賣, 名稱]（圖例列與設定面板共用） */
-export const FILL_SHAPE_GLYPH: Record<FillMarkShape, readonly [string, string, string]> = {
-    triangle: ['▲', '▼', '三角形'],
-    arrow: ['↑', '↓', '箭頭'],
-    circle: ['●', '○', '圓點'], // 沒有方向的形狀：賣畫空心（圖上也是）
-    diamond: ['◆', '◇', '菱形'],
-};
+/** 形狀的名稱（圖例列與設定面板共用） */
+export const FILL_SHAPE_NAME: Record<FillMarkShape, string> = { triangle: '三角形', arrow: '箭頭', circle: '圓點', diamond: '菱形' };
+
+/** 形狀的示意圖示（lucide，UI-KIT-1 不用符號字元）：買朝上、賣朝下；圓點、菱形沒有方向，賣畫空心（圖上也是） */
+export function FillShapeIcon({ shape, side, color }: { shape: FillMarkShape; side: 'buy' | 'sell'; color: string }) {
+    const style: CSSProperties = { color };
+    const props = { 'aria-hidden': true, className: icon.inline, style, 'data-fill-shape': `${shape}-${side}` } as const;
+    if (shape === 'arrow') return side === 'buy' ? <ArrowUp {...props} /> : <ArrowDown {...props} />;
+    if (shape === 'triangle') return <Triangle {...props} fill='currentColor' style={side === 'sell' ? { ...style, transform: 'rotate(180deg)' } : style} />;
+    const Shape = shape === 'circle' ? Circle : Diamond;
+    return <Shape {...props} fill={side === 'buy' ? 'currentColor' : 'none'} />;
+}
 // [值, 名稱, 示意標籤, 說明]
 const STYLES: readonly (readonly [FillMarkStyle, string, string, string])[] = [
     ['dot', '不標', '', '只畫標記，不標文字'],
@@ -76,7 +83,7 @@ export function ChartFillSettings({ shape, style, color, scope, colors, custom, 
                     {CHART_FILL_SHAPES.map((v) => (
                         <button key={v} type='button' className={popStyles.segBtn[shape === v ? 'on' : 'off']} aria-pressed={shape === v}
                             title='買畫在成交價下方、賣畫在上方' onClick={() => setChartFillShape(v)}>
-                            <span aria-hidden style={{ color: colors.buy }}>{FILL_SHAPE_GLYPH[v][0]}</span> {FILL_SHAPE_GLYPH[v][2]}
+                            <FillShapeIcon shape={v} side='buy' color={colors.buy} /> {FILL_SHAPE_NAME[v]}
                         </button>
                     ))}
                 </div>
@@ -101,7 +108,9 @@ export function ChartFillSettings({ shape, style, color, scope, colors, custom, 
                             aria-label={`${text}的顏色`} aria-expanded={picking === side} title={`換${text}的顏色`}
                             onClick={() => setPicking(picking === side ? null : side)}>
                             {text}<span aria-hidden className={styles.chip} style={{ background: colors[side] }} />
-                            <span aria-hidden className={styles.caret}>{picking === side ? '▴' : '▾'}</span>
+                            {picking === side
+                                ? <ChevronUp aria-hidden className={`${icon.inline} ${styles.caret}`} />
+                                : <ChevronDown aria-hidden className={`${icon.inline} ${styles.caret}`} />}
                         </button>
                     ))}
                     <label className={styles.check} title='買用漲色、賣用跌色'>

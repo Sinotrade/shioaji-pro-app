@@ -34,12 +34,12 @@ afterEach(() => {
 });
 
 describe('ChartFillDetails', () => {
-    it('買進是「▲ 買」用上漲色、賣出是「▼ 賣」用下跌色；價格與數量帶單位', () => {
+    it('買進是「買」用上漲色、賣出是「賣」用下跌色；價格與數量帶單位', () => {
         const r = render({ fills: [fill(0), fill(1, { action: 'Sell', unit: '張', price: 12.5 })] });
         const cells = rows(r).map(row => row.findAll(n => n.type === 'td'));
-        expect(cells[0]!.map(text)).toEqual(['10-13 21:38:23', '▲ 買', '48,680', '1 口']);
+        expect(cells[0]!.map(text)).toEqual(['10-13 21:38:23', '買', '48,680', '1 口']);
         expect(cells[0]![1]!.props.style.color).toBe(UP);
-        expect(cells[1]!.map(text).slice(1)).toEqual(['▼ 賣', '12.5', '2 張']);
+        expect(cells[1]!.map(text).slice(1)).toEqual(['賣', '12.5', '2 張']);
         expect(cells[1]![1]!.props.style.color).toBe(DOWN);
     });
 
@@ -194,17 +194,17 @@ describe('ChartFillDetails 均價摘要與清單上限', () => {
             fill(4, { price: 31.5, unit: '張', quantity: 1 }), fill(5, { price: 31.55, unit: '張', quantity: 1 }), // 另一個單位
         ];
         const r = render({ fills, tooltip: true, decimalsFor: (price) => (price < 100 ? 2 : 0) });
-        expect(summary(r)).toEqual(['▲ 買 3 口 · 均 46,468.7 · 46,458～46,474', '▲ 買 2 張 · 均 31.525 · 31.50～31.55']);
+        expect(summary(r)).toEqual(['買 3 口 · 均 46,468.7 · 46,458～46,474', '買 2 張 · 均 31.525 · 31.50～31.55']);
         const lines = r.root.findAll(n => n.type === 'div' && n.props['data-fill-summary']);
         expect(lines[0]!.props.style.color).toBe(UP);
         // 沒傳位數：均價不截小數、不補 0
         const plain = render({ fills: fills.slice(0, 2), tooltip: true });
-        expect(summary(plain)).toEqual(['▲ 買 3 口 · 均 46,468.66666667 · 46,458～46,474']);
+        expect(summary(plain)).toEqual(['買 3 口 · 均 46,468.66666667 · 46,458～46,474']);
     });
     it('同一根有兩個月份（換月日）時行首加商品；賣的摘要用下跌色；清單不顯示摘要', () => {
         const fills = [fill(0, { action: 'Sell', price: 10 }), fill(1, { action: 'Sell', price: 12 }), fill(2, { code: 'TXFK6', price: 20 }), fill(3, { code: 'TXFK6', price: 22 })];
         const r = render({ fills, tooltip: true });
-        expect(summary(r)).toEqual(['TXFK6 ▲ 買 7 口 · 均 21.14285714 · 20～22', 'TXFJ6 ▼ 賣 3 口 · 均 11.33333333 · 10～12']);
+        expect(summary(r)).toEqual(['TXFK6 買 7 口 · 均 21.14285714 · 20～22', 'TXFJ6 賣 3 口 · 均 11.33333333 · 10～12']);
         expect(r.root.findAll(n => n.type === 'div' && n.props['data-fill-summary'])[1]!.props.style.color).toBe(DOWN);
         expect(summary(render({ fills }))).toEqual([]);
         expect(summary(render({ fills: [fill(0), fill(1, { price: 48680 })], tooltip: true }))).toEqual([]); // 同一價位
@@ -300,7 +300,7 @@ describe('chart-fill-details.css.ts', () => {
         expect(block('tooltip')).toContain("pointerEvents: 'none'");
         expect(block('tooltip')).toContain("overflow: 'hidden'");
         expect(block('tooltip')).toContain("maxWidth: 'calc(100% - 80px)'");
-        expect(block('tooltipCompact')).toContain("maxWidth: 'calc(100% - 16px)'");
+        expect(block('tooltipCompact')).toContain('maxWidth: `calc(100% - 2 * ${vars.space[4]})`');
         expect(block('tooltipMeta')).toContain("whiteSpace: 'normal'");
         expect(block('tooltipMeta')).toContain('muted');
         expect(block('tooltipTime')).toContain("whiteSpace: 'normal'");
@@ -314,11 +314,11 @@ describe('chart-fill-details.css.ts', () => {
         expect(details).toContain(':focus-visible');
     });
 
-    it('「這根 K 棒」摘要行黏在清單頂端（top 抵掉清單上內距 6px、不透明底色）；標亮的列用選取底色', () => {
+    it('「這根 K 棒」摘要行黏在清單頂端（top 抵掉清單上內距 space[3]、不透明底色）；標亮的列用選取底色', () => {
         expect(block('focusLine')).toContain("position: 'sticky'");
-        expect(block('focusLine')).toContain('top: -6');
+        expect(block('focusLine')).toContain('top: `calc(-1 * ${vars.space[3]})`');
         expect(block('focusLine')).toContain('background: vars.color.panel');
-        expect(block('details')).toContain("padding: '6px 10px'"); // top: -6 綁著這個上內距
+        expect(block('details')).toContain('padding: `${vars.space[3]} ${vars.space[5]}`'); // top 綁著這個上內距
         expect(block('focusRow')).toContain('vars.color.accentDim');
     });
 });
@@ -370,9 +370,9 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         const focus: Focus = { time: 0, label: '10:25', fills: bar };
         const r = render({ fills: [...bar, ...others], focus, decimalsFor: (price) => (price < 100 ? 2 : 0) });
         const line = focusLine(r)!;
-        expect(text(line)).toContain('10:25 這根：▲ 買 3 口 · 均 46,468.7 · 46,458～46,474；▼ 賣 3 口 · 46,470');
+        expect(text(line)).toContain('10:25 這根：買 3 口 · 均 46,468.7 · 46,458～46,474；賣 3 口 · 46,470');
         expect(line.findAll(n => n.type === 'span' && n.props.style).map(n => [text(n), n.props.style.color])).toEqual([
-            ['▲ 買 3 口 · 均 46,468.7 · 46,458～46,474', UP], ['▼ 賣 3 口 · 46,470', DOWN]]);
+            ['買 3 口 · 均 46,468.7 · 46,458～46,474', UP], ['賣 3 口 · 46,470', DOWN]]);
         expect(rows(r).map(row => row.props['aria-current'])).toEqual(['true', 'true', 'true', 'true', undefined, undefined]);
         expect(rows(r).map(row => row.props.className)).toEqual([styles.focusRow, styles.focusRow, styles.focusRow, styles.focusRow, undefined, undefined]);
         expect(text(line)).not.toContain('未列於目前清單');
@@ -381,12 +381,12 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
     it('這根跨合約（換月日）才在每段行首加商品：看這根的成交，不看整張清單', () => {
         const bar = [fill(0, { price: 10 }), fill(1, { code: 'TXFK6', price: 20 })];
         const focus: Focus = { time: 0, label: '10:25', fills: bar };
-        expect(text(focusLine(render({ fills: bar, focus }))!)).toContain('10:25 這根：TXFJ6 ▲ 買 1 口 · 10；TXFK6 ▲ 買 2 口 · 20');
+        expect(text(focusLine(render({ fills: bar, focus }))!)).toContain('10:25 這根：TXFJ6 買 1 口 · 10；TXFK6 買 2 口 · 20');
         const one = [fill(0, { price: 10 })];
         const single: Focus = { time: 0, label: '10:25', fills: one };
         const r = render({ fills: [...one, fill(1, { time: 1, code: 'TXFK6', price: 20 })], focus: single });
         expect(r.root.findAll(n => n.type === 'th').map(text)).toContain('合約'); // 整張清單是跨合約的
-        expect(text(focusLine(r)!)).toContain('10:25 這根：▲ 買 1 口 · 10');
+        expect(text(focusLine(r)!)).toContain('10:25 這根：買 1 口 · 10');
         expect(text(focusLine(r)!)).not.toContain('TXF');
     });
 
@@ -420,12 +420,12 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         const many = Array.from({ length: 1200 }, (_, i) => fill(i, { time: i >= 695 && i < 705 ? 1 : 0, price: 100, quantity: 1 }));
         const r = render({ fills: many, focus: { time: 1, label: '10:25', fills: many.slice(695, 705) } satisfies Focus });
         expect(String(root(r).props['aria-describedby']).split(' ')).toHaveLength(2);
-        expect(described(r)).toBe('10:25 這根：▲ 買 10 口 · 100 此棒另有 5 筆未列於目前清單');
+        expect(described(r)).toBe('10:25 這根：買 10 口 · 100 此棒另有 5 筆未列於目前清單');
         expect(described(r)).not.toContain('取消標示');
         const early = Array.from({ length: 1200 }, (_, i) => fill(i, { time: i < 10 ? 1 : 0, price: 100, quantity: 1 }));
         const none = render({ fills: early, focus: { time: 1, label: '10:25', fills: early.slice(0, 10) } satisfies Focus });
         expect(String(root(none).props['aria-describedby']).split(' ')).toHaveLength(2);
-        expect(described(none)).toBe('10:25 這根：▲ 買 10 口 · 100 此棒成交未列於目前清單');
+        expect(described(none)).toBe('10:25 這根：買 10 口 · 100 此棒成交未列於目前清單');
         expect(described(none)).not.toContain('取消標示');
     });
 
@@ -433,7 +433,7 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         const bar = [fill(0, { price: 100, quantity: 1 }), fill(1, { price: 100, quantity: 1 })];
         const groups = [{ code: 'TXFJ6', action: 'Buy' as const, unit: '口' as const, price: 100, quantity: 5 }, { code: 'TXFK6', action: 'Sell' as const, unit: '口' as const, price: 90, quantity: 1 }];
         const r = render({ fills: bar, focus: { time: 0, label: '10:25', fills: bar, groups } });
-        expect(text(focusLine(r)!)).toContain('10:25 這根：TXFJ6 ▲ 買 5 口 · 100；TXFK6 ▼ 賣 1 口 · 90');
+        expect(text(focusLine(r)!)).toContain('10:25 這根：TXFJ6 買 5 口 · 100；TXFK6 賣 1 口 · 90');
         expect(current(r)).toEqual(['fill-0', 'fill-1']);
         expect(text(focusLine(r)!)).not.toContain('未列於目前清單');
     });
@@ -492,7 +492,7 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         // 說明只指向摘要，不含「×」按鈕的名稱
         const ids = String(root(r).props['aria-describedby']).split(' ');
         expect(ids).toHaveLength(1);
-        expect(described(r)).toBe('10:25 這根：▲ 買 3 口 · 均 48,680.66666667 · 48,680～48,681');
+        expect(described(r)).toBe('10:25 這根：買 3 口 · 均 48,680.66666667 · 48,680～48,681');
         expect(described(r)).not.toContain('取消標示');
         const clear = line.findByType('button');
         expect(clear.props).toMatchObject({ type: 'button', 'aria-label': '取消標示這根 K 棒' });

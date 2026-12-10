@@ -20,7 +20,8 @@ import {
     useChartFillShape, useChartFillStyle,
 } from '../lib/chart-fill-prefs';
 import * as drawStyles from './chart-drawing-tools.css';
-import { ChartFillSettings, FILL_SHAPE_GLYPH } from './chart-fill-settings';
+import { ChevronUp } from 'lucide-react';
+import { ChartFillSettings, FILL_SHAPE_NAME, FillShapeIcon } from './chart-fill-settings';
 
 const CANDLE = { up: '#f23645', down: '#16b389' };
 const DEFAULTS = chartFillColors('dark', CANDLE, 'distinct'); // 深色主題的預設藍買橘賣
@@ -62,8 +63,8 @@ type Side = '買的顏色' | '賣的顏色';
 const side = (label: Side) => row('顏色').find((b) => name(b) === label)!;
 const chips = () => (['買的顏色', '賣的顏色'] as const).map((label) => side(label).findAllByProps({ 'aria-hidden': true })[0]!.props.style.background);
 const expanded = () => (['買的顏色', '賣的顏色'] as const).map((label) => side(label).props['aria-expanded']);
-// 色塊後面的箭頭：▾ 可展開、▴ 已展開
-const carets = () => (['買的顏色', '賣的顏色'] as const).map((label) => side(label).findAllByProps({ 'aria-hidden': true })[1]!.children.join(''));
+// 色塊後面的箭頭（lucide ChevronDown／ChevronUp）：down 可展開、up 已展開
+const carets = () => (['買的顏色', '賣的顏色'] as const).map((label) => side(label).findAllByType(ChevronUp).length ? 'up' : 'down');
 const active = (label: Side) => row(label).filter((b) => b.props.className === drawStyles.swatch.active).map(name);
 // 「跟 K 棒同色」勾選框（原生 checkbox，不是分段鈕）
 const candle = () => groups('顏色')[0]!.findByType('input');
@@ -90,21 +91,20 @@ it('形狀四選一、標籤三選一：aria-pressed 是目前的偏好，點了
     expect(pressed('形狀')).toEqual(['三角形']); // 兩列各管各的
 });
 
-it('形狀鈕前面有一個示意字元（FILL_SHAPE_GLYPH 的買），用圖上現在的買色', () => {
+it('形狀鈕前面有一個示意圖示（lucide，買的那一邊），用圖上現在的買色', () => {
     setChartFillBuy(DRAWING_PALETTE[7]);
     mount();
-    const samples = row('形狀').map((b) => [name(b), ...b.findAllByType('span').flatMap((s) => [text(s.children[0]!), s.props.style.color])]);
-    expect(samples).toEqual(Object.values(FILL_SHAPE_GLYPH).map(([buy, , label]) => [label, buy, DRAWING_PALETTE[7]]));
-    expect(samples.map((s) => s[1])).toEqual(['▲', '↑', '●', '◆']);
+    const samples = row('形狀').map((b) => { const icon = b.findByType(FillShapeIcon).props; return [name(b), icon.shape, icon.side, icon.color]; });
+    expect(samples).toEqual(Object.entries(FILL_SHAPE_NAME).map(([shape, label]) => [label, shape, 'buy', DRAWING_PALETTE[7]]));
 });
 
 it('點「買的顏色」展開色盤；選色寫入買色（賣色不動），原本同 K 棒就切回買賣各一色；「預設」把自選色清成空字串', () => {
     setChartFillBuy(DRAWING_PALETTE[0]);
     setChartFillColor('candle');
     mount();
-    expect([expanded(), carets(), groups('買的顏色'), chips()]).toEqual([[false, false], ['▾', '▾'], [], [CANDLE.up, CANDLE.down]]);
+    expect([expanded(), carets(), groups('買的顏色'), chips()]).toEqual([[false, false], ['down', 'down'], [], [CANDLE.up, CANDLE.down]]);
     click(side('買的顏色'));
-    expect([expanded(), carets(), getChartFillColor()]).toEqual([[true, false], ['▴', '▾'], 'candle']); // 只是打開色盤，還沒換
+    expect([expanded(), carets(), getChartFillColor()]).toEqual([[true, false], ['up', 'down'], 'candle']); // 只是打開色盤，還沒換
     expect([pickerSide('買的顏色'), row('買的顏色').map(name)]).toEqual(['買', [...DRAWING_PALETTE.map((c) => `顏色 ${c}`), '預設色']]);
     expect([active('買的顏色'), pressed('買的顏色')]).toEqual([[], []]); // 同 K 棒時自選色和預設色都沒在用
     pick('買的顏色', `顏色 ${DRAWING_PALETTE[2]}`);

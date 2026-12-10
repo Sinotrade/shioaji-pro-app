@@ -94,9 +94,9 @@ describe('chart fill prefs', () => {
         expect(seen).toEqual(['style:side', 'style:price']); // 範圍一直是 active，沒變不通知
         expect(mod.getChartFillScope()).toBe('active');
     });
-    it('顏色：預設藍買橘賣（和 K 棒的紅綠、十字線的藍都不同），可改成同 K 棒；不合法的值退回預設', async () => {
+    it('顏色：預設跟 K 棒同色（UI-KIT-1 買賣方向用 up／down）；買賣各一色時藍買橘賣（和 K 棒的紅綠不同）；不合法的值退回預設', async () => {
         const { mod, store } = await loadWith({ 'sj-pro-chart-fill-color': 'rainbow' });
-        expect(mod.getChartFillColor()).toBe('distinct');
+        expect(mod.getChartFillColor()).toBe('candle');
         const candle = { up: '#f23645', down: '#16b389' };
         for (const base of ['dark', 'light'] as const) {
             const c = mod.chartFillColors(base, candle, 'distinct');
@@ -104,8 +104,8 @@ describe('chart fill prefs', () => {
             expect(c.buy).not.toBe(c.sell);
         }
         expect(mod.chartFillColors('dark', candle, 'candle')).toEqual({ buy: candle.up, sell: candle.down });
-        mod.setChartFillColor('candle');
-        expect([mod.getChartFillColor(), store.get('sj-pro-chart-fill-color')]).toEqual(['candle', 'candle']);
+        mod.setChartFillColor('distinct');
+        expect([mod.getChartFillColor(), store.get('sj-pro-chart-fill-color')]).toEqual(['distinct', 'distinct']);
     });
     it('形狀：預設三角形；讀回已存的值，不合法值與讀取失敗退回三角形；切換即時生效並寫回 localStorage', async () => {
         const fresh = (await loadWith()).mod;

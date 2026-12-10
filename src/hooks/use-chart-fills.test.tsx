@@ -797,7 +797,7 @@ it('focus.groups 是那根的每價分組（帶商品與那個價位的合計）
         return text(node);
     };
     const grouped = line(view.focus!);
-    expect(grouped).toContain('TXFJ6 ▲ 買 7 口 · 均 100.2 · 100～101.5');
+    expect(grouped).toContain('TXFJ6 買 7 口 · 均 100.2 · 100～101.5');
     expect(grouped).toBe(line({ ...view.focus!, groups: undefined }));
 });
 

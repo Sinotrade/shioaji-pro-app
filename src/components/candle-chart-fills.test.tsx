@@ -65,6 +65,7 @@ vi.mock('../lib/chart-history', () => ({
 import { CandleChart } from './candle-chart';
 import * as chartStyles from './candle-chart.css';
 import * as fillStyles from './chart-fill-details.css';
+import { FillShapeIcon } from './chart-fill-settings';
 import { DRAWING_PALETTE } from '../lib/chart-drawings';
 import { priceKey } from '../lib/chart-fills';
 import {
@@ -578,8 +579,8 @@ describe('CandleChart 實際成交標記', () => {
         const tip = tooltips(r)[0]!;
         expect(text(tip)).toContain('帳戶 1111121');
         const [buy, sell] = tip.findAll((n) => n.type === 'td' && n.props.style?.color).map((n) => [text(n), n.props.style.color]);
-        expect(buy).toEqual(['▲ 買', captured.style.up]);
-        expect(sell).toEqual(['▼ 賣', captured.style.down]);
+        expect(buy).toEqual(['買', captured.style.up]);
+        expect(sell).toEqual(['賣', captured.style.down]);
         expect(captured.style.up).not.toBe(captured.style.down);
         act(() => setPrivacyMode(true));
         await move(undefined); await move(BAR);
@@ -774,7 +775,7 @@ describe('CandleChart 實際成交標記', () => {
         expect(captured.groups[0]).toMatchObject({ time: BAR, price: 20003, action: 'Buy', text: '均 20,005.3 3張' });
         expect(captured.groups[0].members.map((m: any) => m.price)).toEqual([20003, 20010]);
         await move(BAR);
-        expect(text(tooltips(r)[0])).toContain('▲ 買 3 張 · 均 20,005.3 · 20,003～20,010');
+        expect(text(tooltips(r)[0])).toContain('買 3 張 · 均 20,005.3 · 20,003～20,010');
         expect(text(tooltips(r)[0])).toContain('此 K 棒成交 · 3 筆／3 張');
     });
     // 明細的「這根 K 棒」：提示框真的出現、停留夠久才記下那根，打開清單時標示（用一次就忘）
@@ -798,17 +799,17 @@ describe('CandleChart 實際成交標記', () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
         const r = mount({ contract: stk, trades: trades() }); await flush();
         await openFocused(r);
-        expect(text(focusLine(r))).toContain('09:05 這根：▲ 買 2 張 · 20,003');
+        expect(text(focusLine(r))).toContain('09:05 這根：買 2 張 · 20,003');
         expect(currentRows(r)).toHaveLength(2);
         // 清單的說明是摘要那段，不含「×」按鈕
         const described = String(lists(r)[0]!.props['aria-describedby']);
-        expect(text(focusLine(r)!.find((n) => n.props.id === described))).toBe('09:05 這根：▲ 買 2 張 · 20,003');
+        expect(text(focusLine(r)!.find((n) => n.props.id === described))).toBe('09:05 這根：買 2 張 · 20,003');
         // 股票 10～50 元跳動 0.05：摘要行和圖表一樣 2 位
         const cheap = trades();
         cheap[0]!.status.deals = cheap[0]!.status.deals.map((d) => ({ ...d, price: 31.5 }));
         const s = mount({ contract: stk, trades: cheap }); await flush();
         await openFocused(s);
-        expect(text(focusLine(s))).toContain('09:05 這根：▲ 買 2 張 · 31.50');
+        expect(text(focusLine(s))).toContain('09:05 這根：買 2 張 · 31.50');
     });
     it('沒有滑過直接按「明細」：沒有摘要行、沒有標亮', async () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
@@ -834,7 +835,7 @@ describe('CandleChart 實際成交標記', () => {
             clock.mockReturnValue(start + 1600);
             await act(async () => listButton(r).props.onClick());
         } finally { clock.mockRestore(); }
-        expect(text(focusLine(r))).toContain('09:05 這根：▲ 買 2 張 · 20,003');
+        expect(text(focusLine(r))).toContain('09:05 這根：買 2 張 · 20,003');
     });
     it('滑鼠停在那根、用鍵盤按「明細」：停夠久就標示那根，剛滑到不算', async () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
@@ -846,7 +847,7 @@ describe('CandleChart 實際成交標記', () => {
         await move(BAR);
         const spy = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000);
         try { await act(async () => listButton(s).props.onClick()); } finally { spy.mockRestore(); }
-        expect(text(focusLine(s))).toContain('09:05 這根：▲ 買 2 張 · 20,003');
+        expect(text(focusLine(s))).toContain('09:05 這根：買 2 張 · 20,003');
         // 先在別根停夠久、再停在這根：按下時停著的那根優先於先前查看的
         const u = mount({ contract: stk, trades: [...trades(), tradeAt(A, 20010, 'x', 'Sell', '2026-10-08T09:07:30')] }); await flush();
         const start = performance.now();
@@ -858,7 +859,7 @@ describe('CandleChart 實際成交標記', () => {
             clock.mockReturnValue(start + 2000);
             await act(async () => listButton(u).props.onClick());
         } finally { clock.mockRestore(); }
-        expect(text(focusLine(u))).toContain('09:05 這根：▲ 買 2 張 · 20,003');
+        expect(text(focusLine(u))).toContain('09:05 這根：買 2 張 · 20,003');
     });
     it('用一次就忘：關掉再開（中間沒滑過）不再標示；清單開著時滑過不算查看', async () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
@@ -966,7 +967,7 @@ describe('CandleChart 實際成交標記', () => {
             clock.mockReturnValue(start + 350);
             await act(async () => listButton(r).props.onClick());
         } finally { clock.mockRestore(); }
-        expect(text(focusLine(r))).toContain('09:05 這根：▲ 買 2 張 · 20,003');
+        expect(text(focusLine(r))).toContain('09:05 這根：買 2 張 · 20,003');
     });
     it('清單開著、有摘要行時，報價每跳清單收到的 props 都和上次相同（memo 不重繪）', async () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
@@ -982,10 +983,10 @@ describe('CandleChart 實際成交標記', () => {
     });
 
     // ── 圖例列與設定面板 ──
-    // [形狀, 名稱, 買的示意字元, 賣的示意字元]：圓點與菱形不分方向，賣方用空心
-    const GLYPHS = [['triangle', '三角形', '▲', '▼'], ['arrow', '箭頭', '↑', '↓'], ['circle', '圓點', '●', '○'], ['diamond', '菱形', '◆', '◇']] as const;
-    // 圖例列的示意字元（各自上色，後面的「買」「賣」兩字用前景色）：[字元, 顏色]
-    const glyphs = (r: ReactTestRenderer) => legend(r)!.findAll((n) => n.type === 'span' && n.props.style?.color).map((n) => [text(n), n.props.style.color]);
+    // [形狀, 名稱, 買的示意圖示, 賣的示意圖示]（lucide 圖示，UI-KIT-1 不用符號字元）
+    const GLYPHS = (['triangle', 'arrow', 'circle', 'diamond'] as const).map((shape, i) => [shape, ['三角形', '箭頭', '圓點', '菱形'][i]!, `${shape}-buy`, `${shape}-sell`] as const);
+    // 圖例列的示意圖示（各自上色，後面的「買」「賣」兩字用前景色）：[形狀-方向, 顏色]
+    const glyphs = (r: ReactTestRenderer) => legend(r)!.findAllByType(FillShapeIcon).map((n) => [`${n.props.shape}-${n.props.side}`, n.props.color]);
 
     it('圖例列三種狀態：on 有示意與筆數；hidden 只剩名稱（轉灰）與三顆鈕，不畫、沒有明細與提示框；off 整列消失', async () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
@@ -998,7 +999,7 @@ describe('CandleChart 實際成交標記', () => {
         for (const fills of [undefined, 'on'] as const) {
             await show(fills);
             expect(legend(r)!.props.className).toBe(chartStyles.legendItem.normal);
-            expect(legendText(r)).toBe('成交▲買▼賣2筆');
+            expect(legendText(r)).toBe('成交買賣2筆');
             expect(legendNames(r)).toEqual(['成交', '隱藏成交標記', '成交標記設定', '移除成交標記']);
             expect(classes(legendBtn(r, '成交'))).not.toContain(fillStyles.muted);
             expect(countClasses()).toContain(fillStyles.muted); // 筆數是次要資訊
@@ -1023,7 +1024,7 @@ describe('CandleChart 實際成交標記', () => {
         await move(undefined); await move(BAR);
         expect(tooltips(r)).toHaveLength(0);
         await show('on');
-        expect(legendText(r)).toBe('成交▲買▼賣2筆');
+        expect(legendText(r)).toBe('成交買賣2筆');
         expect(captured.groups).toHaveLength(1);
     });
     it('眼睛在顯示與隱藏之間切換、× 從這張圖移除：交回工作區的狀態依序是 hidden、on、off；隱藏中按 × 也是 off；× 放 0.5 秒遮罩、眼睛不放', async () => {
@@ -1067,7 +1068,7 @@ describe('CandleChart 實際成交標記', () => {
             act(() => setChartFillShape(shape));
             expect(captured.style.shape).toBe(shape);
             expect(glyphs(r)).toEqual([[buy, captured.style.up], [sell, captured.style.down]]);
-            expect(legendText(r)).toBe(`成交${buy}買${sell}賣2筆`);
+            expect(legendText(r)).toBe('成交買賣2筆');
         }
     });
     it.each(['成交', '成交標記設定'] as const)('按圖例列的「%s」打開設定面板，再按一次或按另一顆都會收起；顯示中開關面板不動這張圖的狀態', async (name) => {
@@ -1096,11 +1097,11 @@ describe('CandleChart 實際成交標記', () => {
         await press(r, '成交');
         expect(choices(r, '形狀')).toEqual([['三角形', true], ['箭頭', false], ['圓點', false], ['菱形', false]]);
         expect(choices(r, '標籤')).toEqual([['不標', false], ['買賣', false], ['價格', true]]);
-        for (const [shape, name, buy, sell] of [...GLYPHS.slice(1), GLYPHS[0]]) {
+        for (const [shape, name] of [...GLYPHS.slice(1), GLYPHS[0]!]) {
             await pick(r, name);
             expect(captured.style.shape).toBe(shape);
             expect(choices(r, '形狀').filter(([, on]) => on)).toEqual([[name, true]]);
-            expect(legendText(r)).toBe(`成交${buy}買${sell}賣2筆`);
+            expect(legendText(r)).toBe('成交買賣2筆');
         }
         for (const [name, style, label] of [['不標', 'dot', null], ['買賣', 'side', '買 2張'], ['價格', 'price', '20,003 2張']] as const) {
             await pick(r, name);
@@ -1344,7 +1345,7 @@ describe('CandleChart 實際成交標記', () => {
         await act(async () => row()!.props.onClick());
         expect(log).toEqual(['off', 'on']);
         expect(row()).toBeUndefined(); // 對話框關了
-        expect(legendText(r)).toBe('成交▲買▼賣2筆');
+        expect(legendText(r)).toBe('成交買賣2筆');
         expect(panel(r)).toBeDefined(); // 剛加回來的圖例列掛上後，面板才有地方定位
         expect(captured.groups).toHaveLength(1);
         // 已經在圖上時點那一列：關對話框、開設定面板，狀態不變

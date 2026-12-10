@@ -69,7 +69,8 @@ import {
     type ChartFillsState,
 } from '../lib/chart-fill-prefs';
 import { ChartFillDetails } from './chart-fill-details';
-import { ChartFillSettings, FILL_SHAPE_GLYPH } from './chart-fill-settings';
+import { ChartFillSettings, FillShapeIcon } from './chart-fill-settings';
+import { icon } from './controls.css';
 import * as fillStyles from './chart-fill-details.css';
 import {
     colorWithOpacity,
@@ -2776,23 +2777,23 @@ export function CandleChart({
                                 {showFills && (
                                     // 只有形狀上色，「買」「賣」兩字用前景色：自選的淺色也讀得到
                                     <span className={styles.legendVals} aria-hidden>
-                                        <span className={styles.legendVal}><span style={{ color: fillColors.buy }}>{FILL_SHAPE_GLYPH[fillShape][0]}</span>買</span>
-                                        <span className={styles.legendVal}><span style={{ color: fillColors.sell }}>{FILL_SHAPE_GLYPH[fillShape][1]}</span>賣</span>
+                                        <span className={styles.legendVal}><FillShapeIcon shape={fillShape} side='buy' color={fillColors.buy} />買</span>
+                                        <span className={styles.legendVal}><FillShapeIcon shape={fillShape} side='sell' color={fillColors.sell} />賣</span>
                                     </span>
                                 )}
                                 {showFills && <span className={fillStyles.muted}>{fillCount} 筆</span>}
                                 <span className={fillStyles.legendCtrls}>
                                     <button className={styles.legendCtrlBtn} aria-label={showFills ? '隱藏成交標記' : '顯示成交標記'} title={showFills ? '隱藏' : '顯示'}
                                         onClick={() => setFillsClosing(showFills ? 'hidden' : 'on')}>
-                                        {showFills ? <Eye size={11} /> : <EyeOff size={11} />}
+                                        {showFills ? <Eye className={icon.inline} /> : <EyeOff className={icon.inline} />}
                                     </button>
                                     <button className={styles.legendCtrlBtn} aria-label='成交標記設定' title='設定' aria-haspopup='dialog'
                                         aria-expanded={fillSettingsOpen} onClick={toggleFillSettings}>
-                                        <Settings2 size={11} />
+                                        <Settings2 className={icon.inline} />
                                     </button>
                                     <button className={styles.legendCtrlBtn} aria-label='移除成交標記' title='移除（之後可從「指標」加回來）'
                                         onClick={() => { setClickShield(true); setFillsClosing('off'); }}>
-                                        <X size={11} />
+                                        <X className={icon.inline} />
                                     </button>
                                 </span>
                             </div>
