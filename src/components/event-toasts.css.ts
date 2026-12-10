@@ -47,6 +47,7 @@ export const toast = styleVariants({
             boxShadow: `${vars.shadow.popover}, 0 0 0 1px ${tint('danger', 0.25)}`,
         },
     ],
+    warn: [toastBase, { borderLeft: `4px solid ${vars.color.warning}` }],
     info: [toastBase, { borderLeft: `4px solid ${vars.color.info}` }],
 });
 
@@ -70,6 +71,10 @@ export const icon = styleVariants({
     err: [
         iconBase,
         { color: vars.color.danger, background: vars.color.dangerDim },
+    ],
+    warn: [
+        iconBase,
+        { color: vars.color.warning, background: tint('warning', 0.14) },
     ],
     info: [
         iconBase,
