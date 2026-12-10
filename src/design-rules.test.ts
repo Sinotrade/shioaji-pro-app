@@ -312,7 +312,8 @@ const LAYOUT_ALLOWED: Record<string, number> = { 'src/components/sector-heatmap.
 
 // emoji 與當圖示用的符號字元（UI-KIT-1 圖示）：圖示只用 lucide。▲▼ 只允許放在主報價大字旁（quote-board），
 // 其他地方的漲跌寫正負號、排序箭頭用 lucide 的 ArrowUp／ArrowDown（docs/design/ui-design-system.md〈圖示〉〈漲跌的寫法〉）
-const EMOJI = /\p{Extended_Pictographic}|[✓✕✗▲▼△▽↺]/gu;
+// ©®™ 是一般文字，不算；國旗（區域指示符號）與數字鍵帽（U+20E3）算
+const EMOJI = /(?![©®™])\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}\u20E3]|[✓✕✗▲▼△▽↺]/gu;
 // 主報價大字（報價板）：▲▼ 可以放在主價旁，不算
 const MAIN_QUOTE_FILES = new Set(['src/components/quote-board.tsx']);
 // 目前已有的（2026-12-10），換成 lucide 圖示或正負號時把數字改小
@@ -345,7 +346,9 @@ const EMOJI_ALLOWED: Record<string, number> = {
 
 // .tsx 行內樣式與 SVG 屬性寫死 px 的字級（UI-KIT-1 設計變數）：fontSize: 11、fontSize: '12px'、fontSize={10}。
 // rem 寫法與 vars.fontSize[n] 不算；canvas 的 ctx.font 不在這裡查（known-exceptions.md）
-const PX_FONT_SIZE = /\bfontSize\s*(?::|=\s*\{?)\s*(?:\d+(?:\.\d+)?(?![\w.%'"`])|['"`]\s*\d+(?:\.\d+)?px\b)/g;
+// 物件的鍵（加不加引號）與 JSX 屬性（fontSize=…，等號前後沒有空白）才算；const fontSize = 12 這種變數不算
+const PX_FONT_SIZE =
+    /\bfontSize['"]?\s*:\s*(?:\d+(?:\.\d+)?(?![\w.%'"`])|['"`]\s*\d+(?:\.\d+)?px\b)|\bfontSize=\{?\s*(?:\d+(?:\.\d+)?(?![\w.%])|['"`]\s*\d+(?:\.\d+)?(?:px)?['"`])/g;
 // 目前已有的（2026-12-10）
 const PX_FONT_SIZE_ALLOWED: Record<string, number> = {
     'src/components/bottom-dock.tsx': 2,
@@ -357,7 +360,7 @@ const PX_FONT_SIZE_ALLOWED: Record<string, number> = {
 };
 
 // 寫死的 z-index（UI-KIT-1 層級）：10 以上用 vars.z.*；面板內的堆疊 0–9 可以直接寫
-const RAW_Z_INDEX = /\bz(?:Index|-index)['"]?\s*:\s*['"`]?\s*[1-9]\d+\b/g;
+const RAW_Z_INDEX = /\bz(?:Index|-index)['"]?\s*:\s*['"`]?\s*(?:[1-9][\d_]*\d|\d+(?:\.\d+)?e\d+)\b/g;
 // 目前已有的（2026-12-10），換成 vars.z.* 時把數字改小
 const RAW_Z_INDEX_ALLOWED: Record<string, number> = {
     'src/components/apply-guide.css.ts': 1,
@@ -399,12 +402,16 @@ const RAW_Z_INDEX_ALLOWED: Record<string, number> = {
 function lucideHardCoded(file: string, text: string): number {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const icons = new Set<string>();
+    const namespaces = new Set<string>();
     for (const st of sf.statements) {
         if (!ts.isImportDeclaration(st) || (st.moduleSpecifier as ts.StringLiteral).text !== 'lucide-react') continue;
         const b = st.importClause?.namedBindings;
         if (b && ts.isNamedImports(b)) b.elements.forEach((e) => icons.add(e.name.text));
+        // import * as L from 'lucide-react' 的 <L.X />
+        if (b && ts.isNamespaceImport(b)) namespaces.add(b.name.text);
     }
-    if (!icons.size) return 0;
+    if (!icons.size && !namespaces.size) return 0;
+    const isLucide = (tag: string) => icons.has(tag) || (tag.includes('.') && namespaces.has(tag.split('.')[0]!));
     const value = (a: ts.JsxAttribute): string | null => {
         const init = a.initializer;
         if (!init) return null;
@@ -417,7 +424,7 @@ function lucideHardCoded(file: string, text: string): number {
     };
     let n = 0;
     const visit = (node: ts.Node) => {
-        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && icons.has(node.tagName.getText(sf))) {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && isLucide(node.tagName.getText(sf))) {
             for (const a of node.attributes.properties) {
                 if (!ts.isJsxAttribute(a)) continue;
                 const name = a.name.getText(sf);
@@ -794,10 +801,12 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         const n = (re: RegExp, s: string) => s.match(re)?.length ?? 0;
         expect(n(EMOJI, "notify({ title: '⚡ 閃電下單' }), '⚠ 正式', '✓ 完成', '🟢'")).toBe(4);
         expect(n(EMOJI, "'▲ 1.25', '↺ 重設', '✕'")).toBe(3);
-        expect(n(EMOJI, "'+1.25', '−0.80%', '—', '買進／賣出', '⌘K', '·'")).toBe(0);
-        expect(n(PX_FONT_SIZE, "style={{ fontSize: 11 }}, { fontSize: '12px' }, <text fontSize={10}>, <text fontSize=\"9\">")).toBe(3);
+        expect(n(EMOJI, "'+1.25', '−0.80%', '—', '買進／賣出', '⌘K', '·', '© 2026'")).toBe(0);
+        expect(n(EMOJI, "'🇹🇼', '1️⃣'")).toBe(3);
+        expect(n(PX_FONT_SIZE, "style={{ fontSize: 11 }}, { fontSize: '12px' }, <text fontSize={10}>, <text fontSize=\"9\">, { 'fontSize': 12 }")).toBe(5);
+        expect(n(PX_FONT_SIZE, 'const fontSize = 12; let x = { size: 12 }')).toBe(0);
         expect(n(PX_FONT_SIZE, "style={{ fontSize: vars.fontSize[2] }}, { fontSize: '0.66rem' }, { fontSize: `${s}rem` }, { fontSize: '1em' }")).toBe(0);
-        expect(n(RAW_Z_INDEX, "zIndex: 1000, zIndex: '300', 'z-index': 50")).toBe(3);
+        expect(n(RAW_Z_INDEX, "zIndex: 1000, zIndex: '300', 'z-index': 50, zIndex: 1_000, zIndex: 1e3")).toBe(5);
         expect(n(RAW_Z_INDEX, 'zIndex: 1, zIndex: 9, zIndex: vars.z.dialog, zIndex: 0')).toBe(0);
         const src = (jsx: string) => `import { X } from 'lucide-react';\nexport const A = () => (${jsx});`;
         expect(lucideHardCoded('a.tsx', src('<X size={12} />'))).toBe(1);
@@ -806,6 +815,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(lucideHardCoded('a.tsx', src('<X size="1em" strokeWidth={2} />'))).toBe(0);
         expect(lucideHardCoded('a.tsx', src('<X size={s} />'))).toBe(0);
         expect(lucideHardCoded('a.tsx', `export const A = () => <Y size={12} />;`)).toBe(0);
+        expect(lucideHardCoded('a.tsx', "import * as L from 'lucide-react';\nexport const A = () => <L.X size={12} strokeWidth={1.5} />;")).toBe(2);
     });
 
     it.each([
