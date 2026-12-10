@@ -1,7 +1,7 @@
 // src/components/broadcast-panel.test.tsx
 //
-// 版面改版後的回歸測試：控制項集中在同一張「播報控制」卡、診斷區改成預設收合。
-// 這裡只驗「結構與接線」——點哪個控制會呼叫哪個 store、診斷預設是收合的；
+// 版面的回歸測試：控制項集中在「播報控制」、診斷頁是選配（預設關、打開才載入）。
+// 這裡只驗「結構與接線」——點哪個控制會呼叫哪個 store；
 // 播報規則本身（冷卻／去重／水位）在 src/lib/broadcast/*.test.ts 已完整覆蓋。
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -24,7 +24,9 @@ const m = vi.hoisted(() => ({
     syncSwitches: vi.fn(),
     dump: vi.fn(),
     download: vi.fn(),
-    setTrace: vi.fn(),
+    setDiag: vi.fn(),
+    diagOn: false,
+    status: { speechBlocked: false, noQuote: [] as string[] },
     setSound: vi.fn(),
     log: [{ at: Date.now(), code: 'TXFR1', text: '臺股期貨 近月 39343' }],
     voices: [
@@ -74,16 +76,24 @@ vi.mock('../lib/broadcast/broadcast-hub', () => ({
     useBroadcastLog: () => m.log,
 }));
 
+// 診斷頁（lazy 載入）才會用到 broadcast-debug
 vi.mock('../lib/broadcast/broadcast-debug', () => ({
-    // 面板會把上限寫在「已記錄 N 筆（上限 1000）」；mock 必須提供這個常數
+    // 診斷頁會把上限寫在「已記錄 N 筆（上限 2000）」；mock 必須提供這個常數
     TRACE_LIMIT: 2000,
     downloadBroadcastTrace: m.download,
     dumpBroadcastDebug: m.dump,
     getBroadcastTrace: () => [],
-    isBroadcastTraceEnabled: () => false,
-    setBroadcastTraceEnabled: m.setTrace,
     useBroadcastDebug: () => m.debug,
 }));
+
+vi.mock('../lib/broadcast/broadcast-diagnostics', () => ({
+    setBroadcastDiagnosticsEnabled: m.setDiag,
+    useBroadcastDiagnosticsEnabled: () => m.diagOn,
+    useBroadcastStatus: () => m.status,
+}));
+
+// react-test-renderer 跑不起 UI 套件：用 src/ui 的測試替身
+vi.mock('../ui', () => import('../ui/test-double'));
 
 vi.mock('../lib/broadcast/broadcast-settings', () => ({
     COOLDOWN_MAX: 60,
@@ -176,19 +186,31 @@ function buttonByText(r: ReactTestRenderer, label: string) {
     return first;
 }
 
+function switchByLabel(r: ReactTestRenderer, label: string) {
+    const found = r.root.findAll(
+        (n) => n.type === 'button' && n.props.role === 'switch' && n.props['aria-label'] === label,
+    );
+    const first = found[0];
+    if (!first) throw new Error(`找不到開關：${label}`);
+    return first;
+}
+
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.setSettings.mockClear();
     m.urgent.mockClear();
     m.dump.mockClear();
     m.download.mockClear();
-    m.setTrace.mockClear();
+    m.setDiag.mockClear();
+    m.setSound.mockClear();
+    m.diagOn = false;
+    m.status = { speechBlocked: false, noQuote: [] };
     m.settings.enabled = true;
     m.settings.dealEnabled = false;
 });
 
 describe('廣播面板版面', () => {
-    it('把可調控制集中在同一張「播報控制」卡，且事件類別以 chip 呈現', async () => {
+    it('把可調控制集中在「播報控制」，三類事件各有一個開關', async () => {
         const r = await render();
         const body = textOf(r.toJSON());
         expect(body).toContain('播報控制');
@@ -203,15 +225,15 @@ describe('廣播面板版面', () => {
         r.unmount();
     });
 
-    it('chip 反映目前設定，點擊會反轉該類事件', async () => {
+    it('事件開關反映目前設定，切換會寫入該類事件', async () => {
         const r = await render();
-        const quoteChip = buttonByText(r, '行情狀態');
-        const dealChip = buttonByText(r, '成交／委託');
-        expect(quoteChip.props['aria-pressed']).toBe(true);
-        expect(dealChip.props['aria-pressed']).toBe(false);
+        const quoteSwitch = switchByLabel(r, '行情狀態');
+        const dealSwitch = switchByLabel(r, '成交／委託');
+        expect(quoteSwitch.props['aria-checked']).toBe(true);
+        expect(dealSwitch.props['aria-checked']).toBe(false);
 
         await act(async () => {
-            dealChip.props.onClick();
+            dealSwitch.props.onClick();
         });
         expect(m.setSettings).toHaveBeenCalledWith({ dealEnabled: true });
         r.unmount();
@@ -249,18 +271,19 @@ describe('廣播面板版面', () => {
         const r = await render();
         const body = textOf(r.toJSON());
         // 音效與播報是兩套機制：同一頁要能看出「音效關了，播報仍會念」
-        expect(body).toContain('成交／警示音效：關');
+        expect(body).toContain('成交／警示音效');
         expect(body).toContain('音效已關');
+        const sound = switchByLabel(r, '成交／警示音效');
+        expect(sound.props['aria-checked']).toBe(false);
         await act(async () => {
-            buttonByText(r, '成交／警示音效：關').props.onClick();
+            sound.props.onClick();
         });
         expect(m.setSound).toHaveBeenCalledWith(true);
         r.unmount();
     });
 
-    it('預設停在設定頁；切到診斷頁才出現計數與 trace 按鈕', async () => {
+    it('診斷是選配：預設關，診斷頁只有「開啟診斷記錄」，不載入計數', async () => {
         const r = await render();
-        // 設定頁有控制卡，沒有任何診斷計數
         expect(textOf(r.toJSON())).toContain('播報控制');
         expect(textOf(r.toJSON())).not.toContain('冷卻擋');
 
@@ -271,45 +294,82 @@ describe('廣播面板版面', () => {
         await act(async () => {
             diagTab.props.onClick();
         });
+        const body = textOf(r.toJSON());
+        expect(body).not.toContain('冷卻擋');
+        expect(body).not.toContain('播報控制');
+        await act(async () => {
+            buttonByText(r, '開啟診斷記錄').props.onClick();
+        });
+        expect(m.setDiag).toHaveBeenCalledWith(true);
+        r.unmount();
+    });
 
+    it('診斷打開時，診斷頁載入計數與 trace 工具（工具在計數之前）', async () => {
+        m.diagOn = true;
+        const r = await render();
+        await act(async () => {
+            buttonByText(r, '診斷').props.onClick();
+        });
+        // lazy 載入診斷頁
+        await act(async () => {
+            await import('./broadcast-diagnostics-pane');
+        });
         const body = textOf(r.toJSON());
         expect(body).toContain('冷卻擋');
-        // 診斷工具（可操作項）必須在計數之前 —— 先前它被放在整頁最底下
         expect(body.indexOf('診斷工具')).toBeGreaterThan(-1);
         expect(body.indexOf('診斷工具')).toBeLessThan(body.indexOf('TICK'));
         expect(body).toContain('已記錄');
         expect(body).toContain('一般報價');
-        expect(body).toContain('記錄 trace：關');
-        expect(body).toContain('TICK');
-        // 診斷頁不再顯示控制卡
         expect(body).not.toContain('播報控制');
+        await act(async () => {
+            buttonByText(r, '關閉診斷記錄').props.onClick();
+        });
+        expect(m.setDiag).toHaveBeenCalledWith(false);
         r.unmount();
     });
 
     it('診斷頁的「診斷（丟到 console）」按鈕會把快照丟出去（接線）', async () => {
+        m.diagOn = true;
         const r = await render();
-        // 這顆按鈕只存在於診斷頁，先切頁才找得到
         await act(async () => {
             buttonByText(r, '診斷').props.onClick();
+        });
+        await act(async () => {
+            await import('./broadcast-diagnostics-pane');
         });
         await act(async () => {
             buttonByText(r, '丟到 console').props.onClick();
         });
         // 只驗接線：按一下＝呼叫一次 dumpBroadcastDebug
-        // （快照內容本身由 broadcast-debug.test.ts 覆蓋，這裡不重複）
         expect(m.dump).toHaveBeenCalledTimes(1);
         r.unmount();
     });
 
-    it('偵測到發聲被瀏覽器擋下時，控制卡顯示「先點一下畫面」的提示', async () => {
-        const original = m.debug.speech;
-        m.debug.speech = { blocked: true, noStartCount: 3 };
+    it('偵測到發聲被瀏覽器擋下時，控制卡顯示「先點一下畫面」的提示（診斷關著也要有）', async () => {
+        m.status = { speechBlocked: true, noQuote: [] };
+        const r = await render();
+        expect(textOf(r.toJSON())).toContain('瀏覽器尚未允許語音');
+        r.unmount();
+    });
+
+    it('已訂閱但沒有即時報價的商品會提示（診斷關著也要有）', async () => {
+        m.status = { speechBlocked: false, noQuote: ['TXFR1'] };
+        const r = await render();
+        expect(textOf(r.toJSON())).toContain('TXFR1 已訂閱但沒有即時報價');
+        r.unmount();
+    });
+
+    it('最近播報顯示時依遮金額開關處理、帳號不顯示', async () => {
+        const original = m.log;
+        m.log = [{ at: Date.now(), code: '', text: '損益 \u20615000\u2063，帳號 （已隱藏）' }];
         try {
             const r = await render();
-            expect(textOf(r.toJSON())).toContain('瀏覽器尚未允許語音');
+            const body = textOf(r.toJSON());
+            expect(body).toContain('損益 5000');
+            expect(body).not.toMatch(/[\u2061-\u2063]/);
             r.unmount();
         } finally {
-            m.debug.speech = original;
+            m.log = original;
         }
     });
 

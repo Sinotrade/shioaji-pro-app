@@ -1,4 +1,6 @@
-// src/components/broadcast-panel.css.ts
+// src/components/broadcast-panel.css.ts — 語音播報面板（設定頁＋選配的診斷頁）。
+// 只排版：按鈕、輸入框、下拉選單、分頁、標籤、圖示用 controls.css.ts，開關與分頁用 src/ui
+//（docs/design/README.md〈介面規範〉UI-KIT-1）。顏色、字級、圓角、間距一律用設計變數。
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
@@ -15,139 +17,162 @@ export const wrap = style({
 export const header = style({
     display: 'flex',
     alignItems: 'center',
-    gap: vars.space.sm,
-    padding: `6px ${vars.space.md}`,
+    gap: vars.space[4],
+    padding: `${vars.space[3]} ${vars.space[5]}`,
     borderBottom: `1px solid ${vars.color.border}`,
     flexShrink: 0,
 });
 
-export const title = style({
-    fontFamily: vars.font.display,
-    fontSize: '0.78rem',
-    fontWeight: 700,
-    color: vars.color.foreground,
-});
-
-export const badge = styleVariants({
-    ok: {
-        fontFamily: vars.font.mono,
-        fontSize: '0.62rem',
-        padding: '1px 6px',
-        borderRadius: vars.radius.sm,
-        color: vars.color.success,
-        background: vars.color.successDim,
-    },
-    bad: {
-        fontFamily: vars.font.mono,
-        fontSize: '0.62rem',
-        padding: '1px 6px',
-        borderRadius: vars.radius.sm,
-        color: vars.color.danger,
-        background: vars.color.dangerDim,
-    },
-});
-
 export const spacer = style({ flex: 1 });
 
-export const toggle = style({
+export const switchLabel = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space[3],
     fontFamily: vars.font.body,
-    fontSize: '0.68rem',
-    fontWeight: 600,
-    padding: '3px 10px',
+    fontSize: vars.fontSize[3],
+    color: vars.color.foreground,
     cursor: 'pointer',
-    borderRadius: vars.radius.sm,
-    border: '1px solid',
 });
 
-export const toggleOn = style({
-    color: vars.color.accent,
-    borderColor: vars.color.accent,
-    background: vars.color.accentDim,
+export const tabs = style({
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    minHeight: 0,
 });
 
-export const toggleOff = style({
-    color: vars.color.mutedForeground,
-    borderColor: vars.color.border,
-    background: 'transparent',
+export const tabList = style({
+    padding: `${vars.space[4]} ${vars.space[5]} 0`,
+    flexShrink: 0,
 });
 
-export const scroller = style({
+export const pane = style({
     flex: 1,
     minHeight: 0,
     overflowY: 'auto',
-    padding: `${vars.space.sm} ${vars.space.md} ${vars.space.md}`,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[4],
+    padding: vars.space[5],
+});
+
+// 一組設定（1px 外框，不加陰影：新面板只用邊框）
+export const section = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[4],
+    padding: vars.space[5],
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
 });
 
 export const sectionTitle = style({
-    display: 'block',
+    margin: 0,
     fontFamily: vars.font.display,
-    fontSize: '0.6rem',
+    fontSize: vars.fontSize[3],
     fontWeight: 600,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-    color: vars.color.mutedForeground,
-    padding: `${vars.space.md} 0 ${vars.space.xs}`,
-});
-
-export const settingsGrid = style({
-    display: 'grid',
-    gridTemplateColumns: 'auto minmax(0,1fr) auto',
-    alignItems: 'center',
-    gap: `${vars.space.xs} ${vars.space.sm}`,
-    fontSize: '0.7rem',
-});
-
-export const settingLabel = style({
-    fontFamily: vars.font.body,
-    color: vars.color.mutedForeground,
-    whiteSpace: 'nowrap',
-});
-
-export const settingValue = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.68rem',
-    fontVariantNumeric: 'tabular-nums',
     color: vars.color.foreground,
-    textAlign: 'right',
-    whiteSpace: 'nowrap',
+});
+
+// 一列設定：左邊名稱與說明，右邊控制項
+export const row = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space[4],
+    minHeight: vars.controlHeight.md,
+});
+
+export const rowText = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[1],
+    flex: 1,
+    minWidth: 0,
+});
+
+export const rowLabel = style({
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[3],
+    color: vars.color.foreground,
+});
+
+export const hint = style({
+    margin: 0,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[2],
+    color: vars.color.mutedForeground,
 });
 
 export const slider = style({
-    width: '100%',
+    flex: 1,
+    minWidth: 0,
     accentColor: vars.color.accent,
 });
 
-export const select = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.7rem',
-    padding: '3px 6px',
-    borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.border}`,
-    background: vars.color.inset,
+export const value = style({
+    minWidth: '3.5em',
+    textAlign: 'right',
+    fontFamily: vars.font.mono,
+    fontSize: vars.fontSize[2],
+    fontVariantNumeric: 'tabular-nums',
     color: vars.color.foreground,
+    whiteSpace: 'nowrap',
+});
+
+export const selectWrap = style({ flex: 1, minWidth: 0 });
+
+export const actions = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: vars.space[3],
+});
+
+// 提示：圖示＋文字（不只靠顏色）
+const noteBase = {
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: vars.space[3],
+    margin: 0,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[2],
+} as const;
+
+export const note = styleVariants({
+    warning: { ...noteBase, color: vars.color.warning },
+    danger: { ...noteBase, color: vars.color.danger },
+    muted: { ...noteBase, color: vars.color.mutedForeground },
+});
+
+// ---- 播報商品 ----
+
+export const list = style({
+    display: 'flex',
+    flexDirection: 'column',
+    margin: 0,
+    padding: 0,
+    listStyle: 'none',
 });
 
 export const targetRow = style({
     display: 'grid',
-    gridTemplateColumns: '3.8rem minmax(0,1fr) auto auto',
+    gridTemplateColumns: '5em minmax(0, 1fr) auto auto',
     alignItems: 'center',
-    columnGap: vars.space.sm,
-    width: '100%',
-    padding: '3px 0',
-    fontFamily: vars.font.mono,
-    fontSize: '0.72rem',
-    fontVariantNumeric: 'tabular-nums',
+    columnGap: vars.space[4],
+    minHeight: vars.rowHeight.base,
+    fontSize: vars.fontSize[2],
     borderBottom: `1px solid ${vars.color.border}`,
 });
 
 export const code = style({
+    fontFamily: vars.font.mono,
     fontWeight: 600,
     color: vars.color.foreground,
 });
 
 export const name = style({
     fontFamily: vars.font.body,
-    fontSize: '0.68rem',
     color: vars.color.mutedForeground,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -155,423 +180,131 @@ export const name = style({
 });
 
 export const price = style({
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
     textAlign: 'right',
     color: vars.color.foreground,
-    fontWeight: 600,
 });
 
-export const removeBtn = style({
-    fontSize: '0.7rem',
-    lineHeight: 1,
-    padding: '2px 5px',
-    cursor: 'pointer',
-    background: 'transparent',
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    color: vars.color.mutedForeground,
-    ':hover': { color: vars.color.danger, borderColor: vars.color.danger },
-});
+export const addRow = style({ position: 'relative' });
 
-export const addRow = style({
-    position: 'relative',
-    paddingTop: vars.space.sm,
-});
-
-export const addInput = style({
-    width: '100%',
-    fontFamily: vars.font.body,
-    fontSize: '0.7rem',
-    padding: '4px 8px',
-    borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.border}`,
-    background: vars.color.inset,
-    color: vars.color.foreground,
-    ':focus': { outline: `1px solid ${vars.color.accent}` },
-});
-
+// 搜尋建議：面板內的浮層，層級寫 1–9（UI-KIT-1）
 export const suggestBox = style({
     position: 'absolute',
-    zIndex: 20,
+    zIndex: 2,
     left: 0,
     right: 0,
     top: '100%',
-    marginTop: 2,
-    maxHeight: 180,
+    marginTop: vars.space[1],
+    maxHeight: '12em',
     overflowY: 'auto',
+    padding: vars.space[1],
     background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.borderBright}`,
-    borderRadius: vars.radius.sm,
-    boxShadow: '0 6px 18px rgba(0,0,0,0.45)',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    boxShadow: vars.shadow.popover,
 });
 
 export const suggestRow = style({
     display: 'grid',
-    gridTemplateColumns: '3.8rem minmax(0,1fr) auto',
+    gridTemplateColumns: '5em minmax(0, 1fr) auto',
     alignItems: 'center',
-    gap: vars.space.sm,
+    columnGap: vars.space[4],
     width: '100%',
-    padding: '4px 8px',
-    fontSize: '0.7rem',
+    minHeight: vars.controlHeight.sm,
+    padding: `0 ${vars.space[3]}`,
     textAlign: 'left',
-    cursor: 'pointer',
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[2],
+    color: vars.color.foreground,
     background: 'transparent',
     border: 'none',
-    color: vars.color.foreground,
-    ':hover': { background: vars.color.muted },
+    borderRadius: vars.radius.sm,
+    cursor: 'pointer',
+    selectors: { '&:hover, &:focus-visible': { background: vars.color.muted } },
 });
 
-export const suggestCode = style({
-    fontFamily: vars.font.mono,
-    fontWeight: 600,
-});
+export const suggestDetail = style({ color: vars.color.mutedForeground });
 
-export const suggestName = style({
-    fontFamily: vars.font.body,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-});
-
-export const suggestCat = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.62rem',
-    color: vars.color.mutedForeground,
-    whiteSpace: 'nowrap',
-});
+// ---- 最近播報 ----
 
 export const logRow = style({
-    display: 'grid',
-    gridTemplateColumns: '3.6rem minmax(0,1fr)',
-    gap: vars.space.sm,
-    padding: '2px 0',
-    fontFamily: vars.font.mono,
-    fontSize: '0.66rem',
-    color: vars.color.mutedForeground,
+    display: 'flex',
+    gap: vars.space[4],
+    fontSize: vars.fontSize[2],
+    lineHeight: 1.5,
 });
 
 export const logTime = style({
-    color: vars.color.mutedForeground,
+    flexShrink: 0,
+    fontFamily: vars.font.mono,
     fontVariantNumeric: 'tabular-nums',
+    color: vars.color.mutedForeground,
 });
 
 export const logText = style({
     fontFamily: vars.font.body,
     color: vars.color.foreground,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
+    wordBreak: 'break-word',
 });
 
-export const empty = style({
-    display: 'block',
-    padding: '4px 0',
-    fontSize: '0.68rem',
-    color: vars.color.mutedForeground,
-});
+// ---- 診斷頁 ----
 
-export const notice = style({
-    display: 'block',
-    padding: '4px 8px',
-    marginTop: vars.space.xs,
-    fontSize: '0.66rem',
-    lineHeight: 1.5,
-    color: vars.color.danger,
-    background: vars.color.dangerDim,
-    borderRadius: vars.radius.sm,
-});
-
-export const warn = style({
-    display: 'block',
-    padding: '4px 8px',
-    marginTop: vars.space.xs,
-    fontSize: '0.66rem',
-    lineHeight: 1.5,
-    color: vars.color.amber,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-});
-
-// ---- 除錯區塊 ----
-
-export const debugGrid = style({
+export const facts = style({
     display: 'grid',
-    gridTemplateColumns: 'auto minmax(0,1fr)',
-    gap: '1px 6px',
-    fontSize: '0.62rem',
-    lineHeight: 1.6,
+    gridTemplateColumns: 'auto minmax(0, 1fr)',
+    gap: `${vars.space[2]} ${vars.space[4]}`,
+    margin: 0,
+    fontSize: vars.fontSize[2],
 });
 
-// 開關／佇列這一組字級要比其他診斷資訊大：它是最常看的兩列，
-// 0.62rem 在暗色主題下實測看不清楚（使用者回報）。
-export const debugSwitches = style({
-    display: 'grid',
-    gridTemplateColumns: 'auto minmax(0,1fr)',
-    gap: '2px 8px',
-    fontSize: '0.8rem',
-    lineHeight: 1.7,
-});
-
-export const debugKey = style({
+export const factKey = style({
     fontFamily: vars.font.body,
     color: vars.color.mutedForeground,
-    whiteSpace: 'nowrap',
 });
 
-// 診斷頁的開關狀態：開＝綠、關＝灰。
-// 純文字「開/關」在深色主題下幾乎分不出來，實測時要一眼看出哪一類事件開著。
-export const swOn = style({
-    color: vars.color.success,
-    fontWeight: 700,
-});
-
-export const swOff = style({
-    color: vars.color.mutedForeground,
-    fontWeight: 500,
-});
-
-export const debugVal = style({
+export const factValue = style({
+    margin: 0,
     fontFamily: vars.font.mono,
     color: vars.color.foreground,
     wordBreak: 'break-word',
 });
 
-export const debugTarget = style({
+export const counters = style({
     display: 'grid',
-    gridTemplateColumns: '3.8rem minmax(0,1fr)',
-    gap: '0 6px',
-    padding: '3px 0',
-    borderTop: `1px solid ${vars.color.border}`,
-    fontSize: '0.62rem',
-    lineHeight: 1.5,
+    gridTemplateColumns: 'repeat(auto-fill, minmax(6em, 1fr))',
+    gap: vars.space[3],
+    margin: 0,
 });
 
-export const debugTargetCode = style({
-    fontFamily: vars.font.mono,
-    fontWeight: 600,
-    color: vars.color.foreground,
-});
-
-export const debugTargetName = style({
-    fontFamily: vars.font.body,
-    color: vars.color.mutedForeground,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-});
-
-export const debugTargetDetail = style({
-    gridColumn: '1 / -1',
-    fontFamily: vars.font.mono,
-    color: vars.color.mutedForeground,
-    wordBreak: 'break-word',
-});
-
-export const debugWarn = style({
-    gridColumn: '1 / -1',
-    display: 'block',
-    padding: '3px 6px',
-    marginTop: '2px',
-    fontFamily: vars.font.body,
-    fontSize: '0.62rem',
-    lineHeight: 1.5,
-    color: vars.color.amber,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-});
-
-// ---- 控制卡（把所有可調項集中在一張卡）----
-
-export const card = style({
+export const counter = style({
     display: 'flex',
-    flexDirection: 'column',
-    gap: vars.space.sm,
-    padding: `${vars.space.sm} ${vars.space.md}`,
-    background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.borderBright}`,
-    borderRadius: vars.radius.md,
-});
-
-export const cardHead = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.6rem',
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-    color: vars.color.mutedForeground,
-});
-
-export const chips = style({
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: vars.space.xs,
-});
-
-export const chip = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '5px',
-    padding: '3px 9px',
-    fontFamily: vars.font.body,
-    fontSize: '0.7rem',
-    color: vars.color.mutedForeground,
-    background: vars.color.muted,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: '999px',
-    cursor: 'pointer',
-});
-
-export const chipOn = style({
-    color: vars.color.accent,
-    background: vars.color.accentDim,
-    borderColor: vars.color.accent,
-});
-
-export const chipDot = style({
-    width: 6,
-    height: 6,
-    borderRadius: '50%',
-    background: vars.color.borderBright,
-    flexShrink: 0,
-});
-
-export const chipDotOn = style({ background: vars.color.accent });
-
-export const chipHint = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.6rem',
-    lineHeight: 1.5,
-    color: vars.color.mutedForeground,
-});
-
-export const knobRow = style({
-    display: 'grid',
-    gridTemplateColumns: '2.6rem minmax(0,1fr) 3.4rem',
-    alignItems: 'center',
-    gap: vars.space.sm,
-});
-
-export const knobLabel = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.68rem',
-    color: vars.color.mutedForeground,
-    whiteSpace: 'nowrap',
-});
-
-// 開關按鈕放在 knobRow 的格子裡時要靠左，不要被拉滿整格
-export const rowBtn = style({
-    justifySelf: 'start',
-});
-
-export const knobVal = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.68rem',
-    fontVariantNumeric: 'tabular-nums',
-    color: vars.color.foreground,
-    textAlign: 'right',
-    whiteSpace: 'nowrap',
-});
-
-export const voiceRow = style({
-    display: 'grid',
-    gridTemplateColumns: '2.6rem minmax(0,1fr)',
-    alignItems: 'center',
-    gap: vars.space.sm,
-});
-
-export const testBtn = style({
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: '5px',
-    marginTop: '2px',
-    padding: '4px',
-    fontFamily: vars.font.body,
-    fontSize: '0.68rem',
-    color: vars.color.mutedForeground,
-    background: 'transparent',
-    border: `1px dashed ${vars.color.borderBright}`,
-    borderRadius: vars.radius.sm,
-    cursor: 'pointer',
-    ':hover': {
-        color: vars.color.accent,
-        borderColor: vars.color.accent,
-        background: vars.color.accentDim,
-    },
-});
-
-// ---- 分頁（設定 / 診斷）----
-
-export const tabs = style({
-    display: 'flex',
-    gap: vars.space.xs,
-    padding: `0 ${vars.space.md}`,
-    borderBottom: `1px solid ${vars.color.border}`,
-    flexShrink: 0,
-});
-
-export const tab = style({
-    padding: '5px 10px',
-    fontFamily: vars.font.body,
-    fontSize: '0.7rem',
-    color: vars.color.mutedForeground,
-    background: 'transparent',
-    border: 'none',
-    borderBottom: '2px solid transparent',
-    cursor: 'pointer',
-    ':hover': { color: vars.color.foreground },
-});
-
-export const tabActive = style({
-    color: vars.color.foreground,
-    borderBottomColor: vars.color.accent,
-});
-
-export const pane = style({
-    flex: 1,
-    minHeight: 0,
-    overflowY: 'auto',
-    padding: `${vars.space.sm} ${vars.space.md} ${vars.space.md}`,
-    display: 'flex',
-    flexDirection: 'column',
-});
-
-// ---- 診斷頁的計數格 ----
-
-export const counterGrid = style({
-    display: 'grid',
-    gridTemplateColumns: 'repeat(4, minmax(0,1fr))',
-    gap: vars.space.xs,
-    marginTop: vars.space.xs,
-});
-
-export const counterCell = style({
-    padding: '4px 6px',
-    background: vars.color.panelRaised,
+    flexDirection: 'column-reverse',
+    gap: vars.space[1],
+    padding: vars.space[3],
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.sm,
 });
 
 export const counterKey = style({
-    display: 'block',
-    fontFamily: vars.font.mono,
-    fontSize: '0.55rem',
-    letterSpacing: '0.04em',
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[1],
     color: vars.color.mutedForeground,
 });
 
-export const counterVal = style({
-    display: 'block',
+export const counterValue = style({
+    margin: 0,
     fontFamily: vars.font.mono,
-    fontSize: '0.9rem',
+    fontSize: vars.fontSize[4],
     fontVariantNumeric: 'tabular-nums',
     color: vars.color.foreground,
 });
 
-export const diagNote = style({
-    marginTop: vars.space.sm,
-    fontFamily: vars.font.body,
-    fontSize: '0.6rem',
-    lineHeight: 1.5,
-    color: vars.color.mutedForeground,
+export const targetDetail = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[1],
+    padding: `${vars.space[3]} 0`,
+    fontSize: vars.fontSize[2],
+    borderBottom: `1px solid ${vars.color.border}`,
 });
