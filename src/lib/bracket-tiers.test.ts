@@ -284,7 +284,7 @@ describe('panel brackets (#226)', () => {
 
     it('rules are checked before anything is sent', () => {
         return import('./bracket').then(b => {
-            expect(b.bracketPlanProblem(PLAN({ tiers: [{ quantity: 1, takeTicks: null }], trail: null }))).toContain('移動出場');
+            expect(b.bracketPlanProblem(PLAN({ tiers: [{ quantity: 1, takeTicks: null }], trail: null }))).toContain('移動停損');
             expect(b.bracketPlanProblem(PLAN({ stopTicks: 0 }))).toContain('停損');
             expect(b.bracketPlanProblem(PLAN({ tiers: [1, 2, 3, 4].map(() => ({ quantity: 1, takeTicks: 10 })) }))).toContain('3 層');
             expect(b.bracketPlanProblem(PLAN({ breakeven: { afterTier: 2, offsetTicks: 0 } }))).toContain('保本');
@@ -294,7 +294,7 @@ describe('panel brackets (#226)', () => {
             expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0.3 } }))).toBeNull();
             expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: 0 } }))).toContain('回吐百分比');
             expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distancePct: Number.NaN } }))).toContain('回吐百分比');
-            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distanceTicks: 0 } }))).toBe('移動出場的啟動與回吐檔數要填正整數');
+            expect(b.bracketPlanProblem(PLAN({ trail: { ...tr, distanceTicks: 0 } }))).toBe('移動停損的啟動、距離與移動檔數要填正整數');
         });
     });
 });

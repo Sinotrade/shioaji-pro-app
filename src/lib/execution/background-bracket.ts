@@ -11,7 +11,7 @@ import type { AccountRef } from '../bracket-core';
 import type { BracketEntryPlan, TriggerSend, TriggerValidity } from '../trigger-engine';
 import { accountKey, parseEnvKey } from './adapter';
 import type { CreateBracketRequest } from './bracket-contract';
-import type { OrderSpec, TickBand } from './model';
+import type { OrderProgram, OrderSpec, TickBand } from './model';
 
 export interface BackgroundBracketSpec {
     env: string; // protection env key `${serverId}|simulation|production`
@@ -96,27 +96,51 @@ function triggerOrder(send: TriggerSend, stock: boolean, octype?: 'New'): OrderS
 }
 
 // 停損停利用百分比換算的背景括號單（program id）。背景引擎只認檔數、不存這個記號：記在本機，
-// 讀回背景資料時補上（觸價單的觸發價不能改，改了換算就不準）。只留最近的 300 筆
+// 讀回背景資料時補上（觸價單的觸發價不能改，改了換算就不準）。
+// 不設筆數上限（還在跑的單不能被擠掉）；只清已結束的（prunePctPrograms）
 const PCT_PROGRAMS_KEY = 'shioaji.flash.pctPrograms';
+/** 清單裡已經沒有的單：記下超過這麼久才清（剛送出、背景清單還沒讀到新單時不會被誤清） */
+export const PCT_PROGRAM_ABSENT_MS = 60 * 60_000;
+/** [program id, 記下的時間] */
+type PctEntry = [string, number];
 // 存不了（無痕模式）時只留在這個視窗
-let fallback: string[] = [];
+let fallback: PctEntry[] = [];
 // 每次都重讀：彈出的閃電面板（另一個視窗）也會寫，不能用讀過一次的舊資料
-function pctProgramIds(): string[] {
+function pctEntries(): PctEntry[] {
     try {
         const raw = globalThis.localStorage?.getItem(PCT_PROGRAMS_KEY);
         if (raw == null) return fallback;
         const v: unknown = JSON.parse(raw);
-        return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : fallback;
+        return Array.isArray(v)
+            ? v.filter((x): x is PctEntry => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'number')
+            : fallback;
     } catch {
         return fallback;
     }
 }
-export function rememberPctProgram(id: string): void {
-    // 先重讀再加：別的視窗剛記的不會被蓋掉
-    fallback = [...pctProgramIds().filter(x => x !== id), id].slice(-300);
-    try { globalThis.localStorage?.setItem(PCT_PROGRAMS_KEY, JSON.stringify(fallback)); } catch { /* private mode: this window only */ }
+function savePctEntries(next: PctEntry[]): void {
+    fallback = next;
+    try { globalThis.localStorage?.setItem(PCT_PROGRAMS_KEY, JSON.stringify(next)); } catch { /* private mode: this window only */ }
 }
-export const isPctProgram = (id: string): boolean => pctProgramIds().includes(id);
+export function rememberPctProgram(id: string, now = Date.now()): void {
+    // 先重讀再加：別的視窗剛記的不會被蓋掉
+    savePctEntries([...pctEntries().filter(([x]) => x !== id), [id, now]]);
+}
+export const isPctProgram = (id: string): boolean => pctEntries().some(([x]) => x === id);
+/**
+ * 背景清單讀到以後（主視窗）：清掉已結束的單，和清單裡已經沒有、記下超過 PCT_PROGRAM_ABSENT_MS 的單（已刪除）。
+ * 還在跑的不清，所以不會失去 fromPct
+ */
+export function prunePctPrograms(programs: readonly OrderProgram[], finished: (p: OrderProgram) => boolean, now = Date.now()): void {
+    const before = pctEntries();
+    if (!before.length) return;
+    const byId = new Map(programs.map(p => [p.id, p]));
+    const keep = before.filter(([id, at]) => {
+        const p = byId.get(id);
+        return p ? !finished(p) : now - at < PCT_PROGRAM_ABSENT_MS;
+    });
+    if (keep.length !== before.length) savePctEntries(keep);
+}
 
 export function panelBracketRequest(spec: PanelBackgroundSpec, id = newBracketId()): CreateBracketRequest | null {
     const env = parseEnvKey(spec.env);

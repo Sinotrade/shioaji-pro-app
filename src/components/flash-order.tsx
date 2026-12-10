@@ -1238,7 +1238,7 @@ function FlashOrderTw({
                 // 超出漲跌停只提醒（確認框、送出通知都寫），不擋單
                 const beyond = protectWarnings(prot.protect, { contract: capturedContract, price: refPrice,
                     limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
-                const beyondText = beyond.length ? `⚠ ${beyond.join('；')}` : '';
+                const beyondText = beyond.length ? `・提醒：${beyond.join('；')}` : '';
                 const background = ladderBackgroundRef.current;
                 const result = await flashPlaceBracket({
                     contract: capturedContract,
@@ -1373,9 +1373,9 @@ function FlashOrderTw({
                     limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
                 // the window engine announces its own triggers; the background one does not
                 if (ladderBackgroundRef.current) {
-                    notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks, true)}${beyond.length ? `⚠ ${beyond.join('；')}` : ''}` });
+                    notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks, true)}${beyond.length ? `・提醒：${beyond.join('；')}` : ''}` });
                 } else if (beyond.length) {
-                    notify({ kind: 'info', title: '⚠ 觸價單的停損停利提醒', body: `${capturedContract.code} ${beyond.join('；')}` });
+                    notify({ kind: 'info', title: '觸價單的停損停利提醒', body: `${capturedContract.code} ${beyond.join('；')}` });
                 }
                 return;
             }
@@ -1425,7 +1425,7 @@ function FlashOrderTw({
     const moveMarks = useCallback(async (g: MarkGroup, price: number) => {
         // 百分比換算的停損停利：不能改價（先說這個，不要叫人去啟用閃電下單）
         if (Math.abs(price - g.price) >= 1e-9 && g.marks.some(m => m.priceLocked)) {
-            notify({ kind: 'err', title: '⚡ 觸價單未改價', body: PCT_PRICE_LOCKED });
+            notify({ kind: 'err', title: '觸價單未改價', body: PCT_PRICE_LOCKED });
             return;
         }
         if (!armedRef.current) {

@@ -125,19 +125,38 @@ describe('NewConditionalDialog', () => {
         await click(r, '加一層');
         await type(r, '第 3 層數量', '1');
         await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.type === 'checkbox')[2]!.props.onChange({ target: { checked: true } }); });
-        expect(text(r.root)).toContain('移動出場的啟動與回吐檔數要填正整數'); // never pre-filled
-        // 沒有「每 N 檔移動」那格：送出的一律每一跳動點都調整（stepTicks 1）
-        expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動出場步長檔數')).toHaveLength(0);
-        await type(r, '移動出場啟動檔數', '20');
-        await type(r, '移動出場回吐檔數', '15');
-        expect(text(r.root)).toContain('從最高獲利價回吐 15 檔出場，每一跳動點都調整');
+        expect(text(r.root)).toContain('移動停損的啟動、距離與移動檔數要填正整數'); // never pre-filled
+        await type(r, '移動停損啟動檔數', '20');
+        await type(r, '移動停損距離檔數', '15');
+        await type(r, '移動停損步長檔數', '5');
         await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '保本')[0]!.props.onClick(); });
         await click(r, '建立');
         expect(m.bracket).toHaveBeenCalledTimes(1);
         const req = m.bracket.mock.calls[0]![0];
         expect(req).toMatchObject({ action: 'Buy', entry: { type: 'LMT', price: 48150 }, refPrice: 48150, plan: {
             stopTicks: 40, tiers: [{ quantity: 1, takeTicks: 30 }, { quantity: 1, takeTicks: 80 }, { quantity: 1, takeTicks: null }],
-            trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 1 }, breakeven: { afterTier: 1, offsetTicks: 0 } } });
+            trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 5 }, breakeven: { afterTier: 1, offsetTicks: 0 } } });
+    });
+
+    it('括號單移動停損：保留「每 N 檔移動」，另可選「每跳動點」（stepTicks 1）；賣出寫距最低', async () => {
+        const r = render();
+        await click(r, '括號單');
+        await click(r, '賣出');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.type === 'checkbox')[0]!.props.onChange({ target: { checked: true } }); });
+        await type(r, '第 1 層數量', '3');
+        await type(r, '移動停損啟動檔數', '20');
+        await type(r, '移動停損距離檔數', '15');
+        // 預設仍是每 N 檔：要填檔數
+        expect(input(r, '移動停損步長檔數')).toBeDefined();
+        expect(text(r.root)).toContain('距最低');
+        expect(text(r.root)).not.toContain('最高');
+        await click(r, '每跳動點');
+        expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動停損步長檔數')).toHaveLength(0);
+        expect(text(r.root)).toContain('距最低 15 檔、每跳動點都調整');
+        await click(r, '建立');
+        expect(m.bracket.mock.calls[0]![0]).toMatchObject({ action: 'Sell', plan: { trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 1 } } });
     });
 
     it('stocks: 整股／盤中零股 like the order ticket; 盤後零股 and 融資券 say why they are not offered (QA 10/12)', async () => {

@@ -65,18 +65,18 @@ function convertProtectTicks(p: FlashProtect, at: At): ProtectTicks | string {
         }
     }
     if (!protectTrailUsesPct(p) || !p.trail) return { stopTicks, takeTicks };
-    // 移動出場：啟動、回吐各看各的單位。啟動（獲利幾 %）往獲利的方向換成檔數；回吐的 % 交給引擎每次創新高
+    // 移動停損：啟動、回吐各看各的單位。啟動（獲利幾 %）往獲利的方向換成檔數；回吐的 % 交給引擎每次創新高
     // （新低）用那個價重算，這裡照參考價換的 distanceTicks 是備用（背景執行、算不出來時用）
-    const trail: TrailRules = { activateTicks: p.trail.activateTicks, distanceTicks: p.trail.distanceTicks, stepTicks: 1 };
+    const trail: TrailRules = { activateTicks: p.trail.activateTicks, distanceTicks: p.trail.distanceTicks, stepTicks: p.trail.stepTicks };
     if (protectTrailPartUsesPct(p, 'activate')) {
         const a = p.activatePct;
         const n = a === undefined ? null : a > 0 ? toTicks(a, dir) : 0;
-        if (n === null) return noPrice('移動出場的啟動', a, dir);
+        if (n === null) return noPrice('移動停損的啟動', a, dir);
         trail.activateTicks = n;
     }
     if (protectTrailPartUsesPct(p, 'distance')) {
         const n = p.distancePct === undefined ? null : toTicks(p.distancePct, dir === 1 ? -1 : 1);
-        if (n === null) return noPrice('移動出場的回吐', p.distancePct, dir === 1 ? -1 : 1);
+        if (n === null) return noPrice('移動停損的回吐', p.distancePct, dir === 1 ? -1 : 1);
         trail.distanceTicks = n;
         trail.distancePct = p.distancePct;
     }
@@ -104,14 +104,14 @@ export interface ProtectWarning {
 }
 
 const ROWS: readonly ProtectRow[] = ['stop', 'take', 'activate', 'distance'];
-const ROW_NAME: Record<ProtectRow, string> = { stop: '停損', take: '停利', activate: '移動出場啟動價', distance: '移動出場回吐' };
+const ROW_NAME: Record<ProtectRow, string> = { stop: '停損', take: '停利', activate: '移動停損啟動價', distance: '移動停損回吐' };
 const LIMIT_NAME = { up: '漲停', down: '跌停' } as const;
 // 保護單會留到出場（不會收盤失效）：超出今天的漲跌停只是今天不會觸發，之後漲跌停變動就可能觸發
 const notToday = (row: ProtectRow) => `今天不會${row === 'activate' ? '啟動' : '觸發'}`;
 const sideText = (a: Action) => (a === 'Buy' ? '買進' : '賣出');
 
 /**
- * 照 price 進場時停損、停利、移動出場啟動價各在哪。回吐不算：它是從啟動後的最高（低）價往回算，
+ * 照 price 進場時停損、停利、移動停損啟動價各在哪。回吐不算：它是從啟動後的最高（低）價往回算，
  * 回吐比進場價還大也沒關係（算出來的價比原本的停損差就不採用）
  */
 function legPrices(p: FlashProtect, t: ProtectTicks, c: TickContract, price: number, action: Action): [ProtectRow, number][] {

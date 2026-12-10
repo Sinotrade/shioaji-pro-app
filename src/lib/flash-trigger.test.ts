@@ -39,8 +39,8 @@ describe('settings', () => {
     });
 
     it('problems and text', () => {
-        expect(flashProtectProblem({ on: true, stopTicks: 5, takeTicks: null, trail: null })).toContain('移動出場');
-        expect(flashProtectText({ on: true, stopTicks: 5, takeTicks: 9, trail: { activateTicks: 1, distanceTicks: 2, stepTicks: 1 } })).toBe('損 5・利 9 檔・移動出場 獲利 1 檔啟動、回吐 2 檔');
+        expect(flashProtectProblem({ on: true, stopTicks: 5, takeTicks: null, trail: null })).toContain('移動停損');
+        expect(flashProtectText({ on: true, stopTicks: 5, takeTicks: 9, trail: { activateTicks: 1, distanceTicks: 2, stepTicks: 1 } })).toBe('損 5・利 9 檔・移動停損 獲利 1 檔啟動、回吐 2 檔');
     });
 });
 

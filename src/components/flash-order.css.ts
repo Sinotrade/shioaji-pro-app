@@ -835,13 +835,13 @@ const protectUnitBase = style({
     lineHeight: 1.5,
     padding: '0 5px',
     border: 'none',
-    borderRadius: 3,
+    borderRadius: vars.radius.sm,
     background: 'transparent',
     cursor: 'pointer',
-    ':disabled': { opacity: 0.4, cursor: 'not-allowed' },
+    ':disabled': { opacity: 0.5, cursor: 'default' },
 });
 export const protectUnit = styleVariants({
-    off: [protectUnitBase, { color: vars.color.mutedForeground, ':hover': { color: vars.color.foreground } }],
+    off: [protectUnitBase, { color: vars.color.mutedForeground, selectors: { '&:hover:not(:disabled)': { color: vars.color.foreground } } }],
     on: [protectUnitBase, { color: vars.color.foreground, background: vars.color.borderBright, fontWeight: 700 }],
 });
 
@@ -1048,7 +1048,7 @@ export const protectHead = style({
     borderBottom: `1px solid ${vars.color.border}`,
 });
 
-// 停損、停利、移動出場每格一行：｜勾選＋名稱｜輸入框｜檔｜%｜市價出場｜；移動出場標題一行、底下兩行，輸入框對齊、不折行
+// 停損、停利、移動停損每格一行：｜勾選＋名稱｜輸入框｜檔｜%｜市價出場｜；移動停損標題一行、底下兩行，輸入框對齊、不折行
 export const protectGrid = style({
     display: 'grid',
     gridTemplateColumns: 'max-content max-content max-content minmax(0, 1fr)',
@@ -1059,15 +1059,17 @@ export const protectGrid = style({
     // 窄面板：欄距少 1px，最右邊的「≈0.008%」才放得下
     '@container': { [`${flashContainer} (max-width: 285px)`]: { columnGap: 3 } },
 });
-// 移動出場底下兩行的說明字：靠右貼著輸入框
+// 移動停損底下兩行的說明字：靠右貼著輸入框
 export const protectLead = style({ textAlign: 'right', color: vars.color.mutedForeground });
 export const protectFullRow = style({ gridColumn: '1 / -1' });
+// 移動停損的「調整」：每跳動點｜每 N 檔跨輸入框與單位兩欄
+export const protectSpan2 = style({ gridColumn: 'span 2', display: 'inline-flex' });
 // 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「獲利回吐」（買賣都對）
 export const protectLeadExtra = style({ '@container': { [`${flashContainer} (max-width: 285px)`]: { display: 'none' } } });
 // 沒有勾選框的那一列（停損一定有）：留勾選框的寬度，名稱對齊
 export const protectNoCheck = style({ paddingLeft: 17 });
 
-// 開關（設定框裡、動作列的按鈕旁邊）：跟「停損停利」按鈕同一套顏色，開＝綠框綠點、關＝灰框灰點
+// 開關（設定框裡、動作列的按鈕旁邊）：跟「停損停利」按鈕同一套顏色（開＝強調色，同 src/ui 的 Switch），關＝灰框灰點
 const protectSwitchBase = style({
     position: 'relative',
     flex: 'none',
@@ -1091,7 +1093,7 @@ const protectSwitchBase = style({
 export const protectSwitch = styleVariants({
     off: [protectSwitchBase, { background: 'transparent', borderColor: vars.color.border, '::after': { left: 2, background: vars.color.mutedForeground },
         ':hover': { borderColor: vars.color.borderBright } }],
-    on: [protectSwitchBase, { background: 'rgba(34, 197, 94, 0.08)', borderColor: vars.color.success, '::after': { left: 14, background: vars.color.success } }],
+    on: [protectSwitchBase, { background: vars.color.accentDim, borderColor: vars.color.accent, '::after': { left: 14, background: vars.color.accent } }],
 });
 
 // 每一列最後的小字（用 % 時大約幾檔）、標題旁的「觸發後以市價出場」
@@ -1101,12 +1103,12 @@ export const protectRowHint = style([protectHint, { fontSize: '0.54rem', whiteSp
 // 說明：左邊標籤（一般字色）、右邊一句（淡色），兩欄對齊
 export const protectNoteGrid = style({ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '2px 8px', marginTop: 3 });
 export const protectNoteLabel = style({ color: vars.color.foreground });
-// 黃色的字在淺色主題對比不夠：提醒的字用一般顏色、只有 ⚠ 上色；到 0 以下（擋單）整行紅
+// 黃色的字在淺色主題對比不夠：提醒的字用一般顏色、只有圖示上色；到 0 以下（擋單）整行紅
 export const protectNotice = styleVariants({
     warn: { padding: '1px 4px', fontSize: '0.6rem', lineHeight: 1.35, color: vars.color.foreground },
     bad: { padding: '1px 4px', fontSize: '0.6rem', lineHeight: 1.35, color: vars.color.danger },
 });
-export const protectNoticeIcon = styleVariants({ warn: { color: vars.color.amber }, bad: {} });
+export const protectNoticeIcon = styleVariants({ warn: { color: vars.color.warning }, bad: {} });
 // 按鈕列左邊的提示（套用後解除點價即下單）
 export const protectActionsNote = style({ marginRight: 'auto', alignSelf: 'center', fontSize: '0.6rem', lineHeight: 1.3, color: vars.color.mutedForeground });
 
@@ -1149,8 +1151,8 @@ export const protectInput = style({
 // 照現價檢查有問題的那一格：黃＝超出漲跌停（不會觸發），紅＝到 0 以下（等於沒有設）。
 // 放在 protectInput 後面才蓋得過它；正在輸入那一格也看得到顏色，另加一圈看出焦點在哪
 export const protectInputFlag = styleVariants({
-    warn: { borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.12)', ':focus': { borderColor: vars.color.amber, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
-    bad: { borderColor: vars.color.danger, background: 'rgba(239, 68, 68, 0.12)', ':focus': { borderColor: vars.color.danger, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
+    warn: { borderColor: vars.color.warning, background: tint('warning', 0.12), ':focus': { borderColor: vars.color.warning, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
+    bad: { borderColor: vars.color.danger, background: tint('danger', 0.12), ':focus': { borderColor: vars.color.danger, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
 });
 
 export const protectError = style({

@@ -76,7 +76,7 @@ describe('flash entry with 自動停損停利', () => {
             plan: { tiers: [{ quantity: 2, takeTicks: 16 }], stopTicks: 8 } });
     });
 
-    it('移動停損拉回 %：本視窗帶著 % 給引擎每次創新高重算；背景引擎只認檔數，用送單那一刻換好的', async () => {
+    it('移動停損拉回 %：本視窗帶著 % 給引擎每次創新高重算；背景執行不收（背景只收檔數、不會重算），什麼都不送', async () => {
         const pctPlan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 },
             activateUnit: 'pct', activatePct: 0, distanceUnit: 'pct', distancePct: 0.2 }, 2,
         { stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 96, stepTicks: 1, distancePct: 0.2 } });
@@ -87,8 +87,9 @@ describe('flash entry with 自動停損停利', () => {
         m.place.mockClear();
         m.supported = true;
         expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
-            plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toBe('placed');
-        expect(m.create.mock.calls[0]![0].plan.trail).toEqual({ activateTicks: 0, distanceTicks: 96, stepTicks: 1 });
+            plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toEqual({ error: expect.stringContaining('回吐只能用檔數') });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.create).not.toHaveBeenCalled();
     });
 
     it('background on but unusable: refused before anything is sent', async () => {

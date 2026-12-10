@@ -9,8 +9,8 @@
 // when H has gone at least S ticks past the anchor — straight to the latest
 // H − D (one jump, never step by step). Ticks follow the legal price ladder.
 //
-// The panels always send S = 1: every new tick of H moves the stop to H − D
-// (an order saved with another S keeps it). distancePct: D as a percentage of
+// S = 1 (每跳動點): every new tick of H moves the stop to H − D; the panels
+// also offer 每 N 檔移動 (S = N). distancePct: D as a percentage of
 // H, recomputed at every new extreme (the legal price nearest H × (1 ∓ %), at
 // least one tick); when it cannot be computed, distanceTicks is used.
 
@@ -24,7 +24,7 @@ export interface TrailState {
     activateTicks: number;
     /** 最高（低）點拉回 N 檔（distancePct 有給時是備用） */
     distanceTicks: number;
-    /** 每 N 檔移動（介面送的都是 1＝每一跳動點都調整；舊單可能存著別的數字） */
+    /** 每 N 檔移動（1＝每跳動點都調整） */
     stepTicks: number;
     /** 拉回最高（低）點的幾 %，每次創新高（低）重算 */
     distancePct?: number;

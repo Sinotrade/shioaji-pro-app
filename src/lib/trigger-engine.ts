@@ -133,7 +133,7 @@ export const TIME_GRACE_MS = 60_000;
 export interface BracketEntryPlan {
     tiers: { quantity: number; takeTicks: number | null }[];
     stopTicks: number;
-    /** 介面送的 stepTicks 都是 1（每一跳動點都調整）；distancePct＝拉回 %（閃電下單選 % 時），引擎每次創新高重算 */
+    /** stepTicks 1＝每跳動點都調整；distancePct＝拉回 %（閃電下單選 % 時），本視窗引擎每次創新高重算 */
     trail: TrailRules | null;
     breakeven: { afterTier: number; offsetTicks: number } | null;
     /** 停損停利有用百分比，照送單那一刻的價換成檔數：觸價單的觸發價不能改（改了換算就不準） */
@@ -2146,7 +2146,7 @@ function trailed(t: TriggerOrder, price: number): TriggerOrder | null {
     // never against the position
     if (long ? r.stop < t.price : r.stop > t.price) return next;
     next.price = r.stop;
-    return withHistory(next, `移動出場：停損${long ? '上移' : '下移'}至 ${fmtPrice(r.stop)}${!t.trail.active ? '（已啟動）' : ''}`, 'ok');
+    return withHistory(next, `移動停損${long ? '上移' : '下移'}至 ${fmtPrice(r.stop)}${!t.trail.active ? '（已啟動）' : ''}`, 'ok');
 }
 
 /** 保本 and other one-way moves of a bracket's stop (main window only):

@@ -131,7 +131,7 @@ export interface BracketRules {
     stopTicks: number;
     /** null: no fixed take (this tier leaves by 移動停損 / stop) */
     takeTicks: number | null;
-    /** distancePct＝拉回 %（引擎每次創新高重算）；介面送的 stepTicks 都是 1 */
+    /** distancePct＝拉回 %（本視窗引擎每次創新高重算；背景執行不收）；stepTicks 1＝每跳動點 */
     trail: TrailRules | null;
     /** 保本: after tier `afterTier` (1-based) has taken profit, the stop
      * moves to cost + offset ticks */

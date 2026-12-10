@@ -641,7 +641,7 @@ function modifyPlan(id: string, stopPrice: number | null, takePrice: number | nu
     const stopLeg = getTriggers().find(t => t.group === p.group && t.env === p.env && t.kind === 'stop');
     const curStop = stopLeg?.price ?? p.stopPrice;
     if (p.rules?.trail && curStop !== null && (stopPrice === null || (long ? stopPrice < curStop : stopPrice > curStop))) {
-        throw new Error(`移動出場中，停損只能收緊（目前 ${curStop}）`);
+        throw new Error(`移動停損中，停損只能收緊（目前 ${curStop}）`);
     }
     if (stopPrice === curStop && takePrice === p.takePrice) return p;
     const at = Date.now();

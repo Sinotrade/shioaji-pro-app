@@ -23,7 +23,7 @@ const m = vi.hoisted(() => ({
     place: vi.fn(),
     notify: vi.fn(),
     ensure: vi.fn(),
-    /** 移動出場要跳動點：測試要用時放商品（預設沒有，跟原本一樣） */
+    /** 移動停損要跳動點：測試要用時放商品（預設沒有，跟原本一樣） */
     cached: undefined as unknown,
 }));
 
@@ -608,7 +608,7 @@ describe('restore confirmation (#144)', () => {
     });
 });
 
-describe('停損＋停利＋移動出場都勾：一筆進場只會出場一次', () => {
+describe('停損＋停利＋移動停損都勾：一筆進場只會出場一次', () => {
     // 48000 買進：停損 4 檔（47996）、停利 12 檔（48012）、獲利 8 檔啟動、回吐 4 檔
     async function armAll() {
         m.cached = { ...TXF, tick: 1 };
@@ -623,7 +623,7 @@ describe('停損＋停利＋移動出場都勾：一筆進場只會出場一次'
         return { stop };
     }
 
-    it('先到停利：停利出場，移動出場的停損一起取消，之後跌破也不再送', async () => {
+    it('先到停利：停利出場，移動停損的停損一起取消，之後跌破也不再送', async () => {
         const { stop } = await armAll();
         await tick(48008); // 獲利 8 檔：啟動，停損移到 48004
         expect(stop()).toBe(48004);
@@ -638,7 +638,7 @@ describe('停損＋停利＋移動出場都勾：一筆進場只會出場一次'
         expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Sell', null, 1]); // 市價賣 1 口
     });
 
-    it('先回吐：移動出場的停損出場，停利一起取消，之後漲到停利也不再送', async () => {
+    it('先回吐：移動停損的停損出場，停利一起取消，之後漲到停利也不再送', async () => {
         const { stop } = await armAll();
         await tick(48010);
         expect(stop()).toBe(48006);

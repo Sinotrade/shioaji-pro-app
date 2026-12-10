@@ -167,7 +167,7 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
     const notes = [...plan.skipped, ...(failed.length ? [`恢復未確認：${failed.join('、')}`] : [])];
     const unprotected = remaining - restored;
     if (restored > 0 && unprotected <= 0 && !notes.length) {
-        say('⚡ 平倉未成交，已恢復停損停利', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${what}（固定價格，不含移動出場）。不會自動再平倉`);
+        say('⚡ 平倉未成交，已恢復停損停利', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${what}（固定價格，不含移動停損）。不會自動再平倉`);
         return 'restored';
     }
     if (restored > 0) {

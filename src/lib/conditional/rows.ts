@@ -353,7 +353,7 @@ function bracketRow(p: BracketPlan, legs: TriggerOrder[], s: Sources): CondRow {
         ? [`停損 成交價${p.action === 'Buy' ? '−' : '+'}${p.rules!.stopTicks} 檔`,
             p.rules!.takeTicks !== null ? `停利 ${p.action === 'Buy' ? '+' : '−'}${p.rules!.takeTicks} 檔` : null]
         : [stop !== null ? `停損 ${fmtNum(stop)}${stopLeg?.trail?.active ? '（移動中）' : ''}` : null, p.takePrice !== null ? `停利 ${fmtNum(p.takePrice)}` : null];
-    if (p.rules?.trail && !parts.some(x => x?.includes('移動'))) parts.push('移動出場');
+    if (p.rules?.trail && !parts.some(x => x?.includes('移動'))) parts.push('移動停損');
     const pendingLeg = legs.find(l => l.pending);
     return {
         id: `bracket:${p.id}`,
@@ -393,7 +393,7 @@ function bgBracketRow(v: BracketView, s: Sources): CondRow {
         ? [`停損 成交價${v.side === 'Buy' ? '−' : '+'}${v.rules!.stopTicks} 檔`,
             v.rules!.takeTicks !== null ? `停利 ${v.side === 'Buy' ? '+' : '−'}${v.rules!.takeTicks} 檔` : null]
         : [v.stop !== null ? `停損 ${fmtNum(v.stop)}${v.trailActive ? '（移動中）' : ''}` : null, v.take !== null ? `停利 ${fmtNum(v.take)}` : null];
-    if (v.rules?.trail && !parts.some(x => x?.includes('移動'))) parts.push('移動出場');
+    if (v.rules?.trail && !parts.some(x => x?.includes('移動'))) parts.push('移動停損');
     const ended = v.state === 'done' || v.state === 'handled' || v.state === 'rearmed';
     let status: { text: string; tone: Tone } = { text: BRACKET_STATE_TEXT[v.state], tone: v.attention ? 'err' : ended ? 'muted' : 'ok' };
     if (v.state === 'protected' || v.state === 'exiting') status = { text: `${BRACKET_STATE_TEXT[v.state]} · 成交 ${Math.min(v.entryFilled, v.quantity)}/${v.quantity}`, tone: 'ok' };
