@@ -32,7 +32,7 @@ export const monthSelect = style({
 
 export const warn = style({
     fontSize: '0.6rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const chart = style({

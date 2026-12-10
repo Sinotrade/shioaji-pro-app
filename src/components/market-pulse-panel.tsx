@@ -278,7 +278,7 @@ function ContributionSideColumn({
     subscriptionPending: boolean;
     onPick?: (code: string) => void;
 }) {
-    const color = side === 'up' ? vars.color.up : vars.color.down;
+    const barRgb = side === 'up' ? vars.color.upRgb : vars.color.downRgb;
     return (
         <div className={styles.sideColumn}>
             <div className={styles.sideHeader}>
@@ -296,7 +296,7 @@ function ContributionSideColumn({
                         className={styles.sideRow[side]}
                         style={
                             {
-                                '--bar-color': color,
+                                '--bar-rgb': barRgb,
                                 '--bar-size': `${Math.min(100, (Math.abs(entry.points) / scale) * 100).toFixed(1)}%`,
                             } as CSSProperties
                         }
@@ -1462,15 +1462,15 @@ export function MarketPulsePanel({
                                                         }
                                                         style={
                                                             {
-                                                                '--bar-color':
+                                                                '--bar-rgb':
                                                                     entry.points >
                                                                     0
                                                                         ? vars
                                                                               .color
-                                                                              .up
+                                                                              .upRgb
                                                                         : vars
                                                                               .color
-                                                                              .down,
+                                                                              .downRgb,
                                                                 '--bar-size': `${(
                                                                     Math.min(
                                                                         1,

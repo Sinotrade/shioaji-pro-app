@@ -56,7 +56,7 @@ export const suggestions = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
+    boxShadow: vars.shadow.popover,
     maxHeight: 260,
     overflowY: 'auto',
 });
@@ -165,7 +165,7 @@ export const notice = style({
 });
 
 export const warn = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const unit = style({
@@ -214,7 +214,7 @@ export const hint = style({
     gap: 6,
     padding: '3px 10px',
     fontSize: '0.68rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const table = style({
@@ -281,7 +281,7 @@ export const backdrop = style({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    background: 'rgba(0,0,0,0.45)',
+    background: vars.color.overlay,
 });
 
 export const dialog = style({
@@ -293,7 +293,7 @@ export const dialog = style({
     background: vars.color.panel,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.lg,
-    boxShadow: '0 12px 36px rgba(0,0,0,0.45)',
+    boxShadow: vars.shadow.dialog,
     color: vars.color.foreground,
 });
 

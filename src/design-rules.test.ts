@@ -3,7 +3,7 @@
 // 訊息寫出規則編號與改法；次數變少不會失敗。這裡只比對文字，判斷不了用法對不對。
 // 改大清單裡的數字或加檔案之前先問維護者（docs/design/README.md〈例外〉）。
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -223,6 +223,22 @@ const outwardHitArea = (text: string) =>
                     /\b(?:width|height|minWidth|minHeight)\s*:\s*['"`]44px/.test(o)) &&
                 !/pointerEvents\s*:\s*['"]none/.test(o),
         );
+// UI-KIT-1：顏色只從 src/lib/theme-palette.ts 來（docs/design/ui-design-system.md〈色彩〉）。
+// 私有模組（modules/，合成建置時才有）也檢查；只有 public repo 時略過
+const moduleSources = new Map(
+    existsSync(resolve(ROOT, 'modules'))
+        ? readdirSync(resolve(ROOT, 'modules'), { recursive: true, encoding: 'utf8' })
+              .map((p) => `modules/${p.replace(/\\/g, '/')}`)
+              .filter((p) => /\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p) && !p.includes('/node_modules/'))
+              .map((p): [string, string] => [p, stripComments(readFileSync(resolve(ROOT, p), 'utf8'))])
+        : [],
+);
+const COLOR_MIX = /\bcolor-mix\(/g;
+// 寫死的顏色：色碼、rgb()/rgba()/hsl()（rgba(var(--x), a) 是 tint() 的寫法，不算）、'white'、'black'、'#fff'
+const RAW_COLOR = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\((?!\s*var\()|['"`](?:white|black)['"`]/g;
+// 申請引導（apply-guide）有自己的色票（Shioaji logo 藏青，2026-11-25 owner 選定），見 docs/design/known-exceptions.md
+const RAW_COLOR_ALLOWED: Record<string, number> = { 'src/components/apply-guide.css.ts': 40 };
+
 // main（3ef4de0）上已有的：報價看板兩組之間的分隔線（寬 0 加 1px 左框線），不是給人點的範圍
 const OUTWARD_ALLOWED: Record<string, number> = { 'src/components/quote-board.css.ts': 1 };
 
@@ -536,6 +552,39 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
             'UI-KIT-1：新的樣式檔用設計變數：顏色用 vars.color.*，字級用 vars.fontSize[1]–[8]，圓角用 vars.radius.* 或 concentric()，' +
                 "間距用 vars.space[1]–[8]（不加圓角或間距寫 0，圓形寫 '50%'）。設計變數沒有合適的值時先問維護者，不得把檔案加進 STYLE_HARDCODED_ALLOWED：\n" +
                 bad.join('\n'),
+        ).toEqual([]);
+    });
+
+    it('UI-KIT-1 的判斷：寫死的顏色才算，tint() 的 rgba(var()) 不算', () => {
+        const n = (s: string) => s.match(RAW_COLOR)?.length ?? 0;
+        expect(n("color: '#fff', background: 'rgba(0,0,0,.5)', border: '1px solid #1a1f29'")).toBe(3);
+        expect(n("color: 'white', fill: \"black\", stroke: `hsl(0 0% 50%)`")).toBe(3);
+        expect(n('background: rgba(${vars.color.upRgb}, 0.12), color: rgba( var(--bar-rgb), 0.15)')).toBe(1);
+        expect(n("background: tint('up', 0.12), color: vars.color.foreground, whiteSpace: 'nowrap'")).toBe(0);
+        expect("background: `color-mix(in srgb, ${a} 12%, transparent)`".match(COLOR_MIX)).toHaveLength(1);
+    });
+
+    it('UI-KIT-1：不用 CSS color-mix()（Safari 13–15 的 WKWebView 不支援）', () => {
+        const bad = [...sources, ...moduleSources].filter(([, text]) => (text.match(COLOR_MIX)?.length ?? 0) > 0).map(([f]) => f);
+        expect(
+            bad,
+            'UI-KIT-1：建置目標含 Safari 13–15 的 WKWebView（舊 Intel Mac），不支援 color-mix()。' +
+                "透明淡色用 src/ui/tint.ts 的 tint('up', 0.12)；不透明的混色加到 src/lib/theme-palette.ts 的 themeColors 用 JS 算：\n" +
+                bad.join('\n'),
+        ).toEqual([]);
+    });
+
+    it('UI-KIT-1：樣式檔不寫死顏色，顏色只從 theme-palette 來', () => {
+        const more = [...sources, ...moduleSources]
+            .filter(([f]) => f.endsWith('.css.ts') && f !== 'src/theme.css.ts')
+            .map(([f, text]): [string, string[]] => [f, text.match(RAW_COLOR) ?? []])
+            .filter(([f, hits]) => hits.length > (RAW_COLOR_ALLOWED[f] ?? 0))
+            .map(([f, hits]) => `${f}：清單 ${RAW_COLOR_ALLOWED[f] ?? 0} 處，現在 ${hits.length} 處（${[...new Set(hits)].slice(0, 5).join('、')}）`);
+        expect(
+            more,
+            '顏色用 vars.color.*（實心鈕的字 *Foreground、滑過 *Hover、淡底 *Bg）、透明淡色用 tint()、陰影用 vars.shadow.*、' +
+                '遮罩用 vars.color.overlay；沒有合適的 token 時先問維護者，在 src/lib/theme-palette.ts 加 token（docs/design/ui-design-system.md〈色彩〉）：\n' +
+                more.join('\n'),
         ).toEqual([]);
     });
 

@@ -216,7 +216,7 @@ export function BottomDock({
             ? margin.risk_indicator < 100
                 ? vars.color.danger
                 : margin.risk_indicator < 200
-                  ? vars.color.amber
+                  ? vars.color.warning
                   : undefined
             : undefined;
 

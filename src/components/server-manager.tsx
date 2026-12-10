@@ -764,7 +764,7 @@ export function ServerManager({
             >
                 {updateState.phase === 'downloading' ||
                 updateState.phase === 'installing' ? (
-                    <Orb size={12} variant='sweep' style={{ color: 'var(--amber, #e0a43c)' }} />
+                    <Orb size={12} variant='sweep' style={{ color: vars.color.warning }} />
                 ) : updateState.phase === 'ready' ? (
                     <Download size={11} />
                 ) : updateState.phase === 'external' ? (
@@ -772,7 +772,7 @@ export function ServerManager({
                 ) : phase === 'starting' ||
                   phase === 'connecting' ||
                   phase === 'recovering' ? (
-                    <Orb size={12} variant='ring' style={{ color: 'var(--amber, #e0a43c)' }} />
+                    <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
                 ) : (
                     <span
                         className={styles.led[phase === 'ok' ? 'live' : 'down']}
@@ -822,7 +822,7 @@ export function ServerManager({
                         {serverVersionMismatch && (
                             <span
                                 className={styles.emptyHint}
-                                style={{ color: 'var(--amber, #e0a43c)' }}
+                                style={{ color: vars.color.warning }}
                             >
                                 ⚠ Server v{serverVersion} 與本版要求 v
                                 {EXPECTED_SERVER_VERSION} 不符
@@ -832,7 +832,7 @@ export function ServerManager({
                             {phase === 'starting' ||
                             phase === 'connecting' ||
                             phase === 'recovering' ? (
-                                <Orb size={12} variant='ring' style={{ color: 'var(--amber, #e0a43c)' }} />
+                                <Orb size={12} variant='ring' style={{ color: vars.color.warning }} />
                             ) : (
                                 <span
                                     className={
@@ -875,7 +875,7 @@ export function ServerManager({
                                     style={
                                         status.simulation
                                             ? {
-                                                  color: 'var(--amber, #e0a43c)',
+                                                  color: vars.color.warning,
                                               }
                                             : {
                                                   // 正式環境固定 danger 紅（theme token，不隨漲跌配色翻轉）
@@ -997,7 +997,7 @@ export function ServerManager({
                                     status.scheme === 'http' && (
                                         <span
                                             style={{
-                                                color: 'var(--amber, #e0a43c)',
+                                                color: vars.color.warning,
                                             }}
                                         >
                                             （待重啟套用）
@@ -1069,7 +1069,7 @@ export function ServerManager({
                         {!settings.configured && (
                             <span
                                 className={styles.emptyHint}
-                                style={{ color: 'var(--amber, #e0a43c)' }}
+                                style={{ color: vars.color.warning }}
                             >
                                 尚未設定 API 金鑰 — 請開啟設定完成初始化
                             </span>

@@ -2,6 +2,7 @@
 
 import { createContainer, globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 const COLS = '3rem 1fr 4.8rem 1fr 3rem';
 // #216 外側觸買／觸賣欄：觸價 | 委託 | 量 | 價格 | 量 | 委託 | 觸價
@@ -182,9 +183,9 @@ export const armBtn = styleVariants({
     on: [
         armBase,
         {
-            color: '#1a1304',
-            borderColor: vars.color.amber,
-            background: vars.color.amber,
+            color: vars.color.warningSolidForeground,
+            borderColor: vars.color.warning,
+            background: vars.color.warning,
             animation: 'pulse-glow 1.4s infinite',
         },
     ],
@@ -324,9 +325,9 @@ export const flatBtn = style([
     {
         flex: '0 0 auto',
         padding: '3px 10px',
-        color: vars.color.amber,
-        borderColor: vars.color.amber,
-        background: 'rgba(224, 164, 60, 0.08)',
+        color: vars.color.warning,
+        borderColor: vars.color.warning,
+        background: tint('warning', 0.08),
         // 跟全刪一樣：停用時看起來不能按
         ':disabled': {
             opacity: 0.4,
@@ -417,7 +418,7 @@ const rowBase = style({
     gridTemplateColumns: COLS,
     height: '22px',
     alignItems: 'stretch',
-    borderBottom: `1px solid rgba(127, 127, 127, 0.07)`,
+    borderBottom: `1px solid ${vars.color.border}`,
 });
 
 export const row = styleVariants({
@@ -567,7 +568,7 @@ export const bandDown = style({
 
 // average-cost marker on the price cell
 export const avgMark = style({
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 });
 
 // inherits the cell color so it stays readable on filled limit rows
@@ -611,7 +612,7 @@ const jumpBase = style({
     color: vars.color.accent,
     border: `1px solid ${vars.color.accent}`,
     background: vars.color.panelRaised,
-    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
 });
 
@@ -651,7 +652,7 @@ export const hint = style({
 
 // ---- 信用條件（整股：現股／融資／融券＋現股當沖先賣）----
 
-const amberDim = 'rgba(224, 164, 60, 0.08)';
+const amberDim = tint('warning', 0.08);
 
 // 數量旁的「張·融資」按鈕：單位＋信用條件的快速下拉
 // static: the menu is placed against the controls row (position: relative),
@@ -683,7 +684,7 @@ export const unitBtn = styleVariants({
 });
 
 export const unitCredit = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 700,
 });
 
@@ -709,7 +710,7 @@ export const unitMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
 });
 
 const menuItemBase = style({
@@ -732,7 +733,7 @@ const menuItemBase = style({
 
 export const menuItem = styleVariants({
     off: [menuItemBase],
-    on: [menuItemBase, { color: vars.color.amber, fontWeight: 600 }],
+    on: [menuItemBase, { color: vars.color.warning, fontWeight: 600 }],
 });
 
 export const menuDesc = style({
@@ -786,7 +787,7 @@ const creditBannerBase = style({
 
 export const creditBanner = styleVariants({
     ok: [creditBannerBase, { color: vars.color.warningForeground, background: vars.color.warningBg }],
-    bad: [creditBannerBase, { color: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
+    bad: [creditBannerBase, { color: vars.color.danger, background: tint('danger', 0.08) }],
 });
 
 // 這個信用條件不能送的那一邊：整欄變淡
@@ -823,7 +824,7 @@ const menuSegBase = style({
 
 export const menuSegBtn = styleVariants({
     off: [menuSegBase, { ':hover': { background: vars.color.muted } }],
-    on: [menuSegBase, { color: vars.color.amber, borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.08)', fontWeight: 600 }],
+    on: [menuSegBase, { color: vars.color.warning, borderColor: vars.color.warning, background: tint('warning', 0.08), fontWeight: 600 }],
 });
 
 // 商品列最左邊的種類標籤：「整股｜張」「零股｜股」「股期｜口」
@@ -948,18 +949,18 @@ const markBase = style({
 export const mark = styleVariants({
     triggerBuy: [markBase, { color: vars.color.up, borderColor: vars.color.up, borderStyle: 'dashed', background: vars.color.panel, cursor: 'grab' }],
     triggerSell: [markBase, { color: vars.color.down, borderColor: vars.color.down, borderStyle: 'dashed', background: vars.color.panel, cursor: 'grab' }],
-    stop: [markBase, { color: vars.color.amber, borderColor: vars.color.amber, background: amberDim, cursor: 'help' }],
+    stop: [markBase, { color: vars.color.warning, borderColor: vars.color.warning, background: amberDim, cursor: 'help' }],
     take: [markBase, { color: vars.color.up, borderColor: vars.color.up, background: vars.color.upDim, cursor: 'help' }],
 });
 
 export const markLocked = style({ cursor: 'help' });
 export const markPaused = style({ opacity: 0.45 });
-export const markPending = style({ background: amberDim, borderColor: vars.color.amber, color: vars.color.amber });
+export const markPending = style({ background: amberDim, borderColor: vars.color.warning, color: vars.color.warning });
 export const markDragging = style({ opacity: 0.35 });
 
 // 拖曳中的目標列
 export const dropRow = styleVariants({
-    ok: { outline: `1px dashed ${vars.color.amber}`, outlineOffset: -1, background: amberDim },
+    ok: { outline: `1px dashed ${vars.color.warning}`, outlineOffset: -1, background: amberDim },
     bad: { outline: `1px dashed ${vars.color.danger}`, outlineOffset: -1 },
 });
 
@@ -991,7 +992,7 @@ const protectBase = style({
 export const protectStrip = styleVariants({
     off: [protectBase, { color: vars.color.mutedForeground, background: 'transparent', ':hover': { color: vars.color.foreground } }],
     on: [protectBase, { color: vars.color.accent, background: vars.color.accentDim }],
-    bad: [protectBase, { color: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
+    bad: [protectBase, { color: vars.color.danger, background: tint('danger', 0.08) }],
 });
 
 export const protectLabel = style({ fontWeight: 700, whiteSpace: 'nowrap' });
@@ -1017,7 +1018,7 @@ export const protectMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
 });
 
 export const protectHead = style({
@@ -1090,20 +1091,20 @@ export const trigCell = style([
         borderLeft: `1px dashed ${vars.color.border}`,
         borderRight: `1px dashed ${vars.color.border}`,
         selectors: {
-            '&:hover': { outline: `1px dashed ${vars.color.amber}`, outlineOffset: -2 },
+            '&:hover': { outline: `1px dashed ${vars.color.warning}`, outlineOffset: -2 },
             '&:hover:empty::after': {
                 content: 'attr(data-preview)',
                 fontFamily: vars.font.body,
                 fontSize: '0.58rem',
                 fontWeight: 700,
-                color: vars.color.amber,
+                color: vars.color.warning,
             },
         },
     },
 ]);
 
 export const headTrigger = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 700,
 });
 
@@ -1165,7 +1166,7 @@ export const protectChipText = style({ minWidth: 0, overflow: 'hidden', textOver
 export const protectChip = styleVariants({
     off: [protectChipBase, { color: vars.color.mutedForeground, borderColor: vars.color.border, background: 'transparent' }],
     on: [protectChipBase, { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim }],
-    bad: [protectChipBase, { color: vars.color.danger, borderColor: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
+    bad: [protectChipBase, { color: vars.color.danger, borderColor: vars.color.danger, background: tint('danger', 0.08) }],
 });
 export const protectChipAnchor = style({ position: 'static', display: 'inline-flex', minWidth: 0, marginLeft: 'auto' });
 
@@ -1232,7 +1233,7 @@ const totCoverBase = style([totCell, {
 }]);
 export const totCover = styleVariants({
     // 待回補是提醒不是錯誤：amber；錯誤才用 danger
-    open: [totCoverBase, { color: vars.color.amber }],
+    open: [totCoverBase, { color: vars.color.warning }],
     done: [totCoverBase, { color: vars.color.mutedForeground, fontWeight: 500 }],
     unknown: [totCoverBase, { color: vars.color.mutedForeground, fontWeight: 500, cursor: 'help' }],
     none: [totCoverBase],

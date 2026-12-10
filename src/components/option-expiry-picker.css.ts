@@ -171,7 +171,7 @@ export const list = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     color: vars.color.foreground,
     outline: 'none',
     scrollbarWidth: 'thin',
@@ -217,7 +217,7 @@ export const shiftedNote = style({
     flexShrink: 0,
     fontFamily: vars.font.display,
     fontSize: '0.56rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const optionDays = style({

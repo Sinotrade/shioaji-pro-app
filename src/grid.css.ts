@@ -47,7 +47,7 @@ globalStyle('.react-grid-item.react-grid-placeholder', {
 globalStyle('.react-grid-item.react-draggable-dragging, .react-grid-item.resizing', {
     zIndex: 30,
     opacity: 0.92,
-    boxShadow: '0 12px 32px rgba(0, 0, 0, 0.55)',
+    boxShadow: vars.shadow.dialog,
 });
 
 // subtle corner resize handle

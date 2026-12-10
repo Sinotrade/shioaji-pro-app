@@ -2,6 +2,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const wrap = style({
     display: 'flex',
@@ -79,7 +80,7 @@ export const sessionPop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
 });
 
@@ -91,7 +92,7 @@ export const simChip = style({
     padding: '1px 6px',
     borderRadius: vars.radius.sm,
     color: vars.color.warningForeground,
-    border: '1px solid rgba(224, 164, 60, 0.45)',
+    border: `1px solid ${tint('warning', 0.45)}`,
     background: vars.color.warningBg,
     alignSelf: 'center',
     whiteSpace: 'nowrap',
@@ -142,7 +143,7 @@ export const kvVal = style({
 });
 
 export const avgVal = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const toggles = style({
@@ -208,7 +209,7 @@ export const settingsPop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
 });
 
@@ -226,7 +227,7 @@ export const settingsLabel = style({
 
 // 設定列的說明（例如回顧時段停板模式暫以自動縮放）
 export const settingsHint = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontSize: '0.6rem',
 });
 

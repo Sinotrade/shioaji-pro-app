@@ -2,10 +2,11 @@
 
 import { createContainer, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 const box = createContainer();
-const AMBER_DIM = 'rgba(224, 164, 60, 0.10)';
-const AMBER_TAG = 'rgba(224, 164, 60, 0.22)';
+const AMBER_DIM = tint('warning', 0.1);
+const AMBER_TAG = tint('warning', 0.22);
 // 「可執行／已開啟」用選取樣式（accent 框＋accentDim 底＋accent 字），
 // 不用綠色：紅綠只代表漲跌（規格 1.6.1）
 export const onColor = vars.color.accent;
@@ -223,9 +224,9 @@ export const armBtn = styleVariants({
         fontWeight: 700,
         padding: '1px 6px',
         borderRadius: vars.radius.sm,
-        border: `1px solid ${vars.color.amber}`,
-        background: vars.color.amber,
-        color: '#1a1304',
+        border: `1px solid ${vars.color.warning}`,
+        background: vars.color.warning,
+        color: vars.color.warningSolidForeground,
         cursor: 'pointer',
         whiteSpace: 'nowrap',
     },
@@ -294,7 +295,7 @@ export const priceCell = styleVariants({
         justifyContent: 'center',
         gap: 3,
         fontWeight: 600,
-        color: vars.color.amber,
+        color: vars.color.warning,
         borderLeft: `1px solid ${vars.color.border}`,
     },
 });
@@ -366,7 +367,7 @@ export const lockBtn = styleVariants({
         gap: 3,
         fontSize: '0.66rem',
         fontWeight: 600,
-        color: vars.color.amber,
+        color: vars.color.warning,
         background: 'transparent',
         border: 0,
         padding: 0,
@@ -415,7 +416,7 @@ const bigBtnBase = style({
 
 export const bigBtn = styleVariants({
     on: [bigBtnBase, { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim, cursor: 'pointer', ':hover': { color: vars.color.accentHover, borderColor: vars.color.accentHover } }],
-    warn: [bigBtnBase, { color: vars.color.amber, borderColor: vars.color.amber, background: AMBER_DIM, cursor: 'pointer', ':hover': { background: AMBER_TAG } }],
+    warn: [bigBtnBase, { color: vars.color.warning, borderColor: vars.color.warning, background: AMBER_DIM, cursor: 'pointer', ':hover': { background: AMBER_TAG } }],
     danger: [bigBtnBase, { color: vars.color.danger, borderColor: vars.color.danger, background: vars.color.panelRaised, cursor: 'pointer' }],
     off: [bigBtnBase, { color: vars.color.mutedForeground, borderColor: vars.color.border, background: vars.color.muted, cursor: 'not-allowed' }],
 });
@@ -427,13 +428,13 @@ export const execBar = style({
     gap: 6,
     padding: '5px 7px',
     borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.amber}`,
+    border: `1px solid ${vars.color.warning}`,
     background: AMBER_DIM,
     fontSize: '0.66rem',
     color: vars.color.foreground,
 });
 
-export const execPhase = style({ fontWeight: 700, color: vars.color.amber });
+export const execPhase = style({ fontWeight: 700, color: vars.color.warning });
 export const execNums = style({ fontFamily: vars.font.mono });
 
 export const execWarn = style({ fontWeight: 700, color: vars.color.danger });
@@ -462,9 +463,9 @@ export const note = style({
 
 export const smallBtnPrimary = style([smallBtn, {
     fontWeight: 700,
-    color: vars.color.amber,
-    borderColor: vars.color.amber,
-    ':hover': { borderColor: vars.color.amber, background: AMBER_DIM },
+    color: vars.color.warning,
+    borderColor: vars.color.warning,
+    ':hover': { borderColor: vars.color.warning, background: AMBER_DIM },
 }]);
 
 export const noticeBtn = style({
@@ -472,8 +473,8 @@ export const noticeBtn = style({
     fontSize: '0.62rem',
     padding: '1px 6px',
     borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.amber}`,
+    border: `1px solid ${vars.color.warning}`,
     background: 'transparent',
-    color: vars.color.amber,
+    color: vars.color.warning,
     cursor: 'pointer',
 });

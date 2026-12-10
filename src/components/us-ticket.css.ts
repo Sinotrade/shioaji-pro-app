@@ -73,7 +73,7 @@ export const notice = style({
 });
 
 export const warn = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const unit = style({

@@ -65,6 +65,7 @@ function makeTokens(base: Base, convention: 'tw' | 'intl') {
         },
         shadow: {
             xs: f.shadowXs,
+            sm: f.shadowSm,
             popover: f.shadowPopover,
             dialog: f.shadowDialog,
         },

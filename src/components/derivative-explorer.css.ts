@@ -49,7 +49,7 @@ export const suggestions = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 8px 20px rgba(0, 0, 0, 0.28)',
+    boxShadow: vars.shadow.popover,
 });
 
 export const suggestion = style({
@@ -221,7 +221,7 @@ export const iconButton = style({
     borderRadius: vars.radius.sm,
     cursor: 'pointer',
     ':hover': {
-        color: vars.color.amber,
+        color: vars.color.warning,
         background: vars.color.muted,
         borderColor: vars.color.border,
     },

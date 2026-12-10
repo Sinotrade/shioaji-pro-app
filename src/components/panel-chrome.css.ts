@@ -191,8 +191,8 @@ export const pinBtn = styleVariants({
     pinned: [
         pinBase,
         {
-            color: vars.color.amber,
-            borderColor: vars.color.amber,
+            color: vars.color.warning,
+            borderColor: vars.color.warning,
             background: 'transparent',
         },
     ],
@@ -240,14 +240,14 @@ export const pinInput = style({
     fontFamily: vars.font.mono,
     fontSize: '0.66rem',
     fontWeight: 600,
-    color: vars.color.amber,
+    color: vars.color.warning,
     background: vars.color.inset,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.sm,
     padding: '1px 6px',
     outline: 'none',
     textTransform: 'uppercase',
-    ':focus': { borderColor: vars.color.amber },
+    ':focus': { borderColor: vars.color.warning },
 });
 
 export const closeBtn = style({
@@ -269,9 +269,9 @@ export const closeBtn = style({
     },
 });
 
-// ---- 連動群組（A 紫／B 粉／C 青）----
-const GROUP_COLORS = { A: '#8b5cf6', B: '#ec4899', C: '#06b6d4' } as const;
-const dim = (c: string) => `color-mix(in srgb, ${c} 16%, transparent)`;
+// ---- 連動群組（A 紫／B 橘／C 青：圖表系列色 chart4／chart5／chart3）----
+// 和 panel-chrome.tsx 的 GROUP_COLOR 同一組
+const GROUP_COLORS = { A: vars.color.chart4, B: vars.color.chart5, C: vars.color.chart3 } as const;
 
 // 選單以整個面板定位（panel 是 position: relative），窄面板也不被裁切
 export const linkAnchor = style({
@@ -294,7 +294,25 @@ export const groupBar = styleVariants(GROUP_COLORS, (c) => ({
 
 export const groupBtn = styleVariants(GROUP_COLORS, (c) => [
     pinBase,
-    { color: c, borderColor: 'transparent', background: dim(c), ':hover': { borderColor: c } },
+    {
+        color: c,
+        borderColor: 'transparent',
+        background: 'transparent',
+        position: 'relative',
+        isolation: 'isolate',
+        ':hover': { borderColor: c },
+        // 一成六的群組色淡底：圖表色沒有 'r, g, b' 版本（tint() 不收），改用文字色（currentColor）的半透明底層
+        '::before': {
+            content: '""',
+            position: 'absolute',
+            inset: '-1px',
+            zIndex: -1,
+            borderRadius: 'inherit',
+            background: 'currentColor',
+            opacity: 0.16,
+            pointerEvents: 'none',
+        },
+    },
 ]);
 
 export const groupInput = styleVariants(GROUP_COLORS, (c) => [
@@ -327,7 +345,7 @@ export const linkMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+    boxShadow: vars.shadow.popover,
     textTransform: 'none',
     letterSpacing: 0,
 });

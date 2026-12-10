@@ -2,6 +2,7 @@
 
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 import {
     resultActive, resultCodeWeight, resultDetailSize, resultTextSize, searchResults, searchSurface,
 } from './search-surface.css';
@@ -68,8 +69,8 @@ export const simBadge = style({
     padding: '0 3px',
     marginRight: 3,
     borderRadius: vars.radius.sm,
-    color: vars.color.amber,
-    border: '1px solid rgba(224, 164, 60, 0.45)',
+    color: vars.color.warning,
+    border: `1px solid ${tint('warning', 0.45)}`,
     whiteSpace: 'nowrap',
 });
 
@@ -335,7 +336,7 @@ export const listBtnOn = style({
 });
 
 export const listBtnDanger = style({
-    color: '#fff',
+    color: vars.color.dangerSolidForeground,
     background: vars.color.dangerSolid,
     borderColor: vars.color.dangerSolid,
     fontSize: '0.6rem',
@@ -392,7 +393,7 @@ export const suggestBox = style({
     zIndex: 30,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.sm,
-    boxShadow: '0 -6px 18px rgba(0, 0, 0, 0.3)',
+    boxShadow: vars.shadow.popover,
     maxHeight: 'min(24rem, 50vh)',
     overflowX: 'hidden',
     overflowY: 'auto',
@@ -426,12 +427,9 @@ export const addInput = style({
 });
 
 // ---- 漲跌停亮燈樣式 ----
-const solidFill = (tone: string, pct: number) =>
-    `color-mix(in srgb, ${tone} ${pct}%, black)`;
-const tintFill = (tone: string) =>
-    `color-mix(in srgb, ${tone} 14%, ${vars.color.panel})`;
-const tintHover = (tone: string) =>
-    `color-mix(in srgb, ${tone} 20%, ${vars.color.panel})`;
+// 實心底用主題的 upSolid／downSolid（已加深到白字 ≥ 4.5:1），淡底用不透明的 upBg／downBg；
+// 淡底滑過＝面板上疊兩成漲跌色（舊版 WKWebView 沒有 color-mix()，用 linear-gradient 疊色）
+const tintHover = (tone: 'up' | 'down') => `linear-gradient(${tint(tone, 0.2)}, ${tint(tone, 0.2)}), ${vars.color.panel}`;
 
 // 高對比（forced-colors）會把底色換成系統色，亮燈只剩外框看得出來
 const limitForced = {
@@ -440,7 +438,7 @@ const limitForced = {
     },
 };
 
-// A｜整塊數字區實心底：價格＋漲跌兩行包成圓角色塊（漲跌色壓暗 18%）、
+// A｜整塊數字區實心底：價格＋漲跌兩行包成圓角色塊（主題的 upSolid／downSolid）、
 // 白字；固定寬度讓每列等寬、右緣切齊，負 margin 往列邊界外推但留少許空間
 const limitBlockBase = style({
     ...limitForced,
@@ -452,10 +450,11 @@ const limitBlockBase = style({
     borderRadius: vars.radius.md,
 });
 export const limitBlock = styleVariants({
-    up: [limitBlockBase, { background: solidFill(limitTone.up, 82) }],
-    down: [limitBlockBase, { background: solidFill(limitTone.down, 82) }],
+    up: [limitBlockBase, { background: vars.color.upSolid }],
+    down: [limitBlockBase, { background: vars.color.downSolid }],
 });
-globalStyle(`${limitBlockBase} span`, { color: '#fff' });
+globalStyle(`${limitBlock.up} span`, { color: vars.color.upForeground });
+globalStyle(`${limitBlock.down} span`, { color: vars.color.downForeground });
 // 排序模式左右各讓出把手與上移／下移鈕的空間 — 色塊不外推、內距收窄，
 // 改用較小但仍一致的固定寬度（約 16 字元漲跌行＋內距），每列仍等寬
 globalStyle(`${rowArrange} ${limitBlockBase}`, {
@@ -481,44 +480,47 @@ export const limitTint = styleVariants({
     up: [
         limitTintBase,
         {
-            background: tintFill(limitTone.up),
-            ':hover': { background: tintHover(limitTone.up) },
+            background: vars.color.upBg,
+            ':hover': { background: tintHover('up') },
             selectors: { '&::after': { background: limitTone.up } },
         },
     ],
     down: [
         limitTintBase,
         {
-            background: tintFill(limitTone.down),
-            ':hover': { background: tintHover(limitTone.down) },
+            background: vars.color.downBg,
+            ':hover': { background: tintHover('down') },
             selectors: { '&::after': { background: limitTone.down } },
         },
     ],
 });
 
-// D｜整列實心（漲跌色壓暗 22%）、白字，名稱略淡
+// D｜整列實心（主題的 upSolid／downSolid）、白字，名稱略淡
 const limitSolidBase = style({
     ...limitForced,
-    borderBottomColor: 'rgba(0, 0, 0, 0.25)',
+    borderBottomColor: vars.color.border,
 });
 export const limitSolid = styleVariants({
     up: [
         limitSolidBase,
         {
-            background: solidFill(limitTone.up, 78),
-            ':hover': { background: solidFill(limitTone.up, 70) },
+            background: vars.color.upSolid,
+            ':hover': { background: vars.color.upSolidHover },
         },
     ],
     down: [
         limitSolidBase,
         {
-            background: solidFill(limitTone.down, 78),
-            ':hover': { background: solidFill(limitTone.down, 70) },
+            background: vars.color.downSolid,
+            ':hover': { background: vars.color.downSolidHover },
         },
     ],
 });
-globalStyle(`${limitSolidBase} span`, { color: '#fff' });
-globalStyle(`${limitSolidBase} ${name}`, { color: 'rgba(255, 255, 255, 0.85)' });
+globalStyle(`${limitSolid.up} span`, { color: vars.color.upForeground });
+globalStyle(`${limitSolid.down} span`, { color: vars.color.downForeground });
+// 名稱略淡：字色同上再加 opacity 0.85（原本是白字 85%）；選擇器要和選中列的名稱規則同權重、寫在後面才蓋得過
+globalStyle(`${limitSolid.up} ${name}`, { color: vars.color.upForeground, opacity: 0.85 });
+globalStyle(`${limitSolid.down} ${name}`, { color: vars.color.downForeground, opacity: 0.85 });
 
 export const usHalt = style([codeTag, {
     color: vars.color.danger,

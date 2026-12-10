@@ -2,6 +2,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 export const wrap = style({
     display: 'flex',
@@ -83,7 +84,7 @@ export const pop = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
 });
 
@@ -184,8 +185,8 @@ export const cellSim = style({
     fontWeight: 600,
     padding: '0 2px',
     borderRadius: vars.radius.sm,
-    color: vars.color.amber,
-    border: '1px solid rgba(224, 164, 60, 0.45)',
+    color: vars.color.warning,
+    border: `1px solid ${tint('warning', 0.45)}`,
     whiteSpace: 'nowrap',
     flexShrink: 0,
 });
