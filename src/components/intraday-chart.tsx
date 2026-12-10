@@ -902,10 +902,12 @@ export function IntradayChart({
         // 換商品或換時段選擇：清掉前一段殘影 — 載入（或載入卡住/
         // 失敗）期間不能在「日盤」標籤下繼續掛著夜盤走勢；同商品同
         // 時段的設定/主題重載不清，切換才不閃
-        if (!drawnKeyRef.current.startsWith(`${contract.code}|`)) {
+        // 用連動 key：COMP 個股（US:COMP）與 COMP 指數（US:IND:COMP）切換時要清
+        const drawnId = contractLinkKey(contract);
+        if (!drawnKeyRef.current.startsWith(`${drawnId}|`)) {
             pendingWinRef.current = null;
         }
-        const drawnKey = `${contract.code}|${sessionMode}`;
+        const drawnKey = `${drawnId}|${sessionMode}`;
         if (drawnKeyRef.current !== drawnKey) {
             drawnKeyRef.current = drawnKey;
             clearSeries();
