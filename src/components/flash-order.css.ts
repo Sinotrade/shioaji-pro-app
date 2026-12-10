@@ -1062,8 +1062,6 @@ export const protectGrid = style({
 // 移動停損底下兩行的說明字：靠右貼著輸入框
 export const protectLead = style({ textAlign: 'right', color: vars.color.mutedForeground });
 export const protectFullRow = style({ gridColumn: '1 / -1' });
-// 移動停損的「調整」：每跳動點｜每 N 檔跨輸入框與單位兩欄
-export const protectSpan2 = style({ gridColumn: 'span 2', display: 'inline-flex' });
 // 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「獲利回吐」（買賣都對）
 export const protectLeadExtra = style({ '@container': { [`${flashContainer} (max-width: 285px)`]: { display: 'none' } } });
 // 沒有勾選框的那一列（停損一定有）：留勾選框的寬度，名稱對齊
@@ -1114,6 +1112,7 @@ export const protectActionsNote = style({ marginRight: 'auto', alignSelf: 'cente
 
 // 「檔｜%」兩個按鈕黏在一起，不會一個在行尾、一個掉到下一行
 export const protectUnitGroup = style({
+    justifySelf: 'start',
     display: 'inline-flex',
     flexShrink: 0,
     whiteSpace: 'nowrap',

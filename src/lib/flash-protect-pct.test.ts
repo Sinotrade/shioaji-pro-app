@@ -269,6 +269,10 @@ describe('移動停損用百分比（啟動送單那一刻換成檔數；拉回 
             .toEqual({ ...saved, trail: { activateTicks: 20, distanceTicks: 10, stepTicks: 2 } });
         expect(flashProtectText(normalizeFlashProtect({ on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 20, distanceTicks: 10, stepTicks: 2 } })!))
             .toBe('損 10・利 20 檔・移動停損 獲利 20 檔啟動、回吐 10 檔、每 2 檔移動');
+        // 選過每跳動點的記號照存的讀回（stepTicks 不是 1 的不算）
+        const tick = { on: true, stopTicks: 10, takeTicks: 20, trail: { activateTicks: 5, distanceTicks: 3, stepTicks: 1 }, stepEveryTick: true };
+        expect(normalizeFlashProtect(tick)).toEqual(tick);
+        expect(normalizeFlashProtect({ ...tick, trail: { ...tick.trail, stepTicks: 2 } })).not.toHaveProperty('stepEveryTick');
         // 每 N 檔不合法：不是移動停損設定
         expect(normalizeFlashProtect({ ...saved, trail: { activateTicks: 20, distanceTicks: 10, stepTicks: 0 } })!.trail).toBeNull();
         expect(normalizeFlashProtect({ on: true, stopTicks: 10, takeTicks: null, trail: { activateTicks: 5, distanceTicks: 3 } }))

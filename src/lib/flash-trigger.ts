@@ -22,9 +22,11 @@ export interface FlashProtect {
     takeTicks: number | null;
     /**
      * 移動停損：獲利 activateTicks 檔後啟動，距最高點（空單：最低點）distanceTicks 檔，每 stepTicks 檔移動。
-     * stepTicks 1＝每跳動點都調整
+     * stepTicks 1＝每 1 檔（同每跳動點）
      */
     trail: { activateTicks: number; distanceTicks: number; stepTicks: number } | null;
+    /** 調整方式選「每跳動點」（stepTicks 是 1）；沒有＝每 N 檔移動，N 是 stepTicks。只影響設定框顯示哪一個 */
+    stepEveryTick?: true;
     /**
      * 停損用百分比（'pct'）還是檔數（沒有＝檔數）。百分比在送出進場單那一刻照當時的參考價換成檔數
      * （最接近「參考價 ×（1 ∓ 百分比）」的合法跳動點，跨級距照交易所的跳動點），成交後一樣用實際成交價走這麼多檔
@@ -89,6 +91,7 @@ export function normalizeFlashProtect(v: unknown): FlashProtect | undefined {
         && (t.stepTicks === undefined || posInt(t.stepTicks, PROTECT_MAX_TICKS) !== null)
         ? { activateTicks: t.activateTicks as number, distanceTicks: t.distanceTicks as number, stepTicks: (t.stepTicks as number | undefined) ?? 1 } : null;
     const out: FlashProtect = { on: o.on === true, stopTicks: stop, takeTicks: take, trail };
+    if (o.stepEveryTick === true && trail?.stepTicks === 1) out.stepEveryTick = true;
     // 百分比：單位寫 pct 才算；數字不合法的留著但不能開
     if (pctOk(o.stopPct)) out.stopPct = o.stopPct;
     if (o.takePct === null) out.takePct = null;

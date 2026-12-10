@@ -682,8 +682,12 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                     距最{action === 'Buy' ? '高' : '低'}
                     <input className={styles.inputNarrow} value={trail.distance} inputMode='numeric' aria-label='移動停損距離檔數' placeholder='例：15'
                         disabled={!trailOn} onChange={e => setTrail({ ...trail, distance: e.target.value })} />
-                    檔，
+                    檔
                 </span>
+            </div>
+            {/* 調整方式自己一列：窄的對話框、字級放大時也不會把「每 N 檔移動」擠到下一行的最左邊 */}
+            <div className={styles.formRow}>
+                <span className={styles.label} />
                 <Seg label='移動停損調整方式' value={trail.mode} onChange={mode => setTrail({ ...trail, mode })}
                     options={[{ id: 'n', label: '每 N 檔', disabled: !trailOn },
                         { id: 'tick', label: '每跳動點', disabled: !trailOn, title: `最${action === 'Buy' ? '高' : '低'}價每多一個跳動點，停損就跟著調整` }]} />

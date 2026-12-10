@@ -372,7 +372,32 @@ it('移動停損：可選每跳動點或每 N 檔移動；背景執行時回吐�
     await act(async () => { radio('移動停損調整方式', '每跳動點').props.onClick(); });
     expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '每 N 檔移動的檔數')).toHaveLength(0);
     await act(async () => { button(r, '套用')!.props.onClick(); });
+    expect(onChange.mock.lastCall![0].protect).toMatchObject({ trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 1 }, stepEveryTick: true });
+    // 每 N 檔、N 清空：才說要填
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    await act(async () => { radio('回吐單位', '檔').props.onClick(); });
+    await act(async () => { input('每 N 檔移動的檔數').props.onChange({ target: { value: '' } }); });
+    expect(text(r.root)).toContain('每 N 檔移動要填');
+});
+
+it('新設定勾起移動停損：調整方式預設每 N 檔、N 帶 1（同 main），選項順序「每 N 檔｜每跳動點」，不會一勾就紅字', async () => {
+    const onChange = vi.fn();
+    let r!: ReactTestRenderer;
+    await act(async () => {
+        r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: onChange }),
+            { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 462, addEventListener() {}, removeEventListener() {} }) });
+    });
+    roots.push(r);
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    const trail = r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動停損')[0]!;
+    await act(async () => { trail.props.onChange({ target: { checked: true } }); });
+    const group = r.root.findAll(n => n.props.role === 'radiogroup' && n.props['aria-label'] === '移動停損調整方式')[0]!;
+    expect(group.findAll(n => n.type === 'button').map(b => [text(b), b.props['aria-checked']])).toEqual([['每 N 檔', true], ['每跳動點', false]]);
+    expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '每 N 檔移動的檔數')[0]!.props.value).toBe('1');
+    expect(r.root.findAll(n => n.props.role === 'alert')).toHaveLength(0);
+    await act(async () => { button(r, '套用')!.props.onClick(); });
     expect(onChange.mock.lastCall![0].protect.trail).toEqual({ activateTicks: 8, distanceTicks: 4, stepTicks: 1 });
+    expect(onChange.mock.lastCall![0].protect).not.toHaveProperty('stepEveryTick');
 });
 
 it('price limits: the settings light up beyond 漲跌停, the confirmation says so, and the order is still sent', async () => {

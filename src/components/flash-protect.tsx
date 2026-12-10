@@ -69,12 +69,14 @@ export function draftProtect(d: {
         // 用 % 的那一格：檔數那一格留著換回檔數時用；不合法就先放最小的
         trail = { activateTicks: ints(a, 0) ? a! : 0, distanceTicks: ints(dist, 1) ? dist! : 1, stepTicks: st! };
     }
+    const everyTick = !!trail && d.stepMode === 'tick';
     // 用百分比的那一格：檔數那一格不合法也沒關係（留著換回檔數時用；不合法就用預設）
     const p: FlashProtect = {
         on: d.on,
         stopTicks: ints(stop, 1) ? stop! : DEFAULT_PROTECT.stopTicks,
         takeTicks: take === null || ints(take, 1) ? take : DEFAULT_PROTECT.takeTicks,
         trail,
+        ...(everyTick ? { stepEveryTick: true as const } : {}),
     };
     // 用檔數的那一格：填過的合法 % 也留著（之後換回 % 還在；只有單位選 % 才會用）
     const keep = (v: number | null): v is number => v !== null && Number.isFinite(v) && v > 0 && v < 100;
@@ -242,9 +244,9 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
         trail: !!protect.trail,
         activate: numText(protect.trail?.activateTicks ?? 0),
         distance: numText(protect.trail?.distanceTicks),
-        // 調整方式：存的 stepTicks 大於 1 是「每 N 檔移動」，1（或還沒設）是每跳動點
-        stepMode: (protect.trail && protect.trail.stepTicks > 1 ? 'n' : 'tick') as StepMode,
-        step: numText(protect.trail && protect.trail.stepTicks > 1 ? protect.trail.stepTicks : null),
+        // 調整方式：選過「每跳動點」的才是；其他（含新設定）照原本的每 N 檔移動，N 預設 1（同 main）
+        stepMode: (protect.stepEveryTick ? 'tick' : 'n') as StepMode,
+        step: numText(protect.trail?.stepTicks ?? 1),
         activateUnit: (protect.activateUnit === 'pct' ? 'pct' : 'tick') as ProtectUnit,
         distanceUnit: (protect.distanceUnit === 'pct' ? 'pct' : 'tick') as ProtectUnit,
         activatePct: numText(protect.activatePct ?? 0),
@@ -257,7 +259,6 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
             : takeBlank ? '停利要填數字，不設停利就取消勾選'
             // 背景引擎只收檔數，送出後不會跟著新高重算 %：背景執行時回吐只能用檔數
             : background && d.trail && d.distanceUnit === 'pct' ? BACKGROUND_PULLBACK_PCT
-            : d.trail && d.stepMode === 'n' && d.step.trim() === '' ? '移動停損：每 N 檔移動要填檔數，或改選每跳動點'
             : draftProtect({ ...d, take: d.takeOn ? d.take : '', takePct: d.takeOn ? d.takePct : '' });
         // 照現價檢查：到 0 以下（紅）、超出今天的漲跌停（黃），那一格亮起來；下面一格一行，滑到那一格看各方向的價位
         const warnings = typeof result === 'string' ? [] : protectWarnings(result, q);
@@ -367,22 +368,14 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
                     {unitSeg('distanceUnit', '回吐', !d.trail)}
                     <span className={styles.protectRowHint}>{hints.distance}</span>
 
+                    {/* 調整：｜每｜N｜每 N 檔／每跳動點｜，輸入框、選項和上面幾列同一欄 */}
                     <span className={styles.protectLead}>調整</span>
-                    <span className={styles.protectSpan2}>
-                        {seg('移動停損調整方式', d.stepMode, [
-                            ['tick', '每跳動點', '最高（賣出：最低）價每多一個跳動點，停損就跟著調整'],
-                            ['n', '每 N 檔', '最高（賣出：最低）價每多 N 檔才調整一次'],
-                        ] as const, v => setD({ ...d, stepMode: v }), !d.trail)}
-                    </span>
+                    {d.stepMode === 'n' ? field('step', '每 N 檔移動的檔數', !d.trail) : <span />}
+                    {seg('移動停損調整方式', d.stepMode, [
+                        ['n', '每 N 檔', '最高（賣出：最低）價每多 N 檔才調整一次'],
+                        ['tick', '每跳動點', '最高（賣出：最低）價每多一個跳動點，停損就跟著調整'],
+                    ] as const, v => setD({ ...d, stepMode: v, ...(v === 'n' && !d.step.trim() ? { step: '1' } : {}) }), !d.trail)}
                     <span />
-                    {d.stepMode === 'n' && (
-                        <>
-                            <span className={styles.protectLead}>每</span>
-                            {field('step', '每 N 檔移動的檔數', !d.trail)}
-                            <span className={styles.protectLead}>檔移動</span>
-                            <span />
-                        </>
-                    )}
                 </div>
                 {problem && <div className={styles.protectError} role='alert'>{problem}</div>}
                 {lines.length > 0 && (
