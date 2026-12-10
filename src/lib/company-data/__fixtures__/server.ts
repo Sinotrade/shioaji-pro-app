@@ -33,6 +33,8 @@ export function createFakeHost(): FakeHost {
         ['tw/market', 'v1/tw/market/daily.json', 'market.json', '2.0.0'],
         ['global/entities', 'v1/global/entities/entities.json', 'entities.json', '1.0.0'],
         ['global/sources', 'v1/global/sources/sources.json', 'sources.json', '1.0.0'],
+        ['us/company_info', 'v1/us/companies/info.json', 'us-companies.json', '1.0.0'],
+        ['us/etf_info', 'v1/us/etfs/info.json', 'us-etfs.json', '1.0.0'],
     ];
     const manifest: Manifest = {
         manifest_schema_version: '1.0.0',

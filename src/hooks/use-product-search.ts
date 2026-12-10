@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { searchProducts, type ProductSuggestion } from '../lib/product-search';
 import { ensureUsContracts, subscribeUsContracts, usCatalogStatus } from '../lib/us/us-contracts';
-import { hasUsNameHit } from '../lib/us/us-names';
+import { ensureUsNames, hasUsNameHit, subscribeUsNames, usNamesVersion, wantsUsZhNames } from '../lib/us/us-names';
 import { getProductCatalogVersion, useProductCatalogVersion } from '../lib/product-catalog-version';
 import { getProductNamesVersion } from '../lib/product-names-version';
 import { PRODUCT_SEARCH_DEBOUNCE_MS } from '../lib/search-request';
@@ -48,6 +48,12 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
     // 美股清單（約 1.3 萬檔代碼）在第一次輸入像美股代碼、或命中美股名稱（apple、蘋果）時才載入；
     // 載入完成後重查一次，讓美股命中併進結果
     const usReady = useSyncExternalStore(subscribeUsContracts, usCatalogReady, usCatalogReady);
+    // 中文名（shioaji-data）在第一次輸入中文時才讀；讀到或改版後重查一次。讀不到就只是沒有中文名命中
+    const usNames = useSyncExternalStore(subscribeUsNames, usNamesVersion, usNamesVersion);
+    const wantsZhNames = enabled && wantsUsZhNames(query);
+    useEffect(() => {
+        if (wantsZhNames) void ensureUsNames();
+    }, [wantsZhNames, query]);
     const wantsUs = enabled && (looksLikeUsCode(query) || hasUsNameHit(query));
     useEffect(() => {
         if (wantsUs && !usReady) void ensureUsContracts().catch(() => undefined);
@@ -131,7 +137,7 @@ export function useProductSearch(query: string, { limit, enabled = true, resetKe
             request.abort();
             if (controller.current === request) controller.current = null;
         };
-    }, [enabled, query, attempt, catalogVersion, namesVersion, resetKey, limit, progressive, usReady]);
+    }, [enabled, query, attempt, catalogVersion, namesVersion, resetKey, limit, progressive, usReady, usNames]);
 
     const clear = () => {
         cancel();
