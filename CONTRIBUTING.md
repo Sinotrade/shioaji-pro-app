@@ -10,14 +10,17 @@
 `main` 會持續更新，PR 一律以**最新的 `main`** 為基礎：
 
 1. fork 後加上 upstream：`git remote add upstream https://github.com/Sinotrade/shioaji-pro-app.git`
-2. 每個功能從最新的 main 開新分支：`git fetch upstream && git switch -c feat/xxx upstream/main`。不要從 release tag（例如 v0.1.63）或舊分支長。
-3. 開發期間與送 PR 前，再 rebase 到最新的 main：`git fetch upstream && git rebase upstream/main`，解完衝突後 `git push --force-with-lease`。
-4. 維護者可能直接在你的 PR 分支上補 commit（例如對齊介面規範、解衝突），請保持勾選「Allow edits from maintainers」。之後要繼續改，先 `git pull --rebase` 拿回這些 commit，再接著做，不要用 force push 蓋掉它們。
-5. PR 有衝突或落後 main 很多時，維護者可能請你 rebase，或直接幫你合併 main 進分支。
+2. 每個 PR 從最新的 main 開新分支：`git fetch upstream && git switch -c feat/xxx upstream/main`。不要從 release tag（例如 v0.1.63）或已合併的舊分支長；PR 合併後，下一個功能重新從最新的 main 開。
+3. 一張 PR 只做一件事，越小越好，越不容易跟 main 衝突。
+4. 不用一直追 main。只有 PR 出現衝突，或維護者請你同步時才處理：
+   - **維護者還沒在你的分支上補過 commit**：`git fetch upstream && git rebase upstream/main`，解完衝突後 `git push --force-with-lease`。
+   - **維護者已經補過 commit**：改用 `git pull && git fetch upstream && git merge upstream/main` 再一般 push，不要 rebase 或 force push，否則會把維護者的修改蓋掉或要重解一次衝突。
+5. 請保持勾選「Allow edits from maintainers」。維護者可能直接在你的分支上補 commit（對齊介面規範、解衝突、合併 main），你要繼續改之前先 `git pull`。
 
-`main` moves continuously. Branch every PR from the latest `upstream/main` (not from a release tag), rebase onto
-`upstream/main` before asking for review (`git push --force-with-lease`), keep "Allow edits from maintainers" on, and
-`git pull --rebase` before continuing work, because maintainers may push commits to your PR branch.
+`main` moves continuously. Branch every PR from the latest `upstream/main` (not from a release tag or a merged branch)
+and keep PRs small. Only sync when the PR conflicts or a maintainer asks: rebase onto `upstream/main` with
+`--force-with-lease` if no maintainer has pushed to your branch yet; otherwise `git pull` and `git merge upstream/main`
+(no rebase, no force push). Keep "Allow edits from maintainers" on and `git pull` before continuing work.
 
 ## 畫面變更 / UI changes
 
@@ -98,7 +101,7 @@ access for low-trust workflow triggers](https://docs.github.com/en/actions/refer
 
 ## English summary
 
-- Branching: branch from the latest `upstream/main`, rebase before review, keep maintainer edits (see above).
+- Branching: branch from the latest `upstream/main`, sync only on conflict or request; never force-push over maintainer commits (see above).
 - UI changes: see "畫面變更 / UI changes" above and [docs/design/README-en.md](docs/design/README-en.md).
 
 - Fork PRs run the public checks automatically: `CI / checks` (the only required
