@@ -266,7 +266,8 @@ export const input = style({
     selectors: { '&:focus': { outline: 'none', borderColor: vars.color.accent } },
 });
 
-export const inputNarrow = style([input, { width: '56px' }]);
+// rem：跟著字級縮放，「例：40」這類提示字在字級 115%～130% 也不會被切掉
+export const inputNarrow = style([input, { width: '3.5rem' }]);
 export const inputWide = style([input, { width: '150px' }]);
 
 export const select = style([input, { width: 'auto', fontFamily: vars.font.body, paddingRight: '4px' }]);
@@ -456,7 +457,8 @@ export const subhead = style({
 
 export const tier = style({
     display: 'grid',
-    gridTemplateColumns: '44px 110px 80px 1fr',
+    // rem：輸入框跟著字級變寬，欄寬也要跟著，不然「口」會掉到下一行
+    gridTemplateColumns: '2.75rem 7rem 5.5rem 1fr',
     gap: '6px',
     alignItems: 'center',
     margin: '4px 0 4px 72px',

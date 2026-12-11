@@ -23,6 +23,8 @@ const m = vi.hoisted(() => ({
     place: vi.fn(),
     notify: vi.fn(),
     ensure: vi.fn(),
+    /** 移動停損要跳動點：測試要用時放商品（預設沒有，跟原本一樣） */
+    cached: undefined as unknown,
 }));
 
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
@@ -38,7 +40,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts,
     selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null, selectedStock: null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: [],
     queries: { positions: { updatedAt: null, needsReconcile: false, error: null } } }) }));
@@ -100,6 +102,7 @@ beforeEach(() => {
     m.status = 'live'; m.accounts = [F1]; m.env = SIM; m.lockGranted = true;
     for (const f of [m.place, m.notify, m.ensure]) f.mockReset();
     m.ensure.mockResolvedValue(TXF);
+    m.cached = undefined;
     let n = 0;
     // like placeQuickOrder: beforeSend runs right before sending and may refuse
     m.place.mockImplementation(async (...args: unknown[]) => {
@@ -602,5 +605,48 @@ describe('restore confirmation (#144)', () => {
         expect(line).not.toContain('fixture-account-F');
         expect(line).toContain('目前 47850（差 -150）');
         expect(engine.describePending(only(), 47850, false)).toContain('fixture-account-F');
+    });
+});
+
+describe('停損＋停利＋移動停損都勾：一筆進場只會出場一次', () => {
+    // 48000 買進：停損 4 檔（47996）、停利 12 檔（48012）、獲利 8 檔啟動、回吐 4 檔
+    async function armAll() {
+        m.cached = { ...TXF, tick: 1 };
+        await boot();
+        const { newTrail } = await import('./conditional/trailing');
+        engine.armBracketGroup({ group: 'bracket:all', bracketId: 'plan-all', env: SIM,
+            account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id }, code: 'TXFR1',
+            orderCode: 'TXFJ6', entryAction: 'Buy', octype: 'Cover', stopPrice: 47996, takePrice: 48012, quantity: 1,
+            trail: newTrail(48000, 8, 4, 1) });
+        await tick(48001);
+        const stop = () => engine.getTriggers().find(t => t.kind === 'stop')?.price;
+        return { stop };
+    }
+
+    it('先到停利：停利出場，移動停損的停損一起取消，之後跌破也不再送', async () => {
+        const { stop } = await armAll();
+        await tick(48008); // 獲利 8 檔：啟動，停損移到 48004
+        expect(stop()).toBe(48004);
+        await tick(48010);
+        expect(stop()).toBe(48006);
+        await tick(48012);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(engine.getTriggers()).toHaveLength(0);
+        await tick(48005);
+        await tick(47990);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Sell', null, 1]); // 市價賣 1 口
+    });
+
+    it('先回吐：移動停損的停損出場，停利一起取消，之後漲到停利也不再送', async () => {
+        const { stop } = await armAll();
+        await tick(48010);
+        expect(stop()).toBe(48006);
+        await tick(48006);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(engine.getTriggers()).toHaveLength(0);
+        await tick(48012);
+        await tick(48020);
+        expect(m.place).toHaveBeenCalledTimes(1);
     });
 });

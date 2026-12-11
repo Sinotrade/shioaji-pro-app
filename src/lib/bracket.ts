@@ -237,13 +237,21 @@ function arm(p: BracketPlan, edited = false, keepTrail?: TrailState) {
         orderLot: p.market === 'stock' && p.orderLot === 'IntradayOdd' ? 'IntradayOdd' : undefined,
         stopPrice: p.stopPrice, takePrice: p.takePrice, quantity: qty,
         ...(p.rules?.trail && p.base !== undefined
-            ? { trail: keepTrail ?? newTrail(p.base, p.rules.trail.activateTicks, p.rules.trail.distanceTicks, p.rules.trail.stepTicks) } : {}),
+            ? { trail: keepTrail ?? newTrail(p.base, p.rules.trail.activateTicks, p.rules.trail.distanceTicks, p.rules.trail.stepTicks, p.rules.trail.distancePct) } : {}),
     });
 }
 
 /** #226: a rules-based plan gets its prices at the first protected fill,
  * from the actual fill price (frozen: later fills never loosen them). */
 const contractWaits = new Set<string>();
+// 已經跳過的「沒有掛保護」「停利無效」通知（每張括號單、每種各一次）
+const notifiedOnce = new Set<string>();
+const notifyOnce = (key: string, title: string, body: string) => {
+    if (notifiedOnce.has(key)) return;
+    notifiedOnce.add(key);
+    notify({ kind: 'err', title, body });
+};
+
 function withRulePrices(p: BracketPlan): BracketPlan {
     if (!p.rules || allocatedFill(p) <= 0 || p.exit) return p;
     const fillBase = averageFillPrice(p);
@@ -272,16 +280,27 @@ function withRulePrices(p: BracketPlan): BracketPlan {
     }
     const dir = p.action === 'Buy' ? 1 : -1;
     let stopPrice = stepPrice(contract, base, -dir * p.rules.stopTicks);
-    const takePrice = p.rules.takeTicks === null ? null : stepPrice(contract, base, dir * p.rules.takeTicks);
+    let takePrice = p.rules.takeTicks === null ? null : stepPrice(contract, base, dir * p.rules.takeTicks);
     if (p.beArmed && p.rules.breakeven) {
         const be = stepPrice(contract, base, dir * p.rules.breakeven.offsetTicks);
         stopPrice = dir > 0 ? Math.max(stopPrice, be) : Math.min(stopPrice, be);
     }
-    if (!(stopPrice > 0) || (takePrice !== null && !(takePrice > 0))) {
-        return addIssue(p, 'lookup-failed', `依成交價 ${base} 算出的停損 ${stopPrice}${takePrice !== null ? `／停利 ${takePrice}` : ''} 無效，沒有掛保護；請自行處理`, now);
+    if (!(stopPrice > 0)) {
+        const detail = `依成交價 ${base} 算出的停損 ${stopPrice}${takePrice !== null ? `／停利 ${takePrice}` : ''} 無效，沒有掛保護；請自行處理`;
+        // 已經成交卻掛不上保護：跳一次通知（只記在清單裡，使用者不會發現）。暫用委託價算的先不通知：
+        // 收到成交價會重算，可能就掛得上。分層的括號單停損共用：一筆進場只通知一次
+        if (fillBase !== null) notifyOnce(`${planId(p.env, p.account, p.orderId)}:stop`, '括號單沒有掛保護', `${p.quoteCode} ${detail}`);
+        return addIssue(p, 'lookup-failed', detail, now);
+    }
+    // 只有停利算不出來（例：賣出選擇權停利設到接近 0）：照樣掛停損，不要連合法的停損一起丟掉
+    let dropped = '';
+    if (takePrice !== null && !(takePrice > 0)) {
+        dropped = `（停利 ${takePrice} 無效，沒有掛）`;
+        if (fillBase !== null) notifyOnce(`${p.id}:take`, '括號單停利無效，只掛停損', `${p.quoteCode} 依成交價 ${base} 算出的停利 ${takePrice} 無效，只掛停損 ${stopPrice}；停利請自行處理`);
+        takePrice = null;
     }
     return { ...p, base, baseProvisional: fillBase === null, stopPrice, takePrice, updatedAt: now,
-        edits: [...(p.edits ?? []), { at: now, text: `${fillBase === null ? '委託價' : '成交價'} ${base} → 停損 ${stopPrice}${takePrice !== null ? `、停利 ${takePrice}` : ''}` }] };
+        edits: [...(p.edits ?? []), { at: now, text: `${fillBase === null ? '委託價' : '成交價'} ${base} → 停損 ${stopPrice}${takePrice !== null ? `、停利 ${takePrice}` : ''}${dropped}` }] };
 }
 
 /** #226 保本: once tier `afterTier` took its profit, the other tiers' stops

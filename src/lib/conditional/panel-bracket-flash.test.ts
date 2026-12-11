@@ -19,7 +19,7 @@ const { placePanelBracket } = await import('./panel-bracket');
 const { flashProtectPlan } = await import('../flash-trigger');
 const TXF = { code: 'TXFR1', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX', tick: 1 };
 const A = { account_type: 'F', broker_id: 'b', account_id: 'a', person_id: '', signed: true, username: '' };
-const plan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: 16, trail: { activateTicks: 4, distanceTicks: 3, stepTicks: 1 } }, 2);
+const plan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: 16, trail: { activateTicks: 4, distanceTicks: 3, stepTicks: 1 } }, 2, { stopTicks: 8, takeTicks: 16 });
 const opts = () => m.place.mock.calls[0]![4] as Record<string, unknown> & { beforeSend: () => void };
 
 beforeEach(() => {
@@ -74,6 +74,22 @@ describe('flash entry with 自動停損停利', () => {
         expect(m.register).not.toHaveBeenCalled();
         expect(m.create.mock.calls[0]![0]).toMatchObject({ side: 'Buy', qty: 2, entry: { tradeId: 'E1' },
             plan: { tiers: [{ quantity: 2, takeTicks: 16 }], stopTicks: 8 } });
+    });
+
+    it('移動停損拉回 %：本視窗帶著 % 給引擎每次創新高重算；背景執行不收（背景只收檔數、不會重算），什麼都不送', async () => {
+        const pctPlan = flashProtectPlan({ on: true, stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 1, stepTicks: 1 },
+            activateUnit: 'pct', activatePct: 0, distanceUnit: 'pct', distancePct: 0.2 }, 2,
+        { stopTicks: 8, takeTicks: null, trail: { activateTicks: 0, distanceTicks: 96, stepTicks: 1, distancePct: 0.2 } });
+        expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
+            plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toBe('placed');
+        opts().beforeSend();
+        expect(m.register.mock.calls[0]![0]).toMatchObject({ rules: { takeTicks: null, trail: { activateTicks: 0, distanceTicks: 96, stepTicks: 1, distancePct: 0.2 } } });
+        m.place.mockClear();
+        m.supported = true;
+        expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
+            plan: pctPlan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New' } })).toEqual({ error: expect.stringContaining('回吐只能用檔數') });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.create).not.toHaveBeenCalled();
     });
 
     it('background on but unusable: refused before anything is sent', async () => {

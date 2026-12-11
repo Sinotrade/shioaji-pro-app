@@ -733,6 +733,23 @@ describe('#226 括號單 with a 觸價 entry in the background (step 3)', () => 
         await engine.removeTrigger(row!.id);
         expect(calls('execution_remove').map(([, a]) => a)).toEqual([{ programId: 'bkt-x' }]);
     });
+
+    it('a background bracket whose stop / take came from a percentage keeps its trigger price (remembered locally)', async () => {
+        const base = program({ entry: { type: 'touch', condition: 'above', price: 20100, order: { priceType: 'MKT', timeInForce: 'IOC' } },
+            exit: null, qty: 1, side: 'Buy' });
+        const tier = { ...base.levels[0]!, id: 'T1', qty: 1, exit: { type: 'oco' as const, stop: null, take: null,
+            order: { priceType: 'MKT' as const, timeInForce: 'IOC' as const, octype: 'Cover' as const } },
+            entry: { type: 'tier' as const, of: 'L1', offset: 0, index: 0 }, rules: { stopTicks: 4, takeTicks: 8 } };
+        m.programs = [{ ...base, id: 'bkt-pct', kind: 'bracket', opens: true, levels: [base.levels[0]!, tier] }];
+        await boot();
+        // the panel remembers it when it creates the program (the engine does not keep this flag)
+        (await import('./execution/background-bracket')).rememberPctProgram('bkt-pct');
+        await bg.refreshBackground();
+        const [row] = engine.getDisplayTriggers();
+        expect(row!.bracketPlan?.fromPct).toBe(true);
+        await expect(engine.modifyTrigger(row!.id, { price: 20200 })).rejects.toThrow('不能改觸發價');
+        expect(calls('execution_replace')).toHaveLength(0);
+    });
 });
 
 describe('#226 時間條件 in the background (step 4)', () => {
