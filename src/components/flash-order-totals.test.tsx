@@ -14,7 +14,7 @@ const accounts: Account[] = [
     { account_type: 'F', broker_id: 'BR', account_id: 'F1', signed: true, person_id: '', username: '' },
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn() }));
@@ -23,6 +23,7 @@ vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 vi.mock('../lib/privacy', async (orig) => ({ ...(await orig<typeof import('../lib/privacy')>()), usePrivacyMoney: () => mocks.priv }));
 import { FlashOrder } from './flash-order';
+import { FitVol } from './fit-vol';
 import { noteStockOrderConditions, resetStockOrderConditionsForTest } from '../lib/stock-order-conditions';
 import * as styles from './flash-order.css';
 
@@ -86,7 +87,7 @@ it('aligns my 整股 totals under 買單／賣單 in 張, market volume totals u
 
 it('uses the 5-column grid with Alt＋點 triggers', async () => {
     await render({ contract: stock, trades: stockTrades, positions: [], orderOpts: { orderType: 'ROD', octype: 'Auto', futuresPriceType: 'MKT', triggerLayout: 'modifier' }, onOrderOptsChange: () => {} });
-    expect(one('flash-totals').props.className).toContain(styles.totCols5);
+    expect(one('flash-totals').props.className).toContain(styles.cols5);
     expect(one('flash-totals').children).toHaveLength(5);
 });
 
@@ -97,13 +98,14 @@ it('says 補齊 once every day-trade short is covered, and stays empty with no s
     expect(text(one('flash-tot-cover'))).toBe('');
 });
 
-it('narrow fallback structure: (filled), the cover label and comma numbers each have a class CSS hides at ≤230px', async () => {
+it('narrow fallback structure: (filled) and the cover label have a class CSS hides at ≤262px; the volume totals pick a form that fits', async () => {
     await render({ contract: stock, trades: stockTrades, positions: [] });
     expect(one('flash-tot-buy').findAll(x => x.props.className === styles.totMineFill).map(text)).toEqual(['(20)']);
     expect(one('flash-tot-cover').findAll(x => x.props.className === styles.totCoverLabel).map(text)).toEqual(['待補']);
-    const bid = one('flash-tot-bidvol');
-    expect(bid.findAll(x => x.props.className === styles.totWide)).toHaveLength(1);
-    expect(bid.findAll(x => x.props.className === styles.totNarrow)).toHaveLength(1);
+    // 五檔量合計：FitVol 依欄寬只留放得下的寫法（完整 → 萬 → …），縮寫時 tooltip 寫完整數字與單位；整股不是 compact（零股才照原本寫萬）
+    for (const [id, label, align] of [['flash-tot-bidvol', '五檔買量合計', 'end'], ['flash-tot-askvol', '五檔賣量合計', 'start']] as const) {
+        expect(one(id).findAllByType(FitVol).map(f => f.props)).toEqual([{ value: 0, align, label, unit: '張', tip: `${label} 0`, compact: false }]);
+    }
 });
 
 it('盤中零股 counts only odd-lot orders, in 股, and leaves the 價格 cell empty', async () => {

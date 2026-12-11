@@ -8,6 +8,7 @@ vi.mock('../lib/runtime', () => ({ getApiBase: () => 'fixture' }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (code: string) => mocks.cold ? undefined : mocks.contract(code) }));
 vi.mock('../lib/shioaji', () => ({ fetchSnapshots: mocks.fetch }));
 vi.mock('./use-stream', () => ({ useQuote: () => mocks.quote }));
+vi.mock('./use-us-snapshot', () => ({ useUsSnapshot: () => undefined }));
 const roots: ReactTestRenderer[] = [];
 let hook: typeof import('./use-display-book').useDisplayBook;
 const values = new Map<string, ReturnType<typeof hook>>();
@@ -60,4 +61,38 @@ it('keeps five stream levels when a parent tick projection has a later synthetic
     expect(values.get('TXFI6')!.book!.asks).toHaveLength(5);
     expect(mocks.fetch).not.toHaveBeenCalled();
     Object.assign(mocks.quote, { bidask: undefined });
+});
+// 價格 0 的檔位（市價委託量）只有上市櫃整股股票才算：其他商品不顯示市價、不算進合計
+async function streamBook(code: string, contract: ContractBase, bidask: Record<string, unknown>) {
+    Object.assign(mocks.quote, { bidask });
+    let root!: ReactTestRenderer;
+    await act(async () => { root = create(createElement(Probe, { code, contract })); });
+    roots.push(root);
+    const book = values.get(code)!.book!;
+    Object.assign(mocks.quote, { bidask: undefined });
+    return book;
+}
+const withMarketLevel = (code: string) => ({ code, date: '2026-12-03', time: '11:30:35', bid_price: ['0', '134.5', '134'], bid_volume: [1172, 1369, 4], ask_price: ['0'], ask_volume: [500] });
+it.each([
+    ['權證 WRT 030392', '030392', { code: '030392', exchange: 'TSE', security_type: 'WRT', target_code: null }],
+    ['標成 STK 的權證代號', '030392', { code: '030392', exchange: 'TSE', security_type: 'STK', target_code: null }],
+    ['興櫃股票', '7777', { code: '7777', exchange: 'OES', security_type: 'STK', target_code: null }],
+    ['期貨 TXFL6', 'TXFL6', { code: 'TXFL6', exchange: 'TAIFEX', security_type: 'FUT', target_code: null }],
+    ['美股', 'US:AAPL', { region: 'US', code: 'AAPL', exchange: 'NASDAQ', security_type: 'STK', target_code: null }],
+])('%s：價格 0 的檔位不算市價量', async (_name, code, contract) => {
+    const book = await streamBook(code, contract as ContractBase, withMarketLevel(code));
+    expect(book.source).toBe('stream');
+    expect(book.bids).toEqual([{ price: 134.5, vol: 1369 }, { price: 134, vol: 4 }]);
+    expect(book.asks).toEqual([]);
+    expect(book.bidMarket).toBeUndefined();
+    expect(book.askMarket).toBeUndefined();
+});
+it('上市股票 2316、7765：價格 0 的檔位照算市價量', async () => {
+    const tse = (code: string) => ({ code, exchange: 'TSE', security_type: 'STK', target_code: null }) as ContractBase;
+    expect(await streamBook('2316', tse('2316'), withMarketLevel('2316'))).toMatchObject({ bidMarket: 1172, askMarket: 500 });
+    // 7765 2026-12-03 鎖漲停 369（時間為測試值）
+    const book = await streamBook('7765', tse('7765'), { code: '7765', date: '2026-12-03', time: '13:00:00',
+        bid_price: ['0', '369', '368.5', '367', '366'], bid_volume: [1539, 368, 1, 1, 4], ask_price: [], ask_volume: [] });
+    expect(book.bidMarket).toBe(1539);
+    expect(book.bids).toEqual([{ price: 369, vol: 368 }, { price: 368.5, vol: 1 }, { price: 367, vol: 1 }, { price: 366, vol: 4 }]);
 });

@@ -77,6 +77,7 @@ import {
     setChartHoverPricePick,
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
+import { setDepthClickFlash, useDepthClickFlash } from '../lib/depth-flash-prefs';
 import {
     isAgentHarnessEnabled,
     setAgentHarnessEnabled,
@@ -493,6 +494,7 @@ export function AccountsSection() {
 function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
+    const depthClickFlash = useDepthClickFlash();
     const usPnlSession = useUsPnlSession();
     const dailyPnl = getDailyPnl();
     // 金額遮蔽也要蓋住這裡的損益估算 — 隱私開關不該在設定 dialog 裡漏底
@@ -604,6 +606,29 @@ function RiskSection() {
             </div>
             <span className={hud.emptyHint}>
                 {'預設關閉，避免游標掃過圖表時改寫已填好的委託價；關閉時仍可點擊 K 線圖或五檔帶價。'}
+            </span>
+            <span className={hud.settingLabel}>五檔點價 Depth Price</span>
+            <div className={hud.switchRow}>
+                <span
+                    className={hud.switchLabel}
+                    title='點五檔價格時，另外開（或沿用）這檔的閃電下單視窗並對準該價'
+                >
+                    點價開閃電下單
+                </span>
+                <button
+                    className={hud.switchTrack[depthClickFlash ? 'on' : 'off']}
+                    aria-label='點價開閃電下單'
+                    aria-pressed={depthClickFlash}
+                    title={
+                        depthClickFlash
+                            ? '關閉點價開閃電下單（只帶價到下單匣）'
+                            : '啟用點價開閃電下單'
+                    }
+                    onClick={() => setDepthClickFlash(!depthClickFlash)}
+                />
+            </div>
+            <span className={hud.emptyHint}>
+                {'預設關閉：點五檔價格只帶價到下單匣。開啟後同時開（或沿用）這檔的閃電下單視窗並對準該價；視窗收到點價會先鎖定，不會送單。'}
             </span>
             <span className={hud.settingLabel} id='us-pnl-session-label'>美股損益計價 US P&amp;L Price</span>
             <div

@@ -7,12 +7,12 @@ import { registerCodeAlias } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 
-import { displayBook, marketTime } from '../lib/display-book';
+import { canReplaceSnapshotTime, displayBook, marketTime } from '../lib/display-book';
 
 function atLeastSnapshot(event: { date?: string; time?: string; datetime?: string }, snapshot: Snapshot) {
-    const eventTime = marketTime(event.datetime ?? event.date, event.datetime ? undefined : event.time);
-    const snapshotTime = marketTime(snapshot.datetime);
-    return Number.isFinite(eventTime) && Number.isFinite(snapshotTime) && eventTime >= snapshotTime;
+    if (!Number.isFinite(marketTime(snapshot.datetime))) return false;
+    if (event.datetime !== undefined) return canReplaceSnapshotTime({ date: event.datetime }, snapshot.datetime);
+    return !!event.date && canReplaceSnapshotTime({ date: event.date, time: event.time }, snapshot.datetime);
 }
 
 const withoutUs = (contracts: ContractBase[]) =>

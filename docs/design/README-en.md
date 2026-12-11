@@ -24,7 +24,7 @@ PRs that break a rule are not merged unless a maintainer approves an exception (
 | UX-DATA-4 | Mask account ids, names, positions and money with `src/lib/privacy.ts`. |
 | UI-KIT-1 | Build UI with the framework: the components and tokens below, no hard-coded colors/sizes, accessible names and ARIA state, keyboard support, reduced motion. |
 
-`pnpm test` runs `src/design-rules.test.ts`, which enforces part of these rules. Passing tests does not mean the PR complies.
+`pnpm test` runs `src/design-rules.test.ts`, which enforces part of these rules. For example, new checkboxes without `controls.css.ts`'s `checkbox` class and new elements with a hand-written `role="switch"` (use `Switch` from `src/ui`) fail CI. Passing tests does not mean the PR complies.
 
 ## Component chooser
 
