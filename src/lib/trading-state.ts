@@ -779,7 +779,18 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
         if (scope !== 'all') channel?.postMessage({ kind: 'refresh', scope });
         return Promise.resolve();
     }
-    return refreshTradingScopes(scope === 'all' ? queryScopes : [scope]);
+    // #489: a fill parked for its unknown order cannot be classified from a
+    // position snapshot; the order comes only from an orders read.
+    const scopes: TradingQueryScope[] = scope === 'all' ? queryScopes
+        : scope === 'positions' && positionsAwaitOrder() ? ['positions', 'orders'] : [scope];
+    return refreshTradingScopes(scopes);
+}
+function positionsAwaitOrder(): boolean {
+    for (const [key, deal] of pendingDeals) {
+        const owner = dealAccount(deal);
+        if (deal.kind === 'deal' && positionMetaPending.has(key) && owner && !orderInView(deal.tradeId, owner)) return true;
+    }
+    return false;
 }
 
 function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
@@ -875,8 +886,12 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         // refresh:true runs update_status(account) (accounting quota).
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
+                        const awaiting = ordersAwaitedByDeals(account);
                         // A kept (not rebuilt) view resolves nothing.
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
+                        // #489: the read supplied an order its parked fills waited for (its
+                        // place_order reply was lost). Replay them as a late reply would.
+                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1370,6 +1385,19 @@ function applyDeal(report: OrderEventReport, replayed = false) {
         releasePositionMeta(key);
     }
 }
+const orderInView = (tradeId: string, account: Account) => state.trades.some(t => t.order.id === tradeId && t.account && accountKey(t.account) === accountKey(account));
+/** #489: ids of orders not in the view that this account's parked fills wait
+ *  for (the place_order reply was lost, e.g. timed out). */
+function ordersAwaitedByDeals(account: Account): Set<string> {
+    const ids = new Set<string>();
+    for (const deal of pendingDeals.values()) {
+        const owner = dealAccount(deal);
+        if (deal.kind === 'deal' && owner && accountKey(owner) === accountKey(account) && !orderInView(deal.tradeId, account)) ids.add(deal.tradeId);
+    }
+    return ids;
+}
+/** Replay fills parked for this order (`replayed`: projectTradeDeal's floor rule,
+ *  so a row that already counts a fill only gains its detail). */
 function releasePendingDeals(tradeId: string) {
     for (const [key, deal] of [...pendingDeals]) {
         if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal, true); }

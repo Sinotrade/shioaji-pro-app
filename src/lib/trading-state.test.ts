@@ -1506,6 +1506,52 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         } finally { hints.setOrderCodeHint(null); }
     });
 
+    // #489: place_order reply lost (timed out), the order actually filled.
+    // Native New without full_code parks; the fill waits for its order, and
+    // its own recovery snapshot cannot classify it.
+    async function timedOutFill() {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        await deliver(byId('v1:FD:FSTREAM:RESET1:8'));
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(1);
+        expect(reasons('positions')).toContain('metadata-missing');
+        expect(store.getTradingState().positions.filter(p => p.code === 'TXFJ6')).toEqual([]);
+        const filled = response(byId('v1:FO:FSTREAM:RESET1:12'), futures).trade;
+        filled.contract.code = 'TXFJ6';
+        filled.status = { ...filled.status, status: 'Filled', deal_quantity: 1, deals: [{ seq: '000001', price: 48284, quantity: 1, ts: 1789200060 }] };
+        mocks.trades.mockImplementation(async (type: string) => type === 'F' ? [filled] : []);
+        // Broker accounting now contains the fill.
+        mocks.positions.mockImplementation(async (type: string) => type === 'F'
+            ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 1, price: 48284, last_price: 48284, pnl: 0 }] : []);
+        vi.advanceTimersByTime(1500);
+    }
+    async function expectReconciled() {
+        // The fill is classified now; one recovery read decides inclusion.
+        expect(reasons('positions')).not.toContain('metadata-missing');
+        await recovery();
+        expect(store.getTradingState().positions.filter(p => p.code === 'TXFJ6')).toEqual([expect.objectContaining({ quantity: 1, direction: 'Buy' })]);
+        expect(store.getTradingState().positionIssues).toEqual([]);
+        expect(reasons('positions')).toEqual([]);
+        expect(reasons('orders')).toEqual([]);
+    }
+    it('#489 更新委託 supplies the timed-out order and applies its parked fill', async () => {
+        await timedOutFill();
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(mocks.trades).toHaveBeenCalledWith('F', expect.anything(), { refresh: true });
+        expect(store.getTradingState().trades.find(t => t.order.id === 'fx05')!.status).toMatchObject({ status: 'Filled', deal_quantity: 1 });
+        await expectReconciled();
+    });
+    it('#489 更新持倉 also reads orders while a fill waits for its order', async () => {
+        await timedOutFill();
+        await act(async () => { await store.refreshTradingState('positions'); });
+        expect(mocks.trades).toHaveBeenCalledWith('F', expect.anything(), { refresh: true });
+        await expectReconciled();
+        // Nothing waits any more: the next 更新持倉 reads positions only.
+        mocks.trades.mockClear();
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        expect(mocks.trades).not.toHaveBeenCalled();
+    });
     it('keeps deal-before-order as metadata-missing and clears only that reason on replay', async () => {
         await deliver({ state: 'StockOrder', data: { StockOrder: { ...body(byId('v1:SO:SSTREAM:RESET1:1')), event_id: 'opaque-report' } } });
         expect(reasons('orders')).toEqual(expect.arrayContaining(['untrackable-event']));
@@ -2518,7 +2564,9 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
         mocks.trades.mockResolvedValue([readRow(3, 1)]);
         vi.advanceTimersByTime(1500);
         await act(async () => { await store.refreshTradingState('orders'); });
-        expect(seqs()).toEqual([]); // the authoritative read itself does not replay parked fills
+        // #489: the read supplied the order the fill waited for, so it replays it: detail only.
+        expect(seqs()).toEqual(['000001']);
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
         await emit(order('new', 105, epoch + 3, 'UpdatePrice'));
         expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
         expect(seqs()).toEqual(['000001']);
@@ -2578,7 +2626,9 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
                 order: { ...read.order, octype: 'New' } }]);
             vi.advanceTimersByTime(1500);
             await act(async () => { await store.refreshTradingState('orders'); });
-            expect(seqs()).toEqual([]);
+            // #489: the read replays the fill that waited for this order: detail only.
+            expect(seqs()).toEqual(['f1']);
+            expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
             hints.setOrderCodeHint(id => id === 'new' ? 'TXFI6' : null);
             await act(async () => { hints.orderCodeHintsChanged(); vi.advanceTimersByTime(50); });
             expect(seqs()).toEqual(['f1']);
