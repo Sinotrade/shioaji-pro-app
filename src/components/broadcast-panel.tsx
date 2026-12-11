@@ -9,7 +9,7 @@
 // 多個面板各有一份設定會互相衝突——哪一份生效？規則會變得不可預期。
 //
 // 診斷頁是選配：預設關，打開才載入診斷層（broadcast-debug.ts）與診斷頁元件。
-// 外觀照 docs/design/README.md〈介面規範〉：開關、分頁用 src/ui；按鈕、輸入框、下拉選單、
+// 外觀照 docs/design/README.md〈介面規範〉：開關、滑桿、分頁用 src/ui；按鈕、輸入框、下拉選單、
 // 標籤、圖示用 controls.css.ts；圖示只用 lucide（UI-KIT-1）。
 
 import { CircleCheck, TriangleAlert, Volume2, X } from 'lucide-react';
@@ -43,7 +43,7 @@ import { searchProducts, type ProductSuggestion } from '../lib/product-search';
 import { getTtsEngine } from '../lib/tts';
 import type { TtsProbe, TtsVoice } from '../lib/tts';
 import { fmtPrice } from '../lib/utils/format';
-import { Switch, Tabs } from '../ui';
+import { Slider, Switch, Tabs } from '../ui';
 import * as c from './controls.css';
 import * as styles from './broadcast-panel.css';
 
@@ -94,20 +94,17 @@ function QuotePlainRows({
             </label>
             {quoteOn && plainOn && (
                 <div className={styles.fieldRowNested}>
-                    <label className={styles.rowLabel} htmlFor='broadcast-cooldown'>
+                    {/* 名稱給滑桿的 label（輔助技術讀），畫面上這一欄只顯示 */}
+                    <span className={styles.rowLabel} aria-hidden>
                         冷卻
-                    </label>
-                    <input
-                        id='broadcast-cooldown'
-                        className={styles.slider}
-                        type='range'
+                    </span>
+                    <Slider
+                        label='冷卻'
                         min={COOLDOWN_MIN}
                         max={COOLDOWN_MAX}
-                        step={1}
                         value={cooldownSec}
-                        onChange={(e) =>
-                            setBroadcastSettings({ cooldownSec: Number(e.target.value) })
-                        }
+                        valueText={(v) => `${v} 秒`}
+                        onChange={(next) => setBroadcastSettings({ cooldownSec: next })}
                     />
                     <span className={styles.value}>{cooldownSec} 秒</span>
                 </div>
@@ -360,20 +357,15 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                             ))}
 
                             <div className={styles.fieldRow}>
-                                <label className={styles.rowLabel} htmlFor='broadcast-rate'>
+                                <span className={styles.rowLabel} aria-hidden>
                                     語速
-                                </label>
-                                <input
-                                    id='broadcast-rate'
-                                    className={styles.slider}
-                                    type='range'
+                                </span>
+                                <Slider
+                                    label='語速'
                                     min={RATE_MIN}
                                     max={RATE_MAX}
-                                    step={1}
                                     value={settings.rate}
-                                    onChange={(e) =>
-                                        setBroadcastSettings({ rate: Number(e.target.value) })
-                                    }
+                                    onChange={(next) => setBroadcastSettings({ rate: next })}
                                 />
                                 <span className={styles.value}>{settings.rate}</span>
                             </div>

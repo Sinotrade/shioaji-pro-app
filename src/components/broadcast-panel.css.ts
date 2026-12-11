@@ -143,15 +143,6 @@ export const hint = style({
     color: vars.color.mutedForeground,
 });
 
-// 原生滑桿：軌道與圓點用強調色（不是瀏覽器預設的藍）
-export const slider = style({
-    width: '100%',
-    minWidth: 0,
-    margin: 0,
-    accentColor: vars.color.accent,
-    cursor: 'pointer',
-});
-
 export const value = style({
     minWidth: '3.5em',
     textAlign: 'right',

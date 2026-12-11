@@ -24,7 +24,7 @@ PRs that break a rule are not merged unless a maintainer approves an exception (
 | UX-DATA-4 | Mask account ids, names, positions and money with `src/lib/privacy.ts`. |
 | UI-KIT-1 | Build UI with the framework: the components and tokens below, no hard-coded colors/sizes, accessible names and ARIA state, keyboard support, reduced motion. |
 
-`pnpm test` runs `src/design-rules.test.ts`, which enforces part of these rules. For example, new checkboxes without `controls.css.ts`'s `checkbox` class and new elements with a hand-written `role="switch"` (use `Switch` from `src/ui`) fail CI. Passing tests does not mean the PR complies.
+`pnpm test` runs `src/design-rules.test.ts`, which enforces part of these rules. For example, new checkboxes without `controls.css.ts`'s `checkbox` class and new elements with a hand-written `role="switch"` (use `Switch` from `src/ui`) and native `<input type="range">` sliders (use `Slider` from `src/ui`) fail CI. Passing tests does not mean the PR complies.
 
 ## Component chooser
 
@@ -33,6 +33,7 @@ PRs that break a rule are not merged unless a maintainer approves an exception (
 | An action with text | `button({ tone })` from `controls.css.ts`: `primary` (one per screen), `neutral`, `outline`, `ghost` (toolbars), `danger`, `up`/`down` (buy/sell) | link styling for actions |
 | An icon-only action | `iconButton()` + `aria-label` + `Tooltip` with the same text | unnamed icons |
 | On/off setting | `Switch` (applies immediately); a native checkbox + `checkbox` inside forms | a two-option `Segmented` |
+| A value in a continuous range (speech rate, seconds) | `Slider` from `src/ui`; show the current value next to it | native `<input type="range">` |
 | 3–4 short exclusive options | `Segmented`; `Tabs` when switching whole content | a dropdown |
 | 5+ options | native `<select>` + `select` (text only); `src/ui` `Select` (rich items); `RadioGroup` (each with a description) | a long `Segmented` |
 | Actions on a thing (more, right-click) | `Menu`, `ContextMenu` (to be added to `src/ui`) | hand-written `role="menu"` |

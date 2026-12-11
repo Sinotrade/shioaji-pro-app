@@ -257,7 +257,7 @@ describe('廣播面板版面', () => {
         const r2 = await render();
         sliders = r2.root.findAll((n) => n.type === 'input' && n.props.type === 'range');
         expect(sliders).toHaveLength(2);
-        const cooldown = sliders.find((n) => n.props.id === 'broadcast-cooldown');
+        const cooldown = sliders.find((n) => n.props['aria-label'] === '冷卻');
         expect(cooldown).toBeDefined();
         await act(async () => {
             cooldown!.props.onChange({ target: { value: '7' } });

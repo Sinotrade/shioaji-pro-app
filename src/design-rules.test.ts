@@ -603,6 +603,30 @@ const ROLE_SWITCH_ALLOWED: Record<string, number> = {
     'src/components/server-manager.tsx': 2,
 };
 
+// 原生滑桿 <input type="range">（UI-KIT-1 元件：滑桿一律用 src/ui 的 Slider，外觀照 shadcn 的 Slider、跟著設計變數）。
+// 用語法樹判斷 JSX 的 input 與 type 屬性的字串值，src/ui 不看
+function rangeInput(file: string, text: string): number {
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let n = 0;
+    const visit = (node: ts.Node) => {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(sf) === 'input') {
+            const type = node.attributes.properties.find((a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText(sf) === 'type');
+            if (type && jsxAttrText(type)?.trim() === 'range') n++;
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return n;
+}
+// main（6ce7928，2026-12-11）上已有的 6 處，換成 src/ui 的 Slider 時把數字改小（docs/design/ui-design-system.md〈現在必須用什麼〉）
+const RANGE_INPUT_ALLOWED: Record<string, number> = {
+    'src/components/chart-drawing-tools.tsx': 2,
+    'src/components/indicator-dialog.tsx': 1,
+    'src/components/intraday-chart.tsx': 1,
+    'src/components/intraday-wall.tsx': 1,
+    'src/components/replay-panel.tsx': 1,
+};
+
 // 框架的樣式檔：動態效果的兩項檢查只看這些（UI-KIT-1 動態）
 const isFrameworkStyle = (f: string) => f === 'src/components/controls.css.ts' || /^src\/ui\/[^/]+\.css\.ts$/.test(f);
 
@@ -850,7 +874,27 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(roleSwitch('a.tsx', src("<div role='switcher' />"))).toBe(0);
     });
 
+    it('UI-KIT-1 的判斷：JSX 的 <input type="range"> 才算', () => {
+        const src = (jsx: string) => `export const A = () => (${jsx});`;
+        expect(rangeInput('a.tsx', src("<input type='range' min={0} max={1} />"))).toBe(1);
+        expect(rangeInput('a.tsx', src('<input type="range" value={v} onChange={f}></input>'))).toBe(1);
+        expect(rangeInput('a.tsx', src("<input className={s.x} type={'range'} />"))).toBe(1);
+        expect(rangeInput('a.tsx', src('<input type={`range`} />'))).toBe(1);
+        expect(rangeInput('a.tsx', src("<Slider label='語速' value={v} min={1} max={10} onChange={f} />"))).toBe(0);
+        expect(rangeInput('a.tsx', src("<input type='text' inputMode='numeric' />"))).toBe(0);
+        expect(rangeInput('a.tsx', src("<input type='checkbox' />"))).toBe(0);
+        expect(rangeInput('a.tsx', src("<div data-type='range' />"))).toBe(0);
+        // 不是 JSX 的字串（例：說明文字、測試替身的 createElement）不算
+        expect(rangeInput('a.tsx', "const hint = '<input type=\"range\">';")).toBe(0);
+    });
+
     it.each([
+        {
+            what: '原生滑桿 <input type="range">',
+            count: rangeInput,
+            allowed: RANGE_INPUT_ALLOWED,
+            fix: '滑桿一律用 src/ui 的 Slider（外觀照 shadcn 的 Slider：細軌道、強調色的已選範圍、圓形把手、焦點 ring），不得用瀏覽器原生的 <input type="range"> 與自己的樣式（docs/design/ui-design-system.md〈現在必須用什麼〉）',
+        },
         {
             what: '核取方塊沒有用 controls.css.ts 的 checkbox',
             count: checkboxWithoutKit,

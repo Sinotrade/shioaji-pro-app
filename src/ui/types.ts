@@ -125,6 +125,32 @@ export interface SwitchProps {
 }
 
 /**
+ * 滑桿（數值在一個範圍內連續調整，例：語速、冷卻秒數）。外觀由元件決定（`ui.css.ts` 的 `slider*`），
+ * 寬度跟著外層（100%）；目前的值由頁面在旁邊另外顯示。`label` 只給輔助技術讀，畫面上的名稱由頁面另外寫
+ * @example
+ * ```tsx
+ * <div className={css.row}>
+ *     <label>語速</label>
+ *     <Slider label='語速' value={rate} min={1} max={10} onChange={setRate} />
+ *     <span>{rate}</span>
+ * </div>
+ * ```
+ */
+export interface SliderProps {
+    value: number;
+    /** 給輔助技術讀的名稱；畫面上的文字由外層另外顯示 */
+    label: string;
+    onChange: (next: number) => void;
+    min: number;
+    max: number;
+    /** 預設 1 */
+    step?: number;
+    disabled?: boolean;
+    /** 給輔助技術讀的值（`aria-valuetext`），例：`(v) => \`${v} 秒\`` */
+    valueText?: (value: number) => string;
+}
+
+/**
  * `label` 只給螢幕閱讀器，畫面上的名稱由頁面另外寫；沒有樣式參數，外觀由元件決定
  * @example
  * ```tsx
