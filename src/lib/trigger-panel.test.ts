@@ -205,6 +205,15 @@ describe('modify (#226)', () => {
         await expect(engine.modifyTrigger(only().id, { quantity: 1.5 })).rejects.toThrow('數量');
         expect(only().price).toBe(48000);
     });
+    it('a protected entry whose stop / take came from a percentage keeps its trigger price (the conversion used it)', async () => {
+        await boot();
+        await addStop({ role: 'entry', bracketPlan: { tiers: [{ quantity: 1, takeTicks: 10 }], stopTicks: 5, trail: null, breakeven: null, fromPct: true } });
+        await expect(engine.modifyTrigger(only().id, { price: 47900 })).rejects.toThrow('不能改觸發價');
+        expect(only().price).toBe(48000);
+        // 數量照樣可以改；觸發價不變也可以
+        await engine.modifyTrigger(only().id, { price: 48000, quantity: 2 });
+        expect(only().quantity).toBe(2);
+    });
 });
 
 describe('二擇一 group commands (#226)', () => {

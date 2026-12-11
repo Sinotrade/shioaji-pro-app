@@ -23,7 +23,7 @@ export function derivedPriceProblem(r: Pick<PanelBracketRequest, 'contract' | 'a
 import { currentProtectionEnv } from '../protection-env';
 import { notify, placeQuickOrder } from '../trade';
 import { backgroundOwnerForNew, backgroundSupported, createBackgroundBracket } from '../execution/background';
-import { panelBracketRequest } from '../execution/background-bracket';
+import { panelBracketRequest, rememberPctProgram } from '../execution/background-bracket';
 import { tickTableOf } from '../execution/background-view';
 import { ensureTickBands } from '../tick-bands';
 import { addTrigger, type BracketEntryPlan, type TriggerSend, type TriggerValidity } from '../trigger-engine';
@@ -150,6 +150,8 @@ async function placeBackgroundPanelBracket(r: PanelBracketRequest, qty: number, 
     const st = c.security_type === 'OPT' ? 'OPT' as const : c.security_type === 'WRT' ? 'WRT' as const
         : c.security_type === 'STK' ? 'STK' as const : 'FUT' as const;
     const stock = st === 'STK' || st === 'WRT';
+    // 背景引擎只收檔數：回吐 % 送過去會變成固定檔數，創新高後不重算，和本視窗結果不同 → 不送
+    if (r.plan.trail?.distancePct !== undefined) return { error: '背景執行：移動停損的回吐只能用檔數（背景不會在創新高後重算 %），請改用檔數或關閉背景持續執行' };
     // a stock sell bracket's exits would buy back unchecked: not in the background
     if (stock && r.action === 'Sell') return { error: '背景執行：股票賣出括號單（出場為買進）目前不支援，請關閉背景持續執行改用本視窗' };
     // a stock entry opens a position: with a daily loss limit set the stock
@@ -171,6 +173,8 @@ async function placeBackgroundPanelBracket(r: PanelBracketRequest, qty: number, 
             entry: { trigger: { condition: r.entry.condition, price: r.entry.price, send: r.entry.send, validity: r.entry.validity,
                 ...(!stock && r.order?.octype === 'New' ? { octype: 'New' as const } : {}) } } });
         if (!request) return { error: '背景執行：括號單缺少帳戶或伺服器資訊' };
+        // 停損停利照觸發價換算 %：記著，讀回背景資料時補上 fromPct（不能改觸發價）
+        if (r.plan.fromPct) rememberPctProgram(request.id);
         const created = await createBackgroundBracket(request);
         if (created === 'created') return 'trigger';
         return { error: 'refused' in created ? `背景執行：${created.refused}`

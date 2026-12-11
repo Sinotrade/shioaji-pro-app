@@ -198,6 +198,10 @@ export const FIXED = {
         chart4: '#b06fff',
         chart5: '#ff8a3d',
         chart6: '#8b94a7',
+        // K 線成交標記「買賣各一色」沒自選時的買／賣色（chart-fill-prefs.ts）：藍／橘色覺差異也分得開，
+        // 和 K 棒紅綠不同色相；在標籤底色上對比 8 以上
+        fillBuy: '#38bdf8',
+        fillSell: '#fb923c',
         // Agent 程式碼區塊的字串色（中性暖米色；不放紅綠）
         codeString: '#c4b598',
         overlay: 'rgba(0, 0, 0, 0.45)',
@@ -227,6 +231,9 @@ export const FIXED = {
         chart4: '#8b3dff',
         chart5: '#c45508',
         chart6: '#6b7385',
+        // 淺色底用深一階、橘偏琥珀，離台股漲色 #d6213a 遠一點（ΔE2000 32）；在 panelRaised #f7f8fa 上對比 5.58:1
+        fillBuy: '#0369a1',
+        fillSell: '#8a5a00',
         codeString: '#51607a',
         overlay: 'rgba(0, 0, 0, 0.45)',
         // 以 slate12（#1c2024）為陰影色，比純黑柔和

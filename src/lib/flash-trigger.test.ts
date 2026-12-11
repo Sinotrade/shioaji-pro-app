@@ -2,7 +2,7 @@
 // and 自動停損停利.
 import { describe, expect, it } from 'vitest';
 import {
-    clickCondition, dragProblem, flashProtectProblem, flashProtectText, ladderMarks, normalizeFlashProtect, normalizeTriggerSend,
+    clickCondition, dragProblem, flashProtectProblem, PCT_PRICE_LOCKED, flashProtectText, ladderMarks, normalizeFlashProtect, normalizeTriggerSend,
     positionEffect, protectConditionProblem, protectEffect, protectedQuantity, triggerConditionProblem, triggerIntent, triggerKind, triggerSendOf,
     type MarkScope, type ProtectionView,
 } from './flash-trigger';
@@ -40,7 +40,7 @@ describe('settings', () => {
 
     it('problems and text', () => {
         expect(flashProtectProblem({ on: true, stopTicks: 5, takeTicks: null, trail: null })).toContain('移動停損');
-        expect(flashProtectText({ on: true, stopTicks: 5, takeTicks: 9, trail: { activateTicks: 1, distanceTicks: 2, stepTicks: 1 } })).toBe('損 5・利 9 檔・移動停損');
+        expect(flashProtectText({ on: true, stopTicks: 5, takeTicks: 9, trail: { activateTicks: 1, distanceTicks: 2, stepTicks: 1 } })).toBe('損 5・利 9 檔・移動停損 獲利 1 檔啟動、回吐 2 檔');
     });
 });
 
@@ -151,7 +151,17 @@ describe('ladder marks', () => {
         const g = marks.get('101.00')!.sell[0]!;
         expect(g).toMatchObject({ id: 'g', kind: 'trigger', protects: true, editable: true });
         expect(g.title).toContain('成交後附停損停利');
+        expect(g).not.toHaveProperty('priceLocked');
         expect([...marks.keys()]).toEqual(['100.00', '101.00']);
+    });
+
+    it('百分比換算的停損停利（fromPct）：可以點一下刪除，不能拖曳改觸發價', () => {
+        const plan = { tiers: [{ quantity: 1, takeTicks: 3 }], stopTicks: 2, trail: null, breakeven: null, fromPct: true };
+        const m = ladderMarks([trig({ id: 'p', price: 101, action: 'Sell', condition: 'below', role: 'entry', bracketPlan: plan })], [], scope, true).get('101.00')!.sell[0]!;
+        expect(m).toMatchObject({ editable: true, priceLocked: true, protects: true });
+        expect(m.title).toContain('不能拖曳改價');
+        expect(dragProblem(m, 99, 100)).toBe(PCT_PRICE_LOCKED);
+        expect(dragProblem(m, 101, 100)).toBeNull(); // 放回原價：沒有改
     });
 
     it('a continuous alias, odd lots and the unknown environment', () => {

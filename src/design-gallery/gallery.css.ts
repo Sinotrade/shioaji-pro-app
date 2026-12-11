@@ -179,3 +179,6 @@ export const cost = style({
 });
 
 export const execFull = style({ width: '100%' });
+
+// 滑桿那一列：滑桿佔剩下的寬度（Slider 本身寬 100%）
+export const sliderCell = style({ flex: 1, minWidth: 0 });

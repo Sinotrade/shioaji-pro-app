@@ -55,6 +55,43 @@ it('keeps the captured stock account on both legs after selection changes during
     expect(m.stock.mock.calls[0]![1]).toMatchObject({quantity:1,order_lot:'Common'});
     expect(m.stock.mock.calls[1]![1]).toMatchObject({quantity:200,order_lot:'IntradayOdd',price_type:'LMT'});
 });
+it('股票拆單平倉：整張與零股兩腳各自標記語意（不是只有第一腳），帶帳戶', async () => {
+    const intent = await import('./broadcast/broadcast-intent');
+    intent.clearIntents();
+    m.stock.mockImplementation(async (_c, _o, _a, opts) => { opts.beforeDispatch?.(); return {}; });
+    await placeStockExitByShares(contract, 'Sell', 1200, account, { voiceLabel: '平倉' });
+    expect(m.stock).toHaveBeenCalledTimes(2);
+    // 別的帳戶拿不到這兩筆標記
+    expect(intent.takeIntent('2330', [], { broker_id: 'b', account_id: 'other' })).toBeUndefined();
+    // 兩筆委託 → 兩筆回報 → 兩次取用都必須拿得到「平倉」
+    expect(intent.takeIntent('2330', [], account)).toBe('平倉');
+    expect(intent.takeIntent('2330', [], account)).toBe('平倉');
+    expect(intent.takeIntent('2330', [], account)).toBeUndefined();
+    intent.clearIntents();
+});
+it('語意標記在確認視窗之後才登記；確認期間沒有標記，取消也不留標記', async () => {
+    const intent = await import('./broadcast/broadcast-intent');
+    intent.clearIntents();
+    let duringConfirm: string | undefined = 'unset';
+    m.confirm.mockImplementation(async () => { duringConfirm = intent.takeIntent('2330', [], account); return false; });
+    await expect(placeStockExitByShares(contract, 'Sell', 1000, account, { voiceLabel: '平倉' })).rejects.toBeTruthy();
+    expect(duringConfirm).toBeUndefined();
+    expect(m.stock).not.toHaveBeenCalled();
+    expect(intent.takeIntent('2330', [], account)).toBeUndefined();
+    intent.clearIntents();
+});
+it('送出前一刻被擋（mutationNotStarted）只撤回自己那一筆', async () => {
+    const intent = await import('./broadcast/broadcast-intent');
+    intent.clearIntents();
+    // 同帳戶同商品先有一筆別的標記在等回報
+    intent.tagNextReport({ code: '2330', label: '反手', account });
+    m.stock.mockImplementation(async (_c, _o, _a, opts) => { opts.beforeDispatch?.(); throw Object.assign(new Error('x'), { mutationNotStarted: true }); });
+    await expect(placeStockExitByShares(contract, 'Sell', 1000, account, { voiceLabel: '平倉' })).rejects.toBeTruthy();
+    expect(intent.takeIntent('2330', [], account)).toBe('反手');
+    expect(intent.takeIntent('2330', [], account)).toBeUndefined();
+    intent.clearIntents();
+});
+
 it('rechecks connection after confirmation and does not send a leg', async () => {
     m.confirm.mockImplementation(async () => { m.live='connecting'; return true; });
     await expect(placeStockExitByShares(contract,'Sell',1000,account)).rejects.toThrow('LIVE'); expect(m.stock).not.toHaveBeenCalled();

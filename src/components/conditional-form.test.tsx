@@ -138,6 +138,27 @@ describe('NewConditionalDialog', () => {
             trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 5 }, breakeven: { afterTier: 1, offsetTicks: 0 } } });
     });
 
+    it('括號單移動停損：保留「每 N 檔移動」，另可選「每跳動點」（stepTicks 1）；賣出寫距最低', async () => {
+        const r = render();
+        await click(r, '括號單');
+        await click(r, '賣出');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.type === 'checkbox')[0]!.props.onChange({ target: { checked: true } }); });
+        await type(r, '第 1 層數量', '3');
+        await type(r, '移動停損啟動檔數', '20');
+        await type(r, '移動停損距離檔數', '15');
+        // 預設仍是每 N 檔：要填檔數
+        expect(input(r, '移動停損步長檔數')).toBeDefined();
+        expect(text(r.root)).toContain('距最低');
+        expect(text(r.root)).not.toContain('最高');
+        await click(r, '每跳動點');
+        expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動停損步長檔數')).toHaveLength(0);
+        expect(text(r.root)).toContain('距最低 15 檔、每跳動點都調整');
+        await click(r, '建立');
+        expect(m.bracket.mock.calls[0]![0]).toMatchObject({ action: 'Sell', plan: { trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 1 } } });
+    });
+
     it('stocks: 整股／盤中零股 like the order ticket; 盤後零股 and 融資券 say why they are not offered (QA 10/12)', async () => {
         const r = render(STK);
         const all = text(r.root);

@@ -10,6 +10,7 @@ import { Popover as BPopover } from '@base-ui/react/popover';
 import { Radio as BRadio } from '@base-ui/react/radio';
 import { RadioGroup as BRadioGroup } from '@base-ui/react/radio-group';
 import { Select as BSelect } from '@base-ui/react/select';
+import { Slider as BSlider } from '@base-ui/react/slider';
 import { Switch as BSwitch } from '@base-ui/react/switch';
 import { Tabs as BTabs } from '@base-ui/react/tabs';
 import { Toggle as BToggle } from '@base-ui/react/toggle';
@@ -27,6 +28,7 @@ import type {
     RadioGroupProps,
     SegmentedProps,
     SelectProps,
+    SliderProps,
     SwitchProps,
     TabsProps,
 } from './types';
@@ -112,6 +114,33 @@ export function Switch({ checked, label, onChange, disabled, title }: SwitchProp
         >
             <BSwitch.Thumb className={css.switchThumb} />
         </BSwitch.Root>
+    );
+}
+
+export function Slider({ value, label, onChange, min, max, step = 1, disabled, valueText }: SliderProps) {
+    return (
+        // thumbAlignment='edge'：最小、最大值時把手的邊緣貼齊軌道兩端，不會超出這一欄（同一欄的控制項左右緣對齊）
+        <BSlider.Root
+            value={value}
+            onValueChange={(next) => onChange(next)}
+            min={min}
+            max={max}
+            step={step}
+            disabled={disabled}
+            thumbAlignment='edge'
+            className={css.sliderRoot}
+        >
+            <BSlider.Control className={css.sliderControl}>
+                <BSlider.Track className={css.sliderTrack}>
+                    <BSlider.Indicator className={css.sliderIndicator} />
+                </BSlider.Track>
+                <BSlider.Thumb
+                    className={css.sliderThumb}
+                    getAriaLabel={() => label}
+                    getAriaValueText={valueText ? (_formatted, v) => valueText(v) : undefined}
+                />
+            </BSlider.Control>
+        </BSlider.Root>
     );
 }
 

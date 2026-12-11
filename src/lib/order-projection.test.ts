@@ -1,7 +1,8 @@
 import nativeMutations from './fixtures/native-simulation-mutations-1.7.5.json';
 import { describe, expect, it } from 'vitest';
-import { normalizeOrderEvent } from './order-report';
+import { normalizeOrderEvent, type OrderEventReport } from './order-report';
 import { projectOrderReport, projectTradeDeal } from './order-projection';
+import type { AccountedTrade } from './types/order';
 import type { Account } from './types/portfolio';
 
 const stock: Account = { account_type: 'S', broker_id: 'test', account_id: 'a', person_id: 'fixture', username: 'fixture', signed: true };
@@ -232,6 +233,68 @@ it('a background-engine futures New without full_code is projected with the engi
     expect(projectOrderReport([], order(future, 'New'), [future], 'MXFJ6')![0]!.contract.code).toBe('TXFI6');
 });
 
+// A read-back row (order response, cache, update_status) counts whole fills in
+// deal_quantity but may omit their details. With `floor` its deal_quantity is a lower
+// bound, and so is the sum of the distinct details: the row is the larger of the two.
+describe('projectTradeDeal floor: deal_quantity read back without every detail', () => {
+    // order quantity 3 (or `quantity`), read back with `dealQuantity` and the listed details
+    const read = (dealQuantity: number, seqs: string[] = [], quantity = 3) => projectOrderReport([], order(stock, 'New', { quantity }, { order_quantity: quantity }), [stock])!.map(t => ({ ...t,
+        status: { ...t.status, status: dealQuantity >= quantity ? 'Filled' as const : 'PartFilled' as const, deal_quantity: dealQuantity,
+            deals: seqs.map(seq => ({ seq, ts: 1789200001, quantity: 1, price: 101 })) } }));
+    const fill = (seq: string, quantity = 1, ts = 1789200001) => deal(stock, { exchange_seq: seq, quantity, ts });
+    const apply = (rows: AccountedTrade[], ...fills: OrderEventReport[]) => fills.reduce<AccountedTrade[] | null>((r, f) => r && projectTradeDeal(r, f, true), rows);
+    const book = (rows: AccountedTrade[] | null) => rows && { dq: rows[0]!.status.deal_quantity, status: rows[0]!.status.status, seqs: rows[0]!.status.deals.map(d => d.seq) };
+
+    it('a deal the read counted only adds its detail; quantity and status stay as read', () => {
+        expect(book(apply(read(1), fill('A')))).toEqual({ dq: 1, status: 'PartFilled', seqs: ['A'] });
+        // the unlisted quantity is used up: the next deal adds
+        expect(book(apply(read(1), fill('A'), fill('B')))).toEqual({ dq: 2, status: 'PartFilled', seqs: ['A', 'B'] });
+        // a Filled row without details is not an overfill
+        expect(book(apply(read(3), fill('A'), fill('B'), fill('C')))).toEqual({ dq: 3, status: 'Filled', seqs: ['A', 'B', 'C'] });
+        // detail already listed: unchanged
+        const listed = read(2, ['A']);
+        expect(apply(listed, fill('A'))).toBe(listed);
+    });
+
+    it('not counted by the read: adds as before', () => {
+        expect(book(apply(read(0), fill('A')))).toEqual({ dq: 1, status: 'PartFilled', seqs: ['A'] });
+        // read dq 2 is one listed 2-lot detail; this 1-lot fill was not counted yet
+        const rows = read(0).map(t => ({ ...t, status: { ...t.status, deal_quantity: 2, deals: [{ seq: 'A', ts: 1789200001, quantity: 2, price: 101 }] } }));
+        expect(book(apply(rows, fill('B')))).toEqual({ dq: 3, status: 'Filled', seqs: ['A', 'B'] });
+    });
+
+    // Review repro: quantity 2, fills A then B. The late order response reflects A only
+    // (deal_quantity 1, deals []); B's report beat the response and was parked.
+    it('response reflects A, parked B replays first: 1 until A arrives, then 2 (never 1 for good, never 3)', () => {
+        const afterB = apply(read(1, [], 2), fill('B', 1, 1789200002))!;
+        expect(book(afterB)).toEqual({ dq: 1, status: 'PartFilled', seqs: ['B'] });
+        expect(book(apply(afterB, fill('A', 1, 1789200001)))).toEqual({ dq: 2, status: 'Filled', seqs: ['B', 'A'] });
+    });
+
+    // Unequal fills: A is 2 lots, B 1 lot; the read counts A only (deal_quantity 2).
+    it.each([
+        { name: 'B then A replayed (reports reversed)', order: ['B', 'A'] },
+        { name: 'A then B replayed', order: ['A', 'B'] },
+    ])('unequal fills, $name: ends at 3 for an order of 3 or 4, no overfill and no double count', ({ order: seqs }) => {
+        const fills = { A: fill('A', 2, 1789200001), B: fill('B', 1, 1789200002) } as const;
+        for (const quantity of [3, 4]) {
+            const end = apply(read(2, [], quantity), ...seqs.map(s => fills[s as 'A' | 'B']));
+            expect(book(end)).toEqual({ dq: 3, status: quantity === 3 ? 'Filled' : 'PartFilled', seqs });
+        }
+    });
+
+    it('an overfill stays visible (null), even for a fill that looks like a listed one under another seq', () => {
+        const rows = read(0, [], 1).map(t => ({ ...t, status: { ...t.status, status: 'Filled' as const, deal_quantity: 1,
+            deals: [{ seq: '1', ts: 1789200001, quantity: 1, price: 101 }] } }));
+        expect(apply(rows, fill('000001'))).toBeNull();
+        expect(projectTradeDeal(rows, fill('000001'))).toBeNull();
+    });
+
+    it('without floor a deal always adds, even on a row with unlisted quantity', () => {
+        expect(projectTradeDeal(read(1), fill('A'))![0]!.status).toMatchObject({ status: 'PartFilled', deal_quantity: 2 });
+    });
+});
+
 // PR #400 review P1: 委託合計要靠 order_cond 判斷回補，不能把缺欄位當成現股
 describe('stock order conditions on projected rows', () => {
     it('carries order_cond from a stock order report and never invents daytrade_short', () => {
@@ -245,5 +308,12 @@ describe('stock order conditions on projected rows', () => {
         const bare = rows.map(t => ({ ...t, order: { ...t.order, order_cond: undefined } }));
         expect(projectTradeDeal(bare, deal(stock, { order_cond: 'MarginTrading' }))![0]!.order.order_cond).toBe('MarginTrading');
         expect(projectTradeDeal(rows, deal(stock, { order_cond: 'MarginTrading' }))![0]!.order.order_cond).toBe('Cash');
+    });
+    it('a floor deal that only adds its detail also fills a missing order_cond', () => {
+        const rows = projectOrderReport([], order(), [stock])!.map(t => ({ ...t, order: { ...t.order, order_cond: undefined },
+            status: { ...t.status, status: 'PartFilled' as const, deal_quantity: 1, deals: [] } }));
+        const next = projectTradeDeal(rows, deal(stock, { order_cond: 'MarginTrading' }), true)![0]!;
+        expect(next.status.deal_quantity).toBe(1);
+        expect(next.order.order_cond).toBe('MarginTrading');
     });
 });

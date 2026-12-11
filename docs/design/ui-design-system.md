@@ -1,6 +1,6 @@
 # 視覺守則（Design System）
 
-最後修改：2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
+最後修改：2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
 英文摘要：[README-en.md](README-en.md)。畫面用字：[terminology.md](terminology.md)。
 
 本文件是介面框架的參考：用哪個元件、有哪些設計變數、怎麼新增。規則在 [README.md](README.md)〈介面規範〉；操作方式、交易安全、Esc 與快捷鍵見
@@ -25,6 +25,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 對話框 | `src/ui` 的 `Dialog`：給 `title`（寫出要做什麼事）就有標題列與右上 ✕、置中的預設外觀與遮罩；底部的按鈕給 `actions`（〈角落對齊〉）。要自己排版時才給 `className`，並自己放 `DialogTitle` 與右上 ✕（`aria-label` 寫「關閉」）。既有的下單相關對話框（例：委託確認）維持現有寫法；新的下單相關對話框，或要把既有的換到 `Dialog`，先問維護者（原因見 ADR 0008） | — |
 | 分頁 | `src/ui` 的 `Tabs`；外觀用 `controls.css.ts` 的 `tabList`（`listClassName`）、`tab({ on })`（`tabClassName`）、`tabIndicator`（`indicatorClassName`） | — |
 | 開關 | `src/ui` 的 `Switch`（外觀由元件處理，頁面不得直接用 `hud.switchTrack`） | — |
+| 滑桿 | `src/ui` 的 `Slider`（外觀照 shadcn 的 Slider，由元件處理）；不用原生 `<input type="range">`。目前的值由頁面在旁邊顯示 | 既有 6 處原生滑桿（`RANGE_INPUT_ALLOWED`）逐面板換 |
 | 核取方塊 | 原生 `<input type="checkbox">`＋`controls.css.ts` 的 `checkbox`，外層包 `<label>`；不加 `src/ui` 的 `Checkbox`（需要半選狀態時再加） | — |
 | 設定的選項 | 二選一用 `Switch`；三到四個短選項用 `Segmented`；更多選項或每項需要說明時用下拉選單 | — |
 | 分段切換 | `src/ui` 的 `Segmented`（外觀是 `controls.css.ts` 的 `segment`；既有程式用的 `hud-header.css.ts` 的 `opt` 是另一份自己的樣式） | — |
@@ -60,6 +61,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 會執行動作、有文字 | `button`：主要動作（一個畫面最多一個）`primary`；一般 `neutral`；次要 `outline`；工具列 `ghost`；危險 `danger`；買賣 `up`／`down` | 用連結樣式做動作 |
 | 只有圖示的動作 | `iconButton`＋`aria-label`＋`Tooltip`（文字同 `aria-label`） | 沒有名稱的圖示 |
 | 開／關一個設定 | `Switch`（立即生效）；表單裡和其他欄位一起送出的用核取方塊 | 兩段的 `Segmented` |
+| 在一個範圍內調整數值（語速、秒數） | `Slider`；目前的值顯示在旁邊 | 原生 `<input type="range">` |
 | 三到四個短選項、互斥 | `Segmented`（工具列、設定）；切換的是整塊內容時用 `Tabs` | 下拉選單 |
 | 五個以上選項，或每項要說明 | 選項只有文字：原生 `<select>`＋`select`；選項有色塊、圖示：`src/ui` 的 `Select`；每項有一段說明：`RadioGroup` | 很長的 `Segmented` |
 | 對某個東西的一組動作（更多…、右鍵） | `Menu`、`ContextMenu` | 自己寫 `role="menu"` |
@@ -78,6 +80,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Dialog` | 焦點移進視窗、Tab 不跑出、關閉後焦點回到開啟它的元素；Esc 走 `useEscClose`；點外面呼叫 `onClose` | 給 `title` 時由元件畫標題列與右上 ✕，內容有內距、太長會自己捲；給 `actions` 時底部的按鈕不跟著捲，靠右排、依文字寬度（主要動作放最右邊），離下緣和兩側 `space[6]`；預設外觀置中、最寬 28rem、層級 209–210。不給 `title` 時版面由頁面的 `className`、`backdropClassName` 決定。開啟時焦點在第一個可以聚焦的元素（給 `title` 時是右上 ✕；用觸控開啟時在視窗本身）；內容裡有 `autoFocus` 的元素時在那個元素。沒有指定初始焦點、點外面不關閉的參數（下單畫面要用時先在 `src/ui` 加參數）；點外面的那一下由遮罩接住，不會傳到底下。有進出場動畫：`<Dialog>` 要一直掛著，用 `open` 開關；頁面自己的 `className` 要用 `left: 50%`＋`translateX(-50%)`（或 `translate(-50%, -50%)`）置中，不然縮放會從左上角開始 |
 | `Tabs` | 預設直排（`orientation` 為 `'vertical'`，用上下鍵）；預設方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；換頁時內容重新掛上（裡面的 state 會歸零），從新分頁那一邊淡入 | 橫排的分頁列要傳 `orientation="horizontal"`；`activateOnFocus` 見 UX-KEY-1。給 `indicatorClassName` 就有滑動的指示線；每次 render 都會量一次分頁的位置，不要放在跟著報價重畫的元件裡 |
 | `Switch` | 外觀 `ui.css.ts` 的 `switchRoot`、`switchThumb`，照既有的 `switchTrack`：28×16px（字級 115% 時），關閉是 `inset` 底＋`border` 外框＋次要文字色圓點，開啟是 `accentDim` 底＋強調色外框＋強調色圓點；可點範圍也是 28×16px；減少動態效果時圓點不滑動，只換顏色 | `label` 給輔助技術讀，畫面文字由外層顯示 |
+| `Slider` | 外觀 `ui.css.ts` 的 `sliderRoot`、`sliderControl`、`sliderTrack`、`sliderIndicator`、`sliderThumb`（照 shadcn 的 Slider）：整條高 `controlHeight.md`（和同一列的輸入框同高，觸控時至少 44px），軌道 `space[2]` 高、`borderBright` 色、膠囊圓角；已選範圍 `accent`；把手 `space[6]` 的圓、`panel` 底＋`accent` 外框＋`shadow.xs`，滑過、拖曳、鍵盤焦點時加 3px `ring`；停用時整條 `opacity: 0.5`。最小、最大值時把手的邊緣貼齊軌道兩端（`thumbAlignment='edge'`），不超出那一欄；寬度跟著外層（100%）。方向鍵一次一個 `step`，Page Up／Down 一次 10 個 | `label` 必填（輔助技術讀），畫面上的名稱與目前的值由頁面另外顯示；值要帶單位時給 `valueText`。把手只換顏色與光暈，沒有位移動畫 |
 | `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段 `border` 色外框、透明底、次要文字色，段與段之間 `space[1]`；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（強調色外框＋`accentDim` 淡底，和那一段一樣大）會滑過去，選中那一段的字用強調色並加粗；不另做灰色的分段樣式；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項是強調色字＋`accentDim` 淡底，右邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
@@ -93,6 +96,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Dialog` | `dialog`（有 `aria-modal`） | `title`（自己排版時是 `DialogTitle`） | 開著時，視窗外的內容不在無障礙樹裡 | `title` 或 `DialogTitle` |
 | `Tabs` | `tablist`、`tab`、`tabpanel` | 分頁列是 `label`，每個分頁是 `items` 的 `label` | 每個分頁的 `selected` | `label` |
 | `Switch` | `switch` | `label` | `checked`、`disabled` | `label` |
+| `Slider` | `slider`（把手裡的隱藏 `input`） | `label` | 值（`aria-valuenow`，有 `valueText` 時讀它）、`disabled` | `label`；帶單位時 `valueText` |
 | `Segmented` | `group`，每段是 `button` | 整組是 `label`，每段是 `options` 的 `label` | 每段的 `pressed` | `label` |
 | `RadioGroup` | `radiogroup`、`radio` | 整組是 `label`，每列是 `content` 裡的文字 | `checked`、`disabled` | `label`；`content` 要有文字 |
 | `Select` | `combobox`（選單是 `listbox`、`option`） | `label` | `expanded`、目前的值（選中那一項的文字） | `label`；選項的 `content` 要有文字 |
@@ -582,7 +586,7 @@ media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-1
 
 ### 觸控
 
-`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`。已寫好的：`segment`（`Segmented` 每格也是）、`tab`、`iconButton`、`select`、`selectButton`、`input`、`radioItem`、`Select` 的選項、`Dialog` 底部的按鈕；`button` 只有高度。`checkbox` 與 `Switch` 本身不放大，可點範圍是外層的 `<label>`（整列）。其他的列在 known-exceptions.md。
+`TOUCH` 時，可點的元件本身至少 44×44px：加大元件的 `minWidth`、`minHeight`。已寫好的：`segment`（`Segmented` 每格也是）、`Slider`（整條至少 44px 高）、`tab`、`iconButton`、`select`、`selectButton`、`input`、`radioItem`、`Select` 的選項、`Dialog` 底部的按鈕；`button` 只有高度。`checkbox` 與 `Switch` 本身不放大，可點範圍是外層的 `<label>`（整列）。其他的列在 known-exceptions.md。
 
 - 不用 `::before`、`::after` 往外擴大可點範圍：擴出去的範圍會蓋到相鄰的元件，點邊緣時點到隔壁。例：自選清單工具列的圖示按鈕間距 4–5px，點「建立新清單」的右緣會點到「刪除清單」。
 - 相鄰元件的可點範圍不重疊。
@@ -598,7 +602,7 @@ media query 的字串建議從這裡取用。`breakpoints.ts` 加入時（2026-1
 
 `pnpm test` 會跑 `src/design-rules.test.ts` 與幾個固定現有行為的測試，違反時測試失敗。
 文字比對的範圍是 `src` 下的 `.ts`、`.tsx`（測試檔除外；私有的 `modules/`，例：AI Agent，不在範圍內），先去掉註解再比對（`src/lib/strip-comments.ts`）。
-UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0）、只有圖示的按鈕、往外擴的 `::before`／`::after`、emoji 與符號字元（`EMOJI_ALLOWED`）、`.tsx` 寫死 px 的字級（`PX_FONT_SIZE_ALLOWED`）、寫死 10 以上的 z-index（`RAW_Z_INDEX_ALLOWED`）、lucide 圖示寫死 `size` 數字或改 `strokeWidth`（`LUCIDE_ALLOWED`）、沒有用 `controls.css.ts` 的 `checkbox` 的核取方塊（`CHECKBOX_ALLOWED`）、自己標 `role="switch"` 的開關（`ROLE_SWITCH_ALLOWED`）（`type="number"` 之後都屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
+UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0）、只有圖示的按鈕、往外擴的 `::before`／`::after`、emoji 與符號字元（`EMOJI_ALLOWED`）、`.tsx` 寫死 px 的字級（`PX_FONT_SIZE_ALLOWED`）、寫死 10 以上的 z-index（`RAW_Z_INDEX_ALLOWED`）、lucide 圖示寫死 `size` 數字或改 `strokeWidth`（`LUCIDE_ALLOWED`）、沒有用 `controls.css.ts` 的 `checkbox` 的核取方塊（`CHECKBOX_ALLOWED`）、自己標 `role="switch"` 的開關（`ROLE_SWITCH_ALLOWED`）、原生滑桿 `<input type="range">`（`RANGE_INPUT_ALLOWED`）（`type="number"` 之後都屬 UI-KIT-1）、沒有 `layoutDependency` 的 `motion` 動畫（UX-PERF-1）各有清單，記錄可以出現的檔案與次數：新的檔案出現、或清單裡的檔案次數變多，測試就失敗；次數變少不會失敗。
 寫死顏色、字級、圓角、間距的檢查（UI-KIT-1）只看不在 `STYLE_HARDCODED_ALLOWED` 裡的 `*.css.ts`：清單是 main（`3ef4de0`，2026-11-27）上已經寫死數值的樣式檔，只能拿掉、不能加。
 符合規則的新寫法（例：接了 `requestOrderConfirm` 的新送單入口）也會讓測試失敗：維護者同意後改清單，不算例外。
 
@@ -611,7 +615,7 @@ UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0�
 | UX-KEY-1 | 自動（部分）：`use-hotkeys.test.tsx`（B／S、Ctrl／⌘＋K、`isTyping` 的四種焦點）、`use-chart-drawings.test.ts`（Esc 連按兩下、畫圖快捷鍵）、`candle-chart-order.test.tsx`（Ctrl／⌘＋L）、`use-esc-close.test.ts`、`flash-order-settings.test.tsx`、`product-search-progressive.test.tsx`（Esc）；人工：新增的快捷鍵、單一按鍵送單或刪單、下單相關分頁的 `activateOnFocus`、〈Esc 對照驗收〉（PR 說明附結果）、新寫的元件有沒有用 `useEscClose` |
 | UX-PERF-1 | 自動（部分）：`design-rules.test.ts` 檢查 `src/App.tsx` 至少有 2 處 `PanelErrorBoundary`（主視窗與彈出視窗的面板各一處）、`motion.*` 的 `layout` 動畫有 `layoutDependency`；`server-monitor.test.tsx`（視窗隱藏時暫停）；人工：其他（含計時器與監聽的清除、清單筆數上限） |
 | UX-DATA-4 | 自動（部分）：`flash-order-privacy.test.tsx`、`settings-dialog-accounts.test.tsx`、`notice-center-privacy.test.tsx`；人工：新畫面 |
-| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距；所有 `*.css.ts`（含既有的與私有 `modules/`）不得有 `color-mix()`（`.ts`／`.tsx` 也查）或寫死的顏色（色碼、`rgb()`／`rgba()`／`hsl()`、`'white'`、`'black'`；`tint()` 的 `rgba(var(…))` 不算；申請引導的色票例外），`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡往外擴的 `::before`／`::after`（負的位置，含數字與 `calc(-…)`；置中的 44px 寬高；寫在 `globalStyle` 的也算。〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、`src` 的 `.ts`／`.tsx` 裡的 emoji 與當圖示用的符號字元（`\p{Extended_Pictographic}` 與 ✓✕✗▲▼△▽↺；報價板 `quote-board.tsx` 的 ▲▼ 不算）、`.tsx` 的 `fontSize` 寫成 px 數字（`fontSize: 11`、`'12px'`、`fontSize={10}`）、10 以上的 `zIndex` 數字、lucide 圖示的 `size` 數字與不是 2 的 `strokeWidth`（語法樹判斷）、`src/ui` 以外的 `<input type="checkbox">` 的 `className` 有沒有引用 `controls.css.ts` 的 `checkbox`（沒有 `className` 或只用自己的樣式都算；語法樹判斷）、`src/ui` 以外自己標 `role="switch"` 的元素（要用 `src/ui` 的 `Switch`；語法樹判斷）的檔案與次數、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
+| UI-KIT-1 | 自動（部分）：`design-rules.test.ts` 檢查新的 `*.css.ts` 有沒有寫死顏色（hex，含 `'1px solid #444'` 這種寫在字串中間的；`rgb()`、`hsl()`）、字級（含 `font` 簡寫）、圓角、間距；所有 `*.css.ts`（含既有的與私有 `modules/`）不得有 `color-mix()`（`.ts`／`.tsx` 也查）或寫死的顏色（色碼、`rgb()`／`rgba()`／`hsl()`、`'white'`、`'black'`；`tint()` 的 `rgba(var(…))` 不算；申請引導的色票例外），`src/ui` 以外有沒有引用 `@base-ui/`、`package.json` 的版本是不是 `1.9.0`、`type="number"` 與拿掉焦點外框出現的檔案與次數、`corner-shape`（一處都不能有）、樣式檔裡往外擴的 `::before`／`::after`（負的位置，含數字與 `calc(-…)`；置中的 44px 寬高；寫在 `globalStyle` 的也算。〈觸控〉）、只放 `lucide-react` 圖示又沒有 `aria-label` 的 `<button>`（用 TypeScript 語法樹判斷；條件運算式兩邊都是圖示也算）、`src` 的 `.ts`／`.tsx` 裡的 emoji 與當圖示用的符號字元（`\p{Extended_Pictographic}` 與 ✓✕✗▲▼△▽↺；報價板 `quote-board.tsx` 的 ▲▼ 不算）、`.tsx` 的 `fontSize` 寫成 px 數字（`fontSize: 11`、`'12px'`、`fontSize={10}`）、10 以上的 `zIndex` 數字、lucide 圖示的 `size` 數字與不是 2 的 `strokeWidth`（語法樹判斷）、`src/ui` 以外的 `<input type="checkbox">` 的 `className` 有沒有引用 `controls.css.ts` 的 `checkbox`（沒有 `className` 或只用自己的樣式都算；語法樹判斷）、`src/ui` 以外自己標 `role="switch"` 的元素（要用 `src/ui` 的 `Switch`；語法樹判斷）、`src/ui` 以外 JSX 的 `<input type="range">`（要用 `src/ui` 的 `Slider`；語法樹判斷）的檔案與次數、框架的樣式檔（`src/ui/*.css.ts`、`controls.css.ts`）裡有位移的動畫（`transition` 的屬性有 `transform`、位置、`width`／`height` 含 `max-`、`min-`、`all`，或任何 `animation`）在同一條宣告裡有沒有 `REDUCED_MOTION`、有沒有寫死 `cubic-bezier()`、`linear()`；`chart-colors-convention.test.ts`（圖表的台式與國際配色只互換漲跌色，含成交量）、`custom-theme.test.ts`（自訂配色）；人工：有沒有用表上的元件與樣式、自己標的 `role`、焦點鎖定、元件用的是哪一組顏色、鍵盤操作、焦點樣式、名稱與狀態有沒有寫在屬性上（〈角色、名稱與狀態〉）、不只靠顏色、陰影、滑過與停用的外觀、對話框的標題與 ✕、角落對齊（〈角落對齊〉）、文字對比（〈色彩〉）、觸控的尺寸與命中（〈觸控〉）、減少動態效果時有沒有真的關掉位移、縮放、改變大小（自動檢查只看框架樣式檔的同一條宣告裡有沒有 `REDUCED_MOTION`） |
 
 表裡寫「人工」的部分，靠看 diff，畫面照下一節。
 
