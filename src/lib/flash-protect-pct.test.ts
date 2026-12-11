@@ -376,7 +376,8 @@ describe('跳動點固定的商品（指數期）直接算：結果同一檔一�
                 expect(stepPrice(fast, base, steps), `${tick} ${base} ${steps}`).toBe(stepPrice(walk(fast), base, steps));
             }
         }
-    });
+    // 對照組一檔一檔走、3,000 組：本機不到 1 秒，CI 跑整套時會超過預設 5 秒
+    }, 30_000);
     it('邊界：往下比最低價還低取最低價、到 0 以下換不出來、走太遠換不出來、一樣近取靠近 base', () => {
         const fut = (tick: number) => ({ ...(tmf as object), tick }) as unknown as C;
         for (const [c, base, p, d] of [[fut(1), 3, 85, -1], [fut(1), 3, 90, -1], [fut(1), 1, 50, -1], [fut(1), 23000, 99.99, -1],
