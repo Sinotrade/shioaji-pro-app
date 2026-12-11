@@ -52,6 +52,7 @@
 ### 自動檢查
 
 `pnpm test` 會跑介面規範的檢查（`src/design-rules.test.ts`）與幾個固定現有行為的測試。違反時測試失敗，訊息寫出規則編號與改法。
+例：新的 `<input type="checkbox">` 沒有用 `controls.css.ts` 的 `checkbox`、自己標 `role="switch"` 的開關（要用 `src/ui` 的 `Switch`），CI 會擋（UI-KIT-1）。
 檢查只涵蓋一部分規則，測試通過不代表合規。每個檢查對應哪條規則，見 ui-design-system.md〈自動檢查〉。
 
 ### 例外

@@ -527,6 +527,82 @@ const LUCIDE_ALLOWED: Record<string, number> = {
     'src/ui/base.tsx': 4,
 };
 
+// JSX 屬性的字串值：type='checkbox'、role={'switch'}、role={`switch`}；不是字串常數時回傳 null
+const jsxAttrText = (a: ts.JsxAttribute): string | null => {
+    const init = a.initializer;
+    if (!init) return null;
+    if (ts.isStringLiteral(init)) return init.text;
+    if (ts.isJsxExpression(init) && init.expression && (ts.isStringLiteral(init.expression) || ts.isNoSubstitutionTemplateLiteral(init.expression)))
+        return init.expression.text;
+    return null;
+};
+
+// 核取方塊沒有用 controls.css.ts 的 checkbox（UI-KIT-1 元件；docs/design/ui-design-system.md〈現在必須用什麼〉）：
+// JSX 的 <input type="checkbox">，className 裡沒有引用 controls.css 的 checkbox（具名引入的 checkbox，或 import * as c 的 c.checkbox）。
+// 沒有 className、className 只用自己樣式檔的類別都算（瀏覽器預設的藍色勾）；可以和其他類別一起寫（clsx(c.checkbox, x)）。有 {...props} 的不算
+function checkboxWithoutKit(file: string, text: string): number {
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const named = new Set<string>();
+    const namespaces = new Set<string>();
+    for (const st of sf.statements) {
+        if (!ts.isImportDeclaration(st) || !/(?:^|\/)controls\.css(?:\.ts)?$/.test((st.moduleSpecifier as ts.StringLiteral).text)) continue;
+        const b = st.importClause?.namedBindings;
+        if (b && ts.isNamedImports(b)) b.elements.filter((e) => (e.propertyName ?? e.name).text === 'checkbox').forEach((e) => named.add(e.name.text));
+        if (b && ts.isNamespaceImport(b)) namespaces.add(b.name.text);
+    }
+    const usesKit = (e: ts.Node): boolean => {
+        if (ts.isIdentifier(e) && named.has(e.text)) return true;
+        if (ts.isPropertyAccessExpression(e) && e.name.text === 'checkbox' && ts.isIdentifier(e.expression) && namespaces.has(e.expression.text)) return true;
+        return ts.forEachChild(e, usesKit) ?? false;
+    };
+    let n = 0;
+    const visit = (node: ts.Node) => {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(sf) === 'input') {
+            const props = node.attributes.properties;
+            const attr = (name: string) => props.find((a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText(sf) === name);
+            const type = attr('type');
+            const cls = attr('className')?.initializer;
+            if (type && jsxAttrText(type) === 'checkbox' && !props.some(ts.isJsxSpreadAttribute) && !(cls && usesKit(cls))) n++;
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return n;
+}
+// main（7d99573，2026-12-11）上已有的 28 處，改用 controls.css.ts 的 checkbox 時把數字改小（docs/design/ui-design-system.md〈現在必須用什麼〉）。
+// apply-guide 的 optionBox 是申請引導自己的色票（docs/design/known-exceptions.md）
+const CHECKBOX_ALLOWED: Record<string, number> = {
+    'src/components/apply-guide.tsx': 3,
+    'src/components/bottom-dock-orders.tsx': 3,
+    'src/components/bottom-dock-positions.tsx': 3,
+    'src/components/chart-drawing-tools.tsx': 9,
+    'src/components/conditional-form.tsx': 1,
+    'src/components/flash-protect.tsx': 1,
+    'src/components/indicator-dialog.tsx': 4,
+    'src/components/market-pulse-panel.tsx': 2,
+    'src/components/opt-payoff.tsx': 1,
+    'src/components/quote-board-settings.tsx': 1,
+};
+
+// 自己標 role="switch" 的元素（UI-KIT-1 元件：開關一律用 src/ui 的 Switch，不得自己標元件角色）。用語法樹判斷，src/ui 不看
+function roleSwitch(file: string, text: string): number {
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let n = 0;
+    const visit = (node: ts.Node) => {
+        if (ts.isJsxAttribute(node) && node.name.getText(sf) === 'role' && jsxAttrText(node)?.trim() === 'switch') n++;
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return n;
+}
+// main（7d99573，2026-12-11）上已有的 5 處，換成 src/ui 的 Switch 時把數字改小（docs/design/ui-design-system.md〈現在必須用什麼〉）
+const ROLE_SWITCH_ALLOWED: Record<string, number> = {
+    'src/components/conditional-dialogs.tsx': 1,
+    'src/components/conditional-form.tsx': 1,
+    'src/components/flash-protect.tsx': 1,
+    'src/components/server-manager.tsx': 2,
+};
+
 // 框架的樣式檔：動態效果的兩項檢查只看這些（UI-KIT-1 動態）
 const isFrameworkStyle = (f: string) => f === 'src/components/controls.css.ts' || /^src\/ui\/[^/]+\.css\.ts$/.test(f);
 
@@ -744,6 +820,59 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
             .filter(([f, n]) => n > (ICON_ONLY_ALLOWED[f] ?? 0))
             .map(([f, n]) => `${f}：清單 ${ICON_ONLY_ALLOWED[f] ?? 0} 處，現在 ${n} 處`);
         expect(more, `UI-KIT-1：只放圖示的 <button> 要加 aria-label（title 不算）：\n${more.join('\n')}`).toEqual([]);
+    });
+
+    it('UI-KIT-1 的判斷：核取方塊沒有用 controls.css.ts 的 checkbox 才算', () => {
+        const ns = (jsx: string) => `import * as c from './controls.css';\nimport * as s from './x.css';\nexport const A = () => (${jsx});`;
+        const named = (jsx: string) => `import { checkbox as cb } from '../components/controls.css';\nexport const A = () => (${jsx});`;
+        expect(checkboxWithoutKit('a.tsx', ns("<input type='checkbox' checked={on} />"))).toBe(1);
+        expect(checkboxWithoutKit('a.tsx', ns('<input type="checkbox" className={s.box} />'))).toBe(1);
+        expect(checkboxWithoutKit('a.tsx', ns("<input type={'checkbox'} className={s.checkbox} />"))).toBe(1);
+        expect(checkboxWithoutKit('a.tsx', ns("<label><input type='checkbox' />顯示零股</label>"))).toBe(1);
+        expect(checkboxWithoutKit('a.tsx', ns("<input type='checkbox' className={c.checkbox} />"))).toBe(0);
+        expect(checkboxWithoutKit('a.tsx', ns("<input type='checkbox' className={clsx(c.checkbox, s.box)} />"))).toBe(0);
+        expect(checkboxWithoutKit('a.tsx', named("<input type='checkbox' className={cb} />"))).toBe(0);
+        expect(checkboxWithoutKit('a.tsx', ns("<input type='radio' />"))).toBe(0);
+        expect(checkboxWithoutKit('a.tsx', ns('<input inputMode="numeric" />'))).toBe(0);
+        expect(checkboxWithoutKit('a.tsx', ns("<input type='checkbox' {...p} />"))).toBe(0);
+        // 沒有從 controls.css 引入時，名字叫 checkbox 也不算
+        expect(checkboxWithoutKit('a.tsx', "import { checkbox } from './x.css';\nexport const A = () => <input type='checkbox' className={checkbox} />;")).toBe(1);
+    });
+
+    it('UI-KIT-1 的判斷：自己標 role="switch" 才算', () => {
+        const src = (jsx: string) => `export const A = () => (${jsx});`;
+        expect(roleSwitch('a.tsx', src("<button type='button' role='switch' aria-checked={on} />"))).toBe(1);
+        expect(roleSwitch('a.tsx', src('<div role="switch" />'))).toBe(1);
+        expect(roleSwitch('a.tsx', src("<span role={'switch'}>x</span>"))).toBe(1);
+        expect(roleSwitch('a.tsx', src('<button role={`switch`} />'))).toBe(1);
+        expect(roleSwitch('a.tsx', src("<Switch checked={on} onCheckedChange={set} label='顯示' />"))).toBe(0);
+        expect(roleSwitch('a.tsx', src("<button role='tab' />"))).toBe(0);
+        expect(roleSwitch('a.tsx', src("<div role='switcher' />"))).toBe(0);
+    });
+
+    it.each([
+        {
+            what: '核取方塊沒有用 controls.css.ts 的 checkbox',
+            count: checkboxWithoutKit,
+            allowed: CHECKBOX_ALLOWED,
+            fix: '核取方塊用原生 <input type="checkbox"> 加 controls.css.ts 的 checkbox（className={c.checkbox}，可再加自己的類別），外層包 <label>；不得留瀏覽器預設的外觀，也不得自己寫核取方塊的樣式（docs/design/ui-design-system.md〈現在必須用什麼〉）',
+        },
+        {
+            what: '自己標 role="switch" 的開關',
+            count: roleSwitch,
+            allowed: ROLE_SWITCH_ALLOWED,
+            fix: '開關一律用 src/ui 的 Switch（外觀與 role、aria-checked 由元件處理），不得自己寫 <button role="switch"> 與它的樣式（docs/design/ui-design-system.md〈現在必須用什麼〉）',
+        },
+    ])('UI-KIT-1：$what 只在清單裡的檔案出現，次數不超過清單', ({ count, allowed, fix }) => {
+        const more = [...sources.keys()]
+            .filter((f) => f.endsWith('.tsx') && !f.startsWith('src/ui/'))
+            .map((f): [string, number] => [f, count(f, readFileSync(resolve(ROOT, f), 'utf8'))])
+            .filter(([f, n]) => n > (allowed[f] ?? 0))
+            .map(([f, n]) => `${f}：清單 ${allowed[f] ?? 0} 處，現在 ${n} 處`);
+        expect(
+            more,
+            `UI-KIT-1：${fix}。確實需要時先問維護者（docs/design/README.md〈例外〉），同意後才改 src/design-rules.test.ts 的清單：\n${more.join('\n')}`,
+        ).toEqual([]);
     });
 
     it('UI-KIT-1 的判斷：寫死的顏色、字級、圓角、間距才算', () => {

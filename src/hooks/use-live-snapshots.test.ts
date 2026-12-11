@@ -49,6 +49,11 @@ describe('snapshot plus stream projection', () => {
         await act(async () => { mocks.quotes.set(ind.code, { index: { date: '2026-09-12', time: '09:00:01', close: 102, reference: 100 } }); mocks.callbacks.get(ind.code)!(); vi.advanceTimersByTime(100); });
         expect(value.snapshots.get(ind.code)).toMatchObject({ close: 102, change_price: 2, change_rate: 2 });
     });
+    it('keeps the snapshot when an index event carries an empty datetime', async () => {
+        await mount([ind]);
+        await act(async () => { mocks.quotes.set(ind.code, { index: { date: '2026-09-12', time: '09:00:01', datetime: '', close: 102, reference: 100 } }); mocks.callbacks.get(ind.code)!(); vi.advanceTimersByTime(100); });
+        expect(value.snapshots.get(ind.code)?.close).toBe(100);
+    });
     it('isolates late initial snapshots and releases prior subscriptions and timers', async () => {
         let resolve!: (v: Snapshot[]) => void;
         mocks.fetch.mockImplementationOnce(() => new Promise<Snapshot[]>(r => { resolve = r; }));
@@ -73,6 +78,18 @@ describe('snapshot plus stream projection', () => {
             mocks.callbacks.get(stk.code)!(); vi.advanceTimersByTime(100);
         });
         expect(value.snapshots.get(stk.code)).toMatchObject({ buy_price: 0, buy_volume: 0, sell_price: 102, sell_volume: 9 });
+    });
+    it('orders a book against the snapshot below the millisecond', async () => {
+        mocks.fetch.mockImplementation(async (contracts: ContractBase[]) => contracts.map(c => ({ ...snapshot(c.code), datetime: '2026-09-12 09:00:00.123900' })));
+        await mount([stk]);
+        const send = (time: string, bid: number) => act(async () => {
+            mocks.quotes.set(stk.code, { bidask: { code: stk.code, date: '2026-09-12', time, bid_price: [bid], ask_price: [102], bid_volume: [8], ask_volume: [9] } });
+            mocks.callbacks.get(stk.code)!(); vi.advanceTimersByTime(100);
+        });
+        await send('09:00:00.123100', 97);
+        expect(value.snapshots.get(stk.code)?.buy_price).toBe(99);
+        await send('09:00:00.123999', 98);
+        expect(value.snapshots.get(stk.code)?.buy_price).toBe(98);
     });
     it('does not let an older or undated cached quote overwrite a fresh snapshot', async () => {
         mocks.quotes.set(stk.code, { tick: { date: '2026-09-11', time: '13:30:00', close: 90, price_chg: -10 },

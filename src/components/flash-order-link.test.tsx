@@ -16,6 +16,7 @@ const accounts: Account[] = [
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
 vi.mock('../hooks/use-stream', () => ({
+    useStreamStatus: () => 'live',
     useTradingLive: () => true,
     useQuote: (code: string | null, o?: { oddLot?: boolean }) => (o?.oddLot ? { tick: { close: '1080', volume: 1 } } : code === '2330' ? { tick: { close: '1085', volume: 1 } } : undefined),
 }));
@@ -333,9 +334,14 @@ it('never lets the layout wrap on content: rows are grids or no-wrap, labels sta
     expect(block('actionBar')).toContain("[NARROW]: { gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)' }");
     expect(block('actionSecondary')).toContain("[NARROW]: { gridColumn: '1 / -1' }");
     expect(block('refPct')).toContain("[TIGHT]: { display: 'none' }");
-    // the narrowest panel a workspace can make (~204px inside) must still fit the 7-column ladder
-    expect(css).toContain('const MINIMAL = `${flashContainer} (max-width: 230px)`');
-    expect(block('cols7')).toContain('[MINIMAL]: { gridTemplateColumns: COLS7_MINIMAL }');
+    // ≤339px: one-character headers and no last-trade volume, so the price always shows in full
+    expect(css).toContain('const SHORT = `${flashContainer} (max-width: 339px)`');
+    expect(css).toContain("globalStyle(`${cols7} ${lastVol}, ${cols5} ${lastVol}`, { '@container': { [SHORT]: { display: 'none' } } });");
+    // a panel too narrow for the 7 columns' minimums (the narrowest is ~204px inside) collapses the
+    // 觸價 columns (decided in JS from the same constant) and narrows the 5 columns
+    expect(css).toContain('export const FLASH_COLLAPSE_PX = 262;');
+    expect(css).toContain('const COLLAPSE = `${flashContainer} (max-width: ${FLASH_COLLAPSE_PX}px)`');
+    expect(block('cols5')).toContain('[COLLAPSE]: { gridTemplateColumns: COLS5_NARROW }');
     expect(block('accountPick')).toContain("[NARROW]: { flex: '1 1 0' }"); // a long account label cannot push the gear down
     const mkt = css.slice(css.indexOf('const mktBase = style('), css.indexOf('export const mktBtn'));
     expect(mkt).toContain("whiteSpace: 'nowrap'");

@@ -6,6 +6,7 @@ import type { ContractBase } from '../lib/types/contract';
 
 const m = vi.hoisted(() => ({ book: null as unknown, key: '' }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: (key: string) => { m.key = key; return { book: m.book }; } }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 
 import { DepthLadder } from './depth-ladder';
 
@@ -26,6 +27,15 @@ describe('DepthLadder (US)', () => {
         expect(t).toContain('348.57');
         expect(t).toContain('0.07');
         expect(t).not.toContain('0.0700');
+    });
+    it('US prices are not clickable: no onPickPrice (no 閃電下單 popout)', () => {
+        m.book = { source: 'stream', time: '13:00:00', bids: [{ price: 348.57, vol: 94 }], asks: [{ price: 348.64, vol: 40 }] };
+        const flash: number[] = [];
+        act(() => { view = create(createElement(DepthLadder, { code: 'AAPL', contract: aapl, onPickPrice: (p: number) => { flash.push(p); } })); });
+        const tracks = view!.root.findAll(n => n.type === 'div' && typeof n.props.onClick === 'function');
+        expect(tracks).toHaveLength(2);
+        for (const t of tracks) act(() => { t.props.onClick(); });
+        expect(flash).toEqual([]);
     });
     it('keeps 4 decimals under $1', () => {
         m.book = { source: 'stream', time: '13:00:00', bids: [{ price: 0.5123, vol: 1 }], asks: [{ price: 0.5125, vol: 1 }] };

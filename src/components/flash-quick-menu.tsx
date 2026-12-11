@@ -179,7 +179,7 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
                             <Seg
                                 label='觸價點法'
                                 items={[
-                                    { value: 'columns', label: '觸價欄', title: '梯形最外側多兩欄「觸買／觸賣」，點那一欄掛觸價單' },
+                                    { value: 'columns', label: '觸價欄', title: '梯形最外側多兩欄「觸買／觸賣」，點那一欄掛觸價單；面板太窄時自動改用 Alt＋點' },
                                     { value: 'modifier', label: 'Alt＋點', title: '不加欄位（窄面板適用）：按住 Alt（Option）點買量／賣量掛觸價單' },
                                 ] as const}
                                 value={triggerLayout}

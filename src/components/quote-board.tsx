@@ -46,7 +46,7 @@ import {
     volumeChangeOf,
 } from '../lib/index-volume';
 import { recalledIndexClose } from '../lib/index-close-quote';
-import { hasPriceLimits, limitStateOf } from '../lib/limit-state';
+import { hasPriceLimits, limitsSameDay, limitStateOf, quoteReference } from '../lib/limit-state';
 import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { focusSector } from '../lib/sector-sync';
 import { fetchKbars, fetchSnapshots } from '../lib/shioaji';
@@ -214,18 +214,13 @@ export function QuoteBoard({
           ? Number(index.close)
           : snapshot?.close;
     // 參考價跟著報價自己推（現價減漲跌）：盤前開 App 或 App 跨夜開著時，合約已換成新交易日的參考價與漲跌停，
-    // 快照或即時成交卻還是前一天的，拿新的參考價算漲跌幅、畫區間軌會對不上
-    const derivedRef = tick
-        ? tick.price_chg ? Number(tick.close) - Number(tick.price_chg) : NaN
-        : snapshot ? snapshot.close - snapshot.change_price : NaN;
-    // 沒成交商品的快照可能是 0／0，推出 0 時照用合約參考價
-    const quoteRef = Number.isFinite(derivedRef) && derivedRef > 0 ? derivedRef : undefined;
+    // 快照或即時成交卻還是前一天的，拿新的參考價算漲跌幅、畫區間軌會對不上（沒成交的 0／0 快照照用合約參考價）
+    const quoteRef = quoteReference(tick, snapshot);
     // 美股：參考價取這個交易日的快照 reference／適用的合約檔參考價
     const usRef = isUs ? pickUsReference(tick, usSnap, contract).price : null;
     const ref = isUs ? (usRef ? Number(usRef) : undefined) : index ? Number(index.reference) : quoteRef ?? contract.reference;
     // 漲跌停跟著合約走：報價推出的參考價和合約差超過半個跳動時，兩者不是同一個交易日，不判停板、不畫區間軌
-    const sameDay = isUs || quoteRef === undefined
-        || Math.abs(quoteRef - contract.reference) < tickSizeFor(contract, contract.reference) / 2;
+    const sameDay = isUs || limitsSameDay(contract, quoteRef);
     const chg = isUs
         // 沒有成交價（剛上市還沒成交）就沒有漲跌
         ? usView?.main?.chg

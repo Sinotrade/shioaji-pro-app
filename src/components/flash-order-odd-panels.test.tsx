@@ -10,7 +10,7 @@ import type { ContractInfo } from '../lib/types/contract';
 const mocks = vi.hoisted(() => ({ place: vi.fn(), notify: vi.fn(), useQuote: vi.fn() }));
 const accounts: Account[] = [{ account_type: 'S', broker_id: 'BR', account_id: 'A', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: undefined }) }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: mocks.useQuote, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: mocks.useQuote, useTradingLive: () => true }));
 // regular-lot (整股) book and last trade: lots
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({
     quote: { tick: { close: '100', volume: 7 } }, snapshot: { close: 100 },
