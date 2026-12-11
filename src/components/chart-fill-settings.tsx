@@ -4,7 +4,7 @@
 // （顯示／隱藏／移除）在圖例列。外觀沿用圖表下單設定的列（chart-order-popover）與畫圖工具的色盤。
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Circle, Diamond, Triangle } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Circle, Diamond, Triangle } from 'lucide-react';
 import { DRAWING_PALETTE } from '../lib/chart-drawings';
 import type { FillMarkShape, FillMarkStyle } from '../lib/chart-fill-marks';
 import {
@@ -13,8 +13,8 @@ import {
 } from '../lib/chart-fill-prefs';
 import * as drawStyles from './chart-drawing-tools.css';
 import * as styles from './chart-fill-details.css';
-import * as popStyles from './chart-order-popover.css';
-import { icon } from './controls.css';
+import { button, fieldLabel, icon } from './controls.css';
+import { Segmented, Switch } from '../ui';
 
 /** 形狀的名稱（圖例列與設定面板共用） */
 export const FILL_SHAPE_NAME: Record<FillMarkShape, string> = { triangle: '三角形', arrow: '箭頭', circle: '圓點', diamond: '菱形' };
@@ -71,57 +71,54 @@ export function ChartFillSettings({ shape, style, color, scope, colors, custom, 
         (picking === 'buy' ? setChartFillBuy : setChartFillSell)(c);
         if (color !== 'distinct') setChartFillColor('distinct');
     };
+    const tip = STYLES.find(([v]) => v === style)?.[3] ?? '';
     return (
         <div ref={rootRef} className={styles.settings}>
-            <div className={popStyles.head}>
-                <span className={popStyles.headTitle}>成交標記</span>
-                <span className={popStyles.headNote}>所有 K 線圖共用</span>
+            <div className={styles.settingsHead}>
+                <span className={styles.settingsTitle}>成交標記</span>
+                <span className={styles.settingsNote}>所有 K 線圖共用</span>
             </div>
-            <div className={popStyles.row}>
-                <span className={popStyles.label}>形狀</span>
-                <div className={popStyles.seg} role='group' aria-label='形狀'>
-                    {CHART_FILL_SHAPES.map((v) => (
-                        <button key={v} type='button' className={popStyles.segBtn[shape === v ? 'on' : 'off']} aria-pressed={shape === v}
-                            title='買畫在成交價下方、賣畫在上方' onClick={() => setChartFillShape(v)}>
-                            <FillShapeIcon shape={v} side='buy' color={colors.buy} /> {FILL_SHAPE_NAME[v]}
-                        </button>
+            {/* 預覽：圖上現在的形狀、標籤與買賣色（分段切換只放文字，示意圖示集中在這裡） */}
+            <div className={styles.settingsRow}>
+                <span className={fieldLabel}>預覽</span>
+                <span className={styles.preview} data-fill-preview=''>
+                    {SIDES.map(([side, text]) => (
+                        <span key={side} className={styles.previewItem}>
+                            <FillShapeIcon shape={shape} side={side} color={colors[side]} />
+                            {style === 'side' ? `${text} 2口` : style === 'price' ? (side === 'buy' ? '962' : '965') : text}
+                        </span>
                     ))}
-                </div>
+                </span>
             </div>
-            <div className={popStyles.row}>
-                <span className={popStyles.label}>標籤</span>
-                <div className={popStyles.seg} role='group' aria-label='標籤'>
-                    {STYLES.map(([v, text, sample, tip]) => (
-                        <button key={v} type='button' className={popStyles.segBtn[style === v ? 'on' : 'off']} aria-pressed={style === v} title={tip}
-                            onClick={() => setChartFillStyle(v)}>
-                            {sample && <span aria-hidden className={styles.sample}>{sample}</span>} {text}
-                        </button>
-                    ))}
-                </div>
+            <div className={styles.settingsRow}>
+                <span className={fieldLabel} aria-hidden>形狀</span>
+                <Segmented label='形狀' value={shape} onChange={setChartFillShape}
+                    options={CHART_FILL_SHAPES.map((v) => ({ value: v, label: FILL_SHAPE_NAME[v] }))} />
             </div>
-            <div className={popStyles.row}>
-                <span className={popStyles.label}>顏色</span>
-                {/* 買、賣各一顆色鈕（點了展開色盤）；跟 K 棒同色是另一種東西，用勾選框，不和色鈕擠在同一個分段裡 */}
+            <div className={styles.settingsRow}>
+                <span className={fieldLabel} aria-hidden>標籤</span>
+                <Segmented label='標籤' value={style} onChange={setChartFillStyle}
+                    options={STYLES.map(([v, text]) => ({ value: v, label: text }))} />
+                <span className={styles.settingsHint}>{tip}</span>
+            </div>
+            <div className={styles.settingsRow}>
+                <span className={fieldLabel}>顏色</span>
+                {/* 買、賣各一顆色鈕（點了展開色盤）；跟 K 棒同色是立即生效的開關（ui-design-system.md〈元件選用〉） */}
                 <div className={styles.picker} role='group' aria-label='顏色'>
                     {SIDES.map(([side, text]) => (
-                        <button key={side} type='button' className={popStyles.footBtn.normal}
-                            aria-label={`${text}的顏色`} aria-expanded={picking === side} title={`換${text}的顏色`}
+                        <button key={side} type='button' className={button({ tone: 'outline', size: 'md' })}
+                            aria-label={`${text}的顏色`} aria-expanded={picking === side}
                             onClick={() => setPicking(picking === side ? null : side)}>
                             {text}<span aria-hidden className={styles.chip} style={{ background: colors[side] }} />
                             {picking === side
-                                ? <ChevronUp aria-hidden className={`${icon.inline} ${styles.caret}`} />
-                                : <ChevronDown aria-hidden className={`${icon.inline} ${styles.caret}`} />}
+                                ? <ChevronUp aria-hidden className={`${icon.md} ${styles.caret}`} />
+                                : <ChevronDown aria-hidden className={`${icon.md} ${styles.caret}`} />}
                         </button>
                     ))}
-                    <label className={styles.check} title='買用漲色、賣用跌色'>
-                        <input type='checkbox' checked={color === 'candle'}
-                            onChange={(e) => { setPicking(null); setChartFillColor(e.target.checked ? 'candle' : 'distinct'); }} />
-                        跟 K 棒同色
-                    </label>
                 </div>
                 {picking && (
                     <div className={styles.picker} role='group' aria-label={`${picking === 'buy' ? '買' : '賣'}的顏色`}>
-                        <span className={popStyles.label}>{picking === 'buy' ? '買' : '賣'}</span>
+                        <span className={fieldLabel}>{picking === 'buy' ? '買' : '賣'}</span>
                         <span className={drawStyles.palette}>
                             {DRAWING_PALETTE.map((c) => (
                                 <button key={c} type='button' aria-label={`顏色 ${c}`} style={{ background: c }}
@@ -130,19 +127,28 @@ export function ChartFillSettings({ shape, style, color, scope, colors, custom, 
                                     onClick={() => pick(c)} />
                             ))}
                         </span>
-                        <button type='button' className={popStyles.footBtn[color === 'distinct' && !custom[picking] ? 'primary' : 'normal']}
-                            aria-pressed={color === 'distinct' && !custom[picking]} title={`換回預設的${picking === 'buy' ? '買' : '賣'}色`}
-                            onClick={() => pick('')}>預設色</button>
+                        <button type='button' className={button({ tone: 'outline', size: 'md' })}
+                            aria-pressed={color === 'distinct' && !custom[picking]}
+                            onClick={() => pick('')}>
+                            {color === 'distinct' && !custom[picking] && <Check aria-hidden className={icon.md} />}
+                            預設色
+                        </button>
                     </div>
                 )}
+                <label className={styles.switchLine}>
+                    <Switch label='跟 K 棒同色' checked={color === 'candle'}
+                        onChange={(on) => { setPicking(null); setChartFillColor(on ? 'candle' : 'distinct'); }} />
+                    <span>跟 K 棒同色</span>
+                    <span className={styles.settingsHint}>買用漲色、賣用跌色</span>
+                </label>
             </div>
-            <div className={`${popStyles.summary} ${styles.scopeLine}`}>
-                <span>帳戶：{scope === 'all' ? '全部帳戶' : account}</span>
-                <button type='button' className={styles.link}
-                    title={scope === 'all' ? '只顯示這張圖下單帳戶的成交' : '合併顯示同一市場所有帳戶的成交；明細逐筆列出帳戶'}
-                    onClick={() => setChartFillScope(scope === 'all' ? 'active' : 'all')}>
-                    {scope === 'all' ? '改成目前帳戶' : '改成全部帳戶'}
-                </button>
+            <div className={`${styles.settingsRow} ${styles.scopeRow}`}>
+                <span className={fieldLabel}>帳戶</span>
+                <label className={styles.switchLine}>
+                    <Switch label='全部帳戶' checked={scope === 'all'} onChange={(on) => setChartFillScope(on ? 'all' : 'active')} />
+                    <span>全部帳戶</span>
+                    <span className={styles.settingsHint}>{scope === 'all' ? '合併同一市場所有帳戶；明細逐筆列出帳戶' : `目前：${account}`}</span>
+                </label>
             </div>
         </div>
     );

@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { Account } from '../lib/types/portfolio';
 
 vi.mock('react-dom', () => ({ createPortal: (children: unknown) => children }));
+// 成交標記設定面板用 src/ui 的 Segmented、Switch：頁面測試用替身（ui-design-system.md〈新增 src/ui 元件或參數〉）
+vi.mock('../ui', () => import('../ui/test-double'));
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -851,10 +853,10 @@ describe('chart order settings button', () => {
         await act(async () => button(view.root, side).props.onClick());
         expect(text(view.root)).toContain('交易模式 ·');
         await act(async () => button(view.root, '指標').props.onClick());
-        // 對話框那一列整列是 <button>（文字以「成交標記」開頭），「移除」是列裡的 span role=button
+        // 對話框那一列整列是 <button>（文字以「成交標記」開頭），「移除」是整列旁邊的另一顆 <button>（圖例列也有一顆同名的 ×，只找這一列旁邊的）
         const row = view.root.findAll(n => n.type === 'button' && text(n).startsWith('成交標記'))[0]!;
-        const remove = view.root.findAll(n => n.type === 'span' && n.props.role === 'button' && n.props['aria-label'] === '移除成交標記')[0]!;
-        await act(async () => (how === '移除' ? remove.props.onClick({ stopPropagation() {} }) : row.props.onClick()));
+        const remove = row.parent!.findAll(n => n.type === 'button' && n.props['aria-label'] === '移除成交標記')[0]!;
+        await act(async () => (how === '移除' ? remove.props.onClick() : row.props.onClick()));
         expect(text(view.root)).not.toContain('交易模式 ·');
         await clickChart(); // 測試直接呼叫圖表的 click：等同關掉對話框後點圖
         expect(m.place).not.toHaveBeenCalled();

@@ -41,6 +41,8 @@ import {
 import { CustomIndicatorEditor } from './custom-indicator-editor';
 import { bandColors } from '../lib/price-band';
 import * as styles from './indicator-dialog.css';
+import * as fillStyles from './chart-fill-details.css';
+import { button } from './controls.css';
 
 const WIDTHS: (1 | 2 | 3 | 4)[] = [1, 2, 3, 4];
 
@@ -329,57 +331,46 @@ export function IndicatorDialog({
                         {fillsRow && (
                             <>
                                 <div className={styles.listHeader}>內建</div>
-                                <button
-                                    className={styles.row}
-                                    onClick={() => fillsRow.onOpen()}
-                                >
-                                    <span
-                                        className={styles.rowSwatch}
-                                        style={{
-                                            background: `linear-gradient(135deg, ${fillsRow.colors.buy} 50%, ${fillsRow.colors.sell} 50%)`,
-                                        }}
-                                    />
-                                    <span className={styles.rowMain}>
-                                        <span className={styles.rowName}>
-                                            成交標記
+                                {/* 整列（打開設定）與「移除」是兩顆並排的按鈕，不把按鈕放進按鈕裡、不自己標 role（UI-KIT-1） */}
+                                <div className={fillStyles.dialogRow}>
+                                    <button
+                                        type='button'
+                                        className={styles.row}
+                                        onClick={() => fillsRow.onOpen()}
+                                    >
+                                        <span
+                                            className={styles.rowSwatch}
+                                            style={{
+                                                background: `linear-gradient(135deg, ${fillsRow.colors.buy} 50%, ${fillsRow.colors.sell} 50%)`,
+                                            }}
+                                        />
+                                        <span className={styles.rowMain}>
+                                            <span className={styles.rowName}>
+                                                成交標記
+                                            </span>
+                                            <span className={styles.rowDesc}>
+                                                {fillsRow.added
+                                                    ? 'K 線上的實際成交點；點一下設定形狀、標籤與顏色'
+                                                    : 'K 線上的實際成交點；點一下加回這張圖'}
+                                            </span>
                                         </span>
-                                        <span className={styles.rowDesc}>
-                                            {fillsRow.added
-                                                ? 'K 線上的實際成交點；點一下設定形狀、標籤與顏色'
-                                                : 'K 線上的實際成交點；點一下加回這張圖'}
-                                        </span>
-                                    </span>
-                                    {fillsRow.added && (
-                                        <>
+                                        {fillsRow.added && (
                                             <span className={styles.rowAdded}>
                                                 已加入
                                             </span>
-                                            <span
-                                                role='button'
-                                                tabIndex={0}
-                                                className={styles.dangerBtn}
-                                                aria-label='移除成交標記'
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    fillsRow.onRemove();
-                                                }}
-                                                onKeyDown={(e) => {
-                                                    if (
-                                                        e.key === 'Enter' ||
-                                                        e.key === ' '
-                                                    ) {
-                                                        // 擋掉預設行為：不然外層整列的 <button> 會跟著被按下，剛移除又被加回
-                                                        e.preventDefault();
-                                                        e.stopPropagation();
-                                                        fillsRow.onRemove();
-                                                    }
-                                                }}
-                                            >
-                                                移除
-                                            </span>
-                                        </>
+                                        )}
+                                    </button>
+                                    {fillsRow.added && (
+                                        <button
+                                            type='button'
+                                            className={`${button({ tone: 'ghost', size: 'sm' })} ${fillStyles.dialogRemove}`}
+                                            aria-label='移除成交標記'
+                                            onClick={() => fillsRow.onRemove()}
+                                        >
+                                            移除
+                                        </button>
                                     )}
-                                </button>
+                                </div>
                             </>
                         )}
                         {!fillsRow &&

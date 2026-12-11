@@ -306,11 +306,11 @@ describe('chart-fill-details.css.ts', () => {
         expect(block('tooltipTime')).toContain("whiteSpace: 'normal'");
     });
 
-    it('明細清單最高 168px 且不超過圖表元件高度的 38%，可收縮、有下限，並保有鍵盤焦點外框', () => {
+    it('明細清單最高 7 列（字級 115% 時 168px）且不超過圖表元件高度的 38%，可收縮、有下限（跟字級縮放），並保有鍵盤焦點外框', () => {
         const details = block('details');
         expect(details).toContain("flex: '0 1 auto'");
-        expect(details).toContain("maxHeight: 'min(168px, 38%)'");
-        expect(details).toContain('minHeight: 40');
+        expect(details).toContain('maxHeight: `min(calc(${vars.rowHeight.base} * 7), 38%)`');
+        expect(details).toContain('minHeight: `calc(${vars.controlHeight.sm} + 2 * ${vars.space[4]})`');
         expect(details).toContain(':focus-visible');
     });
 

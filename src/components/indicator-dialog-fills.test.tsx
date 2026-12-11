@@ -35,9 +35,9 @@ const all = () => text(view.root);
 const headers = () => view.root.findAll((n) => n.type === 'div' && n.children.length === 1 && typeof n.children[0] === 'string').map(text);
 // 整列：名稱是「成交標記」的那顆 <button>
 const rows = () => view.root.findAll((n) => n.type === 'button' && text(n).startsWith('成交標記'));
-const removeBtn = () => view.root.findAll((n) => n.props.role === 'button' && n.props['aria-label'] === '移除成交標記');
+// 「移除」是整列旁邊的另一顆真正的 <button>（不是放在整列按鈕裡、自己標 role 的 span）
+const removeBtn = () => view.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '移除成交標記');
 const search = (value: string) => act(() => view.root.findByType('input').props.onChange({ target: { value } }));
-const key = (k: string) => ({ key: k, stopPropagation: vi.fn(), preventDefault: vi.fn() });
 
 it('沒傳 fills：沒有「內建」與「成交標記」', () => {
     open();
@@ -46,32 +46,23 @@ it('沒傳 fills：沒有「內建」與「成交標記」', () => {
     expect(all()).not.toContain('成交標記');
 });
 
-it('已加入：有「已加入」與「移除」；點整列打開設定；移除（滑鼠、Enter、空白鍵）只移除，不打開也不關對話框', () => {
+it('已加入：有「已加入」與「移除」；點整列打開設定；移除只移除，不打開也不關對話框', () => {
     const { fills, onAdd, onClose } = open(true);
     expect(headers().slice(0, 3)).toEqual(['分類', '內建', '主圖疊加']); // 清單最上面、排在「主圖疊加」之前
     expect(rows()).toHaveLength(1);
-    expect(text(rows()[0]!)).toBe('成交標記K 線上的實際成交點；點一下設定形狀、標籤與顏色已加入移除');
+    expect(text(rows()[0]!)).toBe('成交標記K 線上的實際成交點；點一下設定形狀、標籤與顏色已加入');
     expect(rows()[0]!.findAll((n) => n.props.style?.background === 'linear-gradient(135deg, #2563eb 50%, #f97316 50%)')).toHaveLength(1); // 色塊：買、賣色各一半
     expect(rows()[0]!.findAll((n) => n.props.title === '加入我的最愛')).toHaveLength(0); // 沒有星號
-    expect([text(removeBtn()[0]!), removeBtn()[0]!.props.tabIndex]).toEqual(['移除', 0]);
+    expect([text(removeBtn()[0]!), removeBtn()[0]!.props.type]).toEqual(['移除', 'button']);
+    expect(rows()[0]!.findAll((n) => n === removeBtn()[0])).toHaveLength(0); // 不在整列按鈕裡面
+    expect(rows()[0]!.parent!.findAll((n) => n.props.role === 'button')).toHaveLength(0); // 這一列沒有自己標 role 的元素
 
     act(() => rows()[0]!.props.onClick());
     expect([fills.onOpen.mock.calls.length, fills.onRemove.mock.calls.length]).toEqual([1, 0]);
 
-    const click = { stopPropagation: vi.fn() };
-    act(() => removeBtn()[0]!.props.onClick(click));
-    expect(click.stopPropagation).toHaveBeenCalled();
+    // 原生按鈕：滑鼠、Enter、空白鍵都走 onClick
+    act(() => removeBtn()[0]!.props.onClick());
     expect([fills.onOpen.mock.calls.length, fills.onRemove.mock.calls.length]).toEqual([1, 1]);
-
-    const enter = key('Enter');
-    act(() => removeBtn()[0]!.props.onKeyDown(enter));
-    expect(enter.stopPropagation).toHaveBeenCalled();
-    expect(enter.preventDefault).toHaveBeenCalled(); // 不讓外層整列跟著被按下
-    act(() => removeBtn()[0]!.props.onKeyDown(key(' ')));
-    const tab = key('Tab');
-    act(() => removeBtn()[0]!.props.onKeyDown(tab)); // 其他鍵不動
-    expect([tab.stopPropagation.mock.calls.length, tab.preventDefault.mock.calls.length]).toEqual([0, 0]);
-    expect([fills.onOpen.mock.calls.length, fills.onRemove.mock.calls.length]).toEqual([1, 3]);
     expect([onAdd.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0]);
 });
 

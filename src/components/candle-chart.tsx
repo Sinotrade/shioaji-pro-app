@@ -70,7 +70,7 @@ import {
 } from '../lib/chart-fill-prefs';
 import { ChartFillDetails } from './chart-fill-details';
 import { ChartFillSettings, FillShapeIcon } from './chart-fill-settings';
-import { icon } from './controls.css';
+import { icon, iconButton } from './controls.css';
 import * as fillStyles from './chart-fill-details.css';
 import {
     colorWithOpacity,
@@ -196,6 +196,9 @@ import {
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
+
+// 成交圖例列的圖示按鈕：共用的 iconButton，大小貼齊圖例列（不撐高列）
+const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
 
 // NOTE: the kbars API only serves 1-minute bars, so 1D aggregates a huge
 // payload (a year of TXF ≈ 280k bars / 18MB) — keep the range tight enough
@@ -2769,7 +2772,7 @@ export function CandleChart({
                             // data-drawing-overlay：這列在圖表區裡，按在上面的那一下屬於它，不能被委託線拖曳或畫圖工具接走
                             <div ref={setFillLegendEl} data-fills-legend data-drawing-overlay='' className={styles.legendItem.normal}
                                 onPointerDownCapture={drawings.onInteraction} onKeyDownCapture={drawings.onInteraction}>
-                                <button className={`${styles.legendLabel} ${showFills ? fillStyles.legendName : fillStyles.muted}`}
+                                <button type='button' className={`${styles.legendLabel} ${fillStyles.legendFocus} ${showFills ? fillStyles.legendName : fillStyles.muted}`}
                                     aria-haspopup='dialog' aria-expanded={fillSettingsOpen} title='實際成交標記：點一下設定形狀、標籤與顏色'
                                     onClick={toggleFillSettings}>
                                     成交
@@ -2783,17 +2786,17 @@ export function CandleChart({
                                 )}
                                 {showFills && <span className={fillStyles.muted}>{fillCount} 筆</span>}
                                 <span className={fillStyles.legendCtrls}>
-                                    <button className={styles.legendCtrlBtn} aria-label={showFills ? '隱藏成交標記' : '顯示成交標記'} title={showFills ? '隱藏' : '顯示'}
+                                    <button type='button' className={fillCtrl} aria-label={showFills ? '隱藏成交標記' : '顯示成交標記'} title={showFills ? '隱藏' : '顯示'}
                                         onClick={() => setFillsClosing(showFills ? 'hidden' : 'on')}>
-                                        {showFills ? <Eye className={icon.inline} /> : <EyeOff className={icon.inline} />}
+                                        {showFills ? <Eye aria-hidden className={icon.sm} /> : <EyeOff aria-hidden className={icon.sm} />}
                                     </button>
-                                    <button className={styles.legendCtrlBtn} aria-label='成交標記設定' title='設定' aria-haspopup='dialog'
+                                    <button type='button' className={fillCtrl} aria-label='成交標記設定' title='設定' aria-haspopup='dialog'
                                         aria-expanded={fillSettingsOpen} onClick={toggleFillSettings}>
-                                        <Settings2 className={icon.inline} />
+                                        <Settings2 aria-hidden className={icon.sm} />
                                     </button>
-                                    <button className={styles.legendCtrlBtn} aria-label='移除成交標記' title='移除（之後可從「指標」加回來）'
+                                    <button type='button' className={fillCtrl} aria-label='移除成交標記' title='移除（之後可從「指標」加回來）'
                                         onClick={() => { setClickShield(true); setFillsClosing('off'); }}>
-                                        <X className={icon.inline} />
+                                        <X aria-hidden className={icon.sm} />
                                     </button>
                                 </span>
                             </div>

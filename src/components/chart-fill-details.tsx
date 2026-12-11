@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { fillDecimals, fillPriceText, priceKey, type ChartFill } from '../lib/chart-fills';
 import { maskAccountId } from '../lib/privacy';
 import * as styles from './chart-fill-details.css';
-import { icon } from './controls.css';
+import { icon, iconButton } from './controls.css';
 
 // 固定台北時區。價格是商品報價，不以帳戶金額遮罩處理。
 // 來源帶小數秒才顯示到毫秒；先四捨五入，免得浮點誤差把 .123 顯示成 .122
@@ -163,8 +163,8 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
             {listed < shown.fills.length && <span id={`${lineId}-n`} className={styles.muted}>
                 {listed ? `此棒另有 ${QTY_FORMAT.format(shown.fills.length - listed)} 筆未列於目前清單` : '此棒成交未列於目前清單'}
             </span>}
-            <button type="button" className={styles.focusClear} aria-label="取消標示這根 K 棒" title="取消標示這根 K 棒"
-                onClick={() => { onClearFocus?.(); boxRef.current?.focus({ preventScroll: true }); }}><X aria-hidden className={icon.inline} /></button>
+            <button type="button" className={`${iconButton({ size: 'sm' })} ${styles.focusClear}`} aria-label="取消標示這根 K 棒" title="取消標示這根 K 棒"
+                onClick={() => { onClearFocus?.(); boxRef.current?.focus({ preventScroll: true }); }}><X aria-hidden className={icon.sm} /></button>
         </div>}
         </div>
         {summaries.map(sum => <div key={sum.key} data-fill-summary={sum.key} style={{ color: sum.action === 'Buy' ? up : down }}>

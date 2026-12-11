@@ -6,6 +6,8 @@ import { created, crosshairHandlers, kbars, T as wall } from './chart-session.te
 
 // 「指標」對話框會 portal 到 body；測試沒有 DOM，就地渲染
 vi.mock('react-dom', () => ({ createPortal: (children: unknown) => children }));
+// 設定面板用 src/ui 的 Segmented、Switch：頁面測試用替身（ui-design-system.md〈新增 src/ui 元件或參數〉）
+vi.mock('../ui', () => import('../ui/test-double'));
 vi.hoisted(() => {
     const store = new Map<string, string>();
     const ls = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k), key: () => null, length: 0 };
@@ -142,13 +144,11 @@ async function pick(r: ReactTestRenderer, name: string) {
 }
 // 形狀／標籤那一組的按鈕：[名稱, 是否選中]
 const choices = (r: ReactTestRenderer, row: '形狀' | '標籤') =>
-    buttons(panel(r)!.find((n) => n.props.role === 'group' && n.props['aria-label'] === row)).map((b) => [named(b), b.props['aria-pressed']]);
-// 「跟 K 棒同色」是原生勾選框
-const candleBox = (r: ReactTestRenderer) => panel(r)!.find((n) => n.type === 'input' && n.props.type === 'checkbox');
-const toggleCandle = (r: ReactTestRenderer) => act(async () => {
-    const checked = !candleBox(r).props.checked;
-    candleBox(r).props.onChange({ target: { checked }, currentTarget: { checked } });
-});
+    buttons(panel(r)!.find((n) => n.type === 'div' && n.props['aria-label'] === row)).map((b) => [named(b), b.props['aria-pressed']]);
+// 「跟 K 棒同色」是 src/ui 的 Switch（測試用替身：role=switch 的按鈕）
+const candleSwitch = (r: ReactTestRenderer) => panel(r)!.find((n) => n.type === 'button' && n.props.role === 'switch' && n.props['aria-label'] === '跟 K 棒同色');
+const candleOn = (r: ReactTestRenderer) => candleSwitch(r).props['aria-checked'];
+const toggleCandle = (r: ReactTestRenderer) => act(async () => candleSwitch(r).props.onClick());
 // 可見文字是「明細 N」，名稱要包含它（label in name）：「成交明細 N」
 const listButton = (r: ReactTestRenderer) => r.root.findAll((n) => n.type === 'button' && String(n.props['aria-label'] ?? '').startsWith('成交明細'))[0]!;
 const tooltips = (r: ReactTestRenderer) => r.root.findAll(n => n.props.role === 'tooltip');
@@ -1109,15 +1109,15 @@ describe('CandleChart 實際成交標記', () => {
             expect(choices(r, '標籤').filter(([, on]) => on)).toEqual([[name, true]]);
             expect(captured.groups.map((g) => g.text)).toEqual([label]);
         }
-        // 帳戶：預設是這張圖的帳戶，可改成同一市場的全部帳戶
-        expect(text(panel(r))).toContain('帳戶：');
+        // 帳戶：預設是這張圖的帳戶（「全部帳戶」開關關著，旁邊寫出目前帳戶），打開改成同一市場的全部帳戶
+        expect(text(panel(r))).toContain('目前：');
         expect(text(panel(r))).toContain('1111121');
-        await pick(r, '改成全部帳戶');
+        await pick(r, '全部帳戶');
         expect(getChartFillScope()).toBe('all');
-        expect(text(panel(r))).toContain('帳戶：全部帳戶');
-        await pick(r, '改成目前帳戶');
+        expect(text(panel(r))).toContain('合併同一市場所有帳戶');
+        await pick(r, '全部帳戶');
         expect(getChartFillScope()).toBe('active');
-        expect(text(panel(r))).not.toContain('帳戶：全部帳戶');
+        expect(text(panel(r))).not.toContain('合併同一市場所有帳戶');
         expect(panel(r)).toBeDefined();
         expect(log).toEqual([]);
     });
@@ -1135,12 +1135,12 @@ describe('CandleChart 實際成交標記', () => {
         expect(used()).toEqual(['#38bdf8', '#fb923c']);
         expect([candle.up, candle.down]).not.toContain(captured.style.up);
         expect(text(panel(r))).toContain('跟 K 棒同色');
-        expect(candleBox(r).props.checked).toBe(false);
+        expect(candleOn(r)).toBe(false);
         await toggleCandle(r);
-        expect(candleBox(r).props.checked).toBe(true);
+        expect(candleOn(r)).toBe(true);
         expect(used()).toEqual([candle.up, candle.down]);
         await toggleCandle(r);
-        expect(candleBox(r).props.checked).toBe(false);
+        expect(candleOn(r)).toBe(false);
         expect(used()).toEqual(['#38bdf8', '#fb923c']);
         // 買、賣各一顆鈕，點了在下面展開色盤（一次只開一邊）
         expect(expanded()).toEqual([false, false]);
@@ -1168,7 +1168,7 @@ describe('CandleChart 實際成交標記', () => {
         if (!palette('買')) await pick(r, '買的顏色');
         expect(chosen('買')).toEqual([]); // 用的是 K 棒的顏色：色盤裡沒有選中的
         await pick(r, `顏色 ${other}`);
-        expect(candleBox(r).props.checked).toBe(false);
+        expect(candleOn(r)).toBe(false);
         expect(used()).toEqual([other, sell]);
         // 「預設色」只還原正在換的那一邊
         await pick(r, '預設色');
@@ -1326,13 +1326,14 @@ describe('CandleChart 實際成交標記', () => {
         setNow('2026-10-08T09:16:00'); fetchMock.mockResolvedValue(DATA);
         const log: ChartFillsState[] = [];
         const r = mountWorkspace({ contract: stk, trades: trades() }, log); await flush();
-        // 對話框裡整列是一顆 <button>（名稱「成交標記」）；「移除」是列裡的 role=button
+        // 對話框裡整列是一顆 <button>（名稱「成交標記」）；「移除」是整列旁邊的另一顆 <button>
         const row = (of = r) => of.root.findAll((n) => n.type === 'button' && text(n).startsWith('成交標記'))[0];
-        const remove = () => r.root.findAll((n) => n.props.role === 'button' && n.props['aria-label'] === '移除成交標記')[0];
+        // 只找對話框那一列旁邊的（圖例列也有一顆同名的 ×）
+        const remove = () => row()?.parent?.findAll((n) => n.type === 'button' && n.props['aria-label'] === '移除成交標記')[0];
         expect(row()).toBeUndefined();
         await click(r, '指標');
         expect(text(row())).toContain('已加入');
-        await act(async () => remove()!.props.onClick({ stopPropagation() {} }));
+        await act(async () => remove()!.props.onClick());
         expect(log).toEqual(['off']);
         expect(legend(r)).toBeUndefined();
         expect(captured.groups).toEqual([]);

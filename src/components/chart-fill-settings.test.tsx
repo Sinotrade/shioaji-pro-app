@@ -3,6 +3,9 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+// Segmented、Switch 用 src/ui 的替身（ui-design-system.md〈新增 src/ui 元件或參數〉）：分段是帶 aria-label 的 div 加 aria-pressed 的按鈕，開關是 role=switch 的按鈕
+vi.mock('../ui', () => import('../ui/test-double'));
+
 // localStorage 用記憶體（要在偏好模組載入前就位）
 const store = vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -53,7 +56,7 @@ afterEach(() => {
 // 看得到的文字（示意字元與色塊是 aria-hidden，不算）；鈕的名稱以 aria-label 優先（只有顏色列的買／賣鈕與色塊有）
 const text = (n: ReactTestInstance | string): string => typeof n === 'string' ? n : n.props['aria-hidden'] ? '' : n.children.map(text).join('');
 const name = (b: ReactTestInstance): string => b.props['aria-label'] ?? text(b).trim();
-const groups = (label: string) => view.root.findAll((n) => n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === label);
+const groups = (label: string) => view.root.findAll((n) => n.type === 'div' && n.props['aria-label'] === label);
 const row = (label: string) => groups(label)[0]!.findAllByType('button');
 const pressed = (label: string) => row(label).filter((b) => b.props['aria-pressed']).map(name);
 const click = (b: ReactTestInstance) => act(() => b.props.onClick());
@@ -66,19 +69,21 @@ const expanded = () => (['買的顏色', '賣的顏色'] as const).map((label) =
 // 色塊後面的箭頭（lucide ChevronDown／ChevronUp）：down 可展開、up 已展開
 const carets = () => (['買的顏色', '賣的顏色'] as const).map((label) => side(label).findAllByType(ChevronUp).length ? 'up' : 'down');
 const active = (label: Side) => row(label).filter((b) => b.props.className === drawStyles.swatch.active).map(name);
-// 「跟 K 棒同色」勾選框（原生 checkbox，不是分段鈕）
-const candle = () => groups('顏色')[0]!.findByType('input');
-const setCandle = (checked: boolean) => act(() => candle().props.onChange({ target: { checked } }));
+// 開關（src/ui 的 Switch，立即生效的設定不用勾選框：ui-design-system.md〈元件選用〉）
+const toggle = (label: string) => view.root.find((n) => n.type === 'button' && n.props.role === 'switch' && n.props['aria-label'] === label);
+const candle = () => toggle('跟 K 棒同色');
+const setCandle = (checked: boolean) => { if (candle().props['aria-checked'] !== checked) click(candle()); };
 // 色盤前面的小字：正在換哪一邊
 const pickerSide = (label: Side) => text(groups(label)[0]!.findAllByType('span')[0]!);
 
 it('形狀四選一、標籤三選一：aria-pressed 是目前的偏好，點了就寫入；沒有「不畫／顯示」也沒有「完成」', () => {
     mount();
     expect(view.root.findAllByType('button').map(name)).toEqual([
-        '三角形', '箭頭', '圓點', '菱形', '不標', '買賣', '價格', '買的顏色', '賣的顏色', '改成全部帳戶',
+        '三角形', '箭頭', '圓點', '菱形', '不標', '買賣', '價格', '買的顏色', '賣的顏色', '跟 K 棒同色', '全部帳戶',
     ]);
-    // 色鈕不是分段裡的選項（沒有 aria-pressed）；跟 K 棒同色是另一個勾選框
-    expect([pressed('顏色'), candle().props.type, candle().props.checked, text(candle().parent!).trim()]).toEqual([[], 'checkbox', false, '跟 K 棒同色']);
+    // 色鈕不是分段裡的選項（沒有 aria-pressed）；跟 K 棒同色是另一個開關
+    expect([pressed('顏色'), candle().props['aria-checked']]).toEqual([[], false]);
+    expect(view.root.findAll((n) => n.type === 'input')).toEqual([]); // 沒有瀏覽器預設外觀的勾選框
     expect([pressed('形狀'), pressed('標籤')]).toEqual([['三角形'], ['價格']]);
     for (const [label, value] of [['箭頭', 'arrow'], ['圓點', 'circle'], ['菱形', 'diamond'], ['三角形', 'triangle']] as const) {
         pick('形狀', label);
@@ -91,11 +96,20 @@ it('形狀四選一、標籤三選一：aria-pressed 是目前的偏好，點了
     expect(pressed('形狀')).toEqual(['三角形']); // 兩列各管各的
 });
 
-it('形狀鈕前面有一個示意圖示（lucide，買的那一邊），用圖上現在的買色', () => {
+it('預覽列：買、賣各一個示意圖示（lucide），跟著目前的形狀、標籤與圖上的買賣色換', () => {
     setChartFillBuy(DRAWING_PALETTE[7]);
     mount();
-    const samples = row('形狀').map((b) => { const icon = b.findByType(FillShapeIcon).props; return [name(b), icon.shape, icon.side, icon.color]; });
-    expect(samples).toEqual(Object.entries(FILL_SHAPE_NAME).map(([shape, label]) => [label, shape, 'buy', DRAWING_PALETTE[7]]));
+    const preview = () => view.root.find((n) => n.props['data-fill-preview'] === '');
+    const samples = () => preview().findAllByType(FillShapeIcon).map((i) => [i.props.shape, i.props.side, i.props.color]);
+    expect([samples(), text(preview())]).toEqual([[['triangle', 'buy', DRAWING_PALETTE[7]], ['triangle', 'sell', DEFAULTS.sell]], '962965']);
+    for (const [label, shape] of Object.entries(FILL_SHAPE_NAME).map(([shape, label]) => [label, shape])) {
+        pick('形狀', label!);
+        expect(samples().map(([s]) => s)).toEqual([shape, shape]);
+    }
+    pick('標籤', '買賣');
+    expect(text(preview())).toBe('買 2口賣 2口');
+    pick('標籤', '不標');
+    expect(text(preview())).toBe('買賣');
 });
 
 it('點「買的顏色」展開色盤；選色寫入買色（賣色不動），原本同 K 棒就切回買賣各一色；「預設」把自選色清成空字串', () => {
@@ -132,22 +146,22 @@ it('勾「跟 K 棒同色」切換 candle／distinct 並收起色盤；自選色
     setChartFillBuy(DRAWING_PALETTE[1]);
     mount();
     click(side('買的顏色'));
-    expect([candle().props.checked, expanded(), active('買的顏色')]).toEqual([false, [true, false], [`顏色 ${DRAWING_PALETTE[1]}`]]);
+    expect([candle().props['aria-checked'], expanded(), active('買的顏色')]).toEqual([false, [true, false], [`顏色 ${DRAWING_PALETTE[1]}`]]);
     setCandle(true);
-    expect([getChartFillColor(), store.get(COLOR), candle().props.checked]).toEqual(['candle', 'candle', true]);
+    expect([getChartFillColor(), store.get(COLOR), candle().props['aria-checked']]).toEqual(['candle', 'candle', true]);
     expect([expanded(), groups('買的顏色'), chips()]).toEqual([[false, false], [], [CANDLE.up, CANDLE.down]]);
     setCandle(false);
-    expect([getChartFillColor(), store.get(COLOR), candle().props.checked]).toEqual(['distinct', 'distinct', false]);
+    expect([getChartFillColor(), store.get(COLOR), candle().props['aria-checked']]).toEqual(['distinct', 'distinct', false]);
     expect([store.get(BUY), chips()]).toEqual([DRAWING_PALETTE[1], [DRAWING_PALETTE[1], DEFAULTS.sell]]);
 });
 
-it('帳戶那一行：目前帳戶時顯示帳戶名稱、可改成全部帳戶，再改回來', () => {
+it('帳戶那一列：「全部帳戶」開關；關著時寫出目前帳戶名稱，打開改成全部帳戶，再關回來', () => {
     mount();
-    const toggle = () => view.root.findAllByType('button').at(-1)!;
-    const line = () => [text(toggle().parent!.findByType('span')), name(toggle())];
-    expect(line()).toEqual(['帳戶：期貨 ****567', '改成全部帳戶']);
-    click(toggle());
-    expect([getChartFillScope(), store.get(SCOPE), line()]).toEqual(['all', 'all', ['帳戶：全部帳戶', '改成目前帳戶']]);
-    click(toggle());
-    expect([getChartFillScope(), store.get(SCOPE), line()]).toEqual(['active', 'active', ['帳戶：期貨 ****567', '改成全部帳戶']]);
+    const all = () => toggle('全部帳戶');
+    const line = () => [all().props['aria-checked'], text(all().parent!.parent!).trim()];
+    expect(line()).toEqual([false, '全部帳戶目前：期貨 ****567']);
+    click(all());
+    expect([getChartFillScope(), store.get(SCOPE), line()]).toEqual(['all', 'all', [true, '全部帳戶合併同一市場所有帳戶；明細逐筆列出帳戶']]);
+    click(all());
+    expect([getChartFillScope(), store.get(SCOPE), line()]).toEqual(['active', 'active', [false, '全部帳戶目前：期貨 ****567']]);
 });
