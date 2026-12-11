@@ -29,6 +29,7 @@ import {
     debugContract,
     debugDecision,
     debugDealEvent,
+    debugMarketOrderSkipped,
     debugNoQuote,
     debugNoticeEvent,
     debugQuoteArrived,
@@ -45,6 +46,7 @@ import {
 import {
     describeOrderVoice,
     describeNoticeVoice,
+    isMarketNewOrder,
     stripSpeechSymbols,
 } from './broadcast-events';
 import {
@@ -580,6 +582,15 @@ function onOrderEventReport(ev: OrderEventReport) {
         describeOrderVoice(ev, { ocType, label, codeText: resolveSpeakCodeText(ev) }) ?? '',
     );
     if (!text) return;
+    // 市價新委託不念：市價單是為了搶成交，成交回報幾乎立刻到（實測 2026-12-10
+    // 09:20:08 只差 17ms、09:16:31 差 313ms）→ 委託句不是被砍成半句就是根本沒
+    // 發聲。只念成交那一句＝「一次操作一句」。
+    // 語意（平倉／反手）與商品名已在上面解析並記在 ordno 上，成交句仍會沿用。
+    // 失敗／改價／改量／取消不是「市價新委託」（見 isMarketNewOrder），照常念。
+    if (isMarketNewOrder(ev)) {
+        debugMarketOrderSkipped(ev.code);
+        return;
+    }
     // 不帶 symbolCode → 不做「同商品同句話」去重。
     // 兩筆一樣價位的成交是兩件事，都要念。
     // （SSE 重播的重複由 stream 層的 eventId 去重處理，不靠這裡。）

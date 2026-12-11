@@ -3,6 +3,7 @@ import type { DealReport, OrderEventReport, OrderReport } from '../order-report'
 import {
     describeNoticeVoice,
     describeOrderVoice,
+    isMarketNewOrder,
     stripSpeechSymbols,
 } from './broadcast-events';
 
@@ -425,5 +426,34 @@ describe('語音文字去除 emoji 與裝飾符號', () => {
 
     it('去掉符號後不留多餘空白', () => {
         expect(stripSpeechSymbols('⚡   平倉未送出')).toBe('平倉未送出');
+    });
+});
+
+describe('isMarketNewOrder（F：市價新委託不念委託句）', () => {
+    // 實測依據（trace 20261210-092121）：市價單送出後成交回報只晚 17ms／313ms，
+    // 委託句不是 18ms 就被換掉，就是念到 316ms 被砍成半句 → 只念成交那一句。
+    it('priceType 是 MKT／MKP → 算市價新委託', () => {
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0 }))).toBe(true);
+        expect(isMarketNewOrder(order({ priceType: 'MKP', price: 0 }))).toBe(true);
+    });
+
+    it('舊 server 只給 price=0 → 仍算市價（與 describeOrderVoice 的判定一致）', () => {
+        expect(isMarketNewOrder(order({ priceType: 'LMT', price: 0 }))).toBe(true);
+    });
+
+    it('限價（price > 0）不算', () => {
+        expect(isMarketNewOrder(order({ priceType: 'LMT', price: 38888 }))).toBe(false);
+    });
+
+    it('失敗／拒絕不算（那是結果，必須念）', () => {
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, failed: true }))).toBe(false);
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'Reject' }))).toBe(false);
+    });
+
+    it('改價／改量／取消不算，成交回報也不算（只問新委託）', () => {
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'UpdatePrice' }))).toBe(false);
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'UpdateQty' }))).toBe(false);
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'Cancel' }))).toBe(false);
+        expect(isMarketNewOrder(deal({ price: 0 }))).toBe(false);
     });
 });

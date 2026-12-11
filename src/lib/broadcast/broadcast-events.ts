@@ -197,6 +197,29 @@ export function describeOrderVoice(
     }
 }
 
+/**
+ * 市價「新委託」回報：這一筆不值得單獨念。
+ *
+ * 為什麼：市價單就是為了搶成交，成交回報幾乎立刻到（實測 2026-12-10：
+ * 09:20:08 只差 17ms、09:16:31 差 313ms）。委託句在成交句插播前不是被砍成
+ * 半句（316ms）就是根本沒發聲（18ms），使用者聽到的反而是殘句。
+ * 只念成交那一句＝「一次操作一句」。
+ *
+ * 判定同時看 `priceType` 與 `price`：payload 的 `order.price_type` 是 MKT／MKP，
+ * 但舊版 server／部分商品只給 `price = 0`（`describeOrderVoice` 也是用 price 判市價，
+ * 兩邊必須一致，否則會出現「念了市價但系統不認為是市價」的鬼故事）。
+ *
+ * 失敗／拒絕、改價、改量、取消一律**不算**在內：那些是動作的「結果」，必須念。
+ * 註：成交句仍會沿用同一筆 ordno 的語意（平倉／反手），資訊不會掉。
+ */
+export function isMarketNewOrder(ev: OrderEventReport): boolean {
+    if (ev.kind !== 'order') return false;
+    if (ev.opType !== 'New') return false;
+    if (ev.failed) return false;
+    if (ev.priceType === 'MKT' || ev.priceType === 'MKP') return true;
+    return !(ev.price > 0);
+}
+
 /** 通知／條件單事件的語音文案。 */
 export function describeNoticeVoice(n: BroadcastNotice): string | null {
     const title = n.title?.trim();

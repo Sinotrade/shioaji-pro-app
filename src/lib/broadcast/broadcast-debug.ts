@@ -859,6 +859,17 @@ export function debugDroppedStale(code?: string) {
     });
 }
 
+/**
+ * 市價新委託不念委託句（F）。
+ *
+ * 寫成 `dropped` 類而不是新增事件類型：解析工具（tools/parse-broadcast-trace.py）
+ * 已經用「dropped <代號> 不念（市價新委託…）」判定 F 有沒有生效，新增種類會讓
+ * 那份工具靜默漏判。不動任何計數（旁路不得改變被觀測的東西）。
+ */
+export function debugMarketOrderSkipped(code?: string) {
+    pushTrace('dropped', '不念（市價新委託，等成交回報那一句）', code);
+}
+
 export function debugDuplicateSuppressed(code?: string) {
     pushTrace('duplicate', '去重擋下（同商品同句話）', code);
     update((d) => {

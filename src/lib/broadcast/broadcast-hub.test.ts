@@ -655,7 +655,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL6',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'O1',
                 ocType: 'Auto',
@@ -689,7 +689,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 code: '2603',
                 name: '',
                 action: 'Buy',
-                price: 0,
+                price: 262,
                 quantity: 1,
                 ordno: 'S9',
                 ocType: '',
@@ -699,7 +699,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             });
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
-            '委託 買進 長榮 1 張 市價',
+            '委託 買進 長榮 1 張 262',
             expect.anything(),
         );
 
@@ -733,7 +733,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 code: 'MXFL6',
                 name: '',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'F9',
                 ocType: 'Auto',
@@ -742,7 +742,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             });
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
-            '委託 買進 MXFL6 1 口 市價',
+            '委託 買進 MXFL6 1 口 39999',
             expect.anything(),
         );
 
@@ -927,7 +927,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL6',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'O9',
                 ocType: 'Cover',
@@ -948,7 +948,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
-        expect(texts.some((t) => t.includes('平倉委託 買進 MXFL6 1 口 市價'))).toBe(true);
+        expect(texts.some((t) => t.includes('平倉委託 買進 MXFL6 1 口 39999'))).toBe(true);
         expect(texts.some((t) => t.includes('平倉買進 MXFL6 1 口 40900'))).toBe(true);
 
         settings.setBroadcastSettings({ enabled: false });
@@ -972,7 +972,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL7',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 2,
                 ordno: 'R1',
                 ocType: 'Auto',
@@ -993,7 +993,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
-        expect(texts.some((t) => t === '反手委託 買進 MXFL7 2 口 市價')).toBe(true);
+        expect(texts.some((t) => t === '反手委託 買進 MXFL7 2 口 39999')).toBe(true);
         expect(texts.some((t) => t === '反手買進 MXFL7 2 口 40849')).toBe(true);
 
         // 一次性：下一筆同商品的一般新倉不能再被標成反手
@@ -1007,7 +1007,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL7',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'R2',
                 ocType: 'Auto',
@@ -1034,7 +1034,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 回報的原始內容：委託帳戶在 order.account，成交帳戶在最外層
         const order = (acct: typeof A, ordno: string) => ({
             kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-            code: 'MXFL9', action: 'Buy', price: 0, quantity: 2, ordno, ocType: 'Auto',
+            code: 'MXFL9', action: 'Buy', price: 39999, quantity: 2, ordno, ocType: 'Auto',
             cancelQuantity: 0, modifiedPrice: 0, eventId: '',
             raw: { order: { ordno, account: acct } },
         });
@@ -1055,8 +1055,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
-        expect(texts).toContain('委託 買進 MXFL9 2 口 市價');
-        expect(texts).toContain('反手委託 買進 MXFL9 2 口 市價');
+        expect(texts).toContain('委託 買進 MXFL9 2 口 39999');
+        expect(texts).toContain('反手委託 買進 MXFL9 2 口 39999');
         expect(texts).toContain('買進 MXFL9 2 口 40800');
         expect(texts).toContain('反手買進 MXFL9 2 口 40800');
         settings.setBroadcastSettings({ enabled: false });
@@ -1073,7 +1073,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         for (const cb of mocks.orderListeners)
             cb({
                 kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-                code: 'QEF', action: 'Sell', price: 0, quantity: 2, ordno: 'Q1', ocType: 'Auto',
+                code: 'QEF', action: 'Sell', price: 39999, quantity: 2, ordno: 'Q1', ocType: 'Auto',
                 cancelQuantity: 0, modifiedPrice: 0, eventId: '',
                 raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q1' } },
             });
@@ -1127,7 +1127,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     failed: false,
                     code: 'MXFL8',
                     action: 'Buy',
-                    price: 0,
+                    price: 39999,
                     quantity: 2,
                     ordno: 'R8',
                     ocType: 'Auto',
@@ -1263,7 +1263,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         for (const cb of mocks.orderListeners)
             cb({
                 kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-                code: 'MXFL4', action: 'Buy', price: 0, quantity: 1, ordno: 'Z1',
+                code: 'MXFL4', action: 'Buy', price: 39999, quantity: 1, ordno: 'Z1',
                 ocType: 'Cover', cancelQuantity: 0, modifiedPrice: 0,
             });
         await flush();
@@ -1291,4 +1291,77 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         );
     });
 
+});
+
+describe('市價新委託不念委託句（F）', TEST_TIMEOUT, () => {
+    beforeEach(() => {
+        vi.resetModules();
+        mocks.speak.mockClear();
+        mocks.orderListeners.clear();
+        mocks.noticeListeners.clear();
+        mocks.child = false;
+    });
+
+    const marketNew = {
+        kind: 'order' as const,
+        market: 'futures' as const,
+        opType: 'New',
+        opCode: '00',
+        failed: false,
+        code: 'MXFL6',
+        name: '',
+        action: 'Buy' as const,
+        price: 0,
+        quantity: 1,
+        ordno: 'M1',
+        ocType: 'Auto',
+        priceType: 'MKT',
+        cancelQuantity: 0,
+        modifiedPrice: 0,
+    };
+
+    it('市價新委託不發聲，trace 記下「不念（市價新委託…）」', async () => {
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb({ ...marketNew });
+        await flush();
+
+        expect(mocks.speak).not.toHaveBeenCalled();
+        expect(
+            dbg
+                .getBroadcastTrace()
+                .some((e) => e.kind === 'dropped' && e.text.includes('市價新委託')),
+        ).toBe(true);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('限價新委託照常念委託句（只有市價才跳過）', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({ ...marketNew, ordno: 'M2', price: 38888, priceType: 'LMT' });
+        await flush();
+
+        expect(mocks.speak).toHaveBeenCalledWith(
+            '委託 買進 MXFL6 1 口 38888',
+            expect.anything(),
+        );
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
 });
