@@ -886,10 +886,12 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         // refresh:true runs update_status(account) (accounting quota).
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
-                        const awaiting = dealsAwaitingOrder(account);
+                        const awaiting = ordersAwaitedByDeals(account);
                         // A kept (not rebuilt) view resolves nothing.
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
-                        else replayDealsWithOrder(account, awaiting);
+                        // #489: the read supplied an order its parked fills waited for (its
+                        // place_order reply was lost). Replay them as a late reply would.
+                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1384,26 +1386,18 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     }
 }
 const orderInView = (tradeId: string, account: Account) => state.trades.some(t => t.order.id === tradeId && t.account && accountKey(t.account) === accountKey(account));
-/** #489: parked fills of this account whose order is not in the view (its
- *  place_order reply was lost, e.g. timed out). */
-function dealsAwaitingOrder(account: Account): Set<string> {
-    const keys = new Set<string>();
-    for (const [key, deal] of pendingDeals) {
+/** #489: ids of orders not in the view that this account's parked fills wait
+ *  for (the place_order reply was lost, e.g. timed out). */
+function ordersAwaitedByDeals(account: Account): Set<string> {
+    const ids = new Set<string>();
+    for (const deal of pendingDeals.values()) {
         const owner = dealAccount(deal);
-        if (deal.kind === 'deal' && owner && accountKey(owner) === accountKey(account) && !orderInView(deal.tradeId, account)) keys.add(key);
+        if (deal.kind === 'deal' && owner && accountKey(owner) === accountKey(account) && !orderInView(deal.tradeId, account)) ids.add(deal.tradeId);
     }
-    return keys;
+    return ids;
 }
-/** An authoritative orders read supplied the order those fills waited for:
- *  replay them as a late place_order reply would (releasePendingDeals). */
-function replayDealsWithOrder(account: Account, keys: ReadonlySet<string>) {
-    for (const key of keys) {
-        const deal = pendingDeals.get(key);
-        if (!deal || deal.kind !== 'deal' || !orderInView(deal.tradeId, account)) continue;
-        pendingDeals.delete(key);
-        applyDeal(deal);
-    }
-}
+/** Replay fills parked for this order (`replayed`: projectTradeDeal's floor rule,
+ *  so a row that already counts a fill only gains its detail). */
 function releasePendingDeals(tradeId: string) {
     for (const [key, deal] of [...pendingDeals]) {
         if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal, true); }

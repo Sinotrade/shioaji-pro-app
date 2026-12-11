@@ -2564,7 +2564,9 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
         mocks.trades.mockResolvedValue([readRow(3, 1)]);
         vi.advanceTimersByTime(1500);
         await act(async () => { await store.refreshTradingState('orders'); });
-        expect(seqs()).toEqual([]); // the authoritative read itself does not replay parked fills
+        // #489: the read supplied the order the fill waited for, so it replays it: detail only.
+        expect(seqs()).toEqual(['000001']);
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
         await emit(order('new', 105, epoch + 3, 'UpdatePrice'));
         expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
         expect(seqs()).toEqual(['000001']);
@@ -2624,7 +2626,9 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
                 order: { ...read.order, octype: 'New' } }]);
             vi.advanceTimersByTime(1500);
             await act(async () => { await store.refreshTradingState('orders'); });
-            expect(seqs()).toEqual([]);
+            // #489: the read replays the fill that waited for this order: detail only.
+            expect(seqs()).toEqual(['f1']);
+            expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
             hints.setOrderCodeHint(id => id === 'new' ? 'TXFI6' : null);
             await act(async () => { hints.orderCodeHintsChanged(); vi.advanceTimersByTime(50); });
             expect(seqs()).toEqual(['f1']);
