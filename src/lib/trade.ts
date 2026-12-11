@@ -4,6 +4,7 @@ import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
+import { voiceIntentSend } from './broadcast/broadcast-intent';
 import { cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -424,7 +425,16 @@ export async function placeStockExitByShares(
     action: Action,
     shares: number,
     account?: Account,
-    opts?: { isAccountCurrent?: () => boolean; beforeSend?: () => void },
+    opts?: {
+        isAccountCurrent?: () => boolean;
+        beforeSend?: () => void;
+        /**
+         * 語音播報的語意（例：'平倉'）。整張＋零股會拆成**兩筆委託**，
+         * 每一筆都要有自己的標記 —— 只標一次的話第二筆回報沒有語意
+         * （實測審查發現：平倉 1500 股只會念出零股那筆，還少了「平倉」）。
+         */
+        voiceLabel?: string;
+    },
 ): Promise<Trade[]> {
     const capturedAccount = account ?? getAccountState().selectedStock ?? undefined;
     const base = getApiBase();
@@ -473,16 +483,31 @@ export async function placeStockExitByShares(
     const after = await wholeExitBlocked();
     if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
     const out: Trade[] = [];
-    if (lots > 0) {
-        out.push(
-            await placeQuickOrder(contract, action, null, lots, {
-                source: 'auto',
-                account: capturedAccount,
-                isAccountCurrent: opts?.isAccountCurrent,
-                beforeSend: opts?.beforeSend,
-                serverMode,
-            }),
+    // 每一腳各自標記：兩筆委託、兩組回報，語意要跟著各自的單。
+    // 標記在該腳確認、風控都過了、真正送出前才登記（見 voiceIntentSend）。
+    const voiceLeg = () =>
+        voiceIntentSend(
+            opts?.voiceLabel
+                ? { code: contract.code, label: opts.voiceLabel, account: capturedAccount }
+                : null,
+            opts?.beforeSend,
         );
+    if (lots > 0) {
+        const voice = voiceLeg();
+        try {
+            out.push(
+                await placeQuickOrder(contract, action, null, lots, {
+                    source: 'auto',
+                    account: capturedAccount,
+                    isAccountCurrent: opts?.isAccountCurrent,
+                    beforeSend: voice.beforeSend,
+                    serverMode,
+                }),
+            );
+        } catch (e) {
+            voice.settle(e);
+            throw e;
+        }
     }
     if (odd > 0) {
         if (getApiBase() !== base) {
@@ -493,6 +518,7 @@ export async function placeStockExitByShares(
         if (!limitPrice) {
             throw new Error('零股需要漲跌停價作為限價，無法取得');
         }
+        const voice = voiceLeg();
         try {
             out.push(
                 await placeQuickOrder(contract, action, limitPrice, odd, {
@@ -500,11 +526,12 @@ export async function placeStockExitByShares(
                     source: 'auto',
                     account: capturedAccount,
                     isAccountCurrent: opts?.isAccountCurrent,
-                    beforeSend: opts?.beforeSend,
+                    beforeSend: voice.beforeSend,
                     serverMode,
                 }),
             );
         } catch (e) {
+            voice.settle(e);
             // 整張那一腳已送出：這筆不能報成「沒有送出」
             if (out.length > 0) {
                 const msg = e instanceof Error ? e.message : String(e);

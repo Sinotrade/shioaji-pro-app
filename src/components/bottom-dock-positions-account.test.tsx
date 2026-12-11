@@ -116,7 +116,7 @@ it('keeps stock shares and explicit owner in the split-exit helper', async () =>
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '2330', account: stock, quantity: 1500, yd_quantity: 1500, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock, { beforeSend: expect.any(Function) }]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock, { beforeSend: expect.any(Function), voiceLabel: '平倉' }]);
     await click('反');
     expect(mocks.stock).toHaveBeenCalledTimes(1);
     expect(mocks.place).not.toHaveBeenCalled();
@@ -125,7 +125,7 @@ it('closes a warrant position through the stock exit, not as a market mismatch',
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '030392', account: stock, quantity: 2000, yd_quantity: 2000, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock, { beforeSend: expect.any(Function) }]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock, { beforeSend: expect.any(Function), voiceLabel: '平倉' }]);
     expect(mocks.notify.mock.calls.flat().join()).not.toContain('不符');
 });
 // 金鑰沒有交易權限（HTTP 403）：sw 擋下、沒有送出 → 說明權限，不報「未完整確認」

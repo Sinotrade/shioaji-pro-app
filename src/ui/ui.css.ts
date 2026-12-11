@@ -63,6 +63,63 @@ export const switchThumb = style({
     '@media': { [REDUCED_MOTION]: { transition: 'background-color 0.15s' } },
 });
 
+// 滑桿：外觀照 shadcn/ui 的 Slider（細軌道、強調色的已選範圍、有外框的圓形把手、焦點時 3px ring）。
+// 整條的高度是 controlHeight.md（和同一列的輸入框、下拉選單同高），軌道在中間；觸控時至少 44px 高。
+// 把手只換顏色與外框光暈，不做位移動畫（位置跟著值直接變），減少動態效果時不用另外關
+const RING = `0 0 0 3px ${vars.color.ring}`;
+export const sliderRoot = style({
+    position: 'relative',
+    width: '100%',
+    minWidth: 0,
+    touchAction: 'none',
+    selectors: { '&[data-disabled]': { opacity: 0.5 } },
+});
+
+export const sliderControl = style({
+    position: 'relative',
+    display: 'flex',
+    alignItems: 'center',
+    width: '100%',
+    minHeight: vars.controlHeight.md,
+    cursor: 'pointer',
+    selectors: { '[data-disabled] > &': { cursor: 'default' } },
+    '@media': { [TOUCH]: { minHeight: '44px' } },
+});
+
+export const sliderTrack = style({
+    position: 'relative',
+    width: '100%',
+    height: vars.space[2],
+    borderRadius: vars.radius.pill,
+    background: vars.color.borderBright,
+    overflow: 'hidden',
+});
+
+export const sliderIndicator = style({
+    height: '100%',
+    borderRadius: vars.radius.pill,
+    background: vars.color.accent,
+});
+
+export const sliderThumb = style({
+    boxSizing: 'border-box',
+    width: vars.space[6],
+    height: vars.space[6],
+    borderRadius: '50%',
+    background: vars.color.panel,
+    border: `1px solid ${vars.color.accent}`,
+    boxShadow: vars.shadow.xs,
+    // 焦點在把手裡的隱藏 input 上（Base UI），用 :has 判斷；outline 換成透明（高對比模式會畫出來）
+    outline: '2px solid transparent',
+    outlineOffset: '2px',
+    transition: 'box-shadow 0.12s, border-color 0.12s',
+    selectors: {
+        '[data-disabled] &': { cursor: 'default' },
+        '&:hover:not([data-disabled]), &[data-dragging]': { boxShadow: RING },
+        '&:has(:focus-visible)': { boxShadow: RING },
+    },
+});
+
 // 展開收合：高度從 0 長到內容的高度（--collapsible-panel-height 由 Base UI 量，開完後設回 auto，內容變多不會被裁掉）。
 // 頁面給的 panelClassName 放在裡面一層，內距才不會在高度 0 時露出來
 export const collapsiblePanel = style({

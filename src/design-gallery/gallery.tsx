@@ -5,7 +5,7 @@ import { useState } from 'react';
 import * as c from '../components/controls.css';
 import * as ot from '../components/order-ticket.css';
 import * as panel from '../components/panel.css';
-import { Collapsible, Dialog, HoverPopover, RadioGroup, Segmented, Select, Switch, Tabs } from '../ui';
+import { Collapsible, Dialog, HoverPopover, RadioGroup, Segmented, Select, Slider, Switch, Tabs } from '../ui';
 import * as ui from '../ui/ui.css';
 import { vars } from '../theme.css';
 import * as g from './gallery.css';
@@ -51,6 +51,7 @@ function Overview({ mode }: { mode: string }) {
     const [tab, setTab] = useState<'quote' | 'depth' | 'ticks'>('quote');
     const [sw1, setSw1] = useState(true);
     const [sw2, setSw2] = useState(false);
+    const [rate, setRate] = useState(4);
     const [radio, setRadio] = useState('cash');
     const [sel, setSel] = useState<string | null>('tw');
     const [open, setOpen] = useState(false);
@@ -183,10 +184,20 @@ function Overview({ mode }: { mode: string }) {
                     </Tabs>
                 </Card>
 
-                <Card title='開關、核取、單選'>
+                <Card title='開關、滑桿、核取、單選'>
                     <label className={g.row}><Switch label='括號單' checked={sw1} onChange={setSw1} />括號單（開）</label>
                     <label className={g.row}><Switch label='閃電下單確認' checked={sw2} onChange={setSw2} />閃電下單確認（關）</label>
                     <label className={g.row}><Switch label='停用' checked disabled onChange={() => undefined} />停用</label>
+                    <div className={g.row}>
+                        <span className={g.rowLabel}>滑桿</span>
+                        <span className={g.sliderCell}><Slider label='語速' value={rate} min={1} max={10} onChange={setRate} /></span>
+                        <span className={g.rowLabel}>{rate}</span>
+                    </div>
+                    <div className={g.row}>
+                        <span className={g.rowLabel}>停用</span>
+                        <span className={g.sliderCell}><Slider label='停用' value={3} min={1} max={10} disabled onChange={() => undefined} /></span>
+                        <span className={g.rowLabel}>3</span>
+                    </div>
                     <label className={g.row}><input type='checkbox' className={c.checkbox} defaultChecked />顯示零股</label>
                     <label className={g.row}><input type='checkbox' className={c.checkbox} />只看自選</label>
                     <RadioGroup label='倉別' value={radio} onChange={setRadio} itemClassName={c.radioItem} dotClassName={() => c.radio}

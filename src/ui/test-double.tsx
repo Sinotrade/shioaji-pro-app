@@ -11,6 +11,7 @@ import type {
     RadioGroupProps,
     SegmentedProps,
     SelectProps,
+    SliderProps,
     SwitchProps,
     TabsProps,
 } from './types';
@@ -30,6 +31,14 @@ export const Tabs = <T extends string>({ items, value, onChange, children }: Tab
 
 export const Switch = ({ checked, label, onChange, disabled, title }: SwitchProps) =>
     h('button', { role: 'switch', 'aria-checked': checked, 'aria-label': label, disabled, title, onClick: () => onChange(!checked) });
+
+// 替身用原生 range（只在測試裡；頁面不得用 <input type="range">）
+export const Slider = ({ value, label, onChange, min, max, step = 1, disabled, valueText }: SliderProps) =>
+    h('input', {
+        type: 'range', 'aria-label': label, value, min, max, step, disabled,
+        'aria-valuetext': valueText?.(value),
+        onChange: (e: { target: { value: string } }) => onChange(Number(e.target.value)),
+    });
 
 export const Segmented = <T extends string | number>({ value, onChange, options, label }: SegmentedProps<T>) =>
     h('div', { 'aria-label': label },
