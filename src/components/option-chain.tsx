@@ -51,6 +51,7 @@ import * as styles from './option-chain.css';
 import { AsyncStatus } from './async-status';
 import { OptionExpiryPicker } from './option-expiry-picker';
 import * as panel from './panel.css';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 type OptContract = ChainContract;
 
@@ -368,6 +369,7 @@ const ChainRow = memo(function ChainRow({ row, call, put, atm, live, onPick }: {
     live: boolean;
     onPick?: (code: string | undefined) => void;
 }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     const pickHint = onPick ? '點 CALL 側連動買權、PUT 側連動賣權' : '';
     const staleHint = live ? '' : '畫面外的檔位：顯示快照，捲到畫面內才即時更新';
     return (

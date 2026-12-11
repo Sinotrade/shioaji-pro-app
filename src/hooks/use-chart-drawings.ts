@@ -76,6 +76,8 @@ import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import type { ContractBase } from '../lib/types/contract';
 import { formatToTick, roundToTick } from '../lib/utils/ticksize';
+import { fmtNum } from '../lib/utils/format';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // 複製出來的物件往右下偏這麼多像素 — 一眼看得出是兩個物件
 const DUPLICATE_OFFSET_PX = 24;
@@ -255,7 +257,7 @@ export interface ChartDrawingsApi {
     setShareContinuousMonth: (v: boolean) => void;
     // 點工具列時把鍵盤焦點交回圖表（WebKit 點按鈕不會給它焦點）
     focusChart: () => void;
-    // 依商品跳動價位顯示價格（grouping：千分位，輸入框用 false）
+    // 依商品跳動價位顯示價格（grouping 不給就跟著設定「數字千分位」，輸入框傳 false）
     formatPrice: (price: number, grouping?: boolean) => string;
     // 委託線拖曳判斷用：游標下有沒有畫圖物件（選取中／其他）、畫圖是否
     // 正在用滑鼠（有選取、量測顯示中）
@@ -307,6 +309,8 @@ export function useChartDrawings(opts: {
 }): ChartDrawingsApi {
     const { contract, hostRef, chartRef, seriesRef, getTimes, tradeArmed } = opts;
     const themeMode = opts.themeMode ?? 'dark';
+    // 標籤與量測文字跟著設定「數字千分位」重畫（軸標籤固定不分組）
+    const grouping = useNumberGrouping();
 
     const settings = useDrawingSettings();
     const symbolKey = drawingSymbolKey(contract, settings.shareContinuousMonth);
@@ -556,8 +560,8 @@ export function useChartDrawings(opts: {
     // 工具武裝／收起、量測開始／結束（含 Esc、交易模式接手）都要同步十字線模式
     useEffect(syncCrosshairMode, [syncCrosshairMode, tool, measuring, tradeArmed]);
 
-    // 資料／選取變動時重繪；draft 變動時由事件處理器自己呼叫 pushState
-    useEffect(pushState, [pushState, drawings, selectedIds, editingTextId, themeMode, live.chartBackground]);
+    // 資料／選取／千分位設定變動時重繪；draft 變動時由事件處理器自己呼叫 pushState
+    useEffect(pushState, [pushState, drawings, selectedIds, editingTextId, themeMode, live.chartBackground, grouping]);
 
     // 每次重繪後重新算浮動工具列與文字框的位置（物件跟著平移縮放移動）
     useEffect(() => {
@@ -766,7 +770,7 @@ export function useChartDrawings(opts: {
                 formatSpan(st.seconds),
             ];
             if (st.pnl !== null) {
-                parts.push(`損益 ${sign}${Math.round(Math.abs(st.pnl)).toLocaleString('en-US')}`);
+                parts.push(`損益 ${sign}${fmtNum(Math.round(Math.abs(st.pnl)))}`);
             }
             return { stats: st, label: parts.join(' · ') };
         };
@@ -1731,7 +1735,7 @@ export function useChartDrawings(opts: {
     }, []);
 
     const formatPrice = useCallback(
-        (price: number, grouping = true) =>
+        (price: number, grouping?: boolean) =>
             formatToTick(stateRef.current.contract, price, { grouping }),
         [],
     );

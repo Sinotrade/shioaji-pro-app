@@ -12,6 +12,7 @@ import type { ProtectionSnapshot } from './flash-trigger';
 // 「仍持有 N」是持倉數量：遮金額時不露，通知中心渲染時可重遮（#268）
 import { secretMoney } from './privacy';
 import type { NewTrigger } from './trigger-engine';
+import { fmtNum } from './utils/format';
 
 /** One protection to put back. */
 export interface RestoreLeg {
@@ -192,7 +193,7 @@ export async function warnIfStillHeld(beforeShares: number, code: string, deps: 
     }
     deps.notify({ kind: 'err', title: '⚡ 平倉未完全成交，停損停利已取消（未受保護）', body: held === null
         ? `${code}：無法確認平倉後的持倉；平倉前取消的停損停利不會自動恢復。${UNPROTECTED_TAIL}`
-        : `${code} 仍持有 ${secretMoney(`${Math.abs(held).toLocaleString()} 股`)}；平倉前取消的停損停利不會自動恢復（股票）。${UNPROTECTED_TAIL}` });
+        : `${code} 仍持有 ${secretMoney(`${fmtNum(Math.abs(held))} 股`)}；平倉前取消的停損停利不會自動恢復（股票）。${UNPROTECTED_TAIL}` });
     return true;
 }
 

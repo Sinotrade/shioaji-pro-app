@@ -22,7 +22,7 @@ import { codePct, codeVolumeRatio, sessionTurnover } from '../lib/chain-flow';
 import { chainFlowBook } from '../lib/chain-flow-feed';
 import { fmtSignedPct, fmtTwd } from '../lib/chain-map';
 import { heatCell, heatFull, heatLevel, minuteSide, type HeatCell } from '../lib/chain-motion';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { dir, markKind, useBoxSize as usePaneSize, writePref, type FlowRow } from './chain-ui';
 import * as panel from './panel.css';
 import * as s from './chain-map.css';
@@ -71,12 +71,10 @@ export function sortTiles(tiles: Tile[], sort: ListSort, now: number | null): Ti
     });
 }
 
-// toLocaleString with options builds a formatter per call; a list renders hundreds
-const YI = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 /** 億 without the unit (the header carries it); one decimal throughout so the column lines up by place value. */
 export function fmtYi(value: number): string {
-    return YI.format(value / 1e8);
+    return fmtNum(value / 1e8, { min: 1, max: 1 });
 }
 
 /** What a list shows beside the name ('code' sits with the name), and the steps that free room when narrow. */

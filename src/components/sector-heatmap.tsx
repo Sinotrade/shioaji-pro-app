@@ -63,7 +63,7 @@ import { useThemeSettings } from '../lib/theme-store';
 import { notify } from '../lib/trade';
 import type { ContractBase } from '../lib/types/contract';
 import type { IcProjection, IcRankingEntry } from '../lib/types/market';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import {
     PANORAMA_INDEX_CODES,
     PANORAMA_INDEX_LABELS,
@@ -73,6 +73,7 @@ import { vars } from '../theme.css';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
 import * as styles from './sector-heatmap.css';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 const INDICES: Record<PanoramaIndexCode, ContractBase> = {
     IX0001: {
@@ -184,7 +185,7 @@ interface GroupRow {
 function fmtAmount(value: number) {
     if (value >= 1e12) return `${(value / 1e12).toFixed(2)} 兆`;
     if (value >= 1e8) return `${(value / 1e8).toFixed(value >= 1e10 ? 0 : 1)} 億`;
-    if (value > 0) return `${Math.round(value / 1e4).toLocaleString('en-US')} 萬`;
+    if (value > 0) return `${fmtNum(Math.round(value / 1e4))} 萬`;
     return '--';
 }
 
@@ -237,6 +238,7 @@ function buildTile(
 // transition 才不會因節點搬移而中斷
 // memo：父層因串流版本重繪但 tiles 沒變時，不重新比對整片按鈕
 const HeatTiles = memo(function HeatTiles({ tiles }: { tiles: TileView[] }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     const sorted = useMemo(
         () => [...tiles].sort((a, b) => (a.key < b.key ? -1 : 1)),
         [tiles],
@@ -341,6 +343,8 @@ export function SectorHeatmap({
     index?: PanoramaIndexCode;
     onIndexChange?: (index: PanoramaIndexCode) => void;
 }) {
+    // 方塊文字（成交金額）在 useMemo 裡組好：設定「數字千分位」切換時重算
+    const grouping = useNumberGrouping();
     const theme = useThemeSettings();
     const palette = useMemo(
         () => heatPalette(theme),
@@ -679,7 +683,7 @@ export function SectorHeatmap({
                 }),
             ];
         });
-    }, [groupMetric, nameByCode, onPick, openDrill, palette, panorama]);
+    }, [groupMetric, nameByCode, onPick, openDrill, palette, panorama, grouping]);
 
     const sectorHeaders = useMemo(
         () =>
@@ -1030,6 +1034,7 @@ export function SectorHeatmap({
         otherValue,
         palette,
         wallSize,
+        grouping,
     ]);
 
     const bootstrapPending =

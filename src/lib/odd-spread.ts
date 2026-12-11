@@ -16,6 +16,7 @@ import type { Trade } from './types/order';
 import type { StockPosition } from './types/portfolio';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { priceCents, STOCK_MIN_FEE_ODD, STOCK_MIN_FEE_ROUND, stockSellTax, stockTradeFee } from './utils/contract-cost';
+import { fmtNum } from './utils/format';
 
 /** 一檔報價。整股 vol 單位為「張」，零股為「股」。 */
 export interface BookLevel {
@@ -506,4 +507,4 @@ export function repriceHedge(args: {
     return { ok: true, orders };
 }
 
-const fmt = (p: number) => p.toLocaleString('en-US', { maximumFractionDigits: 2 });
+const fmt = (p: number) => fmtNum(p, { max: 2 });

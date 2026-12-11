@@ -1,3 +1,4 @@
+import { fmtNum } from './utils/format';
 // src/lib/index-breadth.ts：指數看板的漲跌家數比例（比例條與 tooltip 共用）
 
 export interface Breadth {
@@ -36,6 +37,6 @@ export function amountProgress(
 export function breadthTitle(b: Breadth): string {
     if (b.total === 0) return '';
     const part = (label: string, n: number) =>
-        `${label} ${n.toLocaleString('en-US')}（${((n / b.total) * 100).toFixed(1)}%）`;
+        `${label} ${fmtNum(n)}（${((n / b.total) * 100).toFixed(1)}%）`;
     return [part('上漲', b.up), part('平盤', b.flat), part('下跌', b.down)].join('　');
 }

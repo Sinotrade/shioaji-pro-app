@@ -75,7 +75,7 @@ import {
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Candle, KBars, SseTick } from '../lib/types/market';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import {
     dateStrOffset,
     wallClockToUtc,
@@ -143,7 +143,7 @@ interface Readout {
 const unpricedMinutes = new WeakSet<object>();
 
 const fmtVol = (v: number) =>
-    v.toLocaleString('en-US', { maximumFractionDigits: 0 });
+    fmtNum(v, { max: 0 });
 const fmtAmtYi = (v: number) => `${(v / 1e8).toFixed(1)}億`;
 
 // Y 軸縮放模式：auto=依資料對稱縮放（上限為停板）、band=固定漲跌停區間。

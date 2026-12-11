@@ -61,7 +61,7 @@ import { notify, placeQuickOrder, placeStockExitByShares } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type OrderType, type Trade } from '../lib/types/order';
 import type { Account, AccountedPosition } from '../lib/types/portfolio';
-import { fmtClock, fmtCompactInt, fmtInt, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
+import { fmtClock, fmtCompactInt, fmtInt, fmtNum, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
 import { clampLotQuantity, CREDIT_TEXT, creditLabel, isOddLot, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT } from '../lib/odd-lot';
 import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
@@ -78,6 +78,7 @@ import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
 import { BookLockLabel } from './book-lock-label';
 import { FitVol } from './fit-vol';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 // 美股分支延遲載入：台股面板（與其測試）不必載入美股下單模組
 const UsFlashOrder = lazy(() => import('./flash-order-us').then(m => ({ default: m.UsFlashOrder })));
 
@@ -280,6 +281,7 @@ const FlashRow = memo(function FlashRow({
     onMarkDown,
     onMarkClick,
 }: RowProps) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     const vol = compact ? fmtCompactInt : fmtInt;
     const exact = (v: number | undefined) => (compact && v !== undefined && v >= 10_000 ? `${fmtInt(v)} 股` : undefined);
     const columns = layout === 'columns';
@@ -414,6 +416,7 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, n
     noData: boolean;
     onCancelAt: (action: Action, price: number) => void;
 }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     const buy = side === 'buy';
     const word = buy ? '買進' : '賣出';
     const title = noData ? MARKET_ROW_NO_DATA : marketRowTitle(side, vol);
@@ -2187,7 +2190,7 @@ function FlashOrderTw({
             {pos && !paused && (
                 <div className={styles.posBar}>
                     <span className={pos.net > 0 ? styles.posLong : styles.posShort}
-                        title={market === 'S' && !privMoney ? `${Math.abs(pos.net).toLocaleString()} 股（含零股）` : undefined}>
+                        title={market === 'S' && !privMoney ? `${fmtNum(Math.abs(pos.net))} 股（含零股）` : undefined}>
                         {pos.net > 0 ? '多' : '空'} {maskMoney(market === 'S' ? fmtStockLots(Math.abs(pos.net)) : String(Math.abs(pos.net)), privMoney)}
                     </span>
                     <span>@ {maskMoney(fmtPrice(pos.avg), privMoney)}</span>

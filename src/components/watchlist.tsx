@@ -57,6 +57,7 @@ import { useAnchoredPopup } from '../hooks/use-anchored-popup';
 import { useProductSearch } from '../hooks/use-product-search';
 import * as panel from './panel.css';
 import * as styles from './watchlist.css';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 const SPARK_KEY = 'sj-pro-watchlist-spark';
 
@@ -124,6 +125,7 @@ const WatchRow = memo(function WatchRow({
     onDrop: () => void;
     onDragEnd: () => void;
 }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     // 連動 key：台股裸代碼、美股 `US:CODE`（美股 T 不會和任何台股代碼撞名）
     const rowKey = contractLinkKey(item.contract);
     // 已到期或下市的替代列只能移除、排序，不能選成目前商品
