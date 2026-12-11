@@ -10,6 +10,7 @@
 ### 畫面變更 / UI changes（沒改畫面可刪掉這段 / delete if no UI change）
 
 - [ ] 讀過 docs/design/README.md〈介面規範〉或 README-en.md；用的是規範裡的元件與設計變數 / followed the components and tokens
+- [ ] 符合 design system（docs/design/README.md；design-rules.test.ts 會擋）
 - [ ] 畫面文字照 docs/design/terminology.md；沒有 emoji，圖示只用 lucide / wording per terminology.md, lucide icons only
 - [ ] 用檔名查過 docs/design/known-exceptions.md / checked known-exceptions.md for the files I changed
 - [ ] `src/design-rules.test.ts` 的清單沒有變多；新增的例外已寫在下面並經維護者同意 / no allowlist grew; new exceptions listed below
