@@ -151,6 +151,9 @@ export function BottomDock({
     const scopeAccount = scopeSelected?.account_type === 'H' ? null : scopeSelected;
     // 範圍或 chip 只看美股：台股摘要與帳務區塊不顯示
     const usOnly = usOnlyScope(market, scope);
+    // 只看美股時台股查詢狀態不影響計數與空表（台股列本來就不顯示）
+    const posStatus = usOnly ? 'ready' : positionsStatus;
+    const ordStatus = usOnly ? 'ready' : ordersStatus;
     const fallback = { stock: selectedStock, futures: selectedFutures };
 
     // 計數器必須跟委託清單看同一份（市場/帳戶範圍過濾後）— 否則
@@ -182,10 +185,10 @@ export function BottomDock({
     const ordActive = activeOrders + (us.shown ? us.activeOrders : 0);
     const ordTotal = scopedTrades.length + (us.shown ? us.totalOrders : 0);
     const tabs: { key: TabKey; label: string }[] = [
-        { key: 'positions', label: `持倉 Positions [${positionsStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
+        { key: 'positions', label: `持倉 Positions [${posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
         {
             key: 'orders',
-            label: `委託 Orders [${ordersStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
+            label: `委託 Orders [${ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
         },
         { key: 'account', label: '帳務/交割 Account' },
     ];
@@ -389,13 +392,13 @@ export function BottomDock({
                     </span>
                 )}
             </div>
-            {queryError && <div role="status" title={queryStatus.failure?.raw} style={{ padding: '4px 10px', fontSize: 12 }}>{queryError}</div>}
+            {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} style={{ padding: '4px 10px', fontSize: 12 }}>{queryError}</div>}
             {tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
                     latestPositions={() => getTradingState().positions}
-                    initialStatus={positionsStatus}
-                    failure={positionsFailure}
+                    initialStatus={posStatus}
+                    failure={usOnly ? null : positionsFailure}
                     onRetry={() => void refreshTradingState('positions')}
                     twVersion={positionsQuery.updatedAt ?? 0}
                     mode={mode}
@@ -411,7 +414,7 @@ export function BottomDock({
             {tab === 'orders' && (
                 <OrdersPane
                     trades={trades}
-                    initialStatus={ordersStatus}
+                    initialStatus={ordStatus}
                     mode={mode}
                     market={market}
                     scopeKey={scope}

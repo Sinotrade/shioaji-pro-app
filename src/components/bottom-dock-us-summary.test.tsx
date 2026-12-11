@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const S = { ...H, account_type: 'S' };
 const q = { updatedAt: 1, error: null, needsReconcile: false, reasons: [] };
-const m = vi.hoisted(() => ({ market: 'all', selectAccount: vi.fn(), accounts: [] as unknown[], us: {} as Record<string, unknown>, panes: {} as Record<string, Record<string, unknown>>, refreshUsPositions: vi.fn(), refreshUsTrades: vi.fn() }));
+const m = vi.hoisted(() => ({ twQuery: null as unknown, market: 'all', selectAccount: vi.fn(), accounts: [] as unknown[], us: {} as Record<string, unknown>, panes: {} as Record<string, Record<string, unknown>>, refreshUsPositions: vi.fn(), refreshUsTrades: vi.fn() }));
 vi.mock('../lib/trading-state', () => ({
     RECONCILE_REASON_LABELS: {}, refreshTradingState: vi.fn(),
-    useTradingState: () => ({ loading: false, funds: [], queries: { positions: q, orders: q, account: q } }),
+    useTradingState: () => ({ loading: false, funds: [], queries: { positions: m.twQuery ?? q, orders: m.twQuery ?? q, account: q } }),
 }));
 vi.mock('../lib/dock-events', () => ({ useOpenOrdersTabRequest: () => undefined }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: m.accounts, selectedStock: S, selectedFutures: null }), ensureAccounts: () => undefined, selectAccount: m.selectAccount }));
@@ -39,6 +39,7 @@ beforeEach(() => {
     m.panes = {};
     m.market = 'all';
     m.accounts = [S, H];
+    m.twQuery = null;
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -142,5 +143,15 @@ describe('Intl account scope (#502)', () => {
         expect(tabText('持倉')).toBe('持倉 Positions [1]');
         expect(tabText('委託')).toBe('委託 Orders [0/0]');
         expect(text(view!.root)).not.toContain('美股損益');
+    });
+
+    it('an Intl scope does not wait on the TW queries: counters have no "+" while TW is still loading', async () => {
+        m.twQuery = { updatedAt: null, error: null, needsReconcile: false, reasons: [] };
+        await mount();
+        expect(tabText('持倉')).toBe('持倉 Positions [3+]');
+        await pick('H:9A95-0000001');
+        expect(tabText('持倉')).toBe('持倉 Positions [1]');
+        expect(tabText('委託')).toBe('委託 Orders [1/2]');
+        expect(m.panes.positions!.initialStatus).toBe('ready');
     });
 });
