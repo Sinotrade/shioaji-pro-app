@@ -55,6 +55,7 @@ import {
     type Side,
     type Source,
     type StepResult,
+    type TickBand,
     type TouchCondition,
 } from './model';
 
@@ -172,9 +173,35 @@ const exitFired = (lv: Level) => lv.exit?.type === 'oco' && cycleSlots(lv, 'exit
 
 // ---- emitting ----
 
+/** #395 `price` on the legal grid of `table` for a limit of `action`, never
+ * at a worse price than asked: a buy rounds down, a sell rounds up (the
+ * order goes out, less than one tick less aggressive, instead of being
+ * refused by the exchange). On the grid: unchanged. Null: no band holds it
+ * or the result is not positive. Same rule as the Rust `align_price`. */
+export function alignPrice(table: readonly TickBand[], price: number, action: Side): number | null {
+    const p = fixed(price);
+    const band = table.find(b => p >= fixed(b.min) && (b.max === null || p < fixed(b.max)));
+    if (!band) return null;
+    const tick = fixed(band.tick);
+    if (tick <= 0) return null;
+    const off = (((p - fixed(band.min)) % tick) + tick) % tick;
+    // a band's end is on its own grid and starts the next band's
+    const on = off === 0 ? p : action === 'Buy' ? p - off : p - off + tick;
+    return on > 0 ? on / PRICE_SCALE : null;
+}
+
+/** The limit price a place intent carries: a stock or warrant limit on the
+ * program's tick grid (#395); anything else as is. */
+function sendablePrice(p: OrderProgram, order: OrderSpec, price: number | null, action: Side): number | null {
+    if (order.priceType !== 'LMT' || p.binding.contract.market !== 'stock' || price === null || !p.tickTable) return price;
+    return alignPrice(p.tickTable, price, action) ?? price;
+}
+
 function emitPlace(ctx: Ctx, p: OrderProgram, lv: Level, role: 'entry' | 'exit', leg: LegName, qty: number,
     price: number | null, order: OrderSpec): boolean {
     if (!envMatches(ctx.s, p) || qty <= 0) return false; // isolation guard: never cross environments
+    const action = role === 'entry' ? lv.side : opposite(lv.side);
+    price = sendablePrice(p, order, price, action);
     const key = intentKey(p, lv, leg);
     p.intentSeq += 1;
     lv.orders.push({ key, role, leg, cycle: lv.cycles, qty, status: 'pendingSubmit', orderId: null, filled: 0,
@@ -182,7 +209,7 @@ function emitPlace(ctx: Ctx, p: OrderProgram, lv: Level, role: 'entry' | 'exit',
     const b = p.binding;
     ctx.intents.push({ kind: 'place', key, programId: p.id, levelId: lv.id, version: p.version, role, leg,
         env: b.env, serverId: b.serverId, account: b.account, orderCode: b.contract.orderCode,
-        action: role === 'entry' ? lv.side : opposite(lv.side), qty,
+        action, qty,
         price: order.priceType === 'MKT' ? null : price, order });
     p.updatedAt = ctx.ts;
     return true;
