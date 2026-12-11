@@ -88,7 +88,17 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     return old ? rows.map(t => t === old ? next : t) : [...rows, next];
 }
 
-export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventReport): AccountedTrade[] | null {
+/** `floor`: the row's deal_quantity came from a read (order response, cache,
+ * update_status) that may already count this deal while `deals` omits its
+ * detail, or may not count it yet. A read counts whole fills, so its
+ * deal_quantity is a lower bound and so is the sum of the distinct details we
+ * hold: the row becomes max(deal_quantity, details + this deal). It never
+ * counts one fill twice, whatever the order the response and the reports
+ * arrive in; a fill the read counted but we have not seen yet raises it later.
+ * Used for parked deals replayed onto a read-back row and for live deals on a
+ * row an order response created with an unexplained quantity (trading-state).
+ * Without `floor` (report-built rows, live deals) a deal always adds. */
+export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventReport, floor = false): AccountedTrade[] | null {
     if (report.kind !== 'deal' || report.market === 'us' || !report.ts || report.quantity <= 0 || report.price <= 0) return null;
     const body = reportBody(report);
     if (body?.subaccount) return null;
@@ -100,15 +110,23 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (old.order.action !== report.action) return null;
     const code = report.market === 'futures' ? (body?.full_code || body?.code) : body?.code;
     if (code !== (old.contract.target_code || old.contract.code)) return null;
-    if (old.status.deals.some(d => d.seq === seq)) return rows;
-    const quantity = old.status.deal_quantity + report.quantity;
+    const held = old.status.deals ?? [];
+    if (held.some(d => d.seq === seq)) return rows;
+    const quantity = floor
+        ? Math.max(old.status.deal_quantity, held.reduce((sum, d) => sum + d.quantity, 0) + report.quantity)
+        : old.status.deal_quantity + report.quantity;
     // Trade.order.quantity is the original quantity (cancels accumulate in
     // cancel_quantity). HTTP status.order_quantity is not: 1.7.6 simulation
     // returns 0 for filled and reduced rows from both refresh modes.
     if (quantity + old.status.cancel_quantity > old.order.quantity) return null;
+    const detail = { seq, ts: report.ts, quantity: report.quantity, price: report.price };
     // 股票成交回報也帶 order_cond：委託列還沒有時補上
     const cond = report.market === 'stock' && typeof body?.order_cond === 'string' && body.order_cond && !old.order.order_cond ? body.order_cond : undefined;
+    // Counted by the read already: add only the detail, quantity and status stay as read.
+    if (quantity === old.status.deal_quantity) {
+        return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
+    }
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
         status: statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
-        deals: [...t.status.deals, { seq, ts: report.ts!, quantity: report.quantity, price: report.price }] } });
+        deals: [...held, detail] } });
 }

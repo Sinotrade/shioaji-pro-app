@@ -1,11 +1,12 @@
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
-import { getServerModeVersion, knownServerInfo } from './server-info-store';
+import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
 import { onTradeMutation } from './trade-mutations';
 import { useEffect, useSyncExternalStore } from 'react';
-import { getAccountState, refreshAccounts, useAccounts } from './account-store';
+import { getAccountState, refreshAccounts, subscribeAccounts, useAccounts } from './account-store';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { getApiBase } from './runtime';
+import { currentProtectionEnv } from './protection-env';
 import { subscribeTradeReports } from './boot';
 import { serverReadsReady, subscribeServerIdentity } from './server-identity';
 import { retainQuote } from './quote-ownership';
@@ -24,7 +25,7 @@ import { cancelledByQuantity, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import type { OrderEventReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
-import type { AccountedTrade, Trade, TradeCacheHealth } from './types/order';
+import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
 import { classifyAccountQueryError } from './trading-limits-error';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, noAccountPermissionText } from './trade-permission';
@@ -138,6 +139,9 @@ export interface TradingState {
     /** Issues scoped to a book, including books with no last known row. */
     positionIssues: PositionIssue[];
     trades: AccountedTrade[];
+    /** Environment of the last complete authoritative orders snapshot.
+     * Absent/null means retained rows must not be shown as current fills. */
+    ordersSnapshotEnv?: string | null;
     funds?: AccountFunds[];
     balance?: AccountBalance;
     margin?: Margin;
@@ -158,7 +162,7 @@ export interface PositionIssue {
     reportKey: string;
     cause: string;
 }
-let state: TradingState = { queries: { positions: emptyQuery(), orders: emptyQuery(), account: emptyQuery() }, positions: [], positionIssues: [], trades: [], updatedAt: null, loading: false, needsReconcile: false, error: null };
+let state: TradingState = { queries: { positions: emptyQuery(), orders: emptyQuery(), account: emptyQuery() }, positions: [], positionIssues: [], trades: [], ordersSnapshotEnv: null, updatedAt: null, loading: false, needsReconcile: false, error: null };
 const listeners = new Set<() => void>();
 const isMirror = typeof location !== 'undefined' && new URLSearchParams(location.search).has('popout');
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`sj-trading-state:${getApiBase()}`) : null;
@@ -255,13 +259,72 @@ function publish() {
 function schedulePublish() {
     if (!publishTimer) publishTimer = setTimeout(() => { publishTimer = null; publish(); }, 50);
 }
+// Subscribe before start(): mirrors return early there, and a newly mounted
+// chart must not revive an older snapshot after simulation → production →
+// simulation. Existing rows stay available for reconciliation.
+let ordersMirrorInvalidatedAt = 0;
+function invalidateOrdersSnapshot(markMirrorStale = true) {
+    if (isMirror && markMirrorStale) ordersMirrorInvalidatedAt = Math.max(ordersMirrorInvalidatedAt, Date.now());
+    if (state.ordersSnapshotEnv != null) {
+        state = { ...state, ordersSnapshotEnv: null };
+        publish();
+    }
+}
+let ordersModeVersion = getServerModeVersion();
+let ordersModeKnown = typeof knownServerInfo()?.simulation === 'boolean';
+// This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
+let ordersModeRelearned = false;
+const stopOrdersMode = subscribeServerInfo(() => {
+    const version = getServerModeVersion();
+    const known = typeof knownServerInfo()?.simulation === 'boolean';
+    const invalidated = version !== ordersModeVersion || !known;
+    ordersModeVersion = version;
+    // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
+    // Unknown → known only re-learns the mode: reads the main window completed meanwhile stay valid, or a late local /info
+    // would leave the chart pending forever.
+    if (invalidated) invalidateOrdersSnapshot(ordersModeKnown);
+    if (known && !ordersModeKnown) {
+        ordersModeRelearned = true;
+        queueMicrotask(() => { ordersModeRelearned = false; });
+    }
+    ordersModeKnown = known;
+});
+// A full read covers only the eligible accounts at that instant. If a
+// retained account later becomes eligible, its old rows need a new read.
+function tradableAccountScope(accounts = tradableAccounts()) {
+    return JSON.stringify([...new Set(accounts.map(accountKey))].sort());
+}
+let ordersAccountScope = tradableAccountScope();
+let ordersAccountsLoaded = getAccountState().loaded;
+let ordersAccountsVersion = 0;
+const stopOrdersAccounts = subscribeAccounts(() => {
+    const next = tradableAccountScope();
+    if (next !== ordersAccountScope) {
+        ordersAccountScope = next;
+        ordersAccountsVersion++;
+        // Initial account discovery in a new popout may use the main's
+        // existing current snapshot; later scope changes must invalidate it.
+        // Re-learning the mode changes the tradable accounts too (unsigned simulation accounts); record no invalidation time in the same round
+        const knownNow = typeof knownServerInfo()?.simulation === 'boolean';
+        if (ordersAccountsLoaded) invalidateOrdersSnapshot(knownNow && ordersModeKnown && !ordersModeRelearned);
+    }
+    ordersAccountsLoaded ||= getAccountState().loaded;
+});
+import.meta.hot?.dispose(stopOrdersMode);
+import.meta.hot?.dispose(stopOrdersAccounts);
 channel?.addEventListener('message', e => {
     if (isMirror && e.data?.kind === 'main-gone') {
         invalidateTradingMirror();
         mirroredCacheContinuous = false;
+        invalidateOrdersSnapshot();
     } else if (isMirror && e.data?.kind === 'state' && Array.isArray(e.data.state?.positions)
         && Array.isArray(e.data.state?.trades)) {
-        state = e.data.state;
+        const incoming = e.data.state as TradingState;
+        const completedAt = incoming.queries?.orders?.updatedAt;
+        // Receiving a heartbeat is not a new authoritative read. A delayed
+        // frame cannot restore provenance revoked by this window.
+        state = ordersMirrorInvalidatedAt > 0 && !(typeof completedAt === 'number' && Number.isFinite(completedAt) && completedAt > ordersMirrorInvalidatedAt)
+            ? { ...incoming, ordersSnapshotEnv: null } : incoming;
         mirroredCacheContinuous = e.data.cacheContinuous === true;
         if (!isStreamOwner()) markTradingMirrorSnapshot();
         publish();
@@ -308,6 +371,12 @@ const pendingOrders = new Map<string, OrderEventReport>();
 const orderMetaPending = new Set<string>();
 const positionMetaPending = new Set<string>();
 const pendingReportKeys = new Set<string>();
+// Orders whose row an order response created with filled quantity it does not list
+// (deal_quantity above its deals). The response may predate a fill whose report beat it,
+// or count one whose report is still on its way: every deal onto such a row, live or
+// replayed, uses the floor rule (projectTradeDeal). A later read of the order replaces it.
+const responseGaps = new Set<string>();
+const orderKey = (account: Account, id: string) => `${accountKey(account)}:${id}`;
 let queryEvents: OrderEventReport[] | null = null;
 let queryOverflow = false;
 let connectionEpoch = 0;
@@ -319,7 +388,7 @@ let ordersBaseline = false;
 let baselineLostMark = 0;
 const nextRefreshAt: Record<TradingQueryScope, number> = { positions: 0, orders: 0, account: 0 };
 let eventSequence = 0;
-const accountKey = (a: { broker_id: string; account_id: string; account_type: string }) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
+function accountKey(a: { broker_id: string; account_id: string; account_type: string }) { return `${a.account_type}:${a.broker_id}:${a.account_id}`; }
 const reportKey = (report: OrderEventReport) => report.eventId ? `event:${report.eventId}` : JSON.stringify(report.raw);
 const recoveryReports = new Set<string>();
 const positionMetadataIssues = new Map<string, PositionIssue>();
@@ -335,7 +404,7 @@ function ensurePositionEnvironment() {
     snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
-    pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear();
+    pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear();
     ++positionDealSequence;
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
@@ -581,9 +650,33 @@ function prepareQuotes() {
     }
 }
 
-const tradableAccounts = () => getAccountState().accounts.filter(a => canTrade(a) && ['S', 'F'].includes(a.account_type));
+function tradableAccounts() { return getAccountState().accounts.filter(a => canTrade(a) && ['S', 'F'].includes(a.account_type)); }
 
 type Problem = [ReconcileReason, string];
+
+/** A cache-only row may omit fills this App already holds (the cache can hold the
+ *  order without its deals). Only fill that gap: while the row's deals sum below its
+ *  deal_quantity, add held deals it does not repeat (`seq`, the key projectTradeDeal
+ *  dedupes on) that still fit. Invariant: held deals are only added up to
+ *  deal_quantity, never past it, so one fill spelled with two seqs (REST vs SSE) is
+ *  not counted twice; a row already covering it is kept as is. A gap that is not a
+ *  finite positive number (NaN quantities) counts as no gap. */
+function keepHeldDeals<T extends Trade>(fresh: T, held: Trade): T {
+    const arrived = fresh.status.deals;
+    let gap = fresh.status.deal_quantity - arrived.reduce((n, d) => n + d.quantity, 0);
+    if (!Number.isFinite(gap) || gap <= 0) return fresh;
+    const seen = new Set(arrived.map(d => d.seq));
+    // The same fill can carry another seq in REST than in SSE: a held deal with the price and
+    // quantity of an arrived one, under a second apart, is not added. Two genuinely identical
+    // fills then leave the gap open, and the chart says the deals are incomplete (fail closed).
+    const twin = (a: Deal, b: Deal) => a.price === b.price && a.quantity === b.quantity && Math.abs(a.ts - b.ts) < 1;
+    const missing = (held.status.deals ?? []).filter(d => {
+        if (seen.has(d.seq) || arrived.some(a => twin(a, d)) || !(d.quantity > 0 && d.quantity <= gap)) return false;
+        gap -= d.quantity;
+        return true;
+    });
+    return missing.length ? { ...fresh, status: { ...fresh.status, deals: [...arrived, ...missing] } } : fresh;
+}
 
 /** Content identity of a trade rejected before it got an order id: the same
  *  rejection read again from the cache has the same contract, side, price,
@@ -603,7 +696,8 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const matches = (a: Account | undefined) => a && accountKey(a) === accountKey(account);
     const incoming = trades
         .filter(t => !t.order.account || (t.order.account.account_id === account.account_id && t.order.account.broker_id === account.broker_id))
-        .map(t => ({ ...t, account }));
+        // A row without a deals array (cache) must not put undefined into state.
+        .map(t => ({ ...t, account, status: { ...t.status, deals: Array.isArray(t.status.deals) ? t.status.deals : [] } }));
     let merged: AccountedTrade[];
     if (mode === 'replace') merged = [...state.trades.filter(t => !matches(t.account)), ...incoming];
     else {
@@ -617,7 +711,7 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
         for (const t of incoming) if (!t.order.id) idless.set(idlessKey(t), [...idless.get(idlessKey(t)) ?? [], t]);
         merged = state.trades.map(t => {
             if (!matches(t.account)) return t;
-            if (t.order.id) return byId.get(t.order.id) ?? t;
+            if (t.order.id) { const fresh = byId.get(t.order.id); return fresh ? keepHeldDeals(fresh, t) : t; }
             return idless.get(idlessKey(t))?.shift() ?? t;
         });
         const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => t.order.id));
@@ -632,7 +726,13 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     }
     if (replayFailed) problems.push(['projection-failed', '委託更新期間有無法銜接的回報，保留本地資料待確認']);
     const applied = !queryOverflow && !replayFailed;
-    if (applied) state = { ...state, trades: merged };
+    if (applied) {
+        state = { ...state, trades: merged };
+        // A read that lists every fill it counts ends the response's gap; one that still
+        // omits details may count a fill whose report is on its way, so the floor stays.
+        for (const t of merged) if (t.order.id && matches(t.account)
+            && t.status.deal_quantity <= (t.status.deals ?? []).reduce((n, d) => n + d.quantity, 0)) responseGaps.delete(orderKey(account, t.order.id));
+    }
     return applied;
 }
 
@@ -706,6 +806,9 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
     const readOrders = targets.includes('orders');
     const readAccount = targets.includes('account');
     let ordersRead = false;
+    let ordersEnv: string | null = null;
+    let ordersReadScope: string | null = null;
+    let ordersReadAccountsVersion = ordersAccountsVersion;
     let reread = false;
     const run: Promise<void> = inFlight = (async () => {
         if (resyncInFlight) await resyncInFlight;
@@ -746,6 +849,8 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 if (!getAccountState().accounts.length) await refreshAccounts();
                 const accounts = tradableAccounts();
                 if (!accounts.length) throw new Error('尚未取得可查詢帳戶；請連線後按更新');
+                ordersReadScope = tradableAccountScope(accounts);
+                ordersReadAccountsVersion = ordersAccountsVersion;
                 let ordersOk = true;
                 // accounts are read up to ACCOUNT_READ_CONCURRENCY at a time
                 // (was one after another): each account's own positions →
@@ -817,7 +922,11 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         margin: funds.find(f => future && accountKey(f.account) === accountKey(future))?.margin,
                         balanceAccount: stock && accountKey(stock), marginAccount: future && accountKey(future) };
                 }
-                if (readOrders && ordersOk) ordersRead = true;
+                if (readOrders && ordersOk) {
+                    query.assertCurrent();
+                    ordersRead = true;
+                    ordersEnv = currentProtectionEnv();
+                }
                 if (readPositions) prepareQuotes();
             }
         } catch (e) {
@@ -868,6 +977,11 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
         // The authoritative read covers event_id gaps detected before it began.
         if (ordersRead) {
             ordersBaseline = true;
+            if (!failed.has('orders') && problems.orders.length === 0
+                && ordersReadAccountsVersion === ordersAccountsVersion && ordersReadScope === tradableAccountScope()) {
+                ordersAccountScope = ordersReadScope;
+                state = { ...state, ordersSnapshotEnv: ordersEnv };
+            }
             // update_status covers order and deal gaps for the orders tab; a
             // deal gap still leaves positions unreconciled unless read too.
             const kinds = reportLedger.takeGaps(getApiBase(), ledgerBefore);
@@ -903,8 +1017,8 @@ export async function reconcileOrdersOnce(): Promise<void> {
     }
 }
 
-// ---- Shioaji 1.7.6 trade cache health (event-driven only) ----
-export type HealthTrigger = 'reconnect' | 'gap' | 'manual';
+// ---- Shioaji 1.7.6 trade cache health (event-driven, including parked-report grace) ----
+export type HealthTrigger = 'reconnect' | 'gap' | 'manual' | 'parked';
 let healthInFlight: Promise<void> | null = null;
 let healthQueued: HealthTrigger | null = null;
 let lastHealthAt = 0;
@@ -913,6 +1027,9 @@ const HEALTH_MAX_INTERVAL_MS = 60000;
 // Consecutive gap-triggered reads that found every cache Healthy: the gap is
 // App-side only, so back off instead of re-reading on every new gap.
 let healthyGapStreak = 0;
+// Set while the store runs: a report was parked (see start)
+let onParked: () => void = () => {};
+const PARKED_CHECKS = 3;
 const HEALTH_REASONS: Partial<Record<string, Problem>> = {
     SequenceGap: ['sequence-gap', '伺服器委託快取偵測到回報跳號；請手動對帳'],
     PendingReport: ['pending-report', '伺服器有尚未關聯的回報；請手動對帳'],
@@ -921,9 +1038,10 @@ const HEALTH_REASONS: Partial<Record<string, Problem>> = {
 };
 
 /** Read trade_cache_health for every tradable account. Triggered only by a
- *  reconnect, a detected sequence gap or a manual reconciliation — never by a
- *  timer. When every cache is Healthy on the same sidecar instance, the orders
- *  view is resynced cache-only (refresh:false) without accounting quota. */
+ *  reconnect, a detected sequence gap, a manual reconciliation or a report still
+ *  parked after its 1.5 s grace — never by a periodic timer. When every cache is
+ *  Healthy on the same sidecar instance, the orders view is resynced cache-only
+ *  (refresh:false) without accounting quota. */
 export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
     if (isMirror || !serverReadsReady()) return Promise.resolve();
     if (healthInFlight) {
@@ -1012,6 +1130,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         if (base !== getApiBase()) return;
         query.assertCurrent();
         const saved = state.trades;
+        const savedGaps = new Set(responseGaps);
         const problems: Problem[] = [];
         const merged = accounts.every((account, i) => mergeOrders(account, rows[i]!, accounts, problems, 'upsert'));
         // A local working order the cache does not know means the cache does
@@ -1029,11 +1148,12 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         if (!merged || queryOverflow || eventSequence !== before.eventsBefore
             || connectionEpoch !== before.epochBefore || getStreamStatus() !== 'live') {
             state = { ...state, trades: saved };
+            responseGaps.clear(); savedGaps.forEach(key => responseGaps.add(key));
             return;
         }
         resolve('orders', CACHE_RESYNC_RESOLVES, before.clockBefore);
         for (const [key, deal] of [...pendingDeals]) {
-            if (deal.kind === 'deal' && state.trades.some(t => t.order.id === deal.tradeId)) { pendingDeals.delete(key); applyDeal(deal); }
+            if (deal.kind === 'deal' && state.trades.some(t => t.order.id === deal.tradeId)) { pendingDeals.delete(key); applyDeal(deal, true); }
         }
     } catch {
         // A failed cache read keeps existing reasons; the user can reconcile.
@@ -1096,7 +1216,16 @@ function releasePositionMeta(key: string) {
     }
     if (!orderMetaPending.has(key) && !pendingDeals.has(key)) pendingDealVersions.delete(key);
 }
-function applyDeal(report: OrderEventReport) {
+/** `replayed`: the deal comes from pendingDeals (parked for a missing order row
+ *  or contract), so it reached us before the read that built the row it now
+ *  meets (cache, update_status, order response): deals arriving during an
+ *  update_status read are applied by mergeOrders' queryEvents replay
+ *  (unflagged), and any report during a cache resync discards that resync.
+ *  Such a row may or may not count it already, and so may a row an order
+ *  response created (responseGaps) for a live deal: both use projectTradeDeal's
+ *  floor rule, which never counts one fill twice. Positions need no flag:
+ *  seenFills and the snapshot cutoff already apply each fill at most once. */
+function applyDeal(report: OrderEventReport, replayed = false) {
     if (report.kind !== 'deal') return;
     ensurePositionEnvironment();
     const key = reportKey(report);
@@ -1108,7 +1237,9 @@ function applyDeal(report: OrderEventReport) {
     const knownOrder = state.trades.some(t => t.order.id === report.tradeId && t.account && account
         && accountKey(t.account) === accountKey(account));
     const fill = positionFill(report, getAccountState().accounts, state.trades);
-    const trades = projectTradeDeal(state.trades, report);
+    // responseGaps is empty on the common path: skip building the key for every fill.
+    const floor = replayed || (responseGaps.size > 0 && !!report.tradeId && responseGaps.has(orderKey(account, report.tradeId)));
+    const trades = projectTradeDeal(state.trades, report, floor);
     if (trades) {
         state = { ...state, trades };
         if (orderMetaPending.delete(key) && orderMetaPending.size === 0) resolve('orders', ['metadata-missing'], undefined, MSG.orderMeta);
@@ -1116,6 +1247,7 @@ function applyDeal(report: OrderEventReport) {
         // Deal-before-order is documented; the order report/response replays it.
         raise('orders', 'metadata-missing', MSG.orderMeta);
         park(report, orderMetaPending);
+        onParked();
     } else {
         raise('orders', 'projection-failed', '成交回報無法套用到委託，委託狀態待對帳');
         if (orderMetaPending.delete(key) && orderMetaPending.size === 0) resolve('orders', ['metadata-missing'], undefined, MSG.orderMeta);
@@ -1145,7 +1277,7 @@ function applyDeal(report: OrderEventReport) {
                 for (const [pendingKey, pending] of [...pendingDeals]) {
                     if (positionFill(pending, getAccountState().accounts, state.trades)?.code !== fill.code) continue;
                     pendingDeals.delete(pendingKey);
-                    applyDeal(pending);
+                    applyDeal(pending, true);
                 }
                 schedulePublish();
             }).catch(() => {
@@ -1240,7 +1372,7 @@ function applyDeal(report: OrderEventReport) {
 }
 function releasePendingDeals(tradeId: string) {
     for (const [key, deal] of [...pendingDeals]) {
-        if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal); }
+        if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal, true); }
     }
 }
 /** A cancellation that cancelOrder read back from the order's own account
@@ -1261,9 +1393,10 @@ function applyConfirmedCancellation(trade: AccountedTrade): boolean {
     // Keep the local order (original quantity, metadata).
     // Take only the outcome fields; HTTP rows can carry 0 for order_quantity
     // and modified_price, which must not overwrite known local values.
+    const cur = current.status.deals ?? [], got = trade.status.deals ?? [];
     const status = { ...current.status, status: trade.status.status, status_code: trade.status.status_code || current.status.status_code,
         deal_quantity: trade.status.deal_quantity, cancel_quantity: trade.status.cancel_quantity,
-        deals: (trade.status.deals?.length ?? 0) >= current.status.deals.length ? trade.status.deals : current.status.deals };
+        deals: got.length >= cur.length ? got : cur };
     state = { ...state, trades: state.trades.map(t => t === current ? { ...current, status } : t) };
     // The order is terminal and read back: an earlier unconfirmed change or
     // cancel of this same order no longer needs reconciling.
@@ -1340,7 +1473,14 @@ function start() {
                 custom_field: t.order.custom_field || trade.order.custom_field,
                 price_type: t.order.price_type || trade.order.price_type,
                 order_type: t.order.order_type || trade.order.order_type } }) };
-        } else state = { ...state, trades: [...state.trades, { ...trade, account }] };
+        } else {
+            state = { ...state, trades: [...state.trades, { ...trade, account }] };
+            const listed = (Array.isArray(trade.status.deals) ? trade.status.deals : []).reduce((n, d) => n + d.quantity, 0);
+            if (trade.order.id && trade.status.deal_quantity > listed) {
+                if (responseGaps.size >= 1000) responseGaps.delete(responseGaps.values().next().value!);
+                responseGaps.add(orderKey(account, trade.order.id));
+            }
+        }
         // A native New event can omit full_code before the HTTP response has
         // supplied canonical metadata. Replay only the same account/id and code.
         const pendingKey = `${account.account_type === 'S' ? 'stock' : 'futures'}:${account.broker_id}:${account.account_id}:${trade.order.id}`;
@@ -1453,11 +1593,45 @@ function start() {
                 else {
                     if (pendingReportKeys.size < 500) pendingReportKeys.add(key);
                     raise('orders', 'pending-report', MSG.pendingReport);
+                    onParked();
                 }
             }
         }
         schedulePublish();
     });
+    // A report this window cannot correlate (the order was placed in another window or the
+    // desktop App, and simulation New reports carry no full_code) would otherwise wait for a
+    // manual read. Give the order's own response a short grace, then let the cache-only health
+    // path (refresh:false, no accounting quota) resync it. Bursts share one check.
+    let parkedTimer: ReturnType<typeof setTimeout> | null = null;
+    // A cache resync is discarded when any report arrives during it, so one check can come
+    // back empty-handed: check again (still cache-only, no accounting quota), at most
+    // PARKED_CHECKS times per parked burst, while the report stays parked.
+    let parkedChecks = 0;
+    const stillParked = () => reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing');
+    const scheduleParkedCheck = () => {
+        if (parkedTimer) return;
+        parkedTimer = setTimeout(() => {
+            parkedTimer = null;
+            const check = () => {
+                if (!stillParked()) return;
+                parkedChecks += 1;
+                void checkTradeCacheHealth('parked').then(() => {
+                    if (stillParked() && parkedChecks < PARKED_CHECKS) scheduleParkedCheck();
+                });
+            };
+            // A read in flight (e.g. the scoped position recovery the same parked
+            // fill queued) would make the health check skip its cache resync:
+            // check once it has settled, and only if the report is still parked.
+            const busy = inFlight ?? resyncInFlight;
+            if (busy) void busy.catch(() => undefined).finally(check);
+            else check();
+        }, 1500);
+    };
+    onParked = () => {
+        parkedChecks = 0;
+        scheduleParkedCheck();
+    };
     // A skipped event_id may still arrive late: surface it (and read the
     // cache-only health) only if it is still missing after a short grace.
     const gapTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -1514,7 +1688,7 @@ function start() {
     const stopStatus = subscribeStatusStore(statusChanged);
     const stopIdentity = subscribeServerIdentity(statusChanged);
     import.meta.hot?.dispose(() => {
-        stopMutations(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
+        stopMutations(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); if (parkedTimer) clearTimeout(parkedTimer); onParked = () => {}; stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
         positionQuotes.forEach(entry => entry.release?.());
         if (publishTimer) clearTimeout(publishTimer);
         if (positionReadTimer) clearTimeout(positionReadTimer);
