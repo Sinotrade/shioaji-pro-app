@@ -12,7 +12,7 @@ import { ChevronDown, Locate, LocateFixed, Zap } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
-import { useAccounts } from '../lib/account-store';
+import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
@@ -57,9 +57,9 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const priv = usePrivacyMode();
     const accountState = useAccounts();
     const intl = useMemo(() => accountState.accounts.filter(a => a.account_type === 'H' && canTrade(a)), [accountState.accounts]);
-    const [pickedKey, setPickedKey] = useState('');
+    // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
     const selected = accountState.selectedIntl && intl.some(a => acctKey(a) === acctKey(accountState.selectedIntl!)) ? accountState.selectedIntl : null;
-    const account: Account | null = intl.find(a => acctKey(a) === pickedKey) ?? selected ?? intl[0] ?? null;
+    const account: Account | null = selected ?? intl[0] ?? null;
     const accountKey = account ? acctKey(account) : '';
 
     const key = contractLinkKey(contract);
@@ -299,7 +299,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                         aria-label='美股閃電下單帳戶'
                         title='美股只用複委託（H）帳戶'
                         value={accountKey}
-                        onChange={e => { setArmedFor(null); setPickedKey(e.target.value); }}
+                        onChange={e => { setArmedFor(null); const a = intl.find(x => acctKey(x) === e.target.value); if (a) selectAccount(a); }}
                     >
                         {!account && <option value=''>無複委託帳戶</option>}
                         {intl.map(a => (

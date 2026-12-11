@@ -39,6 +39,8 @@ import {
     type AccountFallback,
     type MarketFilter,
     type ViewMode,
+    usInScope,
+    usScopeVisible,
 } from './bottom-dock-shared';
 import { orderStatusLabel } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
@@ -354,10 +356,12 @@ export function OrdersPane({
         });
     }, [trades, market, scopeKey, fallback]);
 
-    // 美股列：只篩期貨或選了單一台股帳戶時不顯示（H 帳戶不在帳戶範圍選單裡）
+    // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
+    // 篩證券／期貨或選了單一台股帳戶時不顯示
     const usRows = useMemo<OrderRow[]>(() => {
-        if (!us || market === 'F' || scopeKey) return [];
+        if (!us || !usScopeVisible(market, scopeKey)) return [];
         return us.trades
+            .filter(t => usInScope(t.account, market, scopeKey))
             .map((t): OrderRow => ({ kind: 'us', key: usOrderRowKey(t), ts: normTs(t.status.order_ts), t }))
             .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
     }, [us, market, scopeKey]);

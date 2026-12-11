@@ -11,7 +11,7 @@ import { AlertTriangle, Info } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
-import { useAccounts } from '../lib/account-store';
+import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
@@ -77,9 +77,8 @@ export function UsTicketBody({
         () => accounts.accounts.filter(a => a.account_type === 'H' && canTrade(a)),
         [accounts.accounts],
     );
-    const [accountKey, setAccountKey] = useState('');
-    const account = intlAccounts.find(a => acctKey(a) === accountKey)
-        ?? (accounts.selectedIntl && intlAccounts.some(a => acctKey(a) === acctKey(accounts.selectedIntl!)) ? accounts.selectedIntl : null)
+    // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
+    const account = (accounts.selectedIntl && intlAccounts.some(a => acctKey(a) === acctKey(accounts.selectedIntl!)) ? accounts.selectedIntl : null)
         ?? intlAccounts[0]
         ?? null;
 
@@ -220,7 +219,7 @@ export function UsTicketBody({
                         className={styles.accountSelect}
                         aria-label='複委託帳戶'
                         value={account ? acctKey(account) : ''}
-                        onChange={e => setAccountKey(e.target.value)}
+                        onChange={e => { const a = intlAccounts.find(x => acctKey(x) === e.target.value); if (a) selectAccount(a); }}
                     >
                         {intlAccounts.map(a => (
                             <option key={acctKey(a)} value={acctKey(a)}>{accountLabel(a, priv)}</option>

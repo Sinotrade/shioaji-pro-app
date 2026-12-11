@@ -35,7 +35,9 @@ export function isStockPosition(p: Position): p is StockPosition {
     return 'yd_quantity' in p;
 }
 
-export type MarketFilter = 'all' | 'S' | 'F';
+/** 市場篩選：H＝美股（複委託）；台股列（S/F）在 H 篩選下一律不顯示 */
+export type MarketFilter = 'all' | 'S' | 'F' | 'H';
+export const MARKET_FILTERS: readonly MarketFilter[] = ['all', 'S', 'F', 'H'];
 export type ViewMode = 'merged' | 'grouped';
 export type SizeClass = 'narrow' | 'mid' | 'wide';
 
@@ -259,6 +261,28 @@ export type UsPositionRow = IntlPosition & { account: Account };
 export const usPositionRowKey = (p: UsPositionRow) => `us:${p.account.broker_id}:${p.account.account_id}:${p.code}:${p.direction}:${p.id}`;
 /** 分帳戶檢視的群組 key（H 帳戶的 broker/account 可能和 S 相同，要帶類別） */
 export const usAccountGroupKey = (a: Account) => `H:${a.broker_id}-${a.account_id}`;
+
+/**
+ * 帳戶範圍選單的 key：S/F 沿用 refKey（broker-account），H 帶 `H:` 前綴
+ * （H 和 S 可能共用 broker／account id，不能撞名；台股列的 refKey 永遠比不到 H）
+ */
+export function dockScopeKey(a: Account): string {
+    return a.account_type === 'H' ? usAccountGroupKey(a) : refKey(accountToRef(a));
+}
+
+/** 美股（H 帳戶）列在目前市場篩選與帳戶範圍下是否顯示：全部／美股 chip，且範圍是全部或該 H 帳戶 */
+export function usInScope(account: Account, market: MarketFilter, scopeKey: string): boolean {
+    if (market !== 'all' && market !== 'H') return false;
+    return !scopeKey || scopeKey === usAccountGroupKey(account);
+}
+
+/** 目前篩選會顯示美股列：全部／美股 chip，且範圍是全部帳戶或某個 H 帳戶 */
+export const usScopeVisible = (market: MarketFilter, scopeKey: string) =>
+    (market === 'all' || market === 'H') && (!scopeKey || scopeKey.startsWith('H:'));
+
+/** 範圍或市場篩選只看美股：台股的摘要、帳務區塊不顯示 */
+export const usOnlyScope = (market: MarketFilter, scopeKey: string) =>
+    market === 'H' || scopeKey.startsWith('H:');
 
 export function usAmountDir(v: UsAmount | null | undefined): 'up' | 'down' | 'flat' {
     if (v === null || v === undefined) return 'flat';

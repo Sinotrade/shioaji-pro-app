@@ -18,17 +18,13 @@ import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancel
 import { getUsTradingState, subscribeUsTradingState, usAccounts, usRemaining, type UsTradingState } from '../lib/us/us-trading-state';
 import * as styles from './bottom-dock-us.css';
 import * as dock from './bottom-dock.css';
+import { usInScope, type MarketFilter } from './bottom-dock-shared';
 export { fmtUsPnl, usAccountGroupKey, usAmountDir, usPositionRowKey, UsTag, type UsPositionRow } from './bottom-dock-shared';
-
-function useHasIntlAccount() {
-    const { accounts } = useAccounts();
-    return accounts.some(a => a.account_type === 'H' && canTrade(a));
-}
 
 export interface UsDockSummary {
     /** 有可交易的 H 帳戶（不論篩選） */
     has: boolean;
-    /** 有可交易的 H 帳戶且目前篩選會顯示美股 */
+    /** 目前市場篩選／帳戶範圍內有可交易的 H 帳戶（會顯示美股列） */
     shown: boolean;
     /** 美股庫存筆數；尚未就緒為 null */
     positions: number | null;
@@ -42,17 +38,24 @@ export interface UsDockSummary {
     state: UsTradingState;
 }
 
-/** 底部 dock 分頁計數、摘要與合併列的資料來源：只讀狀態，不啟動查詢 */
-export function useUsDockSummary(visible: boolean): UsDockSummary {
-    const has = useHasIntlAccount();
+/**
+ * 底部 dock 分頁計數、摘要與合併列的資料來源：只讀狀態，不啟動查詢。
+ * 計數與損益只算目前市場篩選／帳戶範圍內的 H 帳戶（usInScope），和表格看同一份
+ */
+export function useUsDockSummary(market: MarketFilter, scopeKey: string): UsDockSummary {
+    const { accounts } = useAccounts();
     const s = useSyncExternalStore(subscribeUsTradingState, getUsTradingState);
     return useMemo(() => {
-        const shown = visible && has;
+        const intl = accounts.filter(a => a.account_type === 'H' && canTrade(a));
+        const has = intl.length > 0;
+        const shown = intl.some(a => usInScope(a, market, scopeKey));
         if (!shown) return { has, shown, positions: null, activeOrders: 0, totalOrders: 0, pnlUsd: null, pnlPartial: false, state: s };
+        const positions = s.positions.filter(p => usInScope(p.account, market, scopeKey));
+        const trades = s.trades.filter(t => usInScope(t.account, market, scopeKey));
         let pnl: string | null = null;
         let partial = false;
         if (s.positionsStatus === 'ready') {
-            for (const p of s.positions) {
+            for (const p of positions) {
                 if (p.pnl === null || p.pnl === undefined) { partial = true; continue; }
                 pnl = decAdd(pnl ?? '0', String(p.pnl)) ?? pnl;
             }
@@ -60,14 +63,14 @@ export function useUsDockSummary(visible: boolean): UsDockSummary {
         return {
             has,
             shown,
-            positions: s.positionsStatus === 'ready' ? s.positions.length : null,
-            activeOrders: s.trades.filter(t => decIsPositive(usRemaining(t))).length,
-            totalOrders: s.trades.length,
+            positions: s.positionsStatus === 'ready' ? positions.length : null,
+            activeOrders: trades.filter(t => decIsPositive(usRemaining(t))).length,
+            totalOrders: trades.length,
             pnlUsd: pnl,
             pnlPartial: partial && pnl !== null,
             state: s,
         };
-    }, [visible, has, s]);
+    }, [market, scopeKey, accounts, s]);
 }
 
 // ---- 列 key 與文字 ----

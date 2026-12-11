@@ -111,6 +111,28 @@ it('hides US orders on the futures filter and when a single TW account is scoped
     expect(all()).not.toContain('AAPL');
 });
 
+// #502：Intl（H）帳戶和台股帳戶一樣可以單獨選；H 和 S 共用帳號時也不混
+const H2 = { ...H, account_id: '0000002' };
+const usTrade2 = { ...usTrade, account: H2, contract: { ...usTrade.contract, code: 'MSFT' }, order: { ...usTrade.order, id: 'u2' }, status: { ...usTrade.status, id: 'u2' } };
+
+it('shows only the scoped Intl account on the 美股 chip or an H scope, and hides US rows on the 證券 chip', async () => {
+    const us = { trades: [usTrade, usTrade2], hint: null, error: null } as never;
+    await act(async () => { view = create(createElement(OrdersPane, ordersProps({ us, scopeKey: 'H:9A95-0000001' }))); });
+    // 同帳號的台股委託（S 9A95-0000001）不因 broker／account 相同而顯示
+    expect(all()).toContain('AAPL');
+    expect(all()).not.toContain('MSFT');
+    expect(all()).not.toContain('2330');
+    expect(all()).not.toContain('TXFL6');
+    await act(async () => { view!.update(createElement(OrdersPane, ordersProps({ us, market: 'H' }))); });
+    expect(all()).toContain('AAPL');
+    expect(all()).toContain('MSFT');
+    expect(all()).not.toContain('2330');
+    expect(all()).not.toContain('TXFL6');
+    await act(async () => { view!.update(createElement(OrdersPane, ordersProps({ us, market: 'S' }))); });
+    expect(all()).not.toContain('AAPL');
+    expect(all()).toContain('2330');
+});
+
 it('does not match a US code against a TW code with the same text', async () => {
     const twSame = { ...twTrade, contract: { ...twTrade.contract, code: 'AAPL' }, order: { ...twTrade.order, id: 'u1' } } as unknown as Trade;
     const props = ordersProps({ trades: [twSame] });
@@ -168,6 +190,25 @@ it('hides US positions on the futures filter and shows the later-version notice 
     expect(all()).not.toContain('AAPL');
     await act(async () => { view!.update(createElement(PositionsPane, posProps({ us: { positions: [], status: 'unsupported', error: null } }))); });
     expect(all()).toContain('美股庫存將於後續版本提供');
+});
+
+it('scopes positions to one Intl account or the 美股 chip, and hides US rows for a TW scope or the 證券 chip', async () => {
+    const usPos2 = { ...usPos, account: H2, code: 'MSFT' };
+    const us = { positions: [usPos, usPos2], status: 'ready', error: null } as never;
+    await act(async () => { view = create(createElement(PositionsPane, posProps({ us, scopeKey: 'H:9A95-0000001' }))); });
+    expect(all()).toContain('AAPL');
+    expect(all()).not.toContain('MSFT');
+    expect(all()).not.toContain('2330');
+    await act(async () => { view!.update(createElement(PositionsPane, posProps({ us, market: 'H' }))); });
+    expect(all()).toContain('AAPL');
+    expect(all()).toContain('MSFT');
+    expect(all()).not.toContain('2330');
+    await act(async () => { view!.update(createElement(PositionsPane, posProps({ us, scopeKey: '9A95-0000001' }))); });
+    expect(all()).not.toContain('AAPL');
+    expect(all()).toContain('2330');
+    await act(async () => { view!.update(createElement(PositionsPane, posProps({ us, market: 'S' }))); });
+    expect(all()).not.toContain('AAPL');
+    expect(all()).toContain('2330');
 });
 
 it('expands a US position row into its lot detail without selecting the symbol', async () => {
