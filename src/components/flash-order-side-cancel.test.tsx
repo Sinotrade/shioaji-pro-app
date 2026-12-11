@@ -10,7 +10,7 @@ import type { ContractInfo } from '../lib/types/contract';
 const mocks = vi.hoisted(() => ({ cancel: vi.fn(), notify: vi.fn(), trace: vi.fn(), hold: null as Promise<void> | null }));
 const accounts: Account[] = [['S', 'A'], ['S', 'B'], ['F', 'FA']].map(([account_type, account_id]) => ({ account_type, broker_id: 'BR', account_id, signed: true, person_id: '', username: '' }) as Account);
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[2] }) }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 100 }, book: undefined }) }));
 // like the real cancelOrders: the guard runs right before each send
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: (ids: string[], _s: unknown, beforeSend?: () => void) =>
