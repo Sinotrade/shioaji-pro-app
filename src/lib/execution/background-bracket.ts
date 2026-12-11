@@ -11,7 +11,7 @@ import type { AccountRef } from '../bracket-core';
 import type { BracketEntryPlan, TriggerSend, TriggerValidity } from '../trigger-engine';
 import { accountKey, parseEnvKey } from './adapter';
 import type { CreateBracketRequest } from './bracket-contract';
-import type { OrderSpec, TickBand } from './model';
+import type { OrderProgram, OrderSpec, TickBand } from './model';
 
 export interface BackgroundBracketSpec {
     env: string; // protection env key `${serverId}|simulation|production`
@@ -95,6 +95,56 @@ function triggerOrder(send: TriggerSend, stock: boolean, octype?: 'New'): OrderS
     return { priceType: 'MKT', timeInForce: 'IOC', ...cash, ...oc };
 }
 
+// 停損停利用百分比換算的背景括號單（program id）。背景引擎只認檔數、不存這個記號：記在本機，
+// 讀回背景資料時補上（觸價單的觸發價不能改，改了換算就不準）。
+// 不設筆數上限（還在跑的單不能被擠掉）；只清已結束的（prunePctPrograms）
+const PCT_PROGRAMS_KEY = 'shioaji.flash.pctPrograms';
+/** 清單裡已經沒有的單：記下超過這麼久才清（剛送出、背景清單還沒讀到新單時不會被誤清） */
+export const PCT_PROGRAM_ABSENT_MS = 60 * 60_000;
+/** [program id, 記下的時間] */
+type PctEntry = [string, number];
+// 存不了（無痕模式、空間滿）時只留在這個視窗：讀的時候和存著的合在一起，剛記的不會讀不到
+let unsaved: PctEntry[] = [];
+// 每次都重讀：彈出的閃電面板（另一個視窗）也會寫，不能用讀過一次的舊資料
+function pctEntries(): PctEntry[] {
+    let stored: PctEntry[] = [];
+    try {
+        const raw = globalThis.localStorage?.getItem(PCT_PROGRAMS_KEY);
+        const v: unknown = raw == null ? [] : JSON.parse(raw);
+        if (Array.isArray(v)) stored = v.filter((x): x is PctEntry => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'number');
+    } catch { /* unreadable: this window's own only */ }
+    const ids = new Set(stored.map(([id]) => id));
+    return [...stored, ...unsaved.filter(([id]) => !ids.has(id))];
+}
+function savePctEntries(next: PctEntry[]): void {
+    try {
+        if (!globalThis.localStorage) throw new Error('no storage');
+        globalThis.localStorage.setItem(PCT_PROGRAMS_KEY, JSON.stringify(next));
+        unsaved = [];
+    } catch {
+        unsaved = next;
+    }
+}
+export function rememberPctProgram(id: string, now = Date.now()): void {
+    // 先重讀再加：別的視窗剛記的不會被蓋掉
+    savePctEntries([...pctEntries().filter(([x]) => x !== id), [id, now]]);
+}
+export const isPctProgram = (id: string): boolean => pctEntries().some(([x]) => x === id);
+/**
+ * 背景清單讀到以後（主視窗）：清掉已結束的單，和清單裡已經沒有、記下超過 PCT_PROGRAM_ABSENT_MS 的單（已刪除）。
+ * 還在跑的不清，所以不會失去 fromPct
+ */
+export function prunePctPrograms(programs: readonly OrderProgram[], finished: (p: OrderProgram) => boolean, now = Date.now()): void {
+    const before = pctEntries();
+    if (!before.length) return;
+    const byId = new Map(programs.map(p => [p.id, p]));
+    const keep = before.filter(([id, at]) => {
+        const p = byId.get(id);
+        return p ? !finished(p) : now - at < PCT_PROGRAM_ABSENT_MS;
+    });
+    if (keep.length !== before.length) savePctEntries(keep);
+}
+
 export function panelBracketRequest(spec: PanelBackgroundSpec, id = newBracketId()): CreateBracketRequest | null {
     const env = parseEnvKey(spec.env);
     const qty = spec.plan.tiers.reduce((n, t) => n + t.quantity, 0);
@@ -120,8 +170,10 @@ export function panelBracketRequest(spec: PanelBackgroundSpec, id = newBracketId
                 ...(e.trigger.send.type === 'LMT' ? { limitTicks: e.trigger.send.ticks } : {}),
                 ...(e.trigger.validity ? { validity: { type: e.trigger.validity.type, until: e.trigger.validity.until } } : {}) } }
             : e.tradeId ? { entry: { tradeId: e.tradeId, seqno: blank(e.seqno), ordno: blank(e.ordno), sentAt: e.sentAt } } : {}),
+        // 背景引擎（App）只認檔數：拉回 % 不送過去，用送單那一刻換好的 distanceTicks
         plan: { tiers: spec.plan.tiers.map(t => ({ quantity: t.quantity, takeTicks: t.takeTicks })), stopTicks: spec.plan.stopTicks,
-            trail: spec.plan.trail, breakeven: spec.plan.breakeven },
+            trail: spec.plan.trail ? { activateTicks: spec.plan.trail.activateTicks, distanceTicks: spec.plan.trail.distanceTicks, stepTicks: spec.plan.trail.stepTicks } : null,
+            breakeven: spec.plan.breakeven },
         tickTable: spec.tickTable,
     };
 }

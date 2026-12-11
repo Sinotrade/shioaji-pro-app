@@ -14,6 +14,7 @@ import type { ContractBase, TickBand as ContractTickBand } from '../types/contra
 import { warrantTickTable } from '../warrant-rules';
 import type { NewTrigger, RestoreReason as TriggerRestoreReason, TriggerOrder, TriggerSend } from '../trigger-engine';
 import { accountRef, envKeyOf, programsFromTriggers } from './adapter';
+import { isPctProgram } from './background-bracket';
 import { bracketEntryWaiting } from './bracket-contract';
 import type { Level, OrderProgram, OrderSpec, TickBand } from './model';
 
@@ -319,6 +320,8 @@ export function planOf(p: OrderProgram): NonNullable<TriggerOrder['bracketPlan']
     const trail = tiers.map(t => t.rules?.trail).find(Boolean);
     const be = rules?.breakeven;
     return {
+        // 用百分比換算的（本機記的）：觸發價不能改
+        ...(isPctProgram(p.id) ? { fromPct: true } : {}),
         tiers: tiers.map(t => ({ quantity: t.qty, takeTicks: t.rules?.takeTicks ?? null })),
         stopTicks: rules?.stopTicks ?? 0,
         trail: trail ? { activateTicks: trail.activateTicks, distanceTicks: trail.distanceTicks, stepTicks: trail.stepTicks } : null,

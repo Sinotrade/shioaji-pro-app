@@ -30,10 +30,12 @@ export function bracketPlanProblem(plan: BracketEntryPlan): string | null {
     }
     if (plan.tiers.some(t => t.takeTicks === null) && !plan.trail) return '沒有停利價的那一層需要開啟移動停損';
     if (plan.trail) {
-        const { activateTicks, distanceTicks, stepTicks } = plan.trail;
+        const { activateTicks, distanceTicks, stepTicks, distancePct } = plan.trail;
         if (![activateTicks, distanceTicks, stepTicks].every(n => Number.isSafeInteger(n) && n >= 0) || distanceTicks <= 0 || stepTicks <= 0) {
             return '移動停損的啟動、距離與移動檔數要填正整數';
         }
+        // 回吐 %（閃電下單的移動停損選 % 時）
+        if (distancePct !== undefined && !(Number.isFinite(distancePct) && distancePct > 0)) return '移動停損的回吐百分比要大於 0';
     }
     if (plan.breakeven && (!Number.isSafeInteger(plan.breakeven.offsetTicks) || plan.breakeven.offsetTicks < 0
         || plan.breakeven.afterTier < 1 || plan.breakeven.afterTier > plan.tiers.length || plan.tiers[plan.breakeven.afterTier - 1]!.takeTicks === null)) {

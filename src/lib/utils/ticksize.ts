@@ -79,6 +79,17 @@ export function tickSizeFor(contract: TickContract, price: number): number {
     return stockTick(price);
 }
 
+/**
+ * 跳動點固定的期權（指數期等：沒有 tick_rule、server 給了 tick）的跳動點；其他商品回 null。
+ * 這種商品可以直接乘，不用一檔一檔走（台指一檔 1 點，百分比換算動輒上萬檔）
+ */
+export function fixedTickOf(contract: TickContract): number | null {
+    if (contract.region === 'US' || contract.tick_rule) return null;
+    if (contract.security_type !== 'FUT' && contract.security_type !== 'OPT') return null;
+    const t = Number(contract.tick);
+    return Number.isFinite(t) && t > 0 ? t : null;
+}
+
 export function roundToTick(contract: TickContract, price: number): number {
     if (contract.region === 'US' && Number.isFinite(price)) {
         const us = usNumber(usRoundToTick(String(price)));
@@ -99,6 +110,9 @@ export function stepPrice(
         const us = usNumber(usStepPrice(String(price), steps));
         if (us !== null) return us;
     }
+    // 跳動點固定：結果同一檔一檔走（tickSizeFor 每一步都回同一個 tick）
+    const fixed = fixedTickOf(contract);
+    if (fixed !== null && Number.isSafeInteger(steps) && steps !== 0) return Number((price + steps * fixed).toFixed(Math.max(2, tickDecimals(fixed))));
     let p = price;
     for (let i = 0; i < Math.abs(steps); i++) {
         const tick = tickSizeFor(contract, steps > 0 ? p : p - 0.0001);

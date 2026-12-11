@@ -13,11 +13,14 @@ import type { LadderMark } from '../lib/flash-trigger';
 import type { FlashOrderOpts } from '../lib/flash-account';
 
 const m = vi.hoisted(() => ({ readClose: vi.fn(), watch: vi.fn(), readHeld: vi.fn(), restoreProt: vi.fn(), stop: vi.fn(), cancel: vi.fn(), place: vi.fn(), notify: vi.fn(), add: vi.fn(), modify: vi.fn(), remove: vi.fn(), bracket: vi.fn(),
-    marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(), background: false, protectedQty: 0 }));
+    marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(), background: false, protectedQty: 0,
+    /** 今天還沒有任何成交（開盤前）：沒有即時成交、沒有快照 */
+    noTrade: false }));
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'F5678', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: undefined, selectedFutures: accounts[0] }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
-vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
+vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => (m.noTrade ? { quote: undefined, snapshot: undefined, book: undefined }
+    : { quote: { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: m.marks, protectedQty: m.protectedQty, background: m.background }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModifyTrigger: m.modify, flashRemoveTrigger: m.remove, flashPlaceBracket: m.bracket, flashStopProtections: m.stop,
     flashReadHeld: m.readHeld, flashRestoreProtection: m.restoreProt, flashReadClose: m.readClose, flashLastPrice: async () => 100, flashEnvIs: async () => true }));
@@ -26,7 +29,8 @@ vi.mock('../lib/shioaji', () => ({ cancelOrders: m.cancel }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
-vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { FlashOrder } from './flash-order';
 
 const fut = { code: 'TXFR1', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX', reference: 100, limit_up: 0, limit_down: 0 } as unknown as ContractInfo;
@@ -70,6 +74,7 @@ beforeEach(() => {
     m.marks = new Map();
     m.background = false;
     m.protectedQty = 0;
+    m.noTrade = false;
     m.add.mockResolvedValue({ id: 'tg-1' });
     m.modify.mockResolvedValue(undefined);
     m.remove.mockResolvedValue(undefined);
@@ -274,6 +279,15 @@ it('自動停損停利: a limit click goes through the panel bracket with the pa
     expect(m.bracket.mock.calls[1]![0]).toMatchObject({ action: 'Sell', entry: { type: 'MKT' }, refPrice: 100 });
 });
 
+it('自動停損停利: a market entry before any trade today is priced from the exchange reference price, not refused', async () => {
+    m.noTrade = true;
+    const r = await mount({ order: PROTECT }); // fut.reference = 100
+    await arm(r);
+    await act(async () => { await button(r, '市價買')!.props.onClick(); });
+    expect(m.bracket.mock.calls[0]![0]).toMatchObject({ action: 'Buy', entry: { type: 'MKT' }, refPrice: 100 });
+    expect(m.notify.mock.calls.map(([n]) => (n as { body?: string }).body ?? '').join()).not.toContain('無法計算停損停利');
+});
+
 it('自動停損停利: reducing is sent plainly, reversing is not sent, an unsupported 倉別 is not sent', async () => {
     const r = await mount({ order: PROTECT, net: 2 });
     await arm(r);
@@ -365,6 +379,128 @@ it('the protect settings: applying saves them on the panel and locks the ladder'
     await act(async () => { button(r, '套用')!.props.onClick(); });
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ protect: { on: true, stopTicks: 6, takeTicks: 12, trail: null } }));
     expect(button(r, '啟用閃電下單')).toBeDefined();
+    // 勾起移動停損：回吐還沒填過就帶入預設，不會一勾就跳「回吐要填」；已填的不蓋掉
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    const trail = () => r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動停損')[0]!;
+    await act(async () => { trail().props.onChange({ target: { checked: true } }); });
+    expect([input('啟動檔數').props.value, input('回吐檔數').props.value]).toEqual(['8', '4']);
+    expect(button(r, '套用')!.props.disabled).toBe(false);
+    await act(async () => { input('回吐檔數').props.onChange({ target: { value: '6' } }); });
+    await act(async () => { trail().props.onChange({ target: { checked: false } }); });
+    await act(async () => { trail().props.onChange({ target: { checked: true } }); });
+    expect(input('回吐檔數').props.value).toBe('6');
+});
+
+it('移動停損：可選每跳動點或每 N 檔移動；背景執行時回吐不能用 %', async () => {
+    const onChange = vi.fn();
+    m.background = true;
+    let r!: ReactTestRenderer;
+    const saved: FlashOrderOpts = { ...PROTECT, protect: { on: true, stopTicks: 8, takeTicks: 16, trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 3 },
+        distanceUnit: 'pct', distancePct: 0.5 } };
+    await act(async () => {
+        r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: saved, onOrderOptsChange: onChange }),
+            { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 462, addEventListener() {}, removeEventListener() {} }) });
+    });
+    roots.push(r);
+    // 存的回吐 %：背景執行時列上寫出不能用
+    expect(text(byTestId(r, 'flash-protect')[0]!)).toContain('停損停利・不符');
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    const input = (label: string) => r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === label)[0]!;
+    const radio = (group: string, label: string) => r.root.findAll(n => n.props.role === 'radiogroup' && n.props['aria-label'] === group)[0]!
+        .findAll(n => n.type === 'button' && text(n) === label)[0]!;
+    // 存的每 3 檔移動：讀回來是「每 N 檔」
+    expect(radio('移動停損調整方式', '每 N 檔').props['aria-checked']).toBe(true);
+    expect(input('每 N 檔移動的檔數').props.value).toBe('3');
+    expect(text(r.root)).toContain('回吐只能用檔數');
+    expect(button(r, '套用')!.props.disabled).toBe(true);
+    expect(radio('回吐單位', '%').props.disabled).toBe(false); // 目前選著的那個不停用，才看得出來
+    await act(async () => { radio('回吐單位', '檔').props.onClick(); });
+    expect(radio('回吐單位', '%').props.disabled).toBe(true);
+    await act(async () => { button(r, '套用')!.props.onClick(); });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ protect: expect.objectContaining({
+        trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 3 } }) }));
+    expect(onChange.mock.lastCall![0].protect).not.toHaveProperty('distanceUnit');
+    // 改成每跳動點：stepTicks 1（onOrderOptsChange 是 mock，面板讀回的仍是原本存的設定：回吐再改一次檔）
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    await act(async () => { radio('回吐單位', '檔').props.onClick(); });
+    await act(async () => { radio('移動停損調整方式', '每跳動點').props.onClick(); });
+    expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '每 N 檔移動的檔數')).toHaveLength(0);
+    await act(async () => { button(r, '套用')!.props.onClick(); });
+    expect(onChange.mock.lastCall![0].protect).toMatchObject({ trail: { activateTicks: 8, distanceTicks: 4, stepTicks: 1 }, stepEveryTick: true });
+    // 每 N 檔、N 清空：才說要填
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    await act(async () => { radio('回吐單位', '檔').props.onClick(); });
+    await act(async () => { input('每 N 檔移動的檔數').props.onChange({ target: { value: '' } }); });
+    expect(text(r.root)).toContain('每 N 檔移動要填');
+});
+
+it('新設定勾起移動停損：調整方式預設每 N 檔、N 帶 1（同 main），選項順序「每 N 檔｜每跳動點」，不會一勾就紅字', async () => {
+    const onChange = vi.fn();
+    let r!: ReactTestRenderer;
+    await act(async () => {
+        r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: onChange }),
+            { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 462, addEventListener() {}, removeEventListener() {} }) });
+    });
+    roots.push(r);
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    const trail = r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '移動停損')[0]!;
+    await act(async () => { trail.props.onChange({ target: { checked: true } }); });
+    const group = r.root.findAll(n => n.props.role === 'radiogroup' && n.props['aria-label'] === '移動停損調整方式')[0]!;
+    expect(group.findAll(n => n.type === 'button').map(b => [text(b), b.props['aria-checked']])).toEqual([['每 N 檔', true], ['每跳動點', false]]);
+    expect(r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '每 N 檔移動的檔數')[0]!.props.value).toBe('1');
+    expect(r.root.findAll(n => n.props.role === 'alert')).toHaveLength(0);
+    await act(async () => { button(r, '套用')!.props.onClick(); });
+    expect(onChange.mock.lastCall![0].protect.trail).toEqual({ activateTicks: 8, distanceTicks: 4, stepTicks: 1 });
+    expect(onChange.mock.lastCall![0].protect).not.toHaveProperty('stepEveryTick');
+});
+
+it('price limits: the settings light up beyond 漲跌停, the confirmation says so, and the order is still sent', async () => {
+    const limited = { ...fut, limit_up: 110, limit_down: 95 } as unknown as ContractInfo;
+    let r!: ReactTestRenderer;
+    await act(async () => {
+        r = create(createElement(FlashOrder, { contract: limited, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: vi.fn() }),
+            { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 462, addEventListener() {}, removeEventListener() {} }) });
+    });
+    roots.push(r);
+    // 設定框（現價 100）：買進停損 92、停利 116，賣出停利 84 都超出 95～110
+    await act(async () => { byTestId(r, 'flash-protect')[0]!.props.onClick(); });
+    const input = (label: string) => r.root.findAll(n => n.type === 'input' && n.props['aria-label'] === label)[0]!;
+    expect(input('停損檔數').props.title).toBe('買進停損 92.00 超出跌停，今天不會觸發');
+    expect(input('停利檔數').props.title).toContain('買進停利 116.00 超出漲停，今天不會觸發');
+    // 一格一行：買進停損；停利兩邊都超出合成一行
+    expect(text(byTestId(r, 'flash-protect-warnings')[0]!)).toBe(' 買進停損超出跌停，今天不會觸發 停利超出漲跌停，今天不會觸發');
+    await act(async () => { button(r, '取消')!.props.onClick(); });
+    // 點價 99 買進：確認框寫出來，單照樣送
+    await arm(r);
+    await click(r, 'buy', 99);
+    expect(m.bracket.mock.calls[0]![0].order.confirmNote).toBe('附自動停損停利（損 8・利 16 檔）・提醒：買進停損 91.00 超出跌停，今天不會觸發；買進停利 115.00 超出漲停，今天不會觸發');
+});
+
+it('the switch beside the chip turns 自動停損停利 off / on without the editor; unusable rules open the editor instead', async () => {
+    const mountWith = async (protect: NonNullable<FlashOrderOpts['protect']>) => {
+        const onChange = vi.fn();
+        let r!: ReactTestRenderer;
+        await act(async () => {
+            r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: { ...PROTECT, protect }, onOrderOptsChange: onChange }),
+                { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 462, addEventListener() {}, removeEventListener() {} }) });
+        });
+        roots.push(r);
+        const sw = () => r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '自動停損停利開關')[0]!;
+        return { r, onChange, sw };
+    };
+    const on = await mountWith(PROTECT.protect!);
+    expect(on.sw().props['aria-checked']).toBe(true);
+    await act(async () => { on.sw().props.onClick(); });
+    expect(on.onChange).toHaveBeenLastCalledWith(expect.objectContaining({ protect: { ...PROTECT.protect!, on: false } }));
+    expect(on.r.root.findAll(n => n.props.role === 'dialog')).toHaveLength(0);
+    // no take and no trailing stop: cannot be turned on, the editor opens
+    const bad = await mountWith({ on: false, stopTicks: 8, takeTicks: null, trail: null });
+    await act(async () => { bad.sw().props.onClick(); });
+    expect(bad.onChange).not.toHaveBeenCalled();
+    expect(bad.r.root.findAll(n => n.props.role === 'dialog')).toHaveLength(1);
+    // 使用者按的是「開」：設定框裡的開關先開著，修好按套用就是開的
+    const inDialog = bad.r.root.findAll(n => n.props.role === 'dialog')[0]!.findAll(n => n.props.role === 'switch')[0]!;
+    expect(inDialog.props['aria-checked']).toBe(true);
 });
 
 it('平倉 ends this panel\'s 停損停利 first, then closes; an exit out or unknown blocks the close', async () => {

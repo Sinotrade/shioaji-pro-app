@@ -27,6 +27,7 @@ import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusS
 import { notify } from '../trade';
 import { secretMoney } from '../privacy';
 import { envKeyOf } from './adapter';
+import { prunePctPrograms } from './background-bracket';
 import { programFinished } from './background-view';
 import {
     BRACKET_COMMAND,
@@ -467,6 +468,8 @@ const swept = new Map<string, number>(); // program id → version already tried
  * version: a refused remove is not retried until the program changes; the
  * engine's change event refreshes the list). */
 function housekeeping() {
+    // % 換算的背景括號單記號：只清已結束、已刪除的
+    prunePctPrograms(programs, programFinished);
     for (const p of programs) {
         if ((p.kind !== 'trigger' && p.kind !== 'flatten') || !programFinished(p) || removing.has(p.id) || swept.get(p.id) === p.version) continue;
         swept.set(p.id, p.version);
