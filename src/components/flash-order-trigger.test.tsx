@@ -30,6 +30,7 @@ vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place, pla
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { FlashOrder } from './flash-order';
 
 const fut = { code: 'TXFR1', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX', reference: 100, limit_up: 0, limit_down: 0 } as unknown as ContractInfo;

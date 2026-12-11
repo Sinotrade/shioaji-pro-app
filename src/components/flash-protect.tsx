@@ -9,7 +9,8 @@ import { protectWarnings, summarizeWarnings, type ProtectQuote, type ProtectRow 
 import { DEFAULT_PROTECT, DEFAULT_TRAIL, flashProtectProblem, flashProtectText, PROTECT_MAX_TICKS, PROTECT_PCT_DECIMALS, protectTrailPartUsesPct, type FlashProtect } from '../lib/flash-trigger';
 import { pctToTicks } from '../lib/pct-ticks';
 import { stepPrice } from '../lib/utils/ticksize';
-import { icon } from './controls.css';
+import { Switch } from '../ui';
+import { checkbox, icon } from './controls.css';
 import * as styles from './flash-order.css';
 
 const numText = (n: number | null | undefined) => (n === null || n === undefined ? '' : String(n));
@@ -146,14 +147,11 @@ export function FlashProtectStrip({ protect, block: blockIn, protectedQty, backg
                     <span className={styles.protectChipText}>停損停利{p.on ? (block ? '・不符' : protectedQty ? `・保護 ${protectedQty}` : '') : ''}</span>
                 </button>
                 {/* 不用進設定就能開關；設定不能用時（例：沒有停利也沒有移動停損）改成打開設定 */}
-                <button
-                    type='button'
-                    role='switch'
-                    aria-checked={p.on}
-                    aria-label='自動停損停利開關'
+                <Switch
+                    checked={p.on}
+                    label='自動停損停利開關'
                     title={p.on ? '關閉自動停損停利：之後的進場不附加，已掛的不受影響；並解除點價即下單' : '開啟自動停損停利；並解除點價即下單'}
-                    className={styles.protectSwitch[p.on ? 'on' : 'off']}
-                    onClick={() => { if (!p.on && (flashProtectProblem(p) || (background && protectTrailPartUsesPct(p, 'distance')))) { setTurnOn(true); setOpen(true); } else onChange({ ...p, on: !p.on }); }}
+                    onChange={() => { if (!p.on && (flashProtectProblem(p) || (background && protectTrailPartUsesPct(p, 'distance')))) { setTurnOn(true); setOpen(true); } else onChange({ ...p, on: !p.on }); }}
                 />
                 {menu}
             </span>
@@ -328,14 +326,7 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
             <div className={styles.protectMenu} role='dialog' aria-label='自動停損停利設定' ref={dialogRef} tabIndex={-1}>
                 <div className={styles.protectHead}>
                     <span>自動停損停利 <span className={styles.protectHint}>觸發後以市價出場</span></span>
-                    <button
-                        type='button'
-                        role='switch'
-                        aria-checked={d.on}
-                        aria-label='自動停損停利（按套用才生效）'
-                        className={styles.protectSwitch[d.on ? 'on' : 'off']}
-                        onClick={() => setD({ ...d, on: !d.on })}
-                    />
+                    <Switch checked={d.on} label='自動停損停利（按套用才生效）' onChange={on => setD({ ...d, on })} />
                 </div>
                 <div className={styles.protectGrid}>
                     <span className={styles.protectNoCheck}>停損</span>
@@ -344,7 +335,7 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
                     <span className={styles.protectRowHint}>{hints.stop}</span>
 
                     <label className={styles.protectCheck}>
-                        <input type='checkbox' aria-label='停利' checked={d.takeOn}
+                        <input type='checkbox' className={checkbox} aria-label='停利' checked={d.takeOn}
                             onChange={e => setD({ ...d, takeOn: e.target.checked, ...(e.target.checked && !d.take.trim() ? { take: numText(DEFAULT_PROTECT.takeTicks) } : {}) })} />
                         停利
                     </label>
@@ -353,7 +344,7 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
                     <span className={styles.protectRowHint}>{hints.take}</span>
 
                     <label className={`${styles.protectCheck} ${styles.protectFullRow}`}>
-                        <input type='checkbox' aria-label='移動停損' checked={d.trail}
+                        <input type='checkbox' className={checkbox} aria-label='移動停損' checked={d.trail}
                             onChange={e => setD({ ...d, trail: e.target.checked, ...(e.target.checked && !d.distance.trim()
                                 ? { activate: numText(DEFAULT_TRAIL.activateTicks), distance: numText(DEFAULT_TRAIL.distanceTicks) } : {}) })} />
                         移動停損

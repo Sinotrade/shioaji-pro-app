@@ -1064,35 +1064,8 @@ export const protectLead = style({ textAlign: 'right', color: vars.color.mutedFo
 export const protectFullRow = style({ gridColumn: '1 / -1' });
 // 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「獲利回吐」（買賣都對）
 export const protectLeadExtra = style({ '@container': { [`${flashContainer} (max-width: 285px)`]: { display: 'none' } } });
-// 沒有勾選框的那一列（停損一定有）：留勾選框的寬度，名稱對齊
-export const protectNoCheck = style({ paddingLeft: 17 });
-
-// 開關（設定框裡、動作列的按鈕旁邊）：跟「停損停利」按鈕同一套顏色（開＝強調色，同 src/ui 的 Switch），關＝灰框灰點
-const protectSwitchBase = style({
-    position: 'relative',
-    flex: 'none',
-    width: 28,
-    height: 16,
-    padding: 0,
-    borderRadius: 999,
-    border: '1px solid',
-    cursor: 'pointer',
-    transition: 'all 0.12s',
-    '::after': {
-        content: '',
-        position: 'absolute',
-        top: 2,
-        width: 10,
-        height: 10,
-        borderRadius: '50%',
-        transition: 'all 0.12s',
-    },
-});
-export const protectSwitch = styleVariants({
-    off: [protectSwitchBase, { background: 'transparent', borderColor: vars.color.border, '::after': { left: 2, background: vars.color.mutedForeground },
-        ':hover': { borderColor: vars.color.borderBright } }],
-    on: [protectSwitchBase, { background: vars.color.accentDim, borderColor: vars.color.accent, '::after': { left: 14, background: vars.color.accent } }],
-});
+// 沒有勾選框的那一列（停損一定有）：留勾選框的寬度＋間距（同 protectCheck），三個名稱對齊
+export const protectNoCheck = style({ paddingLeft: `calc(${vars.fontSize[4]} + ${vars.space[2]})` });
 
 // 每一列最後的小字（用 % 時大約幾檔）、標題旁的「觸發後以市價出場」
 export const protectHint = style({ display: 'inline-block', fontSize: '0.6rem', fontWeight: 400, color: vars.color.mutedForeground });
@@ -1123,14 +1096,13 @@ export const protectUnitGroup = style({
     background: vars.color.inset,
 });
 
+// 勾選框用 controls.css.ts 的 checkbox（寬 fontSize[4]）：框＋間距＝停損那一列的縮排（protectNoCheck），三個名稱對齊
 export const protectCheck = style({
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 4,
+    gap: vars.space[2],
     cursor: 'pointer',
 });
-// 勾選框拿掉瀏覽器預設的左右邊距：框 13px＋間距 4px＝停損的 17px 縮排，三個名稱對齊
-globalStyle(`${protectCheck} > input`, { margin: 0 });
 
 export const protectInput = style({
     width: '2.6rem',
