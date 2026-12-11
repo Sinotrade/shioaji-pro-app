@@ -41,14 +41,14 @@ export default function BroadcastDiagnosticsPane() {
                 <div className={styles.actions}>
                     <button
                         type='button'
-                        className={c.button({ tone: 'outline', size: 'sm' })}
+                        className={c.button({ tone: 'neutral', size: 'md' })}
                         onClick={() => dumpBroadcastDebug()}
                     >
                         診斷（丟到 console）
                     </button>
                     <button
                         type='button'
-                        className={c.button({ tone: 'outline', size: 'sm' })}
+                        className={c.button({ tone: 'neutral', size: 'md' })}
                         disabled={traceCount === 0}
                         onClick={() => {
                             // 匯出結果與錯誤顯示在按鈕下方（原本只寫 console，使用者看不到）
@@ -77,20 +77,23 @@ export default function BroadcastDiagnosticsPane() {
                 </p>
             </section>
 
-            <dl className={styles.facts}>
-                <dt className={styles.factKey}>開關</dt>
-                <dd className={styles.factValue}>
-                    總={onOff(debug.switches.enabled)} · 行情={onOff(debug.switches.quote)} · 成交=
-                    {onOff(debug.switches.deal)} · 通知={onOff(debug.switches.notice)}
-                </dd>
-                <dt className={styles.factKey}>佇列</dt>
-                <dd className={styles.factValue}>
-                    待播 {debug.queue.pending} ·{' '}
-                    {debug.queue.speakingText
-                        ? `正在念「${resolveBroadcastText(debug.queue.speakingText)}」`
-                        : '閒置'}
-                </dd>
-            </dl>
+            <section className={styles.section} aria-label='開關與佇列'>
+                <h3 className={styles.sectionTitle}>開關與佇列</h3>
+                <dl className={styles.facts}>
+                    <dt className={styles.factKey}>開關</dt>
+                    <dd className={styles.factValue}>
+                        總={onOff(debug.switches.enabled)} · 行情={onOff(debug.switches.quote)} · 成交=
+                        {onOff(debug.switches.deal)} · 通知={onOff(debug.switches.notice)}
+                    </dd>
+                    <dt className={styles.factKey}>佇列</dt>
+                    <dd className={styles.factValue}>
+                        待播 {debug.queue.pending} ·{' '}
+                        {debug.queue.speakingText
+                            ? `正在念「${resolveBroadcastText(debug.queue.speakingText)}」`
+                            : '閒置'}
+                    </dd>
+                </dl>
+            </section>
 
             <section className={styles.section} aria-label='計數'>
                 <h3 className={styles.sectionTitle}>計數</h3>

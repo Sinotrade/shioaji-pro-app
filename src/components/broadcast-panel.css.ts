@@ -3,6 +3,7 @@
 //（docs/design/README.md〈介面規範〉UI-KIT-1）。顏色、字級、圓角、間距一律用設計變數。
 
 import { style, styleVariants } from '@vanilla-extract/css';
+import { concentric } from '../lib/radius';
 import { vars } from '../theme.css';
 
 export const wrap = style({
@@ -18,12 +19,21 @@ export const header = style({
     display: 'flex',
     alignItems: 'center',
     gap: vars.space[4],
-    padding: `${vars.space[3]} ${vars.space[5]}`,
+    // 角落有開關（有外框）：上方與側邊同距（〈角落對齊〉第 5 步），和下方分頁、區塊的左緣同一條線
+    padding: vars.space[5],
+    // 控制項行高 1.2：這一列的高度＝開關的高度，開關離上緣才會剛好是 space[5]
+    lineHeight: 1.2,
     borderBottom: `1px solid ${vars.color.border}`,
     flexShrink: 0,
 });
 
 export const spacer = style({ flex: 1 });
+
+// 語音可用／不可用：一般文字＋圖示（成功不是顏色；不可用用 danger 字＋TriangleAlert）
+export const status = styleVariants({
+    ok: { display: 'inline-flex', alignItems: 'center', gap: vars.space[2], fontFamily: vars.font.body, fontSize: vars.fontSize[2], color: vars.color.mutedForeground },
+    bad: { display: 'inline-flex', alignItems: 'center', gap: vars.space[2], fontFamily: vars.font.body, fontSize: vars.fontSize[2], color: vars.color.danger },
+});
 
 export const switchLabel = style({
     display: 'inline-flex',
@@ -42,8 +52,11 @@ export const tabs = style({
     minHeight: 0,
 });
 
+// 分頁列的位置用 margin，不用 padding：Tabs 的選取塊（tabIndicator）是貼齊分頁列上下緣的絕對定位，
+// 分頁列有 padding 時選取塊會比分頁高、往上凸出（v2 截圖「按鈕歪的」）
 export const tabList = style({
-    padding: `${vars.space[4]} ${vars.space[5]} 0`,
+    alignSelf: 'flex-start',
+    margin: `${vars.space[5]} ${vars.space[5]} 0`,
     flexShrink: 0,
 });
 
@@ -69,7 +82,7 @@ export const section = style({
 
 export const sectionTitle = style({
     margin: 0,
-    fontFamily: vars.font.display,
+    fontFamily: vars.font.body,
     fontSize: vars.fontSize[3],
     fontWeight: 600,
     color: vars.color.foreground,
@@ -100,6 +113,23 @@ export const rowText = style({
     minWidth: 0,
 });
 
+// 滑桿、下拉選單那一列：名稱固定寬度，控制項的左緣在同一層裡對齊；名稱和開關那幾列同字級、同顏色
+export const fieldRow = style({
+    display: 'grid',
+    gridTemplateColumns: '4em minmax(0, 1fr) auto',
+    alignItems: 'center',
+    columnGap: vars.space[4],
+    minHeight: vars.controlHeight.md,
+});
+
+export const fieldRowSelect = style([fieldRow, { gridTemplateColumns: '4em minmax(0, 1fr)' }]);
+
+// 子選項（subRows 縮排 space[5]＋1px 左邊線）裡的滑桿：名稱欄扣掉縮排，滑桿左緣和上一層的「語速」對齊
+export const fieldRowNested = style([
+    fieldRow,
+    { gridTemplateColumns: `calc(4em - ${vars.space[5]} - 1px) minmax(0, 1fr) auto` },
+]);
+
 export const rowLabel = style({
     fontFamily: vars.font.body,
     fontSize: vars.fontSize[3],
@@ -113,10 +143,13 @@ export const hint = style({
     color: vars.color.mutedForeground,
 });
 
+// 原生滑桿：軌道與圓點用強調色（不是瀏覽器預設的藍）
 export const slider = style({
-    flex: 1,
+    width: '100%',
     minWidth: 0,
+    margin: 0,
     accentColor: vars.color.accent,
+    cursor: 'pointer',
 });
 
 export const value = style({
@@ -129,7 +162,7 @@ export const value = style({
     whiteSpace: 'nowrap',
 });
 
-export const selectWrap = style({ flex: 1, minWidth: 0 });
+export const selectFull = style({ width: '100%', minWidth: 0 });
 
 export const actions = style({
     display: 'flex',
@@ -209,8 +242,9 @@ export const suggestBox = style({
     overflowY: 'auto',
     padding: vars.space[1],
     background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.md,
+    border: `1px solid ${vars.color.borderBright}`,
+    // 浮出選單：選項用 sm、和外框相距 space[1]，外框用同心圓角（〈圓角〉）
+    borderRadius: concentric(vars.space[1]),
     boxShadow: vars.shadow.popover,
 });
 
@@ -316,4 +350,5 @@ export const targetDetail = style({
     padding: `${vars.space[3]} 0`,
     fontSize: vars.fontSize[2],
     borderBottom: `1px solid ${vars.color.border}`,
+    selectors: { '&:last-child': { borderBottom: 'none', paddingBottom: 0 } },
 });

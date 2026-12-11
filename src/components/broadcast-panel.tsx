@@ -93,8 +93,8 @@ function QuotePlainRows({
                 />
             </label>
             {quoteOn && plainOn && (
-                <div className={styles.row}>
-                    <label className={c.fieldLabel} htmlFor='broadcast-cooldown'>
+                <div className={styles.fieldRowNested}>
+                    <label className={styles.rowLabel} htmlFor='broadcast-cooldown'>
                         冷卻
                     </label>
                     <input
@@ -266,10 +266,8 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
     return (
         <div className={styles.wrap}>
             <div className={styles.header}>
-                <span
-                    className={c.tag({ tone: probe !== null && !usable ? 'danger' : 'neutral' })}
-                    title={unusableReason}
-                >
+                {/* 狀態是一般文字＋圖示，不用標籤框（角落不放帶底色的元件；成功不是顏色）。不可用的原因寫在下方提示 */}
+                <span className={styles.status[probe !== null && !usable ? 'bad' : 'ok']} aria-live='polite'>
                     {probe === null ? (
                         '檢查中…'
                     ) : usable ? (
@@ -361,8 +359,8 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 </Fragment>
                             ))}
 
-                            <div className={styles.row}>
-                                <label className={c.fieldLabel} htmlFor='broadcast-rate'>
+                            <div className={styles.fieldRow}>
+                                <label className={styles.rowLabel} htmlFor='broadcast-rate'>
                                     語速
                                 </label>
                                 <input
@@ -398,14 +396,14 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                             </label>
 
                             {showVoicePicker && (
-                                <div className={styles.row}>
-                                    <label className={c.fieldLabel} htmlFor='broadcast-voice'>
+                                <div className={styles.fieldRowSelect}>
+                                    <label className={styles.rowLabel} htmlFor='broadcast-voice'>
                                         語音
                                     </label>
-                                    <span className={styles.selectWrap}>
+                                    <span>
                                         <select
                                             id='broadcast-voice'
-                                            className={c.select}
+                                            className={`${c.select} ${styles.selectFull}`}
                                             value={settings.voiceUri}
                                             onChange={(e) =>
                                                 setBroadcastSettings({ voiceUri: e.target.value })
@@ -425,12 +423,12 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                             <div className={styles.actions}>
                                 <button
                                     type='button'
-                                    className={c.button({ tone: 'outline', size: 'sm' })}
+                                    className={c.button({ tone: 'neutral', size: 'md' })}
                                     onClick={() =>
                                         broadcastUrgent(`語音測試，目前語速 ${settings.rate}`)
                                     }
                                 >
-                                    <Volume2 className={c.icon.sm} aria-hidden />
+                                    <Volume2 className={c.icon.md} aria-hidden />
                                     測試語音
                                 </button>
                                 <span className={styles.hint}>不受總開關影響：驗的是發聲管道，不是播報規則</span>
@@ -464,7 +462,7 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
 
                             <div className={styles.addRow}>
                                 <input
-                                    className={c.input({ size: 'sm' })}
+                                    className={c.input({ size: 'md' })}
                                     aria-label='加入播報商品'
                                     placeholder='加入商品（如：2330、CDFR1）'
                                     value={input}
