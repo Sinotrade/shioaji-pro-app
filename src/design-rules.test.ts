@@ -359,7 +359,6 @@ const PX_FONT_SIZE =
     /\bfontSize['"]?\s*:\s*(?:\d+(?:\.\d+)?(?![\w.%'"`])|['"`]\s*\d+(?:\.\d+)?px\b)|\bfontSize=\{?\s*(?:\d+(?:\.\d+)?(?![\w.%])|['"`]\s*\d+(?:\.\d+)?(?:px)?['"`])/g;
 // 目前已有的（2026-12-10）
 const PX_FONT_SIZE_ALLOWED: Record<string, number> = {
-    'src/components/bottom-dock.tsx': 2,
     'src/components/candle-chart.tsx': 1,
     'src/components/intraday-chart.tsx': 1,
     'src/components/intraday-wall.tsx': 1,

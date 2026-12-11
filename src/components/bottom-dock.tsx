@@ -266,13 +266,14 @@ export function BottomDock({
                         {t.label}
                     </button>
                 ))}
-                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }} title={statusTitle}>
+                <span className={styles.tabStatus} title={statusTitle}>
                     {statusLabel}
                     {statusUpdatedAt ? ` · 查詢 ${new Date(statusUpdatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
                 </span>
                 <span className={styles.tabSpacer} />
                 <select
-                    className={styles.accountSelect}
+                    className={styles.scopeSelect}
+                    aria-label='帳戶範圍'
                     title='帳戶範圍（選個別帳戶會同步下單面板）'
                     value={scope}
                     onChange={(e) => {
@@ -321,6 +322,7 @@ export function BottomDock({
                         className={
                             styles.ctrlOpt[mode === 'merged' ? 'on' : 'off']
                         }
+                        aria-pressed={mode === 'merged'}
                         onClick={() => setMode('merged')}
                     >
                         合併
@@ -329,6 +331,7 @@ export function BottomDock({
                         className={
                             styles.ctrlOpt[mode === 'grouped' ? 'on' : 'off']
                         }
+                        aria-pressed={mode === 'grouped'}
                         onClick={() => setMode('grouped')}
                     >
                         分帳戶
@@ -341,6 +344,7 @@ export function BottomDock({
                             className={
                                 styles.ctrlOpt[market === c.key ? 'on' : 'off']
                             }
+                            aria-pressed={market === c.key}
                             onClick={() => setMarket(c.key)}
                         >
                             {c.label}
@@ -408,7 +412,7 @@ export function BottomDock({
                     </span>
                 )}
             </div>
-            {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} style={{ padding: '4px 10px', fontSize: 12 }}>{queryError}</div>}
+            {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} className={styles.queryError}>{queryError}</div>}
             {tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
