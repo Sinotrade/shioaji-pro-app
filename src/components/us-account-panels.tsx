@@ -91,17 +91,26 @@ const rowsOf = <T,>(r: PerAccount<T>): T | null => (r.state === 'ok' || r.state 
 
 interface UsFundsData { balance: PerAccount<IntlAccountBalance>[]; settlements: PerAccount<IntlSettlement[]>[] }
 
-export function UsAccountSection({ accounts }: { accounts: Account[] }) {
+/** 美股帳務的查詢狀態（dock 只看美股時的狀態列用） */
+export interface UsAccountQueryStatus { updatedAt: number | null; error: string | null; loading: boolean }
+
+export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; onStatus?: (status: UsAccountQueryStatus | null) => void }) {
     const privMoney = usePrivacyMoney();
     const privacy = usePrivacyMode();
     const key = accounts.map(acctKey).join(',');
-    const { data, error, loading, refresh } = useQuery<UsFundsData>(
+    const { data, error, loading, refresh, updatedAt } = useQuery<UsFundsData>(
         useCallback(() => runUsBatch(async batch => ({
             balance: await batch.each('balance', accounts, a => fetchUsBalance(a)),
             settlements: await batch.each('settlements', accounts, fetchUsSettlements),
         })), [key]),
         `us-funds:${key}`, accounts.length > 0,
     );
+    // 部分帳戶失敗（保留上次資料）也算待對帳
+    const partial = data && (someFailed(data.balance) || someFailed(data.settlements))
+        ? [failureText(data.balance), failureText(data.settlements)].filter(Boolean).join('；') : null;
+    const statusError = error ?? partial;
+    useEffect(() => { onStatus?.({ updatedAt, error: statusError, loading }); }, [onStatus, updatedAt, statusError, loading]);
+    useEffect(() => () => onStatus?.(null), [onStatus]);
     // dock「更新帳務」與美股下單／刪單／減量後重查（502／503 之後也能再試）
     useEffect(() => onUsAccountRefresh(() => void refresh()), [refresh]);
     const unavailable = !!data && allUnavailable(data.balance) && allUnavailable(data.settlements);

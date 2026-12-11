@@ -61,6 +61,23 @@ it('lists balance, buying power, held amount and unsettled amounts in USD', asyn
     expect(t).not.toContain('TWD');
 });
 
+it('reports its query status (time, partial failure) to the dock status line', async () => {
+    m.balance.mockImplementation(async (a: typeof H) => {
+        if (a.account_id.startsWith('0000002')) throw new Error('502 UPSTREAM_ERROR');
+        return { account_type: 'H', currency: 'USD', balance: '100', buying_power: '100' };
+    });
+    m.settlements.mockResolvedValue([]);
+    const onStatus = vi.fn();
+    await mount(createElement(UsAccountSection, { accounts: [acct(), acct(H2)], onStatus }));
+    const last = onStatus.mock.calls.at(-1)![0];
+    expect(last.updatedAt).toEqual(expect.any(Number));
+    expect(last.loading).toBe(false);
+    expect(last.error).toBeTruthy();
+    await act(async () => view?.unmount());
+    view = undefined;
+    expect(onStatus).toHaveBeenLastCalledWith(null);
+});
+
 it('shows one calm 「美股帳務服務尚未開放」 line when gtrade answers 503', async () => {
     m.balance.mockRejectedValue(unavailable());
     m.settlements.mockRejectedValue(unavailable());

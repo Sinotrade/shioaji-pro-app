@@ -49,6 +49,8 @@ import {
     type MarketFilter,
     type SizeClass,
     type ViewMode,
+    usInScope,
+    usScopeVisible,
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
@@ -178,13 +180,15 @@ export function PositionsPane({
         return s;
     }, [rows, sort]);
 
-    // 美股列：只篩期貨或選了單一台股帳戶時不顯示
-    const usVisible = !!us && market !== 'F' && !scopeKey;
+    // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
+    // 篩證券／期貨或選了單一台股帳戶時不顯示
+    const usVisible = !!us && usScopeVisible(market, scopeKey);
     const usRows = useMemo<UsPositionRow[]>(() => {
         if (!us || !usVisible || us.status !== 'ready') return [];
-        if (sort === 'code') return [...us.positions].sort((a, b) => a.code.localeCompare(b.code));
-        return us.positions;
-    }, [us, usVisible, sort]);
+        const inScope = us.positions.filter(p => usInScope(p.account, market, scopeKey));
+        if (sort === 'code') return inScope.sort((a, b) => a.code.localeCompare(b.code));
+        return inScope;
+    }, [us, usVisible, sort, market, scopeKey]);
     const usNotice = !usVisible || !us ? null
         : us.status === 'unsupported' ? { err: false, text: US_POSITIONS_UNAVAILABLE }
         : us.status === 'error' ? { err: true, text: us.error ?? '美股庫存查詢失敗，請按更新重試' }

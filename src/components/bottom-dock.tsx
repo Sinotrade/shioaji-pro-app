@@ -37,14 +37,14 @@ import type {
 import { fmtMoney, fmtSigned } from '../lib/utils/format';
 import { vars } from '../theme.css';
 import { AccountPane, UsAccountSection, UsTodayPnlSection, type AccountRefreshControls } from './bottom-dock-account';
+import type { UsAccountQueryStatus } from './us-account-panels';
 import { OrdersPane } from './bottom-dock-orders';
 import { useUsDockSummary } from './bottom-dock-us';
-import { refreshUsPositions, refreshUsTrades, usAccounts } from '../lib/us/us-trading-state';
+import { refreshUsPositions, refreshUsTrades } from '../lib/us/us-trading-state';
 import { requestUsAccountRefresh } from '../lib/us/us-account-batch';
 import { decIsPositive as decIsPositiveText, fmtDec } from '../lib/us/decimal';
 import { PositionsPane } from './bottom-dock-positions';
 import {
-    accountToRef,
     isStockPosition,
     positionAccountRef,
     positionMarket,
@@ -52,6 +52,10 @@ import {
     tradeAccountRef,
     tradeMarket,
     useDockPref,
+    dockScopeKey,
+    MARKET_FILTERS,
+    usInScope,
+    usOnlyScope,
     type MarketFilter,
     type ViewMode,
 } from './bottom-dock-shared';
@@ -60,6 +64,9 @@ import * as panel from './panel.css';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
 
 type TabKey = 'positions' | 'orders' | 'account';
+
+// 帳戶範圍選單的類別前綴；H（複委託）沿用 dock 分帳戶標題的 [美]
+const SCOPE_TAG: Record<string, string> = { S: '[證]', F: '[期]', H: '[美]' };
 
 export function BottomDock({
     positions,
@@ -81,6 +88,7 @@ export function BottomDock({
     // 待確認卡「開啟委託查詢」(#201 ③)：委託分頁、全部狀態與帳戶、更新一次
     const [showAllOrders, setShowAllOrders] = useState(0);
     const [accountRefresh, setAccountRefresh] = useState<AccountRefreshControls | null>(null);
+    const [usAccountStatus, setUsAccountStatus] = useState<UsAccountQueryStatus | null>(null);
     const queryStatus = portfolio.queries[tab];
     const positionsQuery = portfolio.queries.positions;
     const positionsStatus = queryDisplayState(positionsQuery);
@@ -93,7 +101,6 @@ export function BottomDock({
     const queryError = tab === 'orders'
         && queryStatus.error === '刪單／改單結果待確認；請手動更新委託，不要自動重送'
         ? null : queryStatus.error;
-    const refreshing = portfolio.loading || (tab === 'account' && !!accountRefresh?.loading);
     const tabLabel = { positions: '持倉', orders: '委託', account: '帳務' }[tab];
     const refreshTab = () => {
         void refreshTradingState(tab);
@@ -115,10 +122,11 @@ export function BottomDock({
     );
     const [market, setMarket] = useDockPref<MarketFilter>(
         'market',
-        ['all', 'S', 'F'],
+        MARKET_FILTERS,
         'all',
     );
-    // 帳戶範圍：'' = 全部帳戶，其餘為 broker_id-account_id。
+    // 帳戶範圍：'' = 全部帳戶，S/F 為 broker_id-account_id，H（美股複委託）為
+    // H:broker_id-account_id（dockScopeKey；H 和 S 可能共用帳號，要帶類別）。
     // scope 選項/持倉 fan-out 使用可交易帳戶；被擋的帳戶（issue #16）
     // 另外灰字列出。模擬模式允許未簽署帳戶。
     const [scope, setScope] = useState('');
@@ -129,24 +137,25 @@ export function BottomDock({
         setShowAllOrders(n => n + 1);
         void refreshTradingState('orders'); // same as the dock's own 更新委託
     });
-    const tradable = accounts.filter(
-        (a) =>
-            canTrade(a) && (a.account_type === 'S' || a.account_type === 'F'),
+    const scopable = accounts.filter(
+        (a) => a.account_type === 'S' || a.account_type === 'F' || a.account_type === 'H',
     );
-    const unsigned = accounts.filter(
-        (a) =>
-            !canTrade(a) && (a.account_type === 'S' || a.account_type === 'F'),
-    );
+    const tradable = scopable.filter(canTrade);
+    const unsigned = scopable.filter((a) => !canTrade(a));
     useEffect(() => {
-        if (
-            scope &&
-            !tradable.some((a) => refKey(accountToRef(a)) === scope)
-        ) {
+        if (scope && !tradable.some((a) => dockScopeKey(a) === scope)) {
             setScope('');
         }
     }, [scope, tradable]);
-    const scopeAccount =
-        tradable.find((a) => refKey(accountToRef(a)) === scope) ?? null;
+    const scopeSelected = tradable.find((a) => dockScopeKey(a) === scope) ?? null;
+    // 台股帳務／摘要用的範圍帳戶（選 H 帳戶時台股區塊不顯示，見 usOnly）
+    const scopeAccount = scopeSelected?.account_type === 'H' ? null : scopeSelected;
+    // 範圍或 chip 只看美股：台股摘要與帳務區塊不顯示
+    const usOnly = usOnlyScope(market, scope);
+    const refreshing = portfolio.loading || (tab === 'account' && (!!accountRefresh?.loading || (usOnly && !!usAccountStatus?.loading)));
+    // 只看美股時台股查詢狀態不影響計數與空表（台股列本來就不顯示）
+    const posStatus = usOnly ? 'ready' : positionsStatus;
+    const ordStatus = usOnly ? 'ready' : ordersStatus;
     const fallback = { stock: selectedStock, futures: selectedFutures };
 
     // 計數器必須跟委託清單看同一份（市場/帳戶範圍過濾後）— 否則
@@ -161,31 +170,31 @@ export function BottomDock({
     ).length;
 
     // 美股（H 帳戶）列併入委託／持倉表、計數併入分頁標籤；損益不併：台幣與美元分開顯示
-    const us = useUsDockSummary(market !== 'F' && !scope);
+    const us = useUsDockSummary(market, scope);
     // 切到持倉分頁時查一次美股庫存（原本由獨立區段掛載時觸發）
     useEffect(() => {
         if (tab === 'positions' && us.has) void refreshUsPositions();
     }, [tab, us.has]);
     const usPositions = us.shown ? us.positions ?? 0 : 0;
     const usPending = us.shown && us.positions === null;
-    const posCount = positions.length + usPositions;
-    const ordActive = activeOrders + (us.shown ? us.activeOrders : 0);
-    const ordTotal = scopedTrades.length + (us.shown ? us.totalOrders : 0);
-    const tabs: { key: TabKey; label: string }[] = [
-        { key: 'positions', label: `持倉 Positions [${positionsStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
-        {
-            key: 'orders',
-            label: `委託 Orders [${ordersStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
-        },
-        { key: 'account', label: '帳務/交割 Account' },
-    ];
-
-    // ---- 摘要列：scope＋市場篩選後的彙總 ----
+    // ---- 摘要列：scope＋市場篩選後的彙總；持倉計數也看同一份（issue #19、#502） ----
     const sumRows = positions.filter((p) => {
         if (market !== 'all' && positionMarket(p) !== market) return false;
         if (scope) return refKey(positionAccountRef(p, fallback)) === scope;
         return true;
     });
+    const posCount = sumRows.length + usPositions;
+    const ordActive = activeOrders + (us.shown ? us.activeOrders : 0);
+    const ordTotal = scopedTrades.length + (us.shown ? us.totalOrders : 0);
+    const tabs: { key: TabKey; label: string }[] = [
+        { key: 'positions', label: `持倉 Positions [${posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
+        {
+            key: 'orders',
+            label: `委託 Orders [${ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
+        },
+        { key: 'account', label: '帳務/交割 Account' },
+    ];
+
     const totalPnl = sumRows.reduce((s, p) => s + p.pnl, 0);
     const stockRows = sumRows.filter(isStockPosition);
     const hasFutRows = sumRows.length !== stockRows.length;
@@ -204,6 +213,7 @@ export function BottomDock({
     const pnlDir = totalPnl > 0 ? 'up' : totalPnl < 0 ? 'down' : 'flat';
     // 期貨帳戶指標只在範圍含期貨帳戶時顯示
     const showFut =
+        !usOnly &&
         market !== 'S' &&
         (scope === '' || scopeAccount?.account_type === 'F') &&
         !!margin;
@@ -220,10 +230,28 @@ export function BottomDock({
                   : undefined
             : undefined;
 
+    // ---- 標題列狀態：只看美股時用美股自己的查詢狀態，不顯示台股查詢的時間與待對帳 ----
+    const usQuery = tab === 'positions'
+        ? { updatedAt: us.state.positionsUpdatedAt, problem: us.state.positionsStatus === 'error' ? us.state.positionsError : null }
+        : tab === 'orders'
+          ? { updatedAt: us.state.updatedAt, problem: us.state.error ?? us.state.hint }
+          : { updatedAt: usAccountStatus?.updatedAt ?? null, problem: usAccountStatus?.error ?? null };
+    const modeLabel = tab === 'positions' ? '即時估算' : tab === 'orders' ? '即時回報' : '帳務快照';
+    const modeTitle = tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : '帳務為上次查詢快照';
+    const statusLabel = usOnly
+        ? (usQuery.problem ? '待對帳' : modeLabel)
+        : queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : modeLabel;
+    const statusTitle = usOnly ? usQuery.problem ?? modeTitle : queryStatus.error ?? modeTitle;
+    const statusUpdatedAt = usOnly ? usQuery.updatedAt : queryStatus.updatedAt;
+
+    // 帳務分頁的美股區只查範圍內的 H 帳戶
+    const usScopeAccounts = tradable.filter((a) => a.account_type === 'H' && usInScope(a, market, scope));
+
     const marketChips: { key: MarketFilter; label: string }[] = [
         { key: 'all', label: '全部' },
         { key: 'S', label: '證券' },
         { key: 'F', label: '期貨' },
+        { key: 'H', label: '美股' },
     ];
 
     return (
@@ -238,23 +266,25 @@ export function BottomDock({
                         {t.label}
                     </button>
                 ))}
-                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }} title={queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : '帳務為上次查詢快照')}>
-                    {queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : tab === 'positions' ? '即時估算' : tab === 'orders' ? '即時回報' : '帳務快照'}
-                    {queryStatus.updatedAt ? ` · 查詢 ${new Date(queryStatus.updatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
+                <span className={styles.tabStatus} title={statusTitle}>
+                    {statusLabel}
+                    {statusUpdatedAt ? ` · 查詢 ${new Date(statusUpdatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
                 </span>
                 <span className={styles.tabSpacer} />
                 <select
-                    className={styles.accountSelect}
+                    className={styles.scopeSelect}
+                    aria-label='帳戶範圍'
                     title='帳戶範圍（選個別帳戶會同步下單面板）'
                     value={scope}
                     onChange={(e) => {
                         const v = e.target.value;
                         setScope(v);
                         const acc = tradable.find(
-                            (a) => refKey(accountToRef(a)) === v,
+                            (a) => dockScopeKey(a) === v,
                         );
                         if (acc) {
                             // 個別帳戶：同步 account-store，下單面板跟著切
+                            // （H 帳戶同步美股下單面板的 selectedIntl）
                             selectAccount(acc);
                             onTradesChanged();
                         }
@@ -262,17 +292,17 @@ export function BottomDock({
                 >
                     <option value=''>全部帳戶</option>
                     {tradable.map((a) => {
-                        const key = refKey(accountToRef(a));
+                        const key = dockScopeKey(a);
                         return (
                             <option key={key} value={key}>
-                                {a.account_type === 'S' ? '[證]' : '[期]'}{' '}
+                                {SCOPE_TAG[a.account_type]}{' '}
                                 {a.broker_id}-
                                 {maskAccountId(a.account_id, priv)}
                             </option>
                         );
                     })}
                     {unsigned.map((a) => {
-                        const key = refKey(accountToRef(a));
+                        const key = dockScopeKey(a);
                         return (
                             <option
                                 key={key}
@@ -280,7 +310,7 @@ export function BottomDock({
                                 disabled
                                 title={UNSIGNED_TITLE}
                             >
-                                {a.account_type === 'S' ? '[證]' : '[期]'}{' '}
+                                {SCOPE_TAG[a.account_type]}{' '}
                                 {a.broker_id}-
                                 {maskAccountId(a.account_id, priv)} · {UNSIGNED_LABEL}
                             </option>
@@ -292,6 +322,7 @@ export function BottomDock({
                         className={
                             styles.ctrlOpt[mode === 'merged' ? 'on' : 'off']
                         }
+                        aria-pressed={mode === 'merged'}
                         onClick={() => setMode('merged')}
                     >
                         合併
@@ -300,6 +331,7 @@ export function BottomDock({
                         className={
                             styles.ctrlOpt[mode === 'grouped' ? 'on' : 'off']
                         }
+                        aria-pressed={mode === 'grouped'}
                         onClick={() => setMode('grouped')}
                     >
                         分帳戶
@@ -312,6 +344,7 @@ export function BottomDock({
                             className={
                                 styles.ctrlOpt[market === c.key ? 'on' : 'off']
                             }
+                            aria-pressed={market === c.key}
                             onClick={() => setMarket(c.key)}
                         >
                             {c.label}
@@ -321,7 +354,7 @@ export function BottomDock({
                 <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
             </div>
             <div className={styles.summaryRow}>
-                <span className={styles.sumItem}>
+                {!usOnly && <span className={styles.sumItem}>
                     <span className={styles.sumLabel}>{us.shown ? '總損益（台幣）' : '總損益'}</span>
                     <span
                         className={`${styles.sumValue} ${panel.dirText[pnlDir]}`}
@@ -335,7 +368,7 @@ export function BottomDock({
                             </span>
                         )}
                     </span>
-                </span>
+                </span>}
                 {us.shown && us.pnlUsd !== null && (
                     <span className={styles.sumItem}>
                         <span className={styles.sumLabel} title={us.pnlPartial ? '部分美股庫存沒有市價，未計入損益' : undefined}>
@@ -346,7 +379,7 @@ export function BottomDock({
                         </span>
                     </span>
                 )}
-                {market !== 'F' && stockRows.length > 0 && (
+                {!usOnly && market !== 'F' && stockRows.length > 0 && (
                     <span className={styles.sumItem}>
                         <span className={styles.sumLabel}>總市值</span>
                         <span className={styles.sumValue}>
@@ -379,13 +412,13 @@ export function BottomDock({
                     </span>
                 )}
             </div>
-            {queryError && <div role="status" title={queryStatus.failure?.raw} style={{ padding: '4px 10px', fontSize: 12 }}>{queryError}</div>}
+            {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} className={styles.queryError}>{queryError}</div>}
             {tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
                     latestPositions={() => getTradingState().positions}
-                    initialStatus={positionsStatus}
-                    failure={positionsFailure}
+                    initialStatus={posStatus}
+                    failure={usOnly ? null : positionsFailure}
                     onRetry={() => void refreshTradingState('positions')}
                     twVersion={positionsQuery.updatedAt ?? 0}
                     mode={mode}
@@ -401,7 +434,7 @@ export function BottomDock({
             {tab === 'orders' && (
                 <OrdersPane
                     trades={trades}
-                    initialStatus={ordersStatus}
+                    initialStatus={ordStatus}
                     mode={mode}
                     market={market}
                     scopeKey={scope}
@@ -419,7 +452,8 @@ export function BottomDock({
             )}
             {tab === 'account' && (
                 <div className={panel.panelBody}>
-                    <AccountPane
+                    {/* 範圍或 chip 只看美股時不畫台股帳務（否則會顯示「無符合範圍的帳戶」） */}
+                    {!usOnly && <AccountPane
                         mode={mode}
                         funds={portfolio.funds}
                         onRetryFunds={() => void refreshTradingState('account')}
@@ -440,9 +474,9 @@ export function BottomDock({
                         market={market}
                         scopeAccount={scopeAccount}
                         onRefreshControls={setAccountRefresh}
-                    />
-                    {us.shown && <UsAccountSection accounts={usAccounts()} />}
-                    {us.shown && <UsTodayPnlSection accounts={usAccounts()} />}
+                    />}
+                    {us.shown && <UsAccountSection accounts={usScopeAccounts} onStatus={setUsAccountStatus} />}
+                    {us.shown && <UsTodayPnlSection accounts={usScopeAccounts} />}
                 </div>
             )}
         </div>

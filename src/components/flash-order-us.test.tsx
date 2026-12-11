@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
     observe: vi.fn(),
     notify: vi.fn(),
     confirm: vi.fn(),
+    selectedIntl: null as unknown,
+    selectAccount: vi.fn(),
 }));
 const { H, H2, S } = vi.hoisted(() => {
     const H = { account_type: 'H', broker_id: '9A95', account_id: '1234567', signed: true, person_id: 'P', username: 'U' } as Account;
@@ -28,8 +30,8 @@ const { H, H2, S } = vi.hoisted(() => {
 });
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => mocks.quote, useTradingLive: () => mocks.live }));
 vi.mock('../lib/account-store', () => {
-    const state = () => ({ loaded: true, accounts: [S, H, H2], selectedStock: S, selectedFutures: null, selectedIntl: H });
-    return { ensureAccounts: () => undefined, useAccounts: state, getAccountState: state, subscribeAccounts: () => () => undefined };
+    const state = () => ({ loaded: true, accounts: [S, H, H2], selectedStock: S, selectedFutures: null, selectedIntl: mocks.selectedIntl ?? H });
+    return { ensureAccounts: () => undefined, selectAccount: mocks.selectAccount, useAccounts: state, getAccountState: state, subscribeAccounts: () => () => undefined };
 });
 vi.mock('../hooks/use-us-snapshot', async importOriginal => ({ ...(await importOriginal<object>()), useUsSnapshot: () => mocks.snap }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => false, maskAccountId: (id: string) => id, maskName: (n: string) => n, usePrivacyMoney: () => false, maskMoney: (v: string) => v }));
@@ -247,4 +249,19 @@ it('re-locks on symbol change (also after switching back) and on disconnect', as
     expect(text(view.root)).toContain('啟用閃電下單');
     await act(async () => { cell('187.5', 'buy').props.onClick(); });
     expect(mocks.place).not.toHaveBeenCalled();
+});
+
+it('follows the global Intl selection and its picker selects globally, like the TW ticket (dock 帳戶範圍, #502)', async () => {
+    mocks.selectedIntl = H;
+    try {
+        await render();
+        const select = () => view.root.find(n => n.type === 'select' && n.props['aria-label'] === '美股閃電下單帳戶');
+        expect(select().props.value).toBe(`${H.broker_id}-${H.account_id}`);
+        await act(async () => { select().props.onChange({ target: { value: `${H2.broker_id}-${H2.account_id}` } }); });
+        expect(mocks.selectAccount).toHaveBeenCalledWith(H2);
+        // dock 選了 H2（selectAccount → selectedIntl）：面板跟著全域選擇
+        mocks.selectedIntl = H2;
+        await act(async () => { view.update(createElement(FlashOrder, { contract: aapl } as never)); });
+        expect(select().props.value).toBe(`${H2.broker_id}-${H2.account_id}`);
+    } finally { mocks.selectedIntl = null; }
 });

@@ -13,7 +13,7 @@
 | --- | --- | --- | --- |
 | `src/theme.css.ts`、`src/lib/theme-palette.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
 | `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
-| `.tsx` 行內樣式寫死的字級：`bottom-dock.tsx`（`fontSize: 11`、`12`）、`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``）；SVG 的 `fontSize` 屬性 | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]`；寫成 px 的不跟字級設定縮放 | px 的清單與次數在 `src/design-rules.test.ts` 的 `PX_FONT_SIZE_ALLOWED`；逐面板套用時處理 |
+| `.tsx` 行內樣式寫死的字級：`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``）；SVG 的 `fontSize` 屬性 | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]`；寫成 px 的不跟字級設定縮放 | px 的清單與次數在 `src/design-rules.test.ts` 的 `PX_FONT_SIZE_ALLOWED`；逐面板套用時處理 |
 | 既有的面板、對話框與工具列 | UI-KIT-1 設計變數（角落對齊） | 角落元件離兩條邊的間距不是 `space[3]` 加 1px，上方和側邊間距不同，同一列的分段切換與按鈕高度、圓角不同；對話框底部的按鈕靠右，沒有用 `actions`。例：`notice-center.css.ts` 的工具列上方 `4px`、側邊 `space.sm` | 逐面板套用時處理；沒有自動檢查 |
 | `apply-guide.css.ts`（申請引導，`assistant-fab.css.ts` 也用它的色票 `g`） | UI-KIT-1 | 自己的色票：Shioaji logo 藏青（2026-11-25 owner 選定），40 處寫死的色碼與陰影；浮鈕滑過用 `filter: brightness(1.08)`（色票沒有滑過色） | 申請流程在登入前、獨立於 App 主題；清單與次數在 `src/design-rules.test.ts` 的 `RAW_COLOR_ALLOWED` |
 | 熱力圖、市場脈動的磚塊滑過（`sector-heatmap.css.ts`、`market-pulse-panel.css.ts`） | UI-KIT-1 | 用 `filter: brightness()`：磚塊顏色隨資料連續變化，沒有對應的 `*Hover` token | 不是按鈕，維持原樣 |

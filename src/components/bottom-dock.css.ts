@@ -2,6 +2,7 @@
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { select } from './controls.css';
 
 export const dock = style({
     display: 'flex',
@@ -60,6 +61,28 @@ export const accountSelect = style({
     outline: 'none',
     maxWidth: '11rem',
     ':focus': { borderColor: vars.color.accent },
+});
+
+// 帳戶範圍選單：共用的 select（工具列用 sm 高度，和市場篩選 chips 同高）
+export const scopeSelect = style([select, {
+    width: 'auto',
+    maxWidth: '14rem',
+    height: vars.controlHeight.sm,
+    fontFamily: vars.font.mono,
+    fontSize: vars.fontSize[2],
+    marginRight: vars.space[3],
+}]);
+
+// 標題列的查詢狀態（即時估算／即時回報／帳務快照 · 查詢時間）
+export const tabStatus = style({
+    fontSize: vars.fontSize[1],
+    whiteSpace: 'nowrap',
+});
+
+// 查詢錯誤列（分頁上方）
+export const queryError = style({
+    padding: `${vars.space[2]} ${vars.space[5]}`,
+    fontSize: vars.fontSize[2],
 });
 
 export const clickableRow = style({
@@ -573,6 +596,11 @@ export const ctrlGroup = style({
 });
 
 const ctrlOptBase = style({
+    // 和帳戶範圍選單同高（controlHeight.sm）
+    boxSizing: 'border-box',
+    display: 'inline-flex',
+    alignItems: 'center',
+    height: vars.controlHeight.sm,
     fontFamily: vars.font.body,
     fontSize: '0.64rem',
     fontWeight: 500,
