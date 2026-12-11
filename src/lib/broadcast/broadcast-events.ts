@@ -152,7 +152,11 @@ export function describeOrderVoice(
         }
         case 'UpdatePrice': {
             const to = ev.modifiedPrice > 0 ? ev.modifiedPrice : ev.price;
-            return `改價${cover}${act} ${code} ${speakNumber(ev.quantity)} ${unit} ${speakNumber(to)}`.trim();
+            // 口數要用「當下有效量」：改量之後 order.quantity 仍是原始委託量
+            // （實測 2026-12-10 回報 24E3B0：5 口 → 改量 3 口，改價回報 order.quantity=5、
+            //  status.order_quantity=3、cancel_quantity=2），念 quantity 會說出已不存在的數量。
+            const qty = ev.orderQuantity > 0 ? ev.orderQuantity : ev.quantity;
+            return `改價${cover}${act} ${code} ${speakNumber(qty)} ${unit} ${speakNumber(to)}`.trim();
         }
         case 'UpdateQty': {
             const cut = ev.cancelQuantity;

@@ -153,6 +153,26 @@ describe('委託語音', () => {
         ).toBe('改價買進 2330 1000 張 1950');
     });
 
+    // 實測 2026-12-10（shioaji 1.8.0，回報 24E3B0）：5 口 → 改量 3 口 → 再改價。
+    // 改價回報的 order.quantity 仍是原始委託量 5，status.order_quantity 才是當下有效量 3
+    // （同筆最終狀態：order.quantity=5、cancel_quantity=2、deal_quantity=0）。
+    // 用 quantity 會念成「改價 5 口」—— 使用者聽到的是已經不存在的數量。
+    it('改價用「當下有效口數」，不是原始委託量（改量後再改價）', () => {
+        expect(
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'TXFL6',
+                    quantity: 5,
+                    orderQuantity: 3,
+                    cancelQuantity: 2,
+                    opType: 'UpdatePrice',
+                    modifiedPrice: 38899,
+                }),
+            ),
+        ).toBe('改價買進 TXFL6 3 口 38899');
+    });
+
     it('減量說出減掉的數量', () => {
         expect(
             describeOrderVoice(order({ opType: 'UpdateQty', cancelQuantity: 500 })),
