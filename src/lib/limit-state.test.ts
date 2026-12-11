@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from 'vitest';
 import type { ContractInfo } from './types/contract';
-import { hasPriceLimits, limitStateOf } from './limit-state';
+import type { Snapshot, SseTick } from './types/market';
+import { hasPriceLimits, limitsSameDay, limitStateOf, quoteReference } from './limit-state';
 
 function c(over: Partial<ContractInfo>): ContractInfo {
     return {
@@ -122,5 +123,31 @@ describe('hasPriceLimits', () => {
         expect(hasPriceLimits(c({ limit_up: 100, limit_down: 0 }))).toBe(false);
         expect(hasPriceLimits(c({ limit_up: 90, limit_down: 100 }))).toBe(false);
         expect(hasPriceLimits(c({ limit_up: undefined as unknown as number }))).toBe(false);
+    });
+});
+
+describe('quoteReference／limitsSameDay（漲跌停是不是今天的）', () => {
+    const tick = (close: string, price_chg?: string) => ({ close, price_chg }) as SseTick;
+    const snap = (close: number, change_price: number) => ({ close, change_price }) as Snapshot;
+
+    it('成交價減漲跌＝參考價；有成交就不看快照', () => {
+        expect(quoteReference(tick('369', '33.5'), undefined)).toBe(335.5);
+        expect(quoteReference(tick('369', '0'), undefined)).toBe(369);
+        expect(quoteReference(tick('369', ''), snap(369, 33.5))).toBeUndefined();
+    });
+
+    it('沒有成交看快照；推出 0（沒成交的 0／0 快照）或都沒有 → undefined', () => {
+        expect(quoteReference(undefined, snap(369, 33.5))).toBe(335.5);
+        expect(quoteReference(undefined, snap(0, 0))).toBeUndefined();
+        expect(quoteReference(undefined, undefined)).toBeUndefined();
+    });
+
+    it('和合約參考價差不到半檔 → 同一天；超過 → 不是；推不出參考價當同一天', () => {
+        const k = c({ code: '7765', reference: 335.5, limit_up: 369, limit_down: 302 });
+        expect(limitsSameDay(k, 335.5)).toBe(true);
+        expect(limitsSameDay(k, 335.7)).toBe(true); // 級距 0.5，半檔 0.25 以內
+        expect(limitsSameDay(k, 335)).toBe(false); // 差一檔
+        expect(limitsSameDay(k, 305)).toBe(false); // 前一天的成交
+        expect(limitsSameDay(k, undefined)).toBe(true);
     });
 });

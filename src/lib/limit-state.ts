@@ -9,11 +9,12 @@
 //   把停板前一檔誤判成停板
 
 import type { ContractInfo } from './types/contract';
+import type { Snapshot, SseTick } from './types/market';
 import { tickDecimals, tickSizeFor } from './utils/ticksize';
 
 export type LimitState = 'up' | 'down' | null;
 
-type LimitContract = Pick<
+export type LimitContract = Pick<
     ContractInfo,
     'code' | 'exchange' | 'security_type' | 'target_code' | 'limit_up' | 'limit_down'
 > &
@@ -50,4 +51,26 @@ export function limitStateOf(
     if (px >= round(lu)) return 'up';
     if (px <= round(ld)) return 'down';
     return null;
+}
+
+// 參考價跟著報價自己推（現價減漲跌）：盤前開 App 或 App 跨夜開著時，合約已換成新交易日的參考價與漲跌停，
+// 快照或即時成交卻還是前一天的。沒成交商品的快照可能是 0／0，推出 0 時回 undefined（照用合約參考價）
+export function quoteReference(
+    tick: Pick<SseTick, 'close' | 'price_chg'> | undefined,
+    snapshot: Pick<Snapshot, 'close' | 'change_price'> | undefined,
+): number | undefined {
+    const derived = tick
+        ? tick.price_chg ? Number(tick.close) - Number(tick.price_chg) : NaN
+        : snapshot ? snapshot.close - snapshot.change_price : NaN;
+    return Number.isFinite(derived) && derived > 0 ? derived : undefined;
+}
+
+// 漲跌停跟著合約走：報價推出的參考價（quoteReference）和合約差超過半個跳動時，兩者不是同一個交易日，
+// 不判停板。推不出參考價時當成同一天
+export function limitsSameDay(
+    contract: Parameters<typeof tickSizeFor>[0] & Pick<ContractInfo, 'reference'>,
+    quoteRef: number | undefined,
+): boolean {
+    return quoteRef === undefined
+        || Math.abs(quoteRef - contract.reference) < tickSizeFor(contract, contract.reference) / 2;
 }

@@ -1,7 +1,17 @@
 // src/components/depth-ladder.css.ts
 
-import { style } from '@vanilla-extract/css';
+import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+
+// 最小欄寬放得下六個字：價格「369.50」「23,456」，量「12,345」。
+// 量欄最寬 3.2rem；放不下最小欄寬時（約 180 px 的面板）改用窄版字級與間距。
+const LADDER_COLUMNS = 'minmax(2.5rem, 3.2rem) minmax(3.1rem, 1fr) minmax(3.1rem, 1fr) minmax(2.5rem, 3.2rem)';
+const COMPACT = '(max-width: 12rem)';
+const COMPACT_FONT = '0.56rem';
+const COMPACT_ROW = {
+    gridTemplateColumns: 'minmax(2.05rem, 3.2rem) minmax(2.15rem, 1fr) minmax(2.15rem, 1fr) minmax(2.05rem, 3.2rem)',
+    columnGap: '1px',
+};
 
 export const grid = style({
     display: 'flex',
@@ -11,11 +21,12 @@ export const grid = style({
     fontFamily: vars.font.mono,
     fontSize: '0.74rem',
     fontVariantNumeric: 'tabular-nums',
+    containerType: 'inline-size',
 });
 
 export const ladderRow = style({
     display: 'grid',
-    gridTemplateColumns: '3.2rem 1fr 1fr 3.2rem',
+    gridTemplateColumns: LADDER_COLUMNS,
     alignItems: 'center',
     columnGap: vars.space.xs,
     height: '22px',
@@ -23,11 +34,14 @@ export const ladderRow = style({
     borderRadius: vars.radius.sm,
     transition: 'background 0.1s',
     ':hover': { background: vars.color.muted },
+    '@container': { [COMPACT]: COMPACT_ROW },
 });
 
+// 量欄本身就是 FitVol 的盒子：放不下時改寫成萬或「…」，不切位數
 export const volText = style({
     color: vars.color.mutedForeground,
     fontSize: '0.68rem',
+    '@container': { [COMPACT]: { fontSize: COMPACT_FONT } },
 });
 
 export const volTextRight = style([volText, { textAlign: 'right' }]);
@@ -67,6 +81,7 @@ export const priceBid = style({
     width: '100%',
     textAlign: 'right',
     paddingRight: '6px',
+    '@container': { [COMPACT]: { paddingRight: '2px', fontSize: COMPACT_FONT } },
     color: vars.color.up,
     fontWeight: 600,
 });
@@ -77,13 +92,14 @@ export const priceAsk = style({
     width: '100%',
     textAlign: 'left',
     paddingLeft: '6px',
+    '@container': { [COMPACT]: { paddingLeft: '2px', fontSize: COMPACT_FONT } },
     color: vars.color.down,
     fontWeight: 600,
 });
 
 export const headerRow = style({
     display: 'grid',
-    gridTemplateColumns: '3.2rem 1fr 1fr 3.2rem',
+    gridTemplateColumns: LADDER_COLUMNS,
     columnGap: vars.space.xs,
     fontFamily: vars.font.display,
     fontSize: '0.6rem',
@@ -92,11 +108,24 @@ export const headerRow = style({
     textTransform: 'uppercase',
     color: vars.color.mutedForeground,
     padding: '2px 0',
+    '@container': { [COMPACT]: COMPACT_ROW },
 });
 
+// 窄版欄距只有 1px：BID／ASK 各內縮 2px（同下方價格），兩字不會黏在一起
+export const headerBid = style({
+    textAlign: 'right',
+    '@container': { [COMPACT]: { paddingRight: '2px' } },
+});
+
+export const headerAsk = style({
+    '@container': { [COMPACT]: { paddingLeft: '2px' } },
+});
+
+// Σ買｜價差｜Σ賣 兩端對齊（同 main）；合計的寬度跟著數字（FitVol hug），擠不下才縮寫；沒有價差時中間空著
 export const totals = style({
     display: 'flex',
     justifyContent: 'space-between',
+    columnGap: vars.space.xs,
     padding: `4px 2px 0`,
     fontSize: '0.66rem',
     color: vars.color.mutedForeground,
@@ -104,7 +133,17 @@ export const totals = style({
     marginTop: '2px',
 });
 
+// 「Σ買 」貼著數字，買方靠左、賣方靠右（同原本的兩端）；格子可以窄到比數字小，數字才會縮寫
+// 兩邊照內容寬（寬面板與原本一樣），放不下時縮的是數字（FitVol hug），「Σ買 」與價差不縮
+const totSideBase = style({ display: 'flex', alignItems: 'center', minWidth: 0, whiteSpace: 'nowrap' });
+export const totSide = styleVariants({
+    bid: [totSideBase],
+    ask: [totSideBase, { justifyContent: 'flex-end' }],
+});
+export const totLabel = style({ flexShrink: 0 });
+
 export const spread = style({
+    flexShrink: 0,
     fontSize: '0.62rem',
     color: vars.color.mutedForeground,
 });

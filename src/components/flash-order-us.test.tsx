@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 const H: Account = { account_type: 'H', broker_id: '9A95', account_id: '1234567', signed: true, person_id: 'P', username: 'U' } as Account;
 const H2: Account = { ...H, account_id: '7654321' } as Account;
 const S: Account = { account_type: 'S', broker_id: '9A95', account_id: '1234567', signed: true, person_id: 'P', username: 'U' } as Account;
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => mocks.quote, useTradingLive: () => mocks.live }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => mocks.quote, useTradingLive: () => mocks.live }));
 vi.mock('../lib/account-store', () => ({
     ensureAccounts: () => undefined,
     useAccounts: () => ({ loaded: true, accounts: [S, H, H2], selectedStock: S, selectedFutures: null, selectedIntl: H }),

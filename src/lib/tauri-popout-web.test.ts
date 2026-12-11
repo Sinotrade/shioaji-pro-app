@@ -42,6 +42,20 @@ it('seeds a reused flash id only when the old browser window has closed', async 
     expect(replace).toHaveBeenCalledTimes(1);
 });
 
+it('a 五檔 click carries the price in a new window URL; the window name ignores it, so a reopen only focuses', async () => {
+    const created = vi.fn();
+    await openPopout('flash', '2330', { win: 'd1', price: '1085' }, created);
+    expect(open.mock.calls[0]![1]).toBe('sj-popout-flash-2330-d1');
+    expect(replace.mock.calls[0]![0]).toBe('/?popout=flash&code=2330&win=d1&price=1085');
+    const focus = vi.fn();
+    open.mockReturnValueOnce({ location: { href: 'http://localhost/?popout=flash&code=2330&win=d1&price=1085' }, focus });
+    await openPopout('flash', '2330', { win: 'd1', price: '1080' }, created);
+    expect(open.mock.calls[1]![1]).toBe('sj-popout-flash-2330-d1');
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledTimes(1); // 不重新載入，移價靠 flash-focus 廣播
+    expect(focus).toHaveBeenCalledTimes(1);
+});
+
 it('updates a tile account only when a new tile window opens', async () => {
     const created = vi.fn();
     const params = vi.fn(() => ({ win: 'tile-w1' }));

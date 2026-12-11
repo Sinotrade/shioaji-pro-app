@@ -6,9 +6,14 @@ import { tint } from '../ui/tint';
 
 const COLS = '3rem 1fr 4.8rem 1fr 3rem';
 // #216 外側觸買／觸賣欄：觸價 | 委託 | 量 | 價格 | 量 | 委託 | 觸價
-const COLS7 = '1.9rem 2rem minmax(0, 1fr) 3.9rem minmax(0, 1fr) 2rem 1.9rem';
-// 最窄的面板放不下固定欄寬：全部改成比例。買量／賣量同時是限價下單的點擊區，不能收成 0
-const COLS7_MINIMAL = 'minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, 1.6fr) minmax(0, 3.2fr) minmax(0, 1.6fr) minmax(0, 1.3fr) minmax(0, 1.4fr)';
+// 寬面板時固定欄先長到上限（與原本相同）；變窄時固定欄先縮，量欄至少 3.5rem（102,529 放得下）
+const COLS7 = 'minmax(1.4rem, 1.9rem) minmax(1.5rem, 2rem) minmax(3.5rem, 1fr) minmax(3.4rem, 3.9rem) minmax(3.5rem, 1fr) minmax(1.5rem, 2rem) minmax(1.4rem, 1.9rem)';
+// 五欄在 ≤ FLASH_COLLAPSE_PX 的欄寬：委託欄、價格欄收窄，量欄保留寬度
+const COLS5_NARROW = 'minmax(1.2rem, 1.7rem) minmax(2.5rem, 1fr) minmax(2.9rem, 3.4rem) minmax(2.5rem, 1fr) minmax(1.2rem, 1.7rem)';
+
+/** 七欄的最小欄寬（約 259px）放不下的面板寬：收起觸買／觸賣欄，梯子、表頭、合計改五欄（觸價改 Alt＋點）。
+ * 點法跟著變，所以由 flash-order.tsx 量面板寬度決定；CSS 用同一個值換五欄的窄欄寬 */
+export const FLASH_COLLAPSE_PX = 262;
 
 const flashContainer = createContainer();
 
@@ -17,12 +22,15 @@ const flashContainer = createContainer();
 //   > 460px  動作列一列排完
 //   ≤ 460px  帳戶縮窄讓出位置，數量與齒輪不換行；市價買／賣獨佔一列，
 //            平倉／全刪／停損停利固定在下一列
+//   ≤ 339px  表頭改一個字（觸 單 量 價 量 單 觸，全名在 tooltip）；價格欄不顯示最後一筆的量
 //   ≤ 300px  個股期對照列收掉百分比（1口=N張固定靠右，不換行）
-//   ≤ 230px  七欄價格梯全部改比例欄寬，七欄都留得下（最小寬的面板內寬約 204px）
-// 仍放不下時才截斷，全文在 tooltip。
+//   ≤ 262px  收起觸買／觸賣欄改五欄（觸價改 Alt＋點），量欄保留寬度（最小寬的面板內寬約 204px）
+// 量欄的數字由 FitVol 依欄寬挑放得下的寫法（完整 → 萬 → …），不切位數；價格一律完整。
+// 其他仍放不下時才截斷，全文在 tooltip。
 const NARROW = `${flashContainer} (max-width: 460px)`;
+const SHORT = `${flashContainer} (max-width: 339px)`;
 const TIGHT = `${flashContainer} (max-width: 300px)`;
-const MINIMAL = `${flashContainer} (max-width: 230px)`;
+const COLLAPSE = `${flashContainer} (max-width: ${FLASH_COLLAPSE_PX}px)`;
 
 export const wrap = style({
     display: 'flex',
@@ -547,6 +555,9 @@ export const priceCell = style([
     cellBase,
     {
         justifyContent: 'center',
+        // 放不下時靠左（safe），價格不從兩邊被切。放在 @supports 裡：同一條規則寫兩個值時壓縮會
+        // 只留後面那個，不認得 safe 的舊 WebView 就連置中都沒有
+        '@supports': { '(justify-content: safe center)': { justifyContent: 'safe center' } },
         gap: '4px',
         fontWeight: 600,
         borderLeft: `1px solid ${vars.color.border}`,
@@ -571,12 +582,20 @@ export const avgMark = style({
     boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 });
 
+// 價格一律完整：不縮
+export const priceText = style({ flexShrink: 0 });
+
 // inherits the cell color so it stays readable on filled limit rows
+// 放不下時先縮這個並省略（×1,2…），價格不會被擠掉；台股梯子 ≤339px 整個不顯示（見 cols5 下方）
 export const lastVol = style({
     fontSize: '0.58rem',
     fontWeight: 400,
     color: 'inherit',
     opacity: 0.75,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
 });
 
 const volBarBase = style({
@@ -595,6 +614,25 @@ export const volBarAsk = style([volBarBase, { left: 0 }]);
 export const cellText = style({
     position: 'relative',
     zIndex: 1,
+});
+
+// 漲停價上面／跌停價下面的「市價」列：量只顯示、不能點（沒有游標手指與底色變化）
+export const mktVol = styleVariants({
+    buy: [cellBase, { justifyContent: 'flex-end', paddingRight: vars.space[4], color: vars.color.up, cursor: 'default' }],
+    sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: vars.space[4], color: vars.color.down, cursor: 'default' }],
+});
+// 「市價」兩字用同側顏色（買紅賣綠，同五檔的市價列），不用灰字
+const mktPriceBase = style({ fontSize: vars.fontSize[2], cursor: 'default' });
+export const mktPrice = styleVariants({
+    buy: [mktPriceBase, { color: vars.color.up }],
+    sell: [mktPriceBase, { color: vars.color.down }],
+});
+// 市價列不在畫面上時，提示列寫「市價買／市價賣 N」
+// 和鎖漲停標示擠在同一行時讓的是量：數字照量欄的寫法縮（萬、…），不切位數
+const mktNoteBase = style({ display: 'inline-flex', alignItems: 'baseline', minWidth: 0 });
+export const mktNote = styleVariants({
+    buy: [mktNoteBase, { color: vars.color.up }],
+    sell: [mktNoteBase, { color: vars.color.down }],
 });
 
 // floating "back to last price" pill when price leaves the window
@@ -1073,14 +1111,23 @@ export const protectActions = style({
 });
 
 // #216 觸價欄：琥珀色虛線框、hover 顯示「觸≥／觸≤」預覽，跟限價的買量／賣量格分開
-export const cols7 = style({
-    gridTemplateColumns: COLS7,
-    '@container': { [MINIMAL]: { gridTemplateColumns: COLS7_MINIMAL } },
-});
+export const cols7 = style({ gridTemplateColumns: COLS7 });
 // narrower cells in the 7-column ladder: volumes keep their digits
 globalStyle(`${cols7} [data-side='buy']`, { paddingRight: 4 });
 globalStyle(`${cols7} [data-side='sell']`, { paddingLeft: 4 });
+globalStyle(`${cols7} [data-mkt='buy']`, { paddingRight: 4 });
+globalStyle(`${cols7} [data-mkt='sell']`, { paddingLeft: 4 });
 globalStyle(`${cols7} > span, ${cols7} > button`, { whiteSpace: 'nowrap', overflow: 'hidden' });
+/** 五欄（Alt＋點，或面板 ≤ FLASH_COLLAPSE_PX 收起觸價欄）：梯子、市價列、表頭、合計共用 */
+export const cols5 = style({
+    gridTemplateColumns: COLS,
+    '@container': { [COLLAPSE]: { gridTemplateColumns: COLS5_NARROW } },
+});
+// 窄欄時量欄內距同七欄的 4px，量多留一位數
+globalStyle(`${cols5} [data-side='buy'], ${cols5} [data-mkt='buy']`, { '@container': { [COLLAPSE]: { paddingRight: 4 } } });
+globalStyle(`${cols5} [data-side='sell'], ${cols5} [data-mkt='sell']`, { '@container': { [COLLAPSE]: { paddingLeft: 4 } } });
+// ≤339px 價格欄不顯示最後一筆的量，價格一律完整（美股梯子的價格欄較寬，照舊）
+globalStyle(`${cols7} ${lastVol}, ${cols5} ${lastVol}`, { '@container': { [SHORT]: { display: 'none' } } });
 
 export const trigCell = style([
     cellBase,
@@ -1124,6 +1171,15 @@ const headPriceBase = style({
 export const headPrice = styleVariants({
     on: [headPriceBase, { color: vars.color.accent }],
     off: [headPriceBase, { color: vars.color.mutedForeground, ':hover': { color: vars.color.foreground } }],
+});
+
+// ≤339px 表頭改一個字：觸 單 量 價 量 單 觸；買方紅、賣方綠，價格照原色（全名在 tooltip）
+export const headWide = style({ '@container': { [SHORT]: { display: 'none' } } });
+const headShortBase = style({ display: 'none', '@container': { [SHORT]: { display: 'inline' } } });
+export const headShort = styleVariants({
+    buy: [headShortBase, { color: vars.color.up }],
+    sell: [headShortBase, { color: vars.color.down }],
+    price: [headShortBase],
 });
 
 const gearBase = style({
@@ -1176,10 +1232,11 @@ globalStyle(`${markCrowded} > *`, { minWidth: 0, padding: '0 2px' });
 
 // ---- 梯子底部合計列（對齊梯子的欄）----
 // 觸買｜買單＝我的買委託（成交）｜買量＝五檔買量合計｜價格＝現沖先賣回補狀態｜
-// 賣量＝五檔賣量合計｜賣單＝我的賣委託（成交）｜觸賣。欄寬與梯子共用 COLS／cols7
-// （含 ≤230px 的比例欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
-// 我的委託兩行：委託量在上、(成交量) 小字在下；≤230px 收掉成交量（在 tooltip）。
-// 回補狀態：圖示＋短字（待補 N／補齊／待確認）；≤230px 只留圖示＋待補數量。
+// 賣量＝五檔賣量合計｜賣單＝我的賣委託（成交）｜觸賣。欄寬與梯子共用 cols7／cols5
+// （含 ≤262px 的窄欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
+// 五檔量合計由 FitVol 挑放得下的寫法（完整 → 萬 → …），完整數字在 tooltip。
+// 我的委託兩行：委託量在上、(成交量) 小字在下；≤262px 收掉成交量（在 tooltip）。
+// 回補狀態：圖示＋短字（待補 N／補齊／待確認）；≤262px 只留圖示＋待補數量。
 export const totGrid = style({
     display: 'grid',
     alignItems: 'stretch',
@@ -1193,8 +1250,6 @@ export const totGrid = style({
     background: vars.color.panel,
     flexShrink: 0,
 });
-/** 五欄（Alt＋點觸價）；七欄直接用 cols7（含 ≤230px 的比例欄寬） */
-export const totCols5 = style({ gridTemplateColumns: COLS });
 /** 有「我的委託合計」時兩行高 */
 export const totGridTall = style({ height: 28 });
 const totCell = style({ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' });
@@ -1206,6 +1261,8 @@ export const totVol = styleVariants({
 });
 globalStyle(`${cols7} > ${totVol.bid}`, { paddingRight: 4 });
 globalStyle(`${cols7} > ${totVol.ask}`, { paddingLeft: 4 });
+globalStyle(`${cols5} > ${totVol.bid}`, { '@container': { [COLLAPSE]: { paddingRight: 4 } } });
+globalStyle(`${cols5} > ${totVol.ask}`, { '@container': { [COLLAPSE]: { paddingLeft: 4 } } });
 const totMineBase = style([totCell, {
     flexDirection: 'column',
     justifyContent: 'center',
@@ -1222,7 +1279,7 @@ export const totMineFill = style({
     fontWeight: 500,
     color: vars.color.foreground,
     opacity: 0.8,
-    '@container': { [MINIMAL]: { display: 'none' } },
+    '@container': { [COLLAPSE]: { display: 'none' } },
 });
 const totCoverBase = style([totCell, {
     justifyContent: 'center',
@@ -1240,13 +1297,8 @@ export const totCover = styleVariants({
 });
 export const totCoverLabel = style({
     fontFamily: vars.font.body,
-    '@container': { [MINIMAL]: { display: 'none' } },
+    '@container': { [COLLAPSE]: { display: 'none' } },
 });
-
-// 數字的寬窄兩種寫法：>230px 用千分位；≤230px 欄寬改比例，改用不含逗號／萬為單位的短寫
-export const totWide = style({ '@container': { [MINIMAL]: { display: 'none' } } });
-export const totNarrow = style({ display: 'none', '@container': { [MINIMAL]: { display: 'inline' } } });
-globalStyle(`${totGrid}`, { '@container': { [MINIMAL]: { fontSize: '0.58rem' } } });
 
 // 買全刪／賣全刪：合計格本身是按鈕；不改對齊與高度，只加游標與 hover／focus
 const totMineBtnBase = style({
