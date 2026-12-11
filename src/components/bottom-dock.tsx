@@ -37,6 +37,7 @@ import type {
 import { fmtMoney, fmtSigned } from '../lib/utils/format';
 import { vars } from '../theme.css';
 import { AccountPane, UsAccountSection, UsTodayPnlSection, type AccountRefreshControls } from './bottom-dock-account';
+import type { UsAccountQueryStatus } from './us-account-panels';
 import { OrdersPane } from './bottom-dock-orders';
 import { useUsDockSummary } from './bottom-dock-us';
 import { refreshUsPositions, refreshUsTrades } from '../lib/us/us-trading-state';
@@ -87,6 +88,7 @@ export function BottomDock({
     // 待確認卡「開啟委託查詢」(#201 ③)：委託分頁、全部狀態與帳戶、更新一次
     const [showAllOrders, setShowAllOrders] = useState(0);
     const [accountRefresh, setAccountRefresh] = useState<AccountRefreshControls | null>(null);
+    const [usAccountStatus, setUsAccountStatus] = useState<UsAccountQueryStatus | null>(null);
     const queryStatus = portfolio.queries[tab];
     const positionsQuery = portfolio.queries.positions;
     const positionsStatus = queryDisplayState(positionsQuery);
@@ -99,7 +101,6 @@ export function BottomDock({
     const queryError = tab === 'orders'
         && queryStatus.error === '刪單／改單結果待確認；請手動更新委託，不要自動重送'
         ? null : queryStatus.error;
-    const refreshing = portfolio.loading || (tab === 'account' && !!accountRefresh?.loading);
     const tabLabel = { positions: '持倉', orders: '委託', account: '帳務' }[tab];
     const refreshTab = () => {
         void refreshTradingState(tab);
@@ -151,6 +152,7 @@ export function BottomDock({
     const scopeAccount = scopeSelected?.account_type === 'H' ? null : scopeSelected;
     // 範圍或 chip 只看美股：台股摘要與帳務區塊不顯示
     const usOnly = usOnlyScope(market, scope);
+    const refreshing = portfolio.loading || (tab === 'account' && (!!accountRefresh?.loading || (usOnly && !!usAccountStatus?.loading)));
     // 只看美股時台股查詢狀態不影響計數與空表（台股列本來就不顯示）
     const posStatus = usOnly ? 'ready' : positionsStatus;
     const ordStatus = usOnly ? 'ready' : ordersStatus;
@@ -228,6 +230,20 @@ export function BottomDock({
                   : undefined
             : undefined;
 
+    // ---- 標題列狀態：只看美股時用美股自己的查詢狀態，不顯示台股查詢的時間與待對帳 ----
+    const usQuery = tab === 'positions'
+        ? { updatedAt: us.state.positionsUpdatedAt, problem: us.state.positionsStatus === 'error' ? us.state.positionsError : null }
+        : tab === 'orders'
+          ? { updatedAt: us.state.updatedAt, problem: us.state.error ?? us.state.hint }
+          : { updatedAt: usAccountStatus?.updatedAt ?? null, problem: usAccountStatus?.error ?? null };
+    const modeLabel = tab === 'positions' ? '即時估算' : tab === 'orders' ? '即時回報' : '帳務快照';
+    const modeTitle = tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : '帳務為上次查詢快照';
+    const statusLabel = usOnly
+        ? (usQuery.problem ? '待對帳' : modeLabel)
+        : queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : modeLabel;
+    const statusTitle = usOnly ? usQuery.problem ?? modeTitle : queryStatus.error ?? modeTitle;
+    const statusUpdatedAt = usOnly ? usQuery.updatedAt : queryStatus.updatedAt;
+
     // 帳務分頁的美股區只查範圍內的 H 帳戶
     const usScopeAccounts = tradable.filter((a) => a.account_type === 'H' && usInScope(a, market, scope));
 
@@ -250,9 +266,9 @@ export function BottomDock({
                         {t.label}
                     </button>
                 ))}
-                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }} title={queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : '帳務為上次查詢快照')}>
-                    {queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : tab === 'positions' ? '即時估算' : tab === 'orders' ? '即時回報' : '帳務快照'}
-                    {queryStatus.updatedAt ? ` · 查詢 ${new Date(queryStatus.updatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
+                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }} title={statusTitle}>
+                    {statusLabel}
+                    {statusUpdatedAt ? ` · 查詢 ${new Date(statusUpdatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
                 </span>
                 <span className={styles.tabSpacer} />
                 <select
@@ -455,7 +471,7 @@ export function BottomDock({
                         scopeAccount={scopeAccount}
                         onRefreshControls={setAccountRefresh}
                     />}
-                    {us.shown && <UsAccountSection accounts={usScopeAccounts} />}
+                    {us.shown && <UsAccountSection accounts={usScopeAccounts} onStatus={setUsAccountStatus} />}
                     {us.shown && <UsTodayPnlSection accounts={usScopeAccounts} />}
                 </div>
             )}

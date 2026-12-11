@@ -53,11 +53,13 @@ export interface UsTradingState {
     positionsError: string | null;
     /** 每次庫存查詢成功就加一：SDK 每次查詢會重新編 id，庫存明細快取要跟著換 */
     positionsVersion: number;
+    /** 最後一次庫存查詢成功的時間（dock 只看美股時的狀態列用）；尚未成功為 null */
+    positionsUpdatedAt: number | null;
 }
 
 const initial = (): UsTradingState => ({
     trades: [], loading: false, updatedAt: null, error: null, hint: null,
-    positions: [], positionsStatus: 'idle', positionsError: null, positionsVersion: 0,
+    positions: [], positionsStatus: 'idle', positionsError: null, positionsVersion: 0, positionsUpdatedAt: null,
 });
 let state: UsTradingState = initial();
 const listeners = new Set<() => void>();
@@ -670,7 +672,7 @@ export async function refreshUsPositions(): Promise<void> {
     // 查詢回來的 market_price 是後端參考價（不一定是最後成交）：依計價時段偏好用即時成交重算
     serverPositions = rows;
     serverPositionsAt = queriedAt;
-    publish({ positions: rows.map(markFromServer), positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1 });
+    publish({ positions: rows.map(markFromServer), positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: queriedAt });
     syncPositionQuotes();
     loadRegularSnapshots();
 }

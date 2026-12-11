@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const S = { ...H, account_type: 'S' };
 const q = { updatedAt: 1, error: null, needsReconcile: false, reasons: [] };
-const m = vi.hoisted(() => ({ twQuery: null as unknown, market: 'all', selectAccount: vi.fn(), accounts: [] as unknown[], us: {} as Record<string, unknown>, panes: {} as Record<string, Record<string, unknown>>, refreshUsPositions: vi.fn(), refreshUsTrades: vi.fn() }));
+const m = vi.hoisted(() => ({ usAccountStatus: null as unknown, twQuery: null as unknown, market: 'all', selectAccount: vi.fn(), accounts: [] as unknown[], us: {} as Record<string, unknown>, panes: {} as Record<string, Record<string, unknown>>, refreshUsPositions: vi.fn(), refreshUsTrades: vi.fn() }));
 vi.mock('../lib/trading-state', () => ({
     RECONCILE_REASON_LABELS: {}, refreshTradingState: vi.fn(),
     useTradingState: () => ({ loading: false, funds: [], queries: { positions: m.twQuery ?? q, orders: m.twQuery ?? q, account: q } }),
@@ -24,7 +24,17 @@ vi.mock('../lib/stream', () => ({ ensureStream: vi.fn(), getStreamStatus: () => 
 vi.mock('../lib/quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./bottom-dock-positions', () => ({ PositionsPane: (p: Record<string, unknown>) => { m.panes.positions = p; return null; } }));
 vi.mock('./bottom-dock-orders', () => ({ OrdersPane: (p: Record<string, unknown>) => { m.panes.orders = p; return null; } }));
-vi.mock('./bottom-dock-account', () => ({ AccountPane: () => '台股帳務', UsAccountSection: ({ accounts }: { accounts: { account_id: string }[] }) => `美股帳務:${accounts.map(a => a.account_id).join(',')}`, UsTodayPnlSection: () => null }));
+vi.mock('./bottom-dock-account', async () => {
+    const { useEffect } = await import('react');
+    return {
+        AccountPane: () => '台股帳務',
+        UsAccountSection: ({ accounts, onStatus }: { accounts: { account_id: string }[]; onStatus?: (s: unknown) => void }) => {
+            useEffect(() => { onStatus?.(m.usAccountStatus); }, [onStatus]);
+            return `美股帳務:${accounts.map(a => a.account_id).join(',')}`;
+        },
+        UsTodayPnlSection: () => null,
+    };
+});
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useDockPref: (k: string, _a: unknown, fallback: string) => [k === 'market' ? m.market : fallback, vi.fn()] }));
 import { BottomDock } from './bottom-dock';
 
@@ -40,6 +50,7 @@ beforeEach(() => {
     m.market = 'all';
     m.accounts = [S, H];
     m.twQuery = null;
+    m.usAccountStatus = null;
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -153,5 +164,38 @@ describe('Intl account scope (#502)', () => {
         expect(tabText('持倉')).toBe('持倉 Positions [1]');
         expect(tabText('委託')).toBe('委託 Orders [1/2]');
         expect(m.panes.positions!.initialStatus).toBe('ready');
+    });
+
+    it('the tab-bar status follows the US queries when only US is in scope, not the TW query time or reconcile state', async () => {
+        const twTime = new Date(2026, 11, 11, 9, 1, 2).getTime();
+        const usPosTime = new Date(2026, 11, 11, 21, 3, 4).getTime();
+        const usOrdTime = new Date(2026, 11, 11, 22, 5, 6).getTime();
+        const usAcctTime = new Date(2026, 11, 11, 23, 7, 8).getTime();
+        m.twQuery = { updatedAt: twTime, error: '台股查詢失敗', needsReconcile: true, reasons: [] };
+        m.us = { ...m.us, positionsUpdatedAt: usPosTime, updatedAt: usOrdTime, error: null, hint: null };
+        m.usAccountStatus = { updatedAt: usAcctTime, error: null, loading: false };
+        const status = () => text(view!.root.find(n => n.type === 'span' && typeof n.props.title === 'string' && text(n).includes('查詢')));
+        const at = (t: number) => new Date(t).toLocaleTimeString();
+        await mount();
+        expect(status()).toContain('待對帳');
+        expect(status()).toContain(at(twTime));
+        await pick('H:9A95-0000001');
+        expect(status()).toBe(`即時估算 · 查詢 ${at(usPosTime)}`);
+        await clickTab('委託');
+        expect(status()).toBe(`即時回報 · 查詢 ${at(usOrdTime)}`);
+        await clickTab('帳務');
+        expect(status()).toBe(`帳務快照 · 查詢 ${at(usAcctTime)}`);
+        // 美股委託查詢出錯：待對帳，原因放在 title
+        m.us = { ...m.us, error: '美股委託查詢失敗' };
+        await clickTab('委託');
+        await act(async () => view!.update(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })));
+        const span = view!.root.find(n => n.type === 'span' && typeof n.props.title === 'string' && text(n).includes('查詢'));
+        expect(text(span)).toBe(`待對帳 · 查詢 ${at(usOrdTime)}`);
+        expect(span.props.title).toBe('美股委託查詢失敗');
+        // 美股庫存尚未查詢成功：顯示尚未查詢，不借用台股的時間
+        m.us = { ...m.us, positionsUpdatedAt: null };
+        await clickTab('持倉');
+        await act(async () => view!.update(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })));
+        expect(status()).toBe('即時估算 · 尚未查詢');
     });
 });
