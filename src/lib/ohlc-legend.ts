@@ -5,6 +5,7 @@
 // 極小的 store：游標移動與 tick 只重繪讀值列，不重繪整張圖表元件。
 
 import type { Candle } from './types/market';
+import { fmtNum } from './utils/format';
 
 export interface OhlcReadout {
     time: number;
@@ -37,11 +38,7 @@ export function findBarIndex(bars: readonly Candle[], time: number): number {
     return -1;
 }
 
-const fmtNum = (v: number, decimals: number) =>
-    v.toLocaleString('en-US', {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
-    });
+const fmtFixed = (v: number, decimals: number) => fmtNum(v, { min: decimals, max: decimals });
 
 const sign = (v: number): 1 | -1 | 0 => (v > 0 ? 1 : v < 0 ? -1 : 0);
 
@@ -70,7 +67,7 @@ export function ohlcReadout(
         const cd = Math.max(d, Math.max(0, Math.min(8, decimalsFor(prev.close))));
         const diff = Number((b.close - prev.close).toFixed(cd)) || 0;
         changeDir = sign(diff);
-        change = `${changeDir > 0 ? '+' : ''}${fmtNum(diff, cd)}`;
+        change = `${changeDir > 0 ? '+' : ''}${fmtFixed(diff, cd)}`;
         if (prev.close !== 0) {
             // 符號跟漲跌走：+1 點但幅度不到 0.005% 時顯示 +0.00%，不會變成無號
             const pct = Math.abs((diff / prev.close) * 100).toFixed(2);
@@ -80,15 +77,15 @@ export function ohlcReadout(
     return {
         time: b.time,
         hovering: hit >= 0,
-        open: fmtNum(b.open, d),
-        high: fmtNum(b.high, d),
-        low: fmtNum(b.low, d),
-        close: fmtNum(b.close, d),
+        open: fmtFixed(b.open, d),
+        high: fmtFixed(b.high, d),
+        low: fmtFixed(b.low, d),
+        close: fmtFixed(b.close, d),
         barDir: sign(Number((b.close - b.open).toFixed(d))),
         change,
         changePct,
         changeDir,
-        volume: Math.round(b.volume).toLocaleString('en-US'),
+        volume: fmtNum(Math.round(b.volume)),
     };
 }
 

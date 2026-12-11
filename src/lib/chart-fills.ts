@@ -5,6 +5,7 @@ import type { ContractBase } from './types/contract';
 import type { Candle } from './types/market';
 import type { AccountedTrade, Deal } from './types/order';
 import type { Account } from './types/portfolio';
+import { fmtNum } from './utils/format';
 
 export interface ChartFill {
     id: string;
@@ -54,15 +55,10 @@ export function priceKey(price: number): string {
 }
 
 // 成交價文字：最少 min 位小數（圖表的價格位數）、最多 max 位（預設 8，不截掉實際成交價的小數）。
-// 格式器依位數快取：每次成交回報都會重組標籤，帶選項的 toLocaleString 每次重建格式器、慢約 70 倍
-const priceFormats = new Map<string, Intl.NumberFormat>();
 export function fillPriceText(price: number, min: number, max = 8): string {
     const lo = Math.max(0, Math.min(8, Math.trunc(min) || 0));
     const hi = Math.max(lo, Math.min(8, Math.trunc(max) || 0));
-    const key = `${lo}:${hi}`;
-    let format = priceFormats.get(key);
-    if (!format) priceFormats.set(key, format = new Intl.NumberFormat('en-US', { minimumFractionDigits: lo, maximumFractionDigits: hi }));
-    return format.format(price);
+    return fmtNum(price, { min: lo, max: hi });
 }
 /** 圖表價格位數（0～8）；位數函式回傳非數字時當 0 */
 export const fillDecimals = (decimals: ((price: number) => number) | undefined, price: number) =>

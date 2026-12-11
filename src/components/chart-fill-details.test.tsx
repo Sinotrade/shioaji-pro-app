@@ -4,6 +4,7 @@ import { createElement, type ReactElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer, type TestRendererOptions } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChartFill } from '../lib/chart-fills';
+import { setNumberGrouping } from '../lib/number-format-prefs';
 import { ChartFillDetails } from './chart-fill-details';
 import * as styles from './chart-fill-details.css';
 
@@ -519,5 +520,20 @@ describe('ChartFillDetails 清單的「這根 K 棒」', () => {
         expect(box.focus).toHaveBeenCalledWith({ preventScroll: true });
         expect(onClearFocus.mock.invocationCallOrder[0]).toBeLessThan(box.focus.mock.invocationCallOrder[0]!);
         expect(root(render({ fills: bar })).props['aria-describedby']).toBeUndefined();
+    });
+});
+
+describe('設定「數字千分位」', () => {
+    afterEach(() => act(() => setNumberGrouping(true)));
+
+    it('切換時 memo 的成交列與合計跟著重畫（開 48,680、關 48680）', () => {
+        const r = render({ fills: [fill(0, { quantity: 1200 })] });
+        const cells = () => rows(r)[0]!.findAll(n => n.type === 'td').map(text);
+        expect(cells().slice(2)).toEqual(['48,680', '1,200 口']);
+        act(() => setNumberGrouping(false));
+        expect(cells().slice(2)).toEqual(['48680', '1200 口']);
+        expect(text(root(r))).not.toMatch(/\d,\d{3}/);
+        act(() => setNumberGrouping(true));
+        expect(cells().slice(2)).toEqual(['48,680', '1,200 口']);
     });
 });

@@ -168,6 +168,7 @@ import {
 } from './lib/flash-account';
 import { loadFlashOrderDefault } from './lib/chart-order-settings';
 import type { FlashQtySetting } from './lib/flash-qty-memory';
+import { useNumberGrouping } from './lib/number-format-prefs';
 
 const POPOUT_TYPES: ReadonlySet<string> = new Set([
     'chart',
@@ -1032,6 +1033,8 @@ function PopoutView({
 }
 
 export default function App() {
+    // 設定「數字千分位」切換時整個版面（含彈出視窗）重畫；memo 列與圖表另外訂閱
+    useNumberGrouping();
     // 美股交易狀態在 App 層啟動：有 H 帳戶就開始，不等美股面板打開
     useEffect(() => (POPOUT_TYPE === 'traypanel' ? undefined : watchUsTradingState()), []);
     if (POPOUT_TYPE === 'traypanel') return <TrayPanel />;

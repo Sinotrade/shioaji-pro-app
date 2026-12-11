@@ -52,7 +52,7 @@ import type {
 } from '../lib/company-data/types';
 import type { ContractBase, ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
-import { fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
+import { fmtNum, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { AsyncStatus } from './async-status';
 import { ExternalLink } from './external-link';
 import { RefreshButton } from './refresh-button';
@@ -70,9 +70,9 @@ export function fmtTwd(v: number | null | undefined): string {
     if (v === null || v === undefined || !Number.isFinite(v)) return '—';
     const a = Math.abs(v);
     if (a >= 1e12) return `${(v / 1e12).toFixed(2)} 兆`;
-    if (a >= 1e8) return `${(v / 1e8).toLocaleString('en-US', { maximumFractionDigits: a >= 1e10 ? 0 : 1 })} 億`;
-    if (a >= 1e4) return `${(v / 1e4).toLocaleString('en-US', { maximumFractionDigits: 0 })} 萬`;
-    return v.toLocaleString('en-US');
+    if (a >= 1e8) return `${fmtNum(v / 1e8, { max: a >= 1e10 ? 0 : 1 })} 億`;
+    if (a >= 1e4) return `${fmtNum(v / 1e4, { max: 0 })} 萬`;
+    return fmtNum(v);
 }
 
 /** Thousand-TWD statement amount → 億. */

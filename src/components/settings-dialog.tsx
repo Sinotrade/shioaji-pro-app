@@ -90,6 +90,9 @@ import { Orb } from './orb';
 import * as hud from './hud-header.css';
 import * as panel from './panel.css';
 import * as styles from './settings-dialog.css';
+import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
+import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
+import { Switch } from '../ui';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -137,6 +140,29 @@ const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { key: 'agent', label: 'Agent', icon: <Bot size={13} /> },
     { key: 'layout', label: '版面', icon: <LayoutGrid size={13} /> },
 ];
+
+// 數字千分位：純顯示設定，放在字級後面（兩者都會改變數字欄的寬度）。
+// 預覽用 format.ts 的函式產生，關掉時立刻變成不分組
+function NumberFormatSetting() {
+    const grouping = useNumberGrouping();
+    return (
+        <>
+            <span className={hud.settingLabel}>數字格式 Number Format</span>
+            <div className={hud.switchRow}>
+                <span className={hud.switchLabel}>數字千分位</span>
+                <Switch checked={grouping} label='數字千分位' onChange={setNumberGrouping} />
+            </div>
+            <div className={hud.convPreview} data-testid='number-format-preview'>
+                <span>{fmtInt(23456)}</span>
+                <span>{fmtInt(1234567)} 股</span>
+                <span className={panel.dirText.up}>{fmtSigned(1250, 0)}</span>
+            </div>
+            <span className={hud.emptyHint}>
+                預設開啟。套用到所有面板的價格、指數、漲跌、量、金額與損益；輸入框、圖表價格軸與語音播報一律不加千分位。
+            </span>
+        </>
+    );
+}
 
 function AppearanceSection() {
     const settings = useThemeSettings();
@@ -222,6 +248,7 @@ function AppearanceSection() {
                     </button>
                 ))}
             </div>
+            <NumberFormatSetting />
             <span className={hud.settingLabel}>通知大小 Toast Size</span>
             <div className={hud.settingGroup}>
                 {(
@@ -543,7 +570,7 @@ function RiskSection() {
             </div>
             <span className={hud.emptyHint}>
                 目前當日損益估算：
-                {maskMoney(Math.round(dailyPnl).toLocaleString(), privMoney)}
+                {maskMoney(fmtNum(Math.round(dailyPnl)), privMoney)}
                 （持倉未實現＋期貨平倉）
                 <br />
                 停損/停利觸價單不受風控封鎖。

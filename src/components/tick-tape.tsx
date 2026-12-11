@@ -36,6 +36,7 @@ import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
 import * as chrome from './panel-chrome.css';
 import * as styles from './tick-tape.css';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 const MAX_ROWS = 120;
 const BIG_LOT_FACTOR = 3;
@@ -84,6 +85,7 @@ const TapeRowView = memo(function TapeRowView({
     big: boolean;
     us: boolean;
 }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     const dir = tickType === 1 ? 'up' : tickType === 2 ? 'down' : 'flat';
     return (
         <div className={big ? styles.tapeRowBig : styles.tapeRow}>

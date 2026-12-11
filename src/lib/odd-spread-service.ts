@@ -53,6 +53,7 @@ import type { ContractInfo } from './types/contract';
 import type { Trade } from './types/order';
 import type { Account } from './types/portfolio';
 import { stepPrice } from './utils/ticksize';
+import { fmtNum } from './utils/format';
 
 const STORE_KEY = 'sj-pro-odd-spread-exec-v1';
 const TAG_KEY = 'sj-pro-odd-spread-tags-v1';
@@ -816,7 +817,7 @@ export function useClickLocks(code: string, account: Account | undefined): Click
 
 /** 已成交股數換算（面板顯示用） */
 export function hedgeUnitLabel(leg: LegKind, quantity: number): string {
-    return leg === 'odd' ? `零股 ${quantity.toLocaleString('en-US')} 股` : `整股 ${quantity} 張（${(quantity * SHARES_PER_LOT).toLocaleString('en-US')} 股）`;
+    return leg === 'odd' ? `零股 ${fmtNum(quantity)} 股` : `整股 ${quantity} 張（${fmtNum(quantity * SHARES_PER_LOT)} 股）`;
 }
 
 // 測試用

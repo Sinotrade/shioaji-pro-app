@@ -11,7 +11,7 @@ import type { StockMeta } from '../lib/stock-index';
 import { getProductCatalogVersion } from '../lib/product-catalog-version';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
-import { fmtPrice, fmtSigned } from '../lib/utils/format';
+import { fmtNum, fmtPrice, fmtSigned } from '../lib/utils/format';
 import * as styles from './derivative-explorer.css';
 import { AsyncStatus } from './async-status';
 import { CatalogRetryAlert } from './catalog-retry-alert';
@@ -223,7 +223,7 @@ export function StockFuturesPanel({
                                             {quote ? fmtSigned(quote.change_price) : '—'}
                                         </td>
                                         <td className={styles.td}>
-                                            {contract.multiplier?.toLocaleString() ?? '—'}
+                                            {fmtNum(contract.multiplier)}
                                         </td>
                                         <td className={styles.td}>
                                             <button

@@ -4,6 +4,8 @@ import { fillDecimals, fillPriceText, priceKey, type ChartFill } from '../lib/ch
 import { maskAccountId } from '../lib/privacy';
 import * as styles from './chart-fill-details.css';
 import { icon, iconButton } from './controls.css';
+import { fmtNum } from '../lib/utils/format';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // 固定台北時區。價格是商品報價，不以帳戶金額遮罩處理。
 // 來源帶小數秒才顯示到毫秒；先四捨五入，免得浮點誤差把 .123 顯示成 .122
@@ -14,15 +16,11 @@ function fillClock(ts: number, dateless = false, seconds = false) {
         .slice(dateless ? 11 : 5, seconds || Number.isInteger(ts) ? 19 : 23).replace('T', ' ');
 }
 
-// 清單可能上百列且隨圖表重繪：格式器建一次（帶選項的 toLocaleString 每次重建、慢約 70 倍）
-const PRICE_FORMAT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 8 });
-const QTY_FORMAT = new Intl.NumberFormat();
-
 // 合計數量：張、股、口不能相加，各單位分開列（依出現順序）
 function totalQuantity(fills: readonly ChartFill[]) {
     const sums = new Map<ChartFill['unit'], number>();
     for (const fill of fills) sums.set(fill.unit, (sums.get(fill.unit) ?? 0) + fill.quantity);
-    return [...sums].map(([unit, quantity]) => `${QTY_FORMAT.format(quantity)} ${unit}`).join('＋');
+    return [...sums].map(([unit, quantity]) => `${fmtNum(quantity)} ${unit}`).join('＋');
 }
 
 const NO_FILLS: readonly ChartFill[] = [];
@@ -59,7 +57,7 @@ function fillSummaries(fills: readonly Pick<ChartFill, 'code' | 'action' | 'unit
 // 1 個價位「買 3 口 · 46,459」（方向寫字、用買賣色，不加 ▲▼：UI-KIT-1 ▲▼ 只放主報價大字旁）；價格位數同圖表、均價最多多 1 位（沒給位數就不補 0、最多 8 位）
 function summaryText(sum: FillSummary, withCode: boolean, decimalsFor?: (price: number) => number) {
     const price = (p: number) => fillPriceText(p, fillDecimals(decimalsFor, p));
-    const head = `${withCode ? `${sum.code} ` : ''}${sum.action === 'Buy' ? '買' : '賣'} ${QTY_FORMAT.format(sum.quantity)} ${sum.unit}`;
+    const head = `${withCode ? `${sum.code} ` : ''}${sum.action === 'Buy' ? '買' : '賣'} ${fmtNum(sum.quantity)} ${sum.unit}`;
     if (!sum.multi) return `${head} · ${price(sum.low)}`;
     const min = fillDecimals(decimalsFor, sum.avg);
     return `${head} · 均 ${fillPriceText(sum.avg, min, decimalsFor ? min + 1 : 8)} · ${price(sum.low)}～${price(sum.high)}`;
@@ -100,6 +98,7 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
     /** 按摘要行的「×」時呼叫 */
     onClearFocus?: () => void;
 }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     // hover 只留必要資訊，大量分筆仍可在可捲動的明細清單查閱（清單只列最新 FILL_LIST_MAX 筆）。
     // 清單兩段合計最多 FILL_LIST_MAX 列，各取最新的：無對應 K 棒的至少保留 FILL_LIST_UNPLACED 個名額，其餘給圖上的
     const extraCount = tooltip ? 0 : Math.min(unplaced.length, Math.max(FILL_LIST_UNPLACED, FILL_LIST_MAX - fills.length));
@@ -161,7 +160,7 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
                 {i > 0 && '；'}<span style={{ color: part.action === 'Buy' ? up : down }}>{part.text}</span>
             </Fragment>)}</span>
             {listed < shown.fills.length && <span id={`${lineId}-n`} className={styles.muted}>
-                {listed ? `此棒另有 ${QTY_FORMAT.format(shown.fills.length - listed)} 筆未列於目前清單` : '此棒成交未列於目前清單'}
+                {listed ? `此棒另有 ${fmtNum(shown.fills.length - listed)} 筆未列於目前清單` : '此棒成交未列於目前清單'}
             </span>}
             <button type="button" className={`${iconButton({ size: 'sm' })} ${styles.focusClear}`} aria-label="取消標示這根 K 棒" title="取消標示這根 K 棒"
                 onClick={() => { onClearFocus?.(); boxRef.current?.focus({ preventScroll: true }); }}><X aria-hidden className={icon.sm} /></button>
@@ -170,7 +169,7 @@ function ChartFillDetailsView({ fills, bar, unplaced = NO_FILLS, accountId, allA
         {summaries.map(sum => <div key={sum.key} data-fill-summary={sum.key} style={{ color: sum.action === 'Buy' ? up : down }}>
             {summaryText(sum, multiCode, decimalsFor)}
         </div>)}
-        {hidden > 0 && <div className={styles.muted}>清單只列最新 {QTY_FORMAT.format(FILL_LIST_MAX)} 筆，另有 {QTY_FORMAT.format(hidden)} 筆未列出。</div>}
+        {hidden > 0 && <div className={styles.muted}>清單只列最新 {fmtNum(FILL_LIST_MAX)} 筆，另有 {fmtNum(hidden)} 筆未列出。</div>}
         {rows.length || extra.length ? <table className={styles.table}>
             {!tooltip && <thead><tr>
                 <th className={styles.cell} scope='col'>成交時間</th>
@@ -197,6 +196,7 @@ const FillRow = memo(function FillRow({ fill, dateless, up, down, allAccounts, p
     /** 清單「這根 K 棒」的成交：標亮 */
     focused: boolean;
 }) {
+    useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     // 提示框跨合約或全部帳戶時，合約／帳戶一律放第二列（寬框 380～450px 也會裁到帳戶欄）
     const secondRow = tooltip && (multiCode || allAccounts);
     return <><tr data-fill-id={fill.id} aria-current={focused ? 'true' : undefined} className={focused ? styles.focusRow : undefined}>
@@ -206,8 +206,8 @@ const FillRow = memo(function FillRow({ fill, dateless, up, down, allAccounts, p
             {fill.action === 'Buy' ? '買' : '賣'}
         </td>
         {!tooltip && multiCode && <td className={styles.cell}>{fill.code}</td>}
-        <td className={styles.number}>{PRICE_FORMAT.format(fill.price)}</td>
-        <td className={styles.number}>{QTY_FORMAT.format(fill.quantity)} {fill.unit}</td>
+        <td className={styles.number}>{fmtNum(fill.price, { max: 8 })}</td>
+        <td className={styles.number}>{fmtNum(fill.quantity)} {fill.unit}</td>
         {allAccounts && !secondRow && <td className={styles.cell}>{maskAccountId(fill.account.account_id, privacy)}</td>}
     </tr>
     {secondRow && <tr><td className={styles.tooltipMeta} colSpan={4}>

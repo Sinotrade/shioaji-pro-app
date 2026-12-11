@@ -47,6 +47,7 @@ import {
 } from '../lib/chain-motion';
 import { useBoxSize, type FlowRow } from './chain-ui';
 import * as s from './chain-map.css';
+import { fmtNum } from '../lib/utils/format';
 
 const TRAIL = 8;
 const PAD = { left: 40, right: 14, top: 30, bottom: 34 };
@@ -464,7 +465,7 @@ export function FlowRotation({
                                 <line className={s.rotGrid} x1={px(v)} x2={px(v)} y1={PAD.top} y2={PAD.top + plotH} />
                                 <text className={s.rotTick} x={px(v)} y={PAD.top + plotH + 13} textAnchor='middle'>
                                     {v > 0 ? '+' : '−'}
-                                    {(Math.abs(v) / 1e8).toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                                    {fmtNum(Math.abs(v) / 1e8, { max: 2 })}
                                 </text>
                             </g>
                         ))}
