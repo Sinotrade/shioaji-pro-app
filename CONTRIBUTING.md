@@ -5,6 +5,21 @@
 
 開發環境、commit 慣例與品質基線請見 [docs/DEV.md](docs/DEV.md)。
 
+## 分支與同步 main / Branching and keeping up with main
+
+`main` 會持續更新。外部貢獻者只要記三件事：
+
+1. **每張 PR 從最新的 main 開新分支**：`git fetch upstream && git switch -c feat/xxx upstream/main`（先 `git remote add upstream https://github.com/Sinotrade/shioaji-pro-app.git`）。不要從 release tag（例如 v0.1.63）或已合併的分支長；一張 PR 只做一件事。
+2. **不用自己追 main**。PR 有衝突或落後時，按 PR 頁面的「Update branch」，或交給維護者處理；維護者會直接在你的分支上合併 main、補規範修正。請保持勾選「Allow edits from maintainers」。
+3. **繼續改之前先 `git pull`**，拿回維護者補的 commit，再接著做；不要 rebase 或 force push 蓋掉它們。
+
+給 AI agent：照上面三點做；同步 main 一律用 `git merge upstream/main`，不 rebase、不 force push。
+
+`main` moves continuously. Three rules: (1) branch every PR from the latest `upstream/main`, one change per PR, never from a
+release tag or a merged branch; (2) don't chase main yourself — use the PR's "Update branch" button or leave it to maintainers,
+who may merge main and push fixes to your branch (keep "Allow edits from maintainers" on); (3) `git pull` before continuing,
+and never rebase or force-push over maintainer commits. AI agents: sync with `git merge upstream/main` only.
+
 ## 畫面變更 / UI changes
 
 改到畫面（`*.css.ts`、`src/ui`、會改變畫面的 `.tsx`、App 使用者看得到的文字）時：
@@ -84,6 +99,7 @@ access for low-trust workflow triggers](https://docs.github.com/en/actions/refer
 
 ## English summary
 
+- Branching: branch from the latest `upstream/main`, don't chase main; `git pull` before continuing; never force-push over maintainer commits (see above).
 - UI changes: see "畫面變更 / UI changes" above and [docs/design/README-en.md](docs/design/README-en.md).
 
 - Fork PRs run the public checks automatically: `CI / checks` (the only required

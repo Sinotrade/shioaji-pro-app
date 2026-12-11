@@ -16,6 +16,10 @@ history, or release state.
 
 ## Rules for every task
 
+- `main` changes only through a PR merge commit. Never push to `main`. Branch each PR from the
+  latest `main`. Sync with `rebase` + `--force-with-lease` only when the branch has only your own
+  commits; when anyone else has pushed to it (for example a contributor's fork branch), use
+  `git merge origin/main` and a normal push. See `docs/DEV.md` 〈開發分支同步 main〉.
 - Send, cancel, and modify orders only through the existing order functions
   (`src/lib/trade.ts`, `src/lib/shioaji.ts`, `src/lib/us/us-api.ts`, `src/lib/us/us-order-actions.ts`, and the other functions listed in
   `docs/design/README.md` 〈介面規範〉). Never call the order API or the order Tauri

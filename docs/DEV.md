@@ -45,6 +45,12 @@
 - 被 `DESKTOP_MODULES_REF` 釘住的 private PR 分支 rebase 後 SHA 會變，
   要同步把 public PR 的 `DESKTOP_MODULES_REF` 更新到新的 head，再重跑 CI。
 - PR 最終仍以 merge commit 合進 main；開發分支曾 rebase 不改變這項規則。
+- **分支上有別人的 commit 時改用 merge**：外部貢獻者的 fork 分支，或任何別人也推過的分支，
+  同步 main 一律 `git merge origin/main`（或 PR 頁面的「Update branch」）再一般 push，
+  不 rebase、不 force push，避免蓋掉對方的 commit、讓對方重解衝突。
+  外部貢獻者的流程見 [CONTRIBUTING.md](../CONTRIBUTING.md)〈分支與同步 main〉。
+- `main` 只能經由 PR 的 merge commit 更新（`main-protect` 規則：必須 PR、只允許 merge、
+  禁止 force push 與刪除、沒有人可以繞過）。不要直接 push 到 main。
 
 ## PR 與 review
 
