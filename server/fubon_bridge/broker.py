@@ -377,18 +377,21 @@ class Broker:
             today = now().date()
             # Chart history spans both sessions, independent of the quote/order
             # session. Strategy callers keep their single-session feed.
-            both = all_sessions and kind == "FUT"
-            sessions = ({}, {"session": "afterhours"}) if both else (self._session_args(kind, contract=contract),)
+            include_both_sessions = all_sessions and kind == "FUT"
+            sessions = ({}, {"session": "afterhours"}) if include_both_sessions else (self._session_args(kind, contract=contract),)
             # Night history is indexed by the next trading day. Include today's
             # published bars even if intraday already serves the next night.
-            history_end = min(end_date, today if both else today - timedelta(days=1))
+            history_end = min(end_date, today if include_both_sessions else today - timedelta(days=1))
             rows = []
             if start_date <= history_end:
                 if kind == "STK":
                     params = dict(symbol=contract["code"], **{"from": start, "to": history_end.isoformat()}, timeframe="1", sort="asc")
                 else:
                     resolved = contract.get("target_code") or contract["code"]
-                    match = re.fullmatch(r"([A-Z]+)([A-L])(\d)", resolved)
+                    # Adjusted futures can have digits in the root (e.g. JZ1).
+                    # Do not treat an option strike as part of the root.
+                    pattern = r"([A-Z0-9]+)([A-L])(\d)" if kind == "FUT" else r"([A-Z]+)([A-L])(\d)"
+                    match = re.fullmatch(pattern, resolved)
                     if not match:
                         raise ValueError("此商品尚未支援歷史分 K 轉換")
                     root, month, digit = match.groups()
@@ -406,7 +409,7 @@ class Broker:
                 rows.extend(self._candle_rows(client.historical.candles, params, sessions, allow_missing=True))
             if end_date >= today:
                 params = dict(symbol=contract.get("target_code") or contract["code"], timeframe="1", sort="asc")
-                rows.extend(self._candle_rows(client.intraday.candles, params, sessions, allow_missing=both))
+                rows.extend(self._candle_rows(client.intraday.candles, params, sessions, allow_missing=include_both_sessions))
             # Prefer a valid intraday update on overlap. Empty placeholders
             # cannot erase a published minute or create an artificial bar.
             by_time = {stamp(r["date"]): r for r in rows
