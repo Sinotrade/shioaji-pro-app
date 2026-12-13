@@ -3,6 +3,8 @@ import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from '../lib/fubon-suppor
 import { canTrade } from '../lib/account-tradable';
 import { reportOrderError } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
+import { appendTrade, availableDays, barsForWindow, type MinuteHistory } from '../lib/chart-minute-history';
+import { getApiBase } from '../lib/runtime';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { useMarketSessionVersion } from '../lib/market-session';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
@@ -157,7 +159,6 @@ import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
 import {
-    aggregate,
     candleBucket,
     calendarHistoryDays,
     dateStrOffset,
@@ -268,7 +269,6 @@ export function CandleChart({
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
-    const lastBarRef = useRef<Candle | null>(null);
     const storedInterval = isChartInterval(intervalProp) ? intervalProp : DEFAULT_CHART_INTERVAL;
     const [localInterval, setLocalInterval] = useState(storedInterval);
     const interval = onIntervalChange ? storedInterval : localInterval;
@@ -575,7 +575,9 @@ export function CandleChart({
     const barsRef = useRef<Candle[]>([]);
     // raw 1-min candles backing the current view — history pages merge here
     // and re-aggregate so buckets spanning a page seam stay correct
-    const rawRef = useRef<Candle[]>([]);
+    const minutesRef = useRef<MinuteHistory | null>(null);
+    const liveQuote = quote?.tick ?? quote?.index;
+    const appliedQuoteRef = useRef<typeof liveQuote>(undefined);
     const loadMoreRef = useRef<(() => boolean) | null>(null);
     const [historyPaging, setHistoryPaging] = useState<HistoryPaging>({ busy: false, error: false, exhausted: false });
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
@@ -948,22 +950,35 @@ export function CandleChart({
                 ? filterDaySession(contract.security_type, raw)
                 : raw;
         };
-        lastBarRef.current = null;
+        const today = dateStrOffset(0);
+        const source = JSON.stringify([getApiBase(), contract, dayOnly, marketSession, today]);
+        const key = `${source}|${historySeq}`;
+        const view = `${source}|${tf.minutes}`;
+        const initialDays = calendarHistoryDays(tf.days, tf.minutes);
+        const cached = minutesRef.current;
+        const previewDays = cached?.key === key && cached.raw.length
+            ? availableDays(cached, initialDays, tf.minutes) : -1;
+        const reusable = cached !== null && previewDays >= 0;
+        const history: MinuteHistory = reusable ? cached : { key, days: initialDays, raw: [] };
+        if (!reusable) {
+            minutesRef.current = null;
+            appliedQuoteRef.current = undefined;
+        }
         loadMoreRef.current = null;
-        // 換商品/週期/全盤↔日盤：新歷史回來前立刻清掉前一組 K 棒 —
-        // 請求還在路上（或卡住）時，不能在「日盤」亮著的狀態下繼續掛著
-        // 日夜盤混合的舊 K 棒。同組重載（更新歷史/斷層補抓）不清，免閃
-        if (drawnKeyRef.current !== loadKey) {
-            drawnKeyRef.current = loadKey;
+        // 週期可直接重算時一起換圖。換商品或交易時段則立即清掉舊資料，
+        // 同組手動更新／斷層補抓保留原圖。
+        if (drawnKeyRef.current !== view) {
+            drawnKeyRef.current = view;
             crosshairParamRef.current = null;
-            candleSeriesRef.current?.setData([]);
-            barsRef.current = [];
-            rawRef.current = [];
+            if (!reusable) {
+                candleSeriesRef.current?.setData([]);
+                barsRef.current = [];
+                setDataVersion((v) => v + 1); // 指標跟著清
+            }
             gapReloadAtRef.current = 0;
-            setDataVersion((v) => v + 1); // 指標跟著清
         }
         setEmpty(false);
-        setLoading(true);
+        setLoading(!reusable);
         setHistoryError(false);
         setHistoryPaging({ busy: false, error: false, exhausted: false });
         const clearSeries = () => {
@@ -972,7 +987,7 @@ export function CandleChart({
             // stale tail and crash the chart library
             candleSeriesRef.current?.setData([]);
             barsRef.current = [];
-            rawRef.current = [];
+            minutesRef.current = null;
             setDataVersion((v) => v + 1);
             loadedKeyRef.current = loadKey; // live bars may build from here
         };
@@ -991,9 +1006,8 @@ export function CandleChart({
         };
 
         // ---- older-history paging (TradingView-style infinite scroll) ----
-        const initialDays = calendarHistoryDays(tf.days, tf.minutes);
         const maxDays = calendarHistoryDays(MAX_HISTORY_DAYS, tf.minutes);
-        let oldestDay = initialDays; // days-ago covered so far
+        let oldestDay = reusable ? previewDays : initialDays;
         let fetching = false;
         let pageError = false;
         let pagingRevision = historySeq;
@@ -1008,44 +1022,36 @@ export function CandleChart({
             if (pageError) pagingRevision = nextChartHistoryRevision();
             pageError = false;
             setHistoryPaging({ busy: true, error: false, exhausted: false });
-            const from = Math.min(calendarHistoryDays(oldestDay + tf.days, tf.minutes), maxDays);
-            fetchChartHistory(
+            const targetDays = oldestDay < initialDays ? initialDays : oldestDay + tf.days;
+            const from = Math.min(calendarHistoryDays(targetDays, tf.minutes), maxDays);
+            const page = from <= history.days ? Promise.resolve(null) : fetchChartHistory(
                 contract,
                 dateStrOffset(from),
-                dateStrOffset(oldestDay + 1),
-                // 長區間翻頁量大 — 放寬 timeout，timeout 誤計 dryPages
-                // 會讓無限捲動提早罷工
+                dateStrOffset(history.days + 1),
                 { timeoutMs: 30_000, revision: pagingRevision },
-            )
+            );
+            page
                 .then((k) => {
                     if (cancelled || loadedKeyRef.current !== loadKey) return;
+                    const hadHiddenMinutes = oldestDay < history.days;
+                    let added = 0;
+                    if (k) {
+                        const boundary = history.raw[0]?.time ?? Infinity;
+                        const older = toRaw(k).filter(b => b.time < boundary);
+                        added = older.length;
+                        if (added) history.raw = [...older, ...history.raw];
+                        history.days = from;
+                    }
                     oldestDay = from;
-                    const boundary = rawRef.current[0]?.time ?? Infinity;
-                    const older = toRaw(k).filter(
-                        (b) => b.time < boundary,
-                    );
-                    if (older.length === 0) {
+                    if (!added && !hadHiddenMinutes) {
                         dryPages += 1;
                         return;
                     }
                     dryPages = 0;
-                    rawRef.current = [...older, ...rawRef.current];
-                    const bars = aggregate(rawRef.current, tf.minutes, sessionType);
-                    // re-attach the live tail built from ticks since load —
-                    // raw history doesn't contain those bars
-                    const existing = barsRef.current;
-                    const lastAgg =
-                        bars.length > 0
-                            ? bars[bars.length - 1]!.time
-                            : -Infinity;
-                    for (const b of existing) {
-                        if (b.time === lastAgg) bars[bars.length - 1] = b;
-                        else if (b.time > lastAgg) bars.push(b);
-                    }
+                    const bars = barsForWindow(history, oldestDay, tf.minutes);
                     applyBars(bars);
-                    setEmpty(false);
+                    setEmpty(!bars.length);
                     setHistoryError(false);
-                    lastBarRef.current = bars[bars.length - 1] ?? null;
                 })
                 .catch(() => {
                     if (!cancelled) pageError = true;
@@ -1057,44 +1063,45 @@ export function CandleChart({
             return true;
         };
 
-        fetchChartHistory(contract, dateStrOffset(initialDays), dateStrOffset(0), {
-            revision: historySeq,
-            timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
-        })
-            .then((k) => {
-                if (cancelled || !candleSeriesRef.current) return;
-                const raw = toRaw(k);
-                const bars = aggregate(raw, tf.minutes, sessionType);
-                if (bars.length === 0) {
+        const showHistory = () => {
+            const bars = barsForWindow(history, oldestDay, tf.minutes);
+            applyBars(bars);
+            loadedKeyRef.current = loadKey;
+            loadMoreRef.current = loadMore;
+            if (!bars.length) {
+                setEmpty(true);
+                return;
+            }
+            // Reset manual price-axis scaling for a newly loaded chart (#6).
+            chartRef.current?.timeScale().scrollToRealTime();
+            candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+        };
+        if (reusable) {
+            showHistory();
+            // Extend only the missing prefix. Live trades continue to update
+            // the same minute source while the older page is in flight.
+            if (oldestDay < initialDays) loadMore();
+        } else {
+            fetchChartHistory(contract, dateStrOffset(initialDays), today, {
+                revision: historySeq,
+                timeoutMs: 30_000,
+            })
+                .then((k) => {
+                    if (cancelled || !candleSeriesRef.current) return;
+                    history.raw = toRaw(k);
+                    minutesRef.current = history;
+                    showHistory();
+                })
+                .catch(() => {
+                    if (cancelled) return;
                     clearSeries();
                     setEmpty(true);
-                    loadMoreRef.current = loadMore; // history may still exist
-                    return;
-                }
-                rawRef.current = raw;
-                applyBars(bars);
-                lastBarRef.current = bars[bars.length - 1] ?? null;
-                loadedKeyRef.current = loadKey;
-                loadMoreRef.current = loadMore;
-                chartRef.current?.timeScale().scrollToRealTime();
-                // a manual price-axis drag disables autoScale and pins the
-                // range; without re-enabling it the prior symbol's price band
-                // sticks (e.g. a 1000元 stock leaves a 10元 stock off-screen,
-                // issue #6) — restore auto-fit for every freshly loaded symbol
-                candleSeriesRef.current
-                    .priceScale()
-                    .applyOptions({ autoScale: true });
-            })
-            .catch(() => {
-                if (cancelled) return;
-                // 保留即時作畫；歷史查詢失敗後由使用者手動更新。
-                clearSeries();
-                setEmpty(true);
-                setHistoryError(true);
-            })
-            .finally(() => {
-                if (!cancelled) setLoading(false);
-            });
+                    setHistoryError(true);
+                })
+                .finally(() => {
+                    if (!cancelled) setLoading(false);
+                });
+        }
         return () => {
             cancelled = true;
         };
@@ -1111,7 +1118,6 @@ export function CandleChart({
 
     // Live trade/index quote -> update the current bar. Index products use
     // quote_idx rather than the regular tick stream in Shioaji 1.7.
-    const liveQuote = quote?.tick ?? quote?.index;
     if (liveQuote && liveQuote.code === contract.code) {
         const p = Number(liveQuote.close);
         if (Number.isFinite(p)) lastPriceRef.current = p;
@@ -1125,6 +1131,9 @@ export function CandleChart({
         if (
             loadedKeyRef.current !== `${contract.code}|${tf.minutes}|${dayOnly}|${marketSession}`
         ) {
+            // The initial snapshot owns this trade. Do not replay the same
+            // quote just because switching intervals re-runs the effect.
+            appliedQuoteRef.current = liveQuote;
             return;
         }
         const series = candleSeriesRef.current;
@@ -1143,39 +1152,27 @@ export function CandleChart({
         // 於哪個「收盤 label」桶 — floor 會把 live 桶標早一格，1 分 K
         // 時甚至會併進前一分鐘的歷史 bar
         const bucket = candleBucket(tickTime, tf.minutes, 'tick', sessionType);
-        let bar = lastBarRef.current;
+        // A timeframe change re-runs this effect with the previous quote.
+        if (appliedQuoteRef.current === liveQuote) return;
+        appliedQuoteRef.current = liveQuote;
+        const last = barsRef.current.at(-1);
         // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
         // → 排程一次歷史補抓把洞補起來；live 桶照常先畫，補抓完成後
         // 整段重建。120s 節流避免上游持續缺料時反覆打
         if (
-            bar &&
-            bucket - bar.time > bucketSec * 3 &&
+            last &&
+            bucket - last.time > bucketSec * 3 &&
             Date.now() - gapReloadAtRef.current > 120_000
         ) {
             gapReloadAtRef.current = Date.now();
             setHistorySeq(nextChartHistoryRevision());
         }
-        if (!bar || bucket > bar.time) {
-            bar = {
-                time: bucket,
-                open: price,
-                high: price,
-                low: price,
-                close: price,
-                volume: quote?.tick?.volume ?? 0,
-            };
-            // a fresh bucket = the previous bar closed — keep barsRef in
-            // sync (history paging re-attaches this tail) and recompute
-            // indicators once per bar close
-            barsRef.current.push(bar);
-            setDataVersion((v) => v + 1);
-        } else {
-            bar.high = Math.max(bar.high, price);
-            bar.low = Math.min(bar.low, price);
-            bar.close = price;
-            bar.volume += quote?.tick?.volume ?? 0;
-        }
-        lastBarRef.current = bar;
+        const volume = quote?.tick?.volume ?? 0;
+        const history = minutesRef.current;
+        if (history && !appendTrade(history.raw, candleBucket(tickTime, 1, 'tick'), price, volume)) return;
+        const bar = appendTrade(barsRef.current, bucket, price, volume);
+        if (!bar) return;
+        if (bar !== last) setDataVersion((v) => v + 1);
         try {
             series.update({
                 time: bar.time as UTCTimestamp,

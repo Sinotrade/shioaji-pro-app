@@ -269,16 +269,18 @@ describe('CandleChart 全盤/日盤 ', () => {
         expect(shown()).toHaveLength(0);
     });
 
-    it('timeframe switch with the reload pending clears the old bars', async () => {
+    it('replaces 5m candles with 1m candles without a blank frame or a new request', async () => {
         setNow('2026-09-25T20:00:30');
         fetchMock.mockResolvedValueOnce(DATA);
-        fetchMock.mockReturnValueOnce(new Promise(() => {}));
+        saveInstances([]);
         const r = mount({ contract: fut, sessionMode: 'all', onSessionModeChange: () => {} });
         await flush();
         expect(shown().length).toBeGreaterThan(0);
         act(() => btn(r, '1m')[0]!.props.onClick());
         await flush();
-        expect(shown()).toHaveLength(0);
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(candles().last).toHaveLength(DATA.datetime.length);
+        expect(candles().setData.mock.calls.at(-2)![0]).toHaveLength(DATA.datetime.length / 5);
     });
 
     it('contract switch with the reload pending clears the old bars', async () => {
