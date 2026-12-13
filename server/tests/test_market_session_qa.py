@@ -191,3 +191,68 @@ def test_native_order_constructor_gets_the_auto_resolved_market_without_login(ma
         dict(action='Buy', price=25000, quantity=1, price_type='LMT', order_type='IOC', octype='New'), broker.account_rows()[0])
     assert len(captures) == 1
     assert str(captures[0].market_type).endswith(expected)
+
+
+def bar(time):
+    return dict(date=f'2026-12-11T{time}:00+08:00', open=1, high=2, low=1, close=2, volume=1)
+
+
+def test_weekend_chart_includes_friday_day_between_two_nights(market):
+    market.clock[0] = instant('2026-12-13T19:00:00')
+    market.rows['TMFL6'] = {
+        'regular': ticker_row('TMFL6', '2026-12-11T08:45:00', '2026-12-11T13:45:00'),
+        'afterhours': ticker_row('TMFL6', '2026-12-11T15:00:00', '2026-12-12T05:00:00'),
+    }
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    client.historical = NS(candles=lambda session='regular', **kw: {
+        'data': [bar('04:59')] if session == 'afterhours' else [bar('08:45'), bar('13:44')]})
+    client.intraday.candles = lambda session='regular', **kw: {
+        'data': [bar('15:00')] if session == 'afterhours' else [bar('13:44')]}
+
+    result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-13',
+                                 all_sessions=True)
+    assert [s[11:16] for s in result['datetime']] == ['05:00', '08:46', '13:45', '15:01']
+
+
+def test_chart_includes_today_and_prefers_only_valid_intraday_updates(market):
+    market.clock[0] = instant('2026-12-11T12:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+
+    def history(session='regular', **params):
+        assert params['from'] == params['to'] == '2026-12-11'
+        if session == 'afterhours':
+            return {'data': [bar('04:59')]}
+        return {'data': [bar('08:45'), bar('08:46')]}
+
+    def intraday(session='regular', **params):
+        if session == 'afterhours':
+            raise NotFound()
+        return {'data': [dict(bar('08:45'), close=None), dict(bar('08:46'), close=1, volume=9)]}
+
+    client.historical = NS(candles=history)
+    client.intraday.candles = intraday
+    key = dict(code='TMFL6', security_type='FUT')
+    result = market.broker.kbars(key, '2026-12-11', '2026-12-11', all_sessions=True)
+    assert [s[11:16] for s in result['datetime']] == ['05:00', '08:46', '08:47']
+    assert result['Close'] == [2, 2, 1]
+    assert result['Volume'] == [1, 1, 9]
+
+
+def test_chart_missing_session_is_independent_but_other_errors_propagate(market):
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    key = dict(code='TMFL6', security_type='FUT')
+    market.clock[0] = instant('2026-12-13T12:00:00')
+    fetch = Mock(side_effect=[NotFound(), {'data': [bar('04:59')]}, {'data': []}, TimeoutError()])
+    client.historical = NS(candles=fetch)
+    result = market.broker.kbars(key, '2026-12-11', '2026-12-11', all_sessions=True)
+    assert result['datetime'] == ['2026-12-11T05:00:00+08:00']
+    with pytest.raises(TimeoutError):
+        market.broker.kbars(key, '2026-12-11', '2026-12-11', all_sessions=True)
+
+
+def test_strategy_kbars_keep_only_resolved_session(market):
+    market.clock[0] = instant('2026-11-17T16:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    client.intraday.candles = Mock(return_value={'data': []})
+    market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-11-17', '2026-11-17')
+    client.intraday.candles.assert_called_once_with(symbol='TMFL6', timeframe='1', sort='asc', session='afterhours')
