@@ -92,6 +92,26 @@ describe('aggregate close-label-right', () => {
     });
 });
 
+describe('4h session candles', () => {
+    it('aligns a night session across midnight and closes the short final bar at 05:00', () => {
+        const bars = aggregate(minBars('2026-08-12T15:00:00', '2026-08-13T05:00:00'), 240, 'FUT');
+        expect(bars.map(b => b.time)).toEqual([
+            t('2026-08-12T19:00:00'), t('2026-08-12T23:00:00'),
+            t('2026-08-13T03:00:00'), t('2026-08-13T05:00:00'),
+        ]);
+        expect(bars.map(b => b.volume)).toEqual([2400, 2400, 2400, 1200]);
+        expect(candleBucket(t('2026-08-12T23:00:00'), 240, 'tick', 'FUT')).toBe(bars[2]!.time);
+        expect(candleBucket(t('2026-08-13T05:00:00'), 240, 'tick', 'FUT')).toBe(bars[3]!.time);
+    });
+
+    it('starts stocks at 09:00 and includes the closing print in the short final bar', () => {
+        const bars = aggregate(minBars('2026-08-12T09:00:00', '2026-08-12T13:30:00'), 240, 'STK');
+        expect(bars.map(b => b.time)).toEqual([t('2026-08-12T13:00:00'), t('2026-08-12T13:30:00')]);
+        expect(bars.map(b => b.volume)).toEqual([2400, 300]);
+        expect(candleBucket(t('2026-08-12T13:30:00'), 240, 'tick', 'STK')).toBe(bars[1]!.time);
+    });
+});
+
 describe('calendar candles', () => {
     const bars = (...dates: string[]): Candle[] => dates.map((date, i) => ({
         time: t(`${date}T13:30:00`), open: 100 + i, high: 110 + i,

@@ -130,7 +130,7 @@ whole visible layout as one JSON document, described by
   288 is the stored precision), `panels[]` with `id`, `type`, `x`, `y`, `w`,
   `h`, optional `pin` (contract code), `link_group` (flash panels only) and
   `settings`, plus optional `link_groups`. Rows are 30 px. Settings in v1:
-  chart `interval` (`1m`/`5m`/`15m`/`60m`/`1D`), `session`, `ohlc`,
+  chart `interval` (`1m`/`2m`/`3m`/`5m`/`10m`/`15m`/`20m`/`30m`/`45m`/`60m`/`90m`/`120m`/`4h`/`1D`/`1W`/`1M`), `session`, `ohlc`,
   `high_low`; intraday `session`; chainmap `view` (`rank`/`rotation`/`heat`)
   and `kind` (`all`/`chain`/`theme`/`industry`); holdingmap `form` (`bubble`/`lanes`)
   and `grouping` (`sector`/`chain`/`theme`). An absent chart or intraday

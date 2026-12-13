@@ -1,6 +1,8 @@
 // src/lib/utils/kbars.ts — KBars column arrays -> candles, aggregation
 
 import type { Candle, KBars } from '../types/market';
+import type { SecurityType } from '../types/contract';
+import { CLOSE_GRACE, sessionWindowFor } from '../intraday-session';
 
 // kbar datetimes are Taiwan local; encode wall-clock as UTC so the chart
 // axis shows Taiwan session times regardless of viewer timezone.
@@ -35,7 +37,7 @@ export function kbarsToCandles(k: KBars): Candle[] {
 // Calendar buckets use Taiwan wall-clock encoded as UTC, like the source bars.
 // Week labels are Mondays; month labels are the first day, including short months.
 // 10080 / 43200 are timeframe identifiers, not fixed-length week/month arithmetic.
-export function candleBucket(time: number, minutes: number, source: 'history' | 'tick' = 'history'): number {
+export function candleBucket(time: number, minutes: number, source: 'history' | 'tick' = 'history', sessionType?: SecurityType): number {
     // A history label at 00:00 closes the previous day's 23:59 minute.
     const calendarTime = source === 'history' ? time - 60 : time;
     const day = Math.floor(calendarTime / 86400) * 86400;
@@ -49,6 +51,14 @@ export function candleBucket(time: number, minutes: number, source: 'history' | 
     }
     if (minutes >= 1440) return day;
     const seconds = minutes * 60;
+    if (minutes === 240 && sessionType) {
+        // 4h 依每盤開盤起算，尾棒截在收盤，避免 12–16 點把日夜盤合併。
+        // 用一分 K 的收盤標籤選時段，收盤後的定盤也歸入最後一棒。
+        const label = source === 'tick' ? Math.floor(time / 60) * 60 + 60 : time;
+        const { start, end } = sessionWindowFor(sessionType, label - CLOSE_GRACE);
+        const index = Math.max(1, Math.ceil((label - start) / seconds));
+        return Math.min(start + index * seconds, end);
+    }
     return source === 'tick'
         ? Math.floor(time / seconds) * seconds + seconds
         : Math.ceil(time / seconds) * seconds;
@@ -59,12 +69,12 @@ export function candleBucket(time: number, minutes: number, source: 'history' | 
 // N 分 K 必須沿用同一慣例：ceil 到桶的收盤 label（5 分 K = 08:50、
 // 08:55…13:45，08:50 那根 = label 08:46–08:50）。floor 會整體早移
 // 一分鐘且開盤桶只剩 4 根。日 K 維持日曆日。
-export function aggregate(candles: Candle[], minutes: number): Candle[] {
+export function aggregate(candles: Candle[], minutes: number, sessionType?: SecurityType): Candle[] {
     if (minutes <= 1) return candles;
     const out: Candle[] = [];
     let cur: Candle | null = null;
     for (const c of candles) {
-        const bucket = candleBucket(c.time, minutes);
+        const bucket = candleBucket(c.time, minutes, 'history', sessionType);
         if (!cur || cur.time !== bucket) {
             if (cur) out.push(cur);
             cur = { ...c, time: bucket };

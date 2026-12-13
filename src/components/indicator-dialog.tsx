@@ -491,6 +491,7 @@ export function IndicatorSettingsModal({
 
     const tfList = inst.visibleTf; // undefined = all
     const timeframeLabel = (minutes: number) => {
+        if (minutes === 240) return '4 小時 K';
         if (minutes === 1440) return '日 K';
         if (minutes === 10080) return '週 K';
         if (minutes === 43200) return '月 K';

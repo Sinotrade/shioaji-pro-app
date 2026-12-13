@@ -98,6 +98,46 @@ const BARS = kbars([['2026-09-25T09:00:00', '2026-09-25T13:30:00', () => 1000]])
 const fromDays = () => fetchMock.mock.calls.filter(c => c[2] === dateStrOffset(0)).map(c => c[1]);
 
 describe('CandleChart interval persistence (#331)', () => {
+    it('switches directly to 4h and keeps the first night tick separate from the day close', async () => {
+        setNow('2026-09-25T15:00:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T08:45:00', '2026-09-25T13:45:00', () => 1000]]));
+        const r = mount({ contract: { code: 'TMFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: null } });
+        await flush();
+        act(() => btn(r, '4h')[0]!.props.onClick());
+        await flush();
+        expect(btn(r, '4h')[0]!.props['aria-pressed']).toBe(true);
+        const series = created.find(s => s.kind === 'Candlestick')!;
+        expect(series.last).toEqual(['12:45', '13:45'].map(time => ({
+            time: wallClockToUtc(`2026-09-25T${time}:00`), open: 1000, high: 1000, low: 1000, close: 1000,
+        })));
+        act(() => {
+            quote = { tick: { code: 'TMFR1', date: '2026-09-25', time: '15:00:00', close: 1010, volume: 1 } };
+            listeners.forEach(l => l());
+        });
+        await flush();
+        expect(series.update).toHaveBeenLastCalledWith({ time: wallClockToUtc('2026-09-25T19:00:00'), open: 1010, high: 1010, low: 1010, close: 1010 });
+    });
+
+    it.each([2, 10, 20, 30, 45, 90, 120])('aggregates history and starts a new live bar at the %im boundary', async minutes => {
+        setNow('2026-09-25T12:00:00');
+        saveInstances([]);
+        // Noon is a shared boundary for all of the additional intervals.
+        const noon = wallClockToUtc('2026-09-25T12:00:00');
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T12:00:00', t => 1000 + (t - noon) / 60]]));
+        const r = mount({ contract: { ...stk }, interval: `${minutes}m` });
+        await flush();
+        expect(r.root.findByProps({ 'aria-label': `更多 K 線週期，目前為 ${minutes}m` })).toBeDefined();
+        const series = created.find(s => s.kind === 'Candlestick')!;
+        expect(series.last.at(-1)).toEqual({ time: noon, open: 1001 - minutes, high: 1000, low: 1001 - minutes, close: 1000 });
+        act(() => {
+            quote = { tick: { code: '2330', date: '2026-09-25', time: '12:00:00', close: 1002, volume: 1 } };
+            listeners.forEach(l => l());
+        });
+        await flush();
+        expect(series.update).toHaveBeenLastCalledWith({ time: noon + minutes * 60, open: 1002, high: 1002, low: 1002, close: 1002 });
+    });
+
     it.each(['1W', '1M'] as const)('loads and switches to the stored %s interval', async interval => {
         setNow('2026-09-25T20:00:00');
         saveInstances([]);
