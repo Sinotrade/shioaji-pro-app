@@ -64,8 +64,8 @@ async function request(endpoint, body, token) {
 }
 async function settings() { const response = await request('/api/v1/settings/mode'); expect(response.status).toBe(200); return response.data; }
 async function qa(body = {}) { const response = await request('/api/v1/qa/mode', body); expect(response.status, JSON.stringify(response)).toBe(200); return response.data; }
-async function open() { await page.getByRole('button', { name: '交易模式設定', exact: true }).click(); await expect(dialog().getByRole('combobox')).toBeVisible(); }
-async function select(label) { await dialog().getByRole('combobox').click(); await page.getByRole('option', { name: label, exact: true }).click(); }
+async function open() { await page.getByRole('button', { name: '交易模式設定', exact: true }).click(); await expect(dialog().locator('#fubon-mode')).toBeVisible(); }
+async function select(label) { await dialog().locator('#fubon-mode').click(); await page.getByRole('option', { name: label, exact: true }).click(); }
 async function shot(name) { const filename = path.join(artifacts, name + '.png'); await dialog().screenshot({ path: filename, animations: 'disabled' }); screenshots.push(filename); }
 async function unlock(first = false) {
     if (first) await page.goto(origin + '/#fubon-launch=' + launch);
@@ -176,7 +176,12 @@ class ReadonlyFixtures:
     def result(self,data):
         count('sdkReadFixtures'); return SimpleNamespace(is_success=True,data=data)
     def get_order_results(self,*args): return self.result([])
-    def query_single_position(self,*args): return self.result([])
+    position_throttles = 0
+    def query_single_position(self,*args):
+        if self.position_throttles:
+            self.position_throttles -= 1
+            return SimpleNamespace(is_success=False, data=None, message='業務系統流量控管')
+        return self.result([])
     def inventories(self,*args):
         if getattr(self,'inventory_failure',False):
             count('sdkReadFixtures')
@@ -213,7 +218,8 @@ def create_app(config,**kwargs):
         count('marketReads'); c=broker.catalog.get(key['code'])
         if c is None: raise ValueError('Unknown QA contract')
         return deepcopy(c)
-    broker.contract=contract
+    broker.contract=broker.market_contract=contract
+    broker.future_product_catalog={c['root']:c for c in broker.catalog.values() if c['security_type']=='FUT' and not c.get('target_code')}
     broker.contracts=lambda kind:[deepcopy(c) for c in broker.catalog.values() if c['security_type']==kind and not c.get('target_code')]
     def quote(c):
         count('marketReads'); price=25000 if c['security_type']=='FUT' else c['reference']
@@ -237,6 +243,8 @@ def create_app(config,**kwargs):
     broker.demo_events=events
     @app.post('/api/v1/qa/mode')
     def qa(body:dict):
+        if 'positionThrottles' in body:
+            broker.sdk.futopt_accounting.position_throttles = body['positionThrottles']
         if 'sandboxXpc' in body:
             broker.sdk.accounting.inventory_failure=body['sandboxXpc']
             if body['sandboxXpc']:
@@ -245,7 +253,7 @@ def create_app(config,**kwargs):
         if 'monitoring' in body: trader.monitoring=body['monitoring']
         if body.get('seed') or body.get('position') or body.get('flatten') or body.get('order'):
             if config.mode!='paper': raise ValueError('QA local book only')
-            c=contract(dict(code='TMFK6')); account=dict(account_type='F',broker_id='LOCAL',account_id='PAPER-F')
+            c=contract(dict(code=broker.catalog['TMFR1']['target_code'])); account=dict(account_type='F',broker_id='LOCAL',account_id='PAPER-F')
             def place(action,price=0,policy='IOC'):
                 return broker.paper.place(c,dict(action=action,price=price,quantity=1,price_type='MKT' if not price else 'LMT',order_type=policy,octype='Auto'),account,quote(c),cost=dict(fee_per_side=12,tax_rate=.00002,fee_source='statement'))
             if body.get('seed'): place('Buy'); place('Sell')
@@ -304,7 +312,7 @@ entry.main()
     expect((await request('/api/v1/settings/mode', { ...body, instance_id: 'stale', acknowledgement: '確認啟用正式下單' })).status).toBe(409);
     expect((await settings()).mode).toBe('paper'); scenarios.push('backend rejects missing confirmation, disabled permission and stale instance');
     await open(); await expect(apply()).toBeDisabled();
-    await dialog().getByRole('combobox').click(); await expect(page.getByRole('option')).toHaveCount(4); await shot('mode-select-dark-1440');
+    await dialog().locator('#fubon-mode').click(); await expect(page.getByRole('option')).toHaveCount(4); await shot('mode-select-dark-1440');
     await page.getByRole('option', { name: '正式交易', exact: true }).click();
     const liveButton = () => dialog().getByRole('button', { name: '確認並啟用正式下單', exact: true });
     await expect(dialog().getByRole('switch', { name: '允許正式下單', exact: true })).not.toBeChecked(); await expect(liveButton()).toBeDisabled();
@@ -328,7 +336,7 @@ entry.main()
             expect(prepared.ledger.positions).toEqual([]);
         }
         if (kind.position) {
-            expect(prepared.ledger.positions, 'blocking fixture must contain a filled position').toMatchObject([{ account_id: 'PAPER-F', code: 'TMFK6', signed_qty: 1 }]);
+            expect(prepared.ledger.positions, 'blocking fixture must contain a filled position').toMatchObject([{ account_id: 'PAPER-F', code: seeded.ledger.orders[0].contract.code, signed_qty: 1 }]);
             expect(prepared.ledger.orders.filter(trade => trade.status.status === 'Submitted')).toEqual([]);
         }
         await open(); await select('展示模式'); await apply().click();
@@ -368,8 +376,14 @@ entry.main()
     expect(orderRequests).toEqual([]);
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('sj-pro-risk')).confirmManualOrders)).toBe(false);
     scenarios.push('live forces each manual order confirmation despite stored false preference; disabled setting; cancel sends no order and leaves preference unchanged');
+    await qa({ positionThrottles: 2 });
+    await open(); await select('Paper 模擬交易'); await apply().click();
+    await expect(dialog().getByRole('alert')).toContainText('設定未變更，請稍後再試');
+    expect((await settings()).mode).toBe('live');
+    await page.keyboard.press('Escape');
+    await qa({ positionThrottles: 1 });
     await switchMode('Paper 模擬交易', 'paper');
-    scenarios.push('sandbox and explicitly confirmed live selectable only in isolated no-SDK fixture; returns safely to paper');
+    scenarios.push('persistent account throttle keeps fixture live; a transient throttle recovers and restarts in paper');
     await theme('淺色'); await open(); await select('正式交易'); await shot('mode-live-light-1440'); await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 390, height: 844 }); await open(); await select('正式交易');
     await shot('mode-live-light-390');
@@ -382,7 +396,7 @@ entry.main()
     await page.keyboard.press('Escape'); await theme('深色'); await open(); await select('正式交易'); await shot('mode-live-dark-390');
     const visibleNative = await page.locator('select:visible').count(); expect(visibleNative).toBe(0); await page.keyboard.press('Escape');
     const final = await qa(); expect(final.counts.sdkCalls).toBe(0); expect(final.counts.keychainCalls).toBe(0); expect(final.counts.sdkTransactions).toBe(0);
-    expect(pageErrors).toEqual([]); expect(JSON.parse(await readFile(path.join(temporary, 'server/.mode-settings.json'), 'utf8'))).toEqual({ mode: 'paper', live_enabled: false });
+    expect(pageErrors).toEqual([]); expect(JSON.parse(await readFile(path.join(temporary, 'server/.mode-settings.json'), 'utf8'))).toEqual({ mode: 'paper', live_enabled: false, session: 'auto' });
     scenarios.push('390/1440 dark/light, no native Select, no dialog overflow or browser exceptions; persisted final mode paper');
     await writeFile(path.join(artifacts, 'summary.json'), JSON.stringify({ passed: true, scenarios, counts: final.counts, pageErrors, orderRequests, screenshots, passkeyGeometry, temporary }, null, 2));
     console.log(JSON.stringify({ passed: true, scenarios, counts: final.counts, pageErrors, artifacts }, null, 2));

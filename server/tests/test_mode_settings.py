@@ -160,11 +160,10 @@ def test_official_switch_requires_authoritative_empty_exposure(orders, inventory
 
 
 
-@pytest.fixture
-def sandbox_runtime(tmp_path):
+def remote_runtime(tmp_path, mode):
     settings = ModeSettings(tmp_path / 'mode.json')
     restart = Mock()
-    app = create_app(Config(mode='sandbox'), mode_store=settings, on_restart=restart,
+    app = create_app(Config(mode=mode, live_enabled=mode == 'live'), mode_store=settings, on_restart=restart,
                      passkey_store=PasskeyStore(tmp_path / 'passkeys.db'),
                      research_store=ResearchStore(tmp_path / 'research.sqlite3'))
     broker = app.state.broker
@@ -175,6 +174,11 @@ def sandbox_runtime(tmp_path):
     with TestClient(app) as client:
         client.headers['Authorization'] = 'Bearer ' + app.state.session.issue()
         yield client, app, settings, restart
+
+
+@pytest.fixture
+def sandbox_runtime(tmp_path):
+    yield from remote_runtime(tmp_path, 'sandbox')
 
 
 @pytest.mark.parametrize('target', ['paper', 'demo'])
@@ -285,3 +289,84 @@ def test_cli_rebuilds_only_for_mode_restart(monkeypatch, tmp_path, signal_exit):
     if not signal_exit:
         assert apps[1][0].mode == 'paper'
         assert apps[1][1]['launch_token'] != apps[0][1]['launch_token']
+
+
+@pytest.fixture
+def live_runtime(tmp_path, monkeypatch):
+    clock = NS(seconds=0.0)
+
+    def wait(seconds):
+        clock.seconds += seconds
+
+    monkeypatch.setattr('fubon_bridge.broker.time', NS(monotonic=lambda: clock.seconds, sleep=wait))
+    for runtime in remote_runtime(tmp_path, 'live'):
+        yield (*runtime, clock)
+
+
+def test_live_to_paper_paces_three_accounts(live_runtime):
+    client, app, settings, restart, clock = live_runtime
+    broker = app.state.broker
+    broker.accounts_raw = {('S', 'TEST', 'A'): 'A', ('S', 'TEST', 'B'): 'B', ('F', 'TEST', 'C'): 'C'}
+    calls = []
+
+    def query(kind, raw):
+        calls.append((kind, raw, clock.seconds))
+        if len(calls) > 5 and clock.seconds - calls[-6][2] < 1:
+            return NS(is_success=False, message='業務系統流量控管')
+        return NS(is_success=True, data=[])
+
+    broker.sdk.stock.get_order_results.side_effect = lambda raw: query('orders', raw)
+    broker.sdk.accounting.inventories.side_effect = lambda raw: query('inventory', raw)
+    broker.sdk.futopt = NS(get_order_results=lambda raw: query('orders', raw))
+    broker.sdk.futopt_accounting = NS(query_single_position=lambda raw: query('inventory', raw))
+    response = client.post('/api/v1/settings/mode', json=change(app))
+    assert response.status_code == 200, response.text
+    assert [(kind, raw) for kind, raw, _ in calls] == [
+        (kind, raw) for raw in 'ABC' for kind in ('orders', 'inventory')]
+    assert settings.apply(Config()).mode == 'paper'
+    restart.assert_called_once()
+
+
+@pytest.mark.parametrize('outcome', ['empty', 'holding', 'missing', 'throttled'])
+def test_live_to_paper_recovers_from_temporary_throttle(live_runtime, outcome):
+    client, app, settings, restart, clock = live_runtime
+    sdk = app.state.broker.sdk
+    throttle = NS(is_success=False, data=None, message='業務系統流量控管')
+    retry = {
+        'empty': NS(is_success=True, data=[]),
+        'holding': NS(is_success=True, data=[NS(today_qty=1)]),
+        'missing': NS(is_success=True, data=None),
+        'throttled': NS(is_success=False, message='Login Error, 業務系統流量控管'),
+    }[outcome]
+    sdk.accounting.inventories.side_effect = [throttle, retry]
+    response = client.post('/api/v1/settings/mode', json=change(app))
+    if outcome == 'empty':
+        assert response.status_code == 200, response.text
+        assert settings.apply(Config()).mode == 'paper'
+        restart.assert_called_once()
+    else:
+        assert response.status_code == 400
+        if outcome == 'throttled':
+            assert '稍後再試' in response.json()['detail']
+        assert not settings.path.exists()
+        restart.assert_not_called()
+        assert not app.state.broker.transitioning
+    assert clock.seconds >= 1
+    sdk.stock.get_order_results.assert_called_once()
+    assert sdk.accounting.inventories.call_count == 2
+
+
+def test_live_order_throttle_uses_only_retry_for_entire_switch(live_runtime):
+    client, app, settings, restart, clock = live_runtime
+    sdk = app.state.broker.sdk
+    throttle = NS(is_success=False, message='Login Error, 業務系統流量控管')
+    sdk.stock.get_order_results.side_effect = [throttle, NS(is_success=True, data=[])]
+    sdk.accounting.inventories.return_value = throttle
+    response = client.post('/api/v1/settings/mode', json=change(app))
+    assert response.status_code == 400
+    assert '稍後再試' in response.json()['detail']
+    assert clock.seconds >= 1
+    assert sdk.stock.get_order_results.call_count == 2
+    sdk.accounting.inventories.assert_called_once()
+    assert not settings.path.exists()
+    restart.assert_not_called()

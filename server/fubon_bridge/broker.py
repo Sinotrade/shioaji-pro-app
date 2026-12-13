@@ -1,3 +1,4 @@
+from collections import deque
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 import json
@@ -13,6 +14,10 @@ from .mapping import (TAIPEI, contract_from_ticker, enum_name, field, market_eve
 from .paper import ACTIVE, PaperBook
 from .option_catalog import OptionCatalog
 from .market_session import MarketSessions
+
+
+# Allow for small differences between request and arrival times at Fubon.
+_ACCOUNT_WINDOW_SECONDS = 1.05
 
 
 class Broker:
@@ -37,6 +42,9 @@ class Broker:
         self.connected_sockets = set()
         self.error = None
         self.transitioning = False
+        # Fubon allows five account queries per second across stocks and futures.
+        # Keep the window across consecutive attempts under the broker lock.
+        self._switch_reads = deque(maxlen=5)
         self.paper = PaperBook(emit,paper_store,costs=config.mode=='paper')
         self.instance_id = uuid.uuid4().hex
         self.options = OptionCatalog(self)
@@ -978,15 +986,41 @@ class Broker:
             # Login never established an account in this process.
             return
         self.ready()
+
+        retried = False
+
+        def read(query, raw):
+            nonlocal retried
+            window = self._switch_reads
+            while True:
+                if len(window) == window.maxlen:
+                    delay = window[0] + _ACCOUNT_WINDOW_SECONDS - time.monotonic()
+                    if delay > 0:
+                        time.sleep(delay)
+                self.ready()
+                window.append(time.monotonic())
+                result = query(raw)
+                if field(result, 'is_success', False) or '業務系統流量控管' not in str(field(result, 'message', '')):
+                    return unwrap(result)
+                # Other clients may share the quota. Retry only this read, once
+                # per transition, never a mutation or the entire account scan.
+                if retried:
+                    raise ValueError("富邦帳務查詢仍受流量控管，無法確認委託與持倉。設定未變更，請稍後再試")
+                retried = True
+                time.sleep(_ACCOUNT_WINDOW_SECONDS)
+
         for account in self.account_rows():
             raw = self.raw_account(account)
-            client = self.sdk.futopt if account['account_type'] == 'F' else self.sdk.stock
-            orders = unwrap(client.get_order_results(raw))
-            inventory = unwrap(self.sdk.futopt_accounting.query_single_position(raw) if account['account_type'] == 'F' else self.sdk.accounting.inventories(raw))
+            futures = account['account_type'] == 'F'
+            client = self.sdk.futopt if futures else self.sdk.stock
+            orders = read(client.get_order_results, raw)
+            positions = self.sdk.futopt_accounting.query_single_position if futures else self.sdk.accounting.inventories
+            inventory = read(positions, raw)
             if not isinstance(orders, list) or not isinstance(inventory, list):
                 raise ValueError("無法確認券商委託與庫存，請恢復連線並核對後再切換")
             if inventory or any(int(field(row, 'status', -1)) not in {30, 40, 50, 90} for row in orders):
                 raise ValueError("券商帳戶仍有庫存或未完成委託，請先處理並核對後再切換")
+        self.ready()
 
     def positions(self, account):
         with self.lock:
