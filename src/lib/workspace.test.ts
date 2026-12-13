@@ -192,7 +192,7 @@ describe('popout session param', () => {
         expect(popoutSessionFromQuery(new URLSearchParams({ interval: '2h' })).chartInterval).toBeUndefined();
     });
 
-    it.each(['15m', '1W', '1M'] as const)('persists the %s interval with the saved workspace and popout', interval => {
+    it.each(CHART_INTERVALS)('persists the %s interval with the saved workspace and popout', interval => {
         const ws = { blocks: [{ id: 'c1', type: 'chart' as const, pin: null }], layout: [] };
         const saved = JSON.parse(JSON.stringify(withBlockSessionConfig(ws, 'c1', { chartInterval: interval }))) as Workspace;
         expect(saved.blocks[0]!.chartInterval).toBe(interval);
