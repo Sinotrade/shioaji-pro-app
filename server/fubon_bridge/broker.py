@@ -346,7 +346,19 @@ class Broker:
             self.quotes[contract["code"]] = result
             return result
 
-    def kbars(self, key, start, end):
+    @staticmethod
+    def _candle_rows(fetch, params, sessions, *, allow_missing):
+        for session in sessions:
+            try:
+                response = fetch(**params, **session)
+            except Exception as error:
+                # A missing session (e.g. a day-only future) must not hide the other.
+                if not allow_missing or getattr(error, "status_code", None) != 404:
+                    raise
+                continue
+            yield from response.get("data", [])
+
+    def kbars(self, key, start, end, *, all_sessions=False):
         contract = self.market_contract(key)
         start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
         if end_date < start_date or (end_date-start_date).days > 365:
@@ -370,16 +382,24 @@ class Broker:
         with self.lock:
             kind = contract["security_type"]
             client = self._client(kind)
-            # Current day becomes available on the history endpoint only after
-            # the broker's publishing time. Use intraday candles for today.
-            history_end = min(end_date, now().date()-timedelta(days=1))
+            today = now().date()
+            # Chart history spans both sessions, independent of the quote/order
+            # session. Strategy callers keep their single-session feed.
+            include_both_sessions = all_sessions and kind == "FUT"
+            sessions = ({}, {"session": "afterhours"}) if include_both_sessions else (self._session_args(kind, contract=contract),)
+            # Night history is indexed by the next trading day. Include today's
+            # published bars even if intraday already serves the next night.
+            history_end = min(end_date, today if include_both_sessions else today - timedelta(days=1))
             rows = []
             if start_date <= history_end:
                 if kind == "STK":
                     params = dict(symbol=contract["code"], **{"from": start, "to": history_end.isoformat()}, timeframe="1", sort="asc")
                 else:
                     resolved = contract.get("target_code") or contract["code"]
-                    match = re.fullmatch(r"([A-Z]+)([A-L])(\d)", resolved)
+                    # Adjusted futures can have digits in the root (e.g. JZ1).
+                    # Do not treat an option strike as part of the root.
+                    pattern = r"([A-Z0-9]+)([A-L])(\d)" if kind == "FUT" else r"([A-Z]+)([A-L])(\d)"
+                    match = re.fullmatch(pattern, resolved)
                     if not match:
                         raise ValueError("此商品尚未支援歷史分 K 轉換")
                     root, month, digit = match.groups()
@@ -393,21 +413,19 @@ class Broker:
                     else:
                         contract_month = f'{year}{"ABCDEFGHIJKL".index(month)+1:02d}'
                     params = dict(product=root, contractMonth=contract_month,
-                                  timeframe="1", **{"from": start, "to": history_end.isoformat()}, sort="asc",
-                                  **self._session_args(kind, contract=contract))
-                try:
-                    rows += client.historical.candles(**params).get("data", [])
-                except Exception as error:
-                    if getattr(error, "status_code", None) != 404:
-                        raise
-            if end_date >= now().date():
-                rows += client.intraday.candles(symbol=contract.get("target_code") or contract["code"], timeframe="1", sort="asc", **self._session_args(kind, contract=contract)).get("data", [])
-            for row in sorted({r["date"]: r for r in rows}.values(), key=lambda r: r["date"]):
-                if any(row.get(k) is None for k in ("open", "high", "low", "close")):
-                    continue
+                                  timeframe="1", **{"from": start, "to": history_end.isoformat()}, sort="asc")
+                rows.extend(self._candle_rows(client.historical.candles, params, sessions, allow_missing=True))
+            if end_date >= today:
+                params = dict(symbol=contract.get("target_code") or contract["code"], timeframe="1", sort="asc")
+                rows.extend(self._candle_rows(client.intraday.candles, params, sessions, allow_missing=include_both_sessions))
+            # Prefer a valid intraday update on overlap. Empty placeholders
+            # cannot erase a published minute or create an artificial bar.
+            by_time = {stamp(r["date"]): r for r in rows
+                       if all(r.get(k) is not None for k in ("open", "high", "low", "close"))}
+            for at, row in sorted(by_time.items()):
                 # Fubon labels the minute's start, while the terminal's
                 # aggregation and tick path use the minute's close label.
-                result["datetime"].append((stamp(row["date"])+timedelta(minutes=1)).isoformat())
+                result["datetime"].append((at+timedelta(minutes=1)).isoformat())
                 for column in ("Open", "High", "Low", "Close", "Volume"):
                     result[column].append(number(row.get(column.lower())))
                 result["Amount"].append(0)
