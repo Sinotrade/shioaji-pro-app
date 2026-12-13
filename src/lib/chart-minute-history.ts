@@ -1,3 +1,4 @@
+import { CLOSE_GRACE, sessionWindowFor } from './intraday-session';
 import type { Candle } from './types/market';
 import { aggregate, calendarHistoryDays, dateStrOffset, wallClockToUtc } from './utils/kbars';
 
@@ -6,6 +7,7 @@ import { aggregate, calendarHistoryDays, dateStrOffset, wallClockToUtc } from '.
 export interface MinuteHistory {
     key: string;
     days: number;
+    includePreviousNight: boolean;
     raw: Candle[];
 }
 
@@ -25,6 +27,16 @@ export function barsForWindow(history: MinuteHistory, days: number, minutes: num
         // Close labels at midnight belong to the preceding day.
         start = raw.length;
         while (start && raw[start - 1]!.time > midnight) start--;
+        // Fubon indexes the night session by the next trading date. The last
+        // observed minute before the cutoff can be Friday night's Saturday
+        // close when the requested range starts on Monday.
+        const previous = raw[start - 1];
+        if (history.includePreviousNight && minutes < 1440 && previous) {
+            const session = sessionWindowFor('FUT', previous.time - CLOSE_GRACE);
+            if (session.night && previous.time > session.start) {
+                while (start && raw[start - 1]!.time > session.start) start--;
+            }
+        }
     }
     // Keep the live series independent of the minute source, including 1m.
     if (minutes === 1) {

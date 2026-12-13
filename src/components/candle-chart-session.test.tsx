@@ -338,3 +338,47 @@ describe('CandleChart 全盤/日盤 ', () => {
         expect((candles().last as any[]).map((x) => x.time)).toEqual(oneMin);
     });
 });
+
+describe('Fubon futures history starts with the preceding trading night', () => {
+    // TMFR1, 2026-12-14 paper query: Dec 11 starts Dec 10 15:01;
+    // Dec 7 starts Friday Dec 4 15:01. Keep those sessions when slicing.
+    const sessions = kbars([
+        ['2026-12-04T13:44:00', '2026-12-04T13:46:00', () => 90],
+        ['2026-12-04T15:00:00', '2026-12-05T05:00:00', () => 91],
+        ['2026-12-07T08:45:00', '2026-12-07T08:48:00', () => 92],
+        ['2026-12-10T13:44:00', '2026-12-10T13:46:00', () => 93],
+        ['2026-12-10T15:00:00', '2026-12-11T05:00:00', () => 94],
+        ['2026-12-11T08:45:00', '2026-12-11T13:45:00', () => 95],
+        ['2026-12-11T15:00:00', '2026-12-12T05:00:00', () => 96],
+    ]);
+
+    it.each([
+        ['1m', '2026-12-10T15:01', 94],
+        ['3m', '2026-12-04T15:03', 91],
+    ] as const)('retains the entire previous night on %s without including the earlier day', async (label, first, open) => {
+        setNow('2026-12-14T00:45:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValue(sessions);
+        const r = mount({ contract: fut, interval: '5m' });
+        await flush();
+        act(() => btn(r, label)[0]!.props.onClick());
+        await flush();
+        expect(fetchMock).toHaveBeenCalledOnce();
+        const bars = candles().last as { time: number; open: number }[];
+        expect(iso(bars[0]!.time)).toBe(first);
+        expect(bars[0]!.open).toBe(open);
+        if (label === '1m') expect(bars).toHaveLength(1980);
+    });
+
+    it('keeps the day-only view separate when narrowing the window', async () => {
+        setNow('2026-12-14T00:45:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValue(sessions);
+        const r = mount({ contract: fut, sessionMode: 'day', interval: '5m' });
+        await flush();
+        act(() => btn(r, '1m')[0]!.props.onClick());
+        await flush();
+        expect(candles().last).toHaveLength(300);
+        expect(candles().last[0]).toMatchObject({ open: 95 });
+    });
+});

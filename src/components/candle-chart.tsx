@@ -959,7 +959,10 @@ export function CandleChart({
         const previewDays = cached?.key === key && cached.raw.length
             ? availableDays(cached, initialDays, tf.minutes) : -1;
         const reusable = cached !== null && previewDays >= 0;
-        const history: MinuteHistory = reusable ? cached : { key, days: initialDays, raw: [] };
+        const history: MinuteHistory = reusable ? cached : {
+            key, days: initialDays, raw: [],
+            includePreviousNight: contract.security_type === 'FUT' && canDayOnly && !dayOnly,
+        };
         if (!reusable) {
             minutesRef.current = null;
             appliedQuoteRef.current = undefined;
