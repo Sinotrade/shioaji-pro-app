@@ -304,3 +304,101 @@ it('只有雲端語音時，第一次互動也不送暖機句（空白也不交�
         else delete g.window;
     }
 });
+
+/**
+ * 子視窗剛開、getVoices() 一定是空的（Chromium／WebView2 要等 voiceschanged）。
+ * 實測證據：trace 20261214-093909 行 1620–1624 ——
+ *   [popout] notice（err）平倉未送出 → speak-call 語音數=0
+ *   → speak-error no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反 G-1：錯誤必須念）
+ */
+function emptyThenLateVoices() {
+    let voices: FakeVoice[] = [];
+    const listeners = new Map<string, () => void>();
+    const sent: { utterance: any }[] = [];
+    const synth = {
+        getVoices: () => voices,
+        addEventListener: (type: string, cb: () => void) => {
+            listeners.set(type, cb);
+        },
+        speak: (u: unknown) => {
+            sent.push({ utterance: u });
+        },
+        cancel: () => {},
+        speaking: false,
+        paused: false,
+    };
+    const g = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in g;
+    const originalWindow = g.window;
+    g.window = {
+        speechSynthesis: synth,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        SpeechSynthesisUtterance: class {
+            constructor(public text: string) {}
+            rate = 1;
+            volume = 1;
+            lang = '';
+            voice: unknown = null;
+            onstart: (() => void) | null = null;
+            onend: (() => void) | null = null;
+            onerror: ((e: unknown) => void) | null = null;
+        },
+    };
+    return {
+        sent,
+        arrive(next: FakeVoice[]) {
+            voices = next;
+            listeners.get('voiceschanged')?.();
+        },
+        restore() {
+            if (hadWindow) g.window = originalWindow;
+            else delete g.window;
+        },
+    };
+}
+
+it('語音清單還沒載入時，第一句會等 voiceschanged 才念（不再變成 no-local-voice）', async () => {
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        const done = engine.speak('平倉未送出');
+        const settled = done.then(
+            () => 'resolved',
+            (err: Error) => err.message,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        // 還在等清單：沒有送出 utterance，也還沒有失敗
+        expect(h.sent).toHaveLength(0);
+
+        h.arrive([LOCAL_ZH]);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.sent).toHaveLength(1);
+        expect(h.sent[0]!.utterance.voice).toBe(LOCAL_ZH);
+
+        h.sent[0]!.utterance.onend();
+        await expect(settled).resolves.toBe('resolved');
+    } finally {
+        h.restore();
+    }
+});
+
+it('等不到 voiceschanged 時，1.5 秒後仍回報 no-local-voice（不會無限等）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        const done = engine.speak('測試').then(
+            () => 'resolved',
+            (err: Error) => err.message,
+        );
+        vi.advanceTimersByTime(1600);
+        await expect(done).resolves.toBe('no-local-voice');
+        expect(h.sent).toHaveLength(0);
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});

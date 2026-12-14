@@ -137,6 +137,21 @@ export function createWebSpeechEngine(): TtsEngine {
     }
 
     let voices = getVoices(synth);
+    // 第一句常常比 voiceschanged 早到（子視窗剛開時清單一定是空的）。
+    // 等的是事件本身，不是輪詢、也不是猜一個時間；1.5 秒上限只是為了不讓佇列無限等。
+    // 實測依據：trace 20261214-093909 行 1620–1624 ——[popout] 錯誤通知「平倉未送出」
+    // 語音數=0 → speak() 立刻 no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反「錯誤必須念」）。
+    let voicesLoaded = voices.length > 0;
+    let voiceWaiters: (() => void)[] = [];
+    const VOICE_BACKSTOP_MS = 1500;
+    const waitForVoices = (): Promise<void> => {
+        if (voicesLoaded) return Promise.resolve();
+        const arrived = new Promise<void>((resolve) => voiceWaiters.push(resolve));
+        const backstop = new Promise<void>((resolve) =>
+            setTimeout(resolve, VOICE_BACKSTOP_MS),
+        );
+        return Promise.race([arrived, backstop]);
+    };
     const voiceListeners = new Set<(list: TtsVoice[]) => void>();
     const mapVoices = (list: SpeechSynthesisVoice[]): TtsVoice[] =>
         list.map((v) => ({ uri: v.voiceURI, name: v.name, lang: v.lang }));
@@ -146,8 +161,12 @@ export function createWebSpeechEngine(): TtsEngine {
     // 補上之後要主動通知訂閱者，否則 UI 只會停在「沒有語音可選」。
     synth.addEventListener?.('voiceschanged', () => {
         voices = getVoices(synth);
+        voicesLoaded = true;
         const list = currentVoices();
         for (const cb of voiceListeners) cb(list);
+        const waiters = voiceWaiters;
+        voiceWaiters = [];
+        for (const resolve of waiters) resolve();
     });
 
     let current: { utterance: SpeechSynthesisUtterance; resolve: () => void } | null =
@@ -184,7 +203,9 @@ export function createWebSpeechEngine(): TtsEngine {
                 : { available: false, reason: NO_LOCAL_VOICE };
         },
 
-        speak(text: string, options?: TtsSpeakOptions): Promise<void> {
+        async speak(text: string, options?: TtsSpeakOptions): Promise<void> {
+            // 清單還沒載入就先等 voiceschanged（已載入時完全不下中斷點，行為不變）。
+            if (!(voices.length || getVoices(synth).length)) await waitForVoices();
             return new Promise<void>((resolve, reject) => {
                 if (!text.trim()) {
                     resolve();
