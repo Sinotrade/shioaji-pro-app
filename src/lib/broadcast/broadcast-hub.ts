@@ -520,6 +520,13 @@ function describeDealTrace(ev: OrderEventReport): string {
         parts.push(`qty=${ev.quantity} work=${ev.orderQuantity}`);
     }
     parts.push(`code=${ev.code}`);
+    // priceType／price：市價單是 price_type=MKT、price=0（2026-12-14 以
+    // POST /order/trades 查到 ordno 252FF2：price=0.0、price_type=MKT、order_type=IOC；
+    // 對照組 252FF6：price=37288、price_type=LMT）。
+    // F 生效後委託句不再出現，沒有這一欄「市價被跳過」就只剩推論、沒有正面證據；
+    // 反過來若哪天市價漏跳過，這一行也會直接指出來。
+    if (ev.kind === 'order')
+        parts.push(`ptype=${ev.priceType || '？'} price=${ev.price}`);
     parts.push(
         ev.kind === 'order'
             ? `name=${ev.name?.trim() || '（空）'}`

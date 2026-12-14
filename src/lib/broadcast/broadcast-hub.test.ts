@@ -1320,7 +1320,7 @@ describe('市價新委託不念委託句（F）', TEST_TIMEOUT, () => {
         modifiedPrice: 0,
     };
 
-    it('市價新委託不發聲，trace 記下「不念（市價新委託…）」', async () => {
+    it('市價新委託不發聲，trace 記下「不念（市價新委託…）」與 ptype=MKT', async () => {
         const diag = await import('./broadcast-diagnostics');
         await import('./broadcast-hub');
         const settings = await import('./broadcast-settings');
@@ -1340,15 +1340,25 @@ describe('市價新委託不念委託句（F）', TEST_TIMEOUT, () => {
                 .getBroadcastTrace()
                 .some((e) => e.kind === 'dropped' && e.text.includes('市價新委託')),
         ).toBe(true);
+        // 回報行自己也要寫出 priceType／price，否則「市價被跳過」只有推論、沒有正面證據
+        const deal = dbg.getBroadcastTrace().find((e) => e.kind === 'deal');
+        expect(deal?.text).toContain('ptype=MKT');
+        expect(deal?.text).toContain('price=0');
 
         settings.setBroadcastSettings({ enabled: false });
+        diag.setBroadcastDiagnosticsEnabled(false);
+        dbg.clearBroadcastTrace();
         await flush();
     });
 
-    it('限價新委託照常念委託句（只有市價才跳過）', async () => {
+    it('限價新委託照常念委託句（只有市價才跳過），trace 寫 ptype=LMT', async () => {
+        const diag = await import('./broadcast-diagnostics');
         await import('./broadcast-hub');
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
         await flush();
         mocks.speak.mockClear();
 
@@ -1360,8 +1370,14 @@ describe('市價新委託不念委託句（F）', TEST_TIMEOUT, () => {
             '委託 買進 MXFL6 1 口 38888',
             expect.anything(),
         );
+        // 對照組：限價照唸，而且回報行寫的是這一組值（ptype=LMT、price=38888）
+        const deal = dbg.getBroadcastTrace().find((e) => e.kind === 'deal');
+        expect(deal?.text).toContain('ptype=LMT');
+        expect(deal?.text).toContain('price=38888');
 
         settings.setBroadcastSettings({ enabled: false });
+        diag.setBroadcastDiagnosticsEnabled(false);
+        dbg.clearBroadcastTrace();
         await flush();
     });
 });
