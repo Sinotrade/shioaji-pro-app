@@ -45,7 +45,7 @@ export const CHART_PREF_KEYS = [
     'sj-pro-indicators-v3',
     'sj-pro-ind-defaults-v1',
     'sj-pro-ind-favs',
-    'sj-pro-custom-inds-v1',
+    // Executable custom JS indicator scripts (`sj-pro-custom-inds-v1`) are excluded from JSON backups.
     'fubon-ma-groups-v1',
     'sj-pro-chart-drawings',
     'sj-pro-chart-drawing-settings',
@@ -616,49 +616,82 @@ export function applySettingsBackup(
     const profileMode = options.profileMode ?? 'merge';
     const includePreferences = options.includePreferences ?? true;
 
+    const previousValues = new Map<string, string | null>();
+    const writeKey = (key: string, value: string) => {
+        if (!storage) return;
+        if (!previousValues.has(key)) {
+            previousValues.set(key, storage.getItem(key));
+        }
+        storage.setItem(key, value);
+    };
+
     let appliedWorkspace: Workspace | undefined;
-    if (includeWorkspace && parsed.backup.workspace) {
-        appliedWorkspace = scrubRuntimeWorkspaceAccounts(sanitizeWorkspace(parsed.backup.workspace));
-        storage?.setItem(WS_STORAGE_KEY, JSON.stringify(toStoredWorkspace(appliedWorkspace)));
-    }
-
     let appliedProfiles: Profile[] | undefined;
-    if (includeProfiles && parsed.backup.profiles && parsed.backup.profiles.length > 0) {
-        const incoming = parsed.backup.profiles.map((p) => ({
-            name: p.name,
-            workspace: scrubRuntimeWorkspaceAccounts(sanitizeWorkspace(p.workspace)),
-            ...(p.icon ? { icon: p.icon } : {}),
-        }));
-        if (profileMode === 'replace') {
-            appliedProfiles = incoming;
-        } else {
-            const existing = readProfilesFromStorage(storage);
-            const incomingNames = new Set(incoming.map((p) => p.name));
-            appliedProfiles = [
-                ...existing.filter((p) => !incomingNames.has(p.name)),
-                ...incoming,
-            ];
-        }
-        storage?.setItem(
-            PROFILES_STORAGE_KEY,
-            JSON.stringify(
-                appliedProfiles.map((p) => ({
-                    ...p,
-                    workspace: toStoredWorkspace(p.workspace),
-                })),
-            ),
-        );
-    }
-
     let appliedPrefCount = 0;
-    if (includePreferences && parsed.backup.preferences && storage) {
-        for (const [key, rawValue] of Object.entries(parsed.backup.preferences)) {
-            if (!PORTABLE_PREF_KEY_SET.has(key) || typeof rawValue !== 'string') continue;
-            const prepared = sanitizePreferenceForImport(key, rawValue, storage);
-            if (prepared === null) continue;
-            storage.setItem(key, prepared);
-            appliedPrefCount += 1;
+
+    try {
+        if (includeWorkspace && parsed.backup.workspace) {
+            appliedWorkspace = scrubRuntimeWorkspaceAccounts(sanitizeWorkspace(parsed.backup.workspace));
+            writeKey(WS_STORAGE_KEY, JSON.stringify(toStoredWorkspace(appliedWorkspace)));
         }
+
+        if (includeProfiles && parsed.backup.profiles && parsed.backup.profiles.length > 0) {
+            const incoming = parsed.backup.profiles.map((p) => ({
+                name: p.name,
+                workspace: scrubRuntimeWorkspaceAccounts(sanitizeWorkspace(p.workspace)),
+                ...(p.icon ? { icon: p.icon } : {}),
+            }));
+            if (profileMode === 'replace') {
+                appliedProfiles = incoming;
+            } else {
+                const existing = readProfilesFromStorage(storage);
+                const incomingNames = new Set(incoming.map((p) => p.name));
+                appliedProfiles = [
+                    ...existing.filter((p) => !incomingNames.has(p.name)),
+                    ...incoming,
+                ];
+            }
+            writeKey(
+                PROFILES_STORAGE_KEY,
+                JSON.stringify(
+                    appliedProfiles.map((p) => ({
+                        ...p,
+                        workspace: toStoredWorkspace(p.workspace),
+                    })),
+                ),
+            );
+        }
+
+        if (includePreferences && parsed.backup.preferences && storage) {
+            for (const [key, rawValue] of Object.entries(parsed.backup.preferences)) {
+                if (!PORTABLE_PREF_KEY_SET.has(key) || typeof rawValue !== 'string') continue;
+                const prepared = sanitizePreferenceForImport(key, rawValue, storage);
+                if (prepared === null) continue;
+                writeKey(key, prepared);
+                appliedPrefCount += 1;
+            }
+        }
+    } catch (err) {
+        if (storage) {
+            if (typeof storage.removeItem === 'function') {
+                for (const key of previousValues.keys()) {
+                    try {
+                        storage.removeItem(key);
+                    } catch {
+                        // Best-effort cleanup to free quota before restoring previous values.
+                    }
+                }
+            }
+            for (const [key, prev] of previousValues) {
+                if (prev === null) continue;
+                try {
+                    storage.setItem(key, prev);
+                } catch {
+                    // Best-effort rollback if storage cannot recover.
+                }
+            }
+        }
+        throw err;
     }
 
     return {

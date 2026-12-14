@@ -2554,6 +2554,48 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
     });
 
+    it('Shift keydown repeat 不重觸發，且切換 Shift 會取消排隊中的拖曳 RAF 避免過期狀態回彈', async () => {
+        const queued: FrameRequestCallback[] = [];
+        const origRaf = globalThis.requestAnimationFrame;
+        const origCancelRaf = globalThis.cancelAnimationFrame;
+        const cancelSpy = vi.fn();
+        globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+            queued.push(cb);
+            return queued.length;
+        });
+        globalThis.cancelAnimationFrame = cancelSpy;
+        try {
+            const api = await setup();
+            let d!: Drawing;
+            await act(async () => {
+                d = addDrawing('TXF', 'trend', [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            });
+
+            // 1. OS key-repeat on Shift during hover draft is ignored
+            await act(async () => api().setTool('trend'));
+            await down(0, 200);
+            await act(async () => hostL.get('mousemove')!(ev(20, 140, { shiftKey: false })));
+            await key({ key: 'Shift', shiftKey: true, repeat: true });
+            expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
+            await act(async () => api().setTool(null));
+
+            // 2. Dragging anchor queues RAF with shiftKey=false; pressing Shift before RAF fires cancels it cleanly
+            await down(10, 100);
+            await act(async () => docL.get('mousemove')?.(ev(30, 150, { shiftKey: false })));
+            expect(queued).toHaveLength(1);
+
+            await key({ key: 'Shift', shiftKey: true, repeat: false });
+            expect(cancelSpy).toHaveBeenCalledTimes(1);
+            expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25000]);
+
+            await up(30, 150, { shiftKey: true });
+            expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25000]);
+        } finally {
+            globalThis.requestAnimationFrame = origRaf;
+            globalThis.cancelAnimationFrame = origCancelRaf;
+        }
+    });
+
     it('applyAiFib／clearAiFib：套用 AI 費波那契、僅替換未鎖定 AI 費波那契並支援單步復原與清除', async () => {
         const api = await setup();
         // 使用者手動畫的趨勢線與手動費波那契不可被 AI 動作動到

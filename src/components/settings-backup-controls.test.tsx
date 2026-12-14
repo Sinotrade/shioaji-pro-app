@@ -248,4 +248,42 @@ describe('SettingsBackupControls & wiring', () => {
         expect(screen.getByRole('button', { name: '匯出設定檔' })).toBeDefined();
         expect(screen.getByRole('button', { name: '匯入設定檔…' })).toBeDefined();
     });
+
+    it('shows error alert, rolls back storage, and does not reload when localStorage write fails', async () => {
+        const user = userEvent.setup();
+        localStorage.setItem('sj-pro-theme', '{"mode":"dark"}');
+        const backup = buildSettingsBackup({
+            workspace: structuredClone(DEFAULT_WORKSPACE),
+            storage: localStorage,
+        });
+        const reloadPage = vi.fn();
+
+        const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            const err = new Error('quota exceeded');
+            err.name = 'QuotaExceededError';
+            throw err;
+        });
+
+        try {
+            render(
+                <SettingsBackupPanel
+                    currentWorkspace={structuredClone(DEFAULT_WORKSPACE)}
+                    profiles={[]}
+                    reloadPage={reloadPage}
+                />,
+            );
+
+            const input = screen.getByLabelText('選擇設定備份檔') as HTMLInputElement;
+            fireEvent.change(input, { target: { files: [createJsonFile(JSON.stringify(backup))] } });
+            await waitFor(() => expect(screen.getByRole('button', { name: '確認匯入' })).toBeDefined());
+            await user.click(screen.getByRole('button', { name: '確認匯入' }));
+
+            await waitFor(() => expect(screen.getByRole('alert')).toBeDefined());
+            expect(screen.getByRole('alert').textContent).toContain('儲存空間不足');
+            expect(reloadPage).not.toHaveBeenCalled();
+            expect(localStorage.getItem('sj-pro-theme')).toBe('{"mode":"dark"}');
+        } finally {
+            setItemSpy.mockRestore();
+        }
+    });
 });

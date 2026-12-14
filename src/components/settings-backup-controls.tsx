@@ -170,12 +170,26 @@ export function useSettingsBackup({
         const applyPrefs = summary.totalPrefCount > 0 && includePreferences;
         if (!applyWs && !applyProfiles && !applyPrefs) return;
 
-        const applied = applySettingsBackup(pending.parsed, {
-            includeWorkspace: applyWs,
-            includeProfiles: applyProfiles,
-            profileMode,
-            includePreferences: applyPrefs,
-        });
+        let applied: ReturnType<typeof applySettingsBackup>;
+        try {
+            applied = applySettingsBackup(pending.parsed, {
+                includeWorkspace: applyWs,
+                includeProfiles: applyProfiles,
+                profileMode,
+                includePreferences: applyPrefs,
+            });
+        } catch (err) {
+            const isQuota =
+                (err instanceof Error && (err.name === 'QuotaExceededError' || /quota/i.test(err.message))) ||
+                false;
+            const detail = err instanceof Error && err.message ? err.message : '儲存寫入失敗';
+            const msg = isQuota
+                ? '瀏覽器儲存空間不足，無法匯入設定檔（已還原原有設定）'
+                : `匯入設定檔失敗：${detail}`;
+            setError(msg);
+            toast.error(msg);
+            return;
+        }
         setPending(null);
         setError('');
 

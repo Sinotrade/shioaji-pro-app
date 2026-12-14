@@ -305,13 +305,22 @@ export function removeChartAiRecord(id: string): void {
     notify();
 }
 
+function subscribeRegistry(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+function getRegistrySnapshot(): ChartAiRegistrySnapshot {
+    return snapshot;
+}
+
 export function useChartAiRegistry(): ChartAiRegistrySnapshot {
     return useSyncExternalStore(
-        (listener) => {
-            listeners.add(listener);
-            return () => listeners.delete(listener);
-        },
-        () => snapshot,
+        subscribeRegistry,
+        getRegistrySnapshot,
+        getRegistrySnapshot,
     );
 }
 

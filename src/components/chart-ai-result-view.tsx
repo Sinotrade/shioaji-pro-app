@@ -1,4 +1,5 @@
-import Markdown from 'react-markdown';
+import type { ComponentPropsWithoutRef } from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
     ChartNoAxesGantt,
@@ -21,6 +22,15 @@ import { fibLevelPrice } from '../lib/chart-drawing-fib';
 import * as styles from './chart-ai-dialog.css';
 
 export type ChartAiTab = 'live' | 'history';
+
+const MARKDOWN_DISALLOWED = ['img'];
+const MARKDOWN_COMPONENTS: Components = {
+    a: ({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>) => (
+        <a {...rest} href={href} target="_blank" rel="noopener noreferrer">
+            {children}
+        </a>
+    ),
+};
 
 export interface ChartAiTabsBarProps {
     activeTab: ChartAiTab;
@@ -78,7 +88,7 @@ export function ChartAiSummaryView({
     if (!summary) {
         return (
             <div className={styles.markdownBody}>
-                <Markdown remarkPlugins={[remarkGfm]}>{analysis}</Markdown>
+                <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{analysis}</Markdown>
             </div>
         );
     }
@@ -104,7 +114,7 @@ export function ChartAiSummaryView({
                         <span className={styles.briefDot[row.tone]} aria-hidden />
                         <span className={styles.briefLabel[row.tone]}>{row.label}：</span>
                         <div className={styles.briefContent}>
-                            <Markdown remarkPlugins={[remarkGfm]}>{row.text}</Markdown>
+                            <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{row.text}</Markdown>
                         </div>
                     </div>
                 ))}
@@ -120,7 +130,7 @@ export function ChartAiSummaryView({
                     </div>
                     {showDetails && (
                         <div className={styles.markdownBody}>
-                            <Markdown remarkPlugins={[remarkGfm]}>{analysis}</Markdown>
+                            <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{analysis}</Markdown>
                         </div>
                     )}
                 </>

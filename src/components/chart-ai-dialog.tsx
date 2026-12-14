@@ -35,18 +35,17 @@ import {
     formatAnalysisRecordMarkdown,
     formatRecordTimestamp,
     getChartAiFocusLabel,
-    loadChartAiPrefs,
     requestChartAnalysis,
     resolveModelAndEffort,
-    saveChartAiPrefs,
     saveChartAnalysisRecord,
     stripInlineMarkdown,
+    updateChartAiPrefs,
     updateChartAnalysisRecord,
+    useChartAiPrefs,
     type ChartAiConcreteProviderId,
     type ChartAiEffort,
     type ChartAiFibProposal,
     type ChartAiFocus,
-    type ChartAiPrefs,
     type ChartAiProviderId,
     type ChartAiProviderInfo,
     type ChartAiProvidersResponse,
@@ -54,6 +53,7 @@ import {
     type ChartAnalysisResponse,
 } from '../lib/chart-ai';
 import {
+    getCachedChartAiResult,
     setCachedChartAiResult,
     setChartAiRecords,
     upsertChartAiRecord,
@@ -141,7 +141,7 @@ export function ChartAiWorkspace({
     const { records, recordsTotal, recordsLoaded } = useChartAiRegistry();
     const [activeTab, setActiveTab] = useState<ChartAiTab>('live');
     const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-    const [prefs, setPrefs] = useState<ChartAiPrefs>(loadChartAiPrefs);
+    const prefs = useChartAiPrefs();
     const [customPrompt, setCustomPrompt] = useState('');
     const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
     const [providersError, setProvidersError] = useState<string | null>(null);
@@ -186,6 +186,10 @@ export function ChartAiWorkspace({
     onApplyFibRef.current = onApplyFib;
     const cachedResultRef = useRef(cachedResult);
     cachedResultRef.current = cachedResult;
+    const contextKeyRef = useRef(contextKey);
+    contextKeyRef.current = contextKey;
+    const resultRef = useRef(result);
+    resultRef.current = result;
 
     const applyFibProposal = useCallback((fib: ChartAiFibProposal) => {
         const ok = onApplyFibRef.current?.(fib) ?? false;
@@ -205,13 +209,7 @@ export function ChartAiWorkspace({
         }
     };
 
-    const updatePrefs = useCallback((updater: (prev: ChartAiPrefs) => ChartAiPrefs) => {
-        setPrefs((prev) => {
-            const next = updater(prev);
-            saveChartAiPrefs(next);
-            return next;
-        });
-    }, []);
+    const updatePrefs = updateChartAiPrefs;
 
     // Synchronize cached result when symbol/timeframe/session context changes.
     useEffect(() => {
@@ -545,10 +543,13 @@ export function ChartAiWorkspace({
 
     const handleManualSave = async () => {
         if (!result || result.record_id || savingManual) return;
+        const targetContextKey = contextKey;
+        const targetResult = result;
+        const targetScreenshot = screenshotUrl;
+        const meta = liveMetaRef.current;
         setSavingManual(true);
         setLiveRecordError(null);
         try {
-            const meta = liveMetaRef.current;
             const created = await saveChartAnalysisRecord({
                 symbol,
                 name: name ?? '',
@@ -556,83 +557,99 @@ export function ChartAiWorkspace({
                 exchange: meta?.exchange ?? '',
                 interval,
                 session_mode: sessionMode,
-                provider: result.provider,
-                provider_label: result.provider_label,
-                model: result.model,
+                provider: targetResult.provider,
+                provider_label: targetResult.provider_label,
+                model: targetResult.model,
                 effort: meta?.effort ?? prefs.effort,
                 focus: meta?.focus ?? prefs.focus,
                 custom_prompt: meta?.custom_prompt ?? '',
                 quote_close: meta?.quote_close ?? null,
                 quote_change_rate: meta?.quote_change_rate ?? null,
-                summary: result.summary ?? null,
-                fib_retracement: result.fib_retracement ?? null,
-                analysis: result.analysis,
-                used_screenshot: result.used_screenshot,
-                bar_count: result.bar_count,
-                duration_seconds: result.duration_seconds,
-                generated_at: result.generated_at,
-                usage: result.usage,
-                warnings: result.warnings,
-                screenshot_data_url: screenshotUrl,
+                summary: targetResult.summary ?? null,
+                fib_retracement: targetResult.fib_retracement ?? null,
+                analysis: targetResult.analysis,
+                used_screenshot: targetResult.used_screenshot,
+                bar_count: targetResult.bar_count,
+                duration_seconds: targetResult.duration_seconds,
+                generated_at: targetResult.generated_at,
+                usage: targetResult.usage,
+                warnings: targetResult.warnings,
+                screenshot_data_url: targetScreenshot,
                 note: '',
                 pinned: false,
             });
+            const { analysis: _analysis, usage: _usage, screenshot_data_url: _shot, ...summaryRecord } = created;
+            upsertChartAiRecord(summaryRecord);
+
             const updatedResult: ChartAnalysisResponse = {
-                ...result,
+                ...targetResult,
                 record_id: created.id,
                 saved_at: created.created_at,
             };
             const nextEntry: ChartAiCachedEntry = {
-                key: contextKey,
+                key: targetContextKey,
                 result: updatedResult,
-                screenshot: screenshotUrl,
+                screenshot: targetScreenshot,
                 meta,
             };
-            setResult(updatedResult);
-            setCachedChartAiResult(nextEntry);
-            onResultRef.current(nextEntry);
-            const { analysis: _analysis, usage: _usage, screenshot_data_url: _shot, ...summaryRecord } = created;
-            upsertChartAiRecord(summaryRecord);
+            const isStillActive = contextKeyRef.current === targetContextKey && resultRef.current === targetResult;
+            if (isStillActive) {
+                setResult(updatedResult);
+                setCachedChartAiResult(nextEntry);
+                onResultRef.current(nextEntry);
+            } else if (getCachedChartAiResult(targetContextKey)?.result === targetResult) {
+                setCachedChartAiResult(nextEntry);
+            }
         } catch (err) {
-            setLiveRecordError(err instanceof Error ? err.message : String(err));
+            if (contextKeyRef.current === targetContextKey && resultRef.current === targetResult) {
+                setLiveRecordError(err instanceof Error ? err.message : String(err));
+            }
         } finally {
             setSavingManual(false);
         }
     };
 
     const handleToggleLivePin = async () => {
-        if (!result?.record_id || togglingPin) return;
+        const targetRecordId = result?.record_id;
+        if (!targetRecordId || togglingPin) return;
         setTogglingPin(true);
         setLiveRecordError(null);
         try {
-            const updated = await updateChartAnalysisRecord(result.record_id, {
+            const updated = await updateChartAnalysisRecord(targetRecordId, {
                 pinned: !livePinned,
             });
             upsertChartAiRecord(updated);
         } catch (err) {
-            setLiveRecordError(err instanceof Error ? err.message : String(err));
+            if (resultRef.current?.record_id === targetRecordId) {
+                setLiveRecordError(err instanceof Error ? err.message : String(err));
+            }
         } finally {
             setTogglingPin(false);
         }
     };
 
     const handleSaveLiveNote = async () => {
-        if (!result?.record_id || liveNoteSaving) return;
+        const targetRecordId = result?.record_id;
+        if (!targetRecordId || liveNoteSaving) return;
         setLiveNoteSaving(true);
         setLiveRecordError(null);
         setLiveNoteSavedNotice(false);
         try {
-            const updated = await updateChartAnalysisRecord(result.record_id, {
+            const updated = await updateChartAnalysisRecord(targetRecordId, {
                 note: liveNoteDraft,
             });
             upsertChartAiRecord(updated);
-            setLiveNoteDraft(updated.note);
-            setLiveNoteBaseline(updated.note);
-            setLiveNoteSavedNotice(true);
-            if (noteNoticeTimerRef.current) clearTimeout(noteNoticeTimerRef.current);
-            noteNoticeTimerRef.current = setTimeout(() => setLiveNoteSavedNotice(false), 2000);
+            if (resultRef.current?.record_id === targetRecordId) {
+                setLiveNoteDraft(updated.note);
+                setLiveNoteBaseline(updated.note);
+                setLiveNoteSavedNotice(true);
+                if (noteNoticeTimerRef.current) clearTimeout(noteNoticeTimerRef.current);
+                noteNoticeTimerRef.current = setTimeout(() => setLiveNoteSavedNotice(false), 2000);
+            }
         } catch (err) {
-            setLiveRecordError(err instanceof Error ? err.message : String(err));
+            if (resultRef.current?.record_id === targetRecordId) {
+                setLiveRecordError(err instanceof Error ? err.message : String(err));
+            }
         } finally {
             setLiveNoteSaving(false);
         }

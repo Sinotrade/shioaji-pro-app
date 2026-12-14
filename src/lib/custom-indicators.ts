@@ -47,10 +47,28 @@ export const CUSTOM_PALETTE = [
     '#8b94a7',
 ];
 
+function isValidCustomIndicator(item: unknown): item is CustomIndicator {
+    if (!item || typeof item !== 'object') return false;
+    const c = item as Record<string, unknown>;
+    return (
+        typeof c.id === 'string' &&
+        c.id.length > 0 &&
+        typeof c.name === 'string' &&
+        typeof c.short === 'string' &&
+        typeof c.source === 'string' &&
+        (c.category === 'overlay' || c.category === 'pane') &&
+        Array.isArray(c.params) &&
+        Array.isArray(c.outputs)
+    );
+}
+
 function load(): CustomIndicator[] {
     try {
         const raw = localStorage.getItem(STORE_KEY);
-        if (raw) return JSON.parse(raw) as CustomIndicator[];
+        if (!raw) return [];
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(isValidCustomIndicator);
     } catch {
         // fresh
     }

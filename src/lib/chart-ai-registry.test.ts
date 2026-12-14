@@ -264,4 +264,65 @@ describe('chart-ai-registry', () => {
 
         unmount();
     });
+
+    it('preserves activeSourceId and source ordering across repeated metadata updates on non-first chart', () => {
+        const { result, unmount } = renderHook(() => useChartAiRegistry());
+        let offA!: () => void;
+        let offB1!: () => void;
+        let offB2!: () => void;
+
+        act(() => {
+            offA = registerChartAiSource({
+                id: 'chart-a',
+                contextKey: '2330|5m|all',
+                symbol: '2330',
+                interval: '5m',
+                sessionMode: 'all',
+                hasBars: true,
+                captureSnapshot: () => null,
+            });
+            offB1 = registerChartAiSource({
+                id: 'chart-b',
+                contextKey: 'TXFR1|5m|all',
+                symbol: 'TXFR1',
+                interval: '5m',
+                sessionMode: 'all',
+                hasBars: true,
+                hasAiFib: false,
+                captureSnapshot: () => null,
+            });
+            setActiveChartAiSource('chart-b');
+        });
+
+        expect(result.current.activeSourceId).toBe('chart-b');
+        expect(result.current.sources.map((s) => s.id)).toEqual(['chart-a', 'chart-b']);
+
+        // Repeated registration without calling cleanup between updates updates in-place
+        act(() => {
+            offB2 = registerChartAiSource({
+                id: 'chart-b',
+                contextKey: 'TXFR1|5m|all',
+                symbol: 'TXFR1',
+                interval: '5m',
+                sessionMode: 'all',
+                hasBars: true,
+                hasAiFib: true,
+                captureSnapshot: () => null,
+            });
+        });
+
+        expect(result.current.activeSourceId).toBe('chart-b');
+        expect(result.current.sources.map((s) => s.id)).toEqual(['chart-a', 'chart-b']);
+        expect(result.current.sources[1]?.hasAiFib).toBe(true);
+
+        // Stale cleanup is a no-op; final unmount cleanup removes chart-b cleanly
+        act(() => offB1());
+        expect(result.current.activeSourceId).toBe('chart-b');
+
+        act(() => {
+            offB2();
+            offA();
+        });
+        unmount();
+    });
 });

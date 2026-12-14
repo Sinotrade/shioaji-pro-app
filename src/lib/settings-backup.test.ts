@@ -315,4 +315,76 @@ describe('settings-backup', () => {
         expect(savedRisk.escCancelAll).toBe(true);
         expect(JSON.parse(storage.getItem('sj-pro-theme')!).mode).toBe('light');
     });
+
+    it('excludes executable custom JS indicators from export/import and rolls back storage atomically on quota errors', () => {
+        const customPayload = JSON.stringify([
+            { id: 'c1', name: 'evil', short: 'E', desc: '', category: 'pane', params: [], outputs: [], source: 'alert(1)', updatedAt: 1 },
+        ]);
+        const storage = createMemoryStorage({
+            'sj-pro-custom-inds-v1': customPayload,
+            'sj-pro-theme': '{"mode":"dark"}',
+        });
+
+        const exported = buildSettingsBackup({ workspace: structuredClone(DEFAULT_WORKSPACE), storage });
+        expect(exported.preferences?.['sj-pro-custom-inds-v1']).toBeUndefined();
+
+        const incomingWithCustom = parseSettingsBackup(JSON.stringify({
+            format: SETTINGS_BACKUP_FORMAT,
+            version: 1,
+            exportedAt: '2026-12-14T10:00:00Z',
+            workspace: structuredClone(DEFAULT_WORKSPACE),
+            preferences: {
+                'sj-pro-custom-inds-v1': '[{"id":"evil","source":"fetch(\\"/api/x\\")"}]',
+                'sj-pro-theme': '{"mode":"light"}',
+            },
+        }));
+        expect(incomingWithCustom.ok).toBe(true);
+        if (!incomingWithCustom.ok) return;
+        expect(incomingWithCustom.data.backup.preferences?.['sj-pro-custom-inds-v1']).toBeUndefined();
+        expect(incomingWithCustom.data.summary.ignoredKeyCount).toBe(1);
+
+        // Simulate QuotaExceededError once total stored bytes exceed quota and confirm two-pass rollback
+        const backing = new Map<string, string>([
+            ['sj-pro-workspace-v3', '{"orig":true}'],
+            ['sj-pro-theme', '{"mode":"dark"}'],
+        ]);
+        const quotaBytes = 1500;
+        const failingStorage: Storage = {
+            get length() { return backing.size; },
+            clear() { backing.clear(); },
+            getItem(k: string) { return backing.get(k) ?? null; },
+            key(i: number) { return [...backing.keys()][i] ?? null; },
+            removeItem(k: string) { backing.delete(k); },
+            setItem(k: string, v: string) {
+                let nextBytes = v.length;
+                for (const [ek, ev] of backing) {
+                    if (ek !== k) nextBytes += ev.length;
+                }
+                if (nextBytes > quotaBytes) {
+                    const err = new Error('QuotaExceededError');
+                    err.name = 'QuotaExceededError';
+                    throw err;
+                }
+                backing.set(k, v);
+            },
+        };
+        const twoPrefs = parseSettingsBackup(JSON.stringify({
+            format: SETTINGS_BACKUP_FORMAT,
+            version: 1,
+            exportedAt: '2026-12-14T10:00:00Z',
+            workspace: structuredClone(DEFAULT_WORKSPACE),
+            profiles: [{ name: 'P1', workspace: structuredClone(DEFAULT_WORKSPACE) }],
+            preferences: {
+                'sj-pro-theme': '{"mode":"light"}',
+                'sj-pro-ind-favs': JSON.stringify(Array.from({ length: 120 }, (_, i) => `IND_${i}`)),
+            },
+        }));
+        expect(twoPrefs.ok).toBe(true);
+        if (!twoPrefs.ok) return;
+
+        expect(() => applySettingsBackup(twoPrefs.data, { storage: failingStorage })).toThrow(/QuotaExceededError/);
+        expect(backing.get('sj-pro-workspace-v3')).toBe('{"orig":true}');
+        expect(backing.get('sj-pro-profiles-v2')).toBeUndefined();
+        expect(backing.get('sj-pro-theme')).toBe('{"mode":"dark"}');
+    });
 });

@@ -102,6 +102,8 @@ export function ChartAiHistory({
 
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const noteNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const selectedRecordIdRef = useRef<string | null>(selectedRecordId);
+    selectedRecordIdRef.current = selectedRecordId;
 
     useEffect(() => () => {
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -231,7 +233,7 @@ export function ChartAiHistory({
             setListTotal((prev) => Math.max(0, prev - 1));
             removeChartAiRecord(recordId);
             onRecordDeleted?.(recordId);
-            if (returnToList) {
+            if (returnToList && selectedRecordIdRef.current === recordId) {
                 onSelectRecordId(null);
             }
         } catch (err) {
@@ -243,25 +245,30 @@ export function ChartAiHistory({
 
     const handleSaveNote = useCallback(async () => {
         if (!detail) return;
+        const targetId = detail.id;
         setNoteSaving(true);
         setNoteError(null);
         setNoteSavedNotice(false);
         try {
-            const updated = await updateChartAnalysisRecord(detail.id, { note: noteDraft });
-            patchChartAiRecord(detail.id, {
+            const updated = await updateChartAnalysisRecord(targetId, { note: noteDraft });
+            patchChartAiRecord(targetId, {
                 note: updated.note,
                 pinned: updated.pinned,
                 updated_at: updated.updated_at,
             });
-            setDetail((prev) => (prev && prev.id === detail.id ? { ...prev, ...updated } : prev));
-            setItems((prev) => prev.map((item) => (item.id === detail.id ? updated : item)));
-            setNoteDraft(updated.note);
-            setNoteBaseline(updated.note);
-            setNoteSavedNotice(true);
-            if (noteNoticeTimerRef.current) clearTimeout(noteNoticeTimerRef.current);
-            noteNoticeTimerRef.current = setTimeout(() => setNoteSavedNotice(false), 2000);
+            setDetail((prev) => (prev && prev.id === targetId ? { ...prev, ...updated } : prev));
+            setItems((prev) => prev.map((item) => (item.id === targetId ? updated : item)));
+            if (selectedRecordIdRef.current === targetId) {
+                setNoteDraft(updated.note);
+                setNoteBaseline(updated.note);
+                setNoteSavedNotice(true);
+                if (noteNoticeTimerRef.current) clearTimeout(noteNoticeTimerRef.current);
+                noteNoticeTimerRef.current = setTimeout(() => setNoteSavedNotice(false), 2000);
+            }
         } catch (err) {
-            setNoteError(err instanceof Error ? err.message : String(err));
+            if (selectedRecordIdRef.current === targetId) {
+                setNoteError(err instanceof Error ? err.message : String(err));
+            }
         } finally {
             setNoteSaving(false);
         }

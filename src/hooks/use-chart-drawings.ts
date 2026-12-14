@@ -1311,11 +1311,17 @@ export function useChartDrawings(opts: {
         };
 
         const onShiftToggle = (shiftActive: boolean) => (e: KeyboardEvent) => {
-            if (e.key !== 'Shift') return;
+            if (e.key !== 'Shift' || e.repeat) return;
             const layer = layerOf();
             const projector = layer?.projector();
             if (!layer || !projector) return;
             if (drag && drag.moved && lastDragPt) {
+                if (frame !== null) {
+                    cancelRaf(frame);
+                    frame = null;
+                }
+                pendingPt = null;
+                pendingShift = shiftActive;
                 commitDrag(lastDragPt, shiftActive);
                 placeCrosshairAt(lastDragPt, shiftActive);
                 return;

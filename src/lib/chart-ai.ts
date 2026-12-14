@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { fibLevelPrice } from './chart-drawing-fib';
 import { getApiBase } from './runtime';
 
@@ -524,11 +525,15 @@ export function defaultChartAiPrefs(): ChartAiPrefs {
     };
 }
 
-export function loadChartAiPrefs(): ChartAiPrefs {
+const SERVER_DEFAULT_PREFS: ChartAiPrefs = defaultChartAiPrefs();
+const prefsListeners = new Set<() => void>();
+let cachedPrefsRaw: string | null | undefined;
+let cachedPrefsSnapshot: ChartAiPrefs = SERVER_DEFAULT_PREFS;
+
+function parseChartAiPrefs(raw: string | null): ChartAiPrefs {
     const fallback = defaultChartAiPrefs();
+    if (!raw) return fallback;
     try {
-        const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-        if (!raw) return fallback;
         const parsed = JSON.parse(raw) as Partial<ChartAiPrefs> | null;
         if (!parsed || typeof parsed !== 'object') return fallback;
         const modelByProvider: Partial<Record<ChartAiConcreteProviderId, string>> = {};
@@ -561,12 +566,72 @@ export function loadChartAiPrefs(): ChartAiPrefs {
     }
 }
 
-export function saveChartAiPrefs(prefs: ChartAiPrefs): void {
+function readRawPrefs(): string | null {
     try {
-        localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+        return localStorage.getItem(PREFS_STORAGE_KEY);
     } catch {
-        // Ignore storage quota / privacy mode failures.
+        return null;
     }
+}
+
+function getChartAiPrefsSnapshot(): ChartAiPrefs {
+    const raw = readRawPrefs();
+    if (raw !== cachedPrefsRaw) {
+        cachedPrefsRaw = raw;
+        cachedPrefsSnapshot = parseChartAiPrefs(raw);
+    }
+    return cachedPrefsSnapshot;
+}
+
+function subscribeChartAiPrefs(listener: () => void): () => void {
+    prefsListeners.add(listener);
+    return () => {
+        prefsListeners.delete(listener);
+    };
+}
+
+function notifyPrefsListeners(): void {
+    prefsListeners.forEach((listener) => listener());
+}
+
+try {
+    window.addEventListener('storage', (e) => {
+        if (e.key !== PREFS_STORAGE_KEY && e.key !== null) return;
+        cachedPrefsRaw = undefined;
+        getChartAiPrefsSnapshot();
+        notifyPrefsListeners();
+    });
+} catch {
+    // Ignore non-browser environments without window storage events.
+}
+
+export function loadChartAiPrefs(): ChartAiPrefs {
+    return getChartAiPrefsSnapshot();
+}
+
+export function saveChartAiPrefs(prefs: ChartAiPrefs): void {
+    const serialized = JSON.stringify(prefs);
+    cachedPrefsSnapshot = prefs;
+    try {
+        localStorage.setItem(PREFS_STORAGE_KEY, serialized);
+        cachedPrefsRaw = serialized;
+    } catch {
+        cachedPrefsRaw = readRawPrefs();
+    }
+    notifyPrefsListeners();
+}
+
+export function updateChartAiPrefs(updater: (prev: ChartAiPrefs) => ChartAiPrefs): void {
+    const next = updater(getChartAiPrefsSnapshot());
+    saveChartAiPrefs(next);
+}
+
+export function useChartAiPrefs(): ChartAiPrefs {
+    return useSyncExternalStore(
+        subscribeChartAiPrefs,
+        getChartAiPrefsSnapshot,
+        () => SERVER_DEFAULT_PREFS,
+    );
 }
 
 async function parseErrorMessage(res: Response): Promise<string> {

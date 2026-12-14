@@ -152,7 +152,7 @@ function sliceChartCandles(
         ? {
               from_time: visibleSlice[0]!.time,
               to_time: visibleSlice[visibleSlice.length - 1]!.time,
-              bar_count: visibleSlice.length,
+              bar_count: Math.min(visibleSlice.length, 10_000),
               high: Number.isFinite(visibleHigh) ? visibleHigh : undefined,
               low: Number.isFinite(visibleLow) ? visibleLow : undefined,
           }
@@ -244,14 +244,18 @@ function buildDrawingSnapshots(drawings: readonly Drawing[]): ChartAiDrawingSnap
     for (const d of drawings) {
         if (out.length >= MAX_DRAWINGS) break;
         if (d.hidden) continue;
-        out.push({
-            tool: d.tool,
-            label: drawingLabel(d),
-            text: d.text ?? '',
-            anchors: d.anchors.slice(0, 6).map((a) => ({
-                time: a.time,
+        const anchors = d.anchors
+            .slice(0, 6)
+            .filter((a) => Number.isFinite(a.time) && Number.isFinite(a.price))
+            .map((a) => ({
+                time: Math.round(a.time),
                 price: a.price,
-            })),
+            }));
+        out.push({
+            tool: d.tool.slice(0, 32),
+            label: drawingLabel(d).slice(0, 64),
+            text: (d.text ?? '').slice(0, 240),
+            anchors,
         });
     }
     return out;

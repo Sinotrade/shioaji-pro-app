@@ -685,4 +685,75 @@ describe('ChartAiDialog', () => {
         await user.click(screen.getByRole('tab', { name: /即時分析/ }));
         expect(await screen.findByRole('button', { name: '儲存記錄' })).toBeDefined();
     });
+
+    it('does not overwrite newly active chart when an earlier handleManualSave resolves late', async () => {
+        const user = userEvent.setup();
+        mocks.fetchProviders.mockResolvedValue(providersFixture);
+        mocks.fetchRecords.mockResolvedValue({ total: 0, items: [] });
+
+        let resolveSave!: (rec: ChartAnalysisRecordDetail) => void;
+        mocks.saveRecord.mockImplementation(
+            () =>
+                new Promise<ChartAnalysisRecordDetail>((resolve) => {
+                    resolveSave = resolve;
+                }),
+        );
+
+        const recA = makeRecordDetail({
+            id: 'rec-late-a',
+            symbol: '2330',
+            context_key: '2330|5m|all',
+        });
+        const resA = makeResponse({
+            summary: { bias: 'bullish', direction: 'CHART_A_DIRECTION', short_plan: 'A', long_plan: 'A' },
+        });
+        const resB = makeResponse({
+            summary: { bias: 'bearish', direction: 'CHART_B_DIRECTION', short_plan: 'B', long_plan: 'B' },
+        });
+
+        const { rerender } = render(
+            <ChartAiDialog
+                open={true}
+                onClose={() => {}}
+                contextKey="2330|5m|all"
+                symbol="2330"
+                name="台積電"
+                interval="5m"
+                sessionMode="all"
+                hasBars={true}
+                cachedResult={{ key: '2330|5m|all', result: resA, screenshot: null }}
+                onResult={vi.fn()}
+                captureSnapshot={() => null}
+            />,
+        );
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(screen.getByText(/CHART_A_DIRECTION/)).toBeDefined();
+
+        // Trigger manual save on Chart A, then switch dialog context to Chart B before it settles
+        await user.click(screen.getByRole('button', { name: '儲存記錄' }));
+        expect(mocks.saveRecord).toHaveBeenCalledTimes(1);
+
+        rerender(
+            <ChartAiDialog
+                open={true}
+                onClose={() => {}}
+                contextKey="TXFR1|15m|all"
+                symbol="TXFR1"
+                name="台指期"
+                interval="15m"
+                sessionMode="all"
+                hasBars={true}
+                cachedResult={{ key: 'TXFR1|15m|all', result: resB, screenshot: null }}
+                onResult={vi.fn()}
+                captureSnapshot={() => null}
+            />,
+        );
+        expect(screen.getByText(/CHART_B_DIRECTION/)).toBeDefined();
+
+        // Late resolution for Chart A must NOT replace Chart B's view
+        resolveSave(recA);
+        await waitFor(() => expect(screen.getByRole('button', { name: '儲存記錄' })).toBeDefined());
+        expect(screen.getByText(/CHART_B_DIRECTION/)).toBeDefined();
+        expect(screen.queryByText(/CHART_A_DIRECTION/)).toBeNull();
+    });
 });

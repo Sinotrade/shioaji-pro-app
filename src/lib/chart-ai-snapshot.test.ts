@@ -243,4 +243,58 @@ describe('chart-ai-snapshot', () => {
         expect(captureChartScreenshot(null, '#373735')).toBeNull();
         expect(captureChartScreenshot({} as IChartApi, '#373735')).toBeNull();
     });
+
+    it('rounds fractional float drawing anchors, slices oversized text/label, and caps visible bar_count at 10000', () => {
+        const bars = makeBars(120);
+        const hugeChart = {
+            timeScale: () => ({
+                getVisibleLogicalRange: () => ({ from: -10000, to: 10150 }),
+            }),
+        } as unknown as IChartApi;
+        const hugeBars = Array.from({ length: 10_050 }, (_, idx) => ({
+            time: 1765674000 + idx * 60,
+            open: 25000,
+            high: 25010,
+            low: 24990,
+            close: 25005,
+            volume: 100,
+        }));
+
+        const payload = buildChartAnalysisPayload({
+            contract: { code: 'TXFR1', name: '台指期', security_type: 'FUT', exchange: 'TAIFEX', target_code: null },
+            interval: '5m',
+            sessionMode: 'all',
+            bars: hugeBars,
+            chart: hugeChart,
+            instances: [],
+            tfMinutes: 5,
+            drawings: [
+                {
+                    id: 'd-float',
+                    tool: 'text',
+                    name: '名稱'.repeat(50),
+                    text: '備註'.repeat(200),
+                    anchors: [
+                        { time: bars[10]!.time + 45.67, price: 25123.5 },
+                        { time: Number.NaN, price: 25000 },
+                    ],
+                    style: DEFAULT_DRAWING_STYLE,
+                    locked: false,
+                    hidden: false,
+                    createdAt: 1,
+                    updatedAt: 1,
+                },
+            ],
+            provider: 'agy',
+            focus: 'overview',
+        });
+
+        expect(payload.visible_range?.bar_count).toBe(10_000);
+        expect(payload.drawings).toHaveLength(1);
+        expect(payload.drawings[0]!.anchors).toEqual([
+            { time: bars[10]!.time + 46, price: 25123.5 },
+        ]);
+        expect(payload.drawings[0]!.label.length).toBeLessThanOrEqual(64);
+        expect(payload.drawings[0]!.text.length).toBeLessThanOrEqual(240);
+    });
 });

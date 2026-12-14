@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .chart_analysis import (
     MAX_CUSTOM_PROMPT_LEN,
+    MAX_TIMESTAMP,
+    MIN_TIMESTAMP,
     PNG_DATA_URL_PREFIX,
     TAIPEI_TZ,
     ChartAnalysisError,
@@ -26,6 +28,10 @@ MAX_NOTE_LEN = 2000
 MAX_ANALYSIS_LEN = 100_000
 MAX_UNPINNED_RECORDS = 300
 MAX_LIST_LIMIT = 200
+MAX_LIST_OFFSET = 100_000
+MAX_USAGE_BYTES = 16_384
+MAX_PAYLOAD_BYTES = 2 * 1024 * 1024
+MAX_WARNING_LEN = 240
 VALID_BIASES = frozenset({"bullish", "bearish", "neutral"})
 
 
@@ -81,8 +87,11 @@ def _sanitize_fib_anchor(value: Any, label_name: str) -> dict[str, Any]:
         or float(raw_price) <= 0
     ):
         raise ValueError(f"fib_retracement.{label_name}.price 必須為大於 0 的有限數值")
+    ts = int(round(raw_time))
+    if not (MIN_TIMESTAMP <= ts <= MAX_TIMESTAMP):
+        raise ValueError(f"fib_retracement.{label_name}.time 超出有效範圍")
     out: dict[str, Any] = {
-        "time": int(raw_time),
+        "time": ts,
         "price": float(raw_price),
     }
     if value.get("label") is not None:
@@ -111,6 +120,32 @@ def _sanitize_fib_retracement(value: Any) -> dict[str, Any] | None:
     if reason:
         out["reason"] = reason
     return out
+
+
+def _validate_finite_json(value: Any, depth: int = 0) -> None:
+    if depth > 4:
+        raise ValueError("usage 巢狀層數過深")
+    if value is None or isinstance(value, (bool, str, int)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("usage 數值必須為有限數")
+        return
+    if isinstance(value, list):
+        if len(value) > 100:
+            raise ValueError("usage 陣列長度過大")
+        for item in value:
+            _validate_finite_json(item, depth + 1)
+        return
+    if isinstance(value, dict):
+        if len(value) > 50:
+            raise ValueError("usage 欄位過多")
+        for k, v in value.items():
+            if not isinstance(k, str) or len(k) > 80:
+                raise ValueError("usage 欄位鍵格式無效")
+            _validate_finite_json(v, depth + 1)
+        return
+    raise ValueError("usage 包含不支援的資料型別")
 
 
 class ChartAnalysisRecordCreate(BaseModel):
@@ -170,6 +205,31 @@ class ChartAnalysisRecordCreate(BaseModel):
     @classmethod
     def _validate_fib(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         return _sanitize_fib_retracement(value)
+
+    @field_validator("warnings")
+    @classmethod
+    def _validate_warnings(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("warnings 項目必須為字串")
+            text = item.strip()
+            if len(text) > MAX_WARNING_LEN:
+                raise ValueError(f"warnings 單筆不可超過 {MAX_WARNING_LEN} 字元")
+            if text:
+                cleaned.append(text)
+        return cleaned
+
+    @field_validator("usage")
+    @classmethod
+    def _validate_usage(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        _validate_finite_json(value)
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode("utf-8")) > MAX_USAGE_BYTES:
+            raise ValueError("usage 資料大小超出上限")
+        return value
 
 
 class ChartAnalysisRecordUpdate(BaseModel):
@@ -362,6 +422,8 @@ class ChartAnalysisStore:
         pinned_int = 1 if pinned else 0
         clean_note = note.strip()[:MAX_NOTE_LEN]
         encoded_payload = json.dumps(payload_dict, ensure_ascii=False, allow_nan=False)
+        if len(encoded_payload.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+            raise ChartAnalysisError(413, "分析記錄內容過大，無法儲存")
 
         with self.research.connect() as db:
             self._ensure_table(db)
@@ -531,7 +593,7 @@ class ChartAnalysisStore:
         offset: int = 0,
     ) -> dict[str, Any]:
         capped_limit = max(1, min(MAX_LIST_LIMIT, int(limit)))
-        safe_offset = max(0, int(offset))
+        safe_offset = max(0, min(MAX_LIST_OFFSET, int(offset)))
 
         clauses: list[str] = []
         params: list[Any] = []

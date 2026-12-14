@@ -337,4 +337,40 @@ describe('ChartAiPanel & assistant availability', () => {
         await user.click(await screen.findByRole('button', { name: '展開詳細補充' }));
         expect(screen.getByText('歷史完整復盤內容')).toBeDefined();
     });
+
+    it('synchronizes prefs changes between docked ChartAiPanel and zoomed ChartAiDialog', async () => {
+        const user = userEvent.setup();
+        registerSampleChart('chart-sync', '2330', '台積電', '5m');
+
+        render(<ChartAiPanel />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        // Open zoomed dialog while docked panel stays mounted
+        await user.click(screen.getByRole('button', { name: '放大檢視 AI 分析' }));
+        await screen.findByRole('dialog', { name: 'AI K 線分析 2330' });
+
+        // Both docked panel (aria-hidden behind modal) and zoomed dialog render the same checkboxes
+        const autoSaveBoxes = screen.getAllByRole('checkbox', { name: '自動記錄', hidden: true });
+        expect(autoSaveBoxes).toHaveLength(2);
+        expect(autoSaveBoxes[0]!.getAttribute('aria-checked')).toBe('true');
+        expect(autoSaveBoxes[1]!.getAttribute('aria-checked')).toBe('true');
+
+        // Uncheck in zoomed dialog (last element) -> docked panel updates too
+        await user.click(autoSaveBoxes[1]!);
+        expect(autoSaveBoxes[0]!.getAttribute('aria-checked')).toBe('false');
+        expect(autoSaveBoxes[1]!.getAttribute('aria-checked')).toBe('false');
+
+        // Switch focus in zoomed dialog -> docked panel focus button mirrors pressed state
+        const entryButtons = screen.getAllByRole('button', { name: '進出場', hidden: true });
+        expect(entryButtons).toHaveLength(2);
+        await user.click(entryButtons[1]!);
+        expect(entryButtons[0]!.getAttribute('aria-pressed')).toBe('true');
+        expect(entryButtons[1]!.getAttribute('aria-pressed')).toBe('true');
+
+        // Close zoomed dialog and toggle screenshot in docked panel -> keeps autoSave=false & focus='entry_exit'
+        await user.click(screen.getByRole('button', { name: '關閉 AI K 線分析' }));
+        await user.click(screen.getByRole('checkbox', { name: '附帶圖表截圖' }));
+        expect(screen.getByRole('checkbox', { name: '自動記錄' }).getAttribute('aria-checked')).toBe('false');
+        expect(screen.getByRole('button', { name: '進出場' }).getAttribute('aria-pressed')).toBe('true');
+    });
 });

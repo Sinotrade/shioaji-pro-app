@@ -2305,28 +2305,39 @@ export function CandleChart({
     };
     const clearAiFibRef = useRef<() => number>(() => 0);
     clearAiFibRef.current = () => drawings.clearAiFib();
+    const unregisterChartAiRef = useRef<(() => void) | null>(null);
+    const contractCode = contract.code;
+    const contractName = (contract as { name?: string }).name;
 
-    useEffect(() => registerChartAiSource({
-        id: chartSourceId,
-        contextKey: chartContextKey,
-        symbol: contract.code,
-        name: (contract as { name?: string }).name,
-        interval,
-        sessionMode: dayOnly ? 'day' : 'all',
-        hasBars: hasChartBars,
-        hasAiFib: drawings.hasAiFib,
-        captureSnapshot: (options) => captureAiSnapshotRef.current(options),
-        applyFib: (fib) => applyAiFibRef.current(fib),
-        clearAiFib: () => clearAiFibRef.current(),
-    }), [
+    useEffect(() => {
+        unregisterChartAiRef.current = registerChartAiSource({
+            id: chartSourceId,
+            contextKey: chartContextKey,
+            symbol: contractCode,
+            name: contractName,
+            interval,
+            sessionMode: dayOnly ? 'day' : 'all',
+            hasBars: hasChartBars,
+            hasAiFib: drawings.hasAiFib,
+            captureSnapshot: (options) => captureAiSnapshotRef.current(options),
+            applyFib: (fib) => applyAiFibRef.current(fib),
+            clearAiFib: () => clearAiFibRef.current(),
+        });
+    }, [
         chartSourceId,
         chartContextKey,
-        contract,
+        contractCode,
+        contractName,
         interval,
         dayOnly,
         hasChartBars,
         drawings.hasAiFib,
     ]);
+
+    useEffect(() => () => {
+        unregisterChartAiRef.current?.();
+        unregisterChartAiRef.current = null;
+    }, [chartSourceId]);
 
     return (
         <div className={styles.wrap}
