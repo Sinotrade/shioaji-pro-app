@@ -2,12 +2,13 @@ import { getApiBase } from './runtime';
 
 export type ChartAiProviderId = 'auto' | 'agy' | 'gemini_api' | 'gemini_cli';
 export type ChartAiConcreteProviderId = 'agy' | 'gemini_api' | 'gemini_cli';
-export type ChartAiEffort = 'low' | 'medium' | 'high';
+export type ChartAiEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type ChartAiFocus = 'overview' | 'entry_exit' | 'structure' | 'risk';
 
 export interface ChartAiModelOption {
     id: string;
     label: string;
+    efforts?: ChartAiEffort[];
 }
 
 export interface ChartAiProviderInfo {
@@ -83,6 +84,12 @@ export interface ChartAiDrawingSnapshot {
     anchors: ChartAiDrawingAnchor[];
 }
 
+export interface ChartAiHigherTimeframe {
+    interval: string;
+    candles: ChartAiCandlePayload[];
+    ma: Record<string, number>;
+}
+
 export interface ChartAnalysisRequest {
     symbol: string;
     name: string;
@@ -100,13 +107,22 @@ export interface ChartAnalysisRequest {
     candles: ChartAiCandlePayload[];
     indicators: ChartAiIndicatorSnapshot[];
     drawings: ChartAiDrawingSnapshot[];
+    higher_timeframes?: ChartAiHigherTimeframe[];
     screenshot_data_url?: string | null;
+}
+
+export interface ChartAiSummary {
+    bias: 'bullish' | 'bearish' | 'neutral';
+    direction: string;
+    short_plan: string;
+    long_plan: string;
 }
 
 export interface ChartAnalysisResponse {
     provider: ChartAiConcreteProviderId;
     provider_label: string;
     model: string;
+    summary?: ChartAiSummary | null;
     analysis: string;
     used_screenshot: boolean;
     bar_count: number;
@@ -135,12 +151,75 @@ export const CHART_AI_EFFORT_OPTIONS: { id: ChartAiEffort; label: string }[] = [
     { id: 'low', label: '快速（Low）' },
     { id: 'medium', label: '均衡（Medium）' },
     { id: 'high', label: '深度（High）' },
+    { id: 'xhigh', label: '極高（XHigh）' },
 ];
 
 const PREFS_STORAGE_KEY = 'fubon.chartAi.prefs.v1';
 const VALID_PROVIDERS: ChartAiProviderId[] = ['auto', 'agy', 'gemini_api', 'gemini_cli'];
-const VALID_EFFORTS: ChartAiEffort[] = ['low', 'medium', 'high'];
+const VALID_EFFORTS: ChartAiEffort[] = ['low', 'medium', 'high', 'xhigh'];
 const VALID_FOCUSES: ChartAiFocus[] = ['overview', 'entry_exit', 'structure', 'risk'];
+
+const LEGACY_EFFORT_SUFFIX_RE = /^(.+)-(low|medium|high|xhigh)$/;
+
+export function resolveModelAndEffort(
+    providerInfo: ChartAiProviderInfo | null,
+    rawModel: string,
+    prefEffort: ChartAiEffort,
+): { model: string; availableEfforts: ChartAiEffort[]; effectiveEffort: ChartAiEffort } {
+    const models = providerInfo?.models ?? [];
+    let model = rawModel;
+    let effort = prefEffort;
+
+    if (model && !models.some((m) => m.id === model)) {
+        const legacyMatch = LEGACY_EFFORT_SUFFIX_RE.exec(model);
+        if (legacyMatch) {
+            const [, baseId, suffixEffort] = legacyMatch;
+            const candidate = models.find((m) => m.id === baseId);
+            if (candidate) {
+                model = baseId!;
+                if (candidate.efforts?.includes(suffixEffort as ChartAiEffort)) {
+                    effort = suffixEffort as ChartAiEffort;
+                }
+            }
+        }
+    }
+
+    let availableEfforts: ChartAiEffort[] = [];
+    if (providerInfo?.supports_effort) {
+        if (!model) {
+            availableEfforts = ['low', 'medium', 'high', 'xhigh'];
+        } else {
+            const matched = models.find((m) => m.id === model);
+            availableEfforts = matched?.efforts ? [...matched.efforts] : [];
+        }
+    }
+
+    let effectiveEffort = effort;
+    if (availableEfforts.length > 0 && !availableEfforts.includes(effort)) {
+        effectiveEffort = effort === 'xhigh' && availableEfforts.includes('high')
+            ? 'high'
+            : availableEfforts[0]!;
+    }
+
+    return { model, availableEfforts, effectiveEffort };
+}
+
+export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
+    const s = result.summary;
+    if (!s) return result.analysis;
+    const lines: string[] = [`- 方向：${s.direction}`];
+    if (s.bias === 'bearish') {
+        if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
+        if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
+    } else {
+        if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
+        if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
+    }
+    if (result.analysis.trim()) {
+        lines.push('', result.analysis.trim());
+    }
+    return lines.join('\n');
+}
 
 export function defaultChartAiPrefs(): ChartAiPrefs {
     return {

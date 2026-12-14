@@ -4,6 +4,8 @@ import remarkGfm from 'remark-gfm';
 import {
     AlertTriangle,
     Check,
+    ChevronDown,
+    ChevronUp,
     Copy,
     Image as ImageIcon,
     Loader2,
@@ -20,8 +22,10 @@ import {
     CHART_AI_EFFORT_OPTIONS,
     CHART_AI_FOCUS_OPTIONS,
     fetchChartAiProviders,
+    formatAnalysisForCopy,
     loadChartAiPrefs,
     requestChartAnalysis,
+    resolveModelAndEffort,
     saveChartAiPrefs,
     type ChartAiConcreteProviderId,
     type ChartAiEffort,
@@ -98,6 +102,7 @@ export function ChartAiDialog({
         cachedResult?.key === contextKey ? cachedResult.screenshot : null
     ));
     const [showScreenshot, setShowScreenshot] = useState(false);
+    const [showDetails, setShowDetails] = useState(false);
     const [copied, setCopied] = useState(false);
 
     const abortRef = useRef<AbortController | null>(null);
@@ -127,6 +132,7 @@ export function ChartAiDialog({
             setResult(null);
             setScreenshotUrl(null);
         }
+        setShowDetails(false);
         setError(null);
         setFailedProvider(null);
     }, [cachedResult, contextKey]);
@@ -157,9 +163,15 @@ export function ChartAiDialog({
         return providersResp.providers.find((p) => p.id === targetId) ?? null;
     }, [prefs.provider, providersResp]);
 
-    const currentModel = resolvedProviderInfo
-        ? (prefs.modelByProvider[resolvedProviderInfo.id] ?? '')
-        : '';
+    const {
+        model: currentModel,
+        availableEfforts,
+        effectiveEffort,
+    } = useMemo(() => resolveModelAndEffort(
+        resolvedProviderInfo,
+        resolvedProviderInfo ? (prefs.modelByProvider[resolvedProviderInfo.id] ?? '') : '',
+        prefs.effort,
+    ), [resolvedProviderInfo, prefs.modelByProvider, prefs.effort]);
 
     const runAnalysis = useCallback(async (
         override?: Partial<ChartAiCaptureOptions>,
@@ -181,8 +193,13 @@ export function ChartAiDialog({
         const targetInfo = concreteProviderId
             ? activeProviders?.providers.find((p) => p.id === concreteProviderId) ?? null
             : null;
-        const targetModel = override?.model ?? (concreteProviderId ? prefs.modelByProvider[concreteProviderId] ?? '' : '');
-        const targetEffort = override?.effort ?? prefs.effort;
+        const resolved = resolveModelAndEffort(
+            targetInfo,
+            override?.model ?? (concreteProviderId ? prefs.modelByProvider[concreteProviderId] ?? '' : ''),
+            override?.effort ?? prefs.effort,
+        );
+        const targetModel = resolved.model;
+        const targetEffort = resolved.effectiveEffort;
         const targetFocus = override?.focus ?? prefs.focus;
         const targetPrompt = override?.customPrompt ?? customPrompt;
         const targetScreenshot = (override?.includeScreenshot ?? prefs.includeScreenshot)
@@ -205,6 +222,7 @@ export function ChartAiDialog({
         setError(null);
         setFailedProvider(null);
         setShowScreenshot(false);
+        setShowDetails(false);
         try {
             const response = await requestChartAnalysis(captured.payload, controller.signal);
             if (abortRef.current !== controller) return;
@@ -268,9 +286,11 @@ export function ChartAiDialog({
     };
 
     const handleCopy = async () => {
-        if (!result?.analysis) return;
+        if (!result) return;
+        const text = formatAnalysisForCopy(result);
+        if (!text) return;
         try {
-            await navigator.clipboard?.writeText(result.analysis);
+            await navigator.clipboard?.writeText(text);
             setCopied(true);
             if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
             copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
@@ -280,7 +300,10 @@ export function ChartAiDialog({
     };
 
     const supportsVision = resolvedProviderInfo ? resolvedProviderInfo.supports_vision : true;
-    const supportsEffort = resolvedProviderInfo ? resolvedProviderInfo.supports_effort : prefs.provider === 'auto';
+    const showEffortSelect = availableEfforts.length > 0 || (!providersResp && prefs.provider === 'auto');
+    const effortOptions = availableEfforts.length > 0
+        ? CHART_AI_EFFORT_OPTIONS.filter((opt) => availableEfforts.includes(opt.id))
+        : CHART_AI_EFFORT_OPTIONS;
     const availableAlternatives = (providersResp?.providers ?? []).filter(
         (p) => p.available && p.id !== failedProvider,
     );
@@ -384,13 +407,13 @@ export function ChartAiDialog({
                         </SelectControl>
                     </label>
 
-                    {supportsEffort && (
+                    {showEffortSelect && (
                         <label className={styles.controlField}>
                             <span>推理</span>
                             <SelectControl
                                 aria-label="推理強度"
                                 className={styles.selectTrigger}
-                                value={prefs.effort}
+                                value={effectiveEffort}
                                 onValueChange={(value) => {
                                     updatePrefs((prev) => ({
                                         ...prev,
@@ -398,7 +421,7 @@ export function ChartAiDialog({
                                     }));
                                 }}
                             >
-                                {CHART_AI_EFFORT_OPTIONS.map((opt) => (
+                                {effortOptions.map((opt) => (
                                     <SelectOption key={opt.id} value={opt.id}>
                                         {opt.label}
                                     </SelectOption>
@@ -577,9 +600,62 @@ export function ChartAiDialog({
                             </div>
                         )}
 
-                        <div className={styles.markdownBody}>
-                            <Markdown remarkPlugins={[remarkGfm]}>{result.analysis}</Markdown>
-                        </div>
+                        {result.summary ? (
+                            <>
+                                {(() => {
+                                    const s = result.summary;
+                                    const dirTone: 'bull' | 'bear' | 'neutral' =
+                                        s.bias === 'bullish' ? 'bull' : s.bias === 'bearish' ? 'bear' : 'neutral';
+                                    const rows: { key: string; label: string; tone: 'bull' | 'bear' | 'neutral'; text: string }[] = [
+                                        { key: 'direction', label: '方向', tone: dirTone, text: s.direction },
+                                    ];
+                                    if (s.bias === 'bearish') {
+                                        if (s.short_plan) rows.push({ key: 'short', label: '做空', tone: 'bear', text: s.short_plan });
+                                        if (s.long_plan) rows.push({ key: 'long', label: '做多', tone: 'bull', text: s.long_plan });
+                                    } else {
+                                        if (s.long_plan) rows.push({ key: 'long', label: '做多', tone: 'bull', text: s.long_plan });
+                                        if (s.short_plan) rows.push({ key: 'short', label: '做空', tone: 'bear', text: s.short_plan });
+                                    }
+                                    return (
+                                        <div className={styles.briefList} data-testid="chart-ai-summary">
+                                            {rows.map((row) => (
+                                                <div key={row.key} className={styles.briefRow}>
+                                                    <span className={styles.briefDot[row.tone]} aria-hidden />
+                                                    <span className={styles.briefLabel[row.tone]}>{row.label}：</span>
+                                                    <div className={styles.briefContent}>
+                                                        <Markdown remarkPlugins={[remarkGfm]}>{row.text}</Markdown>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
+
+                                {result.analysis.trim() && (
+                                    <>
+                                        <div className={styles.detailsToggle}>
+                                            <Button
+                                                size="compact"
+                                                variant="ghost"
+                                                onClick={() => setShowDetails((prev) => !prev)}
+                                            >
+                                                {showDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                                {showDetails ? '收合詳細補充' : '展開詳細補充'}
+                                            </Button>
+                                        </div>
+                                        {showDetails && (
+                                            <div className={styles.markdownBody}>
+                                                <Markdown remarkPlugins={[remarkGfm]}>{result.analysis}</Markdown>
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+                            </>
+                        ) : (
+                            <div className={styles.markdownBody}>
+                                <Markdown remarkPlugins={[remarkGfm]}>{result.analysis}</Markdown>
+                            </div>
+                        )}
                     </>
                 )}
 

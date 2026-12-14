@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { IChartApi } from 'lightweight-charts';
-import { buildChartAnalysisPayload, captureChartScreenshot } from './chart-ai-snapshot';
+import { buildChartAnalysisPayload, buildHigherTimeframes, captureChartScreenshot } from './chart-ai-snapshot';
+import type { MinuteHistory } from './chart-minute-history';
 import { DEFAULT_DRAWING_STYLE, type Drawing } from './chart-drawings';
 import type { IndicatorInstance } from './indicator-defs';
 import type { Candle } from './types/market';
@@ -144,6 +145,23 @@ describe('chart-ai-snapshot', () => {
         expect(payload.candles).toHaveLength(120);
         expect(payload.candles[0]!.time).toBe(bars[30]!.time);
         expect(payload.visible_range).toBeUndefined();
+    });
+
+    it('aggregates higher timeframes (15m/60m) with moving averages from cached bars', () => {
+        // 120 bars of 5m aligned on close-label-right buckets (01:05..11:00) -> 40 bars of 15m and 10 bars of 60m
+        const aligned = makeBars(120).map((b) => ({ ...b, time: b.time + 300 }));
+        const cache = new Map<number, MinuteHistory>([
+            [5, { resolution: 5, days: 5, includePreviousNight: false, raw: aligned }],
+        ]);
+
+        const htf = buildHigherTimeframes(aligned, 5, cache);
+        expect(htf.map((item) => item.interval)).toEqual(['15m', '60m']);
+        expect(htf[0]!.candles).toHaveLength(20);
+        expect(htf[0]!.ma.MA5).toBeTypeOf('number');
+        expect(htf[0]!.ma.MA20).toBeTypeOf('number');
+        expect(htf[1]!.candles).toHaveLength(10);
+        expect(htf[1]!.ma.MA5).toBeTypeOf('number');
+        expect(htf[1]!.ma.MA20).toBeUndefined();
     });
 
     it('composites chart screenshot onto solid background and scales down wide canvases', () => {

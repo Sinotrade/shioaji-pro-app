@@ -31,55 +31,43 @@ PNG_DATA_URL_PREFIX = "data:image/png;base64,"
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 
-AGY_FALLBACK_MODELS: list[dict[str, str]] = [
-    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
-    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
-    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
-    {"id": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh")
+EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>low|medium|high|xhigh)$")
+EFFORT_LABEL_SUFFIX_RE = re.compile(r"\s*\((Low|Medium|High|XHigh)\)\s*$", re.IGNORECASE)
+FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n?(\{.*?\})\s*\n?```", re.IGNORECASE | re.DOTALL)
+
+AGY_FALLBACK_MODELS: list[dict[str, Any]] = [
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"]},
 ]
 
-GEMINI_API_MODELS: list[dict[str, str]] = [
-    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash（快速多模態）"},
-    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro（深度推理）"},
+GEMINI_API_MODELS: list[dict[str, Any]] = [
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash（快速多模態）", "efforts": []},
+    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro（深度推理）", "efforts": []},
 ]
 
-GEMINI_CLI_MODELS: list[dict[str, str]] = [
-    {"id": "gemini-2.5-pro", "label": "gemini-2.5-pro"},
-    {"id": "gemini-2.5-flash", "label": "gemini-2.5-flash"},
+GEMINI_CLI_MODELS: list[dict[str, Any]] = [
+    {"id": "gemini-2.5-pro", "label": "gemini-2.5-pro", "efforts": []},
+    {"id": "gemini-2.5-flash", "label": "gemini-2.5-flash", "efforts": []},
 ]
 
 FOCUS_GUIDES: dict[str, tuple[str, str]] = {
     "overview": (
         "綜合盤勢分析",
-        "請依序以繁體中文 Markdown 條列輸出：\n"
-        "1. **盤勢結構與趨勢**：多空方向、均線／指標位置與動能變化。\n"
-        "2. **關鍵支撐與壓力**：結合近期高低點、成交量密集區與使用者畫線。\n"
-        "3. **量價與指標判讀**：成交量能變化、主／副圖指標訊號與是否背離。\n"
-        "4. **多空劇本與觀察條件**：明確寫出觀察轉強／轉弱價位條件與風險提醒。",
+        "側重多空方向、主支撐壓力、量價動能與關鍵轉折觸發點，讓交易員 3 秒看懂目前格局。",
     ),
     "entry_exit": (
         "進出場條件與風險報酬檢視",
-        "請依序以繁體中文 Markdown 條列輸出：\n"
-        "1. **目前位階評估**：現價相對於區間高低點、均線與支撐壓力的距離。\n"
-        "2. **關注進場條件與觀察區間**：多方／空方各自需要滿足的 K 線確認訊號（禁止保證獲利）。\n"
-        "3. **失效／停損參考位**：明確定義結構破壞價位與波動緩衝考量（參考 ATR）。\n"
-        "4. **目標區間與風險報酬檢視**：前方壓力／支撐目標與可能阻礙。",
+        "側重觀察進場區間與確認訊號、結構失效／停損參考位（參考 ATR）及前方目標壓力區。",
     ),
     "structure": (
         "K 線型態與波段結構",
-        "請依序以繁體中文 Markdown 條列輸出：\n"
-        "1. **波段高低點結構**：判斷 HH/HL 或 LH/LL 序列是否延續或出現轉折。\n"
-        "2. **型態、箱型與缺口**：辨識收斂、突破、假突破、跳空缺口或關鍵長紅／長黑 K 棒。\n"
-        "3. **畫線與關鍵價位互動**：解讀價格與使用者既有趨勢線／水平線／通道的關係。\n"
-        "4. **結構確認與破壞點**：後續觀察哪些價位收盤站上或跌破會改變結構。",
+        "側重波段高低點（HH/HL 或 LH/LL）、箱型／突破／缺口與使用者畫線互動的結構破壞點。",
     ),
     "risk": (
         "風險檢核與逆勢訊號",
-        "請依序以繁體中文 Markdown 條列輸出：\n"
-        "1. **追高／殺低風險評估**：乖離率、短線漲跌幅與距離壓力／支撐位置。\n"
-        "2. **量價與指標背離訊號**：量縮上漲、爆量不漲或指標超買超賣／背離。\n"
-        "3. **假突破與波動風險**：結合 ATR(14) 評估洗盤幅度和跳空風險。\n"
-        "4. **部位控管提醒**：針對目前盤勢波動特性給出客觀風控檢查點。",
+        "側重追高殺低乖離、量價／指標背離、假突破與 ATR 波動洗盤風險，給出明確風控警示。",
     ),
 }
 
@@ -174,6 +162,14 @@ class ChartDrawingSnapshot(BaseModel):
     anchors: list[ChartDrawingAnchor] = Field(default_factory=list, max_length=6)
 
 
+class ChartHigherTimeframe(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    interval: str = Field(min_length=1, max_length=16)
+    candles: list[ChartCandle] = Field(min_length=1, max_length=30)
+    ma: dict[str, float] = Field(default_factory=dict)
+
+
 class ChartAnalysisRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -185,7 +181,7 @@ class ChartAnalysisRequest(BaseModel):
     session_mode: Literal["all", "day"] = "all"
     provider: Literal["auto", "agy", "gemini_api", "gemini_cli"] = "auto"
     model: str = Field(default="", max_length=80)
-    effort: Literal["low", "medium", "high"] = "low"
+    effort: Literal["low", "medium", "high", "xhigh"] = "low"
     focus: Literal["overview", "entry_exit", "structure", "risk"] = "overview"
     custom_prompt: str = Field(default="", max_length=MAX_CUSTOM_PROMPT_LEN)
     quote: ChartQuoteSummary | None = None
@@ -193,6 +189,7 @@ class ChartAnalysisRequest(BaseModel):
     candles: list[ChartCandle] = Field(min_length=1, max_length=MAX_CANDLES)
     indicators: list[ChartIndicatorSnapshot] = Field(default_factory=list, max_length=MAX_INDICATORS)
     drawings: list[ChartDrawingSnapshot] = Field(default_factory=list, max_length=MAX_DRAWINGS)
+    higher_timeframes: list[ChartHigherTimeframe] = Field(default_factory=list, max_length=3)
     screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
 
     @field_validator("model")
@@ -354,23 +351,47 @@ def _compute_stats(candles: list[ChartCandle], interval: str) -> dict[str, Any]:
     }
 
 
+def _compute_reference_ma(candles: list[ChartCandle]) -> dict[str, float]:
+    closes = [c.close for c in candles]
+    out: dict[str, float] = {}
+    for period in (5, 10, 20, 60, 200):
+        if len(closes) >= period:
+            out[f"MA{period}"] = sum(closes[-period:]) / period
+    return out
+
+
+def _candle_wick_note(bar: ChartCandle) -> str:
+    span = bar.high - bar.low
+    if span <= 0:
+        return ""
+    upper_wick = bar.high - max(bar.open, bar.close)
+    lower_wick = min(bar.open, bar.close) - bar.low
+    if upper_wick / span >= 0.4:
+        return "（長上影）"
+    if lower_wick / span >= 0.4:
+        return "（長下影）"
+    return ""
+
+
 def build_chart_prompt(
     req: ChartAnalysisRequest,
     *,
     screenshot_path: str | None = None,
     has_inline_image: bool = False,
 ) -> tuple[str, str]:
-    """Assemble deterministic numerical context and focus-specific prompt."""
+    """Assemble deterministic numerical context and concise 3-bullet prompt."""
     focus_title, focus_guide = FOCUS_GUIDES[req.focus]
     stats = _compute_stats(req.candles, req.interval)
     multi_year = stats["multi_year"]
 
     system_prompt = (
-        "你是專業且謹慎的台股與台指期技術分析助理。請全程使用繁體中文（台灣慣用語）與清晰 Markdown 輸出分析。\n"
+        "你是專業且俐落的台股與台指期技術分析助理。交易員需要 3 秒內看懂目前多空與操作價位，請全程使用繁體中文（台灣慣用語）。\n"
         "嚴格規則：\n"
-        "1. 只能引用下方提供或圖表截圖中實際存在的價位、時間、指標與畫線資訊，絕不捏造未提供的數據或新聞。\n"
+        "1. 只能引用下方提供或圖表截圖中實際存在的價位、時間、高時框、均線、斐波與畫線資訊，絕不捏造數據或新聞。\n"
         "2. 僅提供客觀技術結構判讀與觀察條件，不可保證獲利，也不可指示自動下單。\n"
-        "3. 回覆精準、條列清楚、避免冗長免責長文（介面底部已固定顯示警語）。"
+        "3. 禁止重述顯而易見的廢話，不要寫長篇分析或免責聲明。\n"
+        "4. 回覆請只輸出一個標準 ```json ... ``` 區塊（包含 bias / direction / short_plan / long_plan），"
+        "每個欄位 1～2 句、≤ 90 字，直接點出具體價位，重要數字與價位請用 **粗體** 標記。"
     )
 
     sections: list[str] = []
@@ -436,7 +457,39 @@ def build_chart_prompt(
         atr_pct = (stats["atr14"] / latest.close * 100.0) if latest.close else None
         atr_txt = f"（佔現價 {atr_pct:.2f}%）" if atr_pct is not None else ""
         stat_lines.append(f"- ATR(14)：{_fmt_num(stats['atr14'])}{atr_txt}")
+
+    ref_ma = _compute_reference_ma(req.candles)
+    if ref_ma:
+        ma_txt = " / ".join(f"{k} {_fmt_num(v)}" for k, v in ref_ma.items())
+        stat_lines.append(f"- 當前週期參考均線：{ma_txt}")
+
+    fib_high = req.visible_range.high if (req.visible_range and req.visible_range.high is not None) else stats["period_high"]
+    fib_low = req.visible_range.low if (req.visible_range and req.visible_range.low is not None) else stats["period_low"]
+    if fib_high > fib_low:
+        span = fib_high - fib_low
+        stat_lines.append(
+            f"- 參考斐波那契（低 {_fmt_num(fib_low)} ~ 高 {_fmt_num(fib_high)}）："
+            f"0.382={_fmt_num(fib_low + span * 0.382)} / 0.5={_fmt_num(fib_low + span * 0.5)} / 0.618={_fmt_num(fib_low + span * 0.618)}"
+        )
     sections.append("\n".join(stat_lines))
+
+    if req.higher_timeframes:
+        htf_lines = ["【高時框脈絡（輔助判斷大格局與影線壓力／支撐）】"]
+        for htf in req.higher_timeframes[:3]:
+            tail_bars = htf.candles[-8:]
+            ma_parts = " / ".join(f"{k}={_fmt_num(v)}" for k, v in htf.ma.items())
+            last_htf = tail_bars[-1]
+            wick_note = _candle_wick_note(last_htf)
+            header = f"- {htf.interval}（最新 {_format_timestamp(last_htf.time, htf.interval, multi_year)} 收 {_fmt_num(last_htf.close)}{wick_note}）"
+            if ma_parts:
+                header += f"｜均線：{ma_parts}"
+            htf_lines.append(header)
+            bar_items = [
+                f"{_format_timestamp(b.time, htf.interval, multi_year)}[O:{_fmt_num(b.open)} H:{_fmt_num(b.high)} L:{_fmt_num(b.low)} C:{_fmt_num(b.close)} V:{_fmt_num(b.volume)}]"
+                for b in tail_bars
+            ]
+            htf_lines.append("  近8棒：" + " | ".join(bar_items))
+        sections.append("\n".join(htf_lines))
 
     if req.quote:
         q = req.quote
@@ -490,9 +543,23 @@ def build_chart_prompt(
     sections.append("\n".join(csv_lines))
 
     if req.custom_prompt.strip():
-        sections.append(f"【使用者補充問題】\n{req.custom_prompt.strip()}")
+        sections.append(
+            f"【使用者補充問題】\n{req.custom_prompt.strip()}\n"
+            "（請將回答濃縮融入下方 JSON 的 direction／short_plan／long_plan 中，或僅在 JSON 後補 1 行極簡短句。）"
+        )
 
-    sections.append(f"【輸出要求（{focus_title}）】\n{focus_guide}")
+    output_spec = (
+        "請只輸出以下 JSON 區塊（每個欄位濃縮成 1～2 句、≤ 90 字，勿在欄位值開頭重複寫「方向：／做空：／做多：」，重要價位請用 **粗體**）：\n"
+        "```json\n"
+        "{\n"
+        '  "bias": "bullish | bearish | neutral",\n'
+        '  "direction": "方向結論（括號內精煉說明高時框、均線或斐波依據，例：短線轉弱偏空（60m 與 15m 衝高受阻留長上影線並跌回 **37,245** 下方，5m 已收破均線群））",\n'
+        '  "short_plan": "明確偏空操作區間／破位條件、目標價、停損價；若結構明顯偏多則寫先觀望與轉弱條件",\n'
+        '  "long_plan": "明確偏多操作區間／站穩條件、目標價、停損價；若結構明顯偏空則寫先觀望與重新轉強價位"\n'
+        "}\n"
+        "```"
+    )
+    sections.append(f"【輸出要求（{focus_title}）】\n{focus_guide}\n\n{output_spec}")
 
     return system_prompt, "\n\n".join(sections)
 
@@ -532,6 +599,75 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
     return None
 
 
+LEADING_BULLET_LABEL_RE = re.compile(r"^(?:[-*•]\s*)?(?:方向|做空|做多)\s*[：:]\s*")
+
+
+def _clean_plan_line(value: Any, limit: int = 240) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = LEADING_BULLET_LABEL_RE.sub("", text).strip()
+    return text[:limit]
+
+
+def _normalize_summary(data: Any) -> dict[str, Any] | None:
+    if not isinstance(data, dict):
+        return None
+    direction = _clean_plan_line(data.get("direction"))
+    short_plan = _clean_plan_line(data.get("short_plan"))
+    long_plan = _clean_plan_line(data.get("long_plan"))
+    if not direction or (not short_plan and not long_plan):
+        return None
+
+    raw_bias = str(data.get("bias") or "").strip().lower()
+    if any(k in raw_bias for k in ("bull", "偏多", "多方", "看多")):
+        bias = "bullish"
+    elif any(k in raw_bias for k in ("bear", "偏空", "空方", "看空")):
+        bias = "bearish"
+    elif any(k in direction for k in ("偏多", "轉強", "多方")):
+        bias = "bullish"
+    elif any(k in direction for k in ("偏空", "轉弱", "空方")):
+        bias = "bearish"
+    else:
+        bias = "neutral"
+
+    return {
+        "bias": bias,
+        "direction": direction,
+        "short_plan": short_plan,
+        "long_plan": long_plan,
+    }
+
+
+def extract_structured_summary(raw_text: str) -> tuple[dict[str, Any] | None, str]:
+    """Extract leading JSON quick-read summary block and return (summary, remaining_markdown)."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None, ""
+
+    for match in FENCED_JSON_RE.finditer(text):
+        try:
+            parsed = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        summary = _normalize_summary(parsed)
+        if summary is not None:
+            remaining = (text[: match.start()] + "\n" + text[match.end() :]).strip()
+            remaining = re.sub(r"\n{3,}", "\n\n", remaining)
+            return summary, remaining
+
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return None, text
+        summary = _normalize_summary(parsed)
+        if summary is not None:
+            return summary, ""
+
+    return None, text
+
+
 def _sanitize_error_text(text: str, secret: str = "") -> str:
     cleaned = text.strip()
     if secret:
@@ -540,9 +676,9 @@ def _sanitize_error_text(text: str, secret: str = "") -> str:
     return cleaned[:400]
 
 
-def _parse_agy_models_output(output: str) -> list[dict[str, str]]:
-    models: list[dict[str, str]] = []
-    seen: set[str] = set()
+def _parse_agy_models_output(output: str) -> list[dict[str, Any]]:
+    models: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
     for line in output.splitlines():
         if "\t" not in line:
             continue
@@ -551,10 +687,26 @@ def _parse_agy_models_output(output: str) -> list[dict[str, str]]:
         label = label.strip()
         if not model_id or not MODEL_NAME_RE.fullmatch(model_id) or ".." in model_id:
             continue
-        if model_id in seen:
-            continue
-        seen.add(model_id)
-        models.append({"id": model_id, "label": label or model_id})
+
+        effort_match = EFFORT_SUFFIX_RE.fullmatch(model_id)
+        if effort_match:
+            base_id = effort_match.group("base")
+            effort = effort_match.group("effort")
+            base_label = EFFORT_LABEL_SUFFIX_RE.sub("", label).strip() or base_id
+            entry = by_id.get(base_id)
+            if entry is None:
+                entry = {"id": base_id, "label": base_label, "efforts": [effort]}
+                by_id[base_id] = entry
+                models.append(entry)
+            elif effort not in entry["efforts"]:
+                entry["efforts"].append(effort)
+            entry["efforts"].sort(key=EFFORT_ORDER.index)
+        else:
+            if model_id in by_id:
+                continue
+            entry = {"id": model_id, "label": label or model_id, "efforts": []}
+            by_id[model_id] = entry
+            models.append(entry)
     return models
 
 
@@ -571,7 +723,7 @@ class ChartAnalyzer:
         self._find_binary = binary_finder
         self._http_client_factory = http_client_factory
         self._semaphore = asyncio.Semaphore(max_concurrency)
-        self._agy_models_cache: tuple[float, list[dict[str, str]]] | None = None
+        self._agy_models_cache: tuple[float, list[dict[str, Any]]] | None = None
 
     def _gemini_api_key(self) -> str:
         return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
@@ -585,14 +737,14 @@ class ChartAnalyzer:
                 pass
         return DEFAULT_GEMINI_API_MODEL
 
-    def _gemini_api_models(self) -> list[dict[str, str]]:
+    def _gemini_api_models(self) -> list[dict[str, Any]]:
         default_model = self._default_gemini_api_model()
-        models = list(GEMINI_API_MODELS)
+        models = [dict(m) for m in GEMINI_API_MODELS]
         if default_model and all(m["id"] != default_model for m in models):
-            models.insert(0, {"id": default_model, "label": default_model})
+            models.insert(0, {"id": default_model, "label": default_model, "efforts": []})
         return models
 
-    async def _fetch_agy_models(self, agy_bin: str) -> list[dict[str, str]]:
+    async def _fetch_agy_models(self, agy_bin: str) -> list[dict[str, Any]]:
         now = time.monotonic()
         if self._agy_models_cache and now - self._agy_models_cache[0] < 300:
             return self._agy_models_cache[1]
@@ -606,7 +758,7 @@ class ChartAnalyzer:
             )
             stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=4.0)
             parsed = _parse_agy_models_output(stdout_bytes.decode("utf-8", errors="replace"))
-            models = parsed or list(AGY_FALLBACK_MODELS)
+            models = parsed or [dict(m) for m in AGY_FALLBACK_MODELS]
             self._agy_models_cache = (now, models)
             return models
         except (OSError, asyncio.TimeoutError):
@@ -616,7 +768,26 @@ class ChartAnalyzer:
                     await proc.wait()
                 except ProcessLookupError:
                     pass
-            return list(AGY_FALLBACK_MODELS)
+            return [dict(m) for m in AGY_FALLBACK_MODELS]
+
+    async def _resolve_agy_model_and_effort(
+        self, req: ChartAnalysisRequest, agy_bin: str
+    ) -> tuple[str | None, str | None]:
+        """Resolve concrete AGY model ID and avoid sending conflicting --effort when model encodes it."""
+        if not req.model:
+            return None, req.effort
+        models = await self._fetch_agy_models(agy_bin)
+        matched = next((m for m in models if m["id"] == req.model), None)
+        efforts = matched.get("efforts") if matched else None
+        if efforts:
+            if req.effort in efforts:
+                chosen = req.effort
+            elif req.effort == "xhigh" and "high" in efforts:
+                chosen = "high"
+            else:
+                chosen = efforts[0]
+            return f"{req.model}-{chosen}", None
+        return req.model, None
 
     async def list_providers(self) -> dict[str, Any]:
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
@@ -765,6 +936,7 @@ class ChartAnalyzer:
 
             system_prompt, user_prompt = build_chart_prompt(req, screenshot_path=screenshot_path)
             full_prompt = f"{system_prompt}\n\n{user_prompt}"
+            resolved_model, resolved_effort = await self._resolve_agy_model_and_effort(req, agy_bin)
             cmd = [
                 agy_bin,
                 "-p",
@@ -772,13 +944,13 @@ class ChartAnalyzer:
                 "--output-format",
                 "json",
                 "--disable-slash-commands",
-                "--effort",
-                req.effort,
                 "--print-timeout",
                 f"{timeout}s",
             ]
-            if req.model:
-                cmd.extend(["--model", req.model])
+            if resolved_effort:
+                cmd.extend(["--effort", resolved_effort])
+            if resolved_model:
+                cmd.extend(["--model", resolved_model])
 
             returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
                 cmd,
@@ -797,15 +969,17 @@ class ChartAnalyzer:
             )
             raise ChartAnalysisError(502, f"AGY 分析失敗：{_sanitize_error_text(str(raw_err))}")
 
-        analysis = str(payload.get("response") or "").strip()
-        if not analysis:
+        raw_analysis = str(payload.get("response") or "").strip()
+        summary, analysis = extract_structured_summary(raw_analysis)
+        if not summary and not analysis:
             raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
 
         duration = payload.get("duration_seconds")
         return {
             "provider": "agy",
             "provider_label": "AGY (Antigravity CLI)",
-            "model": req.model,
+            "model": resolved_model or "",
+            "summary": summary,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
@@ -886,8 +1060,9 @@ class ChartAnalyzer:
             for part in first_parts:
                 if isinstance(part, dict) and isinstance(part.get("text"), str):
                     text_parts.append(part["text"])
-        analysis = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
-        if not analysis:
+        raw_analysis = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
+        summary, analysis = extract_structured_summary(raw_analysis)
+        if not summary and not analysis:
             raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
 
         usage = data.get("usageMetadata")
@@ -895,6 +1070,7 @@ class ChartAnalyzer:
             "provider": "gemini_api",
             "provider_label": "Gemini API",
             "model": model,
+            "summary": summary,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
@@ -946,30 +1122,32 @@ class ChartAnalyzer:
             )
             raise ChartAnalysisError(502, f"Gemini CLI 分析失敗：{_sanitize_error_text(str(raw_err))}")
 
-        analysis = ""
+        raw_analysis = ""
         usage: dict[str, Any] | None = None
         if isinstance(payload, dict):
             if isinstance(payload.get("response"), str):
-                analysis = payload["response"].strip()
+                raw_analysis = payload["response"].strip()
             elif isinstance(payload.get("text"), str):
-                analysis = payload["text"].strip()
+                raw_analysis = payload["text"].strip()
             elif isinstance(payload.get("candidates"), list) and payload["candidates"]:
                 parts = payload["candidates"][0].get("content", {}).get("parts", [])
                 if isinstance(parts, list):
-                    analysis = "\n".join(str(p.get("text", "")).strip() for p in parts if isinstance(p, dict)).strip()
+                    raw_analysis = "\n".join(str(p.get("text", "")).strip() for p in parts if isinstance(p, dict)).strip()
             stats = payload.get("stats")
             if isinstance(stats, dict):
                 usage = stats
         elif stdout_text.strip():
-            analysis = stdout_text.strip()
+            raw_analysis = stdout_text.strip()
 
-        if not analysis:
+        summary, analysis = extract_structured_summary(raw_analysis)
+        if not summary and not analysis:
             raise ChartAnalysisError(502, "Gemini CLI 未回傳分析內容，請重試")
 
         return {
             "provider": "gemini_cli",
             "provider_label": "Gemini CLI",
             "model": req.model,
+            "summary": summary,
             "analysis": analysis,
             "used_screenshot": False,
             "bar_count": len(req.candles),

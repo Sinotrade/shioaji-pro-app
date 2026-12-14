@@ -292,6 +292,82 @@ export const emptyState = style({
     fontSize: '0.78rem',
 });
 
+export const briefList = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.sm,
+    padding: vars.space.md,
+    borderRadius: vars.radius.md,
+    background: vars.color.panel,
+    border: `1px solid ${vars.color.border}`,
+});
+
+export const briefRow = style({
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: vars.space.sm,
+    fontSize: '0.84rem',
+    lineHeight: 1.65,
+    color: vars.color.foreground,
+});
+
+const briefDotBase = style({
+    width: '6px',
+    height: '6px',
+    borderRadius: '9999px',
+    flexShrink: 0,
+    transform: 'translateY(-1px)',
+});
+
+export const briefDot = styleVariants({
+    bull: [briefDotBase, { background: vars.color.up }],
+    bear: [briefDotBase, { background: vars.color.down }],
+    neutral: [briefDotBase, { background: vars.color.amber }],
+});
+
+const briefLabelBase = style({
+    fontFamily: vars.font.display,
+    fontWeight: 700,
+    fontSize: '0.82rem',
+    flexShrink: 0,
+});
+
+export const briefLabel = styleVariants({
+    bull: [briefLabelBase, { color: vars.color.up }],
+    bear: [briefLabelBase, { color: vars.color.down }],
+    neutral: [briefLabelBase, { color: vars.color.amber }],
+});
+
+export const briefContent = style({
+    flex: 1,
+    minWidth: 0,
+    wordBreak: 'break-word',
+});
+
+globalStyle(`${briefContent} p`, {
+    margin: 0,
+});
+globalStyle(`${briefContent} strong`, {
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontWeight: 700,
+    color: vars.color.foreground,
+});
+globalStyle(`${briefContent} code`, {
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.78rem',
+    padding: '0 4px',
+    borderRadius: vars.radius.sm,
+    background: vars.color.muted,
+});
+
+export const detailsToggle = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+});
+
 export const markdownBody = style({
     fontFamily: vars.font.body,
     fontSize: '0.8rem',

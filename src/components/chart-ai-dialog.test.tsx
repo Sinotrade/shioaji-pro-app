@@ -30,7 +30,11 @@ const providersFixture: ChartAiProvidersResponse = {
             supports_vision: true,
             supports_effort: true,
             default_model: '',
-            models: [{ id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }],
+            models: [
+                { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+                { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
+                { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', efforts: [] },
+            ],
             reason: '',
         },
         {
@@ -40,7 +44,7 @@ const providersFixture: ChartAiProvidersResponse = {
             supports_vision: true,
             supports_effort: false,
             default_model: 'gemini-2.5-flash',
-            models: [{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' }],
+            models: [{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', efforts: [] }],
             reason: '',
         },
         {
@@ -50,7 +54,7 @@ const providersFixture: ChartAiProvidersResponse = {
             supports_vision: false,
             supports_effort: false,
             default_model: '',
-            models: [{ id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }],
+            models: [{ id: 'gemini-2.5-pro', label: 'gemini-2.5-pro', efforts: [] }],
             reason: '',
         },
     ],
@@ -60,8 +64,14 @@ function makeResponse(overrides?: Partial<ChartAnalysisResponse>): ChartAnalysis
     return {
         provider: 'agy',
         provider_label: 'AGY (Antigravity CLI)',
-        model: '',
-        analysis: '## 盤勢結論\n- **多方佔優**：站穩均線之上。',
+        model: 'gemini-4-neon-low',
+        summary: {
+            bias: 'bearish',
+            direction: '短線轉弱偏空（跌回 **37,245** 下方）',
+            short_plan: '反彈不過 **37,215～37,245** 偏空，目標 **37,034**，停損 **37,255**',
+            long_plan: '先觀望，站穩 **37,250** 之上再考慮偏多',
+        },
+        analysis: '',
         used_screenshot: true,
         bar_count: 60,
         duration_seconds: 4.2,
@@ -125,6 +135,10 @@ beforeEach(() => {
     mocks.fetchProviders.mockReset().mockResolvedValue(providersFixture);
     mocks.requestAnalysis.mockReset().mockResolvedValue(makeResponse());
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    Element.prototype.scrollIntoView = vi.fn();
+    Element.prototype.hasPointerCapture = () => false;
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
 });
 
 afterEach(() => {
@@ -134,32 +148,116 @@ afterEach(() => {
 });
 
 describe('ChartAiDialog', () => {
-    it('auto-runs one-click analysis on open without re-fetching providers after caching result', async () => {
+    it('renders 3-line bearish summary in order (方向 → 做空 → 做多), collapses details, and copies formatted summary', async () => {
         const user = userEvent.setup();
         const writeText = vi.fn().mockResolvedValue(undefined);
         Object.defineProperty(navigator, 'clipboard', {
             value: { writeText },
             configurable: true,
         });
+        mocks.requestAnalysis.mockResolvedValueOnce(
+            makeResponse({ analysis: '補充：量能略萎縮。' }),
+        );
 
         render(<Harness />);
 
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
         expect(mocks.fetchProviders).toHaveBeenCalledTimes(1);
-        expect(await screen.findByText('盤勢結論')).toBeDefined();
-        expect(screen.getByText('含截圖判讀')).toBeDefined();
+
+        const summaryEl = await screen.findByTestId('chart-ai-summary');
+        const labels = Array.from(summaryEl.querySelectorAll('span'))
+            .map((el) => el.textContent)
+            .filter((txt): txt is string => ['方向：', '做空：', '做多：'].includes(txt ?? ''));
+        expect(labels).toEqual(['方向：', '做空：', '做多：']);
+        expect(summaryEl.querySelector('strong')?.textContent).toBe('37,245');
+
+        // Details are collapsed by default
+        expect(screen.queryByText('補充：量能略萎縮。')).toBeNull();
+        await user.click(screen.getByRole('button', { name: '展開詳細補充' }));
+        expect(screen.getByText('補充：量能略萎縮。')).toBeDefined();
+
         // Updating cachedResult via onResult must not re-fetch providers.
         expect(mocks.fetchProviders).toHaveBeenCalledTimes(1);
 
         await user.click(screen.getByRole('button', { name: '複製報告' }));
-        expect(writeText).toHaveBeenCalledWith('## 盤勢結論\n- **多方佔優**：站穩均線之上。');
+        expect(writeText).toHaveBeenCalledWith(
+            [
+                '- 方向：短線轉弱偏空（跌回 **37,245** 下方）',
+                '- 做空：反彈不過 **37,215～37,245** 偏空，目標 **37,034**，停損 **37,255**',
+                '- 做多：先觀望，站穩 **37,250** 之上再考慮偏多',
+                '',
+                '補充：量能略萎縮。',
+            ].join('\n'),
+        );
         expect(await screen.findByText('已複製')).toBeDefined();
+    });
+
+    it('orders bullish summary as 方向 → 做多 → 做空 and handles legacy saved full model IDs', async () => {
+        localStorage.setItem(
+            'fubon.chartAi.prefs.v1',
+            JSON.stringify({
+                provider: 'agy',
+                modelByProvider: { agy: 'gemini-4-neon-high' },
+                effort: 'low',
+                focus: 'overview',
+                includeScreenshot: true,
+            }),
+        );
+        mocks.requestAnalysis.mockResolvedValueOnce(
+            makeResponse({
+                summary: {
+                    bias: 'bullish',
+                    direction: '突破站穩 **1,060** 偏多',
+                    short_plan: '先觀望，跌破 **1,040** 再轉看空',
+                    long_plan: '回測 **1,055** 不破可偏多，目標 **1,085**',
+                },
+            }),
+        );
+
+        render(<Harness />);
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({
+            model: 'gemini-4-neon',
+            effort: 'high',
+        });
+
+        const summaryEl = await screen.findByTestId('chart-ai-summary');
+        const labels = Array.from(summaryEl.querySelectorAll('span'))
+            .map((el) => el.textContent)
+            .filter((txt): txt is string => ['方向：', '做空：', '做多：'].includes(txt ?? ''));
+        expect(labels).toEqual(['方向：', '做多：', '做空：']);
+    });
+
+    it('filters effort options per model and hides effort selector for models without effort variants', async () => {
+        const user = userEvent.setup();
+        render(<Harness />);
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+
+        // Pick Gemini 4 Neon (supports XHigh)
+        await user.click(screen.getByRole('combobox', { name: 'AI 模型' }));
+        await user.click(await screen.findByRole('option', { name: 'Gemini 4 Neon' }));
+        await user.click(screen.getByRole('combobox', { name: '推理強度' }));
+        expect(await screen.findByRole('option', { name: '極高（XHigh）' })).toBeDefined();
+        await user.click(screen.getByRole('option', { name: '極高（XHigh）' }));
+
+        // Switch to Gemini 4 Carbon (no XHigh -> steps down to High)
+        await user.click(screen.getByRole('combobox', { name: 'AI 模型' }));
+        await user.click(await screen.findByRole('option', { name: 'Gemini 4 Carbon' }));
+        expect(screen.getByRole('combobox', { name: '推理強度' }).textContent).toContain('深度（High）');
+        await user.click(screen.getByRole('combobox', { name: '推理強度' }));
+        expect(screen.queryByRole('option', { name: '極高（XHigh）' })).toBeNull();
+        await user.keyboard('{Escape}');
+
+        // Switch to Orchestrator (no effort support -> hides effort selector)
+        await user.click(screen.getByRole('combobox', { name: 'AI 模型' }));
+        await user.click(await screen.findByRole('option', { name: 'Orchestrator (Neon)' }));
+        expect(screen.queryByRole('combobox', { name: '推理強度' })).toBeNull();
     });
 
     it('uses cached result on reopen without firing another analysis', async () => {
         const cached: ChartAiCachedEntry = {
             key: '2330|5m|all',
-            result: makeResponse({ analysis: '### 快取報告\n直接顯示' }),
+            result: makeResponse({ summary: null, analysis: '### 快取報告\n直接顯示' }),
             screenshot: 'data:image/png;base64,FAKE',
         };
         render(<Harness initialCache={cached} />);
@@ -183,7 +281,6 @@ describe('ChartAiDialog', () => {
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(3));
         expect(mocks.requestAnalysis.mock.calls[2]![0].custom_prompt).toBe('成交量足夠嗎？');
 
-        // Start a hanging request and cancel it
         let capturedSignal: AbortSignal | undefined;
         mocks.requestAnalysis.mockImplementationOnce((_payload: unknown, signal?: AbortSignal) => {
             capturedSignal = signal;
@@ -208,7 +305,7 @@ describe('ChartAiDialog', () => {
             }),
         );
         mocks.requestAnalysis.mockRejectedValueOnce(new Error('Gemini CLI 個人免費帳號已不受 Google 支援'));
-        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ provider: 'agy', analysis: '改用 AGY 成功' }));
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ provider: 'agy', summary: null, analysis: '改用 AGY 成功' }));
 
         render(<Harness />);
         expect(await screen.findByRole('alert')).toBeDefined();

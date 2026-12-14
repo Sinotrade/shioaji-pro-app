@@ -3,18 +3,21 @@ import {
     drawingLabel,
     type Drawing,
 } from './chart-drawings';
+import type { MinuteHistory } from './chart-minute-history';
 import {
     DEF_BY_TYPE,
     instanceLabel,
     type IndicatorInstance,
 } from './indicator-defs';
 import type { QuoteState } from './stream';
-import type { ContractBase } from './types/contract';
+import type { ContractBase, SecurityType } from './types/contract';
 import type { Candle } from './types/market';
+import { aggregate } from './utils/kbars';
 import type {
     ChartAiDrawingSnapshot,
     ChartAiEffort,
     ChartAiFocus,
+    ChartAiHigherTimeframe,
     ChartAiIndicatorSnapshot,
     ChartAiIndicatorValue,
     ChartAiProviderId,
@@ -249,6 +252,84 @@ function buildDrawingSnapshots(drawings: readonly Drawing[]): ChartAiDrawingSnap
     return out;
 }
 
+function computeMovingAverages(bars: readonly Candle[]): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const period of [5, 10, 20, 60, 200]) {
+        if (bars.length < period) continue;
+        let sum = 0;
+        for (let i = bars.length - period; i < bars.length; i++) {
+            sum += bars[i]!.close;
+        }
+        out[`MA${period}`] = Number((sum / period).toFixed(4));
+    }
+    return out;
+}
+
+function higherTimeframeTargets(tfMinutes: number): { minutes: number; label: string }[] {
+    if (tfMinutes <= 5) return [{ minutes: 15, label: '15m' }, { minutes: 60, label: '60m' }];
+    if (tfMinutes <= 30) return [{ minutes: 60, label: '60m' }];
+    if (tfMinutes < 240) return [{ minutes: 240, label: '4h' }];
+    return [];
+}
+
+/** Aggregate cached or current bars into up to two higher timeframes without network calls. */
+export function buildHigherTimeframes(
+    bars: readonly Candle[],
+    tfMinutes: number,
+    historyCache?: Map<number, MinuteHistory>,
+    sessionType?: SecurityType,
+): ChartAiHigherTimeframe[] {
+    const targets = higherTimeframeTargets(tfMinutes);
+    if (targets.length === 0) return [];
+
+    const candidates: { resolution: number; raw: readonly Candle[]; prefer: boolean }[] = [];
+    if (historyCache) {
+        for (const entry of historyCache.values()) {
+            if (entry.raw.length > 0) {
+                candidates.push({ resolution: entry.resolution, raw: entry.raw, prefer: false });
+            }
+        }
+    }
+    if (bars.length > 0) {
+        candidates.push({ resolution: tfMinutes, raw: bars, prefer: true });
+    }
+
+    const out: ChartAiHigherTimeframe[] = [];
+    for (const target of targets) {
+        let bestAgg: Candle[] | null = null;
+        let bestPrefer = false;
+        for (const candidate of candidates) {
+            if (target.minutes % candidate.resolution !== 0) continue;
+            const agg = candidate.resolution === target.minutes
+                ? [...candidate.raw]
+                : aggregate([...candidate.raw], target.minutes, sessionType);
+            if (agg.length < 5) continue;
+            if (
+                !bestAgg
+                || agg.length > bestAgg.length
+                || (agg.length === bestAgg.length && candidate.prefer && !bestPrefer)
+            ) {
+                bestAgg = agg;
+                bestPrefer = candidate.prefer;
+            }
+        }
+        if (!bestAgg) continue;
+        out.push({
+            interval: target.label,
+            candles: bestAgg.slice(-20).map((bar) => ({
+                time: bar.time,
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: Number.isFinite(bar.volume) ? bar.volume : 0,
+            })),
+            ma: computeMovingAverages(bestAgg),
+        });
+    }
+    return out;
+}
+
 export function buildChartAnalysisPayload(args: {
     contract: ContractBase & { name?: string };
     interval: string;
@@ -258,6 +339,8 @@ export function buildChartAnalysisPayload(args: {
     instances: readonly IndicatorInstance[];
     tfMinutes: number;
     drawings: readonly Drawing[];
+    historyCache?: Map<number, MinuteHistory>;
+    sessionType?: SecurityType;
     quote?: QuoteState;
     provider: ChartAiProviderId;
     model?: string;
@@ -293,6 +376,7 @@ export function buildChartAnalysisPayload(args: {
         })),
         indicators: buildIndicatorSnapshots(args.bars, args.instances, args.tfMinutes, cutoffTime),
         drawings: buildDrawingSnapshots(args.drawings),
+        higher_timeframes: buildHigherTimeframes(args.bars, args.tfMinutes, args.historyCache, args.sessionType),
         screenshot_data_url: args.screenshotDataUrl ?? null,
     };
 }

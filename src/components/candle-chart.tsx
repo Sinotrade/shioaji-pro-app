@@ -2424,6 +2424,8 @@ export function CandleChart({
                                 instances,
                                 tfMinutes: tf.minutes,
                                 drawings: drawings.drawings,
+                                historyCache: historyRef.current.cache,
+                                sessionType,
                                 quote,
                                 provider: options.provider,
                                 model: options.model,

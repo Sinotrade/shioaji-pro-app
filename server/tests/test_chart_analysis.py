@@ -17,12 +17,14 @@ from fubon_bridge.chart_analysis import (
     ChartCandle,
     ChartDrawingAnchor,
     ChartDrawingSnapshot,
+    ChartHigherTimeframe,
     ChartIndicatorSnapshot,
     ChartIndicatorValue,
     ChartQuoteSummary,
     ChartVisibleRange,
     build_chart_prompt,
     decode_png_data_url,
+    extract_structured_summary,
 )
 from fubon_bridge.config import Config
 from fubon_bridge.passkeys import PasskeyStore
@@ -138,8 +140,15 @@ def test_provider_detection_priority_and_agy_models_parsing(monkeypatch):
     async def fake_subproc(*_args, **_kwargs):
         out = (
             "Fetching available models...\n"
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+            "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
             "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
+            "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
             "gemini-4-neon-medium\tDuplicate Ignored\n"
+            "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
+            "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n"
+            "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
+            "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
             "bad/model\tBad\n"
             "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n"
         ).encode("utf-8")
@@ -147,13 +156,18 @@ def test_provider_detection_priority_and_agy_models_parsing(monkeypatch):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subproc)
 
-    # 1. All available -> auto chooses agy first
+    # 1. All available -> auto chooses agy first, models are grouped cleanly by base ID
     analyzer_all = ChartAnalyzer(binary_finder=lambda name, _e: f"/usr/local/bin/{name}")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaDummySecretKey12345")
     res = asyncio.run(analyzer_all.list_providers())
     assert res["default_provider"] == "agy"
     agy_info = next(p for p in res["providers"] if p["id"] == "agy")
-    assert [m["id"] for m in agy_info["models"]] == ["gemini-4-neon-medium", "claude-sonnet-5-5-medium"]
+    assert agy_info["models"] == [
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
+        {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "efforts": ["low", "medium", "high"]},
+        {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "efforts": []},
+        {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["medium"]},
+    ]
 
     # 2. agy missing, key set -> gemini_api
     analyzer_api = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/gemini" if name == "gemini" else None)
@@ -225,6 +239,13 @@ def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions(
                 anchors=[ChartDrawingAnchor(time=candles[-1].time, price=1055.0)],
             )
         ],
+        higher_timeframes=[
+            ChartHigherTimeframe(
+                interval="60m",
+                candles=candles[-8:],
+                ma={"MA5": 1035.0, "MA20": 1018.5},
+            )
+        ],
     )
 
     sys_shot, user_shot = build_chart_prompt(req, screenshot_path="/tmp/fake/chart.png")
@@ -233,6 +254,9 @@ def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions(
     assert "2330 台積電" in user_shot
     assert "僅日盤" in user_shot
     assert "ATR(14)" in user_shot
+    assert "當前週期參考均線" in user_shot
+    assert "參考斐波那契" in user_shot
+    assert "高時框脈絡" in user_shot and "60m" in user_shot
     assert "MA(20)" in user_shot
     assert "壓力線「前高壓力」" in user_shot
     assert "進出場條件與風險報酬檢視" in user_shot
@@ -243,23 +267,79 @@ def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions(
     assert "請勿呼叫任何工具或讀取任何檔案" in user_data_only
 
 
-def test_agy_execution_writes_temp_screenshot_parses_warning_prefixed_json_and_kills_on_timeout(monkeypatch):
-    seen_cmd: list[str] = []
-    seen_cwd: list[str] = []
+def test_extract_structured_summary_parses_three_line_json_and_strips_prefixes():
+    raw = (
+        "```json\n"
+        + json.dumps(
+            {
+                "bias": "bearish",
+                "direction": "方向：短線轉弱偏空（跌回 **37,245** 下方）",
+                "short_plan": "做空：反彈不過 **37,215～37,245** 偏空，目標 **37,034**，停損 **37,255**",
+                "long_plan": "做多：先觀望，站穩 **37,250** 之上再考慮偏多",
+            },
+            ensure_ascii=False,
+        )
+        + "\n```\n\n額外短評：量縮回測支撐。"
+    )
+    summary, remaining = extract_structured_summary(raw)
+    assert summary == {
+        "bias": "bearish",
+        "direction": "短線轉弱偏空（跌回 **37,245** 下方）",
+        "short_plan": "反彈不過 **37,215～37,245** 偏空，目標 **37,034**，停損 **37,255**",
+        "long_plan": "先觀望，站穩 **37,250** 之上再考慮偏多",
+    }
+    assert remaining == "額外短評：量縮回測支撐。"
+
+    # Pure JSON without markdown wrapper
+    pure_json = json.dumps(
+        {
+            "bias": "bullish",
+            "direction": "站穩均線偏多",
+            "short_plan": "先觀望",
+            "long_plan": "回測 **1,050** 偏多，停損 **1,035**",
+        },
+        ensure_ascii=False,
+    )
+    summary2, remaining2 = extract_structured_summary(pure_json)
+    assert summary2 is not None and summary2["bias"] == "bullish"
+    assert remaining2 == ""
+
+    # Unstructured fallback keeps original text intact
+    summary3, remaining3 = extract_structured_summary("## 一般分析\n僅文字報告")
+    assert summary3 is None
+    assert remaining3 == "## 一般分析\n僅文字報告"
+
+
+def test_agy_model_effort_resolution_and_timeout(monkeypatch):
+    seen_cmds: list[list[str]] = []
+    seen_cwds: list[str] = []
     saw_png_during_run = False
 
     async def fake_exec(*cmd, cwd=None, **_kwargs):
         nonlocal saw_png_during_run
-        seen_cmd.extend(cmd)
-        seen_cwd.append(str(cwd))
+        seen_cmds.append(list(cmd))
+        seen_cwds.append(str(cwd))
+        if len(cmd) >= 2 and cmd[1] == "models":
+            models_out = (
+                "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+                "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
+                "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+                "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
+                "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
+                "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
+                "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
+            ).encode("utf-8")
+            return _FakeProcess(0, models_out)
+
         chart_path = Path(cwd) / "chart.png"
-        saw_png_during_run = chart_path.is_file() and chart_path.read_bytes() == SAMPLE_PNG_BYTES
+        if chart_path.is_file() and chart_path.read_bytes() == SAMPLE_PNG_BYTES:
+            saw_png_during_run = True
         stdout = (
-            'warning: --mode plan has no effect while slash command expansion is disabled.\n'
+            'warning: notice\n'
             + json.dumps(
                 {
                     "status": "SUCCESS",
-                    "response": "## 盤勢分析\n- 多頭排列",
+                    "response": '```json\n{"bias":"bullish","direction":"短線偏多","short_plan":"先觀望","long_plan":"守 **1,000** 偏多"}\n```',
                     "duration_seconds": 3.21,
                     "usage": {"total_tokens": 123},
                 }
@@ -269,21 +349,60 @@ def test_agy_execution_writes_temp_screenshot_parses_warning_prefixed_json_and_k
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     analyzer = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None)
-    req = ChartAnalysisRequest.model_validate(
-        _sample_payload(provider="agy", model="gemini-4-neon-medium", effort="medium", screenshot_data_url=SAMPLE_PNG_DATA_URL)
+
+    # 1. Base model + supported effort -> --model gemini-4-neon-high without --effort
+    res1 = asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(
+                _sample_payload(provider="agy", model="gemini-4-neon", effort="high", screenshot_data_url=SAMPLE_PNG_DATA_URL)
+            )
+        )
     )
-    result = asyncio.run(analyzer.analyze(req))
-
     assert saw_png_during_run is True
-    assert not Path(seen_cwd[0]).exists()
-    assert "--disable-slash-commands" in seen_cmd and "--mode" not in seen_cmd
-    assert "--model" in seen_cmd and "gemini-4-neon-medium" in seen_cmd
-    assert "--effort" in seen_cmd and "medium" in seen_cmd
-    assert result["provider"] == "agy"
-    assert result["used_screenshot"] is True
-    assert result["analysis"] == "## 盤勢分析\n- 多頭排列"
+    assert not Path(seen_cwds[-1]).exists()
+    cmd1 = seen_cmds[-1]
+    assert "--disable-slash-commands" in cmd1 and "--mode" not in cmd1
+    assert cmd1[cmd1.index("--model") + 1] == "gemini-4-neon-high"
+    assert "--effort" not in cmd1
+    assert res1["model"] == "gemini-4-neon-high"
+    assert res1["summary"] == {
+        "bias": "bullish",
+        "direction": "短線偏多",
+        "short_plan": "先觀望",
+        "long_plan": "守 **1,000** 偏多",
+    }
+    assert res1["analysis"] == ""
 
-    # Timeout path kills child process and returns 504
+    # 2. Carbon + xhigh -> steps down to gemini-4-carbon-high without --effort
+    res2 = asyncio.run(
+        analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", model="gemini-4-carbon", effort="xhigh")))
+    )
+    cmd2 = seen_cmds[-1]
+    assert cmd2[cmd2.index("--model") + 1] == "gemini-4-carbon-high"
+    assert "--effort" not in cmd2
+    assert res2["model"] == "gemini-4-carbon-high"
+
+    # 3. Orchestrator (no effort suffixes) -> --model without --effort
+    res3 = asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", model="gemini-pro-orchestrator-neon", effort="high"))
+        )
+    )
+    cmd3 = seen_cmds[-1]
+    assert cmd3[cmd3.index("--model") + 1] == "gemini-pro-orchestrator-neon"
+    assert "--effort" not in cmd3
+    assert res3["model"] == "gemini-pro-orchestrator-neon"
+
+    # 4. Default model ("") -> passes --effort without --model
+    res4 = asyncio.run(
+        analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", model="", effort="medium")))
+    )
+    cmd4 = seen_cmds[-1]
+    assert "--model" not in cmd4
+    assert cmd4[cmd4.index("--effort") + 1] == "medium"
+    assert res4["model"] == ""
+
+    # 5. Timeout path kills child process and returns 504
     hanging_proc = _FakeProcess(None, b"", hang=True)
 
     async def fake_hang(*_cmd, **_kwargs):
