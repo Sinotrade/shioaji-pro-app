@@ -226,6 +226,7 @@ export type BroadcastTraceKind =
     | 'quote-arrived'
     | 'deal'
     | 'notice'
+    | 'notice-wait'
     | 'test'
     | 'dropped'
     | 'duplicate'
@@ -945,6 +946,17 @@ export function debugNoticeEvent(kind?: string, detail?: string, note?: string) 
     update((d) => {
         d.counters.noticeEvents += 1;
     });
+}
+
+/**
+ * 「已送出」確認句等回報的結果（B2）。
+ *
+ * 為什麼要記：確認句現在是「先等一個窗再決定念不念」。只留下「收到通知…」
+ * 而沒有後續，分不出「被回報取代」與「漏念」——這一行就是那個分界。
+ * 不動任何計數：通知在收到的當下已經計數，這裡只是決策結果。
+ */
+export function debugNoticeEchoWait(text: string, outcome: string) {
+    pushTrace('notice-wait', `«${text}» ${outcome}`);
 }
 
 /**

@@ -32,6 +32,7 @@ import {
     debugMarketOrderSkipped,
     debugNoQuote,
     debugNoticeEvent,
+    debugNoticeEchoWait,
     debugQuoteArrived,
     debugSubscribed,
     debugSwitches,
@@ -595,6 +596,12 @@ function onOrderEventReport(ev: OrderEventReport) {
     // 語意（平倉／反手）與商品名已在上面解析並記在 ordno 上，成交句仍會沿用。
     // 失敗／改價／改量／取消不是「市價新委託」（見 isMarketNewOrder），照常念。
     if (isMarketNewOrder(ev)) {
+        // 回報「已經到了」，只是刻意不念委託句（成交那一句負責）。
+        // 「已送出」通知是同一件事的另一種說法，要能配到這筆才不會補念
+        // ——實測 trace 20261214-093909 行 1845／1849：委託句被跳過，
+        // 但「平倉單已送出，CDFL6 市價賣 1 口」照念，9.2 秒後又念成交。
+        markMarketReportSkipped(ev.code);
+        dropHeldEchoesFor(ev.code);
         debugMarketOrderSkipped(ev.code);
         return;
     }
@@ -603,6 +610,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     // （SSE 重播的重複由 stream 層的 eventId 去重處理，不靠這裡。）
     //
     markReportSpoken(ev.code);
+    dropHeldEchoesFor(ev.code);
     // interrupt：委託／成交是最高優先。行情播報在盤中幾乎不間斷（實測 4 秒冷卻下
     // 仍有句子在念），若排隊尾端，成交可能延後數秒才念（實測 23:47:26 的成交
     // 等到 23:47:33 才發聲，中間被一則通知擋住）。這裡直接插播並打斷目前這句。
@@ -668,6 +676,114 @@ function echoesSpokenReport(title: string, body: string): boolean {
     return false;
 }
 
+// 市價新委託被刻意跳過（F）：回報已到、但選擇只念成交那一句。
+// 通知端要把這種「已到但不念」也算成「回報已經來了」，否則「已送出」確認句會補念一句。
+const recentMarketSkipAt = new Map<string, number>();
+
+function markMarketReportSkipped(code: string) {
+    if (!code) return;
+    const now = Date.now();
+    for (const [c, at] of recentMarketSkipAt) {
+        if (now - at > REPORT_ECHO_MS) recentMarketSkipAt.delete(c);
+    }
+    recentMarketSkipAt.set(code, now);
+    // 與 markReportSpoken 同一個理由：回報帶實際合約代碼，通知寫面板代號
+    const alias = getAliasFor(code);
+    if (alias) recentMarketSkipAt.set(alias, now);
+}
+
+function echoesSkippedMarketReport(title: string, body: string): boolean {
+    if (!title.endsWith('已送出')) return false;
+    const now = Date.now();
+    for (const [code, at] of recentMarketSkipAt) {
+        if (
+            now - at <= REPORT_ECHO_MS &&
+            (mentionsCode(title, code) || mentionsCode(body, code))
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---- 「已送出」確認句先等回報（B2）----
+//
+// 一個改量／改價／平倉動作會同時產生通知與回報，**順序不固定**：
+//   回報先到 → 通知被 echoesSpokenReport() 擋掉（既有規則，正常）
+//   通知先到 → 通知已經開始念，回報一到就插播打斷 → 使用者只聽到碎片
+// 實測都是後者：
+//   trace 20261214-085525 行 717–722  通知 08:54:57.973 開念 → 27ms 後插播 → 只念 29ms
+//   trace 20261214-093909 行 744–749  通知 09:37:12.728 開念 → 33ms 後插播 → 只念 35ms
+// 所以確認句先等一個窗；窗內等到回報就不念（不能失去唯一那次確認的是「等不到」的情形）。
+// 窗長與回聲抑制共用 REPORT_ECHO_MS，避免出現「抑制窗 3 秒、等待窗 1 秒」兩套時間。
+const ECHO_WINDOW_TEXT = `${REPORT_ECHO_MS / 1000} 秒`;
+
+interface HeldEchoNotice {
+    title: string;
+    body: string;
+    text: string;
+    timer: ReturnType<typeof setTimeout>;
+}
+const heldEchoNotices = new Set<HeldEchoNotice>();
+
+/**
+ * 連續幾次等不到回報就停止等待（自適應，不寫死秒數）。
+ *
+ * 實測 2026-12-09 15:46–15:56：整場 0 筆回報，5 個 echo 通知全部等到逾時才念 ——
+ * B2 在回報鏈路壞掉時沒有好處，只是把每句延後一個窗。連續 miss 到 3 次就認定
+ * 「回報沒在流」，先不再等；收到任何回報就恢復。
+ */
+const ECHO_WAIT_MISS_LIMIT = 3;
+let echoWaitMissStreak = 0;
+let echoWaitSuspended = false;
+
+function holdEchoNotice(title: string, body: string, text: string) {
+    const entry: HeldEchoNotice = { title, body, text, timer: 0 as never };
+    entry.timer = setTimeout(() => {
+        heldEchoNotices.delete(entry);
+        // 邊界：回報剛好在到期前一刻到，這裡再確認一次
+        if (echoesSpokenReport(title, body) || echoesSkippedMarketReport(title, body)) {
+            debugNoticeEchoWait(text, '窗到期但回報已到 → 不念');
+            return;
+        }
+        // 開關可能在窗內被關掉，念之前再確認一次
+        const now = getBroadcastSettings();
+        if (!now.enabled || !now.noticeEnabled) return;
+        echoWaitMissStreak += 1;
+        if (!echoWaitSuspended && echoWaitMissStreak >= ECHO_WAIT_MISS_LIMIT) {
+            echoWaitSuspended = true;
+            debugNoticeEchoWait(
+                text,
+                `連續 ${echoWaitMissStreak} 次等不到回報 → 之後不再等（收到回報就恢復）`,
+            );
+        }
+        debugNoticeEchoWait(text, '窗到期仍無回報 → 念');
+        getQueue().enqueue(text, {});
+    }, REPORT_ECHO_MS);
+    heldEchoNotices.add(entry);
+}
+
+/** 這個代號的回報已經到了 → 還在等的那張確認句不必再等 */
+function dropHeldEchoesFor(code: string) {
+    if (!code) return;
+    // 收到回報 → 等待機制恢復
+    echoWaitMissStreak = 0;
+    if (echoWaitSuspended) {
+        echoWaitSuspended = false;
+        debugNoticeEchoWait('（收到回報）', '恢復「通知先等回報」');
+    }
+    if (heldEchoNotices.size === 0) return;
+    for (const entry of [...heldEchoNotices]) {
+        const hit =
+            mentionsCode(entry.title, code) || mentionsCode(entry.body, code);
+        if (!hit) continue;
+        clearTimeout(entry.timer);
+        heldEchoNotices.delete(entry);
+        debugNoticeEchoWait(entry.text, '被回報取代 → 不念');
+    }
+}
+
+
 // ---- 事件來源 3/3：通知／條件單 ----
 
 // 通知文字可能帶 secretMoney／secretAccount 標記（#268），也可能直接寫出帳號
@@ -720,12 +836,19 @@ function onNoticeReport(n: AppNotice) {
         ? '不念（子視窗不念「已送出」確認句；回報由主視窗播報）'
         : echoesSpokenReport(title, body)
           ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
-          : undefined;
+          : echoesSkippedMarketReport(title, body)
+            ? '不念（市價新委託已跳過，成交那一句會念）'
+            : title.endsWith('已送出') && !echoWaitSuspended
+              ? `先不念：等回報（最多 ${ECHO_WINDOW_TEXT}）`
+              : title.endsWith('已送出')
+                ? '不等（連續 3 次沒回報）→ 直接念'
+                : undefined;
     // 先記 trace 再判斷開關（與原本一致：關著也要看得到「有通知進來、只是不念」）。
     // 記的是已處理隱私的全文 —— 錯誤類只念標題，原因要能在這裡查到。
     debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, skip);
     if (!settings.enabled || !settings.noticeEnabled) return;
-    if (skip) {
+    const waiting = skip?.startsWith('先不念：等回報') === true;
+    if (skip && !waiting) {
         // 只在真的會念（通知播報開著）時才留這行 console；總開關關著時
         // 每次通知都印一行會讓人誤以為播報在運作（審查發現）。
         console.info('[Broadcast][NoticeSkip]', resolveBroadcastText(title), resolveBroadcastText(body));
@@ -733,6 +856,13 @@ function onNoticeReport(n: AppNotice) {
     }
     const text = describeNoticeVoice({ kind: n.kind, title, body });
     if (!text) return;
+    // B2：確認句先等一下再念。回報常在幾十毫秒內後到（實測 17／27／31／33／194ms），
+    // 先念就會被插播切成碎片（trace 20261214-085525 行 717–722：念 29ms；
+    // 20261214-093909 行 744–749：念 35ms），使用者只聽到半句。
+    if (title.endsWith('已送出')) {
+        holdEchoNotice(title, body, text);
+        return;
+    }
     getQueue().enqueue(text, {});
 }
 

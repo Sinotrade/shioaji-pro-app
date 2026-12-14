@@ -592,6 +592,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         for (const cb of mocks.noticeListeners)
             cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: '2330 市價賣 2 張' });
+        // 確認句現在先等一個窗（B2：回報常在幾十毫秒內後到）→ 等不到回報才念
+        await new Promise((resolve) => setTimeout(resolve, 3100));
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
             '平倉單已送出，2330 市價賣 2 張',
@@ -626,6 +628,146 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.child = false;
         settings.setBroadcastSettings({ enabled: false });
         await flush();
+    });
+
+    it('B2：確認句先等回報——通知先到、33ms 後回報到，只念回報那一句', async () => {
+        // 實測依據 trace 20261214-093909 行 744–749：
+        //   通知「改量已送出…」開始念 → 33ms 後回報插播 → 只念 35ms 被切掉
+        // （trace 20261214-085525 行 717–722 同樣，29ms）
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改量已送出', body: 'MXFL6 3；等待回報確認' });
+            await vi.advanceTimersByTimeAsync(0);
+            // 還在等待窗內：一句都還沒念（所以不可能被插播切成碎片）
+            expect(mocks.speak).not.toHaveBeenCalled();
+            // trace 要寫出「在等回報」，否則事後分不出延遲是排隊還是刻意等
+            expect(
+                dbg
+                    .getBroadcastTrace()
+                    .some((e) => e.kind === 'notice' && e.text.includes('先不念：等回報')),
+            ).toBe(true);
+
+            // 33ms 後回報到了
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'UpdateQty',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 37688,
+                    quantity: 5,
+                    orderQuantity: 3,
+                    ordno: 'Q1',
+                    ocType: 'Auto',
+                    cancelQuantity: 2,
+                    modifiedPrice: 0,
+                });
+            await vi.advanceTimersByTimeAsync(30);
+            expect(mocks.speak).toHaveBeenCalledTimes(1);
+            // 念的是「回報那一句」，不是等待中的確認句（文案本身由改量／改價各自決定，
+            // 這裡不綁死動詞，免得兩張 PR 的文案調整互相打架）
+            expect(mocks.speak.mock.calls[0]![0]).toContain('MXFL6');
+            expect(mocks.speak.mock.calls[0]![0]).not.toContain('已送出');
+
+            // 等待窗走完：確認句不念（回報已經取代它）
+            await vi.advanceTimersByTimeAsync(3300);
+            expect(mocks.speak).toHaveBeenCalledTimes(1);
+            expect(
+                dbg
+                    .getBroadcastTrace()
+                    .some((e) => e.kind === 'notice-wait' && e.text.includes('被回報取代')),
+            ).toBe(true);
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            diag.setBroadcastDiagnosticsEnabled(false);
+            dbg.clearBroadcastTrace();
+            await flush();
+        }
+    });
+
+    it('B2：等不到回報時，1 秒後確認句照常念（不能失去唯一那次確認）', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改價已送出', body: 'MXFL6 37666；等待回報確認' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.speak).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(3300);
+            expect(mocks.speak).toHaveBeenCalledWith(
+                expect.stringContaining('改價已送出'),
+                expect.anything(),
+            );
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
+    it('B：市價新委託被跳過後，「已送出」通知也不念（成交那句才是那一次操作的聲音）', async () => {
+        // 實測依據 trace 20261214-093909 行 1845／1849：
+        //   行 1845 op=New ptype=MKT → dropped（F 跳過委託句）
+        //   行 1849 通知「平倉單已送出，CDFL6 市價賣 1 口」照念 → 9.2 秒後又念成交
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: 'CDFL6',
+                    name: '',
+                    action: 'Sell',
+                    price: 0,
+                    quantity: 1,
+                    orderQuantity: 1,
+                    ordno: 'M9',
+                    ocType: 'Cover',
+                    priceType: 'MKT',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.speak).not.toHaveBeenCalled(); // 委託句被 F 跳過
+
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: 'CDFL6 市價賣 1 口' });
+            await vi.advanceTimersByTimeAsync(3300);
+            // 確認句也不念 → 這筆市價單在成交回報之前完全不出聲（刻意取捨）
+            expect(mocks.speak).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
     });
 
     it('模組被重新執行（熱更新）時會接管舊訂閱，同一筆回報只處理一次', async () => {
@@ -1228,6 +1370,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 數量裡剛好含 2330（23300）→ 不是同一個商品，不能吞掉這則通知
         for (const cb of mocks.noticeListeners)
             cb({ kind: 'ok', title: '⚡ 買進已送出', body: '2317 市價買 23300 股' });
+        // 同上：等完確認句的等待窗
+        await new Promise((resolve) => setTimeout(resolve, 3100));
         await flush();
         expect(mocks.speak).toHaveBeenCalled();
 
