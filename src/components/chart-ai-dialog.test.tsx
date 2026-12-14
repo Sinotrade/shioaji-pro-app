@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
-import type { ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+import { loadChartAiPrefs, type ChartAiProvidersResponse, type ChartAnalysisResponse } from '../lib/chart-ai';
 import { resetChartAiRegistryForTest } from '../lib/chart-ai-registry';
 
 const mocks = vi.hoisted(() => ({
@@ -46,16 +46,6 @@ const providersFixture: ChartAiProvidersResponse = {
             supports_effort: false,
             default_model: 'gemini-2.5-flash',
             models: [{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', efforts: [] }],
-            reason: '',
-        },
-        {
-            id: 'gemini_cli',
-            label: 'Gemini CLI',
-            available: true,
-            supports_vision: false,
-            supports_effort: false,
-            default_model: '',
-            models: [{ id: 'gemini-2.5-pro', label: 'gemini-2.5-pro', efforts: [] }],
             reason: '',
         },
     ],
@@ -312,29 +302,34 @@ describe('ChartAiDialog', () => {
         expect(capturedSignal?.aborted).toBe(true);
     });
 
-    it('displays error and alternative retry button when selected engine fails', async () => {
+    it('displays error and alternative retry button when selected engine fails, and falls back legacy gemini_cli prefs', async () => {
         const user = userEvent.setup();
+        // Legacy saved gemini_cli falls back cleanly to auto
+        localStorage.setItem(
+            'fubon.chartAi.prefs.v1',
+            JSON.stringify({ provider: 'gemini_cli' }),
+        );
+        expect(loadChartAiPrefs().provider).toBe('auto');
+
         localStorage.setItem(
             'fubon.chartAi.prefs.v1',
             JSON.stringify({
-                provider: 'gemini_cli',
+                provider: 'gemini_api',
                 modelByProvider: {},
                 effort: 'low',
                 focus: 'overview',
                 includeScreenshot: true,
             }),
         );
-        mocks.requestAnalysis.mockRejectedValueOnce(new Error('Gemini CLI 個人免費帳號已不受 Google 支援'));
+        mocks.requestAnalysis.mockRejectedValueOnce(new Error('Gemini API 金鑰無效或無權限，請檢查 GEMINI_API_KEY'));
         mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ provider: 'agy', summary: null, analysis: '改用 AGY 成功' }));
 
         render(<Harness />);
         await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
         await user.click(screen.getByRole('button', { name: '開始分析' }));
         expect(await screen.findByRole('alert')).toBeDefined();
-        expect(screen.getByText(/Gemini CLI 個人免費帳號已不受 Google 支援/)).toBeDefined();
-
-        // Notice screenshot was suppressed for gemini_cli (supports_vision: false)
-        expect(mocks.requestAnalysis.mock.calls[0]![0].screenshot_data_url).toBeNull();
+        expect(screen.getByText(/Gemini API 金鑰無效或無權限/)).toBeDefined();
+        expect(screen.queryByRole('button', { name: /Gemini CLI/ })).toBeNull();
 
         await user.click(screen.getByRole('button', { name: '改用 AGY (Antigravity CLI) 重試' }));
         expect(await screen.findByText('改用 AGY 成功')).toBeDefined();

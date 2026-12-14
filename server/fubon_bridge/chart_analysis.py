@@ -47,11 +47,6 @@ GEMINI_API_MODELS: list[dict[str, Any]] = [
     {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro（深度推理）", "efforts": []},
 ]
 
-GEMINI_CLI_MODELS: list[dict[str, Any]] = [
-    {"id": "gemini-2.5-pro", "label": "gemini-2.5-pro", "efforts": []},
-    {"id": "gemini-2.5-flash", "label": "gemini-2.5-flash", "efforts": []},
-]
-
 FOCUS_GUIDES: dict[str, tuple[str, str]] = {
     "overview": (
         "綜合盤勢分析",
@@ -179,7 +174,7 @@ class ChartAnalysisRequest(BaseModel):
     exchange: str = Field(default="", max_length=16)
     interval: str = Field(min_length=1, max_length=16)
     session_mode: Literal["all", "day"] = "all"
-    provider: Literal["auto", "agy", "gemini_api", "gemini_cli"] = "auto"
+    provider: Literal["auto", "agy", "gemini_api"] = "auto"
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     focus: Literal["overview", "entry_exit", "structure", "risk"] = "overview"
@@ -711,7 +706,7 @@ def _parse_agy_models_output(output: str) -> list[dict[str, Any]]:
 
 
 class ChartAnalyzer:
-    """Orchestrates chart AI analysis across local AGY CLI, Gemini API, and Gemini CLI."""
+    """Orchestrates chart AI analysis across local AGY CLI and Gemini API."""
 
     def __init__(
         self,
@@ -792,7 +787,6 @@ class ChartAnalyzer:
     async def list_providers(self) -> dict[str, Any]:
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
         api_key = self._gemini_api_key()
-        gemini_bin = self._find_binary("gemini", "FUBON_GEMINI_BIN")
         agy_models = await self._fetch_agy_models(agy_bin) if agy_bin else list(AGY_FALLBACK_MODELS)
         gemini_api_default = self._default_gemini_api_model()
 
@@ -817,16 +811,6 @@ class ChartAnalyzer:
                 "models": self._gemini_api_models(),
                 "reason": "" if api_key else "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY）環境變數",
             },
-            {
-                "id": "gemini_cli",
-                "label": "Gemini CLI",
-                "available": bool(gemini_bin),
-                "supports_vision": False,
-                "supports_effort": False,
-                "default_model": "",
-                "models": list(GEMINI_CLI_MODELS),
-                "reason": "" if gemini_bin else "找不到 gemini 指令；請確認已安裝 @google/gemini-cli",
-            },
         ]
         default_provider = next((p["id"] for p in providers if p["available"]), None)
         return {"default_provider": default_provider, "providers": providers}
@@ -838,7 +822,6 @@ class ChartAnalyzer:
 
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
         api_key = self._gemini_api_key()
-        gemini_bin = self._find_binary("gemini", "FUBON_GEMINI_BIN")
 
         target = req.provider
         if target == "auto":
@@ -846,8 +829,6 @@ class ChartAnalyzer:
                 target = "agy"
             elif api_key:
                 target = "gemini_api"
-            elif gemini_bin:
-                target = "gemini_cli"
             else:
                 raise ChartAnalysisError(
                     503,
@@ -858,18 +839,13 @@ class ChartAnalyzer:
             raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
         if target == "gemini_api" and not api_key:
             raise ChartAnalysisError(503, "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY），無法使用 Gemini API")
-        if target == "gemini_cli" and not gemini_bin:
-            raise ChartAnalysisError(503, "找不到 gemini CLI；請確認已安裝並登入 @google/gemini-cli")
 
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
                 assert agy_bin is not None
                 return await self._run_agy(req, agy_bin, screenshot, timeout)
-            if target == "gemini_api":
-                return await self._run_gemini_api(req, api_key, screenshot, timeout)
-            assert gemini_bin is not None
-            return await self._run_gemini_cli(req, gemini_bin, screenshot, timeout)
+            return await self._run_gemini_api(req, api_key, screenshot, timeout)
 
     async def _run_subprocess(
         self,
@@ -1078,81 +1054,4 @@ class ChartAnalyzer:
             "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
             "usage": usage if isinstance(usage, dict) else None,
             "warnings": [],
-        }
-
-    async def _run_gemini_cli(
-        self,
-        req: ChartAnalysisRequest,
-        gemini_bin: str,
-        screenshot: tuple[bytes, str] | None,
-        timeout: int,
-    ) -> dict[str, Any]:
-        warnings: list[str] = []
-        if screenshot is not None:
-            warnings.append("Gemini CLI 目前僅依結構化 K 線與指標數值分析（未附截圖）")
-
-        system_prompt, user_prompt = build_chart_prompt(req)
-        full_prompt = f"{system_prompt}\n\n{user_prompt}"
-        cmd = [gemini_bin, "-p", full_prompt, "-o", "json", "--approval-mode", "plan", "--skip-trust"]
-        if req.model:
-            cmd.extend(["-m", req.model])
-
-        with tempfile.TemporaryDirectory(prefix="fubon_chart_gemini_") as tmpdir:
-            returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
-                cmd,
-                cwd=tmpdir,
-                timeout=timeout,
-                provider_label="Gemini CLI",
-            )
-
-        combined = f"{stderr_text}\n{stdout_text}"
-        if "IneligibleTierError" in combined or "UNSUPPORTED_CLIENT" in combined:
-            raise ChartAnalysisError(
-                502,
-                "Gemini CLI 個人免費帳號已不受 Google 支援，請改選「AGY (Antigravity CLI)」或在 .env 設定 GEMINI_API_KEY 後改用「Gemini API」。",
-            )
-
-        payload = _extract_json_object(stdout_text)
-        if returncode != 0:
-            raw_err = (
-                (payload.get("error") if isinstance(payload, dict) else None)
-                or stderr_text
-                or stdout_text
-                or "未知錯誤"
-            )
-            raise ChartAnalysisError(502, f"Gemini CLI 分析失敗：{_sanitize_error_text(str(raw_err))}")
-
-        raw_analysis = ""
-        usage: dict[str, Any] | None = None
-        if isinstance(payload, dict):
-            if isinstance(payload.get("response"), str):
-                raw_analysis = payload["response"].strip()
-            elif isinstance(payload.get("text"), str):
-                raw_analysis = payload["text"].strip()
-            elif isinstance(payload.get("candidates"), list) and payload["candidates"]:
-                parts = payload["candidates"][0].get("content", {}).get("parts", [])
-                if isinstance(parts, list):
-                    raw_analysis = "\n".join(str(p.get("text", "")).strip() for p in parts if isinstance(p, dict)).strip()
-            stats = payload.get("stats")
-            if isinstance(stats, dict):
-                usage = stats
-        elif stdout_text.strip():
-            raw_analysis = stdout_text.strip()
-
-        summary, analysis = extract_structured_summary(raw_analysis)
-        if not summary and not analysis:
-            raise ChartAnalysisError(502, "Gemini CLI 未回傳分析內容，請重試")
-
-        return {
-            "provider": "gemini_cli",
-            "provider_label": "Gemini CLI",
-            "model": req.model,
-            "summary": summary,
-            "analysis": analysis,
-            "used_screenshot": False,
-            "bar_count": len(req.candles),
-            "duration_seconds": round(elapsed, 2),
-            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
-            "usage": usage,
-            "warnings": warnings,
         }

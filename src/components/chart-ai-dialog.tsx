@@ -391,7 +391,6 @@ export function ChartAiWorkspace({
                             {(providersResp?.providers ?? [
                                 { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
                                 { id: 'gemini_api', label: 'Gemini API', available: false },
-                                { id: 'gemini_cli', label: 'Gemini CLI', available: false },
                             ]).map((p) => (
                                 <SelectOption key={p.id} value={p.id}>
                                     {p.available ? p.label : `${p.label}（未就緒）`}

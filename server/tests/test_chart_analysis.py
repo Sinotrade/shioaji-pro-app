@@ -160,6 +160,7 @@ def test_provider_detection_priority_and_agy_models_parsing(monkeypatch):
     analyzer_all = ChartAnalyzer(binary_finder=lambda name, _e: f"/usr/local/bin/{name}")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaDummySecretKey12345")
     res = asyncio.run(analyzer_all.list_providers())
+    assert [p["id"] for p in res["providers"]] == ["agy", "gemini_api"]
     assert res["default_provider"] == "agy"
     agy_info = next(p for p in res["providers"] if p["id"] == "agy")
     assert agy_info["models"] == [
@@ -170,21 +171,16 @@ def test_provider_detection_priority_and_agy_models_parsing(monkeypatch):
     ]
 
     # 2. agy missing, key set -> gemini_api
-    analyzer_api = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/gemini" if name == "gemini" else None)
+    analyzer_api = ChartAnalyzer(binary_finder=lambda _name, _e: None)
     res_api = asyncio.run(analyzer_api.list_providers())
     assert res_api["default_provider"] == "gemini_api"
 
-    # 3. agy missing, no key, gemini cli present -> gemini_cli
+    # 3. agy missing, no key -> default None and analyze fails with 503
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    res_cli = asyncio.run(analyzer_api.list_providers())
-    assert res_cli["default_provider"] == "gemini_cli"
-
-    # 4. None available -> default None and analyze fails with 503
-    analyzer_none = ChartAnalyzer(binary_finder=lambda _n, _e: None)
-    res_none = asyncio.run(analyzer_none.list_providers())
+    res_none = asyncio.run(analyzer_api.list_providers())
     assert res_none["default_provider"] is None
     with pytest.raises(ChartAnalysisError) as exc:
-        asyncio.run(analyzer_none.analyze(ChartAnalysisRequest.model_validate(_sample_payload())))
+        asyncio.run(analyzer_api.analyze(ChartAnalysisRequest.model_validate(_sample_payload())))
     assert exc.value.status_code == 503
 
 
@@ -475,32 +471,3 @@ def test_gemini_api_uses_header_key_supports_inline_image_and_redacts_errors(mon
             asyncio.run(err_analyzer.analyze(req))
         assert err.value.status_code == expected_status
         assert secret not in err.value.detail
-
-
-def test_gemini_cli_handles_warning_and_ineligible_tier_error(monkeypatch):
-    async def ok_cli(*_cmd, **_kwargs):
-        return _FakeProcess(0, json.dumps({"response": "短線偏多震盪"}).encode("utf-8"))
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", ok_cli)
-    analyzer = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/gemini" if name == "gemini" else None)
-    res = asyncio.run(
-        analyzer.analyze(
-            ChartAnalysisRequest.model_validate(_sample_payload(provider="gemini_cli", screenshot_data_url=SAMPLE_PNG_DATA_URL))
-        )
-    )
-    assert res["used_screenshot"] is False
-    assert any("未附截圖" in w for w in res["warnings"])
-    assert res["analysis"] == "短線偏多震盪"
-
-    async def ineligible_cli(*_cmd, **_kwargs):
-        return _FakeProcess(
-            55,
-            b"",
-            b"Error authenticating: IneligibleTierError: UNSUPPORTED_CLIENT",
-        )
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", ineligible_cli)
-    with pytest.raises(ChartAnalysisError) as err:
-        asyncio.run(analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="gemini_cli"))))
-    assert err.value.status_code == 502
-    assert "AGY" in err.value.detail and "GEMINI_API_KEY" in err.value.detail
