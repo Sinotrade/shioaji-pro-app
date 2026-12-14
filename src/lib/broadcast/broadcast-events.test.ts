@@ -175,7 +175,7 @@ describe('委託語音', () => {
     });
 
     it('改量說出「改完剩多少」，與改價句一致', () => {
-        // 實測 trace 20261214-100518 行 1607：5 口 → 改量 3 口，
+        // 實測：5 口 → 改量 3 口，
         // 回報帶 quantity=5、order_quantity=3、cancel_quantity=2。
         // 念有效口數（3）而不是差額（2），同一筆單才不會出現 5 / 2 / 3 / 3 四種數字。
         expect(
@@ -430,7 +430,7 @@ describe('語音文字去除 emoji 與裝飾符號', () => {
 });
 
 describe('isMarketNewOrder（F：市價新委託不念委託句）', () => {
-    // 實測依據（trace 20261210-092121）：市價單送出後成交回報只晚 17ms／313ms，
+    // 實測依據：市價單送出後成交回報只晚 17ms／313ms，
     // 委託句不是 18ms 就被換掉，就是念到 316ms 被砍成半句 → 只念成交那一句。
     it('priceType 是 MKT／MKP → 算市價新委託', () => {
         expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0 }))).toBe(true);

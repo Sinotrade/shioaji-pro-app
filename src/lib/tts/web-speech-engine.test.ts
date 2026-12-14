@@ -307,7 +307,7 @@ it('只有雲端語音時，第一次互動也不送暖機句（空白也不交�
 
 /**
  * 子視窗剛開、getVoices() 一定是空的（Chromium／WebView2 要等 voiceschanged）。
- * 實測證據：trace 20261214-093909 行 1620–1624 ——
+ * 實測證據（子視窗第一個播報事件）：
  *   [popout] notice（err）平倉未送出 → speak-call 語音數=0
  *   → speak-error no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反 G-1：錯誤必須念）
  */

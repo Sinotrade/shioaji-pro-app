@@ -139,7 +139,7 @@ export function createWebSpeechEngine(): TtsEngine {
     let voices = getVoices(synth);
     // 第一句常常比 voiceschanged 早到（子視窗剛開時清單一定是空的）。
     // 等的是事件本身，不是輪詢、也不是猜一個時間；1.5 秒上限只是為了不讓佇列無限等。
-    // 實測依據：trace 20261214-093909 行 1623 ——[popout] 錯誤通知「平倉未送出」
+    // 實測依據：[popout] 錯誤通知「平倉未送出」
     // 語音數=0 → speak() 立刻 no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反「錯誤必須念」）。
     //
     // 只等一次（voiceWaitSpent）：真的沒有本機語音的環境（只有雲端語音、或

@@ -514,9 +514,9 @@ function describeDealTrace(ev: OrderEventReport): string {
     if (ev.kind === 'order') {
         parts.push(`op=${ev.opType}`);
         // qty＝這次回報帶的委託量；work＝`status.order_quantity`（當下有效口數）。
-        // 2026-12-14 實測（trace 20261214-085525 行 699/707/720）：5 口 → 減 2 口 → 改價，
-        // 該念「3 口」；而伺服器最終狀態的 order_quantity 會回到原始 5 口（同 trace 行 731
-        // 取消後 order_quantity=5、cancel_quantity=5）——只有**事件當下**的值算數。
+        // 2026-12 實測：5 口 → 減 2 口 → 改價，該念「3 口」；而伺服器最終狀態的
+        // order_quantity 會回到原始 5 口（取消後 order_quantity=5、cancel_quantity=5）
+        // ——只有**事件當下**的值算數。
         // 注意：order-report 的 num() 把「缺欄位」轉成 0，所以 `work=0` 代表
         // 「沒帶」或「真的是 0」，trace 分不出來（型別上都是 number，不要寫成 ？）。
         parts.push(`qty=${ev.quantity} work=${ev.orderQuantity}`);
@@ -599,7 +599,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     if (isMarketNewOrder(ev)) {
         // 回報「已經到了」，只是刻意不念委託句（成交那一句負責）。
         // 「已送出」通知是同一件事的另一種說法，要能配到這筆才不會補念
-        // ——實測 trace 20261214-093909 行 1845／1849：委託句被跳過，
+        // ——實測：委託句被跳過，
         // 但「平倉單已送出，CDFL6 市價賣 1 口」照念，9.2 秒後又念成交。
         markMarketReportSkipped(ev.code);
         dropHeldEchoesFor(ev.code);
@@ -721,7 +721,7 @@ function echoesSkippedMarketReport(title: string, body: string): boolean {
 // 實測過的標題寫法（同一功能、上游文案不一致）：
 //   ⚡ 「賣出已送出」／「改量已送出」／「改價已送出」   ← 送出類（含市價）
 //   主視窗「刪單結果」／「批次刪單結果」              ← 取消類
-//   子視窗「刪單」（body 才是「已確認取消 N 筆」）    ← 取消類，124510 行 880 實測
+//   子視窗「刪單」（body 才是「已確認取消 N 筆」）    ← 取消類（實測）
 // 錯誤類（「刪單失敗」「未送出」「未成立」）一律不在此列：那是最後一次確認，必須念。
 function isCancelAckTitle(title: string): boolean {
     return title === '刪單' || title.endsWith('刪單結果');
@@ -739,9 +739,9 @@ function isOperationAckTitle(title: string): boolean {
 // 取消屬於「下單交易」，與送單、改量、改價同一個原則：**回報已經講過這件事，
 // 通知就不念**（送單／改量／改價的對應規則見 echoesSpokenReport）。
 //
-// 實測 tools/broadcast-trace-20261214-110754.txt：
-//   行 44–56   取消 ①取消句 2.0s ②刪單結果 4.2s → 耳朵被佔 6.2 秒
-//   行 381–409 取消 ①取消句 2.0s ②刪單結果 2.1s → 耳朵被佔 4.2 秒
+// 實測：兩次取消都是兩句 ——
+//   取消 ①取消句 2.0s ②刪單結果 4.2s → 耳朵被佔 6.2 秒
+//   取消 ①取消句 2.0s ②刪單結果 2.1s → 耳朵被佔 4.2 秒
 //   兩次取消共 4 句 10.4 秒（全場發聲時間的 28%）。
 //   同檔 [P2-3]：行情句最長等待 3352ms 就是在等這一段 ——
 //   11:07:48.320 判定的 «台積電期貨 近月 2047» 排到第 3 句，51.672 才出聲。
@@ -789,8 +789,8 @@ function hasCodeLikeToken(text: string): boolean {
  * 這則通知是不是在複述剛剛念過的取消回報？是的話消耗一筆配對。
  *
  * 實測兩份 trace 的 body 不一樣（同一個功能、上游文案不一致）：
- *   行 49  `MXFL6 @37,399：已確認取消 1 筆。`   ← 帶代號
- *   行 387 `已確認取消 1 筆。`                  ← 沒代號
+ *   `MXFL6 @37,399：已確認取消 1 筆。`   ← 帶代號
+ *   `已確認取消 1 筆。`                  ← 沒代號
  * 所以不能只靠代號比對（第二種會漏）：
  *   ① 配得到代號 → 就是那筆
  *   ② 整段文案沒有代號 → 配最舊的那筆，一對一消耗（「全部刪單」N 筆取消
@@ -816,7 +816,7 @@ function takeSpokenCancelEcho(title: string, body: string): boolean {
         debugCancelEcho(spoken, '文案帶的是別的代號，配不到取消回報 → 照念');
         return false;
     }
-    // index < 0 只剩「文案完全沒有代號」這一種（實測行 387）→ 配最舊的那筆
+    // index < 0 只剩「文案完全沒有代號」這一種（實測確實有）→ 配最舊的那筆
     const [marker] = recentCancelReports.splice(index < 0 ? 0 : index, 1);
     const by = marker?.codes.join('／') ?? '？';
     debugCancelEcho(
@@ -834,8 +834,8 @@ function takeSpokenCancelEcho(title: string, body: string): boolean {
 //   回報先到 → 通知被 echoesSpokenReport() 擋掉（既有規則，正常）
 //   通知先到 → 通知已經開始念，回報一到就插播打斷 → 使用者只聽到碎片
 // 實測都是後者：
-//   trace 20261214-085525 行 717–722  通知 08:54:57.973 開念 → 27ms 後插播 → 只念 29ms
-//   trace 20261214-093909 行 744–749  通知 09:37:12.728 開念 → 33ms 後插播 → 只念 35ms
+//   通知開念 → 27ms 後插播 → 只念 29ms
+//   通知開念 → 33ms 後插播 → 只念 35ms
 // 所以確認句先等一個窗；窗內等到回報就不念（不能失去唯一那次確認的是「等不到」的情形）。
 // 窗長與回聲抑制共用 REPORT_ECHO_MS，避免出現「抑制窗 3 秒、等待窗 1 秒」兩套時間。
 const ECHO_WINDOW_TEXT = `${REPORT_ECHO_MS / 1000} 秒`;
@@ -953,7 +953,7 @@ function onNoticeReport(n: AppNotice) {
     //   同一個動作主視窗已在行 363 念「委託 賣出 …」、行 374 念成交。
     // 回報本來就只由主視窗念，所以子視窗這句確認是多餘的第 3 句。
     //
-    // 取消類同理（2026-12-14 trace 124510 行 880–894）：popout 取消時標題是「刪單」，
+    // 取消類同理（2026-12 實測）：popout 取消時標題是「刪單」，
     // 舊條件只認「已送出」→ 子視窗照念，結果**兩個視窗同時發聲互相打斷**：
     //   [popout] «刪單，MXFR1 37,228：…» → no-start（1500ms 沒開始，整句沒念）
     //   主視窗  «取消賣出 MXFL6 1 口»     → interrupted（1561ms，只出聲 1365ms／正常 2.0s）
@@ -987,8 +987,7 @@ function onNoticeReport(n: AppNotice) {
     const text = describeNoticeVoice({ kind: n.kind, title, body });
     if (!text) return;
     // B2：確認句先等一下再念。回報常在幾十毫秒內後到（實測 17／27／31／33／194ms），
-    // 先念就會被插播切成碎片（trace 20261214-085525 行 717–722：念 29ms；
-    // 20261214-093909 行 744–749：念 35ms），使用者只聽到半句。
+    // 先念就會被插播切成碎片（實測只念出 29ms／35ms），使用者只聽到半句。
     if (title.endsWith('已送出')) {
         holdEchoNotice(title, body, text);
         return;

@@ -160,7 +160,7 @@ export function describeOrderVoice(
             // 理由：退回 quantity 正是這個修正要消掉的錯誤數字；而 `cancelQuantity` 在
             // UpdatePrice 回報裡沒有意義（那是取消量），`dealQuantity` 也不在
             // OrderEventReport 裡，算不出可信的剩餘量。實測 21 筆 UpdatePrice／UpdateQty
-            // （trace 20261210~20261214）全部帶 work>0，這個後備沒有樣本可驗證，
+            // （2026-12 實測）全部帶 work>0，這個後備沒有樣本可驗證，
             // 寧可少講一個數字，也不要講一個可能是舊值的數字。
             const qtyPart =
                 ev.orderQuantity > 0 ? ` ${speakNumber(ev.orderQuantity)} ${unit}` : '';
@@ -168,7 +168,7 @@ export function describeOrderVoice(
         }
         case 'UpdateQty': {
             // 念「改完剩多少」，與改價句同一個數字（改價也是念有效口數）。
-            // 實測 trace 20261214-100518 行 1607：5 口 → 改量 3 口，回報帶
+            // 實測：5 口 → 改量 3 口，回報帶
             // quantity=5、order_quantity=3、cancel_quantity=2。舊版念「減量 2 口」
             // （差額），同一筆單先後出現 5／2／3／3 四種數字，聽的人要自己換算。
             // Shioaji 的改量只能減少（API 沒有增量），所以用「剩多少」表達最清楚。

@@ -548,7 +548,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
-    /** 取消回報（行 44／行 381 的實際內容：原始量 5、取消 1 口） */
+    /** 取消回報（兩次實測的實際內容：原始量 5、取消 1 口） */
     function cancelReport(code: string, ordno: string) {
         return {
             kind: 'order',
@@ -568,7 +568,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     }
 
     it('取消回報念過後，「刪單結果」通知不再念（一次取消一句）', async () => {
-        // 實測 trace 20261214-110754 行 44–56：同一次取消念了兩句 ——
+        // 實測：同一次取消念了兩句 ——
         // ①«取消賣出 MXFL6 1 口» 2.0s ②«刪單結果，MXFL6 @37,399：已確認取消 1 筆。» 4.2s
         // 取消屬於下單交易：回報已經講過，通知不必再講一次。
         const diag = await import('./broadcast-diagnostics');
@@ -588,7 +588,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         );
         const afterCancel = mocks.speak.mock.calls.length;
 
-        // 行 49 原文：帶代號與價格
+        // 實際文案：帶代號與價格
         for (const cb of mocks.noticeListeners)
             cb({ kind: 'ok', title: '刪單結果', body: 'MXFL6 @37,399：已確認取消 1 筆。' });
         await flush();
@@ -609,8 +609,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
-    it('「刪單結果」body 沒有代號時也抑制（同一場 trace 行 387 就是這種文案）', async () => {
-        // 行 387 的實際文案是「刪單結果｜已確認取消 1 筆。」—— 沒有代號、沒有價格，
+    it('「刪單結果」body 沒有代號時也抑制（實測文案就是這種）', async () => {
+        // 實際文案是「刪單結果｜已確認取消 1 筆。」—— 沒有代號、沒有價格，
         // 只靠代號比對的抑制會漏掉這一種。而它比取消句還少資訊，更不該重複念。
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
@@ -630,7 +630,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     });
 
     it('沒有對應取消回報的「刪單結果」照樣念（回報鏈路壞掉時唯一的確認）', async () => {
-        // 委託回報訂閱失敗時（實測 trace 20261214-110754 行 24）不會有取消句，
+        // 委託回報訂閱失敗時（實測）不會有取消句，
         // 這時刪單結果是唯一那次確認 —— 不能被抑制規則吞掉。
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
@@ -803,7 +803,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     });
 
     it('子視窗的取消確認（標題「刪單」）也不念；「刪單失敗」照念', async () => {
-        // 實測 trace 20261214-124510 行 880–894（popout 內取消一筆）：
+        // 實測（popout 內取消一筆）：
         //   [popout] notice（ok）：刪單｜MXFR1 37,228：已確認取消 1 筆。   ← 標題是「刪單」
         //   [popout] speak «刪單，MXFR1 37,228：已確認取消 1 筆。»
         //   → 兩個視窗同時發聲：popout 那句 no-start（1500ms 沒開始）、
@@ -858,9 +858,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     });
 
     it('B2：確認句先等回報——通知先到、33ms 後回報到，只念回報那一句', async () => {
-        // 實測依據 trace 20261214-093909 行 744–749：
-        //   通知「改量已送出…」開始念 → 33ms 後回報插播 → 只念 35ms 被切掉
-        // （trace 20261214-085525 行 717–722 同樣，29ms）
+        // 實測依據：通知「改量已送出…」開始念 → 33ms 後回報插播 → 只念 35ms 被切掉
+        // （另一筆同樣情形只念 29ms）
         const diag = await import('./broadcast-diagnostics');
         await import('./broadcast-hub');
         const settings = await import('./broadcast-settings');
@@ -953,9 +952,9 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     });
 
     it('B：市價新委託被跳過後，「已送出」通知也不念（成交那句才是那一次操作的聲音）', async () => {
-        // 實測依據 trace 20261214-093909 行 1845／1849：
-        //   行 1845 op=New ptype=MKT → dropped（F 跳過委託句）
-        //   行 1849 通知「平倉單已送出，CDFL6 市價賣 1 口」照念 → 9.2 秒後又念成交
+        // 實測依據：
+        //   op=New ptype=MKT → dropped（F 跳過委託句）
+        //   通知「平倉單已送出，CDFL6 市價賣 1 口」照念 → 9.2 秒後又念成交
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1222,7 +1221,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     });
 
     it('trace 記下委託量與當下有效口數（改價要念 3 口，不是原始 5 口）', async () => {
-        // 2026-12-14 實測 trace 20261214-085525：5 口 → 減量 2 口 → 改價，回報念「3 口」。
+        // 2026-12 實測：5 口 → 減量 2 口 → 改價，回報念「3 口」。
         // 這兩欄是「事件當下」的量；伺服器最終狀態的 order_quantity 會回到 5 口，
         // 所以 trace 不記下來就只能回頭查 server，事後無法自證。
         const diag = await import('./broadcast-diagnostics');
