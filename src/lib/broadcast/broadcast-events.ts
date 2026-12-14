@@ -159,9 +159,18 @@ export function describeOrderVoice(
             return `改價${cover}${act} ${code} ${speakNumber(qty)} ${unit} ${speakNumber(to)}`.trim();
         }
         case 'UpdateQty': {
-            const cut = ev.cancelQuantity;
-            return cut > 0
-                ? `減量${cover}${act} ${code} ${speakNumber(cut)} ${unit}`.trim()
+            // 念「改完剩多少」，與改價句同一個數字（改價也是念有效口數）。
+            // 實測 trace 20261214-100518 行 1607：5 口 → 改量 3 口，回報帶
+            // quantity=5、order_quantity=3、cancel_quantity=2。舊版念「減量 2 口」
+            // （差額），同一筆單先後出現 5／2／3／3 四種數字，聽的人要自己換算。
+            // Shioaji 的改量只能減少（API 沒有增量），所以用「剩多少」表達最清楚。
+            //
+            // 後備：舊 server／部分商品不給 status.order_quantity → 用
+            // 數量 − 已取消量 算有效口數，仍然不念原始量。
+            const remain =
+                ev.orderQuantity > 0 ? ev.orderQuantity : ev.quantity - ev.cancelQuantity;
+            return remain > 0
+                ? `改量${cover}${act} ${code} ${speakNumber(remain)} ${unit}`.trim()
                 : `數量已更新 ${act} ${code}`.trim();
         }
         default: {

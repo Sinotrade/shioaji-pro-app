@@ -173,10 +173,31 @@ describe('委託語音', () => {
         ).toBe('改價買進 TXFL6 3 口 38899');
     });
 
-    it('減量說出減掉的數量', () => {
+    it('改量說出「改完剩多少」，與改價句一致', () => {
+        // 實測 trace 20261214-100518 行 1607：5 口 → 改量 3 口，
+        // 回報帶 quantity=5、order_quantity=3、cancel_quantity=2。
+        // 念有效口數（3）而不是差額（2），同一筆單才不會出現 5 / 2 / 3 / 3 四種數字。
         expect(
-            describeOrderVoice(order({ opType: 'UpdateQty', cancelQuantity: 500 })),
-        ).toBe('減量買進 2330 500 張');
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    opType: 'UpdateQty',
+                    quantity: 5,
+                    orderQuantity: 3,
+                    cancelQuantity: 2,
+                }),
+            ),
+        ).toBe('改量買進 MXFL6 3 口');
+    });
+
+    it('改量：事件沒帶 order_quantity 時，用 數量 − 已取消量 算有效口數', () => {
+        // 舊 server／部分商品不給 status.order_quantity，不能因此念成原始量或差額
+        expect(
+            describeOrderVoice(
+                order({ opType: 'UpdateQty', quantity: 1000, orderQuantity: 0, cancelQuantity: 400 }),
+            ),
+        ).toBe('改量買進 2330 600 張');
     });
 
     it('失敗或被拒絕時只說失敗並提醒檢查', () => {
