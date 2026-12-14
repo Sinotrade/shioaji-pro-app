@@ -1,14 +1,47 @@
 import { CLOSE_GRACE, sessionWindowFor } from './intraday-session';
+import type { SecurityType } from './types/contract';
 import type { Candle } from './types/market';
 import { aggregate, calendarHistoryDays, dateStrOffset, wallClockToUtc } from './utils/kbars';
 
-// A panel keeps a single contiguous minute history. Only the visible window
-// is aggregated, so switching from a daily chart to 1m stays inexpensive.
+// Calendar bars use Taiwan wall-clock days, including the night session's
+// midnight split. Aligned hours retain that boundary and can be re-grouped.
+export function historyTimeframe(kind: SecurityType, minutes: number) {
+    if (kind !== 'STK' && kind !== 'FUT') return 1;
+    if (minutes >= 1440) return 60;
+    if (minutes === 3 && kind === 'STK') return 3;
+    return [5, 10, 15, 30, 60].includes(minutes) ? minutes : 1;
+}
+
 export interface MinuteHistory {
-    key: string;
+    resolution: number;
     days: number;
     includePreviousNight: boolean;
     raw: Candle[];
+}
+
+// Never split a coarse bar into finer bars. Prefer the longest compatible
+// window, and prefer an exact match when it already covers the request.
+export function compatibleHistory(cache: Map<number, MinuteHistory>, days: number, minutes: number) {
+    let best: MinuteHistory | undefined;
+    for (const entry of cache.values()) {
+        if (!entry.raw.length || minutes % entry.resolution !== 0) continue;
+        if (entry.resolution === minutes && entry.days >= days) return entry;
+        if (!best || entry.days > best.days) best = entry;
+    }
+    return best;
+}
+
+// A wider page can arrive at a coarser resolution than the cached preview.
+// Preserve the finer source separately for switches back and live updates.
+export function prependPage(history: MinuteHistory, page: Candle[], resolution: number, days: number) {
+    const width = Math.max(history.resolution, resolution);
+    const recent = history.resolution === width ? history.raw : aggregate(history.raw, width);
+    const boundary = recent[0]?.time ?? Infinity;
+    const older = (resolution === width ? page : aggregate(page, width)).filter(bar => bar.time < boundary);
+    return {
+        ...history, days, resolution: width,
+        raw: older.length ? [...older, ...recent] : recent,
+    };
 }
 
 // When switching to weeks/months, skip the partial oldest bucket until the
@@ -39,7 +72,7 @@ export function barsForWindow(history: MinuteHistory, days: number, minutes: num
         }
     }
     // Keep the live series independent of the minute source, including 1m.
-    if (minutes === 1) {
+    if (minutes === history.resolution) {
         const bars = raw.slice(start);
         // Only the live tail is mutable.
         if (bars.length) bars[bars.length - 1] = { ...bars[bars.length - 1]! };

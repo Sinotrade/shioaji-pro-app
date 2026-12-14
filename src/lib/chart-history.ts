@@ -12,8 +12,8 @@ export const nextChartHistoryRevision = () => ++revision;
 const requests = new Map<string, Promise<KBars>>();
 /** Presentation rebuilds reuse history, including failures. A manual revision
  * or a new date range explicitly permits another bounded fetchKbars attempt. */
-export function fetchChartHistory(contract: ContractBase, start: string, end: string, opts?: { timeoutMs?: number; revision?: number }) {
-    const key = JSON.stringify([getApiBase(), contract, start, end, opts?.revision ?? 0, marketSessionVersion(contract.code)]);
+export function fetchChartHistory(contract: ContractBase, start: string, end: string, opts?: { timeoutMs?: number; revision?: number; timeframe?: number }) {
+    const key = JSON.stringify([getApiBase(), contract, start, end, opts?.timeframe ?? 1, opts?.revision ?? 0, marketSessionVersion(contract.code)]);
     let request = requests.get(key);
     if (!request) {
         request = fetchKbars(contract, start, end, opts);

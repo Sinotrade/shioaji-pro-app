@@ -467,7 +467,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.post("/api/v1/data/kbars")
     def kbars(body: dict = Body(...)):
         key = ContractKey.model_validate(body["contract"]).model_dump()
-        return broker.kbars(key, body["start"], body["end"], all_sessions=True)
+        return broker.kbars(key, body["start"], body["end"], all_sessions=True, timeframe=body.get("timeframe", 1))
 
     @app.post("/api/v1/research/history")
     def research_history(body: HistoryRequest):

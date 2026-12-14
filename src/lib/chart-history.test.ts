@@ -47,3 +47,15 @@ describe('chart history request sharing', () => {
         expect(mocks.fetch).toHaveBeenCalledTimes(4);
     });
 });
+
+it('isolates native intervals from each other and default minute requests', async () => {
+    const { fetchChartHistory } = await import('./chart-history');
+    const fetch = (timeframe?: number) => fetchChartHistory(contract, '2026-12-01', '2026-12-11', { timeframe });
+    const minute = fetch();
+    expect(fetch(1)).toBe(minute);
+    const five = fetch(5);
+    expect(five).not.toBe(minute);
+    expect(fetch(5)).toBe(five);
+    expect(fetch(15)).not.toBe(five);
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+});

@@ -356,9 +356,19 @@ class Broker:
                 if not allow_missing or getattr(error, "status_code", None) != 404:
                     raise
                 continue
-            yield from response.get("data", [])
+            rows = response.get("data", [])
+            period = int(session["timeframe"])
+            if period > 1 and rows:
+                # Non-index sessions can start off the wall-clock grid. Never
+                # split a source bar across two displayed buckets.
+                if (str(response.get("timeframe")) != str(period) or
+                        any(stamp(row["date"]).minute % period for row in rows)):
+                    rows = fetch(**params, **dict(session, timeframe="1")).get("data", [])
+            yield from rows
 
-    def kbars(self, key, start, end, *, all_sessions=False):
+    def kbars(self, key, start, end, *, all_sessions=False, timeframe=1):
+        if type(timeframe) is not int or timeframe not in (1, 3, 5, 10, 15, 30, 60):
+            raise ValueError("不支援的分 K 週期")
         contract = self.market_contract(key)
         start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
         if end_date < start_date or (end_date-start_date).days > 365:
@@ -386,14 +396,25 @@ class Broker:
             # Chart history spans both sessions, independent of the quote/order
             # session. Strategy callers keep their single-session feed.
             include_both_sessions = all_sessions and kind == "FUT"
-            sessions = ({}, {"session": "afterhours"}) if include_both_sessions else (self._session_args(kind, contract=contract),)
+            if not all_sessions or kind not in ("STK", "FUT") or (kind == "FUT" and timeframe == 3):
+                timeframe = 1
+            if include_both_sessions:
+                # Native day bars start at 08:45. Use the largest aligned
+                # divisor to retain the chart's wall-clock boundaries.
+                day_period = math.gcd(timeframe, 45)
+                sessions = ({"timeframe": str(day_period)},
+                            {"session": "afterhours", "timeframe": str(timeframe)})
+            else:
+                sessions = (dict(self._session_args(kind, contract=contract), timeframe=str(timeframe)),)
+            if timeframe > 1:
+                result["timeframe"] = timeframe
             # Night history is indexed by the next trading day. Include today's
             # published bars even if intraday already serves the next night.
             history_end = min(end_date, today if include_both_sessions else today - timedelta(days=1))
             rows = []
             if start_date <= history_end:
                 if kind == "STK":
-                    params = dict(symbol=contract["code"], **{"from": start, "to": history_end.isoformat()}, timeframe="1", sort="asc")
+                    params = dict(symbol=contract["code"], **{"from": start, "to": history_end.isoformat()}, sort="asc")
                 else:
                     resolved = contract.get("target_code") or contract["code"]
                     # Adjusted futures can have digits in the root (e.g. JZ1).
@@ -413,19 +434,27 @@ class Broker:
                     else:
                         contract_month = f'{year}{"ABCDEFGHIJKL".index(month)+1:02d}'
                     params = dict(product=root, contractMonth=contract_month,
-                                  timeframe="1", **{"from": start, "to": history_end.isoformat()}, sort="asc")
+                                  **{"from": start, "to": history_end.isoformat()}, sort="asc")
                 rows.extend(self._candle_rows(client.historical.candles, params, sessions, allow_missing=True))
             if end_date >= today:
-                params = dict(symbol=contract.get("target_code") or contract["code"], timeframe="1", sort="asc")
+                params = dict(symbol=contract.get("target_code") or contract["code"], sort="asc")
                 rows.extend(self._candle_rows(client.intraday.candles, params, sessions, allow_missing=include_both_sessions))
             # Prefer a valid intraday update on overlap. Empty placeholders
             # cannot erase a published minute or create an artificial bar.
             by_time = {stamp(r["date"]): r for r in rows
                        if all(r.get(k) is not None for k in ("open", "high", "low", "close"))}
             for at, row in sorted(by_time.items()):
-                # Fubon labels the minute's start, while the terminal's
-                # aggregation and tick path use the minute's close label.
-                result["datetime"].append((at+timedelta(minutes=1)).isoformat())
+                # Fubon labels the start. Group only after de-duplicating
+                # history/intraday overlaps, then label by the closing time.
+                close = at + timedelta(minutes=timeframe - at.minute % timeframe)
+                label = close.isoformat()
+                if result["datetime"] and result["datetime"][-1] == label:
+                    result["High"][-1] = max(result["High"][-1], number(row["high"]))
+                    result["Low"][-1] = min(result["Low"][-1], number(row["low"]))
+                    result["Close"][-1] = number(row["close"])
+                    result["Volume"][-1] += number(row.get("volume"))
+                    continue
+                result["datetime"].append(label)
                 for column in ("Open", "High", "Low", "Close", "Volume"):
                     result[column].append(number(row.get(column.lower())))
                 result["Amount"].append(0)

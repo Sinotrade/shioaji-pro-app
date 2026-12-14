@@ -384,3 +384,39 @@ it('does not count a quote already in the initial snapshot again when switching'
     await flush();
     expect(created.filter(s => s.kind === 'Histogram').at(-1)!.last.at(-1)).toMatchObject({ value: 30 });
 });
+
+it('only reuses native bars for compatible intervals and preserves cached live tails', async () => {
+    setNow('2026-09-25T13:31:00');
+    saveInstances([]);
+    const five = { ...BARS, timeframe: 5, datetime: BARS.datetime.filter((_, i) => i % 5 === 4) };
+    fetchMock.mockResolvedValueOnce(five).mockResolvedValueOnce(BARS)
+        .mockResolvedValueOnce({ ...kbars([]), timeframe: 15 });
+    const r = mount({ contract: stk, interval: '5m' });
+    await flush();
+    const series = created.find(s => s.kind === 'Candlestick')!;
+    expect(fetchMock.mock.calls[0]![3].timeframe).toBe(5);
+    expect(series.last).toHaveLength(54);
+    const select = async (label: string) => {
+        act(() => btn(r, label)[0]!.props.onClick());
+        await flush();
+    };
+    await select('1m');
+    expect(fetchMock.mock.calls[1]![3].timeframe).toBe(1);
+    expect(series.last).toHaveLength(270);
+    act(() => {
+        quote = { tick: { code: '2330', date: '2026-09-25', time: '13:30:01', close: 1020, volume: 2 } };
+        listeners.forEach(l => l());
+    });
+    await flush();
+    await select('5m');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(series.last).toHaveLength(55);
+    expect(series.last.at(-1)).toMatchObject({ close: 1020 });
+    await select('15m');
+    expect(fetchMock.mock.calls[2]!.slice(1, 3)).toEqual([dateStrOffset(20), dateStrOffset(11)]);
+    expect(fetchMock.mock.calls[2]![3].timeframe).toBe(15);
+    expect(series.last).toHaveLength(19);
+    await select('1m');
+    expect(series.last).toHaveLength(271);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+});
