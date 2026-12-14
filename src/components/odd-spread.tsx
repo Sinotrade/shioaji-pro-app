@@ -68,7 +68,7 @@ import type { Snapshot } from '../lib/types/market';
 import type { Action, Trade } from '../lib/types/order';
 import type { Account, AccountedPosition } from '../lib/types/portfolio';
 import { isBondEtfCode, stockTaxRate } from '../lib/utils/contract-cost';
-import { fmtCompactInt, fmtPrice } from '../lib/utils/format';
+import { fmtCompactInt, fmtNum, fmtPrice } from '../lib/utils/format';
 import { stepPrice } from '../lib/utils/ticksize';
 import * as styles from './odd-spread.css';
 
@@ -78,8 +78,8 @@ const NO_LOCKS: ClickLock[] = [];
 const NOT_PAUSED = () => false;
 const LADDER_ROWS = 15;
 
-const int = (v: number) => Math.round(v).toLocaleString('en-US');
-const signed = (v: number, digits = 2) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+const int = (v: number) => fmtNum(Math.round(v));
+const signed = (v: number, digits = 2) => `${v > 0 ? '+' : v < 0 ? '-' : ''}${fmtNum(Math.abs(v), { min: digits, max: digits })}`;
 const toneOf = (v: number | null) => (v === null || v === 0 ? 'flat' : v > 0 ? 'pos' : 'neg');
 const chgTone = (v: number | null) => (v === null || v === 0 ? 'flat' : v > 0 ? 'up' : 'down');
 const chgText = (v: number | null) => (v === null ? '' : `${v > 0 ? '▲' : v < 0 ? '▼' : ''}${fmtPrice(Math.abs(v), 0)}`);

@@ -8,6 +8,8 @@ import type { ContractBase, ContractInfo } from '../lib/types/contract';
 import type { AccountedTrade } from '../lib/types/order';
 import type { Account } from '../lib/types/portfolio';
 import type { Candle } from '../lib/types/market';
+import { fmtNum } from '../lib/utils/format';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // 查不到最後交易日的近月（多半已到期）：這個工作階段不再查，每個別名最多白查一次
 const noExpiry = new Set<string>();
@@ -92,14 +94,13 @@ const accountKey = (account: Account) => `${account.account_type}:${account.brok
 // 標籤字串：dot 不畫；side「買」「買 3口」；price「46,459」「46,459 3口」。數量是同組（同單位）合計，多於 1 才加。
 // 價位最少位數同圖表的價格位數、最多 8 位，不截掉實際成交價的小數（49.5 不會變成 50）。
 // 多價位組：side「買 22口」；price「均 46,464.4 22口」（均價最多比圖表多 1 位，整數不補 0）。
-const QTY_FORMAT = new Intl.NumberFormat('en-US');
 function markText(style: FillMarkStyle, group: { action: ChartFill['action']; price: number; quantity: number; unit: ChartFill['unit']; avg?: number }, decimals: (price: number) => number): string | null {
     if (style === 'dot') return null;
     const price = group.avg ?? group.price;
     const min = fillDecimals(decimals, price);
     const head = style === 'side' ? (group.action === 'Buy' ? '買' : '賣')
         : group.avg === undefined ? fillPriceText(price, min) : `均 ${fillPriceText(price, min, min + 1)}`;
-    return group.quantity > 1 ? `${head} ${QTY_FORMAT.format(group.quantity)}${group.unit}` : head;
+    return group.quantity > 1 ? `${head} ${fmtNum(group.quantity)}${group.unit}` : head;
 }
 
 // 僅呈現既有成交。建立/卸載跟圖表生命週期走，不訂閱行情或查詢帳務。
@@ -133,6 +134,8 @@ export function useChartFills({ chartRef, seriesRef, trades, contract, account, 
     /** 標籤要避開的範圍（pane 座標），繪製時才呼叫 */
     avoid?: () => FillRect[];
 }) {
+    // 標記文字（成交價、數量）在分組時組好：設定「數字千分位」切換時重算
+    const grouping = useNumberGrouping();
     const layerRef = useRef<FillMarksLayer | null>(null);
     const rollover = useFillRollover(contract, visible, trades);
     const accountScope = accounts ? `all:${[...new Set(accounts.map(accountKey))].sort().join(',')}` : account ? accountKey(account) : '';
@@ -222,7 +225,7 @@ export function useChartFills({ chartRef, seriesRef, trades, contract, account, 
         }
         costRef.current.group = performance.now() - started;
         return { groups, byTime, barGroups, confirmed };
-    }, [fills, style, priceDecimals]);
+    }, [fills, style, priceDecimals, grouping]);
     // 待確認時保留：只留這個圖層實例在已確認時交給圖層的分組，畫成淡色、不可命中；新掛載從空開始。
     // 商品、週期、僅日盤、帳戶模式改變，或不可保留（彈出視窗的主視窗已關閉）就清空。環境與帳戶範圍各記上次
     // 已知的值，換成另一個已知值才清空，暫時未知時保留：斷線時環境未知，未簽署的模擬帳戶也跟著解析不出來

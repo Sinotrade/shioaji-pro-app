@@ -9,6 +9,7 @@ import { isWarrantContract } from '../contract-market';
 import { bandTickFor, prefetchTickBands } from '../tick-bands';
 import type { ContractBase, ContractInfo } from '../types/contract';
 import { usRoundToTick, usStepPrice, usTickSize } from '../us/us-tick';
+import { fmtNum } from './format';
 
 // 有 info metadata（tick_rule/tick）時走 server 級距；仍接受只有
 // ContractBase 的呼叫端（metadata 缺席 → 走舊 fallback）
@@ -143,9 +144,6 @@ export function formatToTick(
     const tick = tickSizeFor(contract, Math.abs(opts.at ?? price));
     const decimals = tickDecimals(tick);
     const rounded = Math.round(price / tick) * tick;
-    return rounded.toLocaleString('en-US', {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
-        useGrouping: opts.grouping ?? true,
-    });
+    // grouping 不給就跟著設定「數字千分位」；輸入框與圖表軸明確傳 false
+    return fmtNum(rounded, { min: decimals, max: decimals, grouping: opts.grouping });
 }

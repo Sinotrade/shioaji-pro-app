@@ -7,7 +7,7 @@ import { protectLegUsesPct, protectPartNeedsPrice, protectTrailPartUsesPct, prot
 import { PCT_MAX_TICKS, pctToTicks } from './pct-ticks';
 import { bandTickFor } from './tick-bands';
 import type { Action } from './types/order';
-import { fmtPrice } from './utils/format';
+import { fmtNum, fmtPrice } from './utils/format';
 import { stepPrice } from './utils/ticksize';
 
 /** 算跳動點要的商品資料（同 stepPrice） */
@@ -48,7 +48,7 @@ function convertProtectTicks(p: FlashProtect, at: At): ProtectTicks | string {
     // 換不出來的原因：往下 100% 以上會到 0 以下（等於沒有設）；其他是走太遠或下面已經沒有價
     const noPrice = (what: string, pct: number | undefined, d: 1 | -1) => (d === -1 && pct !== undefined && pct >= 100
         ? `${what} ${pct}% 會到 0 以下，等於沒有設（${at.action === 'Buy' ? '買進' : '賣出'}時要小於 100%），這筆沒有送出`
-        : `${what} ${pct ?? '?'}% 換不出合法的價（要走超過 ${PCT_MAX_TICKS.toLocaleString('en-US')} 檔，或下面已經沒有價），這筆沒有送出`);
+        : `${what} ${pct ?? '?'}% 換不出合法的價（要走超過 ${fmtNum(PCT_MAX_TICKS)} 檔，或下面已經沒有價），這筆沒有送出`);
     let stopTicks = p.stopTicks;
     if (protectLegUsesPct(p, 'stop')) {
         const n = p.stopPct === undefined ? null : toTicks(p.stopPct, dir === 1 ? -1 : 1);

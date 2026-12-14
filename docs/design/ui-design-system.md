@@ -1,6 +1,6 @@
 # 視覺守則（Design System）
 
-最後修改：2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
+最後修改：2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
 英文摘要：[README-en.md](README-en.md)。畫面用字：[terminology.md](terminology.md)。
 
 本文件是介面框架的參考：用哪個元件、有哪些設計變數、怎麼新增。規則在 [README.md](README.md)〈介面規範〉；操作方式、交易安全、Esc 與快捷鍵見
@@ -48,7 +48,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 表格 | `controls.css.ts` 的 `table`、`th`、`td`、`tr`（滑過 `muted`，選中寫 `aria-selected="true"`）、`numCell`（數字欄）；細節見〈表格〉 | 既有面板的表格逐面板改用 |
 | 讀取、空資料、錯誤 | `AsyncStatus`（`src/components/async-status.tsx`） | — |
 | 短暫的結果通知 | `notify()`（`src/lib/trade.ts`，`kind`：`ok`／`err`／`info`）；標題不放 emoji，圖示由 `kind` 決定（〈通知〉） | — |
-| 數字、價格、金額的顯示 | 共用格式函式 `src/lib/format.ts`（〈數字格式〉） | 模組還沒建；建好之前新程式照〈數字格式〉的規則寫 |
+| 數字、價格、金額的顯示 | 共用格式函式 `src/lib/utils/format.ts`（〈數字格式〉） | 千分位由設定「數字千分位」控制；不直接呼叫 `toLocaleString`／`new Intl.NumberFormat` |
 
 `controls.css.ts` 的 `button`、`iconButton`、`input`、`tag`、`segment`、`tab` 要呼叫才會得到 class（例：`iconButton()`、`button({ tone: 'primary' })`）；其他樣式直接用。
 
@@ -463,18 +463,20 @@ motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]
 
 ### 數字格式（Number formatting）
 
-共用格式函式放 `src/lib/format.ts`，新程式不自己寫格式函式（使用者 2026-12-10 決定）。模組還沒建；建好之前新程式照下表寫，建好後改用。
+共用格式函式放 `src/lib/utils/format.ts`（`fmtPrice`、`fmtInt`、`fmtSigned`、`fmtMoney`、`fmtCompactInt`、`fmtStockLots`、`fmtNum`），新程式不自己寫格式函式（使用者 2026-12-10 決定）。千分位由設定「數字千分位」（設定 → 外觀，預設開）決定，只有 format.ts 讀這個設定（`src/lib/number-format-prefs.ts`）；新程式不得直接呼叫 `toLocaleString`／`new Intl.NumberFormat`（`src/design-rules.test.ts` 會擋）。
 
 | 項目 | 規則 | 例 |
 | --- | --- | --- |
-| 價格 | 小數位依商品的跳動單位（tick）；**1,000 以上加千分位** | `582.00`、`23,456`、`1,234.5` |
-| 數量、金額 | 加千分位 | `12,000`、`1,234,567` |
+| 價格 | 小數位依商品的跳動單位（tick）；1,000 以上的千分位**依設定「數字千分位」（預設開）** | `582.00`、`23,456`、`1,234.5` |
+| 數量、金額 | 千分位依設定「數字千分位」（預設開） | `12,000`、`1,234,567` |
 | 卡片上放不下的大數字 | 縮寫：台股「萬」「億」，美股 `K`／`M`／`B`；表格裡不縮寫 | `1.23億`、`4.5M` |
 | 百分比 | 兩位小數 | `1.25%` |
 | 負號 | ASCII 的 `-`（不用 `−`），等寬字型才對齊 | `-0.80` |
 | 沒有資料 | `—`（不用 `-`、`--`、`0`）；資料還沒到時照 async-loading-states.md | `—` |
 
-數字一律用 `vars.font.mono`＋`tabular-nums`，表格裡靠右（〈表格〉）。千分位會讓價格跨過 1,000 時欄寬變寬，欄寬要留到最寬的情況。
+數字一律用 `vars.font.mono`＋`tabular-nums`，表格裡靠右（〈表格〉）。千分位會讓價格跨過 1,000 時欄寬變寬，欄寬要留到最寬的情況（設定開啟時）。
+
+不加千分位（不受設定影響）：輸入框、圖表價格軸與畫線圖層的軸標籤、語音播報；這些地方用明確不分組的寫法（`fmtNum(v, { grouping: false })`、`formatToTick(…, { grouping: false })`）。
 
 ### 漲跌的寫法（Up / down）
 

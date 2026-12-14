@@ -91,7 +91,7 @@ afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers
 it('顯示設計稿的兩個方向與價格梯', async () => {
     await render();
     const all = text(view.root);
-    for (const s of ['台積電', '零股撮合', '10:52:57', '+10.00', '92 bps', '+4.85 元/股', '1,095×380、1,090×620', '+1.76 元/股', '+1,763 元', '−20.00', '−182 bps', '−25.10 元/股', '可賣 整 3 張／零 420 股']) {
+    for (const s of ['台積電', '零股撮合', '10:52:57', '+10.00', '92 bps', '+4.85 元/股', '1,095×380、1,090×620', '+1.76 元/股', '+1,763 元', '-20.00', '−182 bps', '-25.10 元/股', '可賣 整 3 張／零 420 股']) {
         expect(all).toContain(s);
     }
     expect(button('以 1 張執行').props.disabled).toBe(false);
@@ -130,7 +130,7 @@ it('損益為負（扣手續費、稅後每股）用漲跌配色的 down，不�
     const label = view.root.findAll(n => n.type === 'span' && text(n) === '扣手續費、稅')[0]!;
     const sib = label.parent!.children.filter((c): c is ReactTestInstance => typeof c !== 'string');
     const value = sib[sib.indexOf(label) + 1]!;
-    expect(text(value)).toMatch(/^−/);
+    expect(text(value)).toMatch(/^-/);
     expect(value.props.className).toContain(styles.tone.neg);
     // 預估損益、每股價差等同一組 tone：正負依漲跌配色，不是狀態色
     expect(styles.toneColor.neg).toBe(vars.color.down);

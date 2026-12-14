@@ -3,8 +3,9 @@ import { getApiBase, isTauri } from '../lib/runtime';
 import { useMonitorResource } from '../hooks/use-monitor-resource';
 import { completionWindows, monitorWarnings, parseMetrics, parseSubscriptions, parseUsage, quotaState, type MetricsReport } from '../lib/server-monitor';
 import * as styles from './server-monitor.css';
+import { fmtNum } from '../lib/utils/format';
 
-const mib = (n: number) => `${(n / 1_048_576).toLocaleString('zh-TW', { maximumFractionDigits: 1 })} MiB`;
+const mib = (n: number) => `${fmtNum(n / 1_048_576, { max: 1 })} MiB`;
 const metricPath = (category = '') => `/api/v1/monitor/metrics?source=backend&origin=all&window=5m${category ? `&category=${category}` : ''}`;
 function Card({ label, value, children, tone = 'normal' }: { label: string; value: ReactNode; children?: ReactNode; tone?: string }) {
     return <div className={styles.card} data-tone={tone}><span className={styles.label}>{label}</span><strong className={styles.number}>{value}</strong>{children}</div>;

@@ -70,7 +70,7 @@ Never hard-code px sizes in new code; at 150% the layout must not break.
 
 ## Trading display
 
-- Numbers: shared `src/lib/format.ts` (to be added). Prices use the instrument's tick decimals and **thousands separators from 1,000**; quantities and amounts always use separators; abbreviations (萬／億, K/M/B) only on cards; ASCII `-`; `—` for no data; percentages with 2 decimals.
+- Numbers: shared `src/lib/utils/format.ts` (the only reader of the setting; never call `toLocaleString` / `new Intl.NumberFormat` directly). Prices use the instrument's tick decimals; thousands separators **follow the 數字千分位 setting (default on)** for prices from 1,000, quantities and amounts; never in inputs, the chart price axis, or voice; abbreviations (萬／億, K/M/B) only on cards; ASCII `-`; `—` for no data; percentages with 2 decimals.
 - Up/down: always signed (`+1.25`, `-0.80%`); flat has no sign and uses `flat`. ▲▼ only next to the main quote. Sort arrows use lucide `ArrowUp`/`ArrowDown`.
 - Price flash: quote tables and the option chain flash only the changed last-price cell. The watchlist follows the setting 「自選清單閃動」: whole row (default), price cell only, or off. Depth and flash ladders never flash. At most once per 0.5 s per row/cell; no flash under reduced motion (text color only).
 - Buy on the left, sell on the right.

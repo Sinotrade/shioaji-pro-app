@@ -61,6 +61,7 @@ import type {
 import { vars } from '../theme.css';
 import * as styles from './market-pulse-panel.css';
 import * as panel from './panel.css';
+import { fmtNum } from '../lib/utils/format';
 
 type PulseView = 'index' | 'signals';
 type IndexVisualization = 'distribution' | 'flow';
@@ -248,7 +249,7 @@ function signalDetail(rule: ScannerRule, extra: Record<string, unknown>) {
             return `${(amount / 100_000_000).toFixed(2)} 億`;
         }
         return amount > 0
-            ? `${Math.round(amount / 10_000).toLocaleString('en-US')} 萬`
+            ? `${fmtNum(Math.round(amount / 10_000))} 萬`
             : '爆量';
     }
     if (rule.includes('surge') || rule.includes('drop')) {
@@ -258,7 +259,7 @@ function signalDetail(rule: ScannerRule, extra: Record<string, unknown>) {
             : '';
     }
     const price = Number(extra.trigger_price ?? extra.limit_price ?? 0);
-    return price > 0 ? price.toLocaleString('en-US') : '';
+    return price > 0 ? fmtNum(price) : '';
 }
 
 function ContributionSideColumn({
@@ -1177,9 +1178,7 @@ export function MarketPulsePanel({
                                 className={`${styles.summaryValue} ${panel.dirText[direction(calculated?.price_chg ?? 0)]}`}
                             >
                                 {calculated
-                                    ? calculated.close.toLocaleString('en-US', {
-                                          maximumFractionDigits: 2,
-                                      })
+                                    ? fmtNum(calculated.close, { max: 2 })
                                     : '--'}
                             </strong>
                             <span
@@ -1198,9 +1197,7 @@ export function MarketPulsePanel({
                             <strong
                                 className={`${styles.metricValue} ${panel.dirText[direction(officialChg ?? 0)]}`}
                             >
-                                {officialClose?.toLocaleString('en-US', {
-                                    maximumFractionDigits: 2,
-                                }) ?? '--'}
+                                {officialClose != null ? fmtNum(officialClose, { max: 2 }) : '--'}
                             </strong>
                             {officialChg !== null && officialPct !== null && (
                                 <span
@@ -1247,12 +1244,7 @@ export function MarketPulsePanel({
                                     <strong
                                         className={`${styles.metricValue} ${panel.dirText[direction(nearMonthChg ?? 0)]}`}
                                     >
-                                        {nearMonthPrice?.toLocaleString(
-                                            'en-US',
-                                            {
-                                                maximumFractionDigits: 2,
-                                            },
-                                        ) ??
+                                        {nearMonthPrice != null ? fmtNum(nearMonthPrice, { max: 2 }) :
                                             (nearMonthPending
                                                 ? '訂閱中...'
                                                 : '--')}
@@ -1943,7 +1935,7 @@ export function MarketPulsePanel({
                                     </span>
                                     <span className={styles.price}>
                                         {close > 0
-                                            ? close.toLocaleString('en-US')
+                                            ? fmtNum(close)
                                             : '--'}
                                     </span>
                                 </button>

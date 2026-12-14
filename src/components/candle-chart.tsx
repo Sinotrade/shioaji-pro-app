@@ -162,7 +162,7 @@ import type { ContractBase } from '../lib/types/contract';
 import type { Candle } from '../lib/types/market';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import {
     aggregate,
     dateStrOffset,
@@ -196,6 +196,7 @@ import {
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // 成交圖例列的圖示按鈕：共用的 iconButton，大小貼齊圖例列（不撐高列）
 const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
@@ -502,6 +503,8 @@ export function CandleChart({
     }, []);
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
+    // 圖上的文字（K 棒讀值、最高最低標記）跟著設定「數字千分位」重畫
+    const grouping = useNumberGrouping();
     const [mode, setMode] = useState<TradeMode>('observe');
     // 圖表下單設定（#204）：每張圖自己一組（每市場一份），缺省取「設為預設」
     const orderMarket: ChartOrderMarket | null = isUs ? null : contractMarket(contract.security_type);
@@ -780,7 +783,7 @@ export function CandleChart({
         precision !== undefined
             ? v.toFixed(precision)
             : Math.abs(v) >= 10000
-              ? v.toLocaleString('en-US', { maximumFractionDigits: 0 })
+              ? fmtNum(v, { max: 0 })
               : Math.abs(v) >= 100
                 ? v.toFixed(1)
                 : v.toFixed(2);
@@ -1069,6 +1072,12 @@ export function CandleChart({
         ohlcStore.bump();
     }, [dataVersion, ohlcStore]);
 
+    // 設定「數字千分位」切換：K 棒讀值與指標讀值重算（最高最低標記在下面的 effect）
+    useEffect(() => {
+        ohlcStore.bump();
+        updateLegendRef.current();
+    }, [grouping, ohlcStore]);
+
     // 圖表寬度 → 讀值列完整／縮短（窄面板不讓讀值擋住 K 棒）
     useEffect(() => {
         const host = hostRef.current;
@@ -1096,11 +1105,11 @@ export function CandleChart({
             visible: showHighLow,
             format: (price: number) => {
                 const d = Math.max(0, Math.min(8, ohlcDecimals(price)));
-                return price.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+                return fmtNum(price, { min: d, max: d });
             },
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [showHighLow, themeKey, ohlcDecimals]);
+    }, [showHighLow, themeKey, ohlcDecimals, grouping]);
 
     // load kbars on symbol/timeframe change; pages of older history are
     // pulled on demand by the visible-range subscription (loadMoreRef)

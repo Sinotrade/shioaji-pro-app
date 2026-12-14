@@ -16,7 +16,7 @@ import {
 } from '../lib/order-confirm';
 import { usePrivacyMode } from '../lib/privacy';
 import { usePendingPrices } from '../lib/trigger-engine';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import * as styles from './order-confirm-dialog.css';
 
 function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
@@ -93,7 +93,7 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
                     <div className={styles.detailRow}>
                         <span>數量</span>
                         <span className={styles.detailValue}>
-                            {request.quantity.toLocaleString()} {request.unit}
+                            {fmtNum(request.quantity)} {request.unit}
                         </span>
                     </div>
                     {request.note && (

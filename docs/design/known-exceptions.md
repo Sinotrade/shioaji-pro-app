@@ -56,7 +56,7 @@
 | 列高：五檔（`depth-ladder`）寫死 22px，其他表格用 padding 撐高 | UI-KIT-1 設計變數 | 沒用 `vars.rowHeight.*`，字級調大時文字會被切 | 逐面板套用時處理 |
 | 停用的外觀：`opacity` 0.3–0.6、`cursor: not-allowed` 27 處 | UI-KIT-1 元件 | 規則是 `opacity: 0.5`＋`cursor: default` | 逐面板套用時處理 |
 | `:focus` 69 處（滑鼠點也出現焦點外框） | UI-KIT-1 輸入與鍵盤 | 規則是 `:focus-visible` | 逐面板套用時處理 |
-| 數字格式：約 45 個各自的格式函式 | UI-KIT-1 | 千分位、萬／億、K／M、空值各面板不同 | `src/lib/format.ts` 建好後逐面板換（〈數字格式〉） |
+| 數字格式：約 45 個各自的格式函式 | UI-KIT-1 | 千分位、萬／億、K／M、空值各面板不同 | 逐面板換成 `src/lib/utils/format.ts`（〈數字格式〉）。直接呼叫 `toLocaleString`／`Intl.NumberFormat` 的已全部換掉，`src/design-rules.test.ts` 只允許 format.ts；剩下的是各自用 `toFixed` 的小函式（本來就不分組，不跟設定「數字千分位」） |
 | 畫面用字：「買進／賣出」與「買／賣」、`LMT`／`MKT` 與「限價／市價」混用 | UX-TRADE-6 | 沒照 terminology.md | 逐面板改 |
 
 自己監聽 Esc 的既有元件，見 ux-guidelines.md〈和一般做法不同的既有元件〉。
@@ -78,7 +78,7 @@
   - 字級設定加 150%「特大」（`src/lib/theme-store.ts` 的 `FontScale` 目前只有 1／1.15／1.3）；做好之前截圖用開發者工具把 `html` 的 `font-size` 設成 24px。
   - 設定〈顯示〉加「自選清單閃動」：整列閃（預設）／只閃價格格／不閃；報價表、T 字報價改成只閃最新價那一格；同一列或同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。
   - `src/ui` 加 `Tooltip`、`Menu`、`ContextMenu`、按鈕兩段式與確認對話框、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。
-  - `src/lib/format.ts` 共用格式函式（〈數字格式〉）。
+  - 共用格式函式：已建在 `src/lib/utils/format.ts`，千分位跟著設定「數字千分位」（〈數字格式〉）；剩下逐面板換。
   - 字體：清單加 `'PingFang TC'`、`'Microsoft JhengHei'`；Inter 與 JetBrains Mono 隨 App 打包（不從 Google Fonts 載入）；JetBrains Mono 補載 600；`display` 與 `body` 併成 `sans`。
   - 通知（`event-toasts`）照色彩 v3 換樣式：拿掉色條與彩色外光，只有圖示帶色；標題拿掉 emoji。
 - 陰影：各檔案原本寫死的陰影是為深色主題調的，淺色下過重。目前只新增 `vars.shadow.*`（`src/ui` 的浮層用 `shadow.popover`），既有檔案寫死的陰影都沒換（2026-12 重數約 49 處，新增的在 `assistant-fab.css.ts`、`bottom-dock-us.css.ts`、`apply-guide.css.ts`；判斷：算法和原本寫的 43 處不同，數字沒有對齊），換了深色畫面也會變。逐面板套用時換（待做）。

@@ -198,6 +198,14 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
         allowed: {},
         fix: '圓角只用一般圓弧：連續曲率往內縮時兩條線在轉角處不等距，Mac 版的 WebKit 也不支援（docs/design/ui-design-system.md〈圓角〉）',
     },
+    {
+        id: 'UI-KIT-1',
+        what: '直接呼叫 toLocaleString 或 new Intl.NumberFormat 格式化數字',
+        pattern: /\.toLocaleString\(|\bIntl\.NumberFormat\b/g,
+        // 唯一讀設定「數字千分位」的地方（格式器快取的型別與建立）
+        allowed: { 'src/lib/utils/format.ts': 3 },
+        fix: '數字一律用 src/lib/utils/format.ts 的函式（fmtPrice、fmtInt、fmtNum…），千分位跟著設定「數字千分位」；輸入框、圖表軸、語音用 fmtNum(v, { grouping: false }) 等明確不分組的寫法（docs/design/ui-design-system.md〈數字格式〉）',
+    },
 ];
 
 // 連線正常色 ok：只用於連線／運作正常狀態，不用於行情漲跌與損益（docs/design/ui-design-system.md〈色彩〉）。
@@ -774,6 +782,10 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(count(outline, "outline: '0px', outline: 'none !important', outlineStyle: 'none', outlineWidth: 0, 'outline': 'none'")).toBe(5);
         expect(count(outline, "outline: '2px solid Highlight', outlineWidth: '2px', outlineOffset: '-2px'")).toBe(0);
         expect(count('CSS corner-shape（連續曲率）', "cornerShape: 'squircle', 'corner-shape': 'round'")).toBe(2);
+        const locale = '直接呼叫 toLocaleString 或 new Intl.NumberFormat 格式化數字';
+        expect(count(locale, "v.toLocaleString(), n.toLocaleString('en-US', { maximumFractionDigits: 0 })")).toBe(2);
+        expect(count(locale, "new Intl.NumberFormat('en-US'), const f: Intl.NumberFormat = x")).toBe(2);
+        expect(count(locale, 'd.toLocaleDateString(), d.toLocaleTimeString(), fmtNum(v)')).toBe(0);
     });
 
     it('UI-KIT-1 的判斷：::before、::after 用負的位置往外擴才算', () => {

@@ -5,7 +5,7 @@
 import type { ContractInfo } from './types/contract';
 import type { TriggerOrder } from './trigger-engine';
 import { isOddLot, stockQtyUnit } from './odd-lot';
-import { fmtPrice } from './utils/format';
+import { fmtNum, fmtPrice } from './utils/format';
 
 /** 中文商品名（含月份）; the code when the contract is not loaded yet. */
 export function contractLabel(code: string, contract: Pick<ContractInfo, 'name' | 'delivery_month'> | undefined): string {
@@ -61,7 +61,7 @@ export function conditionLabel(t: Pick<TriggerOrder, 'condition' | 'price'>): st
 }
 
 export function fmtPoints(v: number): string {
-    return Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    return fmtNum(Math.abs(v), { max: 2 });
 }
 
 /** Where the current price stands against the trigger price. */

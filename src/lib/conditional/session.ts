@@ -1,3 +1,4 @@
+import { fmtNum as formatNumber } from '../utils/format';
 // src/lib/conditional/session.ts — trading-session clock for conditional
 // orders (#226): which trading day a moment belongs to and when 本盤／今日／
 // 指定日 validity ends. Asia/Taipei wall clock, independent of the machine's
@@ -136,5 +137,5 @@ export function fmtClock(ms: number): string {
 
 /** `47,900` / `203.5` — a price or distance without padded decimals. */
 export function fmtNum(v: number): string {
-    return Number.isFinite(v) ? v.toLocaleString('en-US', { maximumFractionDigits: 4 }) : '—';
+    return Number.isFinite(v) ? formatNumber(v, { max: 4 }) : '—';
 }

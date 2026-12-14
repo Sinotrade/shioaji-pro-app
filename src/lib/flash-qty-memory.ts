@@ -3,6 +3,7 @@
 // （workspace block／彈出視窗依視窗 id）。還原前一律重新檢查單位上限，
 // 不合法的數量不會被帶出來。
 import { ODD_LOT_MAX_SHARES } from './odd-lot';
+import { fmtNum } from './utils/format';
 
 export type FlashQtySlot = 'Common' | 'IntradayOdd' | 'F';
 export type FlashQtyMemory = Partial<Record<FlashQtySlot, number>>;
@@ -49,6 +50,6 @@ export function sanitizeFlashQtySetting(raw: unknown): FlashQtySetting {
 }
 
 export function flashQtyMemoryText(mem: FlashQtyMemory): string {
-    const parts = SLOTS.filter(s => validFlashQty(s, mem[s])).map(s => `${TEXT[s][0]} ${mem[s]!.toLocaleString('en-US')} ${TEXT[s][1]}`);
+    const parts = SLOTS.filter(s => validFlashQty(s, mem[s])).map(s => `${TEXT[s][0]} ${fmtNum(mem[s]!)} ${TEXT[s][1]}`);
     return parts.length ? parts.join('｜') : '尚未記住';
 }
