@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
     AlertTriangle,
+    BookmarkCheck,
+    BookmarkPlus,
     ChartNoAxesGantt,
     Check,
-    ChevronDown,
-    ChevronUp,
     Copy,
+    Download,
     Image as ImageIcon,
     Loader2,
     Maximize2,
@@ -15,6 +14,7 @@ import {
     PanelRight,
     RefreshCw,
     Sparkles,
+    Star,
     Trash2,
     X,
 } from 'lucide-react';
@@ -25,15 +25,23 @@ import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { TerminalDialog } from './terminal-dialog';
 import { cn } from '@/lib/utils';
 import {
+    buildAnalysisExportFilename,
     CHART_AI_EFFORT_OPTIONS,
     CHART_AI_FOCUS_OPTIONS,
+    downloadAnalysisMarkdown,
     fetchChartAiProviders,
+    fetchChartAnalysisRecords,
     formatAnalysisForCopy,
-    formatFibPrice,
+    formatAnalysisRecordMarkdown,
+    formatRecordTimestamp,
+    getChartAiFocusLabel,
     loadChartAiPrefs,
     requestChartAnalysis,
     resolveModelAndEffort,
     saveChartAiPrefs,
+    saveChartAnalysisRecord,
+    stripInlineMarkdown,
+    updateChartAnalysisRecord,
     type ChartAiConcreteProviderId,
     type ChartAiEffort,
     type ChartAiFibProposal,
@@ -42,15 +50,27 @@ import {
     type ChartAiProviderId,
     type ChartAiProviderInfo,
     type ChartAiProvidersResponse,
+    type ChartAnalysisRecordSummary,
     type ChartAnalysisResponse,
 } from '../lib/chart-ai';
-import { fibLevelPrice } from '../lib/chart-drawing-fib';
 import {
     setCachedChartAiResult,
+    setChartAiRecords,
+    upsertChartAiRecord,
+    useChartAiRegistry,
     type ChartAiCachedEntry,
+    type ChartAiCachedMeta,
     type ChartAiCaptureOptions,
     type ChartAiCaptureResult,
 } from '../lib/chart-ai-registry';
+import { ChartAiHistory } from './chart-ai-history';
+import {
+    ChartAiFibCard,
+    ChartAiNoteEditor,
+    ChartAiSummaryView,
+    ChartAiTabsBar,
+    type ChartAiTab,
+} from './chart-ai-result-view';
 import * as styles from './chart-ai-dialog.css';
 
 export type { ChartAiCaptureOptions, ChartAiCachedEntry, ChartAiCaptureResult };
@@ -106,6 +126,9 @@ export function ChartAiWorkspace({
     compact = false,
     contextKey,
     symbol,
+    name,
+    interval,
+    sessionMode,
     hasBars,
     captureSnapshot,
     cachedResult,
@@ -115,6 +138,9 @@ export function ChartAiWorkspace({
     onClearAiFib,
     abortActionRef,
 }: ChartAiWorkspaceProps) {
+    const { records, recordsTotal, recordsLoaded } = useChartAiRegistry();
+    const [activeTab, setActiveTab] = useState<ChartAiTab>('live');
+    const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
     const [prefs, setPrefs] = useState<ChartAiPrefs>(loadChartAiPrefs);
     const [customPrompt, setCustomPrompt] = useState('');
     const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
@@ -134,12 +160,24 @@ export function ChartAiWorkspace({
     const [showDetails, setShowDetails] = useState(false);
     const [copied, setCopied] = useState(false);
     const [fibStatus, setFibStatus] = useState<{ kind: 'applied' | 'cleared' | 'warn'; text: string } | null>(null);
+    const [savingManual, setSavingManual] = useState(false);
+    const [togglingPin, setTogglingPin] = useState(false);
+    const [liveNoteDraft, setLiveNoteDraft] = useState('');
+    const [liveNoteBaseline, setLiveNoteBaseline] = useState('');
+    const [liveNoteSaving, setLiveNoteSaving] = useState(false);
+    const [liveNoteSavedNotice, setLiveNoteSavedNotice] = useState(false);
+    const [liveRecordError, setLiveRecordError] = useState<string | null>(null);
 
     const abortRef = useRef<AbortController | null>(null);
     const autoRanKeyRef = useRef<string | null>(null);
     const lastTriggerSeqRef = useRef(0);
     const pendingTriggerRef = useRef(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const noteNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const activeRecordIdRef = useRef<string | null>(null);
+    const liveMetaRef = useRef<ChartAiCachedMeta | undefined>(
+        cachedResult?.key === contextKey ? cachedResult.meta : undefined,
+    );
     const captureRef = useRef(captureSnapshot);
     captureRef.current = captureSnapshot;
     const onResultRef = useRef(onResult);
@@ -180,14 +218,40 @@ export function ChartAiWorkspace({
         if (cachedResult?.key === contextKey) {
             setResult(cachedResult.result);
             setScreenshotUrl(cachedResult.screenshot);
+            liveMetaRef.current = cachedResult.meta;
         } else {
             setResult(null);
             setScreenshotUrl(null);
+            liveMetaRef.current = undefined;
         }
         setShowDetails(false);
         setError(null);
         setFailedProvider(null);
+        setLiveRecordError(null);
     }, [cachedResult, contextKey]);
+
+    const liveRecordId = result?.record_id ?? null;
+    const liveRecord = useMemo(
+        () => (liveRecordId ? records.find((r) => r.id === liveRecordId) ?? null : null),
+        [liveRecordId, records],
+    );
+    const livePinned = liveRecord?.pinned ?? false;
+
+    useEffect(() => {
+        if (activeRecordIdRef.current !== liveRecordId) {
+            activeRecordIdRef.current = liveRecordId;
+            const nextNote = liveRecord?.note ?? '';
+            setLiveNoteDraft(nextNote);
+            setLiveNoteBaseline(nextNote);
+            setLiveNoteSavedNotice(false);
+            setLiveRecordError(null);
+            return;
+        }
+        if (liveRecord && liveRecord.note !== liveNoteBaseline) {
+            setLiveNoteDraft((prev) => (prev === liveNoteBaseline ? liveRecord.note : prev));
+            setLiveNoteBaseline(liveRecord.note);
+        }
+    }, [liveRecordId, liveRecord, liveNoteBaseline]);
 
     useEffect(() => {
         setFibStatus(null);
@@ -214,6 +278,7 @@ export function ChartAiWorkspace({
     useEffect(() => () => {
         abortRef.current?.abort();
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        if (noteNoticeTimerRef.current) clearTimeout(noteNoticeTimerRef.current);
     }, []);
 
     useEffect(() => {
@@ -278,6 +343,7 @@ export function ChartAiWorkspace({
         const targetPrompt = override?.customPrompt ?? customPrompt;
         const targetScreenshot = (override?.includeScreenshot ?? prefs.includeScreenshot)
             && (targetInfo ? targetInfo.supports_vision : true);
+        const targetAutoSave = prefs.autoSave;
 
         const captured = captureRef.current({
             provider: targetProvider,
@@ -292,24 +358,80 @@ export function ChartAiWorkspace({
             return;
         }
 
+        setActiveTab('live');
+        setSelectedRecordId(null);
         setAnalyzing(true);
         setError(null);
         setFailedProvider(null);
         setFibStatus(null);
+        setLiveRecordError(null);
         setShowScreenshot(false);
         setShowDetails(false);
         try {
-            const response = await requestChartAnalysis(captured.payload, controller.signal);
+            const response = await requestChartAnalysis(
+                { ...captured.payload, save: targetAutoSave },
+                controller.signal,
+            );
             if (abortRef.current !== controller) return;
+            const meta: ChartAiCachedMeta = {
+                security_type: captured.payload.security_type,
+                exchange: captured.payload.exchange,
+                effort: captured.payload.effort,
+                focus: captured.payload.focus,
+                custom_prompt: captured.payload.custom_prompt,
+                quote_close:
+                    captured.payload.quote?.close
+                    ?? captured.payload.candles[captured.payload.candles.length - 1]?.close
+                    ?? null,
+                quote_change_rate: captured.payload.quote?.change_rate ?? null,
+            };
+            liveMetaRef.current = meta;
             const nextEntry: ChartAiCachedEntry = {
                 key: contextKey,
                 result: response,
                 screenshot: captured.screenshotUrl,
+                meta,
             };
             setResult(response);
             setScreenshotUrl(captured.screenshotUrl);
             setCachedChartAiResult(nextEntry);
             onResultRef.current(nextEntry);
+            if (response.record_id) {
+                const savedAt = response.saved_at || response.generated_at;
+                const recordSummary: ChartAnalysisRecordSummary = {
+                    id: response.record_id,
+                    created_at: savedAt,
+                    updated_at: savedAt,
+                    symbol: captured.payload.symbol,
+                    name: captured.payload.name,
+                    security_type: captured.payload.security_type,
+                    exchange: captured.payload.exchange,
+                    interval: captured.payload.interval,
+                    session_mode: captured.payload.session_mode,
+                    context_key: contextKey,
+                    provider: response.provider,
+                    provider_label: response.provider_label,
+                    model: response.model,
+                    effort: captured.payload.effort,
+                    focus: captured.payload.focus,
+                    bias: response.summary?.bias ?? 'neutral',
+                    custom_prompt: captured.payload.custom_prompt,
+                    quote_close: meta.quote_close,
+                    quote_change_rate: meta.quote_change_rate,
+                    summary: response.summary ?? null,
+                    fib_retracement: response.fib_retracement ?? null,
+                    has_analysis: Boolean(response.analysis.trim()),
+                    used_screenshot: response.used_screenshot,
+                    has_screenshot: Boolean(captured.screenshotUrl),
+                    bar_count: response.bar_count,
+                    duration_seconds: response.duration_seconds,
+                    generated_at: response.generated_at,
+                    warnings: response.warnings,
+                    pinned: false,
+                    note: '',
+                };
+                upsertChartAiRecord(recordSummary);
+            }
             if (opts?.applyFibOnSuccess) {
                 if (response.fib_retracement) {
                     applyFibProposal(response.fib_retracement);
@@ -362,6 +484,21 @@ export function ChartAiWorkspace({
         return () => controller.abort();
     }, [active]);
 
+    // Prefetch persisted analysis records count/summary on activation.
+    useEffect(() => {
+        if (!active || recordsLoaded) return;
+        const controller = new AbortController();
+        void fetchChartAnalysisRecords({ limit: 50 }, controller.signal)
+            .then((data) => {
+                if (controller.signal.aborted) return;
+                setChartAiRecords(data.items, data.total);
+            })
+            .catch(() => {
+                // Silent background prefetch failure should not disturb live analysis.
+            });
+        return () => controller.abort();
+    }, [active, recordsLoaded]);
+
     // Trigger analysis once ready: explicit triggerSeq or uncached modal activation.
     useEffect(() => {
         if (!active) return;
@@ -406,6 +543,159 @@ export function ChartAiWorkspace({
         }
     };
 
+    const handleManualSave = async () => {
+        if (!result || result.record_id || savingManual) return;
+        setSavingManual(true);
+        setLiveRecordError(null);
+        try {
+            const meta = liveMetaRef.current;
+            const created = await saveChartAnalysisRecord({
+                symbol,
+                name: name ?? '',
+                security_type: meta?.security_type ?? '',
+                exchange: meta?.exchange ?? '',
+                interval,
+                session_mode: sessionMode,
+                provider: result.provider,
+                provider_label: result.provider_label,
+                model: result.model,
+                effort: meta?.effort ?? prefs.effort,
+                focus: meta?.focus ?? prefs.focus,
+                custom_prompt: meta?.custom_prompt ?? '',
+                quote_close: meta?.quote_close ?? null,
+                quote_change_rate: meta?.quote_change_rate ?? null,
+                summary: result.summary ?? null,
+                fib_retracement: result.fib_retracement ?? null,
+                analysis: result.analysis,
+                used_screenshot: result.used_screenshot,
+                bar_count: result.bar_count,
+                duration_seconds: result.duration_seconds,
+                generated_at: result.generated_at,
+                usage: result.usage,
+                warnings: result.warnings,
+                screenshot_data_url: screenshotUrl,
+                note: '',
+                pinned: false,
+            });
+            const updatedResult: ChartAnalysisResponse = {
+                ...result,
+                record_id: created.id,
+                saved_at: created.created_at,
+            };
+            const nextEntry: ChartAiCachedEntry = {
+                key: contextKey,
+                result: updatedResult,
+                screenshot: screenshotUrl,
+                meta,
+            };
+            setResult(updatedResult);
+            setCachedChartAiResult(nextEntry);
+            onResultRef.current(nextEntry);
+            const { analysis: _analysis, usage: _usage, screenshot_data_url: _shot, ...summaryRecord } = created;
+            upsertChartAiRecord(summaryRecord);
+        } catch (err) {
+            setLiveRecordError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSavingManual(false);
+        }
+    };
+
+    const handleToggleLivePin = async () => {
+        if (!result?.record_id || togglingPin) return;
+        setTogglingPin(true);
+        setLiveRecordError(null);
+        try {
+            const updated = await updateChartAnalysisRecord(result.record_id, {
+                pinned: !livePinned,
+            });
+            upsertChartAiRecord(updated);
+        } catch (err) {
+            setLiveRecordError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setTogglingPin(false);
+        }
+    };
+
+    const handleSaveLiveNote = async () => {
+        if (!result?.record_id || liveNoteSaving) return;
+        setLiveNoteSaving(true);
+        setLiveRecordError(null);
+        setLiveNoteSavedNotice(false);
+        try {
+            const updated = await updateChartAnalysisRecord(result.record_id, {
+                note: liveNoteDraft,
+            });
+            upsertChartAiRecord(updated);
+            setLiveNoteDraft(updated.note);
+            setLiveNoteBaseline(updated.note);
+            setLiveNoteSavedNotice(true);
+            if (noteNoticeTimerRef.current) clearTimeout(noteNoticeTimerRef.current);
+            noteNoticeTimerRef.current = setTimeout(() => setLiveNoteSavedNotice(false), 2000);
+        } catch (err) {
+            setLiveRecordError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setLiveNoteSaving(false);
+        }
+    };
+
+    const handleExportLive = () => {
+        if (!result) return;
+        const meta = liveMetaRef.current;
+        const markdown = formatAnalysisRecordMarkdown({
+            symbol,
+            name,
+            interval,
+            session_mode: sessionMode,
+            generated_at: result.generated_at,
+            focus: meta?.focus ?? prefs.focus,
+            provider_label: result.provider_label,
+            model: result.model,
+            quote_close: meta?.quote_close ?? null,
+            quote_change_rate: meta?.quote_change_rate ?? null,
+            custom_prompt: meta?.custom_prompt ?? '',
+            summary: result.summary,
+            fib_retracement: result.fib_retracement,
+            analysis: result.analysis,
+            note: result.record_id ? (liveNoteDraft.trim() || liveRecord?.note || '') : '',
+            bar_count: result.bar_count,
+            duration_seconds: result.duration_seconds,
+            used_screenshot: result.used_screenshot,
+        });
+        const filename = buildAnalysisExportFilename(symbol, interval, result.generated_at);
+        downloadAnalysisMarkdown(markdown, filename);
+    };
+
+    const handleRecordDeleted = useCallback((deletedId: string) => {
+        if (result?.record_id === deletedId) {
+            const cleared: ChartAnalysisResponse = {
+                ...result,
+                record_id: null,
+                saved_at: null,
+            };
+            const nextEntry: ChartAiCachedEntry = {
+                key: contextKey,
+                result: cleared,
+                screenshot: screenshotUrl,
+                meta: liveMetaRef.current,
+            };
+            setResult(cleared);
+            setCachedChartAiResult(nextEntry);
+            onResultRef.current(nextEntry);
+        }
+    }, [contextKey, result, screenshotUrl]);
+
+    const handleTabChange = (tab: ChartAiTab) => {
+        setActiveTab(tab);
+        if (tab === 'history') {
+            setSelectedRecordId(null);
+        }
+    };
+
+    const latestContextRecord = useMemo(
+        () => records.find((r) => r.context_key === contextKey) ?? null,
+        [records, contextKey],
+    );
+
     const supportsVision = resolvedProviderInfo ? resolvedProviderInfo.supports_vision : true;
     const showEffortSelect = availableEfforts.length > 0 || (!providersResp && prefs.provider === 'auto');
     const effortOptions = availableEfforts.length > 0
@@ -421,7 +711,29 @@ export function ChartAiWorkspace({
 
     return (
         <>
-            <div className={styles.controls}>
+            <ChartAiTabsBar
+                activeTab={activeTab}
+                onTabChange={handleTabChange}
+                recordsTotal={recordsTotal}
+            />
+
+            {activeTab === 'history' ? (
+                <ChartAiHistory
+                    active={active && activeTab === 'history'}
+                    compact={compact}
+                    expanded={expanded}
+                    currentSymbol={symbol}
+                    currentContextKey={contextKey}
+                    selectedRecordId={selectedRecordId}
+                    onSelectRecordId={setSelectedRecordId}
+                    onApplyFib={onApplyFib}
+                    hasAiFib={hasAiFib}
+                    onClearAiFib={onClearAiFib}
+                    onRecordDeleted={handleRecordDeleted}
+                />
+            ) : (
+                <>
+                    <div className={styles.controls}>
                 <div className={styles.controlRow}>
                     <label className={styles.controlField}>
                         <span>引擎</span>
@@ -522,6 +834,23 @@ export function ChartAiWorkspace({
                             }}
                         />
                         <span>附帶圖表截圖</span>
+                    </label>
+
+                    <label
+                        className={styles.checkboxLabel}
+                        title="分析完成後自動寫入本機 SQLite 分析記錄"
+                    >
+                        <Checkbox
+                            aria-label="自動記錄"
+                            checked={prefs.autoSave}
+                            onCheckedChange={(checked) => {
+                                updatePrefs((prev) => ({
+                                    ...prev,
+                                    autoSave: checked === true,
+                                }));
+                            }}
+                        />
+                        <span>自動記錄</span>
                     </label>
                 </div>
 
@@ -675,6 +1004,9 @@ export function ChartAiWorkspace({
                     <>
                         <div className={styles.metaRow}>
                             <div className={styles.metaItems}>
+                                {result.generated_at && (
+                                    <span>{formatRecordTimestamp(result.generated_at)}</span>
+                                )}
                                 <span>{result.provider_label}</span>
                                 {result.model && <span>模型 {result.model}</span>}
                                 <span>{result.bar_count} 根 K 棒</span>
@@ -692,12 +1024,56 @@ export function ChartAiWorkspace({
                                         {showScreenshot ? '隱藏截圖' : '檢視截圖'}
                                     </Button>
                                 )}
+                                {result.record_id ? (
+                                    <>
+                                        <span className={styles.savedBadge} data-testid="chart-ai-saved-badge">
+                                            <BookmarkCheck size={11} aria-hidden />
+                                            已記錄
+                                        </span>
+                                        <Button
+                                            size="compact"
+                                            variant="outline"
+                                            className={livePinned ? styles.starBtnActive : undefined}
+                                            aria-pressed={livePinned}
+                                            aria-label={livePinned ? '取消星標' : '加入星標'}
+                                            title={livePinned ? '取消星標' : '加入星標（永久保留）'}
+                                            disabled={togglingPin}
+                                            onClick={() => void handleToggleLivePin()}
+                                        >
+                                            <Star size={12} fill={livePinned ? 'currentColor' : 'none'} aria-hidden />
+                                            {livePinned ? '已星標' : '星標'}
+                                        </Button>
+                                    </>
+                                ) : (
+                                    <Button
+                                        size="compact"
+                                        variant="outline"
+                                        disabled={savingManual}
+                                        onClick={() => void handleManualSave()}
+                                    >
+                                        <BookmarkPlus size={12} aria-hidden />
+                                        {savingManual ? '儲存中…' : '儲存記錄'}
+                                    </Button>
+                                )}
+                                <Button size="compact" variant="outline" onClick={handleExportLive}>
+                                    <Download size={12} aria-hidden />
+                                    匯出 .md
+                                </Button>
                                 <Button size="compact" variant="outline" onClick={() => void handleCopy()}>
                                     {copied ? <Check size={12} /> : <Copy size={12} />}
                                     {copied ? '已複製' : '複製報告'}
                                 </Button>
                             </div>
                         </div>
+
+                        {liveRecordError && (
+                            <div className={styles.errorBox} role="alert">
+                                <div className={styles.statusLeft}>
+                                    <AlertTriangle size={14} aria-hidden />
+                                    <span>{liveRecordError}</span>
+                                </div>
+                            </div>
+                        )}
 
                         {result.warnings.length > 0 && (
                             <div className={styles.warningBox}>
@@ -715,128 +1091,89 @@ export function ChartAiWorkspace({
                             </div>
                         )}
 
-                        {result.summary ? (
-                            <>
-                                {(() => {
-                                    const s = result.summary;
-                                    const dirTone: 'bull' | 'bear' | 'neutral' =
-                                        s.bias === 'bullish' ? 'bull' : s.bias === 'bearish' ? 'bear' : 'neutral';
-                                    const rows: { key: string; label: string; tone: 'bull' | 'bear' | 'neutral'; text: string }[] = [
-                                        { key: 'direction', label: '方向', tone: dirTone, text: s.direction },
-                                    ];
-                                    if (s.bias === 'bearish') {
-                                        if (s.short_plan) rows.push({ key: 'short', label: '做空', tone: 'bear', text: s.short_plan });
-                                        if (s.long_plan) rows.push({ key: 'long', label: '做多', tone: 'bull', text: s.long_plan });
-                                    } else {
-                                        if (s.long_plan) rows.push({ key: 'long', label: '做多', tone: 'bull', text: s.long_plan });
-                                        if (s.short_plan) rows.push({ key: 'short', label: '做空', tone: 'bear', text: s.short_plan });
-                                    }
-                                    return (
-                                        <div className={styles.briefList} data-testid="chart-ai-summary">
-                                            {rows.map((row) => (
-                                                <div key={row.key} className={styles.briefRow}>
-                                                    <span className={styles.briefDot[row.tone]} aria-hidden />
-                                                    <span className={styles.briefLabel[row.tone]}>{row.label}：</span>
-                                                    <div className={styles.briefContent}>
-                                                        <Markdown remarkPlugins={[remarkGfm]}>{row.text}</Markdown>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    );
-                                })()}
+                        <ChartAiSummaryView
+                            summary={result.summary}
+                            analysis={result.analysis}
+                            showDetails={showDetails}
+                            onToggleDetails={() => setShowDetails((prev) => !prev)}
+                        />
 
-                                {result.analysis.trim() && (
-                                    <>
-                                        <div className={styles.detailsToggle}>
-                                            <Button
-                                                size="compact"
-                                                variant="ghost"
-                                                onClick={() => setShowDetails((prev) => !prev)}
-                                            >
-                                                {showDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                                                {showDetails ? '收合詳細補充' : '展開詳細補充'}
-                                            </Button>
-                                        </div>
-                                        {showDetails && (
-                                            <div className={styles.markdownBody}>
-                                                <Markdown remarkPlugins={[remarkGfm]}>{result.analysis}</Markdown>
-                                            </div>
-                                        )}
-                                    </>
-                                )}
-                            </>
-                        ) : (
-                            <div className={styles.markdownBody}>
-                                <Markdown remarkPlugins={[remarkGfm]}>{result.analysis}</Markdown>
-                            </div>
+                        {result.fib_retracement && (
+                            <ChartAiFibCard
+                                fib={result.fib_retracement}
+                                hasAiFib={hasAiFib}
+                                onApplyClick={onApplyFib ? applyFibProposal : undefined}
+                                onClearClick={onClearAiFib ? handleClearAiFib : undefined}
+                            />
                         )}
 
-                        {result.fib_retracement && (() => {
-                            const fib = result.fib_retracement;
-                            const startLabel = fib.start.label ? ` (${fib.start.label})` : '';
-                            const endLabel = fib.end.label ? ` (${fib.end.label})` : '';
-                            const keyLevels = [0.382, 0.5, 0.618].map((lvl) => ({
-                                lvl,
-                                price: fibLevelPrice(fib.start.price, fib.end.price, lvl, false),
-                            }));
-                            return (
-                                <div className={styles.fibCard} data-testid="chart-ai-fib-card">
-                                    <div className={styles.fibCardHeader}>
-                                        <div className={styles.fibCardTitle}>
-                                            <ChartNoAxesGantt size={13} aria-hidden />
-                                            <span>費波那契建議</span>
-                                            <span className={styles.fibTrendBadge[fib.trend]}>
-                                                {fib.trend === 'up' ? '上升回撤' : '下跌反彈'}
-                                            </span>
-                                        </div>
-                                        {onApplyFib && (
-                                            <div className={styles.fibCardActions}>
-                                                <Button
-                                                    size="compact"
-                                                    variant="outline"
-                                                    className={styles.fibActionBtn}
-                                                    onClick={() => applyFibProposal(fib)}
-                                                >
-                                                    <ChartNoAxesGantt size={12} aria-hidden />
-                                                    {hasAiFib ? '更新圖表費波那契' : '套用費波那契到圖表'}
-                                                </Button>
-                                                {hasAiFib && onClearAiFib && (
-                                                    <Button
-                                                        size="compact"
-                                                        variant="ghost"
-                                                        onClick={handleClearAiFib}
-                                                    >
-                                                        <Trash2 size={12} aria-hidden />
-                                                        清除
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                    <div className={styles.fibAnchorRow}>
-                                        {`${formatFibPrice(fib.start.price)}${startLabel} → ${formatFibPrice(fib.end.price)}${endLabel}`}
-                                    </div>
-                                    <div className={styles.fibLevelsRow}>
-                                        {keyLevels.map((item) => `${item.lvl} ${formatFibPrice(item.price)}`).join(' · ')}
-                                    </div>
-                                    {fib.reason && (
-                                        <div className={styles.fibReason}>{fib.reason}</div>
-                                    )}
-                                </div>
-                            );
-                        })()}
+                        {result.record_id && (
+                            <ChartAiNoteEditor
+                                draft={liveNoteDraft}
+                                baseline={liveNoteBaseline}
+                                saving={liveNoteSaving}
+                                savedNotice={liveNoteSavedNotice}
+                                error={null}
+                                onChange={setLiveNoteDraft}
+                                onSave={() => void handleSaveLiveNote()}
+                            />
+                        )}
                     </>
                 )}
 
                 {!analyzing && !loadingProviders && !error && !result && (
-                    <div className={styles.emptyState}>
-                        {hasBars
-                            ? '請選擇分析引擎或視角，按「開始分析」取得技術分析報告。'
-                            : '目前圖表尚無 K 線資料，待歷史資料載入後即可一鍵分析。'}
+                    <div className={styles.emptyWrap}>
+                        <div className={styles.emptyText}>
+                            {hasBars
+                                ? '請選擇分析引擎或視角，按「開始分析」取得技術分析報告。'
+                                : '目前圖表尚無 K 線資料，待歷史資料載入後即可一鍵分析。'}
+                        </div>
+                        {latestContextRecord && (() => {
+                            const tone: 'bull' | 'bear' | 'neutral' =
+                                latestContextRecord.bias === 'bullish'
+                                    ? 'bull'
+                                    : latestContextRecord.bias === 'bearish'
+                                        ? 'bear'
+                                        : 'neutral';
+                            const previewText = stripInlineMarkdown(latestContextRecord.summary?.direction || '')
+                                || (latestContextRecord.has_analysis ? '含詳細文字分析' : '點擊檢視歷史分析');
+                            return (
+                                <div className={styles.lastRecordCard} data-testid="chart-ai-last-record">
+                                    <div className={styles.lastRecordHeader}>
+                                        <span className={styles.lastRecordTitle}>
+                                            <span>上次記錄</span>
+                                            <span className={styles.contextBadge}>
+                                                {getChartAiFocusLabel(latestContextRecord.focus)}
+                                            </span>
+                                        </span>
+                                        <span className={styles.historyTime}>
+                                            {formatRecordTimestamp(latestContextRecord.created_at)}
+                                        </span>
+                                    </div>
+                                    <div className={styles.lastRecordSummary}>
+                                        <span className={styles.briefDot[tone]} aria-hidden />
+                                        <span className={styles.lastRecordSummaryText}>{previewText}</span>
+                                    </div>
+                                    <div>
+                                        <Button
+                                            size="compact"
+                                            variant="outline"
+                                            onClick={() => {
+                                                setSelectedRecordId(latestContextRecord.id);
+                                                setActiveTab('history');
+                                            }}
+                                        >
+                                            檢視該筆記錄
+                                        </Button>
+                                    </div>
+                                </div>
+                            );
+                        })()}
                     </div>
                 )}
             </div>
+                </>
+            )}
         </>
     );
 }

@@ -27,8 +27,10 @@ from fubon_bridge.chart_analysis import (
     extract_structured_response,
     extract_structured_summary,
 )
+from fubon_bridge.chart_analysis_store import ChartAnalysisStore
 from fubon_bridge.config import Config
 from fubon_bridge.passkeys import PasskeyStore
+from fubon_bridge.research import ResearchStore
 
 SAMPLE_PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -103,21 +105,32 @@ class _FakeProcess:
 
 def test_ai_routes_enforce_session_origin_content_type_and_model_validation(tmp_path):
     analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    research = ResearchStore(tmp_path / "research.sqlite3")
     app = create_app(
         Config(),
         launch_token="launch",
         passkey_store=PasskeyStore(tmp_path / "passkeys.db"),
+        research_store=research,
         chart_analyzer=analyzer,
     )
     with TestClient(app) as client:
         assert client.get("/api/v1/ai/providers").status_code == 401
         assert client.post("/api/v1/ai/chart-analysis", json=_sample_payload()).status_code == 401
+        assert client.get("/api/v1/ai/chart-analyses").status_code == 401
+        assert client.post("/api/v1/ai/chart-analyses", json={}).status_code == 401
+        assert client.get("/api/v1/ai/chart-analyses/deadbeef1234").status_code == 401
+        assert client.put("/api/v1/ai/chart-analyses/deadbeef1234", json={"pinned": True}).status_code == 401
+        assert client.delete("/api/v1/ai/chart-analyses/deadbeef1234", headers={"Content-Type": "application/json"}).status_code == 401
 
         token = app.state.session.issue()
         auth = {"Authorization": f"Bearer {token}"}
 
         assert client.get("/api/v1/ai/providers", headers=auth | {"Origin": "http://127.0.0.1:9999"}).status_code == 403
+        assert client.get("/api/v1/ai/chart-analyses", headers=auth | {"Origin": "http://127.0.0.1:9999"}).status_code == 403
         assert client.post("/api/v1/ai/chart-analysis", headers=auth, content="plain").status_code == 415
+        assert client.post("/api/v1/ai/chart-analyses", headers=auth, content="plain").status_code == 415
+        assert client.put("/api/v1/ai/chart-analyses/deadbeef1234", headers=auth, content="plain").status_code == 415
+        assert client.delete("/api/v1/ai/chart-analyses/deadbeef1234", headers=auth).status_code == 415
 
         bad_model = client.post(
             "/api/v1/ai/chart-analysis",
@@ -679,3 +692,314 @@ def test_analyze_includes_normalized_fib_retracement_for_agy_and_gemini_api(monk
         assert fib["start"]["price"] == 990.0
         assert fib["end"]["time"] == candles_raw[9]["time"]
         assert fib["end"]["price"] == 1060.0
+
+
+def test_chart_analysis_auto_save_toggle_list_detail_filters_notes_and_delete(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestKeyForRecords")
+
+    def gemini_reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        text = body["contents"][0]["parts"][0]["text"]
+        if "TXFR1" in text:
+            resp_json = {
+                "bias": "bearish",
+                "direction": "期貨跌破 **25,100** 偏空 100% 留意風險",
+                "short_plan": "反彈 **25,120** 偏空",
+                "long_plan": "先觀望",
+            }
+            extra = "\n\n詳細補充：量價背離訊號。"
+        else:
+            resp_json = {
+                "bias": "bullish",
+                "direction": "台積電守穩 **1,000** 偏多",
+                "short_plan": "先觀望",
+                "long_plan": "回測 **1,005** 偏多",
+            }
+            extra = "\n\n詳細補充：均線多頭排列_測試。"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": f"```json\n{json.dumps(resp_json, ensure_ascii=False)}\n```{extra}"}
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {"totalTokenCount": 321},
+            },
+        )
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda _n, _e: None,
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(gemini_reply),
+            timeout=timeout,
+        ),
+    )
+    research = ResearchStore(tmp_path / "research.sqlite3")
+    app = create_app(
+        Config(),
+        launch_token="launch",
+        passkey_store=PasskeyStore(tmp_path / "passkeys.db"),
+        research_store=research,
+        chart_analyzer=analyzer,
+    )
+
+    with TestClient(app) as client:
+        token = app.state.session.issue()
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+        # 1. Auto-save enabled (default save=True) persists record + PNG BLOB
+        r1 = client.post(
+            "/api/v1/ai/chart-analysis",
+            headers=headers,
+            json=_sample_payload(
+                provider="gemini_api",
+                screenshot_data_url=SAMPLE_PNG_DATA_URL,
+                quote={"close": 1015.0, "change_rate": 1.25},
+                custom_prompt="是否適合追高？",
+            ),
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        rec1_id = d1["record_id"]
+        assert rec1_id and d1["saved_at"]
+
+        # 2. save=False skips persistence
+        r_nosave = client.post(
+            "/api/v1/ai/chart-analysis",
+            headers=headers,
+            json=_sample_payload(provider="gemini_api", save=False),
+        )
+        assert r_nosave.status_code == 200
+        assert r_nosave.json()["record_id"] is None
+
+        # 3. Second saved record with different symbol/interval/bias
+        r2 = client.post(
+            "/api/v1/ai/chart-analysis",
+            headers=headers,
+            json=_sample_payload(
+                symbol="TXFR1",
+                name="台指期",
+                security_type="FUT",
+                exchange="TAIFEX",
+                interval="15m",
+                session_mode="day",
+                focus="risk",
+                provider="gemini_api",
+            ),
+        )
+        assert r2.status_code == 200
+        rec2_id = r2.json()["record_id"]
+        assert rec2_id
+
+        # 4. List omits heavy fields and exposes flags
+        listed = client.get("/api/v1/ai/chart-analyses", headers={"Authorization": f"Bearer {token}"})
+        assert listed.status_code == 200
+        list_body = listed.json()
+        assert list_body["total"] == 2
+        assert [item["id"] for item in list_body["items"]] == [rec2_id, rec1_id]
+        item1 = list_body["items"][1]
+        assert item1["has_screenshot"] is True
+        assert item1["has_analysis"] is True
+        assert item1["quote_close"] == 1015.0
+        assert "screenshot_data_url" not in item1
+        assert "analysis" not in item1
+        assert "usage" not in item1
+
+        # 5. Detail restores screenshot_data_url, full analysis, and usage
+        detail1 = client.get(
+            f"/api/v1/ai/chart-analyses/{rec1_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert detail1.status_code == 200
+        detail1_body = detail1.json()
+        assert detail1_body["screenshot_data_url"] == SAMPLE_PNG_DATA_URL
+        assert "均線多頭排列_測試" in detail1_body["analysis"]
+        assert detail1_body["usage"] == {"totalTokenCount": 321}
+        assert detail1_body["custom_prompt"] == "是否適合追高？"
+
+        # 6. PUT updates note and pinned
+        upd = client.put(
+            f"/api/v1/ai/chart-analyses/{rec1_id}",
+            headers=headers,
+            json={"note": "回測 1,005 觀察進場", "pinned": True},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["pinned"] is True
+        assert upd.json()["note"] == "回測 1,005 觀察進場"
+
+        # 7. Filters: symbol, interval, context_key, bias, pinned_only, Chinese q, LIKE escaping, limit/offset
+        by_sym = client.get(
+            "/api/v1/ai/chart-analyses?symbol=2330",
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert by_sym["total"] == 1 and by_sym["items"][0]["id"] == rec1_id
+
+        by_ctx = client.get(
+            "/api/v1/ai/chart-analyses?context_key=TXFR1|15m|day&interval=15m&bias=bearish",
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert by_ctx["total"] == 1 and by_ctx["items"][0]["id"] == rec2_id
+
+        by_pin = client.get(
+            "/api/v1/ai/chart-analyses?pinned_only=true",
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert by_pin["total"] == 1 and by_pin["items"][0]["id"] == rec1_id
+
+        by_zh = client.get(
+            "/api/v1/ai/chart-analyses",
+            params={"q": "觀察進場"},
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert by_zh["total"] == 1 and by_zh["items"][0]["id"] == rec1_id
+
+        # Literal % and _ must not act as wildcards matching every row
+        by_pct = client.get(
+            "/api/v1/ai/chart-analyses",
+            params={"q": "100%"},
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert by_pct["total"] == 1 and by_pct["items"][0]["id"] == rec2_id
+
+        by_under = client.get(
+            "/api/v1/ai/chart-analyses",
+            params={"q": "_測試"},
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert by_under["total"] == 1 and by_under["items"][0]["id"] == rec1_id
+
+        paged = client.get(
+            "/api/v1/ai/chart-analyses?limit=1&offset=1",
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()
+        assert paged["total"] == 2
+        assert len(paged["items"]) == 1 and paged["items"][0]["id"] == rec1_id
+
+        # Invalid bias / invalid ID / missing ID
+        assert client.get(
+            "/api/v1/ai/chart-analyses?bias=invalid",
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code == 400
+        assert client.get(
+            "/api/v1/ai/chart-analyses/bad!id",
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code == 400
+        assert client.get(
+            "/api/v1/ai/chart-analyses/deadbeef1234",
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code == 404
+        assert client.put(
+            "/api/v1/ai/chart-analyses/deadbeef1234",
+            headers=headers,
+            json={"pinned": False},
+        ).status_code == 404
+        assert client.delete(
+            "/api/v1/ai/chart-analyses/deadbeef1234",
+            headers=headers,
+        ).status_code == 404
+
+        # 8. Manual save endpoint + bad PNG rejection
+        manual_ok = client.post(
+            "/api/v1/ai/chart-analyses",
+            headers=headers,
+            json={
+                "symbol": "2317",
+                "name": "鴻海",
+                "interval": "60m",
+                "session_mode": "day",
+                "provider": "agy",
+                "provider_label": "AGY (Antigravity CLI)",
+                "model": "gemini-4-neon",
+                "effort": "medium",
+                "focus": "structure",
+                "summary": {
+                    "bias": "bullish",
+                    "direction": "突破整理區間",
+                    "short_plan": "觀望",
+                    "long_plan": "守 **180** 偏多",
+                },
+                "fib_retracement": {
+                    "trend": "up",
+                    "start": {"time": 1765674000, "price": 170.0, "label": "09:00"},
+                    "end": {"time": 1765677600, "price": 185.0, "label": "10:00"},
+                },
+                "analysis": "手動儲存測試",
+                "used_screenshot": True,
+                "bar_count": 30,
+                "duration_seconds": 2.4,
+                "generated_at": "2026-12-14T11:00:00+08:00",
+                "screenshot_data_url": SAMPLE_PNG_DATA_URL,
+                "note": "手動保存",
+                "pinned": False,
+            },
+        )
+        assert manual_ok.status_code == 200
+        manual_id = manual_ok.json()["id"]
+        assert manual_ok.json()["screenshot_data_url"] == SAMPLE_PNG_DATA_URL
+
+        bad_png = client.post(
+            "/api/v1/ai/chart-analyses",
+            headers=headers,
+            json={
+                "symbol": "2317",
+                "interval": "60m",
+                "provider": "agy",
+                "analysis": "壞截圖",
+                "screenshot_data_url": "data:image/jpeg;base64,/9j/4AAQ",
+            },
+        )
+        assert bad_png.status_code == 400
+
+        # 9. Delete removes record
+        deleted = client.delete(f"/api/v1/ai/chart-analyses/{manual_id}", headers=headers)
+        assert deleted.status_code == 200
+        assert deleted.json() == {"deleted": True, "id": manual_id}
+        assert client.get(
+            f"/api/v1/ai/chart-analyses/{manual_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code == 404
+
+
+def test_chart_analysis_store_prunes_oldest_unpinned_while_preserving_pinned(tmp_path):
+    research = ResearchStore(tmp_path / "research.sqlite3")
+    store = ChartAnalysisStore(research, max_unpinned=2)
+    req = ChartAnalysisRequest.model_validate(_sample_payload())
+
+    def _result(label: str) -> dict:
+        return {
+            "provider": "agy",
+            "provider_label": "AGY",
+            "model": "gemini-4-neon",
+            "summary": {
+                "bias": "neutral",
+                "direction": label,
+                "short_plan": "觀望",
+                "long_plan": "觀望",
+            },
+            "fib_retracement": None,
+            "analysis": label,
+            "used_screenshot": False,
+            "bar_count": 25,
+            "duration_seconds": 1.0,
+            "generated_at": "2026-12-14T10:00:00+08:00",
+            "usage": None,
+            "warnings": [],
+        }
+
+    pinned_rec = store.save_from_exchange(req, _result("pinned-oldest"), pinned=True)
+    u1 = store.save_from_exchange(req, _result("unpinned-1"), pinned=False)
+    u2 = store.save_from_exchange(req, _result("unpinned-2"), pinned=False)
+    u3 = store.save_from_exchange(req, _result("unpinned-3"), pinned=False)
+
+    listed = store.list_records(limit=20)
+    ids = {item["id"] for item in listed["items"]}
+    assert pinned_rec["id"] in ids
+    assert u1["id"] not in ids
+    assert u2["id"] in ids
+    assert u3["id"] in ids
+    assert listed["total"] == 3

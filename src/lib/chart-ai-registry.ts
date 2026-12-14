@@ -6,6 +6,7 @@ import type {
     ChartAiFibProposal,
     ChartAiFocus,
     ChartAiProviderId,
+    ChartAnalysisRecordSummary,
     ChartAnalysisRequest,
     ChartAnalysisResponse,
 } from './chart-ai';
@@ -26,10 +27,21 @@ export interface ChartAiCaptureResult {
     screenshotUrl: string | null;
 }
 
+export interface ChartAiCachedMeta {
+    security_type: string;
+    exchange: string;
+    effort: ChartAiEffort;
+    focus: ChartAiFocus;
+    custom_prompt: string;
+    quote_close: number | null;
+    quote_change_rate: number | null;
+}
+
 export interface ChartAiCachedEntry {
     key: string;
     result: ChartAnalysisResponse;
     screenshot: string | null;
+    meta?: ChartAiCachedMeta;
 }
 
 export interface ChartAiSourceMeta {
@@ -59,6 +71,9 @@ export interface ChartAiRegistrySnapshot {
     activeSourceId: string | null;
     trigger: ChartAiTrigger | null;
     cachedByKey: ReadonlyMap<string, ChartAiCachedEntry>;
+    records: ChartAnalysisRecordSummary[];
+    recordsTotal: number;
+    recordsLoaded: boolean;
 }
 
 interface SourceRecord {
@@ -80,6 +95,9 @@ let activeSourceId: string | null = null;
 let trigger: ChartAiTrigger | null = null;
 let triggerSeq = 0;
 let agentMountCount = 0;
+let records: ChartAnalysisRecordSummary[] = [];
+let recordsTotal = 0;
+let recordsLoaded = false;
 
 function makeSnapshot(): ChartAiRegistrySnapshot {
     return {
@@ -87,6 +105,9 @@ function makeSnapshot(): ChartAiRegistrySnapshot {
         activeSourceId,
         trigger,
         cachedByKey: new Map(cachedMap),
+        records,
+        recordsTotal,
+        recordsLoaded,
     };
 }
 
@@ -234,6 +255,56 @@ export function setCachedChartAiResult(entry: ChartAiCachedEntry): void {
     notify();
 }
 
+export function setChartAiRecords(items: ChartAnalysisRecordSummary[], total: number): void {
+    records = [...items];
+    recordsTotal = Math.max(0, total);
+    recordsLoaded = true;
+    notify();
+}
+
+export function upsertChartAiRecord(item: ChartAnalysisRecordSummary): void {
+    const idx = records.findIndex((r) => r.id === item.id);
+    if (idx >= 0) {
+        records = records.map((r, i) => (i === idx ? item : r));
+    } else {
+        records = [item, ...records];
+        recordsTotal = Math.max(records.length, recordsTotal + 1);
+    }
+    notify();
+}
+
+export function patchChartAiRecord(
+    id: string,
+    patch: Partial<Pick<ChartAnalysisRecordSummary, 'note' | 'pinned' | 'updated_at'>>,
+): void {
+    let changed = false;
+    records = records.map((r) => {
+        if (r.id !== id) return r;
+        changed = true;
+        return { ...r, ...patch };
+    });
+    if (changed) notify();
+}
+
+export function removeChartAiRecord(id: string): void {
+    const existed = records.some((r) => r.id === id);
+    if (existed) {
+        records = records.filter((r) => r.id !== id);
+        recordsTotal = Math.max(records.length, recordsTotal - 1);
+    } else if (recordsTotal > 0) {
+        recordsTotal = Math.max(0, recordsTotal - 1);
+    }
+    for (const [key, entry] of cachedMap.entries()) {
+        if (entry.result.record_id === id) {
+            cachedMap.set(key, {
+                ...entry,
+                result: { ...entry.result, record_id: null, saved_at: null },
+            });
+        }
+    }
+    notify();
+}
+
 export function useChartAiRegistry(): ChartAiRegistrySnapshot {
     return useSyncExternalStore(
         (listener) => {
@@ -252,5 +323,8 @@ export function resetChartAiRegistryForTest(): void {
     trigger = null;
     triggerSeq = 0;
     agentMountCount = 0;
+    records = [];
+    recordsTotal = 0;
+    recordsLoaded = false;
     notify();
 }

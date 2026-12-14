@@ -1,3 +1,4 @@
+import { fibLevelPrice } from './chart-drawing-fib';
 import { getApiBase } from './runtime';
 
 export type ChartAiProviderId = 'auto' | 'agy' | 'gemini_api';
@@ -109,6 +110,7 @@ export interface ChartAnalysisRequest {
     drawings: ChartAiDrawingSnapshot[];
     higher_timeframes?: ChartAiHigherTimeframe[];
     screenshot_data_url?: string | null;
+    save?: boolean;
 }
 
 export interface ChartAiSummary {
@@ -144,6 +146,8 @@ export interface ChartAnalysisResponse {
     generated_at: string;
     usage: Record<string, unknown> | null;
     warnings: string[];
+    record_id?: string | null;
+    saved_at?: string | null;
 }
 
 export interface ChartAiPrefs {
@@ -152,6 +156,96 @@ export interface ChartAiPrefs {
     effort: ChartAiEffort;
     focus: ChartAiFocus;
     includeScreenshot: boolean;
+    autoSave: boolean;
+}
+
+export interface ChartAnalysisRecordSummary {
+    id: string;
+    created_at: string;
+    updated_at: string;
+    symbol: string;
+    name: string;
+    security_type: string;
+    exchange: string;
+    interval: string;
+    session_mode: 'all' | 'day';
+    context_key: string;
+    provider: ChartAiConcreteProviderId;
+    provider_label: string;
+    model: string;
+    effort: ChartAiEffort;
+    focus: ChartAiFocus;
+    bias: 'bullish' | 'bearish' | 'neutral';
+    custom_prompt: string;
+    quote_close: number | null;
+    quote_change_rate: number | null;
+    summary: ChartAiSummary | null;
+    fib_retracement: ChartAiFibProposal | null;
+    has_analysis: boolean;
+    used_screenshot: boolean;
+    has_screenshot: boolean;
+    bar_count: number;
+    duration_seconds: number;
+    generated_at: string;
+    warnings: string[];
+    pinned: boolean;
+    note: string;
+}
+
+export interface ChartAnalysisRecordDetail extends ChartAnalysisRecordSummary {
+    analysis: string;
+    usage: Record<string, unknown> | null;
+    screenshot_data_url: string | null;
+}
+
+export interface ChartAnalysisRecordListResponse {
+    total: number;
+    items: ChartAnalysisRecordSummary[];
+}
+
+export interface ChartAnalysisRecordCreatePayload {
+    symbol: string;
+    name: string;
+    security_type: string;
+    exchange: string;
+    interval: string;
+    session_mode: 'all' | 'day';
+    provider: ChartAiConcreteProviderId;
+    provider_label: string;
+    model: string;
+    effort: ChartAiEffort;
+    focus: ChartAiFocus;
+    custom_prompt: string;
+    quote_close?: number | null;
+    quote_change_rate?: number | null;
+    summary?: ChartAiSummary | null;
+    fib_retracement?: ChartAiFibProposal | null;
+    analysis: string;
+    used_screenshot: boolean;
+    bar_count: number;
+    duration_seconds: number;
+    generated_at: string;
+    usage?: Record<string, unknown> | null;
+    warnings?: string[];
+    screenshot_data_url?: string | null;
+    note?: string;
+    pinned?: boolean;
+}
+
+export interface ChartAnalysisRecordUpdatePayload {
+    note?: string;
+    pinned?: boolean;
+}
+
+export interface ChartAnalysisRecordsQuery {
+    symbol?: string;
+    interval?: string;
+    context_key?: string;
+    bias?: 'bullish' | 'bearish' | 'neutral';
+    pinned_only?: boolean;
+    q?: string;
+    limit?: number;
+    offset?: number;
 }
 
 export const CHART_AI_FOCUS_OPTIONS: { id: ChartAiFocus; label: string }[] = [
@@ -258,6 +352,167 @@ export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
     return lines.join('\n');
 }
 
+export function getChartAiFocusLabel(focus: ChartAiFocus | string): string {
+    return CHART_AI_FOCUS_OPTIONS.find((item) => item.id === focus)?.label ?? focus;
+}
+
+function taipeiDateParts(date: Date): { year: string; month: string; day: string; hour: string; minute: string } {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    }).formatToParts(date);
+    const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const rawHour = part('hour');
+    return {
+        year: part('year'),
+        month: part('month'),
+        day: part('day'),
+        hour: rawHour === '24' ? '00' : rawHour,
+        minute: part('minute'),
+    };
+}
+
+export function formatRecordTimestamp(iso: string, mode: 'short' | 'full' = 'short'): string {
+    const cleaned = iso.trim();
+    if (!cleaned) return '—';
+    const date = new Date(cleaned);
+    if (Number.isNaN(date.getTime())) return cleaned;
+    const { year, month, day, hour, minute } = taipeiDateParts(date);
+    return mode === 'full'
+        ? `${year}/${month}/${day} ${hour}:${minute}`
+        : `${month}/${day} ${hour}:${minute}`;
+}
+
+export function stripInlineMarkdown(text: string): string {
+    return text
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[*_`~]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+export interface FormatAnalysisRecordMarkdownArgs {
+    symbol: string;
+    name?: string;
+    interval: string;
+    session_mode: 'all' | 'day';
+    generated_at: string;
+    focus: ChartAiFocus;
+    provider_label: string;
+    model?: string;
+    quote_close?: number | null;
+    quote_change_rate?: number | null;
+    custom_prompt?: string;
+    summary?: ChartAiSummary | null;
+    fib_retracement?: ChartAiFibProposal | null;
+    analysis: string;
+    note?: string;
+    bar_count?: number;
+    duration_seconds?: number;
+    used_screenshot?: boolean;
+}
+
+export function formatAnalysisRecordMarkdown(args: FormatAnalysisRecordMarkdownArgs): string {
+    const titleName = args.name ? ` ${args.name}` : '';
+    const lines: string[] = [
+        `# ${args.symbol}${titleName} · AI K 線分析記錄`,
+        '',
+        `- 時間：${formatRecordTimestamp(args.generated_at, 'full')}`,
+        `- 週期：${args.interval}（${args.session_mode === 'day' ? '僅日盤' : '全盤'}）`,
+        `- 視角：${getChartAiFocusLabel(args.focus)}`,
+        `- 引擎：${args.provider_label}${args.model ? ` / ${args.model}` : ''}`,
+    ];
+    if (args.quote_close !== undefined && args.quote_close !== null && Number.isFinite(args.quote_close)) {
+        const rateText =
+            args.quote_change_rate !== undefined
+            && args.quote_change_rate !== null
+            && Number.isFinite(args.quote_change_rate)
+                ? ` (${args.quote_change_rate >= 0 ? '+' : ''}${args.quote_change_rate.toFixed(2)}%)`
+                : '';
+        lines.push(`- 當時報價：${formatFibPrice(args.quote_close)}${rateText}`);
+    }
+    if (args.bar_count !== undefined) {
+        const modeText = args.used_screenshot ? '含截圖判讀' : '純數值分析';
+        const durText = args.duration_seconds !== undefined ? ` / ${args.duration_seconds}s` : '';
+        lines.push(`- 範圍：${args.bar_count} 根 K 棒（${modeText}${durText}）`);
+    }
+    if (args.custom_prompt?.trim()) {
+        lines.push(`- 提問：${args.custom_prompt.trim()}`);
+    }
+
+    if (args.summary) {
+        lines.push('', '## 判讀重點', `- 方向：${args.summary.direction}`);
+        if (args.summary.bias === 'bearish') {
+            if (args.summary.short_plan) lines.push(`- 做空：${args.summary.short_plan}`);
+            if (args.summary.long_plan) lines.push(`- 做多：${args.summary.long_plan}`);
+        } else {
+            if (args.summary.long_plan) lines.push(`- 做多：${args.summary.long_plan}`);
+            if (args.summary.short_plan) lines.push(`- 做空：${args.summary.short_plan}`);
+        }
+    }
+
+    if (args.fib_retracement) {
+        const fib = args.fib_retracement;
+        const startLabel = fib.start.label ? ` (${fib.start.label})` : '';
+        const endLabel = fib.end.label ? ` (${fib.end.label})` : '';
+        const levels = [0.382, 0.5, 0.618]
+            .map((lvl) => `${lvl} ${formatFibPrice(fibLevelPrice(fib.start.price, fib.end.price, lvl, false))}`)
+            .join(' · ');
+        lines.push(
+            '',
+            '## 費波那契建議',
+            `- 方向：${fib.trend === 'up' ? '上升回撤' : '下跌反彈'}`,
+            `- 區間：${formatFibPrice(fib.start.price)}${startLabel} → ${formatFibPrice(fib.end.price)}${endLabel}`,
+            `- 關鍵價位：${levels}`,
+        );
+        if (fib.reason?.trim()) {
+            lines.push(`- 依據：${fib.reason.trim()}`);
+        }
+    }
+
+    if (args.analysis.trim()) {
+        lines.push('', '## 詳細分析', '', args.analysis.trim());
+    }
+
+    if (args.note?.trim()) {
+        lines.push('', '## 交易備註', '', args.note.trim());
+    }
+
+    lines.push('');
+    return lines.join('\n');
+}
+
+export function buildAnalysisExportFilename(symbol: string, interval: string, iso: string): string {
+    const cleanPart = (raw: string, fallback: string) =>
+        raw.trim().replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
+    const sym = cleanPart(symbol, 'chart');
+    const iv = cleanPart(interval, 'bar');
+    const date = new Date(iso);
+    let stamp = 'record';
+    if (!Number.isNaN(date.getTime())) {
+        const { year, month, day, hour, minute } = taipeiDateParts(date);
+        stamp = `${year}${month}${day}-${hour}${minute}`;
+    }
+    return `fubon-ai-${sym}-${iv}-${stamp}.md`;
+}
+
+export function downloadAnalysisMarkdown(markdown: string, filename: string): void {
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function defaultChartAiPrefs(): ChartAiPrefs {
     return {
         provider: 'auto',
@@ -265,6 +520,7 @@ export function defaultChartAiPrefs(): ChartAiPrefs {
         effort: 'low',
         focus: 'overview',
         includeScreenshot: true,
+        autoSave: true,
     };
 }
 
@@ -296,6 +552,9 @@ export function loadChartAiPrefs(): ChartAiPrefs {
             includeScreenshot: typeof parsed.includeScreenshot === 'boolean'
                 ? parsed.includeScreenshot
                 : fallback.includeScreenshot,
+            autoSave: typeof parsed.autoSave === 'boolean'
+                ? parsed.autoSave
+                : fallback.autoSave,
         };
     } catch {
         return fallback;
@@ -364,4 +623,78 @@ export async function requestChartAnalysis(
     });
     if (!res.ok) throw new Error(await parseErrorMessage(res));
     return res.json() as Promise<ChartAnalysisResponse>;
+}
+
+export async function fetchChartAnalysisRecords(
+    query: ChartAnalysisRecordsQuery = {},
+    signal?: AbortSignal,
+): Promise<ChartAnalysisRecordListResponse> {
+    const params = new URLSearchParams();
+    if (query.symbol) params.set('symbol', query.symbol);
+    if (query.interval) params.set('interval', query.interval);
+    if (query.context_key) params.set('context_key', query.context_key);
+    if (query.bias) params.set('bias', query.bias);
+    if (query.pinned_only) params.set('pinned_only', 'true');
+    if (query.q) params.set('q', query.q);
+    if (query.limit !== undefined) params.set('limit', String(query.limit));
+    if (query.offset !== undefined) params.set('offset', String(query.offset));
+    const qs = params.toString();
+    const url = `${getApiBase()}/api/v1/ai/chart-analyses${qs ? `?${qs}` : ''}`;
+    const res = await fetch(url, { method: 'GET', signal });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return res.json() as Promise<ChartAnalysisRecordListResponse>;
+}
+
+export async function fetchChartAnalysisRecord(
+    id: string,
+    signal?: AbortSignal,
+): Promise<ChartAnalysisRecordDetail> {
+    const res = await fetch(`${getApiBase()}/api/v1/ai/chart-analyses/${encodeURIComponent(id)}`, {
+        method: 'GET',
+        signal,
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return res.json() as Promise<ChartAnalysisRecordDetail>;
+}
+
+export async function saveChartAnalysisRecord(
+    payload: ChartAnalysisRecordCreatePayload,
+    signal?: AbortSignal,
+): Promise<ChartAnalysisRecordDetail> {
+    const res = await fetch(`${getApiBase()}/api/v1/ai/chart-analyses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return res.json() as Promise<ChartAnalysisRecordDetail>;
+}
+
+export async function updateChartAnalysisRecord(
+    id: string,
+    patch: ChartAnalysisRecordUpdatePayload,
+    signal?: AbortSignal,
+): Promise<ChartAnalysisRecordSummary> {
+    const res = await fetch(`${getApiBase()}/api/v1/ai/chart-analyses/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+        signal,
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return res.json() as Promise<ChartAnalysisRecordSummary>;
+}
+
+export async function deleteChartAnalysisRecord(
+    id: string,
+    signal?: AbortSignal,
+): Promise<{ deleted: boolean; id: string }> {
+    const res = await fetch(`${getApiBase()}/api/v1/ai/chart-analyses/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return res.json() as Promise<{ deleted: boolean; id: string }>;
 }

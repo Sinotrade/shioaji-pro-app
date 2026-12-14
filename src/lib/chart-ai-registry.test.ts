@@ -1,20 +1,24 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChartAiFibProposal, ChartAnalysisResponse } from './chart-ai';
+import type { ChartAiFibProposal, ChartAnalysisRecordSummary, ChartAnalysisResponse } from './chart-ai';
 import {
     getCachedChartAiResult,
     isChartAiAgentOpen,
     markChartAiAgentMounted,
+    patchChartAiRecord,
     registerChartAiSource,
+    removeChartAiRecord,
     resetChartAiRegistryForTest,
     setActiveChartAiSource,
     setCachedChartAiResult,
+    setChartAiRecords,
     triggerChartAiAnalysis,
+    upsertChartAiRecord,
     useChartAiRegistry,
 } from './chart-ai-registry';
 
-function fakeResponse(label: string): ChartAnalysisResponse {
+function fakeResponse(label: string, recordId: string | null = null): ChartAnalysisResponse {
     return {
         provider: 'agy',
         provider_label: 'AGY',
@@ -27,6 +31,48 @@ function fakeResponse(label: string): ChartAnalysisResponse {
         generated_at: '2026-12-14T13:00:00+08:00',
         usage: null,
         warnings: [],
+        record_id: recordId,
+        saved_at: recordId ? '2026-12-14T13:00:01+08:00' : null,
+    };
+}
+
+function fakeRecord(id: string, symbol = '2330'): ChartAnalysisRecordSummary {
+    return {
+        id,
+        created_at: '2026-12-14T13:00:00+08:00',
+        updated_at: '2026-12-14T13:00:00+08:00',
+        symbol,
+        name: '台積電',
+        security_type: 'STK',
+        exchange: 'TSE',
+        interval: '5m',
+        session_mode: 'all',
+        context_key: `${symbol}|5m|all`,
+        provider: 'agy',
+        provider_label: 'AGY',
+        model: 'gemini-4-neon',
+        effort: 'low',
+        focus: 'overview',
+        bias: 'bullish',
+        custom_prompt: '',
+        quote_close: 1050,
+        quote_change_rate: 1.2,
+        summary: {
+            bias: 'bullish',
+            direction: '多方守穩',
+            short_plan: '觀望',
+            long_plan: '回測偏多',
+        },
+        fib_retracement: null,
+        has_analysis: true,
+        used_screenshot: false,
+        has_screenshot: false,
+        bar_count: 20,
+        duration_seconds: 1.0,
+        generated_at: '2026-12-14T13:00:00+08:00',
+        warnings: [],
+        pinned: false,
+        note: '',
     };
 }
 
@@ -170,6 +216,52 @@ describe('chart-ai-registry', () => {
         expect(result.current.sources).toHaveLength(1);
         act(() => cleanup2());
         expect(result.current.sources).toHaveLength(0);
+        unmount();
+    });
+
+    it('manages shared analysis records and clears matching cached record_id on removal', () => {
+        const { result, unmount } = renderHook(() => useChartAiRegistry());
+        expect(result.current.recordsLoaded).toBe(false);
+        expect(result.current.recordsTotal).toBe(0);
+
+        const rec1 = fakeRecord('rec-1', '2330');
+        const rec2 = fakeRecord('rec-2', 'TXFR1');
+
+        act(() => {
+            setCachedChartAiResult({
+                key: '2330|5m|all',
+                result: fakeResponse('cached', 'rec-1'),
+                screenshot: null,
+            });
+            setChartAiRecords([rec1], 1);
+        });
+        expect(result.current.recordsLoaded).toBe(true);
+        expect(result.current.recordsTotal).toBe(1);
+        expect(result.current.records.map((r) => r.id)).toEqual(['rec-1']);
+
+        act(() => {
+            upsertChartAiRecord(rec2);
+        });
+        expect(result.current.recordsTotal).toBe(2);
+        expect(result.current.records.map((r) => r.id)).toEqual(['rec-2', 'rec-1']);
+
+        act(() => {
+            upsertChartAiRecord({ ...rec2, note: '已更新備註' });
+            patchChartAiRecord('rec-1', { pinned: true, note: '星標筆記' });
+        });
+        expect(result.current.recordsTotal).toBe(2);
+        expect(result.current.records.find((r) => r.id === 'rec-2')?.note).toBe('已更新備註');
+        expect(result.current.records.find((r) => r.id === 'rec-1')?.pinned).toBe(true);
+        expect(result.current.records.find((r) => r.id === 'rec-1')?.note).toBe('星標筆記');
+
+        act(() => {
+            removeChartAiRecord('rec-1');
+        });
+        expect(result.current.recordsTotal).toBe(1);
+        expect(result.current.records.map((r) => r.id)).toEqual(['rec-2']);
+        expect(getCachedChartAiResult('2330|5m|all')?.result.record_id).toBeNull();
+        expect(getCachedChartAiResult('2330|5m|all')?.result.saved_at).toBeNull();
+
         unmount();
     });
 });

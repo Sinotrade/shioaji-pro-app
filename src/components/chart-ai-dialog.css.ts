@@ -681,3 +681,377 @@ export const fibStatus = styleVariants({
         },
     ],
 });
+
+export const tabsBar = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+    padding: `${vars.space.xs} ${vars.space.md}`,
+    background: vars.color.panel,
+    borderBottom: `1px solid ${vars.color.border}`,
+    flexShrink: 0,
+});
+
+export const tabsGroup = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+});
+
+const tabBtnBase = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    height: '1.7rem',
+    padding: '0 10px',
+    borderRadius: vars.radius.sm,
+    border: `1px solid transparent`,
+    background: 'transparent',
+    fontFamily: vars.font.body,
+    fontSize: '0.73rem',
+    fontWeight: 500,
+    cursor: 'pointer',
+    transition: 'background 0.15s ease, color 0.15s ease, border-color 0.15s ease',
+});
+
+export const tabBtn = styleVariants({
+    normal: [
+        tabBtnBase,
+        {
+            color: vars.color.mutedForeground,
+            ':hover': {
+                background: vars.color.muted,
+                color: vars.color.foreground,
+            },
+        },
+    ],
+    active: [
+        tabBtnBase,
+        {
+            background: vars.color.accentDim,
+            borderColor: vars.color.accent,
+            color: vars.color.foreground,
+            fontWeight: 600,
+        },
+    ],
+});
+
+export const tabBadge = style({
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.66rem',
+    lineHeight: 1.2,
+    padding: '1px 5px',
+    borderRadius: '9999px',
+    background: vars.color.muted,
+    border: `1px solid ${vars.color.border}`,
+    color: vars.color.mutedForeground,
+});
+
+export const savedBadge = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '2px 7px',
+    borderRadius: vars.radius.sm,
+    background: vars.color.successDim,
+    border: `1px solid ${vars.color.success}`,
+    color: vars.color.success,
+    fontFamily: vars.font.body,
+    fontSize: '0.68rem',
+    fontWeight: 600,
+});
+
+export const starBtnActive = style({
+    selectors: {
+        '&&': {
+            borderColor: vars.color.amber,
+            color: vars.color.amber,
+            background: vars.color.accentDim,
+        },
+    },
+});
+
+export const noteCard = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    borderRadius: vars.radius.md,
+    background: vars.color.panel,
+    border: `1px solid ${vars.color.border}`,
+});
+
+export const noteHeader = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+});
+
+export const noteTitle = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    fontFamily: vars.font.display,
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    color: vars.color.foreground,
+});
+
+export const noteHint = style({
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+});
+
+export const noteTextarea = style({
+    selectors: {
+        '&&': {
+            minHeight: '3.75rem',
+            maxHeight: '10rem',
+            width: '100%',
+            padding: `${vars.space.xs} ${vars.space.sm}`,
+            background: vars.color.inset,
+            borderColor: vars.color.borderBright,
+            fontSize: '0.76rem',
+            lineHeight: 1.5,
+            resize: 'vertical',
+        },
+    },
+});
+
+export const noteFooter = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+    flexWrap: 'wrap',
+});
+
+export const noteStatusOk = style({
+    fontSize: '0.7rem',
+    color: vars.color.success,
+});
+
+export const noteStatusErr = style({
+    fontSize: '0.7rem',
+    color: vars.color.danger,
+});
+
+export const emptyWrap = style({
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: vars.space.md,
+    minHeight: '10rem',
+    padding: `${vars.space.md} 0`,
+});
+
+export const emptyText = style({
+    color: vars.color.mutedForeground,
+    fontSize: '0.78rem',
+    textAlign: 'center',
+});
+
+export const lastRecordCard = style({
+    width: '100%',
+    maxWidth: '34rem',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    borderRadius: vars.radius.md,
+    background: vars.color.panel,
+    border: `1px solid ${vars.color.borderBright}`,
+});
+
+export const lastRecordHeader = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+    fontSize: '0.72rem',
+    color: vars.color.mutedForeground,
+});
+
+export const lastRecordTitle = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    fontWeight: 600,
+    color: vars.color.foreground,
+});
+
+export const lastRecordSummary = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space.xs,
+    fontSize: '0.78rem',
+    color: vars.color.foreground,
+    lineHeight: 1.5,
+    minWidth: 0,
+});
+
+export const lastRecordSummaryText = style({
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+    flex: 1,
+});
+
+export const historyFilters = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    background: vars.color.panel,
+    borderBottom: `1px solid ${vars.color.border}`,
+    flexShrink: 0,
+});
+
+export const historySearchWrap = style({
+    position: 'relative',
+    flex: '1 1 11rem',
+    minWidth: '8rem',
+});
+
+export const historySearchInput = style({
+    selectors: {
+        '&&': {
+            height: '1.7rem',
+            padding: '0 8px',
+            fontSize: '0.72rem',
+            background: vars.color.inset,
+        },
+    },
+});
+
+export const historyList = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.xs,
+});
+
+export const historyCard = style({
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    borderRadius: vars.radius.md,
+    background: vars.color.panel,
+    border: `1px solid ${vars.color.border}`,
+    transition: 'border-color 0.15s ease, background 0.15s ease',
+    ':hover': {
+        borderColor: vars.color.borderBright,
+        background: vars.color.panelRaised,
+    },
+});
+
+export const historyCardMain = style({
+    flex: 1,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    textAlign: 'left',
+    color: 'inherit',
+    cursor: 'pointer',
+});
+
+export const historyCardTop = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
+    minWidth: 0,
+});
+
+export const historySymbol = style({
+    fontFamily: vars.font.display,
+    fontSize: '0.78rem',
+    fontWeight: 600,
+    color: vars.color.foreground,
+});
+
+export const historyTime = style({
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+});
+
+export const historySummary = style({
+    fontSize: '0.76rem',
+    lineHeight: 1.45,
+    color: vars.color.foreground,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    maxWidth: '100%',
+});
+
+export const historyNotePreview = style({
+    fontSize: '0.7rem',
+    color: vars.color.mutedForeground,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    maxWidth: '100%',
+});
+
+export const historyCardActions = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    flexShrink: 0,
+});
+
+export const historyIconTag = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    color: vars.color.mutedForeground,
+});
+
+export const detailTopBar = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+    padding: `${vars.space.xs} ${vars.space.md}`,
+    background: vars.color.panel,
+    borderBottom: `1px solid ${vars.color.border}`,
+    flexShrink: 0,
+});
+
+export const detailTopLeft = style({
+    display: 'inline-flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
+    minWidth: 0,
+});
+
+export const detailPromptBox = style({
+    padding: `${vars.space.xs} ${vars.space.sm}`,
+    borderRadius: vars.radius.sm,
+    background: vars.color.inset,
+    border: `1px solid ${vars.color.border}`,
+    fontSize: '0.74rem',
+    color: vars.color.mutedForeground,
+    lineHeight: 1.5,
+});
+
+export const fibMismatchHint = style({
+    fontSize: '0.7rem',
+    color: vars.color.mutedForeground,
+    lineHeight: 1.4,
+});

@@ -188,6 +188,7 @@ class ChartAnalysisRequest(BaseModel):
     drawings: list[ChartDrawingSnapshot] = Field(default_factory=list, max_length=MAX_DRAWINGS)
     higher_timeframes: list[ChartHigherTimeframe] = Field(default_factory=list, max_length=3)
     screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
+    save: bool = True
 
     @field_validator("model")
     @classmethod

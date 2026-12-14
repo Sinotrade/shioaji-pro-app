@@ -8,16 +8,22 @@ import {
     markChartAiAgentMounted,
     setActiveChartAiSource,
     setCachedChartAiResult,
+    setChartAiRecords,
     useChartAiRegistry,
 } from '../lib/chart-ai-registry';
+import { fetchChartAnalysisRecords } from '../lib/chart-ai';
 import { ChartAiDialog, ChartAiWorkspace } from './chart-ai-dialog';
+import { ChartAiHistory } from './chart-ai-history';
+import { ChartAiTabsBar, type ChartAiTab } from './chart-ai-result-view';
 import * as dialogStyles from './chart-ai-dialog.css';
 import * as styles from './chart-ai-panel.css';
 
 export function ChartAiPanel() {
-    const { sources, activeSourceId, trigger, cachedByKey } = useChartAiRegistry();
+    const { sources, activeSourceId, trigger, cachedByKey, recordsTotal, recordsLoaded } = useChartAiRegistry();
     const [zoomOpen, setZoomOpen] = useState(false);
     const [runSeq, setRunSeq] = useState(0);
+    const [emptyTab, setEmptyTab] = useState<ChartAiTab>('live');
+    const [emptySelectedRecordId, setEmptySelectedRecordId] = useState<string | null>(null);
     const lastTriggerSeqRef = useRef(trigger?.seq ?? 0);
 
     useEffect(() => markChartAiAgentMounted(), []);
@@ -29,6 +35,21 @@ export function ChartAiPanel() {
     }, [trigger]);
 
     const activeSource = sources.find((s) => s.id === activeSourceId) ?? sources[0] ?? null;
+
+    useEffect(() => {
+        if (activeSource || recordsLoaded) return;
+        const controller = new AbortController();
+        void fetchChartAnalysisRecords({ limit: 50 }, controller.signal)
+            .then((data) => {
+                if (controller.signal.aborted) return;
+                setChartAiRecords(data.items, data.total);
+            })
+            .catch(() => {
+                // Silent prefetch failure should not break empty-state rendering.
+            });
+        return () => controller.abort();
+    }, [activeSource, recordsLoaded]);
+
     const cachedEntry = activeSource ? (cachedByKey.get(activeSource.contextKey) ?? null) : null;
 
     return (
@@ -78,9 +99,28 @@ export function ChartAiPanel() {
             </div>
 
             {!activeSource ? (
-                <div className={dialogStyles.panelEmptyState}>
-                    請先在版面中開啟至少一個「K 線圖」面板，即可在此常駐檢視並一鍵執行 AI K 線分析。
-                </div>
+                <>
+                    <ChartAiTabsBar
+                        activeTab={emptyTab}
+                        onTabChange={(tab) => {
+                            setEmptyTab(tab);
+                            if (tab === 'history') setEmptySelectedRecordId(null);
+                        }}
+                        recordsTotal={recordsTotal}
+                    />
+                    {emptyTab === 'history' ? (
+                        <ChartAiHistory
+                            active={true}
+                            compact={true}
+                            selectedRecordId={emptySelectedRecordId}
+                            onSelectRecordId={setEmptySelectedRecordId}
+                        />
+                    ) : (
+                        <div className={dialogStyles.panelEmptyState}>
+                            請先在版面中開啟至少一個「K 線圖」面板，即可在此常駐檢視並一鍵執行 AI K 線分析。
+                        </div>
+                    )}
+                </>
             ) : (
                 <ChartAiWorkspace
                     active={true}

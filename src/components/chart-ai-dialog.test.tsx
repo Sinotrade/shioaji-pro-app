@@ -1,16 +1,27 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
-import type { ChartAiFibProposal, ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+import type {
+    ChartAiFibProposal,
+    ChartAiProvidersResponse,
+    ChartAnalysisRecordDetail,
+    ChartAnalysisRecordSummary,
+    ChartAnalysisResponse,
+} from '../lib/chart-ai';
 import { loadChartAiPrefs } from '../lib/chart-ai';
 import { resetChartAiRegistryForTest } from '../lib/chart-ai-registry';
 
 const mocks = vi.hoisted(() => ({
     fetchProviders: vi.fn(),
     requestAnalysis: vi.fn(),
+    fetchRecords: vi.fn(),
+    fetchRecord: vi.fn(),
+    saveRecord: vi.fn(),
+    updateRecord: vi.fn(),
+    deleteRecord: vi.fn(),
 }));
 
 vi.mock('../lib/chart-ai', async (importOriginal) => {
@@ -19,6 +30,11 @@ vi.mock('../lib/chart-ai', async (importOriginal) => {
         ...actual,
         fetchChartAiProviders: (...args: unknown[]) => mocks.fetchProviders(...args),
         requestChartAnalysis: (...args: unknown[]) => mocks.requestAnalysis(...args),
+        fetchChartAnalysisRecords: (...args: unknown[]) => mocks.fetchRecords(...args),
+        fetchChartAnalysisRecord: (...args: unknown[]) => mocks.fetchRecord(...args),
+        saveChartAnalysisRecord: (...args: unknown[]) => mocks.saveRecord(...args),
+        updateChartAnalysisRecord: (...args: unknown[]) => mocks.updateRecord(...args),
+        deleteChartAnalysisRecord: (...args: unknown[]) => mocks.deleteRecord(...args),
     };
 });
 
@@ -134,10 +150,72 @@ function Harness({
     );
 }
 
+function makeRecordSummary(overrides?: Partial<ChartAnalysisRecordSummary>): ChartAnalysisRecordSummary {
+    return {
+        id: 'rec-default-1',
+        created_at: '2026-12-14T10:30:00+08:00',
+        updated_at: '2026-12-14T10:30:00+08:00',
+        symbol: '2330',
+        name: '台積電',
+        security_type: 'STK',
+        exchange: 'TSE',
+        interval: '5m',
+        session_mode: 'all',
+        context_key: '2330|5m|all',
+        provider: 'agy',
+        provider_label: 'AGY (Antigravity CLI)',
+        model: 'gemini-4-neon-low',
+        effort: 'low',
+        focus: 'overview',
+        bias: 'bearish',
+        custom_prompt: '',
+        quote_close: 1008,
+        quote_change_rate: 0.8,
+        summary: {
+            bias: 'bearish',
+            direction: '短線轉弱偏空（跌回 **37,245** 下方）',
+            short_plan: '反彈不過 **37,215～37,245** 偏空',
+            long_plan: '先觀望',
+        },
+        fib_retracement: null,
+        has_analysis: true,
+        used_screenshot: true,
+        has_screenshot: true,
+        bar_count: 60,
+        duration_seconds: 4.2,
+        generated_at: '2026-12-14T10:30:00+08:00',
+        warnings: [],
+        pinned: false,
+        note: '',
+        ...overrides,
+    };
+}
+
+function makeRecordDetail(overrides?: Partial<ChartAnalysisRecordDetail>): ChartAnalysisRecordDetail {
+    return {
+        ...makeRecordSummary(overrides),
+        analysis: '詳細歷史分析內容',
+        usage: null,
+        screenshot_data_url: 'data:image/png;base64,FAKE',
+        ...overrides,
+    };
+}
+
 beforeEach(() => {
     localStorage.clear();
     mocks.fetchProviders.mockReset().mockResolvedValue(providersFixture);
     mocks.requestAnalysis.mockReset().mockResolvedValue(makeResponse());
+    mocks.fetchRecords.mockReset().mockResolvedValue({ total: 0, items: [] });
+    mocks.fetchRecord.mockReset().mockResolvedValue(makeRecordDetail());
+    mocks.saveRecord.mockReset().mockResolvedValue(makeRecordDetail({ id: 'rec-manual-1' }));
+    mocks.updateRecord.mockReset().mockImplementation(async (id: string, patch: { note?: string; pinned?: boolean }) => (
+        makeRecordSummary({
+            id,
+            ...(patch.note !== undefined ? { note: patch.note } : {}),
+            ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+        })
+    ));
+    mocks.deleteRecord.mockReset().mockImplementation(async (id: string) => ({ deleted: true, id }));
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     Element.prototype.scrollIntoView = vi.fn();
     Element.prototype.hasPointerCapture = () => false;
@@ -437,5 +515,174 @@ describe('ChartAiDialog', () => {
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
         expect(onApplyFib).toHaveBeenCalledTimes(1);
         expect((await screen.findByRole('status')).textContent).toContain('未回傳明確的費波那契波段起訖點');
+    });
+
+    it('auto-saves analysis by default, supports star/note updates, and allows manual save when autoSave is off', async () => {
+        const user = userEvent.setup();
+        mocks.requestAnalysis
+            .mockResolvedValueOnce(makeResponse({ record_id: 'rec-auto-1', saved_at: '2026-12-14T10:30:01+08:00' }))
+            .mockResolvedValueOnce(makeResponse({ record_id: null, saved_at: null }));
+        mocks.saveRecord.mockResolvedValueOnce(
+            makeRecordDetail({ id: 'rec-manual-9', symbol: '2330', analysis: '' }),
+        );
+
+        render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        const autoSaveCheckbox = screen.getByRole('checkbox', { name: '自動記錄' });
+        expect(autoSaveCheckbox.getAttribute('aria-checked')).toBe('true');
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({ save: true });
+        expect(await screen.findByTestId('chart-ai-saved-badge')).toBeDefined();
+        expect(screen.getByTestId('chart-ai-records-count').textContent).toBe('1');
+
+        // Toggle star and save trade note
+        await user.click(screen.getByRole('button', { name: '加入星標' }));
+        await waitFor(() => expect(mocks.updateRecord).toHaveBeenCalledWith('rec-auto-1', { pinned: true }));
+        expect((await screen.findByRole('button', { name: '取消星標' })).getAttribute('aria-pressed')).toBe('true');
+
+        const noteBox = screen.getByRole('textbox', { name: '交易備註' });
+        await user.type(noteBox, '跌破 37245 可放空');
+        await user.click(screen.getByRole('button', { name: '儲存備註' }));
+        await waitFor(() =>
+            expect(mocks.updateRecord).toHaveBeenCalledWith('rec-auto-1', { note: '跌破 37245 可放空' }),
+        );
+        expect(await screen.findByText('已儲存備註')).toBeDefined();
+
+        // Turn off 自動記錄 -> sends save: false, shows 儲存記錄 button, then manual save works
+        await user.click(autoSaveCheckbox);
+        await user.click(screen.getByRole('button', { name: '重新分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
+        expect(mocks.requestAnalysis.mock.calls[1]![0]).toMatchObject({ save: false });
+
+        const manualSaveBtn = await screen.findByRole('button', { name: '儲存記錄' });
+        await user.click(manualSaveBtn);
+        await waitFor(() => expect(mocks.saveRecord).toHaveBeenCalledTimes(1));
+        expect(await screen.findByTestId('chart-ai-saved-badge')).toBeDefined();
+        expect(screen.getByTestId('chart-ai-records-count').textContent).toBe('2');
+    });
+
+    it('shows 上次記錄 in empty state for matching contextKey and opens its detail directly', async () => {
+        const user = userEvent.setup();
+        const priorRecord = makeRecordSummary({
+            id: 'rec-prior-1',
+            context_key: '2330|5m|all',
+            summary: {
+                bias: 'bullish',
+                direction: '守穩 **1,050** 偏多續攻',
+                short_plan: '觀望',
+                long_plan: '回測偏多',
+            },
+        });
+        mocks.fetchRecords.mockResolvedValue({ total: 1, items: [priorRecord] });
+        mocks.fetchRecord.mockResolvedValueOnce(
+            makeRecordDetail({
+                ...priorRecord,
+                analysis: '完整歷史文字補充',
+                screenshot_data_url: 'data:image/png;base64,HISTORICAL',
+            }),
+        );
+
+        render(<Harness />);
+        const lastCard = await screen.findByTestId('chart-ai-last-record');
+        expect(lastCard.textContent).toContain('上次記錄');
+        expect(lastCard.textContent).toContain('守穩 1,050 偏多續攻');
+
+        await user.click(screen.getByRole('button', { name: '檢視該筆記錄' }));
+        await waitFor(() => expect(mocks.fetchRecord).toHaveBeenCalledWith('rec-prior-1', expect.any(AbortSignal)));
+
+        expect(await screen.findByRole('button', { name: '返回清單' })).toBeDefined();
+        await user.click(screen.getByRole('button', { name: '檢視截圖' }));
+        const img = await screen.findByAltText('2330 歷史分析圖表截圖');
+        expect(img.getAttribute('src')).toBe('data:image/png;base64,HISTORICAL');
+    });
+
+    it('filters history records, enforces chart context match for Fibonacci apply, and handles two-step delete', async () => {
+        const user = userEvent.setup();
+        const fibProposal: ChartAiFibProposal = {
+            trend: 'up',
+            start: { time: 1765674000, price: 1000, label: '09:00' },
+            end: { time: 1765677600, price: 1050, label: '10:00' },
+        };
+        const matchRec = makeRecordSummary({
+            id: 'rec-match',
+            symbol: '2330',
+            context_key: '2330|5m|all',
+            fib_retracement: fibProposal,
+        });
+        const otherRec = makeRecordSummary({
+            id: 'rec-other',
+            symbol: 'TXFR1',
+            name: '台指期',
+            interval: '15m',
+            context_key: 'TXFR1|15m|all',
+            fib_retracement: fibProposal,
+        });
+        mocks.fetchRecords.mockResolvedValue({ total: 2, items: [matchRec, otherRec] });
+        const onApplyFib = vi.fn(() => true);
+
+        render(
+            <Harness
+                initialCache={{
+                    key: '2330|5m|all',
+                    result: makeResponse({ record_id: 'rec-match', saved_at: '2026-12-14T10:30:00+08:00' }),
+                    screenshot: null,
+                }}
+                onApplyFib={onApplyFib}
+            />,
+        );
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        await user.click(screen.getByRole('tab', { name: /分析記錄/ }));
+        const listItems = await screen.findAllByTestId('chart-ai-history-item');
+        expect(listItems).toHaveLength(2);
+
+        // Filter by symbol & pinned & keyword
+        await user.click(screen.getByRole('button', { name: '僅看 2330' }));
+        await waitFor(() =>
+            expect(mocks.fetchRecords).toHaveBeenLastCalledWith(
+                expect.objectContaining({ symbol: '2330' }),
+                expect.any(AbortSignal),
+            ),
+        );
+        await user.click(screen.getByRole('button', { name: '星標' }));
+        await waitFor(() =>
+            expect(mocks.fetchRecords).toHaveBeenLastCalledWith(
+                expect.objectContaining({ symbol: '2330', pinned_only: true }),
+                expect.any(AbortSignal),
+            ),
+        );
+        await user.type(screen.getByRole('textbox', { name: '搜尋分析記錄' }), '突破{Enter}');
+        await waitFor(() =>
+            expect(mocks.fetchRecords).toHaveBeenLastCalledWith(
+                expect.objectContaining({ q: '突破' }),
+                expect.any(AbortSignal),
+            ),
+        );
+
+        // Open non-matching context record -> no apply button, shows mismatch hint
+        mocks.fetchRecord.mockResolvedValueOnce(makeRecordDetail(otherRec));
+        await user.click(screen.getByText(/TXFR1 台指期/));
+        expect(await screen.findByText(/目前圖表商品或週期與此記錄不同/)).toBeDefined();
+        expect(screen.queryByRole('button', { name: '套用費波那契到圖表' })).toBeNull();
+
+        // Back to list and open matching record -> can apply Fib
+        await user.click(screen.getByRole('button', { name: '返回清單' }));
+        mocks.fetchRecord.mockResolvedValueOnce(makeRecordDetail(matchRec));
+        const listEl = await screen.findByTestId('chart-ai-history-list');
+        await user.click(within(listEl).getByText(/2330 台積電/));
+        await user.click(await screen.findByRole('button', { name: '套用費波那契到圖表' }));
+        expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
+
+        // Back to list and test two-step inline delete on rec-match, verifying live cache record_id clears
+        await user.click(screen.getByRole('button', { name: '返回清單' }));
+        await user.click(await screen.findByRole('button', { name: '刪除 2330 記錄' }));
+        await user.click(screen.getByRole('button', { name: '確認刪除' }));
+        await waitFor(() => expect(mocks.deleteRecord).toHaveBeenCalledWith('rec-match'));
+
+        await user.click(screen.getByRole('tab', { name: /即時分析/ }));
+        expect(await screen.findByRole('button', { name: '儲存記錄' })).toBeDefined();
     });
 });
