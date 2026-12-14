@@ -14,7 +14,22 @@ vi.hoisted(() => {
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 const { historyBackend } = vi.hoisted(() => ({ historyBackend: vi.fn() }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {}, fetchKbars: (...args: unknown[]) => historyBackend(...args) }));
-vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+const scale = vi.hoisted(() => ({
+    getVisibleLogicalRange: vi.fn((): { from: number; to: number } | null => null),
+    setVisibleLogicalRange: vi.fn(),
+    scrollToRealTime: vi.fn(),
+}));
+vi.mock('lightweight-charts', async () => {
+    const { lwMock } = await import('./chart-session.test-harness');
+    const base = lwMock();
+    return { ...base, createChart: () => {
+        const chart = base.createChart();
+        const timeScale = new Proxy(chart.timeScale(), {
+            get: (target, key) => key in scale ? Reflect.get(scale, key) : target[key],
+        });
+        return new Proxy(chart, { get: (target, key) => key === 'timeScale' ? () => timeScale : target[key] });
+    } };
+});
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -81,6 +96,9 @@ beforeEach(() => {
     quote = undefined;
     fetchMock.mockReset();
     historyBackend.mockReset();
+    scale.getVisibleLogicalRange.mockReset();
+    scale.setVisibleLogicalRange.mockClear();
+    scale.scrollToRealTime.mockClear();
     const sma = newInstance('sma');
     sma.params = { ...sma.params, period: 20 };
     saveInstances([sma, newInstance('vwap')]);
@@ -473,4 +491,50 @@ it('keeps futures session boundaries on a native 4h source and falls back to min
     await flush();
     expect(fetchMock.mock.calls[1]![3].timeframe).toBe(1);
     expect(series.last).toHaveLength(120);
+});
+
+
+describe('interval viewport', () => {
+    it.each([
+        // 54 five-minute bars become 18 fifteen-minute bars.
+        [{ from: 32.5, to: 58.5 }, { from: -3.5, to: 22.5 }], // 5.5 bars of right padding
+        [{ from: 17, to: 29 }, { from: -3, to: 9 }], // right edge at 11:30
+    ])('preserves the view %o without scrolling when a page arrives', async (before, after) => {
+        setNow('2026-09-25T13:31:00');
+        saveInstances([]);
+        let finish!: (bars: typeof BARS) => void;
+        fetchMock.mockResolvedValueOnce(BARS).mockReturnValueOnce(new Promise(r => { finish = r; }));
+        const r = mount({ contract: stk, interval: '5m' });
+        await flush();
+        scale.getVisibleLogicalRange.mockReturnValue(before);
+        scale.scrollToRealTime.mockClear();
+        act(() => btn(r, '15m')[0]!.props.onClick());
+        await flush();
+        expect(scale.scrollToRealTime).not.toHaveBeenCalled();
+        expect(scale.setVisibleLogicalRange).toHaveBeenCalledWith(after);
+        // A pan while waiting for older data must take priority.
+        scale.getVisibleLogicalRange.mockReturnValue({ from: 2, to: 14 });
+        finish(kbars([['2026-09-10T09:00:00', '2026-09-10T09:30:00', () => 990]]));
+        await flush();
+        expect(scale.setVisibleLogicalRange).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the original viewport through two cold switches and drops it on a symbol change', async () => {
+        setNow('2026-09-25T13:31:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValueOnce(nativeBars(BARS, 5)).mockReturnValueOnce(new Promise(() => {}))
+            .mockResolvedValue(BARS);
+        const r = mount({ contract: stk, interval: '5m' });
+        await flush();
+        scale.getVisibleLogicalRange.mockReturnValue({ from: 32, to: 58 });
+        act(() => btn(r, '3m')[0]!.props.onClick());
+        await flush();
+        scale.getVisibleLogicalRange.mockReturnValue(null);
+        act(() => btn(r, '1m')[0]!.props.onClick());
+        await flush();
+        expect(scale.setVisibleLogicalRange).toHaveBeenCalledWith({ from: 248, to: 274 });
+        act(() => r.update(createElement(CandleChart, { contract: { ...stk, code: '2317' } })));
+        await flush();
+        expect(scale.setVisibleLogicalRange).toHaveBeenCalledTimes(1);
+    });
 });

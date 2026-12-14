@@ -7,6 +7,7 @@ import {
     appendTrade, availableDays, barsForWindow, compatibleHistory,
     historyTimeframe, prependPage, type MinuteHistory,
 } from '../lib/chart-minute-history';
+import { logicalToTime, timeToLogical } from '../lib/chart-drawing-geometry';
 import { getApiBase } from '../lib/runtime';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { useMarketSessionVersion } from '../lib/market-session';
@@ -342,7 +343,14 @@ export function CandleChart({
     // throw inside the effect, which unmounts the whole app (issue #1)
     const loadedKeyRef = useRef('');
     // 圖上目前畫的是哪一組（商品|週期|僅日盤）— 換組時同步清圖
-    const drawnKeyRef = useRef('');
+    const drawnRef = useRef({ source: '', minutes: 0 });
+    // A second switch can happen while a cold fetch has cleared the series.
+    const pendingViewRef = useRef<{
+        span: number;
+        padding: number;
+        rightTime: number | null;
+        prices: { from: number; to: number } | null;
+    } | null>(null);
     const quote = useQuote(contract.code);
     const marketSession = useMarketSessionVersion(contract.code);
     const themeSettings = useThemeSettings();
@@ -989,11 +997,36 @@ export function CandleChart({
         const today = dateStrOffset(0);
         const source = JSON.stringify([getApiBase(), contract, dayOnly, marketSession, today]);
         const key = `${source}|${historySeq}`;
-        const view = `${source}|${tf.minutes}`;
-        const initialDays = calendarHistoryDays(tf.days, tf.minutes);
+        const drawn = drawnRef.current;
+        const sameSource = drawn.source === source;
+        const sameView = sameSource && drawn.minutes === tf.minutes;
+        if (!sameSource || drawn.minutes >= 1440 || tf.minutes >= 1440) {
+            pendingViewRef.current = null;
+        } else if (!sameView && barsRef.current.length) {
+            const range = chartRef.current?.timeScale().getVisibleLogicalRange();
+            const price = candleSeriesRef.current?.priceScale();
+            if (range && range.to > range.from) {
+                const bars = barsRef.current;
+                const offset = range.to - (bars.length - 1);
+                // Follow the newest bar with the same padding, or preserve
+                // the time under the right edge when viewing older candles.
+                pendingViewRef.current = {
+                    span: range.to - range.from,
+                    padding: Math.max(0, offset),
+                    rightTime: offset >= 0 ? null : logicalToTime(bars.map(b => b.time), drawn.minutes * 60, range.to),
+                    prices: price?.options().autoScale === false ? price.getVisibleRange() : null,
+                };
+            }
+        }
+        const viewport = pendingViewRef.current;
+        // A shorter interval normally requests fewer days. Include the
+        // user's historical anchor within the API's single-request limit.
+        const anchorDays = viewport?.rightTime == null ? 0 :
+            Math.min(365, Math.max(0, Math.ceil((wallClockToUtc(today) - viewport.rightTime) / 86400) + 1));
+        const initialDays = calendarHistoryDays(Math.max(tf.days, anchorDays), tf.minutes);
         // A gap refresh is triggered by a real trade. Keep its source current
         // while REST catches up, but never carry it to another chart context.
-        const repairing = gapRevisionRef.current === historySeq && drawnKeyRef.current === view &&
+        const repairing = gapRevisionRef.current === historySeq && sameView &&
             historyRef.current.key !== key;
         if (historyRef.current.key !== key) {
             const cache = repairing ? new Map(historyRef.current.cache) : new Map<number, MinuteHistory>();
@@ -1006,7 +1039,7 @@ export function CandleChart({
         if (repairSource) loadedKeyRef.current = loadKey;
         const cached = repairing ? undefined : previous;
         const previewDays = cached ? availableDays(cached, initialDays, tf.minutes) : -1;
-        const reusable = cached !== undefined && previewDays >= 0;
+        const reusable = cached !== undefined && previewDays >= anchorDays;
         let history: MinuteHistory = reusable ? cached : {
             resolution: timeframe, days: initialDays, raw: [],
             includePreviousNight: contract.security_type === 'FUT' && canDayOnly && !dayOnly,
@@ -1014,8 +1047,8 @@ export function CandleChart({
         loadMoreRef.current = null;
         // 週期可直接重算時一起換圖。換商品或交易時段則立即清掉舊資料，
         // 同組手動更新／斷層補抓保留原圖。
-        if (drawnKeyRef.current !== view) {
-            drawnKeyRef.current = view;
+        if (!sameView) {
+            drawnRef.current = { source, minutes: tf.minutes };
             crosshairParamRef.current = null;
             if (!reusable) {
                 candleSeriesRef.current?.setData([]);
@@ -1135,9 +1168,20 @@ export function CandleChart({
                     }).catch(() => { /* optional, never affect the visible series */ });
                 }, 650);
             }
-            // Reset manual price-axis scaling for a newly loaded chart (#6).
-            chartRef.current?.timeScale().scrollToRealTime();
-            candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+            const timeScale = chartRef.current?.timeScale();
+            const priceScale = candleSeriesRef.current?.priceScale();
+            if (viewport) {
+                pendingViewRef.current = null;
+                const last = bars.length - 1;
+                const to = viewport.rightTime == null ? last + viewport.padding :
+                    Math.max(0, Math.min(last, timeToLogical(bars.map(b => b.time), tf.minutes * 60, viewport.rightTime)));
+                timeScale?.setVisibleLogicalRange({ from: to - viewport.span, to });
+                if (viewport.prices) priceScale?.setVisibleRange(viewport.prices);
+            } else if (!sameView) {
+                // Avoid an animation that can keep running into a later switch.
+                timeScale?.scrollToPosition(0, false);
+                priceScale?.applyOptions({ autoScale: true });
+            }
         };
         if (reusable) {
             showHistory();
