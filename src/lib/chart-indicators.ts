@@ -170,7 +170,7 @@ export function renderIndicatorSeries(
                 for (const lv of def.levels) {
                     firstSeries.createPriceLine({
                         price: lv,
-                        color: colors.grid,
+                        color: colors.refLine ?? colors.grid,
                         lineWidth: 1,
                         lineStyle: LineStyle.Dotted,
                         axisLabelVisible: false,

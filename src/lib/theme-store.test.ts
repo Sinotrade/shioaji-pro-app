@@ -116,4 +116,50 @@ describe('theme settings migration', () => {
         dark = true; onChange();
         expect(rootStyle.props.get('--accent')).toBe('#cba6f7');
     });
+
+    it('keeps background grid softer than structural refLine across dark, light, and custom themes', async () => {
+        const m = await loadWith(undefined);
+        const alphaOf = (rgba: string) => Number(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(rgba)?.[1] ?? NaN);
+
+        const dark = m.getChartColors({ mode: 'dark', convention: 'tw', fontScale: 1.15 });
+        const light = m.getChartColors({ mode: 'light', convention: 'tw', fontScale: 1.15 });
+        const customDark = m.getChartColors({
+            mode: 'dark',
+            preset: 'custom',
+            convention: 'tw',
+            fontScale: 1.15,
+            custom: {
+                base: 'dark',
+                background: '#0b1628',
+                panel: '#132238',
+                foreground: '#dfe7f5',
+                accent: '#4da3ff',
+                red: '#ff4d5e',
+                green: '#22c997',
+            },
+        });
+        const customLight = m.getChartColors({
+            mode: 'light',
+            preset: 'custom',
+            convention: 'tw',
+            fontScale: 1.15,
+            custom: {
+                base: 'light',
+                background: '#f5f3ed',
+                panel: '#ece8df',
+                foreground: '#2b2b28',
+                accent: '#3b715a',
+                red: '#c91f36',
+                green: '#087654',
+            },
+        });
+
+        for (const c of [dark, light, customDark, customLight]) {
+            expect(alphaOf(c.grid)).toBeLessThan(alphaOf(c.refLine));
+        }
+        expect(alphaOf(dark.grid)).toBeCloseTo(0.3, 2);
+        expect(alphaOf(light.grid)).toBeCloseTo(0.45, 2);
+        expect(alphaOf(customDark.grid)).toBeCloseTo(0.3, 2);
+        expect(alphaOf(customLight.grid)).toBeCloseTo(0.45, 2);
+    });
 });

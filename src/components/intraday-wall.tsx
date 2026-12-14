@@ -42,6 +42,7 @@ import {
     type ServerWatchlist
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
+import { useChartGridStyle } from '../lib/chart-grid-prefs';
 import type { ContractInfo } from '../lib/types/contract';
 import type { KBars, Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
@@ -243,6 +244,9 @@ function MiniIntraday({
     const themeSettings = useThemeSettings();
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
+    const gridStyle = useChartGridStyle();
+    const gridStyleRef = useRef(gridStyle);
+    gridStyleRef.current = gridStyle;
     const dispKey = dispKeyOf(disp);
     const isIndex = contract.security_type === 'IND';
     const avgColor = baseMode(themeSettings) === 'light' ? '#b97f14' : '#e0a43c';
@@ -269,7 +273,7 @@ function MiniIntraday({
             },
             grid: {
                 vertLines: { visible: false },
-                horzLines: { color: c.grid },
+                horzLines: { visible: gridStyleRef.current !== 'none', color: c.grid },
             },
             crosshair: {
                 vertLine: { visible: false, labelVisible: false },
@@ -424,6 +428,16 @@ function MiniIntraday({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [themeKey, dispKey, isIndex]);
+
+    useEffect(() => {
+        chartApiRef.current?.applyOptions({
+            grid: {
+                vertLines: { visible: false },
+                horzLines: { visible: gridStyle !== 'none', color: colors.grid },
+            },
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [gridStyle, themeKey]);
 
     useEffect(() => {
         const loadKey = `${contract.code}|${reloadSeq}|${themeKey}|${dispKey}`;

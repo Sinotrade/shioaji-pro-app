@@ -205,8 +205,10 @@ export function OptPayoff({ positions = [] }: { positions?: Position[] }) {
         const x = (s: number) => ((s - lo) / (hi - lo)) * W;
         const y = (p: number) => H - ((p - minP) / (maxP - minP)) * H;
 
+        const refColor = colors.refLine ?? colors.grid;
+
         // zero line
-        ctx.strokeStyle = colors.grid;
+        ctx.strokeStyle = refColor;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(0, y(0));
@@ -216,7 +218,7 @@ export function OptPayoff({ positions = [] }: { positions?: Position[] }) {
         // strike markers
         ctx.setLineDash([3, 3]);
         for (const k of new Set(strikes)) {
-            ctx.strokeStyle = colors.grid;
+            ctx.strokeStyle = refColor;
             ctx.beginPath();
             ctx.moveTo(x(k), 0);
             ctx.lineTo(x(k), H);

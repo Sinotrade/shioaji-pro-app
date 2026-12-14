@@ -41,6 +41,7 @@ export const APPEARANCE_PREF_KEYS = [
 export const CHART_PREF_KEYS = [
     'sj-pro-chart-quick-intervals',
     'sj-pro-chart-hover-price',
+    'sj-pro-chart-grid-style',
     'sj-pro-indicators-v3',
     'sj-pro-ind-defaults-v1',
     'sj-pro-ind-favs',

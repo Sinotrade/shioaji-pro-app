@@ -17,6 +17,7 @@ import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { fetchHistoryTicks } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, baseMode } from '../lib/theme-store';
+import { chartGridOptions, useChartGridStyle } from '../lib/chart-grid-prefs';
 import type { ContractInfo } from '../lib/types/contract';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
 import { dateStrOffset, wallClockToUtc } from '../lib/utils/kbars';
@@ -74,6 +75,9 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
     const [position, setPosition] = useState<ReplayPracticePosition | null>(null);
     const [trades, setTrades] = useState<ReplayPracticeTrade[]>(() => readReplayTrades());
     const themeSettings = useThemeSettings();
+    const gridStyle = useChartGridStyle();
+    const gridStyleRef = useRef(gridStyle);
+    gridStyleRef.current = gridStyle;
 
     // chart lifecycle
     useEffect(() => {
@@ -88,10 +92,7 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
                 fontSize: 10,
                 attributionLogo: false,
             },
-            grid: {
-                vertLines: { color: c.grid },
-                horzLines: { color: c.grid },
-            },
+            grid: chartGridOptions(gridStyleRef.current, c.grid),
             rightPriceScale: { borderColor: c.border },
             timeScale: {
                 borderColor: c.border,
@@ -114,6 +115,12 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
         // 只在深／淺底色改變時重建：重建會清掉已回放的線，自訂顏色微調不值得
     }, [baseMode(themeSettings)]);
+
+    useEffect(() => {
+        chartRef.current?.applyOptions({
+            grid: chartGridOptions(gridStyle, getChartColors(themeSettings).grid),
+        });
+    }, [gridStyle, themeSettings]);
 
     // load ticks
     useEffect(() => {

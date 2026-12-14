@@ -79,6 +79,11 @@ import {
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
 import {
+    CHART_GRID_OPTIONS,
+    setChartGridStyle,
+    useChartGridStyle,
+} from '../lib/chart-grid-prefs';
+import {
     isAgentHarnessEnabled,
     setAgentHarnessEnabled,
 } from '../lib/tauri';
@@ -147,6 +152,7 @@ function AppearanceSection() {
     const limitStyle = useLimitStyle();
     const toastScale = useToastScale();
     const headerItems = useHeaderItems();
+    const gridStyle = useChartGridStyle();
     return (
         <>
             <CustomThemeEditor />
@@ -200,6 +206,18 @@ function AppearanceSection() {
                             <ToggleGroupItem value={String(scale)} key={scale} className={styles.option}
                                 onClick={() => setToastScale(scale)}>
                                 {label}
+                            </ToggleGroupItem>
+                        ))}
+                    </ToggleGroup>}
+                </PreferenceRow>
+                <Separator />
+                <PreferenceRow label="圖表格線" caption="Chart Grid">
+                    {labelId => <ToggleGroup type="single" size="compact" variant="outline" value={gridStyle}
+                        aria-labelledby={labelId} className={styles.optionGroup}>
+                        {CHART_GRID_OPTIONS.map(o => (
+                            <ToggleGroupItem value={o.key} key={o.key} title={o.title} className={styles.option}
+                                onClick={() => setChartGridStyle(o.key)}>
+                                {o.label}
                             </ToggleGroupItem>
                         ))}
                     </ToggleGroup>}

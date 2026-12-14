@@ -169,6 +169,7 @@ export interface ChartColors {
     downVol: string;
     text: string;
     grid: string;
+    refLine: string;
     crosshair: string;
     border: string;
     labelBg: string;
@@ -186,7 +187,8 @@ export function getChartColors(s: ThemeSettings): ChartColors {
             down,
             downVol: alpha(down, 0.4),
             text: t.mutedForeground!,
-            grid: alpha(t.border!, 0.7),
+            grid: alpha(t.border!, custom.base === 'dark' ? 0.30 : 0.45),
+            refLine: alpha(t.border!, 0.7),
             crosshair: s.accent ?? t.accent!,
             border: t.border!,
             labelBg: t.panelRaised!,
@@ -203,7 +205,8 @@ export function getChartColors(s: ThemeSettings): ChartColors {
         down: isTw ? p.green : p.red,
         downVol: isTw ? greenVol : redVol,
         text: p.mutedForeground,
-        grid: alpha(p.border, mode === 'dark' ? 0.7 : 0.9),
+        grid: alpha(p.border, mode === 'dark' ? 0.30 : 0.45),
+        refLine: alpha(p.border, mode === 'dark' ? 0.7 : 0.9),
         crosshair: s.accent ?? p.accent,
         border: p.border,
         labelBg: p.panelRaised,

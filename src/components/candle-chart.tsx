@@ -42,11 +42,14 @@ import {
     Crosshair,
     Eye,
     EyeOff,
+    Grid2x2,
+    Grid2x2X,
     Lock,
     LockOpen,
     Maximize2,
     MoreHorizontal,
     OctagonX,
+    Rows3,
     Settings2,
     Star,
     X,
@@ -115,6 +118,7 @@ import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { chartGridOptions, nextChartGridStyle, setChartGridStyle, useChartGridStyle } from '../lib/chart-grid-prefs';
 import { THEME_PALETTES } from '../lib/theme-palette';
 import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
 import type { ChartAiFibProposal } from '../lib/chart-ai';
@@ -383,6 +387,9 @@ export function CandleChart({
     }, []);
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
+    const gridStyle = useChartGridStyle();
+    const gridStyleRef = useRef(gridStyle);
+    gridStyleRef.current = gridStyle;
     const [mode, setMode] = useState<TradeMode>('observe');
     // 圖表下單設定（#204）：每張圖自己一組（每市場一份），缺省取「設為預設」
     const orderMarket: ChartOrderMarket | null = contractMarket(contract.security_type);
@@ -706,12 +713,9 @@ export function CandleChart({
                 fontFamily: "'JetBrains Mono', monospace",
                 fontSize: 10,
                 attributionLogo: false,
-                panes: { enableResize: true, separatorColor: c.border, separatorHoverColor: c.grid },
+                panes: { enableResize: true, separatorColor: c.border, separatorHoverColor: c.refLine },
             },
-            grid: {
-                vertLines: { color: c.grid },
-                horzLines: { color: c.grid },
-            },
+            grid: chartGridOptions(gridStyleRef.current, c.grid),
             crosshair: {
                 vertLine: {
                     color: c.crosshair,
@@ -921,11 +925,8 @@ export function CandleChart({
         const chart = chartRef.current;
         if (!chart) return;
         chart.applyOptions({
-            layout: { textColor: colors.text, panes: { separatorColor: colors.border, separatorHoverColor: colors.grid } },
-            grid: {
-                vertLines: { color: colors.grid },
-                horzLines: { color: colors.grid },
-            },
+            layout: { textColor: colors.text, panes: { separatorColor: colors.border, separatorHoverColor: colors.refLine } },
+            grid: chartGridOptions(gridStyle, colors.grid),
             crosshair: {
                 vertLine: {
                     color: colors.crosshair,
@@ -947,7 +948,7 @@ export function CandleChart({
             wickUpColor: colors.up,
             wickDownColor: colors.down,
         });
-    }, [themeKey]);
+    }, [themeKey, gridStyle]);
 
     // K 棒讀值：歷史載入／換商品／換週期後重算
     useEffect(() => {
@@ -1665,7 +1666,7 @@ export function CandleChart({
                 for (const lv of def.levels) {
                     firstSeries.createPriceLine({
                         price: lv,
-                        color: colors.grid,
+                        color: colors.refLine,
                         lineWidth: 1,
                         lineStyle: LineStyle.Dotted,
                         axisLabelVisible: false,
@@ -2385,6 +2386,23 @@ export function CandleChart({
                     aria-pressed={showHighLow}
                 >
                     <ArrowUpDown size={12} />
+                </Button>
+                <Button size="compact" variant="ghost"
+                    className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
+                    onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
+                    title={gridStyle === 'horz'
+                        ? '背景格線：僅橫線 — 點擊切換淡方格'
+                        : gridStyle === 'both'
+                            ? '背景格線：淡方格 — 點擊關閉'
+                            : '背景格線：已關閉 — 點擊顯示僅橫線'}
+                    aria-label='背景格線'
+                    aria-pressed={gridStyle !== 'none'}
+                >
+                    {gridStyle === 'both'
+                        ? <Grid2x2 size={12} />
+                        : gridStyle === 'none'
+                            ? <Grid2x2X size={12} />
+                            : <Rows3 size={12} />}
                 </Button>
                 <span className={styles.toolbarDivider} />
                 <Button size="compact" variant="outline"

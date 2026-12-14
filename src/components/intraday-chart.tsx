@@ -45,6 +45,7 @@ import {
     type SessionWindow,
 } from '../lib/intraday-session';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
+import { chartGridOptions, useChartGridStyle } from '../lib/chart-grid-prefs';
 import type { ContractInfo } from '../lib/types/contract';
 import type { KBars } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
@@ -437,6 +438,9 @@ export function IntradayChart({
     const themeSettings = useThemeSettings();
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
+    const gridStyle = useChartGridStyle();
+    const gridStyleRef = useRef(gridStyle);
+    gridStyleRef.current = gridStyle;
     // 顯示設定的組合鍵 — load effect 與 live guard 必須用同一份。
     // 線寬不進 key：滑桿拖動連發，不能每步都整段重載
     const optsKey = `${themeKey}|${scaleMode}|${chartStyle}|${volMode}`;
@@ -461,10 +465,7 @@ export function IntradayChart({
                     enableResize: true,
                 },
             },
-            grid: {
-                vertLines: { color: c.grid },
-                horzLines: { color: c.grid },
-            },
+            grid: chartGridOptions(gridStyleRef.current, c.grid),
             crosshair: {
                 vertLine: {
                     color: c.crosshair,
@@ -690,6 +691,13 @@ export function IntradayChart({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [themeKey]);
+
+    useEffect(() => {
+        chartRef.current?.applyOptions({
+            grid: chartGridOptions(gridStyle, colors.grid),
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [gridStyle, themeKey]);
 
     // 價格/美國線/%/均價/量能資料清空（filler 時段軸另外處理）
     const clearSeries = () => {
