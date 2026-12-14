@@ -465,6 +465,20 @@ describe('shared trading state with isolated broker fixtures', () => {
         expect(store.getTradingState().queries.positions.updatedAt).not.toBeNull();
     });
 
+    it('accepts the local Paper balance note but keeps genuine account failures', async () => {
+        mocks.extraAccounts = [{ ...mocks.account, broker_id: 'LOCAL', account_id: 'PAPER-S' }];
+        mocks.balance.mockImplementation(async (a: Account) => ({ acc_balance: 100, date: '2026-09-15',
+            errmsg: a.account_id === 'PAPER-S' ? '本機模擬資金，未模擬保證金占用' : '' }));
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('account'); });
+        expect(store.getTradingState().funds?.[1]?.balance?.errmsg).toBe('');
+        expect(store.getTradingState().queries.account.reasons).toEqual([]);
+        mocks.balance.mockResolvedValue({ acc_balance: 0, errmsg: 'offline' });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('account'); });
+        expect(store.getTradingState().funds?.[1]?.error).toBeTruthy();
+    });
+
     it('reads funds for every signed account and preserves only the failed account snapshot', async () => {
         mocks.extraAccounts = [{ ...mocks.account, account_id: 'b' }, { ...mocks.account, account_id: 'f', account_type: 'F' }];
         mocks.balance.mockImplementation(async (a: Account) => ({ acc_balance: a.account_id === 'b' ? 200 : 100, date: '2026-09-15', errmsg: '' }));
@@ -1382,4 +1396,32 @@ it('an account refresh does not discard a fresh tick for another account', async
     expect(b).toMatchObject({ quantity: 1000, price: 101, last_price: 105, pnl: 4000 });
     // a was re-marked by its own snapshot (100), newer than the tick.
     expect(store.getTradingState().positions.find(p => p.account?.account_id === 'a')).toMatchObject({ last_price: 100 });
+});
+
+it('marks only matching holdings on valid ticks without advancing the query time or rereading accounts', async () => {
+    const query = store.getTradingState().queries.positions.updatedAt;
+    const reads = mocks.positions.mock.calls.length;
+    vi.advanceTimersByTime(1000);
+    await act(async () => {
+        mocks.tick!({ code: '2330', close: '199', simtrade: true });
+        mocks.tick!({ code: '9999', close: '101' });
+    });
+    expect(store.getTradingState().positions[0]!.markedAt).toBeUndefined();
+    await act(async () => { mocks.tick!({ code: '2330', close: '105' }); });
+    expect(store.getTradingState().positions[0]).toMatchObject({ markedAt: Date.now(), pnl: 5000 });
+    expect(store.getTradingState().queries.positions.updatedAt).toBe(query);
+    expect(mocks.positions).toHaveBeenCalledTimes(reads);
+});
+
+it('marks only the resolved expiry when a shared feed uses the continuous futures code', async () => {
+    mocks.account.account_type = 'F';
+    mocks.cached.mockImplementation((code: string) => ({ code, security_type: 'FUT', multiplier: 10,
+        target_code: code === 'TMFR1' ? 'TMFL6' : undefined }));
+    mocks.positions.mockResolvedValue(['TMFL6', 'TMFA7'].map((code, id) => ({
+        id, code, direction: 'Buy', quantity: 1, price: 37500, last_price: 37500, pnl: 0,
+    })));
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    await act(async () => { mocks.tick!({ code: 'TMFR1', close: '37505' }); });
+    expect(store.getTradingState().positions.map(p => p.pnl)).toEqual([50, 0]);
 });
