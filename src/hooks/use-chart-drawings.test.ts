@@ -1110,30 +1110,30 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         expect(TOOL_DEFAULT_COLORS.light.trend).not.toBe(TOOL_DEFAULT_COLORS.dark.trend);
     });
 
-    it('委託線與畫圖物件重疊：選取中的物件絕不讓；有畫圖時只能從右側把手區拖委託線', () => {
+    it('委託線與畫圖物件重疊：選取中或畫圖忙碌時不讓（僅價格軸標籤可拖）；未選取畫圖不阻擋瀏覽模式拖曳委託線', () => {
         const base = { drawingArmed: false, defaultPrevented: false };
         expect(orderLineMayTakePointer({ ...base })).toBe(true);
         expect(orderLineMayTakePointer({ ...base, drawingArmed: true, inGrip: true })).toBe(false);
         expect(orderLineMayTakePointer({ ...base, drawingHit: 'selected', inGrip: true })).toBe(false);
-        expect(orderLineMayTakePointer({ ...base, drawingHit: 'other' })).toBe(false);
+        expect(orderLineMayTakePointer({ ...base, drawingHit: 'other' })).toBe(true);
         expect(orderLineMayTakePointer({ ...base, drawingHit: 'other', inGrip: true })).toBe(true);
         expect(orderLineMayTakePointer({ ...base, drawingBusy: true })).toBe(false);
         expect(orderLineMayTakePointer({ ...base, drawingBusy: true, inGrip: true })).toBe(true);
     });
 
-    it('未選取的畫圖物件延伸到價格軸前的繪圖區、與委託線重疊：委託線不接手；只有價格軸上的委託標籤可以拖', () => {
+    it('選取中／畫圖忙碌時延伸到價格軸前的繪圖區只有價格軸標籤可拖；未選取背景畫圖不阻擋瀏覽模式拖曳委託線', () => {
         const hostWidth = 1000;
         const axis = 70;
-        const base = { drawingArmed: false, defaultPrevented: false, drawingHit: 'other' as const };
-        // 舊版的 90px 把手帶（價格軸左邊）現在屬於繪圖區
+        const busyBase = { drawingArmed: false, defaultPrevented: false, drawingHit: 'other' as const, drawingBusy: true };
         for (const x of [hostWidth - axis - 89, hostWidth - axis - 30, hostWidth - axis - 1]) {
             expect(inOrderLabelArea(x, hostWidth, axis)).toBe(false);
-            expect(orderLineMayTakePointer({ ...base, inGrip: inOrderLabelArea(x, hostWidth, axis) })).toBe(false);
+            expect(orderLineMayTakePointer({ ...busyBase, inGrip: inOrderLabelArea(x, hostWidth, axis) })).toBe(false);
         }
         // 價格軸上的委託標籤
         expect(inOrderLabelArea(hostWidth - axis + 5, hostWidth, axis)).toBe(true);
-        expect(orderLineMayTakePointer({ ...base, inGrip: true })).toBe(true);
-        // 沒有畫圖時照舊整條線都能拖
+        expect(orderLineMayTakePointer({ ...busyBase, inGrip: true })).toBe(true);
+        // 未選取背景畫圖且非畫圖忙碌時，整個繪圖區仍可拖曳未鎖定委託線
+        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: 'other', drawingBusy: false })).toBe(true);
         expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: null })).toBe(true);
     });
 
@@ -2260,7 +2260,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         ['channel', 70, 210], // 通道色帶
         ['text', 70, 209], // 文字框
         ['vertical', 50, 350], // 全高度線段
-    ] as const)('未選取 %s 可見區域（%s,%s）阻止委託線接手', async (tool, x, y) => {
+    ] as const)('畫圖物件（%s）可見區域（%s,%s）：未選取時不阻擋委託線拖曳，選取後才由畫圖優先', async (tool, x, y) => {
         vi.useFakeTimers();
         vi.setSystemTime(10000);
         try {
@@ -2273,9 +2273,11 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
             // fib 的標籤在錨點 x=200 左邊；其餘工具依各自幾何取點。
             const px = tool === 'fib' && x === 70 ? 260 : tool === 'channel' ? 260 : x;
             expect(api().drawingAt({ clientX: px, clientY: y })).toBe('other');
-            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(false);
+            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(true);
             await down(px, y);
             expect(api().selectedIds).toEqual([d.id]);
+            expect(api().drawingAt({ clientX: px, clientY: y })).toBe('selected');
+            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(false);
         } finally { vi.useRealTimers(); }
     });
 

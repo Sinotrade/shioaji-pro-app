@@ -1055,6 +1055,39 @@ describe('chart order settings button', () => {
         expect(downOnOrder.defaultPrevented).toBe(true);
     });
 
+    it('圖上有費波那契色帶時，未選取狀態下可直接在色帶上拖曳委託線改價；選取費波那契後則改由畫圖優先', async () => {
+        m.drawingLayer = true;
+        const drag = await orderDrag();
+        await act(async () => {
+            drawingApi().applyAiFib([{ time: 1000, price: 80 }, { time: 1120, price: 160 }]);
+        });
+
+        // 1. 瀏覽模式下游標移到費波那契色帶內的委託線（x=200 左於價格軸）：顯示改價游標，拖曳正常改價且不選取下方費波那契
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100, 200)); });
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 100, 200)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', 110, 200)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', 110, 200)); });
+        await flush();
+        expect(drawingApi().selected).toBeNull();
+        expect(drag.line.options().price).toBe(110);
+        expect(m.updatePrice).toHaveBeenCalledTimes(1);
+        expect(m.updatePrice).toHaveBeenCalledWith(drag.trade.order.id, 110);
+
+        // 2. 在委託線外點擊色帶選取費波那契後，繪圖區內改由畫圖優先，委託線不再搶奪拖曳
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 140, 200)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', 140, 200)); });
+        expect(drawingApi().selected?.tool).toBe('fib');
+
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 110, 200)); });
+        expect(m.hostNode!.style.cursor).not.toBe('ns-resize');
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 110, 200)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', 120, 200)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', 120, 200)); });
+        await flush();
+        expect(m.updatePrice).toHaveBeenCalledTimes(1);
+    });
+
     it('replaces the 量 input and 零股 toggle with one chip that shows only quantity and unit', async () => {
         await mount({ contract: stk });
         expect(text(chip())).toBe('1 張');

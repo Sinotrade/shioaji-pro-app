@@ -102,13 +102,13 @@ function claimKeyboard(token: object) {
 // 優先：武裝畫圖工具時，使用者要的是在那個價位畫線，按住稍微移動就
 // 送出改價會直接動到真實委託。
 //
-// 瀏覽模式下畫圖物件與委託線重疊時，使用者以為在拖畫圖、放開卻送出
-// 改價 — 所以：
+// 瀏覽模式下畫圖物件與委託線重疊時：
 // - 游標下是「選取中」的畫圖物件：委託線絕不接手
-// - 游標下有畫圖物件，或有物件選取中／量測顯示中：委託線只能從它自己
-//   的價格標籤（價格軸上的「買1 47,000」標籤）拖；繪圖區裡的任何一段都
-//   交給畫圖 — 繪圖區內不設把手帶，畫圖物件延伸到那裡時一樣不會被搶走
-// - 游標下什麼畫圖都沒有、也沒選取：照舊整條線都能拖
+// - 有物件選取中／量測顯示中／畫圖拖曳或文字編輯中（drawingBusy）：繪圖區
+//   屬於畫圖，委託線只能從價格軸上的標籤（「買1 47,000」且未壓到水平線標籤）拖
+// - 沒有物件選取也沒在畫圖時（僅背景有未選取的費波那契色帶、方框、通道或畫線）：
+//   未鎖定的委託線（±6px，含「買2 ⠿」把手與整條委託線）優先接手拖曳改價；
+//   點在委託線以外的色帶／線段則正常選取畫圖物件（選取後該物件即取得優先權）
 export type DrawingHit = 'selected' | 'other' | null;
 
 export function orderLineMayTakePointer(opts: {
@@ -124,7 +124,7 @@ export function orderLineMayTakePointer(opts: {
     if (opts.drawingArmed || opts.defaultPrevented) return false;
     if (opts.drawingHit === 'selected') return false;
     if (opts.inGrip) return !opts.drawingLabelAtPointer;
-    return !opts.drawingHit && !opts.drawingBusy;
+    return !opts.drawingBusy;
 }
 
 // 游標是否在委託線價格標籤所在的價格軸區（host 內 x 座標）。只有價格軸
