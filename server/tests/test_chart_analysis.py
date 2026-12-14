@@ -10,6 +10,7 @@ import pytest
 
 from fubon_bridge.app import create_app
 from fubon_bridge.chart_analysis import (
+    CSV_MAX_BARS,
     MAX_SCREENSHOT_BYTES,
     ChartAnalysisError,
     ChartAnalysisRequest,
@@ -22,6 +23,7 @@ from fubon_bridge.chart_analysis import (
     ChartIndicatorValue,
     ChartQuoteSummary,
     ChartVisibleRange,
+    _detect_swing_pivots,
     build_chart_prompt,
     decode_png_data_url,
     extract_structured_response,
@@ -1003,3 +1005,102 @@ def test_chart_analysis_store_prunes_oldest_unpinned_while_preserving_pinned(tmp
     assert u2["id"] in ids
     assert u3["id"] in ids
     assert listed["total"] == 3
+
+
+def test_detect_swing_pivots_and_prompt_optimal_context():
+    assert CSV_MAX_BARS == 180
+    assert _detect_swing_pivots([], None) == []
+    flat = [
+        ChartCandle(time=1765674000 + i * 300, open=100.0, high=100.0, low=100.0, close=100.0, volume=10.0)
+        for i in range(10)
+    ]
+    assert _detect_swing_pivots(flat, None) == []
+
+    def _zigzag_candles(total: int = 150, start_ts: int = 1765674000) -> list[dict]:
+        anchors = [(0, 1000.0), (19, 1050.0), (39, 1010.0), (89, 1120.0), (119, 1070.0), (total - 1, 1104.0)]
+        closes: list[float] = [1000.0] * total
+        for (i0, p0), (i1, p1) in zip(anchors, anchors[1:]):
+            span = max(1, i1 - i0)
+            for idx in range(i0, i1 + 1):
+                closes[idx] = p0 + (p1 - p0) * (idx - i0) / span
+        rows = []
+        for idx, close_p in enumerate(closes):
+            prev_c = closes[idx - 1] if idx > 0 else close_p
+            high_p = max(prev_c, close_p) + 2.0
+            low_p = min(prev_c, close_p) - 2.0
+            if idx == 0:
+                low_p = 995.0
+            elif idx == 19:
+                high_p = 1055.0
+            elif idx == 39:
+                low_p = 1006.0
+            elif idx == 89:
+                high_p = 1125.0
+            elif idx == 119:
+                low_p = 1066.0
+            elif idx == total - 1:
+                high_p = 1106.0
+            rows.append(
+                {
+                    "time": start_ts + idx * 300,
+                    "open": prev_c,
+                    "high": high_p,
+                    "low": low_p,
+                    "close": close_p,
+                    "volume": 500.0 + idx,
+                }
+            )
+        return rows
+
+    raw_150 = _zigzag_candles(150)
+    parsed_150 = [ChartCandle.model_validate(item) for item in raw_150]
+    pivots = _detect_swing_pivots(parsed_150, atr14=5.0)
+    assert pivots == [
+        ("L", 0, 995.0),
+        ("H", 19, 1055.0),
+        ("L", 39, 1006.0),
+        ("H", 89, 1125.0),
+        ("L", 119, 1066.0),
+        ("H", 149, 1106.0),
+    ]
+    assert all(p1[1] < p2[1] for p1, p2 in zip(pivots, pivots[1:]))
+
+    # Tight zoom prompt preserves structural pivots and warns not to zoom-lock Fib selection
+    req_tight = ChartAnalysisRequest.model_validate(
+        _sample_payload(
+            candles=raw_150,
+            visible_range={
+                "from_time": raw_150[132]["time"],
+                "to_time": raw_150[149]["time"],
+                "bar_count": 18,
+                "high": 1106.0,
+                "low": 1085.0,
+            },
+        )
+    )
+    _, tight_prompt = build_chart_prompt(req_tight)
+    assert "使用者目前畫面放大較近（僅 18 根）" in tight_prompt
+    assert "自動偵測主波段轉折點（涵蓋最近 150 根，不受局部縮放侷限）" in tight_prompt
+    assert "H #89" in tight_prompt
+    assert "自動偵測主波段轉折點」" in tight_prompt
+
+    # Wide zoom prompt emits up to CSV_MAX_BARS (180) CSV rows and wide-zoom guidance
+    raw_200 = _sample_candles(200)
+    req_wide = ChartAnalysisRequest.model_validate(
+        _sample_payload(
+            candles=raw_200,
+            visible_range={
+                "from_time": raw_200[0]["time"],
+                "to_time": raw_200[199]["time"],
+                "bar_count": 260,
+                "high": 1300.0,
+                "low": 980.0,
+            },
+        )
+    )
+    _, wide_prompt = build_chart_prompt(req_wide)
+    assert "使用者目前畫面縮得很遠（涵蓋 260 根）" in wide_prompt
+    assert "【近期 K 線數據 CSV（最近 180 根，時間為台北時間）】" in wide_prompt
+    assert "\n179," in wide_prompt
+    assert "\n180," not in wide_prompt
+

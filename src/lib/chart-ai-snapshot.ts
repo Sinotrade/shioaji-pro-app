@@ -27,7 +27,8 @@ import type {
 } from './chart-ai';
 
 const MAX_CONTEXT_LOOKBACK = 40;
-const MAX_SENT_CANDLES = 160;
+const MIN_OPTIMAL_CANDLES = 120;
+const MAX_SENT_CANDLES = 240;
 const FALLBACK_CANDLE_COUNT = 120;
 const MAX_INDICATORS = 20;
 const MAX_DRAWINGS = 30;
@@ -157,8 +158,12 @@ function sliceChartCandles(
           }
         : undefined;
 
+    const desiredStart = Math.min(
+        visStart - MAX_CONTEXT_LOOKBACK,
+        visEnd - MIN_OPTIMAL_CANDLES + 1,
+    );
     const rawStart = hasLogicalRange
-        ? Math.max(0, visStart - MAX_CONTEXT_LOOKBACK)
+        ? Math.max(0, desiredStart)
         : Math.max(0, bars.length - FALLBACK_CANDLE_COUNT);
     const boundedStart = Math.max(rawStart, visEnd - MAX_SENT_CANDLES + 1);
     return {

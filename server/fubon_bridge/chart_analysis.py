@@ -19,7 +19,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_CANDLES = 240
-CSV_MAX_BARS = 100
+CSV_MAX_BARS = 180
 MAX_INDICATORS = 20
 MAX_DRAWINGS = 30
 MAX_CUSTOM_PROMPT_LEN = 500
@@ -371,6 +371,72 @@ def _candle_wick_note(bar: ChartCandle) -> str:
     return ""
 
 
+def _detect_swing_pivots(
+    csv_bars: list[ChartCandle],
+    atr14: float | None,
+    *,
+    max_pivots: int = 8,
+) -> list[tuple[Literal["H", "L"], int, float]]:
+    """Detect deterministic alternating ZigZag swing pivots over csv_bars."""
+    if len(csv_bars) < 3:
+        return []
+
+    period_high = max(b.high for b in csv_bars)
+    period_low = min(b.low for b in csv_bars)
+    total_span = period_high - period_low
+    if total_span <= 0:
+        return []
+
+    raw_threshold = total_span * 0.12
+    if atr14 is not None and atr14 > 0:
+        raw_threshold = max(raw_threshold, atr14 * 2.0)
+    threshold = min(raw_threshold, total_span * 0.45)
+
+    pivots: list[tuple[Literal["H", "L"], int, float]] = []
+    trend: Literal["up", "down"] | None = None
+    high_idx = 0
+    high_val = csv_bars[0].high
+    low_idx = 0
+    low_val = csv_bars[0].low
+
+    for i, bar in enumerate(csv_bars):
+        if trend is None:
+            if bar.high >= high_val:
+                high_idx, high_val = i, bar.high
+            if bar.low <= low_val:
+                low_idx, low_val = i, bar.low
+            if high_val - low_val >= threshold and high_idx != low_idx:
+                if high_idx > low_idx:
+                    pivots.append(("L", low_idx, low_val))
+                    trend = "up"
+                else:
+                    pivots.append(("H", high_idx, high_val))
+                    trend = "down"
+        elif trend == "up":
+            if bar.high >= high_val:
+                high_idx, high_val = i, bar.high
+            elif high_val - bar.low >= threshold and high_idx > pivots[-1][1]:
+                pivots.append(("H", high_idx, high_val))
+                trend = "down"
+                low_idx, low_val = i, bar.low
+        else:
+            if bar.low <= low_val:
+                low_idx, low_val = i, bar.low
+            elif bar.high - low_val >= threshold and low_idx > pivots[-1][1]:
+                pivots.append(("L", low_idx, low_val))
+                trend = "up"
+                high_idx, high_val = i, bar.high
+
+    if trend == "up" and (not pivots or (high_idx > pivots[-1][1] and high_val > pivots[-1][2])):
+        pivots.append(("H", high_idx, high_val))
+    elif trend == "down" and (not pivots or (low_idx > pivots[-1][1] and low_val < pivots[-1][2])):
+        pivots.append(("L", low_idx, low_val))
+
+    if len(pivots) > max_pivots:
+        return pivots[-max_pivots:]
+    return pivots
+
+
 def build_chart_prompt(
     req: ChartAnalysisRequest,
     *,
@@ -426,11 +492,20 @@ def build_chart_prompt(
         vr = req.visible_range
         from_txt = _format_timestamp(vr.from_time, req.interval, multi_year) if vr.from_time else "—"
         to_txt = _format_timestamp(vr.to_time, req.interval, multi_year) if vr.to_time else "—"
-        sections.append(
-            "【目前畫面可見範圍】\n"
-            f"- 範圍：{from_txt} ~ {to_txt}（{vr.bar_count} 根）\n"
-            f"- 可見高／低：{_fmt_num(vr.high)} / {_fmt_num(vr.low)}"
-        )
+        vis_lines = [
+            "【目前畫面可見範圍】",
+            f"- 範圍：{from_txt} ~ {to_txt}（{vr.bar_count} 根）",
+            f"- 可見高／低：{_fmt_num(vr.high)} / {_fmt_num(vr.low)}",
+        ]
+        if 0 < vr.bar_count < 45:
+            vis_lines.append(
+                f"- 視窗說明：使用者目前畫面放大較近（僅 {vr.bar_count} 根），系統已自動補齊前方完整波段 K 棒（共 {len(req.candles)} 根）；請以完整波段結構與「自動偵測主波段轉折點」為主判讀，勿被局部放大視野侷限。"
+            )
+        elif vr.bar_count > CSV_MAX_BARS:
+            vis_lines.append(
+                f"- 視窗說明：使用者目前畫面縮得很遠（涵蓋 {vr.bar_count} 根），系統已自動聚焦最近 {len(req.candles)} 根統計與最近 {min(len(req.candles), CSV_MAX_BARS)} 根逐根明細，以維持判讀精準度。"
+            )
+        sections.append("\n".join(vis_lines))
 
     latest = stats["latest"]
     stat_lines = [
@@ -489,6 +564,16 @@ def build_chart_prompt(
             f"- 可見波段極值：低點 #{low_idx}（{_format_timestamp(low_bar.time, req.interval, multi_year)}，低 {_fmt_num(low_bar.low)}）"
             f"／ 高點 #{high_idx}（{_format_timestamp(high_bar.time, req.interval, multi_year)}，高 {_fmt_num(high_bar.high)}）"
         )
+        pivots = _detect_swing_pivots(csv_bars, stats["atr14"])
+        if pivots:
+            pivot_labels = [
+                f"{kind} #{idx}（{_format_timestamp(csv_bars[idx].time, req.interval, multi_year)} · {_fmt_num(price)}）"
+                for kind, idx, price in pivots
+            ]
+            stat_lines.append(
+                f"- 自動偵測主波段轉折點（涵蓋最近 {len(csv_bars)} 根，不受局部縮放侷限）："
+                + " → ".join(pivot_labels)
+            )
     sections.append("\n".join(stat_lines))
 
     if req.higher_timeframes:
@@ -584,9 +669,10 @@ def build_chart_prompt(
         "}\n"
         "```\n"
         "fib_retracement 填寫規則：\n"
-        '- `trend="up"` 表示由較早的波段低點拉至較晚的波段高點（觀察上升回撤支撐）；`trend="down"` 表示由較早的波段高點拉至較晚的波段低點（觀察下跌反彈壓力）。\n'
+        '- `trend="up"` 表示由較早的主波段低點拉至較晚的主波段高點（觀察上升回撤支撐）；`trend="down"` 表示由較早的主波段高點拉至較晚的主波段低點（觀察下跌反彈壓力）。\n'
+        "- 端點請優先參考【系統預先計算統計】中的「自動偵測主波段轉折點」，選取對現價結構最有代表性的完整主波段，避免因使用者畫面放大而誤選只涵蓋幾根 K 棒的微幅震盪。\n"
         "- `start_idx` 必須小於 `end_idx`，且兩者皆須嚴格取自上方 CSV `#` 欄位的實際索引（`start_time` / `end_time` 對應其時間）；系統會自動將端點貼齊該根 K 棒的真實高／低點。\n"
-        '- 若目前畫面尚無明確單一波段可拉費波那契，請設為 `"fib_retracement": null`。'
+        '- 若整體脈絡為無明確方向之極窄幅盤整，請設為 `"fib_retracement": null`。'
     )
     sections.append(f"【輸出要求（{focus_title}）】\n{focus_guide}\n\n{output_spec}")
 

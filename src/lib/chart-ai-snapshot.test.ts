@@ -23,7 +23,7 @@ function makeBars(count: number): Candle[] {
 }
 
 describe('chart-ai-snapshot', () => {
-    it('slices visible logical range with up to 40 context bars and filters indicators/drawings', () => {
+    it('slices visible logical range expanding toward 120 optimal context bars and filters indicators/drawings', () => {
         const bars = makeBars(80);
         const chart = {
             timeScale: () => ({
@@ -105,9 +105,9 @@ describe('chart-ai-snapshot', () => {
             screenshotDataUrl: 'data:image/png;base64,AAA=',
         });
 
-        // Indices 10..69 -> 60 candles (40 lookback + 20 visible)
-        expect(payload.candles).toHaveLength(60);
-        expect(payload.candles[0]!.time).toBe(bars[10]!.time);
+        // Indices 0..69 -> expanded toward MIN_OPTIMAL_CANDLES (120) so all 70 available bars are included
+        expect(payload.candles).toHaveLength(70);
+        expect(payload.candles[0]!.time).toBe(bars[0]!.time);
         expect(payload.candles.at(-1)!.time).toBe(bars[69]!.time);
         expect(payload.visible_range).toEqual({
             from_time: bars[50]!.time,
@@ -145,6 +145,55 @@ describe('chart-ai-snapshot', () => {
         expect(payload.candles).toHaveLength(120);
         expect(payload.candles[0]!.time).toBe(bars[30]!.time);
         expect(payload.visible_range).toBeUndefined();
+    });
+
+    it('automatically guarantees at least 120 context candles when zoomed in tightly, and preserves up to 240 when zoomed out wide', () => {
+        const bars = makeBars(260);
+        const contract = { code: 'TMFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'TMFL6' } as const;
+
+        const tightChart = {
+            timeScale: () => ({
+                getVisibleLogicalRange: () => ({ from: 245, to: 259 }),
+            }),
+        } as unknown as IChartApi;
+        const tight = buildChartAnalysisPayload({
+            contract,
+            interval: '5m',
+            sessionMode: 'all',
+            bars,
+            chart: tightChart,
+            instances: [],
+            tfMinutes: 5,
+            drawings: [],
+            provider: 'agy',
+            focus: 'overview',
+        });
+        expect(tight.visible_range?.bar_count).toBe(15);
+        expect(tight.candles).toHaveLength(120);
+        expect(tight.candles[0]!.time).toBe(bars[140]!.time);
+        expect(tight.candles.at(-1)!.time).toBe(bars[259]!.time);
+
+        const wideChart = {
+            timeScale: () => ({
+                getVisibleLogicalRange: () => ({ from: 0, to: 259 }),
+            }),
+        } as unknown as IChartApi;
+        const wide = buildChartAnalysisPayload({
+            contract,
+            interval: '5m',
+            sessionMode: 'all',
+            bars,
+            chart: wideChart,
+            instances: [],
+            tfMinutes: 5,
+            drawings: [],
+            provider: 'agy',
+            focus: 'overview',
+        });
+        expect(wide.visible_range?.bar_count).toBe(260);
+        expect(wide.candles).toHaveLength(240);
+        expect(wide.candles[0]!.time).toBe(bars[20]!.time);
+        expect(wide.candles.at(-1)!.time).toBe(bars[259]!.time);
     });
 
     it('aggregates higher timeframes (15m/60m) with moving averages from cached bars', () => {
