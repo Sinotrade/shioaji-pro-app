@@ -712,6 +712,25 @@ function echoesSkippedMarketReport(title: string, body: string): boolean {
     return false;
 }
 
+// ---- 「操作完成確認句」的辨識（送單／改量／改價／取消共用）----
+//
+// 這幾類通知都只是複述「剛剛那個操作發生了」，而回報那一句已經講過同一件事，
+// 所以兩條規則（子視窗不念 ack、取消不重複）必須用**同一組標題判斷**，
+// 否則兩邊會漂移（2026-12-14 就是這樣漏掉 popout 的取消確認）。
+//
+// 實測過的標題寫法（同一功能、上游文案不一致）：
+//   ⚡ 「賣出已送出」／「改量已送出」／「改價已送出」   ← 送出類（含市價）
+//   主視窗「刪單結果」／「批次刪單結果」              ← 取消類
+//   子視窗「刪單」（body 才是「已確認取消 N 筆」）    ← 取消類，124510 行 880 實測
+// 錯誤類（「刪單失敗」「未送出」「未成立」）一律不在此列：那是最後一次確認，必須念。
+function isCancelAckTitle(title: string): boolean {
+    return title === '刪單' || title.endsWith('刪單結果');
+}
+
+function isOperationAckTitle(title: string): boolean {
+    return title.endsWith('已送出') || isCancelAckTitle(title);
+}
+
 // ---- 「刪單結果」通知的重複抑制（一次取消一句）----
 //
 // 一次取消會產生兩個聲音：
@@ -779,8 +798,8 @@ function hasCodeLikeToken(text: string): boolean {
  *   ③ 文案帶的是**別的**代號 → 不是這筆取消的結果，不抑制
  */
 function takeSpokenCancelEcho(title: string, body: string): boolean {
-    // 只有「刪單結果」是回報的重複；「刪單失敗」是另一件事，不在此列
-    if (!title.endsWith('刪單結果')) return false;
+    // 只有取消類的完成句是回報的重複；「刪單失敗」是另一件事，不在此列
+    if (!isCancelAckTitle(title)) return false;
     const spoken = `${title}，${body}`;
     const now = Date.now();
     while (recentCancelReports.length > 0 && now - recentCancelReports[0]!.at > REPORT_ECHO_MS)
@@ -933,16 +952,22 @@ function onNoticeReport(n: AppNotice) {
     //   行 369 [popout] speak «賣出已送出，TXFR1 1 市價»           ← 子視窗自己念
     //   同一個動作主視窗已在行 363 念「委託 賣出 …」、行 374 念成交。
     // 回報本來就只由主視窗念，所以子視窗這句確認是多餘的第 3 句。
-    // 錯誤類（未送出／未成立）不在此列：那是子視窗才知道的失敗，必須念。
-    const childAck = isChildWindow() && title.endsWith('已送出');
+    //
+    // 取消類同理（2026-12-14 trace 124510 行 880–894）：popout 取消時標題是「刪單」，
+    // 舊條件只認「已送出」→ 子視窗照念，結果**兩個視窗同時發聲互相打斷**：
+    //   [popout] «刪單，MXFR1 37,228：…» → no-start（1500ms 沒開始，整句沒念）
+    //   主視窗  «取消賣出 MXFL6 1 口»     → interrupted（1561ms，只出聲 1365ms／正常 2.0s）
+    // 所以 ack 的判斷一律走 isOperationAckTitle()，與 takeSpokenCancelEcho 同一組。
+    // 錯誤類（未送出／未成立／刪單失敗）不在此列：那是子視窗才知道的失敗，必須念。
+    const childAck = isChildWindow() && isOperationAckTitle(title);
     const skip = childAck
-        ? '不念（子視窗不念「已送出」確認句；回報由主視窗播報）'
+        ? '不念（子視窗不念操作確認句；回報由主視窗播報）'
         : echoesSpokenReport(title, body)
           ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
           : echoesSkippedMarketReport(title, body)
             ? '不念（市價新委託已跳過，成交那一句會念）'
             : takeSpokenCancelEcho(title, body)
-              ? '不念（同一筆取消的回報剛念過，刪單結果不重複）'
+              ? '不念（同一筆取消的回報剛念過，取消確認不重複）'
               : title.endsWith('已送出') && !echoWaitSuspended
                 ? `先不念：等回報（最多 ${ECHO_WINDOW_TEXT}）`
                 : title.endsWith('已送出')

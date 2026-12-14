@@ -802,6 +802,61 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('子視窗的取消確認（標題「刪單」）也不念；「刪單失敗」照念', async () => {
+        // 實測 trace 20261214-124510 行 880–894（popout 內取消一筆）：
+        //   [popout] notice（ok）：刪單｜MXFR1 37,228：已確認取消 1 筆。   ← 標題是「刪單」
+        //   [popout] speak «刪單，MXFR1 37,228：已確認取消 1 筆。»
+        //   → 兩個視窗同時發聲：popout 那句 no-start（1500ms 沒開始）、
+        //     主視窗 «取消賣出 MXFL6 1 口» 被 interrupted 切在 1365ms（正常 2.0 秒）。
+        // 舊條件只認「已送出」→ 這類 ack 在子視窗完全沒被擋。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.child = true;
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單', body: 'MXFR1 37,228：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak).not.toHaveBeenCalled();
+
+        // 「刪單失敗」是子視窗才知道的失敗，不能被這條規則吞掉
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '刪單失敗', body: '委託狀態已改變，請重新整理。' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith('刪單失敗', expect.anything());
+
+        mocks.child = false;
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('主視窗收到「刪單」通知時，也吃取消回報的回聲抑制', async () => {
+        // 與上一支同一個缺陷的另一半：抑制規則若只認「刪單結果」，
+        // 上游換個標題寫法（「刪單」）就會漏；兩條規則共用 isOperationAckTitle()。
+        // 代號照真機：回報帶合約代碼 MXFL6、通知寫面板代號 MXFR1（靠 codeAlias 配對，
+        // 契約解析時由 stream 的 registerCodeAlias 建立）。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.speak.mockClear();
+        mocks.aliases.set('MXFL6', 'MXFR1');
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C8'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        expect(afterCancel).toBeGreaterThan(0);
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單', body: 'MXFR1 37,228：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+
+        mocks.aliases.delete('MXFL6');
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('B2：確認句先等回報——通知先到、33ms 後回報到，只念回報那一句', async () => {
         // 實測依據 trace 20261214-093909 行 744–749：
         //   通知「改量已送出…」開始念 → 33ms 後回報插播 → 只念 35ms 被切掉
