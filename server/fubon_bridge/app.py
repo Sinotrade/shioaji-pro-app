@@ -39,6 +39,7 @@ from .mode_settings import ModeChange, ModeSettings, ensure_idle
 from .watchlist_store import WatchlistStore
 from .credential_settings import CredentialChange, CredentialSettings
 from .keychain import KeychainError
+from .chart_analysis import ChartAnalysisError, ChartAnalysisRequest, ChartAnalyzer
 from pydantic import BaseModel, ValidationError
 from typing import Literal
 
@@ -56,7 +57,7 @@ class AutoHeartbeat(BaseModel):
     execution_allowed: bool
 
 
-def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None):
+def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None, chart_analyzer=None):
     cfg = config or Config.from_env()
     session = Session(launch_token)
     public_origin = localhost_ui_origin(public_origin or "http://localhost:5179")
@@ -91,6 +92,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     gateway = PaperGateway(broker) if cfg.mode=='paper' else SandboxGateway(broker)
     automation = automation_factory(broker, research, session.authorize) if automation_factory else SandboxAutoTrader(gateway,AutoStore(research,cfg.mode),session.authorize)
     learning = LearningService(broker,LearningStore(research),automation)
+    analyzer = chart_analyzer or ChartAnalyzer()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -131,6 +133,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     app.state.session = session
     app.state.automation = automation
     app.state.learning = learning
+    app.state.chart_analyzer = analyzer
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -234,6 +237,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.exception_handler(FeatureUnavailable)
     async def unsupported_feature(_, error):
         return JSONResponse({'detail': str(error)}, status_code=501)
+
+    @app.exception_handler(ChartAnalysisError)
+    async def chart_analysis_failed(_, error):
+        return JSONResponse({'detail': error.detail}, status_code=error.status_code)
 
     @app.exception_handler(Exception)
     async def unavailable(_, error):
@@ -538,6 +545,14 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.get('/api/v1/research/learning/models/{ident}')
     def learning_model(ident: str):
         return dict(format='lightgbm-text',model=learning.store.model(ident))
+
+    @app.get('/api/v1/ai/providers')
+    async def ai_providers():
+        return await analyzer.list_providers()
+
+    @app.post('/api/v1/ai/chart-analysis')
+    async def ai_chart_analysis(body: ChartAnalysisRequest):
+        return await analyzer.analyze(body)
 
     @app.post("/api/v1/data/ticks")
     def ticks(body: TicksRequest):

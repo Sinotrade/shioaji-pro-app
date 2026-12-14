@@ -1,0 +1,385 @@
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
+import { vars } from '../theme.css';
+
+const NARROW = 'screen and (max-width: 640px)';
+
+export const dialog = style({
+    position: 'fixed',
+    top: '50%',
+    left: '50%',
+    transform: 'translate(-50%, -50%)',
+    width: 'min(52rem, calc(100vw - 24px))',
+    maxHeight: ['min(44rem, calc(100vh - 32px))', 'min(44rem, calc(100dvh - 32px))'],
+    display: 'flex',
+    flexDirection: 'column',
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.borderBright}`,
+    borderRadius: vars.radius.lg,
+    boxShadow: '0 24px 64px rgba(0, 0, 0, 0.5)',
+    overflow: 'hidden',
+    '@media': {
+        [NARROW]: {
+            width: 'calc(100vw - 16px)',
+            maxHeight: ['calc(100vh - 20px)', 'calc(100dvh - 20px)'],
+        },
+    },
+});
+
+export const header = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    borderBottom: `1px solid ${vars.color.border}`,
+    flexShrink: 0,
+});
+
+export const titleGroup = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space.sm,
+    minWidth: 0,
+});
+
+export const titleIcon = style({
+    color: vars.color.accent,
+    flexShrink: 0,
+});
+
+export const titleText = style({
+    fontFamily: vars.font.display,
+    fontSize: '0.88rem',
+    fontWeight: 600,
+    color: vars.color.foreground,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+});
+
+export const contextBadge = style({
+    fontFamily: vars.font.mono,
+    fontSize: '0.7rem',
+    color: vars.color.mutedForeground,
+    background: vars.color.muted,
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.sm,
+    padding: '1px 6px',
+    flexShrink: 0,
+});
+
+export const closeBtn = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '1.75rem',
+    height: '1.75rem',
+    padding: 0,
+    flexShrink: 0,
+    color: vars.color.mutedForeground,
+});
+
+export const controls = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.xs,
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    background: vars.color.panel,
+    borderBottom: `1px solid ${vars.color.border}`,
+    flexShrink: 0,
+});
+
+export const controlRow = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: vars.space.sm,
+});
+
+export const controlField = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    fontSize: '0.72rem',
+    color: vars.color.mutedForeground,
+});
+
+export const selectTrigger = style({
+    height: '1.75rem',
+    fontSize: '0.72rem',
+    minWidth: '9rem',
+});
+
+export const focusGroup = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '4px',
+});
+
+const focusBtnBase = style({
+    fontFamily: vars.font.body,
+    fontSize: '0.7rem',
+    padding: '2px 8px',
+    height: '1.6rem',
+});
+
+export const focusBtn = styleVariants({
+    normal: [focusBtnBase, { color: vars.color.mutedForeground }],
+    active: [
+        focusBtnBase,
+        {
+            selectors: {
+                '&&': {
+                    color: vars.color.onAccent,
+                    background: vars.color.accent,
+                    borderColor: vars.color.accent,
+                    fontWeight: 600,
+                },
+            },
+        },
+    ],
+});
+
+export const checkboxLabel = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    fontSize: '0.72rem',
+    color: vars.color.foreground,
+    cursor: 'pointer',
+    userSelect: 'none',
+    selectors: {
+        '&[data-disabled="true"]': {
+            opacity: 0.55,
+            cursor: 'not-allowed',
+        },
+    },
+});
+
+export const promptRow = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space.xs,
+    minWidth: 0,
+});
+
+export const promptInput = style({
+    flex: 1,
+    minWidth: 0,
+    height: '1.85rem',
+    padding: '0 8px',
+    fontSize: '0.74rem',
+    background: vars.color.inset,
+});
+
+export const providerHint = style({
+    fontSize: '0.68rem',
+    color: vars.color.amber,
+});
+
+export const body = style({
+    flex: 1,
+    minHeight: '12rem',
+    overflowY: 'auto',
+    padding: vars.space.md,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.sm,
+});
+
+export const statusBar = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    borderRadius: vars.radius.md,
+    background: vars.color.inset,
+    border: `1px solid ${vars.color.border}`,
+    fontSize: '0.75rem',
+    color: vars.color.foreground,
+});
+
+export const statusLeft = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space.sm,
+});
+
+export const spinner = style({
+    color: vars.color.accent,
+    flexShrink: 0,
+});
+
+export const metaRow = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+    paddingBottom: vars.space.xs,
+    borderBottom: `1px solid ${vars.color.border}`,
+});
+
+export const metaItems = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '8px',
+});
+
+export const metaActions = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+});
+
+export const warningBox = style({
+    padding: `${vars.space.xs} ${vars.space.sm}`,
+    borderRadius: vars.radius.sm,
+    background: vars.color.accentDim,
+    border: `1px solid ${vars.color.amber}`,
+    color: vars.color.amber,
+    fontSize: '0.72rem',
+});
+
+export const errorBox = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.xs,
+    padding: vars.space.sm,
+    borderRadius: vars.radius.md,
+    background: vars.color.dangerDim,
+    border: `1px solid ${vars.color.danger}`,
+    color: vars.color.danger,
+    fontSize: '0.76rem',
+});
+
+export const errorActions = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: vars.space.xs,
+    marginTop: '2px',
+});
+
+export const screenshotWrap = style({
+    borderRadius: vars.radius.md,
+    border: `1px solid ${vars.color.border}`,
+    background: vars.color.inset,
+    padding: vars.space.xs,
+    overflow: 'hidden',
+});
+
+export const screenshotImg = style({
+    display: 'block',
+    width: '100%',
+    maxHeight: '16rem',
+    objectFit: 'contain',
+    borderRadius: vars.radius.sm,
+});
+
+export const emptyState = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: '10rem',
+    color: vars.color.mutedForeground,
+    fontSize: '0.78rem',
+});
+
+export const markdownBody = style({
+    fontFamily: vars.font.body,
+    fontSize: '0.8rem',
+    lineHeight: 1.65,
+    color: vars.color.foreground,
+    wordBreak: 'break-word',
+});
+
+globalStyle(`${markdownBody} h1, ${markdownBody} h2, ${markdownBody} h3`, {
+    fontFamily: vars.font.display,
+    fontWeight: 600,
+    color: vars.color.foreground,
+    marginTop: '0.9em',
+    marginBottom: '0.4em',
+    lineHeight: 1.35,
+});
+globalStyle(`${markdownBody} > :first-child`, {
+    marginTop: 0,
+});
+globalStyle(`${markdownBody} h1`, { fontSize: '0.96rem' });
+globalStyle(`${markdownBody} h2`, { fontSize: '0.88rem' });
+globalStyle(`${markdownBody} h3`, { fontSize: '0.82rem' });
+globalStyle(`${markdownBody} p`, {
+    margin: '0.45em 0',
+});
+globalStyle(`${markdownBody} ul, ${markdownBody} ol`, {
+    margin: '0.4em 0',
+    paddingLeft: '1.25rem',
+});
+globalStyle(`${markdownBody} li`, {
+    margin: '0.25em 0',
+});
+globalStyle(`${markdownBody} strong`, {
+    color: vars.color.accent,
+    fontWeight: 600,
+});
+globalStyle(`${markdownBody} code`, {
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.75rem',
+    padding: '1px 4px',
+    borderRadius: vars.radius.sm,
+    background: vars.color.muted,
+});
+globalStyle(`${markdownBody} pre`, {
+    padding: vars.space.sm,
+    borderRadius: vars.radius.sm,
+    background: vars.color.inset,
+    border: `1px solid ${vars.color.border}`,
+    overflowX: 'auto',
+});
+globalStyle(`${markdownBody} pre code`, {
+    padding: 0,
+    background: 'transparent',
+});
+globalStyle(`${markdownBody} table`, {
+    width: '100%',
+    borderCollapse: 'collapse',
+    margin: '0.5em 0',
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.73rem',
+});
+globalStyle(`${markdownBody} th, ${markdownBody} td`, {
+    padding: '4px 8px',
+    border: `1px solid ${vars.color.border}`,
+    textAlign: 'left',
+});
+globalStyle(`${markdownBody} th`, {
+    background: vars.color.muted,
+    fontWeight: 600,
+});
+globalStyle(`${markdownBody} blockquote`, {
+    margin: '0.5em 0',
+    paddingLeft: vars.space.sm,
+    borderLeft: `3px solid ${vars.color.accent}`,
+    color: vars.color.mutedForeground,
+});
+
+export const footer = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+    padding: `${vars.space.xs} ${vars.space.md}`,
+    borderTop: `1px solid ${vars.color.border}`,
+    background: vars.color.panel,
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+    flexShrink: 0,
+});

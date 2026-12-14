@@ -48,6 +48,7 @@ import {
     MoreHorizontal,
     OctagonX,
     Settings2,
+    Sparkles,
     Star,
     X,
 } from 'lucide-react';
@@ -114,7 +115,10 @@ import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
-import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { THEME_PALETTES } from '../lib/theme-palette';
+import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
+import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
 import {
     bandColors,
     bandRangeIn,
@@ -550,6 +554,8 @@ export function CandleChart({
             : [...savedInstances, settingsDraft]
         : savedInstances;
     const [pickerOpen, setPickerOpen] = useState(false);
+    const [aiOpen, setAiOpen] = useState(false);
+    const [aiCached, setAiCached] = useState<ChartAiCachedEntry | null>(null);
     const [settingsFor, setSettingsFor] = useState<string | null>(null);
     // legend live values: instId -> per-output {label,text,color}
     const [legendValues, setLegendValues] = useState<
@@ -2369,6 +2375,15 @@ export function CandleChart({
                 )}
                 <div className={styles.chartTools} role="group" aria-label="圖表工具">
                     <Button size="compact" variant="outline"
+                        className={styles.aiBtn[aiOpen ? 'active' : 'normal']}
+                        onClick={() => setAiOpen(true)}
+                        title="使用 AGY 或 Gemini 一鍵分析目前 K 線"
+                        aria-label="AI 分析"
+                    >
+                        <Sparkles size={11} aria-hidden />
+                        AI 分析
+                    </Button>
+                    <Button size="compact" variant="outline"
                         className={
                             styles.indicatorBtn[
                                 instances.length > 0 ? 'active' : 'normal'
@@ -2380,6 +2395,47 @@ export function CandleChart({
                     </Button>
                     <RefreshButton label="更新歷史" loading={loading} onClick={refreshHistory} />
                 </div>
+                {aiOpen && (
+                    <ChartAiDialog
+                        open={aiOpen}
+                        onClose={() => setAiOpen(false)}
+                        contextKey={`${contract.code}|${interval}|${dayOnly ? 'day' : 'all'}`}
+                        symbol={contract.code}
+                        name={(contract as { name?: string }).name}
+                        interval={interval}
+                        sessionMode={dayOnly ? 'day' : 'all'}
+                        hasBars={barsRef.current.length > 0}
+                        cachedResult={aiCached}
+                        onResult={setAiCached}
+                        captureSnapshot={(options: ChartAiCaptureOptions) => {
+                            const bars = barsRef.current;
+                            if (bars.length === 0) return null;
+                            const bgColor = activeCustom(themeSettings)?.panel
+                                ?? THEME_PALETTES[baseMode(themeSettings)].panel;
+                            const screenshotUrl = options.includeScreenshot
+                                ? captureChartScreenshot(chartRef.current, bgColor)
+                                : null;
+                            const payload = buildChartAnalysisPayload({
+                                contract: contract as ContractBase & { name?: string },
+                                interval,
+                                sessionMode: dayOnly ? 'day' : 'all',
+                                bars,
+                                chart: chartRef.current,
+                                instances,
+                                tfMinutes: tf.minutes,
+                                drawings: drawings.drawings,
+                                quote,
+                                provider: options.provider,
+                                model: options.model,
+                                effort: options.effort,
+                                focus: options.focus,
+                                customPrompt: options.customPrompt,
+                                screenshotDataUrl: screenshotUrl,
+                            });
+                            return { payload, screenshotUrl };
+                        }}
+                    />
+                )}
                 {pickerOpen && (
                     <IndicatorDialog
                         instances={instances}

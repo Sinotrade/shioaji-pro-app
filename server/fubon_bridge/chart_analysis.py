@@ -1,0 +1,980 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
+from typing import Any, Callable, Literal
+from zoneinfo import ZoneInfo
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+MAX_CANDLES = 240
+MAX_INDICATORS = 20
+MAX_DRAWINGS = 30
+MAX_CUSTOM_PROMPT_LEN = 500
+MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
+DEFAULT_TIMEOUT_SECONDS = 90
+MIN_TIMEOUT_SECONDS = 15
+MAX_TIMEOUT_SECONDS = 180
+DEFAULT_GEMINI_API_MODEL = "gemini-2.5-flash"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_DATA_URL_PREFIX = "data:image/png;base64,"
+MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+TAIPEI_TZ = ZoneInfo("Asia/Taipei")
+
+AGY_FALLBACK_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
+    {"id": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+]
+
+GEMINI_API_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash（快速多模態）"},
+    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro（深度推理）"},
+]
+
+GEMINI_CLI_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-2.5-pro", "label": "gemini-2.5-pro"},
+    {"id": "gemini-2.5-flash", "label": "gemini-2.5-flash"},
+]
+
+FOCUS_GUIDES: dict[str, tuple[str, str]] = {
+    "overview": (
+        "綜合盤勢分析",
+        "請依序以繁體中文 Markdown 條列輸出：\n"
+        "1. **盤勢結構與趨勢**：多空方向、均線／指標位置與動能變化。\n"
+        "2. **關鍵支撐與壓力**：結合近期高低點、成交量密集區與使用者畫線。\n"
+        "3. **量價與指標判讀**：成交量能變化、主／副圖指標訊號與是否背離。\n"
+        "4. **多空劇本與觀察條件**：明確寫出觀察轉強／轉弱價位條件與風險提醒。",
+    ),
+    "entry_exit": (
+        "進出場條件與風險報酬檢視",
+        "請依序以繁體中文 Markdown 條列輸出：\n"
+        "1. **目前位階評估**：現價相對於區間高低點、均線與支撐壓力的距離。\n"
+        "2. **關注進場條件與觀察區間**：多方／空方各自需要滿足的 K 線確認訊號（禁止保證獲利）。\n"
+        "3. **失效／停損參考位**：明確定義結構破壞價位與波動緩衝考量（參考 ATR）。\n"
+        "4. **目標區間與風險報酬檢視**：前方壓力／支撐目標與可能阻礙。",
+    ),
+    "structure": (
+        "K 線型態與波段結構",
+        "請依序以繁體中文 Markdown 條列輸出：\n"
+        "1. **波段高低點結構**：判斷 HH/HL 或 LH/LL 序列是否延續或出現轉折。\n"
+        "2. **型態、箱型與缺口**：辨識收斂、突破、假突破、跳空缺口或關鍵長紅／長黑 K 棒。\n"
+        "3. **畫線與關鍵價位互動**：解讀價格與使用者既有趨勢線／水平線／通道的關係。\n"
+        "4. **結構確認與破壞點**：後續觀察哪些價位收盤站上或跌破會改變結構。",
+    ),
+    "risk": (
+        "風險檢核與逆勢訊號",
+        "請依序以繁體中文 Markdown 條列輸出：\n"
+        "1. **追高／殺低風險評估**：乖離率、短線漲跌幅與距離壓力／支撐位置。\n"
+        "2. **量價與指標背離訊號**：量縮上漲、爆量不漲或指標超買超賣／背離。\n"
+        "3. **假突破與波動風險**：結合 ATR(14) 評估洗盤幅度和跳空風險。\n"
+        "4. **部位控管提醒**：針對目前盤勢波動特性給出客觀風控檢查點。",
+    ),
+}
+
+
+class ChartAnalysisError(Exception):
+    """Domain error mapped directly to a user-facing HTTP status and detail."""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def validate_model_name(value: str) -> str:
+    """Validate optional model identifier to prevent path or flag injection."""
+    model = value.strip()
+    if not model:
+        return ""
+    if ".." in model or not MODEL_NAME_RE.fullmatch(model):
+        raise ValueError("模型名稱僅允許英數字、底線、連字號與單一點號")
+    return model
+
+
+class ChartCandle(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    time: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+class ChartQuoteSummary(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    close: float | None = None
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    change_price: float | None = None
+    change_rate: float | None = None
+    volume: float | None = None
+    total_volume: float | None = None
+    buy_price: float | None = None
+    sell_price: float | None = None
+    datetime: str = Field(default="", max_length=64)
+
+
+class ChartVisibleRange(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    from_time: int | None = None
+    to_time: int | None = None
+    bar_count: int = Field(default=0, ge=0, le=10000)
+    high: float | None = None
+    low: float | None = None
+
+
+class ChartIndicatorValue(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    label: str = Field(min_length=1, max_length=64)
+    latest: str = Field(default="", max_length=40)
+    recent: list[float | None] = Field(default_factory=list, max_length=10)
+
+
+class ChartIndicatorSnapshot(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    type: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=80)
+    category: str = Field(default="", max_length=24)
+    params: dict[str, float | int | str] = Field(default_factory=dict)
+    values: list[ChartIndicatorValue] = Field(default_factory=list, max_length=12)
+
+
+class ChartDrawingAnchor(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    time: int
+    price: float
+
+
+class ChartDrawingSnapshot(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    tool: str = Field(min_length=1, max_length=32)
+    label: str = Field(default="", max_length=64)
+    text: str = Field(default="", max_length=240)
+    anchors: list[ChartDrawingAnchor] = Field(default_factory=list, max_length=6)
+
+
+class ChartAnalysisRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    symbol: str = Field(min_length=1, max_length=32)
+    name: str = Field(default="", max_length=80)
+    security_type: str = Field(default="", max_length=16)
+    exchange: str = Field(default="", max_length=16)
+    interval: str = Field(min_length=1, max_length=16)
+    session_mode: Literal["all", "day"] = "all"
+    provider: Literal["auto", "agy", "gemini_api", "gemini_cli"] = "auto"
+    model: str = Field(default="", max_length=80)
+    effort: Literal["low", "medium", "high"] = "low"
+    focus: Literal["overview", "entry_exit", "structure", "risk"] = "overview"
+    custom_prompt: str = Field(default="", max_length=MAX_CUSTOM_PROMPT_LEN)
+    quote: ChartQuoteSummary | None = None
+    visible_range: ChartVisibleRange | None = None
+    candles: list[ChartCandle] = Field(min_length=1, max_length=MAX_CANDLES)
+    indicators: list[ChartIndicatorSnapshot] = Field(default_factory=list, max_length=MAX_INDICATORS)
+    drawings: list[ChartDrawingSnapshot] = Field(default_factory=list, max_length=MAX_DRAWINGS)
+    screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        return validate_model_name(value)
+
+    @field_validator("symbol", "interval")
+    @classmethod
+    def _strip_required(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("必要欄位不可為空白")
+        return cleaned
+
+
+def decode_png_data_url(data_url: str) -> tuple[bytes, str]:
+    """Decode and validate a PNG data URL against prefix, size, and magic bytes."""
+    if not isinstance(data_url, str) or not data_url.startswith(PNG_DATA_URL_PREFIX):
+        raise ChartAnalysisError(400, "無效的 PNG 圖表截圖")
+    encoded = data_url[len(PNG_DATA_URL_PREFIX) :].strip()
+    if not encoded:
+        raise ChartAnalysisError(400, "無效的 PNG 圖表截圖")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ChartAnalysisError(400, "無效的 PNG 圖表截圖") from exc
+    if not (0 < len(raw) <= MAX_SCREENSHOT_BYTES) or not raw.startswith(PNG_SIGNATURE):
+        raise ChartAnalysisError(400, "無效的 PNG 圖表截圖")
+    return raw, base64.b64encode(raw).decode("ascii")
+
+
+def _nvm_node_bins(name: str) -> list[Path]:
+    nvm_dir = Path.home() / ".nvm" / "versions" / "node"
+    if not nvm_dir.is_dir():
+        return []
+
+    def version_key(path: Path) -> tuple[int, ...]:
+        parts = re.findall(r"\d+", path.name)
+        return tuple(int(p) for p in parts) if parts else (0,)
+
+    versions = sorted(nvm_dir.iterdir(), key=version_key, reverse=True)
+    return [version / "bin" / name for version in versions]
+
+
+def find_binary(name: str, env_var: str) -> str | None:
+    """Locate a CLI executable from env override, PATH, or common user bin dirs."""
+    override = os.getenv(env_var, "").strip()
+    if override:
+        candidate = Path(override).expanduser()
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+        resolved = shutil.which(override)
+        if resolved:
+            return resolved
+        return None
+
+    in_path = shutil.which(name)
+    if in_path:
+        return in_path
+
+    candidates = [
+        Path.home() / ".local" / "bin" / name,
+        Path("/opt/homebrew/bin") / name,
+        Path("/usr/local/bin") / name,
+    ]
+    if name == "gemini":
+        candidates.extend(_nvm_node_bins(name))
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def _timeout_seconds() -> int:
+    raw = os.getenv("FUBON_AI_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_SECONDS
+    return max(MIN_TIMEOUT_SECONDS, min(MAX_TIMEOUT_SECONDS, parsed))
+
+
+def _format_timestamp(ts: int, interval: str, multi_year: bool = False) -> str:
+    dt = datetime.fromtimestamp(ts, tz=TAIPEI_TZ)
+    if interval in {"1D", "1W", "1M"}:
+        return dt.strftime("%Y-%m-%d")
+    if multi_year:
+        return dt.strftime("%Y-%m-%d %H:%M")
+    return dt.strftime("%m-%d %H:%M")
+
+
+def _fmt_num(value: float | None) -> str:
+    if value is None:
+        return "—"
+    if abs(value) >= 1000:
+        return f"{value:,.2f}".rstrip("0").rstrip(".")
+    if abs(value) >= 10:
+        return f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _compute_stats(candles: list[ChartCandle], interval: str) -> dict[str, Any]:
+    latest = candles[-1]
+    prev = candles[-2] if len(candles) >= 2 else None
+    highs = [c.high for c in candles]
+    lows = [c.low for c in candles]
+    period_high = max(highs)
+    period_low = min(lows)
+    first_year = datetime.fromtimestamp(candles[0].time, tz=TAIPEI_TZ).year
+    last_year = datetime.fromtimestamp(latest.time, tz=TAIPEI_TZ).year
+    multi_year = first_year != last_year
+
+    bar_change = latest.close - prev.close if prev is not None else latest.close - latest.open
+    bar_change_pct = (bar_change / prev.close * 100.0) if (prev and prev.close) else None
+
+    chg5 = ((latest.close / candles[-6].close - 1.0) * 100.0) if len(candles) >= 6 and candles[-6].close else None
+    chg20 = ((latest.close / candles[-21].close - 1.0) * 100.0) if len(candles) >= 21 and candles[-21].close else None
+
+    dist_from_high_pct = ((latest.close / period_high - 1.0) * 100.0) if period_high else None
+    dist_from_low_pct = ((latest.close / period_low - 1.0) * 100.0) if period_low else None
+
+    recent_vols = [c.volume for c in candles[-20:] if c.volume > 0]
+    avg_vol20 = (sum(recent_vols) / len(recent_vols)) if recent_vols else None
+    vol_ratio = (latest.volume / avg_vol20) if (avg_vol20 and latest.volume > 0) else None
+
+    atr14: float | None = None
+    if len(candles) >= 15:
+        trs: list[float] = []
+        for idx in range(1, len(candles)):
+            curr = candles[idx]
+            prev_close = candles[idx - 1].close
+            tr = max(curr.high - curr.low, abs(curr.high - prev_close), abs(curr.low - prev_close))
+            trs.append(tr)
+        if len(trs) >= 14:
+            atr = sum(trs[:14]) / 14.0
+            for tr in trs[14:]:
+                atr = (atr * 13.0 + tr) / 14.0
+            atr14 = atr
+
+    return {
+        "multi_year": multi_year,
+        "start_label": _format_timestamp(candles[0].time, interval, multi_year),
+        "end_label": _format_timestamp(latest.time, interval, multi_year),
+        "latest": latest,
+        "bar_change": bar_change,
+        "bar_change_pct": bar_change_pct,
+        "period_high": period_high,
+        "period_low": period_low,
+        "dist_from_high_pct": dist_from_high_pct,
+        "dist_from_low_pct": dist_from_low_pct,
+        "chg5": chg5,
+        "chg20": chg20,
+        "avg_vol20": avg_vol20,
+        "vol_ratio": vol_ratio,
+        "atr14": atr14,
+    }
+
+
+def build_chart_prompt(
+    req: ChartAnalysisRequest,
+    *,
+    screenshot_path: str | None = None,
+    has_inline_image: bool = False,
+) -> tuple[str, str]:
+    """Assemble deterministic numerical context and focus-specific prompt."""
+    focus_title, focus_guide = FOCUS_GUIDES[req.focus]
+    stats = _compute_stats(req.candles, req.interval)
+    multi_year = stats["multi_year"]
+
+    system_prompt = (
+        "你是專業且謹慎的台股與台指期技術分析助理。請全程使用繁體中文（台灣慣用語）與清晰 Markdown 輸出分析。\n"
+        "嚴格規則：\n"
+        "1. 只能引用下方提供或圖表截圖中實際存在的價位、時間、指標與畫線資訊，絕不捏造未提供的數據或新聞。\n"
+        "2. 僅提供客觀技術結構判讀與觀察條件，不可保證獲利，也不可指示自動下單。\n"
+        "3. 回覆精準、條列清楚、避免冗長免責長文（介面底部已固定顯示警語）。"
+    )
+
+    sections: list[str] = []
+
+    if screenshot_path:
+        sections.append(
+            "【執行指示（含圖表截圖）】\n"
+            f"請先使用 read_file 工具讀取本機圖表截圖檔案 `{screenshot_path}` 觀察 K 線型態、影線、均線斜率與畫線位置，"
+            "再結合下方結構化數值資料產出報告。請勿修改任何檔案，也不要執行任何終端機指令。"
+        )
+    elif has_inline_image:
+        sections.append(
+            "【執行指示（含附圖）】\n"
+            "請結合隨附的 K 線圖表截圖視覺型態與下方結構化數值資料，直接產出分析報告。"
+        )
+    else:
+        sections.append(
+            "【執行指示（純數據分析）】\n"
+            "所有 K 線、即時報價、指標與畫線數據皆已完整附於下方。請勿呼叫任何工具或讀取任何檔案，直接輸出技術分析報告。"
+        )
+
+    session_label = "僅日盤" if req.session_mode == "day" else "全盤（含夜盤）"
+    display_name = f"{req.symbol} {req.name}".strip()
+    sections.append(
+        "【商品與圖表設定】\n"
+        f"- 商品：{display_name}（類型：{req.security_type or '—'} / 交易所：{req.exchange or '—'}）\n"
+        f"- 週期與盤別：{req.interval} · {session_label}\n"
+        f"- 分析視角：{focus_title}\n"
+        f"- 提供 K 棒區間：{stats['start_label']} ~ {stats['end_label']}（共 {len(req.candles)} 根，台北時間）"
+    )
+
+    if req.visible_range and (req.visible_range.bar_count > 0 or req.visible_range.high is not None):
+        vr = req.visible_range
+        from_txt = _format_timestamp(vr.from_time, req.interval, multi_year) if vr.from_time else "—"
+        to_txt = _format_timestamp(vr.to_time, req.interval, multi_year) if vr.to_time else "—"
+        sections.append(
+            "【目前畫面可見範圍】\n"
+            f"- 範圍：{from_txt} ~ {to_txt}（{vr.bar_count} 根）\n"
+            f"- 可見高／低：{_fmt_num(vr.high)} / {_fmt_num(vr.low)}"
+        )
+
+    latest = stats["latest"]
+    stat_lines = [
+        "【系統預先計算統計（避免心算誤差）】",
+        f"- 最新 K 棒收盤（{stats['end_label']}）：開 {_fmt_num(latest.open)} / 高 {_fmt_num(latest.high)} / 低 {_fmt_num(latest.low)} / 收 {_fmt_num(latest.close)} / 量 {_fmt_num(latest.volume)}",
+        f"- 較前一根變動：{_fmt_num(stats['bar_change'])}"
+        + (f" ({stats['bar_change_pct']:+.2f}%)" if stats["bar_change_pct"] is not None else ""),
+        f"- 區間最高／最低：{_fmt_num(stats['period_high'])}（距高點 {stats['dist_from_high_pct']:+.2f}%） / {_fmt_num(stats['period_low'])}（距低點 {stats['dist_from_low_pct']:+.2f}%）"
+        if stats["dist_from_high_pct"] is not None and stats["dist_from_low_pct"] is not None
+        else f"- 區間最高／最低：{_fmt_num(stats['period_high'])} / {_fmt_num(stats['period_low'])}",
+    ]
+    if stats["chg5"] is not None or stats["chg20"] is not None:
+        parts = []
+        if stats["chg5"] is not None:
+            parts.append(f"近 5 根 {stats['chg5']:+.2f}%")
+        if stats["chg20"] is not None:
+            parts.append(f"近 20 根 {stats['chg20']:+.2f}%")
+        stat_lines.append(f"- 區間動能：{' / '.join(parts)}")
+    if stats["avg_vol20"] is not None:
+        ratio_txt = f"（最新量比 {stats['vol_ratio']:.2f}x）" if stats["vol_ratio"] is not None else ""
+        stat_lines.append(f"- 近 20 根均量：{_fmt_num(stats['avg_vol20'])}{ratio_txt}")
+    if stats["atr14"] is not None:
+        atr_pct = (stats["atr14"] / latest.close * 100.0) if latest.close else None
+        atr_txt = f"（佔現價 {atr_pct:.2f}%）" if atr_pct is not None else ""
+        stat_lines.append(f"- ATR(14)：{_fmt_num(stats['atr14'])}{atr_txt}")
+    sections.append("\n".join(stat_lines))
+
+    if req.quote:
+        q = req.quote
+        q_parts = [
+            f"現價 {_fmt_num(q.close)}",
+            f"漲跌 {_fmt_num(q.change_price)}" + (f" ({q.change_rate:+.2f}%)" if q.change_rate is not None else ""),
+            f"日高 {_fmt_num(q.high)} / 日低 {_fmt_num(q.low)}",
+        ]
+        if q.buy_price is not None or q.sell_price is not None:
+            q_parts.append(f"買價 {_fmt_num(q.buy_price)} / 賣價 {_fmt_num(q.sell_price)}")
+        if q.total_volume is not None:
+            q_parts.append(f"累計量 {_fmt_num(q.total_volume)}")
+        if q.datetime:
+            q_parts.append(f"時間 {q.datetime}")
+        sections.append("【即時報價摘要】\n- " + " | ".join(q_parts))
+
+    if req.indicators:
+        ind_lines = ["【啟用中技術指標】"]
+        for ind in req.indicators[:MAX_INDICATORS]:
+            param_txt = ", ".join(f"{k}={v}" for k, v in ind.params.items())
+            header = f"- {ind.label}" + (f" ({param_txt})" if param_txt else "")
+            val_parts = []
+            for val in ind.values:
+                recent_txt = ", ".join("—" if x is None else _fmt_num(x) for x in val.recent[-5:])
+                piece = f"{val.label}={val.latest or '—'}"
+                if recent_txt:
+                    piece += f" [近值: {recent_txt}]"
+                val_parts.append(piece)
+            ind_lines.append(header + ("：" + "；".join(val_parts) if val_parts else ""))
+        sections.append("\n".join(ind_lines))
+
+    if req.drawings:
+        draw_lines = ["【使用者圖表畫線】"]
+        for drawing in req.drawings[:MAX_DRAWINGS]:
+            title = drawing.label or drawing.tool
+            anchors_txt = ", ".join(
+                f"({_format_timestamp(a.time, req.interval, multi_year)} @ {_fmt_num(a.price)})"
+                for a in drawing.anchors
+            )
+            note = f"「{drawing.text}」" if drawing.text else ""
+            draw_lines.append(f"- {title}{note}：{anchors_txt}")
+        sections.append("\n".join(draw_lines))
+
+    csv_bars = req.candles[-100:]
+    csv_lines = [f"【近期 K 線數據 CSV（最近 {len(csv_bars)} 根，時間為台北時間）】", "時間,開,高,低,收,量"]
+    for bar in csv_bars:
+        csv_lines.append(
+            f"{_format_timestamp(bar.time, req.interval, multi_year)},"
+            f"{_fmt_num(bar.open)},{_fmt_num(bar.high)},{_fmt_num(bar.low)},{_fmt_num(bar.close)},{_fmt_num(bar.volume)}"
+        )
+    sections.append("\n".join(csv_lines))
+
+    if req.custom_prompt.strip():
+        sections.append(f"【使用者補充問題】\n{req.custom_prompt.strip()}")
+
+    sections.append(f"【輸出要求（{focus_title}）】\n{focus_guide}")
+
+    return system_prompt, "\n\n".join(sections)
+
+
+def _extract_json_object(raw: str) -> dict[str, Any] | None:
+    """Parse JSON from CLI stdout even if leading warning lines precede it."""
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            continue
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    start = text.rfind("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            parsed = json.loads(text[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def _sanitize_error_text(text: str, secret: str = "") -> str:
+    cleaned = text.strip()
+    if secret:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    cleaned = re.sub(r"AIza[0-9A-Za-z_-]{10,}", "[REDACTED]", cleaned)
+    return cleaned[:400]
+
+
+def _parse_agy_models_output(output: str) -> list[dict[str, str]]:
+    models: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for line in output.splitlines():
+        if "\t" not in line:
+            continue
+        model_id, label = line.split("\t", 1)
+        model_id = model_id.strip()
+        label = label.strip()
+        if not model_id or not MODEL_NAME_RE.fullmatch(model_id) or ".." in model_id:
+            continue
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        models.append({"id": model_id, "label": label or model_id})
+    return models
+
+
+class ChartAnalyzer:
+    """Orchestrates chart AI analysis across local AGY CLI, Gemini API, and Gemini CLI."""
+
+    def __init__(
+        self,
+        *,
+        binary_finder: Callable[[str, str], str | None] = find_binary,
+        http_client_factory: Callable[[int], httpx.AsyncClient] | None = None,
+        max_concurrency: int = 2,
+    ):
+        self._find_binary = binary_finder
+        self._http_client_factory = http_client_factory
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._agy_models_cache: tuple[float, list[dict[str, str]]] | None = None
+
+    def _gemini_api_key(self) -> str:
+        return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+    def _default_gemini_api_model(self) -> str:
+        env_model = os.getenv("FUBON_GEMINI_API_MODEL", "").strip()
+        if env_model:
+            try:
+                return validate_model_name(env_model)
+            except ValueError:
+                pass
+        return DEFAULT_GEMINI_API_MODEL
+
+    def _gemini_api_models(self) -> list[dict[str, str]]:
+        default_model = self._default_gemini_api_model()
+        models = list(GEMINI_API_MODELS)
+        if default_model and all(m["id"] != default_model for m in models):
+            models.insert(0, {"id": default_model, "label": default_model})
+        return models
+
+    async def _fetch_agy_models(self, agy_bin: str) -> list[dict[str, str]]:
+        now = time.monotonic()
+        if self._agy_models_cache and now - self._agy_models_cache[0] < 300:
+            return self._agy_models_cache[1]
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                agy_bin,
+                "models",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=4.0)
+            parsed = _parse_agy_models_output(stdout_bytes.decode("utf-8", errors="replace"))
+            models = parsed or list(AGY_FALLBACK_MODELS)
+            self._agy_models_cache = (now, models)
+            return models
+        except (OSError, asyncio.TimeoutError):
+            if proc and proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except ProcessLookupError:
+                    pass
+            return list(AGY_FALLBACK_MODELS)
+
+    async def list_providers(self) -> dict[str, Any]:
+        agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
+        api_key = self._gemini_api_key()
+        gemini_bin = self._find_binary("gemini", "FUBON_GEMINI_BIN")
+        agy_models = await self._fetch_agy_models(agy_bin) if agy_bin else list(AGY_FALLBACK_MODELS)
+        gemini_api_default = self._default_gemini_api_model()
+
+        providers = [
+            {
+                "id": "agy",
+                "label": "AGY (Antigravity CLI)",
+                "available": bool(agy_bin),
+                "supports_vision": True,
+                "supports_effort": True,
+                "default_model": "",
+                "models": agy_models,
+                "reason": "" if agy_bin else "找不到 agy 指令；請先安裝並登入 Antigravity CLI",
+            },
+            {
+                "id": "gemini_api",
+                "label": "Gemini API",
+                "available": bool(api_key),
+                "supports_vision": True,
+                "supports_effort": False,
+                "default_model": gemini_api_default,
+                "models": self._gemini_api_models(),
+                "reason": "" if api_key else "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY）環境變數",
+            },
+            {
+                "id": "gemini_cli",
+                "label": "Gemini CLI",
+                "available": bool(gemini_bin),
+                "supports_vision": False,
+                "supports_effort": False,
+                "default_model": "",
+                "models": list(GEMINI_CLI_MODELS),
+                "reason": "" if gemini_bin else "找不到 gemini 指令；請確認已安裝 @google/gemini-cli",
+            },
+        ]
+        default_provider = next((p["id"] for p in providers if p["available"]), None)
+        return {"default_provider": default_provider, "providers": providers}
+
+    async def analyze(self, req: ChartAnalysisRequest) -> dict[str, Any]:
+        screenshot: tuple[bytes, str] | None = None
+        if req.screenshot_data_url:
+            screenshot = decode_png_data_url(req.screenshot_data_url)
+
+        agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
+        api_key = self._gemini_api_key()
+        gemini_bin = self._find_binary("gemini", "FUBON_GEMINI_BIN")
+
+        target = req.provider
+        if target == "auto":
+            if agy_bin:
+                target = "agy"
+            elif api_key:
+                target = "gemini_api"
+            elif gemini_bin:
+                target = "gemini_cli"
+            else:
+                raise ChartAnalysisError(
+                    503,
+                    "目前沒有可用的 AI 分析引擎。請確認本機已登入 agy CLI，或在 .env 設定 GEMINI_API_KEY。",
+                )
+
+        if target == "agy" and not agy_bin:
+            raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
+        if target == "gemini_api" and not api_key:
+            raise ChartAnalysisError(503, "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY），無法使用 Gemini API")
+        if target == "gemini_cli" and not gemini_bin:
+            raise ChartAnalysisError(503, "找不到 gemini CLI；請確認已安裝並登入 @google/gemini-cli")
+
+        timeout = _timeout_seconds()
+        async with self._semaphore:
+            if target == "agy":
+                assert agy_bin is not None
+                return await self._run_agy(req, agy_bin, screenshot, timeout)
+            if target == "gemini_api":
+                return await self._run_gemini_api(req, api_key, screenshot, timeout)
+            assert gemini_bin is not None
+            return await self._run_gemini_cli(req, gemini_bin, screenshot, timeout)
+
+    async def _run_subprocess(
+        self,
+        cmd: list[str],
+        *,
+        cwd: str,
+        timeout: int,
+        provider_label: str,
+    ) -> tuple[int, str, str, float]:
+        started = time.monotonic()
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=cwd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout + 5)
+            elapsed = time.monotonic() - started
+            return (
+                proc.returncode or 0,
+                stdout_bytes.decode("utf-8", errors="replace"),
+                stderr_bytes.decode("utf-8", errors="replace"),
+                elapsed,
+            )
+        except asyncio.TimeoutError as exc:
+            if proc and proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except ProcessLookupError:
+                    pass
+            raise ChartAnalysisError(504, f"{provider_label} 分析逾時（超過 {timeout} 秒），請改用較低推理強度或重試") from exc
+        except asyncio.CancelledError:
+            if proc and proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except ProcessLookupError:
+                    pass
+            raise
+        except OSError as exc:
+            raise ChartAnalysisError(502, f"無法啟動 {provider_label}：{_sanitize_error_text(str(exc))}") from exc
+
+    async def _run_agy(
+        self,
+        req: ChartAnalysisRequest,
+        agy_bin: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="fubon_chart_ai_") as tmpdir:
+            screenshot_path: str | None = None
+            if screenshot is not None:
+                raw_png, _ = screenshot
+                chart_file = Path(tmpdir) / "chart.png"
+                fd = os.open(chart_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd, raw_png)
+                finally:
+                    os.close(fd)
+                screenshot_path = str(chart_file)
+
+            system_prompt, user_prompt = build_chart_prompt(req, screenshot_path=screenshot_path)
+            full_prompt = f"{system_prompt}\n\n{user_prompt}"
+            cmd = [
+                agy_bin,
+                "-p",
+                full_prompt,
+                "--output-format",
+                "json",
+                "--disable-slash-commands",
+                "--effort",
+                req.effort,
+                "--print-timeout",
+                f"{timeout}s",
+            ]
+            if req.model:
+                cmd.extend(["--model", req.model])
+
+            returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
+                cmd,
+                cwd=tmpdir,
+                timeout=timeout,
+                provider_label="AGY",
+            )
+
+        payload = _extract_json_object(stdout_text)
+        if returncode != 0 or not payload or payload.get("status") != "SUCCESS":
+            raw_err = (
+                (payload.get("error") if isinstance(payload, dict) else None)
+                or stderr_text
+                or stdout_text
+                or "未知錯誤"
+            )
+            raise ChartAnalysisError(502, f"AGY 分析失敗：{_sanitize_error_text(str(raw_err))}")
+
+        analysis = str(payload.get("response") or "").strip()
+        if not analysis:
+            raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
+
+        duration = payload.get("duration_seconds")
+        return {
+            "provider": "agy",
+            "provider_label": "AGY (Antigravity CLI)",
+            "model": req.model,
+            "analysis": analysis,
+            "used_screenshot": screenshot is not None,
+            "bar_count": len(req.candles),
+            "duration_seconds": round(float(duration), 2) if isinstance(duration, (int, float)) else round(elapsed, 2),
+            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+            "usage": payload.get("usage") if isinstance(payload.get("usage"), dict) else None,
+            "warnings": [],
+        }
+
+    async def _run_gemini_api(
+        self,
+        req: ChartAnalysisRequest,
+        api_key: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        model = validate_model_name(req.model) if req.model else self._default_gemini_api_model()
+        system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        parts: list[dict[str, Any]] = [{"text": user_prompt}]
+        if screenshot is not None:
+            _, b64_png = screenshot
+            parts.append({"inline_data": {"mime_type": "image/png", "data": b64_png}})
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.2},
+        }
+        started = time.monotonic()
+        client = (
+            self._http_client_factory(timeout)
+            if self._http_client_factory is not None
+            else httpx.AsyncClient(timeout=timeout)
+        )
+        try:
+            async with client:
+                response = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=body,
+                )
+        except httpx.TimeoutException as exc:
+            raise ChartAnalysisError(504, f"Gemini API 分析逾時（超過 {timeout} 秒），請稍後重試") from exc
+        except httpx.HTTPError as exc:
+            raise ChartAnalysisError(
+                502,
+                f"無法連線至 Gemini API：{_sanitize_error_text(str(exc), api_key)}",
+            ) from exc
+
+        elapsed = time.monotonic() - started
+        if response.status_code in {401, 403}:
+            raise ChartAnalysisError(502, "Gemini API 金鑰無效或無權限，請檢查 GEMINI_API_KEY")
+        if response.status_code == 429:
+            raise ChartAnalysisError(429, "Gemini API 請求過於頻繁或額度已滿，請稍後再試或改用 AGY")
+        if not response.is_success:
+            err_msg = ""
+            try:
+                err_data = response.json()
+                err_msg = str(err_data.get("error", {}).get("message") or "")
+            except ValueError:
+                err_msg = response.text
+            cleaned = _sanitize_error_text(err_msg or f"HTTP {response.status_code}", api_key)
+            raise ChartAnalysisError(502, f"Gemini API 分析失敗：{cleaned}")
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ChartAnalysisError(502, "Gemini API 回應格式無法解析") from exc
+
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise ChartAnalysisError(502, "Gemini API 未回傳可用候選結果，請調整問題後重試")
+
+        text_parts: list[str] = []
+        first_parts = candidates[0].get("content", {}).get("parts", [])
+        if isinstance(first_parts, list):
+            for part in first_parts:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    text_parts.append(part["text"])
+        analysis = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
+        if not analysis:
+            raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
+
+        usage = data.get("usageMetadata")
+        return {
+            "provider": "gemini_api",
+            "provider_label": "Gemini API",
+            "model": model,
+            "analysis": analysis,
+            "used_screenshot": screenshot is not None,
+            "bar_count": len(req.candles),
+            "duration_seconds": round(elapsed, 2),
+            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+            "usage": usage if isinstance(usage, dict) else None,
+            "warnings": [],
+        }
+
+    async def _run_gemini_cli(
+        self,
+        req: ChartAnalysisRequest,
+        gemini_bin: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        warnings: list[str] = []
+        if screenshot is not None:
+            warnings.append("Gemini CLI 目前僅依結構化 K 線與指標數值分析（未附截圖）")
+
+        system_prompt, user_prompt = build_chart_prompt(req)
+        full_prompt = f"{system_prompt}\n\n{user_prompt}"
+        cmd = [gemini_bin, "-p", full_prompt, "-o", "json", "--approval-mode", "plan", "--skip-trust"]
+        if req.model:
+            cmd.extend(["-m", req.model])
+
+        with tempfile.TemporaryDirectory(prefix="fubon_chart_gemini_") as tmpdir:
+            returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
+                cmd,
+                cwd=tmpdir,
+                timeout=timeout,
+                provider_label="Gemini CLI",
+            )
+
+        combined = f"{stderr_text}\n{stdout_text}"
+        if "IneligibleTierError" in combined or "UNSUPPORTED_CLIENT" in combined:
+            raise ChartAnalysisError(
+                502,
+                "Gemini CLI 個人免費帳號已不受 Google 支援，請改選「AGY (Antigravity CLI)」或在 .env 設定 GEMINI_API_KEY 後改用「Gemini API」。",
+            )
+
+        payload = _extract_json_object(stdout_text)
+        if returncode != 0:
+            raw_err = (
+                (payload.get("error") if isinstance(payload, dict) else None)
+                or stderr_text
+                or stdout_text
+                or "未知錯誤"
+            )
+            raise ChartAnalysisError(502, f"Gemini CLI 分析失敗：{_sanitize_error_text(str(raw_err))}")
+
+        analysis = ""
+        usage: dict[str, Any] | None = None
+        if isinstance(payload, dict):
+            if isinstance(payload.get("response"), str):
+                analysis = payload["response"].strip()
+            elif isinstance(payload.get("text"), str):
+                analysis = payload["text"].strip()
+            elif isinstance(payload.get("candidates"), list) and payload["candidates"]:
+                parts = payload["candidates"][0].get("content", {}).get("parts", [])
+                if isinstance(parts, list):
+                    analysis = "\n".join(str(p.get("text", "")).strip() for p in parts if isinstance(p, dict)).strip()
+            stats = payload.get("stats")
+            if isinstance(stats, dict):
+                usage = stats
+        elif stdout_text.strip():
+            analysis = stdout_text.strip()
+
+        if not analysis:
+            raise ChartAnalysisError(502, "Gemini CLI 未回傳分析內容，請重試")
+
+        return {
+            "provider": "gemini_cli",
+            "provider_label": "Gemini CLI",
+            "model": req.model,
+            "analysis": analysis,
+            "used_screenshot": False,
+            "bar_count": len(req.candles),
+            "duration_seconds": round(elapsed, 2),
+            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+            "usage": usage,
+            "warnings": warnings,
+        }

@@ -152,6 +152,28 @@ export const indicatorBtn = styleVariants({
     ],
 });
 
+const aiBase = style([
+    modeBase,
+    {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+    },
+]);
+
+export const aiBtn = styleVariants({
+    normal: [aiBase],
+    active: [
+        aiBase,
+        {
+            color: vars.color.onAccent,
+            background: vars.color.accent,
+            borderColor: vars.color.accent,
+            fontWeight: 600,
+        },
+    ],
+});
+
 
 // 交易／畫圖模式提示：放在左上角圖例欄（triggerList）的流裡、K 棒讀值之後，
 // 委託／觸價／指標列跟著往下排 — 任何寬度都不會蓋住委託的 CANCEL。

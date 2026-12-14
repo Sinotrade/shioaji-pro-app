@@ -1,0 +1,231 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
+import type { ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+
+const mocks = vi.hoisted(() => ({
+    fetchProviders: vi.fn(),
+    requestAnalysis: vi.fn(),
+}));
+
+vi.mock('../lib/chart-ai', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../lib/chart-ai')>();
+    return {
+        ...actual,
+        fetchChartAiProviders: (...args: unknown[]) => mocks.fetchProviders(...args),
+        requestChartAnalysis: (...args: unknown[]) => mocks.requestAnalysis(...args),
+    };
+});
+
+const providersFixture: ChartAiProvidersResponse = {
+    default_provider: 'agy',
+    providers: [
+        {
+            id: 'agy',
+            label: 'AGY (Antigravity CLI)',
+            available: true,
+            supports_vision: true,
+            supports_effort: true,
+            default_model: '',
+            models: [{ id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }],
+            reason: '',
+        },
+        {
+            id: 'gemini_api',
+            label: 'Gemini API',
+            available: true,
+            supports_vision: true,
+            supports_effort: false,
+            default_model: 'gemini-2.5-flash',
+            models: [{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' }],
+            reason: '',
+        },
+        {
+            id: 'gemini_cli',
+            label: 'Gemini CLI',
+            available: true,
+            supports_vision: false,
+            supports_effort: false,
+            default_model: '',
+            models: [{ id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }],
+            reason: '',
+        },
+    ],
+};
+
+function makeResponse(overrides?: Partial<ChartAnalysisResponse>): ChartAnalysisResponse {
+    return {
+        provider: 'agy',
+        provider_label: 'AGY (Antigravity CLI)',
+        model: '',
+        analysis: '## 盤勢結論\n- **多方佔優**：站穩均線之上。',
+        used_screenshot: true,
+        bar_count: 60,
+        duration_seconds: 4.2,
+        generated_at: '2026-12-14T10:30:00+08:00',
+        usage: null,
+        warnings: [],
+        ...overrides,
+    };
+}
+
+function Harness({
+    open = true,
+    hasBars = true,
+    initialCache = null,
+    contextKey = '2330|5m|all',
+}: {
+    open?: boolean;
+    hasBars?: boolean;
+    initialCache?: ChartAiCachedEntry | null;
+    contextKey?: string;
+}) {
+    const [cached, setCached] = useState<ChartAiCachedEntry | null>(initialCache);
+    return (
+        <ChartAiDialog
+            open={open}
+            onClose={() => {}}
+            contextKey={contextKey}
+            symbol="2330"
+            name="台積電"
+            interval="5m"
+            sessionMode="all"
+            hasBars={hasBars}
+            cachedResult={cached}
+            onResult={setCached}
+            captureSnapshot={(options: ChartAiCaptureOptions) => ({
+                screenshotUrl: options.includeScreenshot ? 'data:image/png;base64,FAKE' : null,
+                payload: {
+                    symbol: '2330',
+                    name: '台積電',
+                    security_type: 'STK',
+                    exchange: 'TSE',
+                    interval: '5m',
+                    session_mode: 'all',
+                    provider: options.provider,
+                    model: options.model,
+                    effort: options.effort,
+                    focus: options.focus,
+                    custom_prompt: options.customPrompt,
+                    candles: [{ time: 1765674000, open: 1000, high: 1010, low: 995, close: 1008, volume: 120 }],
+                    indicators: [],
+                    drawings: [],
+                    screenshot_data_url: options.includeScreenshot ? 'data:image/png;base64,FAKE' : null,
+                },
+            })}
+        />
+    );
+}
+
+beforeEach(() => {
+    localStorage.clear();
+    mocks.fetchProviders.mockReset().mockResolvedValue(providersFixture);
+    mocks.requestAnalysis.mockReset().mockResolvedValue(makeResponse());
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+describe('ChartAiDialog', () => {
+    it('auto-runs one-click analysis on open without re-fetching providers after caching result', async () => {
+        const user = userEvent.setup();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', {
+            value: { writeText },
+            configurable: true,
+        });
+
+        render(<Harness />);
+
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.fetchProviders).toHaveBeenCalledTimes(1);
+        expect(await screen.findByText('盤勢結論')).toBeDefined();
+        expect(screen.getByText('含截圖判讀')).toBeDefined();
+        // Updating cachedResult via onResult must not re-fetch providers.
+        expect(mocks.fetchProviders).toHaveBeenCalledTimes(1);
+
+        await user.click(screen.getByRole('button', { name: '複製報告' }));
+        expect(writeText).toHaveBeenCalledWith('## 盤勢結論\n- **多方佔優**：站穩均線之上。');
+        expect(await screen.findByText('已複製')).toBeDefined();
+    });
+
+    it('uses cached result on reopen without firing another analysis', async () => {
+        const cached: ChartAiCachedEntry = {
+            key: '2330|5m|all',
+            result: makeResponse({ analysis: '### 快取報告\n直接顯示' }),
+            screenshot: 'data:image/png;base64,FAKE',
+        };
+        render(<Harness initialCache={cached} />);
+
+        expect(await screen.findByText('快取報告')).toBeDefined();
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+    });
+
+    it('switches focus, submits custom prompt on Enter, and cancels in-flight requests', async () => {
+        const user = userEvent.setup();
+        render(<Harness />);
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+
+        await user.click(screen.getByRole('button', { name: '進出場' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
+        expect(mocks.requestAnalysis.mock.calls[1]![0].focus).toBe('entry_exit');
+
+        const input = screen.getByRole('textbox', { name: '補充分析問題' });
+        await user.type(input, '成交量足夠嗎？{Enter}');
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(3));
+        expect(mocks.requestAnalysis.mock.calls[2]![0].custom_prompt).toBe('成交量足夠嗎？');
+
+        // Start a hanging request and cancel it
+        let capturedSignal: AbortSignal | undefined;
+        mocks.requestAnalysis.mockImplementationOnce((_payload: unknown, signal?: AbortSignal) => {
+            capturedSignal = signal;
+            return new Promise(() => {});
+        });
+        await user.click(screen.getByRole('button', { name: '重新分析' }));
+        const cancelBtn = await screen.findByRole('button', { name: '取消' });
+        await user.click(cancelBtn);
+        expect(capturedSignal?.aborted).toBe(true);
+    });
+
+    it('displays error and alternative retry button when selected engine fails', async () => {
+        const user = userEvent.setup();
+        localStorage.setItem(
+            'fubon.chartAi.prefs.v1',
+            JSON.stringify({
+                provider: 'gemini_cli',
+                modelByProvider: {},
+                effort: 'low',
+                focus: 'overview',
+                includeScreenshot: true,
+            }),
+        );
+        mocks.requestAnalysis.mockRejectedValueOnce(new Error('Gemini CLI 個人免費帳號已不受 Google 支援'));
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ provider: 'agy', analysis: '改用 AGY 成功' }));
+
+        render(<Harness />);
+        expect(await screen.findByRole('alert')).toBeDefined();
+        expect(screen.getByText(/Gemini CLI 個人免費帳號已不受 Google 支援/)).toBeDefined();
+
+        // Notice screenshot was suppressed for gemini_cli (supports_vision: false)
+        expect(mocks.requestAnalysis.mock.calls[0]![0].screenshot_data_url).toBeNull();
+
+        await user.click(screen.getByRole('button', { name: '改用 AGY (Antigravity CLI) 重試' }));
+        expect(await screen.findByText('改用 AGY 成功')).toBeDefined();
+    });
+
+    it('guards against missing bars without calling analysis endpoint', async () => {
+        render(<Harness hasBars={false} />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+        expect(screen.getByText(/目前圖表尚無 K 線資料/)).toBeDefined();
+        expect((screen.getByRole('button', { name: '開始分析' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+});
