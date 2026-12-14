@@ -1213,7 +1213,7 @@ const WS_KEY_LEGACY = 'sj-pro-workspace-v2';
 const PROFILES_KEY = 'sj-pro-profiles-v2';
 const PROFILES_KEY_LEGACY = 'sj-pro-profiles-v1';
 
-function validWorkspace(w: unknown): w is Workspace {
+export function validWorkspace(w: unknown): w is Workspace {
     if (!w || typeof w !== 'object') return false;
     const ws = w as Workspace;
     if (!Array.isArray(ws.blocks) || !Array.isArray(ws.layout)) return false;

@@ -1703,6 +1703,20 @@ function MainApp() {
         [profiles],
     );
 
+    const handleImportApplied = useCallback(
+        (applied: { workspace?: Workspace; profiles?: Profile[] }) => {
+            if (applied.workspace) {
+                replaceWorkspace(structuredClone(applied.workspace));
+                trackActivity('匯入版面', `${applied.workspace.blocks.length} 個面板`);
+            }
+            if (applied.profiles) {
+                setProfiles(applied.profiles);
+                saveProfiles(applied.profiles);
+            }
+        },
+        [replaceWorkspace],
+    );
+
     const [paletteOpen, setPaletteOpen] = useState(false);
     const openPalette = useCallback(() => setPaletteOpen(true), []);
     useHotkeys({
@@ -1770,6 +1784,7 @@ function MainApp() {
                 onRenameProfile={renameProfile}
                 onResetWorkspace={resetWorkspace}
                 onLoadPreset={loadPreset}
+                onImportApplied={handleImportApplied}
                 workspaceUndo={workspaceUndo}
                 onUndoWorkspace={undoWorkspaceChange}
                 flashCodes={items

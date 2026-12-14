@@ -41,8 +41,15 @@ export const titleRow = style({
     fontWeight: 600,
 });
 
-export const titleClose = style({
+export const titleActions = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space.xs,
     marginLeft: 'auto',
+});
+
+export const titleClose = style({
+    marginLeft: '2px',
 });
 
 export const body = style({

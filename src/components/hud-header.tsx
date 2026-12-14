@@ -28,6 +28,7 @@ import { isTauri } from '../lib/runtime';
 import { ForeignServerChip } from './foreign-server-chip';
 import { externalServerLabel, useServerAttachment } from '../lib/server-adoption';
 import { SettingsDialog } from './settings-dialog';
+import type { SettingsBackupApplied } from './settings-backup-controls';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
 import * as styles from './hud-header.css';
@@ -201,6 +202,7 @@ export function HudHeader({
     onRenameProfile,
     onResetWorkspace,
     onLoadPreset,
+    onImportApplied,
     workspaceUndo = null,
     onUndoWorkspace,
     flashCodes = [],
@@ -217,6 +219,7 @@ export function HudHeader({
     onRenameProfile: (oldName: string, newName: string) => void;
     onResetWorkspace: () => void;
     onLoadPreset: (name: string) => void;
+    onImportApplied?: (applied: SettingsBackupApplied) => void;
     // Agent 套用版面規格後可復原的那一步（#331）；null = 沒有可復原的變更
     workspaceUndo?: { label: string; at: number } | null;
     onUndoWorkspace?: () => void;
@@ -368,6 +371,9 @@ export function HudHeader({
                 onClose={() => setSettingsOpen(false)}
                 onResetWorkspace={onResetWorkspace}
                 onOpenLayoutLibrary={() => setLayoutLibOpen(true)}
+                currentWorkspace={currentWorkspace}
+                profiles={profiles}
+                onImportApplied={onImportApplied}
             />
             <LayoutLibrary
                 open={layoutLibOpen}
@@ -379,6 +385,7 @@ export function HudHeader({
                 onDeleteProfile={onDeleteProfile}
                 onRenameProfile={onRenameProfile}
                 onLoadPreset={onLoadPreset}
+                onImportApplied={onImportApplied}
             />
 
             {headerItems.clock && (

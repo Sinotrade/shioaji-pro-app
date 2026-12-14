@@ -12,6 +12,7 @@ import {
     Briefcase,
     CandlestickChart,
     Check,
+    Download,
     Flame,
     LayoutGrid,
     type LucideIcon,
@@ -21,11 +22,17 @@ import {
     Star,
     Target,
     Trash2,
+    Upload,
     X,
     Zap,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { labelChars, thumbRects } from '../lib/layout-thumb';
+import {
+    SettingsBackupImportCard,
+    useSettingsBackup,
+    type SettingsBackupApplied,
+} from './settings-backup-controls';
 import {
     BLOCK_META,
     LAYOUT_PRESETS,
@@ -159,6 +166,7 @@ export function LayoutLibrary({
     onDeleteProfile,
     onRenameProfile,
     onLoadPreset,
+    onImportApplied,
 }: {
     open: boolean;
     onClose: () => void;
@@ -169,6 +177,7 @@ export function LayoutLibrary({
     onDeleteProfile: (name: string) => void;
     onRenameProfile: (oldName: string, newName: string) => void;
     onLoadPreset: (name: string) => void;
+    onImportApplied?: (applied: SettingsBackupApplied) => void;
 }) {
     const [hovered, setHovered] = useState<Hovered>(null);
     // two-stage delete: first click arms, second click deletes
@@ -183,6 +192,13 @@ export function LayoutLibrary({
     // saving over an existing name needs an explicit second click
     const [overwriteArm, setOverwriteArm] = useState(false);
 
+    const backup = useSettingsBackup({
+        currentWorkspace,
+        profiles,
+        onImportApplied,
+    });
+    const resetBackup = backup.reset;
+
     useEffect(() => {
         if (open) {
             setHovered(null);
@@ -192,8 +208,9 @@ export function LayoutLibrary({
             setSaveIcon(null);
             setIconTouched(false);
             setOverwriteArm(false);
+            resetBackup();
         }
-    }, [open]);
+    }, [open, resetBackup]);
 
 
     if (!open) return null;
@@ -246,15 +263,42 @@ export function LayoutLibrary({
                 <div className={styles.dialog}>
                     <div className={styles.titleRow}>
                         <LayoutGrid size={13} /> 版面庫
-                        <Button size="compact" variant="ghost"
-                            className={`${hud.profileDelete} ${styles.titleClose}`}
-                            title='關閉（Esc）'
-                            onClick={onClose}
-                        >
-                            <X size={12} />
-                        </Button>
+                        <div className={styles.titleActions}>
+                            <Button
+                                size="compact"
+                                variant="outline"
+                                title="匯出版面與設定檔（JSON）"
+                                onClick={backup.handleExport}
+                            >
+                                <Download size={11} /> 匯出
+                            </Button>
+                            <Button
+                                size="compact"
+                                variant="outline"
+                                title="從 JSON 設定檔匯入版面與設定"
+                                onClick={backup.handlePickImport}
+                            >
+                                <Upload size={11} /> 匯入
+                            </Button>
+                            <input
+                                ref={backup.fileInputRef}
+                                type="file"
+                                accept=".json,application/json"
+                                aria-label="選擇設定備份檔"
+                                style={{ display: 'none' }}
+                                onChange={backup.handleFileChange}
+                            />
+                            <Button size="compact" variant="ghost"
+                                className={`${hud.profileDelete} ${styles.titleClose}`}
+                                title='關閉（Esc）'
+                                onClick={onClose}
+                            >
+                                <X size={12} />
+                            </Button>
+                        </div>
                     </div>
                     <div className={styles.body}>
+                        <SettingsBackupImportCard backup={backup} />
                         <div className={styles.sectionHeader}>預設版面</div>
                         <div className={styles.cardGrid}>
                             {LAYOUT_PRESETS.map((p) => (

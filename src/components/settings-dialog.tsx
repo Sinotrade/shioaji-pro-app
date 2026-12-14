@@ -86,6 +86,8 @@ import { CustomThemeEditor } from './custom-theme-editor';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { ExternalLink } from './external-link';
 import { Orb } from './orb';
+import { SettingsBackupPanel, type SettingsBackupApplied } from './settings-backup-controls';
+import type { Profile, Workspace } from '../lib/workspace';
 import * as hud from './hud-header.css';
 import * as panel from './panel.css';
 import * as styles from './settings-dialog.css';
@@ -616,11 +618,17 @@ export interface LayoutSectionProps {
     onResetWorkspace: () => void;
     // 開版面庫（presets/save/load/rename/delete 全在版面庫 dialog）
     onOpenLayoutLibrary: () => void;
+    currentWorkspace?: Workspace;
+    profiles?: Profile[];
+    onImportApplied?: (applied: SettingsBackupApplied) => void;
 }
 
 function LayoutSection({
     onResetWorkspace,
     onOpenLayoutLibrary,
+    currentWorkspace,
+    profiles,
+    onImportApplied,
     onClose,
 }: LayoutSectionProps & { onClose: () => void }) {
     return (
@@ -648,6 +656,13 @@ function LayoutSection({
             >
                 ↺ 重設為預設版面
             </Button>
+            <Separator />
+            <SettingsBackupPanel
+                currentWorkspace={currentWorkspace}
+                profiles={profiles}
+                onImportApplied={onImportApplied}
+                onAfterLiveApply={onClose}
+            />
         </>
     );
 }
