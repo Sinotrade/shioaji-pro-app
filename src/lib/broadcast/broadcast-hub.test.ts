@@ -852,6 +852,67 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         }
     });
 
+    it('trace 記下委託量與當下有效口數（改價要念 3 口，不是原始 5 口）', async () => {
+        // 2026-12-14 實測 trace 20261214-085525：5 口 → 減量 2 口 → 改價，回報念「3 口」。
+        // 這兩欄是「事件當下」的量；伺服器最終狀態的 order_quantity 會回到 5 口，
+        // 所以 trace 不記下來就只能回頭查 server，事後無法自證。
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        try {
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 37288,
+                    quantity: 5,
+                    orderQuantity: 5,
+                    ordno: '252FF6',
+                    ocType: 'Auto',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'UpdatePrice',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 37299,
+                    quantity: 5,
+                    orderQuantity: 3,
+                    ordno: '252FF6',
+                    ocType: 'Auto',
+                    cancelQuantity: 2,
+                    modifiedPrice: 37299,
+                });
+
+            const lines = dbg
+                .getBroadcastTrace()
+                .filter((e) => e.kind === 'deal')
+                .map((e) => e.text);
+            expect(lines[0]).toContain('op=New');
+            expect(lines[0]).toContain('qty=5 work=5');
+            expect(lines[1]).toContain('op=UpdatePrice');
+            expect(lines[1]).toContain('qty=5 work=3'); // 原始 5 口、當下有效 3 口
+        } finally {
+            diag.setBroadcastDiagnosticsEnabled(false);
+            dbg.clearBroadcastTrace();
+        }
+    });
+
     it('成交回報靠同一張委託書號回查出「平倉」', async () => {
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });

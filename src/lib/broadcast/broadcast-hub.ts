@@ -507,7 +507,19 @@ function resolveOcType(ev: OrderEventReport): string | undefined {
  */
 function describeDealTrace(ev: OrderEventReport): string {
     const parts = [`kind=${ev.kind}`];
-    if (ev.kind === 'order') parts.push(`op=${ev.opType}`);
+    if (ev.kind === 'order') {
+        parts.push(`op=${ev.opType}`);
+        // qty＝這次回報帶的委託量；work＝`status.order_quantity`（當下有效口數）。
+        // 2026-12-14 實測（trace 20261214-085525 行 699/707/720）：5 口 → 減 2 口 → 改價，
+        // 該念「3 口」；而伺服器最終狀態的 order_quantity 會回到原始 5 口（同 trace 行 731
+        // 取消後 order_quantity=5、cancel_quantity=5）——只有**事件當下**的值算數。
+        // 少了這兩欄，trace 就分不出「事件沒帶」與「程式沒用」，只能回頭查 server。
+        const work =
+            typeof ev.orderQuantity === 'number' && Number.isFinite(ev.orderQuantity)
+                ? ev.orderQuantity
+                : '？';
+        parts.push(`qty=${ev.quantity} work=${work}`);
+    }
     parts.push(`code=${ev.code}`);
     parts.push(
         ev.kind === 'order'
