@@ -571,8 +571,13 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 實測 trace 20261214-110754 行 44–56：同一次取消念了兩句 ——
         // ①«取消賣出 MXFL6 1 口» 2.0s ②«刪單結果，MXFL6 @37,399：已確認取消 1 筆。» 4.2s
         // 取消屬於下單交易：回報已經講過，通知不必再講一次。
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const dbg = await diag.loadBroadcastDiagnostics();
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        dbg.clearBroadcastTrace();
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C1'));
@@ -588,8 +593,19 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             cb({ kind: 'ok', title: '刪單結果', body: 'MXFL6 @37,399：已確認取消 1 筆。' });
         await flush();
         expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        // trace 要留下配對決策（cancel-echo），否則事後分不出「靠代號配到」還是「根本沒得配」
+        expect(
+            dbg.getBroadcastTrace().some(
+                (e) =>
+                    e.kind === 'cancel-echo' &&
+                    e.text.includes('MXFL6') &&
+                    e.text.includes('不念'),
+            ),
+        ).toBe(true);
 
         settings.setBroadcastSettings({ enabled: false });
+        diag.setBroadcastDiagnosticsEnabled(false);
+        dbg.clearBroadcastTrace();
         await flush();
     });
 

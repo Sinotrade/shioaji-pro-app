@@ -33,6 +33,7 @@ import {
     debugNoQuote,
     debugNoticeEvent,
     debugNoticeEchoWait,
+    debugCancelEcho,
     debugQuoteArrived,
     debugSubscribed,
     debugSwitches,
@@ -741,6 +742,10 @@ function markCancelReportSpoken(code: string) {
         codes: alias && alias !== code ? [code, alias] : [code],
         at: now,
     });
+    debugCancelEcho(
+        code,
+        `記下取消回報（待配 ${recentCancelReports.length} 筆 · 窗 ${REPORT_ECHO_MS / 1000} 秒）`,
+    );
 }
 
 /** 文案裡有沒有像商品代號的 token（4～8 碼英數：2330／MXFL6／AAPL）。 */
@@ -776,19 +781,31 @@ function hasCodeLikeToken(text: string): boolean {
 function takeSpokenCancelEcho(title: string, body: string): boolean {
     // 只有「刪單結果」是回報的重複；「刪單失敗」是另一件事，不在此列
     if (!title.endsWith('刪單結果')) return false;
+    const spoken = `${title}，${body}`;
     const now = Date.now();
     while (recentCancelReports.length > 0 && now - recentCancelReports[0]!.at > REPORT_ECHO_MS)
         recentCancelReports.shift();
-    if (recentCancelReports.length === 0) return false;
+    if (recentCancelReports.length === 0) {
+        debugCancelEcho(spoken, '沒有可配的取消回報 → 照念');
+        return false;
+    }
     const text = `${title} ${body}`;
-    let index = recentCancelReports.findIndex((m) =>
+    const index = recentCancelReports.findIndex((m) =>
         m.codes.some((code) => mentionsCode(text, code)),
     );
-    if (index < 0) {
-        if (hasCodeLikeToken(text)) return false;
-        index = 0;
+    if (index < 0 && hasCodeLikeToken(text)) {
+        debugCancelEcho(spoken, '文案帶的是別的代號，配不到取消回報 → 照念');
+        return false;
     }
-    recentCancelReports.splice(index, 1);
+    // index < 0 只剩「文案完全沒有代號」這一種（實測行 387）→ 配最舊的那筆
+    const [marker] = recentCancelReports.splice(index < 0 ? 0 : index, 1);
+    const by = marker?.codes.join('／') ?? '？';
+    debugCancelEcho(
+        spoken,
+        index < 0
+            ? `文案沒有代號，配最舊的取消回報（${by}）→ 不念`
+            : `配到取消回報 ${by} → 不念`,
+    );
     return true;
 }
 

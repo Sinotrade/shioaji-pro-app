@@ -204,6 +204,7 @@ export const debugUrgentSuppressed = forward('debugUrgentSuppressed');
 export const debugDealEvent = forward('debugDealEvent');
 export const debugNoticeEvent = forward('debugNoticeEvent');
 export const debugNoticeEchoWait = forward('debugNoticeEchoWait');
+export const debugCancelEcho = forward('debugCancelEcho');
 export const debugInterrupted = forward('debugInterrupted');
 export const debugTestAnnouncement = forward('debugTestAnnouncement');
 
