@@ -388,7 +388,7 @@ it('does not count a quote already in the initial snapshot again when switching'
 it('only reuses native bars for compatible intervals and preserves cached live tails', async () => {
     setNow('2026-09-25T13:31:00');
     saveInstances([]);
-    const five = { ...BARS, timeframe: 5, datetime: BARS.datetime.filter((_, i) => i % 5 === 4) };
+    const five = nativeBars(BARS, 5);
     fetchMock.mockResolvedValueOnce(five).mockResolvedValueOnce(BARS)
         .mockResolvedValueOnce({ ...kbars([]), timeframe: 15 });
     const r = mount({ contract: stk, interval: '5m' });
@@ -419,4 +419,58 @@ it('only reuses native bars for compatible intervals and preserves cached live t
     await select('1m');
     expect(series.last).toHaveLength(271);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+
+function nativeBars(source: typeof BARS, timeframe: number) {
+    return {
+        ...Object.fromEntries(Object.entries(source).map(([key, values]) =>
+            [key, values.filter((_, i) => (i + 1) % timeframe === 0)])),
+        timeframe,
+    };
+}
+
+it('warms only the settled visible chart and switches to one minute without another request', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.stubGlobal('document', { ...document, visibilityState: 'visible' });
+    setNow('2026-09-25T13:31:00');
+    saveInstances([]);
+    fetchMock.mockResolvedValueOnce(nativeBars(BARS, 5)).mockResolvedValueOnce(nativeBars(BARS, 5))
+        .mockResolvedValueOnce(BARS);
+    const r = mount({ contract: stk, interval: '5m' });
+    await flush();
+    const other = { ...stk, code: '2317' };
+    act(() => r.update(createElement(CandleChart, { contract: other, interval: '5m' })));
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenLastCalledWith(other, dateStrOffset(3), dateStrOffset(0),
+        expect.objectContaining({ timeframe: 1, preload: true }));
+    const series = created.filter(s => s.kind === 'Candlestick').at(-1)!;
+    expect(series.last).toHaveLength(54);
+    act(() => btn(r, '1m')[0]!.props.onClick());
+    await flush();
+    expect(series.last).toHaveLength(270);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+it('keeps futures session boundaries on a native 4h source and falls back to minutes for 3m', async () => {
+    setNow('2026-09-25T16:00:00');
+    saveInstances([]);
+    const minutes = kbars([
+        ['2026-09-25T08:45:00', '2026-09-25T13:45:00', () => 1000],
+        ['2026-09-25T15:00:00', '2026-09-25T16:00:00', () => 1020],
+    ]);
+    fetchMock.mockResolvedValueOnce(nativeBars(minutes, 15)).mockResolvedValueOnce(minutes);
+    const r = mount({ contract: { ...stk, security_type: 'FUT', code: 'TMFR1' }, interval: '4h' });
+    await flush();
+    expect(fetchMock.mock.calls[0]![3].timeframe).toBe(15);
+    const series = created.find(s => s.kind === 'Candlestick')!;
+    expect(series.last).toMatchObject(['12:45', '13:45', '19:00'].map(time => ({
+        time: wallClockToUtc('2026-09-25T' + time + ':00'),
+    })));
+    act(() => btn(r, '3m')[0]!.props.onClick());
+    await flush();
+    expect(fetchMock.mock.calls[1]![3].timeframe).toBe(1);
+    expect(series.last).toHaveLength(120);
 });

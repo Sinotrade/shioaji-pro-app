@@ -59,3 +59,14 @@ it('isolates native intervals from each other and default minute requests', asyn
     expect(fetch(15)).not.toBe(five);
     expect(mocks.fetch).toHaveBeenCalledTimes(3);
 });
+
+it('shares an in-flight preload but allows retry when that preload fails', async () => {
+    const { fetchChartHistory } = await import('./chart-history');
+    mocks.fetch.mockRejectedValueOnce(new Error('offline'));
+    const load = (preload = false) => fetchChartHistory(contract, '2026-12-11', '2026-12-14', { preload });
+    const pending = load(true);
+    expect(load()).toBe(pending);
+    await expect(pending).rejects.toThrow('offline');
+    await expect(load()).resolves.toEqual({ Close: [100] });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});

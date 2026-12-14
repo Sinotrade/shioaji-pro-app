@@ -347,24 +347,28 @@ class Broker:
             return result
 
     @staticmethod
-    def _candle_rows(fetch, params, sessions, *, allow_missing):
-        for session in sessions:
-            try:
-                response = fetch(**params, **session)
-            except Exception as error:
-                # A missing session (e.g. a day-only future) must not hide the other.
-                if not allow_missing or getattr(error, "status_code", None) != 404:
-                    raise
-                continue
-            rows = response.get("data", [])
-            period = int(session["timeframe"])
-            if period > 1 and rows:
-                # Non-index sessions can start off the wall-clock grid. Never
-                # split a source bar across two displayed buckets.
-                if (str(response.get("timeframe")) != str(period) or
-                        any(stamp(row["date"]).minute % period for row in rows)):
-                    rows = fetch(**params, **dict(session, timeframe="1")).get("data", [])
-            yield from rows
+    def _candle_rows(queries, session):
+        # Retry the whole session at 1m if a response is off-grid. Mixing
+        # widths on overlapping historical/intraday rows double-counts volume.
+        native = int(session["timeframe"])
+        for period in (native, 1) if native > 1 else (1,):
+            combined = []
+            for fetch, params, allow_missing in queries:
+                try:
+                    response = fetch(**params, **dict(session, timeframe=str(period)))
+                except Exception as error:
+                    if not allow_missing or getattr(error, "status_code", None) != 404:
+                        raise
+                    continue
+                rows = response.get("data", [])
+                if period > 1 and rows and (
+                    str(response.get("timeframe")) != str(period)
+                    or any(stamp(row["date"]).minute % period for row in rows)
+                ):
+                    break
+                combined.extend(rows)
+            else:
+                return combined
 
     def kbars(self, key, start, end, *, all_sessions=False, timeframe=1):
         if type(timeframe) is not int or timeframe not in (1, 3, 5, 10, 15, 30, 60):
@@ -411,7 +415,7 @@ class Broker:
             # Night history is indexed by the next trading day. Include today's
             # published bars even if intraday already serves the next night.
             history_end = min(end_date, today if include_both_sessions else today - timedelta(days=1))
-            rows = []
+            queries = []
             if start_date <= history_end:
                 if kind == "STK":
                     params = dict(symbol=contract["code"], **{"from": start, "to": history_end.isoformat()}, sort="asc")
@@ -435,10 +439,11 @@ class Broker:
                         contract_month = f'{year}{"ABCDEFGHIJKL".index(month)+1:02d}'
                     params = dict(product=root, contractMonth=contract_month,
                                   **{"from": start, "to": history_end.isoformat()}, sort="asc")
-                rows.extend(self._candle_rows(client.historical.candles, params, sessions, allow_missing=True))
+                queries.append((client.historical.candles, params, True))
             if end_date >= today:
                 params = dict(symbol=contract.get("target_code") or contract["code"], sort="asc")
-                rows.extend(self._candle_rows(client.intraday.candles, params, sessions, allow_missing=include_both_sessions))
+                queries.append((client.intraday.candles, params, include_both_sessions))
+            rows = (row for session in sessions for row in self._candle_rows(queries, session))
             # Prefer a valid intraday update on overlap. Empty placeholders
             # cannot erase a published minute or create an artificial bar.
             by_time = {stamp(r["date"]): r for r in rows

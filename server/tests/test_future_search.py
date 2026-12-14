@@ -80,7 +80,8 @@ def test_adjusted_contract_root_retains_digits():
     assert contract_from_ticker({'symbol':'JZ1K6','name':'嘉聯益期貨116'}, 'FUT')['root'] == 'JZ1'
 
 
-def test_chart_today_keeps_adjusted_future_root_and_intraday_bars(client, market, monkeypatch):
+@pytest.mark.parametrize('options, width, label', [({}, '1', '08:46'), ({'timeframe': 5}, '5', '08:50')])
+def test_chart_today_keeps_adjusted_future_root_and_intraday_bars(client, market, monkeypatch, options, width, label):
     now = datetime.fromisoformat('2026-11-17T12:00:00+08:00')
     monkeypatch.setattr('fubon_bridge.broker.now', lambda: now)
     market.ticker.side_effect = None
@@ -88,14 +89,16 @@ def test_chart_today_keeps_adjusted_future_root_and_intraday_bars(client, market
                                       openDatetime='2026-11-17T08:45:00+08:00',
                                       closeDatetime='2026-11-17T13:45:00+08:00')
     row = dict(date='2026-11-17T08:45:00+08:00', open=20, high=21, low=19, close=20, volume=3)
-    market.candles = Mock(side_effect=[{'data': [row]}, {'data': []}])
+    market.candles = Mock(side_effect=[{'timeframe': width, 'data': [row]}, {'data': []}])
     history = Mock(return_value={'data': []})
     client.app.state.broker.sdk.marketdata.rest_client.futopt.historical = NS(candles=history)
 
     response = client.post('/api/v1/data/kbars', json={
-        'contract': {'code': 'JZ1K6', 'security_type': 'FUT'}, 'start': '2026-11-17', 'end': '2026-11-17'})
+        'contract': {'code': 'JZ1K6', 'security_type': 'FUT'}, 'start': '2026-11-17', 'end': '2026-11-17', **options})
     assert response.status_code == 200, response.text
-    assert response.json()['datetime'] == ['2026-11-17T08:46:00+08:00']
+    assert response.json()['datetime'] == [f'2026-11-17T{label}:00+08:00']
+    assert response.json().get('timeframe', 1) == int(width)
+    assert all(c.kwargs['timeframe'] == width for c in history.call_args_list + market.candles.call_args_list)
     assert [(call.kwargs['product'], call.kwargs['contractMonth'], call.kwargs.get('session', 'regular'))
             for call in history.call_args_list] == [('JZ1', '202611', 'regular'), ('JZ1', '202611', 'afterhours')]
 

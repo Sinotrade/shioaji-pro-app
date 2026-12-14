@@ -311,3 +311,42 @@ def test_future_three_minutes_and_unsupported_intervals(market):
     for value in (0, -1, 7, True, '60', 60.0, None):
         with pytest.raises(ValueError):
             market.broker.kbars(key, '2026-11-12', '2026-11-12', all_sessions=True, timeframe=value)
+
+
+@pytest.mark.parametrize('invalid', [dict(timeframe='5', data=[bar('08:46')]), dict(data=[bar('08:45')])])
+def test_misaligned_native_data_retries_both_overlapping_sources(market, invalid):
+    market.clock[0] = instant('2026-12-11T12:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+
+    def history(timeframe, session='regular', **params):
+        if session == 'afterhours':
+            return {'data': []}
+        if timeframe == '5':
+            return dict(timeframe='5', data=[dict(bar('08:45'), volume=50)])
+        return dict(data=[bar('08:45'), bar('08:46')])
+
+    def intraday(timeframe, session='regular', **params):
+        if session == 'afterhours':
+            return {'data': []}
+        if timeframe == '5':
+            return invalid
+        return dict(data=[dict(bar('08:46'), volume=7)])
+
+    client.historical = NS(candles=history)
+    client.intraday.candles = intraday
+    key = dict(code='TMFL6', security_type='FUT')
+    result = market.broker.kbars(key, '2026-12-11', '2026-12-11', all_sessions=True, timeframe=5)
+    assert result['datetime'] == ['2026-12-11T08:50:00+08:00']
+    assert result['Volume'] == [8]
+
+
+@pytest.mark.parametrize('status', [401, 429])
+def test_native_candles_propagate_permission_and_rate_errors(market, status):
+    error = RuntimeError()
+    error.status_code = status
+    fetch = Mock(side_effect=error)
+    market.broker.sdk.marketdata.rest_client.futopt.historical = NS(candles=fetch)
+    with pytest.raises(RuntimeError):
+        market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-11-12', '2026-11-12',
+                            all_sessions=True, timeframe=5)
+    fetch.assert_called_once()

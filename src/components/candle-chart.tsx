@@ -962,7 +962,7 @@ export function CandleChart({
             appliedQuoteRef.current = undefined;
         }
         const { cache } = historyRef.current;
-        const cached = compatibleHistory(cache, initialDays, tf.minutes);
+        const cached = compatibleHistory(cache, initialDays, timeframe);
         const previewDays = cached ? availableDays(cached, initialDays, tf.minutes) : -1;
         const reusable = cached !== undefined && previewDays >= 0;
         let history: MinuteHistory = reusable ? cached : {
@@ -1052,7 +1052,7 @@ export function CandleChart({
                         return;
                     }
                     dryPages = 0;
-                    const bars = barsForWindow(history, oldestDay, tf.minutes);
+                    const bars = barsForWindow(history, oldestDay, tf.minutes, sessionType);
                     applyBars(bars);
                     setEmpty(!bars.length);
                     setHistoryError(false);
@@ -1067,14 +1067,31 @@ export function CandleChart({
             return true;
         };
 
+        let warmTimer: ReturnType<typeof setTimeout> | undefined;
         const showHistory = () => {
-            const bars = barsForWindow(history, oldestDay, tf.minutes);
+            const bars = barsForWindow(history, oldestDay, tf.minutes, sessionType);
             applyBars(bars);
             loadedKeyRef.current = loadKey;
             loadMoreRef.current = loadMore;
             if (!bars.length) {
                 setEmpty(true);
                 return;
+            }
+            // Only warm the short 1m window once the user settles on a
+            // visible intraday chart. A click in flight shares this request.
+            if (history.resolution > 1 && tf.minutes < 1440 && !cache.has(1)) {
+                warmTimer = setTimeout(() => {
+                    if (document.visibilityState !== 'visible' || !hostRef.current?.clientWidth ||
+                        cache.has(1) || dateStrOffset(0) !== today) return;
+                    const days = TIMEFRAMES['1m'].days;
+                    void fetchChartHistory(contract, dateStrOffset(days), today, {
+                        revision: historySeq, timeframe: 1, timeoutMs: 30_000, preload: true,
+                    }).then(k => {
+                        if (historyRef.current.cache !== cache || cache.has(1) || (k.timeframe ?? 1) !== 1) return;
+                        const raw = toRaw(k);
+                        if (raw.length) cache.set(1, { ...history, resolution: 1, days, raw });
+                    }).catch(() => { /* optional, never affect the visible series */ });
+                }, 650);
             }
             // Reset manual price-axis scaling for a newly loaded chart (#6).
             chartRef.current?.timeScale().scrollToRealTime();
@@ -1109,6 +1126,7 @@ export function CandleChart({
         }
         return () => {
             cancelled = true;
+            clearTimeout(warmTimer);
         };
     }, [contract, tf, historySeq, dayOnly, marketSession, sessionType]);
 

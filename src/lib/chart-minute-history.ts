@@ -7,9 +7,10 @@ import { aggregate, calendarHistoryDays, dateStrOffset, wallClockToUtc } from '.
 // midnight split. Aligned hours retain that boundary and can be re-grouped.
 export function historyTimeframe(kind: SecurityType, minutes: number) {
     if (kind !== 'STK' && kind !== 'FUT') return 1;
-    if (minutes >= 1440) return 60;
-    if (minutes === 3 && kind === 'STK') return 3;
-    return [5, 10, 15, 30, 60].includes(minutes) ? minutes : 1;
+    // Four-hour futures candles start at 08:45, not at a whole hour.
+    if (minutes === 240 && kind === 'FUT') return 15;
+    const supported = kind === 'STK' ? [60, 30, 15, 10, 5, 3] : [60, 30, 15, 10, 5];
+    return supported.find(width => minutes % width === 0) ?? 1;
 }
 
 export interface MinuteHistory {
@@ -52,7 +53,7 @@ export function availableDays(history: MinuteHistory, requested: number, minutes
     return days;
 }
 
-export function barsForWindow(history: MinuteHistory, days: number, minutes: number) {
+export function barsForWindow(history: MinuteHistory, days: number, minutes: number, sessionType?: SecurityType) {
     const { raw } = history;
     let start = 0;
     if (days < history.days) {
@@ -78,7 +79,13 @@ export function barsForWindow(history: MinuteHistory, days: number, minutes: num
         if (bars.length) bars[bars.length - 1] = { ...bars[bars.length - 1]! };
         return bars;
     }
-    return aggregate(start ? raw.slice(start) : raw, minutes);
+    let window = start ? raw.slice(start) : raw;
+    if (minutes === 240 && sessionType && history.resolution > 1) {
+        // Identify each source candle by its first minute so a final print
+        // at 13:45 labelled 14:00 stays in the day session.
+        window = window.map(b => ({ ...b, time: b.time - (history.resolution - 1) * 60 }));
+    }
+    return aggregate(window, minutes, sessionType);
 }
 
 export function appendTrade(bars: Candle[], bucket: number, price: number, volume: number) {
