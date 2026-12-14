@@ -448,6 +448,11 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
                                 ? { balance: await timed(`${accountLabel(account, accounts)} balance`, () => fetchAccountBalance(queryAccount(account))) }
                                 : { margin: await timed(`${accountLabel(account, accounts)} margin`, () => fetchMargin(queryAccount(account))) };
                             queryAccount(account);
+                            // The local Paper bridge sends this informational note in the error field.
+                            if (account.broker_id === 'LOCAL' && account.account_id === 'PAPER-S' &&
+                                value.balance?.errmsg === '本機模擬資金，未模擬保證金占用') {
+                                value.balance = { ...value.balance, errmsg: '' };
+                            }
                             if (value.balance?.errmsg?.trim()) throw new Error('券商餘額查詢回報錯誤');
                             return { account, ...value, updatedAt: Date.now() };
                         } catch {
@@ -994,15 +999,21 @@ function start() {
         const price = Number(tick.close);
         if (!Number.isFinite(price) || price <= 0 || tick.simtrade) return;
         if (lastTicks.size >= 2000 && !lastTicks.has(tick.code)) lastTicks.clear();
-        lastTicks.set(tick.code, { price, at: Date.now() });
+        const markedAt = Date.now();
+        // Shared subscriptions may deliver the continuous code instead of the held expiry.
+        const contract = getCachedContract(tick.code);
+        const expiry = contract?.security_type === 'FUT' ? contract.target_code : undefined;
+        lastTicks.set(tick.code, { price, at: markedAt });
+        if (expiry) lastTicks.set(expiry, { price, at: markedAt });
         let changed = false;
         const positions = state.positions.map(p => {
-            if (p.code !== tick.code) return p;
+            if (p.code !== tick.code && p.code !== expiry) return p;
             const c = getCachedContract(p.code);
             const multiplier = p.account?.account_type === 'S' ? 1 : c?.multiplier ?? c?.contract_size ?? 0;
             const next = markPosition(p, price, multiplier);
-            changed ||= next !== p;
-            return next;
+            if (next === p) return p;
+            changed = true;
+            return { ...next, markedAt };
         });
         if (changed) { state = { ...state, positions }; schedulePublish(); }
     });

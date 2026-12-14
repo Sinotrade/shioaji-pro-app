@@ -428,9 +428,12 @@ export async function fetchKbars(
     contract: ContractBase,
     start: string,
     end: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; timeframe?: number },
 ): Promise<KBars> {
-    const body = { contract: marketDataContract(contract), start, end };
+    const body = {
+        contract: marketDataContract(contract), start, end,
+        ...(opts?.timeframe && opts.timeframe > 1 ? { timeframe: opts.timeframe } : {}),
+    };
     for (let attempt = 0; ; attempt++) {
         try {
             return await apiPost<KBars>('/api/v1/data/kbars', body, {

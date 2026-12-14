@@ -1,6 +1,6 @@
 """Independent session QA: dated market fixtures, no SDK login or broker writes."""
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
@@ -256,3 +256,97 @@ def test_strategy_kbars_keep_only_resolved_session(market):
     client.intraday.candles = Mock(return_value={'data': []})
     market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-11-17', '2026-11-17')
     client.intraday.candles.assert_called_once_with(symbol='TMFL6', timeframe='1', sort='asc', session='afterhours')
+
+
+def test_chart_hour_uses_aligned_day_bars_and_native_night(market):
+    # Paper TMF 1!, 2026-12-10. Raw labels mark the start. Native day
+    # hours start at 08:45, so use aligned quarters to preserve the 09:00 close.
+    day = [
+        {"date":"2026-12-10T08:45:00.000+08:00","contractMonth":"202612","open":39690,"high":39754,"low":39327,"close":39419,"volume":24076},
+        {"date": "2026-12-10T09:00:00.000+08:00", "contractMonth": "202612", "open": 39414, "high": 39553, "low": 39259, "close": 39271, "volume": 27589},
+        {"date": "2026-12-10T09:15:00.000+08:00", "contractMonth": "202612", "open": 39278, "high": 39430, "low": 39226, "close": 39298, "volume": 18647},
+    ]
+    night = [{"date":"2026-12-09T15:00:00.000+08:00","contractMonth":"202612","open":38619,"high":38741,"low":38599,"close":38682,"volume":13879}]
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    def candles(timeframe, session='regular', **kwargs):
+        assert timeframe == ('60' if session == 'afterhours' else '15')
+        return dict(timeframe=timeframe, data=night if session == 'afterhours' else day)
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14',
+                                 all_sessions=True, timeframe=60)
+    assert result['timeframe'] == 60
+    assert [s[11:16] for s in result['datetime']] == ['16:00', '09:00', '10:00']
+    assert result['Open'] == [38619, 39690, day[1]['open']]
+    assert result['Close'] == [38682, 39419, day[2]['close']]
+    assert result['Volume'] == [13879, 24076, day[1]['volume'] + day[2]['volume']]
+
+
+@pytest.mark.parametrize('minutes', [3, 5, 15, 60])
+def test_stock_native_history_and_intraday(market, minutes):
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    broker = market.broker
+    broker.market_contract = lambda key: key
+    client = NS(historical=NS(), intraday=NS())
+    broker.sdk.marketdata.rest_client.stock = client
+    def candles(**kwargs):
+        assert kwargs['timeframe'] == str(minutes)
+        return {'timeframe': str(minutes), 'data': [bar('09:00')]}
+    client.historical.candles = client.intraday.candles = candles
+    result = broker.kbars(dict(code='2330', security_type='STK'), '2026-12-10', '2026-12-14',
+                          all_sessions=True, timeframe=minutes)
+    assert result['timeframe'] == minutes
+    assert result['datetime'] == [(instant('2026-12-11T09:00:00') + timedelta(minutes=minutes)).isoformat()]
+    assert result['Volume'] == [1]
+
+
+def test_future_three_minutes_and_unsupported_intervals(market):
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    client.historical = NS(candles=Mock(return_value={'data': [bar('08:45')]}))
+    key = dict(code='TMFL6', security_type='FUT')
+    result = market.broker.kbars(key, '2026-11-12', '2026-11-12', all_sessions=True, timeframe=3)
+    assert all(c.kwargs['timeframe'] == '1' for c in client.historical.candles.call_args_list)
+    assert result.get('timeframe', 1) == 1
+    for value in (0, -1, 7, True, '60', 60.0, None):
+        with pytest.raises(ValueError):
+            market.broker.kbars(key, '2026-11-12', '2026-11-12', all_sessions=True, timeframe=value)
+
+
+@pytest.mark.parametrize('invalid', [dict(timeframe='5', data=[bar('08:46')]), dict(data=[bar('08:45')])])
+def test_misaligned_native_data_retries_both_overlapping_sources(market, invalid):
+    market.clock[0] = instant('2026-12-11T12:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+
+    def history(timeframe, session='regular', **params):
+        if session == 'afterhours':
+            return {'data': []}
+        if timeframe == '5':
+            return dict(timeframe='5', data=[dict(bar('08:45'), volume=50)])
+        return dict(data=[bar('08:45'), bar('08:46')])
+
+    def intraday(timeframe, session='regular', **params):
+        if session == 'afterhours':
+            return {'data': []}
+        if timeframe == '5':
+            return invalid
+        return dict(data=[dict(bar('08:46'), volume=7)])
+
+    client.historical = NS(candles=history)
+    client.intraday.candles = intraday
+    key = dict(code='TMFL6', security_type='FUT')
+    result = market.broker.kbars(key, '2026-12-11', '2026-12-11', all_sessions=True, timeframe=5)
+    assert result['datetime'] == ['2026-12-11T08:50:00+08:00']
+    assert result['Volume'] == [8]
+
+
+@pytest.mark.parametrize('status', [401, 429])
+def test_native_candles_propagate_permission_and_rate_errors(market, status):
+    error = RuntimeError()
+    error.status_code = status
+    fetch = Mock(side_effect=error)
+    market.broker.sdk.marketdata.rest_client.futopt.historical = NS(candles=fetch)
+    with pytest.raises(RuntimeError):
+        market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-11-12', '2026-11-12',
+                            all_sessions=True, timeframe=5)
+    fetch.assert_called_once()

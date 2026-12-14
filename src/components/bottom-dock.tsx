@@ -23,6 +23,9 @@ import {
     usePrivacyMoney,
 } from '../lib/privacy';
 import { RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type ReconcileReason } from '../lib/trading-state';
+import { useStreamStatus } from '../hooks/use-stream';
+import { paperDisplayFunds } from '../lib/paper-display-funds';
+import { accountMatches } from '../lib/flash-account';
 import { queryDisplayState } from '../lib/query-display-state';
 
 // 待對帳 names its distinct causes (#85); the tooltip keeps the full messages.
@@ -64,7 +67,7 @@ export function BottomDock({
     positions,
     trades,
     balance,
-    margin,
+    margin: snapshotMargin,
     onTradesChanged,
     onSelectCode,
 }: {
@@ -166,6 +169,22 @@ export function BottomDock({
         if (scope) return refKey(positionAccountRef(p, fallback)) === scope;
         return true;
     });
+    const connected = useStreamStatus() === 'live';
+    const canMark = connected && positionsStatus === 'ready' && queryDisplayState(portfolio.queries.account) === 'ready' && !portfolio.loading;
+    const funds = canMark ? portfolio.funds?.map(row => paperDisplayFunds(row, positions)) : portfolio.funds;
+    const future = scopeAccount ?? selectedFutures;
+    const selected = funds?.find(row => accountMatches(row.account, future));
+    const margin = selected?.margin ?? (scopeAccount ? undefined : snapshotMargin);
+    const estimated = !!selected && !portfolio.funds?.includes(selected);
+    const accountEstimate = funds?.some((row, i) => row !== portfolio.funds?.[i] &&
+        (!scopeAccount || accountMatches(row.account, scopeAccount)));
+    const status = {
+        positions: sumRows.length ? '即時估算' : '串流已連線',
+        orders: '即時回報',
+        account: accountEstimate ? '期貨權益即時估算' : '帳務快照',
+    };
+    const needsReconcile = queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error);
+    const markedAt = sumRows.reduce((latest, p) => Math.max(latest, p.markedAt ?? 0), 0);
     const totalPnl = sumRows.reduce((s, p) => s + p.pnl, 0);
     const stockRows = sumRows.filter(isStockPosition);
     const hasFutRows = sumRows.length !== stockRows.length;
@@ -220,8 +239,10 @@ export function BottomDock({
                         </Button>
                     ))}
                 </div>
-                <span className={styles.queryStatus} title={queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : '帳務為上次查詢快照')}>
-                    {queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : tab === 'positions' ? '即時估算' : tab === 'orders' ? '即時回報' : '帳務快照'}
+                <span className={styles.queryStatus} title={queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : accountEstimate ? 'Paper 期貨權益依行情估算，未模擬保證金占用' : '帳務為上次查詢快照')}>
+                    {needsReconcile ? reconcileLabel(queryStatus.reasons) : connected ? status[tab] : '串流未連線'}
+                    {tab === 'positions' && connected && positionsStatus === 'ready' && markedAt > 0 &&
+                        ` · 行情 ${new Date(markedAt).toLocaleTimeString()}`}
                     {queryStatus.updatedAt ? ` · 查詢 ${new Date(queryStatus.updatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
                 </span>
                 <span className={styles.tabSpacer} />
@@ -333,7 +354,7 @@ export function BottomDock({
                 )}
                 {showFut && margin && (
                     <span className={styles.sumItem}>
-                        <span className={styles.sumLabel}>期貨權益</span>
+                        <span className={styles.sumLabel}>期貨權益{estimated && '（估）'}</span>
                         <span className={styles.sumValue}>
                             {maskMoney(fmtMoney(margin.equity), privMoney)}
                         </span>
@@ -388,7 +409,7 @@ export function BottomDock({
                 <div className={panel.panelBody}>
                     <AccountPane
                         mode={mode}
-                        funds={portfolio.funds}
+                        funds={funds}
                         // 股票市值估算要跟摘要列一樣尊重帳戶範圍 — 多帳戶時
                         // 選單一帳戶不能把別的帳戶持倉算進來
                         positions={

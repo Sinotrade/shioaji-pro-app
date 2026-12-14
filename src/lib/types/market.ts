@@ -28,6 +28,8 @@ export interface Snapshot {
 
 // REST /api/v1/data/kbars — column arrays
 export interface KBars {
+    /** Actual close-labelled bar width in minutes. Legacy responses are 1m. */
+    timeframe?: number;
     datetime: string[];
     Open: number[];
     High: number[];

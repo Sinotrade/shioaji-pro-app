@@ -12,6 +12,7 @@ export interface FakeSeries {
     priceLines: Record<string, any>[];
 }
 
+export const chartOptions: ReturnType<typeof vi.fn> = vi.fn();
 export const created: FakeSeries[] = [];
 export const logicalRangeHandlers: ((range: { from: number; to: number }) => void)[] = [];
 // 圖表訂閱的 crosshair 回呼（測試用來模擬游標移動／離開）
@@ -73,6 +74,7 @@ export function makeChart(): any {
         {},
         {
             get: (_t, p) => {
+                if (p === 'applyOptions') return chartOptions;
                 if (p === 'addSeries')
                     return (type: { kind: string }, options = {}, pane = 0) => {
                         const series = makeSeries(type.kind);

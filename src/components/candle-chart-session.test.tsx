@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { created, kbars } from './chart-session.test-harness';
+import { chartOptions, created, kbars, T } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -94,6 +94,7 @@ beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
     vi.useFakeTimers({ toFake: ['Date'] });
     created.length = 0;
+    chartOptions.mockClear();
     quote = undefined;
     fetchMock.mockReset();
     const sma = newInstance('sma');
@@ -269,16 +270,18 @@ describe('CandleChart 全盤/日盤 ', () => {
         expect(shown()).toHaveLength(0);
     });
 
-    it('timeframe switch with the reload pending clears the old bars', async () => {
+    it('replaces 5m candles with 1m candles without a blank frame or a new request', async () => {
         setNow('2026-09-25T20:00:30');
         fetchMock.mockResolvedValueOnce(DATA);
-        fetchMock.mockReturnValueOnce(new Promise(() => {}));
+        saveInstances([]);
         const r = mount({ contract: fut, sessionMode: 'all', onSessionModeChange: () => {} });
         await flush();
         expect(shown().length).toBeGreaterThan(0);
         act(() => btn(r, '1m')[0]!.props.onClick());
         await flush();
-        expect(shown()).toHaveLength(0);
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(candles().last).toHaveLength(DATA.datetime.length);
+        expect(candles().setData.mock.calls.at(-2)![0]).toHaveLength(DATA.datetime.length / 5);
     });
 
     it('contract switch with the reload pending clears the old bars', async () => {
@@ -334,5 +337,119 @@ describe('CandleChart 全盤/日盤 ', () => {
         await flush();
         expect(candles().setData.mock.calls.length).toBe(setCalls);
         expect((candles().last as any[]).map((x) => x.time)).toEqual(oneMin);
+    });
+});
+
+describe('Fubon futures history starts with the preceding trading night', () => {
+    // TMFR1, 2026-12-14 paper query: Dec 11 starts Dec 10 15:01;
+    // Dec 7 starts Friday Dec 4 15:01. Keep those sessions when slicing.
+    const sessions = kbars([
+        ['2026-12-04T13:44:00', '2026-12-04T13:46:00', () => 90],
+        ['2026-12-04T15:00:00', '2026-12-05T05:00:00', () => 91],
+        ['2026-12-07T08:45:00', '2026-12-07T08:48:00', () => 92],
+        ['2026-12-10T13:44:00', '2026-12-10T13:46:00', () => 93],
+        ['2026-12-10T15:00:00', '2026-12-11T05:00:00', () => 94],
+        ['2026-12-11T08:45:00', '2026-12-11T13:45:00', () => 95],
+        ['2026-12-11T15:00:00', '2026-12-12T05:00:00', () => 96],
+    ]);
+
+    it.each([
+        ['1m', '2026-12-10T15:01', 94],
+        ['3m', '2026-12-04T15:03', 91],
+    ] as const)('retains the entire previous night on %s without including the earlier day', async (label, first, open) => {
+        setNow('2026-12-14T00:45:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValue(sessions);
+        const r = mount({ contract: fut, interval: '5m' });
+        await flush();
+        act(() => btn(r, label)[0]!.props.onClick());
+        await flush();
+        expect(fetchMock).toHaveBeenCalledOnce();
+        const bars = candles().last as { time: number; open: number }[];
+        expect(iso(bars[0]!.time)).toBe(first);
+        expect(bars[0]!.open).toBe(open);
+        if (label === '1m') expect(bars).toHaveLength(1980);
+    });
+
+    it('keeps the day-only view separate when narrowing the window', async () => {
+        setNow('2026-12-14T00:45:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValue(sessions);
+        const r = mount({ contract: fut, sessionMode: 'day', interval: '5m' });
+        await flush();
+        act(() => btn(r, '1m')[0]!.props.onClick());
+        await flush();
+        expect(candles().last).toHaveLength(300);
+        expect(candles().last[0]).toMatchObject({ open: 95 });
+    });
+});
+
+
+describe('3m futures opening candle', () => {
+    const beforeOpen = kbars([['2026-12-14T04:54:00', '2026-12-14T05:00:00', () => 37000]]);
+    const open = T('2026-12-14T08:45:00');
+    const close = open + 180;
+
+    it('shows 08:45 for the first 3m candle after a switch and keeps all three paper minutes', async () => {
+        setNow('2026-12-14T08:55:00');
+        saveInstances([newInstance('volume')]);
+        // TMFL6 2026-12-14, bridge minute-end labels from paper.
+        fetchMock.mockResolvedValue({
+            datetime: ['08:46', '08:47', '08:48'].map(t => '2026-12-14T' + t + ':00+08:00'),
+            Open: [37500, 37551, 37484], High: [37620, 37560, 37484],
+            Low: [37437, 37466, 37411], Close: [37557, 37486, 37427], Volume: [4115, 2054, 1548],
+        });
+        const r = mount({ contract: fut, interval: '5m' });
+        await flush();
+        act(() => btn(r, '3m')[0]!.props.onClick());
+        await flush();
+        expect(candles().last).toEqual([{ time: close, open: 37500, high: 37620, low: 37411, close: 37427 }]);
+        expect(created.filter(s => s.kind === 'Histogram').at(-1)!.last.at(-1)).toMatchObject({ value: 7717 });
+        const format = () => chartOptions.mock.calls.map(c => c[0]).reverse().find(o => o.localization?.timeFormatter);
+        expect(format()?.localization.timeFormatter(close)).toContain('08:45');
+        expect(format().timeScale.tickMarkFormatter(T('2026-12-14T15:03:00'), 3)).toBe('15:00');
+        expect(format().timeScale.tickMarkFormatter(close, 3)).toBe('08:45');
+        expect(format().timeScale.tickMarkFormatter(close + 180, 3)).toBe('08:48');
+        expect(format().localization.timeFormatter(T('2026-12-15T00:00:00'))).toContain('23:57');
+        act(() => btn(r, '5m')[0]!.props.onClick());
+        await flush();
+        expect(format().timeScale.tickMarkFormatter(close, 3)).toBeNull();
+    });
+
+    it.each(['lagging', 'failed', 'overlapping'] as const)('keeps opening trades on a %s gap reload', async mode => {
+        setNow('2026-12-14T08:44:59');
+        saveInstances([newInstance('volume')]);
+        let resolve!: (value: typeof beforeOpen) => void;
+        let reject!: (error: Error) => void;
+        fetchMock.mockResolvedValueOnce(beforeOpen).mockReturnValueOnce(new Promise((yes, no) => {
+            resolve = yes;
+            reject = no;
+        }));
+        const r = mount({ contract: fut, interval: '3m' });
+        await flush();
+        setNow('2026-12-14T08:45:00');
+        pushTick('2026-12-14', '08:45:00', 37500);
+        await flush();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        pushTick('2026-12-14', '08:45:02', 37620);
+        await flush();
+        if (mode === 'failed') reject(new Error('offline'));
+        else if (mode === 'overlapping') {
+            const snapshot = kbars([['2026-12-14T08:45:00', '2026-12-14T08:46:00', () => 37620]]);
+            snapshot.Open[0] = snapshot.Low[0] = 37500;
+            snapshot.Volume[0] = 6;
+            resolve(snapshot);
+        } else resolve(beforeOpen);
+        await flush();
+        expect(candles().last.at(-1)).toMatchObject({ time: close, open: 37500, high: 37620, close: 37620 });
+        pushTick('2026-12-14', '08:47:59', 37427);
+        await flush();
+        expect(candles().update.mock.calls.at(-1)![0]).toMatchObject({ time: close, open: 37500, low: 37427 });
+        act(() => btn(r, '1m')[0]!.props.onClick());
+        await flush();
+        expect(candles().last.at(-2)).toMatchObject({ time: open + 60, open: 37500, close: 37620 });
+        act(() => btn(r, '3m')[0]!.props.onClick());
+        await flush();
+        expect(created.filter(s => s.kind === 'Histogram').at(-1)!.last.at(-1)).toMatchObject({ value: 9 });
     });
 });
