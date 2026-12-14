@@ -1229,15 +1229,15 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         expect(api().selected?.tool).toBe('horizontal');
     });
 
-    it('武裝點價買賣時，按在畫圖物件上解除武裝並選取', async () => {
+    it('武裝點價買賣時，按在畫圖物件上不攔截 — 這一下要變成下單', async () => {
         const api = await setup(true);
         let e!: ReturnType<typeof pressOnLine>;
         await act(async () => {
             e = pressOnLine();
         });
-        expect(e.preventDefault).toHaveBeenCalled();
-        expect(e.stopPropagation).toHaveBeenCalled();
-        expect(api().selected?.tool).toBe('horizontal');
+        expect(e.preventDefault).not.toHaveBeenCalled();
+        expect(e.stopPropagation).not.toHaveBeenCalled();
+        expect(api().selected).toBeNull();
     });
 
     it('委託線已接手的一下（defaultPrevented），畫圖物件不跟著拖', async () => {
@@ -1387,16 +1387,14 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         return () => api;
     }
 
-    it.each(['body', 'anchor', 'shift', 'locked', 'text', 'double-text', 'shortcut', 'list-multi'] as const)(
-        '武裝交易後進入畫圖 %s，先解除交易且同步擋住圖表 click', async (entry) => {
+    it.each(['text', 'shortcut', 'list-multi'] as const)(
+        '武裝交易後由畫圖入口 %s 進入畫圖，先解除交易且同步擋住圖表 click', async (entry) => {
             const api = await setup();
             let drawing!: Drawing;
             await act(async () => {
-                drawing = addDrawing('TXF', entry.includes('text') ? 'text' : 'trend',
-                    entry.includes('text') ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
-                if (entry === 'locked') api().select(drawing.id);
+                drawing = addDrawing('TXF', entry === 'text' ? 'text' : 'trend',
+                    entry === 'text' ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
             });
-            if (entry === 'locked') await act(async () => api().toggleLock());
             await down(300, 300); // 取得鍵盤，但不選物件
             tradeArmed = true;
             await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
@@ -1406,14 +1404,48 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
                 if (entry === 'shortcut') {
                     keyL.forEach((l) => l({ key: 't', code: 'KeyT', altKey: true, preventDefault: vi.fn() }));
                 } else if (entry === 'text') api().editText(drawing.id);
-                else if (entry === 'list-multi') api().select(drawing.id, true);
-                else if (entry === 'double-text') hostL.get('dblclick')!(ev(0, 200));
-                else hostL.get('mousedown')!(ev(entry === 'body' || entry === 'locked' ? 10 : 0, entry === 'body' || entry === 'locked' ? 150 : 200, { shiftKey: entry === 'shift' }));
+                else api().select(drawing.id, true);
                 expect(enterMode).toHaveBeenCalled();
                 expect(api().drawingBusy()).toBe(true);
             });
             if (entry === 'shortcut') expect(api().tool).toBe('trend');
             else expect(api().selectedIds).toContain(drawing.id);
+        },
+    );
+
+    it.each(['body', 'anchor', 'shift', 'locked', 'double-text', 'fib-band'] as const)(
+        '武裝交易後點在畫布上的畫圖物件（%s），不攔截也不解除武裝，讓點擊走點價下單', async (entry) => {
+            const api = await setup();
+            let drawing!: Drawing;
+            await act(async () => {
+                if (entry === 'fib-band') {
+                    drawing = api().applyAiFib([{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }])!;
+                } else {
+                    drawing = addDrawing('TXF', entry === 'double-text' ? 'text' : 'trend',
+                        entry === 'double-text' ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+                }
+                if (entry === 'locked') api().select(drawing.id);
+            });
+            if (entry === 'locked') await act(async () => api().toggleLock());
+            await down(300, 300); // 取得鍵盤，但不選物件
+            tradeArmed = true;
+            await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
+            expect(api().selectedIds).toEqual([]);
+            enterMode.mockClear();
+            const event = entry === 'fib-band'
+                ? ev(200, 150)
+                : entry === 'body' || entry === 'locked'
+                    ? ev(10, 150)
+                    : ev(0, 200, { shiftKey: entry === 'shift' });
+            await act(async () => {
+                if (entry === 'double-text') hostL.get('dblclick')!(event);
+                else hostL.get('mousedown')!(event);
+            });
+            expect(event.preventDefault).not.toHaveBeenCalled();
+            expect(event.stopPropagation).not.toHaveBeenCalled();
+            expect(enterMode).not.toHaveBeenCalled();
+            expect(api().selectedIds).toEqual([]);
+            expect(api().drawingBusy()).toBe(false);
         },
     );
 

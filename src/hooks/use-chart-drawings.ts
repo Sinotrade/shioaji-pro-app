@@ -935,6 +935,9 @@ export function useChartDrawings(opts: {
             finishTextRef.current();
             // 圖表本體取得鍵盤焦點 — Delete 只在焦點還在這張圖時作用
             focusHost();
+            // 交易模式（點價買／賣、停損／停利、警示）武裝中：這一下屬於點價下單，
+            // 畫布上的畫圖物件（含費波那契色帶／方框／通道）不可攔截或搶走選取。
+            if (stateRef.current.tradeArmed) return;
             // 委託線拖曳（同一個 host 上先註冊的 handler）已經吃掉這一下
             if (e.defaultPrevented) return;
             const armed = stateRef.current.tool;
@@ -1158,7 +1161,7 @@ export function useChartDrawings(opts: {
 
         // 雙擊文字註記 = 編輯文字
         const dbl = (e: MouseEvent) => {
-            if (stateRef.current.tool || onOverlay(e)) return;
+            if (stateRef.current.tradeArmed || stateRef.current.tool || onOverlay(e)) return;
             const layer = layerOf();
             const pt = layer?.pointOf(e);
             const projector = layer?.projector();

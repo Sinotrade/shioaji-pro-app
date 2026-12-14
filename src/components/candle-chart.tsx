@@ -1974,12 +1974,14 @@ export function CandleChart({
             const rect = host.getBoundingClientRect();
             const axis = chartRef.current?.priceScale('right').width() ?? 60;
             const onLabel = inOrderLabelArea(e.clientX - rect.left, rect.width, axis);
+            // 交易模式武裝中，畫布上的畫圖物件讓出滑鼠給點價下單與鎖定委託線防呆
+            const tradeArmed = modeRef.current !== 'observe';
             return orderLineMayTakePointer({
-                drawingLabelAtPointer: onLabel && (d?.drawingLabelAt(e.clientY) ?? false),
+                drawingLabelAtPointer: !tradeArmed && onLabel && (d?.drawingLabelAt(e.clientY) ?? false),
                 drawingArmed: drawingArmedRef.current,
                 defaultPrevented: e.defaultPrevented,
                 // 價格軸上沒有畫圖物件（只畫在繪圖區）；線端的命中容差不算
-                drawingHit: onLabel ? null : (d?.drawingAt(e) ?? null),
+                drawingHit: tradeArmed || onLabel ? null : (d?.drawingAt(e) ?? null),
                 drawingBusy: d?.drawingBusy() ?? false,
                 inGrip: onLabel,
             });

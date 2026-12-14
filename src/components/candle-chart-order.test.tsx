@@ -80,6 +80,7 @@ const m = vi.hoisted(() => ({
     roundClose: 100 as number | null,
     oddClose: 100 as number | null,
     drawingBusy: false,
+    drawingLayer: false,
     skipDisarm: false,
     skipInvalidate: false,
     updatePrice: vi.fn(),
@@ -93,9 +94,14 @@ const m = vi.hoisted(() => ({
 vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
     const real = await importOriginal<typeof import('../hooks/use-chart-drawings')>();
     return { ...real, useChartDrawings: (...args: Parameters<typeof real.useChartDrawings>) => {
-        const api = real.useChartDrawings({ ...args[0], onEnterDrawingMode: () => {
-            if (!m.skipDisarm) args[0].onEnterDrawingMode();
-        }, onInvalidateInteraction: () => !m.skipInvalidate && (args[0].onInvalidateInteraction?.() ?? false) });
+        const api = real.useChartDrawings({
+            ...args[0],
+            ...(m.drawingLayer ? { getTimes: () => [1000, 1060, 1120, 1180] } : {}),
+            onEnterDrawingMode: () => {
+                if (!m.skipDisarm) args[0].onEnterDrawingMode();
+            },
+            onInvalidateInteraction: () => !m.skipInvalidate && (args[0].onInvalidateInteraction?.() ?? false),
+        });
         return { ...api, drawingBusy: () => m.drawingBusy || api.drawingBusy() };
     } };
 });
@@ -116,16 +122,28 @@ vi.mock('lightweight-charts', async () => {
     const base = h.lwMock();
     const chart = () => {
         const inner = h.makeChart();
-        return new Proxy({}, { get: (_t, p) => {
+        const chartProxy: any = new Proxy({}, { get: (_t, p) => {
             if (p === 'subscribeClick') return (cb: (p: unknown) => void) => { m.click.push(cb); };
             if (p === 'paneSize') return () => ({ width: m.paneRect.right - m.paneRect.left, height: m.paneRect.bottom - m.paneRect.top });
             if (p === 'panes') return () => [new Proxy(inner.panes()[0], { get: (t, q) =>
                 q === 'getHTMLElement' ? () => ({ getBoundingClientRect: () => m.paneRect }) : t[q] })];
+            if (p === 'timeScale' && m.drawingLayer) return () => new Proxy(inner.timeScale(), { get: (t, q) =>
+                q === 'logicalToCoordinate' ? (idx: number) => idx * 10 : t[q] });
             if (p === 'addSeries') return (type: { kind: string }) => {
                 const s = h.makeSeries(type.kind);
-                return new Proxy(s, { get: (t, q) => {
+                const seriesProxy: any = new Proxy(s, { get: (t, q) => {
                     if (q === 'coordinateToPrice') return (y: number) => m.dragEvents ? y : 100;
                     if (q === 'priceToCoordinate' && m.dragEvents) return (p: number) => p;
+                    if (q === 'attachPrimitive' && m.drawingLayer) return (primitive: {
+                        attached?: (param: unknown) => void;
+                        noteCanvas?: (canvas: unknown, size: unknown) => void;
+                    }) => {
+                        primitive.attached?.({ series: seriesProxy, chart: chartProxy, requestUpdate() {} });
+                        primitive.noteCanvas?.(
+                            { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 400 }) },
+                            { width: 800, height: 400 },
+                        );
+                    };
                     if (q === 'createPriceLine' && m.dragEvents) return (options: { price: number }) => {
                         const opts = { ...options };
                         const line = { options: () => opts, applyOptions: (p: { price: number }) => Object.assign(opts, p) };
@@ -134,9 +152,11 @@ vi.mock('lightweight-charts', async () => {
                     };
                     return t[q as keyof typeof t];
                 } });
+                return seriesProxy;
             };
             return inner[p];
         } });
+        return chartProxy;
     };
     return { ...base, createChart: chart };
 });
@@ -213,6 +233,7 @@ beforeEach(() => {
     m.accounts = [S1, S2, F1];
     m.roundClose = 100; m.oddClose = 100;
     m.drawingBusy = false;
+    m.drawingLayer = false;
     m.skipDisarm = false;
     m.skipInvalidate = false;
     m.dragEvents = false; m.dragHost = null; m.hostNode = null; m.lines.length = 0;
@@ -973,6 +994,65 @@ describe('chart order settings button', () => {
         m.drawingBusy = false;
         await clickChart();
         expect(m.place).toHaveBeenCalledTimes(1); // 確認測試確實走到可下單路徑
+    });
+
+    it.each([['點價買', 'Buy'], ['點價賣', 'Sell']] as const)(
+        '圖上有費波那契色帶時，瀏覽模式可選取，武裝%s點擊色帶仍可正常下單',
+        async (side, action) => {
+            m.dragEvents = true;
+            m.drawingLayer = true;
+            await mount({ contract: stk });
+            await act(async () => {
+                drawingApi().applyAiFib([{ time: 1000, price: 80 }, { time: 1120, price: 160 }]);
+            });
+            const makeDown = (y: number) => Object.assign(new Event('mousedown', { cancelable: true }), {
+                button: 0,
+                clientX: 200,
+                clientY: y,
+            });
+
+            // 瀏覽模式下點在色帶上確實命中並選取斐波那契
+            await act(async () => { m.dragHost!.dispatchEvent(makeDown(120)); });
+            expect(drawingApi().selected?.tool).toBe('fib');
+
+            // 武裝點價買／賣後清除選取，且同一座標不再攔截 mousedown、正常送出委託
+            await act(async () => { button(view.root, side).props.onClick(); });
+            expect(drawingApi().selected).toBeNull();
+            const downEvent = makeDown(120);
+            await act(async () => {
+                m.dragHost!.dispatchEvent(downEvent);
+                m.click.at(-1)!({ point: { x: 200, y: 120 } });
+            });
+            await flush();
+            expect(downEvent.defaultPrevented).toBe(false);
+            expect(drawingApi().selected).toBeNull();
+            expect(m.place).toHaveBeenCalledTimes(1);
+            expect(m.place.mock.calls[0]!.slice(0, 3)).toEqual([stk, action, 120]);
+        },
+    );
+
+    it('圖上有費波那契色帶時，鎖定的委託線附近點擊在武裝點價買賣下仍受防誤觸保護', async () => {
+        m.dragEvents = true;
+        m.drawingLayer = true;
+        const trade = {
+            contract: stk,
+            order: { id: 'fib-guard-order', action: 'Buy', price: 100, quantity: 1 },
+            status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, modified_price: 0 },
+        };
+        await mount({ contract: stk, trades: [trade] });
+        await act(async () => {
+            drawingApi().applyAiFib([{ time: 1000, price: 80 }, { time: 1120, price: 160 }]);
+        });
+        act(() => setRiskSettings({ orderLineLock: true }));
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+
+        const downOnOrder = Object.assign(new Event('mousedown', { cancelable: true }), {
+            button: 0,
+            clientX: 200,
+            clientY: 100,
+        });
+        await act(async () => { m.dragHost!.dispatchEvent(downOnOrder); });
+        expect(downOnOrder.defaultPrevented).toBe(true);
     });
 
     it('replaces the 量 input and 零股 toggle with one chip that shows only quantity and unit', async () => {
