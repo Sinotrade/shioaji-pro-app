@@ -22,11 +22,13 @@ import {
     LineSeries,
     LineStyle,
     LineType,
+    TickMarkType,
     type IChartApi,
     type IPriceLine,
     type ISeriesApi,
     type MouseEventParams,
     type SeriesDataItemTypeMap,
+    type Time,
     type UTCTimestamp,
 } from 'lightweight-charts';
 import {
@@ -162,6 +164,7 @@ import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
 import {
+    aggregate,
     candleBucket,
     calendarHistoryDays,
     dateStrOffset,
@@ -329,6 +332,7 @@ export function CandleChart({
         setHistorySeq(nextChartHistoryRevision());
     };
     const gapReloadAtRef = useRef(0);
+    const gapRevisionRef = useRef<number | null>(null);
     // 覆蓋率自癒（issue #18 二報）：live 斷層觸發的那次補抓常常太早
     // （上游還沒發布），live bar 一堆積洞就變「內部洞」再也偵測不到 —
     // 載入後直接驗覆蓋率，有缺口就退避排程重抓直到上游補齊（封頂）
@@ -861,6 +865,36 @@ export function CandleChart({
         };
     }, []);
 
+    // Keep close times as the shared key for trades, drawings and indicators.
+    // On a 3m chart the first 08:45–08:48 candle is identified by its open.
+    useEffect(() => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        const opening = (time: number) => new Date((time - 3 * 60) * 1000).toISOString();
+        chart.applyOptions({
+            localization: {
+                timeFormatter(time: Time) {
+                    if (tf.minutes === 3 && typeof time === 'number') {
+                        const start = opening(time);
+                        return start.slice(0, 10) + ' ' + start.slice(11, 16);
+                    }
+                    const scale = chart.horzBehaviour();
+                    return scale.formatHorzItem(scale.convertHorzItemToInternal(time));
+                },
+            },
+            timeScale: {
+                tickMarkFormatter(time: Time, type: TickMarkType) {
+                    if (tf.minutes !== 3 || typeof time !== 'number') return null;
+                    // The close at midnight still belongs to the previous day.
+                    if (time % 86400 === 0 || type === TickMarkType.Time || type === TickMarkType.TimeWithSeconds) {
+                        return opening(time).slice(11, 16);
+                    }
+                    return null;
+                },
+            },
+        });
+    }, [tf.minutes]);
+
     // keep latest theme readable inside the chart-creation effect
     const themeSettingsRef = useRef(themeSettings);
     themeSettingsRef.current = themeSettings;
@@ -957,12 +991,20 @@ export function CandleChart({
         const key = `${source}|${historySeq}`;
         const view = `${source}|${tf.minutes}`;
         const initialDays = calendarHistoryDays(tf.days, tf.minutes);
+        // A gap refresh is triggered by a real trade. Keep its source current
+        // while REST catches up, but never carry it to another chart context.
+        const repairing = gapRevisionRef.current === historySeq && drawnKeyRef.current === view &&
+            historyRef.current.key !== key;
         if (historyRef.current.key !== key) {
-            historyRef.current = { key, cache: new Map() };
-            appliedQuoteRef.current = undefined;
+            const cache = repairing ? new Map(historyRef.current.cache) : new Map<number, MinuteHistory>();
+            historyRef.current = { key, cache };
+            if (!repairing) appliedQuoteRef.current = undefined;
         }
         const { cache } = historyRef.current;
-        const cached = compatibleHistory(cache, initialDays, timeframe);
+        const previous = compatibleHistory(cache, initialDays, timeframe);
+        const repairSource = repairing ? previous : undefined;
+        if (repairSource) loadedKeyRef.current = loadKey;
+        const cached = repairing ? undefined : previous;
         const previewDays = cached ? availableDays(cached, initialDays, tf.minutes) : -1;
         const reusable = cached !== undefined && previewDays >= 0;
         let history: MinuteHistory = reusable ? cached : {
@@ -1111,13 +1153,38 @@ export function CandleChart({
                     if (cancelled || !candleSeriesRef.current) return;
                     history.raw = toRaw(k);
                     history.resolution = k.timeframe ?? 1;
+                    if (repairSource) {
+                        // A REST snapshot can still end at 05:00 after the
+                        // 08:45 trade. Only append absent buckets, never add
+                        // volume twice when the snapshot already includes one.
+                        const end = history.raw.at(-1)?.time;
+                        if (end === undefined) {
+                            history = repairSource;
+                            oldestDay = Math.min(initialDays, history.days);
+                        } else if (history.resolution % repairSource.resolution === 0) {
+                            const { raw } = repairSource;
+                            let start = raw.length;
+                            while (start && raw[start - 1]!.time > end) start--;
+                            if (start < raw.length) {
+                                const tail = aggregate(raw.slice(start), history.resolution);
+                                history.raw = history.raw.concat(tail);
+                            }
+                        }
+                        cache.clear();
+                    }
                     cache.set(history.resolution, history);
                     showHistory();
                 })
                 .catch(() => {
                     if (cancelled) return;
-                    clearSeries();
-                    setEmpty(true);
+                    if (repairSource) {
+                        history = repairSource;
+                        oldestDay = Math.min(initialDays, history.days);
+                        showHistory();
+                    } else {
+                        clearSeries();
+                        setEmpty(true);
+                    }
                     setHistoryError(true);
                 })
                 .finally(() => {
@@ -1185,7 +1252,8 @@ export function CandleChart({
             Date.now() - gapReloadAtRef.current > 120_000
         ) {
             gapReloadAtRef.current = Date.now();
-            setHistorySeq(nextChartHistoryRevision());
+            gapRevisionRef.current = nextChartHistoryRevision();
+            setHistorySeq(gapRevisionRef.current);
         }
         const bar = appendTrade(barsRef.current, bucket, price, volume);
         if (!bar) return;
