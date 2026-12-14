@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -9,6 +9,9 @@ import {
     Copy,
     Image as ImageIcon,
     Loader2,
+    Maximize2,
+    Minimize2,
+    PanelRight,
     RefreshCw,
     Sparkles,
     X,
@@ -18,6 +21,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { TerminalDialog } from './terminal-dialog';
+import { cn } from '@/lib/utils';
 import {
     CHART_AI_EFFORT_OPTIONS,
     CHART_AI_FOCUS_OPTIONS,
@@ -34,24 +38,34 @@ import {
     type ChartAiProviderId,
     type ChartAiProviderInfo,
     type ChartAiProvidersResponse,
-    type ChartAnalysisRequest,
     type ChartAnalysisResponse,
 } from '../lib/chart-ai';
+import {
+    setCachedChartAiResult,
+    type ChartAiCachedEntry,
+    type ChartAiCaptureOptions,
+    type ChartAiCaptureResult,
+} from '../lib/chart-ai-registry';
 import * as styles from './chart-ai-dialog.css';
 
-export interface ChartAiCaptureOptions {
-    provider: ChartAiProviderId;
-    model: string;
-    effort: ChartAiEffort;
-    focus: ChartAiFocus;
-    customPrompt: string;
-    includeScreenshot: boolean;
-}
+export type { ChartAiCaptureOptions, ChartAiCachedEntry, ChartAiCaptureResult };
 
-export interface ChartAiCachedEntry {
-    key: string;
-    result: ChartAnalysisResponse;
-    screenshot: string | null;
+export interface ChartAiWorkspaceProps {
+    active: boolean;
+    autoRunOnActivate?: boolean;
+    triggerSeq?: number;
+    expanded?: boolean;
+    compact?: boolean;
+    contextKey: string;
+    symbol: string;
+    name?: string;
+    interval: string;
+    sessionMode: 'all' | 'day';
+    hasBars: boolean;
+    captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
+    cachedResult: ChartAiCachedEntry | null;
+    onResult: (entry: ChartAiCachedEntry) => void;
+    abortActionRef?: MutableRefObject<(() => void) | null>;
 }
 
 export interface ChartAiDialogProps {
@@ -63,29 +77,30 @@ export interface ChartAiDialogProps {
     interval: string;
     sessionMode: 'all' | 'day';
     hasBars: boolean;
-    captureSnapshot: (options: ChartAiCaptureOptions) => {
-        payload: ChartAnalysisRequest;
-        screenshotUrl: string | null;
-    } | null;
+    captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    defaultExpanded?: boolean;
+    onDockToAgent?: () => void;
 }
 
 const DEFAULT_MODEL_VALUE = '__default__';
 
-export function ChartAiDialog({
-    open,
-    onClose,
+/** 共用 AI K 線判讀工作區（可嵌入彈窗或 AI Agent 工作區面板）。 */
+export function ChartAiWorkspace({
+    active,
+    autoRunOnActivate = true,
+    triggerSeq = 0,
+    expanded = false,
+    compact = false,
     contextKey,
     symbol,
-    name,
-    interval,
-    sessionMode,
     hasBars,
     captureSnapshot,
     cachedResult,
     onResult,
-}: ChartAiDialogProps) {
+    abortActionRef,
+}: ChartAiWorkspaceProps) {
     const [prefs, setPrefs] = useState<ChartAiPrefs>(loadChartAiPrefs);
     const [customPrompt, setCustomPrompt] = useState('');
     const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
@@ -107,6 +122,8 @@ export function ChartAiDialog({
 
     const abortRef = useRef<AbortController | null>(null);
     const autoRanKeyRef = useRef<string | null>(null);
+    const lastTriggerSeqRef = useRef(0);
+    const pendingTriggerRef = useRef(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const captureRef = useRef(captureSnapshot);
     captureRef.current = captureSnapshot;
@@ -123,7 +140,7 @@ export function ChartAiDialog({
         });
     }, []);
 
-    // Keep cached result synced when symbol/timeframe/session context changes.
+    // Synchronize cached result when symbol/timeframe/session context changes.
     useEffect(() => {
         if (cachedResult?.key === contextKey) {
             setResult(cachedResult.result);
@@ -136,6 +153,12 @@ export function ChartAiDialog({
         setError(null);
         setFailedProvider(null);
     }, [cachedResult, contextKey]);
+
+    // Abort in-flight request cleanly if caller switches context before completion.
+    useEffect(() => () => {
+        abortRef.current?.abort();
+        setAnalyzing(false);
+    }, [contextKey]);
 
     useEffect(() => {
         if (!analyzing) {
@@ -153,6 +176,17 @@ export function ChartAiDialog({
         abortRef.current?.abort();
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     }, []);
+
+    useEffect(() => {
+        if (!abortActionRef) return;
+        abortActionRef.current = () => {
+            abortRef.current?.abort();
+            setAnalyzing(false);
+        };
+        return () => {
+            abortActionRef.current = null;
+        };
+    }, [abortActionRef]);
 
     const resolvedProviderInfo: ChartAiProviderInfo | null = useMemo(() => {
         if (!providersResp) return null;
@@ -226,13 +260,15 @@ export function ChartAiDialog({
         try {
             const response = await requestChartAnalysis(captured.payload, controller.signal);
             if (abortRef.current !== controller) return;
-            setResult(response);
-            setScreenshotUrl(captured.screenshotUrl);
-            onResultRef.current({
+            const nextEntry: ChartAiCachedEntry = {
                 key: contextKey,
                 result: response,
                 screenshot: captured.screenshotUrl,
-            });
+            };
+            setResult(response);
+            setScreenshotUrl(captured.screenshotUrl);
+            setCachedChartAiResult(nextEntry);
+            onResultRef.current(nextEntry);
         } catch (err) {
             if (abortRef.current !== controller) return;
             if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -250,9 +286,9 @@ export function ChartAiDialog({
     const runAnalysisRef = useRef(runAnalysis);
     runAnalysisRef.current = runAnalysis;
 
-    // Fetch available AI providers whenever dialog opens; auto-run once per context if uncached.
+    // Fetch local providers when activated (without firing duplicate provider calls on context switches).
     useEffect(() => {
-        if (!open) {
+        if (!active) {
             abortRef.current?.abort();
             autoRanKeyRef.current = null;
             return;
@@ -265,11 +301,6 @@ export function ChartAiDialog({
                 if (controller.signal.aborted) return;
                 setProvidersResp(data);
                 setLoadingProviders(false);
-                const hasCached = cachedResultRef.current?.key === contextKey;
-                if (hasBars && !hasCached && autoRanKeyRef.current !== contextKey) {
-                    autoRanKeyRef.current = contextKey;
-                    void runAnalysisRef.current(undefined, data);
-                }
             })
             .catch((err) => {
                 if (controller.signal.aborted) return;
@@ -278,7 +309,32 @@ export function ChartAiDialog({
                 setProvidersError(err instanceof Error ? err.message : String(err));
             });
         return () => controller.abort();
-    }, [open, contextKey, hasBars]);
+    }, [active]);
+
+    // Trigger analysis once ready: explicit triggerSeq or uncached modal activation.
+    useEffect(() => {
+        if (!active) return;
+        if (triggerSeq > lastTriggerSeqRef.current) {
+            lastTriggerSeqRef.current = triggerSeq;
+            pendingTriggerRef.current = true;
+        }
+        if (!providersResp || loadingProviders) return;
+
+        if (pendingTriggerRef.current) {
+            pendingTriggerRef.current = false;
+            if (hasBars) {
+                autoRanKeyRef.current = contextKey;
+                void runAnalysisRef.current(undefined, providersResp);
+            }
+            return;
+        }
+
+        const hasCached = cachedResultRef.current?.key === contextKey;
+        if (autoRunOnActivate && hasBars && !hasCached && autoRanKeyRef.current !== contextKey) {
+            autoRanKeyRef.current = contextKey;
+            void runAnalysisRef.current(undefined, providersResp);
+        }
+    }, [active, autoRunOnActivate, triggerSeq, contextKey, hasBars, providersResp, loadingProviders]);
 
     const cancelAnalysis = () => {
         abortRef.current?.abort();
@@ -310,48 +366,17 @@ export function ChartAiDialog({
 
     const activeEngineLabel = resolvedProviderInfo?.label
         ?? (prefs.provider === 'auto' ? '自動選擇' : prefs.provider);
+    const selectCls = compact ? styles.panelSelectTrigger : styles.selectTrigger;
 
     return (
-        <TerminalDialog
-            open={open}
-            onClose={() => {
-                abortRef.current?.abort();
-                onClose();
-            }}
-            title={`AI K 線分析 ${symbol}`}
-            className={styles.dialog}
-        >
-            <div className={styles.header}>
-                <div className={styles.titleGroup}>
-                    <Sparkles size={16} className={styles.titleIcon} aria-hidden />
-                    <span className={styles.titleText}>
-                        AI K 線分析 · {symbol}{name ? ` ${name}` : ''}
-                    </span>
-                    <span className={styles.contextBadge}>
-                        {interval} · {sessionMode === 'day' ? '僅日盤' : '全盤'}
-                    </span>
-                </div>
-                <Button
-                    size="compact-icon"
-                    variant="ghost"
-                    className={styles.closeBtn}
-                    onClick={() => {
-                        abortRef.current?.abort();
-                        onClose();
-                    }}
-                    aria-label="關閉 AI K 線分析"
-                >
-                    <X size={15} />
-                </Button>
-            </div>
-
+        <>
             <div className={styles.controls}>
                 <div className={styles.controlRow}>
                     <label className={styles.controlField}>
                         <span>引擎</span>
                         <SelectControl
                             aria-label="AI 引擎"
-                            className={styles.selectTrigger}
+                            className={selectCls}
                             value={prefs.provider}
                             onValueChange={(value) => {
                                 const nextProvider = value as ChartAiProviderId;
@@ -379,7 +404,7 @@ export function ChartAiDialog({
                         <span>模型</span>
                         <SelectControl
                             aria-label="AI 模型"
-                            className={styles.selectTrigger}
+                            className={selectCls}
                             value={currentModel || DEFAULT_MODEL_VALUE}
                             disabled={!resolvedProviderInfo}
                             onValueChange={(value) => {
@@ -412,7 +437,7 @@ export function ChartAiDialog({
                             <span>推理</span>
                             <SelectControl
                                 aria-label="推理強度"
-                                className={styles.selectTrigger}
+                                className={selectCls}
                                 value={effectiveEffort}
                                 onValueChange={(value) => {
                                     updatePrefs((prev) => ({
@@ -513,7 +538,7 @@ export function ChartAiDialog({
                 )}
             </div>
 
-            <div className={styles.body}>
+            <div className={cn(styles.body, compact && styles.panelBody, expanded && styles.expandedBody)}>
                 {(loadingProviders || analyzing) && (
                     <div className={styles.statusBar} role="status">
                         <span className={styles.statusLeft}>
@@ -594,7 +619,7 @@ export function ChartAiDialog({
                             <div className={styles.screenshotWrap}>
                                 <img
                                     src={screenshotUrl}
-                                    alt={`${symbol} ${interval} 送交分析的圖表截圖`}
+                                    alt={`${symbol} 送交分析的圖表截圖`}
                                     className={styles.screenshotImg}
                                 />
                             </div>
@@ -667,6 +692,112 @@ export function ChartAiDialog({
                     </div>
                 )}
             </div>
+        </>
+    );
+}
+
+/** 可放大／固定到 AI Agent 的 K 線 AI 分析彈窗。 */
+export function ChartAiDialog({
+    open,
+    onClose,
+    contextKey,
+    symbol,
+    name,
+    interval,
+    sessionMode,
+    hasBars,
+    captureSnapshot,
+    cachedResult,
+    onResult,
+    defaultExpanded = false,
+    onDockToAgent,
+}: ChartAiDialogProps) {
+    const [expanded, setExpanded] = useState(defaultExpanded);
+    const abortWorkspaceRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => {
+        if (open) setExpanded(defaultExpanded);
+    }, [open, defaultExpanded]);
+
+    const handleClose = () => {
+        abortWorkspaceRef.current?.();
+        onClose();
+    };
+
+    const handleDock = () => {
+        abortWorkspaceRef.current?.();
+        onDockToAgent?.();
+    };
+
+    return (
+        <TerminalDialog
+            open={open}
+            onClose={handleClose}
+            title={`AI K 線分析 ${symbol}`}
+            className={cn(styles.dialog, expanded && styles.dialogExpanded)}
+        >
+            <div className={styles.header}>
+                <div className={styles.titleGroup}>
+                    <Sparkles size={16} className={styles.titleIcon} aria-hidden />
+                    <span className={styles.titleText}>
+                        AI K 線分析 · {symbol}{name ? ` ${name}` : ''}
+                    </span>
+                    <span className={styles.contextBadge}>
+                        {interval} · {sessionMode === 'day' ? '僅日盤' : '全盤'}
+                    </span>
+                </div>
+                <div className={styles.headerActions}>
+                    {onDockToAgent && (
+                        <Button
+                            size="compact"
+                            variant="outline"
+                            className={styles.headerActionBtn}
+                            onClick={handleDock}
+                            title="固定到工作區 AI Agent 面板（可拖拉縮放並排看盤）"
+                        >
+                            <PanelRight size={13} />
+                            固定到 AI Agent
+                        </Button>
+                    )}
+                    <Button
+                        size="compact"
+                        variant="outline"
+                        className={styles.headerActionBtn}
+                        aria-pressed={expanded}
+                        aria-label={expanded ? '還原視窗大小' : '放大視窗'}
+                        title={expanded ? '還原視窗大小' : '放大視窗檢視'}
+                        onClick={() => setExpanded((prev) => !prev)}
+                    >
+                        {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                        {expanded ? '還原' : '放大'}
+                    </Button>
+                    <Button
+                        size="compact-icon"
+                        variant="ghost"
+                        className={styles.closeBtn}
+                        onClick={handleClose}
+                        aria-label="關閉 AI K 線分析"
+                    >
+                        <X size={15} />
+                    </Button>
+                </div>
+            </div>
+
+            <ChartAiWorkspace
+                active={open}
+                autoRunOnActivate={true}
+                expanded={expanded}
+                contextKey={contextKey}
+                symbol={symbol}
+                name={name}
+                interval={interval}
+                sessionMode={sessionMode}
+                hasBars={hasBars}
+                captureSnapshot={captureSnapshot}
+                cachedResult={cachedResult}
+                onResult={onResult}
+                abortActionRef={abortWorkspaceRef}
+            />
 
             <div className={styles.footer}>
                 <span>僅供本機技術結構參考，不構成投資建議或自動下單依據。</span>

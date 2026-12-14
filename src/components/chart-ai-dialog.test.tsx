@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
 import type { ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+import { resetChartAiRegistryForTest } from '../lib/chart-ai-registry';
 
 const mocks = vi.hoisted(() => ({
     fetchProviders: vi.fn(),
@@ -87,17 +88,20 @@ function Harness({
     hasBars = true,
     initialCache = null,
     contextKey = '2330|5m|all',
+    onDockToAgent,
 }: {
     open?: boolean;
     hasBars?: boolean;
     initialCache?: ChartAiCachedEntry | null;
     contextKey?: string;
+    onDockToAgent?: () => void;
 }) {
     const [cached, setCached] = useState<ChartAiCachedEntry | null>(initialCache);
     return (
         <ChartAiDialog
             open={open}
             onClose={() => {}}
+            onDockToAgent={onDockToAgent}
             contextKey={contextKey}
             symbol="2330"
             name="台積電"
@@ -143,6 +147,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    resetChartAiRegistryForTest();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
@@ -324,5 +329,28 @@ describe('ChartAiDialog', () => {
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
         expect(screen.getByText(/目前圖表尚無 K 線資料/)).toBeDefined();
         expect((screen.getByRole('button', { name: '開始分析' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('toggles expanded dialog view via 放大 / 還原 and docks via 固定到 AI Agent', async () => {
+        const user = userEvent.setup();
+        const onDockToAgent = vi.fn();
+        render(<Harness onDockToAgent={onDockToAgent} />);
+
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+
+        const expandBtn = screen.getByRole('button', { name: '放大視窗' });
+        expect(expandBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(expandBtn.textContent).toContain('放大');
+
+        await user.click(expandBtn);
+        const restoreBtn = screen.getByRole('button', { name: '還原視窗大小' });
+        expect(restoreBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(restoreBtn.textContent).toContain('還原');
+
+        await user.click(restoreBtn);
+        expect(screen.getByRole('button', { name: '放大視窗' }).getAttribute('aria-pressed')).toBe('false');
+
+        await user.click(screen.getByRole('button', { name: '固定到 AI Agent' }));
+        expect(onDockToAgent).toHaveBeenCalledTimes(1);
     });
 });

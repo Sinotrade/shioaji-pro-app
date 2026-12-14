@@ -52,7 +52,7 @@ import {
     Star,
     X,
 } from 'lucide-react';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
     CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
@@ -118,6 +118,16 @@ import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import { THEME_PALETTES } from '../lib/theme-palette';
 import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
+import {
+    getCachedChartAiResult,
+    isChartAiAgentOpen,
+    openAssistantPanel,
+    registerChartAiSource,
+    setActiveChartAiSource,
+    setCachedChartAiResult,
+    triggerChartAiAnalysis,
+    type ChartAiCaptureResult,
+} from '../lib/chart-ai-registry';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
 import {
     bandColors,
@@ -2250,6 +2260,63 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+
+    const fallbackChartId = useId();
+    const chartSourceId = panelId ?? fallbackChartId;
+    const chartContextKey = `${contract.code}|${interval}|${dayOnly ? 'day' : 'all'}`;
+    const hasChartBars = barsRef.current.length > 0;
+    const captureAiSnapshotRef = useRef<(options: ChartAiCaptureOptions) => ChartAiCaptureResult | null>(() => null);
+    captureAiSnapshotRef.current = (options: ChartAiCaptureOptions) => {
+        const bars = barsRef.current;
+        if (bars.length === 0) return null;
+        const bgColor = activeCustom(themeSettings)?.panel
+            ?? THEME_PALETTES[baseMode(themeSettings)].panel;
+        const screenshotUrl = options.includeScreenshot
+            ? captureChartScreenshot(chartRef.current, bgColor)
+            : null;
+        const payload = buildChartAnalysisPayload({
+            contract: contract as ContractBase & { name?: string },
+            interval,
+            sessionMode: dayOnly ? 'day' : 'all',
+            bars,
+            chart: chartRef.current,
+            instances,
+            tfMinutes: tf.minutes,
+            drawings: drawings.drawings,
+            historyCache: historyRef.current.cache,
+            sessionType,
+            quote,
+            provider: options.provider,
+            model: options.model,
+            effort: options.effort,
+            focus: options.focus,
+            customPrompt: options.customPrompt,
+            screenshotDataUrl: screenshotUrl,
+        });
+        return { payload, screenshotUrl };
+    };
+
+    useEffect(() => registerChartAiSource({
+        id: chartSourceId,
+        contextKey: chartContextKey,
+        symbol: contract.code,
+        name: (contract as { name?: string }).name,
+        interval,
+        sessionMode: dayOnly ? 'day' : 'all',
+        hasBars: hasChartBars,
+        captureSnapshot: (options) => captureAiSnapshotRef.current(options),
+    }), [
+        chartSourceId,
+        chartContextKey,
+        contract,
+        interval,
+        dayOnly,
+        hasChartBars,
+    ]);
+
+    const sharedAiCached = getCachedChartAiResult(chartContextKey)
+        ?? (aiCached?.key === chartContextKey ? aiCached : null);
+
     return (
         <div className={styles.wrap}
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
@@ -2376,7 +2443,14 @@ export function CandleChart({
                 <div className={styles.chartTools} role="group" aria-label="圖表工具">
                     <Button size="compact" variant="outline"
                         className={styles.aiBtn[aiOpen ? 'active' : 'normal']}
-                        onClick={() => setAiOpen(true)}
+                        onClick={() => {
+                            if (isChartAiAgentOpen()) {
+                                triggerChartAiAnalysis(chartSourceId);
+                                openAssistantPanel();
+                            } else {
+                                setAiOpen(true);
+                            }
+                        }}
                         title="使用 AGY 或 Gemini 一鍵分析目前 K 線"
                         aria-label="AI 分析"
                     >
@@ -2399,43 +2473,23 @@ export function CandleChart({
                     <ChartAiDialog
                         open={aiOpen}
                         onClose={() => setAiOpen(false)}
-                        contextKey={`${contract.code}|${interval}|${dayOnly ? 'day' : 'all'}`}
+                        contextKey={chartContextKey}
                         symbol={contract.code}
                         name={(contract as { name?: string }).name}
                         interval={interval}
                         sessionMode={dayOnly ? 'day' : 'all'}
-                        hasBars={barsRef.current.length > 0}
-                        cachedResult={aiCached}
-                        onResult={setAiCached}
-                        captureSnapshot={(options: ChartAiCaptureOptions) => {
-                            const bars = barsRef.current;
-                            if (bars.length === 0) return null;
-                            const bgColor = activeCustom(themeSettings)?.panel
-                                ?? THEME_PALETTES[baseMode(themeSettings)].panel;
-                            const screenshotUrl = options.includeScreenshot
-                                ? captureChartScreenshot(chartRef.current, bgColor)
-                                : null;
-                            const payload = buildChartAnalysisPayload({
-                                contract: contract as ContractBase & { name?: string },
-                                interval,
-                                sessionMode: dayOnly ? 'day' : 'all',
-                                bars,
-                                chart: chartRef.current,
-                                instances,
-                                tfMinutes: tf.minutes,
-                                drawings: drawings.drawings,
-                                historyCache: historyRef.current.cache,
-                                sessionType,
-                                quote,
-                                provider: options.provider,
-                                model: options.model,
-                                effort: options.effort,
-                                focus: options.focus,
-                                customPrompt: options.customPrompt,
-                                screenshotDataUrl: screenshotUrl,
-                            });
-                            return { payload, screenshotUrl };
+                        hasBars={hasChartBars}
+                        cachedResult={sharedAiCached}
+                        onResult={(entry) => {
+                            setAiCached(entry);
+                            setCachedChartAiResult(entry);
                         }}
+                        captureSnapshot={(options: ChartAiCaptureOptions) => captureAiSnapshotRef.current(options)}
+                        onDockToAgent={panelId ? () => {
+                            setActiveChartAiSource(chartSourceId);
+                            setAiOpen(false);
+                            openAssistantPanel();
+                        } : undefined}
                     />
                 )}
                 {pickerOpen && (

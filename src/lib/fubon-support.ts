@@ -19,7 +19,6 @@ const unavailable: Partial<Record<BlockType, string>> = {
     holdingmap: '尚未轉接持股族群所需的即時資金流',
     pulse: '尚未轉接自算指數與成分股貢獻',
     signals: '尚未轉接市場訊號訂閱',
-    assistant: '此 Web 版本未提供 AI Agent 模組',
     optchain: '選擇權清單已接入；完整 T 字的訂閱釋放、速率控制與交易級距尚未完成',
 };
 
@@ -33,6 +32,7 @@ const limitations: Partial<Record<BlockType, string>> = {
     backtest: '本機日內研究與回測',
     grid: '多筆個別委託，沒有原子批次保證',
     dock: '帳務部分支援；未轉接的欄位會停用',
+    assistant: '本機 AGY／Gemini K 線技術分析助理（不執行自動下單）',
 };
 
 export function panelUnavailable(type: BlockType, info = knownServerInfo()): string | undefined {

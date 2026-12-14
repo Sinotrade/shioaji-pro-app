@@ -629,11 +629,11 @@ export const BLOCK_META: Record<
     },
     assistant: {
         label: 'AI Agent',
-        description: 'AI 交易助理',
+        description: 'AGY／Gemini K 線技術分析助理（可拖拉縮放常駐看盤）',
         category: 'tools',
         pinnable: false,
         singleton: true,
-        defaultSize: { w: 7, h: 14, minW: 5, minH: 9 },
+        defaultSize: { w: 8, h: 16, minW: 5, minH: 9 },
     },
 };
 

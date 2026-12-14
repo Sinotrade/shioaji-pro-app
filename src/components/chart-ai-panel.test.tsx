@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChartAiPanel } from './chart-ai-panel';
+import type { ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+import {
+    isChartAiAgentOpen,
+    registerChartAiSource,
+    resetChartAiRegistryForTest,
+    setCachedChartAiResult,
+    triggerChartAiAnalysis,
+    type ChartAiCaptureOptions,
+} from '../lib/chart-ai-registry';
+import { panelUnavailable } from '../lib/fubon-support';
+import type { ServerInfo } from '../lib/shioaji';
+
+const mocks = vi.hoisted(() => ({
+    fetchProviders: vi.fn(),
+    requestAnalysis: vi.fn(),
+}));
+
+vi.mock('../lib/chart-ai', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../lib/chart-ai')>();
+    return {
+        ...actual,
+        fetchChartAiProviders: (...args: unknown[]) => mocks.fetchProviders(...args),
+        requestChartAnalysis: (...args: unknown[]) => mocks.requestAnalysis(...args),
+    };
+});
+
+const providersFixture: ChartAiProvidersResponse = {
+    default_provider: 'agy',
+    providers: [
+        {
+            id: 'agy',
+            label: 'AGY (Antigravity CLI)',
+            available: true,
+            supports_vision: true,
+            supports_effort: true,
+            default_model: '',
+            models: [
+                { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'] },
+            ],
+            reason: '',
+        },
+    ],
+};
+
+function makeResponse(symbol = '2330', text = '短線震盪整理'): ChartAnalysisResponse {
+    return {
+        provider: 'agy',
+        provider_label: 'AGY (Antigravity CLI)',
+        model: 'gemini-4-neon-low',
+        summary: {
+            bias: 'neutral',
+            direction: `${symbol} ${text}`,
+            short_plan: '觀望',
+            long_plan: '回測守穩再看多',
+        },
+        analysis: '',
+        used_screenshot: false,
+        bar_count: 60,
+        duration_seconds: 1.5,
+        generated_at: '2026-12-14T13:20:00+08:00',
+        usage: null,
+        warnings: [],
+    };
+}
+
+function registerSampleChart(id: string, symbol: string, name: string, interval = '5m') {
+    return registerChartAiSource({
+        id,
+        contextKey: `${symbol}|${interval}|all`,
+        symbol,
+        name,
+        interval,
+        sessionMode: 'all',
+        hasBars: true,
+        captureSnapshot: (options: ChartAiCaptureOptions) => ({
+            screenshotUrl: null,
+            payload: {
+                symbol,
+                name,
+                security_type: 'STK',
+                exchange: 'TSE',
+                interval,
+                session_mode: 'all',
+                provider: options.provider,
+                model: options.model,
+                effort: options.effort,
+                focus: options.focus,
+                custom_prompt: options.customPrompt,
+                candles: [{ time: 1765674000, open: 1000, high: 1010, low: 995, close: 1008, volume: 120 }],
+                indicators: [],
+                drawings: [],
+                screenshot_data_url: null,
+            },
+        }),
+    });
+}
+
+beforeEach(() => {
+    localStorage.clear();
+    mocks.fetchProviders.mockReset().mockResolvedValue(providersFixture);
+    mocks.requestAnalysis.mockReset().mockImplementation(async (payload: { symbol: string }) => (
+        makeResponse(payload.symbol)
+    ));
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    Element.prototype.scrollIntoView = vi.fn();
+    Element.prototype.hasPointerCapture = () => false;
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
+});
+
+afterEach(() => {
+    cleanup();
+    resetChartAiRegistryForTest();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+describe('ChartAiPanel & assistant availability', () => {
+    it('enables assistant panel for Fubon Web mode', () => {
+        expect(panelUnavailable('assistant', { broker: 'fubon', mode: 'paper' } as ServerInfo)).toBeUndefined();
+    });
+
+    it('renders empty state when no K-line chart is registered', () => {
+        render(<ChartAiPanel />);
+        expect(isChartAiAgentOpen()).toBe(true);
+        expect(screen.getByText('尚未偵測到 K 線圖')).toBeDefined();
+        expect(screen.getByText(/請先在版面中開啟至少一個「K 線圖」面板/)).toBeDefined();
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+    });
+
+    it('shows shared cache immediately without auto-running, and runs on click', async () => {
+        const user = userEvent.setup();
+        setCachedChartAiResult({
+            key: '2330|5m|all',
+            result: makeResponse('2330', '共享快取結果'),
+            screenshot: null,
+        });
+        registerSampleChart('chart-1', '2330', '台積電');
+
+        render(<ChartAiPanel />);
+
+        expect(await screen.findByText(/2330 共享快取結果/)).toBeDefined();
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse('2330', '重新整理判讀'));
+        await user.click(screen.getByRole('button', { name: '重新分析' }));
+        expect(await screen.findByText(/2330 重新整理判讀/)).toBeDefined();
+        expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1);
+    });
+
+    it('switches among multiple charts, runs on toolbar trigger, and opens expanded zoom dialog', async () => {
+        const user = userEvent.setup();
+        registerSampleChart('chart-a', '2330', '台積電', '5m');
+        registerSampleChart('chart-b', 'TXFR1', '台指期', '15m');
+        setCachedChartAiResult({
+            key: 'TXFR1|15m|all',
+            result: makeResponse('TXFR1', '夜盤震盪'),
+            screenshot: null,
+        });
+
+        render(<ChartAiPanel />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+
+        const selector = screen.getByRole('combobox', { name: '分析目標 K 線' });
+        await user.click(selector);
+        await user.click(await screen.findByRole('option', { name: /TXFR1/ }));
+        expect(await screen.findByText(/TXFR1 夜盤震盪/)).toBeDefined();
+
+        // Simulate clicking "AI 分析" on chart-a while AI Agent panel is open.
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse('2330', '由工具列觸發即時分析'));
+        act(() => {
+            triggerChartAiAnalysis('chart-a');
+        });
+        expect(await screen.findByText(/2330 由工具列觸發即時分析/)).toBeDefined();
+        expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1);
+
+        // Open expanded modal directly from panel zoom button (uses shared cache without extra API call).
+        await user.click(screen.getByRole('button', { name: '放大檢視 AI 分析' }));
+        expect(await screen.findByRole('dialog', { name: 'AI K 線分析 2330' })).toBeDefined();
+        expect(screen.getByRole('button', { name: '還原視窗大小' }).getAttribute('aria-pressed')).toBe('true');
+        expect(screen.queryByRole('button', { name: '固定到 AI Agent' })).toBeNull();
+        expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1);
+    });
+});

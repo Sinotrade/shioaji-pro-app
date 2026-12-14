@@ -25,6 +25,26 @@ export const dialog = style({
     },
 });
 
+export const dialogExpanded = style({
+    selectors: {
+        '&&': {
+            width: 'calc(100vw - 24px)',
+            height: ['calc(100vh - 24px)', 'calc(100dvh - 24px)'],
+            maxHeight: ['calc(100vh - 24px)', 'calc(100dvh - 24px)'],
+        },
+    },
+});
+
+export const panelShell = style({
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    minHeight: 0,
+    height: '100%',
+    overflow: 'hidden',
+    background: vars.color.panelRaised,
+});
+
 export const header = style({
     display: 'flex',
     alignItems: 'center',
@@ -79,6 +99,26 @@ export const closeBtn = style({
     color: vars.color.mutedForeground,
 });
 
+export const headerActions = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space.xs,
+    flexShrink: 0,
+});
+
+export const headerActionBtn = style({
+    selectors: {
+        '&&': {
+            height: '1.75rem',
+            minHeight: '1.75rem',
+            padding: '0 8px',
+            gap: '5px',
+            fontSize: '0.7rem',
+            fontWeight: 500,
+        },
+    },
+});
+
 export const controls = style({
     display: 'flex',
     flexDirection: 'column',
@@ -108,6 +148,17 @@ export const selectTrigger = style({
     height: '1.75rem',
     fontSize: '0.72rem',
     minWidth: '9rem',
+});
+
+export const panelSelectTrigger = style({
+    selectors: {
+        '&&': {
+            height: '1.65rem',
+            fontSize: '0.7rem',
+            minWidth: '7.5rem',
+            maxWidth: '100%',
+        },
+    },
 });
 
 export const focusGroup = style({
@@ -186,6 +237,27 @@ export const body = style({
     display: 'flex',
     flexDirection: 'column',
     gap: vars.space.sm,
+});
+
+export const panelBody = style({
+    selectors: {
+        '&&': {
+            minHeight: 0,
+        },
+    },
+});
+
+export const panelEmptyState = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    textAlign: 'center',
+    flex: 1,
+    minHeight: '8rem',
+    padding: vars.space.lg,
+    color: vars.color.mutedForeground,
+    fontSize: '0.78rem',
+    lineHeight: 1.65,
 });
 
 export const statusBar = style({
@@ -458,4 +530,29 @@ export const footer = style({
     fontSize: '0.68rem',
     color: vars.color.mutedForeground,
     flexShrink: 0,
+});
+
+export const expandedBody = style({});
+
+globalStyle(`${expandedBody} ${briefList}`, {
+    padding: vars.space.lg,
+    gap: vars.space.md,
+});
+
+globalStyle(`${expandedBody} ${briefRow}`, {
+    fontSize: '1.02rem',
+    lineHeight: 1.75,
+});
+
+globalStyle(`${expandedBody} ${briefLabel.bull}, ${expandedBody} ${briefLabel.bear}, ${expandedBody} ${briefLabel.neutral}`, {
+    fontSize: '1rem',
+});
+
+globalStyle(`${expandedBody} ${markdownBody}`, {
+    fontSize: '0.94rem',
+    lineHeight: 1.75,
+});
+
+globalStyle(`${expandedBody} ${screenshotImg}`, {
+    maxHeight: '34rem',
 });
