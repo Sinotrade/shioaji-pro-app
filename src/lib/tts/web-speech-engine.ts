@@ -139,18 +139,37 @@ export function createWebSpeechEngine(): TtsEngine {
     let voices = getVoices(synth);
     // 第一句常常比 voiceschanged 早到（子視窗剛開時清單一定是空的）。
     // 等的是事件本身，不是輪詢、也不是猜一個時間；1.5 秒上限只是為了不讓佇列無限等。
-    // 實測依據：trace 20261214-093909 行 1620–1624 ——[popout] 錯誤通知「平倉未送出」
+    // 實測依據：trace 20261214-093909 行 1623 ——[popout] 錯誤通知「平倉未送出」
     // 語音數=0 → speak() 立刻 no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反「錯誤必須念」）。
+    //
+    // 只等一次（voiceWaitSpent）：真的沒有本機語音的環境（只有雲端語音、或
+    // addEventListener 不發事件）若每句都等 1.5 秒，整條佇列會被拖慢，
+    // 所以等過一次之後就回到原本的快速失敗。
     let voicesLoaded = voices.length > 0;
+    let voiceWaitSpent = false;
     let voiceWaiters: (() => void)[] = [];
+    // 等待中的句子也要能被插播取消：cancelAll() 會把 generation 加一，
+    // 等待結束後發現 generation 變了就不出聲 —— 否則急件先念、舊句隨後才出聲，
+    // 變成兩句同時發聲（broadcast-queue 明訂不可）。
+    let generation = 0;
     const VOICE_BACKSTOP_MS = 1500;
     const waitForVoices = (): Promise<void> => {
-        if (voicesLoaded) return Promise.resolve();
-        const arrived = new Promise<void>((resolve) => voiceWaiters.push(resolve));
-        const backstop = new Promise<void>((resolve) =>
-            setTimeout(resolve, VOICE_BACKSTOP_MS),
-        );
-        return Promise.race([arrived, backstop]);
+        if (voicesLoaded || voiceWaitSpent) return Promise.resolve();
+        voiceWaitSpent = true;
+        return new Promise<void>((resolve) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                if (timer !== undefined) clearTimeout(timer);
+                // 逾時就沒有必要留著這個 waiter（否則陣列隨每句成長）
+                voiceWaiters = voiceWaiters.filter((w) => w !== finish);
+                resolve();
+            };
+            timer = setTimeout(finish, VOICE_BACKSTOP_MS);
+            voiceWaiters.push(finish);
+        });
     };
     const voiceListeners = new Set<(list: TtsVoice[]) => void>();
     const mapVoices = (list: SpeechSynthesisVoice[]): TtsVoice[] =>
@@ -161,7 +180,9 @@ export function createWebSpeechEngine(): TtsEngine {
     // 補上之後要主動通知訂閱者，否則 UI 只會停在「沒有語音可選」。
     synth.addEventListener?.('voiceschanged', () => {
         voices = getVoices(synth);
-        voicesLoaded = true;
+        // 只有真的拿到本機語音才算「已載入」；若這一波只有雲端語音（會被過濾掉），
+        // 之後仍然值得再等下一次事件。
+        voicesLoaded = voices.length > 0;
         const list = currentVoices();
         for (const cb of voiceListeners) cb(list);
         const waiters = voiceWaiters;
@@ -205,7 +226,14 @@ export function createWebSpeechEngine(): TtsEngine {
 
         async speak(text: string, options?: TtsSpeakOptions): Promise<void> {
             // 清單還沒載入就先等 voiceschanged（已載入時完全不下中斷點，行為不變）。
+            // sentAt 取在等待之前：trace 的「送出後 Nms」才會包含等語音的時間，
+            // 否則等滿 1.5 秒逾時之後只會記成「4ms 就失敗」，看不出真正花了多久。
+            const sentAt = Date.now();
+            const gen = generation;
             if (!(voices.length || getVoices(synth).length)) await waitForVoices();
+            // 等待期間被插播取消（cancelAll 換了 generation）→ 這一句不該再出聲，
+            // 否則急件先念、這一句接著念，兩句會疊在一起。
+            if (gen !== generation) throw new Error('interrupted');
             return new Promise<void>((resolve, reject) => {
                 if (!text.trim()) {
                     resolve();
@@ -219,7 +247,6 @@ export function createWebSpeechEngine(): TtsEngine {
                     return;
                 }
                 const utterance = new UtteranceCtor(text);
-                const sentAt = Date.now();
                 utterance.lang = 'zh-TW';
                 utterance.rate = rateToSpeed(options?.rate ?? 0);
                 utterance.volume = options?.volume ?? 1;
@@ -285,6 +312,12 @@ export function createWebSpeechEngine(): TtsEngine {
         },
 
         cancelAll() {
+            // 先換 generation：還在等語音清單的那一句會因此放棄，不再出聲
+            // （若只 resolve 等待、不換 generation，那一句還是會接著念，變成兩句同時發聲）。
+            generation += 1;
+            const waiting = voiceWaiters;
+            voiceWaiters = [];
+            for (const resolve of waiting) resolve();
             try {
                 synth.cancel();
             } catch {

@@ -191,13 +191,32 @@ describe('委託語音', () => {
         ).toBe('改量買進 MXFL6 3 口');
     });
 
-    it('改量：事件沒帶 order_quantity 時，用 數量 − 已取消量 算有效口數', () => {
-        // 舊 server／部分商品不給 status.order_quantity，不能因此念成原始量或差額
+    it('改量：事件沒帶 order_quantity 時，不自己算（退回既有中性句）', () => {
+        // 回報的 cancel_quantity 是「這一次減了多少」，不是累計取消量
+        // （order-projection.ts:55-62 記的 Native 1.7.5／1.7.6 行為，成交後的語意未 wire 驗證），
+        // 拿去算 quantity − cancelQuantity 會在第二次減量算錯；成交後的剩餘量需要
+        // deal_quantity，OrderEventReport 沒有這個欄位。所以不確定就不念數字。
         expect(
             describeOrderVoice(
                 order({ opType: 'UpdateQty', quantity: 1000, orderQuantity: 0, cancelQuantity: 400 }),
             ),
-        ).toBe('改量買進 2330 600 張');
+        ).toBe('數量已更新 買進 2330');
+    });
+
+    it('改價：事件沒帶 order_quantity 時，不念口數（只念價格）', () => {
+        // 退回 quantity 會念出「改價 5 口」＝這個修正要消掉的錯誤數字（見上一個測試的說明）
+        expect(
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'TXFL6',
+                    opType: 'UpdatePrice',
+                    quantity: 5,
+                    orderQuantity: 0,
+                    modifiedPrice: 38899,
+                }),
+            ),
+        ).toBe('改價買進 TXFL6 38899');
     });
 
     it('失敗或被拒絕時只說失敗並提醒檢查', () => {

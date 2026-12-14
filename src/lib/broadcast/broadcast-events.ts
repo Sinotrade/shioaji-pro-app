@@ -155,8 +155,16 @@ export function describeOrderVoice(
             // 口數要用「當下有效量」：改量之後 order.quantity 仍是原始委託量
             // （實測 2026-12-10 回報 24E3B0：5 口 → 改量 3 口，改價回報 order.quantity=5、
             //  status.order_quantity=3、cancel_quantity=2），念 quantity 會說出已不存在的數量。
-            const qty = ev.orderQuantity > 0 ? ev.orderQuantity : ev.quantity;
-            return `改價${cover}${act} ${code} ${speakNumber(qty)} ${unit} ${speakNumber(to)}`.trim();
+            //
+            // 沒有 order_quantity 時**不念口數**，只念價格 —— 不退回 quantity。
+            // 理由：退回 quantity 正是這個修正要消掉的錯誤數字；而 `cancelQuantity` 在
+            // UpdatePrice 回報裡沒有意義（那是取消量），`dealQuantity` 也不在
+            // OrderEventReport 裡，算不出可信的剩餘量。實測 21 筆 UpdatePrice／UpdateQty
+            // （trace 20261210~20261214）全部帶 work>0，這個後備沒有樣本可驗證，
+            // 寧可少講一個數字，也不要講一個可能是舊值的數字。
+            const qtyPart =
+                ev.orderQuantity > 0 ? ` ${speakNumber(ev.orderQuantity)} ${unit}` : '';
+            return `改價${cover}${act} ${code}${qtyPart} ${speakNumber(to)}`.trim();
         }
         case 'UpdateQty': {
             // 念「改完剩多少」，與改價句同一個數字（改價也是念有效口數）。
@@ -165,10 +173,12 @@ export function describeOrderVoice(
             // （差額），同一筆單先後出現 5／2／3／3 四種數字，聽的人要自己換算。
             // Shioaji 的改量只能減少（API 沒有增量），所以用「剩多少」表達最清楚。
             //
-            // 後備：舊 server／部分商品不給 status.order_quantity → 用
-            // 數量 − 已取消量 算有效口數，仍然不念原始量。
-            const remain =
-                ev.orderQuantity > 0 ? ev.orderQuantity : ev.quantity - ev.cancelQuantity;
+            // 沒有 order_quantity 時退回既有的中性句「數量已更新」，**不自己算**：
+            // 回報裡的 cancel_quantity 是「這一次減了多少」（order-projection.ts:55-62
+            // 記的是 Native 1.7.5／1.7.6 的行為，且「成交後」的語意尚未 wire 驗證），
+            // 拿去當累計取消量做 `quantity − cancelQuantity`，第二次減量就會算錯；
+            // 而成交後的剩餘量需要 deal_quantity，OrderEventReport 沒有這個欄位。
+            const remain = ev.orderQuantity > 0 ? ev.orderQuantity : 0;
             return remain > 0
                 ? `改量${cover}${act} ${code} ${speakNumber(remain)} ${unit}`.trim()
                 : `數量已更新 ${act} ${code}`.trim();

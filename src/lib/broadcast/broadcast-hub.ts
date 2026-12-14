@@ -513,12 +513,9 @@ function describeDealTrace(ev: OrderEventReport): string {
         // 2026-12-14 實測（trace 20261214-085525 行 699/707/720）：5 口 → 減 2 口 → 改價，
         // 該念「3 口」；而伺服器最終狀態的 order_quantity 會回到原始 5 口（同 trace 行 731
         // 取消後 order_quantity=5、cancel_quantity=5）——只有**事件當下**的值算數。
-        // 少了這兩欄，trace 就分不出「事件沒帶」與「程式沒用」，只能回頭查 server。
-        const work =
-            typeof ev.orderQuantity === 'number' && Number.isFinite(ev.orderQuantity)
-                ? ev.orderQuantity
-                : '？';
-        parts.push(`qty=${ev.quantity} work=${work}`);
+        // 注意：order-report 的 num() 把「缺欄位」轉成 0，所以 `work=0` 代表
+        // 「沒帶」或「真的是 0」，trace 分不出來（型別上都是 number，不要寫成 ？）。
+        parts.push(`qty=${ev.quantity} work=${ev.orderQuantity}`);
     }
     parts.push(`code=${ev.code}`);
     parts.push(

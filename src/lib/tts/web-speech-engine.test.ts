@@ -390,12 +390,93 @@ it('等不到 voiceschanged 時，1.5 秒後仍回報 no-local-voice（不會無
     const h = emptyThenLateVoices();
     try {
         const engine = createWebSpeechEngine();
+        let outcome: string | undefined;
         const done = engine.speak('測試').then(
-            () => 'resolved',
-            (err: Error) => err.message,
+            () => {
+                outcome = 'resolved';
+            },
+            (err: Error) => {
+                outcome = err.message;
+            },
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        // 關鍵斷言：時間還沒到就「尚未結算」＝真的在等語音清單。
+        // （舊版實作沒有等待，這裡已經 reject no-local-voice；只斷言最終結果的測試
+        //   抓不到「等待被移除」這類回歸。）
+        expect(outcome).toBeUndefined();
+        vi.advanceTimersByTime(1600);
+        await done;
+        expect(outcome).toBe('no-local-voice');
+        expect(h.sent).toHaveLength(0);
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});
+
+it('等待中被插播取消：這一句不再出聲，而是 interrupted（避免與急件同時發聲）', async () => {
+    // broadcast-queue 的插播靠 engine.cancelAll()：若等待中的句子不能取消，
+    // 急件先念、舊句在 voiceschanged 之後接著念 → 兩句疊在一起。
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let outcome: string | undefined;
+        const done = engine.speak('台積電 2045').then(
+            () => {
+                outcome = 'resolved';
+            },
+            (err: Error) => {
+                outcome = err.message;
+            },
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.sent).toHaveLength(0); // 還在等語音清單
+
+        engine.cancelAll(); // 急件插播
+        h.arrive([LOCAL_ZH]); // 清單到了，但這一句已被取消
+        await done;
+        expect(outcome).toBe('interrupted');
+        expect(h.sent).toHaveLength(0); // 舊句沒有送出 utterance
+    } finally {
+        h.restore();
+    }
+});
+
+it('沒有本機語音時只等一次：第二句立刻回報（不讓佇列每句慢 1.5 秒）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let first: string | undefined;
+        const a = engine.speak('第一句').then(
+            () => {
+                first = 'resolved';
+            },
+            (err: Error) => {
+                first = err.message;
+            },
         );
         vi.advanceTimersByTime(1600);
-        await expect(done).resolves.toBe('no-local-voice');
+        await a;
+        expect(first).toBe('no-local-voice');
+
+        let second: string | undefined;
+        const b = engine.speak('第二句').then(
+            () => {
+                second = 'resolved';
+            },
+            (err: Error) => {
+                second = err.message;
+            },
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        // 不再等：時間只放行 0ms（不推進 1.5 秒）就應該已經結算
+        await vi.advanceTimersByTimeAsync(0);
+        expect(second).toBe('no-local-voice');
+        await b;
         expect(h.sent).toHaveLength(0);
     } finally {
         h.restore();
