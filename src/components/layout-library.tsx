@@ -267,6 +267,7 @@ export function LayoutLibrary({
                             <Button
                                 size="compact"
                                 variant="outline"
+                                className={styles.titleActionBtn}
                                 title="匯出版面與設定檔（JSON）"
                                 onClick={backup.handleExport}
                             >
@@ -275,6 +276,7 @@ export function LayoutLibrary({
                             <Button
                                 size="compact"
                                 variant="outline"
+                                className={styles.titleActionBtn}
                                 title="從 JSON 設定檔匯入版面與設定"
                                 onClick={backup.handlePickImport}
                             >

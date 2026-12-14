@@ -1,7 +1,9 @@
 // src/components/settings-backup-controls.css.ts — 設定檔備份與移轉共用元件樣式
 
-import { style } from '@vanilla-extract/css';
+import { style, type StyleRule } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+
+const componentLayout = (rule: StyleRule) => style({ selectors: { '&&': rule } });
 
 export const panel = style({
     display: 'flex',
@@ -10,10 +12,36 @@ export const panel = style({
 });
 
 export const actionRow = style({
-    display: 'flex',
-    alignItems: 'center',
-    flexWrap: 'wrap',
+    display: 'grid',
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
     gap: vars.space.sm,
+    '@media': {
+        'screen and (max-width: 480px)': {
+            gridTemplateColumns: 'minmax(0, 1fr)',
+        },
+    },
+});
+
+export const actionBtn = componentLayout({
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '7px',
+    width: '100%',
+    minHeight: '2.1rem',
+    padding: '7px 14px',
+    fontFamily: vars.font.display,
+    fontSize: '0.74rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+});
+
+export const cardActionBtn = componentLayout({
+    padding: '4px 10px',
+    minHeight: '1.65rem',
+    fontSize: '0.7rem',
+    gap: '5px',
+    cursor: 'pointer',
 });
 
 export const hiddenInput = style({

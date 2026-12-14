@@ -311,6 +311,7 @@ export function SettingsBackupImportCard({ backup }: { backup: SettingsBackupCon
                                     <Button
                                         size="compact"
                                         variant={backup.profileMode === 'merge' ? 'secondary' : 'outline'}
+                                        className={styles.cardActionBtn}
                                         aria-pressed={backup.profileMode === 'merge'}
                                         onClick={() => backup.setProfileMode('merge')}
                                     >
@@ -319,6 +320,7 @@ export function SettingsBackupImportCard({ backup }: { backup: SettingsBackupCon
                                     <Button
                                         size="compact"
                                         variant={backup.profileMode === 'replace' ? 'secondary' : 'outline'}
+                                        className={styles.cardActionBtn}
                                         aria-pressed={backup.profileMode === 'replace'}
                                         onClick={() => backup.setProfileMode('replace')}
                                     >
@@ -371,6 +373,7 @@ export function SettingsBackupImportCard({ backup }: { backup: SettingsBackupCon
                 <Button
                     size="compact"
                     variant="default"
+                    className={styles.cardActionBtn}
                     disabled={!backup.canConfirm}
                     onClick={backup.handleConfirmImport}
                 >
@@ -379,6 +382,7 @@ export function SettingsBackupImportCard({ backup }: { backup: SettingsBackupCon
                 <Button
                     size="compact"
                     variant="outline"
+                    className={styles.cardActionBtn}
                     onClick={backup.reset}
                 >
                     取消
@@ -411,7 +415,7 @@ export function SettingsBackupPanel({
                 <Button
                     size="compact"
                     variant="outline"
-                    className={hud.updateBtn}
+                    className={styles.actionBtn}
                     onClick={backup.handleExport}
                 >
                     <Download size={13} /> 匯出設定檔
@@ -419,7 +423,7 @@ export function SettingsBackupPanel({
                 <Button
                     size="compact"
                     variant="outline"
-                    className={hud.updateBtn}
+                    className={styles.actionBtn}
                     onClick={backup.handlePickImport}
                 >
                     <Upload size={13} /> 匯入設定檔…
