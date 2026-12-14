@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import type {
     ChartAiEffort,
+    ChartAiFibProposal,
     ChartAiFocus,
     ChartAiProviderId,
     ChartAnalysisRequest,
@@ -39,10 +40,13 @@ export interface ChartAiSourceMeta {
     interval: string;
     sessionMode: 'all' | 'day';
     hasBars: boolean;
+    hasAiFib?: boolean;
 }
 
 export interface ChartAiSource extends ChartAiSourceMeta {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
+    applyFib?: (fib: ChartAiFibProposal) => boolean;
+    clearAiFib?: () => number;
 }
 
 export interface ChartAiTrigger {
@@ -61,6 +65,8 @@ interface SourceRecord {
     token: symbol;
     meta: ChartAiSourceMeta;
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
+    applyFib?: (fib: ChartAiFibProposal) => boolean;
+    clearAiFib?: () => number;
     sourceObj: ChartAiSource;
 }
 
@@ -99,7 +105,8 @@ function sameMeta(a: ChartAiSourceMeta, b: ChartAiSourceMeta): boolean {
         a.name === b.name &&
         a.interval === b.interval &&
         a.sessionMode === b.sessionMode &&
-        a.hasBars === b.hasBars
+        a.hasBars === b.hasBars &&
+        Boolean(a.hasAiFib) === Boolean(b.hasAiFib)
     );
 }
 
@@ -120,13 +127,19 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
         interval: source.interval,
         sessionMode: source.sessionMode,
         hasBars: source.hasBars,
+        ...(source.hasAiFib !== undefined ? { hasAiFib: source.hasAiFib } : {}),
     };
 
     const existing = sourceMap.get(source.id);
     if (existing) {
+        const capabilitiesChanged =
+            Boolean(existing.sourceObj.applyFib) !== Boolean(source.applyFib) ||
+            Boolean(existing.sourceObj.clearAiFib) !== Boolean(source.clearAiFib);
         existing.token = token;
         existing.captureSnapshot = source.captureSnapshot;
-        if (sameMeta(existing.meta, meta)) {
+        existing.applyFib = source.applyFib;
+        existing.clearAiFib = source.clearAiFib;
+        if (sameMeta(existing.meta, meta) && !capabilitiesChanged) {
             return () => {
                 const cur = sourceMap.get(source.id);
                 if (!cur || cur.token !== token) return;
@@ -141,15 +154,21 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
         existing.sourceObj = {
             ...meta,
             captureSnapshot: (options) => existing.captureSnapshot(options),
+            ...(source.applyFib ? { applyFib: (fib) => existing.applyFib?.(fib) ?? false } : {}),
+            ...(source.clearAiFib ? { clearAiFib: () => existing.clearAiFib?.() ?? 0 } : {}),
         };
     } else {
         const record: SourceRecord = {
             token,
             meta,
             captureSnapshot: source.captureSnapshot,
+            applyFib: source.applyFib,
+            clearAiFib: source.clearAiFib,
             sourceObj: {
                 ...meta,
                 captureSnapshot: (options) => record.captureSnapshot(options),
+                ...(source.applyFib ? { applyFib: (fib) => record.applyFib?.(fib) ?? false } : {}),
+                ...(source.clearAiFib ? { clearAiFib: () => record.clearAiFib?.() ?? 0 } : {}),
             },
         };
         sourceMap.set(source.id, record);

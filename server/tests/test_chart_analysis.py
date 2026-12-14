@@ -24,6 +24,7 @@ from fubon_bridge.chart_analysis import (
     ChartVisibleRange,
     build_chart_prompt,
     decode_png_data_url,
+    extract_structured_response,
     extract_structured_summary,
 )
 from fubon_bridge.config import Config
@@ -257,7 +258,9 @@ def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions(
     assert "壓力線「前高壓力」" in user_shot
     assert "進出場條件與風險報酬檢視" in user_shot
     assert "請確認是否適合突破進場？" in user_shot
-    assert "時間,開,高,低,收,量" in user_shot
+    assert "#,時間,開,高,低,收,量" in user_shot
+    assert "可見波段極值" in user_shot
+    assert "fib_retracement" in user_shot
 
     _, user_data_only = build_chart_prompt(req)
     assert "請勿呼叫任何工具或讀取任何檔案" in user_data_only
@@ -471,3 +474,208 @@ def test_gemini_api_uses_header_key_supports_inline_image_and_redacts_errors(mon
             asyncio.run(err_analyzer.analyze(req))
         assert err.value.status_code == expected_status
         assert secret not in err.value.detail
+
+
+def test_extract_structured_response_normalizes_and_snaps_fib_retracement():
+    raw_candles = _sample_candles(20)
+    # Shape a clear swing low at idx 2 and swing high at idx 15
+    raw_candles[2]["low"] = 982.5
+    raw_candles[2]["high"] = 995.0
+    raw_candles[2]["open"] = 990.0
+    raw_candles[2]["close"] = 988.0
+    raw_candles[15]["low"] = 1040.0
+    raw_candles[15]["high"] = 1075.5
+    raw_candles[15]["open"] = 1050.0
+    raw_candles[15]["close"] = 1068.0
+    candles = [ChartCandle.model_validate(c) for c in raw_candles]
+
+    # 1. Valid idx anchors with trend='up' snap to start.low -> end.high
+    raw_up = (
+        "```json\n"
+        + json.dumps(
+            {
+                "bias": "bullish",
+                "direction": "波段走高偏多",
+                "short_plan": "先觀望",
+                "long_plan": "回測 **1,040** 偏多",
+                "fib_retracement": {
+                    "trend": "up",
+                    "start_idx": 2,
+                    "end_idx": 15,
+                    "reason": "波段低點到創高點",
+                },
+            },
+            ensure_ascii=False,
+        )
+        + "\n```"
+    )
+    summary, fib, remaining = extract_structured_response(
+        raw_up, candles=candles, csv_bars=candles, interval="5m", multi_year=False
+    )
+    assert summary is not None and summary["bias"] == "bullish"
+    assert remaining == ""
+    assert fib is not None
+    assert fib["trend"] == "up"
+    assert fib["start"]["time"] == candles[2].time
+    assert fib["start"]["price"] == 982.5
+    assert fib["end"]["time"] == candles[15].time
+    assert fib["end"]["price"] == 1075.5
+    assert fib["reason"] == "波段低點到創高點"
+
+    # 2. Out-of-order indices swap chronologically and auto-correct contradictory trend
+    raw_swapped = json.dumps(
+        {
+            "bias": "bearish",
+            "direction": "自高點回落",
+            "short_plan": "反彈不過偏空",
+            "long_plan": "觀望",
+            "fib_retracement": {
+                "trend": "up",  # Contradicts swapped high(2)->low(15)
+                "start_idx": 15,
+                "end_idx": 2,
+            },
+        },
+        ensure_ascii=False,
+    )
+    # Adjust candle 2 to be high and candle 15 to be low
+    candles_down = [c.model_copy() for c in candles]
+    candles_down[2] = candles_down[2].model_copy(update={"high": 1090.0, "low": 1080.0})
+    candles_down[15] = candles_down[15].model_copy(update={"high": 1005.0, "low": 990.0})
+    _, fib_down, _ = extract_structured_response(
+        raw_swapped, candles=candles_down, csv_bars=candles_down, interval="5m", multi_year=False
+    )
+    assert fib_down is not None
+    assert fib_down["trend"] == "down"
+    assert fib_down["start"]["time"] == candles_down[2].time
+    assert fib_down["start"]["price"] == 1090.0
+    assert fib_down["end"]["time"] == candles_down[15].time
+    assert fib_down["end"]["price"] == 990.0
+
+    # 3. Formatted start_time/end_time & unix int timestamps resolve without idx
+    from fubon_bridge.chart_analysis import _format_timestamp
+
+    raw_by_time = json.dumps(
+        {
+            "bias": "bullish",
+            "direction": "時間對齊測試",
+            "short_plan": "觀望",
+            "long_plan": "守穩偏多",
+            "fib_retracement": {
+                "trend": "up",
+                "start_time": _format_timestamp(candles[2].time, "5m", False),
+                "end_time": candles[15].time,
+            },
+        },
+        ensure_ascii=False,
+    )
+    _, fib_by_time, _ = extract_structured_response(
+        raw_by_time, candles=candles, csv_bars=candles, interval="5m", multi_year=False
+    )
+    assert fib_by_time is not None
+    assert fib_by_time["start"]["time"] == candles[2].time
+    assert fib_by_time["end"]["time"] == candles[15].time
+
+    # 4. Same bar or invalid out-of-range fib returns None while keeping summary intact
+    raw_bad_fib = json.dumps(
+        {
+            "bias": "neutral",
+            "direction": "盤整",
+            "short_plan": "觀望",
+            "long_plan": "觀望",
+            "fib_retracement": {"trend": "up", "start_idx": 5, "end_idx": 5},
+        },
+        ensure_ascii=False,
+    )
+    sum_bad, fib_bad, _ = extract_structured_response(
+        raw_bad_fib, candles=candles, csv_bars=candles, interval="5m", multi_year=False
+    )
+    assert sum_bad is not None and sum_bad["direction"] == "盤整"
+    assert fib_bad is None
+
+    raw_oob = json.dumps(
+        {
+            "bias": "neutral",
+            "direction": "越界索引測試",
+            "short_plan": "觀望",
+            "long_plan": "觀望",
+            "fib_retracement": {"trend": "up", "start_idx": -1, "end_idx": 999},
+        },
+        ensure_ascii=False,
+    )
+    sum_oob, fib_oob, _ = extract_structured_response(
+        raw_oob, candles=candles, csv_bars=candles, interval="5m", multi_year=False
+    )
+    assert sum_oob is not None and fib_oob is None
+
+
+def test_analyze_includes_normalized_fib_retracement_for_agy_and_gemini_api(monkeypatch):
+    candles_raw = _sample_candles(12)
+    candles_raw[1]["low"] = 990.0
+    candles_raw[9]["high"] = 1060.0
+
+    response_json = {
+        "bias": "bullish",
+        "direction": "低點彈升偏多",
+        "short_plan": "先觀望",
+        "long_plan": "回測 **1,025** 偏多",
+        "fib_retracement": {
+            "trend": "up",
+            "start_idx": 1,
+            "end_idx": 9,
+            "reason": "近期起漲低點至波段高點",
+        },
+    }
+
+    async def fake_exec(*cmd, **_kwargs):
+        if len(cmd) >= 2 and cmd[1] == "models":
+            return _FakeProcess(0, b"gemini-4-neon-low\tGemini 4 Neon (Low)\n")
+        return _FakeProcess(
+            0,
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "response": "```json\n" + json.dumps(response_json, ensure_ascii=False) + "\n```",
+                    "duration_seconds": 1.1,
+                }
+            ).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaDummyKeyForFibTest")
+
+    def gemini_ok(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": "```json\n" + json.dumps(response_json, ensure_ascii=False) + "\n```"}]
+                        }
+                    }
+                ]
+            },
+        )
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None,
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(gemini_ok), timeout=timeout
+        ),
+    )
+
+    agy_res = asyncio.run(
+        analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", candles=candles_raw)))
+    )
+    api_res = asyncio.run(
+        analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="gemini_api", candles=candles_raw)))
+    )
+
+    for res in (agy_res, api_res):
+        fib = res["fib_retracement"]
+        assert fib is not None
+        assert fib["trend"] == "up"
+        assert fib["start"]["time"] == candles_raw[1]["time"]
+        assert fib["start"]["price"] == 990.0
+        assert fib["end"]["time"] == candles_raw[9]["time"]
+        assert fib["end"]["price"] == 1060.0

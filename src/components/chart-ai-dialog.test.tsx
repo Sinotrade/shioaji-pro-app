@@ -4,7 +4,8 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
-import { loadChartAiPrefs, type ChartAiProvidersResponse, type ChartAnalysisResponse } from '../lib/chart-ai';
+import type { ChartAiFibProposal, ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+import { loadChartAiPrefs } from '../lib/chart-ai';
 import { resetChartAiRegistryForTest } from '../lib/chart-ai-registry';
 
 const mocks = vi.hoisted(() => ({
@@ -78,12 +79,18 @@ function Harness({
     hasBars = true,
     initialCache = null,
     contextKey = '2330|5m|all',
+    hasAiFib = false,
+    onApplyFib,
+    onClearAiFib,
     onDockToAgent,
 }: {
     open?: boolean;
     hasBars?: boolean;
     initialCache?: ChartAiCachedEntry | null;
     contextKey?: string;
+    hasAiFib?: boolean;
+    onApplyFib?: (fib: ChartAiFibProposal) => boolean;
+    onClearAiFib?: () => number;
     onDockToAgent?: () => void;
 }) {
     const [cached, setCached] = useState<ChartAiCachedEntry | null>(initialCache);
@@ -100,6 +107,9 @@ function Harness({
             hasBars={hasBars}
             cachedResult={cached}
             onResult={setCached}
+            hasAiFib={hasAiFib}
+            onApplyFib={onApplyFib}
+            onClearAiFib={onClearAiFib}
             captureSnapshot={(options: ChartAiCaptureOptions) => ({
                 screenshotUrl: options.includeScreenshot ? 'data:image/png;base64,FAKE' : null,
                 payload: {
@@ -365,5 +375,67 @@ describe('ChartAiDialog', () => {
 
         await user.click(screen.getByRole('button', { name: '固定到 AI Agent' }));
         expect(onDockToAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders Fibonacci proposal card on normal analysis without auto-drawing, and applies/clears via buttons', async () => {
+        const user = userEvent.setup();
+        const fibProposal: ChartAiFibProposal = {
+            trend: 'up',
+            start: { time: 1765674000, price: 1000, label: '12-14 09:00' },
+            end: { time: 1765677600, price: 1050, label: '12-14 10:00' },
+            reason: '日內起漲低點至早盤高點',
+        };
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }));
+        const onApplyFib = vi.fn(() => true);
+        const onClearAiFib = vi.fn(() => 1);
+
+        const { rerender } = render(<Harness hasAiFib={false} onApplyFib={onApplyFib} onClearAiFib={onClearAiFib} />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        const fibCard = await screen.findByTestId('chart-ai-fib-card');
+        expect(fibCard.textContent).toContain('上升回撤');
+        expect(fibCard.textContent).toContain('1,000 (12-14 09:00) → 1,050 (12-14 10:00)');
+        expect(fibCard.textContent).toContain('0.382 1,030.9 · 0.5 1,025 · 0.618 1,019.1');
+        expect(onApplyFib).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: '套用費波那契到圖表' }));
+        expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
+        expect((await screen.findByRole('status')).textContent).toContain('已於圖表畫出 AI 費波那契');
+
+        rerender(<Harness hasAiFib={true} onApplyFib={onApplyFib} onClearAiFib={onClearAiFib} />);
+        expect(screen.getByRole('button', { name: '更新圖表費波那契' })).toBeDefined();
+
+        await user.click(screen.getByRole('button', { name: '清除 AI 費波那契' }));
+        expect(onClearAiFib).toHaveBeenCalledTimes(1);
+        expect((await screen.findByRole('status')).textContent).toContain('已清除圖表上的 AI 費波那契');
+    });
+
+    it('runs structure analysis and auto-applies Fibonacci when AI 畫費波那契 is clicked, or warns when missing', async () => {
+        const user = userEvent.setup();
+        const fibProposal: ChartAiFibProposal = {
+            trend: 'down',
+            start: { time: 1765674000, price: 37300, label: '12-14 09:00' },
+            end: { time: 1765677600, price: 37100, label: '12-14 10:00' },
+            reason: '早盤高點跌至低點',
+        };
+        mocks.requestAnalysis
+            .mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }))
+            .mockResolvedValueOnce(makeResponse({ fib_retracement: null }));
+        const onApplyFib = vi.fn(() => true);
+
+        render(<Harness onApplyFib={onApplyFib} />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({ focus: 'structure' });
+        expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
+        expect((await screen.findByRole('status')).textContent).toContain('已於圖表畫出 AI 費波那契');
+
+        await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
+        expect(onApplyFib).toHaveBeenCalledTimes(1);
+        expect((await screen.findByRole('status')).textContent).toContain('未回傳明確的費波那契波段起訖點');
     });
 });

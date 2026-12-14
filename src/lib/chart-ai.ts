@@ -118,11 +118,25 @@ export interface ChartAiSummary {
     long_plan: string;
 }
 
+export interface ChartAiFibAnchor {
+    time: number;
+    price: number;
+    label?: string;
+}
+
+export interface ChartAiFibProposal {
+    trend: 'up' | 'down';
+    start: ChartAiFibAnchor;
+    end: ChartAiFibAnchor;
+    reason?: string;
+}
+
 export interface ChartAnalysisResponse {
     provider: ChartAiConcreteProviderId;
     provider_label: string;
     model: string;
     summary?: ChartAiSummary | null;
+    fib_retracement?: ChartAiFibProposal | null;
     analysis: string;
     used_screenshot: boolean;
     bar_count: number;
@@ -204,16 +218,39 @@ export function resolveModelAndEffort(
     return { model, availableEfforts, effectiveEffort };
 }
 
+export function formatFibPrice(value: number): string {
+    if (!Number.isFinite(value)) return '—';
+    if (Math.abs(value) >= 1000) {
+        return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    }
+    if (Math.abs(value) >= 10) {
+        return Number(value.toFixed(2)).toString();
+    }
+    return Number(value.toFixed(4)).toString();
+}
+
 export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
+    const lines: string[] = [];
     const s = result.summary;
-    if (!s) return result.analysis;
-    const lines: string[] = [`- 方向：${s.direction}`];
-    if (s.bias === 'bearish') {
-        if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
-        if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
-    } else {
-        if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
-        if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
+    if (s) {
+        lines.push(`- 方向：${s.direction}`);
+        if (s.bias === 'bearish') {
+            if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
+            if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
+        } else {
+            if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
+            if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
+        }
+    } else if (!result.fib_retracement) {
+        return result.analysis;
+    }
+    const fib = result.fib_retracement;
+    if (fib) {
+        const startLabel = fib.start.label ? ` (${fib.start.label})` : '';
+        const endLabel = fib.end.label ? ` (${fib.end.label})` : '';
+        lines.push(
+            `- 費波那契（${fib.trend === 'up' ? '上升回撤' : '下跌反彈'}）：${formatFibPrice(fib.start.price)}${startLabel} → ${formatFibPrice(fib.end.price)}${endLabel}`,
+        );
     }
     if (result.analysis.trim()) {
         lines.push('', result.analysis.trim());

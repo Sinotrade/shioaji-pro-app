@@ -2519,6 +2519,76 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         });
         expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
     });
+
+    it('applyAiFib／clearAiFib：套用 AI 費波那契、僅替換未鎖定 AI 費波那契並支援單步復原與清除', async () => {
+        const api = await setup();
+        // 使用者手動畫的趨勢線與手動費波那契不可被 AI 動作動到
+        let manualTrend!: Drawing;
+        let manualFib!: Drawing;
+        await act(async () => {
+            manualTrend = addDrawing('TXF', 'trend', [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            manualFib = addDrawing('TXF', 'fib', [{ time: 1000, price: 24900 }, { time: 1120, price: 25050 }], DEFAULT_DRAWING_STYLE, { name: '手動支撐費波' })!;
+        });
+        expect(api().hasAiFib).toBe(false);
+
+        // 無效／同點位錨點不建立任何畫線
+        let invalidResult: Drawing | null = null;
+        await act(async () => {
+            invalidResult = api().applyAiFib([{ time: 1000, price: 25000 }, { time: 1000, price: 25100 }]);
+        });
+        expect(invalidResult).toBeNull();
+        expect(api().drawings).toHaveLength(2);
+
+        // 第一次 AI 畫費波那契
+        let ai1: Drawing | null = null;
+        await act(async () => {
+            ai1 = api().applyAiFib([{ time: 1000, price: 24950 }, { time: 1120, price: 25180 }], { name: 'AI 費波那契（5m 上升）' });
+        });
+        expect(ai1).not.toBeNull();
+        expect(ai1!.tool).toBe('fib');
+        expect(ai1!.name).toBe('AI 費波那契（5m 上升）');
+        expect(ai1!.fib?.extendRight).toBe(true);
+        expect(api().hasAiFib).toBe(true);
+        expect(api().drawings).toHaveLength(3);
+
+        // 第二次 AI 畫費波那契：取代前一次未鎖定的 AI 費波那契，且保留手動線條
+        let ai2: Drawing | null = null;
+        await act(async () => {
+            ai2 = api().applyAiFib([{ time: 1060, price: 25200 }, { time: 1180, price: 24880 }], { name: 'AI 費波那契（5m 下跌）' });
+        });
+        expect(ai2).not.toBeNull();
+        expect(api().drawings).toHaveLength(3);
+        expect(api().drawings.some((d) => d.id === manualTrend.id)).toBe(true);
+        expect(api().drawings.some((d) => d.id === manualFib.id)).toBe(true);
+        expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(false);
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(true);
+
+        // 單步 Undo/Redo 還原／重做替換操作
+        await act(async () => api().undo());
+        expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(true);
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(false);
+        await act(async () => api().redo());
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(true);
+
+        // 鎖定的 AI 費波那契不被 clearAiFib／新套用刪掉
+        await act(async () => api().setLocked(ai2!.id, true));
+        let clearedLocked = -1;
+        await act(async () => {
+            clearedLocked = api().clearAiFib();
+        });
+        expect(clearedLocked).toBe(0);
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(true);
+
+        // 解鎖後 clearAiFib 只清除 AI 費波那契，並更新 hasAiFib === false
+        await act(async () => api().setLocked(ai2!.id, false));
+        let clearedUnlocked = -1;
+        await act(async () => {
+            clearedUnlocked = api().clearAiFib();
+        });
+        expect(clearedUnlocked).toBe(1);
+        expect(api().hasAiFib).toBe(false);
+        expect(api().drawings.map((d) => d.id)).toEqual([manualTrend.id, manualFib.id]);
+    });
 });
 
 describe('畫圖中的十字線模式跟著畫圖走（#313）', () => {

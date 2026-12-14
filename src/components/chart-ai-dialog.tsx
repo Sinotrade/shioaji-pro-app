@@ -3,6 +3,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
     AlertTriangle,
+    ChartNoAxesGantt,
     Check,
     ChevronDown,
     ChevronUp,
@@ -14,6 +15,7 @@ import {
     PanelRight,
     RefreshCw,
     Sparkles,
+    Trash2,
     X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -27,12 +29,14 @@ import {
     CHART_AI_FOCUS_OPTIONS,
     fetchChartAiProviders,
     formatAnalysisForCopy,
+    formatFibPrice,
     loadChartAiPrefs,
     requestChartAnalysis,
     resolveModelAndEffort,
     saveChartAiPrefs,
     type ChartAiConcreteProviderId,
     type ChartAiEffort,
+    type ChartAiFibProposal,
     type ChartAiFocus,
     type ChartAiPrefs,
     type ChartAiProviderId,
@@ -40,6 +44,7 @@ import {
     type ChartAiProvidersResponse,
     type ChartAnalysisResponse,
 } from '../lib/chart-ai';
+import { fibLevelPrice } from '../lib/chart-drawing-fib';
 import {
     setCachedChartAiResult,
     type ChartAiCachedEntry,
@@ -65,6 +70,9 @@ export interface ChartAiWorkspaceProps {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    hasAiFib?: boolean;
+    onApplyFib?: (fib: ChartAiFibProposal) => boolean;
+    onClearAiFib?: () => number;
     abortActionRef?: MutableRefObject<(() => void) | null>;
 }
 
@@ -80,6 +88,9 @@ export interface ChartAiDialogProps {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    hasAiFib?: boolean;
+    onApplyFib?: (fib: ChartAiFibProposal) => boolean;
+    onClearAiFib?: () => number;
     defaultExpanded?: boolean;
     onDockToAgent?: () => void;
 }
@@ -99,6 +110,9 @@ export function ChartAiWorkspace({
     captureSnapshot,
     cachedResult,
     onResult,
+    hasAiFib = false,
+    onApplyFib,
+    onClearAiFib,
     abortActionRef,
 }: ChartAiWorkspaceProps) {
     const [prefs, setPrefs] = useState<ChartAiPrefs>(loadChartAiPrefs);
@@ -119,6 +133,7 @@ export function ChartAiWorkspace({
     const [showScreenshot, setShowScreenshot] = useState(false);
     const [showDetails, setShowDetails] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [fibStatus, setFibStatus] = useState<{ kind: 'applied' | 'cleared' | 'warn'; text: string } | null>(null);
 
     const abortRef = useRef<AbortController | null>(null);
     const autoRanKeyRef = useRef<string | null>(null);
@@ -129,8 +144,28 @@ export function ChartAiWorkspace({
     captureRef.current = captureSnapshot;
     const onResultRef = useRef(onResult);
     onResultRef.current = onResult;
+    const onApplyFibRef = useRef(onApplyFib);
+    onApplyFibRef.current = onApplyFib;
     const cachedResultRef = useRef(cachedResult);
     cachedResultRef.current = cachedResult;
+
+    const applyFibProposal = useCallback((fib: ChartAiFibProposal) => {
+        const ok = onApplyFibRef.current?.(fib) ?? false;
+        setFibStatus(
+            ok
+                ? { kind: 'applied', text: '已於圖表畫出 AI 費波那契（可拖曳微調或按 Cmd/Ctrl+Z 復原）' }
+                : { kind: 'warn', text: '畫圖物件已達上限，請先刪除部分畫線後再套用。' },
+        );
+    }, []);
+
+    const handleClearAiFib = () => {
+        const cleared = onClearAiFib?.() ?? 0;
+        if (cleared > 0) {
+            setFibStatus({ kind: 'cleared', text: '已清除圖表上的 AI 費波那契。' });
+        } else if (hasAiFib) {
+            setFibStatus({ kind: 'warn', text: '圖表上的 AI 費波那契已鎖定，請先解鎖再清除。' });
+        }
+    };
 
     const updatePrefs = useCallback((updater: (prev: ChartAiPrefs) => ChartAiPrefs) => {
         setPrefs((prev) => {
@@ -153,6 +188,10 @@ export function ChartAiWorkspace({
         setError(null);
         setFailedProvider(null);
     }, [cachedResult, contextKey]);
+
+    useEffect(() => {
+        setFibStatus(null);
+    }, [contextKey]);
 
     // Abort in-flight request cleanly if caller switches context before completion.
     useEffect(() => () => {
@@ -210,6 +249,7 @@ export function ChartAiWorkspace({
     const runAnalysis = useCallback(async (
         override?: Partial<ChartAiCaptureOptions>,
         providersOverride?: ChartAiProvidersResponse,
+        opts?: { applyFibOnSuccess?: boolean },
     ) => {
         if (!hasBars) {
             setError('目前圖表尚無 K 線資料，請等待載入或更新歷史後再分析。');
@@ -255,6 +295,7 @@ export function ChartAiWorkspace({
         setAnalyzing(true);
         setError(null);
         setFailedProvider(null);
+        setFibStatus(null);
         setShowScreenshot(false);
         setShowDetails(false);
         try {
@@ -269,6 +310,16 @@ export function ChartAiWorkspace({
             setScreenshotUrl(captured.screenshotUrl);
             setCachedChartAiResult(nextEntry);
             onResultRef.current(nextEntry);
+            if (opts?.applyFibOnSuccess) {
+                if (response.fib_retracement) {
+                    applyFibProposal(response.fib_retracement);
+                } else {
+                    setFibStatus({
+                        kind: 'warn',
+                        text: 'AI 本次未回傳明確的費波那契波段起訖點，可調整圖表範圍後再試。',
+                    });
+                }
+            }
         } catch (err) {
             if (abortRef.current !== controller) return;
             if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -281,7 +332,7 @@ export function ChartAiWorkspace({
                 setAnalyzing(false);
             }
         }
-    }, [contextKey, customPrompt, hasBars, prefs, providersResp]);
+    }, [applyFibProposal, contextKey, customPrompt, hasBars, prefs, providersResp]);
 
     const runAnalysisRef = useRef(runAnalysis);
     runAnalysisRef.current = runAnalysis;
@@ -491,6 +542,44 @@ export function ChartAiWorkspace({
                             </Button>
                         ))}
                     </div>
+                    {onApplyFib && (
+                        <div className={styles.fibToolGroup}>
+                            <Button
+                                size="compact"
+                                variant="outline"
+                                className={styles.fibActionBtn}
+                                disabled={!hasBars || analyzing}
+                                title="請 AI 辨識目前畫面波段並自動畫出費波那契回撤"
+                                onClick={() => {
+                                    void runAnalysis(
+                                        {
+                                            focus: 'structure',
+                                            customPrompt:
+                                                customPrompt.trim()
+                                                || '請針對目前畫面最具代表性的波段，標示費波那契回撤起訖點。',
+                                        },
+                                        undefined,
+                                        { applyFibOnSuccess: true },
+                                    );
+                                }}
+                            >
+                                <ChartNoAxesGantt size={12} aria-hidden />
+                                AI 畫費波那契
+                            </Button>
+                            {hasAiFib && onClearAiFib && (
+                                <Button
+                                    size="compact"
+                                    variant="ghost"
+                                    disabled={analyzing}
+                                    title="清除圖表上未鎖定的 AI 費波那契"
+                                    onClick={handleClearAiFib}
+                                >
+                                    <Trash2 size={12} aria-hidden />
+                                    清除 AI 費波那契
+                                </Button>
+                            )}
+                        </div>
+                    )}
                 </div>
 
                 <div className={styles.promptRow}>
@@ -573,6 +662,12 @@ export function ChartAiWorkspace({
                                 ))}
                             </div>
                         )}
+                    </div>
+                )}
+
+                {fibStatus && (
+                    <div className={styles.fibStatus[fibStatus.kind]} role="status">
+                        {fibStatus.text}
                     </div>
                 )}
 
@@ -676,6 +771,61 @@ export function ChartAiWorkspace({
                                 <Markdown remarkPlugins={[remarkGfm]}>{result.analysis}</Markdown>
                             </div>
                         )}
+
+                        {result.fib_retracement && (() => {
+                            const fib = result.fib_retracement;
+                            const startLabel = fib.start.label ? ` (${fib.start.label})` : '';
+                            const endLabel = fib.end.label ? ` (${fib.end.label})` : '';
+                            const keyLevels = [0.382, 0.5, 0.618].map((lvl) => ({
+                                lvl,
+                                price: fibLevelPrice(fib.start.price, fib.end.price, lvl, false),
+                            }));
+                            return (
+                                <div className={styles.fibCard} data-testid="chart-ai-fib-card">
+                                    <div className={styles.fibCardHeader}>
+                                        <div className={styles.fibCardTitle}>
+                                            <ChartNoAxesGantt size={13} aria-hidden />
+                                            <span>費波那契建議</span>
+                                            <span className={styles.fibTrendBadge[fib.trend]}>
+                                                {fib.trend === 'up' ? '上升回撤' : '下跌反彈'}
+                                            </span>
+                                        </div>
+                                        {onApplyFib && (
+                                            <div className={styles.fibCardActions}>
+                                                <Button
+                                                    size="compact"
+                                                    variant="outline"
+                                                    className={styles.fibActionBtn}
+                                                    onClick={() => applyFibProposal(fib)}
+                                                >
+                                                    <ChartNoAxesGantt size={12} aria-hidden />
+                                                    {hasAiFib ? '更新圖表費波那契' : '套用費波那契到圖表'}
+                                                </Button>
+                                                {hasAiFib && onClearAiFib && (
+                                                    <Button
+                                                        size="compact"
+                                                        variant="ghost"
+                                                        onClick={handleClearAiFib}
+                                                    >
+                                                        <Trash2 size={12} aria-hidden />
+                                                        清除
+                                                    </Button>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className={styles.fibAnchorRow}>
+                                        {`${formatFibPrice(fib.start.price)}${startLabel} → ${formatFibPrice(fib.end.price)}${endLabel}`}
+                                    </div>
+                                    <div className={styles.fibLevelsRow}>
+                                        {keyLevels.map((item) => `${item.lvl} ${formatFibPrice(item.price)}`).join(' · ')}
+                                    </div>
+                                    {fib.reason && (
+                                        <div className={styles.fibReason}>{fib.reason}</div>
+                                    )}
+                                </div>
+                            );
+                        })()}
                     </>
                 )}
 
@@ -704,6 +854,9 @@ export function ChartAiDialog({
     captureSnapshot,
     cachedResult,
     onResult,
+    hasAiFib,
+    onApplyFib,
+    onClearAiFib,
     defaultExpanded = false,
     onDockToAgent,
 }: ChartAiDialogProps) {
@@ -791,6 +944,9 @@ export function ChartAiDialog({
                 captureSnapshot={captureSnapshot}
                 cachedResult={cachedResult}
                 onResult={onResult}
+                hasAiFib={hasAiFib}
+                onApplyFib={onApplyFib}
+                onClearAiFib={onClearAiFib}
                 abortActionRef={abortWorkspaceRef}
             />
 

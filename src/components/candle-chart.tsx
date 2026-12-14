@@ -117,6 +117,8 @@ import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import { THEME_PALETTES } from '../lib/theme-palette';
 import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
+import type { ChartAiFibProposal } from '../lib/chart-ai';
+import { AI_FIB_NAME_PREFIX } from '../lib/chart-drawing-fib';
 import {
     registerChartAiSource,
     type ChartAiCaptureResult,
@@ -2287,6 +2289,20 @@ export function CandleChart({
         return { payload, screenshotUrl };
     };
 
+    const applyAiFibRef = useRef<(fib: ChartAiFibProposal) => boolean>(() => false);
+    applyAiFibRef.current = (fib: ChartAiFibProposal) => {
+        const name = `${AI_FIB_NAME_PREFIX}（${interval} ${fib.trend === 'up' ? '上升' : '下跌'}）`;
+        return drawings.applyAiFib(
+            [
+                { time: fib.start.time, price: fib.start.price },
+                { time: fib.end.time, price: fib.end.price },
+            ],
+            { name },
+        ) !== null;
+    };
+    const clearAiFibRef = useRef<() => number>(() => 0);
+    clearAiFibRef.current = () => drawings.clearAiFib();
+
     useEffect(() => registerChartAiSource({
         id: chartSourceId,
         contextKey: chartContextKey,
@@ -2295,7 +2311,10 @@ export function CandleChart({
         interval,
         sessionMode: dayOnly ? 'day' : 'all',
         hasBars: hasChartBars,
+        hasAiFib: drawings.hasAiFib,
         captureSnapshot: (options) => captureAiSnapshotRef.current(options),
+        applyFib: (fib) => applyAiFibRef.current(fib),
+        clearAiFib: () => clearAiFibRef.current(),
     }), [
         chartSourceId,
         chartContextKey,
@@ -2303,6 +2322,7 @@ export function CandleChart({
         interval,
         dayOnly,
         hasChartBars,
+        drawings.hasAiFib,
     ]);
 
     return (

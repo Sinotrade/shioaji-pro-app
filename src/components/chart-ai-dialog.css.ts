@@ -168,6 +168,27 @@ export const focusGroup = style({
     gap: '4px',
 });
 
+export const fibToolGroup = style({
+    display: 'inline-flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '4px',
+    marginLeft: 'auto',
+});
+
+export const fibActionBtn = style({
+    selectors: {
+        '&&': {
+            gap: '4px',
+            borderColor: vars.color.accent,
+            color: vars.color.accent,
+        },
+        '&&:hover:not(:disabled)': {
+            background: vars.color.accentDim,
+        },
+    },
+});
+
 const focusBtnBase = style({
     fontFamily: vars.font.body,
     fontSize: '0.7rem',
@@ -555,4 +576,108 @@ globalStyle(`${expandedBody} ${markdownBody}`, {
 
 globalStyle(`${expandedBody} ${screenshotImg}`, {
     maxHeight: '34rem',
+});
+
+export const fibCard = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    padding: `${vars.space.sm} ${vars.space.md}`,
+    borderRadius: vars.radius.md,
+    background: vars.color.panel,
+    border: `1px solid ${vars.color.border}`,
+});
+
+export const fibCardHeader = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.xs,
+});
+
+export const fibCardTitle = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    fontFamily: vars.font.display,
+    fontSize: '0.78rem',
+    fontWeight: 600,
+    color: vars.color.foreground,
+});
+
+const fibTrendBadgeBase = style({
+    fontFamily: vars.font.mono,
+    fontSize: '0.68rem',
+    fontWeight: 600,
+    padding: '1px 6px',
+    borderRadius: vars.radius.sm,
+    background: vars.color.muted,
+    border: `1px solid ${vars.color.border}`,
+});
+
+export const fibTrendBadge = styleVariants({
+    up: [fibTrendBadgeBase, { color: vars.color.up, borderColor: vars.color.up }],
+    down: [fibTrendBadgeBase, { color: vars.color.down, borderColor: vars.color.down }],
+});
+
+export const fibCardActions = style({
+    display: 'inline-flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '4px',
+});
+
+export const fibAnchorRow = style({
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.76rem',
+    color: vars.color.foreground,
+});
+
+export const fibLevelsRow = style({
+    fontFamily: vars.font.mono,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.72rem',
+    color: vars.color.mutedForeground,
+});
+
+export const fibReason = style({
+    fontSize: '0.74rem',
+    color: vars.color.mutedForeground,
+    lineHeight: 1.5,
+});
+
+const fibStatusBase = style({
+    padding: `${vars.space.xs} ${vars.space.sm}`,
+    borderRadius: vars.radius.sm,
+    fontSize: '0.72rem',
+    lineHeight: 1.5,
+});
+
+export const fibStatus = styleVariants({
+    applied: [
+        fibStatusBase,
+        {
+            background: vars.color.accentDim,
+            border: `1px solid ${vars.color.accent}`,
+            color: vars.color.foreground,
+        },
+    ],
+    cleared: [
+        fibStatusBase,
+        {
+            background: vars.color.muted,
+            border: `1px solid ${vars.color.border}`,
+            color: vars.color.mutedForeground,
+        },
+    ],
+    warn: [
+        fibStatusBase,
+        {
+            background: vars.color.inset,
+            border: `1px solid ${vars.color.amber}`,
+            color: vars.color.amber,
+        },
+    ],
 });

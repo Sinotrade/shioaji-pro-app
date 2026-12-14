@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartAiPanel } from './chart-ai-panel';
-import type { ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
+import type { ChartAiFibProposal, ChartAiProvidersResponse, ChartAnalysisResponse } from '../lib/chart-ai';
 import {
     isChartAiAgentOpen,
     registerChartAiSource,
@@ -68,7 +68,17 @@ function makeResponse(symbol = '2330', text = '短線震盪整理'): ChartAnalys
     };
 }
 
-function registerSampleChart(id: string, symbol: string, name: string, interval = '5m') {
+function registerSampleChart(
+    id: string,
+    symbol: string,
+    name: string,
+    interval = '5m',
+    fibHooks?: {
+        hasAiFib?: boolean;
+        applyFib?: (fib: ChartAiFibProposal) => boolean;
+        clearAiFib?: () => number;
+    },
+) {
     return registerChartAiSource({
         id,
         contextKey: `${symbol}|${interval}|all`,
@@ -77,6 +87,9 @@ function registerSampleChart(id: string, symbol: string, name: string, interval 
         interval,
         sessionMode: 'all',
         hasBars: true,
+        ...(fibHooks?.hasAiFib !== undefined ? { hasAiFib: fibHooks.hasAiFib } : {}),
+        ...(fibHooks?.applyFib ? { applyFib: fibHooks.applyFib } : {}),
+        ...(fibHooks?.clearAiFib ? { clearAiFib: fibHooks.clearAiFib } : {}),
         captureSnapshot: (options: ChartAiCaptureOptions) => ({
             screenshotUrl: null,
             payload: {
@@ -187,5 +200,50 @@ describe('ChartAiPanel & assistant availability', () => {
         expect(screen.getByRole('button', { name: '還原視窗大小' }).getAttribute('aria-pressed')).toBe('true');
         expect(screen.queryByRole('button', { name: '固定到 AI Agent' })).toBeNull();
         expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1);
+    });
+
+    it('forwards applyFib and clearAiFib across ChartAiPanel and its expanded zoom dialog', async () => {
+        const user = userEvent.setup();
+        const applyFib = vi.fn(() => true);
+        const clearAiFib = vi.fn(() => 1);
+        const fibProposal: ChartAiFibProposal = {
+            trend: 'up',
+            start: { time: 1765674000, price: 25000, label: '09:00' },
+            end: { time: 1765675800, price: 25200, label: '09:30' },
+        };
+        setCachedChartAiResult({
+            key: 'TXFR1|5m|all',
+            result: { ...makeResponse('TXFR1', '多方格局'), fib_retracement: fibProposal },
+            screenshot: null,
+        });
+        registerSampleChart('chart-fib', 'TXFR1', '台指期', '5m', {
+            hasAiFib: false,
+            applyFib,
+            clearAiFib,
+        });
+
+        render(<ChartAiPanel />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        // Apply directly from the panel card
+        await user.click(screen.getByRole('button', { name: '套用費波那契到圖表' }));
+        expect(applyFib).toHaveBeenCalledWith(fibProposal);
+
+        // Simulate source notifying panel that AI Fib now exists on the chart
+        act(() => {
+            registerSampleChart('chart-fib', 'TXFR1', '台指期', '5m', {
+                hasAiFib: true,
+                applyFib,
+                clearAiFib,
+            });
+        });
+
+        // Expanded zoom dialog sees the updated hasAiFib state and clearAiFib handler
+        await user.click(screen.getByRole('button', { name: '放大檢視 AI 分析' }));
+        const dialog = await screen.findByRole('dialog', { name: 'AI K 線分析 TXFR1' });
+        expect(dialog).toBeDefined();
+        const clearButtons = screen.getAllByRole('button', { name: '清除 AI 費波那契' });
+        await user.click(clearButtons[clearButtons.length - 1]!);
+        expect(clearAiFib).toHaveBeenCalledTimes(1);
     });
 });

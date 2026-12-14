@@ -5,6 +5,7 @@ import base64
 import binascii
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_CANDLES = 240
+CSV_MAX_BARS = 100
 MAX_INDICATORS = 20
 MAX_DRAWINGS = 30
 MAX_CUSTOM_PROMPT_LEN = 500
@@ -34,7 +36,7 @@ TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>low|medium|high|xhigh)$")
 EFFORT_LABEL_SUFFIX_RE = re.compile(r"\s*\((Low|Medium|High|XHigh)\)\s*$", re.IGNORECASE)
-FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n?(\{.*?\})\s*\n?```", re.IGNORECASE | re.DOTALL)
+FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n?([\s\S]*?)\n?\s*```", re.IGNORECASE)
 
 AGY_FALLBACK_MODELS: list[dict[str, Any]] = [
     {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
@@ -378,6 +380,7 @@ def build_chart_prompt(
     focus_title, focus_guide = FOCUS_GUIDES[req.focus]
     stats = _compute_stats(req.candles, req.interval)
     multi_year = stats["multi_year"]
+    csv_bars = req.candles[-CSV_MAX_BARS:]
 
     system_prompt = (
         "你是專業且俐落的台股與台指期技術分析助理。交易員需要 3 秒內看懂目前多空與操作價位，請全程使用繁體中文（台灣慣用語）。\n"
@@ -385,8 +388,8 @@ def build_chart_prompt(
         "1. 只能引用下方提供或圖表截圖中實際存在的價位、時間、高時框、均線、斐波與畫線資訊，絕不捏造數據或新聞。\n"
         "2. 僅提供客觀技術結構判讀與觀察條件，不可保證獲利，也不可指示自動下單。\n"
         "3. 禁止重述顯而易見的廢話，不要寫長篇分析或免責聲明。\n"
-        "4. 回覆請只輸出一個標準 ```json ... ``` 區塊（包含 bias / direction / short_plan / long_plan），"
-        "每個欄位 1～2 句、≤ 90 字，直接點出具體價位，重要數字與價位請用 **粗體** 標記。"
+        "4. 回覆請只輸出一個標準 ```json ... ``` 區塊（包含 bias / direction / short_plan / long_plan，並可選填 fib_retracement），"
+        "每個文字欄位 1～2 句、≤ 90 字，直接點出具體價位，重要數字與價位請用 **粗體** 標記。"
     )
 
     sections: list[str] = []
@@ -466,6 +469,25 @@ def build_chart_prompt(
             f"- 參考斐波那契（低 {_fmt_num(fib_low)} ~ 高 {_fmt_num(fib_high)}）："
             f"0.382={_fmt_num(fib_low + span * 0.382)} / 0.5={_fmt_num(fib_low + span * 0.5)} / 0.618={_fmt_num(fib_low + span * 0.618)}"
         )
+    if csv_bars:
+        if req.visible_range:
+            vr = req.visible_range
+            vis_indexed = [
+                (i, b)
+                for i, b in enumerate(csv_bars)
+                if (vr.from_time is None or b.time >= vr.from_time)
+                and (vr.to_time is None or b.time <= vr.to_time)
+            ]
+        else:
+            vis_indexed = []
+        if not vis_indexed:
+            vis_indexed = list(enumerate(csv_bars))
+        low_idx, low_bar = min(vis_indexed, key=lambda item: item[1].low)
+        high_idx, high_bar = max(vis_indexed, key=lambda item: item[1].high)
+        stat_lines.append(
+            f"- 可見波段極值：低點 #{low_idx}（{_format_timestamp(low_bar.time, req.interval, multi_year)}，低 {_fmt_num(low_bar.low)}）"
+            f"／ 高點 #{high_idx}（{_format_timestamp(high_bar.time, req.interval, multi_year)}，高 {_fmt_num(high_bar.high)}）"
+        )
     sections.append("\n".join(stat_lines))
 
     if req.higher_timeframes:
@@ -528,11 +550,10 @@ def build_chart_prompt(
             draw_lines.append(f"- {title}{note}：{anchors_txt}")
         sections.append("\n".join(draw_lines))
 
-    csv_bars = req.candles[-100:]
-    csv_lines = [f"【近期 K 線數據 CSV（最近 {len(csv_bars)} 根，時間為台北時間）】", "時間,開,高,低,收,量"]
-    for bar in csv_bars:
+    csv_lines = [f"【近期 K 線數據 CSV（最近 {len(csv_bars)} 根，時間為台北時間）】", "#,時間,開,高,低,收,量"]
+    for idx, bar in enumerate(csv_bars):
         csv_lines.append(
-            f"{_format_timestamp(bar.time, req.interval, multi_year)},"
+            f"{idx},{_format_timestamp(bar.time, req.interval, multi_year)},"
             f"{_fmt_num(bar.open)},{_fmt_num(bar.high)},{_fmt_num(bar.low)},{_fmt_num(bar.close)},{_fmt_num(bar.volume)}"
         )
     sections.append("\n".join(csv_lines))
@@ -550,9 +571,21 @@ def build_chart_prompt(
         '  "bias": "bullish | bearish | neutral",\n'
         '  "direction": "方向結論（括號內精煉說明高時框、均線或斐波依據，例：短線轉弱偏空（60m 與 15m 衝高受阻留長上影線並跌回 **37,245** 下方，5m 已收破均線群））",\n'
         '  "short_plan": "明確偏空操作區間／破位條件、目標價、停損價；若結構明顯偏多則寫先觀望與轉弱條件",\n'
-        '  "long_plan": "明確偏多操作區間／站穩條件、目標價、停損價；若結構明顯偏空則寫先觀望與重新轉強價位"\n'
+        '  "long_plan": "明確偏多操作區間／站穩條件、目標價、停損價；若結構明顯偏空則寫先觀望與重新轉強價位",\n'
+        '  "fib_retracement": {\n'
+        '    "trend": "up | down",\n'
+        '    "start_idx": 12,\n'
+        '    "end_idx": 78,\n'
+        '    "start_time": "12-12 07:05",\n'
+        '    "end_time": "12-14 17:05",\n'
+        '    "reason": "簡述此波段起訖依據（≤ 30 字）"\n'
+        "  }\n"
         "}\n"
-        "```"
+        "```\n"
+        "fib_retracement 填寫規則：\n"
+        '- `trend="up"` 表示由較早的波段低點拉至較晚的波段高點（觀察上升回撤支撐）；`trend="down"` 表示由較早的波段高點拉至較晚的波段低點（觀察下跌反彈壓力）。\n'
+        "- `start_idx` 必須小於 `end_idx`，且兩者皆須嚴格取自上方 CSV `#` 欄位的實際索引（`start_time` / `end_time` 對應其時間）；系統會自動將端點貼齊該根 K 棒的真實高／低點。\n"
+        '- 若目前畫面尚無明確單一波段可拉費波那契，請設為 `"fib_retracement": null`。'
     )
     sections.append(f"【輸出要求（{focus_title}）】\n{focus_guide}\n\n{output_spec}")
 
@@ -634,33 +667,259 @@ def _normalize_summary(data: Any) -> dict[str, Any] | None:
     }
 
 
-def extract_structured_summary(raw_text: str) -> tuple[dict[str, Any] | None, str]:
-    """Extract leading JSON quick-read summary block and return (summary, remaining_markdown)."""
+def _parse_bar_index(value: Any, length: int) -> int | None:
+    if isinstance(value, bool) or length <= 0:
+        return None
+    idx: int | None = None
+    if isinstance(value, int):
+        idx = value
+    elif isinstance(value, float) and value.is_integer():
+        idx = int(value)
+    elif isinstance(value, str):
+        cleaned = value.strip().lstrip("#").strip()
+        if cleaned.isdigit():
+            idx = int(cleaned)
+    if idx is not None and 0 <= idx < length:
+        return idx
+    return None
+
+
+def _resolve_fib_bar(
+    idx_val: Any,
+    time_val: Any,
+    price_val: Any,
+    want_extreme: Literal["low", "high"] | None,
+    csv_bars: list[ChartCandle],
+    all_candles: list[ChartCandle],
+    interval: str,
+    multi_year: bool,
+) -> ChartCandle | None:
+    idx = _parse_bar_index(idx_val, len(csv_bars))
+    idx_bar = csv_bars[idx] if idx is not None else None
+
+    time_bar: ChartCandle | None = None
+    if not isinstance(time_val, bool):
+        ts: int | None = None
+        if isinstance(time_val, (int, float)):
+            if math.isfinite(time_val) and float(time_val).is_integer():
+                ts = int(time_val)
+        elif isinstance(time_val, str):
+            t_str = time_val.strip()
+            if t_str.isdigit():
+                ts = int(t_str)
+            elif t_str:
+                matches = [
+                    b for b in csv_bars if _format_timestamp(b.time, interval, multi_year) == t_str
+                ]
+                if matches:
+                    if idx_bar is not None and any(b.time == idx_bar.time for b in matches):
+                        time_bar = idx_bar
+                    else:
+                        time_bar = matches[-1]
+        if ts is not None:
+            time_bar = next((b for b in all_candles if b.time == ts), None)
+
+    if idx_bar is not None and time_bar is not None and idx_bar.time == time_bar.time:
+        return idx_bar
+    if time_bar is not None:
+        return time_bar
+    if idx_bar is not None:
+        return idx_bar
+
+    if (
+        isinstance(price_val, (int, float))
+        and not isinstance(price_val, bool)
+        and math.isfinite(price_val)
+        and csv_bars
+    ):
+        target_p = float(price_val)
+        if target_p > 0:
+            def _dist(bar: ChartCandle) -> float:
+                if want_extreme == "low":
+                    return abs(bar.low - target_p)
+                if want_extreme == "high":
+                    return abs(bar.high - target_p)
+                return min(abs(bar.low - target_p), abs(bar.high - target_p))
+
+            best = min(csv_bars, key=_dist)
+            if _dist(best) / target_p <= 0.005:
+                return best
+    return None
+
+
+def _normalize_fib_retracement(
+    raw_fib: Any,
+    *,
+    csv_bars: list[ChartCandle],
+    all_candles: list[ChartCandle],
+    interval: str,
+    multi_year: bool,
+) -> dict[str, Any] | None:
+    if not isinstance(raw_fib, dict) or len(all_candles) < 2:
+        return None
+
+    raw_trend = str(raw_fib.get("trend") or "").strip().lower()
+    if any(k in raw_trend for k in ("up", "bull", "rising", "上升", "上漲", "多")):
+        trend_hint = "up"
+    elif any(k in raw_trend for k in ("down", "bear", "falling", "下跌", "空", "反彈")):
+        trend_hint = "down"
+    else:
+        trend_hint = ""
+
+    start_want: Literal["low", "high"] | None = (
+        "low" if trend_hint == "up" else "high" if trend_hint == "down" else None
+    )
+    end_want: Literal["low", "high"] | None = (
+        "high" if trend_hint == "up" else "low" if trend_hint == "down" else None
+    )
+
+    start_bar = _resolve_fib_bar(
+        raw_fib.get("start_idx"),
+        raw_fib.get("start_time"),
+        raw_fib.get("start_price"),
+        start_want,
+        csv_bars,
+        all_candles,
+        interval,
+        multi_year,
+    )
+    end_bar = _resolve_fib_bar(
+        raw_fib.get("end_idx"),
+        raw_fib.get("end_time"),
+        raw_fib.get("end_price"),
+        end_want,
+        csv_bars,
+        all_candles,
+        interval,
+        multi_year,
+    )
+    if start_bar is None or end_bar is None or start_bar.time == end_bar.time:
+        return None
+
+    if start_bar.time > end_bar.time:
+        start_bar, end_bar = end_bar, start_bar
+
+    if trend_hint == "up" and start_bar.low < end_bar.high:
+        trend = "up"
+        start_price = start_bar.low
+        end_price = end_bar.high
+    elif trend_hint == "down" and start_bar.high > end_bar.low:
+        trend = "down"
+        start_price = start_bar.high
+        end_price = end_bar.low
+    else:
+        start_mid = (start_bar.high + start_bar.low) / 2.0
+        end_mid = (end_bar.high + end_bar.low) / 2.0
+        if start_mid <= end_mid and start_bar.low < end_bar.high:
+            trend = "up"
+            start_price = start_bar.low
+            end_price = end_bar.high
+        elif start_bar.high > end_bar.low:
+            trend = "down"
+            start_price = start_bar.high
+            end_price = end_bar.low
+        else:
+            return None
+
+    if start_price == end_price:
+        return None
+
+    reason = str(raw_fib.get("reason") or "").strip()[:80]
+    return {
+        "trend": trend,
+        "start": {
+            "time": start_bar.time,
+            "price": start_price,
+            "label": _format_timestamp(start_bar.time, interval, multi_year),
+        },
+        "end": {
+            "time": end_bar.time,
+            "price": end_price,
+            "label": _format_timestamp(end_bar.time, interval, multi_year),
+        },
+        "reason": reason,
+    }
+
+
+def _extract_structured_parts(
+    raw_text: str,
+    *,
+    fib_normalizer: Callable[[Any], dict[str, Any] | None] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
     text = (raw_text or "").strip()
     if not text:
-        return None, ""
+        return None, None, ""
 
     for match in FENCED_JSON_RE.finditer(text):
+        candidate = match.group(1).strip()
+        if not (candidate.startswith("{") and candidate.endswith("}")):
+            continue
         try:
-            parsed = json.loads(match.group(1))
+            parsed = json.loads(candidate)
         except json.JSONDecodeError:
             continue
         summary = _normalize_summary(parsed)
-        if summary is not None:
+        fib = fib_normalizer(parsed.get("fib_retracement")) if (fib_normalizer and isinstance(parsed, dict)) else None
+        if summary is not None or fib is not None:
             remaining = (text[: match.start()] + "\n" + text[match.end() :]).strip()
             remaining = re.sub(r"\n{3,}", "\n\n", remaining)
-            return summary, remaining
+            return summary, fib, remaining
 
     if text.startswith("{") and text.endswith("}"):
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
-            return None, text
+            return None, None, text
         summary = _normalize_summary(parsed)
-        if summary is not None:
-            return summary, ""
+        fib = fib_normalizer(parsed.get("fib_retracement")) if (fib_normalizer and isinstance(parsed, dict)) else None
+        if summary is not None or fib is not None:
+            return summary, fib, ""
 
-    return None, text
+    return None, None, text
+
+
+def extract_structured_summary(raw_text: str) -> tuple[dict[str, Any] | None, str]:
+    """Extract leading JSON quick-read summary block and return (summary, remaining_markdown)."""
+    summary, _, remaining = _extract_structured_parts(raw_text)
+    return summary, remaining
+
+
+def extract_structured_response(
+    raw_text: str,
+    *,
+    candles: list[ChartCandle],
+    csv_bars: list[ChartCandle],
+    interval: str,
+    multi_year: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
+    """Extract quick-read summary, validated Fibonacci swing anchors, and remaining markdown."""
+    return _extract_structured_parts(
+        raw_text,
+        fib_normalizer=lambda raw: _normalize_fib_retracement(
+            raw,
+            csv_bars=csv_bars,
+            all_candles=candles,
+            interval=interval,
+            multi_year=multi_year,
+        ),
+    )
+
+
+def _extract_structured_for_request(
+    raw_text: str, req: ChartAnalysisRequest
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
+    csv_bars = req.candles[-CSV_MAX_BARS:]
+    multi_year = (
+        datetime.fromtimestamp(req.candles[0].time, tz=TAIPEI_TZ).year
+        != datetime.fromtimestamp(req.candles[-1].time, tz=TAIPEI_TZ).year
+    )
+    return extract_structured_response(
+        raw_text,
+        candles=req.candles,
+        csv_bars=csv_bars,
+        interval=req.interval,
+        multi_year=multi_year,
+    )
 
 
 def _sanitize_error_text(text: str, secret: str = "") -> str:
@@ -946,8 +1205,8 @@ class ChartAnalyzer:
             raise ChartAnalysisError(502, f"AGY 分析失敗：{_sanitize_error_text(str(raw_err))}")
 
         raw_analysis = str(payload.get("response") or "").strip()
-        summary, analysis = extract_structured_summary(raw_analysis)
-        if not summary and not analysis:
+        summary, fib_retracement, analysis = _extract_structured_for_request(raw_analysis, req)
+        if not summary and not fib_retracement and not analysis:
             raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
 
         duration = payload.get("duration_seconds")
@@ -956,6 +1215,7 @@ class ChartAnalyzer:
             "provider_label": "AGY (Antigravity CLI)",
             "model": resolved_model or "",
             "summary": summary,
+            "fib_retracement": fib_retracement,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
@@ -1037,8 +1297,8 @@ class ChartAnalyzer:
                 if isinstance(part, dict) and isinstance(part.get("text"), str):
                     text_parts.append(part["text"])
         raw_analysis = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
-        summary, analysis = extract_structured_summary(raw_analysis)
-        if not summary and not analysis:
+        summary, fib_retracement, analysis = _extract_structured_for_request(raw_analysis, req)
+        if not summary and not fib_retracement and not analysis:
             raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
 
         usage = data.get("usageMetadata")
@@ -1047,6 +1307,7 @@ class ChartAnalyzer:
             "provider_label": "Gemini API",
             "model": model,
             "summary": summary,
+            "fib_retracement": fib_retracement,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),

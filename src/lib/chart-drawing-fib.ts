@@ -5,6 +5,12 @@
 // 標籤放在回撤範圍外側（預設左側、線的上方），用線的顏色＋與圖表背景
 // 同色的描邊，蓋在 K 棒上也讀得清楚。
 
+export const AI_FIB_NAME_PREFIX = 'AI 費波那契';
+
+export function isAiFibDrawing(d: { tool: string; name?: string }): boolean {
+    return d.tool === 'fib' && typeof d.name === 'string' && d.name.startsWith(AI_FIB_NAME_PREFIX);
+}
+
 export type FibThemeMode = 'dark' | 'light';
 
 // 色盤名稱 → 深／淺主題的實際顏色。存的是名稱（token），不是色碼：

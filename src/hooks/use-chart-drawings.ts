@@ -29,6 +29,7 @@ import {
     withDrawingWriter,
     subscribeDrawingRemoteChanges,
     noteDrawingHistoryConflict,
+    MAX_DRAWINGS_PER_SYMBOL,
     MAX_NAME_LENGTH,
     MAX_TEXT_LENGTH,
     MEASURE_COLORS,
@@ -72,7 +73,7 @@ import {
     type Projector,
 } from '../lib/chart-drawing-geometry';
 import { DrawingHistory, type HistoryStep } from '../lib/chart-drawing-history';
-import { sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
+import { AI_FIB_NAME_PREFIX, defaultFibOptions, isAiFibDrawing, sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
 import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
@@ -219,6 +220,10 @@ export interface ChartDrawingsApi {
     setAnchor: (id: string, index: number, anchor: Partial<DrawingAnchor>) => void;
     // 斐波那契選項（比例、色帶、標籤、延伸、反轉…）
     setFib: (id: string, patch: Partial<FibOptions>) => void;
+    // AI 自動畫出／清除費波那契回撤（保留手動畫線與已鎖定物件）
+    hasAiFib: boolean;
+    applyAiFib: (anchors: [DrawingAnchor, DrawingAnchor], opts?: { name?: string }) => Drawing | null;
+    clearAiFib: () => number;
     // 文字註記
     editingTextId: string | null;
     editText: (id: string) => void;
@@ -1719,6 +1724,69 @@ export function useChartDrawings(opts: {
         [patchOne],
     );
 
+    const hasAiFib = drawings.some(isAiFibDrawing);
+
+    const applyAiFib = useCallback(
+        (anchors: [DrawingAnchor, DrawingAnchor], opts?: { name?: string }): Drawing | null => {
+            const [a, b] = anchors;
+            if (
+                !a || !b ||
+                !Number.isFinite(a.time) || !Number.isFinite(a.price) ||
+                !Number.isFinite(b.time) || !Number.isFinite(b.price) ||
+                a.time === b.time || a.price === b.price
+            ) {
+                return null;
+            }
+            let created: Drawing | null = null;
+            let removedIds: string[] = [];
+            tx(() => {
+                const { symbolKey: key, settings: curSettings, themeMode: mode } = stateRef.current;
+                const current = getDrawings(key);
+                const candidateRemovedIds = current
+                    .filter((d) => isAiFibDrawing(d) && !d.locked)
+                    .map((d) => d.id);
+                if (current.length - candidateRemovedIds.length >= MAX_DRAWINGS_PER_SYMBOL) return;
+                if (candidateRemovedIds.length) {
+                    removeDrawings(key, candidateRemovedIds);
+                    removedIds = candidateRemovedIds;
+                }
+                const style = defaultStyleFor(curSettings, 'fib', mode);
+                const name = (opts?.name?.trim() || AI_FIB_NAME_PREFIX).slice(0, MAX_NAME_LENGTH);
+                created = addDrawing(
+                    key,
+                    'fib',
+                    [
+                        { time: a.time, price: a.price },
+                        { time: b.time, price: b.price },
+                    ],
+                    style,
+                    {
+                        name,
+                        fib: { ...defaultFibOptions(), extendRight: true },
+                    },
+                );
+            });
+            if (removedIds.length) {
+                const removedSet = new Set(removedIds);
+                setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
+            }
+            return created;
+        },
+        [tx],
+    );
+
+    const clearAiFib = useCallback(() => {
+        const key = stateRef.current.symbolKey;
+        const ids = getDrawings(key)
+            .filter((d) => isAiFibDrawing(d) && !d.locked)
+            .map((d) => d.id);
+        if (!ids.length) return 0;
+        tx(() => removeDrawings(key, ids));
+        const removedSet = new Set(ids);
+        setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
+        return ids.length;
+    }, [tx]);
+
     const editText = useCallback((id: string) => {
         const d = stateRef.current.drawings.find((x) => x.id === id);
         if (!d || d.tool !== 'text' || d.locked) return;
@@ -1906,6 +1974,9 @@ export function useChartDrawings(opts: {
         setSelectedPrice,
         setAnchor,
         setFib,
+        hasAiFib,
+        applyAiFib,
+        clearAiFib,
         editingTextId,
         updateTextDraft,
         editText,
