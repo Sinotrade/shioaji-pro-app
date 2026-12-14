@@ -89,7 +89,7 @@ const DEFAULT_MODEL_VALUE = '__default__';
 /** 共用 AI K 線判讀工作區（可嵌入彈窗或 AI Agent 工作區面板）。 */
 export function ChartAiWorkspace({
     active,
-    autoRunOnActivate = true,
+    autoRunOnActivate = false,
     triggerSeq = 0,
     expanded = false,
     compact = false,
@@ -486,10 +486,6 @@ export function ChartAiWorkspace({
                                 className={styles.focusBtn[prefs.focus === opt.id ? 'active' : 'normal']}
                                 onClick={() => {
                                     updatePrefs((prev) => ({ ...prev, focus: opt.id }));
-                                    if (hasBars) {
-                                        autoRanKeyRef.current = contextKey;
-                                        void runAnalysis({ focus: opt.id });
-                                    }
                                 }}
                             >
                                 {opt.label}
@@ -785,7 +781,7 @@ export function ChartAiDialog({
 
             <ChartAiWorkspace
                 active={open}
-                autoRunOnActivate={true}
+                autoRunOnActivate={false}
                 expanded={expanded}
                 contextKey={contextKey}
                 symbol={symbol}

@@ -166,8 +166,11 @@ describe('ChartAiDialog', () => {
 
         render(<Harness />);
 
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
-        expect(mocks.fetchProviders).toHaveBeenCalledTimes(1);
 
         const summaryEl = await screen.findByTestId('chart-ai-summary');
         const labels = Array.from(summaryEl.querySelectorAll('span'))
@@ -219,7 +222,12 @@ describe('ChartAiDialog', () => {
             }),
         );
 
+        const user = userEvent.setup();
         render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
         expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({
             model: 'gemini-4-neon',
@@ -236,7 +244,8 @@ describe('ChartAiDialog', () => {
     it('filters effort options per model and hides effort selector for models without effort variants', async () => {
         const user = userEvent.setup();
         render(<Harness />);
-        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
 
         // Pick Gemini 4 Neon (supports XHigh)
         await user.click(screen.getByRole('combobox', { name: 'AI 模型' }));
@@ -272,19 +281,25 @@ describe('ChartAiDialog', () => {
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
     });
 
-    it('switches focus, submits custom prompt on Enter, and cancels in-flight requests', async () => {
+    it('switches focus without auto-running, triggers on 開始分析／Enter, and cancels in-flight requests', async () => {
         const user = userEvent.setup();
         render(<Harness />);
-        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
 
-        await user.click(screen.getByRole('button', { name: '進出場' }));
-        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
-        expect(mocks.requestAnalysis.mock.calls[1]![0].focus).toBe('entry_exit');
+        const entryExitBtn = screen.getByRole('button', { name: '進出場' });
+        await user.click(entryExitBtn);
+        expect(entryExitBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0].focus).toBe('entry_exit');
 
         const input = screen.getByRole('textbox', { name: '補充分析問題' });
         await user.type(input, '成交量足夠嗎？{Enter}');
-        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(3));
-        expect(mocks.requestAnalysis.mock.calls[2]![0].custom_prompt).toBe('成交量足夠嗎？');
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
+        expect(mocks.requestAnalysis.mock.calls[1]![0].custom_prompt).toBe('成交量足夠嗎？');
 
         let capturedSignal: AbortSignal | undefined;
         mocks.requestAnalysis.mockImplementationOnce((_payload: unknown, signal?: AbortSignal) => {
@@ -313,6 +328,8 @@ describe('ChartAiDialog', () => {
         mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ provider: 'agy', summary: null, analysis: '改用 AGY 成功' }));
 
         render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
         expect(await screen.findByRole('alert')).toBeDefined();
         expect(screen.getByText(/Gemini CLI 個人免費帳號已不受 Google 支援/)).toBeDefined();
 
@@ -336,7 +353,8 @@ describe('ChartAiDialog', () => {
         const onDockToAgent = vi.fn();
         render(<Harness onDockToAgent={onDockToAgent} />);
 
-        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
 
         const expandBtn = screen.getByRole('button', { name: '放大視窗' });
         expect(expandBtn.getAttribute('aria-pressed')).toBe('false');

@@ -125,7 +125,6 @@ import {
     registerChartAiSource,
     setActiveChartAiSource,
     setCachedChartAiResult,
-    triggerChartAiAnalysis,
     type ChartAiCaptureResult,
 } from '../lib/chart-ai-registry';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
@@ -2445,7 +2444,7 @@ export function CandleChart({
                         className={styles.aiBtn[aiOpen ? 'active' : 'normal']}
                         onClick={() => {
                             if (isChartAiAgentOpen()) {
-                                triggerChartAiAnalysis(chartSourceId);
+                                setActiveChartAiSource(chartSourceId);
                                 openAssistantPanel();
                             } else {
                                 setAiOpen(true);
