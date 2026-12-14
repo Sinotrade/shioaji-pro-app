@@ -610,6 +610,11 @@ function onOrderEventReport(ev: OrderEventReport) {
     // （SSE 重播的重複由 stream 層的 eventId 去重處理，不靠這裡。）
     //
     markReportSpoken(ev.code);
+    // 取消屬於「下單交易」：這一句已經講了「取消…」，同一次操作的「刪單結果」
+    // 通知就不必再念（見 takeSpokenCancelEcho）。失敗的取消不記 —— 那時念的是
+    // 「委託失敗…」，不是取消成功。
+    if (ev.kind === 'order' && ev.opType === 'Cancel' && !ev.failed)
+        markCancelReportSpoken(ev.code);
     dropHeldEchoesFor(ev.code);
     // interrupt：委託／成交是最高優先。行情播報在盤中幾乎不間斷（實測 4 秒冷卻下
     // 仍有句子在念），若排隊尾端，成交可能延後數秒才念（實測 23:47:26 的成交
@@ -704,6 +709,87 @@ function echoesSkippedMarketReport(title: string, body: string): boolean {
         }
     }
     return false;
+}
+
+// ---- 「刪單結果」通知的重複抑制（一次取消一句）----
+//
+// 一次取消會產生兩個聲音：
+//   委託回報 op=Cancel  → «取消賣出 MXFL6 1 口»
+//   通知 ok「刪單結果」 → «刪單結果，已確認取消 1 筆。»
+// 取消屬於「下單交易」，與送單、改量、改價同一個原則：**回報已經講過這件事，
+// 通知就不念**（送單／改量／改價的對應規則見 echoesSpokenReport）。
+//
+// 實測 tools/broadcast-trace-20261214-110754.txt：
+//   行 44–56   取消 ①取消句 2.0s ②刪單結果 4.2s → 耳朵被佔 6.2 秒
+//   行 381–409 取消 ①取消句 2.0s ②刪單結果 2.1s → 耳朵被佔 4.2 秒
+//   兩次取消共 4 句 10.4 秒（全場發聲時間的 28%）。
+//   同檔 [P2-3]：行情句最長等待 3352ms 就是在等這一段 ——
+//   11:07:48.320 判定的 «台積電期貨 近月 2047» 排到第 3 句，51.672 才出聲。
+//
+// 只在「真的念過取消回報」時才抑制：回報鏈路壞掉（例如委託回報訂閱失敗）時，
+// 刪單結果是唯一那次確認，不能吞掉。
+const recentCancelReports: Array<{ codes: string[]; at: number }> = [];
+
+function markCancelReportSpoken(code: string) {
+    if (!code) return;
+    const now = Date.now();
+    while (recentCancelReports.length > 0 && now - recentCancelReports[0]!.at > REPORT_ECHO_MS)
+        recentCancelReports.shift();
+    // 與 markReportSpoken 同一個理由：回報帶實際合約代碼，通知可能寫面板代號
+    const alias = getAliasFor(code);
+    recentCancelReports.push({
+        codes: alias && alias !== code ? [code, alias] : [code],
+        at: now,
+    });
+}
+
+/** 文案裡有沒有像商品代號的 token（4～8 碼英數：2330／MXFL6／AAPL）。 */
+function hasCodeLikeToken(text: string): boolean {
+    const isWordChar = (ch: string) => ch !== '' && /[0-9A-Za-z]/.test(ch);
+    let i = 0;
+    while (i < text.length) {
+        if (!isWordChar(text[i] ?? '')) {
+            i += 1;
+            continue;
+        }
+        let j = i;
+        while (j < text.length && isWordChar(text[j] ?? '')) j += 1;
+        const len = j - i;
+        if (len >= 4 && len <= 8) return true;
+        i = j;
+    }
+    return false;
+}
+
+/**
+ * 這則通知是不是在複述剛剛念過的取消回報？是的話消耗一筆配對。
+ *
+ * 實測兩份 trace 的 body 不一樣（同一個功能、上游文案不一致）：
+ *   行 49  `MXFL6 @37,399：已確認取消 1 筆。`   ← 帶代號
+ *   行 387 `已確認取消 1 筆。`                  ← 沒代號
+ * 所以不能只靠代號比對（第二種會漏）：
+ *   ① 配得到代號 → 就是那筆
+ *   ② 整段文案沒有代號 → 配最舊的那筆，一對一消耗（「全部刪單」N 筆取消
+ *      會產生 N 則通知，各消耗一筆，不會一則吞掉全部）
+ *   ③ 文案帶的是**別的**代號 → 不是這筆取消的結果，不抑制
+ */
+function takeSpokenCancelEcho(title: string, body: string): boolean {
+    // 只有「刪單結果」是回報的重複；「刪單失敗」是另一件事，不在此列
+    if (!title.endsWith('刪單結果')) return false;
+    const now = Date.now();
+    while (recentCancelReports.length > 0 && now - recentCancelReports[0]!.at > REPORT_ECHO_MS)
+        recentCancelReports.shift();
+    if (recentCancelReports.length === 0) return false;
+    const text = `${title} ${body}`;
+    let index = recentCancelReports.findIndex((m) =>
+        m.codes.some((code) => mentionsCode(text, code)),
+    );
+    if (index < 0) {
+        if (hasCodeLikeToken(text)) return false;
+        index = 0;
+    }
+    recentCancelReports.splice(index, 1);
+    return true;
 }
 
 // ---- 「已送出」確認句先等回報（B2）----
@@ -838,11 +924,13 @@ function onNoticeReport(n: AppNotice) {
           ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
           : echoesSkippedMarketReport(title, body)
             ? '不念（市價新委託已跳過，成交那一句會念）'
-            : title.endsWith('已送出') && !echoWaitSuspended
-              ? `先不念：等回報（最多 ${ECHO_WINDOW_TEXT}）`
-              : title.endsWith('已送出')
-                ? '不等（連續 3 次沒回報）→ 直接念'
-                : undefined;
+            : takeSpokenCancelEcho(title, body)
+              ? '不念（同一筆取消的回報剛念過，刪單結果不重複）'
+              : title.endsWith('已送出') && !echoWaitSuspended
+                ? `先不念：等回報（最多 ${ECHO_WINDOW_TEXT}）`
+                : title.endsWith('已送出')
+                  ? '不等（連續 3 次沒回報）→ 直接念'
+                  : undefined;
     // 先記 trace 再判斷開關（與原本一致：關著也要看得到「有通知進來、只是不念」）。
     // 記的是已處理隱私的全文 —— 錯誤類只念標題，原因要能在這裡查到。
     debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, skip);

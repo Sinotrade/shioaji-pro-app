@@ -548,6 +548,162 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    /** 取消回報（行 44／行 381 的實際內容：原始量 5、取消 1 口） */
+    function cancelReport(code: string, ordno: string) {
+        return {
+            kind: 'order',
+            market: 'futures',
+            opType: 'Cancel',
+            opCode: '00',
+            failed: false,
+            code,
+            action: 'Sell',
+            price: 37388,
+            quantity: 5,
+            cancelQuantity: 1,
+            modifiedPrice: 0,
+            ordno,
+            ocType: 'Auto',
+        };
+    }
+
+    it('取消回報念過後，「刪單結果」通知不再念（一次取消一句）', async () => {
+        // 實測 trace 20261214-110754 行 44–56：同一次取消念了兩句 ——
+        // ①«取消賣出 MXFL6 1 口» 2.0s ②«刪單結果，MXFL6 @37,399：已確認取消 1 筆。» 4.2s
+        // 取消屬於下單交易：回報已經講過，通知不必再講一次。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C1'));
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            expect.stringContaining('取消'),
+            expect.anything(),
+        );
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        // 行 49 原文：帶代號與價格
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'MXFL6 @37,399：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('「刪單結果」body 沒有代號時也抑制（同一場 trace 行 387 就是這種文案）', async () => {
+        // 行 387 的實際文案是「刪單結果｜已確認取消 1 筆。」—— 沒有代號、沒有價格，
+        // 只靠代號比對的抑制會漏掉這一種。而它比取消句還少資訊，更不該重複念。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('沒有對應取消回報的「刪單結果」照樣念（回報鏈路壞掉時唯一的確認）', async () => {
+        // 委託回報訂閱失敗時（實測 trace 20261214-110754 行 24）不會有取消句，
+        // 這時刪單結果是唯一那次確認 —— 不能被抑制規則吞掉。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            expect.stringContaining('刪單結果'),
+            expect.anything(),
+        );
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('「刪單結果」講的是別筆單的代號時不抑制', async () => {
+        // 手動取消 MXFL6 之後，另一筆 TXFL6 的刪單結果（可能是別的視窗／Agent 取消的）
+        // 不是同一件事，不能被剛念過的取消回報吞掉。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C3'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'TXFL6 @40,530：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        expect(mocks.speak.mock.calls.at(-1)?.[0]).toContain('刪單結果');
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('連續兩筆取消 → 兩則無代號的刪單結果各消耗一筆，第三則照念', async () => {
+        // 「全部刪單」會產生多筆取消回報（每筆都念）與多則刪單結果 ——
+        // 配對要一對一，不能一則通知把之後的取消都吞掉，也不能一筆取消吞掉多則。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C4'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C5'));
+        await flush();
+        const afterCancels = mocks.speak.mock.calls.length;
+        expect(afterCancels).toBe(2);
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancels);
+
+        // 第三則沒有對應的取消回報（例如別的視窗取消的）→ 要念
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancels + 1);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('取消回報超過抑制窗才到的「刪單結果」照樣念', async () => {
+        // 窗長與「已送出」共用 REPORT_ECHO_MS（3 秒）。超窗就不是同一件事的重複，
+        // 該念（寧可多念一次，也不要吞掉延遲送達的確認）。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C6'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        await new Promise((resolve) => setTimeout(resolve, 3100));
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('回報是實際合約代碼、通知是面板代號時也能抑制（MXFL6 vs MXFR1）', async () => {
         // 實測 2026-12-05 01:25:07：回報 code=MXFL6、通知 body「MXFR1 1 @ 市價（送出中 #0C805B）」。
         // 字串相等比對配不到 → 通知又念了一次、還念了 4.2 秒（含單號）。
