@@ -60,7 +60,18 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartDrawingOverlays, ChartDrawingTools, ChartObjectList, DrawingSettingsDialog, isImeKey, parseLevels, placeFloatingToolbar, placeStylePopover, Popover, PriceInput, TextEditor } from './chart-drawing-tools';
 import { escStackDepth } from '../hooks/use-esc-close';
-import { __resetDrawingsForTest, addDrawing, DEFAULT_DRAWING_STYLE, flushDrawingWrites, getDrawings, reloadDrawingsFromStorage, takeDrawingNotices } from '../lib/chart-drawings';
+import {
+    __resetDrawingsForTest,
+    addDrawing,
+    DEFAULT_DRAWING_STYLE,
+    flushDrawingWrites,
+    getDrawings,
+    OBJECT_LIST_DEFAULT_WIDTH,
+    OBJECT_LIST_MAX_WIDTH,
+    OBJECT_LIST_MIN_WIDTH,
+    reloadDrawingsFromStorage,
+    takeDrawingNotices,
+} from '../lib/chart-drawings';
 import type { ChartDrawingsApi } from '../hooks/use-chart-drawings';
 
 // 瀏覽器裡 blur() 會同步觸發 onBlur — 替身照做，才重現得出「Esc 之後
@@ -206,6 +217,119 @@ describe('物件列表：K 棒前方／後方與 0.5px 線寬', () => {
         await act(async () => toBack[0]!.props.onClick({ stopPropagation() {} }));
         await act(async () => toFront[0]!.props.onClick({ stopPropagation() {} }));
         expect(setBehind.mock.calls).toEqual([['front', true], ['back', false]]);
+    });
+});
+
+describe('物件列表寬度調整', () => {
+    function makeWindowMock() {
+        const listeners = new Map<string, Set<(ev: unknown) => void>>();
+        const bodyStyle = { cursor: '', userSelect: '' };
+        const win = {
+            addEventListener: (type: string, fn: (ev: unknown) => void) => {
+                let set = listeners.get(type);
+                if (!set) {
+                    set = new Set();
+                    listeners.set(type, set);
+                }
+                set.add(fn);
+            },
+            removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+                listeners.get(type)?.delete(fn);
+            },
+        };
+        const emit = (type: string, ev: unknown) => {
+            for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+        };
+        return { win, bodyStyle, emit, listeners };
+    }
+
+    it('預設 220px，向左拖曳變寬、向右變窄並夾限於 [160, 440]', async () => {
+        const setObjectListWidth = vi.fn();
+        const api = {
+            objectListOpen: true,
+            selectedIds: [],
+            onInteraction: vi.fn(),
+            focusChart: vi.fn(),
+            setObjectListWidth,
+            drawings: [],
+        } as unknown as ChartDrawingsApi;
+        await act(async () => { view = create(createElement(ChartObjectList, { api })); });
+
+        const aside = () => view.root.findByType('aside');
+        const handle = () => view.root.find((n) => n.props.role === 'separator');
+
+        expect(aside().props.style).toEqual({ width: `${OBJECT_LIST_DEFAULT_WIDTH}px` });
+        expect(handle().props['aria-valuenow']).toBe(OBJECT_LIST_DEFAULT_WIDTH);
+
+        const { win, bodyStyle, emit, listeners } = makeWindowMock();
+        const ownerDocument = { defaultView: win, body: { style: bodyStyle } };
+
+        // 往左拖曳 100px -> 220 + 100 = 320px
+        await act(async () => {
+            handle().props.onPointerDown({
+                button: 0,
+                clientX: 500,
+                currentTarget: { ownerDocument },
+                preventDefault: vi.fn(),
+                stopPropagation: vi.fn(),
+            });
+        });
+        expect(bodyStyle.cursor).toBe('col-resize');
+        expect(handle().props['data-resizing']).toBe('true');
+
+        await act(async () => emit('pointermove', { clientX: 400 }));
+        expect(aside().props.style).toEqual({ width: '320px' });
+
+        // 超過最大寬度時夾在 440px
+        await act(async () => emit('pointermove', { clientX: 100 }));
+        expect(aside().props.style).toEqual({ width: `${OBJECT_LIST_MAX_WIDTH}px` });
+
+        // 往右拉到底夾在 160px，放開提交給 setObjectListWidth
+        await act(async () => emit('pointermove', { clientX: 700 }));
+        expect(aside().props.style).toEqual({ width: `${OBJECT_LIST_MIN_WIDTH}px` });
+
+        await act(async () => emit('pointerup', {}));
+        expect(setObjectListWidth).toHaveBeenCalledWith(OBJECT_LIST_MIN_WIDTH);
+        expect(bodyStyle.cursor).toBe('');
+        expect(listeners.get('pointermove')?.size ?? 0).toBe(0);
+    });
+
+    it('雙擊調整條重設預設寬度；鍵盤 ArrowLeft / ArrowRight / Home 調整與重設', async () => {
+        const setObjectListWidth = vi.fn();
+        const api = {
+            objectListOpen: true,
+            objectListWidth: 280,
+            selectedIds: [],
+            onInteraction: vi.fn(),
+            focusChart: vi.fn(),
+            setObjectListWidth,
+            drawings: [],
+        } as unknown as ChartDrawingsApi;
+        await act(async () => { view = create(createElement(ChartObjectList, { api })); });
+
+        const handle = () => view.root.find((n) => n.props.role === 'separator');
+        expect(handle().props['aria-valuenow']).toBe(280);
+
+        await act(async () => {
+            handle().props.onKeyDown({ key: 'ArrowLeft', preventDefault: vi.fn(), stopPropagation: vi.fn() });
+        });
+        expect(setObjectListWidth).toHaveBeenLastCalledWith(296);
+
+        await act(async () => {
+            handle().props.onKeyDown({ key: 'ArrowRight', preventDefault: vi.fn(), stopPropagation: vi.fn() });
+        });
+        expect(setObjectListWidth).toHaveBeenLastCalledWith(264);
+
+        await act(async () => {
+            handle().props.onKeyDown({ key: 'Home', preventDefault: vi.fn(), stopPropagation: vi.fn() });
+        });
+        expect(setObjectListWidth).toHaveBeenLastCalledWith(OBJECT_LIST_DEFAULT_WIDTH);
+
+        setObjectListWidth.mockClear();
+        await act(async () => {
+            handle().props.onDoubleClick({ stopPropagation: vi.fn() });
+        });
+        expect(setObjectListWidth).toHaveBeenCalledWith(OBJECT_LIST_DEFAULT_WIDTH);
     });
 });
 

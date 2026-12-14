@@ -462,16 +462,47 @@ export const hint = style({
 // ── 物件列表 ─────────────────────────────────────────────────────────
 
 export const list = style({
+    position: 'relative',
     display: 'flex',
     flexDirection: 'column',
     flexShrink: 0,
-    width: '184px',
+    width: '220px',
+    minWidth: '160px',
+    maxWidth: 'min(440px, calc(100% - 140px))',
     minHeight: 0,
     borderLeft: `1px solid ${vars.color.border}`,
     background: vars.color.panel,
     fontFamily: vars.font.body,
     fontSize: '0.7rem',
     color: vars.color.foreground,
+});
+
+export const listResizeHandle = style({
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: '-4px',
+    width: '8px',
+    zIndex: 2,
+    cursor: 'col-resize',
+    touchAction: 'none',
+    userSelect: 'none',
+    outline: 'none',
+    selectors: {
+        '&::after': {
+            content: '',
+            position: 'absolute',
+            top: 0,
+            bottom: 0,
+            left: '3px',
+            width: '2px',
+            background: 'transparent',
+            transition: 'background 0.12s',
+        },
+        '&:hover::after, &:focus-visible::after, &[data-resizing="true"]::after': {
+            background: vars.color.accent,
+        },
+    },
 });
 
 export const listHeader = style({

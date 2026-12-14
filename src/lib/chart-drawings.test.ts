@@ -3,6 +3,8 @@ import {
     DEFAULT_LINE_OPACITY,
     DEFAULT_TEXT_OPACITY,
     LINE_WIDTHS,
+    OBJECT_LIST_MAX_WIDTH,
+    OBJECT_LIST_MIN_WIDTH,
     nearestLineWidth,
     setDrawingsBehind,
     anchorCount,
@@ -791,11 +793,17 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
             groupLast: { lines: 'vertical', shapes: 'trend', measure: 'measure' },
             magnet: 'yes',
             objectListOpen: true,
+            objectListWidth: 280.6,
         });
         expect(s.favorites).toEqual(['trend', 'measure']);
         expect(s.groupLast).toEqual({ lines: 'vertical', measure: 'measure' });
         expect(s.magnet).toBe(false);
         expect(s.objectListOpen).toBe(true);
+        expect(s.objectListWidth).toBe(281);
+        expect(sanitizeSettings({ objectListWidth: 40 }).objectListWidth).toBe(OBJECT_LIST_MIN_WIDTH);
+        expect(sanitizeSettings({ objectListWidth: 999 }).objectListWidth).toBe(OBJECT_LIST_MAX_WIDTH);
+        expect(sanitizeSettings({ objectListWidth: Number.NaN }).objectListWidth).toBeUndefined();
+        expect(sanitizeSettings({ objectListWidth: 'wide' }).objectListWidth).toBeUndefined();
         expect(sanitizeSettings({}).favorites).toEqual([]);
     });
 
@@ -1119,6 +1127,7 @@ describe('設定 revision：舊關窗日誌不能覆蓋新設定', () => {
         ['favorites', ['trend'], ['box']],
         ['groupLast', { lines: 'trend' }, { lines: 'ray' }],
         ['objectListOpen', true, false],
+        ['objectListWidth', 200, 320],
         ['lineOpacity', 0.2, 0.8],
     ] as const;
 

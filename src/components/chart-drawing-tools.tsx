@@ -53,7 +53,9 @@ import {
     useState,
     type ComponentType,
     type CSSProperties,
+    type KeyboardEvent as ReactKeyboardEvent,
     type MouseEvent as ReactMouseEvent,
+    type PointerEvent as ReactPointerEvent,
     type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -64,12 +66,16 @@ import {
     DRAWING_PALETTE,
     DRAWING_TOOL_DEFS,
     canSendBehind,
+    clampObjectListWidth,
     drawingLabel,
     isBehindCandles,
     LINE_WIDTHS,
     fibOptionsOf,
     MAX_DRAWINGS_PER_SYMBOL,
     MAX_TEXT_LENGTH,
+    OBJECT_LIST_DEFAULT_WIDTH,
+    OBJECT_LIST_MAX_WIDTH,
+    OBJECT_LIST_MIN_WIDTH,
     subscribeDrawingRemoteChanges,
     noteDrawingHistoryConflict,
     toolDef,
@@ -1301,13 +1307,124 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
     const [renaming, setRenaming] = useState<string | null>(null);
     const [dragId, setDragId] = useState<string | null>(null);
     const [overId, setOverId] = useState<string | null>(null);
+    const asideRef = useRef<HTMLElement | null>(null);
+    const [draftWidth, setDraftWidth] = useState<number | null>(null);
+    const cleanupDragRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => () => cleanupDragRef.current?.(), []);
+
     if (!api.objectListOpen) return null;
+
+    const savedWidth = clampObjectListWidth(api.objectListWidth ?? OBJECT_LIST_DEFAULT_WIDTH);
+    const effectiveWidth = draftWidth ?? savedWidth;
+    const resizing = draftWidth !== null;
+
+    const maxWidthForParent = () => {
+        const parentW = asideRef.current?.parentElement?.getBoundingClientRect?.().width ?? 0;
+        if (parentW > 0) {
+            return Math.max(
+                OBJECT_LIST_MIN_WIDTH,
+                Math.min(OBJECT_LIST_MAX_WIDTH, Math.floor(parentW - 160)),
+            );
+        }
+        return OBJECT_LIST_MAX_WIDTH;
+    };
+
+    const beginResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (typeof e.button === 'number' && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        cleanupDragRef.current?.();
+        const win = e.currentTarget?.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : undefined);
+        const body = e.currentTarget?.ownerDocument?.body ?? (typeof document !== 'undefined' ? document.body : null);
+        const startX = e.clientX;
+        const measured = asideRef.current?.getBoundingClientRect?.().width ?? 0;
+        const startWidth = measured > 0 ? measured : effectiveWidth;
+        const maxW = maxWidthForParent();
+        let latest = Math.round(Math.min(maxW, Math.max(OBJECT_LIST_MIN_WIDTH, startWidth)));
+        setDraftWidth(latest);
+        const prevCursor = body?.style?.cursor ?? '';
+        const prevSelect = body?.style?.userSelect ?? '';
+        if (body?.style) {
+            body.style.cursor = 'col-resize';
+            body.style.userSelect = 'none';
+        }
+
+        const onMove = (ev: PointerEvent) => {
+            latest = Math.round(Math.min(maxW, Math.max(OBJECT_LIST_MIN_WIDTH, startWidth + (startX - ev.clientX))));
+            setDraftWidth(latest);
+        };
+        let done = false;
+        const finish = (commit: boolean, unmount = false) => {
+            if (done) return;
+            done = true;
+            win?.removeEventListener('pointermove', onMove);
+            win?.removeEventListener('pointerup', onUp);
+            win?.removeEventListener('pointercancel', onCancel);
+            if (body?.style) {
+                body.style.cursor = prevCursor;
+                body.style.userSelect = prevSelect;
+            }
+            cleanupDragRef.current = null;
+            if (!unmount) setDraftWidth(null);
+            if (commit) api.setObjectListWidth?.(clampObjectListWidth(latest));
+        };
+        const onUp = () => finish(true);
+        const onCancel = () => finish(false);
+        win?.addEventListener('pointermove', onMove);
+        win?.addEventListener('pointerup', onUp);
+        win?.addEventListener('pointercancel', onCancel);
+        cleanupDragRef.current = () => finish(false, true);
+    };
+
+    const onResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            api.setObjectListWidth?.(clampObjectListWidth(Math.min(maxWidthForParent(), effectiveWidth + 16)));
+        } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            e.stopPropagation();
+            api.setObjectListWidth?.(clampObjectListWidth(effectiveWidth - 16));
+        } else if (e.key === 'Home') {
+            e.preventDefault();
+            e.stopPropagation();
+            api.setObjectListWidth?.(OBJECT_LIST_DEFAULT_WIDTH);
+        }
+    };
+
     // 最上層（陣列尾端）排在最上面
     const rows = [...api.drawings].reverse();
     const indexOf = (id: string) => api.drawings.findIndex((d) => d.id === id);
 
     return (
-        <aside className={styles.list} {...drawingCapture(api.onInteraction)} aria-label='物件列表' onMouseDown={keepChartFocus(api)}>
+        <aside
+            ref={asideRef}
+            className={styles.list}
+            style={{ width: `${effectiveWidth}px` }}
+            {...drawingCapture(api.onInteraction)}
+            aria-label='物件列表'
+            onMouseDown={keepChartFocus(api)}
+        >
+            <div
+                className={styles.listResizeHandle}
+                role='separator'
+                aria-orientation='vertical'
+                aria-label='調整物件列表寬度'
+                aria-valuemin={OBJECT_LIST_MIN_WIDTH}
+                aria-valuemax={OBJECT_LIST_MAX_WIDTH}
+                aria-valuenow={effectiveWidth}
+                data-resizing={resizing ? 'true' : undefined}
+                tabIndex={0}
+                title='拖曳調整寬度（雙擊重設預設寬度）'
+                onPointerDown={beginResize}
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    api.setObjectListWidth?.(OBJECT_LIST_DEFAULT_WIDTH);
+                }}
+                onKeyDown={onResizeKeyDown}
+            />
             <div className={styles.listHeader}>
                 <span>
                     物件列表 <span className={styles.listCount}>{api.drawings.length}</span>
@@ -1378,7 +1495,7 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                                     }}
                                 />
                             ) : (
-                                <span className={styles.rowName[d.hidden ? 'hidden' : 'normal']} title='雙擊改名'>
+                                <span className={styles.rowName[d.hidden ? 'hidden' : 'normal']} title={`${drawingLabel(d)}（雙擊改名）`}>
                                     {drawingLabel(d)}
                                 </span>
                             )}

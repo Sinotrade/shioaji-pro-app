@@ -17,6 +17,7 @@ import {
     addDrawing,
     applyDrawingHistory,
     anchorCount,
+    clampObjectListWidth,
     clearDrawings,
     defaultStyleFor,
     drawingSymbolKey,
@@ -34,6 +35,7 @@ import {
     MAX_TEXT_LENGTH,
     MEASURE_COLORS,
     moveDrawing,
+    OBJECT_LIST_DEFAULT_WIDTH,
     removeDrawings,
     replaceDrawings,
     setDrawingSettings as saveDrawingSettings,
@@ -243,6 +245,8 @@ export interface ChartDrawingsApi {
     groupLast: DrawingSettings['groupLast'];
     objectListOpen: boolean;
     setObjectListOpen: (v: boolean) => void;
+    objectListWidth: number;
+    setObjectListWidth: (width: number) => void;
     // 價差量測是否顯示中（Esc 或點一下清除）
     measuring: boolean;
     // 浮動工具列、文字輸入框的定位：選取物件在 host 內的外框
@@ -1891,7 +1895,11 @@ export function useChartDrawings(opts: {
     const setMagnet = useCallback((v: boolean) => setDrawingSettings({ magnet: v }), []);
     const setObjectListOpen = useCallback(
         (v: boolean) => setDrawingSettings({ objectListOpen: v }),
-        [],
+        [setDrawingSettings],
+    );
+    const setObjectListWidth = useCallback(
+        (width: number) => setDrawingSettings({ objectListWidth: clampObjectListWidth(width) }),
+        [setDrawingSettings],
     );
     const toggleFavorite = useCallback((t: DrawingToolId) => {
         const favs = stateRef.current.settings.favorites;
@@ -1993,6 +2001,8 @@ export function useChartDrawings(opts: {
         groupLast: settings.groupLast,
         objectListOpen: settings.objectListOpen,
         setObjectListOpen,
+        objectListWidth: settings.objectListWidth ?? OBJECT_LIST_DEFAULT_WIDTH,
+        setObjectListWidth,
         measuring,
         selectionBox,
         editBox,

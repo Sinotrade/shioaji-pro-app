@@ -253,8 +253,19 @@ export interface DrawingSettings {
     groupLast: Partial<Record<DrawingGroup, DrawingToolId>>;
     // 右側物件列表是否展開
     objectListOpen: boolean;
+    // 右側物件列表寬度（px）；沒設就用預設寬度 OBJECT_LIST_DEFAULT_WIDTH
+    objectListWidth?: number;
     // 使用者挑過的線條不透明度；沒挑過依主題用 DEFAULT_LINE_OPACITY
     lineOpacity?: number;
+}
+
+export const OBJECT_LIST_MIN_WIDTH = 160;
+export const OBJECT_LIST_DEFAULT_WIDTH = 220;
+export const OBJECT_LIST_MAX_WIDTH = 440;
+
+export function clampObjectListWidth(v: number): number {
+    if (!Number.isFinite(v)) return OBJECT_LIST_DEFAULT_WIDTH;
+    return Math.round(Math.min(OBJECT_LIST_MAX_WIDTH, Math.max(OBJECT_LIST_MIN_WIDTH, v)));
 }
 
 const DEFAULT_SETTINGS: DrawingSettings = {
@@ -276,7 +287,7 @@ type SettingRevisions = Partial<Record<keyof DrawingSettings, Revision>>;
 type SettingsView = { values: DrawingSettings; revisions: SettingRevisions };
 const SETTING_KEYS: (keyof DrawingSettings)[] = [
     'shareContinuousMonth', 'defaultStyle', 'toolColors', 'magnet',
-    'favorites', 'groupLast', 'objectListOpen', 'lineOpacity',
+    'favorites', 'groupLast', 'objectListOpen', 'objectListWidth', 'lineOpacity',
 ];
 
 // 某個工具的下一個新物件樣式：使用者挑過的顏色優先，否則依主題取預設色
@@ -450,6 +461,9 @@ export function sanitizeSettings(v: unknown): DrawingSettings {
         favorites,
         groupLast,
         objectListOpen: o.objectListOpen === true,
+        ...(typeof o.objectListWidth === 'number' && Number.isFinite(o.objectListWidth)
+            ? { objectListWidth: clampObjectListWidth(o.objectListWidth) }
+            : {}),
         ...(typeof o.lineOpacity === 'number' && Number.isFinite(o.lineOpacity)
             ? { lineOpacity: clampOpacity(o.lineOpacity, 1) }
             : {}),
