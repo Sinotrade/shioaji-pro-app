@@ -48,7 +48,6 @@ import {
     MoreHorizontal,
     OctagonX,
     Settings2,
-    Sparkles,
     Star,
     X,
 } from 'lucide-react';
@@ -119,15 +118,10 @@ import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as t
 import { THEME_PALETTES } from '../lib/theme-palette';
 import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
 import {
-    getCachedChartAiResult,
-    isChartAiAgentOpen,
-    openAssistantPanel,
     registerChartAiSource,
-    setActiveChartAiSource,
-    setCachedChartAiResult,
     type ChartAiCaptureResult,
 } from '../lib/chart-ai-registry';
-import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
+import type { ChartAiCaptureOptions } from './chart-ai-dialog';
 import {
     bandColors,
     bandRangeIn,
@@ -563,8 +557,6 @@ export function CandleChart({
             : [...savedInstances, settingsDraft]
         : savedInstances;
     const [pickerOpen, setPickerOpen] = useState(false);
-    const [aiOpen, setAiOpen] = useState(false);
-    const [aiCached, setAiCached] = useState<ChartAiCachedEntry | null>(null);
     const [settingsFor, setSettingsFor] = useState<string | null>(null);
     // legend live values: instId -> per-output {label,text,color}
     const [legendValues, setLegendValues] = useState<
@@ -2313,9 +2305,6 @@ export function CandleChart({
         hasChartBars,
     ]);
 
-    const sharedAiCached = getCachedChartAiResult(chartContextKey)
-        ?? (aiCached?.key === chartContextKey ? aiCached : null);
-
     return (
         <div className={styles.wrap}
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
@@ -2441,22 +2430,6 @@ export function CandleChart({
                 )}
                 <div className={styles.chartTools} role="group" aria-label="圖表工具">
                     <Button size="compact" variant="outline"
-                        className={styles.aiBtn[aiOpen ? 'active' : 'normal']}
-                        onClick={() => {
-                            if (isChartAiAgentOpen()) {
-                                setActiveChartAiSource(chartSourceId);
-                                openAssistantPanel();
-                            } else {
-                                setAiOpen(true);
-                            }
-                        }}
-                        title="使用 AGY 或 Gemini 一鍵分析目前 K 線"
-                        aria-label="AI 分析"
-                    >
-                        <Sparkles size={11} aria-hidden />
-                        AI 分析
-                    </Button>
-                    <Button size="compact" variant="outline"
                         className={
                             styles.indicatorBtn[
                                 instances.length > 0 ? 'active' : 'normal'
@@ -2468,29 +2441,6 @@ export function CandleChart({
                     </Button>
                     <RefreshButton label="更新歷史" loading={loading} onClick={refreshHistory} />
                 </div>
-                {aiOpen && (
-                    <ChartAiDialog
-                        open={aiOpen}
-                        onClose={() => setAiOpen(false)}
-                        contextKey={chartContextKey}
-                        symbol={contract.code}
-                        name={(contract as { name?: string }).name}
-                        interval={interval}
-                        sessionMode={dayOnly ? 'day' : 'all'}
-                        hasBars={hasChartBars}
-                        cachedResult={sharedAiCached}
-                        onResult={(entry) => {
-                            setAiCached(entry);
-                            setCachedChartAiResult(entry);
-                        }}
-                        captureSnapshot={(options: ChartAiCaptureOptions) => captureAiSnapshotRef.current(options)}
-                        onDockToAgent={panelId ? () => {
-                            setActiveChartAiSource(chartSourceId);
-                            setAiOpen(false);
-                            openAssistantPanel();
-                        } : undefined}
-                    />
-                )}
                 {pickerOpen && (
                     <IndicatorDialog
                         instances={instances}

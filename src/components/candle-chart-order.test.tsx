@@ -636,7 +636,7 @@ describe('chart order settings button', () => {
         expect(lockButton().props.className).toContain(styles.orderLockBtn.locked);
     });
 
-    it('鎖定鈕在下單區塊開頭，AI 分析、指標與更新歷史同組留在最右端', async () => {
+    it('鎖定鈕在下單區塊開頭，指標與更新歷史同組留在最右端', async () => {
         await mount({ contract: stk });
         const lockButton = view.root.find(n => n.type === 'button' && n.props['aria-label'] === '委託線鎖定');
         let toolbar = lockButton.parent!;
@@ -655,7 +655,8 @@ describe('chart order settings button', () => {
         expect(tools.props.className).toBe(styles.chartTools);
         expect(tools.parent).toBe(toolbar);
         expect(items.at(-1)).toBe(tools);
-        expect(hostChildren(tools)).toEqual([button(view.root, 'AI 分析'), button(view.root, '指標'), refreshButton.findByType('button')]);
+        expect(hostChildren(tools)).toEqual([button(view.root, '指標'), refreshButton.findByType('button')]);
+        expect(view.root.findAll(n => n.type === 'button' && n.props['aria-label'] === 'AI 分析')).toHaveLength(0);
     });
 
     it('委託線鎖住時標題沒有拖曳提示，解鎖後恢復', async () => {
