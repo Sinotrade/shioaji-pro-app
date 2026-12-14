@@ -10,7 +10,7 @@
 // 內插成小數 logical index 再交給 logicalToCoordinate()，任何時間都有
 // 座標，包含最後一根 K 棒右邊的空白區。
 
-import type { DrawingAnchor, DrawingTool } from './chart-drawings';
+import type { DrawingAnchor, DrawingTool, DrawingToolId } from './chart-drawings';
 import { defaultFibOptions, fibLabel, fibLabelPlacement, fibLevelPrice, type FibOptions } from './chart-drawing-fib';
 
 export interface Point {
@@ -663,6 +663,32 @@ export function drawingCrosshairTarget(
     if (!anchor || !bars?.length) return null;
     if (anchor.time < bars[0]!.time || anchor.time > bars[bars.length - 1]!.time) return null;
     return { time: bars[nearestBarIndex(bars, anchor.time)]!.time, price: anchor.price };
+}
+
+export function horizontalReferenceAnchor(
+    tool: DrawingToolId,
+    anchors: readonly DrawingAnchor[],
+    movingIndex: number,
+): DrawingAnchor | null {
+    if (anchors.length < 2) return null;
+    if (tool !== 'trend' && tool !== 'ray' && tool !== 'extended' && tool !== 'channel') {
+        return null;
+    }
+    if (movingIndex === 0) return anchors[1] ?? null;
+    if (movingIndex === 1) return anchors[0] ?? null;
+    return null;
+}
+
+export function applyHorizontalConstraint(
+    anchor: DrawingAnchor,
+    tool: DrawingToolId,
+    anchors: readonly DrawingAnchor[],
+    movingIndex: number,
+    shiftKey: boolean,
+): DrawingAnchor {
+    if (!shiftKey) return anchor;
+    const ref = horizontalReferenceAnchor(tool, anchors, movingIndex);
+    return ref ? { time: anchor.time, price: ref.price } : anchor;
 }
 
 // ── 價差量測 ─────────────────────────────────────────────────────────

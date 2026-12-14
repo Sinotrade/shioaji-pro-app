@@ -1254,6 +1254,7 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
 describe('第一期：多選、平行通道、量測、文字、復原、快捷鍵', () => {
     type L = (e: unknown) => void;
     const hostL = new Map<string, L>();
+    const hostMultiL = new Map<string, Set<L>>();
     const docL = new Map<string, L>();
     const keyL = new Set<L>();
     const windowL = new Map<string, Set<L>>();
@@ -1271,8 +1272,28 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         style: { cursor: '' },
         dataset: {},
         parentElement: scope,
-        addEventListener: (t: string, l: L) => hostL.set(t, l),
-        removeEventListener: (t: string) => hostL.delete(t),
+        addEventListener: (t: string, l: L) => {
+            let set = hostMultiL.get(t);
+            if (!set) {
+                set = new Set<L>();
+                hostMultiL.set(t, set);
+            }
+            set.add(l);
+            hostL.set(t, (e: unknown) => {
+                for (const fn of [...(hostMultiL.get(t) ?? [])]) fn(e);
+            });
+        },
+        removeEventListener: (t: string, l?: L) => {
+            if (!l) {
+                hostMultiL.delete(t);
+                hostL.delete(t);
+                return;
+            }
+            const set = hostMultiL.get(t);
+            if (!set) return;
+            set.delete(l);
+            if (set.size === 0) hostL.delete(t);
+        },
     };
     let layer: { state: { draft: unknown; measure: unknown } } | null = null;
     const series = {
@@ -1332,6 +1353,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
 
     beforeEach(() => {
         hostL.clear();
+        hostMultiL.clear();
         docL.clear();
         keyL.clear();
         windowL.clear();
@@ -1410,8 +1432,8 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         await act(async () => hostL.get('mousedown')!(e));
         return e;
     };
-    const up = async (x: number, y: number) => {
-        await act(async () => docL.get('mouseup')?.(ev(x, y)));
+    const up = async (x: number, y: number, extra: Record<string, unknown> = {}) => {
+        await act(async () => docL.get('mouseup')?.(ev(x, y, extra)));
     };
 
     it.each(['horizontal', 'text', 'measure'] as const)('副圖點擊不啟動畫圖 %s，工具仍可在主圖使用', async tool => {
@@ -2415,6 +2437,87 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(api().drawings.map((d) => d.id)).toEqual([a.id, b.id]);
         expect(api().drawings[0]).toMatchObject({ hidden: false, locked: false });
         expect(api().drawings[0]!.name).toBeUndefined();
+    });
+
+    it.each(['extended', 'trend', 'ray'] as const)(
+        '按住 Shift 繪製 %s（含磁吸開啟）時，第二點強制與起點水平對齊',
+        async (tool) => {
+            const api = await setup();
+            await act(async () => api().setMagnet(true));
+            await act(async () => api().setTool(tool));
+
+            // 第一點（x=0 靠近 bar 1000 的收盤 25005）
+            await down(0, 195);
+            const startPrice = (layer!.state.draft as { anchors: { price: number }[] }).anchors[0]!.price;
+
+            // 第二點往上方移動（若沒按住 Shift，磁吸會吸往 25100／25080）
+            await act(async () => hostL.get('mousemove')!(ev(20, 140, { shiftKey: true })));
+            const draft = layer!.state.draft as { anchors: { price: number; time: number }[] };
+            expect(draft.anchors[1]!.price).toBe(startPrice);
+
+            await down(20, 140, { shiftKey: true });
+            expect(api().drawings).toHaveLength(1);
+            expect(api().drawings[0]!.anchors[1]!.price).toBe(startPrice);
+            expect(api().drawings[0]!.anchors[1]!.time).toBe(1120);
+        },
+    );
+
+    it('按住 Shift 繪製平行通道：第二點基準線水平，第三點通道寬度仍可上下自由拉開', async () => {
+        const api = await setup();
+        await act(async () => api().setTool('channel'));
+        await down(0, 200);
+        await down(20, 140, { shiftKey: true });
+
+        const draft = layer!.state.draft as { anchors: { price: number }[] };
+        expect(draft.anchors[0]!.price).toBe(25000);
+        expect(draft.anchors[1]!.price).toBe(25000);
+
+        await down(20, 80, { shiftKey: true });
+        expect(api().drawings).toHaveLength(1);
+        expect(api().drawings[0]!.anchors.map((a) => a.price)).toEqual([25000, 25000, 25120]);
+    });
+
+    it('拖曳既有趨勢／延伸線端點時按住 Shift（含先按住 Shift 再抓把手）保持水平', async () => {
+        const api = await setup();
+        let d!: Drawing;
+        await act(async () => {
+            d = addDrawing('TXF', 'extended', [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            flushDrawingWrites();
+        });
+
+        // 1) 拖曳右端點途中按住 Shift -> 鎖定到左端點 25000
+        await down(20, 100);
+        await act(async () => docL.get('mousemove')?.(ev(30, 150, { shiftKey: true })));
+        await up(30, 150, { shiftKey: true });
+        expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25000]);
+
+        // 復原右端點回到 25100 並單選此線，測試「先按住 Shift 再抓左端點把手」不會取消選取
+        await act(async () => api().undo());
+        await act(async () => api().select(d.id));
+        expect(api().selectedIds).toEqual([d.id]);
+        expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25100]);
+
+        await down(0, 200, { shiftKey: true });
+        expect(api().selectedIds).toEqual([d.id]);
+        await act(async () => docL.get('mousemove')?.(ev(10, 160, { shiftKey: true })));
+        await up(10, 160, { shiftKey: true });
+        expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25100, 25100]);
+    });
+
+    it('滑鼠停在畫面上時按下／放開 Shift，預覽線即時切換水平與自由角度', async () => {
+        const api = await setup();
+        await act(async () => api().setTool('trend'));
+        await down(0, 200);
+        await act(async () => hostL.get('mousemove')!(ev(20, 140, { shiftKey: false })));
+        expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
+
+        await key({ key: 'Shift', shiftKey: true });
+        expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25000);
+
+        await act(async () => {
+            for (const l of [...(windowL.get('keyup') ?? [])]) l({ key: 'Shift', shiftKey: false });
+        });
+        expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
     });
 });
 

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { defaultFibOptions } from './chart-drawing-fib';
 import {
+    applyHorizontalConstraint,
     channelOffset,
     estimateTextWidth,
     fibPrice,
     fibLabels,
     formatSpan,
+    horizontalReferenceAnchor,
     magnetAnchor,
     measureStats,
     nearestDrawingAnchor,
@@ -676,5 +678,39 @@ describe('斐波那契：反轉、延伸、趨勢線', () => {
     it('關掉趨勢線就沒有斜虛線', () => {
         expect(shape({ showTrend: false }).diag).toBeNull();
         expect(shape({}).diag).toEqual({ a, b });
+    });
+});
+
+describe('按住 Shift 強制水平線約束', () => {
+    const a0 = { time: 1000, price: 25000 };
+    const a1 = { time: 1060, price: 25120 };
+    const a2 = { time: 1060, price: 25200 };
+    const candidate = { time: 1120, price: 25180 };
+
+    it.each(['trend', 'ray', 'extended', 'channel'] as const)(
+        '%s 的基準兩點可各自以另一端為水平基準',
+        (tool) => {
+            expect(horizontalReferenceAnchor(tool, [a0, a1], 1)).toEqual(a0);
+            expect(horizontalReferenceAnchor(tool, [a0, a1], 0)).toEqual(a1);
+            expect(applyHorizontalConstraint(candidate, tool, [a0, a1], 1, true)).toEqual({
+                time: candidate.time,
+                price: a0.price,
+            });
+            expect(applyHorizontalConstraint(candidate, tool, [a0, a1], 0, true)).toEqual({
+                time: candidate.time,
+                price: a1.price,
+            });
+            expect(applyHorizontalConstraint(candidate, tool, [a0, a1], 1, false)).toEqual(candidate);
+        },
+    );
+
+    it('平行通道第三點（寬度）與非線條工具不受水平鎖定', () => {
+        expect(horizontalReferenceAnchor('channel', [a0, a1, a2], 2)).toBeNull();
+        expect(applyHorizontalConstraint(candidate, 'channel', [a0, a1, a2], 2, true)).toEqual(candidate);
+
+        for (const tool of ['box', 'fib', 'horizontal', 'vertical', 'text', 'measure'] as const) {
+            expect(horizontalReferenceAnchor(tool, [a0, a1], 1)).toBeNull();
+            expect(applyHorizontalConstraint(candidate, tool, [a0, a1], 1, true)).toEqual(candidate);
+        }
     });
 });
