@@ -862,10 +862,10 @@ export function debugDroppedStale(code?: string) {
 }
 
 /**
- * 市價新委託不念委託句（F）。
+ * 市價新委託不念委託句。
  *
  * 寫成 `dropped` 類而不是新增事件類型：既有的 trace 解析腳本
- * 已經用「dropped <代號> 不念（市價新委託…）」判定 F 有沒有生效，新增種類會讓
+ * 已經用「dropped <代號> 不念（市價新委託…）」判定「市價跳過」有沒有生效，新增種類會讓
  * 那份工具靜默漏判。不動任何計數（旁路不得改變被觀測的東西）。
  */
 export function debugMarketOrderSkipped(code?: string) {
@@ -950,7 +950,7 @@ export function debugNoticeEvent(kind?: string, detail?: string, note?: string) 
 }
 
 /**
- * 「已送出」確認句等回報的結果（B2）。
+ * 「已送出」確認句等回報的結果。
  *
  * 為什麼要記：確認句現在是「先等一個窗再決定念不念」。只留下「收到通知…」
  * 而沒有後續，分不出「被回報取代」與「漏念」——這一行就是那個分界。

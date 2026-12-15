@@ -429,7 +429,7 @@ describe('語音文字去除 emoji 與裝飾符號', () => {
     });
 });
 
-describe('isMarketNewOrder（F：市價新委託不念委託句）', () => {
+describe('isMarketNewOrder（市價新委託不念委託句）', () => {
     // 實測依據：市價單送出後成交回報只晚 17ms／313ms，
     // 委託句不是 18ms 就被換掉，就是念到 316ms 被砍成半句 → 只念成交那一句。
     it('priceType 是 MKT／MKP → 算市價新委託', () => {

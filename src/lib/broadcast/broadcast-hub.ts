@@ -525,7 +525,7 @@ function describeDealTrace(ev: OrderEventReport): string {
     // priceType／price：市價單是 price_type=MKT、price=0（2026-12-14 以
     // POST /order/trades 查到 ordno 252FF2：price=0.0、price_type=MKT、order_type=IOC；
     // 對照組 252FF6：price=37288、price_type=LMT）。
-    // F 生效後委託句不再出現，沒有這一欄「市價被跳過」就只剩推論、沒有正面證據；
+    // 市價跳過生效後委託句不再出現，沒有這一欄「市價被跳過」就只剩推論、沒有正面證據；
     // 反過來若哪天市價漏跳過，這一行也會直接指出來。
     if (ev.kind === 'order')
         parts.push(`ptype=${ev.priceType || '？'} price=${ev.price}`);
@@ -682,7 +682,7 @@ function echoesSpokenReport(title: string, body: string): boolean {
     return false;
 }
 
-// 市價新委託被刻意跳過（F）：回報已到、但選擇只念成交那一句。
+// 市價新委託被刻意跳過：回報已到、但選擇只念成交那一句。
 // 通知端要把這種「已到但不念」也算成「回報已經來了」，否則「已送出」確認句會補念一句。
 const recentMarketSkipAt = new Map<string, number>();
 
@@ -743,7 +743,7 @@ function isOperationAckTitle(title: string): boolean {
 //   取消 ①取消句 2.0s ②刪單結果 4.2s → 耳朵被佔 6.2 秒
 //   取消 ①取消句 2.0s ②刪單結果 2.1s → 耳朵被佔 4.2 秒
 //   兩次取消共 4 句 10.4 秒（全場發聲時間的 28%）。
-//   同檔 [P2-3]：行情句最長等待 3352ms 就是在等這一段 ——
+//   同一個病因也讓行情句排在後面：最長等待 3352ms 就是在等這一段 ——
 //   11:07:48.320 判定的 «台積電期貨 近月 2047» 排到第 3 句，51.672 才出聲。
 //
 // 只在「真的念過取消回報」時才抑制：回報鏈路壞掉（例如委託回報訂閱失敗）時，
@@ -795,7 +795,7 @@ function hasCodeLikeToken(text: string): boolean {
  *   ① 配得到代號 → 就是那筆
  *   ② 整段文案沒有代號 → 配最舊的那筆，一對一消耗（「全部刪單」N 筆取消
  *      會產生 N 則通知，各消耗一筆，不會一則吞掉全部）
- *   ③ 文案帶的是**別的**代號 → 不是這筆取消的結果，不抑制
+ *   • 文案帶的是**別的**代號 → 不是這筆取消的結果，不抑制
  */
 function takeSpokenCancelEcho(title: string, body: string): boolean {
     // 只有取消類的完成句是回報的重複；「刪單失敗」是另一件事，不在此列
@@ -828,7 +828,7 @@ function takeSpokenCancelEcho(title: string, body: string): boolean {
     return true;
 }
 
-// ---- 「已送出」確認句先等回報（B2）----
+// ---- 「已送出」確認句先等回報 ----
 //
 // 一個改量／改價／平倉動作會同時產生通知與回報，**順序不固定**：
 //   回報先到 → 通知被 echoesSpokenReport() 擋掉（既有規則，正常）
@@ -852,7 +852,7 @@ const heldEchoNotices = new Set<HeldEchoNotice>();
  * 連續幾次等不到回報就停止等待（自適應，不寫死秒數）。
  *
  * 實測 2026-12-09 15:46–15:56：整場 0 筆回報，5 個 echo 通知全部等到逾時才念 ——
- * B2 在回報鏈路壞掉時沒有好處，只是把每句延後一個窗。連續 miss 到 3 次就認定
+ * 等回報在回報鏈路壞掉時沒有好處，只是把每句延後一個窗。連續 miss 到 3 次就認定
  * 「回報沒在流」，先不再等；收到任何回報就恢復。
  */
 const ECHO_WAIT_MISS_LIMIT = 3;
@@ -986,7 +986,7 @@ function onNoticeReport(n: AppNotice) {
     }
     const text = describeNoticeVoice({ kind: n.kind, title, body });
     if (!text) return;
-    // B2：確認句先等一下再念。回報常在幾十毫秒內後到（實測 17／27／31／33／194ms），
+    // 確認句先等一下再念。回報常在幾十毫秒內後到（實測 17／27／31／33／194ms），
     // 先念就會被插播切成碎片（實測只念出 29ms／35ms），使用者只聽到半句。
     if (title.endsWith('已送出')) {
         holdEchoNotice(title, body, text);

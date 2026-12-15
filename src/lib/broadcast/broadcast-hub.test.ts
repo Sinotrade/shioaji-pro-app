@@ -764,7 +764,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         for (const cb of mocks.noticeListeners)
             cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: '2330 市價賣 2 張' });
-        // 確認句現在先等一個窗（B2：回報常在幾十毫秒內後到）→ 等不到回報才念
+        // 確認句現在先等一個窗（回報常在幾十毫秒內後到）→ 等不到回報才念
         await new Promise((resolve) => setTimeout(resolve, 3100));
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
@@ -857,7 +857,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
-    it('B2：確認句先等回報——通知先到、33ms 後回報到，只念回報那一句', async () => {
+    it('確認句先等回報——通知先到、33ms 後回報到，只念回報那一句', async () => {
         // 實測依據：通知「改量已送出…」開始念 → 33ms 後回報插播 → 只念 35ms 被切掉
         // （另一筆同樣情形只念 29ms）
         const diag = await import('./broadcast-diagnostics');
@@ -927,7 +927,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         }
     });
 
-    it('B2：等不到回報時，1 秒後確認句照常念（不能失去唯一那次確認）', async () => {
+    it('等不到回報時，1 秒後確認句照常念（不能失去唯一那次確認）', async () => {
         await import('./broadcast-hub');
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
@@ -951,9 +951,9 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         }
     });
 
-    it('B：市價新委託被跳過後，「已送出」通知也不念（成交那句才是那一次操作的聲音）', async () => {
+    it('市價新委託被跳過後，「已送出」通知也不念（成交那句才是那一次操作的聲音）', async () => {
         // 實測依據：
-        //   op=New ptype=MKT → dropped（F 跳過委託句）
+        //   op=New ptype=MKT → dropped（市價跳過委託句）
         //   通知「平倉單已送出，CDFL6 市價賣 1 口」照念 → 9.2 秒後又念成交
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
@@ -982,7 +982,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     modifiedPrice: 0,
                 });
             await vi.advanceTimersByTimeAsync(0);
-            expect(mocks.speak).not.toHaveBeenCalled(); // 委託句被 F 跳過
+            expect(mocks.speak).not.toHaveBeenCalled(); // 委託句被市價規則跳過
 
             for (const cb of mocks.noticeListeners)
                 cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: 'CDFL6 市價賣 1 口' });
@@ -1663,7 +1663,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
 });
 
-describe('市價新委託不念委託句（F）', TEST_TIMEOUT, () => {
+describe('市價新委託不念委託句', TEST_TIMEOUT, () => {
     beforeEach(() => {
         vi.resetModules();
         mocks.speak.mockClear();
