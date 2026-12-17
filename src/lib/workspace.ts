@@ -79,7 +79,8 @@ export type BlockType =
     | 'optpnl'
     | 'backtest'
     | 'assistant'
-    | 'broadcast';
+    | 'broadcast'
+    | 'optalert';
 
 // 'industries' 區塊已移出市場脈動（產業地圖歸產業全景面板）— 舊存檔的
 // 'industries' 值由面板端讀時過濾、權重按比例併入其餘區塊
@@ -631,6 +632,15 @@ export const BLOCK_META: Record<
         // 多個面板各有一份設定會互相衝突 → 只有一個全域設定中心。
         singleton: true,
         defaultSize: { w: 8, h: 14, minW: 6, minH: 8 },
+    },
+    optalert: {
+        label: '選擇權提醒',
+        description: '設定的星期與時間內（預設週三、週五 08:45～11:00），加權指數或台指期跌破／漲破設定的幾 % 就在頂欄跳跑馬燈，按 X 才關；面板關掉照樣會提醒',
+        category: 'tools',
+        pinnable: false,
+        // singleton：提醒的設定與盯盤是全 App 一份（頂欄的標籤）
+        singleton: true,
+        defaultSize: { w: 6, h: 18, minW: 4, minH: 8 },
     },
 };
 
