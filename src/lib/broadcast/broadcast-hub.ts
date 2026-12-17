@@ -968,17 +968,23 @@ function onNoticeReport(n: AppNotice) {
             ? '不念（市價新委託已跳過，成交那一句會念）'
             : takeSpokenCancelEcho(title, body)
               ? '不念（同一筆取消的回報剛念過，取消確認不重複）'
-              : title.endsWith('已送出') && !echoWaitSuspended
-                ? `先不念：等回報（最多 ${ECHO_WINDOW_TEXT}）`
-                : title.endsWith('已送出')
-                  ? '不等（連續 3 次沒回報）→ 直接念'
-                  : undefined;
+              : undefined;
+    // 「已送出」確認句：沒被上面任何一條擋下時，決定先等回報或直接念。
+    // 這是**念**的路徑，不能混進 skip（否則 skip 有值就直接 return，暫停等待後確認句整句被吞）。
+    const sentAck = !skip && title.endsWith('已送出');
+    const holdForReport = sentAck && !echoWaitSuspended;
+    const note =
+        skip ??
+        (holdForReport
+            ? `先不念：等回報（最多 ${ECHO_WINDOW_TEXT}）`
+            : sentAck
+              ? `不等（連續 ${ECHO_WAIT_MISS_LIMIT} 次沒回報）→ 直接念`
+              : undefined);
     // 先記 trace 再判斷開關（與原本一致：關著也要看得到「有通知進來、只是不念」）。
     // 記的是已處理隱私的全文 —— 錯誤類只念標題，原因要能在這裡查到。
-    debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, skip);
+    debugNoticeEvent(n.kind, body ? `${title}｜${body}` : title, note);
     if (!settings.enabled || !settings.noticeEnabled) return;
-    const waiting = skip?.startsWith('先不念：等回報') === true;
-    if (skip && !waiting) {
+    if (skip) {
         // 只在真的會念（通知播報開著）時才留這行 console；總開關關著時
         // 每次通知都印一行會讓人誤以為播報在運作（審查發現）。
         console.info('[Broadcast][NoticeSkip]', resolveBroadcastText(title), resolveBroadcastText(body));
@@ -988,7 +994,7 @@ function onNoticeReport(n: AppNotice) {
     if (!text) return;
     // 確認句先等一下再念。回報常在幾十毫秒內後到（實測 17／27／31／33／194ms），
     // 先念就會被插播切成碎片（實測只念出 29ms／35ms），使用者只聽到半句。
-    if (title.endsWith('已送出')) {
+    if (holdForReport) {
         holdEchoNotice(title, body, text);
         return;
     }

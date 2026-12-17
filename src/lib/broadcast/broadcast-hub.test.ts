@@ -951,6 +951,37 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         }
     });
 
+    it('連續 3 次等不到回報後不再等：下一則「已送出」立刻念，不能被吞掉', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            for (let i = 0; i < 3; i += 1) {
+                for (const cb of mocks.noticeListeners)
+                    cb({ kind: 'info', title: '改價已送出', body: `MXFL6 3766${i}` });
+                await vi.advanceTimersByTimeAsync(3300);
+            }
+            mocks.speak.mockClear();
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改量已送出', body: 'MXFL6 2 口' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.speak).toHaveBeenCalledWith(
+                expect.stringContaining('改量已送出'),
+                expect.anything(),
+            );
+        } finally {
+            // 收到任何回報就恢復等待，避免影響同檔後續測試
+            for (const cb of mocks.orderListeners)
+                cb({ kind: 'deal', market: 'futures', code: 'MXFL6', action: 'Sell', price: 1, quantity: 1, unitText: '口' });
+            await vi.advanceTimersByTimeAsync(0);
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
     it('市價新委託被跳過後，「已送出」通知也不念（成交那句才是那一次操作的聲音）', async () => {
         // 實測依據：
         //   op=New ptype=MKT → dropped（市價跳過委託句）
