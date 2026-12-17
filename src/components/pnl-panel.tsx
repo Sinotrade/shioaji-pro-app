@@ -9,7 +9,7 @@ import { apiPost } from '../lib/api';
 import { createAccountQuery } from '../lib/account-query';
 import type { Account } from '../lib/types/portfolio';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { fmtMoney, fmtSigned } from '../lib/utils/format';
+import { fmtMoney, fmtNum, fmtSigned } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
 import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
@@ -24,6 +24,7 @@ import type { ProfitLoss } from '../lib/shioaji';
 import { twIsoDate } from '../lib/tw-account-detail';
 import { profitLossCacheKey, withProfitLossCache } from '../lib/profit-loss-cache-lock';
 import { TwRealizedTable, type TwRealizedRow } from './tw-account-detail';
+import { NET_PNL_HINT, realizedCostTotal } from '../lib/realized-cost';
 
 interface PnlRow extends TwRealizedRow {
     /** YYYY-MM-DD（期貨回 YYYYMMDD、股票回 YYYY-MM-DD，統一後才能排序） */
@@ -120,6 +121,9 @@ export function PnlPanel() {
     </div>;
     const rows = data ?? [];
     const total = rows.reduce((s, r) => s + r.pnl, 0);
+    // 期貨／選擇權列的手續費、期交稅（#405）；證券列 SDK 不分列
+    const cost = realizedCostTotal(rows.map(r => r.row));
+    const net = total - cost.fee - cost.tax;
     const wins = rows.filter((r) => r.pnl > 0);
     const losses = rows.filter((r) => r.pnl < 0);
     const winRate = rows.length
@@ -154,6 +158,15 @@ export function PnlPanel() {
                     >
                         {maskMoney(fmtSigned(total, 0), privMoney)}
                     </span>
+                    {cost.rows > 0 && (
+                        <span className={styles.bigLabel} title={NET_PNL_HINT}>
+                            淨損益{' '}
+                            <span className={panel.dirText[net > 0 ? 'up' : net < 0 ? 'down' : 'flat']}>
+                                {maskMoney(fmtSigned(net, 0), privMoney)}
+                            </span>
+                            {' '}· 手續費 {maskMoney(fmtNum(cost.fee, { max: 2 }), privMoney)} · 期交稅 {maskMoney(fmtNum(cost.tax, { max: 2 }), privMoney)}
+                        </span>
+                    )}
                 </div>
                 <EquityCurve rows={rows} />
             </div>

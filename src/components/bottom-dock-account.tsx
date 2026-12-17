@@ -57,8 +57,12 @@ import { isNoTradePermissionError, permissionKindOnly } from '../lib/trade-permi
 import type { QueryFailure } from '../lib/trading-state';
 import * as panel from './panel.css';
 import { TwPnlDetail, twRealizedQty } from './tw-account-detail';
+import { NET_PNL_HINT, realizedCost, realizedCostTotal } from '../lib/realized-cost';
 
 // ---- helpers ----
+
+// 手續費／稅：SDK 為整數，保險起見保留到 2 位、整數不顯示小數；千分位跟設定
+const fmtCost = (v: number) => fmtNum(v, { max: 2 });
 
 function dirOfAmount(n: number): 'up' | 'down' | 'flat' {
     return n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
@@ -364,6 +368,8 @@ function PnlSection({
     // 失敗時 data 維持 undefined，不能當成載入中；已有資料的刷新失敗保留上一份
     const failed = pnl === undefined && !!error;
     const [open, setOpen] = useState(false);
+    // 期貨／選擇權列的手續費、期交稅合計（#405）；證券列 SDK 不分列，不計入
+    const cost = useMemo(() => realizedCostTotal(pnl?.rows ?? []), [pnl]);
     // 每筆展開沖銷明細（list_profit_loss_detail），同 30 日損益面板與美股
     const [detailOpen, setDetailOpen] = useState<ReadonlySet<string>>(new Set());
     const toggleDetail = (key: string) => setDetailOpen((prev) => {
@@ -439,10 +445,23 @@ function PnlSection({
                             {pnl.rows.length} 筆
                         </span>
                     </button>
+                    {cost.rows > 0 && (
+                        <div className={styles.pnlCostLine} title={NET_PNL_HINT}>
+                            <span>手續費 {maskMoney(fmtCost(cost.fee), privMoney)}</span>
+                            <span>期交稅 {maskMoney(fmtCost(cost.tax), privMoney)}</span>
+                            <span>
+                                淨損益{' '}
+                                <span className={`${styles.pnlCostNet} ${panel.dirText[dirOfAmount(pnl.total - cost.fee - cost.tax)]}`}>
+                                    {maskMoney(fmtSigned(pnl.total - cost.fee - cost.tax, 0), privMoney)}
+                                </span>
+                            </span>
+                        </div>
+                    )}
                     {open &&
                         pnl.rows.map((r) => {
                             const key = `${r.accountKey}-${r.market}-${r.id}-${'dseq' in r ? r.dseq : r.date}`;
                             const rowOpen = detailOpen.has(key);
+                            const rowCost = realizedCost(r);
                             return (
                                 <Fragment key={key}>
                                     <div
@@ -475,6 +494,18 @@ function PnlSection({
                                             {maskMoney(fmtSigned(r.pnl, 0), privMoney)}
                                         </span>
                                     </div>
+                                    {rowCost && (
+                                        <div className={`${styles.pnlCostLine} ${styles.pnlCostLineRow}`} title={NET_PNL_HINT}>
+                                            <span>手續費 {maskMoney(fmtCost(rowCost.fee), privMoney)}</span>
+                                            <span>期交稅 {maskMoney(fmtCost(rowCost.tax), privMoney)}</span>
+                                            <span>
+                                                淨{' '}
+                                                <span className={`${styles.pnlCostNet} ${panel.dirText[dirOfAmount(rowCost.net)]}`}>
+                                                    {maskMoney(fmtSigned(rowCost.net, 0), privMoney)}
+                                                </span>
+                                            </span>
+                                        </div>
+                                    )}
                                     {rowOpen && (
                                         <div className={styles.pnlCloseDetail}>
                                             <TwPnlDetail account={r.account} market={r.market} row={r} version={version} />

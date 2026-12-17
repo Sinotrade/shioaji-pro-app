@@ -150,6 +150,37 @@ it('#268 遮金額：今日已實現損益展開列的數量也遮', async () =>
     }
 });
 
+it('#405 今日已實現損益：期貨列顯示手續費、期交稅與淨損益，遮金額時一併遮', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    fixture.accounts.forEach(a => { a.account_type = 'F'; a.account_id = `${a.account_id.split('-')[0]}-405`; });
+    const { resolveContract } = await import('../lib/shioaji');
+    vi.mocked(resolveContract).mockReset().mockImplementation(async (code: string) => ({ code: code.trim(), name: '' }) as never);
+    fixture.pnl.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405'
+        ? [{ id: 1, code: 'TXFL6', pnl: 2000, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46 }] : []);
+    fixture.summary.mockReset().mockImplementation(async (_market, account) => ({ total: { pnl: account.account_id === 'A-405' ? 2000 : 0 }, profitloss_sum: [] }));
+    await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'F', scopeAccount: null })); });
+    await act(async () => { await Promise.resolve(); });
+    let text = JSON.stringify(view!.toJSON());
+    // 收合時總額下方就有合計
+    expect(text).toMatch(/手續費 .*40/);
+    expect(text).toMatch(/期交稅 .*46/);
+    expect(text).toMatch(/\+1,?914/);
+    const toggle = view!.root.findAll(node => node.type === 'button' && node.props.title === '展開明細')[0]!;
+    await act(async () => { toggle.props.onClick(); });
+    text = JSON.stringify(view!.toJSON());
+    expect(text.match(/\+1,?914/g)?.length).toBe(2);
+    const { setPrivacyMoney } = await import('../lib/privacy');
+    setPrivacyMoney(true);
+    try {
+        await act(async () => { await Promise.resolve(); });
+        text = JSON.stringify(view!.toJSON());
+        expect(text).not.toMatch(/[+-]1,?914|[+-]2,?000/);
+        expect(text).not.toMatch(/"(40|46)"/);
+    } finally {
+        setPrivacyMoney(false);
+    }
+});
 it('今日已實現損益：股票以股數查（零股不截成 0 張），每筆可展開沖銷明細', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
