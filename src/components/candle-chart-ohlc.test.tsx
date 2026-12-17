@@ -3,7 +3,7 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { created, crosshairHandlers, kbars, T as wall } from './chart-session.test-harness';
+import { created, crosshairHandlers, kbars, priceScaleOptions, T as wall } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -235,5 +235,41 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(hl(popout).props['aria-pressed']).toBe(true);
         act(() => hl(popout).props.onClick());
         expect(hl(popout).props['aria-pressed']).toBe(false);
+    });
+
+    it('對數座標（#415）：工具列開關跟面板設定、套到主圖右側價格軸；彈出視窗在元件內切換；組合商品不給', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const btn = (r: ReactTestRenderer) =>
+            r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '對數座標')[0];
+        const lastMode = () => priceScaleOptions.filter((o) => o.id === 'right' && 'mode' in o.options).at(-1)?.options.mode;
+        priceScaleOptions.length = 0;
+        let log: boolean | undefined;
+        const onLogScaleChange = (v: boolean) => (log = v);
+        const r = mount({ contract: fut, logScale: false, onLogScaleChange });
+        await flush();
+        expect(btn(r)!.props['aria-pressed']).toBe(false);
+        expect(lastMode()).toBe(0);
+        act(() => btn(r)!.props.onClick());
+        expect(log).toBe(true);
+        // 受控：父層沒更新前仍是線性
+        expect(lastMode()).toBe(0);
+        act(() => r.update(createElement(CandleChart, { contract: fut, logScale: true, onLogScaleChange } as any)));
+        expect(btn(r)!.props['aria-pressed']).toBe(true);
+        expect(lastMode()).toBe(1);
+        act(() => btn(r)!.props.onClick());
+        expect(log).toBe(false);
+
+        const popout = mount({ contract: fut });
+        await flush();
+        expect(btn(popout)!.props['aria-pressed']).toBe(false);
+        act(() => btn(popout)!.props.onClick());
+        expect(btn(popout)!.props['aria-pressed']).toBe(true);
+        expect(lastMode()).toBe(1);
+
+        const combo = mount({ contract: { ...fut, code: 'TXFL6/TXFA7', combo: { legs: [] } }, logScale: true, onLogScaleChange });
+        await flush();
+        expect(btn(combo)).toBeUndefined();
+        expect(lastMode()).toBe(0);
     });
 });

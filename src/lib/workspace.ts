@@ -143,6 +143,8 @@ export interface Block {
     chartOhlc?: boolean;
     // 可見範圍最高／最低標記（#240）— false = 隱藏；缺省 = 顯示
     chartHighLow?: boolean;
+    // 價格座標用對數（#415）— true = 對數；缺省 = 線性
+    chartLogScale?: boolean;
     // 實際成交標記；缺省 = 顯示，false = 隱藏（圖例列留著），'off' = 已移除（從「指標」加回）。逐筆成交不存進工作區。
     chartFills?: boolean | 'off';
     // 報價欄自訂欄位（顯示哪些格子、區塊與格子的順序；指數與個股各一組）— 缺省 = 預設
@@ -254,6 +256,7 @@ export type SessionConfigPatch = Partial<
         | 'chartOrder'
         | 'chartOhlc'
         | 'chartHighLow'
+        | 'chartLogScale'
         | 'chartFills'
         | 'quoteBoard'
         | 'chainView'

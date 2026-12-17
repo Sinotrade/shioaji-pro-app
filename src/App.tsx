@@ -350,6 +350,10 @@ function BlockBody({
                         onShowHighLowChange={(show) =>
                             onSessionConfigChange(block.id, { chartHighLow: show ? undefined : false })
                         }
+                        logScale={block.chartLogScale === true}
+                        onLogScaleChange={(log) =>
+                            onSessionConfigChange(block.id, { chartLogScale: log ? true : undefined })
+                        }
                         fills={block.chartFills === 'off' ? 'off' : block.chartFills === false ? 'hidden' : 'on'}
                         onFillsChange={(state) =>
                             onSessionConfigChange(block.id, { chartFills: state === 'on' ? undefined : state === 'off' ? 'off' : false })
