@@ -17,6 +17,19 @@ import { contractMarket } from '../lib/contract-market';
 import * as styles from './approval.css';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
+// public/approval-boot-guard.js（approval.html 先載入的一般 script）
+interface ApprovalBootGuard {
+    mounted(): void;
+    fail(reason: string): void;
+    isFailed(): boolean;
+}
+
+function bootGuard(): ApprovalBootGuard | undefined {
+    return typeof window === 'undefined'
+        ? undefined
+        : (window as { __sjApprovalBoot?: ApprovalBootGuard }).__sjApprovalBoot;
+}
+
 export interface ApprovalRequest {
     id: string;
     kind: string;
@@ -504,6 +517,11 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
                 setRequest(preview);
             });
 
+    // 第一次完成渲染：告訴開機守門頁面已正常掛載
+    useEffect(() => {
+        bootGuard()?.mounted();
+    }, []);
+
     useEffect(() => {
         if (preview) {
             setRemaining(Math.round(preview.ttlMs / 1000));
@@ -565,9 +583,15 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
 // 測試（node 環境）只 import 元件與解析函式，不掛載整頁。
 const rootElement =
     typeof document === 'undefined' ? null : document.getElementById('root');
-if (rootElement) {
+// 開機守門已判定失敗（例如逾時）就不再渲染，保留它顯示的原因
+if (rootElement && !bootGuard()?.isFailed()) {
     document.documentElement.classList.add(darkTwClass);
-    createRoot(rootElement).render(
+    createRoot(rootElement, {
+        // 渲染崩潰會卸載整棵樹、留下白畫面：交給開機守門顯示並拒絕
+        onUncaughtError: (error) => {
+            bootGuard()?.fail(error instanceof Error ? error.message : String(error));
+        },
+    }).render(
         <StrictMode>
             <ApprovalApp preview={previewRequest()} />
         </StrictMode>,

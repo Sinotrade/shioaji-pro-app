@@ -63,11 +63,6 @@ export default defineConfig(({ mode, command }) => {
             assetsDir: '',
             target: ['es2020', 'safari13'],
             rolldownOptions: {
-                // agent-approval 獨立視窗頁（docs/design/order-confirm-split.md）
-                input: {
-                    main: path.resolve(__dirname, 'index.html'),
-                    approval: path.resolve(__dirname, 'approval.html'),
-                },
                 output: {
                     codeSplitting: {
                         groups: [
@@ -156,5 +151,37 @@ export default defineConfig(({ mode, command }) => {
             },
         },
         preview: { host: '127.0.0.1' },
+        // Agent 交易核可視窗（approval.html）是 native 信任邊界，獨立打包
+        // （docs/design/order-confirm-split.md）。和主 App 同一次打包時它會
+        // 共用 vendor／agent chunk，那幾顆 chunk 彼此循環 import；從核可頁
+        // 進入循環時模組還沒初始化就被呼叫，整頁沒掛載、正式版視窗全白
+        // （#515）。分成兩個 environment，核可頁只打成自己一顆 JS。
+        environments: {
+            client: {
+                build: {
+                    rolldownOptions: {
+                        input: { main: path.resolve(__dirname, 'index.html') },
+                    },
+                },
+            },
+            approval: {
+                consumer: 'client',
+                build: {
+                    // 主 App 先建（清空 dist），核可頁再寫進同一個 dist
+                    emptyOutDir: false,
+                    copyPublicDir: false,
+                    rolldownOptions: {
+                        input: { approval: path.resolve(__dirname, 'approval.html') },
+                        output: { codeSplitting: false },
+                    },
+                },
+            },
+        },
+        builder: {
+            async buildApp(builder) {
+                await builder.build(builder.environments.client!);
+                await builder.build(builder.environments.approval!);
+            },
+        },
     };
 });
