@@ -378,6 +378,8 @@ const PX_FONT_SIZE_ALLOWED: Record<string, number> = {
 const RAW_Z_INDEX = /\bz(?:Index|-index)['"]?\s*:\s*['"`]?\s*(?:[1-9][\d_]*\d|\d+(?:\.\d+)?e\d+)\b/g;
 // 目前已有的（2026-12-10），換成 vars.z.* 時把數字改小
 const RAW_Z_INDEX_ALLOWED: Record<string, number> = {
+    // 應用程式鎖的遮蔽層要蓋過 App 裡所有層級（含上面清單裡還沒換成 vars.z.* 的 1000～2200）
+    'src/components/app-lock.css.ts': 1,
     'src/components/apply-guide.css.ts': 1,
     'src/components/assistant-fab.css.ts': 3,
     'src/components/bottom-dock-us.css.ts': 2,

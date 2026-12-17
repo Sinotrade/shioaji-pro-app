@@ -1,4 +1,5 @@
 import { style } from '@vanilla-extract/css';
+import { vars } from '../theme.css';
 import { resetBtn } from './hud-header.css';
 
 // 1600px 以下（頂欄改用小間距的同一個斷點）只留開關：1401～1440px 是頂欄最滿的寬度，
@@ -6,7 +7,7 @@ import { resetBtn } from './hud-header.css';
 const compact = '(max-width: 1600px)';
 
 export const capsule = style([resetBtn, {
-    borderRadius: '999px', padding: '0 6px 0 10px', gap: '6px',
-    '@media': { [compact]: { padding: '0 6px', gap: 0 } },
+    borderRadius: vars.radius.pill, padding: `0 ${vars.space[3]} 0 ${vars.space[5]}`, gap: vars.space[3],
+    '@media': { [compact]: { padding: `0 ${vars.space[3]}`, gap: 0 } },
 }]);
 export const label = style({ '@media': { [compact]: { display: 'none' } } });

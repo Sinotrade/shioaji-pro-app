@@ -9,6 +9,7 @@
 
 import { getAccountState } from '../account-store';
 import { canTrade } from '../account-tradable';
+import { APP_LOCKED_MESSAGE, isAppAccessBlocked } from '../app-lock';
 import { checkUsOrderAllowed } from '../risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../server-info-store';
 import type { Account } from '../types/portfolio';
@@ -185,12 +186,14 @@ export function replacementOrder(row: AccountedUsTrade, cancelledShares: string,
     return { action: row.order.action, price: newPrice.trim(), quantity: qty, price_type: 'LMT', time_in_force: tif };
 }
 
-/** 改價第二步：以新價格重下。必須和第一步同一個伺服器與模式；送出前一刻再查風控鎖 */
+/** 改價第二步：以新價格重下。必須和第一步同一個伺服器與模式；送出前一刻再查風控鎖與應用程式鎖 */
 export async function placeReplacement(row: AccountedUsTrade, order: UsOrderReq, env: ServerModeGuard): Promise<UsTrade> {
     const gate = () => {
         const blocked = checkUsOrderAllowed();
         if (blocked) throw Object.assign(new Error(blocked), { mutationNotStarted: true as const, tradingGateRejected: true });
         if (!env()) throw Object.assign(new Error('伺服器或模式已和刪單時不同，這筆沒有重下，請重新下單'), { mutationNotStarted: true as const, tradingGateRejected: true });
+        // 按下「送出新委託」後、送出前被應用程式鎖鎖住：不送（原委託已刪，畫面會說明）
+        if (isAppAccessBlocked()) throw Object.assign(new Error(APP_LOCKED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true });
     };
     gate();
     const account = currentAccount(row);

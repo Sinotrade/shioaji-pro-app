@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
-const m = vi.hoisted(() => ({ cancel: vi.fn(), reduce: vi.fn(), place: vi.fn(), refresh: vi.fn(), rows: [] as unknown[], locked: false, sameEnv: true }));
+const m = vi.hoisted(() => ({ cancel: vi.fn(), reduce: vi.fn(), place: vi.fn(), refresh: vi.fn(), rows: [] as unknown[], locked: false, appLocked: false, sameEnv: true }));
+vi.mock('../app-lock', () => ({ APP_LOCKED_MESSAGE: '應用程式已鎖定，這筆沒有送出', isAppAccessBlocked: () => m.appLocked }));
 vi.mock('../server-info-store', () => ({
     SERVER_MODE_CHANGED_MESSAGE: '確認期間伺服器或模式已變更，這筆沒有送出，請重新下單',
     captureServerMode: () => () => m.sameEnv,
@@ -34,6 +35,7 @@ const row = (status: Partial<AccountedUsTrade['status']> = {}): AccountedUsTrade
 beforeEach(() => {
     vi.clearAllMocks();
     m.locked = false;
+    m.appLocked = false;
     m.sameEnv = true;
     m.rows = [];
     m.refresh.mockResolvedValue(undefined);
@@ -190,6 +192,11 @@ describe('price change = cancel then re-place', () => {
     it('step 2 re-checks the kill switch right before dispatch', async () => {
         m.place.mockImplementation(async (_c, _o, _a, opts: { beforeDispatch: () => void }) => { m.locked = true; opts.beforeDispatch(); return {}; });
         await expect(placeReplacement(row(), order, env(() => true))).rejects.toThrow('風控鎖');
+    });
+
+    it('step 2 is not sent when the app lock engages before dispatch', async () => {
+        m.place.mockImplementation(async (_c, _o, _a, opts: { beforeDispatch: () => void }) => { m.appLocked = true; opts.beforeDispatch(); return {}; });
+        await expect(placeReplacement(row(), order, env(() => true))).rejects.toThrow('應用程式已鎖定');
     });
 
     it('step 2 refuses when the server or mode differs from step 1', async () => {

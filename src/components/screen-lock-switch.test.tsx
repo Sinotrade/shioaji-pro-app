@@ -30,7 +30,8 @@ it('沒啟用不顯示；已啟用沒鎖時是「關」的開關，按下立即�
     expect(view!.toJSON()).toBeNull();
     await act(async () => { await lib.enableAppLock('correct horse'); });
     const capsule = view!.root.findByType('button');
-    expect(capsule.props).toMatchObject({ role: 'switch', 'aria-checked': false, 'aria-label': '螢幕鎖', 'aria-keyshortcuts': 'Control+Shift+L' });
+    expect(capsule.props).toMatchObject({ 'aria-label': '螢幕鎖：立即鎖定', 'aria-keyshortcuts': 'Control+Shift+L' });
+    expect(capsule.props.role).toBeUndefined();
     expect(capsule.props.title).toContain('Ctrl+Shift+L');
     await act(async () => { capsule.props.onClick(); });
     expect(lib.isAppAccessBlocked()).toBe(true);

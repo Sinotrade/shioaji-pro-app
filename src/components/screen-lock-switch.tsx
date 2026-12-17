@@ -7,7 +7,8 @@ import * as styles from './screen-lock-switch.css';
 export function ScreenLockSwitch() {
     const lock = useAppLock();
     if (!lock || lock.locked) return null;
-    return <button type='button' role='switch' aria-checked={false} aria-label='螢幕鎖'
+    // 按一下就上鎖、不會停在「開」：是動作按鈕，不標成開關（role="switch"）
+    return <button type='button' aria-label='螢幕鎖：立即鎖定'
         aria-keyshortcuts={isMac() ? 'Meta+Shift+L' : 'Control+Shift+L'}
         title={`遮住 Shioaji Pro 畫面，背景監控照常（${lockShortcutLabel()}）`} className={styles.capsule} onClick={lockApp}>
         <span className={styles.label}>螢幕鎖</span><span aria-hidden='true' className={switchTrack.off} />

@@ -95,6 +95,7 @@ import * as styles from './settings-dialog.css';
 import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
 import { Switch } from '../ui';
+import { icon as iconSize } from './controls.css';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -137,7 +138,7 @@ const US_TICK_DETAIL_OPTIONS: { key: UsTickDetail; label: string; desc: string }
 const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { key: 'appearance', label: '外觀', icon: <Palette size={13} /> },
     { key: 'soundPrivacy', label: '音效與隱私', icon: <Volume2 size={13} /> },
-    { key: 'appLock', label: '應用程式鎖', icon: <LockKeyhole size={13} /> },
+    { key: 'appLock', label: '應用程式鎖', icon: <LockKeyhole className={iconSize.sm} /> },
     { key: 'accounts', label: '帳號', icon: <UserRound size={13} /> },
     { key: 'risk', label: '風控', icon: <ShieldAlert size={13} /> },
     { key: 'quotes', label: '行情', icon: <Activity size={13} /> },

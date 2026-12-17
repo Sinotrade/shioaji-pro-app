@@ -6,6 +6,7 @@ import {
     HINT_MAX, lockShortcutLabel, MIN_PASSWORD_LENGTH, passwordTooShort, setAppLockHint, setWakeGap, systemAuthLabel, systemAuthSupported,
     useAppLock, WAKE_OPTIONS,
 } from '../lib/app-lock';
+import { Switch } from '../ui';
 import * as styles from './app-lock.css';
 import * as hud from './hud-header.css';
 import * as s from './server-settings-dialog.css';
@@ -72,8 +73,7 @@ export function AppLockSettings() {
             <span className={hud.switchLabel} id={`${id}-${name}`}>{label}</span>
             <span className={s.fieldNote}>{note}</span>
         </div>
-        <button type='button' role='switch' aria-checked={on} aria-labelledby={`${id}-${name}`}
-            className={hud.switchTrack[on ? 'on' : 'off']} disabled={disabled} onClick={onClick} />
+        <Switch checked={on} label={label} disabled={disabled} onChange={onClick} />
     </div>;
 
     return <div className={styles.settingsPage}>

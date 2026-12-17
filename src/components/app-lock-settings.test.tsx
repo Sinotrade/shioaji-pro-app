@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ store: new Map<string, string>(), invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: m.invoke }));
+vi.mock('../ui', () => import('../ui/test-double'));
 
 // 雜湊照樣用真的 WebCrypto，只把次數降到 1,000：600,000 次在全套平行跑、機器忙時會讓案例逾時
 const realDeriveBits = crypto.subtle.deriveBits.bind(crypto.subtle);
