@@ -94,4 +94,19 @@ describe('chart hover price pick (#58)', () => {
         const m = await load(memoryStorage({ 'sj-pro-chart-hover-price': 'true' }));
         expect(m.getChartHoverPricePick()).toBe(false);
     });
+
+    it('十字線自由移動（#422）：預設關閉、持久化、與游標移動帶價各自獨立', async () => {
+        const storage = memoryStorage();
+        const m = await load(storage);
+        expect(m.getChartCrosshairFree()).toBe(false);
+        m.setChartCrosshairFree(true);
+        expect(m.getChartCrosshairFree()).toBe(true);
+        expect(m.getChartHoverPricePick()).toBe(false);
+        expect(storage.dump()[m.CHART_CROSSHAIR_FREE_KEY]).toBe('1');
+        expect(m.CHART_CROSSHAIR_FREE_KEY).toBe('sj-pro-chart-crosshair-free');
+        const reloaded = await load(storage);
+        expect(reloaded.getChartCrosshairFree()).toBe(true);
+        reloaded.setChartCrosshairFree(false);
+        expect(storage.dump()[m.CHART_CROSSHAIR_FREE_KEY]).toBe('0');
+    });
 });

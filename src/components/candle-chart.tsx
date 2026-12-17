@@ -10,6 +10,7 @@ import {
     CandlestickSeries,
     ColorType,
     createChart,
+    CrosshairMode,
     HistogramSeries,
     LineSeries,
     LineStyle,
@@ -106,6 +107,7 @@ import {
 import { subscribeCustoms } from '../lib/custom-indicators';
 import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
+import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
@@ -328,7 +330,8 @@ export function CandleChart({
     const lastBarRef = useRef<Candle | null>(null);
     // 價格軸小數位：每次載入與每筆成交依「目前商品＋價格」決定（美股未滿
     // 1 美元 4 位；換回台股恢復 2 位）
-    const priceFmtRef = useRef(createPriceFormatSync((priceFormat) => candleSeriesRef.current?.applyOptions({ priceFormat })));
+    // K 棒序列的價格格式：台股有跳動點的商品依跳動點顯示（#422：十字線、價格軸、委託線標籤都是可下單的價位）
+    const priceFmtRef = useRef(createPriceFormatSync((priceFormat) => candleSeriesRef.current?.applyOptions({ priceFormat }), { snapToTick: true }));
     // 歷史載入中收到的成交（key＝這次載入的 loadKey）：歷史回來後併進
     // 歷史沒涵蓋的部分，空結果或載入失敗時整批補上；暫存滿了改重抓歷史
     const pendingTradesRef = useRef(emptyPending());
@@ -2186,6 +2189,7 @@ export function CandleChart({
     useEffect(() => {
         barTimesRef.current = barsRef.current.map((b) => b.time);
     }, [dataVersion]);
+    const crosshairFree = useChartCrosshairFree();
     const drawings = useChartDrawings({
         contract,
         contextKey: `${tf.minutes}:${sessionKey}:${historySeq}`,
@@ -2205,6 +2209,8 @@ export function CandleChart({
         // （零股＝股數）。不知道乘數時不顯示損益
         pnlPerPoint: drawingPnlPerPoint(contract, orderMarket, orderSettings),
         chartBackground: colors.labelBg,
+        // 設定「十字線自由移動」（#422）：開＝游標在哪就在哪（Normal）；預設 Magnet 吸到收盤價
+        crosshairMode: crosshairFree ? CrosshairMode.Normal : CrosshairMode.Magnet,
     });
     drawingArmedRef.current = drawings.tool !== null;
     drawingsRef.current = drawings;
