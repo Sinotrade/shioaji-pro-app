@@ -858,6 +858,72 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             cb({ kind: 'err', title: '⚡ 刪單', body: 'MXFL6 @ 37,399：找不到這個價位可刪的委託，沒有送出' });
         await flush();
         expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        // 配對沒被錯誤通知消耗：這筆取消自己的確認句仍被抑制
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'MXFL6 @37,399：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('一則刪單通知只消耗「已確認取消 N 筆」的 N 筆：別筆的取消確認仍被抑制', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'N1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('TXFL6', 'N2'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('2330', 'N3'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '批次刪單結果', body: '已確認取消 2 筆。' });
+        await flush();
+        // 第三筆（2330）自己的確認句：還有配對可消耗 → 不念
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '2330：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('部分失敗的批次（kind=err）照念，但已確認的那幾筆配對要消耗掉，不留著吞下一則', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'P1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('TXFL6', 'P2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '批次刪單結果', body: '已確認取消 2 筆；失敗或結果未知 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 2);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('閃電下單同價位刪多筆（一則「⚡ 刪單」N 筆）消耗 N 筆配對', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'F1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'F2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⚡ 刪單', body: 'MXFL6 @ 37,399：已確認取消 2 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
         settings.setBroadcastSettings({ enabled: false });
         await flush();
     });

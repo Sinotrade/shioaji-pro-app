@@ -611,12 +611,12 @@ function onOrderEventReport(ev: OrderEventReport) {
     // 兩筆一樣價位的成交是兩件事，都要念。
     // （SSE 重播的重複由 stream 層的 eventId 去重處理，不靠這裡。）
     //
-    markReportSpoken(ev.code);
+    const fullCode = reportFullCode(ev);
+    markReportSpoken(ev.code, fullCode);
     // 取消屬於「下單交易」：這一句已經講了「取消…」，同一次操作的「刪單結果」
     // 通知就不必再念（見 takeSpokenCancelEcho）。失敗的取消不記 —— 那時念的是
     // 「委託失敗…」，不是取消成功。
     // 正式環境期貨回報 code 可能只有根代碼（QEF），通知寫完整代碼（QEFI6）→ 兩個都記
-    const fullCode = reportFullCode(ev);
     if (ev.kind === 'order' && ev.opType === 'Cancel' && !ev.failed)
         markCancelReportSpoken(ev.code, fullCode);
     dropHeldEchoesFor(ev.code, fullCode);
@@ -635,13 +635,19 @@ function onOrderEventReport(ev: OrderEventReport) {
 const REPORT_ECHO_MS = 3000;
 const recentReportAt = new Map<string, number>();
 
-function markReportSpoken(code: string) {
+function markReportSpoken(code: string, fullCode?: string) {
     if (!code) return;
     const now = Date.now();
     for (const [c, at] of recentReportAt) {
         if (now - at > REPORT_ECHO_MS) recentReportAt.delete(c);
     }
     recentReportAt.set(code, now);
+    // 正式環境期貨回報 code 可能只有根代碼（QEF），通知寫完整代碼（QEFI6）
+    if (fullCode) {
+        recentReportAt.set(fullCode, now);
+        const fullAlias = getAliasFor(fullCode);
+        if (fullAlias) recentReportAt.set(fullAlias, now);
+    }
     // 回報帶的是**實際合約代碼**（MXFL6），通知寫的是**面板代號**（MXFR1）。
     // 只記實際代碼，通知就配不到 → 重複念（實測 2026-12-05 01:25:07：
     // 回報 MXFL6、通知「MXFR1 1 @ 市價（送出中 #0C805B）」，抑制失效，多念 4.2 秒）。
@@ -801,7 +807,7 @@ function hasCodeLikeToken(text: string): boolean {
  *      會產生 N 則通知，各消耗一筆，不會一則吞掉全部）
  *   • 文案帶的是**別的**代號 → 不是這筆取消的結果，不抑制
  */
-function takeSpokenCancelEcho(title: string, body: string): boolean {
+function takeSpokenCancelEcho(title: string, body: string, consumeOnly = false): boolean {
     // 只有取消類的完成句是回報的重複；「刪單失敗」是另一件事，不在此列
     if (!isCancelAckTitle(title)) return false;
     const spoken = `${title}，${body}`;
@@ -813,28 +819,37 @@ function takeSpokenCancelEcho(title: string, body: string): boolean {
         return false;
     }
     const text = `${title} ${body}`;
-    const index = recentCancelReports.findIndex((m) =>
+    // 一則通知可能彙總多筆取消（批次刪單、閃電下單同價位多筆）：文案的
+    // 「已確認取消 N 筆」就是這則通知對應幾筆回報。沒寫就當 1 筆。
+    const confirmed = /已確認取消\s*(\d+)\s*筆/.exec(body);
+    // 錯誤類沒寫確認筆數（例如「找不到可刪的委託，沒有送出」）＝沒有取消成功，不消耗
+    const want = confirmed ? Number(confirmed[1]) : consumeOnly ? 0 : 1;
+    const matched = recentCancelReports.filter((m) =>
         m.codes.some((code) => mentionsCode(text, code)),
     );
-    if (index < 0 && hasCodeLikeToken(text)) {
+    if (matched.length === 0 && hasCodeLikeToken(text)) {
         debugCancelEcho(spoken, '文案帶的是別的代號，配不到取消回報 → 照念');
         return false;
     }
-    // 「批次刪單結果」是 N 筆取消彙總成一則通知（bottom-dock-orders runBatchCancel）
-    // → 一則就把窗內的取消回報全部消耗，否則剩下的配對會吞掉下一則無關的刪單結果
-    if (index < 0 && title.endsWith('批次刪單結果')) {
-        const all = recentCancelReports.splice(0, recentCancelReports.length);
-        debugCancelEcho(spoken, `批次刪單結果，消耗全部 ${all.length} 筆取消回報 → 不念`);
-        return true;
+    // 有代號 → 只配那個代號的；整段文案沒有代號（實測確實有）→ 依序配最舊的
+    const pool = matched.length > 0 ? matched : [...recentCancelReports];
+    const taken = pool.slice(0, want);
+    for (const m of taken) recentCancelReports.splice(recentCancelReports.indexOf(m), 1);
+    const by = taken.map((m) => m.codes.join('／')).join('、') || '？';
+    if (taken.length === 0) {
+        debugCancelEcho(spoken, '已確認取消 0 筆，不配對 → 照念');
+        return false;
     }
-    // index < 0 只剩「文案完全沒有代號」這一種（實測確實有）→ 配最舊的那筆
-    const [marker] = recentCancelReports.splice(index < 0 ? 0 : index, 1);
-    const by = marker?.codes.join('／') ?? '？';
+    // 錯誤類（部分失敗）照念，但已確認的那幾筆回報已經有了交代，配對要消耗掉
+    if (consumeOnly) {
+        debugCancelEcho(spoken, `錯誤類照念，消耗 ${taken.length} 筆取消回報（${by}）`);
+        return false;
+    }
     debugCancelEcho(
         spoken,
-        index < 0
-            ? `文案沒有代號，配最舊的取消回報（${by}）→ 不念`
-            : `配到取消回報 ${by} → 不念`,
+        matched.length > 0
+            ? `配到取消回報 ${by} → 不念`
+            : `文案沒有代號，配最舊的 ${taken.length} 筆取消回報（${by}）→ 不念`,
     );
     return true;
 }
@@ -926,6 +941,7 @@ function clearEchoState() {
     heldEchoNotices.clear();
     recentCancelReports.length = 0;
     recentMarketSkipAt.clear();
+    recentReportAt.clear();
     echoWaitMissStreak = 0;
     echoWaitSuspended = false;
 }
@@ -993,7 +1009,7 @@ function onNoticeReport(n: AppNotice) {
           ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
           : echoesSkippedMarketReport(title, body)
             ? '不念（市價新委託已跳過，成交那一句會念）'
-            : ackKind && takeSpokenCancelEcho(title, body)
+            : takeSpokenCancelEcho(title, body, !ackKind)
               ? '不念（同一筆取消的回報剛念過，取消確認不重複）'
               : undefined;
     // 「已送出」確認句：沒被上面任何一條擋下時，決定先等回報或直接念。
