@@ -883,7 +883,8 @@ export function DrawingSettingsDialog({
         invalidated.current = true;
         noteDrawingHistoryConflict();
         closeRef.current();
-    }), [sourceApi.symbolKey, drawing.id]);
+        // 以本圖表的 writer 訂閱：自己剛寫入的樣式不算遠端改動（#457 每改一項就關閉）
+    }, sourceApi.writer), [sourceApi.symbolKey, sourceApi.writer, drawing.id]);
     const api: ChartDrawingsApi = {
         ...sourceApi,
         applyStyle: (patch) => {
