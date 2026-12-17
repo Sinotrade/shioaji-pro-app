@@ -51,8 +51,8 @@ export function usChartTrade(meta: Pick<UsTickMeta, 'ts' | 'tsUs' | 'session' | 
     if (!Number.isFinite(t) || !Number.isFinite(price) || !(meta.volume > 0)) return null;
     if (!usSessionAcceptsTrade(pick, meta.session, t)) return null;
     // 延長時段的成交夾進自己盤別的框架：界線上晚到／早到的成交（夜盤 04:00:05、
-    // 盤前 09:30:00.5）在全時段也歸自己盤別的最後／第一根，和單一盤別的框架、
-    // 記憶體裡的延長時段 K 棒同一個標籤。一般盤與收盤競價照 usMinuteLabel
+    // 盤前 09:30:00.5）在全時段也歸自己盤別的最後／第一根，和單一盤別的框架
+    // 同一個標籤。一般盤與收盤競價照 usMinuteLabel
     if (pick !== 'regular' && !isUsRegularTrade(meta.session, t)
         && (meta.session === 'Overnight' || meta.session === 'PreMarket' || meta.session === 'AfterHours')) {
         const f = usSessionFrame(meta.session, t);

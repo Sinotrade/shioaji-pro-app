@@ -269,19 +269,22 @@ describe('IntradayChart (US)', () => {
 
         it('all sessions (old ext): x-axis covers the previous 21:00 to 20:00, extended bars and live after-hours trades are drawn with their volume', async () => {
             vi.setSystemTime(new Date('2026-11-19T21:40:00Z')); // 紐約 16:40
-            pushUs('2026-11-19T13:00:30', '98', { session: 'PreMarket', volume: 50 }); // 08:01（App 開著時收到）
-            fetchMock.mockResolvedValue(kbars([['2026-11-19T09:30:00', '2026-11-19T16:00:00', () => 100]]));
+            // 全時段的歷史本身含盤前（kbars 帶 sessions）
+            fetchMock.mockResolvedValue(kbars([
+                ['2026-11-19T08:00:00', '2026-11-19T08:01:00', () => 98],
+                ['2026-11-19T09:30:00', '2026-11-19T16:00:00', () => 100],
+            ]));
             snap.value = { tradeDate: '2026-11-19', reference: 99 };
             const r = mount({ contract: aapl, sessionMode: 'ext' });
             await flush();
-            expect(chip(r).children.join('')).toBe('全時段・僅即時');
+            expect(chip(r).children.join('')).toBe('全時段');
             expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: ['Overnight', 'PreMarket', 'Regular', 'AfterHours'] });
             const f = filler().last as any[];
             expect(f[0].time).toBe(T('2026-11-18T21:01:00'));
             expect(f.at(-1).time).toBe(T('2026-11-19T20:00:00'));
             const p = price().last as any[];
             expect(p[0]).toEqual({ time: T('2026-11-19T08:01:00'), value: 98 });
-            expect((vol().last as any[])[0]).toMatchObject({ time: T('2026-11-19T08:01:00'), value: 50 });
+            expect((vol().last as any[])[0]).toMatchObject({ time: T('2026-11-19T08:01:00'), value: 10 });
             pushUs('2026-11-19T21:30:10', '101', { session: 'AfterHours', volume: 7 });
             expect(lastUpdate()).toEqual({ time: T('2026-11-19T16:31:00'), value: 101 });
             expect(vol().update.mock.calls.at(-1)![0]).toMatchObject({ time: T('2026-11-19T16:31:00'), value: 7 });
@@ -289,10 +292,7 @@ describe('IntradayChart (US)', () => {
 
         it('overnight: 21:00–04:00 across midnight, reference of the next trading day, only overnight trades', async () => {
             vi.setSystemTime(new Date('2026-12-07T07:30:00Z')); // 紐約 12/07 02:30
-            fetchMock.mockResolvedValue({
-                ...kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]),
-                usExtendedHistory: true,
-            });
+            fetchMock.mockResolvedValue(kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]));
             const r = mount({ contract: aapl, sessionMode: 'overnight' });
             await flush();
             // 框架從 12/06 21:00 開始，但屬於 12/07 交易日：那天的快照參考價要套上
@@ -315,7 +315,7 @@ describe('IntradayChart (US)', () => {
 
         it('single session without snapshot or contract reference: the baseline is still the prior regular close', async () => {
             vi.setSystemTime(new Date('2026-12-07T07:30:00Z')); // 紐約 12/07 02:30
-            const night = { ...kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]), usExtendedHistory: true };
+            const night = kbars([['2026-12-06T21:00:00', '2026-12-07T02:30:00', () => 101]]);
             const regular = kbars([['2026-12-04T09:30:00', '2026-12-04T16:00:00', () => 95]]);
             fetchMock.mockImplementation((_c, _s, _e, opts) => Promise.resolve(opts?.usSessions ? night : regular));
             mount({ contract: aapl, sessionMode: 'overnight' });
@@ -328,10 +328,13 @@ describe('IntradayChart (US)', () => {
 
         it('extended: the fallback baseline is the prior regular close, never the prior after-hours close', async () => {
             vi.setSystemTime(new Date('2026-11-20T12:00:00Z')); // 紐約 11/20 07:00 盤前
-            pushUs('2026-11-19T23:00:30', '105', { session: 'AfterHours', volume: 10 }); // 11/19 盤後 18:01
-            pushUs('2026-11-20T11:00:30', '104', { session: 'PreMarket', volume: 10 }); // 11/20 盤前 06:01
-            // 沒有快照、合約也沒有參考價 → 只能從歷史推：要用 11/19 一般盤收盤 100
-            fetchMock.mockResolvedValue(kbars([['2026-11-19T09:30:00', '2026-11-19T16:00:00', () => 100]]));
+            // 沒有快照、合約也沒有參考價 → 只能從歷史推：要用 11/19 一般盤收盤 100，
+            // 不是 11/19 盤後 18:01 的 105
+            fetchMock.mockResolvedValue(kbars([
+                ['2026-11-19T09:30:00', '2026-11-19T16:00:00', () => 100],
+                ['2026-11-19T18:00:00', '2026-11-19T18:01:00', () => 105],
+                ['2026-11-20T06:00:00', '2026-11-20T06:01:00', () => 104],
+            ]));
             mount({ contract: aapl, sessionMode: 'ext' });
             await flush();
             expect(price().options.baseValue).toMatchObject({ price: 100 });
