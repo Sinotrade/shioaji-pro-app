@@ -11,6 +11,7 @@ vi.mock('../lib/trading-state', () => ({
     RECONCILE_REASON_LABELS: {}, refreshTradingState: vi.fn(),
     useTradingState: () => ({ loading: false, funds: [], queries: { positions: m.twQuery ?? q, orders: m.twQuery ?? q, account: q } }),
 }));
+vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('../lib/dock-events', () => ({ useOpenOrdersTabRequest: () => undefined }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: m.accounts, selectedStock: S, selectedFutures: null }), ensureAccounts: () => undefined, selectAccount: m.selectAccount }));
 vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
@@ -174,7 +175,9 @@ describe('Intl account scope (#502)', () => {
         m.twQuery = { updatedAt: twTime, error: '台股查詢失敗', needsReconcile: true, reasons: [] };
         m.us = { ...m.us, positionsUpdatedAt: usPosTime, updatedAt: usOrdTime, error: null, hint: null };
         m.usAccountStatus = { updatedAt: usAcctTime, error: null, loading: false };
-        const status = () => text(view!.root.find(n => n.type === 'span' && typeof n.props.title === 'string' && text(n).includes('查詢')));
+        // 狀態的說明放在 HoverPopover（#505），不放 title
+        const popover = () => view!.root.find(n => typeof n.props.label === 'string' && n.props.label.includes('查詢') && 'children' in n.props && n.type !== 'span');
+        const status = () => popover().props.label as string;
         const at = (t: number) => new Date(t).toLocaleTimeString();
         await mount();
         expect(status()).toContain('待對帳');
@@ -185,13 +188,12 @@ describe('Intl account scope (#502)', () => {
         expect(status()).toBe(`即時回報 · 查詢 ${at(usOrdTime)}`);
         await clickTab('帳務');
         expect(status()).toBe(`帳務快照 · 查詢 ${at(usAcctTime)}`);
-        // 美股委託查詢出錯：待對帳，原因放在 title
+        // 美股委託查詢出錯：待對帳，原因放在滑過的說明
         m.us = { ...m.us, error: '美股委託查詢失敗' };
         await clickTab('委託');
         await act(async () => view!.update(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })));
-        const span = view!.root.find(n => n.type === 'span' && typeof n.props.title === 'string' && text(n).includes('查詢'));
-        expect(text(span)).toBe(`待對帳 · 查詢 ${at(usOrdTime)}`);
-        expect(span.props.title).toBe('美股委託查詢失敗');
+        expect(status()).toBe(`待對帳 · 查詢 ${at(usOrdTime)}`);
+        expect(popover().props.children).toBe('美股委託查詢失敗');
         // 美股庫存尚未查詢成功：顯示尚未查詢，不借用台股的時間
         m.us = { ...m.us, positionsUpdatedAt: null };
         await clickTab('持倉');

@@ -97,6 +97,11 @@ export interface TabsProps<T extends string> {
     activateOnFocus?: boolean;
     /** 分頁列的排列方向，決定用上下鍵還是左右鍵換頁（預設 vertical）。版面改成橫排時要跟著改 */
     orientation?: 'horizontal' | 'vertical';
+    /** 和分頁列同一列、排在分頁後面的內容（例：底部面板的狀態、篩選與更新鈕）；不在分頁列（tablist）裡，Tab 鍵順序在分頁之後、內容之前。
+     * 給了時分頁列和它包在同一列（`headerClassName`），寬度不夠時換行 */
+    actions?: ReactNode;
+    /** 有 `actions` 時，包住分頁列與 `actions` 那一列的樣式（例：內距、下框線）；排列（橫排、置中、換行）由元件給 */
+    headerClassName?: string;
     /** 目前分頁的內容 */
     children: ReactNode;
 }
@@ -170,6 +175,8 @@ export interface SegmentedProps<T extends string | number> {
     onChange: (value: T) => void;
     options: { value: T; label: string }[];
     label: string;
+    /** 高度（預設 md 28px）；工具列、面板標題列裡用 sm（24px，〈控制項高度〉） */
+    size?: 'sm' | 'md';
 }
 
 /**

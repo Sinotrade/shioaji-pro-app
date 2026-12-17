@@ -10,40 +10,24 @@ export const dock = style({
     minHeight: 0,
 });
 
+// 分頁列＋篩選那一列（Tabs 的 headerClassName；橫排、換行由 Tabs 給）。控制項都是 sm 高（〈控制項高度〉）
 export const tabBar = style({
-    display: 'flex',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: vars.space.xs,
-    padding: `0 ${vars.space.sm}`,
+    columnGap: vars.space[3],
+    rowGap: vars.space[2],
+    padding: `${vars.space[2]} ${vars.space[3]}`,
     borderBottom: `1px solid ${vars.color.border}`,
     flexShrink: 0,
 });
 
-const tabBase = style({
-    fontFamily: vars.font.display,
-    fontSize: '0.7rem',
-    fontWeight: 500,
-    padding: '7px 14px',
-    cursor: 'pointer',
-    background: 'transparent',
-    border: 'none',
-    borderBottom: '2px solid transparent',
-    color: vars.color.mutedForeground,
-    transition: 'all 0.12s',
-    ':hover': { color: vars.color.foreground },
-});
+// 分頁本身放不下時也換行（選取塊跟著選中那一頁的位置，controls.css.ts 的 tabIndicator）
+export const tabList = style({ flexWrap: 'wrap', rowGap: vars.space[2] });
 
-export const tab = styleVariants({
-    off: [tabBase],
-    on: [
-        tabBase,
-        {
-            color: vars.color.foreground,
-            fontWeight: 600,
-            borderBottomColor: vars.color.accent,
-        },
-    ],
+// 目前分頁的內容：摘要列、查詢錯誤與表格，撐滿剩下的高度
+export const dockPanel = style({
+    flex: 1,
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
 });
 
 export const tabSpacer = style({ flex: 1 });
@@ -611,14 +595,7 @@ export const loadingRow = style({
     padding: '4px 0',
 });
 
-// ---- dock 全域控制列（帳戶範圍／合併模式／市場篩選）＋摘要列 ----
-
-export const ctrlGroup = style({
-    display: 'flex',
-    gap: '2px',
-    alignSelf: 'center',
-    marginRight: '6px',
-});
+// ---- 委託分頁的狀態篩選 chips（有效／已成交／已取消，再點一次取消篩選）＋摘要列 ----
 
 const ctrlOptBase = style({
     // 和帳戶範圍選單同高（controlHeight.sm）
@@ -639,7 +616,7 @@ const ctrlOptBase = style({
     transition: 'all 0.12s',
 });
 
-// 兩態/三態切換（合併｜分帳戶、全部｜證券｜期貨）— hud-header opt 語彙
+// hud-header opt 語彙
 export const ctrlOpt = styleVariants({
     off: [ctrlOptBase, { ':hover': { color: vars.color.foreground } }],
     on: [
