@@ -13,7 +13,8 @@ import { retainQuote } from './quote-ownership';
 import { onTradeResponse } from './trade-observations';
 import { fetchAccountBalance, fetchMargin, fetchPositions, fetchTradeCacheHealth, fetchTrades } from './shioaji';
 import { ensureStream, getStreamStatus, isStreamOwner, onAnyTick, onOrderEvent, subscribeStatusStore } from './stream';
-import { applyPositionFill, markPosition, positionFill, reportBody, type PositionFill } from './portfolio-projection';
+import { markPosition, positionFill, reportBody, type PositionFill } from './portfolio-projection';
+import { PositionJournal } from './position-replay';
 import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
@@ -354,8 +355,7 @@ function rememberFill(key: string) {
     if (seenFills.size > SEEN_FILL_LIMIT) seenFills.delete(seenFills.values().next().value!);
 }
 const positionBaselines = new Map<string, AccountedPosition[]>();
-type JournalFill = PositionFill & { reportKey: string };
-const positionJournals = new Map<string, Map<string, JournalFill>>();
+const positionJournals = new Map<string, PositionJournal>();
 const accountDealVersions = new Map<string, number>();
 let positionDealSequence = 0;
 const positionReads = new Set<string>();
@@ -431,7 +431,7 @@ const snapshotBookKey = (code: string, condition: string) => JSON.stringify([cod
 const inBook = (p: AccountedPosition, fill: PositionFill) => p.account && accountKey(p.account) === accountKey(fill.account)
     && p.code === fill.code && bookCondition(p) === fill.condition;
 
-function clearPositionProblems(account: Account, code?: string, condition?: string, reasons?: ReconcileReason[], reportKeys?: ReadonlySet<string>) {
+function clearPositionProblems(account: Account, code?: string, condition?: string, reasons?: ReconcileReason[], reportKeys?: { has(reportKey: string): boolean }) {
     const cleared = state.positionIssues.filter(p => !p.subaccount && p.account && accountKey(p.account) === accountKey(account)
         && (code === undefined || p.code === code) && (condition === undefined || p.condition === condition)
         && (!reasons || reasons.includes(p.reason)) && (!reportKeys || reportKeys.has(p.reportKey)));
@@ -1317,49 +1317,26 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     let next: AccountedPosition[] | null = null;
     if (fill && afterSnapshot && !changedBook) {
         const akey = accountKey(fill.account);
-        const journal = positionJournals.get(akey) ?? new Map<string, JournalFill>();
+        const journal = positionJournals.get(akey) ?? new PositionJournal();
         positionJournals.set(akey, journal);
         if (journal.size < 1000 || journal.has(fill.key)) {
-            journal.set(fill.key, { ...fill, reportKey: key });
-            const fills = [...journal.values()].filter(f => f.code === fill.code && f.condition === fill.condition);
             const mark = tickMark(fill.code, fill.account) ?? state.positions.find(p => inBook(p, fill))?.last_price;
-            // Opening same-side fills commute. Only a subsequent partial FIFO
-            // offset can expose the price order within that second. Replay the
-            // two extreme price orders to detect that ambiguity when it matters.
-            const replay = (priceOrder: number) => {
-                const ordered = fills.slice().sort((a, b) => a.ts - b.ts || (a.action === b.action
-                    ? priceOrder * (a.price - b.price) || a.key.localeCompare(b.key) : a.action === 'Buy' ? -1 : 1));
-                let book: AccountedPosition[] | null = (positionBaselines.get(akey) ?? []).filter(p => inBook(p, fill));
-                for (let i = 0; i < ordered.length && book; i++) {
-                    const f = ordered[i]!;
-                    const previous = ordered[i - 1];
-                    if (previous?.ts === f.ts && previous.action !== f.action
-                        && !(fill.account.account_type === 'F' && previous.openClose === f.openClose && ['New', 'Cover'].includes(f.openClose))) return null;
-                    book = applyPositionFill(book, f, multiplier, mark);
-                }
-                return book;
-            };
-            let book = replay(1);
-            // Price order only matters inside one exchange second: without a
-            // tied timestamp both replays are identical, so skip the second.
-            if (book && new Set(fills.map(f => f.ts)).size < fills.length) {
-                const other = replay(-1);
-                if (!other || book.length !== other.length || book.some((p, i) => {
-                    const q = other[i]!;
-                    return p.direction !== q.direction || p.quantity !== q.quantity || Math.abs(p.price - q.price) > 1e-8 || Math.abs(p.pnl - q.pnl) > 1e-6;
-                })) book = null;
-            }
+            const baseline = positionBaselines.get(akey);
+            // Replays the book's journal (incrementally when the fill is the
+            // latest, #508); an unsafe report cannot poison later valid fills.
+            const book = journal.add(snapshotBookKey(fill.code, fill.condition), { ...fill, reportKey: key }, {
+                baseline: (baseline ?? []).filter(p => inBook(p, fill)), baselineSource: baseline,
+                multiplier, mark, futures: fill.account.account_type === 'F',
+            });
             if (book) next = [...state.positions.filter(p => !inBook(p, fill)), ...book];
-            else journal.delete(fill.key); // an unsafe report cannot poison later valid fills
         }
     }
     if (next && fill) {
         rememberFill(fill.key);
         if (eventKey) rememberFill(eventKey);
         state = { ...state, positions: next };
-        const replayed = new Set([...(positionJournals.get(accountKey(fill.account))?.values() ?? [])]
-            .filter(f => f.code === fill.code && f.condition === fill.condition).map(f => f.reportKey));
-        clearPositionProblems(fill.account, fill.code, fill.condition, ['unknown-fill'], replayed);
+        const book = positionJournals.get(accountKey(fill.account))?.book(snapshotBookKey(fill.code, fill.condition));
+        clearPositionProblems(fill.account, fill.code, fill.condition, ['unknown-fill'], { has: reportKey => !!book?.hasReport(reportKey) });
         const split = next.find(p => 'costUncertain' in p && p.costUncertain && p.code === fill.code
             && p.account && accountKey(p.account) === accountKey(fill.account));
         if (split) positionProblem(report, 'cost-estimate', '部分平倉沖銷券商彙總持倉，FIFO 成本與損益為估算');
