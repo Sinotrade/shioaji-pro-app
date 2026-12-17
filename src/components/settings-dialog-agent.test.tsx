@@ -17,7 +17,7 @@ vi.mock('../lib/desktop-credentials', () => ({
 import { AgentSection } from './settings-dialog';
 
 const upgrade = '交易保護已在這一版重新開啟。舊版的關閉設定不再沿用；如要關閉，請在下方切換並於系統視窗確認。';
-const session = '系統金鑰庫目前無法使用，這次關閉只到 App 結束；下次開啟 App 會恢復交易保護。';
+const session = '這次關閉只到 App 結束，下次開啟 App 會恢復交易保護：系統金鑰庫目前無法使用，或憑證存在備用檔案。';
 let view: ReactTestRenderer;
 const render = () => act(async () => { view = create(createElement(AgentSection)); });
 const text = () => JSON.stringify(view.toJSON());

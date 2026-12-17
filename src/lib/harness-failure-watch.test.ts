@@ -24,6 +24,7 @@ vi.mock('@tauri-apps/plugin-shell', () => ({
 }));
 const data = new Map<string, string>();
 const { isAgentHarnessEnabled, setAgentHarnessEnabled } = await import('./tauri');
+const { cacheAgentHarnessEnabled } = await import('./agent-harness-state');
 
 beforeEach(() => {
     data.clear();
@@ -68,11 +69,13 @@ it('refreshes native status after a failed toggle without writing preferences', 
     expect(isAgentHarnessEnabled()).toBe(false);
 });
 
-it('preserves the original toggle error if status also fails', async () => {
+it('preserves the original toggle error if status also fails, and routes as protected', async () => {
+    cacheAgentHarnessEnabled(false);
     const error = new Error('toggle failed');
     mocks.invoke.mockRejectedValueOnce(error).mockRejectedValueOnce(new Error('status failed'));
     await expect(setAgentHarnessEnabled(false)).rejects.toBe(error);
     expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(['agent_harness_set_enabled', 'credentials_status']);
+    expect(isAgentHarnessEnabled()).toBe(true);
 });
 
 it('keeps the mutation gate closed after Harness failure, then reloads when the same server becomes healthy', async () => {

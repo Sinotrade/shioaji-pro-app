@@ -739,7 +739,7 @@ export function QuotesSection() {
 
 const HARNESS_NOTICES: Record<AgentHarnessNotice, string> = {
     reenabled_after_upgrade: '交易保護已在這一版重新開啟。舊版的關閉設定不再沿用；如要關閉，請在下方切換並於系統視窗確認。',
-    session_only: '系統金鑰庫目前無法使用，這次關閉只到 App 結束；下次開啟 App 會恢復交易保護。',
+    session_only: '這次關閉只到 App 結束，下次開啟 App 會恢復交易保護：系統金鑰庫目前無法使用，或憑證存在備用檔案。',
 };
 
 export function AgentSection() {
@@ -805,7 +805,8 @@ export function AgentSection() {
             <span className={hud.emptyHint}>
                 關閉時，一般 UI 下單走原本的直接 HTTP 路徑；開啟後，Agent
                 與 UI 的每筆交易異動都需要一次性授權。切換立即生效，
-                不需重啟伺服器。關閉須在系統視窗確認，設定存在系統金鑰庫。
+                不需重啟伺服器。關閉須在系統視窗確認，套用到所有帳號與模擬／正式環境；
+                系統金鑰庫可用時，重新開啟 App 後仍維持關閉，否則只到 App 結束。
             </span>
             <div className={hud.switchRow}>
                 <span

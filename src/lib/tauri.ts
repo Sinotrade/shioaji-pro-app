@@ -78,6 +78,7 @@ import {
 import { loadDesktopSettings, reloadDesktopSettings, importCredentialEnv, type DesktopSettings, type CredentialEnvironment } from './desktop-credentials';
 export { loadDesktopSettings, reloadDesktopSettings, ackAgentHarnessNotice, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
 export type { DesktopSettings, AgentHarnessNotice, CredentialProfile, CredentialDraft } from './desktop-credentials';
+import { cacheAgentHarnessEnabled } from './agent-harness-state';
 import { isChildWindow } from './window-role';
 import { newPopoutWindowId } from './flash-account';
 
@@ -1353,7 +1354,9 @@ export async function setAgentHarnessEnabled(
         await reloadDesktopSettings();
     } catch (error) {
         if (recovered) void reloadIfConfiguredServerHealthy();
-        await reloadDesktopSettings().catch(() => undefined);
+        // Without a native answer, route manual mutations as protected
+        // rather than keep a direct-HTTP decision from before the switch.
+        await reloadDesktopSettings().catch(() => cacheAgentHarnessEnabled(true));
         throw error;
     }
     if (recovered) void reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy);
