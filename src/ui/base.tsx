@@ -104,7 +104,7 @@ export function Tabs<T extends string>(p: TabsProps<T>) {
     );
 }
 
-// 編輯器式的分頁（例：Chat 的對話分頁）：可以關閉、可以新增，分頁多時分頁列橫向捲動，選中的分頁會捲到看得到的地方。
+// 編輯器式的分頁（例：Agent Station 的對話分頁）：可以關閉、可以新增，分頁多時分頁列橫向捲動，選中的分頁會捲到看得到的地方。
 // 分頁本身（Base UI 的 Tab）是 <button>，按鈕裡不能再放按鈕：關閉鈕和分頁並排、tabIndex -1（Tab 鍵不會在一個分頁停兩次），
 // 用鍵盤時焦點在分頁上按 Delete（或 Backspace）關閉，寫在 aria-keyshortcuts。中鍵點分頁也會關閉（和瀏覽器、編輯器一樣）
 export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {

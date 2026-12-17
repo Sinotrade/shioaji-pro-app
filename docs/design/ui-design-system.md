@@ -24,7 +24,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | --- | --- | --- |
 | 對話框 | `src/ui` 的 `Dialog`：給 `title`（寫出要做什麼事）就有標題列與右上 ✕、置中的預設外觀與遮罩；底部的按鈕給 `actions`（〈角落對齊〉）。要自己排版時才給 `className`，並自己放 `DialogTitle` 與右上 ✕（`aria-label` 寫「關閉」）。既有的下單相關對話框（例：委託確認）維持現有寫法；新的下單相關對話框，或要把既有的換到 `Dialog`，先問維護者（原因見 ADR 0008） | — |
 | 分頁 | `src/ui` 的 `Tabs`；外觀用 `controls.css.ts` 的 `tabList`（`listClassName`）、`tab({ on })`（`tabClassName`）、`tabIndicator`（`indicatorClassName`） | — |
-| 可關閉、可新增的分頁（編輯器式，例：Chat 的對話分頁） | `src/ui` 的 `EditorTabs`（外觀由元件處理） | — |
+| 可關閉、可新增的分頁（編輯器式，例：Agent Station 的對話分頁） | `src/ui` 的 `EditorTabs`（外觀由元件處理） | — |
 | 開關 | `src/ui` 的 `Switch`（外觀由元件處理，頁面不得直接用 `hud.switchTrack`） | — |
 | 滑桿 | `src/ui` 的 `Slider`（外觀照 shadcn 的 Slider，由元件處理）；不用原生 `<input type="range">`。目前的值由頁面在旁邊顯示 | 既有 6 處原生滑桿（`RANGE_INPUT_ALLOWED`）逐面板換 |
 | 核取方塊 | 原生 `<input type="checkbox">`＋`controls.css.ts` 的 `checkbox`，外層包 `<label>`；不加 `src/ui` 的 `Checkbox`（需要半選狀態時再加） | — |

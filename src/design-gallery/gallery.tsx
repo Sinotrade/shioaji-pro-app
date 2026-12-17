@@ -285,13 +285,13 @@ function Overview({ mode }: { mode: string }) {
                     </table>
                 </Card>
 
-                <ChatKitCard />
+                <AgentStationKitCard />
             </div>
         </div>
     );
 }
 
-// ---- 編輯器式分頁與選單（Chat 面板用；外觀照 Chat 設計稿 1a、1b） ----
+// ---- 編輯器式分頁與選單（Agent Station 面板用；外觀照 Agent Station 設計稿 1a、1b） ----
 
 type Conv = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
 type Perm = 'manual' | 'auto' | 'yolo';
@@ -365,7 +365,7 @@ function ConvMenu({ onClose }: { onClose: () => void }) {
     );
 }
 
-function ChatTabsDemo({ narrow }: { narrow?: boolean }) {
+function AgentStationTabsDemo({ narrow }: { narrow?: boolean }) {
     const [open, setOpen] = useState<Conv[]>(narrow ? ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'] : ['c1', 'c2', 'c3', 'c4']);
     const [active, setActive] = useState<Conv | null>('c1');
     const [mode, setMode] = useState<Perm>('manual');
@@ -405,12 +405,12 @@ function ChatTabsDemo({ narrow }: { narrow?: boolean }) {
     );
 }
 
-function ChatKitCard() {
+function AgentStationKitCard() {
     return (
         <Card title='編輯器式分頁 EditorTabs／選單 Menu' note='分頁可關閉（滑過或選中時出現關閉鈕；焦點在分頁上按 Delete）、可新增；太多時分頁列橫向捲動。選單打開後方向鍵移動、Enter 選、Esc 只關選單' className={g.full}>
-            <ChatTabsDemo />
+            <AgentStationTabsDemo />
             <div className={g.row}>
-                <ChatTabsDemo narrow />
+                <AgentStationTabsDemo narrow />
                 <div className={`${ui.menuPopup} ${g.menuStatic}`}>
                     <div className={ui.menuGroupLabel}>權限模式（下一個回合生效）</div>
                     <div className={ui.menuItem}>

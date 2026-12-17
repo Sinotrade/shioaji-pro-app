@@ -274,7 +274,7 @@ export interface HoverPopoverProps {
 }
 
 /**
- * 編輯器式的分頁列（例：Chat 的對話分頁）：分頁可以關閉、可以新增，太多時分頁列可以橫向捲動。
+ * 編輯器式的分頁列（例：Agent Station 的對話分頁）：分頁可以關閉、可以新增，太多時分頁列可以橫向捲動。
  * 外觀由元件決定（`ui.css.ts` 的 `editorTab*`）：選中＝面板底色＋主要文字＋下緣 2px 強調色。
  * 和 `Tabs` 一樣，`items` 不含內容，頁面依 `value` 決定 `children` 畫哪一頁；換頁時內容不重新掛上、不播動畫。
  * 方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；焦點在分頁上按 Delete 關閉那一頁（`onClose`）。
