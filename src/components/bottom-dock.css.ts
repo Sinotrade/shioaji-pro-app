@@ -19,8 +19,13 @@ export const tabBar = style({
     flexShrink: 0,
 });
 
-// 分頁本身放不下時也換行（選取塊跟著選中那一頁的位置，controls.css.ts 的 tabIndicator）
+// 分頁本身放不下時也換行
 export const tabList = style({ flexWrap: 'wrap', rowGap: vars.space[2] });
+
+// 選中的分頁：強調色外框＋淡底（和 Segmented 選中的外觀一樣，不滑動）。用 aria-selected 提高優先序，蓋過 tab({ on: true }) 的透明外框
+export const tabOn = style({
+    selectors: { '&[aria-selected="true"]': { borderColor: vars.color.accent, background: vars.color.accentDim } },
+});
 
 // 目前分頁的內容：摘要列、查詢錯誤與表格，撐滿剩下的高度
 export const dockPanel = style({
@@ -61,6 +66,13 @@ export const scopeSelect = style([select, {
 export const tabStatus = style({
     fontSize: vars.fontSize[1],
     whiteSpace: 'nowrap',
+});
+
+// 摘要列尾端的狀態說明（估算方式／美股查詢的問題），靠右、次要文字色
+export const statusHint = style({
+    marginLeft: 'auto',
+    fontSize: vars.fontSize[1],
+    color: vars.color.mutedForeground,
 });
 
 // 查詢錯誤列（分頁上方）

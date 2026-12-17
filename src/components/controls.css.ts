@@ -171,8 +171,7 @@ export const tabIndicator = style({
     border: `1px solid ${vars.color.accent}`,
     borderRadius: vars.radius.sm,
     selectors: {
-        // 上緣與高度跟著選中的分頁：分頁列換行時（〈寬度不夠時〉）選取塊只蓋住那一頁，不會撐滿兩列
-        '&[data-orientation="horizontal"]': { top: 'var(--active-tab-top)', height: 'var(--active-tab-height)' },
+        '&[data-orientation="horizontal"]': { top: 0, bottom: 0 },
         '&[data-orientation="vertical"]': { left: 0, right: 0 },
     },
     '@media': { '(forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '-2px' } },

@@ -38,6 +38,7 @@ vi.mock('./bottom-dock-account', async () => {
 });
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useDockPref: (k: string, _a: unknown, fallback: string) => [k === 'market' ? m.market : fallback, vi.fn()] }));
 import { BottomDock } from './bottom-dock';
+import { statusHint as statusHintClass } from './bottom-dock.css';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
 let view: ReactTestRenderer | undefined;
@@ -175,9 +176,9 @@ describe('Intl account scope (#502)', () => {
         m.twQuery = { updatedAt: twTime, error: '台股查詢失敗', needsReconcile: true, reasons: [] };
         m.us = { ...m.us, positionsUpdatedAt: usPosTime, updatedAt: usOrdTime, error: null, hint: null };
         m.usAccountStatus = { updatedAt: usAcctTime, error: null, loading: false };
-        // 狀態的說明放在 HoverPopover（#505），不放 title
-        const popover = () => view!.root.find(n => typeof n.props.label === 'string' && n.props.label.includes('查詢') && 'children' in n.props && n.type !== 'span');
-        const status = () => popover().props.label as string;
+        // 狀態的說明是摘要列尾端看得到的提示（#505），不放 title
+        const status = () => text(view!.root.find(n => n.type === 'span' && text(n).includes(' · ') && /查詢/.test(text(n)) && n.children.every(c => typeof c === 'string')));
+        const hint = () => text(view!.root.find(n => n.type === 'span' && n.props.className === statusHintClass));
         const at = (t: number) => new Date(t).toLocaleTimeString();
         await mount();
         expect(status()).toContain('待對帳');
@@ -193,7 +194,7 @@ describe('Intl account scope (#502)', () => {
         await clickTab('委託');
         await act(async () => view!.update(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })));
         expect(status()).toBe(`待對帳 · 查詢 ${at(usOrdTime)}`);
-        expect(popover().props.children).toBe('美股委託查詢失敗');
+        expect(hint()).toBe('美股委託查詢失敗');
         // 美股庫存尚未查詢成功：顯示尚未查詢，不借用台股的時間
         m.us = { ...m.us, positionsUpdatedAt: null };
         await clickTab('持倉');

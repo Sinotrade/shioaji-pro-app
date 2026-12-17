@@ -62,7 +62,7 @@ import {
 import * as styles from './bottom-dock.css';
 import * as c from './controls.css';
 import * as panel from './panel.css';
-import { HoverPopover, Segmented, Tabs } from '../ui';
+import { Segmented, Tabs } from '../ui';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
 
 type TabKey = 'positions' | 'orders' | 'account';
@@ -243,7 +243,9 @@ export function BottomDock({
     const statusLabel = usOnly
         ? (usQuery.problem ? '待對帳' : modeLabel)
         : queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : modeLabel;
-    const statusTitle = usOnly ? usQuery.problem ?? modeTitle : queryStatus.error ?? modeTitle;
+    // 狀態的說明寫在摘要列尾端（看得到的提示，不用 title）。台股查詢錯誤已在下方的錯誤列顯示，這裡只寫估算方式；
+    // 只看美股時寫美股查詢的問題（沒有問題時寫估算方式）
+    const statusHint = usOnly ? usQuery.problem ?? modeTitle : modeTitle;
     const statusUpdatedAt = usOnly ? usQuery.updatedAt : queryStatus.updatedAt;
 
     // 帳務分頁的美股區只查範圍內的 H 帳戶
@@ -270,14 +272,11 @@ export function BottomDock({
             className={styles.dock}
             headerClassName={styles.tabBar}
             listClassName={`${c.tabList} ${styles.tabList}`}
-            tabClassName={(on) => c.tab({ on, size: 'sm' })}
-            indicatorClassName={c.tabIndicator}
+            // 不用滑動的 indicatorClassName：這個元件跟著持倉報價重畫，指示線每次 render 都會量版面（UX-PERF-1）；選中的外框與淡底由 tabOn 畫
+            tabClassName={(on) => `${c.tab({ on, size: 'sm' })} ${styles.tabOn}`}
             panelClassName={styles.dockPanel}
             actions={<>
-                {/* 狀態的說明（估算方式或查詢失敗的原因）滑過看，不放在 title（title 只給截斷文字的全文） */}
-                <span className={styles.tabStatus}>
-                    <HoverPopover label={statusText}>{statusTitle}</HoverPopover>
-                </span>
+                <span className={styles.tabStatus}>{statusText}</span>
                 <span className={styles.tabSpacer} />
                 <select
                     className={styles.scopeSelect}
@@ -394,6 +393,7 @@ export function BottomDock({
                         </span>
                     </span>
                 )}
+                <span className={styles.statusHint}>{statusHint}</span>
             </div>
             {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} className={styles.queryError}>{queryError}</div>}
             {tab === 'positions' && (
