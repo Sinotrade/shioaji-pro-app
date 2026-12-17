@@ -7,7 +7,8 @@ import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { buildDealsCsv, dealsFileName, saveDealsCsv, sortDeals, twDealRows, usDealRows } from '../lib/deals-export';
 import { useEffect, useMemo, useState } from 'react';
 import {
     cancelOrder,
@@ -372,6 +373,26 @@ export function OrdersPane({
         const tw = [...scoped].reverse().map((t, i): OrderRow => ({ kind: 'tw', key: twOrderRowKey(t, i), ts: normTs(t.status.order_ts), t }));
         return mergeNewestFirst(tw, usRows);
     }, [scoped, usRows]);
+
+    // 匯出成交明細（#334）：目前帳戶範圍與市場內所有委託的成交，一筆成交一列；
+    // 不受狀態篩選影響（部分成交後取消的單也有成交）
+    const dealRows = useMemo(() => sortDeals([
+        ...twDealRows(scoped.map(t => ({ t, market: tradeMarket(t), account: tradeAccountRef(t, fallback) }))),
+        ...usDealRows(usRows.flatMap(r => r.kind === 'us' ? [r.t] : [])),
+    ]), [scoped, usRows, fallback]);
+    const [exporting, setExporting] = useState(false);
+    const exportDeals = async () => {
+        if (exporting || dealRows.length === 0) return;
+        setExporting(true);
+        try {
+            const saved = await saveDealsCsv(buildDealsCsv(dealRows), dealsFileName(new Date()));
+            if (saved) notify({ kind: 'ok', title: `已匯出成交明細 ${dealRows.length} 筆`, body: saved });
+        } catch (reason) {
+            notify({ kind: 'err', title: '成交明細匯出失敗', body: reason instanceof Error ? reason.message : String(reason) });
+        } finally {
+            setExporting(false);
+        }
+    };
 
     const bucketCounts = useMemo(() => {
         const counts = { active: 0, filled: 0, dead: 0 };
@@ -870,6 +891,17 @@ export function OrdersPane({
                         {c.label} {c.n ?? 0}
                     </button>
                 ))}
+                <span className={styles.batchSpacer} />
+                <button
+                    className={styles.exportBtn}
+                    disabled={exporting || dealRows.length === 0}
+                    onClick={() => void exportDeals()}
+                    title={dealRows.length === 0
+                        ? '目前帳戶範圍與市場沒有成交'
+                        : `匯出目前帳戶範圍與市場的 ${dealRows.length} 筆成交（CSV，Excel 可開；不受狀態篩選影響）`}
+                >
+                    <Download size={11} aria-hidden /> 匯出成交
+                </button>
             </div>
             <div className={styles.paneScroll}>
                 {us && market !== 'F' && !scopeKey && us.hint && (
