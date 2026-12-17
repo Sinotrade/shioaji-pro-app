@@ -7,7 +7,9 @@ import type {
     CollapsibleProps,
     DialogProps,
     DialogTitleProps,
+    EditorTabsProps,
     HoverPopoverProps,
+    MenuProps,
     RadioGroupProps,
     SegmentedProps,
     SelectProps,
@@ -64,3 +66,32 @@ export const HoverPopover =({ label, children }: HoverPopoverProps) => h('span',
 
 // 替身一律展開，測試看得到裡面的內容
 export const Collapsible = ({ label, children }: CollapsibleProps) => h('div', null, h('button', null, label), children);
+
+// 替身：分頁是 role="tab" 的按鈕，關閉鈕與新增鈕是一般按鈕；內容照樣畫
+export const EditorTabs = <T extends string>({ items, value, onChange, onClose, add, actions, label, children }: EditorTabsProps<T>) =>
+    h('div', null,
+        h('div', { role: 'tablist', 'aria-label': label },
+            items.map((i) => h('span', { key: i.value },
+                // 和 Base UI 一樣：點已選中的分頁不呼叫 onChange
+                h('button', { role: 'tab', 'aria-selected': i.value === value, onClick: () => { if (i.value !== value) onChange(i.value); } },
+                    i.label, i.status ? `（${i.status.label}）` : null),
+                onClose && i.closable !== false
+                    ? h('button', { type: 'button', 'aria-label': `關閉「${i.label}」`, onClick: () => onClose(i.value) })
+                    : null))),
+        add ? h('button', { type: 'button', 'aria-label': add.label, onClick: add.onAdd }) : null,
+        actions,
+        children);
+
+// 替身一律展開：按鈕之後直接列出所有項目，選了不會關。和 Base UI 一樣：點已選中的選項也呼叫 onChange；整個選單停用時項目也停用
+export const Menu = ({ label, trigger, triggerLabel, groups, footer, disabled }: MenuProps) =>
+    h('div', null,
+        h('button', { type: 'button', 'aria-label': triggerLabel, disabled }, trigger),
+        h('div', { role: 'menu', 'aria-label': label },
+            groups.map((g, gi) => h('div', { key: gi, role: 'group', 'aria-label': g.label },
+                'radios' in g
+                    ? g.radios.map((r) => h('button', {
+                        key: r.value, role: 'menuitemradio', 'aria-checked': r.value === g.value, disabled: disabled || r.disabled,
+                        onClick: () => g.onChange(r.value),
+                    }, r.label))
+                    : g.items.map((i) => h('button', { key: i.key, role: 'menuitem', disabled: disabled || i.disabled, onClick: i.onSelect }, i.label)))),
+            footer));

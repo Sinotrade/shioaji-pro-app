@@ -1,11 +1,15 @@
 // src/design-gallery/gallery.tsx — 元件總覽與「既有下單面板 vs 新元件重組」對照（只在開發頁用，不改既有畫面）
 
-import { Bell, Check, Copy, Download, Lock, Minus, Plus, RefreshCw, Search, Settings, Star, Trash2 } from 'lucide-react';
+import {
+    Bell, Check, ChevronDown, Columns2, Copy, Download, Ellipsis, Hand, Lock, Minus, Orbit, Pencil, Plus, RefreshCw, Search, Settings,
+    ShieldAlert, ShieldCheck, Sparkle, SquareTerminal, Star, Trash2,
+} from 'lucide-react';
 import { useState } from 'react';
 import * as c from '../components/controls.css';
 import * as ot from '../components/order-ticket.css';
 import * as panel from '../components/panel.css';
-import { Collapsible, Dialog, HoverPopover, RadioGroup, Segmented, Select, Slider, Switch, Tabs } from '../ui';
+import { Orb } from '../components/orb';
+import { Collapsible, Dialog, EditorTabs, HoverPopover, Menu, RadioGroup, Segmented, Select, Slider, Switch, Tabs, type EditorTabItem } from '../ui';
 import * as ui from '../ui/ui.css';
 import { vars } from '../theme.css';
 import * as g from './gallery.css';
@@ -280,8 +284,157 @@ function Overview({ mode }: { mode: string }) {
                         </tbody>
                     </table>
                 </Card>
+
+                <ChatKitCard />
             </div>
         </div>
+    );
+}
+
+// ---- 編輯器式分頁與選單（Chat 面板用；外觀照 Chat 設計稿 1a、1b） ----
+
+type Conv = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
+type Perm = 'manual' | 'auto' | 'yolo';
+
+const CONVS: Record<Conv, { title: string; prov: 'claude' | 'codex' | 'agy' }> = {
+    c1: { title: '2330 法說會摘要', prov: 'claude' },
+    c2: { title: 'TXF 夜盤策略回測', prov: 'codex' },
+    c3: { title: '半導體族群掃描', prov: 'agy' },
+    c4: { title: '期權部位檢查', prov: 'claude' },
+    c5: { title: '自選清單整理', prov: 'codex' },
+    c6: { title: '除權息行事曆', prov: 'agy' },
+};
+
+function ProvIcon({ prov }: { prov: 'claude' | 'codex' | 'agy' }) {
+    return prov === 'claude' ? <Sparkle className={`${c.icon.sm} ${g.provClaude}`} />
+        : prov === 'codex' ? <SquareTerminal className={`${c.icon.sm} ${g.provCodex}`} />
+            : <Orbit className={`${c.icon.sm} ${g.provAgy}`} />;
+}
+
+const STATUS: Partial<Record<Conv, EditorTabItem<Conv>['status']>> = {
+    c2: { label: '執行中', indicator: <Orb /> },
+    c3: { label: '等你回應', indicator: <span className={g.dotWarning} /> },
+    c4: { label: '未讀', indicator: <span className={g.dotAccent} /> },
+};
+
+const PERM_ICON = { manual: Hand, auto: ShieldCheck, yolo: ShieldAlert } as const;
+const PERM_NAME = { manual: 'Manual', auto: 'Auto', yolo: 'Yolo' } as const;
+
+function PermMenu({ mode, onMode }: { mode: Perm; onMode: (m: Perm) => void }) {
+    const Icon = PERM_ICON[mode];
+    return (
+        <Menu
+            label='權限模式'
+            triggerLabel={`權限：${PERM_NAME[mode]}`}
+            trigger={<><Icon className={c.icon.sm} aria-hidden />{PERM_NAME[mode]}<ChevronDown className={c.icon.sm} aria-hidden /></>}
+            triggerClassName={c.button({ tone: 'ghost', size: 'sm' })}
+            side='top'
+            groups={[{
+                label: '權限模式（下一個回合生效）',
+                value: mode,
+                onChange: onMode,
+                radios: [
+                    { value: 'manual', label: 'Manual（預設）', description: '編輯檔案、執行指令前先問你', icon: <Hand className={c.icon.sm} /> },
+                    { value: 'auto', label: 'Auto', description: 'Agent 自己核准例行動作，有風險的才問你', icon: <ShieldCheck className={c.icon.sm} /> },
+                    { value: 'yolo', label: 'Yolo', description: '尚未確認 Agent 碰不到 Pro 資料夾與交易服務', icon: <ShieldAlert className={c.icon.sm} />, disabled: true },
+                ],
+            }]}
+        />
+    );
+}
+
+function ConvMenu({ onClose }: { onClose: () => void }) {
+    return (
+        <Menu
+            label='分頁'
+            triggerLabel='更多'
+            trigger={<Ellipsis className={c.icon.sm} aria-hidden />}
+            triggerClassName={c.iconButton({ size: 'sm' })}
+            align='end'
+            groups={[
+                { items: [
+                    { key: 'rename', label: '重新命名', icon: <Pencil className={c.icon.sm} />, onSelect: () => undefined },
+                    { key: 'split', label: '移到右邊', icon: <Columns2 className={c.icon.sm} />, shortcut: '⌘\\', onSelect: () => undefined },
+                ] },
+                { items: [
+                    { key: 'close', label: '關閉分頁', shortcut: 'Delete', onSelect: onClose },
+                    { key: 'delete', label: '刪除對話', description: '停止、清本機紀錄、保留資料夾', tone: 'danger', icon: <Trash2 className={c.icon.sm} />, onSelect: () => undefined },
+                ] },
+            ]}
+        />
+    );
+}
+
+function ChatTabsDemo({ narrow }: { narrow?: boolean }) {
+    const [open, setOpen] = useState<Conv[]>(narrow ? ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'] : ['c1', 'c2', 'c3', 'c4']);
+    const [active, setActive] = useState<Conv | null>('c1');
+    const [mode, setMode] = useState<Perm>('manual');
+    const close = (v: Conv) => {
+        const i = open.indexOf(v);
+        const next = open.filter((x) => x !== v);
+        setOpen(next);
+        if (active === v) setActive(next[i] ?? next[i - 1] ?? null);
+    };
+    const add = () => {
+        const free = (Object.keys(CONVS) as Conv[]).find((k) => !open.includes(k));
+        if (!free) return;
+        setOpen([...open, free]);
+        setActive(free);
+    };
+    return (
+        <div className={`${g.editorFrame} ${narrow ? g.editorNarrow : ''}`}>
+            <EditorTabs<Conv>
+                label='對話'
+                value={active}
+                onChange={setActive}
+                onClose={close}
+                add={{ label: '新對話', onAdd: add }}
+                actions={active ? <ConvMenu onClose={() => close(active)} /> : undefined}
+                items={open.map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
+                className={g.editorRoot}
+                panelClassName={g.editorPanel}
+            >
+                <span>{active ? `「${CONVS[active].title}」的對話內容` : '沒有開著的對話。按 + 開新對話'}</span>
+                {!narrow && (
+                    <div className={g.composerRow}>
+                        <PermMenu mode={mode} onMode={setMode} />
+                    </div>
+                )}
+            </EditorTabs>
+        </div>
+    );
+}
+
+function ChatKitCard() {
+    return (
+        <Card title='編輯器式分頁 EditorTabs／選單 Menu' note='分頁可關閉（滑過或選中時出現關閉鈕；焦點在分頁上按 Delete）、可新增；太多時分頁列橫向捲動。選單打開後方向鍵移動、Enter 選、Esc 只關選單' className={g.full}>
+            <ChatTabsDemo />
+            <div className={g.row}>
+                <ChatTabsDemo narrow />
+                <div className={`${ui.menuPopup} ${g.menuStatic}`}>
+                    <div className={ui.menuGroupLabel}>權限模式（下一個回合生效）</div>
+                    <div className={ui.menuItem}>
+                        <span className={ui.menuItemIcon}><Hand className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>Manual（預設）</span><span className={ui.menuItemDesc}>編輯檔案、執行指令前先問你</span></span>
+                    </div>
+                    <div className={ui.menuItem} data-checked='' data-highlighted=''>
+                        <span className={ui.menuItemIcon}><ShieldCheck className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>Auto</span><span className={ui.menuItemDesc}>Agent 自己核准例行動作，有風險的才問你</span></span>
+                        <span className={ui.menuItemEnd}><Check className={c.icon.sm} aria-hidden /></span>
+                    </div>
+                    <div className={ui.menuItem} data-disabled=''>
+                        <span className={ui.menuItemIcon}><ShieldAlert className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>Yolo</span><span className={ui.menuItemDesc}>尚未確認 Agent 碰不到 Pro 資料夾與交易服務</span></span>
+                    </div>
+                    <div className={ui.menuSeparator} />
+                    <div className={ui.menuItem} data-tone='danger'>
+                        <span className={ui.menuItemIcon}><Trash2 className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>刪除對話</span></span>
+                    </div>
+                    <div className={ui.menuFooter}>選單的靜態預覽：選中、滑過、停用、危險動作</div>
+                </div>
+            </div>
+        </Card>
     );
 }
 

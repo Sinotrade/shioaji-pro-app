@@ -272,3 +272,161 @@ export interface HoverPopoverProps {
     label: string;
     children: ReactNode;
 }
+
+/**
+ * 編輯器式的分頁列（例：Chat 的對話分頁）：分頁可以關閉、可以新增，太多時分頁列可以橫向捲動。
+ * 外觀由元件決定（`ui.css.ts` 的 `editorTab*`）：選中＝面板底色＋主要文字＋下緣 2px 強調色。
+ * 和 `Tabs` 一樣，`items` 不含內容，頁面依 `value` 決定 `children` 畫哪一頁；換頁時內容不重新掛上、不播動畫。
+ * 方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；焦點在分頁上按 Delete 關閉那一頁（`onClose`）。
+ * 關閉後由頁面決定換到哪一頁（改 `value`）。關閉前焦點在分頁列裡時：關的是選中的分頁，焦點移到新的選中分頁；
+ * 關的是別的分頁，焦點移到原位置的分頁（連按 Delete 可以一路關下去）；沒有分頁時移到新增鈕
+ * @example
+ * ```tsx
+ * <EditorTabs
+ *     label='對話'
+ *     value={active}
+ *     onChange={setActive}
+ *     onClose={closeTab}
+ *     add={{ label: '新對話', onAdd: openNew }}
+ *     actions={<Menu label='分頁' triggerLabel='更多' trigger={<Ellipsis className={icon.sm} aria-hidden />}
+ *         triggerClassName={iconButton()} groups={[{ items: moreItems }]} />}
+ *     items={tabs.map((t) => ({
+ *         value: t.id,
+ *         label: t.title,
+ *         icon: <ProviderIcon provider={t.provider} />,
+ *         status: t.running ? { label: '執行中', indicator: <Orb /> } : undefined,
+ *     }))}
+ * >
+ *     <Conversation id={active} />
+ * </EditorTabs>
+ * ```
+ */
+export interface EditorTabsProps<T extends string> {
+    /** 目前的分頁；沒有分頁時給 null（`children` 照樣畫，例：空狀態） */
+    value: T | null;
+    onChange: (value: T) => void;
+    items: EditorTabItem<T>[];
+    /** 分頁列的名稱（給螢幕閱讀器） */
+    label: string;
+    /** 給了就每個分頁都有關閉鈕（`closable: false` 的除外），焦點在分頁上時 Delete 也會關閉 */
+    onClose?: (value: T) => void;
+    /** 分頁列最後的「+」鈕；`label` 是它的名稱（例：「新對話」） */
+    add?: { label: string; onAdd: () => void };
+    /** 分頁列右端的內容（例：「更多」的 `Menu`）；不跟著分頁捲動 */
+    actions?: ReactNode;
+    /** 最外層的樣式（例：在面板裡撐滿高度） */
+    className?: string;
+    /** 內容區的樣式 */
+    panelClassName?: string;
+    /** 目前分頁的內容 */
+    children: ReactNode;
+}
+
+export interface EditorTabItem<T extends string> {
+    value: T;
+    /** 分頁標題；太長時截斷，滑過顯示全文 */
+    label: string;
+    /** 標題前的圖示（裝飾，元件會加 aria-hidden） */
+    icon?: ReactNode;
+    /**
+     * 分頁的狀態（例：執行中、等你回應、未讀）：`indicator` 畫在關閉鈕的位置（滑過或焦點在分頁上時換成關閉鈕），
+     * `label` 接在分頁名稱後面給螢幕閱讀器讀，不只靠顏色或圖示表示
+     */
+    status?: { label: string; indicator: ReactNode };
+    /** 預設 true（有 `onClose` 時） */
+    closable?: boolean;
+}
+
+/**
+ * 選單（＝shadcn DropdownMenu）：一組動作，或一組互斥的選項（`menuitemradio`）。點按鈕打開，
+ * 選了一項就關閉，焦點回到按鈕；Esc 走 `useEscClose`，第一下只關選單。外觀由元件決定（`ui.css.ts` 的 `menu*`）
+ * @example
+ * ```tsx
+ * <Menu
+ *     label='權限模式'
+ *     trigger={<><Hand className={icon.sm} aria-hidden />Manual<ChevronDown className={icon.sm} aria-hidden /></>}
+ *     triggerLabel='權限：Manual'
+ *     triggerClassName={button({ tone: 'ghost', size: 'sm' })}
+ *     side='top'
+ *     groups={[{
+ *         label: '權限模式（下一個回合生效）',
+ *         value: mode,
+ *         onChange: setMode,
+ *         radios: [
+ *             { value: 'manual', label: 'Manual', description: '編輯檔案、執行指令前先問你', icon: <Hand className={icon.sm} /> },
+ *             { value: 'auto', label: 'Auto', description: 'Agent 自己核准例行動作，有風險的才問你', icon: <ShieldCheck className={icon.sm} /> },
+ *         ],
+ *     }]}
+ * />
+ * ```
+ * 一組動作：
+ * @example
+ * ```tsx
+ * <Menu label='對話' triggerLabel='更多' trigger={<Ellipsis className={icon.sm} aria-hidden />} triggerClassName={iconButton()}
+ *     align='end'
+ *     groups={[
+ *         { items: [{ key: 'rename', label: '重新命名', icon: <Pencil className={icon.sm} />, onSelect: rename }] },
+ *         { items: [{ key: 'delete', label: '刪除對話', tone: 'danger', icon: <Trash2 className={icon.sm} />, onSelect: askDelete }] },
+ *     ]}
+ * />
+ * ```
+ */
+export interface MenuProps {
+    /** 選單的名稱（給螢幕閱讀器） */
+    label: string;
+    /** 按鈕的內容 */
+    trigger: ReactNode;
+    /** 按鈕的名稱（`aria-label`）。按鈕上只有圖示，或文字不足以說明是什麼時必填 */
+    triggerLabel?: string;
+    /** 按鈕的樣式（例：`button({ tone: 'ghost', size: 'sm' })`、`iconButton()`） */
+    triggerClassName: string;
+    /** 每組之間畫分隔線；組的 `label` 是組名（標在組的上方，也是螢幕閱讀器讀的組名） */
+    groups: MenuGroup[];
+    /** 項目下面的說明（不能點，例：提醒）；樣式由元件給 */
+    footer?: ReactNode;
+    /** 選單在按鈕的哪一邊（預設 bottom；放不下時自動換邊） */
+    side?: 'top' | 'bottom';
+    /** 和按鈕的哪一邊對齊（預設 start） */
+    align?: 'start' | 'end';
+    disabled?: boolean;
+}
+
+/** 一組動作，或一組互斥的選項（有 `value` 的是選項） */
+export type MenuGroup = MenuActionGroup | MenuRadioGroup;
+
+export interface MenuActionGroup {
+    label?: string;
+    items: MenuItem[];
+}
+
+/** 一組互斥選項。`V` 是選項值的型別（例：`MenuRadioGroup<PermissionMode>`），宣告成常數時 onChange 拿到的就是這個型別 */
+export interface MenuRadioGroup<V extends string = string> {
+    label?: string;
+    value: V;
+    onChange(value: V): void;
+    radios: MenuRadioItem<V>[];
+}
+
+export interface MenuItem {
+    key: string;
+    label: string;
+    /** 名稱下面的一行說明 */
+    description?: string;
+    /** 名稱前的圖示（裝飾，元件會加 aria-hidden） */
+    icon?: ReactNode;
+    /** 右側顯示的快捷鍵文字（只是提示，按鍵由頁面自己處理） */
+    shortcut?: string;
+    disabled?: boolean;
+    /** 危險動作（例：刪除）的字用 danger 色；確認照 ui-design-system.md〈危險動作的確認〉另外做 */
+    tone?: 'danger';
+    onSelect: () => void;
+}
+
+export interface MenuRadioItem<V extends string = string> {
+    value: V;
+    label: string;
+    description?: string;
+    icon?: ReactNode;
+    /** 不能選的選項：原因寫在 `description` */
+    disabled?: boolean;
+}
