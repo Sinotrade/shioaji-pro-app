@@ -32,7 +32,6 @@ import {
     contractReferenceApplies,
     getUsTickMeta,
     knownUsReference,
-    getUsExtendedBars,
     isUsRegularLabel,
     nyDateTime,
     subscribeUsSessionTicks,
@@ -46,7 +45,6 @@ import {
     usChartSessionTitle,
     usIntradaySessionValue,
     usKbarSessions,
-    usLiveFallbackSessions,
     usSessionKind,
     usReferenceCutoff,
 } from '../lib/us/us-chart-session';
@@ -74,7 +72,7 @@ import {
 } from '../lib/intraday-session';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
-import type { Candle, KBars, SseTick } from '../lib/types/market';
+import type { KBars, SseTick } from '../lib/types/market';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import {
     dateStrOffset,
@@ -112,22 +110,6 @@ function kbarsToMinBars(k: KBars): MinBar[] {
     }
     out.sort((a, b) => a.time - b.time);
     return out;
-}
-
-// 美股延長時段（舊 sidecar 沒有延長時段歷史時）：一般盤 1 分 K 接上記憶體裡的
-// 延長時段 1 分 K（成交金額同 us 歷史的近似）
-function withUsExtendedBars(bars: MinBar[], ext: Candle[]): MinBar[] {
-    if (ext.length === 0) return bars;
-    const m = new Map<number, MinBar>();
-    for (const b of bars) m.set(b.time, b);
-    for (const c of ext) {
-        if (m.has(c.time)) continue;
-        m.set(c.time, {
-            time: c.time, open: c.open, close: c.close, high: c.high, low: c.low,
-            vol: c.volume, amt: ((c.high + c.low + c.close) / 3) * c.volume,
-        });
-    }
-    return [...m.values()].sort((a, b) => a.time - b.time);
 }
 
 // legend/live readout — kept in a ref, re-rendered via rAF-throttled bump
@@ -358,8 +340,6 @@ export function IntradayChart({
     const drawnKeyRef = useRef('');
 
     const [loading, setLoading] = useState(false);
-    // 美股延長時段但 sidecar 沒給延長時段歷史（≤1.8.0b3）：標「僅即時」
-    const [usExtLiveOnly, setUsExtLiveOnly] = useState(false);
     const [empty, setEmpty] = useState(false);
     const [historyError, setHistoryError] = useState(false);
     const [reloadSeq, setReloadSeq] = useState(0);
@@ -1079,7 +1059,6 @@ export function IntradayChart({
         // limits a kbars request to 30 calendar days, so the older chunk starts
         // 29 days back and overlaps the recent query at its boundary.
         const recentStart = dateStrOffset(4);
-        const usExtended = isUs && usPick !== 'regular';
         const usSessions = isUs ? usKbarSessions(usPick) : undefined;
         fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision, usSessions })
             .then(async (k) => {
@@ -1100,14 +1079,6 @@ export function IntradayChart({
                         return [];
                     }
                 };
-                // 美股延長時段：SDK 1.8.0 起歷史就照盤別回（kbars 帶 sessions）；
-                // 舊 sidecar 只回一般盤時接上記憶體裡的延長時段 1 分 K（分鐘標籤不重疊）—
-                // 單一延長盤別不要那些一般盤 K 棒
-                const liveOnly = usExtended && !k.usExtendedHistory;
-                setUsExtLiveOnly(liveOnly);
-                if (liveOnly) {
-                    all = withUsExtendedBars(usPick === 'all' ? all : [], getUsExtendedBars(quoteKey, usLiveFallbackSessions(usPick)));
-                }
                 const lastRecent = all[all.length - 1];
                 const needNight = sessionMode === 'night' ||
                     (sessionMode === 'auto' && lastRecent !== undefined &&
@@ -1568,7 +1539,7 @@ export function IntradayChart({
         // 也會跳，若當 dep 會把同一筆 tick 的量重複累加
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [liveQuote, quoteKey, isUs]);
-    // 美股：每筆成交（帶 session 與單筆量）。只畫一般盤（含收盤競價）；
+    // 美股：每筆成交（帶 session 與單筆量）。依選定盤別畫（usChartTrade）；
     // 參考價不從成交回推（price_chg 不帶），用快照／合約檔的參考價
     useEffect(() => {
         if (!isUs) return;
@@ -1649,7 +1620,7 @@ export function IntradayChart({
     const chipLabel =
         sessionLabel ??
         (usContract
-            ? `${usChartSessionLabel(usPick)}${usPick !== 'regular' && usExtLiveOnly ? '・僅即時' : ''}`
+            ? usChartSessionLabel(usPick)
             : sessionMode === 'day'
             ? '日盤'
             : sessionMode === 'night'
@@ -1700,11 +1671,7 @@ export function IntradayChart({
                             }
                             title={
                                 usContract
-                                    ? `時段：${usChartSessionTitle(usPick)}${
-                                          usPick !== 'regular' && usExtLiveOnly
-                                              ? '（這個 SDK 版本沒有延長時段歷史，只畫 App 開著時收到的成交）'
-                                              : ''
-                                      } — 點選切換`
+                                    ? `時段：${usChartSessionTitle(usPick)} — 點選切換`
                                     : sessionMode === 'auto'
                                     ? '時段：自動（點選可固定日盤/夜盤）'
                                     : `時段：固定${sessionMode === 'day' ? '日盤' : '夜盤'}（點選切換）`

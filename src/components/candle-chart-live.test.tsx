@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { created, kbars, rangeHandlers } from './chart-session.test-harness';
+import { usChartSessionTitle } from '../lib/us/us-chart-session';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -283,7 +284,7 @@ describe('CandleChart US session (全時段／一般盤／盤前／盤後／夜�
 
     it('overnight: asks history for Overnight only and draws only overnight trades', async () => {
         vi.setSystemTime(new Date('2026-12-07T08:00:00Z')); // 12-07 03:00 ET
-        fetchMock.mockResolvedValue({ ...kbars([['2026-12-07T02:00:00', '2026-12-07T02:10:00', () => 600]]), usExtendedHistory: true });
+        fetchMock.mockResolvedValue(kbars([['2026-12-07T02:00:00', '2026-12-07T02:10:00', () => 600]]));
         const r = mount({ contract: aapl, interval: '1m', sessionMode: 'overnight', onSessionModeChange: () => {} });
         await flush();
         expect(toggle(r).props.children).toBe('夜盤');
@@ -295,21 +296,21 @@ describe('CandleChart US session (全時段／一般盤／盤前／盤後／夜�
         expect(updates().at(-1)).toMatchObject({ time: T('2026-12-07T02:11:00'), close: 601 });
     });
 
-    it('extended hours: merges the extended bars seen so far with regular history, then draws live after-hours trades', async () => {
+    it('extended hours: draws the SDK history for all sessions, then live after-hours trades', async () => {
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));
-        // App 開著時收到的盤前成交（沒有歷史，只在記憶體）
-        extTick('2026-11-19T13:00:30', '340', 50, 'PreMarket'); // 08:00:30 → 08:01
-        extTick('2026-11-19T13:00:50', '341', 20, 'PreMarket');
-        fetchMock.mockResolvedValue(kbars([['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352]]));
+        // 全時段的歷史本身含盤前（kbars 帶 sessions）
+        fetchMock.mockResolvedValue(kbars([
+            ['2026-11-19T08:00:00', '2026-11-19T08:01:00', () => 341],
+            ['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352],
+        ]));
         const onSessionModeChange = vi.fn();
         const r = mount({ contract: aapl, interval: '1m', sessionMode: 'ext', onSessionModeChange });
         await flush();
         expect(toggle(r).props.children).toBe('全時段'); // 舊版的含盤前盤後（ext）＝全時段
-        expect(r.root.findAll((n) => n.props['data-testid'] === 'us-extended-note').length).toBeGreaterThan(0);
+        expect(fetchMock.mock.calls[0]![3]).toMatchObject({ usSessions: ['Overnight', 'PreMarket', 'Regular', 'AfterHours'] });
+        expect(toggle(r).props.title).toBe(`時段：${usChartSessionTitle('all')} — 點選切換`);
         const data = lastData();
-        expect(data[0]).toMatchObject({ time: T('2026-11-19T08:01:00'), open: 340, close: 341 });
-        const vol = created.filter((c) => c.kind === 'Histogram').at(-1)!.last as any[];
-        expect(vol[0]).toMatchObject({ time: T('2026-11-19T08:01:00'), value: 70 });
+        expect(data[0]).toMatchObject({ time: T('2026-11-19T08:01:00'), close: 341 });
         expect(data.at(-1)).toMatchObject({ time: T('2026-11-19T16:00:00') });
         const fetches = fetchMock.mock.calls.length;
         extTick('2026-11-19T21:30:10', '355', 7, 'AfterHours'); // 16:30:10 → 16:31
@@ -322,33 +323,39 @@ describe('CandleChart US session (全時段／一般盤／盤前／盤後／夜�
         expect(onSessionModeChange).toHaveBeenCalledWith('all'); // all 是預設，spec 省略後仍是一般盤
     });
 
-    it('extended hours with SDK extended history: no 延長時段僅即時 note', async () => {
+    it('extended hours: no history yet is just empty (no live-only fallback)', async () => {
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));
-        fetchMock.mockResolvedValue({ ...kbars([['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352]]), usExtendedHistory: true });
-        const r = mount({ contract: aapl, interval: '1m', sessionMode: 'ext', onSessionModeChange: () => {} });
+        // App 開著時收到的盤前成交不再拿來當歷史
+        extTick('2026-11-19T13:00:30', '340', 50, 'PreMarket');
+        fetchMock.mockResolvedValue(kbars([]));
+        const r = mount({ contract: aapl, interval: '1m', sessionMode: 'pre', onSessionModeChange: () => {} });
         await flush();
-        expect(r.root.findAll((n) => n.props['data-testid'] === 'us-extended-note')).toHaveLength(0);
-        expect(toggle(r).props.title).not.toContain('沒有延長時段歷史');
+        expect(toggle(r).props.children).toBe('盤前');
+        expect(candles().setData.mock.calls.flatMap((c) => c[0] as any[])).toEqual([]);
     });
 
-    it('paging older history uses the regular-history boundary, not an older extended bar in the cache', async () => {
+    it('paging older extended history prepends the older page', async () => {
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));
-        // 記憶體裡有上週五（11/13）的盤前成交，比第一頁歷史還早
-        extTick('2026-11-13T13:00:30', '300', 50, 'PreMarket');
         fetchMock
             .mockResolvedValueOnce(kbars([['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352]]))
-            .mockResolvedValueOnce(kbars([['2026-11-18T15:50:00', '2026-11-18T16:00:00', () => 350]]))
+            // 舊一頁與已載入的第一根重疊（11/19 15:51）：重疊的那根不能重複，也不能蓋掉
+            .mockResolvedValueOnce(kbars([
+                ['2026-11-18T15:50:00', '2026-11-18T16:00:00', () => 350],
+                ['2026-11-19T15:50:00', '2026-11-19T15:51:00', () => 999],
+            ]))
             .mockResolvedValue(kbars([]));
         rangeHandlers.length = 0;
         mount({ contract: aapl, interval: '1m', sessionMode: 'ext' });
         await flush();
-        expect(lastData()[0]).toMatchObject({ time: T('2026-11-13T08:01:00'), close: 300 });
+        expect(lastData()[0]).toMatchObject({ time: T('2026-11-19T15:51:00'), close: 352 });
+        extTick('2026-11-19T21:30:10', '355', 7, 'AfterHours'); // 即時尾巴 16:31
         act(() => rangeHandlers.at(-1)!({ from: 0, to: 50 })); // 捲到最左 → 往前翻一頁
         await flush();
         const data = lastData();
-        // 11/18 的一般盤歷史在盤前那根之後，但仍比第一頁早：要留著，不能被濾掉
-        expect(data.filter((b) => b.time > T('2026-11-18T15:50:00') && b.time <= T('2026-11-18T16:00:00'))).toHaveLength(10);
+        expect(data).toHaveLength(21);
+        expect(data.find((b) => b.time === T('2026-11-19T15:51:00'))).toMatchObject({ close: 352 });
+        expect(data.at(-1)).toMatchObject({ time: T('2026-11-19T16:31:00'), close: 355 });
         expect(data.map((b) => b.time)).toEqual([...data.map((b) => b.time)].sort((a, b) => a - b));
-        expect(data[0]).toMatchObject({ time: T('2026-11-13T08:01:00') });
+        expect(data[0]).toMatchObject({ time: T('2026-11-18T15:51:00'), close: 350 });
     });
 });

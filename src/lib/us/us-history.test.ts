@@ -270,27 +270,32 @@ describe('SDK 1.8.0 query params (full / sessions / offset)', () => {
         await fetchUsTicks(AAPL, '2026-11-25', { lastCnt: 120, full: true, sessions: US_TAPE_SESSIONS });
         expect(m.post.mock.calls[0]![1]).toMatchObject({ full: true, sessions: [...US_TAPE_SESSIONS] });
     });
-    it('marks extended kbars as real history only when the sidecar returns a Session column', async () => {
+    it('sends sessions only when asked', async () => {
         const k = { datetime: ['2026-11-24T09:01:00'], Open: [1], High: [1], Low: [1], Close: [1], Volume: [1], Amount: [0] };
-        // 1.8.0 dev：帶 sessions → 回 Session 欄
         m.post.mockResolvedValueOnce({ ...k, Session: ['PreMarket'] });
         const ext = await fetchUsKbars(AAPL, '2026-11-24', '2026-11-24', { sessions: ['PreMarket', 'Regular', 'AfterHours'] });
         expect(m.post.mock.calls[0]![1]).toMatchObject({ sessions: ['PreMarket', 'Regular', 'AfterHours'] });
-        expect(ext.extendedHistory).toBe(true);
         expect(ext[0]!.time).toBe(wall('2026-11-24T04:01:00'));
-        // ≤1.8.0b3：忽略 sessions、只回一般盤（沒有 Session 欄）
-        m.post.mockResolvedValueOnce(k);
-        expect((await fetchUsKbars(AAPL, '2026-11-24', '2026-11-24', { sessions: ['PreMarket'] })).extendedHistory).toBe(false);
-        // 一般盤：不送 sessions，也不標
+        // 一般盤：不送 sessions
         m.post.mockResolvedValueOnce({ ...k, Session: ['Regular'] });
-        const reg = await fetchUsKbars(AAPL, '2026-11-24', '2026-11-24');
-        expect(m.post.mock.calls[2]![1]).not.toHaveProperty('sessions');
-        expect(reg.extendedHistory).toBeUndefined();
+        await fetchUsKbars(AAPL, '2026-11-24', '2026-11-24');
+        expect(m.post.mock.calls[1]![1]).not.toHaveProperty('sessions');
     });
-    it('needs every chunk of a long range to honor sessions', async () => {
-        const k = (dt: string, session: boolean) => ({ datetime: [dt], Open: [1], High: [1], Low: [1], Close: [1], Volume: [1], ...(session ? { Session: ['Regular'] } : {}) });
-        m.post.mockResolvedValueOnce(k('2026-09-01T14:31:00', true)).mockResolvedValueOnce(k('2026-10-01T14:31:00', false));
-        expect((await fetchUsKbars(AAPL, '2026-09-01', '2026-10-15', { sessions: ['Regular'] })).extendedHistory).toBe(false);
+    it('treats an empty range without a Session column as just empty', async () => {
+        // SDK 1.8.1 的 Session 欄空的時候不序列化：上市前、休市的區段回空欄位、沒有 Session 欄
+        const empty = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
+        const bar = { datetime: ['2026-12-01T14:31:00'], Open: [1], High: [1], Low: [1], Close: [1], Volume: [1], Amount: [0], Session: ['Regular'] };
+        m.post.mockResolvedValueOnce(empty).mockResolvedValueOnce(bar);
+        const k = await fetchUsKbars(AAPL, '2026-10-20', '2026-12-17', { sessions: ['PreMarket', 'Regular', 'AfterHours', 'Overnight'] });
+        expect(m.post).toHaveBeenCalledTimes(2);
+        expect(k.map((c) => c.time)).toEqual([wall('2026-12-01T09:31:00')]);
+        m.post.mockResolvedValueOnce(empty);
+        expect(await fetchUsKbars(AAPL, '2026-10-01', '2026-10-01', { sessions: ['PreMarket'] })).toEqual([]);
+    });
+    it('does not filter rows when the Session column length mismatches the rows', async () => {
+        const two = { datetime: ['2026-12-01T14:31:00', '2026-12-01T14:32:00'], Open: [1, 2], High: [1, 2], Low: [1, 2], Close: [1, 2], Volume: [1, 2], Session: ['Overnight'] };
+        m.post.mockResolvedValueOnce(two);
+        expect(await fetchUsKbars(AAPL, '2026-12-01', '2026-12-01', { sessions: ['Regular'] })).toHaveLength(2);
     });
     it('drops rows of other sessions when the sidecar returns a Session column', async () => {
         // 夜盤 2026-12-06 21:01 ET、盤前 12-07 04:01 ET（EST，UTC−5）
@@ -301,7 +306,6 @@ describe('SDK 1.8.0 query params (full / sessions / offset)', () => {
         });
         const k = await fetchUsKbars(AAPL, '2026-12-07', '2026-12-07', { sessions: ['Overnight'] });
         expect(k.map((b) => [b.time, b.close])).toEqual([[wall('2026-12-06T21:01:00'), 1]]);
-        expect(k.extendedHistory).toBe(true);
         // 數字 session（4＝夜盤）也認
         m.post.mockResolvedValueOnce({ datetime: ['2026-12-07T02:01:00'], Open: [1], High: [1], Low: [1], Close: [1], Volume: [1], Session: [4] });
         expect(await fetchUsKbars(AAPL, '2026-12-07', '2026-12-07', { sessions: ['Overnight'] })).toHaveLength(1);

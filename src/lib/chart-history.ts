@@ -2,7 +2,7 @@ import { getApiBase } from './runtime';
 import { fetchKbars } from './shioaji';
 import type { ContractBase } from './types/contract';
 import type { Candle, KBars } from './types/market';
-import { fetchUsKbars, type UsHistorySession, type UsKbars } from './us/us-history';
+import { fetchUsKbars, type UsHistorySession } from './us/us-history';
 
 let revision = 0;
 // Shared across mounted charts: a manual refresh must not reuse another
@@ -16,9 +16,8 @@ const pad = (n: number) => String(n).padStart(2, '0');
  * K 線、走勢面板就能用同一套 kbarsToCandles／wallClockToUtc 畫美股。
  * 美股 kbars 沒有成交金額：用 (高+低+收)/3 × 量 近似（只給走勢均價線用）。
  */
-export function usCandlesToKbars(bars: readonly Candle[] | UsKbars): ChartKBars {
-    const out: ChartKBars = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
-    if ((bars as UsKbars).extendedHistory !== undefined) out.usExtendedHistory = (bars as UsKbars).extendedHistory;
+export function usCandlesToKbars(bars: readonly Candle[]): KBars {
+    const out: KBars = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
     for (const b of bars) {
         const d = new Date(b.time * 1000);
         out.datetime.push(
@@ -34,13 +33,6 @@ export function usCandlesToKbars(bars: readonly Candle[] | UsKbars): ChartKBars 
     return out;
 }
 
-/**
- * 圖表歷史。美股要了一般盤以外的盤別（usSessions）時，usExtendedHistory 表示
- * sidecar 有沒有真的照 sessions 給（舊 sidecar 忽略 sessions，只回一般盤 —
- * 這時圖表退回用記憶體裡 App 開著時收到的延長時段 K 棒）。
- */
-export type ChartKBars = KBars & { usExtendedHistory?: boolean };
-
 export interface ChartHistoryOpts {
     timeoutMs?: number;
     revision?: number;
@@ -49,7 +41,7 @@ export interface ChartHistoryOpts {
 }
 
 /** 依 region 取 1 分 K：台股 /data/kbars；美股走 us-history（一次最多 30 天，自動分段） */
-function fetchMinuteKbars(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts): Promise<ChartKBars> {
+function fetchMinuteKbars(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts): Promise<KBars> {
     if (contract.region === 'US') return fetchUsKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, sessions: opts?.usSessions }).then(usCandlesToKbars);
     return fetchKbars(contract, start, end, { timeoutMs: opts?.timeoutMs });
 }
@@ -62,7 +54,7 @@ interface CachedHistory {
     live: boolean;
     /** 成功且有資料才會變 true；失敗、空結果維持 false */
     hasData: boolean;
-    promise: Promise<ChartKBars>;
+    promise: Promise<KBars>;
 }
 const requests = new Map<string, CachedHistory>();
 const TODAY_FMT = {

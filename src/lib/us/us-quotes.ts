@@ -22,7 +22,7 @@
 
 import { usLinkKey } from '../contract-key';
 import { decIsPositive, decNormalize, decSub } from './decimal';
-import type { Candle, SseBidAsk, SseTick } from '../types/market';
+import type { SseBidAsk, SseTick } from '../types/market';
 import { wallClockToUtc } from '../utils/kbars';
 
 /** 美股可訂閱的 quote_type（沒有 Quote）。App 內一律叫 Tick；送出時依設定可能換成 TickFull（us-tick-wire.ts） */
@@ -378,19 +378,12 @@ const sessionListeners = new Map<string, Set<() => void>>();
 /** 記下最新一筆並同步通知；監聽者在 callback 裡用 getUsTickMeta 讀這一筆 */
 export function recordUsTick(meta: UsTickMeta) {
     lastMeta.set(meta.key, meta);
-    recordUsExtendedTrade(meta);
     sessionListeners.get(meta.key)?.forEach(l => l());
 }
 
-// ---- 美股盤前／盤後／夜盤成交（圖表選了一般盤以外的盤別時用） ----
+// ---- 美股盤別與 1 分 K 標籤 ----
 //
-// SDK 1.8.0 起 kbars 帶 sessions 就有盤前、盤後、夜盤的歷史（回應多一個 Session 欄，
-// 見 us-history fetchUsKbars）。更舊的 sidecar（≤1.8.0b3）不認 sessions、只回
-// 一般盤，延長時段只能用 App 開著時收到的即時逐筆 — 這裡是那時的退路：
-// 把它們併成 1 分 K 留在記憶體（每個
-// 商品最多留 US_EXTENDED_KEEP_DAYS 個有成交的美東日期，最多記
-// US_EXTENDED_MAX_SYMBOLS 個商品，超過時丟最久沒更新的），圖表依盤別取出，
-// 全時段時和一般盤歷史接在一起畫。App 重開前的延長時段成交就沒有。
+// 盤前、盤後、夜盤的歷史由 kbars 帶 sessions 取得（見 us-history fetchUsKbars）。
 //
 // 時間全部是紐約牆鐘當 UTC 編碼的秒數（nyWallClockSec）。盤別一律看 session 欄位。
 
@@ -406,10 +399,6 @@ export const US_EXTENDED_END = 20 * US_H;
 export const US_OVERNIGHT_START = US_DAY_ROLL_HOUR * US_H;
 /** 收盤後的成交（台股定盤、美股收盤競價）併進最後一根的寬限，與 intraday-session 的 CLOSE_GRACE 相同 */
 const US_CLOSE_GRACE = 240;
-/** 依「有成交的美東日期」計，週末、假日不佔名額 */
-export const US_EXTENDED_KEEP_DAYS = 5;
-/** 全域上限：超過時丟最久沒有新成交的商品（Map 依插入順序，更新時移到最後） */
-export const US_EXTENDED_MAX_SYMBOLS = 100;
 
 /** 這筆是不是一般盤 K 線的成交（Regular，或收盤競價那幾秒的 AfterHours） */
 export function isUsRegularTrade(session: string | null | undefined, wallSec: number): boolean {
@@ -485,101 +474,10 @@ export function usSessionFrame(session: 'Overnight' | 'PreMarket' | 'Regular' | 
     }
 }
 
-/** 盤別框架裡的 1 分 K 標籤：先照 usMinuteLabel，再夾在框架裡（開盤那一刻歸第一根、收盤後的晚到成交歸最後一根） */
-export function usSessionMinuteLabel(session: 'Overnight' | 'PreMarket' | 'Regular' | 'AfterHours', wallSec: number): number {
-    const f = usSessionFrame(session, wallSec);
-    return Math.min(Math.max(usMinuteLabel(wallSec, true), f.start + 60), f.end);
-}
-
 /** 1 分 K 標籤是否落在一般盤（09:31–16:00） */
 export function isUsRegularLabel(label: number): boolean {
     const tod = label - Math.floor(label / US_DAY) * US_DAY;
     return tod > US_OPEN && tod <= US_CLOSE;
-}
-
-type ExtendedSession = 'PreMarket' | 'AfterHours' | 'Overnight';
-type ExtendedBook = { bars: Map<number, Candle>; sessions: Map<number, ExtendedSession>; days: number[] /* 由舊到新 */ };
-const extendedBars = new Map<string, ExtendedBook>();
-
-/** 只有只加量成交的延長時段 K 棒（價格借前一根收盤）；第一筆算價的成交到了改用它的價格 */
-const unpricedExtBars = new WeakSet<Candle>();
-
-function recordUsExtendedTrade(meta: UsTickMeta) {
-    if (!(meta.volume > 0)) return;
-    const price = Number(meta.price);
-    if (!Number.isFinite(price) || price <= 0) return;
-    const t = nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts);
-    if (!isUsExtendedTrade(meta.session, t)) return;
-    const session = meta.session as ExtendedSession;
-    // 夾在自己盤別的框架裡：夜盤晚到的 04:00:05 歸 04:00，不跟盤前 04:01 混在同一根
-    const label = usSessionMinuteLabel(session, t);
-    let book = extendedBars.get(meta.key);
-    if (book) extendedBars.delete(meta.key);
-    else book = { bars: new Map(), sessions: new Map(), days: [] };
-    extendedBars.set(meta.key, book); // 移到最新
-    if (extendedBars.size > US_EXTENDED_MAX_SYMBOLS) {
-        const oldest = extendedBars.keys().next().value;
-        if (oldest !== undefined) extendedBars.delete(oldest);
-    }
-    const bars = book.bars;
-    const bar = bars.get(label);
-    // 零股、特殊條件成交只加量（見 isUsTiclTrade）；新的一根用前一根的收盤
-    const priced = isUsTiclTrade(meta);
-    if (bar) {
-        // 收盤取最後抵達的那筆（與即時 K 棒相同）
-        if (priced && unpricedExtBars.delete(bar)) {
-            // 這一分第一筆算價的成交：開高低收從它開始，不留借來的收盤
-            bar.open = bar.high = bar.low = bar.close = price;
-        } else if (priced) {
-            bar.high = Math.max(bar.high, price);
-            bar.low = Math.min(bar.low, price);
-            bar.close = price;
-        }
-        bar.volume += meta.volume;
-    } else {
-        let p = price;
-        if (!priced) {
-            let prev: Candle | undefined;
-            for (const b of bars.values()) if (b.time < label && (!prev || b.time > prev.time)) prev = b;
-            if (!prev) return;
-            p = prev.close;
-        }
-        const opened: Candle = { time: label, open: p, high: p, low: p, close: p, volume: meta.volume };
-        if (!priced) unpricedExtBars.add(opened);
-        bars.set(label, opened);
-        book.sessions.set(label, session);
-        // 只留最近 US_EXTENDED_KEEP_DAYS 個有成交的日期（週末、假日不算）
-        const day = Math.floor(label / US_DAY);
-        if (!book.days.includes(day)) {
-            book.days.push(day);
-            book.days.sort((a, b) => a - b);
-            if (book.days.length > US_EXTENDED_KEEP_DAYS) {
-                book.days.splice(0, book.days.length - US_EXTENDED_KEEP_DAYS);
-                const cutoff = book.days[0]! * US_DAY;
-                for (const k of bars.keys()) {
-                    if (k < cutoff) {
-                        bars.delete(k);
-                        book.sessions.delete(k);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 這個商品記到的延長時段 1 分 K（依時間排序的複本）；sessions 給了就只取這些盤別
- * （Regular 不在這裡，一般盤看歷史）。
- */
-export function getUsExtendedBars(key: string, sessions?: readonly string[]): Candle[] {
-    const book = extendedBars.get(key);
-    if (!book) return [];
-    const out: Candle[] = [];
-    for (const [time, b] of book.bars) {
-        if (sessions && !sessions.includes(book.sessions.get(time) ?? '')) continue;
-        out.push({ ...b });
-    }
-    return out.sort((a, b) => a.time - b.time);
 }
 
 export function getUsTickMeta(key: string): UsTickMeta | undefined {
@@ -606,5 +504,4 @@ export function resetUsQuotesForTest() {
     lastMeta.clear();
     lastBidAskUs.clear();
     sessionListeners.clear();
-    extendedBars.clear();
 }
