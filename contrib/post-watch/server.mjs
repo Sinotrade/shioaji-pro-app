@@ -17,12 +17,20 @@
 //       POST /postwatch/person            {id?, name, intro, links:{fb,threads,ig,x}} 新增、修改（內建的人也可以改）
 //       POST /postwatch/person/delete     {id} 刪掉自己新增的人
 //       POST /postwatch/person/reset      {id} 內建的人還原成內建的設定
-// AI 解讀、翻譯的路徑這一版沒有（面板拿不到 ai 欄位就不顯示）。
+//       POST /postwatch/ai/settings       {provider, key?, model, baseUrl?, auto, tr?, dailyMax, prompt} AI 解讀的設定
+//       POST /postwatch/ai/models         {provider?, baseUrl?, key?} 讀這家 AI 可以用的模型（順便確認金鑰）
+//       POST /postwatch/ai/explain        {key: 貼文編號} 解讀一篇（結果掛在貼文上）
+//       POST /postwatch/ai/translate      {key: 貼文編號} 外文貼文翻成繁體中文
+//       POST /postwatch/ai/key/delete     {} 刪掉存著的金鑰
+//       回傳名單（view）的地方都附 ai（AI 的設定狀態；金鑰只給後 4 碼）。
+// AI 金鑰是使用者自己的，存在系統保管處（keystore.mjs：Windows DPAPI、macOS 鑰匙圈、Linux Secret Service），不寫進任何檔案的明文。
 
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createAi } from './ai.mjs';
+import { createKeystore } from './keystore.mjs';
 import { PEOPLE } from './people.mjs';
 import { createImageCache, createWatcher } from './watcher.mjs';
 
@@ -98,13 +106,28 @@ function isLocal(req) {
     }
 }
 
-const watcher = createWatcher({ file: FILE, people: PEOPLE, log, readFileJson, writeFileJson });
+let ai = null;
+const watcher = createWatcher({ file: FILE, people: PEOPLE, log, readFileJson, writeFileJson, onNewPosts: (posts) => ai?.onNewPosts(posts) });
+const keys = createKeystore();
+ai = createAi({
+    file: path.join(DATA_DIR, 'postwatch-ai.json'),
+    watcher,
+    log,
+    readFileJson,
+    writeFileJson,
+    protect: keys.protect,
+    unprotect: keys.unprotect,
+    forget: keys.forget,
+});
 const images = createImageCache();
+// 回傳名單的地方都附上 AI 的設定狀態（網頁拿名單時順便拿到）
+const withAi = (v) => (v && typeof v === 'object' ? { ...v, ai: ai.view() } : v);
+const wrapView = (r) => (r && typeof r === 'object' && r.view ? { ...r, view: withAi(r.view) } : r);
 
 async function handle(req, res, route, url) {
     if (route !== 'postwatch' && !route.startsWith('postwatch/')) return false;
     if (req.method === 'GET') {
-        if (route === 'postwatch') return json(res, 200, watcher.view());
+        if (route === 'postwatch') return json(res, 200, withAi(watcher.view()));
         if (route === 'postwatch/feed') return json(res, 200, watcher.feed(Number(url.searchParams.get('after')) || 0));
         if (route === 'postwatch/img') {
             const u = url.searchParams.get('u') || '';
@@ -128,7 +151,7 @@ async function handle(req, res, route, url) {
     }
     if (route === 'postwatch/select') {
         if (!Array.isArray(body?.ids)) return json(res, 400, { error: '名單格式不對' });
-        return json(res, 200, watcher.select(body.ids));
+        return json(res, 200, withAi(watcher.select(body.ids)));
     }
     if (route === 'postwatch/settings') {
         const hasPaused = typeof body?.paused === 'boolean';
@@ -138,24 +161,38 @@ async function handle(req, res, route, url) {
             const r = watcher.setPace(body.interval);
             if (!r.ok) return json(res, 400, { error: r.error });
         }
-        return json(res, 200, hasPaused ? watcher.setPaused(body.paused) : watcher.view());
+        return json(res, 200, withAi(hasPaused ? watcher.setPaused(body.paused) : watcher.view()));
     }
     if (route === 'postwatch/check') {
         const r = watcher.checkNow(typeof body?.person === 'string' ? body.person : '');
-        return json(res, 200, { ...r, view: watcher.view() });
+        return json(res, 200, { ...r, view: withAi(watcher.view()) });
     }
     if (route === 'postwatch/person') {
         if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: '格式不對' });
-        return json(res, 200, watcher.savePerson(body));
+        return json(res, 200, wrapView(watcher.savePerson(body)));
     }
     if (route === 'postwatch/person/reset') {
         if (typeof body?.id !== 'string') return json(res, 400, { error: '格式不對' });
-        return json(res, 200, watcher.resetPerson(body.id));
+        return json(res, 200, wrapView(watcher.resetPerson(body.id)));
     }
     if (route === 'postwatch/person/delete') {
         if (typeof body?.id !== 'string') return json(res, 400, { error: '格式不對' });
-        return json(res, 200, watcher.deletePerson(body.id));
+        return json(res, 200, wrapView(watcher.deletePerson(body.id)));
     }
+    if (route === 'postwatch/ai/settings') {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: '格式不對' });
+        return json(res, 200, ai.saveSettings(body));
+    }
+    if (route === 'postwatch/ai/models') return json(res, 200, await ai.listModels(body && typeof body === 'object' ? body : {}));
+    if (route === 'postwatch/ai/explain') {
+        if (!Number.isInteger(body?.key)) return json(res, 400, { error: '格式不對' });
+        return json(res, 200, ai.explain(body.key));
+    }
+    if (route === 'postwatch/ai/translate') {
+        if (!Number.isInteger(body?.key)) return json(res, 400, { error: '格式不對' });
+        return json(res, 200, ai.translate(body.key));
+    }
+    if (route === 'postwatch/ai/key/delete') return json(res, 200, { ok: true, ai: ai.deleteKey() });
     return false;
 }
 
@@ -174,7 +211,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-    log(`名人發文偵測：http://${HOST}:${PORT}/postwatch（資料在 ${DATA_DIR}）`);
+    log(`名人發文偵測：http://${HOST}:${PORT}/postwatch（資料在 ${DATA_DIR}；AI 金鑰存在 ${keys.kind}）`);
     watcher.start();
 });
 

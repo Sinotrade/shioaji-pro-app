@@ -212,7 +212,7 @@ export function createWatcher(opt) {
         random = Math.random,
         sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
         timers = { setInterval, clearInterval, setTimeout, clearTimeout },
-        // 有新貼文（不是勾選前的）時叫一次：AI 自動解讀用（AI 後端（這一版沒帶））
+        // 有新貼文（不是勾選前的）時叫一次：AI 自動解讀用（contrib/post-watch/ai.mjs）
         onNewPosts = () => {},
     } = opt;
     // 內建的名單（u- 開頭的代號留給使用者自己新增的）

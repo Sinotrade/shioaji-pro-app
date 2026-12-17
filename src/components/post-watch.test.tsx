@@ -521,7 +521,7 @@ describe('AI 解讀', () => {
         m.snap = snapOf({ view: view() });
         const old = await render(createElement(PostWatchPanel));
         await openTab(old, '追蹤名單');
-        expect(textOf(old.root)).toContain('AI 解讀要另外接（這一版的偵測程式沒有帶）');
+        expect(textOf(old.root)).toContain('偵測程式是舊版：重開偵測程式（contrib/post-watch）後才有 AI 解讀');
     });
 
     it('還沒設定：貼文上按「AI 解讀」跳到追蹤名單、直接打開設定；底下那行照有沒有用 AI 改寫', async () => {

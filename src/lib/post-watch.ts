@@ -270,17 +270,17 @@ export const postAiTranslate = async (key: number, f: typeof fetch = fetch) => r
 export const postAiDeleteKey = async (f: typeof fetch = fetch) => readJson<{ ok: boolean; ai?: PwAiView }>(await postJson(f, '/ai/key/delete', {}));
 
 /** 舊版偵測程式（偵測程式還沒重開）沒有 AI 解讀 */
-export const OLD_BACKEND_AI_MSG = 'AI 解讀要另外接（這一版的偵測程式沒有帶）';
+export const OLD_BACKEND_AI_MSG = '偵測程式是舊版：重開偵測程式（contrib/post-watch）後才有 AI 解讀';
 /** AI 解讀的頁尾：誰產生的、不是投資建議 */
 export const AI_DISCLAIMER = '用你自己的 AI 金鑰產生，可能有錯，只供參考，不是投資建議';
 /** 舊版偵測程式（偵測程式還沒重開）沒有翻譯 */
-export const OLD_BACKEND_TR_MSG = 'AI 翻譯要另外接（這一版的偵測程式沒有帶）';
+export const OLD_BACKEND_TR_MSG = '偵測程式是舊版：重開偵測程式（contrib/post-watch）後才有 AI 翻譯';
 /** AI 翻譯的頁尾 */
 export const TR_DISCLAIMER = 'AI 翻譯，可能有錯，以原文為準';
 
 /**
  * 這篇是不是外文（要不要放「翻譯」）：去掉網址、@帳號、#標籤後，至少 12 個字母，而且漢字不到三成；
- * 有日文的假名（5 個以上）也算外文。跟偵測程式的 needsTranslation（AI 後端（這一版沒帶））同一條規則。
+ * 有日文的假名（5 個以上）也算外文。跟偵測程式的 needsTranslation（contrib/post-watch/ai.mjs）同一條規則。
  */
 export function isForeign(text: string): boolean {
     const s = String(text ?? '')
