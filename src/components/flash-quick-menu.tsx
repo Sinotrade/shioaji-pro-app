@@ -6,6 +6,7 @@ import { Check, Info, Lock, Settings2, ShieldCheck, Sigma } from 'lucide-react';
 import type { FlashCond, FlashCredit, FlashLot, FlashOrderOpts } from '../lib/flash-account';
 import { TRIGGER_LIMIT_MAX_TICKS, type FlashTriggerSend } from '../lib/flash-trigger';
 import { FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason } from '../lib/order-conditions';
+import * as c from './controls.css';
 import * as styles from './flash-order.css';
 
 const CREDIT_ITEMS: [FlashCond, string, string][] = [
@@ -260,7 +261,7 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
                         )}
                         {orderCells === 'split' && orderCellsFallback && (
                             <div className={styles.menuNote} data-testid='flash-order-cells-fallback' title={orderCellsFallback}>
-                                <Info size={9} aria-hidden /> 目前以精簡顯示：{orderCellsFallback}。
+                                <Info className={c.icon.inline} aria-hidden /> 目前以精簡顯示：{orderCellsFallback}。
                             </div>
                         )}
                     </>

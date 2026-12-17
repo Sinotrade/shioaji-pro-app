@@ -80,7 +80,7 @@ import { FlashTotalsRow } from './flash-totals-bar';
 import { BookLockLabel } from './book-lock-label';
 import { FitVol } from './fit-vol';
 import { useNumberGrouping } from '../lib/number-format-prefs';
-import { LadderMine, SplitQty } from './flash-split-qty';
+import { LadderMine } from './flash-split-qty';
 import { CANCEL_PENDING_MAX_MS, failedCancels, flashCellsMode, ladderCells, markCancelling, releaseCancelling, settleCancelling, type Cancelling, type LadderCell } from '../lib/flash-cells';
 import { useThemeSettings } from '../lib/theme-store';
 // 美股分支延遲載入：台股面板（與其測試）不必載入美股下單模組
@@ -384,13 +384,15 @@ const FlashRow = memo(function FlashRow({
  * 市價單出現或消失時其他價位不會移動（免得點錯價）。量只顯示、不能點：不下單、不掛觸價；
  * 自己掛著的市價單照其他價位一樣顯示，點了刪單。
  * noData：只有快照一檔（快照沒有市價委託量），照樣佔位免得串流一到價位就移動，但不寫張數 */
-const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, split, priv, noData, onCancelAt }: {
+const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, unit, columns, split, priv, noData, onCancelAt }: {
     side: 'buy' | 'sell';
     vol: number;
     pct: number;
-    mine: number;
+    /** 自己在市價列（價格 0）的委託格（同其他價位：遮金額、刪單送出中、多筆） */
+    mine: LadderCell | undefined;
+    unit: string;
     columns: boolean;
-    /** #402 委託格＝分段：欄寬同其他價位；自己的市價單用分段膠囊（只有未成交段） */
+    /** #402 委託格＝分段：欄寬同其他價位 */
     split: boolean;
     priv: boolean;
     noData: boolean;
@@ -398,7 +400,6 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, s
 }) {
     useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
     const buy = side === 'buy';
-    const word = buy ? '買進' : '賣出';
     const title = noData ? MARKET_ROW_NO_DATA : marketRowTitle(side, vol);
     const volCell = (s: 'buy' | 'sell') => (
         <div className={styles.mktVol[s]} data-mkt={s} title={title}>
@@ -408,14 +409,7 @@ const FlashMktRow = memo(function FlashMktRow({ side, vol, pct, mine, columns, s
     );
     const chip = (s: 'buy' | 'sell') => (
         <div className={styles.chipCell}>
-            {s === side && mine > 0 && (split
-                ? <SplitQty side={s} working={mine} filled={0} priv={priv} title={priv ? `刪除市價${word}單` : `刪除市價${word}單 ${mine}`} onCancel={() => onCancelAt(buy ? 'Buy' : 'Sell', 0)} />
-                : (
-                    <button className={styles.orderChip[s]} title={`刪除市價${word}單 ${mine}`} onClick={() => onCancelAt(buy ? 'Buy' : 'Sell', 0)}>
-                        {mine}
-                    </button>
-                )
-            )}
+            {s === side && <LadderMine side={s} cell={mine} split={split} priv={priv} priceText='市價' unit={unit} onCancel={() => onCancelAt(buy ? 'Buy' : 'Sell', 0)} />}
         </div>
     );
     const trig = columns && <div className={`${styles.trigCell} ${styles.disabledCell}`} title='市價列不能掛觸價' />;
@@ -1142,20 +1136,23 @@ function FlashOrderTw({
     const cellsMode = flashCellsMode(orderCellsSetting, panelWidth, triggerLayout, fontScale);
     // 送單時記下的現沖先賣旗標（回報不帶）有新紀錄就重算
     const orderCondsVersion = useStockOrderConditionsVersion();
+    // 本交易日起點放進 memo 的依賴：trades 是穩定陣列（#402），跨日（股票 0:00、期貨 15:00）時合計要跟著換日
+    const totalsSince = flashTotalsSince(market === 'S');
+    const stockDayStart = flashTotalsSince(true);
     const orderTotals = useMemo(() => showTotals
-        ? flashOrderTotals(trades, totalsScope(contract, odd), market === 'S', flashTotalsSince(market === 'S'))
-        : null, [showTotals, trades, contract, odd, market, orderCondsVersion]);
+        ? flashOrderTotals(trades, totalsScope(contract, odd), market === 'S', totalsSince)
+        : null, [showTotals, trades, contract, odd, market, orderCondsVersion, totalsSince]);
     // #403 今天還能用現股買進回補的當沖先賣（同一套回報算法）：觸買在這之內＝回補出場單
     const coverRoom = useMemo(() => market === 'S'
-        ? dayShortCoverRoom(trades, totalsScope(contract, odd), flashTotalsSince(true))
-        : 0, [trades, contract, odd, market, orderCondsVersion]);
+        ? dayShortCoverRoom(trades, totalsScope(contract, odd), stockDayStart)
+        : 0, [trades, contract, odd, market, orderCondsVersion, stockDayStart]);
 
     // 買全刪／賣全刪可刪的筆數＝合計裡「未成交」的那一組委託（cancelSide 用同一個函式選目標）
     const sideOrderCount = useMemo(() => {
         if (!showTotals) return { buy: 0, sell: 0 };
-        const w = flashWorkingOrders(trades, totalsScope(contract, odd), flashTotalsSince(market === 'S'));
+        const w = flashWorkingOrders(trades, totalsScope(contract, odd), totalsSince);
         return { buy: w.buy.length, sell: w.sell.length };
-    }, [showTotals, trades, contract, odd, market]);
+    }, [showTotals, trades, contract, odd, market, totalsSince]);
 
     // net position for this symbol (alias-aware for continuous contracts)
     const pos = useMemo(() => {
@@ -1649,7 +1646,7 @@ function FlashOrderTw({
         setCancelling(prev => markCancelling(prev, ids, attempt));
         const timer = setTimeout(() => { cancelTimers.current.delete(timer); release(ids); }, CANCEL_PENDING_MAX_MS);
         cancelTimers.current.add(timer);
-        let results: Awaited<ReturnType<typeof cancelOrders>>;
+        let results: PromiseSettledResult<Trade>[];
         try {
             results = await cancelOrders(ids, undefined, cancelGuard());
         } catch (e) {
@@ -2229,7 +2226,7 @@ function FlashOrderTw({
                     </span>
                 </div>
             )}
-            <div className={`${styles.headRow} ${trigColumns ? styles.cols7 : styles.cols5}`}>
+            <div className={`${styles.headRow} ${trigColumns ? styles.cols7 : styles.cols5} ${cellsMode.split ? (trigColumns ? styles.colsSplit7 : styles.colsSplit5) : ''}`}>
                 {trigColumns && <span className={styles.headTrigger} title='點這一欄＝在該價掛觸價買單'>{head('觸買', '觸', 'buy')}</span>}
                 <span title={`買單：我在此價位的委託${bookUnit}數與今日成交`}>{head('買單', '單', 'buy')}</span>
                 <span title='買量：交易所五檔委託量，點一下限價下單'>{head('買量', '量', 'buy')}</span>
@@ -2270,7 +2267,8 @@ function FlashOrderTw({
                                 side={side}
                                 vol={v}
                                 pct={v > 0 ? (v / maxVol) * 90 : 0}
-                                mine={cells.get(keyOf(0))?.[side]?.working ?? 0}
+                                mine={cells.get(keyOf(0))?.[side]}
+                                unit={bookUnit}
                                 columns={trigColumns}
                                 split={cellsMode.split}
                                 priv={privMoney}

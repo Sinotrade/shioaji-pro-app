@@ -1437,8 +1437,8 @@ const segBase = style({
 });
 /** 已成交段：同 fillBadge 配色 */
 export const segFill = styleVariants({
-    buy: [segBase, { color: '#fff', background: vars.color.up, borderColor: vars.color.up, cursor: 'default' }],
-    sell: [segBase, { color: '#fff', background: vars.color.down, borderColor: vars.color.down, cursor: 'default' }],
+    buy: [segBase, { color: vars.color.upForeground, background: vars.color.upSolid, borderColor: vars.color.upSolid, cursor: 'default' }],
+    sell: [segBase, { color: vars.color.downForeground, background: vars.color.downSolid, borderColor: vars.color.downSolid, cursor: 'default' }],
 });
 /** 未成交段：同 orderChip 配色與 hover */
 export const segWork = styleVariants({
@@ -1464,13 +1464,13 @@ export const multiOrders = styleVariants({
 /** 刪單送出中（兩種寫法共用）：狀態色固定，不隨漲跌配色 */
 export const cancelPending = style({
     borderStyle: 'dashed',
-    borderColor: vars.color.amber,
-    color: vars.color.amber,
+    borderColor: vars.color.warning,
+    color: vars.color.warning,
     background: amberDim,
     cursor: 'progress',
 });
-globalStyle(`${segButton}${segWork.buy}:not(${cancelPending}):hover`, { color: '#fff', background: vars.color.up });
-globalStyle(`${segButton}${segWork.sell}:not(${cancelPending}):hover`, { color: '#fff', background: vars.color.down });
+globalStyle(`${segButton}${segWork.buy}:not(${cancelPending}):hover`, { color: vars.color.upForeground, background: vars.color.upSolid, borderColor: vars.color.upSolid });
+globalStyle(`${segButton}${segWork.sell}:not(${cancelPending}):hover`, { color: vars.color.downForeground, background: vars.color.downSolid, borderColor: vars.color.downSolid });
 /** 精簡：≤ FLASH_COLLAPSE_PX 收成五欄窄欄寬時字小一號、內距收窄，四位數放得進 */
 export const chipFit = style({
     whiteSpace: 'nowrap',
