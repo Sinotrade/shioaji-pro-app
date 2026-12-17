@@ -4,6 +4,7 @@ import { cacheDesktopConfigured } from './desktop-setup-state';
 import { cacheAgentHarnessEnabled } from './agent-harness-state';
 
 export type CredentialEnvironment = 'simulation' | 'production';
+export type AgentHarnessNotice = 'reenabled_after_upgrade' | 'session_only';
 export interface CredentialProfile {
     id: string;
     name: string;
@@ -33,6 +34,7 @@ export interface DesktopSettings {
     autoStart: boolean;
     httpsEnabled: boolean;
     agentHarnessEnabled: boolean;
+    agentHarnessNotice?: AgentHarnessNotice | null;
 }
 
 // Write-only form values. Callers clear their draft after submitting; there
@@ -51,7 +53,7 @@ export const EMPTY_DESKTOP_SETTINGS: DesktopSettings = {
     profiles: [], activeProfileId: null, configured: false, production: false,
     caPath: '', hasCaPassword: false, credentialRevision: null,
     credentialBackend: 'system', fallbackPath: null, migrationError: null,
-    autoStart: true, httpsEnabled: false, agentHarnessEnabled: true,
+    autoStart: true, httpsEnabled: false, agentHarnessEnabled: true, agentHarnessNotice: null,
 };
 
 let pendingRead: Promise<DesktopSettings> | null = null;
@@ -74,7 +76,8 @@ export function loadDesktopSettings(): Promise<DesktopSettings> {
     if (!pendingRead) {
         const started = generation;
         const read = nativeSettings('credentials_status').then(settings => {
-            if (started === generation) publish(settings);
+            // A forced reload can supersede this read without a JS mutation.
+            if (started === generation && pendingRead === read) publish(settings);
             return settings;
         }).finally(() => { if (pendingRead === read) pendingRead = null; });
         pendingRead = read;
@@ -89,6 +92,16 @@ export function loadDesktopSettings(): Promise<DesktopSettings> {
 export function reloadDesktopSettings(): Promise<DesktopSettings> {
     pendingRead = null;
     return loadDesktopSettings();
+}
+
+export async function ackAgentHarnessNotice(notice: AgentHarnessNotice): Promise<void> {
+    if (!isTauri || isChildWindow()) return;
+    try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('agent_harness_notice_ack', { notice });
+    } catch {
+        // Older desktop modules do not expose this command.
+    }
 }
 
 async function mutate(command: string, args?: Record<string, unknown>): Promise<DesktopSettings> {
@@ -106,6 +119,7 @@ async function mutate(command: string, args?: Record<string, unknown>): Promise<
 export function saveDesktopSettings(settings: Pick<DesktopSettings, 'autoStart' | 'httpsEnabled' | 'agentHarnessEnabled'>): Promise<DesktopSettings> {
     return mutate('credentials_preferences', { preferences: {
         autoStart: settings.autoStart, httpsEnabled: settings.httpsEnabled,
+        // Required by older desktop modules. Newer ones commit this in Rust.
         agentHarnessEnabled: settings.agentHarnessEnabled,
     } });
 }

@@ -11,6 +11,7 @@ import {
     Palette,
     RefreshCw,
     ShieldAlert,
+    TriangleAlert,
     UserRound,
     Volume2,
     X,
@@ -50,7 +51,7 @@ import {
     useRiskSettings,
 } from '../lib/risk';
 import { isTauri } from '../lib/runtime';
-import { loadDesktopSettings } from '../lib/desktop-credentials';
+import { ackAgentHarnessNotice, loadDesktopSettings, type AgentHarnessNotice } from '../lib/desktop-credentials';
 import { onApplyGuideRequest, requestApplyGuide } from '../lib/apply-guide-reentry';
 import { setUsPnlSession, useUsPnlSession, type UsPnlSession } from '../lib/us/us-pnl-prefs';
 import { setUsTickDetail, useUsTickDetail, type UsTickDetail } from '../lib/us/us-tick-prefs';
@@ -78,10 +79,7 @@ import {
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
 import { setDepthClickFlash, useDepthClickFlash } from '../lib/depth-flash-prefs';
-import {
-    isAgentHarnessEnabled,
-    setAgentHarnessEnabled,
-} from '../lib/tauri';
+import { setAgentHarnessEnabled } from '../lib/tauri';
 import { CUSTOM_BASES } from '../lib/custom-theme';
 import { CustomThemeEditor } from './custom-theme-editor';
 import { BackgroundExecutionSetting } from './background-execution-setting';
@@ -93,6 +91,8 @@ import * as styles from './settings-dialog.css';
 import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
 import { Switch } from '../ui';
+import { vars } from '../theme.css';
+import { icon } from './controls.css';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -737,48 +737,75 @@ export function QuotesSection() {
     );
 }
 
-function AgentSection() {
-    const [enabled, setEnabled] = useState(isAgentHarnessEnabled());
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+const HARNESS_NOTICES: Record<AgentHarnessNotice, string> = {
+    reenabled_after_upgrade: '交易保護已在這一版重新開啟。舊版的關閉設定不再沿用；如要關閉，請在下方切換並於系統視窗確認。',
+    session_only: '系統金鑰庫目前無法使用，這次關閉只到 App 結束；下次開啟 App 會恢復交易保護。',
+};
 
-    const [note, setNote] = useState('');
-    const toggle = async () => {
-        const next = !enabled;
+export function AgentSection() {
+    const [enabled, setEnabled] = useState<boolean | null>(null);
+    const [notice, setNotice] = useState<AgentHarnessNotice | null>(null);
+    const [busy, setBusy] = useState(true);
+    const [error, setError] = useState('');
+    const [restarted, setRestarted] = useState(false);
+    const mounted = useRef(false);
+
+    const refresh = async () => {
+        const settings = await loadDesktopSettings().catch(() => null);
+        if (!mounted.current) return;
+        setEnabled(settings?.agentHarnessEnabled ?? null);
+        setNotice(settings?.agentHarnessNotice ?? null);
+        setBusy(false);
+    };
+
+    useEffect(() => {
+        mounted.current = true;
+        void refresh();
+        return () => { mounted.current = false; };
+    }, []);
+
+    // Only consume notices committed to the settings page, never on a background read.
+    useEffect(() => {
+        if (notice) void ackAgentHarnessNotice(notice);
+    }, [notice]);
+
+    const toggle = async (next: boolean) => {
         setBusy(true);
         setError('');
-        setNote('');
+        setRestarted(false);
+        setNotice(null);
         try {
             const res = await setAgentHarnessEnabled(next);
-            setEnabled(next);
-            if (res.restarted) {
-                // 撿到孤兒 sidecar（上次 app 異常退出）— 已透過 native
-                // spawn 重啟以取得 harness 所有權
-                setNote('伺服器已自動重啟以建立 Agent Harness 所有權');
-            }
+            if (mounted.current) setRestarted(res.restarted);
         } catch (cause) {
-            setError(cause instanceof Error ? cause.message : String(cause));
+            if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
         } finally {
-            setBusy(false);
+            if (mounted.current) await refresh();
         }
     };
 
     return (
         <>
             <span className={hud.settingLabel}>Agent Harness</span>
+            {notice && (
+                <span className={hud.emptyHint} style={{ color: vars.color.warning }} aria-live='polite'>
+                    <TriangleAlert className={icon.inline} aria-hidden /> {HARNESS_NOTICES[notice]}
+                </span>
+            )}
             <div className={hud.switchRow}>
                 <span className={hud.switchLabel}>保護 Agent 下單操作</span>
-                <button
-                    className={hud.switchTrack[enabled ? 'on' : 'off']}
-                    disabled={busy}
-                    title={enabled ? '關閉 Agent Harness' : '開啟 Agent Harness'}
-                    onClick={() => void toggle()}
-                />
+                {enabled !== null ? (
+                    <Switch checked={enabled} disabled={busy} label='保護 Agent 下單操作' onChange={toggle} />
+                ) : busy ? (
+                    <AsyncStatus phase='loading' text='讀取交易保護設定…' />
+                ) : (
+                    <AsyncStatus phase='error' className={styles.errorText} text='無法確認交易保護狀態，請重新開啟設定。' />
+                )}
             </div>
             <span className={hud.emptyHint}>
                 關閉時，一般 UI 下單走原本的直接 HTTP 路徑；開啟後，Agent
                 與 UI 的每筆交易異動都需要一次性授權。切換立即生效，
-                不需重啟伺服器。
+                不需重啟伺服器。關閉須在系統視窗確認，設定存在系統金鑰庫。
             </span>
             <div className={hud.switchRow}>
                 <span
@@ -799,13 +826,13 @@ function AgentSection() {
                 切換後失效。每次 App 重啟都會恢復為「逐筆確認」。此安全邊界與
                 「手動下單確認」（設定 → 風控）互相獨立。
             </span>
-            {busy && (
-                <span className={hud.emptyHint}>
-                    切換中…（若需重啟伺服器約 10–60 秒）
-                </span>
+            {busy && enabled !== null && (
+                <AsyncStatus phase='loading' className={hud.emptyHint} text='切換交易保護中…（若需重啟伺服器約 10–60 秒）' />
             )}
-            {note && <span className={hud.emptyHint}>{note}</span>}
-            {error && <span className={styles.errorText}>{error}</span>}
+            {!busy && enabled !== null && restarted && (
+                <span className={hud.emptyHint}>伺服器已自動重啟以建立 Agent Harness 所有權</span>
+            )}
+            {error && <AsyncStatus phase='error' className={styles.errorText} text={error} />}
         </>
     );
 }
