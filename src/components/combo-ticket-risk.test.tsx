@@ -18,6 +18,7 @@ const m = vi.hoisted(() => {
     });
     vi.stubGlobal('window', { addEventListener: () => undefined, removeEventListener: () => undefined });
     return {
+        appLocked: false,
         place: vi.fn(),
         notify: vi.fn(),
         quotes: {} as Record<string, unknown>,
@@ -46,6 +47,7 @@ vi.mock('../lib/shioaji', () => ({
     placeComboOrder: m.place,
 }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
+vi.mock('../lib/app-lock', () => ({ APP_LOCKED_MESSAGE: '應用程式已鎖定，這筆沒有送出', isAppAccessBlocked: () => m.appLocked }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 vi.mock('./combo-strategy', () => ({ OptionStrategyBuilder: () => null }));
 vi.mock('./refresh-button', () => ({ RefreshButton: () => null }));
@@ -118,6 +120,20 @@ describe('manual combo send', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
         expect(m.place.mock.calls[0]![1]).toMatchObject({ action: 'Buy', price: 50, quantity: 2, price_type: 'LMT', order_type: 'IOC' });
         expect(operationNotice(m.notify, '🧩 組合單已送出')).toMatchObject({ kind: 'ok', title: '🧩 組合單已送出' });
+    });
+
+    it('is not sent when the app lock engages right before dispatch', async () => {
+        m.appLocked = false;
+        m.place.mockImplementation(async (_combo: unknown, _order: unknown, _account: unknown, opts?: { beforeDispatch?: () => void }) => {
+            m.appLocked = true; // 等連線初始化的空檔被鎖
+            opts?.beforeDispatch?.();
+            return { order: { id: 'c1', seqno: '001' }, status: { status: 'Submitted' } };
+        });
+        await render();
+        await setQty(1);
+        await sendManual();
+        m.appLocked = false;
+        expect(m.notify.mock.calls.some(([n]) => (n as { title?: string }).title === '🧩 組合單已送出')).toBe(false);
     });
 
     it.each(rules)('is blocked by the $name and shows the reason', async ({ qty, apply, reason }) => {

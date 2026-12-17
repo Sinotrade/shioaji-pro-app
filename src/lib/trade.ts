@@ -16,6 +16,7 @@ import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrder
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
+import { APP_LOCKED_MESSAGE, isAppAccessBlocked } from './app-lock';
 import {
     cancelOrders,
     fetchTrades,
@@ -324,6 +325,8 @@ export async function placeQuickOrder(
     let settleHold: ((orderId: string | null | undefined) => void) | null = null;
     const beforeDispatch = () => {
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+        // 按下確認後、送出前被應用程式鎖鎖住：手動單不送（自動的停損停利、觸價照送）
+        if ((opts?.source ?? 'manual') === 'manual' && isAppAccessBlocked()) throw mutationNotStartedError(APP_LOCKED_MESSAGE);
         try {
             opts?.beforeSend?.();
         } catch (e) {
@@ -478,11 +481,18 @@ export async function placeStockExitByShares(
     );
     assertTradingLive();
     if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
+    // 內層兩腳是 source:'auto'，手動的鎖定檢查在這裡
+    if (isAppAccessBlocked()) throw mutationNotStartedError(APP_LOCKED_MESSAGE);
     if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
     const after = await wholeExitBlocked();
     if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
     const out: Trade[] = [];
+    // 第一腳送出前一刻再查鎖（等連線初始化的空檔可能被鎖）；第一腳送出後第二腳照送，免得只平一半
+    const lockedBeforeSend = () => {
+        if (out.length === 0 && isAppAccessBlocked()) throw new Error(APP_LOCKED_MESSAGE);
+        opts?.beforeSend?.();
+    };
     // 每一腳各自標記：兩筆委託、兩組回報，語意要跟著各自的單。
     // 標記在該腳確認、風控都過了、真正送出前才登記（見 voiceIntentSend）。
     const voiceLeg = () =>
@@ -490,7 +500,7 @@ export async function placeStockExitByShares(
             opts?.voiceLabel
                 ? { code: contract.code, label: opts.voiceLabel, account: capturedAccount }
                 : null,
-            opts?.beforeSend,
+            lockedBeforeSend,
         );
     if (lots > 0) {
         const voice = voiceLeg();

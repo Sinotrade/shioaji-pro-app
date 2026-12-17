@@ -30,6 +30,7 @@ import { SettingsDialog } from './settings-dialog';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
 import { STREAM_LABEL } from '../lib/connection-indicator';
+import { ScreenLockSwitch } from './screen-lock-switch';
 import * as styles from './hud-header.css';
 
 function Menu({
@@ -316,6 +317,7 @@ export function HudHeader({
                 onToggle={setServerMgrOpen}
             />
             <KillSwitchButton />
+            {headerItems.screenLock && <ScreenLockSwitch />}
             <button
                 className={styles.resetBtn}
                 onClick={onOpenPanelLibrary}
