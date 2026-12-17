@@ -307,6 +307,15 @@ describe('SDK 1.8.0 query params (full / sessions / offset)', () => {
         // 非空但沒有 Session 欄的區段仍代表舊 sidecar
         m.post.mockResolvedValueOnce(empty).mockResolvedValueOnce({ ...bar, Session: undefined });
         expect((await fetchUsKbars(AAPL, '2026-10-20', '2026-12-17', { sessions: ['PreMarket'] })).extendedHistory).toBe(false);
+        // 有資料、但這段的列都不是要的盤別：仍是照 sessions 給的證據
+        m.post.mockResolvedValueOnce(empty).mockResolvedValueOnce(bar);
+        const none = await fetchUsKbars(AAPL, '2026-10-20', '2026-12-17', { sessions: ['PreMarket'] });
+        expect(none).toHaveLength(0);
+        expect(none.extendedHistory).toBe(true);
+        // Session 欄長度對不上時間欄：不能逐列篩，不當作照 sessions 給
+        const two = { datetime: ['2026-12-01T14:31:00', '2026-12-01T14:32:00'], Open: [1, 2], High: [1, 2], Low: [1, 2], Close: [1, 2], Volume: [1, 2], Session: ['Regular'] };
+        m.post.mockResolvedValueOnce(empty).mockResolvedValueOnce(two);
+        expect((await fetchUsKbars(AAPL, '2026-10-20', '2026-12-17', { sessions: ['PreMarket'] })).extendedHistory).toBe(false);
     });
     it('drops rows of other sessions when the sidecar returns a Session column', async () => {
         // 夜盤 2026-12-06 21:01 ET、盤前 12-07 04:01 ET（EST，UTC−5）

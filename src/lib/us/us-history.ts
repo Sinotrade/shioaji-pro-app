@@ -229,9 +229,11 @@ export function usKbarsBody(contract: Pick<ContractBase, 'code' | 'exchange'>, s
 function parseUsKbarsWithSessions(raw: unknown, wanted?: readonly UsHistorySession[]): { bars: Candle[]; sessions: boolean; rows: number } | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const r = raw as Record<string, unknown>;
-    const col = Array.isArray(r.Session) ? r.Session : Array.isArray(r.session) ? r.session : null;
     // 回應原本的列數（篩盤別前）：判斷這段有沒有資料
     const rows = column(r, 'ts', 'datetime')?.length ?? 0;
+    const rawCol = Array.isArray(r.Session) ? r.Session : Array.isArray(r.session) ? r.session : null;
+    // 長度對不上時間欄的 Session 欄無法逐列篩，當作沒有
+    const col = rawCol && rawCol.length === rows ? rawCol : null;
     if (!col || !wanted) {
         const bars = parseUsKbars(raw);
         return bars ? { bars, sessions: col !== null, rows } : null;
