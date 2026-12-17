@@ -229,7 +229,8 @@ export function twRealizedQty(market: TwMarket, quantity: number): string {
 }
 
 export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]; priv: boolean; version: number }) {
-    // 有期貨／選擇權列才加手續費、期交稅、淨損益三欄（#405）；證券列 SDK 不分列，顯示 —
+    // 有期貨／選擇權列才加手續費、期交稅、淨損益三欄（#405）；證券列費稅 SDK 不分列顯示 —，
+    // 證券 pnl 券商已扣費稅，淨損益欄直接用 pnl
     const withCost = rows.some(r => r.market === 'F');
     return (
         <table className={dock.table} aria-label='台股已實現損益'>
@@ -272,7 +273,9 @@ export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]
                                 <td className={`${dock.td} ${panel.dirText[dir]}`}>{signed(row.pnl, priv)}</td>
                                 {withCost && <td className={dock.td}>{cost ? money(cost.fee, priv) : '—'}</td>}
                                 {withCost && <td className={dock.td}>{cost ? money(cost.tax, priv) : '—'}</td>}
-                                {withCost && <td className={`${dock.td} ${cost ? panel.dirText[amountDir(cost.net)] : ''}`}>{cost ? signed(cost.net, priv) : '—'}</td>}
+                                {withCost && (stock
+                                    ? <td className={`${dock.td} ${panel.dirText[dir]}`}>{signed(row.pnl, priv)}</td>
+                                    : <td className={`${dock.td} ${cost ? panel.dirText[amountDir(cost.net)] : ''}`}>{cost ? signed(cost.net, priv) : '—'}</td>)}
                                 <td className={`${dock.td} ${pct === null ? '' : panel.dirText[dir]}`}>{pct === null ? '—' : `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`}</td>
                             </>}
                         />

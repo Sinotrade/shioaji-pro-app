@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addCost, futuresCost, futuresCostTotal, netLabel } from './realized-cost';
+import { addCost, futuresCost, futuresCostTotal } from './realized-cost';
 import type { FutureProfitLoss } from './shioaji';
 
 // 測試資料皆為虛構
@@ -28,12 +28,5 @@ describe('futuresCostTotal', () => {
     it('sums complete rows and counts missing ones', () => {
         expect(futuresCostTotal([fut(2000, 40, 46), fut(-500, 40, 45), { pnl: 10 }])).toEqual({ fee: 80, tax: 91, rows: 2, missing: 1 });
         expect(addCost(futuresCostTotal([fut(1, 1, 2)]), futuresCostTotal([fut(1, 3, 4)]))).toEqual({ fee: 4, tax: 6, rows: 2, missing: 0 });
-    });
-});
-
-describe('netLabel', () => {
-    it('says only options/futures costs are deducted when stock P&L is included', () => {
-        expect(netLabel(false)).toBe('淨損益');
-        expect(netLabel(true)).toBe('扣期權費稅後');
     });
 });

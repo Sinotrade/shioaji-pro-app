@@ -1,10 +1,10 @@
 // src/lib/realized-cost.ts — 已實現損益的手續費、交易稅與淨損益（#405）
 //
 // SDK 1.8.1 的 list_profit_loss／list_profit_loss_summary：期貨／選擇權列
-// （FutureProfitLoss、FutureProfitLossSummary）帶 fee、tax，證券列只有 pnl，
-// 不分列手續費與交易稅。期貨 pnl 是平倉毛損益（官方文件範例：TXO 131→126、
-// 3 口 × 50 = −750 即 pnl，另列手續費與稅），淨損益＝pnl − fee − tax。
-// 證券列不自行估算，畫面沿用券商回傳的損益。
+// （FutureProfitLoss、FutureProfitLossSummary）帶 fee、tax，證券列只有 pnl。
+// 上游已確認（sw PM，附程式與 BC 資料）：期貨／選擇權 pnl 是平倉毛損益、未扣費稅，
+// 淨損益＝pnl − fee − tax；證券 pnl 已扣手續費與交易稅（sw portfolio/profit_loss.py），
+// 美股 IntlProfitLoss.pnl 也已含買賣費稅。所以證券列不再扣任何東西，直接當淨額。
 // fee／tax 缺值或不是數字時回 null（缺資料和「確定是 0」不同），畫面顯示 —。
 
 export interface RealizedCost {
@@ -58,7 +58,5 @@ export function addCost(a: RealizedCostTotal, b: RealizedCostTotal): RealizedCos
     return { fee: a.fee + b.fee, tax: a.tax + b.tax, rows: a.rows + b.rows, missing: a.missing + b.missing };
 }
 
-/** 摘要的淨損益標籤：含證券時講明只扣了期權費稅 */
-export function netLabel(hasStock: boolean): string {
-    return hasStock ? '扣期權費稅後' : '淨損益';
-}
+/** 含證券損益時摘要旁的小註：證券 pnl 券商已扣費稅，只有期權列另扣 */
+export const STOCK_NET_NOTE = '證券損益已含費稅';

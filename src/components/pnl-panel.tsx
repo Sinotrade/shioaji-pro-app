@@ -24,7 +24,7 @@ import type { ProfitLoss } from '../lib/shioaji';
 import { twIsoDate } from '../lib/tw-account-detail';
 import { profitLossCacheKey, withProfitLossCache } from '../lib/profit-loss-cache-lock';
 import { TwRealizedTable, type TwRealizedRow } from './tw-account-detail';
-import { futuresCostTotal, netLabel } from '../lib/realized-cost';
+import { futuresCostTotal, STOCK_NET_NOTE } from '../lib/realized-cost';
 
 interface PnlRow extends TwRealizedRow {
     /** YYYY-MM-DD（期貨回 YYYYMMDD、股票回 YYYY-MM-DD，統一後才能排序） */
@@ -162,10 +162,10 @@ export function PnlPanel() {
                 </div>
                 <EquityCurve rows={rows} />
             </div>
-            {cost.rows > 0 && (
+            {cost.rows + cost.missing > 0 && (
                 <div className={styles.costLine}>
                     <span>
-                        {netLabel(hasStock)}{' '}
+                        淨損益{' '}
                         {/* 有期貨列缺費稅時合計不完整，不顯示看似精確的淨額 */}
                         {cost.missing > 0 ? '—' : (
                             <span className={`${styles.costNet} ${panel.dirText[net > 0 ? 'up' : net < 0 ? 'down' : 'flat']}`}>
@@ -173,8 +173,9 @@ export function PnlPanel() {
                             </span>
                         )}
                     </span>
-                    <span>手續費 {maskMoney(fmtNum(cost.fee, { max: 2 }), privMoney)}</span>
-                    <span>期交稅 {maskMoney(fmtNum(cost.tax, { max: 2 }), privMoney)}</span>
+                    <span>手續費 {cost.missing > 0 ? '—' : maskMoney(fmtNum(cost.fee, { max: 2 }), privMoney)}</span>
+                    <span>期交稅 {cost.missing > 0 ? '—' : maskMoney(fmtNum(cost.tax, { max: 2 }), privMoney)}</span>
+                    {hasStock && <span>{STOCK_NET_NOTE}</span>}
                 </div>
             )}
             <div className={dock.accountGrid}>

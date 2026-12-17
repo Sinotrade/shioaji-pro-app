@@ -165,9 +165,9 @@ it('realized table: same expand-row interaction as US, stock in shares, futures 
     const rows = [{ account: S(), market: 'S' as const, row: stockRow }, { account: F(), market: 'F' as const, row: futRow }];
     await act(async () => { view = create(createElement(TwRealizedTable, { rows, priv: false, version: 1 })); });
     let t = all();
-    // #405：有期貨列時多手續費、期交稅、淨損益三欄；證券列 SDK 不分列，顯示 —
+    // #405：有期貨列時多手續費、期交稅、淨損益三欄；證券費稅 SDK 不分列顯示 —，pnl 已含費稅即淨損益
     expect(t).toContain('損益手續費期交稅淨損益報酬率');
-    expect(t).toContain('2026-11-2023301張+500股1,010+4,321———+1.00%');
+    expect(t).toContain('2026-11-2023301張+500股1,010+4,321——+4,321+1.00%');
     expect(t).toContain('2026-10-20MXFK6多1 口46,384-14,8502593-14,968—');
     const expandable = view!.root.findAll(n => n.type === 'tr' && n.props['aria-expanded'] !== undefined);
     expect(expandable).toHaveLength(2);
