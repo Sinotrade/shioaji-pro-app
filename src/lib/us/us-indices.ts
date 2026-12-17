@@ -130,7 +130,10 @@ export function searchUsIndices(query: string, limit = 4): UsContractRecord[] {
     const state = currentList();
     if (state.status !== 'ready') return [];
     const needle = normalizeSearch(query);
-    if (!needle) return [];
+    // 純數字是台股代碼（0050、2330），不找美股指數（NDX 的別名含 100）
+    if (!needle || /^\d+$/.test(needle)) return [];
+    // 中文只比完整別名或至少 3 字的開頭，不做子字串：半導體、銀行、生技這類台股泛稱不帶出美股指數
+    const cjk = /[^\x00-\x7F]/.test(needle);
     const upper = query.trim().toUpperCase();
     const scored: { code: string; score: number; order: number }[] = [];
     state.codes.forEach((code, order) => {
@@ -138,8 +141,8 @@ export function searchUsIndices(query: string, limit = 4): UsContractRecord[] {
             .filter(Boolean).map(normalizeSearch);
         let score = Infinity;
         if (code === upper || names.includes(needle)) score = 0;
-        else if (code.startsWith(upper) || names.some(n => n.startsWith(needle))) score = 1;
-        else if (needle.length >= 2 && names.some(n => n.includes(needle))) score = 2;
+        else if (code.startsWith(upper) || ((!cjk || needle.length >= 3) && names.some(n => n.startsWith(needle)))) score = 1;
+        else if (!cjk && needle.length >= 2 && names.some(n => n.includes(needle))) score = 2;
         if (Number.isFinite(score)) scored.push({ code, score, order });
     });
     scored.sort((a, b) => a.score - b.score || a.order - b.order);

@@ -200,6 +200,12 @@ describe('price change = cancel then re-place', () => {
         await expect(placeReplacement(row(), order, env(() => same))).rejects.toThrow('刪單時不同');
     });
 
+    it('step 2 passes the contract type, so placeUsOrder can refuse an index', async () => {
+        m.place.mockResolvedValue({});
+        await placeReplacement(row(), order, env(() => true));
+        expect(m.place.mock.calls[0]![0]).toEqual({ code: 'NVDA', exchange: 'NASDAQ', security_type: 'STK' });
+    });
+
     it('allows a price change on an ATC limit order', () => {
         const atc = row();
         atc.order.time_in_force = 'ATC';

@@ -57,6 +57,14 @@ describe('US index list', () => {
         expect(idx.searchUsIndices('biotech').map(r => r.code)).toEqual(['NBI']);
         expect(idx.searchUsIndices('2330')).toEqual([]);
     });
+
+    it('keeps Taiwan generic and numeric searches free of US indices', async () => {
+        m.list.mockResolvedValueOnce({ contracts: ['COMP', 'NDX', 'SOX', 'NBI', 'BKX'].map(rec) });
+        await idx.ensureUsIndices();
+        for (const q of ['00', '100', '0050', '半導體', '銀行', '生技']) expect(idx.searchUsIndices(q)).toEqual([]);
+        expect(idx.searchUsIndices('那斯達克100').map(r => r.code)).toEqual(['NDX']);
+        expect(idx.searchUsIndices('費城半').map(r => r.code)).toEqual(['SOX']);
+    });
 });
 
 describe('US index contract', () => {
