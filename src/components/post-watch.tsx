@@ -47,6 +47,7 @@ import {
     type PwSnapshot,
     type PwView,
 } from '../lib/post-watch';
+import * as c from './controls.css';
 import * as s from './post-watch.css';
 
 /** 頭像底色：照代號固定一個顏色 */
@@ -76,7 +77,7 @@ export function overallStatus(snap: PwSnapshot): { tone: Tone; text: string; sub
     if (snap.status === 'nobackend') return { tone: 'bad', text: '偵測程式沒有載入', sub: '' };
     const v = snap.view;
     if (!v) return snap.status === 'error' ? { tone: 'bad', text: '連不上偵測程式', sub: snap.error } : { tone: 'idle', text: '讀取中…', sub: '' };
-    if (v.paused) return { tone: 'idle', text: '已暫停', sub: '按 ▶ 繼續偵測' };
+    if (v.paused) return { tone: 'idle', text: '已暫停', sub: '按上面的「繼續偵測」鍵繼續' };
     const on = v.people.filter((p) => p.selected);
     if (on.length === 0) return { tone: 'idle', text: '還沒勾選要追蹤的人', sub: '' };
     const srcs = on.flatMap((p) => p.sources);
@@ -154,7 +155,7 @@ export function PostWatchPanel() {
                     title='馬上看一次勾選的人（同一個平台一分鐘內不重複看）'
                     onClick={() => void run(() => checkNow(), '開始檢查，有新貼文會出現在「今日最新」')}
                 >
-                    <RefreshCw size={11} /> 立即檢查
+                    <RefreshCw className={c.icon.inline} /> 立即檢查
                 </button>
                 <button
                     type='button'
@@ -164,7 +165,7 @@ export function PostWatchPanel() {
                     aria-label={v?.paused ? '繼續偵測' : '暫停偵測'}
                     onClick={() => v && void run(() => setWatchPaused(!v.paused))}
                 >
-                    {v?.paused ? <Play size={11} /> : <Pause size={11} />}
+                    {v?.paused ? <Play className={c.icon.inline} /> : <Pause className={c.icon.inline} />}
                 </button>
             </div>
 
@@ -273,7 +274,7 @@ function Feed({
                     <span className={s.emptyTitle}>今天還沒有新貼文</span>
                     <span>
                         {v?.paused
-                            ? '偵測暫停中，按上面的 ▶ 繼續。'
+                            ? '偵測暫停中，按上面的「繼續偵測」鍵繼續。'
                             : `偵測中${Number.isFinite(next) ? `，下次檢查 ${fmtClock(next)}` : ''}。有新貼文會自動出現在這裡，也會送進通知中心。`}
                     </span>
                     {recentCount > 0 && (
@@ -393,7 +394,7 @@ export function PostCard({
             )}
             {post.video && media.length === 0 && (
                 <span className={s.videoChip}>
-                    <Play size={10} /> 影片（到原文看）
+                    <Play className={c.icon.inline} /> 影片（到原文看）
                 </span>
             )}
             <div className={s.links}>
@@ -434,7 +435,7 @@ function TrBox({ post, ai, onSetup }: { post: PwPost; ai?: PwAiView; onSetup?: (
         return (
             <div className={s.trBox}>
                 <div className={s.trHead}>
-                    <Languages size={11} /> AI 翻譯
+                    <Languages className={c.icon.inline} /> AI 翻譯
                 </div>
                 <div className={`${s.trText} ${long && !open ? s.clamp : ''}`}>{r.text}</div>
                 {long && (
@@ -469,7 +470,7 @@ function TrBox({ post, ai, onSetup }: { post: PwPost; ai?: PwAiView; onSetup?: (
                 title={ready ? '用你設定的 AI 把整篇翻成繁體中文' : '還沒設定：按了打開 AI 的設定，貼上你自己的 AI 金鑰'}
                 onClick={ready ? () => void go() : onSetup}
             >
-                <Languages size={11} /> {failed ? '再翻一次' : '翻譯成中文'}
+                <Languages className={c.icon.inline} /> {failed ? '再翻一次' : '翻譯成中文'}
             </button>
         </div>
     );
@@ -494,7 +495,7 @@ function AiBox({ post, ai, onSetup }: { post: PwPost; ai?: PwAiView; onSetup?: (
         return (
             <div className={s.aiBox}>
                 <div className={s.aiHead}>
-                    <Sparkles size={11} /> AI 解讀
+                    <Sparkles className={c.icon.inline} /> AI 解讀
                 </div>
                 <div className={s.aiText}>{r.text}</div>
                 <div className={s.aiFoot}>
@@ -514,11 +515,11 @@ function AiBox({ post, ai, onSetup }: { post: PwPost; ai?: PwAiView; onSetup?: (
             {err && <span className={s.aiErr}>{err}</span>}
             {ready ? (
                 <button type='button' className={s.aiBtn} onClick={() => void go()}>
-                    <Sparkles size={11} /> {r?.state === 'error' ? '再試一次' : 'AI 解讀'}
+                    <Sparkles className={c.icon.inline} /> {r?.state === 'error' ? '再試一次' : 'AI 解讀'}
                 </button>
             ) : setup ? (
                 <button type='button' className={s.aiBtnIdle} title='還沒設定：按了打開「AI 解讀」的設定，貼上你自己的 AI 金鑰' onClick={onSetup}>
-                    <Sparkles size={11} /> AI 解讀
+                    <Sparkles className={c.icon.inline} /> AI 解讀
                 </button>
             ) : null}
         </div>
@@ -533,7 +534,7 @@ function Thumb({ src, href, video }: { src: string; href: string; video: boolean
             <img src={imageUrl(src)} alt='' loading='lazy' onError={() => setBad(true)} />
             {video && (
                 <span className={s.play}>
-                    <Play size={12} /> 影片
+                    <Play className={c.icon.inline} /> 影片
                 </span>
             )}
         </a>
@@ -609,7 +610,7 @@ function People({ snap, onMsg, aiAsk, onAiAsked }: { snap: PwSnapshot; onMsg: (m
             ) : (
                 <div className={s.addRow}>
                     <button type='button' className={s.addBtn} disabled={!canAdd || full || saving} onClick={() => edit(blankDraft())}>
-                        <Plus size={12} /> 新增追蹤的人
+                        <Plus className={c.icon.inline} /> 新增追蹤的人
                     </button>
                     {!canAdd ? <span className={s.addNote}>{OLD_BACKEND_MSG}</span> : full ? <span className={s.addNote}>自己新增的最多 {v.custom?.max} 位</span> : null}
                 </div>
@@ -629,7 +630,7 @@ function People({ snap, onMsg, aiAsk, onAiAsked }: { snap: PwSnapshot; onMsg: (m
                     <PersonForm key={p.id} draft={draft} platforms={platforms} onDone={done} onCancel={() => edit(null)} />
                 ) : (
                     <div key={p.id} className={`${s.person} ${p.selected ? '' : s.personOff}`}>
-                        <input type='checkbox' className={s.check} checked={p.selected} disabled={saving} onChange={() => void toggle(p.id)} aria-label={`追蹤 ${p.name}`} />
+                        <input type='checkbox' className={c.checkbox} checked={p.selected} disabled={saving} onChange={() => void toggle(p.id)} aria-label={`追蹤 ${p.name}`} />
                         <span className={s.avatar} style={{ background: avatarColor(p.id) }} aria-hidden='true'>
                             {initialOf(p.name)}
                         </span>
@@ -701,7 +702,7 @@ function People({ snap, onMsg, aiAsk, onAiAsked }: { snap: PwSnapshot; onMsg: (m
                                                 {line}
                                             </span>
                                             <a className={s.open} href={src.pageUrl} target='_blank' rel='noopener noreferrer' title={`打開 ${src.label} 頁面`}>
-                                                <ExternalLink size={11} />
+                                                <ExternalLink className={c.icon.inline} />
                                             </a>
                                         </div>
                                     );
@@ -783,7 +784,7 @@ function Settings({ snap, onMsg }: { snap: PwSnapshot; onMsg: (m: string) => voi
                 <div className={s.setWarn}>{OLD_BACKEND_INTERVAL_MSG}</div>
             )}
             <label className={s.setCheck}>
-                <input type='checkbox' className={s.check} checked={snap.popup} onChange={(e) => setPopup(e.target.checked)} />
+                <input type='checkbox' className={c.checkbox} checked={snap.popup} onChange={(e) => setPopup(e.target.checked)} />
                 新貼文跳出提示（不勾也會記在通知中心）
             </label>
         </div>
@@ -943,7 +944,7 @@ function AiSettings({ snap, onMsg, ask, onAsked }: { snap: PwSnapshot; onMsg: (m
                         {note && <span className={s.addNote}>{note}</span>}
                     </div>
                     <label className={s.setCheck}>
-                        <input type='checkbox' className={s.check} checked={d.auto} onChange={(e) => set({ auto: e.target.checked })} />
+                        <input type='checkbox' className={c.checkbox} checked={d.auto} onChange={(e) => set({ auto: e.target.checked })} />
                         新貼文自動解讀（不勾就是在貼文上按「AI 解讀」才送；會用掉你的 AI 額度）
                     </label>
                     {hasTr && (
@@ -956,7 +957,7 @@ function AiSettings({ snap, onMsg, ask, onAsked }: { snap: PwSnapshot; onMsg: (m
                         </Field>
                     )}
                     <Field label='每天最多' error={errors.dailyMax}>
-                        <input className={s.input} type='number' min={1} max={500} value={d.dailyMax} onChange={(e) => set({ dailyMax: Number(e.target.value) })} />
+                        <input className={s.input} inputMode='numeric' value={d.dailyMax} onChange={(e) => set({ dailyMax: Number(e.target.value.replace(/\D/g, '')) || 0 })} />
                         <span className={s.setNote}>
                             {hasTr ? `次（解讀、翻譯、自動的都算；今天已經 ${ai.usedToday} 次）` : `次（自動的也算；今天已經 ${ai.usedToday} 次）`}
                         </span>
@@ -1074,7 +1075,7 @@ export function PostWatchChip({ onClick }: { onClick: () => void }) {
         : `名人發文：追蹤 ${on.length} 人${snap.unread > 0 ? `，${snap.unread} 篇新貼文` : ''}${trouble ? '；有平台讀不到' : ''}（點一下打開）`;
     return (
         <button type='button' className={`${s.chip} ${trouble ? s.chipWarn : ''}`} title={title} onClick={onClick}>
-            <Megaphone size={11} />
+            <Megaphone className={c.icon.inline} />
             發文
             {snap.unread > 0 ? <span className={s.count}>{snap.unread}</span> : v.paused ? <span className={s.countMuted}>暫停</span> : null}
         </button>
