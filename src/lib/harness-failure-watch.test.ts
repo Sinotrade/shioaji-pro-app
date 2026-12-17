@@ -118,3 +118,17 @@ it('#285: never reloads onto another program\'s server whose account cannot be c
         expect(mocks.reload).toHaveBeenCalledTimes(1);
     }, { timeout: 15_000, interval: 20 });
 });
+
+it('routes as protected while a switch is pending', async () => {
+    cacheAgentHarnessEnabled(false);
+    let finish: () => void = () => undefined;
+    mocks.invoke
+        .mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }))
+        .mockResolvedValueOnce({ agentHarnessEnabled: false });
+    const pending = setAgentHarnessEnabled(false);
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('agent_harness_set_enabled', expect.anything()));
+    expect(isAgentHarnessEnabled()).toBe(true);
+    finish();
+    await pending;
+    expect(isAgentHarnessEnabled()).toBe(false);
+});

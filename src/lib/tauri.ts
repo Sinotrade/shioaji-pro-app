@@ -1344,6 +1344,8 @@ export async function setAgentHarnessEnabled(
     // an unowned sidecar cannot be signed for either way, and the existing
     // error already points at the server restart.
     let recovered: StartResult | null = null;
+    // Route manual mutations as protected until native status answers.
+    cacheAgentHarnessEnabled(true);
     try {
         if (enabled) recovered = await ensureHarnessOwnedServer({ deferReload: true });
         const { invoke } = await import('@tauri-apps/api/core');

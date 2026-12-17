@@ -806,7 +806,7 @@ export function AgentSection() {
                 關閉時，一般 UI 下單走原本的直接 HTTP 路徑；開啟後，Agent
                 與 UI 的每筆交易異動都需要一次性授權。切換立即生效，
                 不需重啟伺服器。關閉須在系統視窗確認，套用到所有帳號與模擬／正式環境；
-                系統金鑰庫可用時，重新開啟 App 後仍維持關閉，否則只到 App 結束。
+                系統金鑰庫可用時，重新開啟 App 後仍維持關閉；金鑰庫無法使用或憑證存在備用檔案時，只到 App 結束。
             </span>
             <div className={hud.switchRow}>
                 <span
