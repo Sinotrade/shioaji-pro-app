@@ -649,6 +649,7 @@ export function subscribeTradeReports(): Promise<void> {
         try {
             const accounts = await loadAccountsShared();
             const query = createAccountQuery();
+            let sent = false;
             for (const account of accounts.filter(a => canTrade(a))) {
                 let subscribed = false;
                 try {
@@ -661,9 +662,11 @@ export function subscribeTradeReports(): Promise<void> {
                 }
                 query.assertCurrent();
                 const current = query.account(account.account_type as 'S' | 'F', account);
-                if (!subscribed) await subscribeTradeEvents(current);
+                if (!subscribed) { await subscribeTradeEvents(current); sent = true; }
             }
-            subscribeNotices.clear();
+            // only a subscribe the server accepted re-arms the notices: a run
+            // where every account was already subscribed proves nothing (#507)
+            if (sent) subscribeNotices.clear();
         } catch (error) {
             // the server went away meanwhile (stopped or restarting)
             if (!serverReadsReady()) throw error;

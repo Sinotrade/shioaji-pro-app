@@ -129,6 +129,8 @@ function classifiedQueryProblem(what: string, raw: string): { kind: FailureKind;
     return { kind, text: kind === 'unavailable' ? `券商${what}服務目前未開放` : `券商${what}暫時查不到資料，稍後再試` };
 }
 // 回報訂閱失敗的狀態文字：403（金鑰沒有交易權限）重試不會好，不叫使用者重試
+// 回報訂閱失敗共用一個 cause：較新的失敗原因取代舊的，不同時列出「重試」與「重新登入」
+const SUBSCRIBE_CAUSE = 'subscribe_trade';
 // 模擬回報訂閱 503 未確認（#507）：要重新登入，也不叫使用者重試
 const subscribeFailureText = (e: unknown) => isNoTradePermissionError(e)
     ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
@@ -655,7 +657,8 @@ function prepareQuotes() {
 
 function tradableAccounts() { return getAccountState().accounts.filter(a => canTrade(a) && ['S', 'F'].includes(a.account_type)); }
 
-type Problem = [ReconcileReason, string];
+/** [reason, message, cause]: the cause key defaults to the message */
+type Problem = [ReconcileReason, string, string?];
 
 /** A cache-only row may omit fills this App already holds (the cache can hold the
  *  order without its deals). Only fill that gap: while the row's deals sum below its
@@ -856,7 +859,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                     subscribed = false;
                     const message = isNoTradePermissionError(e) || isPaperReportNotConfirmedError(e) ? subscribeFailureText(e)
                         : e instanceof Error ? e.message : String(e);
-                    for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message]); }
+                    for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message, SUBSCRIBE_CAUSE]); }
                 }
             }
             if (subscribed) {
@@ -988,7 +991,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 }
                 resolve(key, AUTHORITATIVE_RESOLVES[key], clockBefore);
             }
-            for (const [reason, message] of problems[key]) raise(key, reason, message);
+            for (const [reason, message, cause] of problems[key]) raise(key, reason, message, cause);
             const failure = failed.has(key) ? summarizeFailures(failures[key]) : null;
             syncQuery(key, problems[key].length === 0 ? { updatedAt: Date.now(), failure } : { failure });
         }
@@ -1094,7 +1097,7 @@ export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
                 // and make sure reports flow again.
                 ordersBaseline = false; baselineLostMark = readMark();
                 try { await subscribeTradeReports(); }
-                catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e)); }
+                catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e), SUBSCRIBE_CAUSE); }
                 schedulePublish();
             }
             return;
@@ -1119,7 +1122,7 @@ export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
             // its cache no longer continues this App's authoritative baseline.
             ordersBaseline = false; baselineLostMark = readMark();
             try { await subscribeTradeReports(); }
-            catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e)); }
+            catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e), SUBSCRIBE_CAUSE); }
         }
         const allHealthy = !notSubscribed && healths.every(h => h?.state === 'Healthy');
         healthyGapStreak = trigger === 'gap' && allHealthy ? healthyGapStreak + 1 : 0;

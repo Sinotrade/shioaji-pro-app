@@ -319,6 +319,18 @@ describe('subscribeTradeReports', () => {
         expect(mocks.notify).toHaveBeenCalledTimes(2);
     });
 
+    it('a run with every account already subscribed does not re-arm the paper prompt (#507)', async () => {
+        mocks.simulation = true;
+        mocks.instance = 'instance-A';
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(paperNotConfirmed());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        mocks.health.mockResolvedValueOnce(health()).mockResolvedValueOnce(health()); // nothing sent
+        await subscribeTradeReports();
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+    });
+
     it('a paper prompt does not swallow a later no-permission notice, nor the reverse (#507)', async () => {
         mocks.simulation = true;
         mocks.instance = 'instance-A';
