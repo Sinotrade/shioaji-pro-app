@@ -1,32 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { realizedCost, realizedCostTotal } from './realized-cost';
-import type { FutureProfitLoss, StockProfitLoss } from './shioaji';
+import { addCost, futuresCost, futuresCostTotal, netLabel } from './realized-cost';
+import type { FutureProfitLoss } from './shioaji';
 
 // 測試資料皆為虛構
 const fut = (pnl: number, fee: number, tax: number): FutureProfitLoss => ({
     id: 1, code: 'TXFL6', quantity: 1, pnl, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee, tax,
 });
-const stk: StockProfitLoss = { id: 2, code: '2330', quantity: 1000, pnl: 5000, date: '2026-12-18', dseq: 'D1', price: 1000, pr_ratio: 0.005, cond: 'Cash', seqno: 'S1' };
 
-describe('realizedCost', () => {
-    it('futures: net = pnl - fee - tax', () => {
-        expect(realizedCost(fut(2000, 40, 46))).toEqual({ fee: 40, tax: 46, net: 1914 });
-        expect(realizedCost(fut(-1000, 40, 46))).toEqual({ fee: 40, tax: 46, net: -1086 });
+describe('futuresCost', () => {
+    it('net = pnl - fee - tax (pnl is gross, as in the SDK docs example)', () => {
+        expect(futuresCost(fut(2000, 40, 46))).toEqual({ fee: 40, tax: 46, net: 1914 });
+        expect(futuresCost(fut(-750, 120, 5))).toEqual({ fee: 120, tax: 5, net: -875 });
     });
 
-    it('stock rows have no fee/tax from the SDK', () => {
-        expect(realizedCost(stk)).toBeNull();
+    it('accepts numeric strings and a real zero', () => {
+        expect(futuresCost({ pnl: '100', fee: '12', tax: 0 })).toEqual({ fee: 12, tax: 0, net: 88 });
     });
 
-    it('tolerates string or missing amounts', () => {
-        const raw = { ...fut(100, 0, 0), fee: '12' as unknown as number, tax: undefined as unknown as number };
-        expect(realizedCost(raw)).toEqual({ fee: 12, tax: 0, net: 88 });
+    it('missing or non-numeric fee/tax is not treated as 0', () => {
+        expect(futuresCost({ pnl: 100, fee: 12 })).toBeNull();
+        expect(futuresCost({ pnl: 100, tax: 3 })).toBeNull();
+        expect(futuresCost({ pnl: 100, fee: 'x', tax: 3 })).toBeNull();
     });
 });
 
-describe('realizedCostTotal', () => {
-    it('sums futures rows only', () => {
-        expect(realizedCostTotal([fut(2000, 40, 46), stk, fut(-500, 40, 45)])).toEqual({ fee: 80, tax: 91, rows: 2 });
-        expect(realizedCostTotal([stk])).toEqual({ fee: 0, tax: 0, rows: 0 });
+describe('futuresCostTotal', () => {
+    it('sums complete rows and counts missing ones', () => {
+        expect(futuresCostTotal([fut(2000, 40, 46), fut(-500, 40, 45), { pnl: 10 }])).toEqual({ fee: 80, tax: 91, rows: 2, missing: 1 });
+        expect(addCost(futuresCostTotal([fut(1, 1, 2)]), futuresCostTotal([fut(1, 3, 4)]))).toEqual({ fee: 4, tax: 6, rows: 2, missing: 0 });
+    });
+});
+
+describe('netLabel', () => {
+    it('says only options/futures costs are deducted when stock P&L is included', () => {
+        expect(netLabel(false)).toBe('淨損益');
+        expect(netLabel(true)).toBe('扣期權費稅後');
     });
 });

@@ -158,7 +158,9 @@ it('#405 今日已實現損益：期貨列顯示手續費、期交稅與淨損�
     vi.mocked(resolveContract).mockReset().mockImplementation(async (code: string) => ({ code: code.trim(), name: '' }) as never);
     fixture.pnl.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405'
         ? [{ id: 1, code: 'TXFL6', pnl: 2000, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46 }] : []);
-    fixture.summary.mockReset().mockImplementation(async (_market, account) => ({ total: { pnl: account.account_id === 'A-405' ? 2000 : 0 }, profitloss_sum: [] }));
+    fixture.summary.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405'
+        ? { total: { pnl: 2000 }, profitloss_sum: [{ code: 'TXFL6', quantity: 1, pnl: 2000, direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46, currency: 'TWD' }] }
+        : { total: { pnl: 0 }, profitloss_sum: [] });
     await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'F', scopeAccount: null })); });
     await act(async () => { await Promise.resolve(); });
     let text = JSON.stringify(view!.toJSON());
@@ -181,6 +183,26 @@ it('#405 今日已實現損益：期貨列顯示手續費、期交稅與淨損�
         setPrivacyMoney(false);
     }
 });
+it('#405 今日淨損益的費稅和總額同一來源：summary 比列表新時用 summary 的費稅', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    fixture.accounts.forEach(a => { a.account_type = 'F'; a.account_id = `${a.account_id.split('-')[0]}-405b`; });
+    const { resolveContract } = await import('../lib/shioaji');
+    vi.mocked(resolveContract).mockReset().mockImplementation(async (code: string) => ({ code: code.trim(), name: '' }) as never);
+    // 列表只有第一筆，summary 已含第二筆（兩次查詢之間又平倉一次）
+    fixture.pnl.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405b'
+        ? [{ id: 1, code: 'TXFL6', pnl: 2000, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46 }] : []);
+    fixture.summary.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405b'
+        ? { total: { pnl: 4000 }, profitloss_sum: [{ code: 'TXFL6', quantity: 2, pnl: 4000, direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 80, tax: 92, currency: 'TWD' }] }
+        : { total: { pnl: 0 }, profitloss_sum: [] });
+    await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'F', scopeAccount: null })); });
+    await act(async () => { await Promise.resolve(); });
+    const text = JSON.stringify(view!.toJSON());
+    expect(text).toContain('"淨損益"');
+    expect(text).toMatch(/"\+3,?828"/);
+    expect(text).not.toMatch(/3,?914/);
+});
+
 it('今日已實現損益：股票以股數查（零股不截成 0 張），每筆可展開沖銷明細', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });

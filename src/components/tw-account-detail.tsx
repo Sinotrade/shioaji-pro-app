@@ -34,7 +34,7 @@ import type { Account } from '../lib/types/portfolio';
 import { fmtNum, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
 import { AccountQueryFailure, RetryButton } from './account-query-failure';
 import { DetailTable, DetailView, ExpandableRow, type DetailColumn } from './account-detail';
-import { NET_PNL_HINT, realizedCost } from '../lib/realized-cost';
+import { futuresCost } from '../lib/realized-cost';
 import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
 
@@ -230,7 +230,7 @@ export function twRealizedQty(market: TwMarket, quantity: number): string {
 
 export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]; priv: boolean; version: number }) {
     // 有期貨／選擇權列才加手續費、期交稅、淨損益三欄（#405）；證券列 SDK 不分列，顯示 —
-    const withCost = rows.some(r => realizedCost(r.row) !== null);
+    const withCost = rows.some(r => r.market === 'F');
     return (
         <table className={dock.table} aria-label='台股已實現損益'>
             <thead>
@@ -243,7 +243,7 @@ export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]
                     <th className={dock.th}>損益</th>
                     {withCost && <th className={dock.th}>手續費</th>}
                     {withCost && <th className={dock.th}>期交稅</th>}
-                    {withCost && <th className={dock.th} title={NET_PNL_HINT}>淨損益</th>}
+                    {withCost && <th className={dock.th}>淨損益</th>}
                     <th className={dock.th}>報酬率</th>
                 </tr>
             </thead>
@@ -252,7 +252,7 @@ export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]
                     const dir = amountDir(row.pnl);
                     const pct = retPct(row);
                     const stock = 'dseq' in row;
-                    const cost = realizedCost(row);
+                    const cost = market === 'F' ? futuresCost(row) : null;
                     return (
                         <ExpandableRow
                             key={`${acctKey(account)}:${market}:${twIsoDate(row.date)}:${row.code}:${pnlRowKey(row)}:${row.id}`}
