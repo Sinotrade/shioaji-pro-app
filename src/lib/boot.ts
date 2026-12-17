@@ -661,7 +661,7 @@ function notifySubscribeFailure(error: unknown) {
 }
 /** 一次背景重試（#507）：伺服器停了、換了 instance／模式或這個帳戶不可用就取消，不送出。
  *  每個帳戶各自驗證，別的帳戶被移除不影響它。 */
-function paperRetryAttempt(account: Account, version: number, instance: string | undefined): () => Promise<PaperRetryOutcome> {
+function paperRetryAttempt(account: Account, version: number, instance: string | undefined): (isCancelled: () => boolean) => Promise<PaperRetryOutcome> {
     const stale = () => {
         if (!serverReadsReady() || !sameInstance(instance) || !paperMode()) return true;
         try {
@@ -671,12 +671,12 @@ function paperRetryAttempt(account: Account, version: number, instance: string |
             return false;
         } catch { return true; }
     };
-    return async () => {
+    return async (isCancelled) => {
         if (stale()) return 'cancelled';
         try {
             // 送出前再看一次：已訂閱就不重送（重複訂閱會清掉同 session 其他帳戶的 relay 紀錄，sw#183）
             const health = await fetchTradeCacheHealth(account.account_type as 'S' | 'F', account).catch(() => null);
-            if (stale()) return 'cancelled';
+            if (stale() || isCancelled()) return 'cancelled';
             if (health && !health.reasons.some(r => r.reason === 'NotSubscribed')) { rearmSubscribeNotices(); return 'ok'; }
             await subscribeTradeEvents(account);
         } catch (error) {
@@ -724,6 +724,8 @@ export function subscribeTradeReports(): Promise<void> {
             prunePaperReport(keys);
             for (const account of tradable) {
                 const key = accountKeyOf(account);
+                // 等健康檢查期間這個帳戶的背景重試可能已結束：那時就不再送出（重複訂閱，sw#183）
+                const wasRetrying = isPaperReportRetrying(key);
                 let subscribed = false;
                 try {
                     const health = await query.read(account.account_type as 'S' | 'F', account,
@@ -737,8 +739,8 @@ export function subscribeTradeReports(): Promise<void> {
                 const current = query.account(account.account_type as 'S' | 'F', account);
                 // 已訂閱（例如 sidecar 自己接回來）：之前的重試與未接上狀態作廢（#507）
                 if (subscribed) { settlePaperReport(key); continue; }
-                // 這個帳戶正在自動重試：不重疊送出，等重試的結果
-                if (isPaperReportRetrying(key)) continue;
+                // 這個帳戶正在自動重試、或剛重試完：不重疊送出，以重試的結果為準
+                if (wasRetrying || isPaperReportRetrying(key)) continue;
                 try {
                     await subscribeTradeEvents(current);
                 } catch (error) {

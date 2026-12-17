@@ -126,7 +126,8 @@ export function settlePaperReport(key: string) {
  *  重試用完或遇到不可重試的錯誤時，呼叫 onGiveUp(最後的錯誤)。 */
 export function startPaperReportRetry(
     key: string,
-    attempt: () => Promise<PaperRetryOutcome>,
+    /** isCancelled：送出前再確認這次重試沒被取消（等待健康檢查期間可能已被別的路徑結束） */
+    attempt: (isCancelled: () => boolean) => Promise<PaperRetryOutcome>,
     onGiveUp: (error: unknown) => void,
     delays: readonly number[] = PAPER_REPORT_RETRY_DELAYS_MS,
 ): boolean {
@@ -147,7 +148,7 @@ export function startPaperReportRetry(
             run.timer = undefined;
             if (run.cancelled) return;
             let outcome: PaperRetryOutcome;
-            try { outcome = await attempt(); } catch (error) { outcome = { error }; }
+            try { outcome = await attempt(() => run.cancelled); } catch (error) { outcome = { error }; }
             if (run.cancelled) return;
             if (outcome === 'ok') { retries.delete(key); markPaperReportUp(key); return; }
             if (outcome === 'cancelled') { cancelRun(key); return; }

@@ -553,6 +553,31 @@ describe('subscribeTradeReports', () => {
             expect((await paper()).paperReportStatus()).toBeNull();
         });
 
+        it('a retry that finishes while a foreground health read is pending is not followed by another subscribe', async () => {
+            mocks.subscribe.mockRejectedValueOnce(notConfirmed()).mockResolvedValue(undefined);
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            let releaseHealth!: (v: unknown) => void;
+            mocks.health.mockImplementationOnce(() => new Promise(r => { releaseHealth = r; }));
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(1000); // retry: health NotSubscribed -> subscribe ok
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+            releaseHealth(health('NotSubscribed'));
+            await run;
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+        });
+
+        it('a retry cancelled while its health read is pending does not send', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            let releaseHealth!: (v: unknown) => void;
+            mocks.health.mockImplementationOnce(() => new Promise(r => { releaseHealth = r; }));
+            await vi.advanceTimersByTimeAsync(1000); // retry waits on health
+            (await paper()).settlePaperReport('S:fixture:stock');
+            releaseHealth(health('NotSubscribed'));
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
         it('in production the paper texts are ordinary failures', async () => {
             mocks.simulation = false;
             mocks.subscribe.mockRejectedValue(notConfirmed());
