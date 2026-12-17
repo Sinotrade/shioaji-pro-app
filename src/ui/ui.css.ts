@@ -357,3 +357,221 @@ export const dialogActions = style({
 });
 // 觸控時 44px 要寫在這裡：這條比 button 的觸控規則晚載入、權重一樣
 globalStyle(`${dialogActions} > *`, { minWidth: `calc(${vars.space[8]} * 2)`, '@media': { [TOUCH]: { minHeight: '44px' } } });
+
+// 只給螢幕閱讀器讀的文字（例：分頁的狀態）
+export const srOnly = style({
+    position: 'absolute',
+    width: '1px',
+    height: '1px',
+    overflow: 'hidden',
+    clip: 'rect(0 0 0 0)',
+    clipPath: 'inset(50%)',
+    whiteSpace: 'nowrap',
+});
+
+// ---------- 編輯器式的分頁（EditorTabs）----------
+// 分頁列 controlHeight.lg（32px）高、inset 底；選中的分頁＝panel 底＋主要文字（600）＋下緣 2px 強調色，和下面的內容連在一起。
+// 分頁太多時分頁列橫向捲動；「+」與右端的動作不跟著捲
+export const editorTabsRoot = style({ display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 });
+
+export const editorTabStrip = style({
+    display: 'flex',
+    alignItems: 'stretch',
+    flexShrink: 0,
+    height: vars.controlHeight.lg,
+    background: vars.color.inset,
+    borderBottom: `1px solid ${vars.color.border}`,
+    '@media': { [TOUCH]: { height: 'auto', minHeight: '44px' } },
+});
+
+export const editorTabList = style({
+    display: 'flex',
+    alignItems: 'stretch',
+    minWidth: 0,
+    overflowX: 'auto',
+    overflowY: 'hidden',
+    // 捲軸平常不佔位置，滑過分頁列才出現（和編輯器一樣）；選中的分頁由元件捲進看得到的地方
+    scrollbarWidth: 'none',
+    overscrollBehaviorX: 'contain',
+    selectors: { '&:hover': { scrollbarWidth: 'thin' } },
+});
+
+export const editorTab = style({
+    position: 'relative',
+    display: 'flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    maxWidth: '13rem',
+    // 下緣 2px：選中時是強調色，沒選中時透明（文字不會因為選中而上下跳）
+    borderRight: `1px solid ${vars.color.border}`,
+    borderBottom: '2px solid transparent',
+    color: vars.color.mutedForeground,
+    transition: 'background-color 0.12s, color 0.12s',
+    selectors: {
+        '&:hover': { color: vars.color.foreground, background: vars.color.muted },
+        '&[data-selected]': { color: vars.color.foreground, background: vars.color.panel, borderBottomColor: vars.color.accent },
+    },
+});
+
+export const editorTabButton = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space[3],
+    alignSelf: 'stretch',
+    minWidth: 0,
+    padding: `0 ${vars.space[2]} 0 ${vars.space[4]}`,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[2],
+    fontWeight: 500,
+    color: 'inherit',
+    whiteSpace: 'nowrap',
+    background: 'transparent',
+    border: 'none',
+    cursor: 'pointer',
+    // 焦點外框畫在分頁裡面：分頁列會捲動，畫在外面會被切掉
+    outline: '2px solid transparent',
+    outlineOffset: '-2px',
+    selectors: {
+        '&:focus-visible': { boxShadow: `inset 0 0 0 3px ${vars.color.ring}` },
+        '&[data-active]': { fontWeight: 600 },
+    },
+});
+
+export const editorTabIcon = style({ display: 'inline-flex', flexShrink: 0 });
+
+export const editorTabLabel = style({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
+
+// 關閉鈕與狀態疊在同一格：有狀態時平常顯示狀態，滑過或焦點在分頁上時換成關閉鈕；
+// 沒有狀態時，選中的分頁一直顯示關閉鈕，其他分頁滑過才顯示。觸控時關閉鈕一直顯示，狀態排在它前面
+export const editorTabEnd = style({
+    display: 'grid',
+    alignItems: 'center',
+    justifyItems: 'center',
+    flexShrink: 0,
+    minWidth: vars.controlHeight.sm,
+    marginRight: vars.space[2],
+    '@media': { [TOUCH]: { gridAutoFlow: 'column', columnGap: vars.space[2] } },
+});
+
+export const editorTabStatus = style({
+    gridArea: '1 / 1',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: vars.iconSize.sm,
+    height: vars.iconSize.sm,
+    selectors: {
+        [`${editorTab}:hover &, ${editorTab}:focus-within &`]: { visibility: 'hidden' },
+    },
+    '@media': { [TOUCH]: { gridArea: 'auto', selectors: { [`${editorTab}:hover &, ${editorTab}:focus-within &`]: { visibility: 'visible' } } } },
+});
+
+export const editorTabClose = style({
+    gridArea: '1 / 1',
+    visibility: 'hidden',
+    selectors: {
+        [`${editorTab}:hover &, ${editorTab}:focus-within &, ${editorTab}[data-selected]:not([data-status]) &`]: { visibility: 'visible' },
+    },
+    '@media': { [TOUCH]: { gridArea: 'auto', visibility: 'visible' } },
+});
+
+export const editorTabAdd = style({ alignSelf: 'center', flexShrink: 0, margin: `0 ${vars.space[2]}` });
+
+export const editorTabSpacer = style({ flex: 1, minWidth: vars.space[4] });
+
+export const editorTabActions = style({
+    display: 'flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: vars.space[1],
+    padding: `0 ${vars.space[3]}`,
+});
+
+export const editorTabPanel = style({
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    outline: '2px solid transparent',
+    outlineOffset: '-2px',
+    selectors: { '&:focus-visible': { boxShadow: `inset 0 0 0 3px ${vars.color.ring}` } },
+});
+
+// ---------- 選單（Menu，＝shadcn DropdownMenu）----------
+// 項目高 rowHeight.base（24px）、左右 space[3]、圖示 icon.sm；分隔線 border 色；快捷鍵字 mutedForeground；
+// 滑過或方向鍵移到（data-highlighted）是 muted 底；互斥選項選中的那一項右邊打勾、強調色字＋accentDim 淡底；圓角 concentric()
+export const menuPopup = style([popupMotion, {
+    display: 'flex',
+    flexDirection: 'column',
+    boxSizing: 'border-box',
+    minWidth: 'max(var(--anchor-width), 12rem)',
+    maxWidth: `min(24rem, calc(100vw - ${vars.space[8]}))`,
+    maxHeight: 'var(--available-height)',
+    overflowY: 'auto',
+    padding: vars.space[2],
+    fontFamily: vars.font.body,
+    // 選單放在 body 底下，不設字級會變成根字級
+    fontSize: vars.fontSize[3],
+    lineHeight: 1.4,
+    color: vars.color.foreground,
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: concentric(vars.space[2]),
+    boxShadow: vars.shadow.popover,
+    outline: '2px solid transparent',
+}]);
+
+export const menuGroupLabel = style({
+    padding: `${vars.space[2]} ${vars.space[3]} ${vars.space[1]}`,
+    fontSize: vars.fontSize[1],
+    fontWeight: 500,
+    color: vars.color.mutedForeground,
+});
+
+export const menuItem = style({
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: vars.space[3],
+    minHeight: vars.rowHeight.base,
+    boxSizing: 'border-box',
+    padding: `${vars.space[2]} ${vars.space[3]}`,
+    borderRadius: vars.radius.sm,
+    color: vars.color.foreground,
+    cursor: 'pointer',
+    userSelect: 'none',
+    outline: '2px solid transparent',
+    selectors: {
+        '&[data-highlighted]': { background: vars.color.muted },
+        '&[data-checked]': { color: vars.color.accent, background: vars.color.accentDim, fontWeight: 600 },
+        '&[data-tone="danger"]': { color: vars.color.danger },
+        '&[data-disabled]': { opacity: 0.5, cursor: 'default' },
+    },
+    // 觸控時每個項目至少 44px 高；項目上下相鄰，不能用 ::before 往外擴
+    '@media': { [TOUCH]: { minHeight: '44px', alignItems: 'center' } },
+});
+
+// 圖示和第一行字對齊（字的行高 1.4）
+export const menuItemIcon = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    height: '1.4em',
+});
+
+export const menuItemText = style({ display: 'flex', flexDirection: 'column', gap: vars.space[1], flex: 1, minWidth: 0 });
+
+export const menuItemDesc = style({ fontSize: vars.fontSize[1], fontWeight: 400, color: vars.color.mutedForeground });
+
+export const menuItemEnd = style({ display: 'inline-flex', alignItems: 'center', flexShrink: 0, height: '1.4em', marginLeft: 'auto' });
+
+export const menuShortcut = style({ fontFamily: vars.font.mono, fontSize: vars.fontSize[1], fontWeight: 400, color: vars.color.mutedForeground });
+
+export const menuSeparator = style({ height: '1px', margin: `${vars.space[2]} 0`, background: vars.color.border });
+
+// 項目下面的說明：不能點，和項目之間有分隔線
+export const menuFooter = style({
+    marginTop: vars.space[2],
+    padding: `${vars.space[3]} ${vars.space[3]} ${vars.space[2]}`,
+    borderTop: `1px solid ${vars.color.border}`,
+    fontSize: vars.fontSize[1],
+    color: vars.color.mutedForeground,
+});
