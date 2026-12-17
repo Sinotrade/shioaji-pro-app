@@ -292,6 +292,22 @@ describe('SDK 1.8.0 query params (full / sessions / offset)', () => {
         m.post.mockResolvedValueOnce(k('2026-09-01T14:31:00', true)).mockResolvedValueOnce(k('2026-10-01T14:31:00', false));
         expect((await fetchUsKbars(AAPL, '2026-09-01', '2026-10-15', { sessions: ['Regular'] })).extendedHistory).toBe(false);
     });
+    it('ignores empty chunks (before listing) when deciding extendedHistory', async () => {
+        // SDK 1.8.1 的 Session 欄空的時候不序列化：上市前的區段回空欄位、沒有 Session 欄
+        const empty = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
+        const bar = { datetime: ['2026-12-01T14:31:00'], Open: [1], High: [1], Low: [1], Close: [1], Volume: [1], Amount: [0], Session: ['Regular'] };
+        m.post.mockResolvedValueOnce(empty).mockResolvedValueOnce(bar);
+        const k = await fetchUsKbars(AAPL, '2026-10-20', '2026-12-17', { sessions: ['PreMarket', 'Regular', 'AfterHours', 'Overnight'] });
+        expect(m.post).toHaveBeenCalledTimes(2);
+        expect(k).toHaveLength(1);
+        expect(k.extendedHistory).toBe(true);
+        // 每段都空：沒有證據 sidecar 照 sessions 給，維持 false（圖表接記憶體裡的延長時段 K 棒）
+        m.post.mockResolvedValueOnce(empty);
+        expect((await fetchUsKbars(AAPL, '2026-10-01', '2026-10-01', { sessions: ['PreMarket'] })).extendedHistory).toBe(false);
+        // 非空但沒有 Session 欄的區段仍代表舊 sidecar
+        m.post.mockResolvedValueOnce(empty).mockResolvedValueOnce({ ...bar, Session: undefined });
+        expect((await fetchUsKbars(AAPL, '2026-10-20', '2026-12-17', { sessions: ['PreMarket'] })).extendedHistory).toBe(false);
+    });
     it('drops rows of other sessions when the sidecar returns a Session column', async () => {
         // 夜盤 2026-12-06 21:01 ET、盤前 12-07 04:01 ET（EST，UTC−5）
         m.post.mockResolvedValueOnce({

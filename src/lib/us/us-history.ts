@@ -226,20 +226,22 @@ export function usKbarsBody(contract: Pick<ContractBase, 'code' | 'exchange'>, s
  * 解析 kbars，回應有 Session 欄時只留 wanted 的盤別（伺服器應已照 sessions 過濾，
  * 這裡再守一次，畫面與即時的篩法才一致）。
  */
-function parseUsKbarsWithSessions(raw: unknown, wanted?: readonly UsHistorySession[]): { bars: Candle[]; sessions: boolean } | null {
+function parseUsKbarsWithSessions(raw: unknown, wanted?: readonly UsHistorySession[]): { bars: Candle[]; sessions: boolean; rows: number } | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const r = raw as Record<string, unknown>;
     const col = Array.isArray(r.Session) ? r.Session : Array.isArray(r.session) ? r.session : null;
+    // 回應原本的列數（篩盤別前）：判斷這段有沒有資料
+    const rows = column(r, 'ts', 'datetime')?.length ?? 0;
     if (!col || !wanted) {
         const bars = parseUsKbars(raw);
-        return bars ? { bars, sessions: col !== null } : null;
+        return bars ? { bars, sessions: col !== null, rows } : null;
     }
     // 逐列的盤別要跟著時間欄位走：先篩列再解析（parseUsKbars 會排序、丟壞列）
     const keep = col.map((v) => (wanted as readonly string[]).includes(usSessionOf(v) ?? ''));
     const filtered: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(r)) filtered[k] = Array.isArray(v) && v.length === col.length ? v.filter((_, i) => keep[i]) : v;
     const bars = parseUsKbars(filtered);
-    return bars ? { bars, sessions: true } : null;
+    return bars ? { bars, sessions: true, rows } : null;
 }
 
 /** 美股 1 分 K；超過 30 天的區間依序分段抓再合併。sessions 省略＝一般盤 */
@@ -247,12 +249,19 @@ export async function fetchUsKbars(contract: Pick<ContractBase, 'code' | 'exchan
     const wanted = opts?.sessions;
     const extended = wanted !== undefined;
     const parts: Candle[][] = [];
-    let sessions = true;
+    // 只看有資料的區段：SDK 的 Session 欄是空的就不序列化（上市前、休市的區段回空欄位、
+    // 沒有 Session 欄），那不代表舊 sidecar。有資料卻沒 Session 欄才是舊 sidecar；
+    // 每段都空時沒有證據，維持 false
+    let withSession = false;
+    let withoutSession = false;
     for (const [a, b] of splitDateRange(start, end)) {
         const r = await usPost('/api/v1/data/kbars', usKbarsBody(contract, a, b, wanted), (raw) => parseUsKbarsWithSessions(raw, wanted), opts);
         parts.push(r.bars);
-        sessions &&= r.sessions;
+        if (r.rows === 0) continue;
+        if (r.sessions) withSession = true;
+        else withoutSession = true;
     }
+    const sessions = withSession && !withoutSession;
     let out: Candle[];
     if (parts.length === 1) out = parts[0]!;
     else {
