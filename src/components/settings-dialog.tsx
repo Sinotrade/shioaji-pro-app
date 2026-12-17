@@ -644,17 +644,7 @@ function RiskSection() {
                 >
                     十字線自由移動
                 </span>
-                <button
-                    className={hud.switchTrack[crosshairFree ? 'on' : 'off']}
-                    aria-label='十字線自由移動'
-                    aria-pressed={crosshairFree}
-                    title={
-                        crosshairFree
-                            ? '關閉十字線自由移動（橫線吸到 K 棒收盤價）'
-                            : '啟用十字線自由移動'
-                    }
-                    onClick={() => setChartCrosshairFree(!crosshairFree)}
-                />
+                <Switch checked={crosshairFree} label='十字線自由移動' onChange={setChartCrosshairFree} />
             </div>
             <span className={hud.emptyHint}>
                 {'預設關閉：十字線橫線吸到 K 棒收盤價。開啟後停在游標所在價位，價格標籤依跳動點顯示，就是點下去帶入的價格。'}

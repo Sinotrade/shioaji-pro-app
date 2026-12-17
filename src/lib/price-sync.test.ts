@@ -109,4 +109,22 @@ describe('chart hover price pick (#58)', () => {
         reloaded.setChartCrosshairFree(false);
         expect(storage.dump()[m.CHART_CROSSHAIR_FREE_KEY]).toBe('0');
     });
+
+    it('跨視窗同步只重讀變動的 key（#422）：另一個視窗改十字線不會把游標帶價讀回舊值', async () => {
+        const storage = memoryStorage({ 'sj-pro-chart-hover-price': '1' });
+        const handlers: ((e: { key: string | null }) => void)[] = [];
+        vi.stubGlobal('window', { addEventListener: (_t: string, h: (e: { key: string | null }) => void) => handlers.push(h) });
+        const m = await load(storage);
+        expect(m.getChartHoverPricePick()).toBe(true);
+        // 本視窗關掉帶價但沒存成功（storage 仍是 '1'）
+        storage.setItem.mockImplementationOnce(() => {
+            throw new Error('quota');
+        });
+        m.setChartHoverPricePick(false);
+        // 另一個視窗開了十字線自由移動
+        storage.setItem(m.CHART_CROSSHAIR_FREE_KEY, '1');
+        handlers.forEach((h) => h({ key: m.CHART_CROSSHAIR_FREE_KEY }));
+        expect(m.getChartCrosshairFree()).toBe(true);
+        expect(m.getChartHoverPricePick()).toBe(false);
+    });
 });

@@ -196,6 +196,7 @@ import {
     usSessionKind,
 } from '../lib/us/us-chart-session';
 import { createPriceFormatSync } from '../lib/chart-price-format';
+import { useTickBandsVersion } from '../lib/tick-bands';
 import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
 import { useNumberGrouping } from '../lib/number-format-prefs';
@@ -330,8 +331,16 @@ export function CandleChart({
     const lastBarRef = useRef<Candle | null>(null);
     // 價格軸小數位：每次載入與每筆成交依「目前商品＋價格」決定（美股未滿
     // 1 美元 4 位；換回台股恢復 2 位）
-    // K 棒序列的價格格式：台股有跳動點的商品依跳動點顯示（#422：十字線、價格軸、委託線標籤都是可下單的價位）
+    // K 棒序列的價格格式：台股有跳動點的商品依跳動點顯示（#422：十字線、現價、委託線標籤都是可下單的價位）
     const priceFmtRef = useRef(createPriceFormatSync((priceFormat) => candleSeriesRef.current?.applyOptions({ priceFormat }), { snapToTick: true }));
+    // 級距表（tick_rule）晚到：重新決定 minMove（formatter 本身每次都查最新級距）
+    const tickBandsVersion = useTickBandsVersion();
+    useEffect(() => {
+        if (tickBandsVersion === 0) return;
+        priceFmtRef.current.reset();
+        priceFmtRef.current.sync(contract, lastBarRef.current?.close ?? lastPriceRef.current);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tickBandsVersion]);
     // 歷史載入中收到的成交（key＝這次載入的 loadKey）：歷史回來後併進
     // 歷史沒涵蓋的部分，空結果或載入失敗時整批補上；暫存滿了改重抓歷史
     const pendingTradesRef = useRef(emptyPending());
@@ -1350,8 +1359,6 @@ export function CandleChart({
         }
         const series = candleSeriesRef.current;
         if (!series) return;
-        // 只加量的成交（美股零股等）價格不入圖，也不拿來決定價格精度
-        if (!trade.volumeOnly) priceFmtRef.current.sync(contract, price);
         const label = candleMinuteLabel(kind, tickTime);
         // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
         if (dayOnly && !isDaySessionLabel(kind, label)) return;
@@ -1380,6 +1387,9 @@ export function CandleChart({
         const merged = mergeTradeIntoBars(barsRef.current, tail, bucket, price, volume, trade.volumeOnly);
         if (!merged) return;
         const bar = merged.bar;
+        // 價格精度／跳動點（#422）跟著實際入圖的收盤價：被丟掉的亂序成交、僅日盤濾掉的夜盤
+        // 成交不能改格式；只加量的成交（美股零股等）價格不入圖，也不拿來決定
+        if (!trade.volumeOnly) priceFmtRef.current.sync(contract, bar.close);
         if (merged.kind === 'new') setDataVersion((v) => v + 1);
         lastBarRef.current = bar;
         try {
@@ -2250,10 +2260,13 @@ export function CandleChart({
                 lineWidth: 1,
                 lineStyle: 2, // dashed
                 axisLabelVisible: true,
+                // 價格軸標籤依跳動點顯示（#422）；觸發價不在跳動點上（警示可以設任意價）時
+                // 標題補上實際觸發價，不讓吸附後的標籤當成觸發價
                 title:
-                    t.kind === 'alert'
+                    (t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`,
+                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`) +
+                    (contract.region === 'US' || contract.security_type === 'IND' || roundToTick(contract, t.price) === t.price ? '' : ` ${t.price}`),
             }),
         );
         return () => {

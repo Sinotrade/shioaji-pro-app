@@ -7,7 +7,8 @@
 
 import type { ContractBase, Region } from './types/contract';
 import { usPriceDecimals } from './us/decimal';
-import { formatToTick, tickSizeFor } from './utils/ticksize';
+import { fmtNum } from './utils/format';
+import { formatToTick, tickDecimals, tickSizeFor } from './utils/ticksize';
 
 export interface ChartDigitsPriceFormat {
     type: 'price';
@@ -17,8 +18,8 @@ export interface ChartDigitsPriceFormat {
 
 export type ChartPriceFormat =
     | ChartDigitsPriceFormat
-    // 台股期權與股票的 K 線（#422）：價格軸、十字線與委託線標籤都吸到跳動點顯示
-    | { type: 'custom'; minMove: number; formatter: (price: number) => string };
+    // 台股期權與股票的 K 線（#422）：十字線、現價與委託線標籤吸到跳動點顯示
+    | { type: 'custom'; minMove: number; formatter: (price: number) => string; tickmarksFormatter: (prices: number[]) => string[] };
 
 const TW_DIGITS = 2;
 
@@ -35,23 +36,39 @@ export function chartPriceFormat(contract: { region?: Region | string } | null |
 }
 
 // 呼叫端傳整個 contract；這裡只看這幾欄，其餘（tick、tick_rule…）交給 tickSizeFor
-type FormatContract = { region?: Region | string; code?: string; security_type?: string };
+type FormatContract = { region?: Region | string; code?: string | null; security_type?: string | null };
 
 /**
- * 依跳動點顯示的價格格式（#422）：台股期權、股票、ETF、權證有跳動點，標籤顯示可下單的價位
- * （TXF 23456、2330 千元以上跳 5）；美股照位數、指數沒有跳動點，回 null 走 chartPriceFormat。
- * 還沒有價格時也回 null（股票級距跟著價位）。minMove 用目前價位的跳動點，價格軸刻度才不會
- * 吸成重複的數字。
+ * 依跳動點顯示的價格格式（#422）：台股期權、股票、ETF、權證有跳動點，十字線、現價與委託線
+ * 標籤顯示可下單的價位（TXF 23456、2330 千元以上跳 5）；美股照位數、指數沒有跳動點，回
+ * null 走 chartPriceFormat。還沒有價格時也回 null（股票級距跟著價位）。
+ * - minMove 用目前價位的跳動點。
+ * - 價格軸刻度（tickmarksFormatter）不吸附，只照該價位跳動點的小數位數：lightweight-charts
+ *   刻度間距最小 1，跳 5 的股票放大時刻度會落在 1501、1502…，吸附會印出一排重複的 1500。
+ * - formatter 每次呼叫都讀 contractOf() 的最新商品（級距表晚到、商品資料更新），不留舊的。
  */
-export function chartTickPriceFormat(contract: FormatContract | null | undefined, price?: number | null): { key: string; format: ChartPriceFormat } | null {
+export function chartTickPriceFormat(
+    contract: FormatContract | null | undefined,
+    price?: number | null,
+    contractOf: () => FormatContract | null | undefined = () => contract,
+): { key: string; format: ChartPriceFormat } | null {
     if (!contract || contract.region === 'US' || !contract.code || !contract.security_type || contract.security_type === 'IND') return null;
     if (price === null || price === undefined || !Number.isFinite(price) || price <= 0) return null;
-    const c = contract as unknown as ContractBase;
-    const tick = tickSizeFor(c, price);
+    const tick = tickSizeFor(contract as unknown as ContractBase, price);
     if (!Number.isFinite(tick) || tick <= 0) return null;
+    const latest = () => (contractOf() ?? contract) as unknown as ContractBase;
     return {
-        key: `${c.security_type}:${c.code}:${tick}`,
-        format: { type: 'custom', minMove: tick, formatter: (p: number) => formatToTick(c, p, { grouping: false }) },
+        key: `${contract.security_type}:${contract.code}:${tick}`,
+        format: {
+            type: 'custom',
+            minMove: tick,
+            formatter: (p: number) => formatToTick(latest(), p, { grouping: false }),
+            tickmarksFormatter: (prices: number[]) =>
+                prices.map((p) => {
+                    const d = tickDecimals(tickSizeFor(latest(), Math.abs(p)));
+                    return Number.isFinite(p) ? fmtNum(p, { min: d, max: d, grouping: false }) : '';
+                }),
+        },
     };
 }
 
@@ -62,9 +79,12 @@ export function chartTickPriceFormat(contract: FormatContract | null | undefined
  */
 export function createPriceFormatSync(apply: (format: ChartPriceFormat) => void, opts: { snapToTick?: boolean } = {}) {
     let current: number | string | null = null;
+    let latest: FormatContract | null | undefined = null;
+    const contractOf = () => latest;
     return {
         sync(contract: FormatContract | null | undefined, price?: number | null) {
-            const tick = opts.snapToTick ? chartTickPriceFormat(contract, price) : null;
+            latest = contract;
+            const tick = opts.snapToTick ? chartTickPriceFormat(contract, price, contractOf) : null;
             if (tick) {
                 if (tick.key === current) return;
                 current = tick.key;

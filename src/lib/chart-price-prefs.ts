@@ -31,9 +31,12 @@ function emit() {
 // 圖表可能在彈出視窗，設定在主視窗改 — 同源 storage 事件同步其他視窗
 try {
     window.addEventListener('storage', (e) => {
-        if (e.key !== CHART_HOVER_PRICE_KEY && e.key !== CHART_CROSSHAIR_FREE_KEY && e.key !== null) return;
-        const next = readStored();
-        const nextFree = readStored(CHART_CROSSHAIR_FREE_KEY);
+        // 只重讀變動的那一個 key（null＝清空全部才兩個都讀）：另一個視窗改十字線
+        // 不能把本視窗沒存成功的「游標移動帶價」讀回舊值
+        const all = e.key === null;
+        if (!all && e.key !== CHART_HOVER_PRICE_KEY && e.key !== CHART_CROSSHAIR_FREE_KEY) return;
+        const next = all || e.key === CHART_HOVER_PRICE_KEY ? readStored() : hoverPick;
+        const nextFree = all || e.key === CHART_CROSSHAIR_FREE_KEY ? readStored(CHART_CROSSHAIR_FREE_KEY) : crosshairFree;
         if (next !== hoverPick || nextFree !== crosshairFree) {
             hoverPick = next;
             crosshairFree = nextFree;

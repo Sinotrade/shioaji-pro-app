@@ -2444,10 +2444,20 @@ describe('畫圖中的十字線模式跟著畫圖走（#313）', () => {
         expect(chart.opts.crosshair.mode).toBe(1);
         await act(async () => api.setTool('trend'));
         expect(chart.opts.crosshair.mode).toBe(0);
-        // 畫圖中切成自由移動：仍是畫圖用的 Normal，收工後是新設定（不是開始畫圖當下的 Magnet）
+        // 開始畫圖時是 Magnet；畫圖中切成自由移動：仍是畫圖用的 Normal，
+        // 收工後是新設定 Normal（不是開始畫圖當下存下來的 Magnet）
         await act(async () => root.update(createElement(Probe, { ...props, crosshairMode: 0 })));
         expect(chart.opts.crosshair.mode).toBe(0);
+        await act(async () => api.setTool(null));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        // 反過來：自由移動開始畫，畫圖中切回 Magnet，收工是 Magnet
+        await act(async () => api.setTool('trend'));
         await act(async () => root.update(createElement(Probe, { ...props, crosshairMode: 1 })));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        await act(async () => api.setTool(null));
+        expect(chart.opts.crosshair.mode).toBe(1);
+        // 量測工具同一套：量測中 Normal，收起後回設定
+        await act(async () => api.setTool('measure'));
         expect(chart.opts.crosshair.mode).toBe(0);
         await act(async () => api.setTool(null));
         expect(chart.opts.crosshair.mode).toBe(1);

@@ -55,4 +55,22 @@ describe('chart price format', () => {
         createPriceFormatSync(plain).sync(tsmc, 1500);
         expect(plain.mock.calls[0]![0]).toEqual({ type: 'price', precision: 2, minMove: 0.01 });
     });
+
+    it('刻度不吸附（跳 5 放大時不印一排重複的 1500），formatter 讀最新商品資料', () => {
+        const tsmc = { region: 'TW', code: '2330', security_type: 'STK', exchange: 'TSE' };
+        const f = chartTickPriceFormat(tsmc, 1500)!;
+        if (f.format.type !== 'custom') throw new Error('custom');
+        expect(f.format.tickmarksFormatter([1498, 1499, 1500, 1501])).toEqual(['1498', '1499', '1500', '1501']);
+        expect(f.format.tickmarksFormatter([88.25, 88.5])).toEqual(['88.3', '88.5']);
+        // 同一個 key（商品、級距沒變）但商品資料更新：formatter 用最新的
+        let latest: Record<string, unknown> = { region: 'TW', code: 'TXO', security_type: 'OPT', exchange: 'TAIFEX', tick: 1 };
+        const apply = vi.fn();
+        const sync = createPriceFormatSync(apply, { snapToTick: true });
+        sync.sync(latest as any, 200);
+        latest = { ...latest, tick: 0.5 };
+        sync.sync(latest as any, 200.5);
+        // 先前套上的 formatter（同 key 時 series 上留的就是它）也改用最新的商品資料
+        const first = apply.mock.calls[0]![0];
+        expect(first.formatter(30.4)).toBe('30.5');
+    });
 });
