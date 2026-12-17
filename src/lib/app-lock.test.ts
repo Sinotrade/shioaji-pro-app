@@ -438,6 +438,38 @@ describe('跨視窗同步（storage 事件）', () => {
         expect(JSON.parse(m.store.get(KEY)!).failures).toBe(7);
     });
 
+    it('關閉應用程式鎖驗密碼的期間別的視窗上了鎖：不關閉，鎖照樣生效', async () => {
+        await lib.enableAppLock(PASSWORD);
+        const pending = lib.disableAppLock(PASSWORD); // 雜湊還在算
+        m.store.set(KEY, JSON.stringify({ ...JSON.parse(m.store.get(KEY)!), locked: true }));
+        await expect(pending).rejects.toThrow();
+        expect(JSON.parse(m.store.get(KEY)!).locked).toBe(true);
+    });
+
+    it('輸錯的驗證還在算時別的視窗已經解開：這次不算輸錯、不重新鎖上', async () => {
+        await enableAndLock();
+        await failTimes(9);
+        const pending = lib.unlockWithPassword('wrong-password');
+        m.store.set(KEY, JSON.stringify({ ...JSON.parse(m.store.get(KEY)!), locked: false, failures: 0 }));
+        expect(await pending).toBeNull();
+        expect(JSON.parse(m.store.get(KEY)!)).toMatchObject({ locked: false, failures: 0 });
+        expect(m.logout).not.toHaveBeenCalled();
+    });
+
+    it('別的視窗剛上鎖、storage 事件還沒送到：送單守門已經看得到鎖', async () => {
+        await lib.enableAppLock(PASSWORD);
+        m.store.set(KEY, JSON.stringify({ ...JSON.parse(m.store.get(KEY)!), locked: true }));
+        expect(lib.isAppAccessBlocked()).toBe(true);
+    });
+
+    it('別的視窗上鎖（storage 事件）：這個視窗也清掉 Esc×2 的第一下', async () => {
+        await lib.enableAppLock(PASSWORD);
+        m.resetArm.mockClear();
+        m.store.set(KEY, JSON.stringify({ ...JSON.parse(m.store.get(KEY)!), locked: true }));
+        dispatch({ type: 'storage', key: KEY });
+        expect(m.resetArm).toHaveBeenCalled();
+    });
+
     it('initializeAppLock 重複呼叫只裝一次攔截', () => {
         lib.initializeAppLock();
         expect(m.listeners.get('keydown')!.size).toBe(1);

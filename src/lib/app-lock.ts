@@ -25,6 +25,8 @@ export async function changeAppLockPassword(current: string, password: string): 
 }
 export async function disableAppLock(current: string): Promise<boolean> {
     if (!(await verify(getAppLock(), current))) return false;
+    // 驗證的這段時間別的視窗（或睡眠喚醒）上了鎖：不能把鎖一起清掉
+    if (getAppLock()?.locked || load()?.locked) throw new Error('應用程式已鎖定，沒有關閉');
     save(null);
     return true;
 }
@@ -45,7 +47,12 @@ export async function unlockWithPassword(password: string): Promise<number | nul
     const s = getAppLock();
     if (!s?.locked) return null;
     if (s.failures >= LOGOUT_AFTER) return s.failures;
-    if (await verify(s, password)) {
+    const savedLocked = load()?.locked === true;
+    const ok = await verify(s, password);
+    // 驗證的這段時間別的視窗已經解開：這次的結果不算（輸錯也不再記次、不重新鎖上）。
+    // 只看「開始時存檔是鎖著的」：存檔本來就寫不進去（只有記憶體鎖著）時照常記次
+    if (savedLocked && load()?.locked === false) return null;
+    if (ok) {
         // 驗證的這段時間別的視窗可能已經錯滿 10 次（正在登出）：這邊不能解開
         const latest = load()?.failures ?? 0;
         if (latest >= LOGOUT_AFTER) return latest;
@@ -69,9 +76,11 @@ export function forgetAppLockPassword() {
 export async function unlockWithSystem(): Promise<SystemAuthResult> {
     const state = getAppLock();
     if (!state?.system || state.failures >= LOGOUT_AFTER) return 'unavailable';
+    const savedLocked = load()?.locked === true;
     const result = await systemAuth();
     if (result !== 'ok') return result;
     if ((load()?.failures ?? 0) >= LOGOUT_AFTER) return 'unavailable'; // 同上
+    if (savedLocked && load()?.locked === false) return result; // 別的視窗已經解開
     update({ locked: false, failures: 0, forgot: false });
     return result;
 }

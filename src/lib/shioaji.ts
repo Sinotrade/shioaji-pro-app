@@ -1787,6 +1787,8 @@ export function placeComboOrder(
     order: ComboOrderReq,
     // explicit account captured by the caller; omitted = current selection
     account?: Account,
+    // runs right before the request leaves (after connection setup); throw to not send
+    opts?: { beforeDispatch?: () => void },
 ) {
     const acc = account ?? accountFor('F');
     return sendOrderMutation<ComboTrade>('/api/v1/order/place_comboorder', {
@@ -1795,7 +1797,7 @@ export function placeComboOrder(
             ...(combo.combo_type ? { combo_type: combo.combo_type } : {}),
         },
         order: { ...order, account: acc },
-    }, acc).then(ensureAccepted);
+    }, acc, opts).then(ensureAccepted);
 }
 
 export function cancelComboOrder(tradeId: string) {

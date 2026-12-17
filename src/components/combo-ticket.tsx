@@ -1,3 +1,4 @@
+import { APP_LOCKED_MESSAGE, isAppAccessBlocked } from '../lib/app-lock';
 import { RefreshButton } from './refresh-button';
 import { reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -622,7 +623,10 @@ export function ComboTicket() {
                 price_type: 'LMT',
                 order_type: orderType,
                 octype: 'Auto',
-            }, comboAccount);
+            }, comboAccount, {
+                // 按下送出後、等連線的空檔被應用程式鎖鎖住：手動單不送（到價監控的自動送單照送）
+                beforeDispatch: () => { if (isAppAccessBlocked()) throw Object.assign(new Error(APP_LOCKED_MESSAGE), { mutationNotStarted: true as const }); },
+            });
             notify({
                 kind: 'ok',
                 title: '🧩 組合單已送出',

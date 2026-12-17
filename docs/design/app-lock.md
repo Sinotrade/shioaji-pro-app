@@ -38,6 +38,8 @@
 - 密碼只存 PBKDF2-SHA256 雜湊：WebCrypto `crypto.subtle`、16 bytes 隨機 salt、600,000 次（OWASP 2023 建議值，WebKit 解鎖約 150 ms）、256 bits。
   次數跟著每筆紀錄存，舊紀錄照原次數驗證，改密碼時換成新次數。
   `iterations` 跟著雜湊存，之後要調高可以逐筆升級。
+- 關閉應用程式鎖驗密碼的期間別的視窗上了鎖：不關閉（回錯誤），鎖照樣生效。解鎖驗證的期間別的視窗已經解開：這次的結果不算（輸錯不記次、不重新鎖上）。
+  別的視窗上鎖時（storage 事件），每個視窗都清掉自己的 Esc×2 第一下。
 - 設定頁的密碼確認（修改、關閉、開啟系統驗證）不計入錯誤次數：沒鎖時本來就能操作 App。改睡眠門檻、關閉系統驗證不必輸入密碼，理由相同。
 - 寫入時和存檔合併，鎖定與錯誤次數取比較嚴的那邊：別的視窗剛上鎖或剛輸錯（storage 事件還沒送到），或這個視窗
   之前寫不進存檔（記憶體鎖著、存檔沒鎖），都不會被蓋成沒鎖、次數變少。解鎖與歸零只能明確寫入。
@@ -65,7 +67,9 @@
   這裡是第二層（Esc×2 全部刪單不能只靠一層）。
 - 確認後、送出前再查一次是否已鎖（`isAppAccessBlocked()`）：`lib/trade.ts` 的手動單（`beforeDispatch`）
   與手動拆單（內層是 auto，確認後查）、下單匣與分倉（`order-ticket` 的 `beforeDispatch`）、手動鋪單
-  （`grid-ticket` 的 `batch.beforeDispatch`）、整零價差點價與零股拆單（`odd-spread` 的 `beforeSend`）。
+  （`grid-ticket` 的 `batch.beforeDispatch`）、整零價差點價與零股拆單（`odd-spread` 的 `beforeSend`）、
+  組合單手動送出（`combo-ticket` 傳給 `placeComboOrder` 的 `beforeDispatch`）、美股閃電下單與下單匣、美股改價第二步重下（`us-order-actions` 的 `placeReplacement`）。
+  `isAppAccessBlocked()` 也讀存檔：別的視窗剛上鎖、storage 事件還沒送到時，這個視窗的送單守門已經看得到鎖。
   動態跟隨補單、整零價差兩腳執行是自動的，不擋（中途擋下會讓兩腳失衡）。
 
 手動「全平並取消」「再平倉」（`lib/conditional/flatten.ts`，全程 `source: 'auto'`）**沒有**守門：它只送刪單與平倉（降低風險），

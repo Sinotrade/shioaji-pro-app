@@ -52,6 +52,8 @@ let state = load();
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 export function syncState(next: AppLockState | null) {
+    // 別的視窗上鎖：這個視窗的 Esc 第一下也清掉，鎖定前後的兩下不能湊成 Esc×2
+    if (next?.locked && !state?.locked) resetEscCancelArm();
     state = next;
     emit();
 }
@@ -74,7 +76,8 @@ export const update = (patch: Partial<AppLockState>) => {
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 export const getAppLock = () => state;
 export const useAppLock = () => useSyncExternalStore(subscribe, getAppLock);
-export const isAppAccessBlocked = () => state?.locked === true; // 每次按鍵都會呼叫：只讀模組變數
+// 送單守門與快捷鍵用：別的視窗剛上鎖、storage 事件還沒送到時，存檔已經鎖了也算
+export const isAppAccessBlocked = () => state?.locked === true || (state !== null && load()?.locked === true);
 // 錯滿 10 次（或按了忘記密碼）、還在等登出：開機不自動啟動伺服器，免得和登出搶著啟停
 export const appLockLogoutPending = () => (state?.failures ?? 0) >= LOGOUT_AFTER;
 
