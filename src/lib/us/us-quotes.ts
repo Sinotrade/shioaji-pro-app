@@ -22,7 +22,7 @@
 
 import { usLinkKey } from '../contract-key';
 import { decIsPositive, decNormalize, decSub } from './decimal';
-import type { Candle, SseBidAsk, SseTick } from '../types/market';
+import type { SseBidAsk, SseTick } from '../types/market';
 import { wallClockToUtc } from '../utils/kbars';
 
 /** 美股可訂閱的 quote_type（沒有 Quote）。App 內一律叫 Tick；送出時依設定可能換成 TickFull（us-tick-wire.ts） */
@@ -472,12 +472,6 @@ export function usSessionFrame(session: 'Overnight' | 'PreMarket' | 'Regular' | 
         case 'AfterHours':
             return { start: d0 + US_CLOSE, end: d0 + US_EXTENDED_END };
     }
-}
-
-/** 盤別框架裡的 1 分 K 標籤：先照 usMinuteLabel，再夾在框架裡（開盤那一刻歸第一根、收盤後的晚到成交歸最後一根） */
-export function usSessionMinuteLabel(session: 'Overnight' | 'PreMarket' | 'Regular' | 'AfterHours', wallSec: number): number {
-    const f = usSessionFrame(session, wallSec);
-    return Math.min(Math.max(usMinuteLabel(wallSec, true), f.start + 60), f.end);
 }
 
 /** 1 分 K 標籤是否落在一般盤（09:31–16:00） */

@@ -1,6 +1,6 @@
 // 美股圖表的五個盤別（全時段／一般盤／盤前／盤後／夜盤）：框架、session 篩選、
 // 跨午夜夜盤的交易日、舊設定遷移，台股不受影響。
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     normalizeChartSessionMode,
     normalizeIntradaySessionMode,

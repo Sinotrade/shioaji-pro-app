@@ -338,16 +338,23 @@ describe('CandleChart US session (全時段／一般盤／盤前／盤後／夜�
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));
         fetchMock
             .mockResolvedValueOnce(kbars([['2026-11-19T15:50:00', '2026-11-19T16:00:00', () => 352]]))
-            .mockResolvedValueOnce(kbars([['2026-11-18T15:50:00', '2026-11-18T16:00:00', () => 350]]))
+            // 舊一頁與已載入的第一根重疊（11/19 15:51）：重疊的那根不能重複，也不能蓋掉
+            .mockResolvedValueOnce(kbars([
+                ['2026-11-18T15:50:00', '2026-11-18T16:00:00', () => 350],
+                ['2026-11-19T15:50:00', '2026-11-19T15:51:00', () => 999],
+            ]))
             .mockResolvedValue(kbars([]));
         rangeHandlers.length = 0;
         mount({ contract: aapl, interval: '1m', sessionMode: 'ext' });
         await flush();
         expect(lastData()[0]).toMatchObject({ time: T('2026-11-19T15:51:00'), close: 352 });
+        extTick('2026-11-19T21:30:10', '355', 7, 'AfterHours'); // 即時尾巴 16:31
         act(() => rangeHandlers.at(-1)!({ from: 0, to: 50 })); // 捲到最左 → 往前翻一頁
         await flush();
         const data = lastData();
-        expect(data).toHaveLength(20);
+        expect(data).toHaveLength(21);
+        expect(data.find((b) => b.time === T('2026-11-19T15:51:00'))).toMatchObject({ close: 352 });
+        expect(data.at(-1)).toMatchObject({ time: T('2026-11-19T16:31:00'), close: 355 });
         expect(data.map((b) => b.time)).toEqual([...data.map((b) => b.time)].sort((a, b) => a - b));
         expect(data[0]).toMatchObject({ time: T('2026-11-18T15:51:00'), close: 350 });
     });

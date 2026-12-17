@@ -1539,7 +1539,7 @@ export function IntradayChart({
         // 也會跳，若當 dep 會把同一筆 tick 的量重複累加
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [liveQuote, quoteKey, isUs]);
-    // 美股：每筆成交（帶 session 與單筆量）。只畫一般盤（含收盤競價）；
+    // 美股：每筆成交（帶 session 與單筆量）。依選定盤別畫（usChartTrade）；
     // 參考價不從成交回推（price_chg 不帶），用快照／合約檔的參考價
     useEffect(() => {
         if (!isUs) return;
