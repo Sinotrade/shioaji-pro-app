@@ -121,7 +121,9 @@ describe('orderResults futures', () => {
         expect(codes(rows)).toEqual(['ZZZR1', 'AAAR1', 'MMMR1', 'ZZZR2', 'AAAR2']);
         expect(source).toEqual(before);
         expect(rows.find(item => item.code === 'MMMR1')?.contract).toBe(micro);
-        expect(rows.map(item => item.detail)).toEqual(['期貨 · 近月', '期貨 · 近月', '期貨 · 近月', '期貨 · 次月', '期貨 · 次月']);
+        expect(rows.map(item => item.detail)).toEqual([
+            '期貨 · 近月 2026/10', '期貨 · 近月 2026/10', '期貨 · 近月 2026/10', '期貨 · 次月 2026/11', '期貨 · 次月 2026/11',
+        ]);
     });
 
     it.each([4, undefined])('does not let a weekly mini future evict micro next month (week=%s)', week => {
@@ -131,6 +133,78 @@ describe('orderResults futures', () => {
             ...monthly.map((code, i) => contract(code, 'FUT', { name: ['臺股期貨', '小型臺指期貨', '微型臺指期貨'][i % 3] })),
         ];
         expect(futuresOf(rows)).toEqual(monthly);
+    });
+});
+
+describe('orderResults futures delivery months (#420)', () => {
+    // One specification: TMF near/next continuous rows plus every dated month.
+    const tmf = [
+        contract('TMFR1', 'FUT', { root: 'TMF', name: '微型臺指期貨 近月', delivery_month: '202610', target_code: 'TMFJ6' }),
+        contract('TMFR2', 'FUT', { root: 'TMF', name: '微型臺指期貨 次月', delivery_month: '202611', target_code: 'TMFK6' }),
+        contract('TMFJ6', 'FUT', { root: 'TMF', name: '微型臺指期貨 202610', delivery_month: '202610' }),
+        contract('TMFK6', 'FUT', { root: 'TMF', name: '微型臺指期貨 202611', delivery_month: '202611' }),
+        contract('TMFC7', 'FUT', { root: 'TMF', name: '微型臺指期貨 202703', delivery_month: '202703' }),
+        contract('TMFL6', 'FUT', { root: 'TMF', name: '微型臺指期貨 202612', delivery_month: '202612' }),
+    ];
+    const micro = pickAnchor(parseProductQuery('微型臺指'), [], null);
+    const futuresFor = (anchor: ReturnType<typeof pickAnchor>, futures: ContractInfo[], limit = 10) =>
+        orderResults(anchor, { priority: [], stocks: [], futures }, limit);
+
+    it('lists the remaining delivery months after near/next when the query hits one specification', () => {
+        const rows = futuresFor(micro, [...tmf].reverse());
+        expect(codes(rows)).toEqual(['TMFR1', 'TMFR2', 'TMFL6', 'TMFC7']);
+        expect(rows.map(item => item.detail)).toEqual(['期貨 · 近月 2026/10', '期貨 · 次月 2026/11', '期貨 · 2026/12', '期貨 · 2027/03']);
+    });
+
+    it('keeps a weekly specification after every monthly delivery month', () => {
+        const weekly = contract('TM4R1', 'FUT', {
+            root: 'TM4', name: '微型臺指期貨 W4 近月', week_of_month: 4, delivery_month: '202610', target_code: 'TM4J6',
+        });
+        expect(codes(futuresFor(micro, [weekly, ...tmf]))).toEqual(['TMFR1', 'TMFR2', 'TMFL6', 'TMFC7', 'TM4R1']);
+    });
+
+    it('expands two specifications only when the query asks for futures', () => {
+        const dated = [
+            contract('ZZZL6', 'FUT', { root: 'ZZZ', name: '測試一般期貨 202612', delivery_month: '202612' }),
+            contract('AAAL6', 'FUT', { root: 'AAA', name: '小型測試期貨 202612', delivery_month: '202612' }),
+        ];
+        const asked = pickAnchor(parseProductQuery('台積電期貨'), [tsmc], null);
+        expect(codes(futuresFor(asked, [...dated, ...ordered]))).toEqual([...codes(ordered), 'ZZZL6', 'AAAL6']);
+        // The bare stock name keeps the compact near/next list.
+        expect(futuresOf([...dated, ...ordered])).toEqual(codes(ordered));
+    });
+
+    it('keeps broad queries (three or more specifications) compact', () => {
+        const broad = pickAnchor(parseProductQuery('台指期'), [], null);
+        const rows = ['TXF', 'MXF', 'TMF'].flatMap((root, i) => {
+            const name = ['臺股期貨', '小型臺指期貨', '微型臺指期貨'][i]!;
+            return [
+                contract(`${root}R1`, 'FUT', { root, name, delivery_month: '202610', target_code: `${root}J6` }),
+                contract(`${root}R2`, 'FUT', { root, name, delivery_month: '202611', target_code: `${root}K6` }),
+                contract(`${root}L6`, 'FUT', { root, name, delivery_month: '202612' }),
+            ];
+        });
+        expect(codes(futuresFor(broad, rows))).toEqual(['TXFR1', 'MXFR1', 'TMFR1', 'TXFR2', 'MXFR2', 'TMFR2']);
+    });
+
+    it('does not repeat a near/next month whose continuous row lacks target_code', () => {
+        const untargeted = tmf.map(item => ({ ...item, target_code: null }));
+        expect(codes(futuresFor(micro, untargeted))).toEqual(['TMFR1', 'TMFR2', 'TMFL6', 'TMFC7']);
+    });
+
+    it('orders later months by actual month across two specifications, then size', () => {
+        const asked = pickAnchor(parseProductQuery('台積電期貨'), [tsmc], null);
+        const later = [
+            contract('ZZZC7', 'FUT', { root: 'ZZZ', name: '測試一般期貨 202703', delivery_month: '202703' }),
+            contract('AAAL6', 'FUT', { root: 'AAA', name: '小型測試期貨 202612', delivery_month: '202612' }),
+            contract('AAAC7', 'FUT', { root: 'AAA', name: '小型測試期貨 202703', delivery_month: '202703' }),
+        ];
+        expect(codes(futuresFor(asked, [...later, ...ordered]))).toEqual([...codes(ordered), 'AAAL6', 'ZZZC7', 'AAAC7']);
+    });
+
+    it('labels a continuous row without a month by its slot only', () => {
+        const rows = futuresFor(micro, [contract('TMFR1', 'FUT', { root: 'TMF', name: '微型臺指期貨 近月' })]);
+        expect(rows.map(item => item.detail)).toEqual(['期貨 · 近月']);
     });
 });
 
