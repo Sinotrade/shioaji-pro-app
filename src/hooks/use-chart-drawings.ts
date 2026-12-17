@@ -584,7 +584,7 @@ export function useChartDrawings(opts: {
             const boxOf = (d: Drawing): Box | null => {
                 const pts = projectAnchors(projector, d.anchors);
                 if (!pts) return null;
-                const shape = shapeOf(d.tool, pts, layer.paneSize, d);
+                const shape = shapeOf(d.tool, pts, layer.paneSize, { ...d, yOfPrice: (price: number) => projector.yOfPrice(price) });
                 if (!shape) return null;
                 let xs: number[];
                 let ys: number[];

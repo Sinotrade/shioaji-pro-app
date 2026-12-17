@@ -1114,8 +1114,10 @@ export function CandleChart({
     // 成交量（vol）與副圖指標各有自己的軸不受影響。組合商品的價差可能是負的，對數軸畫不出來，一律線性
     const priceScaleLog = logScale && !isCombo;
     useEffect(() => {
+        // 一併打開自動縮放：手動拖過價格軸（autoScale 關閉）後切換，會用舊的價格範圍換算，K 棒可能跑出畫面
         chartRef.current?.priceScale('right').applyOptions({
             mode: priceScaleLog ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+            autoScale: true,
         });
     }, [priceScaleLog]);
 
@@ -1773,6 +1775,15 @@ export function CandleChart({
                     );
                 }
             });
+        } catch {
+            // pane API differences must never take the chart down
+        }
+        // 對數座標只給主圖（#415）：lightweight-charts 會把主圖 right 軸的設定當成之後新建
+        // pane 的預設，副圖重建後明確設回線性
+        try {
+            for (let i = chart.panes().length - 1; i >= 1; i--) {
+                chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal });
+            }
         } catch {
             // pane API differences must never take the chart down
         }

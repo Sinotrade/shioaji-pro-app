@@ -242,21 +242,22 @@ describe('CandleChart K 棒讀值（#240）', () => {
         fetchMock.mockResolvedValue(DATA);
         const btn = (r: ReactTestRenderer) =>
             r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '對數座標')[0];
-        const lastMode = () => priceScaleOptions.filter((o) => o.id === 'right' && 'mode' in o.options).at(-1)?.options.mode;
+        const lastMode = (pane = 0) => priceScaleOptions.filter((o) => o.id === 'right' && o.pane === pane && 'mode' in o.options).at(-1)?.options;
         priceScaleOptions.length = 0;
         let log: boolean | undefined;
         const onLogScaleChange = (v: boolean) => (log = v);
         const r = mount({ contract: fut, logScale: false, onLogScaleChange });
         await flush();
         expect(btn(r)!.props['aria-pressed']).toBe(false);
-        expect(lastMode()).toBe(0);
+        expect(lastMode()?.mode).toBe(0);
         act(() => btn(r)!.props.onClick());
         expect(log).toBe(true);
         // 受控：父層沒更新前仍是線性
-        expect(lastMode()).toBe(0);
+        expect(lastMode()?.mode).toBe(0);
         act(() => r.update(createElement(CandleChart, { contract: fut, logScale: true, onLogScaleChange } as any)));
         expect(btn(r)!.props['aria-pressed']).toBe(true);
-        expect(lastMode()).toBe(1);
+        // 手動拖過價格軸後切換也要重新自動縮放，不然沿用舊範圍
+        expect(lastMode()).toEqual({ mode: 1, autoScale: true });
         act(() => btn(r)!.props.onClick());
         expect(log).toBe(false);
 
@@ -265,11 +266,18 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(btn(popout)!.props['aria-pressed']).toBe(false);
         act(() => btn(popout)!.props.onClick());
         expect(btn(popout)!.props['aria-pressed']).toBe(true);
-        expect(lastMode()).toBe(1);
+        expect(lastMode()?.mode).toBe(1);
+
+        // 一開始就是對數：副圖重建後設回線性，主圖維持對數
+        priceScaleOptions.length = 0;
+        mount({ contract: fut, logScale: true, onLogScaleChange });
+        await flush();
+        expect(lastMode()?.mode).toBe(1);
+        expect(lastMode(1)?.mode).toBe(0);
 
         const combo = mount({ contract: { ...fut, code: 'TXFL6/TXFA7', combo: { legs: [] } }, logScale: true, onLogScaleChange });
         await flush();
         expect(btn(combo)).toBeUndefined();
-        expect(lastMode()).toBe(0);
+        expect(lastMode()?.mode).toBe(0);
     });
 });
