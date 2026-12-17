@@ -142,33 +142,48 @@ export function createWebSpeechEngine(): TtsEngine {
     // 實測依據：[popout] 錯誤通知「平倉未送出」
     // 語音數=0 → speak() 立刻 no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反「錯誤必須念」）。
     //
-    // 只等一次（voiceWaitSpent）：真的沒有本機語音的環境（只有雲端語音、或
+    // 只等一次載入（voiceWaitSpent）：真的沒有本機語音的環境（只有雲端語音、或
     // addEventListener 不發事件）若每句都等 1.5 秒，整條佇列會被拖慢，
-    // 所以等過一次之後就回到原本的快速失敗。
+    // 所以等滿一次 1.5 秒之後就回到原本的快速失敗。
+    // 這「一次」是**同一次載入**（voicesReady 共用）：等待中被插播取消的句子不算用掉，
+    // 插播進來的急件接著等同一個載入，清單一到就念（否則急件會立刻 no-local-voice）。
     let voicesLoaded = voices.length > 0;
     let voiceWaitSpent = false;
-    let voiceWaiters: (() => void)[] = [];
-    // 等待中的句子也要能被插播取消：cancelAll() 會把 generation 加一，
-    // 等待結束後發現 generation 變了就不出聲 —— 否則急件先念、舊句隨後才出聲，
-    // 變成兩句同時發聲（broadcast-queue 明訂不可）。
+    let voicesReady: Promise<void> | null = null;
+    let markVoicesReady: (() => void) | null = null;
+    // 等待中的句子也要能被插播取消：cancelAll() 會把 generation 加一並放行
+    // cancelWaiters，等待結束後發現 generation 變了就不出聲 —— 否則急件先念、
+    // 舊句隨後才出聲，變成兩句同時發聲（broadcast-queue 明訂不可）。
     let generation = 0;
+    let cancelWaiters: (() => void)[] = [];
     const VOICE_BACKSTOP_MS = 1500;
-    const waitForVoices = (): Promise<void> => {
-        if (voicesLoaded || voiceWaitSpent) return Promise.resolve();
-        voiceWaitSpent = true;
-        return new Promise<void>((resolve) => {
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            let settled = false;
+    const loadVoicesOnce = (): Promise<void> => {
+        if (voicesReady) return voicesReady;
+        voicesReady = new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+                voiceWaitSpent = true;
+                finish();
+            }, VOICE_BACKSTOP_MS);
             const finish = () => {
-                if (settled) return;
-                settled = true;
-                if (timer !== undefined) clearTimeout(timer);
-                // 逾時就沒有必要留著這個 waiter（否則陣列隨每句成長）
-                voiceWaiters = voiceWaiters.filter((w) => w !== finish);
+                clearTimeout(timer);
+                markVoicesReady = null;
+                voicesReady = null;
                 resolve();
             };
-            timer = setTimeout(finish, VOICE_BACKSTOP_MS);
-            voiceWaiters.push(finish);
+            markVoicesReady = finish;
+        });
+        return voicesReady;
+    };
+    const waitForVoices = (): Promise<void> => {
+        if (voicesLoaded || voiceWaitSpent) return Promise.resolve();
+        const ready = loadVoicesOnce();
+        return new Promise<void>((resolve) => {
+            const done = () => {
+                cancelWaiters = cancelWaiters.filter((w) => w !== done);
+                resolve();
+            };
+            cancelWaiters.push(done);
+            void ready.then(done);
         });
     };
     const voiceListeners = new Set<(list: TtsVoice[]) => void>();
@@ -185,9 +200,8 @@ export function createWebSpeechEngine(): TtsEngine {
         voicesLoaded = voices.length > 0;
         const list = currentVoices();
         for (const cb of voiceListeners) cb(list);
-        const waiters = voiceWaiters;
-        voiceWaiters = [];
-        for (const resolve of waiters) resolve();
+        // 只有雲端語音的這一波不放行：本機語音可能下一波才到，交給 1.5 秒上限
+        if (voicesLoaded) markVoicesReady?.();
     });
 
     let current: { utterance: SpeechSynthesisUtterance; resolve: () => void } | null =
@@ -315,8 +329,8 @@ export function createWebSpeechEngine(): TtsEngine {
             // 先換 generation：還在等語音清單的那一句會因此放棄，不再出聲
             // （若只 resolve 等待、不換 generation，那一句還是會接著念，變成兩句同時發聲）。
             generation += 1;
-            const waiting = voiceWaiters;
-            voiceWaiters = [];
+            const waiting = cancelWaiters;
+            cancelWaiters = [];
             for (const resolve of waiting) resolve();
             try {
                 synth.cancel();

@@ -601,8 +601,9 @@ function onOrderEventReport(ev: OrderEventReport) {
         // 「已送出」通知是同一件事的另一種說法，要能配到這筆才不會補念
         // ——實測：委託句被跳過，
         // 但「平倉單已送出，CDFL6 市價賣 1 口」照念，9.2 秒後又念成交。
-        markMarketReportSkipped(ev.code);
-        dropHeldEchoesFor(ev.code);
+        const fullCode = reportFullCode(ev);
+        markMarketReportSkipped(ev.code, fullCode);
+        dropHeldEchoesFor(ev.code, fullCode);
         debugMarketOrderSkipped(ev.code);
         return;
     }
@@ -614,9 +615,11 @@ function onOrderEventReport(ev: OrderEventReport) {
     // 取消屬於「下單交易」：這一句已經講了「取消…」，同一次操作的「刪單結果」
     // 通知就不必再念（見 takeSpokenCancelEcho）。失敗的取消不記 —— 那時念的是
     // 「委託失敗…」，不是取消成功。
+    // 正式環境期貨回報 code 可能只有根代碼（QEF），通知寫完整代碼（QEFI6）→ 兩個都記
+    const fullCode = reportFullCode(ev);
     if (ev.kind === 'order' && ev.opType === 'Cancel' && !ev.failed)
-        markCancelReportSpoken(ev.code);
-    dropHeldEchoesFor(ev.code);
+        markCancelReportSpoken(ev.code, fullCode);
+    dropHeldEchoesFor(ev.code, fullCode);
     // interrupt：委託／成交是最高優先。行情播報在盤中幾乎不間斷（實測 4 秒冷卻下
     // 仍有句子在念），若排隊尾端，成交可能延後數秒才念（實測 23:47:26 的成交
     // 等到 23:47:33 才發聲，中間被一則通知擋住）。這裡直接插播並打斷目前這句。
@@ -686,16 +689,21 @@ function echoesSpokenReport(title: string, body: string): boolean {
 // 通知端要把這種「已到但不念」也算成「回報已經來了」，否則「已送出」確認句會補念一句。
 const recentMarketSkipAt = new Map<string, number>();
 
-function markMarketReportSkipped(code: string) {
+function markMarketReportSkipped(code: string, fullCode?: string) {
     if (!code) return;
     const now = Date.now();
     for (const [c, at] of recentMarketSkipAt) {
         if (now - at > REPORT_ECHO_MS) recentMarketSkipAt.delete(c);
     }
-    recentMarketSkipAt.set(code, now);
     // 與 markReportSpoken 同一個理由：回報帶實際合約代碼，通知寫面板代號
-    const alias = getAliasFor(code);
-    if (alias) recentMarketSkipAt.set(alias, now);
+    for (const c of reportCodes(code, fullCode)) recentMarketSkipAt.set(c, now);
+}
+
+/** 回報可對到的所有代號：回報 code、期貨完整代碼、兩者的面板別名（去重） */
+function reportCodes(code: string, fullCode?: string): string[] {
+    const out = [code, getAliasFor(code), fullCode, fullCode ? getAliasFor(fullCode) : undefined]
+        .filter((c): c is string => !!c);
+    return [...new Set(out)];
 }
 
 function echoesSkippedMarketReport(title: string, body: string): boolean {
@@ -750,17 +758,13 @@ function isOperationAckTitle(title: string): boolean {
 // 刪單結果是唯一那次確認，不能吞掉。
 const recentCancelReports: Array<{ codes: string[]; at: number }> = [];
 
-function markCancelReportSpoken(code: string) {
+function markCancelReportSpoken(code: string, fullCode?: string) {
     if (!code) return;
     const now = Date.now();
     while (recentCancelReports.length > 0 && now - recentCancelReports[0]!.at > REPORT_ECHO_MS)
         recentCancelReports.shift();
     // 與 markReportSpoken 同一個理由：回報帶實際合約代碼，通知可能寫面板代號
-    const alias = getAliasFor(code);
-    recentCancelReports.push({
-        codes: alias && alias !== code ? [code, alias] : [code],
-        at: now,
-    });
+    recentCancelReports.push({ codes: reportCodes(code, fullCode), at: now });
     debugCancelEcho(
         code,
         `記下取消回報（待配 ${recentCancelReports.length} 筆 · 窗 ${REPORT_ECHO_MS / 1000} 秒）`,
@@ -815,6 +819,13 @@ function takeSpokenCancelEcho(title: string, body: string): boolean {
     if (index < 0 && hasCodeLikeToken(text)) {
         debugCancelEcho(spoken, '文案帶的是別的代號，配不到取消回報 → 照念');
         return false;
+    }
+    // 「批次刪單結果」是 N 筆取消彙總成一則通知（bottom-dock-orders runBatchCancel）
+    // → 一則就把窗內的取消回報全部消耗，否則剩下的配對會吞掉下一則無關的刪單結果
+    if (index < 0 && title.endsWith('批次刪單結果')) {
+        const all = recentCancelReports.splice(0, recentCancelReports.length);
+        debugCancelEcho(spoken, `批次刪單結果，消耗全部 ${all.length} 筆取消回報 → 不念`);
+        return true;
     }
     // index < 0 只剩「文案完全沒有代號」這一種（實測確實有）→ 配最舊的那筆
     const [marker] = recentCancelReports.splice(index < 0 ? 0 : index, 1);
@@ -886,7 +897,7 @@ function holdEchoNotice(title: string, body: string, text: string) {
 }
 
 /** 這個代號的回報已經到了 → 還在等的那張確認句不必再等 */
-function dropHeldEchoesFor(code: string) {
+function dropHeldEchoesFor(code: string, fullCode?: string) {
     if (!code) return;
     // 收到回報 → 等待機制恢復
     echoWaitMissStreak = 0;
@@ -896,8 +907,9 @@ function dropHeldEchoesFor(code: string) {
     }
     if (heldEchoNotices.size === 0) return;
     for (const entry of [...heldEchoNotices]) {
-        const hit =
-            mentionsCode(entry.title, code) || mentionsCode(entry.body, code);
+        const hit = reportCodes(code, fullCode).some(
+            (c) => mentionsCode(entry.title, c) || mentionsCode(entry.body, c),
+        );
         if (!hit) continue;
         clearTimeout(entry.timer);
         heldEchoNotices.delete(entry);
@@ -905,6 +917,18 @@ function dropHeldEchoesFor(code: string) {
     }
 }
 
+/**
+ * 關掉播報時清掉「等回報」相關的狀態：還在等的確認句、配對、連續 miss 計數。
+ * 否則關掉後 3 秒內再打開，上一輪的確認句會在新的一輪念出來。
+ */
+function clearEchoState() {
+    for (const entry of heldEchoNotices) clearTimeout(entry.timer);
+    heldEchoNotices.clear();
+    recentCancelReports.length = 0;
+    recentMarketSkipAt.clear();
+    echoWaitMissStreak = 0;
+    echoWaitSuspended = false;
+}
 
 // ---- 事件來源 3/3：通知／條件單 ----
 
@@ -959,19 +983,22 @@ function onNoticeReport(n: AppNotice) {
     //   主視窗  «取消賣出 MXFL6 1 口»     → interrupted（1561ms，只出聲 1365ms／正常 2.0s）
     // 所以 ack 的判斷一律走 isOperationAckTitle()，與 takeSpokenCancelEcho 同一組。
     // 錯誤類（未送出／未成立／刪單失敗）不在此列：那是子視窗才知道的失敗，必須念。
-    const childAck = isChildWindow() && isOperationAckTitle(title);
+    // 確認句只認成功／一般通知；錯誤類（例如 flash-order 找不到可刪委託時的
+    // { kind: 'err', title: '⚡ 刪單' }）就算標題一樣也是失敗，一律照念、不消耗配對。
+    const ackKind = n.kind !== 'err' && n.kind !== 'warn';
+    const childAck = isChildWindow() && ackKind && isOperationAckTitle(title);
     const skip = childAck
         ? '不念（子視窗不念操作確認句；回報由主視窗播報）'
         : echoesSpokenReport(title, body)
           ? '不念（同一商品 3 秒內剛播過委託／成交回報）'
           : echoesSkippedMarketReport(title, body)
             ? '不念（市價新委託已跳過，成交那一句會念）'
-            : takeSpokenCancelEcho(title, body)
+            : ackKind && takeSpokenCancelEcho(title, body)
               ? '不念（同一筆取消的回報剛念過，取消確認不重複）'
               : undefined;
     // 「已送出」確認句：沒被上面任何一條擋下時，決定先等回報或直接念。
     // 這是**念**的路徑，不能混進 skip（否則 skip 有值就直接 return，暫停等待後確認句整句被吞）。
-    const sentAck = !skip && title.endsWith('已送出');
+    const sentAck = !skip && ackKind && title.endsWith('已送出');
     const holdForReport = sentAck && !echoWaitSuspended;
     const note =
         skip ??
@@ -1062,6 +1089,7 @@ export function ensureBroadcastSources(child = false) {
 
 /** 清空佇列並打斷目前的語音（關閉總開關時） */
 export function stopBroadcast() {
+    clearEchoState();
     if (!queue) return;
     queue.clear();
     getTtsEngine().cancelAll();

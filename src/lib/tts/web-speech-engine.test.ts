@@ -483,3 +483,66 @@ it('沒有本機語音時只等一次：第二句立刻回報（不讓佇列每�
         vi.useRealTimers();
     }
 });
+
+it('等待中被插播：急件那一句仍等同一次語音載入，清單到了就念（不會因等待已用掉而 no-local-voice）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        const first = engine.speak('台積電 2045').catch((err: Error) => err.message);
+        await vi.advanceTimersByTimeAsync(0);
+        engine.cancelAll(); // 成交插播
+        let urgent: string | undefined;
+        const second = engine.speak('成交 賣出 MXFL6').then(
+            () => {
+                urgent = 'resolved';
+            },
+            (err: Error) => {
+                urgent = err.message;
+            },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await first).toBe('interrupted');
+        expect(urgent).toBeUndefined(); // 還在等同一次語音載入
+        h.arrive([LOCAL_ZH]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sent).toHaveLength(1);
+        expect(h.sent[0]!.utterance.text).toBe('成交 賣出 MXFL6');
+        h.sent[0]!.utterance.onend();
+        await second;
+        expect(urgent).toBe('resolved');
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});
+
+it('voiceschanged 只帶雲端語音時繼續等本機語音（不提早結束等待）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let outcome: string | undefined;
+        const done = engine.speak('平倉未送出').then(
+            () => {
+                outcome = 'resolved';
+            },
+            (err: Error) => {
+                outcome = err.message;
+            },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        h.arrive([CLOUD_ZH]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(outcome).toBeUndefined();
+        h.arrive([CLOUD_ZH, LOCAL_ZH]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sent).toHaveLength(1);
+        h.sent[0]!.utterance.onend();
+        await done;
+        expect(outcome).toBe('resolved');
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});

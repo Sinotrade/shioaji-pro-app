@@ -831,6 +831,77 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('子視窗「刪單」是錯誤通知（kind=err，沒有送出）時照念，不當成確認句', async () => {
+        // flash-order 找不到可刪的委託時發 { kind: 'err', title: '⚡ 刪單' } —— 是失敗，不是確認
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.child = true;
+        mocks.speak.mockClear();
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '⚡ 刪單', body: 'MXFR1 @ 37,228：找不到這個價位可刪的委託，沒有送出' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith('刪單', expect.anything());
+        mocks.child = false;
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('主視窗剛念過取消回報，錯誤類「刪單」通知仍照念（不消耗配對）', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'E1'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '⚡ 刪單', body: 'MXFL6 @ 37,399：找不到這個價位可刪的委託，沒有送出' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('「批次刪單結果」一則通知對應多筆取消：配對全部消耗，不殘留去吞下一則', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'B1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('TXFL6', 'B2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '批次刪單結果', body: '已確認取消 2 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        // 下一則沒有代號的刪單結果沒有對應的取消回報 → 必須念
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('正式環境期貨取消回報 code 只有根代碼（QEF）時，「刪單結果」寫 QEFI6 也能配對', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners)
+            cb({
+                ...cancelReport('QEF', 'Q9'),
+                raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q9' } },
+            });
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'QEFI6 @39,999：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('主視窗收到「刪單」通知時，也吃取消回報的回聲抑制', async () => {
         // 與上一支同一個缺陷的另一半：抑制規則若只認「刪單結果」，
         // 上游換個標題寫法（「刪單」）就會漏；兩條規則共用 isOperationAckTitle()。
@@ -944,6 +1015,29 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 expect.stringContaining('改價已送出'),
                 expect.anything(),
             );
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
+    it('關掉再打開播報：關之前還在等回報的確認句不會在新的一輪念出來', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改價已送出', body: 'MXFL6 37555' });
+            await vi.advanceTimersByTimeAsync(500);
+            settings.setBroadcastSettings({ enabled: false });
+            await vi.advanceTimersByTimeAsync(500);
+            settings.setBroadcastSettings({ enabled: true });
+            await vi.advanceTimersByTimeAsync(3300);
+            expect(mocks.speak).not.toHaveBeenCalled();
         } finally {
             vi.useRealTimers();
             settings.setBroadcastSettings({ enabled: false });
