@@ -9,6 +9,7 @@ import * as c from '../components/controls.css';
 import * as ot from '../components/order-ticket.css';
 import * as panel from '../components/panel.css';
 import { Orb } from '../components/orb';
+import { PanelChrome } from '../components/panel-chrome';
 import { Collapsible, Dialog, EditorTabs, HoverPopover, Menu, RadioGroup, Segmented, Select, Slider, Switch, Tabs, type EditorTabItem } from '../ui';
 import * as ui from '../ui/ui.css';
 import { vars } from '../theme.css';
@@ -595,6 +596,36 @@ function OrderCompare({ mode }: { mode: string }) {
     );
 }
 
-export function Gallery({ view, mode }: { view: 'all' | 'order'; mode: string }) {
+export function Gallery({ view, mode }: { view: 'all' | 'order' | 'titles'; mode: string }) {
+    if (view === 'titles') return <FuturesTitles />;
     return view === 'order' ? <OrderCompare mode={mode} /> : <Overview mode={mode} />;
+}
+
+// ---- 期貨面板標題的月份／到期標籤（#423）：各面板寬度下的實際 PanelChrome ----
+
+const TITLE_WIDTHS = [420, 320, 265, 200, 135];
+const TITLE_ROWS: { label: string; props: React.ComponentProps<typeof PanelChrome> }[] = [
+    { label: 'K 線（連續月）', props: { title: 'K 線', symbolCode: 'TMFR1', symbolName: '微型臺指期貨 近月', symbolTags: ['202612', '12/16 到期'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '報價（最後交易日）', props: { title: '報價', symbolCode: 'TXFR1', symbolName: '臺股期貨 近月', symbolTags: ['202611', '11/18 今日結算'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '下單（指定月）', props: { title: '下單', symbolCode: 'TXFL6', symbolName: '臺股期貨', symbolTags: ['202612', '12/16 到期'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '閃電下單（只加到期日）', props: { title: '閃電下單', symbolCode: 'TXFR1', symbolTags: ['12/16 到期'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '股票（不變）', props: { title: 'K 線', symbolCode: '2330', symbolName: '台積電', onRemove: () => undefined, onPopout: () => undefined } },
+];
+
+function FuturesTitles() {
+    return (
+        <div style={{ padding: 16, display: 'grid', gap: 12 }}>
+            {TITLE_ROWS.map(row => (
+                <div key={row.label} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'flex-start' }}>
+                    <div style={{ width: '100%', fontSize: 12, color: vars.color.mutedForeground }}>{row.label}</div>
+                    {TITLE_WIDTHS.map(w => (
+                        <div key={w} className={panel.panel} style={{ width: w, flexShrink: 0 }}>
+                            <PanelChrome {...row.props} />
+                            <div style={{ fontSize: 10, color: vars.color.mutedForeground, padding: '2px 8px' }}>{w}px</div>
+                        </div>
+                    ))}
+                </div>
+            ))}
+        </div>
+    );
 }

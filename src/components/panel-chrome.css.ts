@@ -383,3 +383,19 @@ export const linkHint = style({
     lineHeight: 1.45,
     color: vars.color.mutedForeground,
 });
+
+// 期貨月份／到期標籤（#423）：不縮、不截斷；放不下時在名稱盒裡換行被裁掉。
+// 跟名稱同字形；名稱最少保留約三個字寬，之後才輪到標籤讓位。
+const tagBase = style([nameBase, {
+    flex: '0 0 auto',
+    minWidth: 'auto',
+    maxWidth: 'none',
+    overflow: 'visible',
+    selectors: { '&::before': { content: "'· '" } },
+}]);
+
+export const symbolTag = styleVariants({
+    afterName: [tagBase, { paddingLeft: '0.35em' }],
+    afterCode: [tagBase],
+    afterLabel: [tagBase, whenLabelHidden('::before', { content: 'none' })],
+});
