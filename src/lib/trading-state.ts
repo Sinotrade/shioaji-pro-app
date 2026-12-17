@@ -29,7 +29,7 @@ import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/orde
 import { markStage } from './startup-timing';
 import { classifyAccountQueryError } from './trading-limits-error';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, noAccountPermissionText } from './trade-permission';
-import { isPaperReportNotConfirmedError, PAPER_REPORT_RELOGIN } from './paper-report-subscription';
+import { isPaperReportError, isPaperSessionInvalidError, onPaperReportStatus, PAPER_REPORT_DOWN_TEXT, PAPER_REPORT_RETRYING, paperReportStatusText } from './paper-report-subscription';
 
 // Startup timing (#142): each accounting read of the initial refresh is
 // marked with its own duration, so a slow `positions-loaded` shows whether
@@ -129,12 +129,12 @@ function classifiedQueryProblem(what: string, raw: string): { kind: FailureKind;
     return { kind, text: kind === 'unavailable' ? `券商${what}服務目前未開放` : `券商${what}暫時查不到資料，稍後再試` };
 }
 // 回報訂閱失敗的狀態文字：403（金鑰沒有交易權限）重試不會好，不叫使用者重試
-// 回報訂閱失敗共用一個 cause：較新的失敗原因取代舊的，不同時列出「重試」與「重新登入」
+// 回報訂閱失敗共用一個 cause：較新的失敗原因取代舊的，不同時列出「重試」與「未接上」
 const SUBSCRIBE_CAUSE = 'subscribe_trade';
-// 模擬回報訂閱 503 未確認（#507）：要重新登入，也不叫使用者重試
+// 模擬回報訂閱（#507）：503 背景自動重試中寫「正在重試」；401 或重試用完寫「未接上」，都不叫使用者手動重試
 const subscribeFailureText = (e: unknown) => isNoTradePermissionError(e)
     ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
-    : isPaperReportNotConfirmedError(e) ? `${PAPER_REPORT_RELOGIN}（到「伺服器」面板重新啟動）`
+    : isPaperReportError(e) ? paperReportStatusText() ?? (isPaperSessionInvalidError(e) ? PAPER_REPORT_DOWN_TEXT : PAPER_REPORT_RETRYING)
     : '委託回報訂閱失敗；請使用更新圖示重試';
 const queryScopes: TradingQueryScope[] = ['positions', 'orders', 'account'];
 const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile: false, error: null, reasons: [] });
@@ -857,7 +857,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 try { await timed('subscribe', () => subscribeTradeReports()); }
                 catch (e) {
                     subscribed = false;
-                    const message = isNoTradePermissionError(e) || isPaperReportNotConfirmedError(e) ? subscribeFailureText(e)
+                    const message = isNoTradePermissionError(e) || isPaperReportError(e) ? subscribeFailureText(e)
                         : e instanceof Error ? e.message : String(e);
                     for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message, SUBSCRIBE_CAUSE]); }
                 }
@@ -1451,6 +1451,20 @@ function start() {
     started = true;
     if (isMirror) { channel?.postMessage({ kind: 'request' }); return; }
     const stateHeartbeat = setInterval(publish, 1000);
+    // 模擬回報背景重試（#507）：狀態變了就更新分頁文字；重試成功則訂閱已恢復，
+    // 清掉這個原因並重讀委託／持倉（訂閱中斷期間可能漏了回報）
+    const stopPaperReport = onPaperReportStatus(event => {
+        const text = paperReportStatusText();
+        if (text) {
+            for (const key of ['orders', 'positions'] as const) {
+                if (reasonState[key].get('not-subscribed')?.has(SUBSCRIBE_CAUSE)) raise(key, 'not-subscribed', text, SUBSCRIBE_CAUSE);
+            }
+        } else if (event === 'recovered') {
+            for (const key of ['orders', 'positions'] as const) resolve(key, ['not-subscribed'], Number.POSITIVE_INFINITY, SUBSCRIBE_CAUSE);
+            void refreshTradingScopes(['positions', 'orders']);
+        }
+        schedulePublish();
+    });
     const mutationBaselines = new Map<string, { trade: AccountedTrade | undefined; sequence: number }>();
     const stopMutations = onTradeMutation(event => {
         if (event.phase === 'begin') {
@@ -1722,7 +1736,7 @@ function start() {
     const stopStatus = subscribeStatusStore(statusChanged);
     const stopIdentity = subscribeServerIdentity(statusChanged);
     import.meta.hot?.dispose(() => {
-        stopMutations(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); if (parkedTimer) clearTimeout(parkedTimer); onParked = () => {}; stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
+        stopMutations(); stopPaperReport(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); if (parkedTimer) clearTimeout(parkedTimer); onParked = () => {}; stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
         positionQuotes.forEach(entry => entry.release?.());
         if (publishTimer) clearTimeout(publishTimer);
         if (positionReadTimer) clearTimeout(positionReadTimer);

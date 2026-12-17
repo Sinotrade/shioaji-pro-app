@@ -2426,22 +2426,62 @@ describe('持倉／期貨保證金的券商暫時性失敗（TKAP01 6044、503�
         expect(state.queries.positions.error).toContain('此金鑰沒有交易權限，無法訂閱委託回報');
         expect(state.queries.positions.error).not.toContain('重試');
     });
-    it('模擬回報訂閱 503 未確認：狀態寫請重新登入，不叫使用者重試 (#507)', async () => {
-        mocks.subscribe.mockRejectedValueOnce(Object.assign(
-            new Error('503 Paper report subscription was not confirmed'), { status: 503 }));
+    // #507：模擬回報訂閱 503 在背景自動重試；401 或重試用完才算未接上
+    const paperKey = 'S:fixture:a';
+    const sessionInvalid = () => Object.assign(new Error('401 PAPER_SESSION_INVALID: Paper 登入已失效，請重新登入。'), { status: 401 });
+    const retrying = async () => {
+        const paper = await import('./paper-report-subscription');
+        paper.startPaperReportRetry(paperKey, () => new Promise(() => {}), vi.fn());
+        mocks.subscribe.mockRejectedValueOnce(paper.paperReportPendingError());
+        return paper;
+    };
+    it('模擬回報訂閱 503 重試中：狀態寫正在重試，不寫原文 (#507)', async () => {
+        await retrying();
         const state = await read('positions');
         expect(state.queries.positions.reasons).toContain('not-subscribed');
-        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上，請重新登入');
-        expect(state.queries.positions.error).not.toContain('Paper report');
-        expect(state.queries.positions.error).not.toContain('重試');
+        expect(state.queries.positions.error).toBe('回報訂閱暫時失敗，正在重試');
     });
-    it('先一般訂閱失敗、再模擬 503 未確認：較新的原因取代舊的，只留重新登入 (#507)', async () => {
+    it('模擬回報 401 登入失效：狀態寫未接上，不叫使用者重啟伺服器 (#507)', async () => {
+        mocks.subscribe.mockRejectedValueOnce(sessionInvalid());
+        const state = await read('positions');
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toBe('模擬環境委託回報未接上：下單仍會送出，但收不到即時回報。每日 08:30 維護後會自動恢復；急用可重新登入取得新的登入憑證。');
+        expect(state.queries.positions.error).not.toContain('PAPER_SESSION_INVALID');
+        expect(state.queries.positions.error).not.toContain('重新啟動');
+    });
+    it('重試用完：委託與持倉的狀態從正在重試改成未接上 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await act(async () => { await store.refreshTradingState('all'); });
+        expect(store.getTradingState().queries.orders.error).toBe('回報訂閱暫時失敗，正在重試');
+        paper.cancelPaperReportRetries();
+        paper.markPaperReportDown(paperKey);
+        const state = store.getTradingState();
+        expect(state.queries.orders.error).toContain('模擬環境委託回報未接上');
+        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上');
+        expect(state.queries.positions.error).not.toContain('正在重試');
+    });
+    it('重試成功：清掉狀態並重讀委託與持倉 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        expect((await read('positions')).queries.positions.reasons).toContain('not-subscribed');
+        mocks.positions.mockClear(); mocks.trades.mockClear();
+        vi.advanceTimersByTime(1500);
+        await act(async () => { paper.markPaperReportUp(paperKey); await vi.advanceTimersByTimeAsync(100); });
+        const state = store.getTradingState();
+        expect(state.queries.positions.reasons).not.toContain('not-subscribed');
+        expect(state.queries.positions.error).toBeNull();
+        expect(mocks.positions).toHaveBeenCalled();
+        expect(mocks.trades).toHaveBeenCalled();
+    });
+    it('先一般訂閱失敗、再模擬 401：較新的原因取代舊的 (#507)', async () => {
         mocks.subscribe.mockRejectedValueOnce(Object.assign(new Error('503 Service Unavailable'), { status: 503 }));
         expect((await read('positions')).queries.positions.error).toContain('503 Service Unavailable');
-        mocks.subscribe.mockRejectedValueOnce(Object.assign(
-            new Error('503 Paper report subscription was not confirmed'), { status: 503 }));
+        mocks.subscribe.mockRejectedValueOnce(sessionInvalid());
         const state = await read('positions');
-        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上，請重新登入');
+        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上');
         expect(state.queries.positions.error).not.toContain('Service Unavailable');
     });
 });
