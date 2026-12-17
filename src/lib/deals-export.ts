@@ -3,10 +3,15 @@
 // 來源是委託 tab 已有的委託列（台股 Trade、美股 H 帳戶 Trade）裡的
 // status.deals：一筆成交一列，依成交時間排序。只含本 App 目前查到的
 // 委託（當日），不另外查歷史。
+// - 成交量（deal_quantity）和明細加總對不上（明細還沒讀齊）時不匯出，免得檔案少成交
+// - 美股 update_status 可能只回一筆彙總成交（seq "1"、ts 0）：照列但備註「彙總成交（均價）」
+// - 成交時間固定台北時間（同圖上成交明細）
 // 檔案是 UTF-8 加 BOM，Excel 直接開中文不亂碼；欄名用繁體中文。
+// 代碼、書號、序號是開頭 0 的純數字時寫成 ="0050"，Excel 才不會吃掉前導 0。
 // 存檔：桌面版開 Tauri 存檔對話框，網頁版走瀏覽器下載（同 heatmap-export）。
 
 import { isOddLot, lotLabel } from './odd-lot';
+import { decAdd, decCompare } from './us/decimal';
 import { isTauri } from './runtime';
 import type { Trade } from './types/order';
 import type { AccountedUsTrade } from './types/us';
@@ -32,6 +37,7 @@ export interface DealExportRow {
     ordno: string;
     seqno: string;
     dealSeq: string;
+    note: string;
 }
 
 /** 成交時間可能是秒、毫秒、微秒或奈秒，統一成毫秒；無效回 null */
@@ -45,11 +51,25 @@ export function dealTsMs(v: number | undefined | null): number | null {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** 本機時間 YYYY-MM-DD HH:mm:ss */
+/** 台北時間 YYYY-MM-DD HH:mm:ss（不受電腦時區影響） */
 export function fmtDealTime(ms: number | null): string {
     if (ms === null) return '';
-    const d = new Date(ms);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return new Date(Math.floor(ms / 1000) * 1000 + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/** 台股委託：成交量和明細加總對不上（明細沒讀齊）；成交量不是數字時不算 */
+export function twDealsIncomplete(t: Trade): boolean {
+    const deals = Array.isArray(t.status.deals) ? t.status.deals : [];
+    return Number.isFinite(t.status.deal_quantity) && t.status.deal_quantity !== deals.reduce((s, d) => s + d.quantity, 0);
+}
+
+/** 美股委託：decimal 字串比對成交量與明細加總 */
+export function usDealsIncomplete(t: AccountedUsTrade): boolean {
+    const deals = Array.isArray(t.status.deals) ? t.status.deals : [];
+    let sum: string | null = '0';
+    for (const d of deals) sum = sum === null ? null : decAdd(sum, d.quantity);
+    if (sum === null || !t.status.deal_quantity) return false;
+    return decCompare(sum, t.status.deal_quantity) !== 0;
 }
 
 function twDetail(t: Trade): string {
@@ -85,11 +105,13 @@ export function twDealRows(
                 price: String(d.price),
                 quantity: String(d.quantity),
                 unit,
-                currency: 'TWD',
+                // 期交所也有美元計價商品：合約帶幣別就用，證券沒帶視為台幣、期貨沒帶留空
+                currency: (t.contract as { currency?: string }).currency || (market === 'S' ? 'TWD' : ''),
                 detail: twDetail(t),
                 ordno: t.order.ordno ?? '',
                 seqno: t.order.seqno ?? '',
                 dealSeq: d.seq ?? '',
+                note: '',
             });
         }
     }
@@ -104,8 +126,11 @@ export function usDealRows(trades: readonly AccountedUsTrade[]): DealExportRow[]
         if (t.order.price_type) parts.push(t.order.price_type);
         if (t.order.time_in_force) parts.push(t.order.time_in_force);
         if (t.order.session && t.order.session !== 'Regular') parts.push(t.order.session);
-        for (const d of t.status.deals ?? []) {
+        const deals = t.status.deals ?? [];
+        for (const d of deals) {
             if (!d.quantity || Number(d.quantity) === 0) continue;
+            // update_status 只回一筆彙總成交（seq "1"、ts 0）：價格是均價、可能含多次撮合
+            const aggregate = deals.length === 1 && d.seq === '1' && !d.ts;
             out.push({
                 tsMs: dealTsMs(d.ts),
                 market: '美股',
@@ -120,7 +145,8 @@ export function usDealRows(trades: readonly AccountedUsTrade[]): DealExportRow[]
                 detail: parts.join(' '),
                 ordno: t.order.ordno ?? '',
                 seqno: t.order.seqno ?? '',
-                dealSeq: d.seq ?? '',
+                dealSeq: aggregate ? '' : d.seq ?? '',
+                note: aggregate ? '彙總成交（均價）' : '',
             });
         }
     }
@@ -132,13 +158,19 @@ export function sortDeals(rows: DealExportRow[]): DealExportRow[] {
     return [...rows].sort((a, b) => (a.tsMs ?? Infinity) - (b.tsMs ?? Infinity));
 }
 
-const HEADERS = ['成交時間', '市場', '帳號', '代碼', '名稱', '買賣', '成交價', '成交數量', '單位', '幣別', '委託類別', '委託書號', '委託序號', '成交序號'];
+const HEADERS = ['成交時間（台北）', '市場', '帳號', '代碼', '名稱', '買賣', '成交價', '成交數量', '單位', '幣別', '委託類別', '委託書號', '委託序號', '成交序號', '備註'];
 
-/** CSV 欄位：含逗號、引號、換行時加引號；開頭是 = + - @ 的文字前置 ' 防 Excel 公式注入 */
+/** CSV 欄位：含逗號、引號、換行時加引號；開頭像公式的文字（含全形）前置 ' 防 Excel 公式注入，負數不動 */
 export function csvCell(v: string): string {
     let s = v;
-    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = `'${s}`;
+    if (/^[=+\-@\t\r\n＝＋－＠]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = `'${s}`;
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** 識別碼欄（代碼、書號、序號）：開頭 0 或超過 15 位的純數字寫成 ="…"，Excel 才保留原字串 */
+export function csvIdCell(v: string): string {
+    if (/^\d+$/.test(v) && (v.length > 15 || (v.length > 1 && v.startsWith('0')))) return `="${v}"`;
+    return csvCell(v);
 }
 
 /** 產生 CSV 文字（含 UTF-8 BOM，CRLF 換行） */
@@ -146,9 +178,10 @@ export function buildDealsCsv(rows: readonly DealExportRow[]): string {
     const lines = [HEADERS.join(',')];
     for (const r of rows) {
         lines.push([
-            fmtDealTime(r.tsMs), r.market, r.account, r.code, r.name, r.action,
-            r.price, r.quantity, r.unit, r.currency, r.detail, r.ordno, r.seqno, r.dealSeq,
-        ].map(csvCell).join(','));
+            csvCell(fmtDealTime(r.tsMs)), csvCell(r.market), csvIdCell(r.account), csvIdCell(r.code), csvCell(r.name), csvCell(r.action),
+            csvCell(r.price), csvCell(r.quantity), csvCell(r.unit), csvCell(r.currency), csvCell(r.detail),
+            csvIdCell(r.ordno), csvIdCell(r.seqno), csvIdCell(r.dealSeq), csvCell(r.note),
+        ].join(','));
     }
     return `﻿${lines.join('\r\n')}\r\n`;
 }

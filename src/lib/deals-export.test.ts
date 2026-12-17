@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDealsCsv, csvCell, dealTsMs, dealsFileName, fmtDealTime, sortDeals, twDealRows, usDealRows } from './deals-export';
+import { buildDealsCsv, csvCell, csvIdCell, dealTsMs, dealsFileName, fmtDealTime, sortDeals, twDealRows, twDealsIncomplete, usDealRows, usDealsIncomplete } from './deals-export';
 import type { Trade } from './types/order';
 import type { AccountedUsTrade } from './types/us';
 
@@ -38,7 +38,8 @@ describe('twDealRows', () => {
             ['d3', '股', '證券', ''],
             ['d4', '口', '期貨', 'F002000-1234567'],
         ]);
-        expect(rows[3]).toMatchObject({ action: '賣', detail: 'LMT ROD 當沖', name: '臺股期貨' });
+        expect(rows[3]).toMatchObject({ action: '賣', detail: 'LMT ROD 當沖', name: '臺股期貨', currency: '' });
+        expect(rows[0]!.currency).toBe('TWD');
         expect(sortDeals(rows).map(r => r.dealSeq)).toEqual(['d1', 'd4', 'd3', 'd2']);
     });
 });
@@ -51,7 +52,33 @@ describe('usDealRows', () => {
             order: { id: 'u1', seqno: 'U1', ordno: 'UO1', action: 'Buy', price: '190.12', quantity: '0.5', price_type: 'LMT', time_in_force: 'DAY' },
             status: { id: 'u1', status: 'Filled', status_code: '', order_quantity: '0.5', deal_quantity: '0.5', cancel_quantity: '0', msg: '', deals: [{ seq: 'ud1', price: '190.1200', quantity: '0.5', ts: 1_789_200_000 }] },
         } as unknown as AccountedUsTrade;
-        expect(usDealRows([t])[0]).toMatchObject({ market: '美股', price: '190.1200', quantity: '0.5', unit: '股', currency: 'USD', detail: 'LMT DAY', account: '9A95-0000009' });
+        expect(usDealRows([t])[0]).toMatchObject({ market: '美股', price: '190.1200', quantity: '0.5', unit: '股', currency: 'USD', detail: 'LMT DAY', account: '9A95-0000009', note: '' });
+    });
+
+    it('marks the single aggregated deal from update_status', () => {
+        const t = {
+            account: { account_type: 'H', broker_id: '9A95', account_id: '0000009' },
+            contract: { security_type: 'STK', exchange: 'NASDAQ', code: 'AAPL' },
+            order: { id: 'u1', seqno: 'U1', ordno: 'UO1', action: 'Sell', price: '0', quantity: '10' },
+            status: { id: 'u1', status: 'Filled', status_code: '', order_quantity: '10', deal_quantity: '10', cancel_quantity: '0', msg: '', deals: [{ seq: '1', price: '173.9', quantity: '10', ts: 0 }] },
+        } as unknown as AccountedUsTrade;
+        expect(usDealRows([t])[0]).toMatchObject({ tsMs: null, dealSeq: '', note: '彙總成交（均價）', currency: 'USD' });
+    });
+});
+
+describe('incomplete deals', () => {
+    it('tw: deal_quantity must match the sum of deals', () => {
+        const t = trade({ deals: [{ seq: 'd1', price: 100, quantity: 1, ts: 1 }] });
+        expect(twDealsIncomplete(t)).toBe(true); // deal_quantity 2
+        expect(twDealsIncomplete({ ...t, status: { ...t.status, deal_quantity: 1 } })).toBe(false);
+        expect(twDealsIncomplete({ ...t, status: { ...t.status, deal_quantity: 0, deals: [] } })).toBe(false);
+    });
+
+    it('us: decimal comparison', () => {
+        const partial = { status: { deal_quantity: '1.5', deals: [{ seq: 'a', price: '1', quantity: '1', ts: 1 }] } } as unknown as AccountedUsTrade;
+        expect(usDealsIncomplete(partial)).toBe(true);
+        const full = { status: { deal_quantity: '1.5', deals: [{ seq: 'a', price: '1', quantity: '1', ts: 1 }, { seq: 'b', price: '1', quantity: '0.50', ts: 2 }] } } as unknown as AccountedUsTrade;
+        expect(usDealsIncomplete(full)).toBe(false);
     });
 });
 
@@ -60,8 +87,8 @@ describe('buildDealsCsv', () => {
         const csv = buildDealsCsv(twDealRows([{ t: trade({ name: 'A,"B"', deals: [{ seq: 'd1', price: 100, quantity: 1, ts: 1_789_200_000 }] }), market: 'S', account: null }]));
         expect(csv.charCodeAt(0)).toBe(0xfeff);
         const lines = csv.slice(1).split('\r\n');
-        expect(lines[0]).toBe('成交時間,市場,帳號,代碼,名稱,買賣,成交價,成交數量,單位,幣別,委託類別,委託書號,委託序號,成交序號');
-        expect(lines[1]).toBe(`${fmtDealTime(1_789_200_000_000)},證券,,2330,"A,""B""",買,100,1,張,TWD,LMT ROD,X0001,S0001,d1`);
+        expect(lines[0]).toBe('成交時間（台北）,市場,帳號,代碼,名稱,買賣,成交價,成交數量,單位,幣別,委託類別,委託書號,委託序號,成交序號,備註');
+        expect(lines[1]).toBe('2026-09-12 16:00:00,證券,,2330,"A,""B""",買,100,1,張,TWD,LMT ROD,X0001,S0001,d1,');
         expect(lines[2]).toBe('');
     });
 
@@ -69,6 +96,21 @@ describe('buildDealsCsv', () => {
         expect(csvCell('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`);
         expect(csvCell('-1.5')).toBe('-1.5');
         expect(csvCell('@a')).toBe("'@a");
+        expect(csvCell('＝1+1')).toBe("'＝1+1");
+        expect(csvCell('\nx')).toBe(`"'\nx"`);
+    });
+
+    it('keeps leading zeros of ids for Excel', () => {
+        expect(csvIdCell('0050')).toBe('="0050"');
+        expect(csvIdCell('1234567890123456')).toBe('="1234567890123456"');
+        expect(csvIdCell('2330')).toBe('2330');
+        expect(csvIdCell('0')).toBe('0');
+        expect(csvIdCell('X0001')).toBe('X0001');
+    });
+
+    it('formats time in Taipei regardless of the machine time zone', () => {
+        expect(fmtDealTime(Date.UTC(2026, 8, 25, 1, 5, 0, 600))).toBe('2026-09-25 09:05:00');
+        expect(fmtDealTime(null)).toBe('');
     });
 });
 

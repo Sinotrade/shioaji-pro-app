@@ -628,18 +628,6 @@ export const ctrlOpt = styleVariants({
     ],
 });
 
-// 委託 tab 篩選列右側的「匯出成交」（#334）：同 ctrlOpt 外觀，加圖示間距與停用樣式
-export const exportBtn = style([
-    ctrlOptBase,
-    {
-        gap: 4,
-        selectors: {
-            '&:hover:not(:disabled)': { color: vars.color.foreground },
-            '&:disabled': { opacity: 0.45, cursor: 'default' },
-        },
-    },
-]);
-
 export const summaryRow = style({
     display: 'flex',
     flexWrap: 'wrap',
