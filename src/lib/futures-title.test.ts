@@ -34,6 +34,9 @@ describe('futuresTitleTag', () => {
     it('已過最後交易日顯示已到期', () => {
         expect(futuresTitleTag(fut({ code: 'TXFK6', target_code: null, delivery_month: '202611', last_trading_date: '2026-11-18' }), { month: false }, DEC1)).toEqual(['11/18 已到期']);
     });
+    it('連續月別名對到已過期的月份（換月未更新）不顯示', () => {
+        expect(futuresTitleTag(fut({ delivery_month: '202611', last_trading_date: '2026-11-18' }), { month: true }, DEC1)).toBeNull();
+    });
     it('沒有日期只有月份；都沒有回傳 null', () => {
         expect(futuresTitleTag(fut({ last_trading_date: undefined, delivery_date: undefined }), { month: true }, DEC1)).toEqual(['202612']);
         expect(futuresTitleTag(fut({ last_trading_date: undefined, delivery_date: undefined }), { month: false }, DEC1)).toBeNull();

@@ -23,7 +23,7 @@ function isoDay(value: string | undefined): string | null {
     return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
-type TitleContract = Pick<ContractInfo, 'security_type' | 'name' | 'delivery_month' | 'delivery_date' | 'last_trading_date' | 'combo'>;
+type TitleContract = Pick<ContractInfo, 'security_type' | 'name' | 'delivery_month' | 'delivery_date' | 'last_trading_date' | 'combo'> & { target_code?: string | null };
 
 export function futuresTitleTag(
     c: TitleContract | null | undefined,
@@ -38,6 +38,8 @@ export function futuresTitleTag(
     if (day) {
         const md = `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
         const today = taipeiDay(now);
+        // 連續月別名對到已過期的月份：換月還沒更新（例如彈出視窗的舊快取），不顯示過期的月份
+        if (day < today && c.target_code) return null;
         parts.push(`${md} ${day === today ? '今日結算' : day < today ? '已到期' : '到期'}`);
     }
     return parts.length ? parts : null;
@@ -58,7 +60,7 @@ export function useFuturesTitleTag(contract: ContractInfo | null | undefined, op
         const timer = setTimeout(tick, msToNextTaipeiDay() + 1000);
         return () => clearTimeout(timer);
     }, [isFut, day]);
-    // 名稱判斷「是否已含月份」沿用面板上顯示的名稱（別名的）
-    const info = resolved && contract ? { ...resolved, name: contract.name } : contract;
+    // 名稱判斷「是否已含月份」沿用面板上顯示的名稱（別名的）；別名身分留著判斷換月未更新
+    const info = resolved && contract ? { ...resolved, name: contract.name, target_code: contract.target_code } : contract;
     return futuresTitleTag(info, opts);
 }
