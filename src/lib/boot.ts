@@ -307,9 +307,10 @@ async function run() {
                 // bounded — a restart that brings back the same wrong
                 // version (an old sidecar binary) or keeps failing used to
                 // loop forever through the post-start reload. Another
-                // program's server is never restarted (ours starts elsewhere).
-                const restart = matches || (status?.running && !own)
-                    ? null : autoRestartVerdict(status ?? {}, EXPECTED_SERVER_VERSION);
+                // program's server is never stopped (ours starts elsewhere),
+                // but those starts count too; its version is not ours to judge.
+                const restartTarget = status?.running && !own ? {} : status ?? {};
+                const restart = matches ? null : autoRestartVerdict(restartTarget, EXPECTED_SERVER_VERSION);
                 if (matches && status?.healthy) {
                     clearAutoRestarts(); // a usable server ends the restart count
                     if (!(await serverCaReady(status, settings))) {
@@ -357,7 +358,7 @@ async function run() {
                 } else {
                     // not running, unhealthy, or wrong mode — serverStart
                     // stops a broken daemon and starts fresh
-                    if (restart) noteAutoRestart(status ?? {}, EXPECTED_SERVER_VERSION);
+                    if (restart) noteAutoRestart(restartTarget, EXPECTED_SERVER_VERSION);
                     const versionRestart = restart?.kind === 'restart' && restart.reason === 'version';
                     if (status?.running && !own) {
                         notify({
@@ -368,7 +369,7 @@ async function run() {
                     } else if (status?.running) {
                         notify({
                             kind: 'info',
-                            title: versionRestart ? '♻️ 伺服器版本不符，自動重啟…' : '♻️ 伺服器狀態異常，自動重啟…',
+                            title: `♻️ 伺服器${versionRestart ? '版本不符' : '狀態異常'}，自動重啟…`,
                             body: `${versionRestart ? `server v${status.version}，需 v${EXPECTED_SERVER_VERSION}；` : ''}模式：${settings.production ? '⚠ 正式環境' : '模擬環境'}`,
                         });
                     } else {

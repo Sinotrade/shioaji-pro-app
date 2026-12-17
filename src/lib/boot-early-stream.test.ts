@@ -512,9 +512,10 @@ describe('bounded auto-restart at boot (#506)', () => {
         setItem: (k: string, v: string) => void session.set(k, v),
         removeItem: (k: string) => void session.delete(k),
     });
-    const bootWith = async (status: Record<string, unknown>) => {
+    // lastStage 'reload': the real post-start reload marker (the early stream path)
+    const bootWith = async (status: Record<string, unknown>, own = true) => {
         m.navType = 'reload';
-        await boot(null, async () => {
+        await boot('reload', async () => {
             stubSession();
             const tauri = await import('./tauri');
             vi.mocked(tauri.loadDesktopSettings).mockResolvedValueOnce({
@@ -529,6 +530,7 @@ describe('bounded auto-restart at boot (#506)', () => {
                 ok: true, output: '', port: 21322, attached: false, portChanged: false,
             });
             vi.mocked(tauri.reloadWhenHealthy).mockResolvedValue(true);
+            vi.mocked(tauri.ownsServer).mockResolvedValue(own);
         });
         return { tauri: await import('./tauri'), trade: await import('./trade') };
     };
@@ -550,7 +552,23 @@ describe('bounded auto-restart at boot (#506)', () => {
         expect(tauri.serverStart).not.toHaveBeenCalled();
         expect(titles(trade).some(t => t.includes('自動重啟…'))).toBe(false);
         expect(window.location.reload).not.toHaveBeenCalled();
-        expect(m.startTrading).not.toHaveBeenCalled();
+        // the page stays without trusting the old server: no ordering, no reads
+        const identity = await import('./server-identity');
+        expect(identity.serverIdentityVerified()).toBe(false);
+        expect(identity.serverReadsReady()).toBe(false);
+    });
+
+    it('counts starts beside another program\'s server too, without judging its version', async () => {
+        const foreignOld = { ...oldServer, port: 21329 };
+        for (let i = 1; i <= 3; i++) {
+            const { tauri } = await bootWith(foreignOld, false);
+            await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        }
+        const { tauri, trade } = await bootWith(foreignOld, false);
+        await vi.waitFor(() => expect(trade.notify).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'err', title: '伺服器多次自動重啟仍異常，已停止自動重啟' })), { timeout: 5000 });
+        expect(tauri.serverStart).not.toHaveBeenCalled();
+        vi.mocked(tauri.ownsServer).mockResolvedValue(true);
     });
 
     it('stops restarting a server that stays unhealthy after three restarts', async () => {
