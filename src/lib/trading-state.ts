@@ -134,12 +134,13 @@ const SUBSCRIBE_CAUSE = 'subscribe_trade';
 // 模擬回報訂閱（#507）：503 背景自動重試中寫「正在重試」；401 或重試用完寫「未接上」，都不叫使用者手動重試
 const subscribeFailureText = (e: unknown) => isNoTradePermissionError(e)
     ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
-    : isPaperSubscribeError(e) ? paperReportStatusText() ?? (isPaperSessionInvalidError(e) ? PAPER_REPORT_DOWN_TEXT : PAPER_REPORT_RETRYING)
+    : isPaperSubscribeError(e) ? paperReportStatusText() ?? (isPaperSessionInvalidError(e) ? PAPER_REPORT_DOWN_TEXT : SUBSCRIBE_RETRY_HINT)
     : SUBSCRIBE_RETRY_HINT;
 const SUBSCRIBE_RETRY_HINT = '委託回報訂閱失敗；請使用更新圖示重試';
 /** paper 專屬的狀態文字不用在正式環境（模式未知仍可能是模擬） */
 const isPaperSubscribeError = (e: unknown) => knownServerInfo()?.simulation !== false && isPaperReportError(e);
-const PAPER_TEXTS = new Set([PAPER_REPORT_RETRYING, PAPER_REPORT_DOWN_TEXT]);
+const PAPER_REPORT_RECOVERED = '回報訂閱已恢復，正在重新對帳';
+const PAPER_TEXTS = new Set([PAPER_REPORT_RETRYING, PAPER_REPORT_DOWN_TEXT, PAPER_REPORT_RECOVERED]);
 const queryScopes: TradingQueryScope[] = ['positions', 'orders', 'account'];
 const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile: false, error: null, reasons: [] });
 export interface TradingState {
@@ -1462,23 +1463,26 @@ function start() {
     started = true;
     if (isMirror) { channel?.postMessage({ kind: 'request' }); return; }
     const stateHeartbeat = setInterval(publish, 1000);
-    // 模擬回報背景重試（#507）：狀態變了就更新委託與持倉的狀態文字；重試成功則訂閱已恢復，
-    // 清掉這個原因並重讀（訂閱中斷期間可能漏了回報）
-    const stopPaperReport = onPaperReportStatus(event => {
+    // 模擬回報背景重試（#507）：狀態變了就更新委託、持倉（及帳務，若它也記著訂閱失敗）的狀態文字。
+    // 重試成功時先改成「正在重新對帳」，等對帳讀取成功才由它清掉（訂閱中斷期間可能漏了回報）
+    const subscribeScopes = (): [TradingQueryScope, ReconcileReason][] => [
+        ['orders', 'not-subscribed'], ['positions', 'not-subscribed'],
+        ...(reasonState.account.get('query-failed')?.has(SUBSCRIBE_CAUSE) ? [['account', 'query-failed'] as [TradingQueryScope, ReconcileReason]] : []),
+    ];
+    const stopPaperReport = onPaperReportStatus((event, error) => {
         const text = paperReportStatusText();
         if (text) {
-            for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', text, SUBSCRIBE_CAUSE);
-        } else if (event === 'recovered') {
-            const withAccount = reasonState.account.get('query-failed')?.has(SUBSCRIBE_CAUSE) === true;
-            for (const key of ['orders', 'positions'] as const) resolve(key, ['not-subscribed'], Number.POSITIVE_INFINITY, SUBSCRIBE_CAUSE);
-            resolve('account', ['query-failed'], Number.POSITIVE_INFINITY, SUBSCRIBE_CAUSE);
-            void recoveryRefresh(withAccount ? queryScopes : ['positions', 'orders']);
+            for (const [key, reason] of subscribeScopes()) raise(key, reason, text, SUBSCRIBE_CAUSE);
         } else {
-            // 重試取消（伺服器停止、重啟、帳戶異動）或遇到其他錯誤：不再寫「正在重試／未接上」
-            for (const key of ['orders', 'positions'] as const) {
-                const cause = reasonState[key].get('not-subscribed')?.get(SUBSCRIBE_CAUSE);
-                if (cause && PAPER_TEXTS.has(cause.message)) raise(key, 'not-subscribed', SUBSCRIBE_RETRY_HINT, SUBSCRIBE_CAUSE);
-            }
+            const recovered = event === 'recovered';
+            const scopes = subscribeScopes().filter(([key, reason]) => {
+                const cause = reasonState[key].get(reason)?.get(SUBSCRIBE_CAUSE);
+                return cause && PAPER_TEXTS.has(cause.message);
+            });
+            // 取消（伺服器停止、重啟、帳戶異動）或遇到其他錯誤：不再寫「正在重試／未接上」
+            const replacement = recovered ? PAPER_REPORT_RECOVERED : error !== undefined ? subscribeFailureText(error) : SUBSCRIBE_RETRY_HINT;
+            for (const [key, reason] of scopes) raise(key, reason, replacement, SUBSCRIBE_CAUSE);
+            if (recovered) void recoveryRefresh(scopes.some(([key]) => key === 'account') ? queryScopes : ['positions', 'orders']);
         }
         schedulePublish();
     });

@@ -68,10 +68,12 @@ export type PaperReportStatus = 'retrying' | 'down';
 /** changed：狀態變了；recovered：有帳戶訂閱成功，且已沒有帳戶在重試或未接上 */
 export type PaperReportEvent = 'changed' | 'recovered';
 const statuses = new Map<string, PaperReportStatus>();
-const listeners = new Set<(event: PaperReportEvent) => void>();
-function emit(event: PaperReportEvent) { listeners.forEach(l => l(event)); }
+/** changed 帶 error：重試遇到不可重試的其他錯誤（例如 403）而放棄 */
+type Listener = (event: PaperReportEvent, error?: unknown) => void;
+const listeners = new Set<Listener>();
+function emit(event: PaperReportEvent, error?: unknown) { listeners.forEach(l => l(event, error)); }
 
-export function onPaperReportStatus(listener: (event: PaperReportEvent) => void) {
+export function onPaperReportStatus(listener: Listener) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 }
@@ -110,6 +112,15 @@ type RetryRun = { cancelled: boolean; timer?: ReturnType<typeof setTimeout> };
 const retries = new Map<string, RetryRun>();
 
 export function isPaperReportRetrying(key: string) { return retries.has(key); }
+let disposed = false;
+/** HMR：停掉所有重試，之後不再排新的 */
+export function disposePaperReportRetries() { disposed = true; cancelPaperReportRetries(); }
+/** 健康檢查確認這個帳戶已訂閱：停掉它的重試，狀態視同成功 */
+export function settlePaperReport(key: string) {
+    const run = retries.get(key);
+    if (run) { run.cancelled = true; if (run.timer) clearTimeout(run.timer); retries.delete(key); }
+    markPaperReportUp(key);
+}
 
 /** 這個帳戶第一次 503 之後開始重試。同一個帳戶已在重試就不再開（不重疊），回傳 false。
  *  重試用完或遇到不可重試的錯誤時，呼叫 onGiveUp(最後的錯誤)。 */
@@ -119,7 +130,7 @@ export function startPaperReportRetry(
     onGiveUp: (error: unknown) => void,
     delays: readonly number[] = PAPER_REPORT_RETRY_DELAYS_MS,
 ): boolean {
-    if (retries.has(key)) return false;
+    if (retries.has(key) || disposed) return false;
     const run: RetryRun = { cancelled: false };
     retries.set(key, run);
     statuses.set(key, 'retrying');
@@ -128,7 +139,7 @@ export function startPaperReportRetry(
         retries.delete(key);
         if (isPaperReportNotConfirmedError(error) || isPaperSessionInvalidError(error)) statuses.set(key, 'down');
         else statuses.delete(key); // 其他錯誤照一般訂閱失敗處理
-        emit('changed');
+        emit('changed', statuses.has(key) ? undefined : error);
         onGiveUp(error);
     };
     const step = (index: number) => {

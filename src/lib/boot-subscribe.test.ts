@@ -507,6 +507,52 @@ describe('subscribeTradeReports', () => {
             expect((await paper()).paperReportStatus()).toBeNull();
         });
 
+        it('a retry that gives up with 403 while another account is pending fails the run (notified once)', async () => {
+            mocks.accounts.mockResolvedValue([stock, futures]);
+            let releaseFutures!: () => void;
+            let stockCalls = 0;
+            mocks.subscribe.mockImplementation((a: { account_id: string }) => {
+                if (a.account_id === 'stock') return Promise.reject(++stockCalls === 1 ? notConfirmed() : forbidden());
+                return new Promise<void>(r => { releaseFutures = r; });
+            });
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(1000);
+            releaseFutures();
+            await expect(run).rejects.toMatchObject({ status: 403 });
+            expect(titles()).toEqual(['此金鑰沒有交易權限']);
+        });
+
+        it('a 503 or 401 from a replaced sidecar is neither retried nor notified', async () => {
+            let reject!: (e: unknown) => void;
+            mocks.subscribe.mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.instance = 'instance-B';
+            reject(sessionInvalid());
+            await expect(run).rejects.toThrow();
+            expect(mocks.notify).not.toHaveBeenCalled();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('health confirming the subscription settles a pending retry without resending', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.health.mockResolvedValue(health());
+            await subscribeTradeReports();
+            expect((await paper()).paperReportStatus()).toBeNull();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
+        it('a retry checks health first and does not resend when already subscribed', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.health.mockResolvedValue(health());
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
         it('in production the paper texts are ordinary failures', async () => {
             mocks.simulation = false;
             mocks.subscribe.mockRejectedValue(notConfirmed());

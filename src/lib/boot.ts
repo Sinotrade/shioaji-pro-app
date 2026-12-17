@@ -62,8 +62,8 @@ import { ensureAccounts, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import {
     cancelPaperReportRetries, isPaperReportError, isPaperReportNotConfirmedError, isPaperReportRetrying, isPaperSessionInvalidError,
-    markPaperReportDown, markPaperReportUp, paperReportAccountStatus, paperReportDownNotice, paperReportPendingError,
-    paperReportStatus, prunePaperReport, startPaperReportRetry,
+    disposePaperReportRetries, markPaperReportDown, markPaperReportUp, paperReportAccountStatus, paperReportDownNotice,
+    paperReportPendingError, paperReportStatus, prunePaperReport, settlePaperReport, startPaperReportRetry,
     type PaperRetryOutcome,
 } from './paper-report-subscription';
 import { timedAutostart } from './server-actions';
@@ -637,8 +637,12 @@ const accountKeyOf = (a: Pick<Account, 'account_type' | 'broker_id' | 'account_i
  *  避免別的帳戶成功後同一個 instance 又跳一次「未接上」 */
 function rearmSubscribeNotices() {
     subscribeNotices.delete('no-trade-permission');
-    if (paperReportStatus() !== 'down') subscribeNotices.delete('paper-report-down');
+    if (paperReportStatus() === null) subscribeNotices.delete('paper-report-down');
 }
+/** 送出時的 sidecar 還在嗎：送出前不知道 instance（舊 sidecar、/info 未回）就不判斷 */
+const sameInstance = (instance: string | undefined) => instance === undefined || knownServerInfo()?.instance_id === instance;
+/** 背景重試放棄時已經通知過的錯誤：同一輪訂閱再丟出來時不重複通知 */
+const notifiedErrors = new WeakSet<object>();
 /** 訂閱失敗的通知：前景訂閱與背景重試共用 */
 function notifySubscribeFailure(error: unknown) {
     // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
@@ -659,7 +663,7 @@ function notifySubscribeFailure(error: unknown) {
  *  每個帳戶各自驗證，別的帳戶被移除不影響它。 */
 function paperRetryAttempt(account: Account, version: number, instance: string | undefined): () => Promise<PaperRetryOutcome> {
     const stale = () => {
-        if (!serverReadsReady() || knownServerInfo()?.instance_id !== instance || !paperMode()) return true;
+        if (!serverReadsReady() || !sameInstance(instance) || !paperMode()) return true;
         try {
             const query = createAccountQuery();
             if (query.version !== version) return true;
@@ -670,6 +674,10 @@ function paperRetryAttempt(account: Account, version: number, instance: string |
     return async () => {
         if (stale()) return 'cancelled';
         try {
+            // 送出前再看一次：已訂閱就不重送（重複訂閱會清掉同 session 其他帳戶的 relay 紀錄，sw#183）
+            const health = await fetchTradeCacheHealth(account.account_type as 'S' | 'F', account).catch(() => null);
+            if (stale()) return 'cancelled';
+            if (health && !health.reasons.some(r => r.reason === 'NotSubscribed')) { rearmSubscribeNotices(); return 'ok'; }
             await subscribeTradeEvents(account);
         } catch (error) {
             return stale() ? 'cancelled' : { error };
@@ -703,10 +711,11 @@ export function subscribeTradeReports(): Promise<void> {
     // not a report problem. Send nothing and say nothing; the trading store
     // subscribes once boot confirms the server.
     if (!serverReadsReady()) return Promise.reject(new Error('伺服器尚未就緒'));
+    // instance 要在送出前記下：回應回來時 sidecar 可能已換掉（#507）
+    const instance = knownServerInfo()?.instance_id;
     const run = (async () => {
         try {
-            // instance 要在送出前記下：503 回來時 sidecar 可能已換掉（#507）
-            const instance = knownServerInfo()?.instance_id;
+            const retryFailures: unknown[] = [];
             const accounts = await loadAccountsShared();
             const query = createAccountQuery();
             let sent = false;
@@ -715,8 +724,6 @@ export function subscribeTradeReports(): Promise<void> {
             prunePaperReport(keys);
             for (const account of tradable) {
                 const key = accountKeyOf(account);
-                // 這個帳戶正在自動重試（#507）：不重疊送出，等重試的結果
-                if (isPaperReportRetrying(key)) continue;
                 let subscribed = false;
                 try {
                     const health = await query.read(account.account_type as 'S' | 'F', account,
@@ -728,17 +735,23 @@ export function subscribeTradeReports(): Promise<void> {
                 }
                 query.assertCurrent();
                 const current = query.account(account.account_type as 'S' | 'F', account);
-                // 已訂閱（例如 sidecar 自己接回來）：之前的未接上狀態作廢
-                if (subscribed) { markPaperReportUp(key); continue; }
+                // 已訂閱（例如 sidecar 自己接回來）：之前的重試與未接上狀態作廢（#507）
+                if (subscribed) { settlePaperReport(key); continue; }
+                // 這個帳戶正在自動重試：不重疊送出，等重試的結果
+                if (isPaperReportRetrying(key)) continue;
                 try {
                     await subscribeTradeEvents(current);
                 } catch (error) {
-                    if (!serverReadsReady()) throw error;
+                    if (!serverReadsReady() || !sameInstance(instance)) throw error;
                     query.assertCurrent();
-                    if (paperMode() && knownServerInfo()?.instance_id === instance) {
+                    if (paperMode()) {
                         if (isPaperReportNotConfirmedError(error)) {
                             // 503：paper 回報服務沒及時確認，用同一個 token 在背景重試；其他帳戶照常訂閱
-                            startPaperReportRetry(key, paperRetryAttempt(current, query.version, instance), notifySubscribeFailure);
+                            startPaperReportRetry(key, paperRetryAttempt(current, query.version, instance ?? knownServerInfo()?.instance_id), e => {
+                                notifySubscribeFailure(e);
+                                if (typeof e === 'object' && e !== null) notifiedErrors.add(e);
+                                retryFailures.push(e);
+                            });
                             continue;
                         }
                         if (isPaperSessionInvalidError(error)) markPaperReportDown(key);
@@ -751,12 +764,14 @@ export function subscribeTradeReports(): Promise<void> {
             // only a subscribe the server accepted re-arms the notices: a run
             // where every account was already subscribed proves nothing (#507)
             if (sent) rearmSubscribeNotices();
-            // 以結束時的狀態為準：等待期間其他帳戶的重試可能已經成功
+            // 以結束時的狀態為準：等待期間其他帳戶的重試可能已經成功，或已經放棄
+            if (retryFailures.length && !keys.some(key => paperReportAccountStatus(key))) throw retryFailures[0];
             if (keys.some(key => paperReportAccountStatus(key))) throw paperReportPendingError();
         } catch (error) {
-            // the server went away meanwhile (stopped or restarting)
-            if (!serverReadsReady()) throw error;
-            notifySubscribeFailure(error);
+            // the server went away or was replaced meanwhile (stopped or restarting):
+            // the outcome belongs to the old sidecar, say nothing (#507)
+            if (!serverReadsReady() || !sameInstance(instance)) throw error;
+            if (!(typeof error === 'object' && error !== null && notifiedErrors.has(error))) notifySubscribeFailure(error);
             throw error;
         }
     })();
@@ -772,4 +787,4 @@ export function subscribeTradeReports(): Promise<void> {
     }).catch(() => undefined);
     return run;
 }
-import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); cancelPaperReportRetries(); });
+import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); disposePaperReportRetries(); });

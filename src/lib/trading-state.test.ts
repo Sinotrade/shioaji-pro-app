@@ -2483,6 +2483,31 @@ describe('持倉／期貨保證金的券商暫時性失敗（TKAP01 6044、503�
         expect(mocks.positions).toHaveBeenCalled();
         expect(mocks.trades).toHaveBeenCalled();
     });
+    it('重試成功後、對帳讀取完成前：仍標待對帳，不把舊資料當成已確認 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await read('positions');
+        const pending = deferred<ReturnType<typeof baseline>[]>();
+        mocks.positions.mockReturnValueOnce(pending.promise);
+        await act(async () => { paper.markPaperReportUp(paperKey); await vi.advanceTimersByTimeAsync(100); });
+        const state = store.getTradingState();
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toBe('回報訂閱已恢復，正在重新對帳');
+        await act(async () => { pending.resolve([baseline()]); await vi.advanceTimersByTimeAsync(100); });
+        expect(store.getTradingState().queries.positions.error).toBeNull();
+    });
+    it('重試遇到 403 而放棄：狀態改寫沒有交易權限 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await act(async () => { await store.refreshTradingState('orders'); });
+        paper.cancelPaperReportRetries();
+        // 模擬放棄時帶出的錯誤
+        paper.startPaperReportRetry(paperKey, async () => ({ error: Object.assign(new Error("403 Token doesn't have permission"), { status: 403 }) }), vi.fn());
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(store.getTradingState().queries.orders.error).toBe('此金鑰沒有交易權限，無法訂閱委託回報');
+    });
     it('只讀委託時遇到重試，持倉也顯示同一個狀態 (#507)', async () => {
         store.startTradingState();
         await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
