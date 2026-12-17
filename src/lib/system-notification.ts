@@ -65,8 +65,10 @@ export function priceAlertNotification(n: PriceAlertNotice): { title: string; bo
 
 /** Fire-and-forget: setting off, browser, no permission or any IPC error → nothing. */
 export async function sendPriceAlertSystemNotification(n: PriceAlertNotice): Promise<boolean> {
-    if (!isTauri || !getConditionalSettings().alertSystemNotify) return false;
+    // everything inside the try: this runs from the trigger engine's firing
+    // path, and nothing here may ever throw into it
     try {
+        if (!isTauri || !getConditionalSettings().alertSystemNotify) return false;
         const { isPermissionGranted } = await plugin();
         if (!(await isPermissionGranted())) return false;
         // the plugin's sendNotification() fires the IPC without awaiting it (an
