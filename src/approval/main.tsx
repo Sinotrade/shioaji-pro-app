@@ -22,7 +22,13 @@ interface ApprovalBootGuard {
     mounted(): void;
     fail(reason: string): void;
     isFailed(): boolean;
+    onFail(callback: () => void): void;
 }
+
+// 視窗剛建好時 Rust 可能還沒標記就緒，第一次查詢會被拒；Rust 只在重用
+// 視窗時才發 pending 事件，所以這裡自己重試幾次，不要停在「沒有待核可」。
+const PENDING_RETRY_MS = 500;
+const PENDING_RETRIES = 6;
 
 function bootGuard(): ApprovalBootGuard | undefined {
     return typeof window === 'undefined'
@@ -500,7 +506,7 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const refresh = () =>
+    const refresh = (retries = PENDING_RETRIES): Promise<void> =>
         invoke<ApprovalRequest | null>('agent_approval_pending')
             .then((next) => {
                 setError(null);
@@ -515,6 +521,9 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
             .catch((cause) => {
                 setError(cause instanceof Error ? cause.message : String(cause));
                 setRequest(preview);
+                if (retries > 0) {
+                    setTimeout(() => void refresh(retries - 1), PENDING_RETRY_MS);
+                }
             });
 
     // 第一次完成渲染：告訴開機守門頁面已正常掛載
@@ -586,12 +595,17 @@ const rootElement =
 // 開機守門已判定失敗（例如逾時）就不再渲染，保留它顯示的原因
 if (rootElement && !bootGuard()?.isFailed()) {
     document.documentElement.classList.add(darkTwClass);
-    createRoot(rootElement, {
+    const root = createRoot(rootElement, {
         // 渲染崩潰會卸載整棵樹、留下白畫面：交給開機守門顯示並拒絕
         onUncaughtError: (error) => {
             bootGuard()?.fail(error instanceof Error ? error.message : String(error));
         },
-    }).render(
+    });
+    // 守門判定失敗時卸載，避免 React 稍後 commit 蓋掉錯誤說明、又露出核准鈕。
+    // 排到 microtask：可能正在 React 的 onUncaughtError 裡，不能同步卸載；
+    // 仍早於下一次 commit（commit 排在之後的 task）。
+    bootGuard()?.onFail(() => queueMicrotask(() => root.unmount()));
+    root.render(
         <StrictMode>
             <ApprovalApp preview={previewRequest()} />
         </StrictMode>,

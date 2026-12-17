@@ -11,10 +11,13 @@ type Chunk = Rolldown.OutputChunk;
 
 const root = path.resolve(import.meta.dirname, '..');
 
-function entryOf(html: string): string {
-    const match = /<script type="module"[^>]*src="\/([^"]+)"/.exec(html);
+// 只取檔名：VITE_BASE 有前綴時 src 會是 /<base>/xxx.js（產出是平的）
+function entryOf(html: string, chunks: Map<string, Chunk>): string {
+    const match = /<script type="module"[^>]*src="([^"]+)"/.exec(html);
     if (!match) throw new Error('html 沒有 module entry');
-    return match[1]!;
+    const name = match[1]!.split('/').pop()!;
+    if (!chunks.get(name)?.isEntry) throw new Error(`找不到 entry chunk ${name}`);
+    return name;
 }
 
 function graphOf(entry: string, chunks: Map<string, Chunk>): string[] {
@@ -95,8 +98,8 @@ describe('正式打包的 Agent 交易核可頁（#515）', () => {
     });
 
     it('核可頁不載入主 App 或 Agent 的任何 chunk', () => {
-        const approval = graphOf(entryOf(html.get('approval.html')!), chunks);
-        const main = new Set(graphOf(entryOf(html.get('index.html')!), chunks));
+        const approval = graphOf(entryOf(html.get('approval.html')!, chunks), chunks);
+        const main = new Set(graphOf(entryOf(html.get('index.html')!, chunks), chunks));
         expect(approval.filter((name) => main.has(name))).toEqual([]);
         const foreign = approval
             .flatMap((name) => chunks.get(name)!.moduleIds)
@@ -105,6 +108,6 @@ describe('正式打包的 Agent 交易核可頁（#515）', () => {
     });
 
     it('核可頁的 chunk 之間沒有循環 import', () => {
-        expect(hasCycle(entryOf(html.get('approval.html')!), chunks)).toBe(false);
+        expect(hasCycle(entryOf(html.get('approval.html')!, chunks), chunks)).toBe(false);
     });
 });

@@ -13,6 +13,7 @@ interface Guard {
     mounted(): void;
     fail(reason: string): void;
     isFailed(): boolean;
+    onFail(callback: () => void): void;
 }
 
 type Win = typeof window & {
@@ -21,11 +22,20 @@ type Win = typeof window & {
 };
 
 let pendingId: string | null = 'approval-1';
-const invoke = vi.fn(async (command: string, _args?: unknown) =>
-    command === 'agent_approval_pending'
-        ? pendingId && { id: pendingId, operation: 'place_order' }
-        : undefined,
-);
+let respondFails = 0;
+const invoke = vi.fn(async (command: string, _args?: unknown) => {
+    if (command === 'agent_approval_pending') {
+        return pendingId && { id: pendingId, operation: 'place_order' };
+    }
+    if (respondFails > 0) {
+        respondFails -= 1;
+        throw new Error('ipc failed');
+    }
+    // Rust 收下後這筆就結束了
+    pendingId = null;
+    return undefined;
+});
+const reload = vi.fn();
 
 function boot(): Guard {
     new Function(source)();
@@ -38,7 +48,14 @@ const responses = () =>
 beforeEach(() => {
     vi.useFakeTimers();
     pendingId = 'approval-1';
+    respondFails = 0;
     invoke.mockClear();
+    reload.mockClear();
+    sessionStorage.clear();
+    Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: { ...window.location, reload },
+    });
     document.body.innerHTML = '<div id="root"></div>';
     (window as Win).__TAURI_INTERNALS__ = { invoke };
 });
@@ -78,7 +95,7 @@ describe('核可視窗開機守門', () => {
     it('失敗後同一筆只拒絕一次，之後送來的新請求也拒絕', async () => {
         const guard = boot();
         guard.fail('render crash');
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(2_000);
         expect(responses()).toHaveLength(1);
         pendingId = 'approval-2';
         await vi.advanceTimersByTimeAsync(1_000);
@@ -104,6 +121,47 @@ describe('核可視窗開機守門', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(document.getElementById('root')!.textContent).toContain('已自動拒絕');
         expect(responses()).toHaveLength(1);
+    });
+
+    it('拒絕沒送成功（IPC 失敗）下一輪重送，不當作已拒絕', async () => {
+        respondFails = 1;
+        boot().fail('x');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(responses()).toHaveLength(1);
+        expect(pendingId).toBe('approval-1');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(responses()).toHaveLength(2);
+        expect(pendingId).toBeNull();
+    });
+
+    it('失敗時先通知頁面停止渲染，再顯示說明', async () => {
+        const guard = boot();
+        const stop = vi.fn(() => {
+            expect(document.getElementById('root')!.textContent).not.toContain('已自動拒絕');
+        });
+        guard.onFail(stop);
+        guard.fail('x');
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('root')!.textContent).toContain('已自動拒絕');
+    });
+
+    it('失敗後 3 秒重新載入以便下一筆恢復；連續失敗最多重載 3 次', async () => {
+        boot().fail('x');
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(reload).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reload).toHaveBeenCalledTimes(1);
+        sessionStorage.setItem('sj-approval-boot-reloads', '3');
+        vi.clearAllTimers();
+        boot().fail('x');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('正常掛載會清掉重載次數', () => {
+        sessionStorage.setItem('sj-approval-boot-reloads', '2');
+        boot().mounted();
+        expect(sessionStorage.getItem('sj-approval-boot-reloads')).toBeNull();
     });
 
     it('沒有 Tauri（瀏覽器預覽）只顯示，不呼叫任何指令', async () => {
