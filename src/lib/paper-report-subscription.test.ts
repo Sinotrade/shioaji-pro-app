@@ -136,6 +136,19 @@ describe('startPaperReportRetry (#507)', () => {
         expect(m.isPaperReportRetrying('S:a')).toBe(false);
     });
 
+    it('prunePaperReport 停掉已不在清單的帳戶，留下其他帳戶', async () => {
+        const a = vi.fn(async () => ({ error: notConfirmed() }));
+        const b = vi.fn(async () => ({ error: notConfirmed() }));
+        m.startPaperReportRetry('S:a', a, vi.fn());
+        m.startPaperReportRetry('F:b', b, vi.fn());
+        m.prunePaperReport(['S:a']);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(a).toHaveBeenCalledOnce();
+        expect(b).not.toHaveBeenCalled();
+        expect(m.paperReportAccountStatus('F:b')).toBeNull();
+        expect(m.paperReportAccountStatus('S:a')).toBe('retrying');
+    });
+
     it('其他錯誤不重試，也不標成未接上', async () => {
         const attempt = vi.fn(async () => ({ error: Object.assign(new Error('500 Internal Server Error'), { status: 500 }) }));
         const giveUp = vi.fn();

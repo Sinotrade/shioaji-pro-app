@@ -62,7 +62,8 @@ import { ensureAccounts, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import {
     cancelPaperReportRetries, isPaperReportError, isPaperReportNotConfirmedError, isPaperReportRetrying, isPaperSessionInvalidError,
-    markPaperReportDown, markPaperReportUp, paperReportDownNotice, paperReportPendingError, startPaperReportRetry,
+    markPaperReportDown, markPaperReportUp, paperReportAccountStatus, paperReportDownNotice, paperReportPendingError,
+    paperReportStatus, prunePaperReport, startPaperReportRetry,
     type PaperRetryOutcome,
 } from './paper-report-subscription';
 import { timedAutostart } from './server-actions';
@@ -629,19 +630,42 @@ function shouldNotifySubscribeFailure(kind: SubscribeNoticeKind): boolean {
     subscribeNotices.set(kind, { instance });
     return true;
 }
-function notifyPaperReportDown() {
-    if (shouldNotifySubscribeFailure('paper-report-down')) notify(paperReportDownNotice());
+/** paper 專屬的處理不用在正式環境（#507）。模式未知時（/info 還沒回來就先訂閱）仍當成可能是模擬：這兩段文字只有 paper 會回 */
+const paperMode = () => knownServerInfo()?.simulation !== false;
+const accountKeyOf = (a: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
+/** 一個訂閱被伺服器接受：重新允許通知。還有模擬帳戶未接上時，不重新允許那一種，
+ *  避免別的帳戶成功後同一個 instance 又跳一次「未接上」 */
+function rearmSubscribeNotices() {
+    subscribeNotices.delete('no-trade-permission');
+    if (paperReportStatus() !== 'down') subscribeNotices.delete('paper-report-down');
 }
-function notifyPaperRetryGaveUp(error: unknown) {
-    if (isPaperReportNotConfirmedError(error) || isPaperSessionInvalidError(error)) notifyPaperReportDown();
-    else notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+/** 訂閱失敗的通知：前景訂閱與背景重試共用 */
+function notifySubscribeFailure(error: unknown) {
+    // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
+    if (isNoTradePermissionError(error)) {
+        if (shouldNotifySubscribeFailure('no-trade-permission')) {
+            notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
+        }
+    } else if (paperMode() && (isPaperSessionInvalidError(error) || isPaperReportNotConfirmedError(error))) {
+        // 401 paper 登入失效、或 503 重試用完：回報未接上（#507）
+        if (shouldNotifySubscribeFailure('paper-report-down')) notify(paperReportDownNotice());
+    } else if (paperMode() && isPaperReportError(error)) {
+        // 503 背景重試中：不通知，委託／持倉分頁顯示狀態
+    } else {
+        notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+    }
 }
-/** 一次背景重試（#507）：伺服器停了、換了 instance／模式或帳戶不可用就取消，不送出。 */
-function paperRetryAttempt(account: Account, query: ReturnType<typeof createAccountQuery>): () => Promise<PaperRetryOutcome> {
-    const instance = knownServerInfo()?.instance_id;
+/** 一次背景重試（#507）：伺服器停了、換了 instance／模式或這個帳戶不可用就取消，不送出。
+ *  每個帳戶各自驗證，別的帳戶被移除不影響它。 */
+function paperRetryAttempt(account: Account, version: number, instance: string | undefined): () => Promise<PaperRetryOutcome> {
     const stale = () => {
-        if (!serverReadsReady() || knownServerInfo()?.instance_id !== instance) return true;
-        try { query.assertCurrent(); query.account(account.account_type as 'S' | 'F', account); return false; } catch { return true; }
+        if (!serverReadsReady() || knownServerInfo()?.instance_id !== instance || !paperMode()) return true;
+        try {
+            const query = createAccountQuery();
+            if (query.version !== version) return true;
+            query.account(account.account_type as 'S' | 'F', account);
+            return false;
+        } catch { return true; }
     };
     return async () => {
         if (stale()) return 'cancelled';
@@ -651,7 +675,7 @@ function paperRetryAttempt(account: Account, query: ReturnType<typeof createAcco
             return stale() ? 'cancelled' : { error };
         }
         if (stale()) return 'cancelled';
-        subscribeNotices.clear();
+        rearmSubscribeNotices();
         return 'ok';
     };
 }
@@ -681,14 +705,18 @@ export function subscribeTradeReports(): Promise<void> {
     if (!serverReadsReady()) return Promise.reject(new Error('伺服器尚未就緒'));
     const run = (async () => {
         try {
+            // instance 要在送出前記下：503 回來時 sidecar 可能已換掉（#507）
+            const instance = knownServerInfo()?.instance_id;
             const accounts = await loadAccountsShared();
             const query = createAccountQuery();
             let sent = false;
-            let paperPending = false;
-            for (const account of accounts.filter(a => canTrade(a))) {
-                const key = `${account.account_type}:${account.broker_id}:${account.account_id}`;
+            const tradable = accounts.filter(a => canTrade(a));
+            const keys = tradable.map(accountKeyOf);
+            prunePaperReport(keys);
+            for (const account of tradable) {
+                const key = accountKeyOf(account);
                 // 這個帳戶正在自動重試（#507）：不重疊送出，等重試的結果
-                if (isPaperReportRetrying(key)) { paperPending = true; continue; }
+                if (isPaperReportRetrying(key)) continue;
                 let subscribed = false;
                 try {
                     const health = await query.read(account.account_type as 'S' | 'F', account,
@@ -700,19 +728,21 @@ export function subscribeTradeReports(): Promise<void> {
                 }
                 query.assertCurrent();
                 const current = query.account(account.account_type as 'S' | 'F', account);
-                if (subscribed) continue;
+                // 已訂閱（例如 sidecar 自己接回來）：之前的未接上狀態作廢
+                if (subscribed) { markPaperReportUp(key); continue; }
                 try {
                     await subscribeTradeEvents(current);
                 } catch (error) {
                     if (!serverReadsReady()) throw error;
                     query.assertCurrent();
-                    if (isPaperReportNotConfirmedError(error)) {
-                        // 503：paper 回報服務沒及時確認，用同一個 token 在背景重試；其他帳戶照常訂閱
-                        startPaperReportRetry(key, paperRetryAttempt(current, query), notifyPaperRetryGaveUp);
-                        paperPending = true;
-                        continue;
+                    if (paperMode() && knownServerInfo()?.instance_id === instance) {
+                        if (isPaperReportNotConfirmedError(error)) {
+                            // 503：paper 回報服務沒及時確認，用同一個 token 在背景重試；其他帳戶照常訂閱
+                            startPaperReportRetry(key, paperRetryAttempt(current, query.version, instance), notifySubscribeFailure);
+                            continue;
+                        }
+                        if (isPaperSessionInvalidError(error)) markPaperReportDown(key);
                     }
-                    if (isPaperSessionInvalidError(error)) markPaperReportDown(key);
                     throw error;
                 }
                 sent = true;
@@ -720,24 +750,13 @@ export function subscribeTradeReports(): Promise<void> {
             }
             // only a subscribe the server accepted re-arms the notices: a run
             // where every account was already subscribed proves nothing (#507)
-            if (sent) subscribeNotices.clear();
-            if (paperPending) throw paperReportPendingError();
+            if (sent) rearmSubscribeNotices();
+            // 以結束時的狀態為準：等待期間其他帳戶的重試可能已經成功
+            if (keys.some(key => paperReportAccountStatus(key))) throw paperReportPendingError();
         } catch (error) {
             // the server went away meanwhile (stopped or restarting)
             if (!serverReadsReady()) throw error;
-            // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
-            if (isNoTradePermissionError(error)) {
-                if (shouldNotifySubscribeFailure('no-trade-permission')) {
-                    notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
-                }
-            } else if (isPaperSessionInvalidError(error)) {
-                // 401：paper 登入已失效，重試不會好（#507）
-                notifyPaperReportDown();
-            } else if (isPaperReportError(error)) {
-                // 503 背景重試中：不通知，委託／持倉分頁顯示狀態
-            } else {
-                notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
-            }
+            notifySubscribeFailure(error);
             throw error;
         }
     })();
@@ -753,4 +772,4 @@ export function subscribeTradeReports(): Promise<void> {
     }).catch(() => undefined);
     return run;
 }
-import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); });
+import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); cancelPaperReportRetries(); });

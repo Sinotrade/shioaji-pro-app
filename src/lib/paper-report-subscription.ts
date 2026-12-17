@@ -84,6 +84,14 @@ export function paperReportStatusText(): string | null {
     const status = paperReportStatus();
     return status === 'down' ? PAPER_REPORT_DOWN_TEXT : status === 'retrying' ? PAPER_REPORT_RETRYING : null;
 }
+/** 單一帳戶的狀態（boot 判斷這一輪訂閱是否還有帳戶沒接上） */
+export function paperReportAccountStatus(key: string): PaperReportStatus | null {
+    return statuses.get(key) ?? null;
+}
+/** 帳戶已不在可交易清單：停掉它的重試、清掉它的狀態 */
+export function prunePaperReport(keep: readonly string[]) {
+    for (const key of [...new Set([...statuses.keys(), ...retries.keys()])]) if (!keep.includes(key)) cancelRun(key);
+}
 export function markPaperReportDown(key: string) {
     statuses.set(key, 'down');
     emit('changed');
