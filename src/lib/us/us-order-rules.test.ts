@@ -5,7 +5,7 @@ const draft = (over: Partial<UsOrderDraft> = {}): UsOrderDraft => ({
     action: 'Buy', quantity: '10', priceType: 'LMT', timeInForce: 'DAY', price: '173.97', ...over,
 });
 
-describe('US order rules (closed beta)', () => {
+describe('US order rules', () => {
     it('offers DAY and ATC only; OPG stays behind the constant', () => {
         expect(US_TIME_IN_FORCE_ENABLED).toEqual(['DAY', 'ATC']);
         expect(usOrderProblem(draft({ timeInForce: 'OPG' }))).toContain('OPG');

@@ -35,7 +35,7 @@ import {
     US_TIME_IN_FORCE_ENABLED,
     US_TIME_IN_FORCE_LABEL,
     usOrderProblem,
-    US_BETA_NOTICE,
+    US_ORDER_NOTICE,
     usPriceTypeBlockReason,
 } from '../lib/us/us-order-rules';
 import { observeUsTrade } from '../lib/us/us-trading-state';
@@ -308,7 +308,7 @@ export function UsTicketBody({
 
             <div className={styles.notice}>
                 <AlertTriangle size={14} aria-hidden className={styles.warn} />
-                {US_BETA_NOTICE}
+                {US_ORDER_NOTICE}
             </div>
 
             <button
