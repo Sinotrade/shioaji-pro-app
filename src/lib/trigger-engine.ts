@@ -93,6 +93,7 @@ import { trailStep, type TrailRules, type TrailState } from './conditional/trail
 import { pctToTicks } from './pct-ticks';
 import { PCT_PRICE_LOCKED } from './flash-trigger';
 import { getConditionalSettings } from './conditional/settings';
+import { sendPriceAlertSystemNotification } from './system-notification';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
@@ -1700,6 +1701,7 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
         commit();
         notify({ kind: 'info', title: '到價警示',
             body: `${t.code} 現價 ${lastPrice} 已${t.condition === 'below' ? '跌破' : '突破'} ${t.price}` });
+        void sendPriceAlertSystemNotification({ code: t.code, condition: t.condition, price: t.price, lastPrice, at: Date.now() });
         return null;
     }
     const account = t.account!;

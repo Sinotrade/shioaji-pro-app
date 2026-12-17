@@ -14,6 +14,8 @@ export interface ConditionalSettings {
     ocoMode: 'trigger' | 'fill';
     /** 觸發、送出、成交跳通知（錯誤與待確認一律通知） */
     notify: boolean;
+    /** 到價警示觸發時另發作業系統通知（桌面版；預設關）#458 */
+    alertSystemNotify: boolean;
     /** 新增表單的快速口數 */
     quickQty: number[];
     /** unused: the bracket rules live in the background engine (bracket-policy.ts) */
@@ -29,6 +31,7 @@ export const DEFAULT_SETTINGS: ConditionalSettings = {
     defaultSend: 'MKP',
     ocoMode: 'trigger',
     notify: true,
+    alertSystemNotify: false,
     quickQty: [1, 5, 10],
     autoRearm: false,
     autoProtectLateFill: false,
@@ -45,6 +48,7 @@ function sanitize(raw: unknown): ConditionalSettings {
         defaultSend: o.defaultSend === 'LMT' ? 'LMT' : 'MKP',
         ocoMode: o.ocoMode === 'fill' ? 'fill' : 'trigger',
         notify: o.notify !== false,
+        alertSystemNotify: o.alertSystemNotify === true,
         quickQty: qty.length ? qty : DEFAULT_SETTINGS.quickQty,
         // not supported by any engine yet: always the safe default
         autoRearm: false,
