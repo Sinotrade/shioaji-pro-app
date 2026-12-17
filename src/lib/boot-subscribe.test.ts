@@ -286,6 +286,60 @@ describe('subscribeTradeReports', () => {
         expect(mocks.notify).toHaveBeenCalledTimes(2);
     });
 
+    // #507：模擬環境快取 token 重連後，paper 回報服務沒有確認訂閱，subscribe_trade 回 503。
+    // 重試不會好，要重新登入；斷線重連會一再呼叫訂閱，只通知一次。
+    const paperNotConfirmed = () => Object.assign(
+        new Error('503 Paper report subscription was not confirmed'), { status: 503 });
+
+    it('asks to log in again when paper report subscription is not confirmed (#507)', async () => {
+        mocks.simulation = true;
+        mocks.instance = 'instance-A';
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(paperNotConfirmed());
+        await expect(subscribeTradeReports()).rejects.toMatchObject({ status: 503 });
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        const notice = mocks.notify.mock.calls[0]![0] as { kind: string; title: string; body: string };
+        expect(notice.kind).toBe('err');
+        expect(notice.title).toBe('模擬環境委託回報未接上，請重新登入');
+        expect(notice.body).toContain('重新啟動');
+        expect(notice.body).not.toContain('更新圖示');
+    });
+
+    it('prompts the paper re-login once per sidecar instance, not on every reconnect (#507)', async () => {
+        mocks.simulation = true;
+        mocks.instance = 'instance-A';
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(paperNotConfirmed());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        mocks.instance = 'instance-B'; // 重啟伺服器（重新登入）後仍失敗才再提示
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('a paper prompt does not swallow a later no-permission notice, nor the reverse (#507)', async () => {
+        mocks.simulation = true;
+        mocks.instance = 'instance-A';
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValueOnce(paperNotConfirmed());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify.mock.calls.map(c => (c[0] as { title: string }).title)).toEqual([
+            '模擬環境委託回報未接上，請重新登入',
+            '此金鑰沒有交易權限',
+        ]);
+    });
+
+    it('other 503 subscribe failures keep the retry hint (#507)', async () => {
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValue(Object.assign(new Error('503 Service Unavailable'), { status: 503 }));
+        await expect(subscribeTradeReports()).rejects.toThrow();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
+
     it('keeps the retry hint for other subscribe failures', async () => {
         mocks.health.mockResolvedValue(health('NotSubscribed'));
         mocks.subscribe.mockRejectedValue(Object.assign(new Error('500 Internal Server Error'), { status: 500 }));

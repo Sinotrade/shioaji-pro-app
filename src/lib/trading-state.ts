@@ -29,6 +29,7 @@ import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/orde
 import { markStage } from './startup-timing';
 import { classifyAccountQueryError } from './trading-limits-error';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, noAccountPermissionText } from './trade-permission';
+import { isPaperReportNotConfirmedError, PAPER_REPORT_RELOGIN } from './paper-report-subscription';
 
 // Startup timing (#142): each accounting read of the initial refresh is
 // marked with its own duration, so a slow `positions-loaded` shows whether
@@ -128,8 +129,10 @@ function classifiedQueryProblem(what: string, raw: string): { kind: FailureKind;
     return { kind, text: kind === 'unavailable' ? `券商${what}服務目前未開放` : `券商${what}暫時查不到資料，稍後再試` };
 }
 // 回報訂閱失敗的狀態文字：403（金鑰沒有交易權限）重試不會好，不叫使用者重試
+// 模擬回報訂閱 503 未確認（#507）：要重新登入，也不叫使用者重試
 const subscribeFailureText = (e: unknown) => isNoTradePermissionError(e)
     ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
+    : isPaperReportNotConfirmedError(e) ? `${PAPER_REPORT_RELOGIN}（到「伺服器」面板重新啟動）`
     : '委託回報訂閱失敗；請使用更新圖示重試';
 const queryScopes: TradingQueryScope[] = ['positions', 'orders', 'account'];
 const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile: false, error: null, reasons: [] });
@@ -851,7 +854,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 try { await timed('subscribe', () => subscribeTradeReports()); }
                 catch (e) {
                     subscribed = false;
-                    const message = isNoTradePermissionError(e) ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
+                    const message = isNoTradePermissionError(e) || isPaperReportNotConfirmedError(e) ? subscribeFailureText(e)
                         : e instanceof Error ? e.message : String(e);
                     for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message]); }
                 }

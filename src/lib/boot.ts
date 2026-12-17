@@ -59,6 +59,7 @@ import {
 import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend-ready';
 import { ensureAccounts, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
+import { isPaperReportNotConfirmedError, PAPER_REPORT_RELOGIN, PAPER_REPORT_RELOGIN_GUIDANCE } from './paper-report-subscription';
 import { timedAutostart } from './server-actions';
 import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
@@ -609,15 +610,17 @@ let tradeSubscriptionModeQueued = false;
 // 舊 sidecar 沒有 instance_id、或重連中 /info 尚未取得時，都視為同一個伺服器；
 // 通知時還不知道 instance 的，之後第一次看到的 instance 就當成它（不再通知），
 // 這樣之後重啟換了 instance 仍認得出來。
-let noTradePermissionNotice: { instance?: string } | null = null;
-function shouldNotifyNoTradePermission(): boolean {
+// 模擬環境回報訂閱未確認（503，#507）同樣處理：重試不會好，只在每個 sidecar instance 提示一次。
+type SubscribeNoticeKind = 'no-trade-permission' | 'paper-report-relogin';
+const subscribeNotices = new Map<SubscribeNoticeKind, { instance?: string }>();
+function shouldNotifySubscribeFailure(kind: SubscribeNoticeKind): boolean {
     const instance = knownServerInfo()?.instance_id;
-    const last = noTradePermissionNotice;
+    const last = subscribeNotices.get(kind);
     if (last) {
         if (!instance || instance === last.instance) return false;
         if (!last.instance) { last.instance = instance; return false; }
     }
-    noTradePermissionNotice = { instance };
+    subscribeNotices.set(kind, { instance });
     return true;
 }
 export function subscribeTradeReports(): Promise<void> {
@@ -660,14 +663,19 @@ export function subscribeTradeReports(): Promise<void> {
                 const current = query.account(account.account_type as 'S' | 'F', account);
                 if (!subscribed) await subscribeTradeEvents(current);
             }
-            noTradePermissionNotice = null;
+            subscribeNotices.clear();
         } catch (error) {
             // the server went away meanwhile (stopped or restarting)
             if (!serverReadsReady()) throw error;
             // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
             if (isNoTradePermissionError(error)) {
-                if (shouldNotifyNoTradePermission()) {
+                if (shouldNotifySubscribeFailure('no-trade-permission')) {
                     notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
+                }
+            } else if (isPaperReportNotConfirmedError(error)) {
+                // 503：模擬回報服務沒有確認訂閱，要重新登入（#507）
+                if (shouldNotifySubscribeFailure('paper-report-relogin')) {
+                    notify({ kind: 'err', title: PAPER_REPORT_RELOGIN, body: PAPER_REPORT_RELOGIN_GUIDANCE });
                 }
             } else {
                 notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });

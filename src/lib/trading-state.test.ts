@@ -2426,6 +2426,15 @@ describe('持倉／期貨保證金的券商暫時性失敗（TKAP01 6044、503�
         expect(state.queries.positions.error).toContain('此金鑰沒有交易權限，無法訂閱委託回報');
         expect(state.queries.positions.error).not.toContain('重試');
     });
+    it('模擬回報訂閱 503 未確認：狀態寫請重新登入，不叫使用者重試 (#507)', async () => {
+        mocks.subscribe.mockRejectedValueOnce(Object.assign(
+            new Error('503 Paper report subscription was not confirmed'), { status: 503 }));
+        const state = await read('positions');
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上，請重新登入');
+        expect(state.queries.positions.error).not.toContain('Paper report');
+        expect(state.queries.positions.error).not.toContain('重試');
+    });
 });
 
 // A deal that beat its order is parked in pendingDeals. A later read-back row
