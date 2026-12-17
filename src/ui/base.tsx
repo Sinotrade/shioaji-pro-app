@@ -448,7 +448,7 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
                                             <BMenu.Item key={i.key} disabled={i.disabled} label={i.label} onClick={i.onSelect}
                                                 className={css.menuItem} data-tone={i.tone}>
                                                 {itemBody(i.icon, i.label, i.description)}
-                                                {i.shortcut && <kbd className={`${css.menuItemEnd} ${css.menuShortcut}`}>{i.shortcut}</kbd>}
+                                                {i.shortcut && <span className={css.menuItemEnd}><kbd className={css.menuShortcut}>{i.shortcut}</kbd></span>}
                                             </BMenu.Item>
                                         ))}
                                     </BMenu.Group>
