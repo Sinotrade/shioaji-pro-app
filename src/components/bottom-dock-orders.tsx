@@ -25,6 +25,7 @@ import { Orb } from './orb';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
 import * as styles from './bottom-dock.css';
+import * as controls from './controls.css';
 import {
     accountRefLabel,
     ACTIVE_STATUSES,
@@ -900,7 +901,7 @@ export function OrdersPane({
                         ? '目前帳戶範圍與市場沒有成交'
                         : `匯出目前帳戶範圍與市場的 ${dealRows.length} 筆成交（CSV，Excel 可開；不受狀態篩選影響）`}
                 >
-                    <Download size={11} aria-hidden /> 匯出成交
+                    <Download className={controls.icon.inline} aria-hidden /> 匯出成交
                 </button>
             </div>
             <div className={styles.paneScroll}>
