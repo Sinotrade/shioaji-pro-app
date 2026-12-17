@@ -63,6 +63,8 @@ export default defineConfig(({ mode, command }) => {
             assetsDir: '',
             target: ['es2020', 'safari13'],
             rolldownOptions: {
+                // 主 App；核可頁在下方 approval environment 另外打包
+                input: { main: path.resolve(__dirname, 'index.html') },
                 output: {
                     codeSplitting: {
                         groups: [
@@ -157,13 +159,6 @@ export default defineConfig(({ mode, command }) => {
         // 進入循環時模組還沒初始化就被呼叫，整頁沒掛載、正式版視窗全白
         // （#515）。分成兩個 environment，核可頁只打成自己一顆 JS。
         environments: {
-            client: {
-                build: {
-                    rolldownOptions: {
-                        input: { main: path.resolve(__dirname, 'index.html') },
-                    },
-                },
-            },
             approval: {
                 consumer: 'client',
                 build: {
@@ -171,7 +166,8 @@ export default defineConfig(({ mode, command }) => {
                     emptyOutDir: false,
                     copyPublicDir: false,
                     rolldownOptions: {
-                        input: { approval: path.resolve(__dirname, 'approval.html') },
+                        // 字串（不是物件）才會取代、而不是併入上面主 App 的 input
+                        input: path.resolve(__dirname, 'approval.html'),
                         output: { codeSplitting: false },
                     },
                 },
