@@ -399,11 +399,12 @@ export interface MenuActionGroup {
     items: MenuItem[];
 }
 
-export interface MenuRadioGroup {
+/** 一組互斥選項。`V` 是選項值的型別（例：`MenuRadioGroup<PermissionMode>`），宣告成常數時 onChange 拿到的就是這個型別 */
+export interface MenuRadioGroup<V extends string = string> {
     label?: string;
-    value: string;
-    onChange: (value: string) => void;
-    radios: MenuRadioItem[];
+    value: V;
+    onChange(value: V): void;
+    radios: MenuRadioItem<V>[];
 }
 
 export interface MenuItem {
@@ -421,8 +422,8 @@ export interface MenuItem {
     onSelect: () => void;
 }
 
-export interface MenuRadioItem {
-    value: string;
+export interface MenuRadioItem<V extends string = string> {
+    value: V;
     label: string;
     description?: string;
     icon?: ReactNode;

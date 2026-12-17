@@ -17,7 +17,7 @@ import { Tabs as BTabs } from '@base-ui/react/tabs';
 import { Toggle as BToggle } from '@base-ui/react/toggle';
 import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
 import { Check, Plus, ChevronDown, X } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { icon, iconButton, segment, segmentGroup, segmentPill } from '../components/controls.css';
 import { useEscClose } from '../hooks/use-esc-close';
 import { ROOT_PX, SPACE_PX, vars } from '../theme.css';
@@ -111,14 +111,31 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
     const { value, items, onClose } = p;
     const stripRef = useRef<HTMLDivElement>(null);
     const addRef = useRef<HTMLButtonElement>(null);
+    const listRef = useRef<HTMLDivElement>(null);
     const tabRefs = useRef(new Map<string, HTMLElement>());
+    const wrapRefs = useRef(new Map<string, HTMLElement>());
     // 剛按了關閉的分頁（與它原本的位置）：頁面把它拿掉之後移焦點。關的是選中的分頁時移到新的選中分頁；
     // 關的是別的分頁時移到原位置的分頁（連按 Delete 可以一路關下去）；沒有分頁時移到新增鈕
     const closing = useRef<{ value: T; index: number; selected: boolean } | null>(null);
 
+    // 選中的分頁（含狀態與關閉鈕）捲進分頁列看得到的地方：換頁時、分頁列變窄時（例：拖動分割線）。
+    // 只捲分頁列本身，不用 scrollIntoView（它會連外層的頁面一起捲）
     useEffect(() => {
-        if (value == null) return;
-        tabRefs.current.get(value)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        const list = listRef.current;
+        if (value == null || !list) return;
+        const reveal = () => {
+            const el = wrapRefs.current.get(value);
+            if (!el) return;
+            const a = list.getBoundingClientRect();
+            const b = el.getBoundingClientRect();
+            if (b.left < a.left) list.scrollLeft -= a.left - b.left;
+            else if (b.right > a.right) list.scrollLeft += Math.min(b.right - a.right, b.left - a.left);
+        };
+        reveal();
+        if (typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(reveal);
+        ro.observe(list);
+        return () => ro.disconnect();
     }, [value]);
 
     useEffect(() => {
@@ -149,15 +166,20 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
             className={`${css.editorTabsRoot} ${p.className ?? ''}`}
         >
             <div ref={stripRef} className={css.editorTabStrip}>
-                <BTabs.List className={css.editorTabList} aria-label={p.label} activateOnFocus={false}>
+                <BTabs.List ref={listRef} className={css.editorTabList} aria-label={p.label} activateOnFocus={false}>
                     {items.map((i) => {
                         const closable = onClose !== undefined && i.closable !== false;
                         return (
                             <div
                                 key={i.value}
+                                ref={(el) => {
+                                    if (el) wrapRefs.current.set(i.value, el);
+                                    else wrapRefs.current.delete(i.value);
+                                }}
                                 className={css.editorTab}
                                 data-selected={i.value === value ? '' : undefined}
                                 data-status={i.status ? '' : undefined}
+                                data-closable={closable ? '' : undefined}
                                 // 中鍵按下時不進入自動捲動，放開時關閉
                                 onMouseDown={(e) => {
                                     if (e.button === 1 && closable) e.preventDefault();
@@ -398,19 +420,30 @@ const isRadioGroup = (g: MenuGroup): g is MenuRadioGroup => 'radios' in g;
 // 選了一項就關閉（互斥選項也是）；停用的項目照樣可以用方向鍵移到，讀得到為什麼不能選
 export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, footer, side = 'bottom', align = 'start', disabled }: MenuProps) {
     const [open, setOpen] = useState(false);
-    useEscClose(() => setOpen(false), open);
-    const itemBody = (glyph: ReactNode | undefined, name: string, description: string | undefined) => (
+    // 開著時被停用：馬上關掉（停用的選單不處理方向鍵與找項目，字元鍵會漏到 B／S 全域快捷鍵）
+    const shown = open && !disabled;
+    useEffect(() => {
+        if (disabled) setOpen(false);
+    }, [disabled]);
+    useEscClose(() => setOpen(false), shown);
+    const uid = useId();
+    // 名稱只有 label；說明用 aria-describedby 接上，快捷鍵文字只是提示，兩者都不算在名稱裡
+    const ids = (id: string, description: string | undefined) => ({
+        'aria-labelledby': `${id}-n`,
+        'aria-describedby': description ? `${id}-d` : undefined,
+    });
+    const itemBody = (id: string, glyph: ReactNode | undefined, name: string, description: string | undefined) => (
         <>
             {glyph != null && <span aria-hidden className={css.menuItemIcon}>{glyph}</span>}
             <span className={css.menuItemText}>
-                <span>{name}</span>
-                {description && <span className={css.menuItemDesc}>{description}</span>}
+                <span id={`${id}-n`}>{name}</span>
+                {description && <span id={`${id}-d`} className={css.menuItemDesc}>{description}</span>}
             </span>
         </>
     );
     return (
         <BMenu.Root
-            open={open}
+            open={shown}
             disabled={disabled}
             onOpenChange={(next, details) => {
                 if (!next && details.reason === 'escape-key') {
@@ -421,7 +454,8 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
             }}
         >
             <BMenu.Trigger className={triggerClassName} aria-label={triggerLabel}>{trigger}</BMenu.Trigger>
-            <BMenu.Portal>
+            {/* 選單和它擋點擊的透明底層都在這一層：開在對話框裡時，點選單外面也不會點到對話框 */}
+            <BMenu.Portal className={css.menuLayer}>
                 <BMenu.Positioner side={side} align={align} sideOffset={spacePx(2)} collisionPadding={spacePx(4)} className={css.positioner}>
                     {/* 選單開著時，字元鍵用來找項目，套件自己就不往外傳，不會觸發 B／S 全域快捷鍵（editor-tabs-menu.test.tsx 固定這個行為） */}
                     <BMenu.Popup className={css.menuPopup} aria-label={label}>
@@ -431,10 +465,10 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
                                 {isRadioGroup(g) ? (
                                     <BMenu.RadioGroup value={g.value} onValueChange={(v) => g.onChange(v as string)}>
                                         {g.label && <BMenu.GroupLabel className={css.menuGroupLabel}>{g.label}</BMenu.GroupLabel>}
-                                        {g.radios.map((r) => (
+                                        {g.radios.map((r, ri) => (
                                             <BMenu.RadioItem key={r.value} value={r.value} disabled={r.disabled} label={r.label} closeOnClick
-                                                className={css.menuItem}>
-                                                {itemBody(r.icon, r.label, r.description)}
+                                                className={css.menuItem} {...ids(`${uid}${gi}-${ri}`, r.description)}>
+                                                {itemBody(`${uid}${gi}-${ri}`, r.icon, r.label, r.description)}
                                                 <BMenu.RadioItemIndicator className={css.menuItemEnd}>
                                                     <Check className={icon.sm} aria-hidden />
                                                 </BMenu.RadioItemIndicator>
@@ -444,10 +478,10 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
                                 ) : (
                                     <BMenu.Group>
                                         {g.label && <BMenu.GroupLabel className={css.menuGroupLabel}>{g.label}</BMenu.GroupLabel>}
-                                        {g.items.map((i) => (
+                                        {g.items.map((i, ii) => (
                                             <BMenu.Item key={i.key} disabled={i.disabled} label={i.label} onClick={i.onSelect}
-                                                className={css.menuItem} data-tone={i.tone}>
-                                                {itemBody(i.icon, i.label, i.description)}
+                                                className={css.menuItem} data-tone={i.tone} {...ids(`${uid}${gi}-${ii}`, i.description)}>
+                                                {itemBody(`${uid}${gi}-${ii}`, i.icon, i.label, i.description)}
                                                 {i.shortcut && <span className={css.menuItemEnd}><kbd className={css.menuShortcut}>{i.shortcut}</kbd></span>}
                                             </BMenu.Item>
                                         ))}

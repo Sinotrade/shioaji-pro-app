@@ -635,7 +635,7 @@ const RANGE_INPUT_ALLOWED: Record<string, number> = {
 };
 
 // 引用 @base-ui（UI-KIT-1）：import ... from、import()、require() 都算
-const importsBaseUi = (text: string) => /(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]@base-ui\//.test(text);
+const importsBaseUi = (text: string) => /(?:\bfrom\s+|\bimport\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]@base-ui\//.test(text);
 
 // 框架的樣式檔：動態效果的兩項檢查只看這些（UI-KIT-1 動態）
 const isFrameworkStyle = (f: string) => f === 'src/components/controls.css.ts' || /^src\/ui\/[^/]+\.css\.ts$/.test(f);
@@ -827,6 +827,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(importsBaseUi("const m = await import('@base-ui/react/popover');")).toBe(true);
         expect(importsBaseUi("const { Dialog } = require('@base-ui/react/dialog');")).toBe(true);
         expect(importsBaseUi("export { Menu } from '@base-ui/react/menu';")).toBe(true);
+        expect(importsBaseUi("import '@base-ui/react/menu';")).toBe(true);
         expect(importsBaseUi("import { EditorTabs, Menu } from '../../src/ui';")).toBe(false);
         expect(importsBaseUi("const note = 'base-ui 只在 src/ui 用';")).toBe(false);
     });

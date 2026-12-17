@@ -435,6 +435,8 @@ export const editorTabButton = style({
         '&:focus-visible': { boxShadow: `inset 0 0 0 3px ${vars.color.ring}` },
         '&[data-active]': { fontWeight: 600 },
     },
+    // 觸控時分頁本身至少 44×44（只有短名稱、沒有圖示時也一樣）
+    '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px', justifyContent: 'center' } },
 });
 
 export const editorTabIcon = style({ display: 'inline-flex', flexShrink: 0 });
@@ -461,9 +463,10 @@ export const editorTabStatus = style({
     width: vars.iconSize.sm,
     height: vars.iconSize.sm,
     selectors: {
-        [`${editorTab}:hover &, ${editorTab}:focus-within &`]: { visibility: 'hidden' },
+        // 只有可以關閉的分頁才把狀態換成關閉鈕
+        [`${editorTab}[data-closable]:hover &, ${editorTab}[data-closable]:focus-within &`]: { visibility: 'hidden' },
     },
-    '@media': { [TOUCH]: { gridArea: 'auto', selectors: { [`${editorTab}:hover &, ${editorTab}:focus-within &`]: { visibility: 'visible' } } } },
+    '@media': { [TOUCH]: { gridArea: 'auto', selectors: { [`${editorTab}[data-closable]:hover &, ${editorTab}[data-closable]:focus-within &`]: { visibility: 'visible' } } } },
 });
 
 export const editorTabClose = style({
@@ -498,7 +501,7 @@ export const editorTabPanel = style({
 
 // ---------- 選單（Menu，＝shadcn DropdownMenu）----------
 // 項目高 rowHeight.base（24px）、左右 space[3]、圖示 icon.sm；分隔線 border 色；快捷鍵字 mutedForeground；
-// 滑過或方向鍵移到（data-highlighted）是 muted 底；互斥選項選中的那一項右邊打勾、強調色字＋accentDim 淡底；圓角 concentric()
+// 滑過或方向鍵移到（data-highlighted）是 muted 底；互斥選項選中的那一項強調色字＋accentDim 淡底＋右邊打勾（方向鍵移到它時加強調色內框）；圓角 concentric()
 export const menuPopup = style([popupMotion, {
     display: 'flex',
     flexDirection: 'column',
@@ -541,7 +544,10 @@ export const menuItem = style({
     outline: '2px solid transparent',
     selectors: {
         '&[data-highlighted]': { background: vars.color.muted },
+        // 選中：照 App 的慣例強調色字＋accentDim 淡底（同 Select）。方向鍵移到選中的那一項時底色不變，
+        // 另外畫一圈強調色內框，才看得出焦點在它上面
         '&[data-checked]': { color: vars.color.accent, background: vars.color.accentDim, fontWeight: 600 },
+        '&[data-checked][data-highlighted]': { boxShadow: `inset 0 0 0 1px ${vars.color.accent}` },
         '&[data-tone="danger"]': { color: vars.color.danger },
         '&[data-disabled]': { opacity: 0.5, cursor: 'default' },
     },
@@ -559,9 +565,24 @@ export const menuItemIcon = style({
 
 export const menuItemText = style({ display: 'flex', flexDirection: 'column', gap: vars.space[1], flex: 1, minWidth: 0 });
 
-export const menuItemDesc = style({ fontSize: vars.fontSize[1], fontWeight: 400, color: vars.color.mutedForeground });
+// 選中那一項的說明改用 foreground：次要文字色在 accentDim 淡底上對比不到 4.5:1
+export const menuItemDesc = style({
+    fontSize: vars.fontSize[1],
+    fontWeight: 400,
+    color: vars.color.mutedForeground,
+    selectors: { [`${menuItem}[data-checked] &`]: { color: vars.color.foreground } },
+});
 
-export const menuItemEnd = style({ display: 'inline-flex', alignItems: 'center', flexShrink: 0, height: '1.4em', marginLeft: 'auto' });
+export const menuItemEnd = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    height: '1.4em',
+    marginLeft: 'auto',
+});
+
+// 選單的 portal：自己一層（popover），選單外面擋點擊的透明底層也在這層裡，蓋得過對話框
+export const menuLayer = style({ position: 'relative', zIndex: vars.z.popover });
 
 export const menuShortcut = style({ fontFamily: vars.font.mono, fontSize: vars.fontSize[1], fontWeight: 400, color: vars.color.mutedForeground });
 

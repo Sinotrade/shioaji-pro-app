@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // src/ui 的 EditorTabs 與 Menu：用真的 Base UI 在 happy-dom 裡驗鍵盤、焦點、Esc 與無障礙屬性
-// （外觀、觸控命中與捲動在開發頁 /design.html 看）
+// （外觀、觸控命中、捲動與 Enter／Space 換頁在開發頁 /design.html 用真的瀏覽器看：
+//   分頁是原生 <button>，Enter 換頁靠瀏覽器把按鍵轉成點擊，happy-dom 不會這樣做）
 
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -93,7 +94,7 @@ describe('EditorTabs', () => {
         expect(close.getAttribute('tabindex')).toBe('-1');
     });
 
-    it('點分頁換頁；方向鍵只移動焦點，Enter 才換頁', async () => {
+    it('點分頁換頁；方向鍵只移動焦點，不換頁', async () => {
         await render(<Harness />);
         await click(tab(TITLES.b));
         expect(document.querySelector('[role="tabpanel"]')!.textContent).toBe('內容 b');
@@ -101,9 +102,22 @@ describe('EditorTabs', () => {
         await key(tab(TITLES.b), 'ArrowRight');
         expect(document.activeElement).toBe(tab(TITLES.c));
         expect(document.querySelector('[role="tabpanel"]')!.textContent).toBe('內容 b');
-        await key(tab(TITLES.c), 'Enter');
         await click(tab(TITLES.c));
-        expect(document.querySelector('[role="tabpanel"]')!.textContent).toBe('內容 c');
+        const panel = document.querySelector('[role="tabpanel"]')!;
+        expect(panel.textContent).toBe('內容 c');
+        // 換頁後內容和新的分頁互相指得到
+        expect(tab(TITLES.c).getAttribute('aria-controls')).toBe(panel.id);
+        expect(panel.getAttribute('aria-labelledby')).toBe(tab(TITLES.c).id);
+    });
+
+    it('中鍵點分頁關閉', async () => {
+        const spy = vi.fn();
+        await render(<Harness onCloseSpy={spy} />);
+        await act(async () => {
+            tab(TITLES.b).dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }));
+        });
+        expect(spy).toHaveBeenCalledWith('b');
+        expect(tabs()).toHaveLength(2);
     });
 
     it('焦點在分頁上按 Delete 關閉，焦點移到新的選中分頁', async () => {
@@ -162,7 +176,7 @@ describe('EditorTabs', () => {
 
 type Perm = 'manual' | 'auto' | 'yolo';
 
-function PermMenu({ onChange }: { onChange: (v: string) => void }) {
+function PermMenu({ onChange, disabled }: { onChange: (v: string) => void; disabled?: boolean }) {
     const [mode, setMode] = useState<Perm>('manual');
     return (
         <Menu
@@ -171,6 +185,7 @@ function PermMenu({ onChange }: { onChange: (v: string) => void }) {
             triggerLabel={`權限：${mode}`}
             triggerClassName=''
             side='top'
+            disabled={disabled}
             groups={[
                 {
                     label: '權限模式（下一個回合生效）',
@@ -211,6 +226,26 @@ describe('Menu', () => {
         const labelId = group.getAttribute('aria-labelledby')!;
         expect(document.getElementById(labelId)!.textContent).toBe('權限模式（下一個回合生效）');
         expect(menu()!.textContent).toContain('改了下一個回合生效');
+        // 名稱只有 label，說明另外用 aria-describedby 接上
+        const auto = radio('Auto');
+        expect(document.getElementById(auto.getAttribute('aria-labelledby')!)!.textContent).toBe('Auto');
+        expect(document.getElementById(auto.getAttribute('aria-describedby')!)!.textContent).toBe('Agent 自己核准例行動作，有風險的才問你');
+    });
+
+    it('開著時被停用就關閉，之後再啟用也不會自己打開', async () => {
+        const { rerender } = await (async () => {
+            await render(<PermMenu onChange={() => undefined} />);
+            return { rerender: (n: React.ReactNode) => act(async () => root!.render(n)) };
+        })();
+        await click(trigger());
+        await flush();
+        expect(menu()).not.toBeNull();
+        await rerender(<PermMenu onChange={() => undefined} disabled />);
+        await flush();
+        expect(menu()).toBeNull();
+        await rerender(<PermMenu onChange={() => undefined} />);
+        await flush();
+        expect(menu()).toBeNull();
     });
 
     it('選了一項就關閉、焦點回到按鈕；停用的選項選不到', async () => {

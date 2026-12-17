@@ -332,7 +332,7 @@ function PermMenu({ mode, onMode }: { mode: Perm; onMode: (m: Perm) => void }) {
             groups={[{
                 label: '權限模式（下一個回合生效）',
                 value: mode,
-                onChange: (v) => onMode(v as Perm),
+                onChange: onMode,
                 radios: [
                     { value: 'manual', label: 'Manual（預設）', description: '編輯檔案、執行指令前先問你', icon: <Hand className={c.icon.sm} /> },
                     { value: 'auto', label: 'Auto', description: 'Agent 自己核准例行動作，有風險的才問你', icon: <ShieldCheck className={c.icon.sm} /> },
