@@ -617,11 +617,11 @@ function FuturesTitles() {
         <div style={{ padding: 16, display: 'grid', gap: 12 }}>
             {TITLE_ROWS.map(row => (
                 <div key={row.label} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'flex-start' }}>
-                    <div style={{ width: '100%', fontSize: 12, color: vars.color.mutedForeground }}>{row.label}</div>
+                    <div style={{ width: '100%', fontSize: vars.fontSize[2], color: vars.color.mutedForeground }}>{row.label}</div>
                     {TITLE_WIDTHS.map(w => (
                         <div key={w} className={panel.panel} style={{ width: w, flexShrink: 0 }}>
                             <PanelChrome {...row.props} />
-                            <div style={{ fontSize: 10, color: vars.color.mutedForeground, padding: '2px 8px' }}>{w}px</div>
+                            <div style={{ fontSize: vars.fontSize[1], color: vars.color.mutedForeground, padding: '2px 8px' }}>{w}px</div>
                         </div>
                     ))}
                 </div>
