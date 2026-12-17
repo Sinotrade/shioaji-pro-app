@@ -60,6 +60,7 @@ import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend
 import { ensureAccounts, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import { timedAutostart } from './server-actions';
+import { autoRestartVerdict, clearAutoRestarts, isDevkitShell, noteAutoRestart, TOO_MANY_RESTARTS_NOTICE, versionMismatchNotice } from './boot-auto-restart';
 import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
@@ -302,7 +303,15 @@ async function run() {
                 // 200) is never killed. Restart-kill during warmup was a
                 // reload loop: each reload landed inside the next server's
                 // warmup window and killed it again.
+                // #506: automatic restarts of this App's own server are
+                // bounded — a restart that brings back the same wrong
+                // version (an old sidecar binary) or keeps failing used to
+                // loop forever through the post-start reload. Another
+                // program's server is never restarted (ours starts elsewhere).
+                const restart = matches || (status?.running && !own)
+                    ? null : autoRestartVerdict(status ?? {}, EXPECTED_SERVER_VERSION);
                 if (matches && status?.healthy) {
+                    clearAutoRestarts(); // a usable server ends the restart count
                     if (!(await serverCaReady(status, settings))) {
                         notify({ kind: 'err', title: 'CA 尚未啟用',
                             body: '正式環境 CA 未通過，交易已暫停。請檢查憑證並在伺服器面板手動重啟以套用設定。' });
@@ -339,9 +348,17 @@ async function run() {
                     if (status.scheme) setApiScheme(status.scheme);
                     markStage('attach', 'server still starting');
                     if (await reloadWhenHealthy()) return;
+                } else if (restart?.kind === 'version-stuck') {
+                    // restarted once already and still the wrong version:
+                    // say which one is needed; the watchdog below waits
+                    notify({ kind: 'err', ...versionMismatchNotice(restart.running, restart.expected, await isDevkitShell()) });
+                } else if (restart?.kind === 'too-many') {
+                    notify({ kind: 'err', ...TOO_MANY_RESTARTS_NOTICE });
                 } else {
                     // not running, unhealthy, or wrong mode — serverStart
                     // stops a broken daemon and starts fresh
+                    if (restart) noteAutoRestart(status ?? {}, EXPECTED_SERVER_VERSION);
+                    const versionRestart = restart?.kind === 'restart' && restart.reason === 'version';
                     if (status?.running && !own) {
                         notify({
                             kind: 'info',
@@ -351,8 +368,8 @@ async function run() {
                     } else if (status?.running) {
                         notify({
                             kind: 'info',
-                            title: '♻️ 伺服器狀態異常，自動重啟…',
-                            body: `模式：${settings.production ? '⚠ 正式環境' : '模擬環境'}`,
+                            title: versionRestart ? '♻️ 伺服器版本不符，自動重啟…' : '♻️ 伺服器狀態異常，自動重啟…',
+                            body: `${versionRestart ? `server v${status.version}，需 v${EXPECTED_SERVER_VERSION}；` : ''}模式：${settings.production ? '⚠ 正式環境' : '模擬環境'}`,
                         });
                     } else {
                         notify({
@@ -424,6 +441,7 @@ async function run() {
                 // production CA not active: ordering stays blocked, reads load as before
                 if (readable && !adopt && status) markReadsReady(status);
                 if (adopt && status) {
+                    clearAutoRestarts();
                     noteAdopted(status, own);
                     releaseServerReads();
                     const portMoved = status.port ? setApiPort(status.port) : false;
