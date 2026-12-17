@@ -1343,25 +1343,35 @@ export function useChartDrawings(opts: {
         setSelectedIds(ids.filter((id) => left.has(id)));
     }, [tx]);
 
-    // 方向鍵微調選取中的物件；鎖定的不動。連按合併成一步復原。
-    const nudgeSelected = useCallback((bars: number, ticks: number) => {
+    // 方向鍵微調選取中的物件；鎖定的不動。同一組選取連按合併成一步復原。
+    // 回傳是否真的動到（沒有 K 棒資料時左右鍵不動，也不留一步空編輯）。
+    const nudgeSelected = useCallback((bars: number, ticks: number): boolean => {
         const { symbolKey: key, selectedIds: ids, contract: c } = stateRef.current;
         const times = getTimesRef.current();
         const barSeconds = layerRef.current?.barSecondsOf(times) ?? estimateBarSeconds(times);
         const targets = new Set(ids);
-        tx(() => replaceDrawings(key, getDrawings(key).map((d) => {
+        const list = getDrawings(key);
+        let changed = false;
+        const next = list.map((d) => {
             if (!targets.has(d.id) || d.locked || !d.anchors.length) return d;
             let anchors = shiftAnchorsByBars(d.anchors, times, barSeconds, bars);
             if (ticks) {
-                const ref = d.anchors[0]!.price;
+                // 位移以第一個點所在價位的跳動價位計算（先吸附再走，避免美股
+                // stepPrice 對未吸附價格取整造成上下來回漂移），整個物件同量平移
+                const ref = roundToTick(c, d.anchors[0]!.price);
                 const delta = stepPrice(c, ref, ticks) - ref;
                 anchors = anchors.map((a) => ({
                     ...a,
-                    price: d.tool === 'horizontal' ? roundToTick(c, a.price + delta) : a.price + delta,
+                    price: d.tool === 'horizontal' ? roundToTick(c, a.price + delta) : Number((a.price + delta).toFixed(10)),
                 }));
             }
+            if (anchors.every((a, i) => a.time === d.anchors[i]!.time && a.price === d.anchors[i]!.price)) return d;
+            changed = true;
             return { ...d, anchors };
-        })), 'nudge');
+        });
+        if (!changed) return false;
+        tx(() => replaceDrawings(key, next), `nudge:${[...targets].sort().join(',')}`);
+        return true;
     }, [tx]);
 
     // 沒有選取、工具、量測，也不是最後被點的圖時不掛 listener — 鍵盤
@@ -1433,8 +1443,7 @@ export function useChartDrawings(opts: {
                 // 其他情況方向鍵照常（捲動、其他面板），也不碰下單快捷鍵
                 if (!focused || s.tool || cancelDragRef.current || draftRef.current) return;
                 if (!s.drawings.some((d) => s.selectedIds.includes(d.id) && !d.locked)) return;
-                e.preventDefault();
-                nudgeSelected(nudge.bars, nudge.ticks);
+                if (nudgeSelected(nudge.bars, nudge.ticks)) e.preventDefault();
                 return;
             }
             if (e.key !== 'Delete' && e.key !== 'Backspace') return;

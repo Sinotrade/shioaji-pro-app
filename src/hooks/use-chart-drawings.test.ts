@@ -1703,6 +1703,23 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(anchor()).toEqual({ time: 1060, price: 25000 });
     });
 
+    it('#457 方向鍵：未吸附價位的物件上下來回不漂移；換了選取的連按不合併成同一步', async () => {
+        const api = await setup();
+        const t = addDrawing('TXF', 'trend', [{ time: 1000, price: 25000.4 }, { time: 1120, price: 25100.4 }], DEFAULT_DRAWING_STYLE)!;
+        const h = addDrawing('TXF', 'horizontal', [{ time: 1060, price: 24900 }], DEFAULT_DRAWING_STYLE)!;
+        await act(async () => { api().select(t.id); api().select(h.id, true); });
+        await key({ key: 'ArrowUp' });
+        await key({ key: 'ArrowDown' });
+        expect(getDrawings('TXF').find((d) => d.id === t.id)!.anchors.map((a) => a.price)).toEqual([25000.4, 25100.4]);
+        await key({ key: 'ArrowUp' });
+        await act(async () => api().select(t.id));
+        await key({ key: 'ArrowUp' });
+        await key({ key: 'z', code: 'KeyZ', ctrlKey: true });
+        const price = (id: string) => getDrawings('TXF').find((d) => d.id === id)!.anchors[0]!.price;
+        expect(price(t.id)).toBe(25001.4);
+        expect(price(h.id)).toBe(24901);
+    });
+
     it('#457 方向鍵：鎖定物件、焦點不在圖上、沒有選取時不攔', async () => {
         const api = await setup();
         const h = addDrawing('TXF', 'horizontal', [{ time: 1060, price: 25000 }], DEFAULT_DRAWING_STYLE)!;
