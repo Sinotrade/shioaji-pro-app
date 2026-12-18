@@ -222,6 +222,39 @@ describe('CandleChart live volume (#555)', () => {
         expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), value: 7 });
     });
 
+    it('TW: trades are merged per tick but drawn with the store notification (UX-PERF-1)', async () => {
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        mount({ contract: stk, interval: '1m' });
+        await flush();
+        const n = updates().length;
+        pushTick('2026-09-25', '10:05:01', 101, 4, '2330', undefined, false);
+        pushTick('2026-09-25', '10:05:59', 102, 1, '2330', undefined, false);
+        pushTick('2026-09-25', '10:06:01', 98, 2, '2330', undefined, false);
+        expect(updates().length).toBe(n); // 逐筆通知不直接畫
+        act(() => listeners.forEach((l) => l()));
+        // 一批跨了分鐘：兩根都畫，依時間
+        expect(updates().slice(n)).toMatchObject([
+            { time: T('2026-09-25T10:06:00'), open: 101, close: 102 },
+            { time: T('2026-09-25T10:07:00'), open: 98, close: 98 },
+        ]);
+        expect(volUpdates().slice(-2).map((v) => v.value)).toEqual([5, 2]);
+    });
+
+    it('TW: switching interval before the store notification still carries the latest trade over', async () => {
+        const d = deferred<any>();
+        fetchMock.mockResolvedValueOnce(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        const props = (interval: string) => ({ contract: stk, interval, onIntervalChange: () => {} });
+        const r = mount(props('1m'));
+        await flush();
+        fetchMock.mockReturnValueOnce(d.promise);
+        pushTick('2026-09-25', '10:05:10', 101, 4, '2330', undefined, false); // 還沒通知 React 就切週期
+        act(() => r.update(createElement(CandleChart, props('5m') as any)));
+        await flush();
+        d.resolve(kbars([['2026-09-25T09:00:00', '2026-09-25T10:05:00', () => 100]]));
+        await flush();
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-09-25T10:10:00'), close: 101 });
+    });
+
     it('TW: volume follows total_volume deltas, so trades the stream never delivered still count', async () => {
         fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
         mount({ contract: stk, interval: '1m' });
@@ -230,9 +263,10 @@ describe('CandleChart live volume (#555)', () => {
         pushTick('2026-09-25', '10:05:02', 102, 2, '2330', 1010); // 中間漏了 8 → 算 10
         pushTick('2026-09-25', '10:05:03', 102, 1, '2330', 1011);
         expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), value: 15 });
-        // 亂序晚到（累計比較小、時間比較早）：量已含在後一筆的差裡，不重複算
-        pushTick('2026-09-25', '10:05:02.500000', 102, 3, '2330', 1008);
+        // 亂序晚到（累計比較小、時間比較早）：量已含在後一筆的差裡，不重複算，也不蓋掉收盤
+        pushTick('2026-09-25', '10:05:02.500000', 99, 3, '2330', 1008);
         expect(volUpdates().at(-1)).toMatchObject({ value: 15 });
+        expect(updates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), close: 102 });
         pushTick('2026-09-25', '10:06:01', 103, 2, '2330', 1020);
         expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-09-25T10:07:00'), value: 9 });
     });
