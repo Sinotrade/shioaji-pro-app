@@ -53,13 +53,16 @@ export function ProductSuggestionRow({ item, ...option }: SearchOptionProps & { 
     const detail = productDetailText(item.detail, item.security_type, item.kind);
     const label = PRODUCT_BADGES[productBadgeType(item.security_type, item.kind)].label;
     const month = narrowMonthLabel(item);
+    // 右側說明已有月份（名稱搜尋）時，名稱後的月份只給眼睛看、報讀由 resultMeta 讀；
+    // 沒有（例：直接輸入 TMFR1 時說明是「直接代碼」）時照常報讀，提示文字也補上月份
+    const monthInDetail = !!month && detail.includes(month);
     return (
-        <SearchOption {...option} title={[item.name, item.code, label, detail].filter(Boolean).join(' · ')}>
+        <SearchOption {...option} title={[item.name, item.code, label, detail, monthInDetail ? '' : month].filter(Boolean).join(' · ')}>
             <span className={styles.resultCode}>{item.code}</span>
             <span className={styles.resultName}>
                 {item.name}
-                {/* 窄版右側月份被隱藏，近月／次月的月份接在名稱後面；報讀已由 resultMeta 讀到 */}
-                {month && <span className={styles.resultNarrowMonth} aria-hidden> {month}</span>}
+                {/* 窄版右側被隱藏，近月／次月的月份接在名稱後面（寬版 display:none） */}
+                {month && <span className={styles.resultNarrowMonth} aria-hidden={monthInDetail || undefined}> {month}</span>}
             </span>
             <span className={styles.resultMeta}>
                 <ProductBadge security_type={item.security_type} kind={item.kind} />

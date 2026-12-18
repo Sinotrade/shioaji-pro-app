@@ -887,6 +887,21 @@ it.each(kinds)('$kind 近月／次月的實際月份也接在名稱後面（只�
     expect(rowParts(row(view, 'TMFC7')!)[1]!.findAllByProps({ className: resultNarrowMonth })).toHaveLength(0);
 });
 
+it.each(kinds)('$kind 直接輸入近月代碼（說明是「直接代碼」）時，月份照常報讀且提示文字有月份 (#544)', async ({ kind }) => {
+    const { view } = render(kind);
+    const session = await start(view, 'TMFR1');
+    const direct: ProductSuggestion = {
+        code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', detail: '直接代碼',
+        contract: { code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202701' } as ContractInfo,
+    };
+    await act(async () => session.resolve([direct]));
+    const button = row(view, 'TMFR1')!;
+    const month = rowParts(button)[1]!.findByProps({ className: resultNarrowMonth });
+    expect(month.props['aria-hidden']).toBeUndefined();
+    expect(text(month).trim()).toBe('2027/01');
+    expect(rowText(button).props.title).toBe('微型臺指期貨 近月 · TMFR1 · 期貨 · 直接代碼 · 2027/01');
+});
+
 it('palette 面板命令描述也維持單行結構與完整 title', async () => {
     const { view } = render('palette', { withCommands: true });
     const session = await start(view);
