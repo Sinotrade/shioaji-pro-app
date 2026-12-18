@@ -67,3 +67,7 @@ export const chipsSelect = style({
     justifySelf: 'start',
     minWidth: '10em',
 });
+
+export const suggestion = style({
+    flex: '0 0 auto',
+});

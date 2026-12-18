@@ -24,7 +24,7 @@ import {
 import { Dialog, Menu } from '../ui';
 import * as styles from './candle-chart.css';
 import * as css from './chart-interval-picker.css';
-import { button, checkbox, fieldError, fieldLabel, icon, iconButton, input, select } from './controls.css';
+import { button, checkbox, fieldError, fieldLabel, icon, iconButton, input, segment, select } from './controls.css';
 
 const SUGGESTED_MINUTES = [2, 3, 10, 20, 30, 45, 90, 120] as const;
 
@@ -128,7 +128,7 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
                 <div className={css.row}>
                     <span className={fieldLabel}>常見：</span>
                     {SUGGESTED_MINUTES.map((m) => (
-                        <button key={m} type='button' className={button({ tone: n === m ? 'outline' : 'ghost', size: 'sm' })} aria-pressed={n === m} onClick={() => setText(String(m))}>{m}分</button>
+                        <button key={m} type='button' className={`${segment({ size: 'sm', active: n === m })} ${css.suggestion}`} aria-pressed={n === m} onClick={() => setText(String(m))}>{m}分</button>
                     ))}
                 </div>
                 {!known && (
