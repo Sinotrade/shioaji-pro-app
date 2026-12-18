@@ -1439,7 +1439,8 @@ export function CandleChart({
 
     // indicator instances → chart series: overlays on the main pane,
     // every oscillator instance in its own sub-pane (lightweight-charts v5)
-    const instancesKey = JSON.stringify(instances);
+    // visibleTf 白名單可到兩百多個分鐘數，只在 instances 換了才重新序列化
+    const instancesKey = useMemo(() => JSON.stringify(instances), [instances]);
     useEffect(() => {
         const chart = chartRef.current;
         if (!chart) return;
