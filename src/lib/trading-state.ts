@@ -30,6 +30,7 @@ import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/orde
 import { markStage } from './startup-timing';
 import { classifyAccountQueryError } from './trading-limits-error';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, noAccountPermissionText } from './trade-permission';
+import { isPaperReportError, isPaperSessionInvalidError, onPaperReportStatus, PAPER_REPORT_DOWN_TEXT, PAPER_REPORT_RETRYING, paperReportStatusText } from './paper-report-subscription';
 
 // Startup timing (#142): each accounting read of the initial refresh is
 // marked with its own duration, so a slow `positions-loaded` shows whether
@@ -129,9 +130,18 @@ function classifiedQueryProblem(what: string, raw: string): { kind: FailureKind;
     return { kind, text: kind === 'unavailable' ? `券商${what}服務目前未開放` : `券商${what}暫時查不到資料，稍後再試` };
 }
 // 回報訂閱失敗的狀態文字：403（金鑰沒有交易權限）重試不會好，不叫使用者重試
+// 回報訂閱失敗共用一個 cause：較新的失敗原因取代舊的，不同時列出「重試」與「未接上」
+const SUBSCRIBE_CAUSE = 'subscribe_trade';
+// 模擬回報訂閱（#507）：503 背景自動重試中寫「正在重試」；401 或重試用完寫「未接上」，都不叫使用者手動重試
 const subscribeFailureText = (e: unknown) => isNoTradePermissionError(e)
     ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
-    : '委託回報訂閱失敗；請使用更新圖示重試';
+    : isPaperSubscribeError(e) ? paperReportStatusText() ?? (isPaperSessionInvalidError(e) ? PAPER_REPORT_DOWN_TEXT : SUBSCRIBE_RETRY_HINT)
+    : SUBSCRIBE_RETRY_HINT;
+const SUBSCRIBE_RETRY_HINT = '委託回報訂閱失敗；請使用更新圖示重試';
+/** paper 專屬的狀態文字不用在正式環境（模式未知仍可能是模擬） */
+const isPaperSubscribeError = (e: unknown) => knownServerInfo()?.simulation !== false && isPaperReportError(e);
+const PAPER_REPORT_RECOVERED = '回報訂閱已恢復，正在重新對帳';
+const PAPER_TEXTS = new Set([PAPER_REPORT_RETRYING, PAPER_REPORT_DOWN_TEXT, PAPER_REPORT_RECOVERED]);
 const queryScopes: TradingQueryScope[] = ['positions', 'orders', 'account'];
 const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile: false, error: null, reasons: [] });
 export interface TradingState {
@@ -652,7 +662,8 @@ function prepareQuotes() {
 
 function tradableAccounts() { return getAccountState().accounts.filter(a => canTrade(a) && ['S', 'F'].includes(a.account_type)); }
 
-type Problem = [ReconcileReason, string];
+/** [reason, message, cause]: the cause key defaults to the message */
+type Problem = [ReconcileReason, string, string?];
 
 /** A cache-only row may omit fills this App already holds (the cache can hold the
  *  order without its deals). Only fill that gap: while the row's deals sum below its
@@ -851,9 +862,9 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 try { await timed('subscribe', () => subscribeTradeReports()); }
                 catch (e) {
                     subscribed = false;
-                    const message = isNoTradePermissionError(e) ? `${NO_TRADE_PERMISSION}，無法訂閱委託回報`
+                    const message = isNoTradePermissionError(e) || isPaperSubscribeError(e) ? subscribeFailureText(e)
                         : e instanceof Error ? e.message : String(e);
-                    for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message]); }
+                    for (const key of targets) { failed.add(key); problems[key].push([key === 'account' ? 'query-failed' : 'not-subscribed', message, SUBSCRIBE_CAUSE]); }
                 }
             }
             if (subscribed) {
@@ -985,7 +996,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 }
                 resolve(key, AUTHORITATIVE_RESOLVES[key], clockBefore);
             }
-            for (const [reason, message] of problems[key]) raise(key, reason, message);
+            for (const [reason, message, cause] of problems[key]) raise(key, reason, message, cause);
             const failure = failed.has(key) ? summarizeFailures(failures[key]) : null;
             syncQuery(key, problems[key].length === 0 ? { updatedAt: Date.now(), failure } : { failure });
         }
@@ -1016,6 +1027,13 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
     // orders reconciliation to surface what the server still cannot track.
     inFlightResult = targets.length === 1 && readOrders ? run.then(() => { if (ordersRead) return checkTradeCacheHealth('manual'); }) : run;
     return inFlightResult;
+}
+
+/** 模擬回報重試成功後的對帳讀取（#507）：等進行中的讀取結束，不受冷卻時間限制，一定會讀。 */
+async function recoveryRefresh(scopes: TradingQueryScope[]): Promise<void> {
+    for (let i = 0; i < 20 && inFlight; i += 1) await inFlight.catch(() => {});
+    for (const key of scopes) nextRefreshAt[key] = 0;
+    return refreshTradingScopes(scopes);
 }
 
 /** One orders reconciliation that really reads orders (#249: after an unknown
@@ -1091,7 +1109,7 @@ export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
                 // and make sure reports flow again.
                 ordersBaseline = false; baselineLostMark = readMark();
                 try { await subscribeTradeReports(); }
-                catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e)); }
+                catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e), SUBSCRIBE_CAUSE); }
                 schedulePublish();
             }
             return;
@@ -1116,7 +1134,7 @@ export function checkTradeCacheHealth(trigger: HealthTrigger): Promise<void> {
             // its cache no longer continues this App's authoritative baseline.
             ordersBaseline = false; baselineLostMark = readMark();
             try { await subscribeTradeReports(); }
-            catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e)); }
+            catch (e) { for (const key of ['orders', 'positions'] as const) raise(key, 'not-subscribed', subscribeFailureText(e), SUBSCRIBE_CAUSE); }
         }
         const allHealthy = !notSubscribed && healths.every(h => h?.state === 'Healthy');
         healthyGapStreak = trigger === 'gap' && allHealthy ? healthyGapStreak + 1 : 0;
@@ -1422,6 +1440,29 @@ function start() {
     started = true;
     if (isMirror) { channel?.postMessage({ kind: 'request' }); return; }
     const stateHeartbeat = setInterval(publish, 1000);
+    // 模擬回報背景重試（#507）：狀態變了就更新委託、持倉（及帳務，若它也記著訂閱失敗）的狀態文字。
+    // 重試成功時先改成「正在重新對帳」，等對帳讀取成功才由它清掉（訂閱中斷期間可能漏了回報）
+    const subscribeScopes = (): [TradingQueryScope, ReconcileReason][] => [
+        ['orders', 'not-subscribed'], ['positions', 'not-subscribed'],
+        ...(reasonState.account.get('query-failed')?.has(SUBSCRIBE_CAUSE) ? [['account', 'query-failed'] as [TradingQueryScope, ReconcileReason]] : []),
+    ];
+    const stopPaperReport = onPaperReportStatus((event, error) => {
+        const text = paperReportStatusText();
+        if (text) {
+            for (const [key, reason] of subscribeScopes()) raise(key, reason, text, SUBSCRIBE_CAUSE);
+        } else {
+            const recovered = event === 'recovered';
+            const scopes = subscribeScopes().filter(([key, reason]) => {
+                const cause = reasonState[key].get(reason)?.get(SUBSCRIBE_CAUSE);
+                return cause && PAPER_TEXTS.has(cause.message);
+            });
+            // 取消（伺服器停止、重啟、帳戶異動）或遇到其他錯誤：不再寫「正在重試／未接上」
+            const replacement = recovered ? PAPER_REPORT_RECOVERED : error !== undefined ? subscribeFailureText(error) : SUBSCRIBE_RETRY_HINT;
+            for (const [key, reason] of scopes) raise(key, reason, replacement, SUBSCRIBE_CAUSE);
+            if (recovered) void recoveryRefresh(scopes.some(([key]) => key === 'account') ? queryScopes : ['positions', 'orders']);
+        }
+        schedulePublish();
+    });
     const mutationBaselines = new Map<string, { trade: AccountedTrade | undefined; sequence: number }>();
     const stopMutations = onTradeMutation(event => {
         if (event.phase === 'begin') {
@@ -1693,7 +1734,7 @@ function start() {
     const stopStatus = subscribeStatusStore(statusChanged);
     const stopIdentity = subscribeServerIdentity(statusChanged);
     import.meta.hot?.dispose(() => {
-        stopMutations(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); if (parkedTimer) clearTimeout(parkedTimer); onParked = () => {}; stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
+        stopMutations(); stopPaperReport(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); if (parkedTimer) clearTimeout(parkedTimer); onParked = () => {}; stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
         positionQuotes.forEach(entry => entry.release?.());
         if (publishTimer) clearTimeout(publishTimer);
         if (positionReadTimer) clearTimeout(positionReadTimer);
