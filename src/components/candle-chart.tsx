@@ -238,9 +238,9 @@ const TRADE_MODES: { key: TradeMode; label: string }[] = [
 
 // keep paging until this floor — one page per fetch, spans widen with tf
 const MAX_HISTORY_DAYS = 1095; // ~3 years
-// #545 每張圖記住「空歷史之後畫了即時 K 棒」的組、與各組重抓用的 revision 最多這麼多組
+// #545／#552 每張圖記住各組查歷史時的成交筆數、各組重抓用的 revision 最多這麼多組
 // （同 chart-history 快取的筆數上限）
-const STALE_EMPTY_HISTORY_MAX = 100;
+const HISTORY_KEY_MEMO_MAX = 100;
 // 明細「這根 K 棒」：提示框停留這麼久才算查看那根
 const FILL_DWELL_MS = 300;
 
@@ -452,18 +452,18 @@ export function CandleChart({
     // 跨午夜夜盤段，live 進來出現大斷層時補抓一次
     const [historySeq, setHistorySeq] = useState(0);
     const gapReloadAtRef = useRef(0);
-    // #545 歷史查到空的組（商品|週期|盤別）之後畫了即時 K 棒：快取裡的空結果已經過時
-    // （伺服器這時有剛才的 K 棒），切走再切回來時這一組用新的 revision 重抓一次，不再沿用空結果、
-    // 把剛畫的 K 棒清掉。美股延長時段成交稀疏不觸發斷層補抓，只能靠這裡。
-    // 只換這一組的 revision（其他組照舊沿用快取，含空結果與失敗）；沒收到成交的空結果
-    // 照舊沿用，不因重建反覆重打（ADR 0002）
-    const emptyHistoryKeyRef = useRef('');
-    const staleEmptyKeysRef = useRef(new Map<string, true>());
+    // #545／#552 切走再切回來（商品|週期|盤別 這一組）：快取的歷史停在當初查的時間點，
+    // 之後即時畫的 K 棒在重建時丟掉、切走期間這組也沒收成交。查完之後這張圖收過這組
+    // （同商品、同盤別）的成交，快取就已過時：這一組用新的 revision 重抓一次，否則當下 K 棒
+    // 少掉這段成交（開盤價、量不對；空結果則把剛畫的 K 棒清掉）。沒收過成交照舊沿用快取、
+    // 查詢失敗也照舊沿用（重建不反覆重打，ADR 0002）；只換這一組的 revision，其他組不跟著重抓
+    const tradeSeqRef = useRef(new Map<string, number>()); // 商品|盤別 → 收到的成交筆數
+    const historySeqAtRef = useRef(new Map<string, number>()); // 商品|週期|盤別 → 查歷史時的成交筆數
     const keyRevisionRef = useRef(new Map<string, number>());
     const remember = <V,>(m: Map<string, V>, key: string, v: V) => {
         m.delete(key);
         m.set(key, v);
-        if (m.size > STALE_EMPTY_HISTORY_MAX) m.delete(m.keys().next().value!);
+        if (m.size > HISTORY_KEY_MEMO_MAX) m.delete(m.keys().next().value!);
     };
     // 覆蓋率自癒（issue #18 二報）：live 斷層觸發的那次補抓常常太早
     // （上游還沒發布），live bar 一堆積洞就變「內部洞」再也偵測不到 —
@@ -1150,7 +1150,6 @@ export function CandleChart({
         const loadKey = `${contractLinkKey(contract)}|${tf.minutes}|${sessionKey}`;
         loadedKeyRef.current = ''; // freeze tick updates while loading — 期間的成交先暫存
         pendingTradesRef.current = emptyPending(loadKey);
-        emptyHistoryKeyRef.current = '';
         const toRaw = (k: Parameters<typeof kbarsToCandles>[0]) => {
             const raw = kbarsToCandles(k);
             return dayOnly
@@ -1288,15 +1287,19 @@ export function CandleChart({
                 });
         };
 
-        // #545 這組上次的歷史是空的、之後畫過即時 K 棒：這組換新的 revision 重抓。
+        // #545／#552 這組上次查歷史之後收過成交：這組換新的 revision 重抓。
         // 之後重建照用這個 revision（沿用這次的結果）；更新歷史／斷層補抓的 revision 較新時用那個
-        if (staleEmptyKeysRef.current.delete(loadKey)) remember(keyRevisionRef.current, loadKey, nextChartHistoryRevision());
+        const tradeSeq = tradeSeqRef.current.get(`${contractLinkKey(contract)}|${sessionKey}`) ?? 0;
+        const seenSeq = historySeqAtRef.current.get(loadKey);
+        if (seenSeq !== undefined && tradeSeq > seenSeq) remember(keyRevisionRef.current, loadKey, nextChartHistoryRevision());
         fetchChartHistory(contract, dateStrOffset(tf.days), dateStrOffset(0), {
             revision: Math.max(historySeq, keyRevisionRef.current.get(loadKey) ?? 0),
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
             usSessions,
         })
             .then((k) => {
+                // 有結果（含空結果）：之後收到成交，這組的快取就過時
+                remember(historySeqAtRef.current, loadKey, tradeSeq);
                 if (cancelled || !candleSeriesRef.current) return;
                 // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
                 const raw = toRaw(k);
@@ -1305,10 +1308,7 @@ export function CandleChart({
                     clearSeries();
                     setEmpty(true);
                     loadMoreRef.current = loadMore; // history may still exist
-                    emptyHistoryKeyRef.current = loadKey;
                     drawPendingOnly();
-                    // 載入期間的成交已畫成 K 棒：這個空結果下次不再沿用
-                    if (lastBarRef.current) remember(staleEmptyKeysRef.current, loadKey, true);
                     return;
                 }
                 rawRef.current = raw;
@@ -1329,6 +1329,8 @@ export function CandleChart({
                     .applyOptions({ autoScale: true });
             })
             .catch(() => {
+                // 失敗照舊沿用（不因切回來重打），等使用者手動更新
+                historySeqAtRef.current.delete(loadKey);
                 if (cancelled) return;
                 // 保留即時作畫；歷史查詢失敗後由使用者手動更新。
                 clearSeries();
@@ -1359,6 +1361,13 @@ export function CandleChart({
         const { time: tickTime, price, volume } = trade;
         if (!Number.isFinite(price) || !Number.isFinite(tickTime)) return;
         const liveKey = `${quoteKey}|${tf.minutes}|${sessionKey}`;
+        const label = candleMinuteLabel(kind, tickTime);
+        // 這組（同商品、同盤別，各週期共用）查過的歷史之後收到成交：切回來時重抓（#552）。
+        // 僅日盤濾掉的夜盤成交不算
+        if (!(dayOnly && !isDaySessionLabel(kind, label))) {
+            const streamKey = `${quoteKey}|${sessionKey}`;
+            remember(tradeSeqRef.current, streamKey, (tradeSeqRef.current.get(streamKey) ?? 0) + 1);
+        }
         // history for this (symbol, timeframe) not in place yet — 暫存，
         // 載入完成後補（見 takePending）；滿了會標 overflow 並重抓歷史
         if (loadedKeyRef.current !== liveKey) {
@@ -1368,7 +1377,6 @@ export function CandleChart({
         }
         const series = candleSeriesRef.current;
         if (!series) return;
-        const label = candleMinuteLabel(kind, tickTime);
         // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
         if (dayOnly && !isDaySessionLabel(kind, label)) return;
         const bucketSec = tf.minutes * 60;
@@ -1395,8 +1403,6 @@ export function CandleChart({
         // 尾端也不能動
         const merged = mergeTradeIntoBars(barsRef.current, tail, bucket, price, volume, trade.volumeOnly);
         if (!merged) return;
-        // 歷史是空的組畫了即時 K 棒：切回來時重抓（#545）
-        if (emptyHistoryKeyRef.current === liveKey && !staleEmptyKeysRef.current.has(liveKey)) remember(staleEmptyKeysRef.current, liveKey, true);
         const bar = merged.bar;
         // 價格精度／跳動點（#422）跟著實際入圖的收盤價：被丟掉的亂序成交、僅日盤濾掉的夜盤
         // 成交不能改格式；只加量的成交（美股零股等）價格不入圖，也不拿來決定

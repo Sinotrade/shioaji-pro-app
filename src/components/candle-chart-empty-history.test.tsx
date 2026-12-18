@@ -129,10 +129,14 @@ describe('CandleChart: empty history, then live bars, then switching sessions (#
         // 之後的成交接著畫
         preTick('2026-11-19T13:02:20', '353');
         expect(updates().at(-1)).toMatchObject({ time: T('2026-11-19T08:03:00'), close: 353 });
-        // 這次有資料：再切走切回來照快取（60 秒內）
+        // 重抓之後又收到成交：再切走切回來，快取少了這筆，再重抓一次（#552）
         await switchTo(r, 'all');
         await switchTo(r, 'pre');
-        expect(preFetches()).toBe(2);
+        expect(preFetches()).toBe(3);
+        // 之後沒有新成交：照快取（60 秒內）
+        await switchTo(r, 'all');
+        await switchTo(r, 'pre');
+        expect(preFetches()).toBe(3);
         // 一般盤的歷史不跟著重抓（revision 只換盤前這一組）
         expect(regularFetches()).toBe(1);
     });
