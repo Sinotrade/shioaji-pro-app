@@ -21,6 +21,7 @@ import * as dockStyles from './bottom-dock.css';
 import * as styles from './debug-panel.css';
 import { STREAM_CODE } from '../lib/connection-indicator';
 import { ServerMonitor } from './server-monitor';
+import { fmtNum } from '../lib/utils/format';
 
 
 export function DebugPanel() {
@@ -117,7 +118,7 @@ export function DebugPanel() {
             label: '合約數',
             value:
                 typeof contractCount === 'number'
-                    ? contractCount.toLocaleString()
+                    ? fmtNum(contractCount)
                     : '—',
         },
     ];

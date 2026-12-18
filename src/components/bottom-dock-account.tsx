@@ -42,7 +42,7 @@ import { knownServerInfo, useServerInfo } from '../lib/server-info-store';
 import { getApiBase } from '../lib/runtime';
 import { TRADING_LIMITS_WINDOW, twQueryWindowState, windowLabel, type TwQueryWindow } from '../lib/tw-query-window';
 import { useTwQueryWindow } from '../hooks/use-tw-query-window';
-import { fmtMoney, fmtSigned } from '../lib/utils/format';
+import { fmtMoney, fmtNum, fmtSigned } from '../lib/utils/format';
 import { vars } from '../theme.css';
 import {
     isStockPosition,
@@ -633,7 +633,7 @@ function ReserveSection({
                                     <span>{s.contract.code}</span>
                                     <span className={styles.rsvInfo} />
                                     <span className={styles.rsvVal}>
-                                        {maskMoney(`${s.available_share.toLocaleString()} / ${s.reserved_share.toLocaleString()} 股`, privMoney)}
+                                        {maskMoney(`${fmtNum(s.available_share)} / ${fmtNum(s.reserved_share)} 股`, privMoney)}
                                     </span>
                                 </div>
                             ))}
@@ -656,7 +656,7 @@ function ReserveSection({
                                         {s.info ? `・${s.info}` : ''}
                                     </span>
                                     <span className={styles.rsvVal}>
-                                        {maskMoney(`${s.share.toLocaleString()} 股`, privMoney)}
+                                        {maskMoney(`${fmtNum(s.share)} 股`, privMoney)}
                                     </span>
                                 </div>
                             ))}
@@ -681,7 +681,7 @@ function ReserveSection({
                                         {s.info ? `・${s.info}` : ''}
                                     </span>
                                     <span className={styles.rsvVal}>
-                                        {maskMoney(`${s.share.toLocaleString()} 股`, privMoney)}・
+                                        {maskMoney(`${fmtNum(s.share)} 股`, privMoney)}・
                                         {maskMoney(
                                             fmtMoney(s.amount),
                                             privMoney,

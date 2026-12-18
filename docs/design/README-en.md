@@ -35,8 +35,9 @@ PRs that break a rule are not merged unless a maintainer approves an exception (
 | On/off setting | `Switch` (applies immediately); a native checkbox + `checkbox` inside forms | a two-option `Segmented` |
 | A value in a continuous range (speech rate, seconds) | `Slider` from `src/ui`; show the current value next to it | native `<input type="range">` |
 | 3–4 short exclusive options | `Segmented`; `Tabs` when switching whole content | a dropdown |
+| Tabs the user opens and closes (conversations, documents) | `EditorTabs` | `Tabs` with a hand-made close button |
 | 5+ options | native `<select>` + `select` (text only); `src/ui` `Select` (rich items); `RadioGroup` (each with a description) | a long `Segmented` |
-| Actions on a thing (more, right-click) | `Menu`, `ContextMenu` (to be added to `src/ui`) | hand-written `role="menu"` |
+| Actions on a thing (more, right-click) | `Menu` (`ContextMenu` to be added to `src/ui`) | hand-written `role="menu"` |
 | One-line hint on hover | `Tooltip` (to be added); native `title` only for the full text of truncated labels | native `title` for hints |
 | Rich content on hover, click to pin | `HoverPopover` | `Tooltip` |
 | A decision or input before continuing | `Dialog` (widths `sm` 24rem, `md` 28rem default, `lg` 40rem) | a popover |
@@ -70,7 +71,7 @@ Never hard-code px sizes in new code; at 150% the layout must not break.
 
 ## Trading display
 
-- Numbers: shared `src/lib/format.ts` (to be added). Prices use the instrument's tick decimals and **thousands separators from 1,000**; quantities and amounts always use separators; abbreviations (萬／億, K/M/B) only on cards; ASCII `-`; `—` for no data; percentages with 2 decimals.
+- Numbers: shared `src/lib/utils/format.ts` (the only reader of the setting; never call `toLocaleString` / `new Intl.NumberFormat` directly). Prices use the instrument's tick decimals; thousands separators **follow the 數字千分位 setting (default on)** for prices from 1,000, quantities and amounts; never in inputs, the chart price axis, or voice; abbreviations (萬／億, K/M/B) only on cards; ASCII `-`; `—` for no data; percentages with 2 decimals.
 - Up/down: always signed (`+1.25`, `-0.80%`); flat has no sign and uses `flat`. ▲▼ only next to the main quote. Sort arrows use lucide `ArrowUp`/`ArrowDown`.
 - Price flash: quote tables and the option chain flash only the changed last-price cell. The watchlist follows the setting 「自選清單閃動」: whole row (default), price cell only, or off. Depth and flash ladders never flash. At most once per 0.5 s per row/cell; no flash under reduced motion (text color only).
 - Buy on the left, sell on the right.

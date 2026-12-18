@@ -12,6 +12,7 @@ import { stepPrice } from '../lib/utils/ticksize';
 import { Switch } from '../ui';
 import { checkbox, icon } from './controls.css';
 import * as styles from './flash-order.css';
+import { fmtNum } from '../lib/utils/format';
 
 const numText = (n: number | null | undefined) => (n === null || n === undefined ? '' : String(n));
 const parse = (s: string): number | null => (s.trim() === '' ? null : Number(s.trim()));
@@ -201,7 +202,7 @@ export function unitHint(quote: ProtectQuote | undefined, unit: ProtectUnit, val
     };
     const n = conv(dir) ?? conv(dir === 1 ? -1 : 1);
     if (n === null) return '';
-    return unit === 'pct' ? `≈${n.toLocaleString('en-US')} 檔` : `≈${n}%`;
+    return unit === 'pct' ? `≈${fmtNum(n)} 檔` : `≈${n}%`;
 }
 
 function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect: FlashProtect; background: boolean; quote?: ProtectQuote; onClose: () => void; onSave: (p: FlashProtect) => void }) {

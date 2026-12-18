@@ -163,7 +163,7 @@ import type { ContractBase } from '../lib/types/contract';
 import type { Candle } from '../lib/types/market';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import {
     aggregate,
     dateStrOffset,
@@ -187,7 +187,7 @@ import { contractMarket, isWarrantContract } from '../lib/contract-market';
 import { WARRANT_FLASH_TEXT, warrantMarketOrderBlock } from '../lib/warrant-rules';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { contractLinkKey } from '../lib/contract-key';
-import { getUsExtendedBars, getUsTickMeta, isUsRegularLabel, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
+import { getUsTickMeta, isUsRegularLabel, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
 import {
     US_CHART_SESSIONS,
     usChartSessionLabel,
@@ -195,12 +195,12 @@ import {
     usChartSessionTitle,
     usChartSessionValue,
     usKbarSessions,
-    usLiveFallbackSessions,
     usSessionKind,
 } from '../lib/us/us-chart-session';
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // 成交圖例列的圖示按鈕：共用的 iconButton，大小貼齊圖例列（不撐高列）
 const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
@@ -260,15 +260,6 @@ const FILL_DWELL_MS = 300;
 // 成交待確認時的處置：小視窗沒有委託分頁，要指回主視窗
 const REFRESH_HINT = typeof location !== 'undefined' && new URLSearchParams(location.search).has('popout')
     ? '可到主視窗的委託分頁按更新' : '可到委託分頁按更新';
-
-// 依時間合併兩組 K 棒（同一時間以 b 為準）
-function mergeCandlesByTime(a: Candle[], b: Candle[]): Candle[] {
-    if (b.length === 0) return a;
-    const m = new Map<number, Candle>();
-    for (const x of a) m.set(x.time, x);
-    for (const x of b) m.set(x.time, x);
-    return [...m.values()].sort((x, y) => x.time - y.time);
-}
 
 export type { ChartSessionMode };
 
@@ -372,12 +363,9 @@ export function CandleChart({
     );
     const canDayOnly = supportsSessionSplit(contract as SessionContractLike);
     const dayOnly = canDayOnly && sessionPick === 'day';
-    // 美股盤別：歷史帶對應的 sessions（舊 sidecar 不認，延長時段退回只畫 App
-    // 開著時收到的成交）；即時成交依 session 欄位併入
+    // 美股盤別：歷史帶對應的 sessions；即時成交依 session 欄位併入
     const usPick = usChartSessionOf(usContract ? sessionPick : undefined);
     const usExtended = usContract && usPick !== 'regular';
-    // 選了延長時段但 sidecar 沒給延長時段歷史（≤1.8.0b3）：提示只有即時
-    const [usExtLiveOnly, setUsExtLiveOnly] = useState(false);
     const [usSessionMenuOpen, setUsSessionMenuOpen] = useState(false);
     // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）
     const sessionKey = dayOnly ? 'day' : usContract ? usPick : 'all';
@@ -479,9 +467,7 @@ export function CandleChart({
         ? {
               active: usExtended,
               label: usChartSessionLabel(usPick),
-              title: `時段：${usChartSessionTitle(usPick)}${
-                  usExtended && usExtLiveOnly ? '（這個 SDK 版本沒有延長時段歷史，只畫 App 開著時收到的成交）' : ''
-              } — 點選切換`,
+              title: `時段：${usChartSessionTitle(usPick)} — 點選切換`,
               next: usChartSessionValue(usPick),
           }
         : {
@@ -520,6 +506,8 @@ export function CandleChart({
     }, []);
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
+    // 圖上的文字（K 棒讀值、最高最低標記）跟著設定「數字千分位」重畫
+    const grouping = useNumberGrouping();
     const [mode, setMode] = useState<TradeMode>('observe');
     // 圖表下單設定（#204）：每張圖自己一組（每市場一份），缺省取「設為預設」
     const orderMarket: ChartOrderMarket | null = isUs ? null : contractMarket(contract.security_type);
@@ -730,10 +718,6 @@ export function CandleChart({
     // raw 1-min candles backing the current view — history pages merge here
     // and re-aggregate so buckets spanning a page seam stay correct
     const rawRef = useRef<Candle[]>([]);
-    // 往前翻頁的界線＝已載入「一般盤歷史」最早一根的時間。不能用 rawRef
-    // 第一根：美股延長時段會併入記憶體裡的延長時段 K 棒，它可能比已載入
-    // 的歷史更早（例如上週五盤前），拿它當界線會把中間的一般盤歷史濾掉
-    const historyBoundaryRef = useRef(Infinity);
     const loadMoreRef = useRef<(() => void) | null>(null);
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 觸價警示與委託線只有台股（美股委託走下單／閃電面板與委託分頁）
@@ -798,7 +782,7 @@ export function CandleChart({
         precision !== undefined
             ? v.toFixed(precision)
             : Math.abs(v) >= 10000
-              ? v.toLocaleString('en-US', { maximumFractionDigits: 0 })
+              ? fmtNum(v, { max: 0 })
               : Math.abs(v) >= 100
                 ? v.toFixed(1)
                 : v.toFixed(2);
@@ -1087,6 +1071,12 @@ export function CandleChart({
         ohlcStore.bump();
     }, [dataVersion, ohlcStore]);
 
+    // 設定「數字千分位」切換：K 棒讀值與指標讀值重算（最高最低標記在下面的 effect）
+    useEffect(() => {
+        ohlcStore.bump();
+        updateLegendRef.current();
+    }, [grouping, ohlcStore]);
+
     // 圖表寬度 → 讀值列完整／縮短（窄面板不讓讀值擋住 K 棒）
     useEffect(() => {
         const host = hostRef.current;
@@ -1114,11 +1104,11 @@ export function CandleChart({
             visible: showHighLow,
             format: (price: number) => {
                 const d = Math.max(0, Math.min(8, ohlcDecimals(price)));
-                return price.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+                return fmtNum(price, { min: d, max: d });
             },
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [showHighLow, themeKey, ohlcDecimals]);
+    }, [showHighLow, themeKey, ohlcDecimals, grouping]);
 
     // load kbars on symbol/timeframe change; pages of older history are
     // pulled on demand by the visible-range subscription (loadMoreRef)
@@ -1145,7 +1135,6 @@ export function CandleChart({
             barsRef.current = [];
             rawRef.current = [];
             gapReloadAtRef.current = 0;
-            historyBoundaryRef.current = Infinity;
             setDataVersion((v) => v + 1); // 指標跟著清
         }
         setEmpty(false);
@@ -1163,7 +1152,6 @@ export function CandleChart({
             rawRef.current = [];
             setDataVersion((v) => v + 1);
             lastBarRef.current = null;
-            historyBoundaryRef.current = Infinity;
             priceFmtRef.current.sync(contract, lastPriceRef.current);
             loadedKeyRef.current = loadKey; // live bars may build from here
         };
@@ -1280,14 +1268,12 @@ export function CandleChart({
                     oldestDay = spans[parts.length - 1]![0];
                     if (failure) giveUp(failure.error);
                     else if (paged) setBackfill('idle');
-                    const boundary = historyBoundaryRef.current;
+                    const boundary = rawRef.current[0]?.time ?? Infinity;
                     // 由近到遠逐段併：每段各自判斷是不是空的
                     let older: Candle[] = [];
                     let edge = boundary;
                     for (const k of parts) {
-                        // 舊 sidecar 忽略 sessions 只回一般盤：單一延長盤別不收這些 K 棒
-                        const foreign = usExtended && usPick !== 'all' && !k.usExtendedHistory;
-                        const chunk = foreign ? [] : toRaw(k).filter((b) => b.time < edge);
+                        const chunk = toRaw(k).filter((b) => b.time < edge);
                         if (chunk.length === 0) dryPages += 1;
                         else {
                             dryPages = 0;
@@ -1304,13 +1290,7 @@ export function CandleChart({
                     if (paged && (dryPages >= 3 || (oldestDay >= limit && dryPages > 0)) && Number.isFinite(edge)) {
                         setDataSince(new Date(edge * 1000).toISOString().slice(0, 10));
                     }
-                    if (older.length > 0) historyBoundaryRef.current = older[0]!.time;
-                    // 併入的盤前盤後可能比這頁還早 → 依時間合併，否則直接接在前面
-                    const cur = rawRef.current;
-                    rawRef.current =
-                        older.length > 0 && cur.length > 0 && older[older.length - 1]!.time >= cur[0]!.time
-                            ? mergeCandlesByTime(older, cur)
-                            : [...older, ...cur];
+                    rawRef.current = [...older, ...rawRef.current];
                     const bars = completeBars(aggregate(rawRef.current, tf.minutes, dayShift));
                     // re-attach the live tail built from ticks since load —
                     // raw history doesn't contain those bars
@@ -1357,15 +1337,8 @@ export function CandleChart({
         initial
             .then((k) => {
                 if (cancelled || !candleSeriesRef.current) return;
-                // 美股延長時段：SDK 1.8.0 起歷史本身就照盤別回（kbars 帶 sessions）。
-                // 舊 sidecar 忽略 sessions、只回一般盤時：全時段接上記憶體裡 App 開著時
-                // 收到的延長時段 1 分 K（分鐘標籤不重疊：一般盤 09:31–16:00），單一延長
-                // 盤別只畫記憶體裡的（一般盤歷史不屬於它）
-                const history = toRaw(k);
-                const liveOnly = usExtended && !k.usExtendedHistory;
-                setUsExtLiveOnly(liveOnly);
-                const regular = liveOnly && usPick !== 'all' ? [] : history;
-                const raw = liveOnly ? mergeCandlesByTime(regular, getUsExtendedBars(quoteKey, usLiveFallbackSessions(usPick))) : regular;
+                // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
+                const raw = toRaw(k);
                 const bars = completeBars(aggregate(raw, tf.minutes, dayShift));
                 if (bars.length === 0) {
                     clearSeries();
@@ -1375,13 +1348,11 @@ export function CandleChart({
                     // 空圖拖不動：直接往前抓下一段。這段不足一根週、月的資料要留著接上
                     if (paged) {
                         rawRef.current = raw;
-                        historyBoundaryRef.current = regular[0]?.time ?? Infinity;
                         loadMore();
                     }
                     return;
                 }
                 rawRef.current = raw;
-                historyBoundaryRef.current = regular[0]?.time ?? Infinity;
                 // 1 分 K 標籤是結束時間：標籤 ≤ 歷史最後一根的成交都已在歷史裡
                 const tail = takePending(bars, raw[raw.length - 1]!.time);
                 priceFmtRef.current.sync(contract, tail?.close ?? null);
@@ -2651,18 +2622,6 @@ export function CandleChart({
                                 </span>
                             </>
                         )}
-                    </span>
-                )}
-                {usExtended && usExtLiveOnly && (
-                    // SDK 沒回延長時段歷史時才標：明白標出來，不讓人以為圖上就是完整的延長時段；
-                    // 有歷史（usExtendedHistory）就不顯示，同 intraday-chart
-                    <span
-                        className={styles.tfBtn.normal}
-                        style={{ cursor: 'default' }}
-                        data-testid='us-extended-note'
-                        title='SDK 的歷史只有一般盤；盤前、盤後、夜盤只畫 App 開著時收到的成交，之前的不會出現'
-                    >
-                        延長時段僅即時
                     </span>
                 )}
                 <button

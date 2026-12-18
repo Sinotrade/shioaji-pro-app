@@ -19,6 +19,7 @@ import { CASH_CREDIT, normalizeFlashCredit, type FlashCredit } from './flash-acc
 import { creditLabel, ODD_LOT_MAX_SHARES } from './odd-lot';
 import { FUTURES_OCTYPES, octypeLabel, ORDER_TYPES } from './order-conditions';
 import type { FuturesOCType, OrderType } from './types/order';
+import { fmtNum } from './utils/format';
 
 export type ChartOrderMarket = 'S' | 'F';
 export type ChartOrderLot = 'Common' | 'IntradayOdd';
@@ -107,12 +108,12 @@ export function chartOrderUnit(market: ChartOrderMarket, lot: ChartOrderLot): '�
 export function chartOrderChipLabel(s: ChartOrderSettings, market: ChartOrderMarket): string {
     const eff = chartEffective(s, market);
     const tag = market === 'F' ? (eff.octype && eff.octype !== 'Auto' ? octypeLabel(eff.octype) : '') : chartCreditTag(eff.credit, true);
-    return `${s.qty.toLocaleString('en-US')} ${chartOrderUnit(market, s.lot)}${tag ? `·${tag}` : ''}`;
+    return `${fmtNum(s.qty)} ${chartOrderUnit(market, s.lot)}${tag ? `·${tag}` : ''}`;
 }
 
 /** 只有數量與單位（提示文字用） */
 function qtyLabel(s: ChartOrderSettings, market: ChartOrderMarket): string {
-    return `${s.qty.toLocaleString('en-US')} ${chartOrderUnit(market, s.lot)}`;
+    return `${fmtNum(s.qty)} ${chartOrderUnit(market, s.lot)}`;
 }
 
 /** 彈出面板要顯示的列；不適用的列不顯示（不做灰掉的選項）。 */
@@ -130,7 +131,7 @@ export function chartOrderRows(market: ChartOrderMarket, lot: ChartOrderLot) {
 
 function lotText(s: ChartOrderSettings, market: ChartOrderMarket): string {
     const unit = chartOrderUnit(market, s.lot);
-    return `${s.qty.toLocaleString('en-US')} ${unit}${market === 'S' && s.lot === 'IntradayOdd' ? '盤中零股' : ''}`;
+    return `${fmtNum(s.qty)} ${unit}${market === 'S' && s.lot === 'IntradayOdd' ? '盤中零股' : ''}`;
 }
 
 /** 停損停利觸發後怎麼送（沿用觸價引擎的既有行為）。 */

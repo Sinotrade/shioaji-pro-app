@@ -12,9 +12,10 @@ import { listen } from '@tauri-apps/api/event';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { darkTwClass } from '../theme.css';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
 import * as styles from './approval.css';
+import { useNumberGrouping } from '../lib/number-format-prefs';
 
 export interface ApprovalRequest {
     id: string;
@@ -193,7 +194,7 @@ function maskAccount(id: string): string {
 }
 
 function qty(value: number | null, unit: string): string {
-    return value === null ? '—' : `${value.toLocaleString()} ${unit}`;
+    return value === null ? '—' : `${fmtNum(value)} ${unit}`;
 }
 
 // 市價只由 price_type 決定；限價卻缺價格時顯示 —，不猜成市價。
@@ -478,6 +479,8 @@ function previewRequest(): ApprovalRequest | null {
 }
 
 function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
+    // 主視窗改「數字千分位」時靠 storage 事件同步重畫
+    useNumberGrouping();
     const [request, setRequest] = useState<ApprovalRequest | null>(preview);
     const [detailOpen, setDetailOpen] = useState(false);
     const [remaining, setRemaining] = useState<number | null>(null);

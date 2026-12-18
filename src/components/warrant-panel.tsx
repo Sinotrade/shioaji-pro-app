@@ -15,7 +15,7 @@ import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { todayStr } from '../lib/utils/date';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import * as styles from './derivative-explorer.css';
 import { AsyncStatus } from './async-status';
 import { CatalogRetryAlert } from './catalog-retry-alert';
@@ -182,7 +182,7 @@ export function WarrantPanel({
                 <span>
                     現貨 {underlyingQuote ? fmtPrice(underlyingQuote.close) : '—'}
                 </span>
-                <span>{contracts.length.toLocaleString()} 檔發行中</span>
+                <span>{fmtNum(contracts.length)} 檔發行中</span>
                 <span>顯示最接近條件的 {filtered.length} 檔</span>
                 {!contractsReady && filtered.length > 0 && <span>更新完成後可選取</span>}
             </div>

@@ -31,7 +31,7 @@ import {
     type TwStockProfitDetail,
 } from '../lib/tw-account-detail';
 import type { Account } from '../lib/types/portfolio';
-import { fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
+import { fmtNum, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
 import { AccountQueryFailure, RetryButton } from './account-query-failure';
 import { DetailTable, DetailView, ExpandableRow, type DetailColumn } from './account-detail';
 import * as dock from './bottom-dock.css';
@@ -40,7 +40,7 @@ import * as panel from './panel.css';
 const acctKey = (a: Account) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
 const amountDir = (v: number): 'up' | 'down' | 'flat' => (v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
 // 期貨手續費／稅可能有小數（SDK 為 f64）：保留到 2 位，整數不顯示小數
-const money = (v: number, priv: boolean) => maskMoney(v.toLocaleString('en-US', { maximumFractionDigits: 2 }), priv);
+const money = (v: number, priv: boolean) => maskMoney(fmtNum(v, { max: 2 }), priv);
 const signed = (v: number, priv: boolean) => maskMoney(fmtSigned(v, 0), priv);
 /** 只在有任何一列非 0 時才顯示的欄位（融資、利息、股利等） */
 const ifAny = <T,>(rows: T[], pick: (r: T) => number, col: DetailColumn<T>): DetailColumn<T>[] => (rows.some(r => pick(r) !== 0) ? [col] : []);
@@ -99,7 +99,7 @@ function StockLots({ rows, priv }: { rows: TwStockPositionDetail[]; priv: boolea
         { header: '條件', cell: d => twCondLabel(d.cond) },
         shares
             ? { header: '股數', cell: d => maskMoney(fmtStockLots(Math.abs(d.quantity)), priv) }
-            : { header: '數量', cell: d => maskMoney(d.quantity > 0 ? `${d.quantity.toLocaleString('en-US')} 張` : '未滿 1 張', priv) },
+            : { header: '數量', cell: d => maskMoney(d.quantity > 0 ? `${fmtNum(d.quantity)} 張` : '未滿 1 張', priv) },
         // 成交價即成本價：和持倉表的成本一樣隨遮金額隱藏
         { header: '成交價', cell: d => maskMoney(fmtPrice(d.price), priv) },
         { header: '現價', cell: d => fmtPrice(d.last_price) },
@@ -224,7 +224,7 @@ function retPct(r: ProfitLoss): number | null {
 
 export function twRealizedQty(market: TwMarket, quantity: number): string {
     // 平倉筆的數量可能帶方向正負：顯示絕對值；股票為股數（unit=Share）
-    return market === 'S' ? fmtStockLots(Math.abs(quantity)) : `${Math.abs(quantity).toLocaleString('en-US')} 口`;
+    return market === 'S' ? fmtStockLots(Math.abs(quantity)) : `${fmtNum(Math.abs(quantity))} 口`;
 }
 
 export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]; priv: boolean; version: number }) {
