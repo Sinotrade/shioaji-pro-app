@@ -186,14 +186,16 @@ function stockSuggestion(stock: StockMeta): ProductSuggestion {
 
 const isContinuousFuture = (row: { code: string }) => /R[12]$/.test(row.code);
 
+const isWeeklyFuture = (row: ContractInfo) =>
+    !!row.week_of_month || /(?:^|\s)W\d+(?:\s|$)/.test(normalizeStockSearchText(row.name));
+
 // Explicit priority, independent of root letters or missing month metadata:
-// near: regular → small → micro; then the same sizes in the next month.
+// near: regular → small → micro; then the same sizes in each later month.
 function futureRank(row: ContractInfo, month: number) {
     const name = normalizeStockSearchText(row.name);
     // Weekly mini futures share the same underlying, but must not evict
-    // the six regular/small/micro monthly identities.
-    const weekly = !!row.week_of_month || /(?:^|\s)W\d+(?:\s|$)/.test(name);
-    return (weekly ? 6 : 0) + month * 3 + (name.includes('微型') ? 2 : name.includes('小型') ? 1 : 0);
+    // any monthly delivery identity listed before them.
+    return (isWeeklyFuture(row) ? 1000 : 0) + month * 3 + (name.includes('微型') ? 2 : name.includes('小型') ? 1 : 0);
 }
 
 // One specification (TXF, MXF, TMF, or a stock's regular or small contract)
@@ -212,7 +214,23 @@ function frontMonths(rows: ContractInfo[]): [ContractInfo, number][] {
     return [[nearRow, 0], [nextRow, 1]].filter((pair): pair is [ContractInfo, number] => !!pair[0]);
 }
 
-function orderedFutures(rows: ContractInfo[]) {
+// Every other listed delivery month of the specification after near/next
+// (#420: reach the December contract without typing its code).
+function laterMonths(rows: ContractInfo[], front: [ContractInfo, number][]): ContractInfo[] {
+    const used = new Set<ContractInfo>(front.map(([row]) => row));
+    const covered = new Set(front.map(([row]) => row.target_code).filter(Boolean));
+    // A continuous row without target_code still covers its own month.
+    const months = new Set(front.filter(([row]) => isContinuousFuture(row)).map(([row]) => row.delivery_month).filter(Boolean));
+    return rows.filter(row => !isContinuousFuture(row) && row.delivery_month && !used.has(row) &&
+        !covered.has(row.code) && !months.has(row.delivery_month));
+}
+
+// A narrow query (one monthly specification, or two when futures were asked
+// for) lists every delivery month; a broad one keeps six near/next rows.
+const EXPAND_SPECS = 1;
+const EXPAND_SPECS_WHEN_ASKED = 2;
+
+function orderedFutures(rows: ContractInfo[], wantsFutures: boolean) {
     const specs = new Map<string, ContractInfo[]>();
     for (const row of rows) {
         const key = `${row.exchange}:${row.root || row.code.slice(0, -2)}`;
@@ -220,17 +238,35 @@ function orderedFutures(rows: ContractInfo[]) {
         if (group) group.push(row);
         else specs.set(key, [row]);
     }
+    const monthly = [...specs.values()].filter(group => !group.every(isWeeklyFuture)).length;
+    const expand = monthly > 0 && monthly <= (wantsFutures ? EXPAND_SPECS_WHEN_ASKED : EXPAND_SPECS);
     // Never sort the shared source in place.
-    return [...specs.values()].flatMap(frontMonths)
+    const groups = [...specs.values()].map(group => {
+        const front = frontMonths(group);
+        return { front, later: expand && !group.every(isWeeklyFuture) ? laterMonths(group, front) : [] };
+    });
+    // Later months rank by the actual month shared across specifications.
+    const laterMonthList = [...new Set(groups.flatMap(({ later }) => later.map(row => row.delivery_month!)))].sort();
+    const sorted = groups.flatMap(({ front, later }) => [
+        ...front, ...later.map((row): [ContractInfo, number] => [row, 2 + laterMonthList.indexOf(row.delivery_month!)]),
+    ])
         .map(([row, month]) => ({ row, rank: futureRank(row, month) }))
         .sort((a, b) => a.rank - b.rank ||
             (a.row.delivery_month ?? '').localeCompare(b.row.delivery_month ?? '') ||
-            a.row.code.localeCompare(b.row.code))
-        .slice(0, 6).map(({ row }) => row);
+            a.row.code.localeCompare(b.row.code));
+    return (expand ? sorted : sorted.slice(0, 6)).map(({ row }) => row);
 }
 
-const futureSuggestion = (row: ContractInfo) => asSuggestion(row,
-    row.code.endsWith('R1') ? '期貨 · 近月' : row.code.endsWith('R2') ? '期貨 · 次月' : `期貨 · ${row.delivery_month ?? ''}`);
+/** 202612 → 2026/12; anything else is shown as given. */
+function deliveryMonthLabel(month?: string): string {
+    return month && /^\d{6}$/.test(month) ? `${month.slice(0, 4)}/${month.slice(4)}` : month ?? '';
+}
+
+function futureSuggestion(row: ContractInfo) {
+    const month = deliveryMonthLabel(row.delivery_month);
+    const slot = row.code.endsWith('R1') ? '近月' : row.code.endsWith('R2') ? '次月' : '';
+    return asSuggestion(row, `期貨 · ${[slot, month].filter(Boolean).join(' ')}`);
+}
 
 function matchingRoots(roots: ContractRoot[], lookup: string, raw: string) {
     return roots.filter((root) => normalizeStockSearchText(root.root) === lookup || normalizeStockSearchText(root.name).includes(lookup))
@@ -348,7 +384,7 @@ export function orderResults(anchor: ProductAnchor, parts: ResultParts, limit: n
         // every warrant of the exact stock.
         segments = [
             parts.priority, anchor.futuresFirst ? [] : stocks,
-            parts.futures && orderedFutures(parts.futures).map(futureSuggestion),
+            parts.futures && orderedFutures(parts.futures, anchor.query.wantsFutures).map(futureSuggestion),
             anchor.futuresFirst ? stocks : [], parts.warrants, parts.indices,
         ];
     }
