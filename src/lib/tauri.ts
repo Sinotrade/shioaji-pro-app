@@ -75,9 +75,10 @@ import {
     peekActiveTiming,
     subscribeTiming,
 } from './startup-timing';
-import { loadDesktopSettings, saveDesktopSettings, importCredentialEnv, type DesktopSettings, type CredentialEnvironment } from './desktop-credentials';
-export { loadDesktopSettings, reloadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
-export type { DesktopSettings, CredentialProfile, CredentialDraft } from './desktop-credentials';
+import { loadDesktopSettings, reloadDesktopSettings, importCredentialEnv, type DesktopSettings, type CredentialEnvironment } from './desktop-credentials';
+export { loadDesktopSettings, reloadDesktopSettings, ackAgentHarnessNotice, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
+export type { DesktopSettings, AgentHarnessNotice, CredentialProfile, CredentialDraft } from './desktop-credentials';
+import { cacheAgentHarnessEnabled } from './agent-harness-state';
 import { isChildWindow } from './window-role';
 import { newPopoutWindowId } from './flash-account';
 
@@ -1342,17 +1343,22 @@ export async function setAgentHarnessEnabled(
     // dialog — recover by respawning natively first. Disable is left as-is:
     // an unowned sidecar cannot be signed for either way, and the existing
     // error already points at the server restart.
-    const recovered = enabled ? await ensureHarnessOwnedServer({ deferReload: true }) : null;
+    let recovered: StartResult | null = null;
+    // Route manual mutations as protected until native status answers.
+    cacheAgentHarnessEnabled(true);
     try {
+        if (enabled) recovered = await ensureHarnessOwnedServer({ deferReload: true });
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('agent_harness_set_enabled', {
             origin: new URL(getApiBase()).origin,
             enabled,
         });
-        const settings = await loadDesktopSettings();
-        await saveDesktopSettings({ ...settings, agentHarnessEnabled: enabled });
+        await reloadDesktopSettings();
     } catch (error) {
         if (recovered) void reloadIfConfiguredServerHealthy();
+        // Without a native answer, route manual mutations as protected
+        // rather than keep a direct-HTTP decision from before the switch.
+        await reloadDesktopSettings().catch(() => cacheAgentHarnessEnabled(true));
         throw error;
     }
     if (recovered) void reloadWhenHealthy(90_000, reloadIfConfiguredServerHealthy);

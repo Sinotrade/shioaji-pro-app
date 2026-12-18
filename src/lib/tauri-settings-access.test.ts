@@ -3,7 +3,8 @@ const mocks = vi.hoisted(() => ({ child: false, invoke: vi.fn() }));
 vi.mock('./runtime', async original => ({ ...await original<object>(), isTauri: true }));
 vi.mock('./window-role', () => ({ isChildWindow: () => mocks.child }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
-import { EMPTY_DESKTOP_SETTINGS, loadDesktopSettings, reloadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, type DesktopSettings } from './desktop-credentials';
+import { EMPTY_DESKTOP_SETTINGS, ackAgentHarnessNotice, loadDesktopSettings, reloadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, type DesktopSettings } from './desktop-credentials';
+import { isAgentHarnessEnabled } from './agent-harness-state';
 let settings: DesktopSettings;
 beforeEach(() => {
     mocks.child = false; mocks.invoke.mockReset();
@@ -18,7 +19,15 @@ describe('native credential settings boundary', () => {
         for (const run of [() => loadDesktopSettings(), () => saveDesktopSettings(settings), () => saveCredentialProfile({ name: 'test', environment: 'simulation', caPath: '' }), () => selectCredentialProfile('one'), () => deleteCredentialProfile('one'), () => logoutCredentialProfile()]) {
             await expect(run()).rejects.toThrow('只能在主視窗');
         }
+        await ackAgentHarnessNotice('session_only');
         expect(mocks.invoke).not.toHaveBeenCalled();
+    });
+    it('acknowledges only the displayed notice and tolerates older desktop modules', async () => {
+        await ackAgentHarnessNotice('reenabled_after_upgrade');
+        expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('agent_harness_notice_ack', { notice: 'reenabled_after_upgrade' });
+        mocks.invoke.mockRejectedValueOnce(new Error('unknown command'));
+        await expect(ackAgentHarnessNotice('session_only')).resolves.toBeUndefined();
+        expect(mocks.invoke).toHaveBeenLastCalledWith('agent_harness_notice_ack', { notice: 'session_only' });
     });
     it('shares concurrent boot/gate reads and publishes only non-secret setup state', async () => {
         const [a, b] = await Promise.all([loadDesktopSettings(), loadDesktopSettings()]);
@@ -32,13 +41,14 @@ describe('native credential settings boundary', () => {
         const before = loadDesktopSettings();
         await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
         // 申請視窗在這次讀取之後才存好憑證
-        const saved = { ...settings, caPath: '/fixture/ca/one/Sinopac-new.pfx' };
+        const saved = { ...settings, caPath: '/fixture/ca/one/Sinopac-new.pfx', agentHarnessEnabled: false };
         mocks.invoke.mockImplementationOnce(async () => saved);
         const after = reloadDesktopSettings();
         await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
-        finishOld(settings);
         expect((await after).caPath).toBe('/fixture/ca/one/Sinopac-new.pfx');
+        finishOld(settings);
         expect((await before).caPath).toBe('');
+        expect(isAgentHarnessEnabled()).toBe(false);
         expect(mocks.invoke).toHaveBeenCalledTimes(2);
     });
     it('receives successful migration only as a non-secret profile index', async () => {
@@ -57,8 +67,8 @@ describe('native credential settings boundary', () => {
         expect(await loadDesktopSettings()).toMatchObject({ credentialBackend: 'plaintext-fallback', fallbackPath: '/fixture/credentials.json' });
     });
     it('writes only preferences even if passed a runtime object with obsolete secrets', async () => {
-        await saveDesktopSettings({ ...settings, ...{ apiKey: 'NEVER-SAVE', secretKey: 'NEVER-SAVE', caPasswd: 'NEVER-SAVE' } });
-        expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('credentials_preferences', { preferences: { autoStart: true, httpsEnabled: false, agentHarnessEnabled: true } });
+        await saveDesktopSettings({ ...settings, agentHarnessEnabled: false, ...{ apiKey: 'NEVER-SAVE', secretKey: 'NEVER-SAVE', caPasswd: 'NEVER-SAVE' } });
+        expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('credentials_preferences', { preferences: { autoStart: true, httpsEnabled: false, agentHarnessEnabled: false } });
     });
     it('sends new secrets once and wipes the caller payload after success or failure', async () => {
         for (const fail of [false, true]) {
