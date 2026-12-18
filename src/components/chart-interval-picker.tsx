@@ -111,7 +111,7 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
             <div className={css.body}>
                 <label className={fieldLabel} htmlFor={`${uid}-n`}>每根 K 棒幾分鐘（1–{CHART_INTERVAL_MAX_MINUTES} 的整數）</label>
                 <div className={css.row}>
-                    <input id={`${uid}-n`} className={`${input({ numeric: true })} ${css.minutesInput}`} inputMode='numeric' autoComplete='off'
+                    <input id={`${uid}-n`} className={`${input({ numeric: true })} ${css.minutesInput}`} inputMode='numeric' autoComplete='off' autoFocus
                         value={text} aria-invalid={bad || undefined} aria-describedby={`${uid}-err`}
                         onChange={(e) => setText(e.target.value)}
                         onKeyDown={(e) => {
