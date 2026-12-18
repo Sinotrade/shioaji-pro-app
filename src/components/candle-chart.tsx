@@ -1523,7 +1523,8 @@ export function CandleChart({
         if (fresh && !isTick) countTrade(tradeStreamKey(quoteKey, isUs, usPick));
         applyTradeRef.current(trade);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [liveQuote, quoteKey, isUs, usIndex, tf.minutes, dayOnly, historySeq, usPick]);
+    // 依賴含載入歷史 effect 的全部依賴：補入要和那次載入在同一輪跑
+    }, [liveQuote, quoteKey, isUs, usIndex, contract, tf, dayOnly, historySeq, usPick, anchorKind]);
     // 台股：每筆成交（onAnyTick，已排除試撮與零股）併進記憶體裡的 K 棒，畫面跟著行情
     // store 的通知一批一起畫。量用累計量前後兩筆的差（liveTradeVolume）：伺服器端落後
     // 丟掉的成交也算得到；重新連線、換日重新記基準；亂序晚到的不入圖
