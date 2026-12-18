@@ -408,10 +408,13 @@ describe('PR #411 review', () => {
     it('R9 perf: 999 partial fills in one book stay cheap', async () => {
         vi.advanceTimersByTime(1500);
         await stockOrder();
-        const t0 = vi.getRealSystemTime();
+        // CPU time, not wall clock: a loaded CI runner must not fail this, and
+        // the old full replay per fill (O(n²), #508) took ~250 ms CPU here vs ~50.
+        const cpu = process.cpuUsage();
         for (let i = 0; i < 999; i++) mocks.order!(stockFill({ exchange_seq: `p${i}`, ts: epoch + 10 + i, order_lot: 'Odd' }));
-        const ms = vi.getRealSystemTime() - t0;
-        expect(ms).toBeLessThan(500); expect(store.getTradingState().positions[0]!.quantity).toBe(1999);
+        const { user, system } = process.cpuUsage(cpu);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(1999);
+        expect((user + system) / 1000).toBeLessThan(200);
     });
 });
 
