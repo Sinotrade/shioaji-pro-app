@@ -44,10 +44,16 @@ import {
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
+    CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
-    isChartInterval,
+    fetchDaysFor,
+    intervalLabel,
+    intervalMinutes,
+    parseChartInterval,
+    useChartFavorites,
     type ChartInterval,
-} from '../lib/workspace';
+} from '../lib/chart-interval';
+import { ChartIntervalPicker } from './chart-interval-picker';
 import {
     chartHasFocus,
     inOrderLabelArea,
@@ -78,6 +84,7 @@ import {
     colorWithOpacity,
     DEF_BY_TYPE,
     duplicateInstance,
+    indicatorShownOnTf,
     instanceLabel,
     loadFavorites,
     loadInstances,
@@ -206,28 +213,14 @@ const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
 
 // NOTE: the kbars API only serves 1-minute bars, so 1D aggregates a huge
 // payload (a year of TXF ≈ 280k bars / 18MB) — keep the range tight enough
-// to load on slow machines without looking dead
-const TIMEFRAMES: readonly { label: ChartInterval; minutes: number; days: number }[] = [
-    { label: '1m', minutes: 1, days: 3 },
-    { label: '5m', minutes: 5, days: 10 },
-    { label: '15m', minutes: 15, days: 20 },
-    { label: '60m', minutes: 60, days: 60 },
-    { label: '1D', minutes: 1440, days: 240 },
-];
-// 美股：同一組週期（index 與台股一致），只有天數不同 — 週末連假多一天的
-// 1 分 K，日 K 由 1 分 K 聚合、kbars 一次 30 天要分段，抓約半年
-const US_TIMEFRAMES: typeof TIMEFRAMES = [
-    { label: '1m', minutes: 1, days: 4 },
-    { label: '5m', minutes: 5, days: 10 },
-    { label: '15m', minutes: 15, days: 20 },
-    { label: '60m', minutes: 60, days: 60 },
-    { label: '1D', minutes: 1440, days: 120 },
-];
-const DEFAULT_TF_IDX = TIMEFRAMES.findIndex((t) => t.label === DEFAULT_CHART_INTERVAL);
-function timeframeIndex(interval: unknown): number | null {
-    if (!isChartInterval(interval)) return null;
-    const i = TIMEFRAMES.findIndex((t) => t.label === interval);
-    return i >= 0 ? i : null;
+// to load on slow machines without looking dead。週期 id、分鐘數與載入天數見
+// lib/chart-interval（#444：任意 1–240 分 K）
+
+// 指標「在哪些週期顯示」的清單：預設週期＋常用（含自訂）＋目前週期，依分鐘排序
+function indicatorTimeframes(favorites: readonly ChartInterval[], current: ChartInterval): { label: string; minutes: number }[] {
+    const byMinutes = new Map<number, string>();
+    for (const id of [...CHART_INTERVALS, ...favorites, current]) byMinutes.set(intervalMinutes(id), intervalLabel(id));
+    return [...byMinutes].sort((x, y) => x[0] - y[0]).map(([minutes, label]) => ({ label, minutes }));
 }
 
 // 圖表一次只在一種模式：交易模式（頂端工具列武裝）或畫圖／瀏覽模式
@@ -340,17 +333,17 @@ export function CandleChart({
     // 歷史載入中收到的成交（key＝這次載入的 loadKey）：歷史回來後併進
     // 歷史沒涵蓋的部分，空結果或載入失敗時整批補上；暫存滿了改重抓歷史
     const pendingTradesRef = useRef(emptyPending());
-    const [localTfIdx, setLocalTfIdx] = useState(
-        () => timeframeIndex(intervalProp) ?? DEFAULT_TF_IDX,
+    const [localInterval, setLocalInterval] = useState<ChartInterval>(
+        () => parseChartInterval(intervalProp) ?? DEFAULT_CHART_INTERVAL,
     );
-    const tfIdx = onIntervalChange
-        ? (timeframeIndex(intervalProp) ?? DEFAULT_TF_IDX)
-        : localTfIdx;
-    const pickTimeframe = (i: number) => {
-        setLocalTfIdx(i);
-        const label = TIMEFRAMES[i]?.label;
-        if (label) onIntervalChange?.(label);
+    const interval = onIntervalChange
+        ? (parseChartInterval(intervalProp) ?? DEFAULT_CHART_INTERVAL)
+        : localInterval;
+    const pickInterval = (id: ChartInterval) => {
+        setLocalInterval(id);
+        onIntervalChange?.(id);
     };
+    const favoriteIntervals = useChartFavorites();
     // 僅日盤：aggregate 前濾掉夜盤 1 分 K、live 夜盤 tick 不入圖，指標
     // 也就只吃日盤 K 棒。只開給日盤 08:45–13:45 的期/選，其他商品一律全盤
     // 存檔值只認已知值，其餘退回全盤
@@ -493,7 +486,11 @@ export function CandleChart({
     const usSessions = usContract ? usKbarSessions(usPick) : undefined;
     const quoteKey = contractLinkKey(contract);
     const quote = useQuote(quoteKey);
-    const tf = (isUs ? US_TIMEFRAMES : TIMEFRAMES)[tfIdx] ?? TIMEFRAMES[DEFAULT_TF_IDX]!;
+    // 同一組 (週期, 台股/美股) 給同一個物件：載入歷史的 effect 依賴它
+    const tf = useMemo(() => {
+        const minutes = intervalMinutes(interval);
+        return { label: intervalLabel(interval), minutes, days: fetchDaysFor(minutes, isUs) };
+    }, [interval, isUs]);
     const themeSettings = useThemeSettings();
     // 只取這個布林：別的風控欄位變動時不必重繪整張圖
     const orderLineLock = useSyncExternalStore(subscribeRiskSettings, () => getRiskSettings().orderLineLock);
@@ -1445,7 +1442,8 @@ export function CandleChart({
 
     // indicator instances → chart series: overlays on the main pane,
     // every oscillator instance in its own sub-pane (lightweight-charts v5)
-    const instancesKey = JSON.stringify(instances);
+    // visibleTf 白名單可到兩百多個分鐘數，只在 instances 換了才重新序列化
+    const instancesKey = useMemo(() => JSON.stringify(instances), [instances]);
     useEffect(() => {
         const chart = chartRef.current;
         if (!chart) return;
@@ -1505,7 +1503,7 @@ export function CandleChart({
             if (!def) continue;
             if (inst.hidden) continue; // 眼睛關閉 — 保留設定不畫線
             // 時框顯示設定（TradingView Visibility on intervals）
-            if (inst.visibleTf && !inst.visibleTf.includes(tf.minutes)) {
+            if (!indicatorShownOnTf(inst, tf.minutes)) {
                 continue;
             }
             const params: Record<string, number> = {};
@@ -2278,8 +2276,7 @@ export function CandleChart({
         if (!def) return null;
         const idx = instances.findIndex((i) => i.id === inst.id);
         const vals = legendValues[inst.id] ?? [];
-        const offTf =
-            !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
+        const offTf = !indicatorShownOnTf(inst, tf.minutes);
         const dimmed = inst.hidden || offTf;
         const nameColor = outputStyle(inst, def, def.outputs[0]!.key).color;
         return (
@@ -2485,8 +2482,7 @@ export function CandleChart({
     const mainLegendInsts = instances.filter((inst) => {
         const def = DEF_BY_TYPE.get(inst.type);
         if (!def) return false;
-        const offTf =
-            !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
+        const offTf = !indicatorShownOnTf(inst, tf.minutes);
         return (
             def.category === 'overlay' ||
             !!inst.hidden ||
@@ -2524,15 +2520,7 @@ export function CandleChart({
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
             onFocusCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}>
             <div className={styles.toolbar}>
-                {TIMEFRAMES.map((t, i) => (
-                    <button
-                        key={t.label}
-                        className={styles.tfBtn[i === tfIdx ? 'active' : 'normal']}
-                        onClick={() => pickTimeframe(i)}
-                    >
-                        {t.label}
-                    </button>
-                ))}
+                <ChartIntervalPicker value={interval} onChange={pickInterval} />
                 {canDayOnly && !isUs && (
                     // 單一切換鈕 — 工具列寬度吃緊，不另開「全盤」鈕與分隔線，
                     // 窄面板才不會提早折行。台股期選：亮＝僅日盤
@@ -2741,10 +2729,7 @@ export function CandleChart({
                 {settingsInst && (
                     <IndicatorSettingsModal
                         inst={settingsInst}
-                        timeframes={TIMEFRAMES.map((t) => ({
-                            label: t.label,
-                            minutes: t.minutes,
-                        }))}
+                        timeframes={indicatorTimeframes(favoriteIntervals, interval)}
                         onPatch={(patch) =>
                             patchInstance(settingsInst.id, patch)
                         }
@@ -2764,7 +2749,7 @@ export function CandleChart({
                 />}
                 {loading && (
                     <div className={styles.emptyMsg}>
-                        <AsyncStatus phase='loading' text={`載入 ${tf.label} K 線…`} className={panel.mono} />
+                        <AsyncStatus phase='loading' text={`載入 ${tf.minutes >= 1440 ? '日' : `${tf.minutes} 分`} K 線…`} className={panel.mono} />
                     </div>
                 )}
                 {empty && !loading && (
@@ -2953,10 +2938,7 @@ export function CandleChart({
                     if (!def || def.category !== 'pane' || inst.hidden) {
                         return null;
                     }
-                    if (
-                        inst.visibleTf &&
-                        !inst.visibleTf.includes(tf.minutes)
-                    ) {
+                    if (!indicatorShownOnTf(inst, tf.minutes)) {
                         return null;
                     }
                     const top = paneTops[inst.id];

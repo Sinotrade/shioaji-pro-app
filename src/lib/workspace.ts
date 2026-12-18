@@ -4,6 +4,7 @@ import type { LayoutItem } from 'react-grid-layout';
 import { isLinkGroup, LINK_GROUPS, type LinkGroupId } from './flash-link';
 import { decodeQuoteBoardFields, encodeQuoteBoardFields } from './quote-board-fields';
 import { parseChartSessionMode, parseIntradaySessionMode } from './intraday-session';
+import { isChartInterval, type ChartInterval } from './chart-interval';
 
 // 版面座標底座（儲存基準）：288 欄 = 傳統 24 欄 × 12。
 // - 撰寫/舊存檔仍是 24 欄語意，載入時 ×12 無損升階
@@ -176,13 +177,8 @@ export function panelPref<T extends string>(value: unknown, allowed: readonly T[
     return oneOf(value, allowed) ?? fallback;
 }
 
-// K 線圖可選週期（工具列順序）。版面只存標籤，分鐘數與載入天數在 candle-chart
-export const CHART_INTERVALS = ['1m', '5m', '15m', '60m', '1D'] as const;
-export type ChartInterval = (typeof CHART_INTERVALS)[number];
-export const DEFAULT_CHART_INTERVAL: ChartInterval = '5m';
-export function isChartInterval(v: unknown): v is ChartInterval {
-    return (CHART_INTERVALS as readonly unknown[]).includes(v);
-}
+// K 線圖週期（#444）：`<N>m`（1–240）或 `1D`。定義在 chart-interval.ts，這裡轉出給既有的引用
+export { CHART_INTERVALS, DEFAULT_CHART_INTERVAL, isChartInterval, type ChartInterval } from './chart-interval';
 
 export interface Workspace {
     blocks: Block[];

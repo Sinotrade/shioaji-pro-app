@@ -2,6 +2,7 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('../ui', () => import('../ui/test-double'));
 import { created, kbars, rangeHandlers } from './chart-session.test-harness';
 import { usChartSessionTitle } from '../lib/us/us-chart-session';
 
@@ -263,7 +264,7 @@ describe('CandleChart US session (全時段／一般盤／盤前／盤後／夜�
         act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume }));
     };
     const toggle = (r: ReactTestRenderer) => r.root.find((n) => n.type === 'button' && n.props['data-testid'] === 'us-session-toggle');
-    const menuItems = (r: ReactTestRenderer) => r.root.findAll((n) => n.type === 'button' && n.props.role === 'menuitemradio');
+    const menuItems = (r: ReactTestRenderer) => r.root.findAll((n) => n.type === 'button' && n.props.role === 'menuitemradio' && !/^(\d+分|日K)$/.test(n.children.join('')));
 
     it('defaults to regular hours; the session button opens a five-way menu', async () => {
         vi.setSystemTime(new Date('2026-11-19T21:40:00Z'));

@@ -2,6 +2,7 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('../ui', () => import('../ui/test-double'));
 import { created, kbars } from './chart-session.test-harness';
 
 vi.hoisted(() => {
@@ -167,7 +168,7 @@ describe('CandleChart 全盤/日盤 ', () => {
         );
         const r = mount({ contract: fut, sessionMode: 'day', onSessionModeChange: () => {} });
         await flush();
-        act(() => btn(r, '1m')[0]!.props.onClick());
+        act(() => btn(r, '1分')[0]!.props.onClick());
         await flush();
         const up = () => candles().update.mock.calls;
         let n = up().length;
@@ -276,7 +277,7 @@ describe('CandleChart 全盤/日盤 ', () => {
         const r = mount({ contract: fut, sessionMode: 'all', onSessionModeChange: () => {} });
         await flush();
         expect(shown().length).toBeGreaterThan(0);
-        act(() => btn(r, '1m')[0]!.props.onClick());
+        act(() => btn(r, '1分')[0]!.props.onClick());
         await flush();
         expect(shown()).toHaveLength(0);
     });
@@ -321,7 +322,7 @@ describe('CandleChart 全盤/日盤 ', () => {
         act(() => btn(r, '日盤')[0]!.props.onClick());
         rerender(r, { contract: fut, sessionMode: mode, onSessionModeChange: onChange });
         await flush();
-        act(() => btn(r, '1m')[0]!.props.onClick());
+        act(() => btn(r, '1分')[0]!.props.onClick());
         await flush();
         b.resolve(DATA);
         await flush();

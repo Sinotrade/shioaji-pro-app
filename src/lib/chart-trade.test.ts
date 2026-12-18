@@ -73,3 +73,19 @@ describe('trade adapters', () => {
         expect(usChartTrade({ ts: ms(10, 0, 0), session: 'Regular', price: '352', volume: 1 })?.volumeOnly).toBeUndefined();
     });
 });
+
+// #444：即時 K 棒的桶要和 aggregate 一致（自訂 N 也一樣）
+describe('candleBarTime custom N (#444)', () => {
+    it('matches aggregate for non-divisor N', () => {
+        for (const n of [3, 7, 45, 90, 240]) {
+            for (let s = hm(8, 44, 30); s < hm(13, 46); s += 37.5) {
+                const label = candleMinuteLabel('FUT', s);
+                if (label === null) continue;
+                expect(candleBarTime('FUT', s, n)).toBe(barTimeOfLabel(label, n));
+            }
+        }
+    });
+    it('anchors at 00:00 of the trade day', () => {
+        expect(candleBarTime('STK', hm(9, 0, 30), 7)).toBe(hm(9, 6)); // 標籤 09:01 = 541 分 → 546（09:06）
+    });
+});
