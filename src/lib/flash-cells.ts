@@ -26,6 +26,17 @@ export function splitMinWidth(layout: 'columns' | 'modifier', fontScale = 1): nu
 /** 七欄、字級 1.0 */
 export const SPLIT_MIN_WIDTH = splitMinWidth('columns', 1);
 
+/** 七欄（外側觸買／觸賣欄）的最小欄寬合計（rem）：同 flash-order.css 的 COLS7 各欄 minmax 下限
+ * 1.4＋1.5＋3.5＋3.4＋3.5＋1.5＋1.4 */
+export const COLS7_MIN_REM = 16.2;
+
+/** #543 收起觸買／觸賣欄的面板寬度（px）：面板寬 ≤ 這個值時七欄放不下，改五欄（觸價改 Alt＋點）。
+ * 七欄最小欄寬是 rem、跟著字級變寬，所以門檻同 splitMinWidth 依字級換算：
+ * 字級 1.0／1.15／1.3 分別是 262／301／339px */
+export function triggerCollapseWidth(fontScale = 1): number {
+    return Math.ceil(COLS7_MIN_REM * 16 * fontScale + SPLIT_SLACK_PX);
+}
+
 export type FlashOrderCells = 'split' | 'compact';
 
 /** 實際用哪一種寫法；設定分段但面板太窄時 fallback 是給齒輪選單的原因。
