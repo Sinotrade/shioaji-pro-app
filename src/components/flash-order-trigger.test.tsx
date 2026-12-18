@@ -32,6 +32,7 @@ vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
 vi.mock('../ui', () => import('../ui/test-double'));
 import { FlashOrder } from './flash-order';
+import * as styles from './flash-order.css';
 
 const fut = { code: 'TXFR1', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX', reference: 100, limit_up: 0, limit_down: 0 } as unknown as ContractInfo;
 const text = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : text(c))).join('');
@@ -159,11 +160,18 @@ it('a panel too narrow for the 7 columns uses Alt＋點 (the setting stays 觸�
     const r = await mount();
     await resize(263);
     expect(trigCols(r).length).toBeGreaterThan(0);
-    expect(byTestId(r, 'flash-totals')[0]!.children).toHaveLength(7);
+    // 七欄：合計列的我的委託格跨到外側觸價欄（#402），五個格子排滿七欄
+    const totals = () => byTestId(r, 'flash-totals')[0]!;
+    expect(totals().props.className).toContain(styles.cols7);
+    expect(totals().children).toHaveLength(5);
+    const spans = () => totals().findAll(n => typeof n.type === 'string' && String(n.props.className ?? '').includes(styles.totSpan2));
+    expect(spans()).toHaveLength(2);
     await resize(262);
     expect(trigCols(r)).toHaveLength(0);
     expect(text(r.root)).not.toContain('觸買');
-    expect(byTestId(r, 'flash-totals')[0]!.children).toHaveLength(5);
+    expect(totals().props.className).toContain(styles.cols5);
+    expect(totals().children).toHaveLength(5);
+    expect(spans()).toHaveLength(0);
     // 選單照樣是使用者選的觸價欄
     await act(async () => { byTestId(r, 'flash-settings')[0]!.props.onClick(); });
     const picked = r.root.findAll(n => n.props.role === 'menuitemradio' && n.props['aria-checked'] === true).map(text);
