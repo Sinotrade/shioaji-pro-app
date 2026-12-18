@@ -2,6 +2,7 @@
 // 都收斂進統一設定 dialog（settings-dialog.tsx）；header 只留高頻操作：
 // 伺服器狀態、Kill Switch（一鍵鎖定/解鎖）、新增面板、閃電全開、設定。
 
+import { OptAlertChip } from './opt-alert';
 import { LayoutGrid, Lock, Settings, Undo2, Unlock, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useHeaderPopoverFit } from '../hooks/use-header-popover-fit';
@@ -185,6 +186,7 @@ function FlashTilesMenu({ flashCodes }: { flashCodes: string[] }) {
 export function HudHeader({
     accBalance,
     onOpenPanelLibrary,
+    onOpenOptAlert,
     profiles,
     currentWorkspace,
     onSaveProfile,
@@ -199,6 +201,8 @@ export function HudHeader({
 }: {
     accBalance?: number;
     onOpenPanelLibrary: () => void;
+    /** 選擇權提醒的標籤：點了打開（或加上）選擇權提醒面板 */
+    onOpenOptAlert?: () => void;
     flashCodes?: string[];
     profiles: Profile[];
     currentWorkspace: Workspace;
@@ -295,6 +299,9 @@ export function HudHeader({
                     <span>{maskMoney(fmtMoney(accBalance), privMoney)}</span>
                 </div>
             )}
+
+            {/* 選擇權提醒：盯盤在這個標籤裡（面板關掉照樣會提醒），有提醒時展開成跑馬燈 */}
+            <OptAlertChip onClick={onOpenOptAlert} />
 
             {/* 連線狀態只有一個點：桌面版在「伺服器」按鈕上（伺服器與行情串流合成）；
                 網頁版沒有伺服器按鈕，只放串流的點 */}

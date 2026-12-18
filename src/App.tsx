@@ -15,6 +15,7 @@ import * as styles from './App.css';
 import { BottomDock } from './components/bottom-dock';
 import { AsyncStatus, type AsyncPhase } from './components/async-status';
 import { BroadcastPanel } from './components/broadcast-panel';
+import { OptAlertPanel } from './components/opt-alert';
 import { LiveCandleChart } from './components/live-candle-chart';
 import { ChainMap } from './components/chain-map';
 import { PortfolioSectorPanel } from './components/portfolio-sector-panel';
@@ -515,6 +516,8 @@ function BlockBody({
             );
         case 'notices':
             return <NoticeCenter />;
+        case 'optalert':
+            return <OptAlertPanel />;
         case 'broadcast':
             return (
                 <BroadcastPanel
@@ -1827,6 +1830,7 @@ function MainApp() {
             <HudHeader
                 accBalance={balanceState.data?.acc_balance}
                 onOpenPanelLibrary={() => setPanelLibraryOpen(true)}
+                onOpenOptAlert={() => addBlock('optalert')}
                 profiles={profiles}
                 currentWorkspace={workspace}
                 onSaveProfile={saveProfileAs}
