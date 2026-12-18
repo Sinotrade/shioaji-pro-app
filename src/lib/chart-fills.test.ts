@@ -56,6 +56,12 @@ describe('chartFills', () => {
         ]);
     });
 
+    it('places fills on custom N-minute bars anchored at 00:00 like the candles (#444)', () => {
+        // 7 分 K：標籤 09:01（541 分）→ 那根收盤 09:06；舊的 epoch 對齊會算成 09:02、標記掉到圖外
+        const fills = project([trade()], { minutes: 7, bars: [bar('2026-10-13T09:06:00')] });
+        expect(fills.map((f) => f.time)).toEqual([wall('2026-10-13T09:06:00')]);
+    });
+
     it('isolates account type, broker and full account number and rejects contradictory or unknown owners', () => {
         const mine = trade();
         const owners = [

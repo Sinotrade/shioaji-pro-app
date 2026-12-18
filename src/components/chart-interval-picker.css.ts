@@ -62,3 +62,8 @@ export const separator = style({
     height: '1px',
     background: vars.color.border,
 });
+
+export const chipsSelect = style({
+    justifySelf: 'start',
+    minWidth: '10em',
+});

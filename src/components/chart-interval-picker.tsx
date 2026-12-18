@@ -21,10 +21,10 @@ import {
     useChartIntervalChips,
     type ChartInterval,
 } from '../lib/chart-interval';
-import { Dialog, Menu, Segmented } from '../ui';
+import { Dialog, Menu } from '../ui';
 import * as styles from './candle-chart.css';
 import * as css from './chart-interval-picker.css';
-import { button, checkbox, fieldError, fieldLabel, icon, input } from './controls.css';
+import { button, checkbox, fieldError, fieldLabel, icon, iconButton, input, select } from './controls.css';
 
 const SUGGESTED_MINUTES = [2, 3, 10, 20, 30, 45, 90, 120] as const;
 
@@ -128,7 +128,7 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
                 <div className={css.row}>
                     <span className={fieldLabel}>常見：</span>
                     {SUGGESTED_MINUTES.map((m) => (
-                        <button key={m} type='button' className={styles.tfBtn[String(m) === text.trim() ? 'active' : 'normal']} onClick={() => setText(String(m))}>{m}分</button>
+                        <button key={m} type='button' className={button({ tone: n === m ? 'outline' : 'ghost', size: 'sm' })} aria-pressed={n === m} onClick={() => setText(String(m))}>{m}分</button>
                     ))}
                 </div>
                 {!known && (
@@ -147,6 +147,7 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
 }
 
 export function ChartIntervalsDialog({ onClose, onCustom }: { onClose: () => void; onCustom: () => void }) {
+    const uid = useId();
     const favorites = useChartFavorites();
     const chips = useChartIntervalChips();
     const rows: { id: ChartInterval; on: boolean }[] = [
@@ -184,13 +185,13 @@ export function ChartIntervalsDialog({ onClose, onCustom }: { onClose: () => voi
                                 <span className={css.favName}>{intervalLabel(r.id)}</span>
                                 {custom && <span className={css.hint}>自訂</span>}
                             </label>
-                            <button type='button' className={styles.iconBtn} aria-label={`${intervalLabel(r.id)} 上移`} disabled={!r.on || i === 0} onClick={() => move(i, -1)}>
+                            <button type='button' className={iconButton({ size: 'sm' })} aria-label={`${intervalLabel(r.id)} 上移`} disabled={!r.on || i === 0} onClick={() => move(i, -1)}>
                                 <ArrowUp className={icon.sm} aria-hidden />
                             </button>
-                            <button type='button' className={styles.iconBtn} aria-label={`${intervalLabel(r.id)} 下移`} disabled={!r.on || i >= favorites.length - 1} onClick={() => move(i, 1)}>
+                            <button type='button' className={iconButton({ size: 'sm' })} aria-label={`${intervalLabel(r.id)} 下移`} disabled={!r.on || i >= favorites.length - 1} onClick={() => move(i, 1)}>
                                 <ArrowDown className={icon.sm} aria-hidden />
                             </button>
-                            <button type='button' className={styles.iconBtn} aria-label={`刪除 ${intervalLabel(r.id)}`} disabled={!custom || last}
+                            <button type='button' className={iconButton({ size: 'sm' })} aria-label={`刪除 ${intervalLabel(r.id)}`} disabled={!custom || last}
                                 style={{ visibility: custom ? 'visible' : 'hidden' }} onClick={() => toggle(r.id, false)}>
                                 <Trash2 className={icon.sm} aria-hidden />
                             </button>
@@ -204,9 +205,12 @@ export function ChartIntervalsDialog({ onClose, onCustom }: { onClose: () => voi
                     {full && <span className={css.hint}>常用週期最多 {CHART_FAVORITES_MAX} 個</span>}
                 </div>
                 <div className={css.separator} />
-                <div className={fieldLabel}>工具列直接顯示幾個常用週期（其餘收在選單）</div>
-                <Segmented label='工具列直接顯示幾個常用週期' value={chips} onChange={setChartIntervalChips}
-                    options={Array.from({ length: CHART_INTERVAL_CHIPS_MAX + 1 }, (_, n) => ({ value: n, label: n === 0 ? '只用選單' : String(n) }))} />
+                <label className={fieldLabel} htmlFor={`${uid}-chips`}>工具列直接顯示幾個常用週期（其餘收在選單）</label>
+                <select id={`${uid}-chips`} className={`${select} ${css.chipsSelect}`} value={chips} onChange={(e) => setChartIntervalChips(Number(e.target.value))}>
+                    {Array.from({ length: CHART_INTERVAL_CHIPS_MAX + 1 }, (_, n) => (
+                        <option key={n} value={n}>{n === 0 ? '0（只用選單）' : `${n} 個`}</option>
+                    ))}
+                </select>
             </div>
         </Dialog>
     );
