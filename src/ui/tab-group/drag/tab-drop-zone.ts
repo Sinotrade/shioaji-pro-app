@@ -2,7 +2,7 @@
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/drag/tab-drop-zone.ts（resolvePaneColumnEdgeZone）
 // 和 Orca 的差異：分頁列高度不用常數 32px，由呼叫的地方量實際高度傳進來（D6：跟著字級縮放）；
-// Orca 給 AI Vault 拖入用的 resolveDropZone 不搬
+// Orca 給 AI Vault 拖入用的 resolveDropZone 不搬；分頁列一律不分割（先排除分頁列再判左右，和元件的落點一致，D15）
 
 import type { TabDropZone } from './tab-drag-data';
 
@@ -19,14 +19,14 @@ export function resolvePaneColumnEdgeZone(
     point: { x: number; y: number },
     options: { bodyRect?: PaneRect | null; tabStripHeightPx: number },
 ): Exclude<TabDropZone, 'center'> | null {
+    const tabStripBottom = panelRect.top + options.tabStripHeightPx;
+    // 分頁列留給插入與排序（左右兩端也是）；分割只在 body 上
+    if (point.y < tabStripBottom) return null;
+
     const localX = point.x - panelRect.left;
     const horizontalEdge = panelRect.width * 0.2;
     if (localX < horizontalEdge) return 'left';
     if (localX > panelRect.width - horizontalEdge) return 'right';
-
-    const tabStripBottom = panelRect.top + options.tabStripHeightPx;
-    // 分頁列留給排序；上下分割只在 body 上
-    if (point.y < tabStripBottom) return null;
 
     const bodyRect = options.bodyRect ?? {
         left: panelRect.left,

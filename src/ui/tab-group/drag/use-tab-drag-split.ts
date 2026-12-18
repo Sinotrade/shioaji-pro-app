@@ -84,9 +84,13 @@ export function useTabDragSplit({
     const lastHoveredTabPreviewRef = useRef<{ groupId: string; tabId: string } | null>(null);
     const releaseMissedEndRef = useRef<(() => void) | null>(null);
     // 按下時（焦點還沒被這一下改掉）拍的選中：拖曳開始時用它當拖曳前的狀態
-    const pointerDownSnapshotRef = useRef<TabDragActivationSnapshot | null>(null);
+    // 依指標分開記：別的指標裝置（例：觸控拖曳時滑鼠也按下）不能蓋掉開始拖曳那根指標的快照
+    const pointerDownSnapshotsRef = useRef(new Map<number, TabDragActivationSnapshot>());
+    // 開始拖曳時的來源（dnd-kit 的 active 資料可能換成外部搬動後重新掛上的分頁的）
+    const dragOriginRef = useRef<TabDragItemData | null>(null);
     const mountedRef = useRef(false);
-    const [gestures] = useState(() => new TabDragGestures());
+    const gestureSettledRef = useRef<() => void>(() => undefined);
+    const [gestures] = useState(() => new TabDragGestures(() => gestureSettledRef.current()));
     const { hoveredTabInsertion, update: updateInsertion, clear: clearInsertion } = useHoveredTabInsertion(getDragPointer);
     // 卸載時結束進行中的拖曳、拿掉全部監聽（dnd-kit 不會替自訂 sensor 收尾），之後的事件不再呼叫頁面的回呼
     useEffect(() => {
@@ -173,6 +177,8 @@ export function useTabDragSplit({
         setHoveredDropTarget(null);
         clearInsertion();
         snapshotRef.current = null;
+        dragOriginRef.current = null;
+        pointerDownSnapshotsRef.current.clear();
         dragGeometryRef.current = null;
         lastPreviewRef.current = null;
         lastHoveredTabPreviewRef.current = null;
@@ -188,10 +194,15 @@ export function useTabDragSplit({
 
     /** 掛在版面根元素的 onPointerDownCapture：在 group 因這一下改焦點之前拍下選中 */
     const onPointerDownCapture = useCallback(
-        (event: { isPrimary?: boolean }) => {
+        (event: { isPrimary?: boolean; pointerId?: number }) => {
             // 只看主要指標：第一指按下、還沒開始拖之前，第二指按下不能蓋掉快照
             if (event.isPrimary === false || tabDragActiveRef.current) return;
-            pointerDownSnapshotRef.current = takeSnapshot();
+            const snapshots = pointerDownSnapshotsRef.current;
+            const key = event.pointerId ?? -1;
+            snapshots.delete(key);
+            snapshots.set(key, takeSnapshot());
+            // 只留最近幾根指標的
+            if (snapshots.size > 4) snapshots.delete(snapshots.keys().next().value!);
         },
         [takeSnapshot],
     );
@@ -206,6 +217,7 @@ export function useTabDragSplit({
             }
             setActiveDrag(dragData);
             tabDragActiveRef.current = true;
+            dragOriginRef.current = dragData;
             const pointerId = (event.activatorEvent as Partial<PointerEvent> | null)?.pointerId;
             releaseMissedEndRef.current?.();
             releaseMissedEndRef.current = installTabDragMissedEndListeners(
@@ -221,8 +233,8 @@ export function useTabDragSplit({
                 typeof pointerId === 'number' ? pointerId : null,
             );
             dragGeometryRef.current = captureTabGroupPanelGeometrySnapshot(rootRef.current);
-            snapshotRef.current = pointerDownSnapshotRef.current ?? takeSnapshot();
-            pointerDownSnapshotRef.current = null;
+            snapshotRef.current = pointerDownSnapshotsRef.current.get(typeof pointerId === 'number' ? pointerId : -1) ?? takeSnapshot();
+            pointerDownSnapshotsRef.current.clear();
         },
         [clearDragState, gestures, restorePreDragActivation, rootRef, takeSnapshot],
     );
@@ -289,21 +301,24 @@ export function useTabDragSplit({
             }
 
             function commitTabDragDrop(e: DragEndEvent): void {
-                const activeData = e.active.data.current;
+                const current = e.active.data.current;
+                const origin = dragOriginRef.current;
                 const overData = e.over?.data.current;
                 const s = stateRef.current;
-                if (!isTabDragData(activeData)) {
+                if (!isTabDragData(current) || !origin || current.tabId !== origin.tabId) {
                     restorePreDragActivation();
                     return;
                 }
-                // 拖曳中版面可能被外部改掉：來源分頁要還在來源格，目標格要還在版面與 groups 裡，不然取消
-                const source = s.groups.find((g) => g.id === activeData.groupId);
-                if (!source || !source.tabOrder.includes(activeData.tabId)) {
-                    restorePreDragActivation();
-                    return;
-                }
+                // 來源照開始拖曳時的格子（dnd-kit 的 active 資料可能已換成外部搬到別格後的）
+                const activeData: TabDragItemData = { ...current, groupId: origin.groupId };
                 const layoutGroupIds = collectLayoutGroupIds(s.layout);
                 const isLiveGroup = (groupId: string) => layoutGroupIds.has(groupId) && s.groups.some((g) => g.id === groupId);
+                // 拖曳中版面可能被外部改掉：來源分頁要還在原來的格子、那一格還在版面裡，目標格也要還在，不然取消
+                const source = s.groups.find((g) => g.id === activeData.groupId);
+                if (!source || !source.tabOrder.includes(activeData.tabId) || !isLiveGroup(source.id)) {
+                    restorePreDragActivation();
+                    return;
+                }
 
                 // 落點照放開的位置：不在任何格子裡（含 6px 容差）不放；分頁列＝插入、body＝放進那一格或開新的一格
                 const pointer = getDragPointer(e);
@@ -328,14 +343,15 @@ export function useTabDragSplit({
                 if (panelHit && pointer) {
                     const inStrip = Math.max(pointer.y, panelHit.panelRect.top) < panelHit.panelRect.top + panelHit.stripHeight;
                     if (!inStrip) target = { kind: 'pane', groupId: panelHit.groupId };
-                    else if (isTabDragData(overData) && overData.groupId === panelHit.groupId) {
-                        const insertion = resolveTabInsertion(e, getDragPointer);
-                        target = insertion ? { kind: 'tab', groupId: insertion.groupId, tabId: insertion.tabId, side: insertion.side } : null;
-                    } else {
-                        // dnd-kit 的目標還沒跟上（剛移到分頁列就放開）：照分頁列上實際的分頁位置
+                    else {
+                        // 分頁列：照放開位置上實際的分頁算（dnd-kit 的目標可能還停在快速移動前的分頁）；量不到才照 dnd-kit 的目標
                         const group = s.groups.find((g) => g.id === panelHit.groupId);
-                        const insertion = group ? resolveTabInsertionFromStrip(rootRef.current, panelHit.groupId, group.tabOrder, pointer) : null;
-                        target = insertion ? { kind: 'tab', groupId: panelHit.groupId, tabId: insertion.tabId, side: insertion.side } : null;
+                        const fromStrip = group ? resolveTabInsertionFromStrip(rootRef.current, panelHit.groupId, group.tabOrder, pointer) : null;
+                        if (fromStrip) target = { kind: 'tab', groupId: panelHit.groupId, tabId: fromStrip.tabId, side: fromStrip.side };
+                        else if (isTabDragData(overData) && overData.groupId === panelHit.groupId) {
+                            const insertion = resolveTabInsertion(e, getDragPointer);
+                            target = insertion ? { kind: 'tab', groupId: insertion.groupId, tabId: insertion.tabId, side: insertion.side } : null;
+                        }
                     }
                 } else if (isTabDragData(overData)) {
                     // 量不到格子的位置：照 dnd-kit 的目標
@@ -387,6 +403,14 @@ export function useTabDragSplit({
             clearDragState();
         }
     }, [clearDragState, restorePreDragActivation]);
+
+    // sensor 結束後拖曳狀態還在：dnd-kit 剛開始就被取消時沒呼叫 onDragEnd／onDragCancel，照取消收尾（重複呼叫沒事）
+    useEffect(() => {
+        gestureSettledRef.current = () => {
+            if (!mountedRef.current || !tabDragActiveRef.current) return;
+            onDragCancel();
+        };
+    }, [onDragCancel]);
 
     return {
         activeDrag,

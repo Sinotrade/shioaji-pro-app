@@ -1213,3 +1213,246 @@ describe('RetainedPaneHost 的細節', () => {
         expect(current.focused).toBe('b');
     });
 });
+
+// ---------- 第五輪審查（Codex 第三輪）的回歸測試 ----------
+
+// 同一個 task 裡連續派送（不讓計時器、React 在中間跑）
+const dispatchNow = (...events: [EventTarget, Event][]) =>
+    act(async () => {
+        for (const [target, event] of events) target.dispatchEvent(event);
+    });
+const pe = (type: string, x: number, y: number, init: PointerEventInit = {}) =>
+    new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, isPrimary: true, ...init });
+const ke = (k: string, init: KeyboardEventInit = {}) => new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true, ...init });
+
+describe('只有 code 是 Escape 的按鍵取消拖曳後，不會接成雙擊 Esc 全部刪單', () => {
+    function WithHotkeys() {
+        useHotkeys({ onOpenPalette: () => {}, onAfterCancelAll: () => {} });
+        return <Harness initial={twoGroups()} />;
+    }
+    beforeEach(() => {
+        resetEscCancelArm();
+        vi.mocked(cancelAllOrders).mockClear();
+        vi.mocked(notify).mockClear();
+    });
+
+    for (const k of ['Unidentified', 'Process']) {
+        it(`分隔線：Esc（第一下）→ 拖拉中 key=${k}、code=Escape 取消 → 再按 Esc：不刪單`, async () => {
+            await render(<WithHotkeys />);
+            await key(document.body, 'Escape');
+            await pointer(separator(), 'pointerdown', 500, 300);
+            await pointer(window, 'pointermove', 650, 300);
+            const cancel = await key(document.body, k, { code: 'Escape' });
+            expect(cancel.defaultPrevented).toBe(true);
+            // 實際上每一下按鍵是各自的 task
+            await flush(0);
+            await key(document.body, 'Escape');
+            await flush(0);
+            expect(cancelAllOrders).not.toHaveBeenCalled();
+            expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+            await pointer(window, 'pointerup', 650, 300);
+        });
+
+        it(`分頁：Esc（第一下）→ 拖曳中 key=${k}、code=Escape 取消 → 再按 Esc：不刪單`, async () => {
+            await render(<WithHotkeys />);
+            await key(document.body, 'Escape');
+            await dragTab('x', { x: 750, y: 300 });
+            await key(document.body, k, { code: 'Escape' });
+            await flush(0);
+            await key(document.body, 'Escape');
+            await flush(80);
+            expect(cancelAllOrders).not.toHaveBeenCalled();
+            expect(spies.onDropTab).not.toHaveBeenCalled();
+            await pointer(document, 'pointerup', 750, 300);
+        });
+
+        it(`分頁還沒拖過門檻：Esc（第一下）→ key=${k}、code=Escape 取消 → 再按 Esc：不刪單`, async () => {
+            await render(<WithHotkeys />);
+            await key(document.body, 'Escape');
+            const frame = tabFrame('x');
+            await pointer(frame, 'pointerdown', 50, 16);
+            await pointer(document, 'pointermove', 54, 18);
+            const cancel = await key(document.body, k, { code: 'Escape' });
+            expect(cancel.defaultPrevented).toBe(true);
+            // 實際上每一下按鍵是各自的 task
+            await flush(0);
+            await key(document.body, 'Escape');
+            await flush(0);
+            expect(cancelAllOrders).not.toHaveBeenCalled();
+            // 已經取消：之後移超過門檻也不開始拖
+            await pointer(document, 'pointermove', 300, 300);
+            await pointer(document, 'pointermove', 750, 300);
+            await flush(80);
+            expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+            await pointer(document, 'pointerup', 750, 300);
+        });
+    }
+
+    it('對照：沒有拖曳時 code-only 的 Esc 不影響雙擊 Esc 全部刪單', async () => {
+        await render(<WithHotkeys />);
+        await key(document.body, 'Escape');
+        await key(document.body, 'Escape');
+        await flush(0);
+        expect(cancelAllOrders).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Esc 取消後馬上恢復按鍵', () => {
+    it('同一個 task 裡 Esc 取消拖曳後接著按 B、Enter：B、Enter 照常往下傳，只擋結束拖曳的那一下 Esc', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const got: string[] = [];
+        const listener = (e: KeyboardEvent) => got.push(e.key);
+        document.body.addEventListener('keydown', listener);
+        await dragTab('x', { x: 750, y: 300 });
+        await dispatchNow([document.body, ke('Escape')], [document.body, ke('b')], [document.body, ke('Enter')]);
+        document.body.removeEventListener('keydown', listener);
+        expect(got).toEqual(['b', 'Enter']);
+        await pointer(document, 'pointerup', 750, 300);
+        await flush(80);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+    });
+});
+
+describe('開始拖曳與取消緊接發生', () => {
+    for (const [name, cancel] of [
+        ['沒有按鍵的移動', () => [document, pe('pointermove', 260, 300, { buttons: 0 })] as [EventTarget, Event]],
+        ['Esc', () => [document.body, ke('Escape')] as [EventTarget, Event]],
+        ['視窗隱藏', () => {
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+            return [document, new Event('visibilitychange')] as [EventTarget, Event];
+        }],
+        ['同一根指標又按下', () => [document, pe('pointerdown', 260, 300)] as [EventTarget, Event]],
+    ] as const) {
+        it(`開始拖曳的同一個 task 裡${name}：拖曳狀態收掉、焦點還原、鍵盤與 Delete 恢復`, async () => {
+            await render(<Harness initial={twoGroups()} />);
+            const frame = tabFrame('z');
+            await pointer(frame, 'pointerdown', 550, 16);
+            expect(current.focused).toBe('b');
+            await dispatchNow([document, pe('pointermove', 570, 36)], [document, pe('pointermove', 580, 46)], cancel());
+            await flush(80);
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+            expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+            expect(current.focused).toBe('a');
+            expect(await keyboardFree()).toBe(true);
+            const tab = tabFrame('x').querySelector('[role="tab"]') as HTMLElement;
+            await key(tab, 'Delete');
+            expect(spies.onClose).toHaveBeenCalledWith('x');
+            expect(spies.onDropTab).not.toHaveBeenCalled();
+        });
+    }
+});
+
+describe('拖曳中來源分頁被外部搬到別格', () => {
+    it('拖到右緣時來源分頁被搬到目標格：放開不提交', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 980, y: 300 });
+        await act(async () => setHarness((p) => ({ ...p, groups: { a: { tabs: ['x'], active: 'x' }, b: { tabs: ['z', 'y'], active: 'z' } } })));
+        await pointer(document, 'pointermove', 981, 300);
+        await drop({ x: 981, y: 300 });
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        expect(current.groups.b!.tabs).toEqual(['z', 'y']);
+    });
+
+    it('來源分頁被搬走後拖回原來那一格中央：不把它搬回去', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 750, y: 300 });
+        await act(async () => setHarness((p) => ({ ...p, groups: { a: { tabs: ['x'], active: 'x' }, b: { tabs: ['z', 'y'], active: 'z' } } })));
+        await pointer(document, 'pointermove', 250, 300);
+        await pointer(document, 'pointermove', 251, 300);
+        await flush();
+        await drop({ x: 251, y: 300 });
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        expect(current.groups.a!.tabs).toEqual(['x']);
+    });
+});
+
+describe('分頁列上快速放開照放開位置', () => {
+    it('別格的分頁先停在 x 左半、同一個 task 裡移到 y 右半放開：插在 y 後面', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('z', { x: 30, y: 16 });
+        await dispatchNow([document, pe('pointermove', 180, 16)], [document, pe('pointerup', 180, 16)]);
+        await flush(80);
+        expect(spies.onDropTab).toHaveBeenCalledWith('z', { groupId: 'a', index: 2 });
+    });
+
+    it('同一格：x 先停在自己上面、同一個 task 裡移到 y 右半放開：排到 y 後面', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 70, y: 16 });
+        await dispatchNow([document, pe('pointermove', 190, 16)], [document, pe('pointerup', 190, 16)]);
+        await flush(80);
+        expect(spies.onReorderTabs).toHaveBeenCalledWith('a', ['y', 'x']);
+    });
+
+    it('捲出分頁列的分頁不算：指標落在捲出去的 w 上，照看得到的 z 算', async () => {
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this.hasAttribute('data-tab-strip-scroller') && this.closest('[data-tab-group-panel-id="b"]')) return rect(501, 0, 100, STRIP);
+            return rectOf(this);
+        });
+        const initial = twoGroups();
+        initial.groups.b = { tabs: ['z', 'w'], active: 'z' };
+        await render(<Harness initial={initial} />);
+        await dragTab('x', { x: 750, y: 300 });
+        await dispatchNow([document, pe('pointermove', 690, 16)], [document, pe('pointerup', 690, 16)]);
+        await flush(80);
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b', index: 1 });
+    });
+});
+
+describe('不同指標裝置都是主要指標', () => {
+    it('觸控按下後、開始拖之前滑鼠在別處按下：Esc 焦點回到觸控按下之前的格子', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await pointer(tabFrame('z'), 'pointerdown', 550, 16, { pointerType: 'touch' });
+        await pointer(panelOf('b'), 'pointerdown', 750, 300, { pointerId: 2, pointerType: 'mouse' });
+        await pointer(document, 'pointermove', 570, 36, { pointerType: 'touch' });
+        await pointer(document, 'pointermove', 580, 46, { pointerType: 'touch' });
+        await flush();
+        await pointer(document, 'pointermove', 250, 300, { pointerType: 'touch' });
+        await flush();
+        await key(document.body, 'Escape');
+        await flush(80);
+        expect(current.focused).toBe('a');
+        await pointer(document, 'pointerup', 250, 300, { pointerType: 'touch' });
+        await pointer(document, 'pointerup', 750, 300, { pointerId: 2, pointerType: 'mouse' });
+    });
+});
+
+describe('RetainedPaneHost：沒有有效量測時不提早通知 onShown', () => {
+    function Host({ groupId, withLayout }: { groupId: Gid | undefined; withLayout: boolean }) {
+        return (
+            <div style={{ position: 'relative' }}>
+                {withLayout && (
+                    <TabGroupSplitLayout<Gid, Tid>
+                        layout={{ type: 'leaf', groupId: 'a' }}
+                        groups={[{ id: 'a', activeTabId: 'x', tabOrder: ['x'] }]}
+                        focusedGroupId='a'
+                        onFocusGroup={() => {}}
+                        onSplitRatioChange={() => {}}
+                        onDropTab={() => {}}
+                        onReorderTabs={() => {}}
+                        renderGroup={(g) => <TabGroupPanel groupId={g} strip={null} />}
+                    />
+                )}
+                <RetainedPaneHost<Gid> groupId={groupId} isVisible onShown={(el) => spies.onShown('x', true, el.style.width)}>
+                    <Heavy id='x' />
+                </RetainedPaneHost>
+            </div>
+        );
+    }
+
+    it('還沒指定 group：不通知', async () => {
+        await render(<Host groupId={undefined} withLayout />);
+        await flush(0);
+        expect(spies.onShown).not.toHaveBeenCalled();
+    });
+
+    it('強制量測、對應的 body 還沒掛上：不通知；body 出現、量到之後才通知一次', async () => {
+        vi.stubGlobal('__SJ_FORCE_ANCHOR_FALLBACK__', true);
+        panelRects = { a: { left: 0, top: 0, width: 500, height: 600 } };
+        await render(<Host groupId='a' withLayout={false} />);
+        await flush(0);
+        expect(spies.onShown).not.toHaveBeenCalled();
+        await act(async () => root!.render(<Host groupId='a' withLayout />));
+        await flush(0);
+        expect(spies.onShown.mock.calls).toEqual([['x', true, '500px']]);
+    });
+});

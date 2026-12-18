@@ -14,8 +14,11 @@
 // 那一下 Esc 先關浮層，拖曳要再按一次 Esc 才取消；其他按鍵不受影響
 
 import { pushEscHandler } from '../../hooks/use-esc-close';
+import { resetEscCancelArm } from '../../lib/esc-cancel-arm';
 
 let activeGuards = 0;
+// 最近一個 keydown（isolateEarly 最先收到）：拿來認出「結束拖曳的那一下 Esc」
+let lastKeyEvent: KeyboardEvent | null = null;
 
 function isEscape(event: KeyboardEvent): boolean {
     return event.key === 'Escape' || event.code === 'Escape';
@@ -23,11 +26,22 @@ function isEscape(event: KeyboardEvent): boolean {
 
 // 模組載入時註冊一次，平常什麼都不做
 function isolateEarly(event: KeyboardEvent): void {
+    lastKeyEvent = event;
     if (activeGuards === 0 || isEscape(event)) return;
     event.stopImmediatePropagation();
     if (!event.metaKey) event.preventDefault();
 }
 if (typeof window !== 'undefined') window.addEventListener('keydown', isolateEarly, true);
+// 開發時模組熱替換：拿掉舊的，免得累積
+(import.meta as ImportMeta & { hot?: { dispose(cb: () => void): void } }).hot?.dispose(() => window.removeEventListener('keydown', isolateEarly, true));
+
+/**
+ * 拖曳用掉了一下 Esc：清掉「雙擊 Esc 全部刪單」等待中的第一下。use-hotkeys 只認 key 是 Escape 的，
+ * 只有 code 是 Escape（key 是 Unidentified、Process）的那一下它不會清，這裡一律清（拖曳開始前的取消也一樣）
+ */
+export function consumeDragEscape(): void {
+    resetEscCancelArm();
+}
 
 export interface DragKeyboardGuardOptions {
     /** 拖曳用的指標；保底解除只看這根（null：只看主要指標） */
@@ -43,10 +57,13 @@ export function installDragKeyboardGuard({ pointerId, onCancel, onMissedEnd = on
     let released = false;
     // 正在處理結束拖曳的那一下 Esc：拿掉隔離要等這次派送結束，這一下才不會在拿掉之後繼續往下傳
     let endingOnEscape = false;
+    let endingEvent: KeyboardEvent | null = null;
     let missedEndTimer: number | null = null;
     const cancelOnEscape = (): void => {
         if (released) return;
         endingOnEscape = true;
+        endingEvent = lastKeyEvent;
+        consumeDragEscape();
         try {
             onCancel();
         } finally {
@@ -54,9 +71,14 @@ export function installDragKeyboardGuard({ pointerId, onCancel, onMissedEnd = on
         }
     };
     const isolate = (event: KeyboardEvent): void => {
+        // 已解除：只擋結束拖曳的那一下 Esc，其他按鍵照常
+        if (released) {
+            if (event === endingEvent) event.stopPropagation();
+            return;
+        }
         event.stopPropagation();
         // use-esc-close 只認 key：只有 code 是 Escape 的（部分鍵盤）在這裡取消
-        if (!released && event.code === 'Escape' && event.key !== 'Escape' && !event.repeat) {
+        if (event.code === 'Escape' && event.key !== 'Escape' && !event.repeat) {
             event.preventDefault();
             cancelOnEscape();
         }

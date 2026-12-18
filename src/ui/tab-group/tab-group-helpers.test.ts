@@ -146,8 +146,9 @@ describe('分割落點（左右 20%、body 上下 20%、分頁列留給排序）
     it('左右', () => {
         expect(at(100, 300)).toBe('left');
         expect(at(950, 300)).toBe('right');
-        // 左右優先於分頁列
-        expect(at(100, 10)).toBe('left');
+        // 分頁列的左右兩端也留給排序（和元件的落點一致）
+        expect(at(100, 10)).toBeNull();
+        expect(at(950, 10)).toBeNull();
     });
 
     it('分頁列與 body 中央不分割', () => {

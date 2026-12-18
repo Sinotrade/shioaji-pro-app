@@ -20,7 +20,7 @@ import type {
     SensorInstance,
     SensorProps,
 } from '@dnd-kit/core';
-import { installDragKeyboardGuard } from '../drag-keyboard-guard';
+import { consumeDragEscape, installDragKeyboardGuard } from '../drag-keyboard-guard';
 import { recordTabDragPointer } from './tab-drag-pointer';
 
 interface PointerCoordinates {
@@ -100,6 +100,14 @@ export function shouldActivateTabDragFromDistanceSample({ elapsedMs, overThresho
 export class TabDragGestures {
     private readonly live = new Set<{ terminate(): void; cancel(): void }>();
     private mounted = true;
+
+    /** onSettled：每次拖曳結束或取消、dnd-kit 的回呼跑完之後呼叫（dnd-kit 剛開始就取消時可能不呼叫 onDragCancel，擁有者在這裡補收尾） */
+    constructor(private readonly onSettled?: () => void) {}
+
+    /** sensor 結束或取消後呼叫 */
+    settle(): void {
+        if (this.mounted) this.onSettled?.();
+    }
 
     add(gesture: { terminate(): void; cancel(): void }): boolean {
         if (!this.mounted) return false;
@@ -348,7 +356,11 @@ export class TabDragPointerSensor implements SensorInstance {
             this.props.onMove(coordinates);
             this.endTimer = window.setTimeout(() => {
                 this.endTimer = null;
-                this.props.onEnd();
+                try {
+                    this.props.onEnd();
+                } finally {
+                    this.props.options.gestures?.settle();
+                }
             }, 0);
             return;
         }
@@ -370,14 +382,22 @@ export class TabDragPointerSensor implements SensorInstance {
         if (this.ended) return;
         this.detach();
         if (!this.activated) this.props.onAbort(this.props.active);
-        this.props.onEnd();
+        try {
+            this.props.onEnd();
+        } finally {
+            this.props.options.gestures?.settle();
+        }
     }
 
     private handleCancel(): void {
         if (this.ended) return;
         this.detach();
         if (!this.activated) this.props.onAbort(this.props.active);
-        this.props.onCancel();
+        try {
+            this.props.onCancel();
+        } finally {
+            this.props.options.gestures?.settle();
+        }
     }
 
     private handleKeydown(event: KeyboardEvent): void {
@@ -385,8 +405,9 @@ export class TabDragPointerSensor implements SensorInstance {
         // 結束後還留 50ms 的監聽（擋放開後的點擊）：這段時間的 Esc 不是取消拖曳，不攔；
         // 開始拖曳後的 Esc 由 drag-keyboard-guard 處理，到不了這裡
         if (this.ended || this.activated) return;
-        // D5：這一下 Esc 用來取消拖曳，不算成「雙擊 Esc 全部刪單」的第一下
+        // D5：這一下 Esc 用來取消拖曳，不算成「雙擊 Esc 全部刪單」的第一下；只有 code 是 Escape 的也清掉等待中的第一下
         event.preventDefault();
+        consumeDragEscape();
         this.handleCancel();
     }
 

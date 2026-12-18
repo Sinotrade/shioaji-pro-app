@@ -57,7 +57,8 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
         return subscribeTabGroupBodyRect(groupId, container, (rect) => {
             setMeasuredFallbackRect(rect);
             setAwaitsFirstFallbackRect(false);
-            setFallbackRectCurrent(true);
+            // 量不到（對應的 body 還沒掛上）不算量到：等 body 出現、量到之後才通知 onShown
+            setFallbackRectCurrent(rect !== null);
         });
     }, [groupId, measuresFallbackRect]);
 
@@ -94,7 +95,8 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
     const onShownRef = useRef(onShown);
     onShownRef.current = onShown;
     const shownRef = useRef(false);
-    const ready = isVisible && !awaitsFirstFallbackRect && (!measuresFallbackRect || fallbackRectCurrent);
+    // 還沒指定 group 時畫不出來（display:none），不算顯示
+    const ready = isVisible && groupId !== undefined && !awaitsFirstFallbackRect && (!measuresFallbackRect || fallbackRectCurrent);
     useLayoutEffect(() => {
         if (!isVisible) {
             shownRef.current = false;
