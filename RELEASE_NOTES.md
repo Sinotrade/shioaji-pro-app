@@ -7,11 +7,13 @@
 - 自訂分鐘：輸入 1–240 的整數（也可以直接點常見值），只改這張圖，其他圖維持原本週期；預設會順便加入常用週期，之後每張 K 線圖的選單都看得到。
 - 管理常用週期：勾選、排序、刪除自訂週期，最多 12 個；也可以設定工具列直接顯示前幾個常用週期（0–5 個，預設 0＝只用選單）。
 - 自訂 N 分 K 從每天 00:00 起每 N 分切一根，遇到開盤、收盤或跨日時，那一根可能不足 N 分；1／5／15／60 分 K 和原本完全一樣。K 線上的成交標記也照同樣的切法落在對的那根。
-- 指標「在哪些週期顯示」的清單也會列出常用與自訂週期。
+- 指標設定的「時框顯示」會列出常用與自訂週期，可以逐一勾選這個指標要在哪些週期顯示；之後從常用移除的自訂週期，原本的勾選也會保留，不會被重設。
 
-![K 線週期選單：常用、其他、自訂分鐘、管理常用週期（模擬環境）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-kline-interval-menu.png)
+![K 線週期選單：常用、其他、自訂分鐘、管理常用週期（模擬環境，已開隱私模式）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-kline-interval-menu.png)
 
 ![自訂分鐘週期：輸入 45，套用到這張圖並加入常用週期（測試資料示意）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-kline-interval-custom.png)
+
+![指標設定的「時框顯示」：逐一勾選要在哪些週期顯示，自訂週期也列在裡面（模擬環境）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-kline-interval-indicator.png)
 
 ### 閃電下單：每個價位分開顯示「成交｜未成交」（#414）
 
@@ -49,7 +51,7 @@
 - 設定 → 風控「游標移動帶價」下面多一個「十字線自由移動」，預設關閉（照舊吸附在 K 棒收盤價）；打開後十字線停在游標所在的價位。
 - K 棒的價格標籤、價格軸、現價與委託線標籤改依跳動點顯示，就是點下去會帶入的價格：台指期顯示 23456（不再是 23456.00），2330 千元以上跳 5。指數維持兩位小數，美股不變。同一個價格軸上的均線最新值標籤也會用同樣的格式。
 
-![2330 日線切成對數座標（模擬環境）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-chart-log-scale.png)
+![2330 日線切成對數座標：價格軸刻度間距依對數變化，早期低價區不再被壓扁（模擬環境）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-chart-log-scale.png)
 
 ![設定 → 風控：「十字線自由移動」，預設關閉](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-crosshair-free-setting.png)
 
@@ -68,12 +70,12 @@
 - 畫圖物件的設定視窗之前每改一項就自己關掉，現在可以連續改顏色、線寬、線型、不透明度，按「完成」或 Esc 才關。
 - 選取畫圖物件、焦點在圖上時，方向鍵可以微調位置：←→ 一根 K 棒、↑↓ 一個跳動價位，按住 Shift 一次 10 倍；連按算一步，一次就能復原。鎖定的物件不會動。
 
-![連續改了顏色、線寬、虛線、不透明度，設定視窗仍開著（模擬環境）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-drawing-settings.png)
+![畫圖設定視窗：連續改了顏色、線寬、虛線、不透明度，視窗仍開著（模擬環境）](https://raw.githubusercontent.com/Sinotrade/shioaji-pro-app/v0.1.65/docs/images/release-0.1.65-drawing-settings.png)
 
 ### 到價警示可以發系統通知（#536）
 
 - 條件單設定新增「到價警示系統通知」，預設關閉。開啟後，到價警示觸發時除了 App 內通知，也會發一則 macOS／Windows 系統通知：標題是商品、突破或跌破與觸發價，內文是現價與時間，不含帳號、數量或金額。
-- 開啟時會向系統要通知權限；沒看到通知時，請到系統設定的通知確認 Shioaji Pro 已允許。網頁版不提供。
+- 第一次開啟時，系統會跳出通知權限的詢問，請按允許。macOS 要在「系統設定 → 通知」允許 Shioaji Pro，才會跳出通知橫幅；沒看到通知時請先檢查這裡。網頁版不提供。
 
 ### 美股：支援 NASDAQ 指數（#495）
 
@@ -100,10 +102,10 @@
 ### 驗證範圍
 
 - 本版各項在原 PR 都跑過 `tsc -b`、`vitest run`、`vite build`，release PR 的 CI 會再跑一次。
-- 發版前把本版所有 PR 合成一個整合版，在模擬環境逐項實際操作（2026-12-18）：閃電下單分段格（TMF 限價掛單、刪單、市價買賣）、語音播報、已實現淨損益（逐筆算式對過）、匯出成交（檔案內容逐欄比對）、對數座標、十字線自由移動、期貨標題與月份搜尋、畫圖設定與方向鍵微調、下方面板分頁、委託回報與伺服器版本的正常路徑。重試、版本不符、核可頁載入失敗等情境無法在畫面上製造，由自動測試涵蓋。
-- 本版截圖都在模擬環境整合版拍攝並開隱私模式，不是實際帳戶畫面；「自訂分鐘」對話框是開發用示範頁（深色、測試資料）。
+- 發版前把本版所有 PR 合成一個整合版，在模擬環境逐項實際操作（2026-12-18）：閃電下單分段格（TMF 限價掛單、刪單、市價買賣）、語音播報、已實現淨損益（逐筆算式對過）、匯出成交（檔案內容逐欄比對）、對數座標、十字線自由移動、期貨標題與月份搜尋、畫圖設定與方向鍵微調、下方面板分頁、K 線週期選單（7 分、45 分、午夜切點、指標時框顯示、彈出視窗）、NASDAQ 指數搜尋、委託回報與伺服器版本的正常路徑。重試、版本不符、核可頁載入失敗等情境無法在畫面上製造，由自動測試涵蓋。
+- 本版截圖都在模擬環境整合版拍攝並開隱私模式，不是實際帳戶畫面（深色、淺色主題都有）；「自訂分鐘」對話框是開發用示範頁（測試資料）。
 - 本版沒有在正式環境下單驗證。以下尚未驗證：Agent 核可視窗在正式環境（含 Windows）實際核可一筆、淨損益與永豐手機 App 對照、到價警示系統通知實機、Linux 實機、Windows 原生。
-- 內建 Shioaji 為 1.8.1；本版 private runtime pin 為 `shioaji-pro-desktop@4de91f0`。
+- 內建 Shioaji 為 1.8.1；本版 private runtime pin 為 `shioaji-pro-desktop@32f7204`。
 
 ---
 
