@@ -500,6 +500,31 @@ export const pnlDetailRow = style({
     lineHeight: 1.8,
 });
 
+// 已實現損益：期貨／選擇權的手續費、期交稅、淨損益（#405）
+export const pnlCostLine = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    columnGap: vars.space.md,
+    fontFamily: vars.font.mono,
+    fontSize: '0.64rem',
+    fontVariantNumeric: 'tabular-nums',
+    lineHeight: 1.6,
+    color: vars.color.mutedForeground,
+});
+
+// 逐筆列下方那行：再小一點、和上一列貼近
+export const pnlCostLineRow = style({
+    fontSize: '0.6rem',
+    lineHeight: 1.4,
+    marginTop: '-2px',
+    marginBottom: '2px',
+});
+
+export const pnlCostNet = style({
+    fontWeight: 600,
+});
+
 export const pnlDetailRowClickable = style({
     cursor: 'pointer',
     ':hover': { color: vars.color.accent },

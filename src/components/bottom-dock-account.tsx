@@ -57,8 +57,12 @@ import { isNoTradePermissionError, permissionKindOnly } from '../lib/trade-permi
 import type { QueryFailure } from '../lib/trading-state';
 import * as panel from './panel.css';
 import { TwPnlDetail, twRealizedQty } from './tw-account-detail';
+import { addCost, EMPTY_COST, futuresCost, futuresCostTotal, STOCK_NET_NOTE, type RealizedCostTotal } from '../lib/realized-cost';
 
 // ---- helpers ----
+
+// 手續費／稅：SDK 為整數，保險起見保留到 2 位、整數不顯示小數；千分位跟設定
+const fmtCost = (v: number) => fmtNum(v, { max: 2 });
 
 function dirOfAmount(n: number): 'up' | 'down' | 'flat' {
     return n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
@@ -342,6 +346,10 @@ const nameKey = (r: AccountedPnl) => `${r.market}:${r.code}`;
 interface PnlData {
     rows: AccountedPnl[];
     total: number;
+    /** 期貨／選擇權的手續費、期交稅（#405）：和 total 同一個來源（sum 或列表）逐帳戶加總 */
+    cost: RealizedCostTotal;
+    /** total 含證券損益（證券 pnl 券商已扣費稅，只有期權列另扣） */
+    hasStock: boolean;
 }
 
 function PnlSection({
@@ -439,10 +447,27 @@ function PnlSection({
                             {pnl.rows.length} 筆
                         </span>
                     </button>
+                    {pnl.cost.rows + pnl.cost.missing > 0 && (
+                        <div className={styles.pnlCostLine}>
+                            <span>手續費 {pnl.cost.missing > 0 ? '—' : maskMoney(fmtCost(pnl.cost.fee), privMoney)}</span>
+                            <span>期交稅 {pnl.cost.missing > 0 ? '—' : maskMoney(fmtCost(pnl.cost.tax), privMoney)}</span>
+                            <span>
+                                淨損益{' '}
+                                {/* 有期貨列缺費稅時合計不完整，費稅與淨額都顯示 —，不顯示看似精確的數字 */}
+                                {pnl.cost.missing > 0 ? '—' : (
+                                    <span className={`${styles.pnlCostNet} ${panel.dirText[dirOfAmount(pnl.total - pnl.cost.fee - pnl.cost.tax)]}`}>
+                                        {maskMoney(fmtSigned(pnl.total - pnl.cost.fee - pnl.cost.tax, 0), privMoney)}
+                                    </span>
+                                )}
+                            </span>
+                            {pnl.hasStock && <span>{STOCK_NET_NOTE}</span>}
+                        </div>
+                    )}
                     {open &&
                         pnl.rows.map((r) => {
                             const key = `${r.accountKey}-${r.market}-${r.id}-${'dseq' in r ? r.dseq : r.date}`;
                             const rowOpen = detailOpen.has(key);
+                            const rowCost = r.market === 'F' ? futuresCost(r) : null;
                             return (
                                 <Fragment key={key}>
                                     <div
@@ -475,6 +500,21 @@ function PnlSection({
                                             {maskMoney(fmtSigned(r.pnl, 0), privMoney)}
                                         </span>
                                     </div>
+                                    {/* 期貨列一律有這行；缺手續費或稅時三格都顯示 —，不當成 0 */}
+                                    {r.market === 'F' && (
+                                        <div className={`${styles.pnlCostLine} ${styles.pnlCostLineRow}`}>
+                                            <span>手續費 {rowCost ? maskMoney(fmtCost(rowCost.fee), privMoney) : '—'}</span>
+                                            <span>期交稅 {rowCost ? maskMoney(fmtCost(rowCost.tax), privMoney) : '—'}</span>
+                                            <span>
+                                                淨{' '}
+                                                {rowCost ? (
+                                                    <span className={`${styles.pnlCostNet} ${panel.dirText[dirOfAmount(rowCost.net)]}`}>
+                                                        {maskMoney(fmtSigned(rowCost.net, 0), privMoney)}
+                                                    </span>
+                                                ) : '—'}
+                                            </span>
+                                        </div>
+                                    )}
                                     {rowOpen && (
                                         <div className={styles.pnlCloseDetail}>
                                             <TwPnlDetail account={r.account} market={r.market} row={r} version={version} />
@@ -894,6 +934,8 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
     const pnlFetcher = useCallback(async (): Promise<PnlData> => {
         const rows: AccountedPnl[] = [];
         let total = 0;
+        let cost = EMPTY_COST;
+        let hasStock = false;
         // 全部帳戶、列表與總額都等完：先到的暫時性錯誤不能蓋掉同批裡的真錯誤
         await settleAccountQueries(
             queryAccounts.map(async (account) => {
@@ -911,10 +953,17 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
                 total += haveSum
                     ? sum.total.pnl
                     : list.reduce((s, r) => s + r.pnl, 0);
+                // 費稅和總額同一來源：sum 有料就加 sum 的期貨列，否則加列表（#405）
+                if (m === 'F') {
+                    cost = addCost(cost, futuresCostTotal(haveSum ? sum.profitloss_sum : list));
+                    // sum 有非零總額卻沒有逐列明細：拿不到這個帳戶的費稅，合計不完整
+                    if (haveSum && sum.total.pnl !== 0 && sum.profitloss_sum.length === 0) cost = addCost(cost, { ...EMPTY_COST, missing: 1 });
+                }
+                else if (list.length > 0 || (haveSum && sum.total.pnl !== 0)) hasStock = true;
             }),
         );
         rows.sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl));
-        return { rows, total };
+        return { rows, total, cost, hasStock };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showStock, showFut, selKey]);
     const { data: pnl, refresh: refreshPnl, loading: loadingPnl, error: errorPnl, updatedAt: pnlUpdatedAt } = useQuery<PnlData>(

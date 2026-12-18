@@ -150,6 +150,87 @@ it('#268 遮金額：今日已實現損益展開列的數量也遮', async () =>
     }
 });
 
+it('#405 今日已實現損益：期貨列顯示手續費、期交稅與淨損益，遮金額時一併遮', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    fixture.accounts.forEach(a => { a.account_type = 'F'; a.account_id = `${a.account_id.split('-')[0]}-405`; });
+    const { resolveContract } = await import('../lib/shioaji');
+    vi.mocked(resolveContract).mockReset().mockImplementation(async (code: string) => ({ code: code.trim(), name: '' }) as never);
+    fixture.pnl.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405'
+        ? [{ id: 1, code: 'TXFL6', pnl: 2000, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46 }] : []);
+    fixture.summary.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405'
+        ? { total: { pnl: 2000 }, profitloss_sum: [{ code: 'TXFL6', quantity: 1, pnl: 2000, direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46, currency: 'TWD' }] }
+        : { total: { pnl: 0 }, profitloss_sum: [] });
+    await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'F', scopeAccount: null })); });
+    await act(async () => { await Promise.resolve(); });
+    let text = JSON.stringify(view!.toJSON());
+    // 收合時總額下方就有合計
+    expect(text).toMatch(/手續費 .*40/);
+    expect(text).toMatch(/期交稅 .*46/);
+    expect(text).toMatch(/\+1,?914/);
+    const toggle = view!.root.findAll(node => node.type === 'button' && node.props.title === '展開明細')[0]!;
+    await act(async () => { toggle.props.onClick(); });
+    text = JSON.stringify(view!.toJSON());
+    expect(text.match(/\+1,?914/g)?.length).toBe(2);
+    const { setPrivacyMoney } = await import('../lib/privacy');
+    setPrivacyMoney(true);
+    try {
+        await act(async () => { await Promise.resolve(); });
+        text = JSON.stringify(view!.toJSON());
+        expect(text).not.toMatch(/[+-]1,?914|[+-]2,?000/);
+        expect(text).not.toMatch(/"(40|46)"/);
+    } finally {
+        setPrivacyMoney(false);
+    }
+});
+it('#405 今日淨損益的費稅和總額同一來源：summary 比列表新時用 summary 的費稅', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    fixture.accounts.forEach(a => { a.account_type = 'F'; a.account_id = `${a.account_id.split('-')[0]}-405b`; });
+    const { resolveContract } = await import('../lib/shioaji');
+    vi.mocked(resolveContract).mockReset().mockImplementation(async (code: string) => ({ code: code.trim(), name: '' }) as never);
+    // 列表只有第一筆，summary 已含第二筆（兩次查詢之間又平倉一次）
+    fixture.pnl.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405b'
+        ? [{ id: 1, code: 'TXFL6', pnl: 2000, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46 }] : []);
+    fixture.summary.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405b'
+        ? { total: { pnl: 4000 }, profitloss_sum: [{ code: 'TXFL6', quantity: 2, pnl: 4000, direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 80, tax: 92, currency: 'TWD' }] }
+        : { total: { pnl: 0 }, profitloss_sum: [] });
+    await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'F', scopeAccount: null })); });
+    await act(async () => { await Promise.resolve(); });
+    const text = JSON.stringify(view!.toJSON());
+    expect(text).toContain('"淨損益"');
+    expect(text).toMatch(/"\+3,?828"/);
+    expect(text).not.toMatch(/3,?914/);
+});
+
+it('#405 今日費稅缺值：合計費稅與淨額顯示 —；summary 有總額卻無逐列明細也算缺', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    fixture.accounts.forEach(a => { a.account_type = 'F'; a.account_id = `${a.account_id.split('-')[0]}-405c`; });
+    const { resolveContract } = await import('../lib/shioaji');
+    vi.mocked(resolveContract).mockReset().mockImplementation(async (code: string) => ({ code: code.trim(), name: '' }) as never);
+    // A 帳戶完整；B 帳戶 summary 有總額但 profitloss_sum 是空的，列表那筆缺稅
+    fixture.pnl.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405c'
+        ? [{ id: 1, code: 'TXFL6', pnl: 2000, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46 }]
+        : [{ id: 2, code: 'MXFL6', pnl: 500, quantity: 1, date: '20261218', direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 20 }]);
+    fixture.summary.mockReset().mockImplementation(async (_market, account) => account.account_id === 'A-405c'
+        ? { total: { pnl: 2000 }, profitloss_sum: [{ code: 'TXFL6', quantity: 1, pnl: 2000, direction: 'Buy', entry_price: 23000, cover_price: 23010, fee: 40, tax: 46, currency: 'TWD' }] }
+        : { total: { pnl: 500 }, profitloss_sum: [] });
+    await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'F', scopeAccount: null })); });
+    await act(async () => { await Promise.resolve(); });
+    let text = JSON.stringify(view!.toJSON());
+    expect(text).toMatch(/"手續費 ","—"/);
+    expect(text).toMatch(/"期交稅 ","—"/);
+    expect(text).toMatch(/"淨損益"," ","—"/);
+    expect(text).not.toMatch(/2,?414|1,?914/);
+    const toggle = view!.root.findAll(node => node.type === 'button' && node.props.title === '展開明細')[0]!;
+    await act(async () => { toggle.props.onClick(); });
+    text = JSON.stringify(view!.toJSON());
+    // 缺稅那筆：手續費、期交稅、淨三格都 —；完整那筆照算
+    expect(text.match(/"淨"," ","—"/g)?.length).toBe(1);
+    expect(text).toMatch(/"\+1,?914"/);
+});
+
 it('今日已實現損益：股票以股數查（零股不截成 0 張），每筆可展開沖銷明細', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });

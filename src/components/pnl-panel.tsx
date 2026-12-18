@@ -9,7 +9,7 @@ import { apiPost } from '../lib/api';
 import { createAccountQuery } from '../lib/account-query';
 import type { Account } from '../lib/types/portfolio';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { fmtMoney, fmtSigned } from '../lib/utils/format';
+import { fmtMoney, fmtNum, fmtSigned } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
 import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
@@ -24,6 +24,7 @@ import type { ProfitLoss } from '../lib/shioaji';
 import { twIsoDate } from '../lib/tw-account-detail';
 import { profitLossCacheKey, withProfitLossCache } from '../lib/profit-loss-cache-lock';
 import { TwRealizedTable, type TwRealizedRow } from './tw-account-detail';
+import { futuresCostTotal, STOCK_NET_NOTE } from '../lib/realized-cost';
 
 interface PnlRow extends TwRealizedRow {
     /** YYYY-MM-DD（期貨回 YYYYMMDD、股票回 YYYY-MM-DD，統一後才能排序） */
@@ -120,6 +121,10 @@ export function PnlPanel() {
     </div>;
     const rows = data ?? [];
     const total = rows.reduce((s, r) => s + r.pnl, 0);
+    // 期貨／選擇權列的手續費、期交稅（#405）；證券列 SDK 不分列
+    const cost = futuresCostTotal(rows.filter(r => r.market === 'F').map(r => r.row));
+    const net = total - cost.fee - cost.tax;
+    const hasStock = rows.some(r => r.market === 'S');
     const wins = rows.filter((r) => r.pnl > 0);
     const losses = rows.filter((r) => r.pnl < 0);
     const winRate = rows.length
@@ -157,6 +162,22 @@ export function PnlPanel() {
                 </div>
                 <EquityCurve rows={rows} />
             </div>
+            {cost.rows + cost.missing > 0 && (
+                <div className={styles.costLine}>
+                    <span>
+                        淨損益{' '}
+                        {/* 有期貨列缺費稅時合計不完整，不顯示看似精確的淨額 */}
+                        {cost.missing > 0 ? '—' : (
+                            <span className={`${styles.costNet} ${panel.dirText[net > 0 ? 'up' : net < 0 ? 'down' : 'flat']}`}>
+                                {maskMoney(fmtSigned(net, 0), privMoney)}
+                            </span>
+                        )}
+                    </span>
+                    <span>手續費 {cost.missing > 0 ? '—' : maskMoney(fmtNum(cost.fee, { max: 2 }), privMoney)}</span>
+                    <span>期交稅 {cost.missing > 0 ? '—' : maskMoney(fmtNum(cost.tax, { max: 2 }), privMoney)}</span>
+                    {hasStock && <span>{STOCK_NET_NOTE}</span>}
+                </div>
+            )}
             <div className={dock.accountGrid}>
                 <div className={dock.statCard}>
                     <span className={dock.statCardLabel}>筆數 / 勝率</span>
