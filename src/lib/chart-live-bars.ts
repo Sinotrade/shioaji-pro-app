@@ -111,7 +111,7 @@ export function mergePendingTrades(
 // 完整累計量，這一筆和上一筆的差＝這段時間所有計量成交，與伺服器 1 分 K 的量同一個來源。
 // 價格（開高低收）照舊逐筆。
 //
-// - 沒有累計量（0、缺）：用這一筆自己的量，下一筆重新記基準
+// - 沒有累計量（0、缺）：用這一筆自己的量，下一筆重新記基準（晚到的回 null）
 // - 第一筆、scope 換了（換盤別、換日、重新連線）、或離上一筆超過 LIVE_VOLUME_MAX_GAP_SEC：
 //   先記基準，用自己的量 — 不把累計整包、斷線或很久以前的量算進這一根
 // - 累計變大：用差
@@ -140,12 +140,15 @@ export function emptyCumulativeVolume(): CumulativeVolume {
 /** 這一筆成交要算進 K 棒的量（會更新 state）；null＝亂序晚到，這筆不入圖。time 單位是秒 */
 export function liveTradeVolume(state: CumulativeVolume, total: number | undefined, volume: number, time: number, scope: string): number | null {
     const own = volume > 0 ? volume : 0;
+    const late = time < state.time;
     if (total === undefined || !(total > 0) || !Number.isFinite(total)) {
+        // 晚到的：量多半已含在之前的差裡
+        if (late && state.total > 0) return null;
         state.total = 0;
+        if (!late) state.time = time;
         return own;
     }
     if (state.total > 0) {
-        const late = time < state.time;
         if (late && total <= state.total) return null;
         if (state.scope === scope) {
             if (total > state.total) {
@@ -155,7 +158,10 @@ export function liveTradeVolume(state: CumulativeVolume, total: number | undefin
                 if (time > state.time) state.time = time;
                 return gap > LIVE_VOLUME_MAX_GAP_SEC ? own : delta;
             }
-            if (total === state.total) return 0;
+            if (total === state.total) {
+                if (time > state.time) state.time = time;
+                return 0;
+            }
             if (!(time > state.time)) return null;
         } else if (late) return null;
     }

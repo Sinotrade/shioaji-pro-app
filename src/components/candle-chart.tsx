@@ -195,7 +195,7 @@ import { contractMarket, isWarrantContract } from '../lib/contract-market';
 import { WARRANT_FLASH_TEXT, warrantMarketOrderBlock } from '../lib/warrant-rules';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { contractLinkKey } from '../lib/contract-key';
-import { getUsTickMeta, isUsRegularLabel, nyWallClockSec, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
+import { getUsTickMeta, isUsRegularLabel, isUsRegularTrade, nyWallClockSec, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
 import {
     US_CHART_SESSIONS,
     usChartSessionLabel,
@@ -1173,6 +1173,7 @@ export function CandleChart({
         const barOfLabel = (label: number) => anchoredBarTime(anchorKind, label, tf.minutes, dayShift);
         loadedKeyRef.current = ''; // freeze tick updates while loading — 期間的成交先暫存
         unpaintedRef.current = { key: '', bars: [] }; // 還沒畫的是舊 K 棒物件，不能再畫
+        replayDueRef.current = true; // 行情 store 目前那一筆補進這一組（見下方 replay）
         pendingTradesRef.current = emptyPending(loadKey);
         const toRaw = (k: Parameters<typeof kbarsToCandles>[0]) => {
             const raw = kbarsToCandles(k);
@@ -1348,6 +1349,8 @@ export function CandleChart({
                 applyBars(bars);
                 lastBarRef.current = tail;
                 loadedKeyRef.current = loadKey;
+                // 歷史已含到查詢那一刻的量：累計量重新記基準，下一筆的差不跨過歷史
+                liveCumRef.current = emptyCumulativeVolume();
                 loadMoreRef.current = loadMore;
                 chartRef.current?.timeScale().scrollToRealTime();
                 // a manual price-axis drag disables autoScale and pins the
@@ -1390,6 +1393,13 @@ export function CandleChart({
     // deferPaint：只併進記憶體裡的 K 棒，畫面等行情 store 下一次通知（50ms 一批）再一起畫
     // （台股逐筆，UX-PERF-1：逐筆通知不直接更新畫面）；見 paintLiveBars
     const applyTradeRef = useRef<(trade: ChartTrade, deferPaint?: boolean) => void>(() => {});
+    // 即時量的累計基準（liveTradeVolume）：換商品、載入完歷史、美股成交串流重連時重新記
+    const liveCumRef = useRef(emptyCumulativeVolume());
+    // 載入歷史（掛上圖、換週期／盤別、重抓）後要把行情 store 目前那一筆補進新的一組
+    const replayDueRef = useRef(false);
+    // 台股逐筆的 scope 要帶實際合約（連續月換約時累計量不能接著相減）
+    const targetCodeRef = useRef('');
+    targetCodeRef.current = contract.target_code ?? '';
     // 併好、還沒畫的 K 棒（依時間；同一根只留一筆）。載入歷史時清掉（舊的 K 棒物件不能再畫）
     const unpaintedRef = useRef<{ key: string; bars: { bar: Candle; isNew: boolean; priced: boolean }[] }>({ key: '', bars: [] });
     const drawLiveBar = (bar: Candle, isNew: boolean, priced: boolean) => {
@@ -1486,25 +1496,24 @@ export function CandleChart({
             last.priced ||= !trade.volumeOnly;
         } else list.push({ bar, isNew: merged.kind === 'new', priced: !trade.volumeOnly });
     };
-    // 掛上圖、換週期／盤別時要把行情 store 目前那一筆補進新的一組（歷史可能還沒有進行中的這一分）
-    const replayKeyRef = useRef('');
     useEffect(() => {
         // 台股逐筆併好的 K 棒：行情 store 每 50ms 通知一次，跟著這一批一起畫
         paintLiveBars();
+        // 載入歷史（掛上圖、換週期／盤別、重抓）的 effect 在這之前跑：store 目前那一筆
+        // 補進新的一組（歷史可能還沒有進行中的這一分）
+        const replay = replayDueRef.current;
+        replayDueRef.current = false;
         // 美股個股不走這裡：見下方的逐筆通知。美股指數沒有逐筆，和台股指數一樣用
         // quote_idx（時間是美東牆鐘）
         if (isUs && !usIndex) return;
         const seen = seenQuoteRef.current;
         const fresh = seen.key === quoteKey && seen.quote !== liveQuote;
         seenQuoteRef.current = { key: quoteKey, quote: liveQuote };
-        const replayKey = `${quoteKey}|${tf.minutes}|${dayOnly}`;
-        const switched = replayKeyRef.current !== replayKey;
-        replayKeyRef.current = replayKey;
         if (!liveQuote || liveQuote.code !== quoteKey) return;
         // 台股成交：每一筆由下方的逐筆通知併入（行情 store 只看得到每一批的最後一筆，
-        // 開盤價、量會漏，#555）；這裡只在掛上圖、換週期／盤別時補 store 目前那一筆
+        // 開盤價、量會漏，#555）；這裡只補 store 目前那一筆
         const isTick = liveQuote === quote?.tick;
-        if (isTick && !switched) return;
+        if (isTick && !replay) return;
         // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
         // Y 軸尺度撐爆（issue #5），一律排除
         if ('simtrade' in liveQuote && liveQuote.simtrade) return;
@@ -1514,19 +1523,20 @@ export function CandleChart({
         if (fresh && !isTick) countTrade(tradeStreamKey(quoteKey, isUs, usPick));
         applyTradeRef.current(trade);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [liveQuote, quoteKey, isUs, usIndex, tf.minutes, dayOnly]);
+    }, [liveQuote, quoteKey, isUs, usIndex, tf.minutes, dayOnly, historySeq, usPick]);
     // 台股：每筆成交（onAnyTick，已排除試撮與零股）併進記憶體裡的 K 棒，畫面跟著行情
     // store 的通知一批一起畫。量用累計量前後兩筆的差（liveTradeVolume）：伺服器端落後
     // 丟掉的成交也算得到；重新連線、換日重新記基準；亂序晚到的不入圖
     useEffect(() => {
         if (isUs) return;
-        const cum = emptyCumulativeVolume();
+        liveCumRef.current = emptyCumulativeVolume();
         return onAnyTick((tick) => {
             if (tick.code !== quoteKey) return;
             const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
             if (!trade) return;
             countTrade(tradeStreamKey(quoteKey, false, ''));
-            const volume = liveTradeVolume(cum, tick.total_volume, tick.volume, trade.time, `${streamConnectionEpoch()}|${tick.date}`);
+            const scope = `${streamConnectionEpoch()}|${tick.date}|${targetCodeRef.current}`;
+            const volume = liveTradeVolume(liveCumRef.current, tick.total_volume, tick.volume, trade.time, scope);
             if (volume === null) return;
             trade.volume = volume;
             applyTradeRef.current(trade, true);
@@ -1540,15 +1550,17 @@ export function CandleChart({
     // 差只在同一個盤別內算；美股成交串流斷線重連後重新記基準；亂序晚到的不入圖
     useEffect(() => {
         if (!isUs || usIndex) return;
-        let cum = emptyCumulativeVolume();
-        const offReset = onUsTickStreamReset(() => { cum = emptyCumulativeVolume(); });
+        liveCumRef.current = emptyCumulativeVolume();
+        const offReset = onUsTickStreamReset(() => { liveCumRef.current = emptyCumulativeVolume(); });
         const offTicks = subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
             if (!meta) return;
-            const volume = liveTradeVolume(cum, meta.totalVolume, meta.volume, meta.tsUs !== undefined ? meta.tsUs / 1e6 : meta.ts / 1000, meta.session);
             // 這筆成交算進每個收它的盤別（與 usChartTrade 同一套判斷）。牆鐘只有盤後要看
             // （收盤競價歸一般盤），其他盤別只看 session 欄位：逐筆熱路徑上不多換算一次牆鐘
             const wall = meta.session === 'AfterHours' ? nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts) : 0;
+            // 累計量的差只在同一個盤別內算；收盤競價（session 是盤後）算一般盤
+            const scope = meta.session === 'AfterHours' && isUsRegularTrade(meta.session, wall) ? 'Regular' : meta.session;
+            const volume = liveTradeVolume(liveCumRef.current, meta.totalVolume, meta.volume, meta.tsUs !== undefined ? meta.tsUs / 1e6 : meta.ts / 1000, scope);
             if (meta.volume > 0 && Number.isFinite(wall) && Number.isFinite(Number(meta.price))) {
                 for (const s of US_CHART_SESSIONS) if (usSessionAcceptsTrade(s.key, meta.session, wall)) countTrade(tradeStreamKey(quoteKey, true, s.key));
             }

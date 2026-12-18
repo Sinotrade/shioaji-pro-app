@@ -116,6 +116,23 @@ describe('liveTradeVolume (#555)', () => {
         expect(liveTradeVolume(s, 1000, 10, 50, 'PreMarket')).toBeNull();
         expect(liveTradeVolume(s, 1500, 100, 101, 'Regular')).toBe(400);
     });
+    it('a late trade without a cumulative volume keeps the baseline', () => {
+        const s = emptyCumulativeVolume();
+        expect([
+            liveTradeVolume(s, 100, 1, 10, ''),
+            liveTradeVolume(s, 110, 1, 20, ''),
+            liveTradeVolume(s, undefined, 2, 19, ''),
+            liveTradeVolume(s, 120, 1, 21, ''),
+        ]).toEqual([1, 10, null, 10]);
+    });
+    it('a repeated cumulative volume still moves the time, so the next delta is not taken for a long silence', () => {
+        const s = emptyCumulativeVolume();
+        expect([
+            liveTradeVolume(s, 100, 1, 10, ''),
+            liveTradeVolume(s, 100, 5, 90, ''),
+            liveTradeVolume(s, 105, 1, 91, ''),
+        ]).toEqual([1, 0, 5]);
+    });
     it('after a long silence the gap volume is not put on the new bar', () => {
         const s = emptyCumulativeVolume();
         liveTradeVolume(s, 1000, 1, 0, '');

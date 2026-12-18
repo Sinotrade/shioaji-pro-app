@@ -283,6 +283,22 @@ describe('CandleChart live volume (#555)', () => {
         expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 800 });
     });
 
+    it('US: after a history reload the next delta does not reach back into the reloaded history', async () => {
+        vi.setSystemTime(new Date('2026-11-19T15:30:00Z'));
+        fetchMock.mockResolvedValue(kbars([['2026-11-19T10:00:00', '2026-11-19T10:29:00', () => 350]]));
+        const r = mount({ contract: aapl, interval: '1m' });
+        await flush();
+        pushUs('2026-11-19T15:29:10', '350.10', 100, 'Regular', 1_000);
+        // 更新歷史：伺服器已含到這一刻的量（包括沒收到的零股）
+        fetchMock.mockResolvedValue(kbars([['2026-11-19T10:00:00', '2026-11-19T10:30:00', () => 350]]));
+        await act(async () => r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '更新歷史')[0]!.props.onClick());
+        await flush();
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00') });
+        pushUs('2026-11-19T15:29:50', '350.20', 100, 'Regular', 1_300);
+        // 歷史那根是 10，加上這一筆自己的 100；不是加上跨過歷史的 300
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 110 });
+    });
+
     it('US: the delta across a session change is not put on the first bar of the new session', async () => {
         vi.setSystemTime(new Date('2026-11-19T14:31:00Z'));
         fetchMock.mockResolvedValue(kbars([['2026-11-19T09:00:00', '2026-11-19T09:29:00', () => 350]]));
