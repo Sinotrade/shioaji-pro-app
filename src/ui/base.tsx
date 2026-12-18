@@ -18,7 +18,7 @@ import { Toggle as BToggle } from '@base-ui/react/toggle';
 import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
 import { SortableContext, useSortable } from '@dnd-kit/sortable';
 import { Check, Plus, ChevronDown, X } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react';
 import { icon, iconButton, segment, segmentGroup, segmentPill } from '../components/controls.css';
 import { useEscClose } from '../hooks/use-esc-close';
 import { ROOT_PX, SPACE_PX, vars } from '../theme.css';
@@ -127,16 +127,16 @@ function PlainTabFrame({ frameRef, drag: _drag, ...rest }: TabFrameProps) {
 
 function SortableTabFrame({ frameRef, drag, ...rest }: TabFrameProps) {
     const { setNodeRef, listeners } = useSortable({ id: drag.tabId, data: drag });
-    return (
-        <div
-            {...rest}
-            {...listeners}
-            ref={(el) => {
-                setNodeRef(el);
-                if (typeof frameRef === 'function') frameRef(el);
-            }}
-        />
+    // ref 固定（不每次 render 先設 null 再設回），函式與物件 ref 都接
+    const ref = useCallback(
+        (el: HTMLDivElement | null) => {
+            setNodeRef(el);
+            if (typeof frameRef === 'function') frameRef(el);
+            else if (frameRef) (frameRef as React.MutableRefObject<HTMLDivElement | null>).current = el;
+        },
+        [frameRef, setNodeRef],
     );
+    return <div {...rest} {...listeners} ref={ref} />;
 }
 
 // 編輯器式的分頁（例：Agent Station 的對話分頁）：可以關閉、可以新增，分頁多時分頁列橫向捲動，選中的分頁會捲到看得到的地方。
@@ -155,6 +155,22 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
     const listRef = useRef<HTMLDivElement>(null);
     const tabRefs = useRef(new Map<string, HTMLElement>());
     const wrapRefs = useRef(new Map<string, HTMLElement>());
+    // 每個分頁一個固定的 ref 回呼（每次 render 換新的話，React 會先設 null 再設回）
+    const frameRefFns = useRef(new Map<string, (el: HTMLDivElement | null) => void>());
+    const frameRefFor = (v: string) => {
+        let fn = frameRefFns.current.get(v);
+        if (!fn) {
+            fn = (el) => {
+                if (el) wrapRefs.current.set(v, el);
+                else {
+                    wrapRefs.current.delete(v);
+                    frameRefFns.current.delete(v);
+                }
+            };
+            frameRefFns.current.set(v, fn);
+        }
+        return fn;
+    };
     // 剛按了關閉的分頁（與它原本的位置）：頁面把它拿掉之後移焦點。關的是選中的分頁時移到新的選中分頁；
     // 關的是別的分頁時移到原位置的分頁（連按 Delete 可以一路關下去）；沒有分頁時移到新增鈕
     const closing = useRef<{ value: T; index: number; selected: boolean } | null>(null);
@@ -224,10 +240,7 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                             <Frame
                                 key={i.value}
                                 drag={drag}
-                                frameRef={(el: HTMLDivElement | null) => {
-                                    if (el) wrapRefs.current.set(i.value, el);
-                                    else wrapRefs.current.delete(i.value);
-                                }}
+                                frameRef={frameRefFor(i.value)}
                                 className={css.editorTab}
                                 data-selected={i.value === value ? '' : undefined}
                                 data-status={i.status ? '' : undefined}

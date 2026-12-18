@@ -213,10 +213,13 @@ export function ResizeHandle({
             const onVisibilityChange = (): void => {
                 if (document.visibilityState === 'hidden') cleanup();
             };
-            // Esc：取消並還原到拖之前，這一下 Esc 已被用掉（不算進雙擊 Esc 全部刪單）
+            // Esc：取消並還原到拖之前，這一下 Esc 已被用掉（不算進雙擊 Esc 全部刪單）。
+            // 也不往下傳：焦點留在原處（例：對話的輸入框）時，同一下 Esc 不會再觸發那裡的 Esc 動作（一次只做一件事）。
+            // use-hotkeys 的 window capture 已先收到這一下，沒被算成一下的 Esc 會由它清掉等待中的第一下
             const onKeyDownWhileDragging = (keyEvent: globalThis.KeyboardEvent): void => {
                 if (keyEvent.key !== 'Escape') return;
                 keyEvent.preventDefault();
+                keyEvent.stopPropagation();
                 firstPane.style.flex = startFlex[0];
                 secondPane.style.flex = startFlex[1];
                 if (startValueNow === null) handle.removeAttribute('aria-valuenow');

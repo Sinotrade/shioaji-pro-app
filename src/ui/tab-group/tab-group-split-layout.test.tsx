@@ -20,6 +20,13 @@ import {
     type TabGroupLayoutNode,
     type TabSplitDirection,
 } from '../index';
+import { useHotkeys } from '../../hooks/use-hotkeys';
+import { resetEscCancelArm } from '../../lib/esc-cancel-arm';
+import { cancelAllOrders, notify } from '../../lib/trade';
+
+// 雙擊 Esc 全部刪單的整合測試：接上真的 useHotkeys，設定開啟，刪單與通知換成假的
+vi.mock('../../lib/trade', () => ({ cancelAllOrders: vi.fn(async () => {}), notify: vi.fn() }));
+vi.mock('../../lib/risk', () => ({ getRiskSettings: () => ({ escCancelAll: true }) }));
 
 let root: Root | null = null;
 let host: HTMLElement;
@@ -537,5 +544,75 @@ describe('EditorTabs 沒有 groupId 時照舊', () => {
         expect(document.querySelector('[data-tab-group-strip-id]')).toBeNull();
         expect(document.querySelector('[data-tab-strip-scroller]')).toBeNull();
         expect(document.querySelector('[role="tabpanel"] [data-content]')).not.toBeNull();
+    });
+});
+
+describe('和雙擊 Esc 全部刪單一起（接上 useHotkeys）', () => {
+    function WithHotkeys() {
+        useHotkeys({ onOpenPalette: () => {}, onAfterCancelAll: () => {} });
+        return <Harness initial={twoGroups()} />;
+    }
+    const escTwice = async () => {
+        await key(document.body, 'Escape');
+        await flush(0);
+        await key(document.body, 'Escape');
+        await flush(0);
+    };
+
+    beforeEach(() => {
+        resetEscCancelArm();
+        vi.mocked(cancelAllOrders).mockClear();
+        vi.mocked(notify).mockClear();
+    });
+
+    it('對照：沒有拖曳時 0.6 秒內按兩下 Esc 會全部刪單', async () => {
+        await render(<WithHotkeys />);
+        await escTwice();
+        expect(cancelAllOrders).toHaveBeenCalledTimes(1);
+    });
+
+    it('分隔線拖拉中按 Esc（取消），0.6 秒內再按一次：不會全部刪單，第二下只算新的第一下', async () => {
+        await render(<WithHotkeys />);
+        const sep = separator();
+        await pointer(sep, 'pointerdown', 500, 300);
+        await pointer(window, 'pointermove', 650, 300);
+        await escTwice();
+        expect(cancelAllOrders).not.toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+        await pointer(window, 'pointerup', 650, 300);
+    });
+
+    it('分隔線拖拉中的 Esc 不往下傳（焦點所在元件收不到這一下）', async () => {
+        await render(<WithHotkeys />);
+        const listener = vi.fn();
+        document.body.addEventListener('keydown', listener);
+        await pointer(separator(), 'pointerdown', 500, 300);
+        await pointer(window, 'pointermove', 650, 300);
+        const esc = await key(document.body, 'Escape');
+        expect(esc.defaultPrevented).toBe(true);
+        expect(listener).not.toHaveBeenCalled();
+        document.body.removeEventListener('keydown', listener);
+    });
+
+    it('分頁拖曳中按 Esc（取消），0.6 秒內再按一次：不會全部刪單', async () => {
+        await render(<WithHotkeys />);
+        await dragTab('x', { x: 750, y: 300 });
+        await escTwice();
+        await flush(80);
+        expect(cancelAllOrders).not.toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        await pointer(document, 'pointerup', 750, 300);
+    });
+});
+
+describe('EditorTabs 只有分頁列時的無障礙參照', () => {
+    it('沒有內容區時，分頁的 aria-controls 不指到不存在的元素', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        for (const t of document.querySelectorAll('[role="tab"]')) {
+            const id = t.getAttribute('aria-controls');
+            if (id) expect(document.getElementById(id)).not.toBeNull();
+        }
     });
 });
