@@ -81,7 +81,7 @@ import { BookLockLabel } from './book-lock-label';
 import { FitVol } from './fit-vol';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 import { LadderMine } from './flash-split-qty';
-import { CANCEL_PENDING_MAX_MS, failedCancels, flashCellsMode, ladderCells, markCancelling, releaseCancelling, settleCancelling, type Cancelling, type LadderCell } from '../lib/flash-cells';
+import { CANCEL_PENDING_MAX_MS, failedCancels, flashCellsMode, ladderCells, markCancelling, releaseCancelling, settleCancelling, triggerCollapseWidth, type Cancelling, type LadderCell } from '../lib/flash-cells';
 import { useThemeSettings } from '../lib/theme-store';
 // 美股分支延遲載入：台股面板（與其測試）不必載入美股下單模組
 const UsFlashOrder = lazy(() => import('./flash-order-us').then(m => ({ default: m.UsFlashOrder })));
@@ -717,27 +717,27 @@ function FlashOrderTw({
     // #216 自動停損停利與觸價後送出方式也是面板的條件：一變就解除點價
     const protect = panelOrder.protect ?? DEFAULT_PROTECT;
     const triggerSendSetting = panelOrder.triggerSend ?? DEFAULT_TRIGGER_SEND;
-    // 面板寬 ≤ FLASH_COLLAPSE_PX：七欄的最小欄寬放不下，收起觸買／觸賣欄改 Alt＋點（使用者的設定不變）。
-    // 點法跟著變，所以在這裡量面板寬度決定，不能只靠 CSS；版面仍只看寬度（#376）
+    // 面板寬 ≤ triggerCollapseWidth（七欄最小欄寬依字級換算）：七欄放不下，收起觸買／觸賣欄改 Alt＋點
+    // （使用者的設定不變）。點法跟著變，所以在這裡量面板寬度決定，五欄的窄欄寬也跟著這裡加的 class，
+    // 不另用 CSS 的寬度條件；版面仍只看寬度與字級（#376、#543）
     const wrapRef = useRef<HTMLDivElement>(null);
-    const [collapseTriggers, setCollapseTriggers] = useState(false);
     // #402 同一個寬度也決定委託格用分段還是精簡（null＝還沒量到，照設定）
     const [panelWidth, setPanelWidth] = useState<number | null>(null);
     useLayoutEffect(() => {
         const el = wrapRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
         const first = el.getBoundingClientRect().width;
-        if (first > 0) { setPanelWidth(first); setCollapseTriggers(first <= styles.FLASH_COLLAPSE_PX); }
+        if (first > 0) setPanelWidth(first);
         const ro = new ResizeObserver(([e]) => {
             // 隱藏（寬 0）時不動：切回來不會因此換點法、解除點價
-            if (e && e.contentRect.width > 0) {
-                setCollapseTriggers(e.contentRect.width <= styles.FLASH_COLLAPSE_PX);
-                setPanelWidth(e.contentRect.width);
-            }
+            if (e && e.contentRect.width > 0) setPanelWidth(e.contentRect.width);
         });
         ro.observe(el);
         return () => ro.disconnect();
     }, []);
+    // 門檻依版面與字級換算（欄寬是 rem）；只改字級、面板寬度沒變時也要重算
+    const { fontScale } = useThemeSettings();
+    const collapseTriggers = panelWidth !== null && panelWidth <= triggerCollapseWidth(fontScale);
     // #216 觸價單與限價同時可點：外側觸買／觸賣欄（預設）或 Alt＋點買量／賣量。
     // 面板太窄時實際用 Alt＋點（梯子、市價列、表頭、合計、提示列都照這個）；選單照樣顯示使用者的設定
     const triggerSetting = panelOrder.triggerLayout ?? 'columns';
@@ -1132,7 +1132,6 @@ function FlashOrderTw({
     // #402 委託格（預設分段）；面板寬度不到 splitMinWidth（依版面與字級）時整個面板改精簡
     const orderCellsSetting = panelOrder.orderCells === 'compact' ? 'compact' : 'split';
     // 門檻依版面（七欄／五欄）與字級換算（欄寬是 rem）
-    const { fontScale } = useThemeSettings();
     const cellsMode = flashCellsMode(orderCellsSetting, panelWidth, triggerLayout, fontScale);
     // 送單時記下的現沖先賣旗標（回報不帶）有新紀錄就重算
     const orderCondsVersion = useStockOrderConditionsVersion();
@@ -1894,7 +1893,7 @@ function FlashOrderTw({
     const trigColumns = triggerLayout === 'columns';
 
     return (
-        <div ref={wrapRef} className={styles.wrap}>
+        <div ref={wrapRef} className={`${styles.wrap}${collapseTriggers ? ` ${styles.triggersCollapsed}` : ''}`}>
             {paused ? (
                 <div className={styles.symbolRow}><span className={styles.symbolName}>{paused}</span></div>
             ) : (

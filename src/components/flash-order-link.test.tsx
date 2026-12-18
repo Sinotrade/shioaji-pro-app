@@ -338,9 +338,11 @@ it('never lets the layout wrap on content: rows are grids or no-wrap, labels sta
     expect(css).toContain('const SHORT = `${flashContainer} (max-width: 339px)`');
     expect(css).toContain("globalStyle(`${cols7} ${lastVol}, ${cols5} ${lastVol}`, { '@container': { [SHORT]: { display: 'none' } } });");
     // a panel too narrow for the 7 columns' minimums (the narrowest is ~204px inside) collapses the
-    // 觸價 columns (decided in JS from the same constant) and narrows the 5 columns
-    expect(css).toContain('export const FLASH_COLLAPSE_PX = 262;');
-    expect(css).toContain('const COLLAPSE = `${flashContainer} (max-width: ${FLASH_COLLAPSE_PX}px)`');
+    // 觸價 columns: decided in JS from the width and the font scale (#543), which puts this class on the
+    // panel, so the narrow 5 columns always match the click mode
+    expect(css).toContain('export const triggersCollapsed = style({});');
+    expect(css).toContain('const COLLAPSE = `${triggersCollapsed} &`;');
+    expect(css).not.toContain('FLASH_COLLAPSE_PX');
     expect(block('cols5')).toContain('[COLLAPSE]: { gridTemplateColumns: COLS5_NARROW }');
     expect(block('accountPick')).toContain("[NARROW]: { flex: '1 1 0' }"); // a long account label cannot push the gear down
     const mkt = css.slice(css.indexOf('const mktBase = style('), css.indexOf('export const mktBtn'));

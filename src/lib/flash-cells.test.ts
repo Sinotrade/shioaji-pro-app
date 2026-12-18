@@ -1,7 +1,9 @@
 // #402 每個價位的我的委託格：分段／精簡只看面板寬度、萬的寫法、格子內容（部分成交、全部成交、
 // 依成交價歸位、同價多筆、刪單送出中）、滑鼠提示與遮金額
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { cellTitle, failedCancels, flashCellsMode, fmtCellQty, ladderCells, markCancelling, releaseCancelling, settleCancelling, SPLIT_MIN_WIDTH, splitMinWidth, VOL_MIN_REM, SPLIT_FIXED_REM } from './flash-cells';
+import { cellTitle, COLS7_MIN_REM, failedCancels, flashCellsMode, fmtCellQty, ladderCells, markCancelling, releaseCancelling, settleCancelling, SPLIT_MIN_WIDTH, splitMinWidth, triggerCollapseWidth, VOL_MIN_REM, SPLIT_FIXED_REM } from './flash-cells';
 import { normalizeFlashOrderOpts } from './flash-account';
 import type { Trade } from './types/order';
 
@@ -59,6 +61,25 @@ it('the threshold follows the font scale and the layout (fixed rem columns + two
     // the review case: 330px at font scale 1.3 is compact
     expect(flashCellsMode('split', 330, 'columns', 1.3).split).toBe(false);
     expect(flashCellsMode('split', 340, 'modifier', 1).split).toBe(false);
+});
+
+it('#543 the 觸價欄 collapse width is the 7 columns\' rem minimums at the font scale (262px only at 1.0)', () => {
+    // COLS7_MIN_REM is the sum of the minmax() minimums of COLS7 in flash-order.css
+    const css = readFileSync(resolve(process.cwd(), 'src/components/flash-order.css.ts'), 'utf8');
+    const cols7 = /const COLS7 = '([^']+)'/.exec(css)![1]!;
+    const mins = [...cols7.matchAll(/minmax\(([\d.]+)rem/g)].map(x => Number(x[1]));
+    expect(mins).toHaveLength(7);
+    expect(mins.reduce((a, b) => a + b, 0)).toBeCloseTo(COLS7_MIN_REM, 6);
+    expect(triggerCollapseWidth(1)).toBe(262);
+    expect(triggerCollapseWidth()).toBe(262);
+    expect(triggerCollapseWidth(1.15)).toBe(301);
+    expect(triggerCollapseWidth(1.3)).toBe(339);
+    for (const scale of [1, 1.15, 1.3]) {
+        const min7 = COLS7_MIN_REM * 16 * scale;
+        // every width that keeps 7 columns fits their minimums; the threshold is not far above them
+        expect(triggerCollapseWidth(scale) + 1).toBeGreaterThan(min7);
+        expect(triggerCollapseWidth(scale) - min7).toBeLessThan(4);
+    }
 });
 
 it('writes quantities without commas below 10,000 and with 萬 from 10,000 (same as the compact book)', () => {

@@ -15,7 +15,9 @@ import type { FlashOrderOpts } from '../lib/flash-account';
 const m = vi.hoisted(() => ({ readClose: vi.fn(), watch: vi.fn(), readHeld: vi.fn(), restoreProt: vi.fn(), stop: vi.fn(), cancel: vi.fn(), place: vi.fn(), notify: vi.fn(), add: vi.fn(), modify: vi.fn(), remove: vi.fn(), bracket: vi.fn(),
     marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(), background: false, protectedQty: 0,
     /** 今天還沒有任何成交（開盤前）：沒有即時成交、沒有快照 */
-    noTrade: false }));
+    noTrade: false,
+    /** 設定的字級（html font-size＝16px×字級） */
+    scale: 1 as 1 | 1.15 | 1.3 }));
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'F5678', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: undefined, selectedFutures: accounts[0] }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
@@ -31,6 +33,7 @@ vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
 vi.mock('../ui', () => import('../ui/test-double'));
+vi.mock('../lib/theme-store', async (orig) => ({ ...(await orig<typeof import('../lib/theme-store')>()), useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: m.scale }) }));
 import { FlashOrder } from './flash-order';
 import * as styles from './flash-order.css';
 
@@ -76,6 +79,7 @@ beforeEach(() => {
     m.background = false;
     m.protectedQty = 0;
     m.noTrade = false;
+    m.scale = 1;
     m.add.mockResolvedValue({ id: 'tg-1' });
     m.modify.mockResolvedValue(undefined);
     m.remove.mockResolvedValue(undefined);
@@ -192,6 +196,55 @@ it('a panel too narrow for the 7 columns uses Alt＋點 (the setting stays 觸�
     await act(async () => { await cell(r, 'buy', 99).props.onClick({ altKey: true }); });
     expect(m.place).not.toHaveBeenCalled();
     expect(m.add).toHaveBeenCalledTimes(1);
+});
+
+it('#543 the collapse width follows the font scale: a panel that cannot fit the 7 columns never keeps them', async () => {
+    const observers: ((entries: { contentRect: { width: number } }[]) => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+        constructor(cb: (entries: { contentRect: { width: number } }[]) => void) { observers.push(cb); }
+        observe() {}
+        disconnect() {}
+    });
+    const resize = async (width: number) => { await act(async () => { for (const cb of observers) cb([{ contentRect: { width } }]); }); };
+    const trigCols = (r: ReactTestRenderer) => r.root.findAll(n => n.type === 'div' && n.props['data-trigger']);
+    const totals = (r: ReactTestRenderer) => byTestId(r, 'flash-totals')[0]!;
+    const wrap = (r: ReactTestRenderer) => r.root.findAll(n => n.type === 'div' && String(n.props.className ?? '').split(' ').includes(styles.wrap))[0]!;
+    const sevenColumns = (r: ReactTestRenderer) => {
+        const seven = trigCols(r).length > 0;
+        // the click mode, the totals row and the narrow 5-column class always agree
+        expect(totals(r).props.className).toContain(seven ? styles.cols7 : styles.cols5);
+        expect(String(wrap(r).props.className).split(' ').includes(styles.triggersCollapsed)).toBe(!seven);
+        return seven;
+    };
+    // 7 columns' minimums: 16.2rem = 259.2px at 1.0, 298.08px at 1.15 (default), 336.96px at 1.3
+    const cases: { scale: 1 | 1.15 | 1.3; fits: number; collapsed: number[] }[] = [
+        { scale: 1, fits: 263, collapsed: [262, 250] },
+        // the issue: ~263–298px at 1.15 and ~263–337px at 1.3 kept 7 columns and clipped the right side
+        { scale: 1.15, fits: 302, collapsed: [301, 298, 280, 270, 263] },
+        { scale: 1.3, fits: 340, collapsed: [339, 337, 320, 298, 270, 263] },
+    ];
+    for (const { scale, fits, collapsed } of cases) {
+        m.scale = scale;
+        const r = await mount();
+        await resize(fits);
+        expect(sevenColumns(r), `${scale} @ ${fits}px`).toBe(true);
+        for (const w of collapsed) {
+            await resize(w);
+            expect(sevenColumns(r), `${scale} @ ${w}px`).toBe(false);
+        }
+        await resize(fits);
+        expect(sevenColumns(r), `${scale} back to ${fits}px`).toBe(true);
+        act(() => r.unmount());
+        observers.length = 0;
+    }
+    // changing only the font size (same panel width) re-decides the columns
+    m.scale = 1;
+    const r = await mount();
+    await resize(280);
+    expect(sevenColumns(r)).toBe(true);
+    m.scale = 1.15;
+    await act(async () => { r.update(createElement(FlashOrder, { contract: fut, trades: [], positions: [], onOrderOptsChange: vi.fn() })); });
+    expect(sevenColumns(r)).toBe(false);
 });
 
 it('header: every column explains itself in a tooltip; the one-character label for narrow panels sits next to the full one', async () => {
