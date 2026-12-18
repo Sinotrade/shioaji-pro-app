@@ -306,6 +306,8 @@ export function useChartDrawings(opts: {
     pnlPerPoint?: number | null;
     // 圖表背景色：畫圖標籤的描邊（halo）用
     chartBackground?: string;
+    // 沒在畫圖時的十字線模式（#422 設定「十字線自由移動」）；缺省＝不改圖表原本的模式
+    crosshairMode?: CrosshairMode;
 }): ChartDrawingsApi {
     const { contract, hostRef, chartRef, seriesRef, getTimes, tradeArmed } = opts;
     const themeMode = opts.themeMode ?? 'dark';
@@ -510,6 +512,10 @@ export function useChartDrawings(opts: {
     // 或拖曳物件時改成 Normal（游標在哪就在哪），再由滑鼠 effect 把十字線
     // 擺到端點實際會落的位置；結束後還原圖表原本的模式。
     const crosshairSavedRef = useRef<{ chart: IChartApi; mode: CrosshairMode } | null>(null);
+    // 使用者選的模式（#422）：畫圖結束還原成它，不是還原開始畫圖當下的模式 —
+    // 畫圖中改了設定，收工後才不會被舊模式蓋回去
+    const crosshairModeRef = useRef(opts.crosshairMode);
+    crosshairModeRef.current = opts.crosshairMode;
     const syncCrosshairMode = useCallback(() => {
         const chart = chartRef.current;
         const saved = crosshairSavedRef.current;
@@ -527,9 +533,11 @@ export function useChartDrawings(opts: {
                 crosshairSavedRef.current = { chart, mode: chart.options().crosshair.mode };
                 chart.applyOptions({ crosshair: { mode: CrosshairMode.Normal } });
             } else if (!active && crosshairSavedRef.current) {
-                const mode = crosshairSavedRef.current.mode;
+                const mode = crosshairModeRef.current ?? crosshairSavedRef.current.mode;
                 crosshairSavedRef.current = null;
                 chart.applyOptions({ crosshair: { mode } });
+            } else if (!active && crosshairModeRef.current !== undefined && chart.options().crosshair.mode !== crosshairModeRef.current) {
+                chart.applyOptions({ crosshair: { mode: crosshairModeRef.current } });
             }
         } catch {
             // 圖表已銷毀
@@ -557,8 +565,9 @@ export function useChartDrawings(opts: {
         });
     }, [syncCrosshairMode]);
 
-    // 工具武裝／收起、量測開始／結束（含 Esc、交易模式接手）都要同步十字線模式
-    useEffect(syncCrosshairMode, [syncCrosshairMode, tool, measuring, tradeArmed]);
+    // 工具武裝／收起、量測開始／結束（含 Esc、交易模式接手）都要同步十字線模式；
+    // 設定「十字線自由移動」切換（含其他視窗改的）也要同步
+    useEffect(syncCrosshairMode, [syncCrosshairMode, tool, measuring, tradeArmed, opts.crosshairMode]);
 
     // 資料／選取／千分位設定變動時重繪；draft 變動時由事件處理器自己呼叫 pushState
     useEffect(pushState, [pushState, drawings, selectedIds, editingTextId, themeMode, live.chartBackground, grouping]);

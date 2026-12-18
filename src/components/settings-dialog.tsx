@@ -74,7 +74,9 @@ import {
     type LimitStyle,
 } from '../lib/limit-style-prefs';
 import {
+    setChartCrosshairFree,
     setChartHoverPricePick,
+    useChartCrosshairFree,
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
 import { setDepthClickFlash, useDepthClickFlash } from '../lib/depth-flash-prefs';
@@ -521,6 +523,7 @@ export function AccountsSection() {
 function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
+    const crosshairFree = useChartCrosshairFree();
     const depthClickFlash = useDepthClickFlash();
     const usPnlSession = useUsPnlSession();
     const dailyPnl = getDailyPnl();
@@ -633,6 +636,18 @@ function RiskSection() {
             </div>
             <span className={hud.emptyHint}>
                 {'預設關閉，避免游標掃過圖表時改寫已填好的委託價；關閉時仍可點擊 K 線圖或五檔帶價。'}
+            </span>
+            <div className={hud.switchRow}>
+                <span
+                    className={hud.switchLabel}
+                    title='K 線圖十字線的橫線與價格標籤停在游標所在價位，不吸到 K 棒收盤價'
+                >
+                    十字線自由移動
+                </span>
+                <Switch checked={crosshairFree} label='十字線自由移動' onChange={setChartCrosshairFree} />
+            </div>
+            <span className={hud.emptyHint}>
+                {'預設關閉：十字線橫線吸到 K 棒收盤價。開啟後停在游標所在價位，價格標籤依跳動點顯示，就是點下去帶入的價格。'}
             </span>
             <span className={hud.settingLabel}>五檔點價 Depth Price</span>
             <div className={hud.switchRow}>

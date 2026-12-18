@@ -53,12 +53,14 @@ function Probe({
     onEnterDrawingMode,
     host,
     chart,
+    crosshairMode,
 }: {
     receive: (v: ChartDrawingsApi) => void;
     tradeArmed: boolean;
     onEnterDrawingMode: () => void;
     host?: unknown;
     chart?: unknown;
+    crosshairMode?: number;
 }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef(null);
@@ -73,6 +75,7 @@ function Probe({
             seriesRef,
             getTimes: () => [],
             tradeArmed,
+            crosshairMode,
             onEnterDrawingMode,
         }),
     );
@@ -2429,5 +2432,34 @@ describe('畫圖中的十字線模式跟著畫圖走（#313）', () => {
         await act(async () => root.update(createElement(Probe, { ...props, tradeArmed: true })));
         expect(api.tool).toBeNull();
         expect(chart.opts.crosshair.mode).toBe(3);
+    });
+
+    it('設定的十字線模式（#422）：沒畫圖時套用；畫圖中改設定，收工還原成新設定', async () => {
+        const chart = fakeChart(1);
+        let api!: ChartDrawingsApi;
+        const props = { receive: (v: ChartDrawingsApi) => (api = v), onEnterDrawingMode: vi.fn(), chart, tradeArmed: false };
+        const root = await mount({ ...props, crosshairMode: 0 });
+        expect(chart.opts.crosshair.mode).toBe(0);
+        await act(async () => root.update(createElement(Probe, { ...props, crosshairMode: 1 })));
+        expect(chart.opts.crosshair.mode).toBe(1);
+        await act(async () => api.setTool('trend'));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        // 開始畫圖時是 Magnet；畫圖中切成自由移動：仍是畫圖用的 Normal，
+        // 收工後是新設定 Normal（不是開始畫圖當下存下來的 Magnet）
+        await act(async () => root.update(createElement(Probe, { ...props, crosshairMode: 0 })));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        await act(async () => api.setTool(null));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        // 反過來：自由移動開始畫，畫圖中切回 Magnet，收工是 Magnet
+        await act(async () => api.setTool('trend'));
+        await act(async () => root.update(createElement(Probe, { ...props, crosshairMode: 1 })));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        await act(async () => api.setTool(null));
+        expect(chart.opts.crosshair.mode).toBe(1);
+        // 量測工具同一套：量測中 Normal，收起後回設定
+        await act(async () => api.setTool('measure'));
+        expect(chart.opts.crosshair.mode).toBe(0);
+        await act(async () => api.setTool(null));
+        expect(chart.opts.crosshair.mode).toBe(1);
     });
 });

@@ -213,11 +213,14 @@ describe('CandleChart price precision', () => {
         expect(candles().options.priceFormat).toMatchObject({ precision: 2, minMove: 0.01 });
         pushUs('2026-11-19T15:00:03', '0.9');
         expect(candles().options.priceFormat).toMatchObject({ precision: 4 });
-        // 切到台股：恢復 2 位
+        // 切到台股：改依跳動點顯示（#422；1000 元跳 5）
         fetchMock.mockResolvedValue(kbars([['2026-11-19T10:00:00', '2026-11-19T10:05:00', () => 1000]]));
         act(() => r.update(createElement(CandleChart, { contract: stk, interval: '1m' } as any)));
         await flush();
-        expect(candles().options.priceFormat).toMatchObject({ precision: 2, minMove: 0.01 });
+        const tw = candles().options.priceFormat;
+        expect(tw).toMatchObject({ type: 'custom', minMove: 5 });
+        expect(tw.formatter(1002.6)).toBe('1005');
+        expect(tw.tickmarksFormatter([1001, 1002])).toEqual(['1001', '1002']);
     });
 
     it('US after-hours trades past the closing cross never touch the regular bars', async () => {

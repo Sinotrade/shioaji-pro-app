@@ -94,4 +94,37 @@ describe('chart hover price pick (#58)', () => {
         const m = await load(memoryStorage({ 'sj-pro-chart-hover-price': 'true' }));
         expect(m.getChartHoverPricePick()).toBe(false);
     });
+
+    it('十字線自由移動（#422）：預設關閉、持久化、與游標移動帶價各自獨立', async () => {
+        const storage = memoryStorage();
+        const m = await load(storage);
+        expect(m.getChartCrosshairFree()).toBe(false);
+        m.setChartCrosshairFree(true);
+        expect(m.getChartCrosshairFree()).toBe(true);
+        expect(m.getChartHoverPricePick()).toBe(false);
+        expect(storage.dump()[m.CHART_CROSSHAIR_FREE_KEY]).toBe('1');
+        expect(m.CHART_CROSSHAIR_FREE_KEY).toBe('sj-pro-chart-crosshair-free');
+        const reloaded = await load(storage);
+        expect(reloaded.getChartCrosshairFree()).toBe(true);
+        reloaded.setChartCrosshairFree(false);
+        expect(storage.dump()[m.CHART_CROSSHAIR_FREE_KEY]).toBe('0');
+    });
+
+    it('跨視窗同步只重讀變動的 key（#422）：另一個視窗改十字線不會把游標帶價讀回舊值', async () => {
+        const storage = memoryStorage({ 'sj-pro-chart-hover-price': '1' });
+        const handlers: ((e: { key: string | null }) => void)[] = [];
+        vi.stubGlobal('window', { addEventListener: (_t: string, h: (e: { key: string | null }) => void) => handlers.push(h) });
+        const m = await load(storage);
+        expect(m.getChartHoverPricePick()).toBe(true);
+        // 本視窗關掉帶價但沒存成功（storage 仍是 '1'）
+        storage.setItem.mockImplementationOnce(() => {
+            throw new Error('quota');
+        });
+        m.setChartHoverPricePick(false);
+        // 另一個視窗開了十字線自由移動
+        storage.setItem(m.CHART_CROSSHAIR_FREE_KEY, '1');
+        handlers.forEach((h) => h({ key: m.CHART_CROSSHAIR_FREE_KEY }));
+        expect(m.getChartCrosshairFree()).toBe(true);
+        expect(m.getChartHoverPricePick()).toBe(false);
+    });
 });
