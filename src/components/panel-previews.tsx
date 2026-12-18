@@ -807,4 +807,18 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             <Ln x={62} y={56} w={36} />
         </Frame>
     ),
+    postwatch: (
+        <Frame>
+            <circle cx='12' cy='11' r='5' fill={accent} fillOpacity='0.8' />
+            <Ln x={21} y={10} w={22} />
+            <rect x='48' y='8' width='12' height='6' rx='1.5' fill={accent} fillOpacity='0.35' />
+            <Ln x={8} y={21} w={100} />
+            <Ln x={8} y={28} w={86} />
+            <rect x='8' y='35' width='18' height='14' rx='2' fill={muted} fillOpacity='0.25' />
+            <rect x='29' y='35' width='18' height='14' rx='2' fill={muted} fillOpacity='0.25' />
+            <circle cx='12' cy='60' r='5' fill={accent} fillOpacity='0.5' />
+            <Ln x={21} y={59} w={22} />
+            <Ln x={8} y={68} w={90} />
+        </Frame>
+    ),
 };
