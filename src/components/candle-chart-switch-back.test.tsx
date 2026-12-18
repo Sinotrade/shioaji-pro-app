@@ -314,6 +314,28 @@ describe('CandleChart: switch interval and back within the cache TTL (#552)', ()
         expect(twMinuteFetches()).toBe(2);
     });
 
+    it('TW: a failure before midnight does not stick to the next day\'s history', async () => {
+        at('2026-10-08T23:59:30+08:00');
+        twFetch.mockRejectedValue(Object.assign(new Error('403'), { status: 403 }));
+        const r = mount(twProps('1m'));
+        await flush();
+        // 隔天：日期範圍不同，是另一份歷史，查詢成功
+        at('2026-10-09T08:46:00+08:00');
+        twFetch.mockResolvedValue(twKbars([['2026-10-09 08:46:00', 20080, 20080, 20080, 20080, 30]]));
+        for (const iv of ['5m', '1m']) {
+            act(() => r.update(createElement(CandleChart, twProps(iv) as any)));
+            await flush();
+        }
+        expect(twMinuteFetches()).toBe(1);
+        quote = { tick: { code: 'TXFR1', date: '2026-10-09', time: '08:46:10', close: 20110, volume: 3 }, seq: 99, lastDir: 0, flashSeq: 0 };
+        act(() => quoteListeners.forEach((l) => l()));
+        for (const iv of ['5m', '1m']) {
+            act(() => r.update(createElement(CandleChart, twProps(iv) as any)));
+            await flush();
+        }
+        expect(twMinuteFetches()).toBe(2);
+    });
+
     it('TW: a failed history is still reused on switching back, even with trades (ADR 0002)', async () => {
         at('2026-10-08T10:06:10+08:00');
         twFetch.mockRejectedValue(Object.assign(new Error('403'), { status: 403 }));

@@ -192,7 +192,7 @@ import { contractMarket, isWarrantContract } from '../lib/contract-market';
 import { WARRANT_FLASH_TEXT, warrantMarketOrderBlock } from '../lib/warrant-rules';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { contractLinkKey } from '../lib/contract-key';
-import { getUsTickMeta, isUsRegularLabel, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
+import { getUsTickMeta, isUsRegularLabel, nyWallClockSec, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
 import {
     US_CHART_SESSIONS,
     usChartSessionLabel,
@@ -200,6 +200,7 @@ import {
     usChartSessionTitle,
     usChartSessionValue,
     usKbarSessions,
+    usSessionAcceptsTrade,
     usSessionKind,
 } from '../lib/us/us-chart-session';
 import { createPriceFormatSync } from '../lib/chart-price-format';
@@ -459,8 +460,8 @@ export function CandleChart({
     // 這份歷史用新的 revision 重抓一次，否則當下 K 棒少掉這段成交（開盤價、量不對；空結果則
     // 把剛畫的 K 棒清掉）。沒收過成交照舊沿用快取、查詢失敗也照舊沿用（重建不反覆重打，
     // ADR 0002）；只換這一份的 revision，其他份不跟著重抓。
-    // 「一份歷史」＝同一個查詢：商品|美股盤別|查詢天數（週期不同但天數相同、台股全盤／僅日盤
-    // 都共用同一份）；成交依來源（商品|美股盤別）計數，美股一筆成交算進每個收它的盤別
+    // 「一份歷史」＝同一個查詢：商品|美股盤別|查詢日期範圍（週期不同但天數相同、台股全盤／
+    // 僅日盤都共用同一份；換日就是另一份）；成交依來源（商品|美股盤別）計數，美股一筆成交算進每個收它的盤別
     const tradeSeqRef = useRef(new Map<string, number>());
     // 歷史 → 這份目前用的 revision、送出查詢時的成交筆數、查詢失敗
     const historyMemoRef = useRef(new Map<string, { rev: number; seq: number; failed?: true }>());
@@ -473,7 +474,11 @@ export function CandleChart({
         m.set(key, v);
         if (m.size > HISTORY_KEY_MEMO_MAX) m.delete(m.keys().next().value!);
     };
-    const countTrade = (stream: string) => remember(tradeSeqRef.current, stream, (tradeSeqRef.current.get(stream) ?? 0) + 1);
+    const countTrade = (stream: string) => {
+        const n = tradeSeqRef.current.get(stream);
+        if (n === undefined) remember(tradeSeqRef.current, stream, 1);
+        else tradeSeqRef.current.set(stream, n + 1);
+    };
     // 覆蓋率自癒（issue #18 二報）：live 斷層觸發的那次補抓常常太早
     // （上游還沒發布），live bar 一堆積洞就變「內部洞」再也偵測不到 —
     // 載入後直接驗覆蓋率，有缺口就退避排程重抓直到上游補齊（封頂）
@@ -1300,7 +1305,7 @@ export function CandleChart({
         // revision（沿用這次的結果）；更新歷史／斷層補抓的 revision 較新時用那個。
         // 送出時就記下成交筆數：查詢還在路上時切回來不重複送，載入期間的成交下次切回來才補抓
         const stream = tradeStreamKey(contractLinkKey(contract), usContract, usPick);
-        const historyKey = `${stream}|${tf.days}`;
+        const historyKey = `${stream}|${dateStrOffset(tf.days)}|${dateStrOffset(0)}`;
         const tradeSeq = tradeSeqRef.current.get(stream) ?? 0;
         let revision = Math.max(historySeq, keyRevisionRef.current.get(historyKey) ?? 0);
         const memo = historyMemoRef.current.get(historyKey);
@@ -1467,7 +1472,12 @@ export function CandleChart({
         return subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
             if (!meta) return;
-            for (const s of US_CHART_SESSIONS) if (usChartTrade(meta, s.key)) countTrade(tradeStreamKey(quoteKey, true, s.key));
+            // 這筆成交算進每個收它的盤別（與 usChartTrade 同一套判斷）。牆鐘只有盤後要看
+            // （收盤競價歸一般盤），其他盤別只看 session 欄位：逐筆熱路徑上不多換算一次牆鐘
+            const wall = meta.session === 'AfterHours' ? nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts) : 0;
+            if (meta.volume > 0 && Number.isFinite(wall) && Number.isFinite(Number(meta.price))) {
+                for (const s of US_CHART_SESSIONS) if (usSessionAcceptsTrade(s.key, meta.session, wall)) countTrade(tradeStreamKey(quoteKey, true, s.key));
+            }
             const trade = usChartTrade(meta, usPick);
             if (trade) applyTradeRef.current(trade);
         });
