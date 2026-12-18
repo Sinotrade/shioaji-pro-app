@@ -142,21 +142,20 @@ export function liveTradeVolume(state: CumulativeVolume, total: number | undefin
     const own = volume > 0 ? volume : 0;
     const late = time < state.time;
     if (total === undefined || !(total > 0) || !Number.isFinite(total)) {
-        // 晚到的：量多半已含在之前的差裡
+        // 晚到的：量多半已含在之前的差裡。基準留著擋晚到的，下一筆重新記（scope 換成記號）
         if (late && state.total > 0) return null;
-        state.total = 0;
+        if (state.total > 0) state.scope = REBASE;
         if (!late) state.time = time;
         return own;
     }
     if (state.total > 0) {
         if (late && total <= state.total) return null;
-        if (state.scope === scope) {
+        if (state.scope === scope && !(total >= state.total && time - state.time > LIVE_VOLUME_MAX_GAP_SEC)) {
             if (total > state.total) {
                 const delta = total - state.total;
-                const gap = time - state.time;
                 state.total = total;
                 if (time > state.time) state.time = time;
-                return gap > LIVE_VOLUME_MAX_GAP_SEC ? own : delta;
+                return delta;
             }
             if (total === state.total) {
                 if (time > state.time) state.time = time;
@@ -170,3 +169,6 @@ export function liveTradeVolume(state: CumulativeVolume, total: number | undefin
     state.scope = scope;
     return own;
 }
+
+/** 沒有累計量的一筆之後：下一筆重新記基準（不會是真的 scope） */
+const REBASE = '\u0000rebase';

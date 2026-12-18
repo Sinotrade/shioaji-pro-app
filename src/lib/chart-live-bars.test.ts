@@ -125,13 +125,28 @@ describe('liveTradeVolume (#555)', () => {
             liveTradeVolume(s, 120, 1, 21, ''),
         ]).toEqual([1, 10, null, 10]);
     });
-    it('a repeated cumulative volume still moves the time, so the next delta is not taken for a long silence', () => {
+    it('a repeated cumulative volume moves the time, so the next delta is not taken for a long silence', () => {
         const s = emptyCumulativeVolume();
         expect([
             liveTradeVolume(s, 100, 1, 10, ''),
-            liveTradeVolume(s, 100, 5, 90, ''),
-            liveTradeVolume(s, 105, 1, 91, ''),
-        ]).toEqual([1, 0, 5]);
+            liveTradeVolume(s, 100, 5, 40, ''),
+            liveTradeVolume(s, 100, 5, 80, ''),
+            liveTradeVolume(s, 105, 1, 81, ''),
+        ]).toEqual([1, 0, 0, 5]);
+    });
+    it('a duplicate of an old trade after one without a cumulative volume is still left out', () => {
+        const s = emptyCumulativeVolume();
+        expect([
+            liveTradeVolume(s, 1000, 1, 10, ''),
+            liveTradeVolume(s, undefined, 3, 20, ''),
+            liveTradeVolume(s, 1000, 1, 10, ''),
+            liveTradeVolume(s, 1005, 2, 21, ''),
+        ]).toEqual([1, 3, null, 2]);
+    });
+    it('the same cumulative volume a day later is a new trade, not a repeat', () => {
+        const s = emptyCumulativeVolume();
+        liveTradeVolume(s, 100, 100, 0, 'Regular');
+        expect(liveTradeVolume(s, 100, 100, 86_400, 'Regular')).toBe(100);
     });
     it('after a long silence the gap volume is not put on the new bar', () => {
         const s = emptyCumulativeVolume();

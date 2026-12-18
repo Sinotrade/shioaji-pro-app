@@ -77,6 +77,7 @@ const T = (s: string) => Date.parse(`${s}Z`) / 1000;
 const lastData = () => (candles().setData.mock.calls.at(-1)![0] as any[]);
 const updates = () => candles().update.mock.calls.map((c) => ({ ...(c[0] as any), historical: c[1] === true }));
 const volUpdates = () => created.filter((c) => c.kind === 'Histogram').at(0)!.update.mock.calls.map((c) => c[0] as any);
+const lastVolData = () => created.filter((c) => c.kind === 'Histogram').at(0)!.setData.mock.calls.at(-1)![0] as any[];
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -297,6 +298,32 @@ describe('CandleChart live volume (#555)', () => {
         pushUs('2026-11-19T15:29:50', '350.20', 100, 'Regular', 1_300);
         // 歷史那根是 10，加上這一筆自己的 100；不是加上跨過歷史的 300
         expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 110 });
+    });
+
+    it('US: a trade buffered past the history keeps its baseline when history arrives', async () => {
+        vi.setSystemTime(new Date('2026-11-19T15:30:00Z'));
+        const d = deferred<any>();
+        fetchMock.mockReturnValue(d.promise);
+        mount({ contract: aapl, interval: '1m' });
+        await flush();
+        pushUs('2026-11-19T15:29:10', '350.10', 100, 'Regular', 1_000);
+        d.resolve(kbars([['2026-11-19T10:00:00', '2026-11-19T10:29:00', () => 350]]));
+        await flush();
+        pushUs('2026-11-19T15:29:20', '350.20', 100, 'Regular', 1_600);
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 700 });
+    });
+
+    it('TW: the store trade replayed on mount is the baseline for the next delta', async () => {
+        const d = deferred<any>();
+        fetchMock.mockReturnValue(d.promise);
+        quote = { tick: { code: '2330', date: '2026-09-25', time: '10:05:01', close: 101, volume: 2, total_volume: 1_000 }, seq: 1, lastDir: 0, flashSeq: 0 };
+        mount({ contract: stk, interval: '1m' });
+        await flush();
+        pushTick('2026-09-25', '10:05:02', 102, 1, '2330', 1_100);
+        d.resolve(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        await flush();
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), open: 101, close: 102 });
+        expect(lastVolData().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), value: 102 });
     });
 
     it('US: the delta across a session change is not put on the first bar of the new session', async () => {
