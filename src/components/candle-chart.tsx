@@ -84,6 +84,7 @@ import {
     colorWithOpacity,
     DEF_BY_TYPE,
     duplicateInstance,
+    indicatorShownOnTf,
     instanceLabel,
     loadFavorites,
     loadInstances,
@@ -1498,7 +1499,7 @@ export function CandleChart({
             if (!def) continue;
             if (inst.hidden) continue; // 眼睛關閉 — 保留設定不畫線
             // 時框顯示設定（TradingView Visibility on intervals）
-            if (inst.visibleTf && !inst.visibleTf.includes(tf.minutes)) {
+            if (!indicatorShownOnTf(inst, tf.minutes)) {
                 continue;
             }
             const params: Record<string, number> = {};
@@ -2271,8 +2272,7 @@ export function CandleChart({
         if (!def) return null;
         const idx = instances.findIndex((i) => i.id === inst.id);
         const vals = legendValues[inst.id] ?? [];
-        const offTf =
-            !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
+        const offTf = !indicatorShownOnTf(inst, tf.minutes);
         const dimmed = inst.hidden || offTf;
         const nameColor = outputStyle(inst, def, def.outputs[0]!.key).color;
         return (
@@ -2478,8 +2478,7 @@ export function CandleChart({
     const mainLegendInsts = instances.filter((inst) => {
         const def = DEF_BY_TYPE.get(inst.type);
         if (!def) return false;
-        const offTf =
-            !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
+        const offTf = !indicatorShownOnTf(inst, tf.minutes);
         return (
             def.category === 'overlay' ||
             !!inst.hidden ||
@@ -2935,10 +2934,7 @@ export function CandleChart({
                     if (!def || def.category !== 'pane' || inst.hidden) {
                         return null;
                     }
-                    if (
-                        inst.visibleTf &&
-                        !inst.visibleTf.includes(tf.minutes)
-                    ) {
+                    if (!indicatorShownOnTf(inst, tf.minutes)) {
                         return null;
                     }
                     const top = paneTops[inst.id];
