@@ -1,7 +1,7 @@
 // src/lib/pending-trigger-view.test.ts — plain-language 待確認 wording (#144).
 
 import { describe, expect, it } from 'vitest';
-import { actionLabel, conditionLabel, contractLabel, distanceLabel, exitStyleLabel, kindLabel } from './pending-trigger-view';
+import { actionLabel, conditionLabel, contractLabel, distanceLabel, endedReasonText, exitStyleLabel, kindLabel } from './pending-trigger-view';
 
 describe('pending trigger wording', () => {
     it('names the contract with its month, or falls back to the code', () => {
@@ -9,6 +9,16 @@ describe('pending trigger wording', () => {
         expect(contractLabel('MXFJ6', { name: '小型臺指期貨 202610', delivery_month: '202610' })).toBe('小型臺指期貨 202610');
         expect(contractLabel('2330', { name: '台積電' })).toBe('台積電');
         expect(contractLabel('TMFJ6', undefined)).toBe('TMFJ6');
+    });
+
+    it('ended history: a notify-only alert never reads as an order sent (#546)', () => {
+        expect(endedReasonText({ kind: 'alert' }, 'fired')).toBe('已觸發（只通知）');
+        expect(endedReasonText({ kind: 'alert' }, 'fired')).not.toContain('送單');
+        expect(endedReasonText({ kind: 'stop' }, 'fired')).toBe('觸發送單');
+        expect(endedReasonText({ kind: 'take' }, 'fired')).toBe('觸發送單');
+        expect(endedReasonText({ kind: 'alert' }, 'cancelled')).toBe('已取消');
+        expect(endedReasonText({ kind: 'alert' }, 'expired')).toBe('有效期已過');
+        expect(endedReasonText({ kind: 'stop' }, 'oco')).toBe('另一邊已觸發，自動刪除');
     });
 
     it('describes kind, action and condition', () => {
