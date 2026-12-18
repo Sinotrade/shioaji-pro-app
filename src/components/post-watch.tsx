@@ -1,23 +1,35 @@
 // src/components/post-watch.tsx — 名人發文偵測：面板（今日最新、過去 24 小時、追蹤名單）與頂欄標籤
-// 偵測在偵測程式裡跑，這裡只顯示；新貼文同時送進通知中心（src/lib/post-watch.ts）。
+// 偵測在偵測程式裡跑，這裡只顯示；新貼文同時送進通知中心，並在右上角跳氣泡（PostWatchBubbles，按 X 才關）（src/lib/post-watch.ts）。
 // 追蹤名單：內建的只能勾選；使用者可以自己新增（名字＋各平台網址或帳號）、修改、刪除。
 
-import { ExternalLink, Languages, Megaphone, Pause, Play, Plus, RefreshCw, Sparkles } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ExternalLink, Languages, Megaphone, Pause, Play, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { usePostWatch } from '../hooks/use-post-watch';
+import { useToastScale } from '../lib/toast-prefs';
 import {
     AI_DISCLAIMER,
+    AI_DISCLAIMER_SHORT,
+    AI_STALE_MS,
+    BUBBLE_TTL_CHOICES,
     OLD_BACKEND_AI_MSG,
     OLD_BACKEND_INTERVAL_MSG,
     OLD_BACKEND_MSG,
     PLATFORM_LABEL,
+    PW_POLL,
     TR_DISCLAIMER,
+    bubblePosts,
+    bubbleTtlLabel,
     checkNow,
+    closeAllBubbles,
+    closeBubble,
     deleteAiKey,
     deletePerson,
     resetPerson,
     explainPost,
     emptyTextLabel,
+    expireBubbles,
+    fmtAgo,
     fmtClock,
     fmtFull,
     fmtWhen,
@@ -26,15 +38,23 @@ import {
     isForeign,
     listAiModels,
     markPostsRead,
+    onAiSetupRequest,
     paceText,
+    platformLine,
+    postWatchUsed,
+    previewBubble,
+    requestAiSetup,
     saveAiSettings,
     savePerson,
     selectPeople,
+    setBubbleTtl,
     setPopup,
+    snippet,
     setWatchInterval,
     setWatchPaused,
     sourceStateText,
     splitPosts,
+    takeAiSetupRequest,
     translatePost,
     type PwAiInput,
     type PwAiView,
@@ -94,13 +114,17 @@ export function PostWatchPanel() {
     const [tab, setTab] = useState<Tab>('today');
     const [msg, setMsg] = useState('');
     const [busy, setBusy] = useState(false);
-    // 貼文上按「AI 解讀」但還沒設定：跳到追蹤名單，直接打開 AI 解讀的設定
+    // 貼文上（或右上角的氣泡上）按「AI 解讀」但還沒設定：跳到追蹤名單，直接打開 AI 解讀的設定
     const [aiAsk, setAiAsk] = useState(false);
-    const setupAi = () => {
+    const setupAi = useCallback(() => {
         setTab('people');
         setAiAsk(true);
         setMsg('先設定 AI 解讀：選一家 AI、貼上你自己的金鑰');
-    };
+    }, []);
+    useEffect(() => {
+        if (takeAiSetupRequest()) setupAi(); // 氣泡上按的時候面板還沒開：打開後接著跳
+        return onAiSetupRequest(setupAi);
+    }, [setupAi]);
     // 第一次打開、還沒勾任何人：直接到追蹤名單
     const picked = useRef(false);
     useEffect(() => {
@@ -785,8 +809,37 @@ function Settings({ snap, onMsg }: { snap: PwSnapshot; onMsg: (m: string) => voi
             )}
             <label className={s.setCheck}>
                 <input type='checkbox' className={c.checkbox} checked={snap.popup} onChange={(e) => setPopup(e.target.checked)} />
-                新貼文跳出提示（不勾也會記在通知中心）
+                新貼文在右上角跳氣泡（面板沒開也會跳；不勾也會記在通知中心）
             </label>
+            <label className={s.setRow}>
+                <span className={s.setLabel}>氣泡</span>
+                <select
+                    className={s.select}
+                    value={String(snap.bubbleTtl)}
+                    disabled={!snap.popup}
+                    title='滑鼠停在氣泡上時先不消失；AI 解讀中的等解讀好了才開始算'
+                    onChange={(e) => {
+                        const sec = Number(e.target.value);
+                        setBubbleTtl(sec);
+                        onMsg(`氣泡改成${bubbleTtlLabel(sec)}`);
+                    }}
+                >
+                    {BUBBLE_TTL_CHOICES.map((n) => (
+                        <option key={n} value={String(n)}>
+                            {bubbleTtlLabel(n)}
+                        </option>
+                    ))}
+                </select>
+                <button
+                    type='button'
+                    className={s.btn}
+                    title='用勾選中的人最新那篇，在右上角跳一個氣泡看看'
+                    onClick={() => onMsg(previewBubble() ? `右上角跳了一則（最新那篇），${snap.bubbleTtl > 0 ? bubbleTtlLabel(snap.bubbleTtl) : '看完按 X 關掉'}` : '還沒有貼文可以試跳')}
+                >
+                    試跳一則
+                </button>
+            </label>
+            {snap.popup && snap.bubbleTtl > 0 && <div className={s.setNote}>滑鼠停在氣泡上時先不消失；AI 解讀中的，等解讀好了才開始算。</div>}
         </div>
     );
 }
@@ -823,6 +876,7 @@ function AiSettings({ snap, onMsg, ask, onAsked }: { snap: PwSnapshot; onMsg: (m
         baseUrl: ai.baseUrl,
         auto: ai.auto,
         tr: ai.tr,
+        images: ai.images,
         dailyMax: ai.dailyMax,
         prompt: ai.prompt,
     };
@@ -885,7 +939,7 @@ function AiSettings({ snap, onMsg, ask, onAsked }: { snap: PwSnapshot; onMsg: (m
                 <span className={s.setLabel}>{hasTr ? 'AI 解讀／翻譯' : 'AI 解讀'}</span>
                 <span className={s.setNote}>
                     {ai.ready
-                        ? `${label}・${ai.model}${ai.auto ? '・新貼文自動解讀' : '・按了才解讀'}${trNote}；今天 ${ai.usedToday}／${ai.dailyMax} 次`
+                        ? `${label}・${ai.model}${ai.auto ? '・新貼文自動解讀' : '・按了才解讀'}${trNote}${ai.images ? '・看附圖' : ''}；今天 ${ai.usedToday}／${ai.dailyMax} 次`
                         : hasTr
                           ? '選用：用你自己的 AI 金鑰，幫貼文寫重點、把外文翻成中文'
                           : '選用：用你自己的 AI 金鑰，幫貼文寫重點'}
@@ -947,6 +1001,12 @@ function AiSettings({ snap, onMsg, ask, onAsked }: { snap: PwSnapshot; onMsg: (m
                         <input type='checkbox' className={c.checkbox} checked={d.auto} onChange={(e) => set({ auto: e.target.checked })} />
                         新貼文自動解讀（不勾就是在貼文上按「AI 解讀」才送；會用掉你的 AI 額度）
                     </label>
+                    {ai.images !== undefined && (
+                        <label className={s.setCheck}>
+                            <input type='checkbox' className={c.checkbox} checked={d.images !== false} onChange={(e) => set({ images: e.target.checked })} />
+                            解讀時一起看貼文附圖（最多 2 張：報價截圖、圖上的字也看得懂；會多用一些 AI 額度，DeepSeek 不收圖）
+                        </label>
+                    )}
                     {hasTr && (
                         <Field label='外文翻譯' error={errors.tr}>
                             <select className={s.select} value={d.tr ?? 'manual'} disabled={busy} onChange={(e) => set({ tr: e.target.value as PwTrMode })}>
@@ -1062,8 +1122,295 @@ function PersonForm({ draft, platforms, onDone, onCancel }: { draft: Draft; plat
     );
 }
 
-/** 頂欄標籤：有勾人才出現；未讀幾篇、讀不到時變黃 */
+// ── 右上角的新貼文氣泡 ──
+
+/** 氣泡裡的本文：翻好了的外文貼文放譯文（標「譯」），不然放原文；沒有文字寫附了什麼 */
+function bubbleBody(p: PwPost): { text: string; tr: boolean } {
+    if (p.tr?.state === 'done' && p.tr.text) return { text: snippet(p.tr.text, 140), tr: true };
+    if (p.text.trim()) return { text: snippet(p.text, 140), tr: false };
+    return { text: emptyTextLabel(p), tr: false };
+}
+
+/** AI 解讀的每一行：「重點：…」這種短標題加粗（格式可以自己改，看不出標題就照原樣） */
+function aiLines(text: string): ReactNode[] {
+    return text.split('\n').map((line, i) => {
+        const m = /^([^：:\s]{1,8})[：:](.*)$/.exec(line);
+        return (
+            <Fragment key={i}>
+                {i > 0 && '\n'}
+                {m ? (
+                    <>
+                        <b className={s.bubbleAiLabel}>{m[1]}：</b>
+                        {m[2]}
+                    </>
+                ) : (
+                    line
+                )}
+            </Fragment>
+        );
+    });
+}
+
+/** AI 解讀在氣泡裡大約幾行（全形字算 1、半形算 0.55，一行大約 27 個全形字）：超過 6 行先收起來，按「看完整解讀」展開 */
+const BUBBLE_AI_LINES = 6;
+function visualLines(text: string): number {
+    return text.split('\n').reduce((n, line) => {
+        const w = Array.from(line).reduce((a, ch) => a + ((ch.codePointAt(0) ?? 0) > 0x2e7f ? 1 : 0.55), 0);
+        return n + Math.max(1, Math.ceil(w / 27));
+    }, 0);
+}
+
+/**
+ * 氣泡裡的 AI 解讀：好了放解讀（空行壓掉、最多 6 行、可以展開、哪家哪個模型＋不是投資建議）；
+ * 解讀中寫「好了會直接出現在這裡」；失敗、中斷了放「再試一次」；今天的次數用完寫出來；
+ * 沒開自動解讀的放「AI 解讀」按鈕；還沒設定的放灰的「設定 AI 解讀」（到面板的設定）；舊版偵測程式（沒有 AI）不放。
+ */
+function BubbleAi({ post, ai, now, onSetupAi }: { post: PwPost; ai?: PwAiView; now: number; onSetupAi: () => void }) {
+    const [open, setOpen] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [err, setErr] = useState('');
+    const r = post.ai;
+    const go = async () => {
+        setBusy(true);
+        setErr('');
+        const e = await explainPost(post.key);
+        setBusy(false);
+        setErr(e);
+    };
+    if (r?.state === 'done' && r.text) {
+        const text = r.text.replace(/\n\s*\n/g, '\n').trim();
+        const long = visualLines(text) > BUBBLE_AI_LINES;
+        // 地方小：「Claude（Anthropic）」只寫「Claude」，後面接模型名
+        const who = (ai?.providers.find((x) => x.id === r.provider)?.label ?? r.provider ?? '').replace(/（[^）]*）$/, '');
+        return (
+            <div className={s.bubbleAi}>
+                <div className={s.bubbleAiHead}>
+                    <Sparkles className={c.icon.inline} aria-hidden='true' /> AI 解讀
+                </div>
+                <div className={`${s.bubbleAiText} ${long && !open ? s.bubbleAiClamp : ''}`}>{aiLines(text)}</div>
+                {long && (
+                    <button type='button' className={s.bubbleLink} aria-expanded={open} onClick={() => setOpen(!open)}>
+                        {open ? '收起' : '看完整解讀'}
+                    </button>
+                )}
+                <div className={s.bubbleAiFoot}>
+                    {[who, r.model, r.note].filter(Boolean).join('・')}｜{AI_DISCLAIMER_SHORT}
+                </div>
+            </div>
+        );
+    }
+    const stale = r?.state === 'pending' && now - r.at >= AI_STALE_MS;
+    if ((r?.state === 'pending' && !stale) || busy) {
+        return (
+            <div className={s.bubbleAiWait}>
+                <Sparkles className={c.icon.inline} aria-hidden='true' /> AI 解讀中…好了會直接出現在這裡
+            </div>
+        );
+    }
+    if (!ai || !post.text.trim()) return null;
+    if (!ai.ready) {
+        return (
+            <div className={s.bubbleAiRow}>
+                <button type='button' className={s.bubbleAiIdle} title='還沒設定：按了打開名人發文面板的「AI 解讀」設定，貼上你自己的 AI 金鑰' onClick={onSetupAi}>
+                    <Sparkles className={c.icon.inline} aria-hidden='true' /> 設定 AI 解讀
+                </button>
+            </div>
+        );
+    }
+    const capped = !r && ai.usedToday >= ai.dailyMax;
+    return (
+        <div className={s.bubbleAiRow}>
+            {r?.state === 'error' && <span className={s.bubbleAiErr}>AI 解讀失敗：{r.error}</span>}
+            {stale && <span className={s.bubbleAiErr}>AI 解讀沒有回來（可能中斷了）</span>}
+            {err && <span className={s.bubbleAiErr}>{err}</span>}
+            {capped ? (
+                <span className={s.bubbleAiNote}>今天的 AI 次數用完了（{ai.dailyMax} 次），可以在設定調高</span>
+            ) : (
+                <button type='button' className={s.bubbleAiBtn} onClick={() => void go()}>
+                    <Sparkles className={c.icon.inline} aria-hidden='true' /> {r ? '再試一次' : 'AI 解讀'}
+                </button>
+            )}
+        </div>
+    );
+}
+
+/**
+ * 氣泡本體（不含掛到畫面最上層那一層，測試直接畫這個）：新的在最上面，最多疊 show 個（預設 BUBBLE_SHOW），其餘寫「還有幾則」；
+ * 每個都要按 X 才關（設了幾秒後自己消失的照時間收），兩個以上多一顆「全部關閉」。有 AI 解讀（或正在解讀）的，原文收成 2 行、下面放解讀。
+ * onHover：滑鼠進出整疊氣泡（停在上面時先不自己消失）。
+ */
+export function BubbleStack({
+    posts,
+    nameOf,
+    now,
+    onOpen,
+    ai,
+    onSetupAi = onOpen,
+    show = PW_POLL.BUBBLE_SHOW,
+    onHover,
+}: {
+    posts: PwPost[];
+    nameOf: (id: string) => string;
+    now: number;
+    onOpen: () => void;
+    ai?: PwAiView;
+    onSetupAi?: () => void;
+    show?: number;
+    onHover?: (on: boolean) => void;
+}) {
+    const shown = posts.slice(0, Math.max(1, show));
+    const more = posts.length - shown.length;
+    return (
+        <div className={s.bubbleStack} role='region' aria-label='名人發文的新貼文' onMouseEnter={() => onHover?.(true)} onMouseLeave={() => onHover?.(false)}>
+            {shown.map((p) => {
+                const name = nameOf(p.person);
+                const body = bubbleBody(p);
+                const withAi = p.ai?.state === 'done' || p.ai?.state === 'pending';
+                const also = p.also.map((a) => PLATFORM_LABEL[a.platform] ?? a.platform);
+                // 一行寫完「誰 在哪裡發文・多久前 X」：平台用文字寫，不用小方框（X 的方框會被當成關閉鈕）
+                const where = `在 ${PLATFORM_LABEL[p.platform] ?? p.platform} 發文${also.length > 0 ? `（${also.join('、')} 也有）` : ''}`;
+                return (
+                    <section key={p.key} className={s.bubble} aria-label={`名人發文：${name} 在 ${platformLine(p)} 發文`}>
+                        <div className={s.bubbleHead}>
+                            <span className={s.bubbleAvatar} style={{ background: avatarColor(p.person) }} aria-hidden='true'>
+                                {initialOf(name)}
+                            </span>
+                            <span className={s.bubbleName}>{name}</span>
+                            <span className={s.bubbleWhere} title={where}>
+                                {where}
+                            </span>
+                            <span className={s.bubbleWhen} title={`發文 ${fmtFull(p.at)}\n偵測到 ${fmtFull(p.found)}`}>
+                                {fmtAgo(p.at, now)}
+                            </span>
+                            <button type='button' className={s.bubbleClose} title='關閉這則' aria-label={`關閉 ${name} 這則`} onClick={() => closeBubble(p.key)}>
+                                <X className={c.icon.inline} />
+                            </button>
+                        </div>
+                        <div className={withAi ? s.bubbleTextShort : s.bubbleText}>
+                            {body.tr && (
+                                <span className={s.bubbleTr} title='AI 翻譯；以原文為準'>
+                                    譯
+                                </span>
+                            )}
+                            {body.text}
+                        </div>
+                        <BubbleAi post={p} ai={ai} now={now} onSetupAi={onSetupAi} />
+                        <div className={s.bubbleActions}>
+                            <a className={s.bubbleBtnMain} href={p.url} target='_blank' rel='noopener noreferrer' title={p.url}>
+                                看原文 <ExternalLink className={c.icon.inline} />
+                            </a>
+                            <button type='button' className={s.bubbleBtn} onClick={onOpen}>
+                                在面板看
+                            </button>
+                            <span className={s.bubbleSrc}>
+                                <Megaphone className={c.icon.inline} aria-hidden='true' />
+                                名人發文
+                            </span>
+                        </div>
+                    </section>
+                );
+            })}
+            {posts.length > 1 && (
+                <div className={s.bubbleFoot}>
+                    <span className={s.bubbleMore}>{more > 0 ? `還有 ${more} 則（關掉上面的就會出來）` : `共 ${posts.length} 則`}</span>
+                    <button type='button' className={s.bubbleBtn} onClick={closeAllBubbles}>
+                        全部關閉
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+}
+
+// 視窗高度：矮的螢幕少疊幾個，「全部關閉」才不會掉出畫面外
+const subscribeResize = (l: () => void) => {
+    if (typeof window === 'undefined') return () => {};
+    window.addEventListener('resize', l);
+    return () => window.removeEventListener('resize', l);
+};
+const viewportHeight = () => (typeof window === 'undefined' ? 1080 : window.innerHeight);
+/** 一次疊幾個：有 AI 解讀的一個大約 280px 高 */
+export const bubbleShowFor = (height: number) => (height >= 980 ? PW_POLL.BUBBLE_SHOW : height >= 700 ? 2 : 1);
+
+/** 滑鼠離開氣泡後，時間已經到的再留這麼久才收（不會一移開就不見） */
+const BUBBLE_LEAVE_GRACE_MS = 3000;
+
+/**
+ * 右上角的新貼文氣泡：跟著頂欄標籤一直掛著（面板沒開也會跳），畫在整個畫面最上層。
+ * 預設不會自己消失、要按 X 才關；設了「幾秒後自己消失」的照時間收（滑鼠停在上面時先不收）。
+ * 大小跟著「通知大小」設定（跟一般的跳出提示一樣）。
+ */
+export function PostWatchBubbles({ onOpen }: { onOpen: () => void }) {
+    const snap = usePostWatch(false);
+    const scale = useToastScale();
+    const height = useSyncExternalStore(subscribeResize, viewportHeight, viewportHeight);
+    const posts = bubblePosts(snap);
+    const has = posts.length > 0;
+    const [, setTick] = useState(0);
+    const [hover, setHover] = useState(false);
+    const graceUntil = useRef(0);
+    useEffect(() => {
+        // 「幾分鐘前」每 30 秒更新一次
+        if (!has) return undefined;
+        const t = setInterval(() => setTick((n) => n + 1), 30_000);
+        return () => clearInterval(t);
+    }, [has]);
+    useEffect(() => {
+        // 幾秒後自己消失：排到下一個到期的時間；滑鼠停在上面時不收，離開後再留一下
+        if (!has || snap.bubbleTtl <= 0 || hover) return undefined;
+        let t: ReturnType<typeof setTimeout> | undefined;
+        const check = () => {
+            const wait = graceUntil.current - Date.now();
+            if (wait > 0) {
+                t = setTimeout(check, wait);
+                return;
+            }
+            const next = expireBubbles(Date.now());
+            if (next !== null) t = setTimeout(check, Math.max(200, next - Date.now()));
+        };
+        check();
+        return () => clearTimeout(t);
+    }, [has, snap.bubbleTtl, snap.bubbles, snap.posts, hover]);
+    const onHover = (on: boolean) => {
+        if (!on) graceUntil.current = Date.now() + BUBBLE_LEAVE_GRACE_MS;
+        setHover(on);
+    };
+    if (!has) return null;
+    const nameOf = (id: string) => snap.view?.people.find((p) => p.id === id)?.name ?? id;
+    const setupAi = () => {
+        requestAiSetup();
+        onOpen();
+    };
+    const layer = (
+        <div className={s.bubbleLayer} style={{ fontSize: `${scale}rem`, width: `${23 * scale}rem` }}>
+            <BubbleStack
+                posts={posts}
+                nameOf={nameOf}
+                now={Date.now()}
+                onOpen={onOpen}
+                ai={snap.view?.ai}
+                onSetupAi={setupAi}
+                show={bubbleShowFor(height / scale)}
+                onHover={onHover}
+            />
+        </div>
+    );
+    // 畫在 body 最上層（不受頂欄、面板的版面影響）；沒有網頁可掛（測試）就畫在原地
+    return typeof document === 'undefined' ? layer : createPortal(layer, document.body);
+}
+
+/** 頂欄標籤＋右上角的新貼文氣泡（標籤沒出現時，還沒關的氣泡照樣在） */
 export function PostWatchChip({ onClick }: { onClick: () => void }) {
+    return (
+        <>
+            <ChipButton onClick={onClick} />
+            <PostWatchBubbles onOpen={onClick} />
+        </>
+    );
+}
+
+/** 頂欄標籤：有勾人才出現；未讀幾篇、讀不到時變黃 */
+function ChipButton({ onClick }: { onClick: () => void }) {
     const snap = usePostWatch(false);
     const v = snap.view;
     if (snap.status === 'nobackend' || !v) return null;
@@ -1080,4 +1427,13 @@ export function PostWatchChip({ onClick }: { onClick: () => void }) {
             {snap.unread > 0 ? <span className={s.count}>{snap.unread}</span> : v.paused ? <span className={s.countMuted}>暫停</span> : null}
         </button>
     );
+}
+
+/**
+ * 官方頂欄用：這個瀏覽器用過名人發文（拿到過一次新貼文清單）才掛標籤與右上角的氣泡；
+ * 沒有跑偵測程式（contrib/post-watch）的人不掛，背景不會一直去問。
+ */
+export function PostWatchHeader({ onOpen }: { onOpen: () => void }) {
+    if (!postWatchUsed()) return null;
+    return <PostWatchChip onClick={onOpen} />;
 }

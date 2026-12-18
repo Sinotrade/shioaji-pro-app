@@ -21,11 +21,35 @@ const m = vi.hoisted(() => ({
     aiModelsAsked: [] as Partial<PwAiInput>[],
     aiModels: { ok: true, models: ['claude-haiku-5-5', 'claude-opus-5-5'] } as { ok: boolean; models?: string[]; error?: string },
     keyDeleted: 0,
+    closed: [] as number[],
+    closedAll: 0,
+    previewed: 0,
+    ttl: [] as number[],
+    expired: [] as number[],
 }));
 vi.mock('../lib/trade', () => ({ notify: () => {}, logNotice: () => {} }));
 vi.mock('../hooks/use-post-watch', () => ({ usePostWatch: () => m.snap }));
+// 測試畫面的工具不支援 portal：氣泡直接畫在原地
+vi.mock('react-dom', async (orig) => ({ ...(await orig<typeof import('react-dom')>()), createPortal: (node: unknown) => node }));
 vi.mock('../lib/post-watch', async (orig) => ({
     ...(await orig<typeof import('../lib/post-watch')>()),
+    closeBubble: (key: number) => {
+        m.closed.push(key);
+    },
+    closeAllBubbles: () => {
+        m.closedAll += 1;
+    },
+    previewBubble: () => {
+        m.previewed += 1;
+        return true;
+    },
+    setBubbleTtl: (sec: number) => {
+        m.ttl.push(sec);
+    },
+    expireBubbles: (now: number) => {
+        m.expired.push(now);
+        return null;
+    },
     selectPeople: async (ids: string[]) => {
         m.selected.push(ids);
         return '';
@@ -69,7 +93,8 @@ vi.mock('../lib/post-watch', async (orig) => ({
     },
 }));
 
-const { PostCard, PostWatchChip, PostWatchPanel, overallStatus } = await import('./post-watch');
+const { BubbleStack, PostCard, PostWatchChip, PostWatchPanel, bubbleShowFor, overallStatus } = await import('./post-watch');
+const { requestAiSetup } = await import('../lib/post-watch');
 
 const T0 = Date.parse('2026-12-08T10:00:00+08:00');
 const view = (over: Partial<PwView> = {}): PwView => ({
@@ -119,16 +144,21 @@ const snapOf = (over: Partial<PwSnapshot> = {}): PwSnapshot => ({
     readKey: 2,
     unread: 1,
     popup: true,
+    bubbles: [],
+    bubbleTtl: 0,
     fed: true,
     ...over,
 });
 
 const textOf = (node: ReactTestInstance): string => node.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 let view0: ReactTestRenderer | null = null;
+// 每個測試畫過的都記著，結束時全部拆掉（有的測試畫好幾次，留著的面板會接到別的測試的事件）
+const mounted: ReactTestRenderer[] = [];
 async function render(el: ReturnType<typeof createElement>) {
     await act(async () => {
         view0 = create(el);
     });
+    mounted.push(view0 as unknown as ReactTestRenderer);
     return view0 as unknown as ReactTestRenderer;
 }
 
@@ -150,6 +180,11 @@ beforeEach(() => {
     m.aiResult = { ok: true };
     m.aiModelsAsked.length = 0;
     m.keyDeleted = 0;
+    m.closed.length = 0;
+    m.closedAll = 0;
+    m.previewed = 0;
+    m.ttl.length = 0;
+    m.expired.length = 0;
 });
 
 const buttonOf = (root: ReactTestInstance, label: string) => root.findAllByType('button').find((b) => textOf(b).includes(label));
@@ -158,7 +193,13 @@ async function openTab(r: ReactTestRenderer, label: string) {
     await act(async () => tab?.props.onClick());
 }
 afterEach(() => {
-    act(() => view0?.unmount());
+    for (const r of mounted.splice(0)) {
+        try {
+            act(() => r.unmount());
+        } catch {
+            // 測試裡已經拆掉的
+        }
+    }
     view0 = null;
     vi.useRealTimers();
 });
@@ -352,7 +393,7 @@ describe('面板', () => {
         const r = await render(createElement(PostWatchPanel));
         await openTab(r, '追蹤名單');
         expect(buttonOf(r.root, '新增追蹤的人')!.props.disabled).toBe(true);
-        expect(r.root.findByType('select').props.disabled).toBe(true);
+        expect(r.root.findAllByType('select')[0]!.props.disabled).toBe(true);
         const all = textOf(r.root);
         expect(all).toContain('重開偵測程式（contrib/post-watch）後才能新增');
         expect(all).toContain('重開偵測程式（contrib/post-watch）後才能設定');
@@ -374,13 +415,13 @@ describe('面板', () => {
         let all = textOf(r.root);
         expect(all).toContain('自動：平日盤中每 10 分鐘');
         expect(all).toContain('現在大約：FB、Threads 每 10 分鐘，IG 每 20 分鐘。');
-        const sel = r.root.findByType('select');
+        const sel = r.root.findAllByType('select')[0]!;
         expect(sel.props.value).toBe('auto');
         expect(sel.props.disabled).toBe(false);
         expect(sel.findAllByType('option').map((o) => textOf(o))).toEqual(['自動（建議）', '每 5 分鐘（越密越容易被擋）', '每 10 分鐘', '每 15 分鐘', '每 30 分鐘', '每 60 分鐘']);
         await act(async () => sel.props.onChange({ target: { value: '5' } }));
         expect(m.intervals).toEqual([5]);
-        await act(async () => r.root.findByType('select').props.onChange({ target: { value: 'auto' } }));
+        await act(async () => r.root.findAllByType('select')[0]!.props.onChange({ target: { value: 'auto' } }));
         expect(m.intervals).toEqual([5, 'auto']);
         // 選了最密的：寫會被擋、IG 最快 20 分；選 60 分：寫可能漏
         m.snap = snapOf({ view: view({ interval: { ...interval, value: 5, current: { fb: 5 * MIN, threads: 5 * MIN, ig: 20 * MIN } } }) });
@@ -616,6 +657,167 @@ describe('頂欄標籤', () => {
         m.snap = snapOf({ view: view({ selected: [], people: view().people.map((p) => ({ ...p, selected: false })) }), unread: 0 });
         r = await render(createElement(PostWatchChip, { onClick: () => {} }));
         expect(r.toJSON()).toBeNull();
+    });
+});
+
+describe('右上角的新貼文氣泡', () => {
+    const nameOf = (id: string) => (id === 'banini' ? '巴ZZ' : id);
+    const five = () => [1, 2, 3, 4, 5].map((k) => post({ key: k, at: T0 - (6 - k) * 60_000, text: `第 ${k} 篇`, url: `https://www.facebook.com/x/posts/${k}`, also: [] }));
+    const sections = (r: ReactTestRenderer) => r.root.findAllByType('section');
+
+    it('新的在最上面、最多疊 3 個，其餘寫還有幾則；兩個以上有「全部關閉」', async () => {
+        const posts = five().reverse();
+        const r = await render(createElement(BubbleStack, { posts, nameOf, now: T0, onOpen: () => {} }));
+        expect(sections(r).map((x) => textOf(x).match(/第 \d 篇/)?.[0])).toEqual(['第 5 篇', '第 4 篇', '第 3 篇']);
+        expect(textOf(r.root)).toContain('還有 2 則');
+        await act(async () => buttonOf(r.root, '全部關閉')?.props.onClick());
+        expect(m.closedAll).toBe(1);
+    });
+
+    it('每一則：誰、平台、幾分鐘前、本文；按 ✕ 才關那一則；看原文開新分頁；在面板看打開面板', async () => {
+        const opened: number[] = [];
+        const p = post({ also: [{ platform: 'threads', url: 'https://www.threads.com/@banini31/post/Abc', id: 'th_9' }] });
+        const r = await render(createElement(BubbleStack, { posts: [p], nameOf, now: T0, onOpen: () => opened.push(1) }));
+        const t = textOf(r.root);
+        expect(t).toContain('名人發文');
+        expect(t).toContain('巴ZZ');
+        expect(t).toContain('FB');
+        expect(t).toContain('Threads 也有');
+        expect(t).toContain('5 分鐘前');
+        expect(t).toContain('今天又賠了');
+        expect(t).not.toContain('全部關閉'); // 只有一則
+        const close = r.root.findAllByType('button').find((b) => String(b.props['aria-label']).startsWith('關閉'));
+        await act(async () => close?.props.onClick());
+        expect(m.closed).toEqual([3]);
+        const link = r.root.findAllByType('a').find((a) => textOf(a).includes('看原文'));
+        expect(link?.props.href).toBe('https://www.facebook.com/DieWithoutBang/posts/3');
+        expect(link?.props.target).toBe('_blank');
+        await act(async () => buttonOf(r.root, '在面板看')?.props.onClick());
+        expect(opened).toHaveLength(1);
+    });
+
+    it('外文翻好了放譯文（標「譯」）；沒有文字的寫附了什麼', async () => {
+        const tr = post({ key: 8, text: 'Tariffs on chips start Monday, big news for semis', tr: { state: 'done', text: '晶片關稅週一開始，對半導體是大消息', at: T0 } });
+        const pic = post({ key: 9, text: '', images: ['https://scontent.xx.fbcdn.net/b.jpg'], also: [] });
+        const r = await render(createElement(BubbleStack, { posts: [tr, pic], nameOf, now: T0, onOpen: () => {} }));
+        const [a, b] = sections(r);
+        expect(textOf(a!)).toContain('譯晶片關稅週一開始');
+        expect(textOf(a!)).not.toContain('Tariffs');
+        expect(textOf(b!)).toContain('圖');
+    });
+
+    it('追蹤名單的設定：跳氣泡的開關、幾秒後自己消失（預設不會）、「試跳一則」跳一個給人看', async () => {
+        const r = await render(createElement(PostWatchPanel));
+        await openTab(r, '追蹤名單');
+        expect(textOf(r.root)).toContain('新貼文在右上角跳氣泡（面板沒開也會跳');
+        const sel = r.root.findAllByType('select').find((x) => textOf(x).includes('不會自己消失（要按 X 才關）'));
+        expect(sel?.props.value).toBe('0');
+        expect(textOf(sel!)).toContain('30 秒後自己消失');
+        await act(async () => sel?.props.onChange({ target: { value: '30' } }));
+        expect(m.ttl).toEqual([30]);
+        expect(textOf(r.root)).toContain('氣泡改成30 秒後自己消失');
+        await act(async () => buttonOf(r.root, '試跳一則')?.props.onClick());
+        expect(m.previewed).toBe(1);
+        expect(textOf(r.root)).toContain('右上角跳了一則');
+    });
+
+    it('幾秒後自己消失：設了才排；滑鼠停在氣泡上先不收，離開後再留 3 秒', async () => {
+        m.snap = snapOf({ posts: [post()], bubbles: [{ key: 3, found: T0, at: T0 }], bubbleTtl: 0 });
+        let r = await render(createElement(PostWatchChip, { onClick: () => {} }));
+        expect(m.expired).toHaveLength(0); // 沒設：不收
+        act(() => r.unmount());
+        m.snap = snapOf({ posts: [post()], bubbles: [{ key: 3, found: T0, at: T0 }], bubbleTtl: 5 });
+        r = await render(createElement(PostWatchChip, { onClick: () => {} }));
+        expect(m.expired).toHaveLength(1); // 一掛上就檢查一次
+        const stack = r.root.findAll((x) => x.props.role === 'region')[0];
+        await act(async () => stack?.props.onMouseEnter());
+        m.snap = { ...m.snap, bubbles: [...m.snap.bubbles] }; // 停在上面時資料有變也不收
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(m.expired).toHaveLength(1);
+        await act(async () => stack?.props.onMouseLeave());
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2_000);
+        });
+        expect(m.expired).toHaveLength(1); // 離開後先留 3 秒
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1_500);
+        });
+        expect(m.expired).toHaveLength(2);
+    });
+
+    it('AI 解讀好了：放進氣泡（空行壓掉、短標題加粗、哪家哪個模型、不是投資建議），長的先收起來可以展開', async () => {
+        const text =
+            '重點：川普說下週一開始對進口晶片課關稅，稅率還沒公布，也還沒說哪些國家可以豁免；他另外提到會跟主要晶片廠商談在美國設廠的條件，談得好的可以減稅，細節之後由商務部公布。\n\n提到的標的：進口晶片、晶片廠商\n\n可能相關的市場：半導體、電子供應鏈、美股科技股、台股電子權值股、亞洲半導體出口國';
+        const p = post({ ai: { state: 'done', text, provider: 'anthropic', model: 'claude-opus-5-5', at: T0 } });
+        const r = await render(createElement(BubbleStack, { posts: [p], nameOf, now: T0, onOpen: () => {}, ai: aiView({ auto: true }) }));
+        const t = textOf(r.root);
+        expect(t).toContain('AI 解讀');
+        expect(t).toContain('重點：川普說下週一開始對進口晶片課關稅');
+        expect(t).not.toContain('\n\n');
+        expect(r.root.findAllByType('b').map((b) => textOf(b))).toEqual(['重點：', '提到的標的：', '可能相關的市場：']);
+        expect(t).toContain('Claude・claude-opus-5-5');
+        expect(t).toContain('不是投資建議');
+        await act(async () => buttonOf(r.root, '看完整解讀')?.props.onClick());
+        expect(buttonOf(r.root, '收起')).toBeTruthy();
+    });
+
+    it('AI 解讀中、失敗、中斷、今天用完、沒開自動、還沒設定：各寫一行', async () => {
+        const one = async (p: PwPost, ai: PwAiView | undefined, onSetupAi?: () => void) => {
+            const r = await render(createElement(BubbleStack, { posts: [p], nameOf, now: T0, onOpen: () => {}, ai, onSetupAi }));
+            const t = textOf(r.root);
+            act(() => r.unmount());
+            return { r, t };
+        };
+        expect((await one(post({ ai: { state: 'pending', at: T0 - 10_000 } }), aiView({ auto: true }))).t).toContain('AI 解讀中…好了會直接出現在這裡');
+        expect((await one(post({ ai: { state: 'pending', at: T0 - 6 * 60_000 } }), aiView({ auto: true }))).t).toContain('AI 解讀沒有回來');
+        expect((await one(post(), aiView({ auto: true, usedToday: 50, dailyMax: 50 }))).t).toContain('今天的 AI 次數用完了（50 次）');
+        expect((await one(post(), undefined)).t).not.toContain('AI 解讀'); // 舊版偵測程式：不放
+
+        let r = await render(createElement(BubbleStack, { posts: [post({ ai: { state: 'error', error: '金鑰不對', at: T0 } })], nameOf, now: T0, onOpen: () => {}, ai: aiView() }));
+        expect(textOf(r.root)).toContain('AI 解讀失敗：金鑰不對');
+        await act(async () => buttonOf(r.root, '再試一次')?.props.onClick());
+        expect(m.explained).toEqual([3]);
+        act(() => r.unmount());
+
+        r = await render(createElement(BubbleStack, { posts: [post()], nameOf, now: T0, onOpen: () => {}, ai: aiView({ auto: false }) }));
+        await act(async () => buttonOf(r.root, 'AI 解讀')?.props.onClick()); // 沒開自動解讀：按了才解讀
+        expect(m.explained).toEqual([3, 3]);
+        act(() => r.unmount());
+
+        const asked: number[] = [];
+        r = await render(createElement(BubbleStack, { posts: [post()], nameOf, now: T0, onOpen: () => {}, ai: aiView({ ready: false, hasKey: false }), onSetupAi: () => asked.push(1) }));
+        await act(async () => buttonOf(r.root, '設定 AI 解讀')?.props.onClick());
+        expect(asked).toHaveLength(1);
+    });
+
+    it('矮的螢幕少疊幾個（「全部關閉」才不會掉出畫面）', async () => {
+        expect([bubbleShowFor(1080), bubbleShowFor(800), bubbleShowFor(600)]).toEqual([3, 2, 1]);
+        const r = await render(createElement(BubbleStack, { posts: five(), nameOf, now: T0, onOpen: () => {}, show: 2 }));
+        expect(sections(r)).toHaveLength(2);
+        expect(textOf(r.root)).toContain('還有 3 則');
+    });
+
+    it('氣泡上按「設定 AI 解讀」時面板還沒開：打開面板就直接到 AI 設定', async () => {
+        requestAiSetup();
+        const r = await render(createElement(PostWatchPanel));
+        expect(textOf(r.root)).toContain('先設定 AI 解讀：選一家 AI、貼上你自己的金鑰');
+        expect(textOf(r.root)).toContain('偵測間隔'); // 在追蹤名單
+    });
+
+    it('掛在頂欄標籤底下：面板沒開也看得到；勾選中的人才顯示', async () => {
+        m.snap = snapOf({ posts: [post()], bubbles: [{ key: 3, found: T0, at: T0 }] });
+        let r = await render(createElement(PostWatchChip, { onClick: () => {} }));
+        expect(sections(r)).toHaveLength(1);
+        act(() => r.unmount());
+        m.snap = snapOf({ posts: [post()], bubbles: [{ key: 3, found: T0 + 1, at: T0 }] }); // 對不上的不顯示
+        r = await render(createElement(PostWatchChip, { onClick: () => {} }));
+        expect(sections(r)).toHaveLength(0);
+        act(() => r.unmount());
+        m.snap = snapOf({ posts: [post()], bubbles: [{ key: 3, found: T0, at: T0 }], view: view({ people: view().people.map((p) => ({ ...p, selected: false })) }) });
+        r = await render(createElement(PostWatchChip, { onClick: () => {} }));
+        expect(sections(r)).toHaveLength(0);
     });
 });
 

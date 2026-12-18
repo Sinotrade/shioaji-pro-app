@@ -8,11 +8,18 @@ vi.mock('./trade', () => ({
 }));
 
 import {
+    AI_STALE_MS,
     OLD_BACKEND_AI_MSG,
     OLD_BACKEND_INTERVAL_MSG,
     PW_POLL,
     __resetPostWatch,
     alertNotice,
+    BUBBLE_TTL_CHOICES,
+    bubblePosts,
+    bubbleTtlLabel,
+    closeAllBubbles,
+    closeBubble,
+    expireBubbles,
     fmtAgo,
     fmtClock,
     fmtWhen,
@@ -22,16 +29,22 @@ import {
     groupPeople,
     listAiModels,
     markPostsRead,
+    onAiSetupRequest,
     paceText,
     platformLine,
+    previewBubble,
+    requestAiSetup,
     saveAiSettings,
     postNotice,
+    setBubbleTtl,
     setPopup,
     setWatchInterval,
     snippet,
     sourceStateText,
     splitPosts,
     subscribePostWatch,
+    syncPostWatchStorage,
+    takeAiSetupRequest,
     type PwAlert,
     type PwFeed,
     type PwIntervalInfo,
@@ -281,75 +294,83 @@ describe('新貼文送進通知中心', () => {
         expect(m.notify).toHaveLength(0);
     });
 
-    it('之後的新貼文：通知一則、未讀加一；勾選前的不通知也不算未讀；看過面板歸零', async () => {
+    it('之後的新貼文：記進通知中心、右上角跳氣泡（不跳幾秒就消失的提示）、未讀加一；勾選前的不通知也不算未讀；看過面板歸零', async () => {
         server.posts = [post()];
         await open();
         server.posts.push(post({ text: '新的一篇' }), post({ initial: true }));
         await nextPoll();
-        expect(m.notify.map((x) => x.title)).toEqual(['巴ZZ 在 FB 發文']);
-        expect(m.notify[0]?.body).toContain('https://www.facebook.com/x/posts/2');
+        expect(m.notify).toHaveLength(0);
+        expect(m.logged.map((x) => x.title)).toEqual(['巴ZZ 在 FB 發文']);
+        expect(m.logged[0]?.body).toContain('https://www.facebook.com/x/posts/2');
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([2]);
         expect(getPostWatch().unread).toBe(1);
         markPostsRead();
         expect(getPostWatch().unread).toBe(0);
+        expect(getPostWatch().bubbles).toHaveLength(1); // 看過面板，氣泡還是要自己按 ✕ 才關
         expect(store.get('sj-postwatch-read')).toBe('3');
     });
 
-    it('一次很多篇：只跳前 3 篇，其餘合成一則；讀不到的提醒也送', async () => {
+    it('一次很多篇：通知中心只記前 3 篇，其餘合成一則；每篇都有氣泡；讀不到的提醒照舊跳一般提示', async () => {
         await open();
         for (let i = 0; i < 5; i += 1) server.posts.push(post());
         server.alerts.push({ seq: 99, at: T0, kind: 'down', person: 'banini', platform: 'ig', text: 'IG 要求登入', fails: 3 });
         await nextPoll();
-        expect(m.notify.map((x) => x.title)).toEqual([
-            '巴ZZ 在 FB 發文',
-            '巴ZZ 在 FB 發文',
-            '巴ZZ 在 FB 發文',
-            '名人發文：另外還有 2 篇新貼文',
-            '名人發文：巴ZZ 的 IG 連續 3 次讀不到',
-        ]);
+        expect(m.logged.map((x) => x.title)).toEqual(['巴ZZ 在 FB 發文', '巴ZZ 在 FB 發文', '巴ZZ 在 FB 發文', '名人發文：另外還有 2 篇新貼文']);
+        expect(m.notify.map((x) => x.title)).toEqual(['名人發文：巴ZZ 的 IG 連續 3 次讀不到']);
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([1, 2, 3, 4, 5]);
+        expect(bubblePosts(getPostWatch()).map((p) => p.key)).toEqual([5, 4, 3, 2, 1]); // 新的在前面
     });
 
-    it('不跳出提示：照樣記在通知中心', async () => {
+    it('不跳氣泡：照樣記在通知中心', async () => {
         await open();
         setPopup(false);
         server.posts.push(post());
         await nextPoll();
         expect(m.notify).toHaveLength(0);
         expect(m.logged).toHaveLength(1);
+        expect(getPostWatch().bubbles).toHaveLength(0);
     });
 
-    it('同一個瀏覽器開兩個分頁：另一個分頁不重複通知', async () => {
+    it('同一個瀏覽器開兩個分頁：另一個分頁不重複通知，但看得到同一個氣泡', async () => {
         await open();
         server.posts.push(post());
         await nextPoll();
-        expect(m.notify).toHaveLength(1);
+        expect(m.logged).toHaveLength(1);
         unsub?.();
         await open(); // 另一個分頁（同一份瀏覽器存放區）
         await nextPoll();
-        expect(m.notify).toHaveLength(1);
+        expect(m.logged).toHaveLength(1);
+        expect(bubblePosts(getPostWatch()).map((p) => p.key)).toEqual([1]);
     });
 
-    it('拿掉的貼文（人刪掉、換了帳號）：從畫面上移掉、未讀跟著扣', async () => {
+    it('拿掉的貼文（人刪掉、換了帳號）：從畫面上移掉、未讀跟著扣、氣泡跟著收', async () => {
         await open();
         const p = post({ text: '之後會被拿掉' });
         server.posts.push(p);
         await nextPoll();
         expect(getPostWatch().unread).toBe(1);
+        expect(getPostWatch().bubbles).toHaveLength(1);
         Object.assign(p, { rev: 60, gone: true, text: '', url: '', id: '' });
         await nextPoll();
         expect(getPostWatch().posts).toHaveLength(0);
         expect(getPostWatch().unread).toBe(0);
-        expect(m.notify).toHaveLength(1);
+        expect(getPostWatch().bubbles).toHaveLength(0);
+        expect(m.logged).toHaveLength(1);
     });
 
-    it('後來併進「也發在」的：更新畫面，不再通知', async () => {
+    it('後來併進「也發在」的：更新畫面，不再通知；主要平台換了（網址、編號都換）氣泡照樣在', async () => {
         await open();
         const p = post();
         server.posts.push(p);
         await nextPoll();
         Object.assign(p, { rev: 50, also: [{ platform: 'threads', url: 'https://www.threads.com/@x/post/y', id: 'th_1' }] });
         await nextPoll();
-        expect(m.notify).toHaveLength(1);
+        expect(m.logged).toHaveLength(1);
         expect(getPostWatch().posts[0]?.also).toHaveLength(1);
+        Object.assign(p, { rev: 51, platform: 'threads', id: 'th_1', url: 'https://www.threads.com/@x/post/y', also: [{ platform: 'fb', url: p.url, id: p.id }] });
+        await nextPoll();
+        expect(bubblePosts(getPostWatch()).map((x) => x.platform)).toEqual(['threads']);
+        expect(m.logged).toHaveLength(1);
     });
 
     it('偵測程式沒載入偵測程式：狀態寫出來、一分鐘後再問', async () => {
@@ -363,19 +384,199 @@ describe('新貼文送進通知中心', () => {
         expect(server.calls.length).toBeGreaterThan(calls);
     });
 
-    it('偵測程式的資料重新開始（流水號變小）：整份重拿，不會卡住不通知', async () => {
+    it('偵測程式的資料重新開始（流水號變小）：整份重拿，舊的氣泡清掉（編號對不上），不會卡住不通知', async () => {
         server.posts = [post(), post(), post()];
         await open();
+        server.posts.push(post());
+        await nextPoll();
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([4]);
         n = 0;
         server.posts = [post()];
         server.calls.length = 0;
         await nextPoll();
         await vi.advanceTimersByTimeAsync(5); // 假時鐘在一輪裡排的 0 毫秒計時器算 1 毫秒
-        expect(server.calls).toEqual(['/postwatch/feed?after=3', '/postwatch/feed?after=0']);
+        expect(server.calls).toEqual(['/postwatch/feed?after=4', '/postwatch/feed?after=0']);
         expect(getPostWatch().posts.map((p) => p.key)).toEqual([1]);
+        expect(getPostWatch().bubbles).toHaveLength(0);
         server.posts.push(post());
         await nextPoll();
-        expect(m.notify).toHaveLength(1);
+        expect(m.logged).toHaveLength(2);
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([2]);
+    });
+});
+
+describe('右上角的氣泡', () => {
+    it('要按 ✕ 才關：關一個、全部關閉；記在瀏覽器', async () => {
+        await open();
+        server.posts.push(post(), post());
+        await nextPoll();
+        await vi.advanceTimersByTimeAsync(PW_POLL.FEED_MS * 30); // 放著不管半天也不會自己消失
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([1, 2]);
+        closeBubble(1);
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([2]);
+        expect(JSON.parse(store.get('sj-postwatch-bubbles') ?? '[]')).toEqual([{ key: 2, found: T0, at: T0 + PW_POLL.FEED_MS }]);
+        closeAllBubbles();
+        expect(getPostWatch().bubbles).toHaveLength(0);
+        expect(store.get('sj-postwatch-bubbles')).toBe('[]');
+    });
+
+    it('重新整理還在；別的分頁關了，這個分頁跟著關', async () => {
+        await open();
+        server.posts.push(post());
+        await nextPoll();
+        unsub?.();
+        await open(); // F5
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([1]);
+        expect(bubblePosts(getPostWatch()).map((p) => p.key)).toEqual([1]);
+        store.set('sj-postwatch-bubbles', '[]'); // 別的分頁按了 ✕
+        syncPostWatchStorage('sj-postwatch-bubbles');
+        expect(getPostWatch().bubbles).toHaveLength(0);
+        store.set('sj-postwatch-popup', '0'); // 別的分頁把氣泡關掉
+        syncPostWatchStorage('sj-postwatch-popup');
+        expect(getPostWatch().popup).toBe(false);
+    });
+
+    it('別的分頁先拿到、先跳了的新貼文：這個分頁還沒拿到之前不會當成不見了', async () => {
+        await open();
+        store.set('sj-postwatch-bubbles', JSON.stringify([{ key: 2, found: T0 }]));
+        store.set('sj-postwatch-notified', '2'); // 別的分頁通知過了
+        syncPostWatchStorage('sj-postwatch-bubbles');
+        await nextPoll(); // 這個分頁拿到的還沒有那一篇
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([2]);
+        server.posts.push(post(), post());
+        await nextPoll();
+        expect(m.logged).toHaveLength(0); // 不重複通知
+        expect(bubblePosts(getPostWatch()).map((p) => p.key)).toEqual([2]);
+    });
+
+    it('同一個編號、不是同一篇（對不上）：拿掉；新來的同編號貼文換掉舊的', async () => {
+        server.posts = [post(), post()];
+        await open();
+        store.set('sj-postwatch-bubbles', JSON.stringify([{ key: 2, found: T0 + 5 }, { key: 3, found: T0 + 5 }]));
+        syncPostWatchStorage('sj-postwatch-bubbles');
+        server.posts.push(post()); // 編號 3、偵測時間 T0
+        await nextPoll();
+        expect(getPostWatch().bubbles).toEqual([{ key: 3, found: T0, at: T0 + PW_POLL.FEED_MS }]);
+    });
+
+    it('試跳一則：勾選中的人最新那篇；沒有貼文就不跳', async () => {
+        await open();
+        expect(previewBubble()).toBe(false);
+        server.posts.push(post({ initial: true }), post({ initial: true })); // 勾選前的也可以拿來試
+        await nextPoll();
+        expect(getPostWatch().bubbles).toHaveLength(0);
+        expect(previewBubble()).toBe(true);
+        expect(getPostWatch().bubbles.map((b) => b.key)).toEqual([2]);
+        expect(previewBubble()).toBe(true); // 再按一次不會疊兩個一樣的
+        expect(getPostWatch().bubbles).toHaveLength(1);
+    });
+
+    it('氣泡上的貼文正在 AI 解讀：改成 5 秒拿一次，好了馬上換上；解讀完回到 20 秒一次', async () => {
+        await open();
+        const p = post({ ai: { state: 'pending', at: T0 } });
+        server.posts.push(p);
+        await nextPoll();
+        expect(bubblePosts(getPostWatch())[0]?.ai?.state).toBe('pending');
+        Object.assign(p, { rev: 40, ai: { state: 'done', text: '重點：測試', provider: 'anthropic', model: 'm', at: T0 } });
+        const before = server.calls.length;
+        await vi.advanceTimersByTimeAsync(PW_POLL.DETAIL_MS);
+        expect(server.calls.length).toBeGreaterThan(before);
+        expect(bubblePosts(getPostWatch())[0]?.ai?.state).toBe('done');
+        const after = server.calls.length;
+        await vi.advanceTimersByTimeAsync(PW_POLL.DETAIL_MS);
+        expect(server.calls.length).toBe(after);
+    });
+
+    it('解讀中超過 5 分鐘還沒回來：當作中斷了，不再加快拿', async () => {
+        await open();
+        server.posts.push(post({ ai: { state: 'pending', at: T0 - AI_STALE_MS } }));
+        await nextPoll();
+        const before = server.calls.length;
+        await vi.advanceTimersByTimeAsync(PW_POLL.DETAIL_MS);
+        expect(server.calls.length).toBe(before);
+    });
+
+    it('氣泡上按「設定 AI 解讀」：面板開著馬上通知（不留著）；還沒開的記著，打開時拿得到一次', () => {
+        expect(takeAiSetupRequest()).toBe(false);
+        const heard: number[] = [];
+        const off = onAiSetupRequest(() => heard.push(1));
+        requestAiSetup();
+        expect(heard).toHaveLength(1);
+        expect(takeAiSetupRequest()).toBe(false);
+        off();
+        requestAiSetup();
+        expect(heard).toHaveLength(1);
+        expect(takeAiSetupRequest()).toBe(true);
+        expect(takeAiSetupRequest()).toBe(false);
+    });
+
+    it('幾秒後自己消失：預設不會；只收選單裡的秒數；記在瀏覽器，別的分頁跟著改；選單的字', async () => {
+        await open();
+        expect(getPostWatch().bubbleTtl).toBe(0);
+        setBubbleTtl(7); // 不在選單裡
+        expect(getPostWatch().bubbleTtl).toBe(0);
+        setBubbleTtl(30);
+        expect(getPostWatch().bubbleTtl).toBe(30);
+        expect(store.get('sj-postwatch-bubble-ttl')).toBe('30');
+        store.set('sj-postwatch-bubble-ttl', '10'); // 別的分頁改了
+        syncPostWatchStorage('sj-postwatch-bubble-ttl');
+        expect(getPostWatch().bubbleTtl).toBe(10);
+        expect(BUBBLE_TTL_CHOICES[0]).toBe(0);
+        expect([bubbleTtlLabel(0), bubbleTtlLabel(15), bubbleTtlLabel(120)]).toEqual(['不會自己消失（要按 X 才關）', '15 秒後自己消失', '2 分鐘後自己消失']);
+    });
+
+    it('時間到自己消失（別的分頁跟著關）；設 0 不消失；AI 解讀中的等解讀好了再從頭算；舊版沒有 at 的當作早就跳了', async () => {
+        await open();
+        const a = post();
+        const b = post({ ai: { state: 'pending', at: T0 + PW_POLL.FEED_MS } });
+        server.posts.push(a, b);
+        await nextPoll(); // 兩則在 T0+20 秒跳出來
+        const at = T0 + PW_POLL.FEED_MS;
+        expect(expireBubbles(at + 60_000)).toBeNull(); // 還沒設：不會消失
+        expect(getPostWatch().bubbles).toHaveLength(2);
+        setBubbleTtl(10);
+        expect(expireBubbles(at + 5_000)).toBe(at + 10_000); // 還沒到：回下一個到期時間（解讀中那則不算）
+        expect(expireBubbles(at + 10_000)).toBeNull();
+        expect(getPostWatch().bubbles.map((x) => x.key)).toEqual([2]); // 第一則收掉、解讀中的留著
+        expect(JSON.parse(store.get('sj-postwatch-bubbles') ?? '[]').map((x: { key: number }) => x.key)).toEqual([2]);
+        Object.assign(b, { rev: 40, ai: { state: 'done', text: '重點：測試', at: at + 30_000 } });
+        await vi.advanceTimersByTimeAsync(PW_POLL.DETAIL_MS); // 解讀中：5 秒拿一次
+        expect(expireBubbles(at + 35_000)).toBe(at + 40_000); // 解讀好了（+30 秒）才開始算 10 秒
+        expect(expireBubbles(at + 40_000)).toBeNull();
+        expect(getPostWatch().bubbles).toHaveLength(0);
+
+        store.set('sj-postwatch-bubbles', JSON.stringify([{ key: 1, found: T0 }])); // 舊版記的（沒有 at）
+        syncPostWatchStorage('sj-postwatch-bubbles');
+        expireBubbles(at + 41_000);
+        expect(getPostWatch().bubbles).toHaveLength(0);
+    });
+
+    it('最多記 30 個（更舊的放掉，通知中心、面板裡還有）', async () => {
+        await open();
+        for (let i = 0; i < 35; i += 1) server.posts.push(post());
+        await nextPoll();
+        const keys = getPostWatch().bubbles.map((b) => b.key);
+        expect(keys).toHaveLength(PW_POLL.BUBBLE_KEEP);
+        expect(keys[0]).toBe(6);
+        expect(keys.at(-1)).toBe(35);
+    });
+
+    it('取消勾選的人：氣泡先不顯示（勾回來又出現）', () => {
+        const p = post();
+        const s = { bubbles: [{ key: p.key, found: p.found, at: 0 }], posts: [p] };
+        expect(bubblePosts({ ...s, view: view() })).toHaveLength(1);
+        const off = view({ people: view().people.map((x) => ({ ...x, selected: false })) });
+        expect(bubblePosts({ ...s, view: off })).toHaveLength(0);
+        expect(bubblePosts({ ...s, view: null })).toHaveLength(1); // 名單還沒拿到：先照顯示
+    });
+
+    it('瀏覽器裡的格式壞掉：當作沒有氣泡', async () => {
+        store.set('sj-postwatch-bubbles', '{壞掉');
+        await open();
+        expect(getPostWatch().bubbles).toEqual([]);
+        store.set('sj-postwatch-bubbles', JSON.stringify([{ key: 'x' }, { key: 2, found: T0 }, null]));
+        syncPostWatchStorage('sj-postwatch-bubbles');
+        expect(getPostWatch().bubbles).toEqual([{ key: 2, found: T0, at: 0 }]); // 舊版記的沒有 at：當作早就跳了
     });
 });
 

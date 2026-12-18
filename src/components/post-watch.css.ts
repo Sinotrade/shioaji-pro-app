@@ -1,6 +1,7 @@
-// src/components/post-watch.css.ts — 名人發文偵測：面板（最新貼文、追蹤名單）與頂欄標籤
+// src/components/post-watch.css.ts — 名人發文偵測：面板（最新貼文、追蹤名單）、頂欄標籤、右上角的新貼文氣泡
 
-import { createContainer, globalStyle, style, styleVariants } from '@vanilla-extract/css';
+import { createContainer, globalStyle, keyframes, style, styleVariants } from '@vanilla-extract/css';
+import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
 import { vars } from '../theme.css';
 import { tint } from '../ui/tint';
 
@@ -591,6 +592,7 @@ export const foot = style({
 
 // ── 頂欄標籤 ──
 export const chip = style({
+    '@media': { [TOUCH]: { minWidth: '2.75rem', minHeight: '2.75rem' } },
     display: 'inline-flex',
     alignItems: 'center',
     gap: vars.space[2],
@@ -606,3 +608,223 @@ export const chip = style({
     ':hover': { borderColor: vars.color.borderBright },
 });
 export const chipWarn = style({ color: vars.color.warning, borderColor: vars.color.warning });
+
+// ── 右上角的新貼文氣泡（不會自己消失，要按 ✕ 才關）──
+// 大小跟著「通知大小」設定：外層給字級（rem），裡面一律用 em。
+// 圖層 150：蓋過面板與面板裡的小視窗（最高 101），比頂欄選單、面板庫、設定視窗（199 起）低；
+// 一般的跳出提示（成交、委託，1000）出現時會蓋在上面幾秒，不會被氣泡擋住。
+const bubbleIn = keyframes({
+    from: { transform: 'translateX(110%)', opacity: 0 },
+    to: { transform: 'translateX(0)', opacity: 1 },
+});
+
+export const bubbleLayer = style({
+    position: 'fixed',
+    top: '52px',
+    right: vars.space.md,
+    zIndex: vars.z.header,
+    maxWidth: 'calc(100vw - 24px)',
+    pointerEvents: 'none', // 氣泡之間的空白不擋滑鼠
+});
+
+export const bubbleStack = style({ display: 'flex', flexDirection: 'column', gap: vars.space[4] });
+
+export const bubble = style({
+    pointerEvents: 'auto',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[3],
+    padding: `${vars.space[4]} ${vars.space[5]} ${vars.space[4]}`,
+    fontFamily: vars.font.body,
+    color: vars.color.foreground,
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.borderBright}`,
+    borderLeft: `4px solid ${vars.color.accent}`,
+    borderRadius: vars.radius.md,
+    boxShadow: vars.shadow.popover,
+    animation: `${bubbleIn} ${vars.duration.base} ease-out`,
+    '@media': { [REDUCED_MOTION]: { animation: 'none' } },
+});
+
+// 第一行：頭像、名字、在哪裡發文（太長就截掉）、多久前、✕
+export const bubbleHead = style({ display: 'flex', alignItems: 'center', gap: vars.space[3], minWidth: 0 });
+export const bubbleWhere = style({
+    flex: '0 1 auto',
+    minWidth: 0,
+    fontSize: vars.fontSize[1],
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+});
+export const bubbleWhen = style({
+    marginLeft: 'auto',
+    flexShrink: 0,
+    fontSize: vars.fontSize[1],
+    fontFamily: vars.font.mono,
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+    cursor: 'help',
+});
+export const bubbleClose = style({
+    '@media': { [TOUCH]: { minWidth: '2.75rem', minHeight: '2.75rem' } },
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    width: '1.6em',
+    height: '1.6em',
+    marginRight: '-0.35em',
+    padding: 0,
+    border: 'none',
+    borderRadius: vars.radius.sm,
+    background: 'transparent',
+    color: vars.color.mutedForeground,
+    cursor: 'pointer',
+    ':hover': { color: vars.color.foreground, background: vars.color.muted },
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 1 },
+});
+
+export const bubbleAvatar = style({
+    width: '1.5em',
+    height: '1.5em',
+    borderRadius: '50%',
+    flexShrink: 0,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontSize: vars.fontSize[3],
+    fontWeight: 700,
+    color: vars.color.accentForeground,
+});
+export const bubbleName = style({ flexShrink: 0, maxWidth: '45%', fontSize: vars.fontSize[3], fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
+
+// 本文最多 3 行（全文按「看原文」或「在面板看」）
+export const bubbleText = style({
+    fontSize: vars.fontSize[2],
+    lineHeight: 1.6,
+    overflowWrap: 'anywhere',
+    display: '-webkit-box',
+    WebkitLineClamp: 3,
+    WebkitBoxOrient: 'vertical',
+    overflow: 'hidden',
+});
+export const bubbleTr = style({
+    display: 'inline-block',
+    marginRight: vars.space[3],
+    padding: `0 ${vars.space[2]}`,
+    fontSize: vars.fontSize[3],
+    fontWeight: 700,
+    lineHeight: 1.4,
+    color: vars.color.accent,
+    border: '1px solid currentColor',
+    borderRadius: vars.radius.sm,
+    verticalAlign: '0.1em',
+});
+
+export const bubbleActions = style({ display: 'flex', alignItems: 'center', gap: vars.space[4] });
+// 右下角小字：是哪個功能跳的
+export const bubbleSrc = style({
+    marginLeft: 'auto',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space[2],
+    fontSize: vars.fontSize[1],
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+});
+const bubbleBtnBase = style({
+    '@media': { [TOUCH]: { minHeight: '2.75rem' } },
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space[2],
+    padding: `${vars.space[2]} ${vars.space[5]}`,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[1],
+    fontWeight: 600,
+    whiteSpace: 'nowrap',
+    textDecoration: 'none',
+    borderRadius: vars.radius.sm,
+    cursor: 'pointer',
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 1 },
+});
+export const bubbleBtnMain = style([bubbleBtnBase, { color: vars.color.accentForeground, background: vars.color.accent, border: `1px solid ${vars.color.accent}`, ':hover': { background: vars.color.accentHover, borderColor: vars.color.accentHover } }]);
+export const bubbleBtn = style([
+    bubbleBtnBase,
+    {
+        color: vars.color.foreground,
+        background: 'transparent',
+        border: `1px solid ${vars.color.border}`,
+        ':hover': { borderColor: vars.color.borderBright, background: vars.color.muted },
+    },
+]);
+
+export const bubbleFoot = style({
+    pointerEvents: 'auto',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space[4],
+    padding: `${vars.space[3]} ${vars.space[4]}`,
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    boxShadow: vars.shadow.popover,
+});
+export const bubbleMore = style({ fontSize: vars.fontSize[1], color: vars.color.mutedForeground });
+
+// 有 AI 解讀（或正在解讀）時，原文收成 2 行，位子留給解讀
+export const bubbleTextShort = style([bubbleText, { WebkitLineClamp: 2 }]);
+
+// ── 氣泡裡的 AI 解讀：跟面板一樣是強調色的淡框 ──
+export const bubbleAi = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[2],
+    padding: `${vars.space[3]} ${vars.space[4]}`,
+    borderRadius: vars.radius.sm,
+    border: `1px solid ${tint('accent', 0.35)}`,
+    background: tint('accent', 0.07),
+});
+export const bubbleAiHead = style({ display: 'flex', alignItems: 'center', gap: vars.space[2], fontSize: vars.fontSize[1], fontWeight: 700, color: vars.color.accent });
+export const bubbleAiText = style({ fontSize: vars.fontSize[2], lineHeight: 1.6, whiteSpace: 'pre-line', overflowWrap: 'anywhere' });
+export const bubbleAiClamp = style({ display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' });
+export const bubbleAiLabel = style({ fontWeight: 700 });
+export const bubbleAiFoot = style({ fontSize: vars.fontSize[1], color: vars.color.mutedForeground, overflowWrap: 'anywhere' });
+export const bubbleLink = style({
+    '@media': { [TOUCH]: { minHeight: '2.75rem' } },
+    alignSelf: 'flex-start',
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    color: vars.color.accent,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[1],
+    cursor: 'pointer',
+    ':hover': { textDecoration: 'underline' },
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 1 },
+});
+export const bubbleAiWait = style({ display: 'flex', alignItems: 'center', gap: vars.space[2], fontSize: vars.fontSize[1], color: vars.color.accent });
+export const bubbleAiRow = style({ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: vars.space[4] });
+export const bubbleAiErr = style({ fontSize: vars.fontSize[1], color: vars.color.danger, overflowWrap: 'anywhere' });
+export const bubbleAiNote = style({ fontSize: vars.fontSize[1], color: vars.color.mutedForeground });
+export const bubbleAiBtn = style([
+    bubbleBtnBase,
+    {
+        fontSize: vars.fontSize[1],
+        color: vars.color.accent,
+        background: 'transparent',
+        border: `1px solid ${tint('accent', 0.45)}`,
+        ':hover': { background: tint('accent', 0.1) },
+    },
+]);
+export const bubbleAiIdle = style([
+    bubbleBtnBase,
+    {
+        fontSize: vars.fontSize[1],
+        color: vars.color.mutedForeground,
+        background: 'transparent',
+        border: `1px dashed ${vars.color.border}`,
+        ':hover': { color: vars.color.accent },
+    },
+]);

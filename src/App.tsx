@@ -1818,6 +1818,7 @@ function MainApp() {
             <HudHeader
                 accBalance={balanceState.data?.acc_balance}
                 onOpenPanelLibrary={() => setPanelLibraryOpen(true)}
+                onOpenPostWatch={() => addBlock('postwatch')}
                 profiles={profiles}
                 currentWorkspace={workspace}
                 onSaveProfile={saveProfileAs}

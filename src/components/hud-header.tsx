@@ -4,6 +4,7 @@
 
 import { LayoutGrid, Lock, Settings, Undo2, Unlock, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { PostWatchHeader } from './post-watch';
 import { useHeaderPopoverFit } from '../hooks/use-header-popover-fit';
 import { useStreamStatus } from '../hooks/use-stream';
 import { useHeaderItems } from '../lib/header-items';
@@ -185,6 +186,7 @@ function FlashTilesMenu({ flashCodes }: { flashCodes: string[] }) {
 export function HudHeader({
     accBalance,
     onOpenPanelLibrary,
+    onOpenPostWatch,
     profiles,
     currentWorkspace,
     onSaveProfile,
@@ -199,6 +201,8 @@ export function HudHeader({
 }: {
     accBalance?: number;
     onOpenPanelLibrary: () => void;
+    /** 名人發文的標籤：點了打開（或加上）名人發文面板；沒給就不掛 */
+    onOpenPostWatch?: () => void;
     flashCodes?: string[];
     profiles: Profile[];
     currentWorkspace: Workspace;
@@ -295,6 +299,9 @@ export function HudHeader({
                     <span>{maskMoney(fmtMoney(accBalance), privMoney)}</span>
                 </div>
             )}
+
+            {/* 名人發文：標籤顯示幾篇沒看過；新貼文在右上角跳氣泡（面板關掉照樣跳）。這個瀏覽器用過名人發文才掛 */}
+            {onOpenPostWatch && <PostWatchHeader onOpen={onOpenPostWatch} />}
 
             {/* 連線狀態只有一個點：桌面版在「伺服器」按鈕上（伺服器與行情串流合成）；
                 網頁版沒有伺服器按鈕，只放串流的點 */}
