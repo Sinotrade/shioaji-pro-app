@@ -152,12 +152,35 @@ export function describeOrderVoice(
         }
         case 'UpdatePrice': {
             const to = ev.modifiedPrice > 0 ? ev.modifiedPrice : ev.price;
-            return `改價${cover}${act} ${code} ${speakNumber(ev.quantity)} ${unit} ${speakNumber(to)}`.trim();
+            // 口數要用「當下有效量」：改量之後 order.quantity 仍是原始委託量
+            // （實測 2026-12-10 回報 24E3B0：5 口 → 改量 3 口，改價回報 order.quantity=5、
+            //  status.order_quantity=3、cancel_quantity=2），念 quantity 會說出已不存在的數量。
+            //
+            // 沒有 order_quantity 時**不念口數**，只念價格 —— 不退回 quantity。
+            // 理由：退回 quantity 正是這個修正要消掉的錯誤數字；而 `cancelQuantity` 在
+            // UpdatePrice 回報裡沒有意義（那是取消量），`dealQuantity` 也不在
+            // OrderEventReport 裡，算不出可信的剩餘量。實測 21 筆 UpdatePrice／UpdateQty
+            // （2026-12 實測）全部帶 work>0，這個後備沒有樣本可驗證，
+            // 寧可少講一個數字，也不要講一個可能是舊值的數字。
+            const qtyPart =
+                ev.orderQuantity > 0 ? ` ${speakNumber(ev.orderQuantity)} ${unit}` : '';
+            return `改價${cover}${act} ${code}${qtyPart} ${speakNumber(to)}`.trim();
         }
         case 'UpdateQty': {
-            const cut = ev.cancelQuantity;
-            return cut > 0
-                ? `減量${cover}${act} ${code} ${speakNumber(cut)} ${unit}`.trim()
+            // 念「改完剩多少」，與改價句同一個數字（改價也是念有效口數）。
+            // 實測：5 口 → 改量 3 口，回報帶
+            // quantity=5、order_quantity=3、cancel_quantity=2。舊版念「減量 2 口」
+            // （差額），同一筆單先後出現 5／2／3／3 四種數字，聽的人要自己換算。
+            // Shioaji 的改量只能減少（API 沒有增量），所以用「剩多少」表達最清楚。
+            //
+            // 沒有 order_quantity 時退回既有的中性句「數量已更新」，**不自己算**：
+            // 回報裡的 cancel_quantity 是「這一次減了多少」（order-projection.ts:55-62
+            // 記的是 Native 1.7.5／1.7.6 的行為，且「成交後」的語意尚未 wire 驗證），
+            // 拿去當累計取消量做 `quantity − cancelQuantity`，第二次減量就會算錯；
+            // 而成交後的剩餘量需要 deal_quantity，OrderEventReport 沒有這個欄位。
+            const remain = ev.orderQuantity > 0 ? ev.orderQuantity : 0;
+            return remain > 0
+                ? `改量${cover}${act} ${code} ${speakNumber(remain)} ${unit}`.trim()
                 : `數量已更新 ${act} ${code}`.trim();
         }
         default: {
@@ -172,6 +195,29 @@ export function describeOrderVoice(
             return parts.join(' ').trim();
         }
     }
+}
+
+/**
+ * 市價「新委託」回報：這一筆不值得單獨念。
+ *
+ * 為什麼：市價單就是為了搶成交，成交回報幾乎立刻到（實測 2026-12-10：
+ * 09:20:08 只差 17ms、09:16:31 差 313ms）。委託句在成交句插播前不是被砍成
+ * 半句（316ms）就是根本沒發聲（18ms），使用者聽到的反而是殘句。
+ * 只念成交那一句＝「一次操作一句」。
+ *
+ * 判定同時看 `priceType` 與 `price`：payload 的 `order.price_type` 是 MKT／MKP，
+ * 但舊版 server／部分商品只給 `price = 0`（`describeOrderVoice` 也是用 price 判市價，
+ * 兩邊必須一致，否則會出現「念了市價但系統不認為是市價」的鬼故事）。
+ *
+ * 失敗／拒絕、改價、改量、取消一律**不算**在內：那些是動作的「結果」，必須念。
+ * 註：成交句仍會沿用同一筆 ordno 的語意（平倉／反手），資訊不會掉。
+ */
+export function isMarketNewOrder(ev: OrderEventReport): boolean {
+    if (ev.kind !== 'order') return false;
+    if (ev.opType !== 'New') return false;
+    if (ev.failed) return false;
+    if (ev.priceType === 'MKT' || ev.priceType === 'MKP') return true;
+    return !(ev.price > 0);
 }
 
 /** 通知／條件單事件的語音文案。 */

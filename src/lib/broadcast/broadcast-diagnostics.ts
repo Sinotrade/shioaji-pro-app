@@ -198,10 +198,13 @@ export const debugQueuePending = forward('debugQueuePending');
 export const debugQueued = forward('debugQueued');
 export const debugSpeakFailed = forward('debugSpeakFailed');
 export const debugDroppedStale = forward('debugDroppedStale');
+export const debugMarketOrderSkipped = forward('debugMarketOrderSkipped');
 export const debugDuplicateSuppressed = forward('debugDuplicateSuppressed');
 export const debugUrgentSuppressed = forward('debugUrgentSuppressed');
 export const debugDealEvent = forward('debugDealEvent');
 export const debugNoticeEvent = forward('debugNoticeEvent');
+export const debugNoticeEchoWait = forward('debugNoticeEchoWait');
+export const debugCancelEcho = forward('debugCancelEcho');
 export const debugInterrupted = forward('debugInterrupted');
 export const debugTestAnnouncement = forward('debugTestAnnouncement');
 

@@ -548,6 +548,178 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    /** 取消回報（兩次實測的實際內容：原始量 5、取消 1 口） */
+    function cancelReport(code: string, ordno: string) {
+        return {
+            kind: 'order',
+            market: 'futures',
+            opType: 'Cancel',
+            opCode: '00',
+            failed: false,
+            code,
+            action: 'Sell',
+            price: 37388,
+            quantity: 5,
+            cancelQuantity: 1,
+            modifiedPrice: 0,
+            ordno,
+            ocType: 'Auto',
+        };
+    }
+
+    it('取消回報念過後，「刪單結果」通知不再念（一次取消一句）', async () => {
+        // 實測：同一次取消念了兩句 ——
+        // ①«取消賣出 MXFL6 1 口» 2.0s ②«刪單結果，MXFL6 @37,399：已確認取消 1 筆。» 4.2s
+        // 取消屬於下單交易：回報已經講過，通知不必再講一次。
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const dbg = await diag.loadBroadcastDiagnostics();
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        dbg.clearBroadcastTrace();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C1'));
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            expect.stringContaining('取消'),
+            expect.anything(),
+        );
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        // 實際文案：帶代號與價格
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'MXFL6 @37,399：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        // trace 要留下配對決策（cancel-echo），否則事後分不出「靠代號配到」還是「根本沒得配」
+        expect(
+            dbg.getBroadcastTrace().some(
+                (e) =>
+                    e.kind === 'cancel-echo' &&
+                    e.text.includes('MXFL6') &&
+                    e.text.includes('不念'),
+            ),
+        ).toBe(true);
+
+        settings.setBroadcastSettings({ enabled: false });
+        diag.setBroadcastDiagnosticsEnabled(false);
+        dbg.clearBroadcastTrace();
+        await flush();
+    });
+
+    it('「刪單結果」body 沒有代號時也抑制（實測文案就是這種）', async () => {
+        // 實際文案是「刪單結果｜已確認取消 1 筆。」—— 沒有代號、沒有價格，
+        // 只靠代號比對的抑制會漏掉這一種。而它比取消句還少資訊，更不該重複念。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('沒有對應取消回報的「刪單結果」照樣念（回報鏈路壞掉時唯一的確認）', async () => {
+        // 委託回報訂閱失敗時（實測）不會有取消句，
+        // 這時刪單結果是唯一那次確認 —— 不能被抑制規則吞掉。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith(
+            expect.stringContaining('刪單結果'),
+            expect.anything(),
+        );
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('「刪單結果」講的是別筆單的代號時不抑制', async () => {
+        // 手動取消 MXFL6 之後，另一筆 TXFL6 的刪單結果（可能是別的視窗／Agent 取消的）
+        // 不是同一件事，不能被剛念過的取消回報吞掉。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C3'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'TXFL6 @40,530：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        expect(mocks.speak.mock.calls.at(-1)?.[0]).toContain('刪單結果');
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('連續兩筆取消 → 兩則無代號的刪單結果各消耗一筆，第三則照念', async () => {
+        // 「全部刪單」會產生多筆取消回報（每筆都念）與多則刪單結果 ——
+        // 配對要一對一，不能一則通知把之後的取消都吞掉，也不能一筆取消吞掉多則。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C4'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C5'));
+        await flush();
+        const afterCancels = mocks.speak.mock.calls.length;
+        expect(afterCancels).toBe(2);
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancels);
+
+        // 第三則沒有對應的取消回報（例如別的視窗取消的）→ 要念
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancels + 1);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('取消回報超過抑制窗才到的「刪單結果」照樣念', async () => {
+        // 窗長與「已送出」共用 REPORT_ECHO_MS（3 秒）。超窗就不是同一件事的重複，
+        // 該念（寧可多念一次，也不要吞掉延遲送達的確認）。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C6'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+
+        await new Promise((resolve) => setTimeout(resolve, 3100));
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
     it('回報是實際合約代碼、通知是面板代號時也能抑制（MXFL6 vs MXFR1）', async () => {
         // 實測 2026-12-05 01:25:07：回報 code=MXFL6、通知 body「MXFR1 1 @ 市價（送出中 #0C805B）」。
         // 字串相等比對配不到 → 通知又念了一次、還念了 4.2 秒（含單號）。
@@ -592,6 +764,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         for (const cb of mocks.noticeListeners)
             cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: '2330 市價賣 2 張' });
+        // 確認句現在先等一個窗（回報常在幾十毫秒內後到）→ 等不到回報才念
+        await new Promise((resolve) => setTimeout(resolve, 3100));
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
             '平倉單已送出，2330 市價賣 2 張',
@@ -628,6 +802,391 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('子視窗的取消確認（標題「刪單」）也不念；「刪單失敗」照念', async () => {
+        // 實測（popout 內取消一筆）：
+        //   [popout] notice（ok）：刪單｜MXFR1 37,228：已確認取消 1 筆。   ← 標題是「刪單」
+        //   [popout] speak «刪單，MXFR1 37,228：已確認取消 1 筆。»
+        //   → 兩個視窗同時發聲：popout 那句 no-start（1500ms 沒開始）、
+        //     主視窗 «取消賣出 MXFL6 1 口» 被 interrupted 切在 1365ms（正常 2.0 秒）。
+        // 舊條件只認「已送出」→ 這類 ack 在子視窗完全沒被擋。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.child = true;
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單', body: 'MXFR1 37,228：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak).not.toHaveBeenCalled();
+
+        // 「刪單失敗」是子視窗才知道的失敗，不能被這條規則吞掉
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '刪單失敗', body: '委託狀態已改變，請重新整理。' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith('刪單失敗', expect.anything());
+
+        mocks.child = false;
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('子視窗「刪單」是錯誤通知（kind=err，沒有送出）時照念，不當成確認句', async () => {
+        // flash-order 找不到可刪的委託時發 { kind: 'err', title: '⚡ 刪單' } —— 是失敗，不是確認
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.child = true;
+        mocks.speak.mockClear();
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '⚡ 刪單', body: 'MXFR1 @ 37,228：找不到這個價位可刪的委託，沒有送出' });
+        await flush();
+        expect(mocks.speak).toHaveBeenCalledWith('刪單', expect.anything());
+        mocks.child = false;
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('主視窗剛念過取消回報，錯誤類「刪單」通知仍照念（不消耗配對）', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'E1'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '⚡ 刪單', body: 'MXFL6 @ 37,399：找不到這個價位可刪的委託，沒有送出' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        // 配對沒被錯誤通知消耗：這筆取消自己的確認句仍被抑制
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'MXFL6 @37,399：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('一則刪單通知只消耗「已確認取消 N 筆」的 N 筆：別筆的取消確認仍被抑制', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'N1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('TXFL6', 'N2'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('2330', 'N3'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '批次刪單結果', body: '已確認取消 2 筆。' });
+        await flush();
+        // 第三筆（2330）自己的確認句：還有配對可消耗 → 不念
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '2330：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('部分失敗的批次（kind=err）照念，但已確認的那幾筆配對要消耗掉，不留著吞下一則', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'P1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('TXFL6', 'P2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'err', title: '批次刪單結果', body: '已確認取消 2 筆；失敗或結果未知 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 2);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('閃電下單同價位刪多筆（一則「⚡ 刪單」N 筆）消耗 N 筆配對', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'F1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'F2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '⚡ 刪單', body: 'MXFL6 @ 37,399：已確認取消 2 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('「批次刪單結果」一則通知對應多筆取消：配對全部消耗，不殘留去吞下一則', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'B1'));
+        for (const cb of mocks.orderListeners) cb(cancelReport('TXFL6', 'B2'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '批次刪單結果', body: '已確認取消 2 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        // 下一則沒有代號的刪單結果沒有對應的取消回報 → 必須念
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: '已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel + 1);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('正式環境期貨取消回報 code 只有根代碼（QEF）時，「刪單結果」寫 QEFI6 也能配對', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        mocks.speak.mockClear();
+        for (const cb of mocks.orderListeners)
+            cb({
+                ...cancelReport('QEF', 'Q9'),
+                raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q9' } },
+            });
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單結果', body: 'QEFI6 @39,999：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('主視窗收到「刪單」通知時，也吃取消回報的回聲抑制', async () => {
+        // 與上一支同一個缺陷的另一半：抑制規則若只認「刪單結果」，
+        // 上游換個標題寫法（「刪單」）就會漏；兩條規則共用 isOperationAckTitle()。
+        // 代號照真機：回報帶合約代碼 MXFL6、通知寫面板代號 MXFR1（靠 codeAlias 配對，
+        // 契約解析時由 stream 的 registerCodeAlias 建立）。
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        await flush();
+        mocks.speak.mockClear();
+        mocks.aliases.set('MXFL6', 'MXFR1');
+
+        for (const cb of mocks.orderListeners) cb(cancelReport('MXFL6', 'C8'));
+        await flush();
+        const afterCancel = mocks.speak.mock.calls.length;
+        expect(afterCancel).toBeGreaterThan(0);
+
+        for (const cb of mocks.noticeListeners)
+            cb({ kind: 'ok', title: '刪單', body: 'MXFR1 37,228：已確認取消 1 筆。' });
+        await flush();
+        expect(mocks.speak.mock.calls.length).toBe(afterCancel);
+
+        mocks.aliases.delete('MXFL6');
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('確認句先等回報——通知先到、33ms 後回報到，只念回報那一句', async () => {
+        // 實測依據：通知「改量已送出…」開始念 → 33ms 後回報插播 → 只念 35ms 被切掉
+        // （另一筆同樣情形只念 29ms）
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改量已送出', body: 'MXFL6 3；等待回報確認' });
+            await vi.advanceTimersByTimeAsync(0);
+            // 還在等待窗內：一句都還沒念（所以不可能被插播切成碎片）
+            expect(mocks.speak).not.toHaveBeenCalled();
+            // trace 要寫出「在等回報」，否則事後分不出延遲是排隊還是刻意等
+            expect(
+                dbg
+                    .getBroadcastTrace()
+                    .some((e) => e.kind === 'notice' && e.text.includes('先不念：等回報')),
+            ).toBe(true);
+
+            // 33ms 後回報到了
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'UpdateQty',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 37688,
+                    quantity: 5,
+                    orderQuantity: 3,
+                    ordno: 'Q1',
+                    ocType: 'Auto',
+                    cancelQuantity: 2,
+                    modifiedPrice: 0,
+                });
+            await vi.advanceTimersByTimeAsync(30);
+            expect(mocks.speak).toHaveBeenCalledTimes(1);
+            // 念的是「回報那一句」，不是等待中的確認句（文案本身由改量／改價各自決定，
+            // 這裡不綁死動詞，免得兩張 PR 的文案調整互相打架）
+            expect(mocks.speak.mock.calls[0]![0]).toContain('MXFL6');
+            expect(mocks.speak.mock.calls[0]![0]).not.toContain('已送出');
+
+            // 等待窗走完：確認句不念（回報已經取代它）
+            await vi.advanceTimersByTimeAsync(3300);
+            expect(mocks.speak).toHaveBeenCalledTimes(1);
+            expect(
+                dbg
+                    .getBroadcastTrace()
+                    .some((e) => e.kind === 'notice-wait' && e.text.includes('被回報取代')),
+            ).toBe(true);
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            diag.setBroadcastDiagnosticsEnabled(false);
+            dbg.clearBroadcastTrace();
+            await flush();
+        }
+    });
+
+    it('等不到回報時，1 秒後確認句照常念（不能失去唯一那次確認）', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改價已送出', body: 'MXFL6 37666；等待回報確認' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.speak).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(3300);
+            expect(mocks.speak).toHaveBeenCalledWith(
+                expect.stringContaining('改價已送出'),
+                expect.anything(),
+            );
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
+    it('關掉再打開播報：關之前還在等回報的確認句不會在新的一輪念出來', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改價已送出', body: 'MXFL6 37555' });
+            await vi.advanceTimersByTimeAsync(500);
+            settings.setBroadcastSettings({ enabled: false });
+            await vi.advanceTimersByTimeAsync(500);
+            settings.setBroadcastSettings({ enabled: true });
+            await vi.advanceTimersByTimeAsync(3300);
+            expect(mocks.speak).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
+    it('連續 3 次等不到回報後不再等：下一則「已送出」立刻念，不能被吞掉', async () => {
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            for (let i = 0; i < 3; i += 1) {
+                for (const cb of mocks.noticeListeners)
+                    cb({ kind: 'info', title: '改價已送出', body: `MXFL6 3766${i}` });
+                await vi.advanceTimersByTimeAsync(3300);
+            }
+            mocks.speak.mockClear();
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'info', title: '改量已送出', body: 'MXFL6 2 口' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.speak).toHaveBeenCalledWith(
+                expect.stringContaining('改量已送出'),
+                expect.anything(),
+            );
+        } finally {
+            // 收到任何回報就恢復等待，避免影響同檔後續測試
+            for (const cb of mocks.orderListeners)
+                cb({ kind: 'deal', market: 'futures', code: 'MXFL6', action: 'Sell', price: 1, quantity: 1, unitText: '口' });
+            await vi.advanceTimersByTimeAsync(0);
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
+    it('市價新委託被跳過後，「已送出」通知也不念（成交那句才是那一次操作的聲音）', async () => {
+        // 實測依據：
+        //   op=New ptype=MKT → dropped（市價跳過委託句）
+        //   通知「平倉單已送出，CDFL6 市價賣 1 口」照念 → 9.2 秒後又念成交
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.speak.mockClear();
+
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: 'CDFL6',
+                    name: '',
+                    action: 'Sell',
+                    price: 0,
+                    quantity: 1,
+                    orderQuantity: 1,
+                    ordno: 'M9',
+                    ocType: 'Cover',
+                    priceType: 'MKT',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.speak).not.toHaveBeenCalled(); // 委託句被市價規則跳過
+
+            for (const cb of mocks.noticeListeners)
+                cb({ kind: 'ok', title: '⏹ 平倉單已送出', body: 'CDFL6 市價賣 1 口' });
+            await vi.advanceTimersByTimeAsync(3300);
+            // 確認句也不念 → 這筆市價單在成交回報之前完全不出聲（刻意取捨）
+            expect(mocks.speak).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+            settings.setBroadcastSettings({ enabled: false });
+            await flush();
+        }
+    });
+
     it('模組被重新執行（熱更新）時會接管舊訂閱，同一筆回報只處理一次', async () => {
         // 實測依據 tools/broadcast-trace-20261207-085902.txt：
         // 08:46/08:47 每筆回報 2 筆，改了 hub、熱更新之後 08:57/08:58 變 4 筆
@@ -655,7 +1214,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL6',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'O1',
                 ocType: 'Auto',
@@ -689,7 +1248,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 code: '2603',
                 name: '',
                 action: 'Buy',
-                price: 0,
+                price: 262,
                 quantity: 1,
                 ordno: 'S9',
                 ocType: '',
@@ -699,7 +1258,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             });
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
-            '委託 買進 長榮 1 張 市價',
+            '委託 買進 長榮 1 張 262',
             expect.anything(),
         );
 
@@ -733,7 +1292,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 code: 'MXFL6',
                 name: '',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'F9',
                 ocType: 'Auto',
@@ -742,7 +1301,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             });
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
-            '委託 買進 MXFL6 1 口 市價',
+            '委託 買進 MXFL6 1 口 39999',
             expect.anything(),
         );
 
@@ -852,6 +1411,67 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         }
     });
 
+    it('trace 記下委託量與當下有效口數（改價要念 3 口，不是原始 5 口）', async () => {
+        // 2026-12 實測：5 口 → 減量 2 口 → 改價，回報念「3 口」。
+        // 這兩欄是「事件當下」的量；伺服器最終狀態的 order_quantity 會回到 5 口，
+        // 所以 trace 不記下來就只能回頭查 server，事後無法自證。
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        try {
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'New',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 37288,
+                    quantity: 5,
+                    orderQuantity: 5,
+                    ordno: '252FF6',
+                    ocType: 'Auto',
+                    cancelQuantity: 0,
+                    modifiedPrice: 0,
+                });
+            for (const cb of mocks.orderListeners)
+                cb({
+                    kind: 'order',
+                    market: 'futures',
+                    opType: 'UpdatePrice',
+                    opCode: '00',
+                    failed: false,
+                    code: 'MXFL6',
+                    name: '',
+                    action: 'Buy',
+                    price: 37299,
+                    quantity: 5,
+                    orderQuantity: 3,
+                    ordno: '252FF6',
+                    ocType: 'Auto',
+                    cancelQuantity: 2,
+                    modifiedPrice: 37299,
+                });
+
+            const lines = dbg
+                .getBroadcastTrace()
+                .filter((e) => e.kind === 'deal')
+                .map((e) => e.text);
+            expect(lines[0]).toContain('op=New');
+            expect(lines[0]).toContain('qty=5 work=5');
+            expect(lines[1]).toContain('op=UpdatePrice');
+            expect(lines[1]).toContain('qty=5 work=3'); // 原始 5 口、當下有效 3 口
+        } finally {
+            diag.setBroadcastDiagnosticsEnabled(false);
+            dbg.clearBroadcastTrace();
+        }
+    });
+
     it('成交回報靠同一張委託書號回查出「平倉」', async () => {
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
@@ -866,7 +1486,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL6',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'O9',
                 ocType: 'Cover',
@@ -887,7 +1507,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
-        expect(texts.some((t) => t.includes('平倉委託 買進 MXFL6 1 口 市價'))).toBe(true);
+        expect(texts.some((t) => t.includes('平倉委託 買進 MXFL6 1 口 39999'))).toBe(true);
         expect(texts.some((t) => t.includes('平倉買進 MXFL6 1 口 40900'))).toBe(true);
 
         settings.setBroadcastSettings({ enabled: false });
@@ -911,7 +1531,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL7',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 2,
                 ordno: 'R1',
                 ocType: 'Auto',
@@ -932,7 +1552,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
-        expect(texts.some((t) => t === '反手委託 買進 MXFL7 2 口 市價')).toBe(true);
+        expect(texts.some((t) => t === '反手委託 買進 MXFL7 2 口 39999')).toBe(true);
         expect(texts.some((t) => t === '反手買進 MXFL7 2 口 40849')).toBe(true);
 
         // 一次性：下一筆同商品的一般新倉不能再被標成反手
@@ -946,7 +1566,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 failed: false,
                 code: 'MXFL7',
                 action: 'Buy',
-                price: 0,
+                price: 39999,
                 quantity: 1,
                 ordno: 'R2',
                 ocType: 'Auto',
@@ -973,7 +1593,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 回報的原始內容：委託帳戶在 order.account，成交帳戶在最外層
         const order = (acct: typeof A, ordno: string) => ({
             kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-            code: 'MXFL9', action: 'Buy', price: 0, quantity: 2, ordno, ocType: 'Auto',
+            code: 'MXFL9', action: 'Buy', price: 39999, quantity: 2, ordno, ocType: 'Auto',
             cancelQuantity: 0, modifiedPrice: 0, eventId: '',
             raw: { order: { ordno, account: acct } },
         });
@@ -994,8 +1614,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
-        expect(texts).toContain('委託 買進 MXFL9 2 口 市價');
-        expect(texts).toContain('反手委託 買進 MXFL9 2 口 市價');
+        expect(texts).toContain('委託 買進 MXFL9 2 口 39999');
+        expect(texts).toContain('反手委託 買進 MXFL9 2 口 39999');
         expect(texts).toContain('買進 MXFL9 2 口 40800');
         expect(texts).toContain('反手買進 MXFL9 2 口 40800');
         settings.setBroadcastSettings({ enabled: false });
@@ -1012,7 +1632,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         for (const cb of mocks.orderListeners)
             cb({
                 kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-                code: 'QEF', action: 'Sell', price: 0, quantity: 2, ordno: 'Q1', ocType: 'Auto',
+                code: 'QEF', action: 'Sell', price: 39999, quantity: 2, ordno: 'Q1', ocType: 'Auto',
                 cancelQuantity: 0, modifiedPrice: 0, eventId: '',
                 raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q1' } },
             });
@@ -1066,7 +1686,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     failed: false,
                     code: 'MXFL8',
                     action: 'Buy',
-                    price: 0,
+                    price: 39999,
                     quantity: 2,
                     ordno: 'R8',
                     ocType: 'Auto',
@@ -1167,6 +1787,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 數量裡剛好含 2330（23300）→ 不是同一個商品，不能吞掉這則通知
         for (const cb of mocks.noticeListeners)
             cb({ kind: 'ok', title: '⚡ 買進已送出', body: '2317 市價買 23300 股' });
+        // 同上：等完確認句的等待窗
+        await new Promise((resolve) => setTimeout(resolve, 3100));
         await flush();
         expect(mocks.speak).toHaveBeenCalled();
 
@@ -1202,7 +1824,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         for (const cb of mocks.orderListeners)
             cb({
                 kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-                code: 'MXFL4', action: 'Buy', price: 0, quantity: 1, ordno: 'Z1',
+                code: 'MXFL4', action: 'Buy', price: 39999, quantity: 1, ordno: 'Z1',
                 ocType: 'Cover', cancelQuantity: 0, modifiedPrice: 0,
             });
         await flush();
@@ -1230,4 +1852,93 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         );
     });
 
+});
+
+describe('市價新委託不念委託句', TEST_TIMEOUT, () => {
+    beforeEach(() => {
+        vi.resetModules();
+        mocks.speak.mockClear();
+        mocks.orderListeners.clear();
+        mocks.noticeListeners.clear();
+        mocks.child = false;
+    });
+
+    const marketNew = {
+        kind: 'order' as const,
+        market: 'futures' as const,
+        opType: 'New',
+        opCode: '00',
+        failed: false,
+        code: 'MXFL6',
+        name: '',
+        action: 'Buy' as const,
+        price: 0,
+        quantity: 1,
+        ordno: 'M1',
+        ocType: 'Auto',
+        priceType: 'MKT',
+        cancelQuantity: 0,
+        modifiedPrice: 0,
+    };
+
+    it('市價新委託不發聲，trace 記下「不念（市價新委託…）」與 ptype=MKT', async () => {
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners) cb({ ...marketNew });
+        await flush();
+
+        expect(mocks.speak).not.toHaveBeenCalled();
+        expect(
+            dbg
+                .getBroadcastTrace()
+                .some((e) => e.kind === 'dropped' && e.text.includes('市價新委託')),
+        ).toBe(true);
+        // 回報行自己也要寫出 priceType／price，否則「市價被跳過」只有推論、沒有正面證據
+        const deal = dbg.getBroadcastTrace().find((e) => e.kind === 'deal');
+        expect(deal?.text).toContain('ptype=MKT');
+        expect(deal?.text).toContain('price=0');
+
+        settings.setBroadcastSettings({ enabled: false });
+        diag.setBroadcastDiagnosticsEnabled(false);
+        dbg.clearBroadcastTrace();
+        await flush();
+    });
+
+    it('限價新委託照常念委託句（只有市價才跳過），trace 寫 ptype=LMT', async () => {
+        const diag = await import('./broadcast-diagnostics');
+        await import('./broadcast-hub');
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        diag.setBroadcastDiagnosticsEnabled(true);
+        const dbg = await diag.loadBroadcastDiagnostics();
+        dbg.clearBroadcastTrace();
+        await flush();
+        mocks.speak.mockClear();
+
+        for (const cb of mocks.orderListeners)
+            cb({ ...marketNew, ordno: 'M2', price: 38888, priceType: 'LMT' });
+        await flush();
+
+        expect(mocks.speak).toHaveBeenCalledWith(
+            '委託 買進 MXFL6 1 口 38888',
+            expect.anything(),
+        );
+        // 對照組：限價照唸，而且回報行寫的是這一組值（ptype=LMT、price=38888）
+        const deal = dbg.getBroadcastTrace().find((e) => e.kind === 'deal');
+        expect(deal?.text).toContain('ptype=LMT');
+        expect(deal?.text).toContain('price=38888');
+
+        settings.setBroadcastSettings({ enabled: false });
+        diag.setBroadcastDiagnosticsEnabled(false);
+        dbg.clearBroadcastTrace();
+        await flush();
+    });
 });

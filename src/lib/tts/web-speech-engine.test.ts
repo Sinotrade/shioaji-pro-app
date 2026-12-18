@@ -304,3 +304,245 @@ it('只有雲端語音時，第一次互動也不送暖機句（空白也不交�
         else delete g.window;
     }
 });
+
+/**
+ * 子視窗剛開、getVoices() 一定是空的（Chromium／WebView2 要等 voiceschanged）。
+ * 實測證據（子視窗第一個播報事件）：
+ *   [popout] notice（err）平倉未送出 → speak-call 語音數=0
+ *   → speak-error no-local-voice（4ms）→ 錯誤通知整個沒聲音（違反 G-1：錯誤必須念）
+ */
+function emptyThenLateVoices() {
+    let voices: FakeVoice[] = [];
+    const listeners = new Map<string, () => void>();
+    const sent: { utterance: any }[] = [];
+    const synth = {
+        getVoices: () => voices,
+        addEventListener: (type: string, cb: () => void) => {
+            listeners.set(type, cb);
+        },
+        speak: (u: unknown) => {
+            sent.push({ utterance: u });
+        },
+        cancel: () => {},
+        speaking: false,
+        paused: false,
+    };
+    const g = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in g;
+    const originalWindow = g.window;
+    g.window = {
+        speechSynthesis: synth,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        SpeechSynthesisUtterance: class {
+            constructor(public text: string) {}
+            rate = 1;
+            volume = 1;
+            lang = '';
+            voice: unknown = null;
+            onstart: (() => void) | null = null;
+            onend: (() => void) | null = null;
+            onerror: ((e: unknown) => void) | null = null;
+        },
+    };
+    return {
+        sent,
+        arrive(next: FakeVoice[]) {
+            voices = next;
+            listeners.get('voiceschanged')?.();
+        },
+        restore() {
+            if (hadWindow) g.window = originalWindow;
+            else delete g.window;
+        },
+    };
+}
+
+it('語音清單還沒載入時，第一句會等 voiceschanged 才念（不再變成 no-local-voice）', async () => {
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        const done = engine.speak('平倉未送出');
+        const settled = done.then(
+            () => 'resolved',
+            (err: Error) => err.message,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        // 還在等清單：沒有送出 utterance，也還沒有失敗
+        expect(h.sent).toHaveLength(0);
+
+        h.arrive([LOCAL_ZH]);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.sent).toHaveLength(1);
+        expect(h.sent[0]!.utterance.voice).toBe(LOCAL_ZH);
+
+        h.sent[0]!.utterance.onend();
+        await expect(settled).resolves.toBe('resolved');
+    } finally {
+        h.restore();
+    }
+});
+
+it('等不到 voiceschanged 時，1.5 秒後仍回報 no-local-voice（不會無限等）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let outcome: string | undefined;
+        const done = engine.speak('測試').then(
+            () => {
+                outcome = 'resolved';
+            },
+            (err: Error) => {
+                outcome = err.message;
+            },
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        // 關鍵斷言：時間還沒到就「尚未結算」＝真的在等語音清單。
+        // （舊版實作沒有等待，這裡已經 reject no-local-voice；只斷言最終結果的測試
+        //   抓不到「等待被移除」這類回歸。）
+        expect(outcome).toBeUndefined();
+        vi.advanceTimersByTime(1600);
+        await done;
+        expect(outcome).toBe('no-local-voice');
+        expect(h.sent).toHaveLength(0);
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});
+
+it('等待中被插播取消：這一句不再出聲，而是 interrupted（避免與急件同時發聲）', async () => {
+    // broadcast-queue 的插播靠 engine.cancelAll()：若等待中的句子不能取消，
+    // 急件先念、舊句在 voiceschanged 之後接著念 → 兩句疊在一起。
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let outcome: string | undefined;
+        const done = engine.speak('台積電 2045').then(
+            () => {
+                outcome = 'resolved';
+            },
+            (err: Error) => {
+                outcome = err.message;
+            },
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.sent).toHaveLength(0); // 還在等語音清單
+
+        engine.cancelAll(); // 急件插播
+        h.arrive([LOCAL_ZH]); // 清單到了，但這一句已被取消
+        await done;
+        expect(outcome).toBe('interrupted');
+        expect(h.sent).toHaveLength(0); // 舊句沒有送出 utterance
+    } finally {
+        h.restore();
+    }
+});
+
+it('沒有本機語音時只等一次：第二句立刻回報（不讓佇列每句慢 1.5 秒）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let first: string | undefined;
+        const a = engine.speak('第一句').then(
+            () => {
+                first = 'resolved';
+            },
+            (err: Error) => {
+                first = err.message;
+            },
+        );
+        vi.advanceTimersByTime(1600);
+        await a;
+        expect(first).toBe('no-local-voice');
+
+        let second: string | undefined;
+        const b = engine.speak('第二句').then(
+            () => {
+                second = 'resolved';
+            },
+            (err: Error) => {
+                second = err.message;
+            },
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        // 不再等：時間只放行 0ms（不推進 1.5 秒）就應該已經結算
+        await vi.advanceTimersByTimeAsync(0);
+        expect(second).toBe('no-local-voice');
+        await b;
+        expect(h.sent).toHaveLength(0);
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});
+
+it('等待中被插播：急件那一句仍等同一次語音載入，清單到了就念（不會因等待已用掉而 no-local-voice）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        const first = engine.speak('台積電 2045').catch((err: Error) => err.message);
+        await vi.advanceTimersByTimeAsync(0);
+        engine.cancelAll(); // 成交插播
+        let urgent: string | undefined;
+        const second = engine.speak('成交 賣出 MXFL6').then(
+            () => {
+                urgent = 'resolved';
+            },
+            (err: Error) => {
+                urgent = err.message;
+            },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await first).toBe('interrupted');
+        expect(urgent).toBeUndefined(); // 還在等同一次語音載入
+        h.arrive([LOCAL_ZH]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sent).toHaveLength(1);
+        expect(h.sent[0]!.utterance.text).toBe('成交 賣出 MXFL6');
+        h.sent[0]!.utterance.onend();
+        await second;
+        expect(urgent).toBe('resolved');
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});
+
+it('voiceschanged 只帶雲端語音時繼續等本機語音（不提早結束等待）', async () => {
+    vi.useFakeTimers();
+    const h = emptyThenLateVoices();
+    try {
+        const engine = createWebSpeechEngine();
+        let outcome: string | undefined;
+        const done = engine.speak('平倉未送出').then(
+            () => {
+                outcome = 'resolved';
+            },
+            (err: Error) => {
+                outcome = err.message;
+            },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        h.arrive([CLOUD_ZH]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(outcome).toBeUndefined();
+        h.arrive([CLOUD_ZH, LOCAL_ZH]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sent).toHaveLength(1);
+        h.sent[0]!.utterance.onend();
+        await done;
+        expect(outcome).toBe('resolved');
+    } finally {
+        h.restore();
+        vi.useRealTimers();
+    }
+});
