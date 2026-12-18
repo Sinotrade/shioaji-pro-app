@@ -107,13 +107,21 @@ export function TabGroupSplitLayout<G extends string, T extends string>(p: TabGr
                 collisionDetection={drag.collisionDetection}
                 onDragStart={drag.onDragStart}
                 onDragMove={drag.onDragMove}
+                // dnd-kit 換目標（over）比移動事件晚一步：換了目標也重算預覽與插入線
+                onDragOver={drag.onDragMove}
                 onDragEnd={drag.onDragEnd}
                 onDragCancel={drag.onDragCancel}
                 // 分頁一動，落點就重算；自動捲動會在多個 group 之間來回觸發
                 autoScroll={false}
                 accessibility={ACCESSIBILITY}
             >
-                <div ref={rootRef} className={`${css.layoutRoot} ${p.className ?? ''}`} {...{ [TAB_GROUP_LAYOUT_ATTRIBUTE]: '' }}>
+                <div
+                    ref={rootRef}
+                    className={`${css.layoutRoot} ${p.className ?? ''}`}
+                    {...{ [TAB_GROUP_LAYOUT_ATTRIBUTE]: '' }}
+                    // group 在 pointerdown 時改焦點：先拍下拖曳前的選中
+                    onPointerDownCapture={drag.onPointerDownCapture}
+                >
                     <SplitNode node={p.layout} nodePath='' renderGroup={p.renderGroup} onSplitRatioChange={p.onSplitRatioChange} />
                 </div>
                 {/* 來源分頁留在原位，另一張小卡跟著指標，拖出分頁列也看得到 */}

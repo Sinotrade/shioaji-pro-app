@@ -5,12 +5,15 @@
 //   src/renderer/src/components/pane-resize/PaneSplitResizeHandle.tsx（tab group 用的 gutter 模式）
 // 和 Orca 的差異：
 // - Esc（使用者 2026-12-18 決定）：拖拉中按 Esc 取消，兩格還原到拖之前、不回報，並 preventDefault（不算成「雙擊 Esc 全部刪單」的第一下）
+// - 拖拉中鍵盤隔離（D12）：按鍵都不往下傳，Esc 優先取消拖拉（drag-keyboard-guard.ts，和分頁拖曳共用）
+// - 卸載時結束拖拉不回報比例
 // - 拿掉 Electron <webview> 穿透（D8）、右上角視窗按鈕用的 secondPaneMinWidth、onResizeStart／End（D9）
 // - 名稱「調整分割大小」（D10）
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { TabGroupSplitDirection } from '../types';
 import { getDraggedSplitRatio, MAX_SPLIT_RATIO, measureSplitRatio, MIN_SPLIT_RATIO, readSplitRatio } from './pane-split-drag-ratio';
+import { installDragKeyboardGuard } from './drag-keyboard-guard';
 import * as css from './tab-group.css';
 import { getThinSeamGrabSegments, rowReachesSeam, sameGrabSegments, type GrabSegment } from './thin-seam-grab-segments';
 
@@ -102,9 +105,10 @@ export function ResizeHandle({
     const isHorizontal = direction === 'horizontal';
     const [dragging, setDragging] = useState(false);
     const handleRef = useRef<HTMLDivElement>(null);
-    const activeResizeCleanupRef = useRef<((updateDragging?: boolean) => void) | null>(null);
+    const activeResizeCleanupRef = useRef<((updateDragging?: boolean, commit?: boolean) => void) | null>(null);
 
-    useEffect(() => () => activeResizeCleanupRef.current?.(false), []);
+    // 卸載時結束拖拉、拿掉全部監聽，不回報比例（元件已不在）
+    useEffect(() => () => activeResizeCleanupRef.current?.(false, false), []);
 
     const onPointerDown = useCallback(
         (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -188,7 +192,7 @@ export function ResizeHandle({
                 window.removeEventListener('blur', onWindowBlur);
                 document.removeEventListener('visibilitychange', onVisibilityChange);
                 window.removeEventListener('pointerdown', onNextPointerDown, true);
-                document.removeEventListener('keydown', onKeyDownWhileDragging, true);
+                releaseKeyboard();
                 if (activeResizeCleanupRef.current === cleanup) activeResizeCleanupRef.current = null;
             };
 
@@ -213,13 +217,9 @@ export function ResizeHandle({
             const onVisibilityChange = (): void => {
                 if (document.visibilityState === 'hidden') cleanup();
             };
-            // Esc：取消並還原到拖之前，這一下 Esc 已被用掉（不算進雙擊 Esc 全部刪單）。
-            // 也不往下傳：焦點留在原處（例：對話的輸入框）時，同一下 Esc 不會再觸發那裡的 Esc 動作（一次只做一件事）。
-            // use-hotkeys 的 window capture 已先收到這一下，沒被算成一下的 Esc 會由它清掉等待中的第一下
-            const onKeyDownWhileDragging = (keyEvent: globalThis.KeyboardEvent): void => {
-                if (keyEvent.key !== 'Escape') return;
-                keyEvent.preventDefault();
-                keyEvent.stopPropagation();
+            // Esc：取消並還原到拖之前，不回報。這一下 Esc 只做這件事：不算進雙擊 Esc 全部刪單、不關已開著的對話框、
+            // 不傳到焦點元件；拖拉中其他按鍵（B／S 下單方向等）也不往下傳（見 drag-keyboard-guard.ts）
+            const cancelOnEscape = (): void => {
                 firstPane.style.flex = startFlex[0];
                 secondPane.style.flex = startFlex[1];
                 if (startValueNow === null) handle.removeAttribute('aria-valuenow');
@@ -228,6 +228,7 @@ export function ResizeHandle({
                 else handle.setAttribute('aria-valuetext', startValueText);
                 cleanup(true, false);
             };
+            const releaseKeyboard = installDragKeyboardGuard(cancelOnEscape);
 
             window.addEventListener('pointermove', onPointerMove);
             window.addEventListener('pointerup', onPointerUp);
@@ -236,7 +237,6 @@ export function ResizeHandle({
             window.addEventListener('blur', onWindowBlur);
             document.addEventListener('visibilitychange', onVisibilityChange);
             window.addEventListener('pointerdown', onNextPointerDown, true);
-            document.addEventListener('keydown', onKeyDownWhileDragging, true);
             activeResizeCleanupRef.current = cleanup;
         },
         [isHorizontal, onRatioChange],

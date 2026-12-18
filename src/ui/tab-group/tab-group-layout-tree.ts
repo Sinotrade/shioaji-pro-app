@@ -113,13 +113,14 @@ export function collapseGroupLayout<G extends string, A extends G | undefined>(
     };
 }
 
-/** 把一格搬到另一格的某一邊；搬的那一格保留原本的 id */
+/** 把一格搬到另一格的某一邊；搬的那一格保留原本的 id。兩格相同、或有一格不在樹裡時回傳原本的樹（Orca 這時會吞掉一格） */
 export function moveGroupLeafBeside<G extends string>(
     root: TabGroupLayoutNode<G>,
     groupId: G,
     besideGroupId: G,
     side: TabSplitDirection,
 ): TabGroupLayoutNode<G> {
+    if (groupId === besideGroupId || !holdsGroup(root, groupId) || !holdsGroup(root, besideGroupId)) return root;
     const rest = removeGroupLayoutLeaf(root, groupId) ?? { type: 'leaf', groupId: besideGroupId };
     const direction = side === 'left' || side === 'right' ? 'horizontal' : 'vertical';
     const position = side === 'left' || side === 'up' ? 'first' : 'second';

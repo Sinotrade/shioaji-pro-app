@@ -40,6 +40,7 @@ import type {
 } from './types';
 import type { TabDragItemData } from './tab-group/drag/tab-drag-data';
 import { resolveTabIndicatorEdges } from './tab-group/drag/tab-insertion';
+import { keepFocusPressProps } from './tab-group/focus-keeping-press';
 import { useTabGroupLayoutContext } from './tab-group/tab-group-context';
 import * as css from './ui.css';
 
@@ -267,6 +268,8 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                     onKeyDown={(e) => {
                                         if (!closable || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                                         if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+                                        // 拖曳中不關（取消拖曳要還原的分頁不能先不見；拖曳中的按鍵本來也不會傳到這裡）
+                                        if (layout?.isTabDragActive) return;
                                         e.preventDefault();
                                         close(i.value);
                                     }}
@@ -286,6 +289,16 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                                 className={`${iconButton({ size: 'sm' })} ${css.editorTabClose}`}
                                                 aria-label={`關閉「${i.label}」`}
                                                 title='關閉（Delete）'
+                                                // 照 Orca 的 SortableTabCloseButton：按了不搶焦點（焦點留在原處，例：對話輸入框）；
+                                                // 從關閉鈕按下不開始拖曳；中鍵照樣交給外框關閉
+                                                {...keepFocusPressProps}
+                                                onPointerDown={(e) => {
+                                                    if (draggable && e.button === 0) e.stopPropagation();
+                                                }}
+                                                onMouseDown={(e) => {
+                                                    keepFocusPressProps.onMouseDown(e);
+                                                    if (draggable && e.button === 0) e.stopPropagation();
+                                                }}
                                                 onClick={() => close(i.value)}
                                             >
                                                 <X className={icon.sm} aria-hidden />

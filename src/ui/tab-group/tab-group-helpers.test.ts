@@ -228,3 +228,23 @@ describe('拖曳啟動與抓取段', () => {
         expect(getThinSeamGrabSegments(seam, [{ ...row, left: 520 }], 7)).toEqual([{ top: 0, height: 600 }]);
     });
 });
+
+describe('moveGroupLeafBeside 不合法時保留原樹（第三輪審查）', () => {
+    const ab: TabGroupLayoutNode<G> = { type: 'split', direction: 'horizontal', first: { type: 'leaf', groupId: 'a' }, second: { type: 'leaf', groupId: 'b' } };
+    it('搬到自己旁邊：原樹不變（Orca 會吞掉那一格）', () => {
+        expect(moveGroupLeafBeside(ab, 'a', 'a', 'left')).toBe(ab);
+    });
+    it('來源或目標不在樹裡：原樹不變', () => {
+        expect(moveGroupLeafBeside(ab, 'a', 'c', 'right')).toBe(ab);
+        expect(moveGroupLeafBeside(ab, 'c', 'a', 'right')).toBe(ab);
+    });
+    it('合法時照搬', () => {
+        expect(moveGroupLeafBeside(ab, 'a', 'b', 'right')).toEqual({
+            type: 'split',
+            direction: 'horizontal',
+            first: { type: 'leaf', groupId: 'b' },
+            second: { type: 'leaf', groupId: 'a' },
+            ratio: 0.5,
+        });
+    });
+});

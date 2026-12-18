@@ -432,7 +432,7 @@ export const editorTabDropIndicator = style({
     bottom: 0,
     zIndex: 1,
     width: '2px',
-    borderRadius: vars.radius.pill,
+    borderRadius: vars.radius.sm,
     background: vars.color.info,
     pointerEvents: 'none',
     selectors: {

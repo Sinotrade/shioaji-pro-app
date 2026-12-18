@@ -25,6 +25,7 @@ export { TabGroupSplitLayout } from './tab-group/tab-group-split-layout';
 export { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from './tab-group/pane-split-drag-ratio';
 export { TAB_DRAG_ACTIVATION_DISTANCE_PX } from './tab-group/drag/use-tab-drag-split';
 export { resolvePaneColumnEdgeZone } from './tab-group/drag/tab-drop-zone';
+export { isFocusKeepingPress, keepFocusPressProps } from './tab-group/focus-keeping-press';
 export {
     buildSplitNode,
     collapseGroupLayout,

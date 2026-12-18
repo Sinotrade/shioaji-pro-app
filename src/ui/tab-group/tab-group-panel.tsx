@@ -3,12 +3,13 @@
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見同目錄 LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/TabGroupPanel.tsx
 // 和 Orca 的差異：分頁列與 body 的內容由頁面給（strip、children）；狀態從 TabGroupSplitLayout 的 context 拿（D11）；
-// Orca 的選擇頁、編輯器槽、bot 橫幅、外框屬性不搬（D9）
+// Orca 的選擇頁、編輯器槽、bot 橫幅、外框屬性不搬（D9）；按在 keepFocusPressProps 的控制項上不設焦點（照 Orca）
 
 import { useDroppable } from '@dnd-kit/core';
-import { useCallback, useMemo, type CSSProperties } from 'react';
+import { useCallback, useMemo, type CSSProperties, type PointerEvent } from 'react';
 import type { TabGroupPanelProps } from '../types';
 import { getTabPaneBodyDroppableId } from './drag/use-tab-drag-split';
+import { isFocusKeepingPress } from './focus-keeping-press';
 import { tabGroupBodyAnchorName } from './tab-group-body-anchor';
 import { registerTabGroupBody } from './tab-group-body-geometry';
 import { useTabGroupLayoutContext } from './tab-group-context';
@@ -20,6 +21,13 @@ export function TabGroupPanel<G extends string>({ groupId, strip, children }: Ta
     const isFocused = ctx?.focusedGroupId === groupId;
     const onFocusGroup = ctx?.onFocusGroup;
     const focusGroup = useCallback(() => onFocusGroup?.(groupId), [groupId, onFocusGroup]);
+    // 按在「按了不搶焦點」的控制項上（例：格子裡的「關閉分割」）時不設成焦點 group：這一格可能馬上就關掉
+    const focusGroupOnPress = useCallback(
+        (event: PointerEvent) => {
+            if (!isFocusKeepingPress(event.target)) focusGroup();
+        },
+        [focusGroup],
+    );
 
     const { setNodeRef: setBodyDropRef } = useDroppable({
         id: getTabPaneBodyDroppableId(groupId),
@@ -49,7 +57,7 @@ export function TabGroupPanel<G extends string>({ groupId, strip, children }: Ta
             // 焦點 group 是頁面的狀態，不是 DOM 焦點：點到側欄或對話框時，選中分頁的外觀不變
             data-unfocused-split-group={hasSplitGroups && !isFocused ? '' : undefined}
             data-split-group={hasSplitGroups ? '' : undefined}
-            onPointerDown={focusGroup}
+            onPointerDown={focusGroupOnPress}
             // 用鍵盤或輔助技術進到這一格時沒有指標事件
             onFocusCapture={focusGroup}
         >

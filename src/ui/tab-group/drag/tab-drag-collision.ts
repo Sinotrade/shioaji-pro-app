@@ -2,6 +2,7 @@
 // 分頁只算分頁列裡看得到的部分（捲出去的分頁的位置會蓋到隔壁 group），分頁列空隙取最近的分頁。
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/drag/tab-drag-collision.ts
+// 和 Orca 的差異：指標超出所有 group（含 6px 容差）時沒有落點（Orca 仍挑最近的分頁，拖出版面放開也會搬）
 
 import {
     closestCenter,
@@ -47,6 +48,8 @@ function distanceToRect(point: { x: number; y: number }, rect: ClientRect): numb
 export function resolveTabDragCollisions(args: Parameters<CollisionDetection>[0], geometry: TabGroupPanelGeometrySnapshot | null): Collision[] {
     const pointer = args.pointerCoordinates;
     const panel = pointer && geometry ? findTabGroupPanelUnderPointer(pointer, geometry) : null;
+    // 指標不在任何 group 裡（也超出 6px 容差）：沒有落點，放開不搬（Orca 這時改挑全部 group 裡最近的分頁）
+    if (pointer && geometry && geometry.entries.length > 0 && !panel) return [];
     const scrollerRects = new Map<Element, ClientRect>();
     const droppableContainers: DroppableContainer[] = [];
     const droppableRects = new Map<UniqueIdentifier, ClientRect>();

@@ -837,7 +837,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
     it('UI-KIT-1：只有 src/ui 可以引用 @base-ui，版本鎖定 1.9.0', () => {
         // 樣式檔不看；私有模組（modules/，合成建置時才有）也檢查，自己寫的元件（例：輸入時的候選清單）不得直接引用
         const direct = [...sources, ...moduleSources]
-            .filter(([file]) => !file.startsWith('src/ui/') && !file.endsWith('.css.ts'))
+            .filter(([file]) => !file.startsWith('src/ui/'))
             .filter(([, text]) => importsBaseUi(text))
             .map(([file]) => file);
         expect(direct, 'UI-KIT-1：以下檔案直接引用了 @base-ui，請改從 src/ui 取用：\n' + direct.join('\n')).toEqual([]);
@@ -857,7 +857,7 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
 
     it('UI-KIT-1：只有 src/ui 可以引用 @dnd-kit，版本鎖定 core 6.3.1、sortable 10.0.0', () => {
         const direct = [...sources, ...moduleSources]
-            .filter(([file]) => !file.startsWith('src/ui/') && !file.endsWith('.css.ts'))
+            .filter(([file]) => !file.startsWith('src/ui/'))
             .filter(([, text]) => importsDndKit(text))
             .map(([file]) => file);
         expect(direct, 'UI-KIT-1：以下檔案直接引用了 @dnd-kit，分頁拖曳請改用 src/ui 的 TabGroupSplitLayout：\n' + direct.join('\n')).toEqual([]);

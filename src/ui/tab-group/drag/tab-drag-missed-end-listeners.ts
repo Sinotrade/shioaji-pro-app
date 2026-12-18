@@ -2,10 +2,13 @@
 // 免得殘留的拖曳狀態吃掉之後的點擊；回傳移除監聽的函式。
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/drag/tab-drag-missed-end-listeners.ts
+// 和 Orca 的差異：給了 pointerId 時只認那根指標的放開與取消（第二根指標放開不結束拖曳）
 
-export function installTabDragMissedEndListeners(onMissedEnd: () => void): () => void {
+export function installTabDragMissedEndListeners(onMissedEnd: () => void, pointerId: number | null = null): () => void {
     let cleanupTimer: number | null = null;
-    const clearIfDndMissedEnd = (): void => {
+    const clearIfDndMissedEnd = (event?: Event): void => {
+        const eventPointerId = (event as Partial<PointerEvent> | undefined)?.pointerId;
+        if (pointerId !== null && typeof eventPointerId === 'number' && eventPointerId !== pointerId) return;
         if (cleanupTimer !== null) window.clearTimeout(cleanupTimer);
         cleanupTimer = window.setTimeout(() => {
             cleanupTimer = null;

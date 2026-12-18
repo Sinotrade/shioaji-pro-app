@@ -4,7 +4,8 @@
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見同目錄 LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/retained-pane/RetainedPaneHost.tsx
 // 和 Orca 的差異：沒有終端機的 fit、看不見時也量（measureWhileHidden）、外框屬性（D9）；
-// 看得見時是 role="tabpanel"，aria-labelledby 指到所屬 group 選中的分頁（Orca 沒有；Pro〈角色、名稱與狀態〉）
+// 看得見時是 role="tabpanel"，aria-labelledby 指到所屬 group 選中的分頁（Orca 沒有；Pro〈角色、名稱與狀態〉）；
+// onShown 在每次變成看得見、量到位置且內容掛上之後通知一次
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { vars } from '../../theme.css';
@@ -82,9 +83,21 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
         return { position: 'absolute', top: 0, left: 0, width: 0, height: 0, display: 'none', pointerEvents: 'none' };
     }, [anchorName, isVisible, measuredFallbackRect, useAnchor]);
 
+    // 每次從看不見變成看得見時通知一次：等量到位置、內容掛上之後（內容的 layout effect 先跑）；
+    // 回呼走 ref，父層每次 render 傳新的函式不會重複通知
+    const onShownRef = useRef(onShown);
+    onShownRef.current = onShown;
+    const shownRef = useRef(false);
+    const ready = isVisible && !awaitsFirstFallbackRect;
     useLayoutEffect(() => {
-        if (isVisible && overlayRef.current) onShown?.(overlayRef.current);
-    }, [isVisible, onShown]);
+        if (!isVisible) {
+            shownRef.current = false;
+            return;
+        }
+        if (!ready || shownRef.current || !overlayRef.current) return;
+        shownRef.current = true;
+        onShownRef.current?.(overlayRef.current);
+    }, [isVisible, ready]);
 
     // tabpanel 的名稱：所屬 group 選中的分頁（分頁列在同一個容器裡、畫在前面）
     const [labelledBy, setLabelledBy] = useState<string | undefined>(undefined);

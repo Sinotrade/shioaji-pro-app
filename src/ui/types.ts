@@ -567,7 +567,7 @@ export interface RetainedPaneHostProps<G extends string> {
     isVisible: boolean;
     /** 按下或聚焦這塊內容時（它不在格子的 DOM 裡，版面的 `onFocusGroup` 收不到） */
     onFocusOwningGroup?: (groupId: G) => void;
-    /** 每次變成看得見時呼叫（含掛上時就看得見） */
+    /** 每次從看不見變成看得見時呼叫一次（含掛上時就看得見）；在量到位置、children 掛上之後。換成新的函式不會再呼叫 */
     onShown?: (host: HTMLElement) => void;
     children: ReactNode;
 }

@@ -3,7 +3,12 @@
 // 放開後那一下點擊不傳下去；Esc、視窗縮放、隱藏、失焦都取消。
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/drag/tab-drag-pointer-sensor.ts
-// 和 Orca 的差異（D5）：用掉的 Esc 呼叫 preventDefault（不 stopPropagation），不算成「雙擊 Esc 全部刪單」的第一下
+// 和 Orca 的差異：
+// - D5：用掉的 Esc 呼叫 preventDefault，不算成「雙擊 Esc 全部刪單」的第一下
+// - D12：開始拖曳後由 drag-keyboard-guard.ts 隔離鍵盤（按鍵都不往下傳，Esc 優先取消拖曳），還沒開始前照 Orca 在 document 收 Esc
+// - 只認按下的那根指標（pointerId）：第二根指標的移動、放開、取消都不算
+// - 放開時記下放開的位置（落點照放開的位置重新判定）
+// - 由 TabGroupSplitLayout 的 TabDragGestures 登記：版面卸載時立即結束、拿掉全部監聽，不再呼叫任何回呼
 
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type {
@@ -14,6 +19,7 @@ import type {
     SensorInstance,
     SensorProps,
 } from '@dnd-kit/core';
+import { installDragKeyboardGuard } from '../drag-keyboard-guard';
 import { recordTabDragPointer } from './tab-drag-pointer';
 
 interface PointerCoordinates {
@@ -89,11 +95,40 @@ export function shouldActivateTabDragFromDistanceSample({ elapsedMs, overThresho
     return elapsedMs >= TAB_DRAG_EARLY_MOVE_CONFIRMATION_MS || overThresholdSampleCount >= TAB_DRAG_CONFIRMED_DISTANCE_SAMPLE_COUNT;
 }
 
+/** 進行中的分頁拖曳（含還沒開始的按下）；版面卸載時全部結束 */
+export class TabDragGestures {
+    private readonly live = new Set<{ terminate(): void }>();
+    private mounted = true;
+
+    add(gesture: { terminate(): void }): boolean {
+        if (!this.mounted) return false;
+        this.live.add(gesture);
+        return true;
+    }
+
+    remove(gesture: { terminate(): void }): void {
+        this.live.delete(gesture);
+    }
+
+    mount(): void {
+        this.mounted = true;
+    }
+
+    /** 版面卸載：立即結束全部拖曳，不呼叫任何回呼 */
+    terminateAll(): void {
+        this.mounted = false;
+        for (const gesture of [...this.live]) gesture.terminate();
+        this.live.clear();
+    }
+}
+
+export type TabDragPointerSensorOptions = PointerSensorOptions & { gestures?: TabDragGestures };
+
 export class TabDragPointerSensor implements SensorInstance {
-    static activators: Activators<PointerSensorOptions> = [
+    static activators: Activators<TabDragPointerSensorOptions> = [
         {
             eventName: 'onPointerDown',
-            handler: ({ nativeEvent: event }: ReactPointerEvent, { onActivation }: PointerSensorOptions): boolean => {
+            handler: ({ nativeEvent: event }: ReactPointerEvent, { onActivation }: TabDragPointerSensorOptions): boolean => {
                 if (!event.isPrimary || event.button !== 0) return false;
                 onActivation?.({ event });
                 return true;
@@ -108,18 +143,27 @@ export class TabDragPointerSensor implements SensorInstance {
     private readonly document: Document;
     private readonly initialCoordinates: PointerCoordinates;
     private readonly pointerDownTime = performance.now();
-    private readonly props: SensorProps<PointerSensorOptions>;
+    private readonly props: SensorProps<TabDragPointerSensorOptions>;
+    private readonly pointerId: number | null;
+    private releaseKeyboard: (() => void) | null = null;
+    private documentListenersTimer: number | null = null;
+    private endTimer: number | null = null;
+    /** 最後一次交給 dnd-kit 的指標位置 */
+    private lastCoordinates: PointerCoordinates;
     private readonly documentListeners = new ListenerBag();
     private readonly pointerListeners = new ListenerBag();
     private readonly windowListeners = new ListenerBag();
     private overThresholdSampleCount = 0;
     private timeoutId: number | null = null;
 
-    constructor(props: SensorProps<PointerSensorOptions>) {
+    constructor(props: SensorProps<TabDragPointerSensorOptions>) {
         this.props = props;
+        const downPointerId = (props.event as Partial<PointerEvent>).pointerId;
+        this.pointerId = typeof downPointerId === 'number' ? downPointerId : null;
         this.document = getOwnerDocument(props.event.target);
         const pointerDownCoordinates = getPointerCoordinates(props.event);
         this.initialCoordinates = pointerDownCoordinates ?? DEFAULT_COORDINATES;
+        this.lastCoordinates = this.initialCoordinates;
         // 取代上一次拖曳的指標（上一次的要留到 onDragEnd 讀完）
         recordTabDragPointer(pointerDownCoordinates);
         this.handleStart = this.handleStart.bind(this);
@@ -127,7 +171,14 @@ export class TabDragPointerSensor implements SensorInstance {
         this.handleEnd = this.handleEnd.bind(this);
         this.handleCancel = this.handleCancel.bind(this);
         this.handleKeydown = this.handleKeydown.bind(this);
+        this.handlePointerUp = this.handlePointerUp.bind(this);
+        this.handlePointerCancel = this.handlePointerCancel.bind(this);
         this.removeTextSelection = this.removeTextSelection.bind(this);
+        // 版面已卸載（或正在卸載）：不開始
+        if (props.options.gestures && !props.options.gestures.add(this)) {
+            this.ended = true;
+            return;
+        }
         this.attach();
     }
 
@@ -135,8 +186,8 @@ export class TabDragPointerSensor implements SensorInstance {
         const win = this.document.defaultView;
         const { activationConstraint, bypassActivationConstraint } = this.props.options;
         this.pointerListeners.add(this.document, 'pointermove', this.handleMove, { passive: false });
-        this.pointerListeners.add(this.document, 'pointerup', this.handleEnd);
-        this.pointerListeners.add(this.document, 'pointercancel', this.handleCancel);
+        this.pointerListeners.add(this.document, 'pointerup', this.handlePointerUp);
+        this.pointerListeners.add(this.document, 'pointercancel', this.handlePointerCancel);
         this.windowListeners.add(win, 'resize', this.handleCancel);
         this.windowListeners.add(win, 'dragstart', preventDefault);
         this.windowListeners.add(win, 'visibilitychange', this.handleCancel);
@@ -165,12 +216,47 @@ export class TabDragPointerSensor implements SensorInstance {
         this.ended = true;
         this.pointerListeners.removeAll();
         this.windowListeners.removeAll();
+        this.releaseKeyboard?.();
+        this.releaseKeyboard = null;
         // 放開後那一下點擊還要擋：文件層的監聽晚一點才拿掉
-        window.setTimeout(this.documentListeners.removeAll, 50);
+        this.documentListenersTimer = window.setTimeout(() => {
+            this.documentListenersTimer = null;
+            this.documentListeners.removeAll();
+            this.props.options.gestures?.remove(this);
+        }, 50);
         if (this.timeoutId !== null) {
             window.clearTimeout(this.timeoutId);
             this.timeoutId = null;
         }
+    }
+
+    /** 版面卸載：立即拿掉全部監聽，不呼叫任何回呼 */
+    terminate(): void {
+        this.ended = true;
+        this.pointerListeners.removeAll();
+        this.windowListeners.removeAll();
+        this.documentListeners.removeAll();
+        this.releaseKeyboard?.();
+        this.releaseKeyboard = null;
+        if (this.documentListenersTimer !== null) {
+            window.clearTimeout(this.documentListenersTimer);
+            this.documentListenersTimer = null;
+        }
+        if (this.endTimer !== null) {
+            window.clearTimeout(this.endTimer);
+            this.endTimer = null;
+        }
+        if (this.timeoutId !== null) {
+            window.clearTimeout(this.timeoutId);
+            this.timeoutId = null;
+        }
+        this.props.options.gestures?.remove(this);
+    }
+
+    private isOwnPointer(event: Event): boolean {
+        if (this.pointerId === null) return true;
+        const { pointerId } = event as Partial<PointerEvent>;
+        return typeof pointerId !== 'number' || pointerId === this.pointerId;
     }
 
     private handlePending(constraint: PointerActivationConstraint, offset?: PointerCoordinates): void {
@@ -183,11 +269,13 @@ export class TabDragPointerSensor implements SensorInstance {
         this.documentListeners.add(this.document, 'click', stopPropagation, { capture: true });
         this.removeTextSelection();
         this.documentListeners.add(this.document, 'selectionchange', this.removeTextSelection);
+        // D12：開始拖曳後按鍵都不往下傳，Esc 優先取消拖曳
+        this.releaseKeyboard = installDragKeyboardGuard(this.handleCancel);
         this.props.onStart(this.initialCoordinates);
     }
 
     private handleMove(event: PointerEvent): void {
-        if (this.ended) return;
+        if (this.ended || !this.isOwnPointer(event)) return;
         const coordinates = getPointerCoordinates(event);
         const { activationConstraint } = this.props.options;
         if (!coordinates) return;
@@ -224,7 +312,33 @@ export class TabDragPointerSensor implements SensorInstance {
         }
 
         if (event.cancelable) event.preventDefault();
+        this.lastCoordinates = coordinates;
         this.props.onMove(coordinates);
+    }
+
+    private handlePointerUp(event: PointerEvent): void {
+        if (this.ended || !this.isOwnPointer(event)) return;
+        // 最後一次移動之後可能沒有再移動就放開：落點照放開的位置判定
+        const coordinates = getPointerCoordinates(event);
+        if (coordinates) recordTabDragPointer(coordinates);
+        const last = this.lastCoordinates;
+        if (this.activated && coordinates && (coordinates.x !== last.x || coordinates.y !== last.y)) {
+            // 放開的位置和最後一次移動不同：先移到放開的位置，等 dnd-kit 照這個位置重算落點（同一個 task 內的 render 與 effect），
+            // 下一個 task 再結束，預覽、插入線與實際放下都照放開的位置
+            this.detach();
+            this.props.onMove(coordinates);
+            this.endTimer = window.setTimeout(() => {
+                this.endTimer = null;
+                this.props.onEnd();
+            }, 0);
+            return;
+        }
+        this.handleEnd();
+    }
+
+    private handlePointerCancel(event: PointerEvent): void {
+        if (this.ended || !this.isOwnPointer(event)) return;
+        this.handleCancel();
     }
 
     private handleEnd(): void {
@@ -243,8 +357,9 @@ export class TabDragPointerSensor implements SensorInstance {
 
     private handleKeydown(event: KeyboardEvent): void {
         if (event.code !== 'Escape' && event.key !== 'Escape') return;
-        // 結束後還留 50ms 的監聽（擋放開後的點擊）：這段時間的 Esc 不是取消拖曳，不攔
-        if (this.ended) return;
+        // 結束後還留 50ms 的監聽（擋放開後的點擊）：這段時間的 Esc 不是取消拖曳，不攔；
+        // 開始拖曳後的 Esc 由 drag-keyboard-guard 處理，到不了這裡
+        if (this.ended || this.activated) return;
         // D5：這一下 Esc 用來取消拖曳，不算成「雙擊 Esc 全部刪單」的第一下
         event.preventDefault();
         this.handleCancel();
