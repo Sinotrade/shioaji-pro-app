@@ -1,0 +1,541 @@
+// @vitest-environment happy-dom
+// src/ui/tab-group 的 TabGroupSplitLayout、TabGroupPanel、RetainedPaneHost 與可拖的 EditorTabs：
+// 用真的元件（dnd-kit、Base UI）在 happy-dom 裡驗分隔線的鍵盤與拖拉、Esc、分頁拖曳（排序、搬到別格、拖到邊緣分割）、
+// 拖空一格後收起與焦點、重的內容不重掛、無障礙屬性。happy-dom 沒有版面，元件量到的位置由下面的 rectOf 給
+// （外觀、觸控與真的指標在開發頁 /design.html 用真的瀏覽器看）
+
+import { act, useEffect, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    buildSplitNode,
+    collapseGroupLayout,
+    EditorTabs,
+    replaceLeaf,
+    RetainedPaneHost,
+    TabGroupPanel,
+    TabGroupSplitLayout,
+    updateSplitRatio,
+    type TabGroup,
+    type TabGroupLayoutNode,
+    type TabSplitDirection,
+} from '../index';
+
+let root: Root | null = null;
+let host: HTMLElement;
+
+// ---------- 假的版面：每一格的位置由測試指定，分頁列 32px、每個分頁 100px 寬 ----------
+
+const STRIP = 32;
+let panelRects: Record<string, { left: number; top: number; width: number; height: number }> = {};
+const rect = (left: number, top: number, width: number, height: number) => new DOMRect(left, top, width, height);
+
+function rectOf(el: Element): DOMRect {
+    const panelId = el.getAttribute('data-tab-group-panel-id');
+    if (panelId && panelRects[panelId]) {
+        const p = panelRects[panelId];
+        return rect(p.left, p.top, p.width, p.height);
+    }
+    const bodyId = el.getAttribute('data-tab-group-body-id');
+    if (bodyId && panelRects[bodyId]) {
+        const p = panelRects[bodyId];
+        return rect(p.left, p.top + STRIP, p.width, p.height - STRIP);
+    }
+    const stripId = el.getAttribute('data-tab-group-strip-id');
+    if (stripId && panelRects[stripId]) {
+        const p = panelRects[stripId];
+        return rect(p.left, p.top, p.width, STRIP);
+    }
+    const ownPanel = el.closest('[data-tab-group-panel-id]');
+    const p = ownPanel ? panelRects[ownPanel.getAttribute('data-tab-group-panel-id')!] : undefined;
+    if (p && el.hasAttribute('data-tab-strip-scroller')) return rect(p.left, p.top, p.width, STRIP);
+    // 分頁的外框（dnd-kit 的 sortable）：分頁列裡的第幾個
+    if (p && el.parentElement?.hasAttribute('data-tab-strip-scroller')) {
+        const index = [...el.parentElement.children].indexOf(el);
+        return rect(p.left + index * 100, p.top, 100, STRIP);
+    }
+    if (el.getAttribute('role') === 'separator') return rect(500, 0, 1, 600);
+    return rect(0, 0, 1000, 600);
+}
+
+const SIDE_BY_SIDE = {
+    a: { left: 0, top: 0, width: 500, height: 600 },
+    b: { left: 501, top: 0, width: 499, height: 600 },
+};
+
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return rectOf(this);
+    });
+    panelRects = { ...SIDE_BY_SIDE };
+    host = document.createElement('div');
+    document.body.appendChild(host);
+});
+
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = null;
+    host.remove();
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+async function render(node: React.ReactNode) {
+    root = createRoot(host);
+    await act(async () => root!.render(node));
+}
+
+const flush = (ms = 20) => act(async () => {
+    await new Promise((r) => setTimeout(r, ms));
+});
+
+async function key(el: Element, k: string, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+        el.dispatchEvent(event);
+    });
+    return event;
+}
+
+const pointer = (target: EventTarget, type: string, x: number, y: number, init: PointerEventInit = {}) =>
+    act(async () => {
+        target.dispatchEvent(
+            new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, isPrimary: true, ...init }),
+        );
+    });
+
+// ---------- 頁面的寫法（受控）：拖到邊緣開新的一格、拖空的一格收起，焦點給放下的那一格 ----------
+
+type Gid = string;
+type Tid = 'x' | 'y' | 'z' | 'w';
+const TITLES: Record<Tid, string> = { x: '2330 法說會摘要', y: 'TXF 夜盤策略', z: '半導體族群掃描', w: '美股盤前' };
+
+interface State {
+    layout: TabGroupLayoutNode<Gid>;
+    groups: Record<Gid, { tabs: Tid[]; active: Tid | null }>;
+    focused: Gid;
+}
+
+const mounts: Record<string, number> = {};
+// 重的內容：掛上一次記一次（分割、收起、搬到別格時不應該再掛）
+function Heavy({ id }: { id: Tid }) {
+    useEffect(() => {
+        mounts[id] = (mounts[id] ?? 0) + 1;
+    }, [id]);
+    return <div data-heavy={id}>{TITLES[id]}</div>;
+}
+
+const spies = {
+    onSplitRatioChange: vi.fn(),
+    onDropTab: vi.fn(),
+    onReorderTabs: vi.fn(),
+    onPreviewDragActiveTab: vi.fn(),
+};
+
+let current: State;
+let newGroupSeq = 0;
+
+function Harness({ initial }: { initial: State }) {
+    const [s, setS] = useState(initial);
+    current = s;
+    const groups: TabGroup<Gid, Tid>[] = Object.entries(s.groups).map(([id, g]) => ({ id, activeTabId: g.active, tabOrder: g.tabs }));
+    const ownerOf = (tab: Tid) => Object.keys(s.groups).find((g) => s.groups[g]!.tabs.includes(tab));
+
+    const dropTab = (tab: Tid, target: { groupId: Gid; index?: number; splitDirection?: TabSplitDirection }) => {
+        spies.onDropTab(tab, target);
+        setS((prev) => {
+            const from = Object.keys(prev.groups).find((g) => prev.groups[g]!.tabs.includes(tab))!;
+            const groupsNext = { ...prev.groups, [from]: { tabs: prev.groups[from]!.tabs.filter((t) => t !== tab), active: prev.groups[from]!.active } };
+            let layout = prev.layout;
+            let to = target.groupId;
+            if (target.splitDirection) {
+                to = `n${++newGroupSeq}`;
+                const dir = target.splitDirection === 'left' || target.splitDirection === 'right' ? 'horizontal' : 'vertical';
+                const pos = target.splitDirection === 'left' || target.splitDirection === 'up' ? 'first' : 'second';
+                layout = replaceLeaf(layout, target.groupId, buildSplitNode(target.groupId, to, dir, pos));
+                groupsNext[to] = { tabs: [tab], active: tab };
+            } else {
+                const tabs = [...groupsNext[to]!.tabs];
+                tabs.splice(target.index ?? tabs.length, 0, tab);
+                groupsNext[to] = { tabs, active: tab };
+            }
+            const src = groupsNext[from]!;
+            if (src.active === tab) src.active = src.tabs[0] ?? null;
+            let focused = to;
+            if (src.tabs.length === 0) {
+                const collapsed = collapseGroupLayout(layout, focused, from);
+                layout = collapsed.layout ?? layout;
+                focused = collapsed.activeGroupId;
+                delete groupsNext[from];
+            }
+            return { layout, groups: groupsNext, focused };
+        });
+    };
+
+    return (
+        <div style={{ position: 'relative' }}>
+            <TabGroupSplitLayout<Gid, Tid>
+                layout={s.layout}
+                groups={groups}
+                focusedGroupId={s.focused}
+                onFocusGroup={(focused) => setS((p) => ({ ...p, focused }))}
+                onSplitRatioChange={(path, ratio) => {
+                    spies.onSplitRatioChange(path, ratio);
+                    setS((p) => ({ ...p, layout: updateSplitRatio(p.layout, path ? path.split('.') : [], ratio) }));
+                }}
+                onDropTab={dropTab}
+                onReorderTabs={(groupId, order) => {
+                    spies.onReorderTabs(groupId, order);
+                    setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, tabs: order } } }));
+                }}
+                onPreviewDragActiveTab={(args) => {
+                    spies.onPreviewDragActiveTab(args);
+                    setS((p) => ({ ...p, focused: args.activeGroupId, groups: { ...p.groups, [args.groupId]: { ...p.groups[args.groupId]!, active: args.tabId } } }));
+                }}
+                renderGroup={(groupId) => (
+                    <TabGroupPanel
+                        groupId={groupId}
+                        strip={
+                            <EditorTabs<Tid>
+                                groupId={groupId}
+                                label='對話'
+                                value={s.groups[groupId]?.active ?? null}
+                                onChange={(v) => setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, active: v } } }))}
+                                items={(s.groups[groupId]?.tabs ?? []).map((t) => ({ value: t, label: TITLES[t] }))}
+                            />
+                        }
+                    />
+                )}
+            />
+            {(['x', 'y', 'z', 'w'] as Tid[]).map((t) => {
+                const g = ownerOf(t);
+                if (!g) return null;
+                return (
+                    <RetainedPaneHost<Gid> key={t} groupId={g} isVisible={s.groups[g]!.active === t} onFocusOwningGroup={(focused) => setS((p) => ({ ...p, focused }))}>
+                        <Heavy id={t} />
+                    </RetainedPaneHost>
+                );
+            })}
+        </div>
+    );
+}
+
+const twoGroups = (): State => ({
+    layout: { type: 'split', direction: 'horizontal', first: { type: 'leaf', groupId: 'a' }, second: { type: 'leaf', groupId: 'b' } },
+    groups: { a: { tabs: ['x', 'y'], active: 'x' }, b: { tabs: ['z'], active: 'z' } },
+    focused: 'a',
+});
+
+beforeEach(() => {
+    for (const k of Object.keys(mounts)) delete mounts[k];
+    for (const fn of Object.values(spies)) fn.mockClear();
+    newGroupSeq = 0;
+});
+
+const separator = () => document.querySelector('[role="separator"]') as HTMLElement;
+const tabFrame = (tab: Tid) => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === TITLES[tab])!.parentElement as HTMLElement;
+const panelOf = (groupId: string) => document.querySelector(`[data-tab-group-panel-id="${groupId}"]`) as HTMLElement;
+
+// 拿起分頁：按下、移超過 12px 兩次（啟動），再移到目標
+async function dragTab(tab: Tid, to: { x: number; y: number }) {
+    const frame = tabFrame(tab);
+    const r = rectOf(frame);
+    const start = { x: r.left + 50, y: r.top + 16 };
+    await pointer(frame, 'pointerdown', start.x, start.y);
+    await pointer(document, 'pointermove', start.x + 20, start.y + 20);
+    await pointer(document, 'pointermove', start.x + 30, start.y + 30);
+    await flush();
+    await pointer(document, 'pointermove', to.x, to.y);
+    await pointer(document, 'pointermove', to.x + 1, to.y);
+    await flush();
+}
+const drop = async (at: { x: number; y: number }) => {
+    await pointer(document, 'pointerup', at.x + 1, at.y);
+    await flush(80);
+};
+
+describe('分隔線', () => {
+    it('ARIA：separator、方向與分割相反、名稱、數值', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const sep = separator();
+        expect(sep.getAttribute('aria-orientation')).toBe('vertical');
+        expect(sep.getAttribute('aria-label')).toBe('調整分割大小');
+        expect(sep.tabIndex).toBe(0);
+        expect(sep.getAttribute('aria-valuemin')).toBe('15');
+        expect(sep.getAttribute('aria-valuemax')).toBe('85');
+        expect(sep.getAttribute('aria-valuenow')).toBe('50');
+        expect(sep.getAttribute('aria-valuetext')).toBe('50%');
+    });
+
+    it('鍵盤：方向鍵 2%、Shift 10%、Home／End，每按一次回報一次，並擋下按鍵', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const right = await key(separator(), 'ArrowRight');
+        expect(right.defaultPrevented).toBe(true);
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('', expect.closeTo(0.52, 5));
+        await key(separator(), 'ArrowLeft', { shiftKey: true });
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('', expect.closeTo(0.42, 5));
+        await key(separator(), 'Home');
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('', 0.15);
+        await key(separator(), 'End');
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('', 0.85);
+        expect(separator().getAttribute('aria-valuenow')).toBe('85');
+        // 再按 End 不超出、不回報
+        spies.onSplitRatioChange.mockClear();
+        await key(separator(), 'End');
+        await key(separator(), 'ArrowRight');
+        expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+        // 修飾鍵留給快捷鍵
+        const withMeta = await key(separator(), 'ArrowLeft', { metaKey: true });
+        expect(withMeta.defaultPrevented).toBe(false);
+        expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+    });
+
+    it('上下分割用上下鍵', async () => {
+        const initial = twoGroups();
+        initial.layout = { ...initial.layout, direction: 'vertical' } as TabGroupLayoutNode<Gid>;
+        await render(<Harness initial={initial} />);
+        expect(separator().getAttribute('aria-orientation')).toBe('horizontal');
+        await key(separator(), 'ArrowRight');
+        expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+        await key(separator(), 'ArrowDown');
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('', expect.closeTo(0.52, 5));
+    });
+
+    it('拖拉中只改 DOM，放開才回報一次；超過範圍夾在 0.85', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const sep = separator();
+        const first = sep.previousElementSibling as HTMLElement;
+        await pointer(sep, 'pointerdown', 500, 300);
+        await pointer(window, 'pointermove', 600, 300);
+        expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+        expect(first.style.flex).toMatch(/^0\.6/);
+        expect(sep.getAttribute('aria-valuenow')).toBe('60');
+        expect(sep.hasAttribute('data-dragging')).toBe(true);
+        await pointer(window, 'pointermove', 990, 300);
+        await pointer(window, 'pointerup', 990, 300);
+        expect(spies.onSplitRatioChange).toHaveBeenCalledTimes(1);
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('', 0.85);
+        expect(sep.hasAttribute('data-dragging')).toBe(false);
+    });
+
+    it('拖拉中按 Esc：取消、兩格還原、不回報，並 preventDefault（不算雙擊 Esc 全部刪單的第一下）', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const sep = separator();
+        const first = sep.previousElementSibling as HTMLElement;
+        const before = first.style.flex;
+        await pointer(sep, 'pointerdown', 500, 300);
+        await pointer(window, 'pointermove', 700, 300);
+        expect(first.style.flex).not.toBe(before);
+        const esc = await key(document.body, 'Escape');
+        expect(esc.defaultPrevented).toBe(true);
+        expect(first.style.flex).toBe(before);
+        expect(sep.getAttribute('aria-valuenow')).toBe('50');
+        expect(sep.hasAttribute('data-dragging')).toBe(false);
+        await pointer(window, 'pointerup', 700, 300);
+        expect(spies.onSplitRatioChange).not.toHaveBeenCalled();
+        // 沒在拖拉時 Esc 不擋（交給其他功能）
+        const idle = await key(document.body, 'Escape');
+        expect(idle.defaultPrevented).toBe(false);
+    });
+
+    it('巢狀分割：nodePath 指到內層', async () => {
+        const initial = twoGroups();
+        initial.layout = {
+            type: 'split',
+            direction: 'horizontal',
+            first: { type: 'leaf', groupId: 'a' },
+            second: { type: 'split', direction: 'vertical', first: { type: 'leaf', groupId: 'b' }, second: { type: 'leaf', groupId: 'c' } },
+        };
+        initial.groups.c = { tabs: ['w'], active: 'w' };
+        await render(<Harness initial={initial} />);
+        const seps = [...document.querySelectorAll('[role="separator"]')] as HTMLElement[];
+        expect(seps.map((s) => s.getAttribute('aria-orientation'))).toEqual(['vertical', 'horizontal']);
+        await key(seps[1]!, 'ArrowDown');
+        expect(spies.onSplitRatioChange).toHaveBeenLastCalledWith('second', expect.closeTo(0.52, 5));
+    });
+});
+
+describe('焦點 group 與外觀', () => {
+    it('按下另一格換焦點；有分割時不是焦點的格子標 data-unfocused-split-group', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        expect(panelOf('a').hasAttribute('data-unfocused-split-group')).toBe(false);
+        expect(panelOf('b').hasAttribute('data-unfocused-split-group')).toBe(true);
+        expect(panelOf('a').hasAttribute('data-split-group')).toBe(true);
+        await pointer(panelOf('b'), 'pointerdown', 700, 300);
+        expect(current.focused).toBe('b');
+        expect(panelOf('a').hasAttribute('data-unfocused-split-group')).toBe(true);
+    });
+
+    it('只有一格時不標分割的外觀；EditorTabs 標 data-tab-group-strip-id、沒有內容區', async () => {
+        await render(
+            <Harness initial={{ layout: { type: 'leaf', groupId: 'a' }, groups: { a: { tabs: ['x'], active: 'x' } }, focused: 'a' }} />,
+        );
+        expect(panelOf('a').hasAttribute('data-split-group')).toBe(false);
+        expect(panelOf('a').hasAttribute('data-unfocused-split-group')).toBe(false);
+        expect(document.querySelector('[data-tab-group-strip-id="a"]')).not.toBeNull();
+        expect(panelOf('a').querySelector('[role="tabpanel"]')).toBeNull();
+    });
+
+    it('疊上的內容：看得見時是 tabpanel，名稱是選中的分頁；看不見的 inert、aria-hidden；按下時換焦點', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const hosts = [...document.querySelectorAll('[data-retained-pane-host]')] as HTMLElement[];
+        const [x, y, z] = hosts;
+        expect(x!.getAttribute('role')).toBe('tabpanel');
+        const selected = [...document.querySelectorAll('[data-tab-group-strip-id="a"] [role="tab"]')].find((t) => t.getAttribute('aria-selected') === 'true')!;
+        expect(x!.getAttribute('aria-labelledby')).toBe(selected.id);
+        expect(y!.hasAttribute('inert')).toBe(true);
+        expect(y!.getAttribute('aria-hidden')).toBe('true');
+        expect(y!.getAttribute('role')).toBeNull();
+        await pointer(z!, 'pointerdown', 700, 300);
+        expect(current.focused).toBe('b');
+    });
+});
+
+describe('分頁拖曳', () => {
+    it('同一格重排：插入線、放開後 onReorderTabs，不搬格子', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        // y 在第二個（100–200），拖到 x 的左半邊
+        await dragTab('y', { x: 20, y: 16 });
+        const indicator = document.querySelector('[data-tab-group-strip-id="a"] [data-side]');
+        expect(indicator?.getAttribute('data-side')).toBe('left');
+        expect(document.querySelector('[data-tab-drag-preview]')?.textContent).toBe(TITLES.y);
+        await drop({ x: 20, y: 16 });
+        expect(spies.onReorderTabs).toHaveBeenCalledWith('a', ['y', 'x']);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        expect(document.querySelector('[data-side]')).toBeNull();
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+    });
+
+    it('拖到別格的分頁列：插在那個位置，焦點給放下的那一格', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        // z（b 的第一個，501–601）的右半邊
+        await dragTab('x', { x: 580, y: 16 });
+        await drop({ x: 580, y: 16 });
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b', index: 1 });
+        expect(current.groups.b!.tabs).toEqual(['z', 'x']);
+        expect(current.focused).toBe('b');
+    });
+
+    it('拖到別格 body 中央：放到那一格最後；拖曳中先預覽那一格', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 750, y: 300 });
+        expect(spies.onPreviewDragActiveTab).toHaveBeenCalledWith({ groupId: 'b', tabId: 'z', activeGroupId: 'b' });
+        // body 中央不畫分割色塊
+        expect(document.querySelector('[data-tab-drop-zone]')).toBeNull();
+        await drop({ x: 750, y: 300 });
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b' });
+    });
+
+    it('拖到邊緣：畫半格的分割色塊「新分割」，放開開新的一格', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        // b 的右邊 20%
+        await dragTab('x', { x: 980, y: 300 });
+        const overlay = document.querySelector('[data-tab-drop-zone]') as HTMLElement;
+        expect(overlay.getAttribute('data-tab-drop-zone')).toBe('right');
+        expect(overlay.textContent).toBe('新分割');
+        expect(overlay.style.width).toBe(`${499 / 2}px`);
+        await drop({ x: 980, y: 300 });
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b', splitDirection: 'right' });
+        expect(document.querySelector('[data-tab-drop-zone]')).toBeNull();
+        expect(current.layout).toEqual({
+            type: 'split',
+            direction: 'horizontal',
+            first: { type: 'leaf', groupId: 'a' },
+            second: { type: 'split', direction: 'horizontal', first: { type: 'leaf', groupId: 'b' }, second: { type: 'leaf', groupId: 'n1' }, ratio: 0.5 },
+        });
+    });
+
+    it('拖到 body 下緣分割；分頁列那一條留給排序，不分割', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 750, y: 16 });
+        expect(document.querySelector('[data-tab-drop-zone]')).toBeNull();
+        await pointer(document, 'pointermove', 750, 590);
+        await flush();
+        expect(document.querySelector('[data-tab-drop-zone]')?.getAttribute('data-tab-drop-zone')).toBe('down');
+        await drop({ x: 750, y: 590 });
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b', splitDirection: 'down' });
+    });
+
+    it('無效的分割不畫色塊：同一格只剩一個分頁拖到自己的邊緣', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('z', { x: 980, y: 300 });
+        expect(document.querySelector('[data-tab-drop-zone]')).toBeNull();
+        await drop({ x: 980, y: 300 });
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+    });
+
+    it('拖空的那一格收起，焦點給放下的那一格；重的內容不重掛', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        expect(mounts).toEqual({ x: 1, y: 1, z: 1 });
+        await dragTab('z', { x: 20, y: 16 });
+        await drop({ x: 20, y: 16 });
+        expect(current.layout).toEqual({ type: 'leaf', groupId: 'a' });
+        expect(current.focused).toBe('a');
+        expect(panelOf('b')).toBeNull();
+        expect(document.querySelectorAll('[role="separator"]')).toHaveLength(0);
+        // z 搬到 a、b 收起：內容沒有重新掛上
+        expect(mounts).toEqual({ x: 1, y: 1, z: 1 });
+        const zHost = document.querySelector('[data-heavy="z"]')!.parentElement!;
+        expect(zHost.getAttribute('role')).toBe('tabpanel');
+    });
+
+    it('拖到邊緣分割後重的內容也不重掛', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 20, y: 300 });
+        await drop({ x: 20, y: 300 });
+        expect(spies.onDropTab).toHaveBeenCalledWith('y', { groupId: 'a', splitDirection: 'left' });
+        expect(mounts).toEqual({ x: 1, y: 1, z: 1 });
+        expect(document.querySelectorAll('[role="separator"]')).toHaveLength(2);
+    });
+
+    it('拖曳中按 Esc：取消、還原拖曳前的選中與焦點、不放下，並 preventDefault', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 750, y: 300 });
+        expect(current.focused).toBe('b');
+        const esc = await key(document.body, 'Escape');
+        await flush(80);
+        expect(esc.defaultPrevented).toBe(true);
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        expect(current.focused).toBe('a');
+        expect(current.groups.a!.active).toBe('x');
+        expect(current.groups.b!.active).toBe('z');
+        await pointer(document, 'pointerup', 750, 300);
+        await flush(80);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        expect(spies.onReorderTabs).not.toHaveBeenCalled();
+    });
+
+    it('移動不到 12px 不算拖曳（點分頁照樣換頁）', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const frame = tabFrame('y');
+        await pointer(frame, 'pointerdown', 150, 16);
+        await pointer(document, 'pointermove', 155, 18);
+        await pointer(document, 'pointermove', 158, 20);
+        await flush();
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        await pointer(document, 'pointerup', 158, 20);
+    });
+
+    it('分頁不加 dnd-kit 的角色與多餘的 Tab 停點', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const frame = tabFrame('x');
+        expect(frame.getAttribute('role')).toBeNull();
+        expect(frame.hasAttribute('tabindex')).toBe(false);
+        expect(frame.hasAttribute('aria-roledescription')).toBe(false);
+    });
+});
+
+describe('EditorTabs 沒有 groupId 時照舊', () => {
+    it('不在分割版面裡：不能拖、照樣畫內容區', async () => {
+        await render(
+            <EditorTabs<Tid> label='對話' value='x' onChange={() => {}} items={[{ value: 'x', label: TITLES.x }]}>
+                <div data-content=''>內容</div>
+            </EditorTabs>,
+        );
+        expect(document.querySelector('[data-tab-group-strip-id]')).toBeNull();
+        expect(document.querySelector('[data-tab-strip-scroller]')).toBeNull();
+        expect(document.querySelector('[role="tabpanel"] [data-content]')).not.toBeNull();
+    });
+});

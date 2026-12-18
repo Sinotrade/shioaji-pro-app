@@ -11,12 +11,34 @@ import type {
     HoverPopoverProps,
     MenuProps,
     RadioGroupProps,
+    RetainedPaneHostProps,
     SegmentedProps,
     SelectProps,
     SliderProps,
     SwitchProps,
+    TabGroupPanelProps,
+    TabGroupSplitLayoutProps,
     TabsProps,
 } from './types';
+
+// 分割版面樹的純函式與常數不需要瀏覽器，用真的
+export { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from './tab-group/pane-split-drag-ratio';
+export { TAB_DRAG_ACTIVATION_DISTANCE_PX } from './tab-group/drag/use-tab-drag-split';
+export { resolvePaneColumnEdgeZone } from './tab-group/drag/tab-drop-zone';
+export {
+    buildSplitNode,
+    collapseGroupLayout,
+    collectLayoutGroupIds,
+    findClosedGroupSuccessorId,
+    findLayoutSiblingOnSplitSide,
+    findSiblingGroupId,
+    isPaneColumnSplitDropNoOp,
+    moveGroupLeafBeside,
+    moveGroupLeafBesideBranch,
+    removeGroupLayoutLeaf,
+    replaceLeaf,
+    updateSplitRatio,
+} from './tab-group/tab-group-layout-tree';
 
 export const Dialog = ({ open, onClose, title, actions, children }: DialogProps) =>
     (open ? h('div', { role: 'dialog' },
@@ -96,3 +118,14 @@ export const Menu = ({ label, trigger, triggerLabel, groups, footer, disabled }:
                     }, r.label))
                     : g.items.map((i) => h('button', { key: i.key, role: 'menuitem', disabled: disabled || i.disabled, onClick: i.onSelect }, i.label)))),
             footer));
+
+// 替身：分割版面依樹畫出每一格（沒有分隔線與拖曳）；格子是分頁列＋內容；疊上的內容看得見才畫
+const renderLayoutNode = <G extends string>(node: TabGroupSplitLayoutProps<G, string>['layout'], render: (g: G) => unknown): unknown =>
+    node.type === 'leaf'
+        ? h('div', { key: node.groupId, 'data-tab-group-panel-id': node.groupId }, render(node.groupId) as never)
+        : h('div', null, renderLayoutNode(node.first, render) as never, renderLayoutNode(node.second, render) as never);
+export const TabGroupSplitLayout = <G extends string, T extends string>({ layout, renderGroup }: TabGroupSplitLayoutProps<G, T>) =>
+    h('div', null, renderLayoutNode(layout, renderGroup) as never);
+export const TabGroupPanel = <G extends string>({ strip, children }: TabGroupPanelProps<G>) => h('div', null, strip, children);
+export const RetainedPaneHost = <G extends string>({ isVisible, children }: RetainedPaneHostProps<G>) =>
+    h('div', { role: isVisible ? 'tabpanel' : undefined, hidden: !isVisible }, children);

@@ -1,0 +1,64 @@
+// src/ui/tab-group/drag/tab-insertion.ts — 分頁列上的插入位置：分頁不位移，只在指到的分頁左半邊或右半邊畫插入線。
+// 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
+//   src/renderer/src/components/tab-group/drag/tab-insertion.ts
+// 和 Orca 的差異：沒有固定在最前面的分頁（fixedFirst）
+
+import { useCallback, useState } from 'react';
+import type { DragEndEvent, DragMoveEvent, DragOverEvent } from '@dnd-kit/core';
+import { isTabDragData } from './tab-drag-data';
+
+export interface HoveredTabInsertion {
+    groupId: string;
+    tabId: string;
+    side: 'left' | 'right';
+}
+
+export interface TabIndicatorEdge {
+    tabId: string;
+    side: 'left' | 'right';
+}
+
+type DragCenter = (event: DragMoveEvent | DragOverEvent | DragEndEvent) => { x: number; y: number } | null;
+
+export function resolveTabInsertion(event: DragMoveEvent | DragOverEvent | DragEndEvent, getDragCenter: DragCenter): HoveredTabInsertion | null {
+    const overData = event.over?.data.current;
+    const activeData = event.active.data.current;
+    if (!event.over || !isTabDragData(activeData) || !isTabDragData(overData)) return null;
+    if (activeData.tabId === overData.tabId) return null;
+    const center = getDragCenter(event);
+    if (!center) return null;
+    const midpoint = event.over.rect.left + event.over.rect.width / 2;
+    return { groupId: overData.groupId, tabId: overData.tabId, side: center.x < midpoint ? 'left' : 'right' };
+}
+
+/** 插入線畫在哪個分頁的哪一邊：一律畫在插入位置後面那個分頁的左邊，最後一個才畫在右邊 */
+export function resolveTabIndicatorEdges(orderedTabIds: readonly string[], hovered: HoveredTabInsertion | null): TabIndicatorEdge[] {
+    if (!hovered || orderedTabIds.length === 0) return [];
+    const hoveredIndex = orderedTabIds.indexOf(hovered.tabId);
+    if (hoveredIndex === -1) return [];
+    const insertionIndex = hoveredIndex + (hovered.side === 'right' ? 1 : 0);
+    if (insertionIndex < orderedTabIds.length) return [{ tabId: orderedTabIds[insertionIndex]!, side: 'left' }];
+    return [{ tabId: orderedTabIds[insertionIndex - 1]!, side: 'right' }];
+}
+
+function equal(a: HoveredTabInsertion | null, b: HoveredTabInsertion | null): boolean {
+    if (a === b) return true;
+    return a !== null && b !== null && a.groupId === b.groupId && a.tabId === b.tabId && a.side === b.side;
+}
+
+export function useHoveredTabInsertion(getDragCenter: DragCenter): {
+    hoveredTabInsertion: HoveredTabInsertion | null;
+    update: (event: DragMoveEvent | DragOverEvent) => void;
+    clear: () => void;
+} {
+    const [hoveredTabInsertion, setHoveredTabInsertion] = useState<HoveredTabInsertion | null>(null);
+    const update = useCallback(
+        (event: DragMoveEvent | DragOverEvent) => {
+            const next = resolveTabInsertion(event, getDragCenter);
+            setHoveredTabInsertion((prev) => (equal(prev, next) ? prev : next));
+        },
+        [getDragCenter],
+    );
+    const clear = useCallback(() => setHoveredTabInsertion(null), []);
+    return { hoveredTabInsertion, update, clear };
+}

@@ -16,8 +16,9 @@ import { Switch as BSwitch } from '@base-ui/react/switch';
 import { Tabs as BTabs } from '@base-ui/react/tabs';
 import { Toggle as BToggle } from '@base-ui/react/toggle';
 import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
+import { SortableContext, useSortable } from '@dnd-kit/sortable';
 import { Check, Plus, ChevronDown, X } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react';
 import { icon, iconButton, segment, segmentGroup, segmentPill } from '../components/controls.css';
 import { useEscClose } from '../hooks/use-esc-close';
 import { ROOT_PX, SPACE_PX, vars } from '../theme.css';
@@ -37,6 +38,9 @@ import type {
     SwitchProps,
     TabsProps,
 } from './types';
+import type { TabDragItemData } from './tab-group/drag/tab-drag-data';
+import { resolveTabIndicatorEdges } from './tab-group/drag/tab-insertion';
+import { useTabGroupLayoutContext } from './tab-group/tab-group-context';
 import * as css from './ui.css';
 
 // Base UI 的定位參數只收 px 數字：依目前的根字級換算間距階梯，跟字級設定一起縮放
@@ -112,11 +116,40 @@ export function Tabs<T extends string>(p: TabsProps<T>) {
     );
 }
 
+// EditorTabs 一個分頁的外框（分頁按鈕＋關閉鈕）。在 TabGroupSplitLayout 裡（有 groupId）時是 dnd-kit 的 sortable：
+// 分頁不位移，只有拖曳小卡跟著指標、插入位置畫一條線（照 Orca 的 SortableTab）。dnd-kit 的 attributes（role、tabIndex、
+// aria-roledescription）不加在外框上：分頁本身是 Base UI 的 tab，外框加了會多一個 Tab 鍵停點、角色也不對
+type TabFrameProps = HTMLAttributes<HTMLDivElement> & { frameRef: Ref<HTMLDivElement>; drag: TabDragItemData };
+
+function PlainTabFrame({ frameRef, drag: _drag, ...rest }: TabFrameProps) {
+    return <div ref={frameRef} {...rest} />;
+}
+
+function SortableTabFrame({ frameRef, drag, ...rest }: TabFrameProps) {
+    const { setNodeRef, listeners } = useSortable({ id: drag.tabId, data: drag });
+    return (
+        <div
+            {...rest}
+            {...listeners}
+            ref={(el) => {
+                setNodeRef(el);
+                if (typeof frameRef === 'function') frameRef(el);
+            }}
+        />
+    );
+}
+
 // 編輯器式的分頁（例：Agent Station 的對話分頁）：可以關閉、可以新增，分頁多時分頁列橫向捲動，選中的分頁會捲到看得到的地方。
 // 分頁本身（Base UI 的 Tab）是 <button>，按鈕裡不能再放按鈕：關閉鈕和分頁並排、tabIndex -1（Tab 鍵不會在一個分頁停兩次），
 // 用鍵盤時焦點在分頁上按 Delete（或 Backspace）關閉，寫在 aria-keyshortcuts。中鍵點分頁也會關閉（和瀏覽器、編輯器一樣）
 export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
-    const { value, items, onClose } = p;
+    const { value, items, onClose, groupId } = p;
+    // 在 TabGroupSplitLayout 的格子裡（有 groupId）時分頁可以拖
+    const layout = useTabGroupLayoutContext();
+    const draggable = groupId !== undefined && layout !== null;
+    const indicator = draggable && layout.hoveredTabInsertion?.groupId === groupId
+        ? resolveTabIndicatorEdges(items.map((i) => i.value), layout.hoveredTabInsertion)[0]
+        : undefined;
     const stripRef = useRef<HTMLDivElement>(null);
     const addRef = useRef<HTMLButtonElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
@@ -173,14 +206,25 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
             orientation='horizontal'
             className={`${css.editorTabsRoot} ${p.className ?? ''}`}
         >
-            <div ref={stripRef} className={css.editorTabStrip}>
-                <BTabs.List ref={listRef} className={css.editorTabList} aria-label={p.label} activateOnFocus={false}>
+            <div ref={stripRef} className={css.editorTabStrip} data-tab-group-strip-id={groupId}>
+                <BTabs.List
+                    ref={listRef}
+                    className={css.editorTabList}
+                    aria-label={p.label}
+                    activateOnFocus={false}
+                    // 拖曳時只算分頁列看得到的部分（捲出去的分頁不算落點）
+                    data-tab-strip-scroller={draggable ? '' : undefined}
+                >
+                    <SortableScope ids={draggable ? items.map((i) => i.value) : null}>
                     {items.map((i) => {
                         const closable = onClose !== undefined && i.closable !== false;
+                        const Frame = draggable ? SortableTabFrame : PlainTabFrame;
+                        const drag: TabDragItemData = { kind: 'tab', groupId: groupId ?? '', tabId: i.value, label: i.label, icon: i.icon };
                         return (
-                            <div
+                            <Frame
                                 key={i.value}
-                                ref={(el) => {
+                                drag={drag}
+                                frameRef={(el: HTMLDivElement | null) => {
                                     if (el) wrapRefs.current.set(i.value, el);
                                     else wrapRefs.current.delete(i.value);
                                 }}
@@ -196,6 +240,9 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                     if (e.button === 1 && closable) close(i.value);
                                 }}
                             >
+                                {indicator?.tabId === i.value && (
+                                    <span aria-hidden className={css.editorTabDropIndicator} data-side={indicator.side} />
+                                )}
                                 <BTabs.Tab
                                     value={i.value}
                                     ref={(el: HTMLElement | null) => {
@@ -233,9 +280,10 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                         )}
                                     </span>
                                 )}
-                            </div>
+                            </Frame>
                         );
                     })}
+                    </SortableScope>
                 </BTabs.List>
                 {p.add && (
                     <button
@@ -252,13 +300,18 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                 <span className={css.editorTabSpacer} />
                 {p.actions != null && p.actions !== false && <div className={css.editorTabActions}>{p.actions}</div>}
             </div>
-            {value != null ? (
+            {p.children === undefined ? null : value != null ? (
                 <BTabs.Panel value={value} className={panelClass}>{p.children}</BTabs.Panel>
             ) : (
                 <div className={panelClass}>{p.children}</div>
             )}
         </BTabs.Root>
     );
+}
+
+// 可以拖的分頁列：分頁都在同一個 SortableContext 裡（不位移，只用來判斷順序與落點）
+function SortableScope({ ids, children }: { ids: string[] | null; children: ReactNode }) {
+    return ids ? <SortableContext items={ids}>{children}</SortableContext> : <>{children}</>;
 }
 
 export function Switch({ checked, label, onChange, disabled, title }: SwitchProps) {

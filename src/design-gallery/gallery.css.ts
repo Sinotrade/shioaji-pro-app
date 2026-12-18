@@ -194,6 +194,28 @@ export const editorFrame = style({
     background: vars.color.panel,
 });
 
+// 分頁群組分割的展示：RetainedPaneHost 疊在格子上，外框要 position: relative
+export const splitDemoFrame = style({
+    position: 'relative',
+    display: 'flex',
+    height: '22rem',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    overflow: 'hidden',
+    background: vars.color.panel,
+});
+
+export const splitDemoBody = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[3],
+    flex: 1,
+    padding: vars.space[5],
+    color: vars.color.foreground,
+    fontSize: vars.fontSize[2],
+    background: vars.color.panel,
+});
+
 export const editorNarrow = style({ width: '18rem', maxWidth: '100%' });
 
 export const editorRoot = style({ flex: 1 });

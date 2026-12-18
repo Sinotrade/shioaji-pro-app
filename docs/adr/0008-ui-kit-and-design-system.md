@@ -78,6 +78,7 @@
   升級 Base UI 要改 `package.json`，並重做〈比較與實測〉。
 - Base UI 官方只支援「Baseline Widely Available」的瀏覽器（套件內 `docs/react/overview/about.md`），比打包目標 `safari13` 新。已知缺的 `WeakRef`（Safari 14.1 才有，打開對話框、下拉選單、浮出內容時用到）補在 `src/lib/polyfills.ts`；其他 API 沒有逐一查過，也沒有在 Safari 13–14 實機測過。
 - 頁面不直接引用 Base UI，介面元件都經過 `src/ui`；`src/ui` 沒有的元件或參數，要先加進 `src/ui`。
+- 2026-12-18 加入分頁群組分割（`TabGroupSplitLayout`，照 Orca 的 tab group 改寫）：分頁拖曳用 `@dnd-kit/core`（鎖定 `6.3.1`）與 `@dnd-kit/sortable`（鎖定 `10.0.0`），和 Orca 同版本；lockfile 新增 4 個套件（另外兩個是 `@dnd-kit/accessibility`、`@dnd-kit/utilities`；它們用的 `tslib` 原本就有）。和 Base UI 一樣只在 `src/ui` 引用，`src/design-rules.test.ts` 檢查引用位置與版本。dnd-kit 的 Esc 取消改由自訂的 sensor 處理並 `preventDefault`，不算進雙擊 Esc 全部刪單。
 - `src/ui` 的元件與新寫的元件，關視窗的 Esc 由 `useEscClose` 處理（UX-KEY-1）。每把一個既有畫面換到 `src/ui`，都要在 main 與分支上各做一次
   ux-guidelines.md〈Esc 對照驗收〉（UX-KEY-1）。
 - 既有畫面要分多個 PR 逐一改，期間新舊寫法並存；還沒改的列在 known-exceptions.md〈已知例外〉。
