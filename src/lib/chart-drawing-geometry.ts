@@ -85,6 +85,21 @@ export function logicalToTime(times: number[], barSeconds: number, logical: numb
     return a + frac * (b - a);
 }
 
+// 方向鍵微調（#457）：時間照 K 棒序號平移 bars 根（缺口照樣一根一根走），
+// 價格由呼叫端換算好的位移 priceDelta 整體平移，斜率與相對位置不變。
+export function shiftAnchorsByBars(
+    anchors: DrawingAnchor[],
+    times: number[],
+    barSeconds: number,
+    bars: number,
+): DrawingAnchor[] {
+    if (!bars || !times.length) return anchors.map((a) => ({ ...a }));
+    return anchors.map((a) => ({
+        ...a,
+        time: logicalToTime(times, barSeconds, timeToLogical(times, barSeconds, a.time) + bars),
+    }));
+}
+
 // ── 投影 ─────────────────────────────────────────────────────────────
 
 export function projectAnchor(p: Projector, anchor: DrawingAnchor): Point | null {

@@ -63,6 +63,8 @@ import {
     projectAnchors,
     resolveDrawingAnchor,
     shapeOf,
+    shiftAnchorsByBars,
+    estimateBarSeconds,
     unprojectPoint,
     type DragPlan,
     type OhlcBar,
@@ -75,9 +77,24 @@ import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/cha
 import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import type { ContractBase } from '../lib/types/contract';
-import { formatToTick, roundToTick } from '../lib/utils/ticksize';
+import { formatToTick, roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { fmtNum } from '../lib/utils/format';
 import { useNumberGrouping } from '../lib/number-format-prefs';
+
+// 方向鍵微調（#457）：←→ 一根 K 棒、↑↓ 一個跳動價位，Shift 一次 10 倍。
+// 帶 Ctrl／⌘／Alt 的組合鍵是系統或其他功能的，不攔。
+export const NUDGE_SHIFT_MULTIPLIER = 10;
+export function nudgeOf(e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>): { bars: number; ticks: number } | null {
+    if (e.ctrlKey || e.metaKey || e.altKey) return null;
+    const n = e.shiftKey ? NUDGE_SHIFT_MULTIPLIER : 1;
+    switch (e.key) {
+        case 'ArrowLeft': return { bars: -n, ticks: 0 };
+        case 'ArrowRight': return { bars: n, ticks: 0 };
+        case 'ArrowUp': return { bars: 0, ticks: n };
+        case 'ArrowDown': return { bars: 0, ticks: -n };
+        default: return null;
+    }
+}
 
 // 複製出來的物件往右下偏這麼多像素 — 一眼看得出是兩個物件
 const DUPLICATE_OFFSET_PX = 24;
@@ -253,6 +270,8 @@ export interface ChartDrawingsApi {
     hostSize: { width: number; height: number };
     themeMode: DrawingThemeMode;
     symbolKey: string;
+    // 這張圖寫入畫圖時用的 writer；設定視窗以它判斷哪些改動來自別處
+    writer: string;
     shareContinuousMonth: boolean;
     setShareContinuousMonth: (v: boolean) => void;
     // 點工具列時把鍵盤焦點交回圖表（WebKit 點按鈕不會給它焦點）
@@ -1333,6 +1352,37 @@ export function useChartDrawings(opts: {
         setSelectedIds(ids.filter((id) => left.has(id)));
     }, [tx]);
 
+    // 方向鍵微調選取中的物件；鎖定的不動。同一組選取連按合併成一步復原。
+    // 回傳是否真的動到（沒有 K 棒資料時左右鍵不動，也不留一步空編輯）。
+    const nudgeSelected = useCallback((bars: number, ticks: number): boolean => {
+        const { symbolKey: key, selectedIds: ids, contract: c } = stateRef.current;
+        const times = getTimesRef.current();
+        const barSeconds = layerRef.current?.barSecondsOf(times) ?? estimateBarSeconds(times);
+        const targets = new Set(ids);
+        const list = getDrawings(key);
+        let changed = false;
+        const next = list.map((d) => {
+            if (!targets.has(d.id) || d.locked || !d.anchors.length) return d;
+            let anchors = shiftAnchorsByBars(d.anchors, times, barSeconds, bars);
+            if (ticks) {
+                // 位移以第一個點所在價位的跳動價位計算（先吸附再走，避免美股
+                // stepPrice 對未吸附價格取整造成上下來回漂移），整個物件同量平移
+                const ref = roundToTick(c, d.anchors[0]!.price);
+                const delta = stepPrice(c, ref, ticks) - ref;
+                anchors = anchors.map((a) => ({
+                    ...a,
+                    price: d.tool === 'horizontal' ? roundToTick(c, a.price + delta) : Number((a.price + delta).toFixed(10)),
+                }));
+            }
+            if (anchors.every((a, i) => a.time === d.anchors[i]!.time && a.price === d.anchors[i]!.price)) return d;
+            changed = true;
+            return { ...d, anchors };
+        });
+        if (!changed) return false;
+        tx(() => replaceDrawings(key, next), `nudge:${[...targets].sort().join(',')}`);
+        return true;
+    }, [tx]);
+
     // 沒有選取、工具、量測，也不是最後被點的圖時不掛 listener — 鍵盤
     // 完全不經過這張圖
     const listening = hasFocusState || isOwner;
@@ -1396,6 +1446,15 @@ export function useChartDrawings(opts: {
                 setToolChecked(s.tool === shortcut ? null : shortcut);
                 return;
             }
+            const nudge = nudgeOf(e);
+            if (nudge) {
+                // 只在焦點於這張圖、有選取且沒有畫圖／拖曳進行中時接手；
+                // 其他情況方向鍵照常（捲動、其他面板），也不碰下單快捷鍵
+                if (!focused || s.tool || cancelDragRef.current || draftRef.current) return;
+                if (!s.drawings.some((d) => s.selectedIds.includes(d.id) && !d.locked)) return;
+                if (nudgeSelected(nudge.bars, nudge.ticks)) e.preventDefault();
+                return;
+            }
             if (e.key !== 'Delete' && e.key !== 'Backspace') return;
             // 焦點必須真的在這張圖上（圖表本體或它的工具列）
             if (!focused) return;
@@ -1411,7 +1470,7 @@ export function useChartDrawings(opts: {
         // 它武裝刪單視窗；Delete 也要先於其他面板處理
         window.addEventListener('keydown', onKey, true);
         return () => window.removeEventListener('keydown', onKey, true);
-    }, [listening, pushState, token, hostRef, undo, redo, clearMeasure, setToolChecked, removeSelected, enterDrawingMode]);
+    }, [listening, pushState, token, hostRef, undo, redo, clearMeasure, setToolChecked, removeSelected, nudgeSelected, enterDrawingMode]);
 
     // ── 對外操作 ─────────────────────────────────────────────────────
     const selectedList = useMemo(
@@ -1839,6 +1898,7 @@ export function useChartDrawings(opts: {
         hostSize,
         themeMode,
         symbolKey,
+        writer,
         shareContinuousMonth: settings.shareContinuousMonth,
         setShareContinuousMonth,
         focusChart,

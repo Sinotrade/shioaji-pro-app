@@ -1678,6 +1678,72 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(api().drawings).toEqual([]);
     });
 
+    it('#457 方向鍵微調選取物件：↑↓ 一個跳動價位、←→ 一根 K 棒，Shift 十倍，連按算一步復原', async () => {
+        const api = await setup();
+        const h = addDrawing('TXF', 'horizontal', [{ time: 1060, price: 25000 }], DEFAULT_DRAWING_STYLE)!;
+        await act(async () => {});
+        await down(50, 200);
+        await up(50, 200);
+        expect(api().selectedIds).toEqual([h.id]);
+        const anchor = () => api().drawings[0]!.anchors[0]!;
+        let e = await key({ key: 'ArrowUp' });
+        expect(e.defaultPrevented).toBe(true);
+        expect(anchor().price).toBe(25001);
+        await key({ key: 'ArrowDown', shiftKey: true });
+        expect(anchor().price).toBe(24991);
+        await key({ key: 'ArrowRight' });
+        expect(anchor().time).toBe(1120);
+        await key({ key: 'ArrowLeft', shiftKey: true });
+        expect(anchor().time).toBe(1120 - 10 * 60);
+        // 帶 Ctrl／⌘／Alt 的組合鍵不攔
+        e = await key({ key: 'ArrowUp', metaKey: true });
+        expect(e.defaultPrevented).toBe(false);
+        expect(anchor().price).toBe(24991);
+        // 下單快捷鍵 B／S 不被畫圖吃掉
+        e = await key({ key: 'b', code: 'KeyB' });
+        expect(e.defaultPrevented).toBe(false);
+        await key({ key: 'z', code: 'KeyZ', ctrlKey: true });
+        expect(anchor()).toEqual({ time: 1060, price: 25000 });
+    });
+
+    it('#457 方向鍵：未吸附價位的物件上下來回不漂移；換了選取的連按不合併成同一步', async () => {
+        const api = await setup();
+        const t = addDrawing('TXF', 'trend', [{ time: 1000, price: 25000.4 }, { time: 1120, price: 25100.4 }], DEFAULT_DRAWING_STYLE)!;
+        const h = addDrawing('TXF', 'horizontal', [{ time: 1060, price: 24900 }], DEFAULT_DRAWING_STYLE)!;
+        await act(async () => { api().select(t.id); api().select(h.id, true); });
+        await key({ key: 'ArrowUp' });
+        await key({ key: 'ArrowDown' });
+        expect(getDrawings('TXF').find((d) => d.id === t.id)!.anchors.map((a) => a.price)).toEqual([25000.4, 25100.4]);
+        await key({ key: 'ArrowUp' });
+        await act(async () => api().select(t.id));
+        await key({ key: 'ArrowUp' });
+        await key({ key: 'z', code: 'KeyZ', ctrlKey: true });
+        const price = (id: string) => getDrawings('TXF').find((d) => d.id === id)!.anchors[0]!.price;
+        expect(price(t.id)).toBe(25001.4);
+        expect(price(h.id)).toBe(24901);
+    });
+
+    it('#457 方向鍵：鎖定物件、焦點不在圖上、沒有選取時不攔', async () => {
+        const api = await setup();
+        const h = addDrawing('TXF', 'horizontal', [{ time: 1060, price: 25000 }], DEFAULT_DRAWING_STYLE)!;
+        await act(async () => {});
+        await down(50, 200);
+        await up(50, 200);
+        await act(async () => api().toggleLock());
+        let e = await key({ key: 'ArrowUp' });
+        expect(e.defaultPrevented).toBe(false);
+        await act(async () => api().toggleLock());
+        vi.stubGlobal('document', { activeElement: { tagName: 'BUTTON' }, addEventListener() {}, removeEventListener() {} });
+        e = await key({ key: 'ArrowUp' });
+        expect(e.defaultPrevented).toBe(false);
+        expect(getDrawings('TXF')[0]!.anchors[0]!.price).toBe(25000);
+        vi.stubGlobal('document', { activeElement: inside, addEventListener() {}, removeEventListener() {} });
+        await act(async () => api().select(null));
+        e = await key({ key: 'ArrowUp' });
+        expect(e.defaultPrevented).toBe(false);
+        expect(h.anchors[0]!.price).toBe(25000);
+    });
+
     it('復原／重做：Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y；焦點不在圖上時不作用', async () => {
         const api = await setup();
         await act(async () => api().setTool('horizontal'));
