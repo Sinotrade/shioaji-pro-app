@@ -86,9 +86,43 @@ function twDetail(t: Trade): string {
 const accountText = (a: DealExportAccount | null | undefined) =>
     a?.broker_id && a.account_id ? `${a.broker_id}-${a.account_id}` : '';
 
-/** 台股委託列（已依帳戶範圍與市場篩選）展開成一筆成交一列 */
+/** 委託回來沒帶名稱的台股合約（期貨委託常見，#542），代碼不重複；匯出前用來補查合約名稱 */
+export function contractsMissingName(
+    trades: readonly { t: Trade }[],
+): { code: string; securityType: Trade['contract']['security_type'] }[] {
+    const seen = new Map<string, Trade['contract']['security_type']>();
+    for (const { t } of trades) {
+        if (t.contract.name || !t.contract.code || seen.has(t.contract.code)) continue;
+        if (!(t.status.deals ?? []).some(d => d.quantity)) continue;
+        seen.set(t.contract.code, t.contract.security_type ?? null);
+    }
+    return [...seen].map(([code, securityType]) => ({ code, securityType }));
+}
+
+/** 查缺名稱的合約（resolve 通常是 ensureContract：快取有就直接回、沒有才查一次）。
+ *  查不到或逾時的代碼不放進結果（CSV 留空），不讓匯出卡住 */
+export async function lookupContractNames(
+    missing: readonly { code: string; securityType: Trade['contract']['security_type'] }[],
+    resolve: (code: string, securityType: Trade['contract']['security_type']) => Promise<{ name?: string }>,
+    timeoutMs = 3000,
+): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    if (missing.length === 0) return names;
+    const all = Promise.allSettled(missing.map(async ({ code, securityType }) => {
+        const name = (await resolve(code, securityType)).name;
+        if (name) names.set(code, name);
+    }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([all, new Promise<void>(r => { timer = setTimeout(r, timeoutMs); })]);
+    clearTimeout(timer);
+    return new Map(names);
+}
+
+/** 台股委託列（已依帳戶範圍與市場篩選）展開成一筆成交一列；
+ *  委託沒帶名稱時用 names（代碼 → 合約名稱，來自合約快取）補，查不到留空 */
 export function twDealRows(
     trades: readonly { t: Trade; market: 'S' | 'F'; account: DealExportAccount | null }[],
+    names?: ReadonlyMap<string, string>,
 ): DealExportRow[] {
     const out: DealExportRow[] = [];
     for (const { t, market, account } of trades) {
@@ -100,7 +134,7 @@ export function twDealRows(
                 market: market === 'F' ? '期貨' : '證券',
                 account: accountText(account),
                 code: t.contract.code,
-                name: t.contract.name ?? '',
+                name: t.contract.name || names?.get(t.contract.code) || '',
                 action: t.order.action === 'Buy' ? '買' : '賣',
                 price: String(d.price),
                 quantity: String(d.quantity),

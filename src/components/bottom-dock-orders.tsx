@@ -8,7 +8,8 @@ import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
 import { ChevronDown, ChevronRight, Download } from 'lucide-react';
-import { buildDealsCsv, dealsFileName, saveDealsCsv, sortDeals, twDealRows, twDealsIncomplete, usDealRows, usDealsIncomplete } from '../lib/deals-export';
+import { buildDealsCsv, contractsMissingName, dealsFileName, lookupContractNames, saveDealsCsv, sortDeals, twDealRows, twDealsIncomplete, usDealRows, usDealsIncomplete } from '../lib/deals-export';
+import { ensureContract } from '../lib/contracts-cache';
 import { useEffect, useMemo, useState } from 'react';
 import {
     cancelOrder,
@@ -388,16 +389,16 @@ export function OrdersPane({
                 body: initialStatus !== 'ready' ? '委託還沒查詢完成，請更新委託後再匯出' : `${fmtInt(incomplete)} 筆委託的成交量和成交明細對不上，請更新委託後再匯出` });
             return;
         }
-        const dealRows = sortDeals([
-            ...twDealRows(scoped.map(t => ({ t, market: tradeMarket(t), account: tradeAccountRef(t, fallback) }))),
-            ...usDealRows(usTrades),
-        ]);
-        if (dealRows.length === 0) {
-            notify({ kind: 'info', title: '沒有成交可匯出', body: '目前帳戶範圍與市場沒有成交' });
-            return;
-        }
         setExporting(true);
         try {
+            const twTrades = scoped.map(t => ({ t, market: tradeMarket(t), account: tradeAccountRef(t, fallback) }));
+            // 期貨委託常沒帶合約名稱（#542）：用合約快取補，快取沒有的代碼查一次，查不到留空
+            const names = await lookupContractNames(contractsMissingName(twTrades), (code, type) => ensureContract(code, type ?? undefined));
+            const dealRows = sortDeals([...twDealRows(twTrades, names), ...usDealRows(usTrades)]);
+            if (dealRows.length === 0) {
+                notify({ kind: 'info', title: '沒有成交可匯出', body: '目前帳戶範圍與市場沒有成交' });
+                return;
+            }
             const saved = await saveDealsCsv(buildDealsCsv(dealRows), dealsFileName(new Date()));
             if (saved) notify({ kind: 'ok', title: `已匯出成交明細 ${fmtInt(dealRows.length)} 筆`, body: saved });
         } catch (reason) {
