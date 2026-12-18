@@ -66,6 +66,10 @@ export default defineConfig(({ mode, command }) => {
                 // 主 App；核可頁在下方 approval environment 另外打包
                 input: { main: path.resolve(__dirname, 'index.html') },
                 output: {
+                    // vendor 依 maxSize 拆成多顆後彼此循環 import（例：@floating-ui 的
+                    // createCoords 在另一顆 vendor 還沒初始化就被呼叫，正式版開機
+                    // 「b is not a function」）。保證跨 chunk 依原始模組順序執行。
+                    strictExecutionOrder: true,
                     codeSplitting: {
                         groups: [
                             {
