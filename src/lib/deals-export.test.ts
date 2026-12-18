@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildDealsCsv, contractsMissingName, csvCell, csvIdCell, dealTsMs, dealsFileName, fmtDealTime, lookupContractNames, sortDeals, twDealRows, twDealsIncomplete, usDealRows, usDealsIncomplete } from './deals-export';
+import { buildDealsCsv, contractNameKey, contractsMissingName, csvCell, csvIdCell, dealTsMs, dealsFileName, fmtDealTime, lookupContractNames, sortDeals, twDealRows, twDealsIncomplete, usDealRows, usDealsIncomplete } from './deals-export';
 import type { Trade } from './types/order';
 import type { AccountedUsTrade } from './types/us';
 
@@ -53,13 +53,13 @@ describe('futures name fallback (#542)', () => {
     };
 
     it('fills an empty name from the contract cache and keeps currency empty', () => {
-        const rows = twDealRows([{ t: fut('MXFA7'), market: 'F', account: null }], new Map([['MXFA7', '小型臺指01']]));
+        const rows = twDealRows([{ t: fut('MXFA7'), market: 'F', account: null }], new Map([[contractNameKey('MXFA7', 'FUT'), '小型臺指01']]));
         expect(rows[0]).toMatchObject({ code: 'MXFA7', name: '小型臺指01', currency: '' });
         expect(buildDealsCsv(rows).split('\r\n')[1]).toContain(',MXFA7,小型臺指01,賣,');
     });
 
     it('prefers the name on the trade and leaves unknown codes empty', () => {
-        const names = new Map([['2330', '快取名稱'], ['TMFA7', '微型臺指01']]);
+        const names = new Map([[contractNameKey('2330', 'STK'), '快取名稱'], [contractNameKey('ZZZA7', 'STK'), '型別不同不可補']]);
         const rows = twDealRows([
             { t: trade({ deals: [{ seq: 's1', price: 100, quantity: 1, ts: 1 }] }), market: 'S', account: null },
             { t: fut('ZZZA7'), market: 'F', account: null },
@@ -69,8 +69,10 @@ describe('futures name fallback (#542)', () => {
     });
 
     it('lists each nameless traded code once', () => {
-        const trades = [fut('MXFA7'), fut('MXFA7'), fut('TMFA7', []), trade({ deals: [{ seq: 's1', price: 1, quantity: 1, ts: 1 }] })].map(t => ({ t }));
-        expect(contractsMissingName(trades)).toEqual([{ code: 'MXFA7', securityType: 'FUT' }]);
+        const sameCodeStock = trade({ code: 'MXFA7', deals: [{ seq: 's2', price: 1, quantity: 1, ts: 1 }] });
+        delete sameCodeStock.contract.name;
+        const trades = [fut('MXFA7'), fut('MXFA7'), fut('TMFA7', []), trade({ deals: [{ seq: 's1', price: 1, quantity: 1, ts: 1 }] }), sameCodeStock].map(t => ({ t }));
+        expect(contractsMissingName(trades)).toEqual([{ code: 'MXFA7', securityType: 'FUT' }, { code: 'MXFA7', securityType: 'STK' }]);
     });
 
     it('looks up names, skips failures and does not wait past the timeout', async () => {
@@ -78,12 +80,14 @@ describe('futures name fallback (#542)', () => {
         try {
             const resolve = vi.fn((code: string) => code === 'MXFA7'
                 ? Promise.resolve({ name: '小型臺指01' })
+                // 權證沒進快取時名稱是代碼本身（佔位），不當成名稱
+                : code === '030156' ? Promise.resolve({ name: '030156' })
                 : code === 'BAD' ? Promise.reject(new Error('404')) : new Promise<{ name?: string }>(() => {}));
             const pending = lookupContractNames([
-                { code: 'MXFA7', securityType: 'FUT' }, { code: 'BAD', securityType: 'FUT' }, { code: 'HANG', securityType: null },
+                { code: 'MXFA7', securityType: 'FUT' }, { code: '030156', securityType: 'WRT' }, { code: 'BAD', securityType: 'FUT' }, { code: 'HANG', securityType: null },
             ], resolve, 3000);
             await vi.advanceTimersByTimeAsync(3000);
-            expect(await pending).toEqual(new Map([['MXFA7', '小型臺指01']]));
+            expect(await pending).toEqual(new Map([[contractNameKey('MXFA7', 'FUT'), '小型臺指01']]));
             expect(resolve).toHaveBeenCalledWith('MXFA7', 'FUT');
             expect(await lookupContractNames([], resolve)).toEqual(new Map());
         } finally {
