@@ -3,6 +3,7 @@
 // 預設週期裡沒放進常用的列在「其他」，另有「自訂分鐘…」與「管理常用週期…」。
 // 「工具列直接顯示幾個」（sj-pro-chart-interval-chips，預設 0）> 0 時，前幾個常用週期直接是按鈕。
 // 設計：pm/drafts/pro-kline-interval-picker.md（方案 A，B 做成設定）
+// 「N 分 K 從開盤起算」（全域 sj-pro-chart-bucket-anchor，#421）放在管理常用週期對話框，設定 › 行情也有同一個開關
 
 import { ArrowDown, ArrowUp, ChevronDown, Clock, Settings2, Trash2 } from 'lucide-react';
 import { useId, useState } from 'react';
@@ -15,18 +16,41 @@ import {
     intervalLabel,
     isPresetInterval,
     resetChartFavorites,
+    setChartBucketAnchor,
     setChartFavorites,
     setChartIntervalChips,
+    useChartBucketAnchor,
     useChartFavorites,
     useChartIntervalChips,
     type ChartInterval,
 } from '../lib/chart-interval';
-import { Dialog, Menu } from '../ui';
+import { Dialog, Menu, Switch } from '../ui';
 import * as styles from './candle-chart.css';
 import * as css from './chart-interval-picker.css';
 import { button, checkbox, fieldError, fieldLabel, icon, iconButton, input, segment, select } from './controls.css';
 
 const SUGGESTED_MINUTES = [2, 3, 10, 20, 30, 45, 90, 120] as const;
+
+/** N 分 K 起算點開關的名稱與說明（管理常用週期對話框、設定 › 行情共用） */
+export const BUCKET_ANCHOR_LABEL = 'N 分 K 從開盤起算';
+export const BUCKET_ANCHOR_HINT =
+    '開啟：每個時段從開盤起每 N 分切一根，最後一根到收盤為止 — 台指期 60 分 K 日盤 08:45–09:45 … 12:45–13:45、夜盤從 15:00 起；'
+    + '股票從 09:00；美股各盤別從開盤起（一般盤 09:30）。關閉（預設）：每天從 00:00 起切，台指期 60 分 K 日盤第一根是 08:45–09:00。'
+    + '匯率、黃金、原油期貨與選擇權一律從 00:00 起切；1 分 K、日 K 不受影響；策略回測與 Agent 查詢的 K 線仍從 00:00 起切。所有 K 線圖共用。';
+
+/** 「N 分 K 從開盤起算」開關列（管理常用週期對話框） */
+function BucketAnchorSetting() {
+    const anchor = useChartBucketAnchor();
+    return (
+        <>
+            <div className={css.switchRow}>
+                <span>{BUCKET_ANCHOR_LABEL}</span>
+                <Switch checked={anchor === 'session'} label={BUCKET_ANCHOR_LABEL} onChange={(on) => setChartBucketAnchor(on ? 'session' : 'clock')} />
+            </div>
+            <div className={css.hint}>{BUCKET_ANCHOR_HINT}</div>
+        </>
+    );
+}
 
 export function ChartIntervalPicker({ value, onChange }: { value: ChartInterval; onChange: (id: ChartInterval) => void }) {
     const favorites = useChartFavorites();
@@ -90,6 +114,7 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
     onClose: () => void;
 }) {
     const uid = useId();
+    const anchor = useChartBucketAnchor();
     const [text, setText] = useState('');
     const [add, setAdd] = useState(true);
     const id = customMinutesInterval(text);
@@ -138,8 +163,8 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
                     </label>
                 )}
                 <div className={css.hint}>
-                    由 1 分 K 聚合，和 5／15／60 分相同：每天從 00:00 起每 {n ?? 'N'} 分切一根；
-                    遇到開盤、收盤或跨日時，那一根可能不足 {n ?? 'N'} 分。只改這張圖，其他圖維持原週期。
+                    由 1 分 K 聚合，和 5／15／60 分相同：{anchor === 'session' ? '從每個時段開盤起（匯率、黃金、原油期貨與選擇權仍從 00:00 起）' : '每天從 00:00 起'}每 {n ?? 'N'} 分切一根；
+                    {anchor === 'session' ? '最後一根到收盤為止，可能不足' : '遇到開盤、收盤或跨日時，那一根可能不足'} {n ?? 'N'} 分（起算方式在「管理常用週期」切換）。只改這張圖，其他圖維持原週期。
                 </div>
             </div>
         </Dialog>
@@ -211,6 +236,8 @@ export function ChartIntervalsDialog({ onClose, onCustom }: { onClose: () => voi
                         <option key={n} value={n}>{n === 0 ? '0（只用選單）' : `${n} 個`}</option>
                     ))}
                 </select>
+                <div className={css.separator} />
+                <BucketAnchorSetting />
             </div>
         </Dialog>
     );

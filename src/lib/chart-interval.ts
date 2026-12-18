@@ -3,8 +3,11 @@
 // 週期 id：`<N>m`（N 為 1–240 的整數，不補零）或 `1D`。面板存在 Block.chartInterval，
 // 彈出視窗的 URL 參數 interval= 同值域。行動版用同一組 id 與 key（pm/drafts/pro-kline-interval-picker.md）。
 // 常用週期（sj-pro-chart-intervals）與工具列直接顯示幾個（sj-pro-chart-interval-chips）是全域偏好，所有 K 線圖共用。
+// N 分 K 的起算點（sj-pro-chart-bucket-anchor：clock 整點對齊／session 從開盤起算，#421）也是全域偏好；
+// 切法本身在 chart-bucket-anchor。
 
 import { useSyncExternalStore } from 'react';
+import type { ChartBucketAnchor } from './chart-bucket-anchor';
 
 export type ChartInterval = `${number}m` | '1D';
 
@@ -18,6 +21,8 @@ export const CHART_FAVORITES_MAX = 12;
 export const CHART_INTERVAL_CHIPS_MAX = 5;
 export const CHART_INTERVALS_KEY = 'sj-pro-chart-intervals';
 export const CHART_INTERVAL_CHIPS_KEY = 'sj-pro-chart-interval-chips';
+export const CHART_BUCKET_ANCHOR_KEY = 'sj-pro-chart-bucket-anchor';
+export const DEFAULT_CHART_BUCKET_ANCHOR: ChartBucketAnchor = 'clock';
 
 const MINUTE_ID = /^([1-9]\d{0,2})m$/;
 
@@ -95,17 +100,28 @@ function readChips(): number {
     }
 }
 
+// 缺省或不認得的值＝整點對齊（升級前的行為）
+function readBucketAnchor(): ChartBucketAnchor {
+    try {
+        return localStorage.getItem(CHART_BUCKET_ANCHOR_KEY) === 'session' ? 'session' : DEFAULT_CHART_BUCKET_ANCHOR;
+    } catch {
+        return DEFAULT_CHART_BUCKET_ANCHOR;
+    }
+}
+
 let favorites = readFavorites();
 let chips = readChips();
+let bucketAnchor = readBucketAnchor();
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 // 彈出視窗：設定在別的視窗改，同源 storage 事件同步
 try {
     window.addEventListener('storage', (e) => {
-        if (e.key !== null && e.key !== CHART_INTERVALS_KEY && e.key !== CHART_INTERVAL_CHIPS_KEY) return;
+        if (e.key !== null && e.key !== CHART_INTERVALS_KEY && e.key !== CHART_INTERVAL_CHIPS_KEY && e.key !== CHART_BUCKET_ANCHOR_KEY) return;
         favorites = readFavorites();
         chips = readChips();
+        bucketAnchor = readBucketAnchor();
         emit();
     });
 } catch {
@@ -160,6 +176,24 @@ export function setChartIntervalChips(n: number) {
     emit();
 }
 
+export function getChartBucketAnchor(): ChartBucketAnchor {
+    return bucketAnchor;
+}
+
+/** 存 N 分 K 起算點；預設值（整點對齊）不存，移除 key */
+export function setChartBucketAnchor(next: ChartBucketAnchor) {
+    const v: ChartBucketAnchor = next === 'session' ? 'session' : DEFAULT_CHART_BUCKET_ANCHOR;
+    if (v === bucketAnchor) return;
+    bucketAnchor = v;
+    try {
+        if (v === DEFAULT_CHART_BUCKET_ANCHOR) localStorage.removeItem(CHART_BUCKET_ANCHOR_KEY);
+        else localStorage.setItem(CHART_BUCKET_ANCHOR_KEY, v);
+    } catch {
+        // session only
+    }
+    emit();
+}
+
 function subscribe(l: () => void): () => void {
     listeners.add(l);
     return () => {
@@ -175,9 +209,14 @@ export function useChartIntervalChips(): number {
     return useSyncExternalStore(subscribe, getChartIntervalChips, getChartIntervalChips);
 }
 
+export function useChartBucketAnchor(): ChartBucketAnchor {
+    return useSyncExternalStore(subscribe, getChartBucketAnchor, getChartBucketAnchor);
+}
+
 /** 測試用：重新讀 localStorage */
 export function reloadChartIntervalPrefsForTest() {
     favorites = readFavorites();
     chips = readChips();
+    bucketAnchor = readBucketAnchor();
     emit();
 }

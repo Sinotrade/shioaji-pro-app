@@ -18,8 +18,10 @@
 //     不知道個別合約的收盤時間
 //   · 台股走勢：沿用 main 的 tickBucket（在走勢元件內，依當段時段框架）
 // - N 分 K／日 K：美股由分鐘標籤聚合（與 utils/kbars.aggregate 同一套）；
-//   台股照 main（N 分 floor+N、日 K 依成交時間的日期）
+//   台股照 main（N 分 floor+N、日 K 依成交時間的日期）。
+//   N 分 K 的起算點（整點對齊／從開盤起算，#421）由 anchorKind 決定，見 chart-bucket-anchor
 
+import { anchoredBarTime } from './chart-bucket-anchor';
 import { isUsSessionKind, sessionWindowFor, type SessionKind } from './intraday-session';
 import { usSessionAcceptsTrade, type UsChartSession } from './us/us-chart-session';
 import { isUsRegularTrade, isUsTiclTrade, nyWallClockSec, US_TRADING_DAY_SHIFT_SEC, usMinuteLabel, usSessionFrame, type UsTickMeta } from './us/us-quotes';
@@ -94,10 +96,13 @@ export function candleMinuteLabel(kind: SessionKind, t: number): number {
 /** 1 分 K 標籤 → N 分 K／日 K 的標籤（與 aggregate 相同；定義在 utils/kbars） */
 export { barTimeOfLabel };
 
-/** K 線：成交所屬的 K 棒標籤 */
-export function candleBarTime(kind: SessionKind, t: number, minutes: number): number {
-    if (isUsSessionKind(kind)) return barTimeOfLabel(usKindMinuteLabel(kind, t), minutes, US_TRADING_DAY_SHIFT_SEC);
+/**
+ * K 線：成交所屬的 K 棒標籤。anchorKind：從開盤起算時的時段種類（chart-bucket-anchor 的
+ * bucketAnchorKind），null／不給＝整點對齊；歷史 aggregate 要傳同一個值，兩邊才對得起來
+ */
+export function candleBarTime(kind: SessionKind, t: number, minutes: number, anchorKind: SessionKind | null = null): number {
+    if (isUsSessionKind(kind)) return anchoredBarTime(anchorKind, usKindMinuteLabel(kind, t), minutes, US_TRADING_DAY_SHIFT_SEC);
     // 台股：日 K 依成交時間的日期；N 分 K 用成交所屬的 1 分 K 標籤分桶（與 aggregate 同一個函式，自訂 N 也對得起來）
     if (minutes >= 1440) return Math.floor(t / 86400) * 86400;
-    return barTimeOfLabel(twCandleMinuteLabel(t), minutes);
+    return anchoredBarTime(anchorKind, twCandleMinuteLabel(t), minutes);
 }

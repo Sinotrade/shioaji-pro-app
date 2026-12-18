@@ -79,6 +79,8 @@ import {
     useChartCrosshairFree,
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
+import { setChartBucketAnchor, useChartBucketAnchor } from '../lib/chart-interval';
+import { BUCKET_ANCHOR_HINT, BUCKET_ANCHOR_LABEL } from './chart-interval-picker';
 import { setDepthClickFlash, useDepthClickFlash } from '../lib/depth-flash-prefs';
 import {
     isAgentHarnessEnabled,
@@ -726,8 +728,15 @@ function RiskSection() {
 
 export function QuotesSection() {
     const detail = useUsTickDetail();
+    const bucketAnchor = useChartBucketAnchor();
     return (
         <>
+            <span className={hud.settingLabel}>K 線 Candles</span>
+            <div className={hud.switchRow}>
+                <span className={hud.switchLabel}>{BUCKET_ANCHOR_LABEL}</span>
+                <Switch checked={bucketAnchor === 'session'} label={BUCKET_ANCHOR_LABEL} onChange={(on) => setChartBucketAnchor(on ? 'session' : 'clock')} />
+            </div>
+            <span className={hud.emptyHint}>{BUCKET_ANCHOR_HINT}（K 線週期選單的「管理常用週期…」是同一個設定。）</span>
             <span className={hud.settingLabel} id='us-tick-detail-label'>美股成交資料</span>
             <div className={styles.radioList} role='radiogroup' aria-labelledby='us-tick-detail-label'>
                 {US_TICK_DETAIL_OPTIONS.map((o) => (
