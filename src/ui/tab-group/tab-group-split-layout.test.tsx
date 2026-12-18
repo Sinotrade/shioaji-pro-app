@@ -23,7 +23,8 @@ import {
     type TabGroupLayoutNode,
     type TabSplitDirection,
 } from '../index';
-import { pushEscHandler } from '../../hooks/use-esc-close';
+import { escStackDepth, pushEscHandler } from '../../hooks/use-esc-close';
+import { activeDragKeyboardGuardCount } from './drag-keyboard-guard';
 import { TICKET_ACTION_EVENT, useHotkeys } from '../../hooks/use-hotkeys';
 import { resetEscCancelArm } from '../../lib/esc-cancel-arm';
 import { cancelAllOrders, notify } from '../../lib/trade';
@@ -135,7 +136,15 @@ function Heavy({ id }: { id: Tid }) {
     useEffect(() => {
         mounts[id] = (mounts[id] ?? 0) + 1;
     }, [id]);
-    return <div data-heavy={id}>{TITLES[id]}</div>;
+    return (
+        <div data-heavy={id}>
+            {TITLES[id]}
+            {/* 內容裡「按了不搶焦點」的控制項 */}
+            <button type='button' data-keep-in-host={id} {...keepFocusPressProps}>
+                引用
+            </button>
+        </div>
+    );
 }
 
 const spies = {
@@ -152,7 +161,7 @@ let current: State;
 let setHarness: (update: (prev: State) => State) => void = () => {};
 let newGroupSeq = 0;
 
-function Harness({ initial }: { initial: State }) {
+function Harness({ initial, noPreview = false }: { initial: State; noPreview?: boolean }) {
     const [s, setS] = useState(initial);
     current = s;
     setHarness = setS;
@@ -206,7 +215,7 @@ function Harness({ initial }: { initial: State }) {
                     spies.onReorderTabs(groupId, order);
                     setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, tabs: order } } }));
                 }}
-                onPreviewDragActiveTab={(args) => {
+                onPreviewDragActiveTab={noPreview ? undefined : (args) => {
                     spies.onPreviewDragActiveTab(args);
                     setS((p) => ({ ...p, focused: args.activeGroupId, groups: { ...p.groups, [args.groupId]: { ...p.groups[args.groupId]!, active: args.tabId } } }));
                 }}
@@ -248,7 +257,7 @@ function Harness({ initial }: { initial: State }) {
                         isVisible={s.groups[g]!.active === t}
                         onFocusOwningGroup={(focused) => setS((p) => ({ ...p, focused }))}
                         // 每次 render 都是新的函式（頁面常這樣寫）
-                        onShown={(el) => spies.onShown(t, el.querySelector('[data-heavy]') !== null)}
+                        onShown={(el) => spies.onShown(t, el.querySelector('[data-heavy]') !== null, el.style.width)}
                     >
                         <Heavy id={t} />
                     </RetainedPaneHost>
@@ -935,7 +944,7 @@ describe('RetainedPaneHost 的 onShown', () => {
         await render(<Harness initial={twoGroups()} />);
         await flush(0);
         const shownX = () => spies.onShown.mock.calls.filter(([t]) => t === 'x');
-        expect(shownX()).toEqual([['x', true]]);
+        expect(shownX()).toEqual([['x', true, '500px']]);
         // 父層重畫（換焦點），傳新的函式：不再通知
         await pointer(panelOf('b'), 'pointerdown', 750, 300);
         await pointer(panelOf('a'), 'pointerdown', 250, 300);
@@ -943,6 +952,264 @@ describe('RetainedPaneHost 的 onShown', () => {
         // 換到 y 再換回 x：x 再通知一次
         await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { ...p.groups.a!, active: 'y' } } })));
         await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { ...p.groups.a!, active: 'x' } } })));
-        expect(shownX()).toEqual([['x', true], ['x', true]]);
+        expect(shownX()).toEqual([['x', true, '500px'], ['x', true, '500px']]);
+    });
+});
+
+// ---------- 第四輪審查（Codex 複審）的回歸測試 ----------
+
+const keyboardFree = async () => {
+    const listener = vi.fn();
+    document.body.addEventListener('keydown', listener);
+    await key(document.body, 'b');
+    document.body.removeEventListener('keydown', listener);
+    return listener.mock.calls.length === 1 && activeDragKeyboardGuardCount() === 0 && escStackDepth() === 0;
+};
+
+describe('漏接拖曳結束時鍵盤不會卡住', () => {
+    it('放開被目標元素攔下：照樣放下、解除鍵盤隔離', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const blocker = document.createElement('div');
+        blocker.addEventListener('pointerup', (e) => e.stopPropagation());
+        document.body.appendChild(blocker);
+        await dragTab('x', { x: 750, y: 300 });
+        expect(activeDragKeyboardGuardCount()).toBe(1);
+        await pointer(blocker, 'pointerup', 751, 300);
+        await flush(80);
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b' });
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        expect(await keyboardFree()).toBe(true);
+    });
+
+    it('只有 window 收到放開：照樣結束、解除鍵盤隔離', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 750, y: 300 });
+        await pointer(window, 'pointerup', 751, 300);
+        await flush(80);
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        expect(await keyboardFree()).toBe(true);
+    });
+
+    it('放開完全漏接、之後收到沒有按鍵的移動：取消、還原，之後點一下也不會搬頁', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 750, y: 300 });
+        await pointer(document, 'pointermove', 760, 300, { buttons: 0 });
+        await flush(80);
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        expect(current.focused).toBe('a');
+        expect(current.groups.a).toEqual({ tabs: ['x', 'y'], active: 'x' });
+        expect(await keyboardFree()).toBe(true);
+        // 普通的一下點擊
+        await pointer(panelOf('b'), 'pointerdown', 760, 300);
+        await pointer(panelOf('b'), 'pointerup', 760, 300);
+        await flush(80);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+    });
+
+    it('放開完全漏接、同一根指標又按下：取消，不會搬頁', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 750, y: 300 });
+        await pointer(panelOf('b'), 'pointerdown', 760, 300);
+        await pointer(panelOf('b'), 'pointerup', 760, 300);
+        await flush(80);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        expect(await keyboardFree()).toBe(true);
+    });
+
+    it('還沒開始拖就漏接放開：之後沒有按鍵的移動不會開始拖曳', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const frame = tabFrame('y');
+        await pointer(frame, 'pointerdown', 150, 16);
+        await pointer(document, 'pointermove', 400, 300, { buttons: 0 });
+        await pointer(document, 'pointermove', 750, 300, { buttons: 0 });
+        await flush(80);
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        expect(activeDragKeyboardGuardCount()).toBe(0);
+    });
+
+    it('分隔線：頁面的回呼拋錯也解除全部監聽與鍵盤隔離（之後卸載也正常）', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        spies.onSplitRatioChange.mockImplementationOnce(() => {
+            throw new Error('page bug');
+        });
+        const onError = (e: ErrorEvent) => e.preventDefault();
+        window.addEventListener('error', onError);
+        await pointer(separator(), 'pointerdown', 500, 300);
+        await pointer(window, 'pointermove', 600, 300);
+        try {
+            await pointer(window, 'pointerup', 600, 300);
+        } catch {
+            // happy-dom 可能把監聽裡的例外丟出來
+        }
+        window.removeEventListener('error', onError);
+        await flush(0);
+        expect(spies.onSplitRatioChange).toHaveBeenCalledTimes(1);
+        expect(separator().hasAttribute('data-dragging')).toBe(false);
+        expect(await keyboardFree()).toBe(true);
+        await act(async () => root!.unmount());
+        root = null;
+        expect(await keyboardFree()).toBe(true);
+    });
+});
+
+describe('拖曳中擋下其他面板在 window capture 的快捷鍵', () => {
+    // 照 K 線的委託線鎖定（candle-chart.tsx）：面板掛上後在 effect 裡註冊 window capture，Ctrl／⌘＋L 切換
+    let locked = true;
+    function ChartLockShortcut() {
+        useEffect(() => {
+            const onKey = (e: KeyboardEvent) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+                    e.preventDefault();
+                    locked = !locked;
+                }
+            };
+            window.addEventListener('keydown', onKey, true);
+            return () => window.removeEventListener('keydown', onKey, true);
+        }, []);
+        return null;
+    }
+    beforeEach(() => {
+        locked = true;
+    });
+
+    it('拖分隔線、拖分頁時 Ctrl＋L、⌘＋L 不切換委託線鎖定；Enter、Tab 的預設動作也擋下；結束後照常', async () => {
+        await render(
+            <>
+                <ChartLockShortcut />
+                <Harness initial={twoGroups()} />
+            </>,
+        );
+        await pointer(separator(), 'pointerdown', 500, 300);
+        await pointer(window, 'pointermove', 600, 300);
+        await key(document.body, 'l', { ctrlKey: true });
+        await key(document.body, 'l', { metaKey: true });
+        expect(locked).toBe(true);
+        expect((await key(document.body, 'Enter')).defaultPrevented).toBe(true);
+        expect((await key(document.body, 'Tab')).defaultPrevented).toBe(true);
+        await pointer(window, 'pointerup', 600, 300);
+        await flush(0);
+
+        await dragTab('x', { x: 750, y: 300 });
+        await key(document.body, 'l', { ctrlKey: true });
+        expect(locked).toBe(true);
+        expect((await key(document.body, ' ')).defaultPrevented).toBe(true);
+        await drop({ x: 750, y: 300 });
+
+        await key(document.body, 'l', { ctrlKey: true });
+        expect(locked).toBe(false);
+        expect((await key(document.body, 'Enter')).defaultPrevented).toBe(false);
+    });
+});
+
+describe('拖曳中外部改了版面', () => {
+    it('外部關掉拍下的選中分頁後再移動：預覽與 Esc 都不會選到已不存在的分頁', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 750, y: 300 });
+        await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { tabs: ['y'], active: 'y' } } })));
+        await pointer(document, 'pointermove', 250, 300);
+        await pointer(document, 'pointermove', 251, 300);
+        await flush();
+        expect(current.groups.a).toEqual({ tabs: ['y'], active: 'y' });
+        await key(document.body, 'Escape');
+        await flush(80);
+        expect(current.groups.a).toEqual({ tabs: ['y'], active: 'y' });
+        await pointer(document, 'pointerup', 251, 300);
+    });
+
+    it('目標格在拖曳中被收起：放開不提交，分頁留在原處', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 980, y: 300 });
+        await act(async () =>
+            setHarness((p) => ({ ...p, layout: { type: 'leaf', groupId: 'a' }, groups: { a: p.groups.a! }, focused: 'a' })),
+        );
+        await drop({ x: 980, y: 300 });
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+        expect(current.groups.a!.tabs).toEqual(['x', 'y']);
+    });
+
+    it('來源分頁在拖曳中被外部關掉：放開不提交', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('y', { x: 750, y: 300 });
+        await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { tabs: ['x'], active: 'x' } } })));
+        await drop({ x: 750, y: 300 });
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+    });
+});
+
+describe('落點與 Esc 的細節', () => {
+    it('從 body 左緣移到分頁列後馬上放開（dnd-kit 的目標還沒跟上）：插入分頁，不分割', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 520, y: 300 });
+        await act(async () => {
+            document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: 520, clientY: 16, buttons: 1, pointerId: 1, isPrimary: true }));
+            document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: 520, clientY: 16, buttons: 0, pointerId: 1, isPrimary: true }));
+        });
+        await flush(80);
+        expect(spies.onDropTab).toHaveBeenCalledWith('x', { groupId: 'b', index: 0 });
+    });
+
+    it('只有 code 是 Escape 的按鍵也取消拖曳，之後放開不放下', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        await dragTab('x', { x: 750, y: 300 });
+        const esc = await key(document.body, 'Unidentified', { code: 'Escape' });
+        expect(esc.defaultPrevented).toBe(true);
+        await flush(80);
+        expect(document.querySelector('[data-tab-drag-preview]')).toBeNull();
+        await pointer(document, 'pointerup', 750, 300);
+        await flush(80);
+        expect(spies.onDropTab).not.toHaveBeenCalled();
+    });
+
+    it('頁面沒給 onPreviewDragActiveTab：Esc 也把焦點還原到按下之前的格子', async () => {
+        await render(<Harness initial={twoGroups()} noPreview />);
+        await dragTab('z', { x: 250, y: 300 });
+        expect(current.focused).toBe('b');
+        await key(document.body, 'Escape');
+        await flush(80);
+        expect(current.focused).toBe('a');
+        await pointer(document, 'pointerup', 250, 300);
+    });
+
+    it('第一指按下、開始拖之前第二指按下：快照不被蓋掉，Esc 焦點回到最早的格子', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const frame = tabFrame('z');
+        await pointer(frame, 'pointerdown', 550, 16);
+        await pointer(panelOf('b'), 'pointerdown', 750, 300, { pointerId: 2, isPrimary: false });
+        await pointer(document, 'pointermove', 570, 36);
+        await pointer(document, 'pointermove', 580, 46);
+        await flush();
+        await pointer(document, 'pointermove', 250, 300);
+        await flush();
+        await key(document.body, 'Escape');
+        await flush(80);
+        expect(current.focused).toBe('a');
+        await pointer(document, 'pointerup', 250, 300);
+    });
+});
+
+describe('RetainedPaneHost 的細節', () => {
+    it('onShown（強制量測）：之前隱藏的內容第一次顯示、隱藏期間格子變大小後再顯示，都讀到這次量到的位置', async () => {
+        vi.stubGlobal('__SJ_FORCE_ANCHOR_FALLBACK__', true);
+        await render(<Harness initial={twoGroups()} />);
+        await flush(0);
+        const shownY = () => spies.onShown.mock.calls.filter(([t]) => t === 'y');
+        await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { ...p.groups.a!, active: 'y' } } })));
+        await flush(0);
+        expect(shownY()).toEqual([['y', true, '500px']]);
+        await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { ...p.groups.a!, active: 'x' } } })));
+        panelRects = { ...panelRects, a: { left: 0, top: 0, width: 380, height: 600 } };
+        await act(async () => setHarness((p) => ({ ...p, groups: { ...p.groups, a: { ...p.groups.a!, active: 'y' } } })));
+        await flush(0);
+        expect(shownY()).toEqual([['y', true, '500px'], ['y', true, '380px']]);
+    });
+
+    it('內容裡「按了不搶焦點」的控制項：按下不換焦點格子；內容別的地方照換', async () => {
+        await render(<Harness initial={twoGroups()} />);
+        const keep = document.querySelector('[data-keep-in-host="z"]') as HTMLElement;
+        await pointer(keep, 'pointerdown', 750, 300);
+        expect(current.focused).toBe('a');
+        await pointer(document.querySelector('[data-heavy="z"]')!, 'pointerdown', 750, 300);
+        expect(current.focused).toBe('b');
     });
 });

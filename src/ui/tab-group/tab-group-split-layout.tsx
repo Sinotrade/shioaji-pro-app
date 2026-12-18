@@ -82,6 +82,7 @@ export function TabGroupSplitLayout<G extends string, T extends string>(p: TabGr
         onDropTab: p.onDropTab as TabDragSplitState['onDropTab'],
         onReorderTabs: p.onReorderTabs as TabDragSplitState['onReorderTabs'],
         onPreviewDragActiveTab: p.onPreviewDragActiveTab as TabDragSplitState['onPreviewDragActiveTab'],
+        onFocusGroup: p.onFocusGroup as TabDragSplitState['onFocusGroup'],
     };
     const drag = useTabDragSplit({ stateRef, rootRef });
 

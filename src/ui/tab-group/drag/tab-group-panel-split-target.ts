@@ -3,7 +3,7 @@
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/drag/tab-group-panel-split-target.ts
 // 和 Orca 的差異：只在 TabGroupSplitLayout 自己的根元素裡找 group（D7，不用 document 查 worktree）；
-// 分頁列高度量實際的 [data-tab-group-strip-id]（D6）；沒有 Orca 伺服器端工作區的判斷
+// 分頁列高度量實際的 [data-tab-group-strip-id]（D6）；沒有 Orca 伺服器端工作區的判斷；分頁列上一律不分割（照指標位置，D15）
 
 import type { DragEndEvent, DragMoveEvent, DragOverEvent } from '@dnd-kit/core';
 import type { TabGroup, TabGroupLayoutNode } from '../../types';
@@ -162,10 +162,10 @@ export function resolveActivePaneColumnSplitTarget({
     const panelHit = findTabGroupPanelUnderPointer(rawPointer, geometry);
     const pointer = panelHit ? clampToPanel(rawPointer, panelHit.panelRect) : rawPointer;
 
-    if (isTabDragData(overData)) {
-        // 分頁列上留給插入與排序；只有 body 的邊緣才開新的分割
-        if (!panelHit || pointer.y < panelHit.panelRect.top + panelHit.stripHeight) return null;
-    }
+    // 分頁列上留給插入與排序；只有 body 的邊緣才開新的分割。照指標的位置判斷，不看 dnd-kit 的目標
+    // （剛從 body 移到分頁列時目標還停在 body，Orca 這時會開分割）
+    if (panelHit && pointer.y < panelHit.panelRect.top + panelHit.stripHeight) return null;
+    if (isTabDragData(overData) && !panelHit) return null;
 
     const targetGroupId =
         panelHit?.groupId ?? (isTabDragData(overData) ? overData.groupId : null) ?? (isPaneDropData(overData) ? overData.groupId : null);

@@ -5,11 +5,13 @@
 //   src/renderer/src/components/tab-group/retained-pane/RetainedPaneHost.tsx
 // 和 Orca 的差異：沒有終端機的 fit、看不見時也量（measureWhileHidden）、外框屬性（D9）；
 // 看得見時是 role="tabpanel"，aria-labelledby 指到所屬 group 選中的分頁（Orca 沒有；Pro〈角色、名稱與狀態〉）；
-// onShown 在每次變成看得見、量到位置且內容掛上之後通知一次
+// onShown 在每次變成看得見、這一次顯示量到位置（不用隱藏前的舊位置）且內容掛上之後通知一次；
+// 按在 keepFocusPressProps 的控制項上不換焦點格子（和 TabGroupPanel 一樣）
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { vars } from '../../theme.css';
 import type { RetainedPaneHostProps } from '../types';
+import { isFocusKeepingPress } from './focus-keeping-press';
 import { tabGroupBodyAnchorName } from './tab-group-body-anchor';
 import { subscribeTabGroupBodyRect, type TabGroupBodyRect } from './tab-group-body-geometry';
 import * as css from './tab-group.css';
@@ -43,8 +45,11 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
     const measuresFallbackRect = groupId !== undefined && !useAnchor && isVisible;
     // 先量再掛內容：內容的 layout effect 先跑，會量到暫時的位置
     const [awaitsFirstFallbackRect, setAwaitsFirstFallbackRect] = useState(measuresFallbackRect);
+    // 這一次顯示已經量到、套用了位置（隱藏期間格子可能變了大小，舊的位置不算）
+    const [fallbackRectCurrent, setFallbackRectCurrent] = useState(false);
     useLayoutEffect(() => {
         const container = overlayRef.current?.parentElement;
+        setFallbackRectCurrent(false);
         if (!measuresFallbackRect || groupId === undefined || !container) {
             setAwaitsFirstFallbackRect(false);
             return;
@@ -52,6 +57,7 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
         return subscribeTabGroupBodyRect(groupId, container, (rect) => {
             setMeasuredFallbackRect(rect);
             setAwaitsFirstFallbackRect(false);
+            setFallbackRectCurrent(true);
         });
     }, [groupId, measuresFallbackRect]);
 
@@ -88,7 +94,7 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
     const onShownRef = useRef(onShown);
     onShownRef.current = onShown;
     const shownRef = useRef(false);
-    const ready = isVisible && !awaitsFirstFallbackRect;
+    const ready = isVisible && !awaitsFirstFallbackRect && (!measuresFallbackRect || fallbackRectCurrent);
     useLayoutEffect(() => {
         if (!isVisible) {
             shownRef.current = false;
@@ -112,6 +118,13 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
     const focusGroup = useCallback(() => {
         if (groupId !== undefined) onFocusOwningGroup?.(groupId);
     }, [groupId, onFocusOwningGroup]);
+    // 和 TabGroupPanel 一樣：按在「按了不搶焦點」的控制項上不換焦點格子
+    const focusGroupOnPress = useCallback(
+        (event: PointerEvent) => {
+            if (!isFocusKeepingPress(event.target)) focusGroup();
+        },
+        [focusGroup],
+    );
 
     return (
         <div
@@ -124,7 +137,7 @@ export function RetainedPaneHost<G extends string>({ groupId, isVisible, onFocus
             tabIndex={isVisible ? 0 : undefined}
             inert={!isVisible}
             aria-hidden={!isVisible}
-            onPointerDown={focusGroup}
+            onPointerDown={focusGroupOnPress}
             onFocusCapture={focusGroup}
         >
             {awaitsFirstFallbackRect ? null : children}

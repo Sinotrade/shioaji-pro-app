@@ -7,6 +7,7 @@
 // - D5：用掉的 Esc 呼叫 preventDefault，不算成「雙擊 Esc 全部刪單」的第一下
 // - D12：開始拖曳後由 drag-keyboard-guard.ts 隔離鍵盤（按鍵都不往下傳，Esc 優先取消拖曳），還沒開始前照 Orca 在 document 收 Esc
 // - 只認按下的那根指標（pointerId）：第二根指標的移動、放開、取消都不算
+// - 指標事件在 window capture 收（別的元素攔下 pointerup 也收得到）；同一根指標沒有按鍵的移動、又按下時當成漏接放開，取消
 // - 放開時記下放開的位置（落點照放開的位置重新判定）
 // - 由 TabGroupSplitLayout 的 TabDragGestures 登記：版面卸載時立即結束、拿掉全部監聽，不再呼叫任何回呼
 
@@ -97,21 +98,26 @@ export function shouldActivateTabDragFromDistanceSample({ elapsedMs, overThresho
 
 /** 進行中的分頁拖曳（含還沒開始的按下）；版面卸載時全部結束 */
 export class TabDragGestures {
-    private readonly live = new Set<{ terminate(): void }>();
+    private readonly live = new Set<{ terminate(): void; cancel(): void }>();
     private mounted = true;
 
-    add(gesture: { terminate(): void }): boolean {
+    add(gesture: { terminate(): void; cancel(): void }): boolean {
         if (!this.mounted) return false;
         this.live.add(gesture);
         return true;
     }
 
-    remove(gesture: { terminate(): void }): void {
+    remove(gesture: { terminate(): void; cancel(): void }): void {
         this.live.delete(gesture);
     }
 
     mount(): void {
         this.mounted = true;
+    }
+
+    /** 漏接拖曳結束：取消進行中的拖曳（照一般取消呼叫回呼、還原） */
+    cancelAll(): void {
+        for (const gesture of [...this.live]) gesture.cancel();
     }
 
     /** 版面卸載：立即結束全部拖曳，不呼叫任何回呼 */
@@ -173,6 +179,7 @@ export class TabDragPointerSensor implements SensorInstance {
         this.handleKeydown = this.handleKeydown.bind(this);
         this.handlePointerUp = this.handlePointerUp.bind(this);
         this.handlePointerCancel = this.handlePointerCancel.bind(this);
+        this.handlePointerDown = this.handlePointerDown.bind(this);
         this.removeTextSelection = this.removeTextSelection.bind(this);
         // 版面已卸載（或正在卸載）：不開始
         if (props.options.gestures && !props.options.gestures.add(this)) {
@@ -185,9 +192,11 @@ export class TabDragPointerSensor implements SensorInstance {
     private attach(): void {
         const win = this.document.defaultView;
         const { activationConstraint, bypassActivationConstraint } = this.props.options;
-        this.pointerListeners.add(this.document, 'pointermove', this.handleMove, { passive: false });
-        this.pointerListeners.add(this.document, 'pointerup', this.handlePointerUp);
-        this.pointerListeners.add(this.document, 'pointercancel', this.handlePointerCancel);
+        // capture：別的元素攔下指標事件時也收得到
+        this.pointerListeners.add(win, 'pointermove', this.handleMove, { capture: true, passive: false });
+        this.pointerListeners.add(win, 'pointerup', this.handlePointerUp, { capture: true });
+        this.pointerListeners.add(win, 'pointercancel', this.handlePointerCancel, { capture: true });
+        this.pointerListeners.add(win, 'pointerdown', this.handlePointerDown, { capture: true });
         this.windowListeners.add(win, 'resize', this.handleCancel);
         this.windowListeners.add(win, 'dragstart', preventDefault);
         this.windowListeners.add(win, 'visibilitychange', this.handleCancel);
@@ -230,6 +239,11 @@ export class TabDragPointerSensor implements SensorInstance {
         }
     }
 
+    /** 漏接結束時由 TabDragGestures 取消 */
+    cancel(): void {
+        this.handleCancel();
+    }
+
     /** 版面卸載：立即拿掉全部監聽，不呼叫任何回呼 */
     terminate(): void {
         this.ended = true;
@@ -269,13 +283,18 @@ export class TabDragPointerSensor implements SensorInstance {
         this.documentListeners.add(this.document, 'click', stopPropagation, { capture: true });
         this.removeTextSelection();
         this.documentListeners.add(this.document, 'selectionchange', this.removeTextSelection);
-        // D12：開始拖曳後按鍵都不往下傳，Esc 優先取消拖曳
-        this.releaseKeyboard = installDragKeyboardGuard(this.handleCancel);
+        // D12：開始拖曳後按鍵都不往下傳，Esc 優先取消拖曳；漏接放開時也取消
+        this.releaseKeyboard = installDragKeyboardGuard({ pointerId: this.pointerId, onCancel: this.handleCancel });
         this.props.onStart(this.initialCoordinates);
     }
 
     private handleMove(event: PointerEvent): void {
         if (this.ended || !this.isOwnPointer(event)) return;
+        // 沒有按鍵的移動：放開被漏接了（還沒開始的也一樣），取消
+        if (event.buttons === 0) {
+            this.handleCancel();
+            return;
+        }
         const coordinates = getPointerCoordinates(event);
         const { activationConstraint } = this.props.options;
         if (!coordinates) return;
@@ -334,6 +353,12 @@ export class TabDragPointerSensor implements SensorInstance {
             return;
         }
         this.handleEnd();
+    }
+
+    // 同一根指標又按下：上一次的放開漏接了
+    private handlePointerDown(event: PointerEvent): void {
+        if (this.ended || !this.isOwnPointer(event)) return;
+        this.handleCancel();
     }
 
     private handlePointerCancel(event: PointerEvent): void {

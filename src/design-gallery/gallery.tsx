@@ -522,6 +522,9 @@ function TabGroupSplitDemo() {
     };
     const dropTab = (tab: Conv, target: { groupId: string; index?: number; splitDirection?: TabSplitDirection }) =>
         setS((p) => {
+            // 目標格已經不在（例：拖曳中被收起）或分頁已經不在：不改
+            if (!p.groups[target.groupId] || !collectLayoutGroupIds(p.layout).has(target.groupId)) return p;
+            if (!Object.values(p.groups).some((grp) => grp.tabs.includes(tab))) return p;
             let layout = p.layout;
             let to = target.groupId;
             const groups = { ...p.groups };
@@ -539,53 +542,55 @@ function TabGroupSplitDemo() {
             return { ...removed, groups: { ...removed.groups, [to]: { tabs, active: tab } } };
         });
     const ownerOf = (tab: Conv) => Object.keys(s.groups).find((id) => s.groups[id]!.tabs.includes(tab));
-    // 鍵盤也能做（UI-KIT-1）：對焦點格子選中的分頁排序、搬到下一格、開新的分割。拖曳只是捷徑，頁面要給這條路
-    const focusedGroup = s.groups[s.focused];
-    const activeTab = focusedGroup?.active ?? null;
+    // 鍵盤也能做（UI-KIT-1）：每一格的分頁列右邊有自己的「移動分頁」選單，作用在那一格選中的分頁（排序、搬到下一格、
+    // 開新的分割）。拖曳只是捷徑，頁面要給這條路；選單綁在格子上，用 Tab 鍵走到別格時不會換成別格的分頁
     const leaves = [...collectLayoutGroupIds(s.layout)];
-    const nextGroup = leaves.length > 1 ? leaves[(leaves.indexOf(s.focused) + 1) % leaves.length] : undefined;
-    const activeIndex = activeTab ? (focusedGroup?.tabs.indexOf(activeTab) ?? -1) : -1;
-    const reorder = (delta: -1 | 1) =>
+    const reorder = (groupId: string, delta: -1 | 1) =>
         setS((p) => {
-            const grp = p.groups[p.focused];
+            const grp = p.groups[groupId];
             if (!grp?.active) return p;
             const tabs = [...grp.tabs];
             const i = tabs.indexOf(grp.active);
             const j = i + delta;
             if (i < 0 || j < 0 || j >= tabs.length) return p;
             [tabs[i], tabs[j]] = [tabs[j]!, tabs[i]!];
-            return { ...p, groups: { ...p.groups, [p.focused]: { ...grp, tabs } } };
+            return { ...p, groups: { ...p.groups, [groupId]: { ...grp, tabs } } };
         });
-    const canSplit = activeTab !== null && (focusedGroup?.tabs.length ?? 0) > 1;
-    const moveMenu = (
-        <Menu
-            label='移動分頁'
-            triggerLabel={activeTab ? `移動「${CONVS[activeTab].title}」` : '移動分頁'}
-            trigger={<><Columns2 className={c.icon.sm} aria-hidden />移動分頁<ChevronDown className={c.icon.sm} aria-hidden /></>}
-            triggerClassName={c.button({ tone: 'ghost', size: 'sm' })}
-            disabled={activeTab === null}
-            groups={[
-                {
-                    label: '排序',
-                    items: [
-                        { key: 'left', label: '往前移', disabled: activeIndex <= 0, onSelect: () => reorder(-1) },
-                        { key: 'right', label: '往後移', disabled: activeIndex < 0 || activeIndex >= (focusedGroup?.tabs.length ?? 0) - 1, onSelect: () => reorder(1) },
-                    ],
-                },
-                {
-                    label: '搬移與分割',
-                    items: [
-                        { key: 'next', label: '搬到下一格', disabled: nextGroup === undefined, onSelect: () => activeTab && nextGroup && dropTab(activeTab, { groupId: nextGroup }) },
-                        { key: 'split-right', label: '往右開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId: s.focused, splitDirection: 'right' }) },
-                        { key: 'split-down', label: '往下開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId: s.focused, splitDirection: 'down' }) },
-                    ],
-                },
-            ]}
-        />
-    );
+    const moveMenu = (groupId: string) => {
+        const grp = s.groups[groupId];
+        const activeTab = grp?.active ?? null;
+        const activeIndex = activeTab ? (grp?.tabs.indexOf(activeTab) ?? -1) : -1;
+        const nextGroup = leaves.length > 1 ? leaves[(leaves.indexOf(groupId) + 1) % leaves.length] : undefined;
+        const canSplit = activeTab !== null && (grp?.tabs.length ?? 0) > 1;
+        return (
+            <Menu
+                label='移動分頁'
+                triggerLabel={activeTab ? `移動「${CONVS[activeTab].title}」` : '移動分頁'}
+                trigger={<Columns2 className={c.icon.sm} aria-hidden />}
+                triggerClassName={c.iconButton({ size: 'sm' })}
+                align='end'
+                disabled={activeTab === null}
+                groups={[
+                    {
+                        label: '排序',
+                        items: [
+                            { key: 'left', label: '往前移', disabled: activeIndex <= 0, onSelect: () => reorder(groupId, -1) },
+                            { key: 'right', label: '往後移', disabled: activeIndex < 0 || activeIndex >= (grp?.tabs.length ?? 0) - 1, onSelect: () => reorder(groupId, 1) },
+                        ],
+                    },
+                    {
+                        label: '搬移與分割',
+                        items: [
+                            { key: 'next', label: '搬到下一格', disabled: nextGroup === undefined, onSelect: () => activeTab && nextGroup && dropTab(activeTab, { groupId: nextGroup }) },
+                            { key: 'split-right', label: '往右開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId, splitDirection: 'right' }) },
+                            { key: 'split-down', label: '往下開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId, splitDirection: 'down' }) },
+                        ],
+                    },
+                ]}
+            />
+        );
+    };
     return (
-        <div className={g.col}>
-        <div className={g.row}>{moveMenu}<span className={g.muted}>對焦點格子選中的分頁（只用鍵盤也能排序、搬移、分割）</span></div>
         <div className={g.splitDemoFrame}>
             <TabGroupSplitLayout<string, Conv>
                 layout={s.layout}
@@ -607,6 +612,7 @@ function TabGroupSplitDemo() {
                                 value={s.groups[groupId]?.active ?? null}
                                 onChange={(v) => setActive(groupId, v)}
                                 onClose={(v) => setS((p) => removeTab(p, v, p.focused))}
+                                actions={moveMenu(groupId)}
                                 items={(s.groups[groupId]?.tabs ?? []).map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
                             />
                         }
@@ -627,7 +633,6 @@ function TabGroupSplitDemo() {
                 );
             })}
         </div>
-        </div>
     );
 }
 
@@ -635,7 +640,7 @@ function TabGroupSplitCard() {
     return (
         <Card
             title='分頁群組分割 TabGroupSplitLayout'
-            note='照 Orca 的 tab group。拖分隔線或用方向鍵（Shift 一次 10%、Home／End）調整，範圍 15–85%，拖拉中按 Esc 取消；分頁拖 12px 開始：在分頁列上排序、拖到別格、拖到某一格左右 20% 或內容上下 20% 開新的一格（藍色色塊標出新的一格），拖曳中按 Esc 取消、按鍵不會傳到下單快捷鍵。「移動分頁」選單是鍵盤的替代路徑。拖空的格子收起；不是焦點的格子分頁列變暗'
+            note='照 Orca 的 tab group。拖分隔線或用方向鍵（Shift 一次 10%、Home／End）調整，範圍 15–85%，拖拉中按 Esc 取消；分頁拖 12px 開始：在分頁列上排序、拖到別格、拖到某一格左右 20% 或內容上下 20% 開新的一格（藍色色塊標出新的一格），拖曳中按 Esc 取消、按鍵不會傳到下單快捷鍵。每一格分頁列右邊的「移動分頁」選單是鍵盤的替代路徑。拖空的格子收起；不是焦點的格子分頁列變暗'
             className={g.full}
         >
             <TabGroupSplitDemo />

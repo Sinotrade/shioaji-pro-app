@@ -1,7 +1,7 @@
 // src/ui/tab-group/drag/tab-insertion.ts — 分頁列上的插入位置：分頁不位移，只在指到的分頁左半邊或右半邊畫插入線。
 // 改寫自 Orca（MIT，Copyright (c) 2026 Lovecast Inc.，全文見 src/ui/tab-group/LICENSE-ORCA；https://github.com/stablyai/orca @2db2a967）：
 //   src/renderer/src/components/tab-group/drag/tab-insertion.ts
-// 和 Orca 的差異：沒有固定在最前面的分頁（fixedFirst）
+// 和 Orca 的差異：沒有固定在最前面的分頁（fixedFirst）；多了 resolveTabInsertionFromStrip（放開時 dnd-kit 的目標還沒跟上時用）
 
 import { useCallback, useState } from 'react';
 import type { DragEndEvent, DragMoveEvent, DragOverEvent } from '@dnd-kit/core';
@@ -29,6 +29,28 @@ export function resolveTabInsertion(event: DragMoveEvent | DragOverEvent | DragE
     if (!center) return null;
     const midpoint = event.over.rect.left + event.over.rect.width / 2;
     return { groupId: overData.groupId, tabId: overData.tabId, side: center.x < midpoint ? 'left' : 'right' };
+}
+
+/**
+ * 照分頁列上實際的分頁位置算插入位置（dnd-kit 的目標還沒跟上時用）：分頁列的捲動層底下依序是每個分頁的外框，
+ * 順序和 tabOrder 相同；指標在第一個中線左邊的分頁的左邊，都不是時在最後一個的右邊。數不合時回傳 null
+ */
+export function resolveTabInsertionFromStrip(
+    root: Element | null,
+    groupId: string,
+    tabOrder: readonly string[],
+    pointer: { x: number; y: number },
+): { tabId: string; side: 'left' | 'right' } | null {
+    if (!root || tabOrder.length === 0) return null;
+    const strip = [...root.querySelectorAll('[data-tab-group-strip-id]')].find((el) => el.getAttribute('data-tab-group-strip-id') === groupId);
+    const scroller = strip?.querySelector('[data-tab-strip-scroller]');
+    if (!scroller || scroller.children.length !== tabOrder.length) return null;
+    const frames = [...scroller.children];
+    for (const [index, frame] of frames.entries()) {
+        const rect = frame.getBoundingClientRect();
+        if (pointer.x < rect.left + rect.width / 2) return { tabId: tabOrder[index]!, side: 'left' };
+    }
+    return { tabId: tabOrder[tabOrder.length - 1]!, side: 'right' };
 }
 
 /** 插入線畫在哪個分頁的哪一邊：一律畫在插入位置後面那個分頁的左邊，最後一個才畫在右邊 */

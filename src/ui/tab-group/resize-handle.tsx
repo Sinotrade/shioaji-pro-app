@@ -6,7 +6,7 @@
 // 和 Orca 的差異：
 // - Esc（使用者 2026-12-18 決定）：拖拉中按 Esc 取消，兩格還原到拖之前、不回報，並 preventDefault（不算成「雙擊 Esc 全部刪單」的第一下）
 // - 拖拉中鍵盤隔離（D12）：按鍵都不往下傳，Esc 優先取消拖拉（drag-keyboard-guard.ts，和分頁拖曳共用）
-// - 卸載時結束拖拉不回報比例
+// - 卸載時結束拖拉不回報比例；結束時先放掉監聽與鍵盤隔離，最後才回報（回報拋錯也不會留下監聽）
 // - 拿掉 Electron <webview> 穿透（D8）、右上角視窗按鈕用的 secondPaneMinWidth、onResizeStart／End（D9）
 // - 名稱「調整分割大小」（D10）
 
@@ -178,8 +178,7 @@ export function ResizeHandle({
             const cleanup = (updateDragging = true, commit = true): void => {
                 if (cleaned) return;
                 cleaned = true;
-                if (commit && draggedRatio !== null) onRatioChange(draggedRatio);
-                if (updateDragging) setDragging(false);
+                // 先放掉全部監聽與鍵盤隔離，最後才呼叫頁面的回呼：回呼拋錯也不會留下攔住鍵盤的監聽
                 try {
                     if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
                 } catch {
@@ -194,6 +193,8 @@ export function ResizeHandle({
                 window.removeEventListener('pointerdown', onNextPointerDown, true);
                 releaseKeyboard();
                 if (activeResizeCleanupRef.current === cleanup) activeResizeCleanupRef.current = null;
+                if (updateDragging) setDragging(false);
+                if (commit && draggedRatio !== null) onRatioChange(draggedRatio);
             };
 
             const onPointerUp = (upEvent: PointerEvent): void => {
@@ -228,7 +229,8 @@ export function ResizeHandle({
                 else handle.setAttribute('aria-valuetext', startValueText);
                 cleanup(true, false);
             };
-            const releaseKeyboard = installDragKeyboardGuard(cancelOnEscape);
+            // 漏接放開（被別的元素攔下、在視窗外放開）時照最後的位置結束，和 blur 一樣
+            const releaseKeyboard = installDragKeyboardGuard({ pointerId: event.pointerId, onCancel: cancelOnEscape, onMissedEnd: () => cleanup() });
 
             window.addEventListener('pointermove', onPointerMove);
             window.addEventListener('pointerup', onPointerUp);

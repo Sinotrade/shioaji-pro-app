@@ -36,7 +36,8 @@ import {
     type ActivePaneColumnSplitTarget,
     type TabGroupPanelGeometrySnapshot,
 } from './tab-group-panel-split-target';
-import { resolveTabInsertion, useHoveredTabInsertion, type HoveredTabInsertion } from './tab-insertion';
+import { resolveTabInsertion, resolveTabInsertionFromStrip, useHoveredTabInsertion, type HoveredTabInsertion } from './tab-insertion';
+import { collectLayoutGroupIds } from '../tab-group-layout-tree';
 
 /** 分頁移動超過 12px 才開始拖曳（點分頁要到放開才換頁，允許手抖） */
 export const TAB_DRAG_ACTIVATION_DISTANCE_PX = 12;
@@ -64,6 +65,7 @@ export interface TabDragSplitState {
     onDropTab: (tabId: string, target: { groupId: string; index?: number; splitDirection?: TabSplitDirection }) => void;
     onReorderTabs: (groupId: string, tabOrder: string[]) => void;
     onPreviewDragActiveTab?: (args: { groupId: string; tabId: string | null; activeGroupId: string }) => void;
+    onFocusGroup: (groupId: string) => void;
 }
 
 export function useTabDragSplit({
@@ -111,9 +113,12 @@ export function useTabDragSplit({
     const preview = useCallback(
         (groupId: string, tabId: string | null, activeGroupId: string) => {
             const s = stateRef.current;
+            // 拍下的選中可能已被外部關掉：照目前的狀態核對，不在的分頁改用目前的選中
             const group = s.groups.find((g) => g.id === groupId);
-            if (group?.activeTabId === tabId && s.focusedGroupId === activeGroupId) return;
-            s.onPreviewDragActiveTab?.({ groupId, tabId, activeGroupId });
+            if (!group || !s.groups.some((g) => g.id === activeGroupId)) return;
+            const validTabId = tabId === null || group.tabOrder.includes(tabId) ? tabId : group.activeTabId;
+            if (group.activeTabId === validTabId && s.focusedGroupId === activeGroupId) return;
+            s.onPreviewDragActiveTab?.({ groupId, tabId: validTabId, activeGroupId });
         },
         [stateRef],
     );
@@ -121,9 +126,14 @@ export function useTabDragSplit({
     const restorePreDragActivation = useCallback(() => {
         const snapshot = snapshotRef.current;
         const s = stateRef.current;
-        if (!snapshot || !s.onPreviewDragActiveTab) return;
+        if (!snapshot) return;
         // 拖曳中 group 或分頁可能被外部關掉：只還原還在的
         const focus = snapshot.activeGroupId !== null && s.groups.some((g) => g.id === snapshot.activeGroupId) ? snapshot.activeGroupId : null;
+        // 頁面沒給預覽回呼時選中沒被改過，只還原焦點
+        if (!s.onPreviewDragActiveTab) {
+            if (focus !== null && s.focusedGroupId !== focus) s.onFocusGroup(focus);
+            return;
+        }
         let restored = false;
         for (const group of s.groups) {
             if (!(group.id in snapshot.activeTabIdByGroup)) continue;
@@ -177,9 +187,14 @@ export function useTabDragSplit({
     }, [stateRef]);
 
     /** 掛在版面根元素的 onPointerDownCapture：在 group 因這一下改焦點之前拍下選中 */
-    const onPointerDownCapture = useCallback(() => {
-        if (!tabDragActiveRef.current) pointerDownSnapshotRef.current = takeSnapshot();
-    }, [takeSnapshot]);
+    const onPointerDownCapture = useCallback(
+        (event: { isPrimary?: boolean }) => {
+            // 只看主要指標：第一指按下、還沒開始拖之前，第二指按下不能蓋掉快照
+            if (event.isPrimary === false || tabDragActiveRef.current) return;
+            pointerDownSnapshotRef.current = takeSnapshot();
+        },
+        [takeSnapshot],
+    );
 
     const onDragStart = useCallback(
         (event: DragStartEvent) => {
@@ -195,7 +210,13 @@ export function useTabDragSplit({
             releaseMissedEndRef.current?.();
             releaseMissedEndRef.current = installTabDragMissedEndListeners(
                 () => {
-                    if (tabDragActiveRef.current) clearDragState();
+                    if (!tabDragActiveRef.current) return;
+                    // 真的取消拖曳（sensor 的監聽、鍵盤隔離、預覽都收掉），不只清畫面
+                    gestures.cancelAll();
+                    if (tabDragActiveRef.current) {
+                        restorePreDragActivation();
+                        clearDragState();
+                    }
                 },
                 typeof pointerId === 'number' ? pointerId : null,
             );
@@ -203,7 +224,7 @@ export function useTabDragSplit({
             snapshotRef.current = pointerDownSnapshotRef.current ?? takeSnapshot();
             pointerDownSnapshotRef.current = null;
         },
-        [clearDragState, rootRef, takeSnapshot],
+        [clearDragState, gestures, restorePreDragActivation, rootRef, takeSnapshot],
     );
 
     const updateHoveredDropTarget = useCallback((splitTarget: ActivePaneColumnSplitTarget | null) => {
@@ -260,8 +281,12 @@ export function useTabDragSplit({
                 clearDragState();
                 return;
             }
-            commitTabDragDrop(event);
-            clearDragState();
+            // 頁面的回呼拋錯也要收掉拖曳狀態
+            try {
+                commitTabDragDrop(event);
+            } finally {
+                clearDragState();
+            }
 
             function commitTabDragDrop(e: DragEndEvent): void {
                 const activeData = e.active.data.current;
@@ -271,72 +296,96 @@ export function useTabDragSplit({
                     restorePreDragActivation();
                     return;
                 }
-                // 用放開的位置核對：不在任何 group 裡（含 6px 容差）就不放；dnd-kit 的目標還停在別的 group 時也不放
+                // 拖曳中版面可能被外部改掉：來源分頁要還在來源格，目標格要還在版面與 groups 裡，不然取消
+                const source = s.groups.find((g) => g.id === activeData.groupId);
+                if (!source || !source.tabOrder.includes(activeData.tabId)) {
+                    restorePreDragActivation();
+                    return;
+                }
+                const layoutGroupIds = collectLayoutGroupIds(s.layout);
+                const isLiveGroup = (groupId: string) => layoutGroupIds.has(groupId) && s.groups.some((g) => g.id === groupId);
+
+                // 落點照放開的位置：不在任何格子裡（含 6px 容差）不放；分頁列＝插入、body＝放進那一格或開新的一格
                 const pointer = getDragPointer(e);
                 const geometry = dragGeometryRef.current;
                 const panelHit = pointer && geometry && geometry.entries.length > 0 ? findTabGroupPanelUnderPointer(pointer, geometry) : undefined;
-                if (panelHit === null) {
+                if (panelHit === null || (panelHit && !isLiveGroup(panelHit.groupId))) {
                     restorePreDragActivation();
                     return;
                 }
-                const overGroupId = isTabDragData(overData) || isPaneDropData(overData) ? overData.groupId : null;
-                if (panelHit && overGroupId !== null && overGroupId !== panelHit.groupId) {
-                    restorePreDragActivation();
-                    return;
-                }
-                const split = resolveActivePaneColumnSplitTarget({
-                    event: e,
-                    groups: s.groups,
-                    layout: s.layout,
-                    getDragPointer,
-                    geometry: dragGeometryRef.current,
-                });
+                const split = resolveActivePaneColumnSplitTarget({ event: e, groups: s.groups, layout: s.layout, getDragPointer, geometry });
                 if (split) {
+                    if (!isLiveGroup(split.groupId)) {
+                        restorePreDragActivation();
+                        return;
+                    }
                     if (resolveSourceGroupRestoreOnDrop(activeData, split.groupId, false)) restoreSourceGroupBeforeDrop(activeData, split.groupId);
                     s.onDropTab(activeData.tabId, { groupId: split.groupId, splitDirection: split.zone });
                     return;
                 }
-                if (!e.over) {
+
+                let target: { kind: 'tab'; groupId: string; tabId: string; side: 'left' | 'right' } | { kind: 'pane'; groupId: string } | null = null;
+                if (panelHit && pointer) {
+                    const inStrip = Math.max(pointer.y, panelHit.panelRect.top) < panelHit.panelRect.top + panelHit.stripHeight;
+                    if (!inStrip) target = { kind: 'pane', groupId: panelHit.groupId };
+                    else if (isTabDragData(overData) && overData.groupId === panelHit.groupId) {
+                        const insertion = resolveTabInsertion(e, getDragPointer);
+                        target = insertion ? { kind: 'tab', groupId: insertion.groupId, tabId: insertion.tabId, side: insertion.side } : null;
+                    } else {
+                        // dnd-kit 的目標還沒跟上（剛移到分頁列就放開）：照分頁列上實際的分頁位置
+                        const group = s.groups.find((g) => g.id === panelHit.groupId);
+                        const insertion = group ? resolveTabInsertionFromStrip(rootRef.current, panelHit.groupId, group.tabOrder, pointer) : null;
+                        target = insertion ? { kind: 'tab', groupId: panelHit.groupId, tabId: insertion.tabId, side: insertion.side } : null;
+                    }
+                } else if (isTabDragData(overData)) {
+                    // 量不到格子的位置：照 dnd-kit 的目標
+                    const insertion = resolveTabInsertion(e, getDragPointer);
+                    target = insertion ? { kind: 'tab', groupId: insertion.groupId, tabId: insertion.tabId, side: insertion.side } : null;
+                } else if (isPaneDropData(overData)) {
+                    target = { kind: 'pane', groupId: overData.groupId };
+                }
+                if (!target || !isLiveGroup(target.groupId)) {
                     restorePreDragActivation();
                     return;
                 }
-                if (isTabDragData(overData)) {
-                    const targetGroup = s.groups.find((g) => g.id === overData.groupId);
-                    // 放開時重算插入的那一邊，和畫出來的插入線一致
-                    const insertion = resolveTabInsertion(e, getDragPointer);
-                    if (activeData.tabId === overData.tabId || !targetGroup || !insertion) {
+                const targetGroup = s.groups.find((g) => g.id === target.groupId)!;
+                if (target.kind === 'tab') {
+                    if (activeData.tabId === target.tabId || !targetGroup.tabOrder.includes(target.tabId)) {
                         restorePreDragActivation();
                         return;
                     }
-                    if (activeData.groupId === overData.groupId) {
-                        const nextOrder = reorderWithinDisplayedOrder(targetGroup.tabOrder, activeData.tabId, overData.tabId, insertion.side);
-                        if (nextOrder) s.onReorderTabs(overData.groupId, nextOrder);
+                    if (activeData.groupId === target.groupId) {
+                        const nextOrder = reorderWithinDisplayedOrder(targetGroup.tabOrder, activeData.tabId, target.tabId, target.side);
+                        if (nextOrder) s.onReorderTabs(target.groupId, nextOrder);
                         restorePreDragActivation();
                         return;
                     }
-                    restoreSourceGroupBeforeDrop(activeData, overData.groupId);
+                    restoreSourceGroupBeforeDrop(activeData, target.groupId);
                     s.onDropTab(activeData.tabId, {
-                        groupId: overData.groupId,
-                        index: storedIndexForDisplayedDrop(targetGroup.tabOrder, targetGroup.tabOrder, overData.tabId, insertion.side),
+                        groupId: target.groupId,
+                        index: storedIndexForDisplayedDrop(targetGroup.tabOrder, targetGroup.tabOrder, target.tabId, target.side),
                     });
                     return;
                 }
-                if (isPaneDropData(overData) && activeData.groupId !== overData.groupId) {
-                    restoreSourceGroupBeforeDrop(activeData, overData.groupId);
-                    s.onDropTab(activeData.tabId, { groupId: overData.groupId });
+                if (activeData.groupId !== target.groupId) {
+                    restoreSourceGroupBeforeDrop(activeData, target.groupId);
+                    s.onDropTab(activeData.tabId, { groupId: target.groupId });
                     return;
                 }
                 restorePreDragActivation();
             }
         },
-        [clearDragState, restorePreDragActivation, restoreSourceGroupBeforeDrop, stateRef],
+        [clearDragState, restorePreDragActivation, restoreSourceGroupBeforeDrop, rootRef, stateRef],
     );
 
     // Esc 或中途放棄的拖曳不會到 onDragEnd：清掉預覽、還原拖曳前的選中
     const onDragCancel = useCallback(() => {
         if (!mountedRef.current) return;
-        restorePreDragActivation();
-        clearDragState();
+        try {
+            restorePreDragActivation();
+        } finally {
+            clearDragState();
+        }
     }, [clearDragState, restorePreDragActivation]);
 
     return {
