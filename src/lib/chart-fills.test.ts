@@ -62,6 +62,14 @@ describe('chartFills', () => {
         expect(fills.map((f) => f.time)).toEqual([wall('2026-10-13T09:06:00')]);
     });
 
+    it('places fills on session-anchored bars when N 分 K 從開盤起算 is on (#421)', () => {
+        // 台指期 60 分 K 從 08:45 起算：09:10 的成交落在 08:45–09:45 那根（標籤 09:45）；整點對齊是 09:00–10:00（標籤 10:00）
+        const rows = [trade([deal('1', '2026-10-13T09:10:00')], { account: futureAccount, contract: future, order: { ...trade().order, account: futureAccount } })];
+        const input = { contract: future, account: futureAccount, minutes: 60 };
+        expect(project(rows, { ...input, bars: [bar('2026-10-13T09:45:00')], anchorKind: 'FUT' }).map((f) => f.time)).toEqual([wall('2026-10-13T09:45:00')]);
+        expect(project(rows, { ...input, bars: [bar('2026-10-13T10:00:00')] }).map((f) => f.time)).toEqual([wall('2026-10-13T10:00:00')]);
+    });
+
     it('isolates account type, broker and full account number and rejects contradictory or unknown owners', () => {
         const mine = trade();
         const owners = [

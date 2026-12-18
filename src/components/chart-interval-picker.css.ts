@@ -71,3 +71,11 @@ export const chipsSelect = style({
 export const suggestion = style({
     flex: '0 0 auto',
 });
+
+// 「N 分 K 從開盤起算」開關列：名稱靠左、開關靠右
+export const switchRow = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space[4],
+});

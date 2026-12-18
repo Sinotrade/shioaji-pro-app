@@ -1,12 +1,12 @@
+import { anchoredBarTime } from './chart-bucket-anchor';
 import { scopedFlashRows } from './flash-account';
-import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike } from './intraday-session';
+import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike, type SessionKind } from './intraday-session';
 import { stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Candle } from './types/market';
 import type { AccountedTrade, Deal } from './types/order';
 import type { Account } from './types/portfolio';
 import { fmtNum } from './utils/format';
-import { barTimeOfLabel } from './utils/kbars';
 
 export interface ChartFill {
     id: string;
@@ -39,6 +39,8 @@ export interface ChartFillsInput extends FillScope {
     bars: readonly Candle[];
     minutes: number;
     dayOnly: boolean;
+    /** N 分 K 從開盤起算時的時段種類（chart-bucket-anchor bucketAnchorKind，#421）；缺省＝整點對齊 */
+    anchorKind?: SessionKind | null;
 }
 
 const TAIPEI_OFFSET = 8 * 3600;
@@ -205,7 +207,7 @@ const sameDeal = (a: Deal | undefined, b: Deal | undefined) =>
     !!a && !!b && a.seq === b.seq && a.ts === b.ts && a.price === b.price && a.quantity === b.quantity;
 
 // 掃 deals[from..] 加進 rows（成交逐筆的時間、識別碼只在第一次看到時算）
-function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes, dayOnly }: ChartFillsInput, orderId: string): void {
+function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes, dayOnly, anchorKind = null }: ChartFillsInput, orderId: string): void {
     const futures = contract.security_type === 'FUT' || contract.security_type === 'OPT';
     for (let i = entry.scanned; i < deals.length; i += 1) {
         const deal = deals[i]!;
@@ -227,9 +229,9 @@ function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes
         else entry.seqs.add(deal.seq);
         entry.rows.push({
             id, deal, fill: null, placed: false,
-            // N 分 K 與 K 棒同一個分桶（每天 00:00 起算，#444）：歷史照 1 分 K 標籤、即時照成交所屬的分鐘
-            history: minutes >= 1440 ? Math.floor(label / DAY) * DAY : barTimeOfLabel(label, minutes),
-            live: minutes >= 1440 ? Math.floor(local / DAY) * DAY : barTimeOfLabel(Math.floor(local / 60) * 60 + 60, minutes),
+            // N 分 K 與 K 棒同一個分桶（整點對齊或從開盤起算，#444、#421）：歷史照 1 分 K 標籤、即時照成交所屬的分鐘
+            history: minutes >= 1440 ? Math.floor(label / DAY) * DAY : anchoredBarTime(anchorKind, label, minutes),
+            live: minutes >= 1440 ? Math.floor(local / DAY) * DAY : anchoredBarTime(anchorKind, Math.floor(local / 60) * 60 + 60, minutes),
             // 股票的盤後定價、盤後零股不會有分 K；期貨、選擇權沒有盤後時段，日 K 當天那根一定會開出來
             waits: futures || minutes >= 1440 || isDaySessionTick(contract.security_type, local),
         });
@@ -268,7 +270,7 @@ function sameList(a: readonly ChartFill[], b: readonly ChartFill[]) {
  * 成交晚於最後一根 K 棒、之後還會開出那根（盤中、期貨、日 K）時當成等待新棒，兩邊都不放，免得即時 K 棒開出前閃一下。
  */
 export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache = createProjectionCache()): { fills: ChartFill[]; unplaced: ChartFill[] } {
-    const { contract, bars, minutes, dayOnly, account, accounts } = input;
+    const { contract, bars, minutes, dayOnly, anchorKind = null, account, accounts } = input;
     if (!Number.isSafeInteger(minutes) || minutes < 1 || bars.length === 0) return { fills: [], unplaced: [] };
     // K 棒陣列會原地加新棒：長度與頭尾變了才重建時間表
     let derived = barTimes.get(bars);
@@ -279,7 +281,7 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
     const { times, last } = derived;
     const session = contract as Partial<SessionContractLike>;
     const owners = accounts ?? (account ? [account] : []);
-    const contextKey = [minutes, dayOnly, contract.security_type, contract.exchange, contract.code, contract.target_code,
+    const contextKey = [minutes, dayOnly, anchorKind ?? 'clock', contract.security_type, contract.exchange, contract.code, contract.target_code,
         session.underlying_kind, session.root, session.category, ...owners.map(o => `${o.account_type}:${o.broker_id}:${o.account_id}`)].join('|');
     const { contexts } = cache;
     const previous = contexts.get(contextKey);

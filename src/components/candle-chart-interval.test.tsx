@@ -40,7 +40,7 @@ vi.mock('../lib/chart-history', () => ({
 import { CandleChart } from './candle-chart';
 import { CustomIntervalDialog } from './chart-interval-picker';
 import { Menu } from '../ui';
-import { getChartFavorites, reloadChartIntervalPrefsForTest, setChartIntervalChips } from '../lib/chart-interval';
+import { getChartFavorites, reloadChartIntervalPrefsForTest, setChartBucketAnchor, setChartIntervalChips } from '../lib/chart-interval';
 import { newInstance, saveInstances } from '../lib/indicator-defs';
 import { dateStrOffset } from '../lib/utils/kbars';
 
@@ -214,5 +214,42 @@ describe('CustomIntervalDialog (#444)', () => {
             expect(d.apply().props.disabled).toBe(true);
             expect(d.field().props['aria-invalid']).toBe(true);
         }
+    });
+});
+
+describe('N 分 K 從開盤起算 (#421)', () => {
+    const fut = { code: 'TXFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'TXFL6', category: 'TXF' } as any;
+    const DAY = kbars([['2026-09-25T08:45:00', '2026-09-25T10:45:00', () => 100]]);
+    const times = () => {
+        const s = created.filter((c) => c.kind === 'Candlestick').at(-1)!;
+        return (s.last as any[]).map((b) => new Date(b.time * 1000).toISOString().slice(11, 16));
+    };
+    const pushTick = (time: string) => {
+        quote = { tick: { code: 'TXFR1', date: '2026-09-25', time, close: 101, volume: 1 }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
+        act(() => listeners.forEach((l) => l()));
+    };
+
+    it('clock (default): TXF 60m first bar is 08:45–09:00', async () => {
+        setNow('2026-09-25T10:50:00');
+        fetchMock.mockResolvedValue(DAY);
+        mount({ contract: { ...fut }, interval: '60m', onIntervalChange: () => {} });
+        await flush();
+        expect(times()).toEqual(['09:00', '10:00', '11:00']);
+    });
+
+    it('session: bars start at 08:45, live ticks join the same bars, and switching back rebuilds the clock bars', async () => {
+        setNow('2026-09-25T10:50:00');
+        fetchMock.mockResolvedValue(DAY);
+        setChartBucketAnchor('session');
+        mount({ contract: { ...fut }, interval: '60m', onIntervalChange: () => {} });
+        await flush();
+        expect(times()).toEqual(['09:45', '10:45']);
+        // 10:45:30 的成交 → 10:45–11:45 那根（標籤 11:45）
+        pushTick('10:45:30');
+        const s = created.filter((c) => c.kind === 'Candlestick').at(-1)!;
+        expect(new Date((s.update.mock.calls.at(-1)![0] as any).time * 1000).toISOString().slice(11, 16)).toBe('11:45');
+        act(() => setChartBucketAnchor('clock'));
+        await flush();
+        expect(times()).toEqual(['09:00', '10:00', '11:00']);
     });
 });

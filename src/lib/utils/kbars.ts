@@ -51,12 +51,19 @@ export function kbarsToCandles(k: KBars): Candle[] {
 // dayShiftSec：日 K 分桶前先加的位移 — 美股交易日在美東 21:00 換日，夜盤
 // 21:00–24:00 的 1 分 K 要歸下一個交易日（us-quotes US_TRADING_DAY_SHIFT_SEC）；
 // 台股不帶（依日曆日）
-export function aggregate(candles: Candle[], minutes: number, dayShiftSec = 0): Candle[] {
+// barTime：自訂的分桶函式（K 線「N 分 K 從開盤起算」用 chart-bucket-anchor 的 anchoredBarTime，#421）；
+// 沒給時整點對齊（barTimeOfLabel）
+export function aggregate(
+    candles: Candle[],
+    minutes: number,
+    dayShiftSec = 0,
+    barTime?: (label: number) => number,
+): Candle[] {
     if (minutes <= 1) return candles;
     const out: Candle[] = [];
     let cur: Candle | null = null;
     for (const c of candles) {
-        const bucket = barTimeOfLabel(c.time, minutes, dayShiftSec);
+        const bucket = barTime ? barTime(c.time) : barTimeOfLabel(c.time, minutes, dayShiftSec);
         if (!cur || cur.time !== bucket) {
             if (cur) out.push(cur);
             cur = { ...c, time: bucket };
@@ -75,7 +82,7 @@ export function aggregate(candles: Candle[], minutes: number, dayShiftSec = 0): 
  * 1 分 K 標籤 → N 分 K／日 K 的標籤（aggregate 與即時 K 棒共用，兩邊才對得起來）。
  * N 分 K 以每天 00:00（牆鐘）為起點每 N 分切一根（#444）：N 整除 1440（1、5、15、30、60、120…）
  * 時與從前的 epoch 對齊完全相同；不整除時每天不漂移，當天最後一根在午夜截斷。
- * #421（從開盤起算）若要做，換掉這裡的起點即可
+ * 這是「整點對齊」；「從開盤起算」（#421）見 chart-bucket-anchor 的 anchoredBarTime
  */
 export function barTimeOfLabel(label: number, minutes: number, dayShiftSec = 0): number {
     if (minutes <= 1) return label;

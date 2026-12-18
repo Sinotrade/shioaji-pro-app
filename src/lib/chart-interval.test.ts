@@ -1,10 +1,12 @@
 // src/lib/chart-interval.test.ts — K 線週期 id、自訂分鐘、常用週期偏好（#444）
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    CHART_BUCKET_ANCHOR_KEY,
     CHART_INTERVAL_CHIPS_KEY,
     CHART_INTERVALS_KEY,
     customMinutesInterval,
     fetchDaysFor,
+    getChartBucketAnchor,
     getChartFavorites,
     getChartIntervalChips,
     intervalLabel,
@@ -12,6 +14,7 @@ import {
     isChartInterval,
     reloadChartIntervalPrefsForTest,
     resetChartFavorites,
+    setChartBucketAnchor,
     setChartFavorites,
     setChartIntervalChips,
 } from './chart-interval';
@@ -85,5 +88,26 @@ describe('favorites preference', () => {
         expect(getChartIntervalChips()).toBe(0);
         expect(store.has(CHART_INTERVALS_KEY)).toBe(false);
         expect(store.has(CHART_INTERVAL_CHIPS_KEY)).toBe(false);
+    });
+});
+
+describe('bucket anchor preference (#421)', () => {
+    it('defaults to clock; session is stored, clock removes the key', () => {
+        expect(CHART_BUCKET_ANCHOR_KEY).toBe('sj-pro-chart-bucket-anchor');
+        expect(getChartBucketAnchor()).toBe('clock');
+        setChartBucketAnchor('session');
+        expect(store.get(CHART_BUCKET_ANCHOR_KEY)).toBe('session');
+        expect(getChartBucketAnchor()).toBe('session');
+        setChartBucketAnchor('clock');
+        expect(store.has(CHART_BUCKET_ANCHOR_KEY)).toBe(false);
+        expect(getChartBucketAnchor()).toBe('clock');
+    });
+    it('unknown stored values read as clock; reset of favorites keeps the anchor', () => {
+        store.set(CHART_BUCKET_ANCHOR_KEY, 'open');
+        reloadChartIntervalPrefsForTest();
+        expect(getChartBucketAnchor()).toBe('clock');
+        setChartBucketAnchor('session');
+        resetChartFavorites();
+        expect(getChartBucketAnchor()).toBe('session');
     });
 });

@@ -50,9 +50,11 @@ import {
     intervalLabel,
     intervalMinutes,
     parseChartInterval,
+    useChartBucketAnchor,
     useChartFavorites,
     type ChartInterval,
 } from '../lib/chart-interval';
+import { anchoredBarTime, bucketAnchorKind } from '../lib/chart-bucket-anchor';
 import { ChartIntervalPicker } from './chart-interval-picker';
 import {
     chartHasFocus,
@@ -374,8 +376,10 @@ export function CandleChart({
     const usPick = usChartSessionOf(usContract && !usIndex ? sessionPick : undefined);
     const usExtended = usContract && usPick !== 'regular';
     const [usSessionMenuOpen, setUsSessionMenuOpen] = useState(false);
-    // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）
-    const sessionKey = dayOnly ? 'day' : usContract ? usPick : 'all';
+    // N 分 K 起算點（全域設定，#421）：整點對齊／從開盤起算
+    const bucketAnchor = useChartBucketAnchor();
+    // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）＋起算點：換切法要整組重建 K 棒
+    const sessionKey = `${dayOnly ? 'day' : usContract ? usPick : 'all'}${bucketAnchor === 'session' ? '|open' : ''}`;
     const pickSessionMode = (m: ChartSessionMode) => {
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
@@ -513,6 +517,8 @@ export function CandleChart({
     const kind = usContract ? usSessionKind(usPick) : sessionKindOf(contract);
     // 日 K 分桶：美股交易日在美東 21:00 換日（夜盤 21:00–24:00 歸下一個交易日）
     const dayShift = usContract ? US_TRADING_DAY_SHIFT_SEC : 0;
+    // 從開盤起算時的時段種類（null＝整點對齊）；歷史 aggregate、即時成交、成交標記用同一個
+    const anchorKind = bucketAnchorKind(bucketAnchor, kind, contract as SessionContractLike);
     const usSessions = usContract ? usKbarSessions(usPick) : undefined;
     const quoteKey = contractLinkKey(contract);
     const quote = useQuote(quoteKey);
@@ -1162,6 +1168,7 @@ export function CandleChart({
     useEffect(() => {
         let cancelled = false;
         const loadKey = `${contractLinkKey(contract)}|${tf.minutes}|${sessionKey}`;
+        const barOfLabel = (label: number) => anchoredBarTime(anchorKind, label, tf.minutes, dayShift);
         loadedKeyRef.current = ''; // freeze tick updates while loading — 期間的成交先暫存
         pendingTradesRef.current = emptyPending(loadKey);
         const toRaw = (k: Parameters<typeof kbarsToCandles>[0]) => {
@@ -1213,7 +1220,7 @@ export function CandleChart({
                 pend.trades,
                 coveredLabel,
                 (t) => candleMinuteLabel(kind, t),
-                (label, t) => (dayOnly && !isDaySessionLabel(kind, label) ? null : candleBarTime(kind, t, tf.minutes)),
+                (label, t) => (dayOnly && !isDaySessionLabel(kind, label) ? null : candleBarTime(kind, t, tf.minutes, anchorKind)),
             );
         };
         // 沒有歷史（空結果／失敗）：載入期間的成交全部補上，有就清掉空狀態
@@ -1279,7 +1286,7 @@ export function CandleChart({
                     }
                     dryPages = 0;
                     rawRef.current = [...older, ...rawRef.current];
-                    const bars = aggregate(rawRef.current, tf.minutes, dayShift);
+                    const bars = aggregate(rawRef.current, tf.minutes, dayShift, barOfLabel);
                     // re-attach the live tail built from ticks since load —
                     // raw history doesn't contain those bars
                     const existing = barsRef.current;
@@ -1323,7 +1330,7 @@ export function CandleChart({
                 if (cancelled || !candleSeriesRef.current) return;
                 // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
                 const raw = toRaw(k);
-                const bars = aggregate(raw, tf.minutes, dayShift);
+                const bars = aggregate(raw, tf.minutes, dayShift, barOfLabel);
                 if (bars.length === 0) {
                     clearSeries();
                     setEmpty(true);
@@ -1366,7 +1373,7 @@ export function CandleChart({
         return () => {
             cancelled = true;
         };
-    }, [contract, tf, historySeq, dayOnly, usPick]);
+    }, [contract, tf, historySeq, dayOnly, usPick, bucketAnchor]);
 
     // Live trade/index quote -> update the current bar. Index products use
     // quote_idx rather than the regular tick stream in Shioaji 1.7.
@@ -1397,7 +1404,7 @@ export function CandleChart({
         const bucketSec = tf.minutes * 60;
         // 分桶見 chart-trade：台股照 main（[m, m+60) → m+60），美股 close-label-
         // right＋收盤競價歸 16:00
-        const bucket = candleBarTime(kind, tickTime, tf.minutes);
+        const bucket = candleBarTime(kind, tickTime, tf.minutes, anchorKind);
         const tail = lastBarRef.current;
         // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
         // → 排程一次歷史補抓把洞補起來；live 桶照常先畫，補抓完成後
@@ -1976,7 +1983,7 @@ export function CandleChart({
     const fillListId = useId();
     const fillView = useChartFills({
         chartRef, seriesRef: candleSeriesRef, trades, contract, account: orderAccountView.active, accounts: fillAccounts,
-        bars: barsRef.current, dataVersion, minutes: tf.minutes, dayOnly, visible: showFills && fillsEnabled,
+        bars: barsRef.current, dataVersion, minutes: tf.minutes, dayOnly, anchorKind, visible: showFills && fillsEnabled,
         ready: fillsReady && drawnKeyRef.current === fillBarsKey, retain: fillsRetain, env: fillsEnv,
         context: fillContext, style: fillStyle, shape: fillShape, priceDecimals: ohlcDecimals, up: fillColors.buy, down: fillColors.sell, labelBg: colors.labelBg,
         // 成交標籤避開最高／最低標記
