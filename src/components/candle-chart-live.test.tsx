@@ -14,6 +14,7 @@ vi.hoisted(() => {
 });
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
+vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
 
 let quote: any = undefined;

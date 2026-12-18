@@ -12,6 +12,7 @@ import { futuresOrderProblem } from './order-conditions';
 import { markConfirmedCancellation, observeTradeMutation } from './trade-mutations';
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
+import { isMarketCancelled, isRateLimitError, isUpstreamError, kbarsCost, limitMarket, UPSTREAM_ATTEMPTS, type MarketPriority } from './market-limiter';
 import { observeTradeResponse } from './trade-observations';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
@@ -426,9 +427,17 @@ export function fetchWarrantUnderlyings(opts?: { signal?: AbortSignal }) {
 
 // ---- market data ----
 
+// ticks／snapshots／kbars 一律經過 market-limiter（相同請求合併、排隊、超限冷卻）
+function marketPost<T>(path: string, body: unknown, opts?: { cost?: number; priority?: MarketPriority; signal?: AbortSignal; timeoutMs?: number }) {
+    return limitMarket(
+        () => (opts?.timeoutMs === undefined ? apiPost<T>(path, body) : apiPost<T>(path, body, { timeoutMs: opts.timeoutMs })),
+        { cost: opts?.cost, priority: opts?.priority, signal: opts?.signal, key: `${getApiBase()}|${path}|${JSON.stringify(body)}` },
+    );
+}
+
 export function fetchSnapshots(contracts: ContractBase[]) {
     if (contracts.some(isUsContract)) return Promise.reject(new Error(US_NO_QUOTES));
-    return observeMarketSnapshots(contracts, apiPost<Snapshot[]>('/api/v1/data/snapshots', {
+    return observeMarketSnapshots(contracts, marketPost<Snapshot[]>('/api/v1/data/snapshots', {
         contracts: contracts.map(marketDataContract),
     }));
 }
@@ -438,24 +447,57 @@ export function fetchSnapshots(contracts: ContractBase[]) {
 // 比照 capability 訂閱懸住的修法；下單路徑絕不套用這種 abort。
 const KBARS_RETRY_DELAYS = [2000, 4000, 8000];
 
+// 歷史資料下限（出處：永豐官方文件）：更早的日期伺服器沒有資料。
+export const KBARS_FLOOR_STOCK = '2020-03-02'; // 股票、ETF、指數
+export const KBARS_FLOOR_FUTURES = '2020-03-22'; // 期貨
+
+/** 起點早於下限就改成下限；整段都早於下限回 null（不必送請求，當作沒有資料）。選擇權不套用。 */
+export function clampKbarsRange(
+    securityType: string | null | undefined,
+    start: string,
+    end: string,
+): { start: string; end: string } | null {
+    const floor = securityType === 'FUT' ? KBARS_FLOOR_FUTURES
+        : securityType === 'STK' || securityType === 'IND' ? KBARS_FLOOR_STOCK
+        : null;
+    if (!floor || start >= floor) return { start, end };
+    if (end < floor) return null;
+    return { start: floor, end };
+}
+
 export async function fetchKbars(
     contract: ContractBase,
     start: string,
     end: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; priority?: MarketPriority; signal?: AbortSignal },
 ): Promise<KBars> {
     if (isUsContract(contract)) throw new Error(US_NO_QUOTES);
+    // 先 clamp 再排隊進限流器
+    const range = clampKbarsRange(contract.security_type, start, end);
+    if (!range) {
+        return { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
+    }
+    ({ start, end } = range);
     const body = { contract: marketDataContract(contract), start, end };
     for (let attempt = 0; ; attempt++) {
         try {
-            return await apiPost<KBars>('/api/v1/data/kbars', body, {
+            // 重試也重新排隊、照算額度
+            return await marketPost<KBars>('/api/v1/data/kbars', body, {
+                cost: kbarsCost(start, end),
+                priority: opts?.priority,
+                signal: opts?.signal,
                 timeoutMs: opts?.timeoutMs ?? 10_000,
             });
         } catch (e) {
+            // 超限的冷卻與續傳在限流器裡做完了；走到這裡代表額度用盡，不再退避重試
+            if (isMarketCancelled(e) || isRateLimitError(e)) throw e;
             const msg = e instanceof Error ? e.message : String(e);
             // 4xx（參數/權限）不重試；( |$) 涵蓋無 reason phrase 的裸狀態碼
             const is4xx = /^4\d\d( |$)/.test(msg);
-            if (is4xx || attempt >= KBARS_RETRY_DELAYS.length) throw e;
+            // upstream returned no：不論狀態碼都重送，連同第一次最多 3 次
+            const upstream = isUpstreamError(e);
+            const retries = upstream ? UPSTREAM_ATTEMPTS - 1 : KBARS_RETRY_DELAYS.length;
+            if ((is4xx && !upstream) || attempt >= retries) throw e;
             await new Promise((r) =>
                 setTimeout(r, KBARS_RETRY_DELAYS[attempt]),
             );
@@ -464,7 +506,7 @@ export async function fetchKbars(
 }
 
 export function fetchHistoryTicks(contract: ContractBase, date: string) {
-    return apiPost<HistoryTicks>('/api/v1/data/ticks', {
+    return marketPost<HistoryTicks>('/api/v1/data/ticks', {
         contract: marketDataContract(contract),
         date,
     });
@@ -475,7 +517,7 @@ export function fetchLastTicks(
     count: number,
     date = todayStr(),
 ) {
-    return apiPost<HistoryTicks>('/api/v1/data/ticks', {
+    return marketPost<HistoryTicks>('/api/v1/data/ticks', {
         contract: marketDataContract(contract),
         date,
         query_type: 'LastCount',
@@ -1741,7 +1783,7 @@ export function unsubscribeComboQuote(
 export function fetchComboSnapshots(
     combos: Pick<ManagedComboContract, 'legs' | 'combo_type'>[],
 ) {
-    return apiPost<Snapshot[]>('/api/v1/data/snapshots', {
+    return marketPost<Snapshot[]>('/api/v1/data/snapshots', {
         contracts: combos.map((c) => ({
             legs: c.legs,
             combo_type: c.combo_type,

@@ -2,6 +2,7 @@ import { canTrade } from '../lib/account-tradable';
 import { reportOrderError } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { getMarketLimiterState, isUpstreamError, subscribeMarketLimiter } from '../lib/market-limiter';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
 
@@ -70,7 +71,7 @@ import {
 } from '../lib/chart-fill-prefs';
 import { ChartFillDetails } from './chart-fill-details';
 import { ChartFillSettings, FillShapeIcon } from './chart-fill-settings';
-import { icon, iconButton } from './controls.css';
+import { icon, iconButton, tag } from './controls.css';
 import * as fillStyles from './chart-fill-details.css';
 import {
     colorWithOpacity,
@@ -167,7 +168,11 @@ import {
     aggregate,
     dateStrOffset,
     kbarsToCandles,
+    wallClockToUtc,
+    joinKbars,
 } from '../lib/utils/kbars';
+import { CHART_INTERVAL_METAS } from '../lib/chart-intervals';
+import { ChartIntervalBar } from './chart-interval-bar';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
@@ -203,22 +208,30 @@ const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
 // NOTE: the kbars API only serves 1-minute bars, so 1D aggregates a huge
 // payload (a year of TXF ≈ 280k bars / 18MB) — keep the range tight enough
 // to load on slow machines without looking dead
-const TIMEFRAMES: readonly { label: ChartInterval; minutes: number; days: number }[] = [
-    { label: '1m', minutes: 1, days: 3 },
-    { label: '5m', minutes: 5, days: 10 },
-    { label: '15m', minutes: 15, days: 20 },
-    { label: '60m', minutes: 60, days: 60 },
-    { label: '1D', minutes: 1440, days: 240 },
-];
+// 各週期一次回看的天數（週末假日不算交易日，所以抓寬）
+const TF_DAYS: Record<ChartInterval, number> = {
+    '1m': 3, '2m': 5, '3m': 5, '5m': 10, '10m': 15, '15m': 20, '20m': 25, '30m': 35, '45m': 45,
+    '60m': 60, '120m': 90, '180m': 120, '240m': 150, '1D': 240, '1W': 365, '1M': 1095,
+};
+const TIMEFRAMES: readonly { label: ChartInterval; minutes: number; days: number; short: string }[] =
+    CHART_INTERVAL_METAS.map((m) => ({ label: m.id, minutes: m.minutes, days: TF_DAYS[m.id], short: m.short }));
 // 美股：同一組週期（index 與台股一致），只有天數不同 — 週末連假多一天的
 // 1 分 K，日 K 由 1 分 K 聚合、kbars 一次 30 天要分段，抓約半年
-const US_TIMEFRAMES: typeof TIMEFRAMES = [
-    { label: '1m', minutes: 1, days: 4 },
-    { label: '5m', minutes: 5, days: 10 },
-    { label: '15m', minutes: 15, days: 20 },
-    { label: '60m', minutes: 60, days: 60 },
-    { label: '1D', minutes: 1440, days: 120 },
-];
+const US_DAYS: Partial<Record<ChartInterval, number>> = { '1m': 4, '1D': 120 };
+const US_TIMEFRAMES: typeof TIMEFRAMES = TIMEFRAMES.map((t) => ({ ...t, days: US_DAYS[t.label] ?? t.days }));
+// 週、月往左拖時分段載入：一次抓幾年的 1 分 K 會逾時。上限是 TF_DAYS，月線另看商品（monthDays）
+const HISTORY_CHUNK_DAYS = 90;
+const YEAR_DAYS = 365;
+// 抓取年限已停用：往左拖會一直抓到伺服器沒有資料（連續 3 段空的就停）
+// const monthCappedToYear = (contract: ContractBase, interval: ChartInterval) => interval === '1M' && contract.security_type === 'FUT';
+// 台股股票與 ETF 抓到伺服器沒有資料為止（連續 3 段空的就停）；這只是保險上限
+// const TW_STOCK_MONTH_DAYS = 7300;
+// 月線上限：期貨一年、台股股票與 ETF 不限，其他（美股、指數、選擇權、權證）照 TF_DAYS
+// function monthDays(contract: ContractBase, fallback: number) {
+//     if (contract.security_type === 'FUT') return YEAR_DAYS;
+//     const twStock = contract.region !== 'US' && contract.security_type === 'STK' && !isWarrantContract(contract);
+//     return twStock ? TW_STOCK_MONTH_DAYS : fallback;
+// }
 const DEFAULT_TF_IDX = TIMEFRAMES.findIndex((t) => t.label === DEFAULT_CHART_INTERVAL);
 function timeframeIndex(interval: unknown): number | null {
     if (!isChartInterval(interval)) return null;
@@ -240,7 +253,7 @@ const TRADE_MODES: { key: TradeMode; label: string }[] = [
 ];
 
 // keep paging until this floor — one page per fetch, spans widen with tf
-const MAX_HISTORY_DAYS = 1095; // ~3 years
+// const MAX_HISTORY_DAYS = 1095; // ~3 years
 // 明細「這根 K 棒」：提示框停留這麼久才算查看那根
 const FILL_DWELL_MS = 300;
 
@@ -425,6 +438,11 @@ export function CandleChart({
     const [empty, setEmpty] = useState(false);
     const [loading, setLoading] = useState(false);
     const [historyError, setHistoryError] = useState(false);
+    // 分段載入：最新一段畫出後，較早的段落還在抓（loading）或抓到一半失敗（failed）
+    const [backfill, setBackfill] = useState<'idle' | 'loading' | 'failed'>('idle');
+    // 週、月沒有更早資料時的最早日期（YYYY-MM-DD）
+    const [dataSince, setDataSince] = useState<string | null>(null);
+    const cooling = useSyncExternalStore(subscribeMarketLimiter, getMarketLimiterState).cooldownUntil > 0;
     // 歷史斷層自癒（issue #18）：開盤前抓的歷史可能缺少上游尚未發布的
     // 跨午夜夜盤段，live 進來出現大斷層時補抓一次
     const [historySeq, setHistorySeq] = useState(0);
@@ -1122,6 +1140,8 @@ export function CandleChart({
         setEmpty(false);
         setLoading(true);
         setHistoryError(false);
+        setBackfill('idle');
+        setDataSince(null);
         const clearSeries = () => {
             // the series must never keep a stale timeframe's data — a later
             // tick bucketed for the new timeframe would be "older" than the
@@ -1184,37 +1204,94 @@ export function CandleChart({
         };
 
         // ---- older-history paging (TradingView-style infinite scroll) ----
-        let oldestDay: number = tf.days; // days-ago covered so far
+        const paged = tf.minutes > 1440;
+        // const limit = !paged ? MAX_HISTORY_DAYS : tf.label === '1M' ? monthDays(contract, tf.days) : tf.days;
+        const limit = Number.POSITIVE_INFINITY; // 不設抓取年限
+        const page = paged ? HISTORY_CHUNK_DAYS : tf.days;
+        let oldestDay: number = page; // days-ago covered so far
+        // 週、月：請求範圍起點之前就開始的那一根只有部分資料，不畫（下一段抓回來才完整）
+        const completeBars = (bars: Candle[]) => {
+            if (tf.minutes <= 1440) return bars;
+            const from = wallClockToUtc(dateStrOffset(oldestDay));
+            return bars.filter((b) => b.time >= from);
+        };
         let fetching = false;
         let dryPages = 0; // consecutive empty pages → assume exhausted
+        // 換商品／週期／重載時取消還在排隊的請求
+        const abort = new AbortController();
+        const queued = { priority: 'chart' as const, signal: abort.signal };
+        const nextFrom = (day: number) => Math.min(day + page, paged && day < YEAR_DAYS ? YEAR_DAYS : limit, limit);
+        let upstreamDown = false; // 重送後仍 upstream returned no：這次載入不再往前送
+        const giveUp = (e: unknown) => {
+            if (cancelled) return;
+            upstreamDown ||= isUpstreamError(e);
+            if (paged) setBackfill('failed');
+        };
         const loadMore = () => {
-            if (fetching || cancelled) return;
+            if (fetching || cancelled || upstreamDown) return;
             if (loadedKeyRef.current !== loadKey) return;
-            if (dryPages >= 3 || oldestDay >= MAX_HISTORY_DAYS) return;
+            if (dryPages >= 3 || oldestDay >= limit) return;
             fetching = true;
-            const from = Math.min(oldestDay + tf.days, MAX_HISTORY_DAYS);
-            fetchChartHistory(
-                contract,
-                dateStrOffset(from),
-                dateStrOffset(oldestDay + 1),
-                // 長區間翻頁量大 — 放寬 timeout，timeout 誤計 dryPages
-                // 會讓無限捲動提早罷工
-                { timeoutMs: 30_000, usSessions },
-            )
-                .then((k) => {
-                    if (cancelled || loadedKeyRef.current !== loadKey) return;
-                    oldestDay = from;
-                    const boundary = rawRef.current[0]?.time ?? Infinity;
-                    const older = toRaw(k).filter(
-                        (b) => b.time < boundary,
-                    );
-                    if (older.length === 0) {
-                        dryPages += 1;
-                        return;
+            // 週、月往左拖一次補兩段（約 180 天）；一年處切一段，兩種週期的請求範圍才會相同、共用快取
+            const spans: [number, number][] = [];
+            for (let day = oldestDay; spans.length < (paged ? Math.min(2, 3 - dryPages) : 1) && day < limit; day = nextFrom(day)) {
+                spans.push([nextFrom(day), day + 1]);
+            }
+            if (paged) setBackfill('loading');
+            let emptyPage = false;
+            // 一段接一段送：前面的段落失敗就不送後面的，已抓到的照樣併上圖
+            let failure: { error: unknown } | null = null;
+            const fetchSpans = async () => {
+                const parts: Awaited<ReturnType<typeof fetchChartHistory>>[] = [];
+                for (const [start, end] of spans) {
+                    if (cancelled) break;
+                    try {
+                        parts.push(await fetchChartHistory(
+                            contract,
+                            dateStrOffset(start),
+                            dateStrOffset(end),
+                            // 長區間翻頁量大 — 放寬 timeout，timeout 誤計 dryPages
+                            // 會讓無限捲動提早罷工
+                            { timeoutMs: 30_000, usSessions, ...queued, ...(paged ? { revision: historySeq, reusePast: true } : {}) },
+                        ));
+                    } catch (error) {
+                        if (parts.length === 0) throw error;
+                        failure = { error };
+                        break;
                     }
-                    dryPages = 0;
+                }
+                return parts;
+            };
+            fetchSpans()
+                .then((parts) => {
+                    if (cancelled || loadedKeyRef.current !== loadKey) return;
+                    oldestDay = spans[parts.length - 1]![0];
+                    if (failure) giveUp(failure.error);
+                    else if (paged) setBackfill('idle');
+                    const boundary = rawRef.current[0]?.time ?? Infinity;
+                    // 由近到遠逐段併：每段各自判斷是不是空的
+                    let older: Candle[] = [];
+                    let edge = boundary;
+                    for (const k of parts) {
+                        const chunk = toRaw(k).filter((b) => b.time < edge);
+                        if (chunk.length === 0) dryPages += 1;
+                        else {
+                            dryPages = 0;
+                            older = [...chunk, ...older];
+                            edge = chunk[0]!.time;
+                        }
+                    }
+                    if (older.length === 0) {
+                        emptyPage = true;
+                        // 上一段暫時不畫的週、月 K 棒：範圍已擴大，重算一次
+                        if (tf.minutes <= 1440) return;
+                    }
+                    // 週、月停止往前抓、而且最舊的幾段沒有資料：標出實際載入到哪一天
+                    if (paged && (dryPages >= 3 || (oldestDay >= limit && dryPages > 0)) && Number.isFinite(edge)) {
+                        setDataSince(new Date(edge * 1000).toISOString().slice(0, 10));
+                    }
                     rawRef.current = [...older, ...rawRef.current];
-                    const bars = aggregate(rawRef.current, tf.minutes, dayShift);
+                    const bars = completeBars(aggregate(rawRef.current, tf.minutes, dayShift));
                     // re-attach the live tail built from ticks since load —
                     // raw history doesn't contain those bars
                     const existing = barsRef.current;
@@ -1227,30 +1304,52 @@ export function CandleChart({
                         else if (b.time > lastAgg) bars.push(b);
                     }
                     applyBars(bars);
+                    if (bars.length > 0) {
+                        setEmpty(false);
+                        lastBarRef.current = bars[bars.length - 1]!;
+                    }
                 })
-                .catch(() => {
-                    dryPages += 1;
+                .catch((e) => {
+                    // 週、月：失敗不算空段，不能因此標成「沒有更早的資料」
+                    if (!paged) dryPages += 1;
+                    giveUp(e);
                 })
                 .finally(() => {
                     fetching = false;
+                    // 空段畫面不會變、也就沒有下一次拖曳事件：直接試下一段
+                    if (paged && emptyPage && !cancelled && dryPages < 3) loadMore();
                 });
         };
 
-        fetchChartHistory(contract, dateStrOffset(tf.days), dateStrOffset(0), {
+        const initialOpts = {
             revision: historySeq,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
             usSessions,
-        })
+            ...queued,
+        };
+        // 週、月把最近兩天分開抓：其餘是不會再變的歷史，切換週／月時不重抓
+        const initial = paged
+            ? Promise.all([
+                fetchChartHistory(contract, dateStrOffset(page), dateStrOffset(3), { ...initialOpts, reusePast: true }),
+                fetchChartHistory(contract, dateStrOffset(2), dateStrOffset(0), initialOpts),
+            ]).then(([past, recent]) => joinKbars(past, recent))
+            : fetchChartHistory(contract, dateStrOffset(page), dateStrOffset(0), initialOpts);
+        initial
             .then((k) => {
                 if (cancelled || !candleSeriesRef.current) return;
                 // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
                 const raw = toRaw(k);
-                const bars = aggregate(raw, tf.minutes, dayShift);
+                const bars = completeBars(aggregate(raw, tf.minutes, dayShift));
                 if (bars.length === 0) {
                     clearSeries();
                     setEmpty(true);
                     loadMoreRef.current = loadMore; // history may still exist
                     drawPendingOnly();
+                    // 空圖拖不動：直接往前抓下一段。這段不足一根週、月的資料要留著接上
+                    if (paged) {
+                        rawRef.current = raw;
+                        loadMore();
+                    }
                     return;
                 }
                 rawRef.current = raw;
@@ -1284,6 +1383,7 @@ export function CandleChart({
             });
         return () => {
             cancelled = true;
+            abort.abort();
         };
     }, [contract, tf, historySeq, dayOnly, usPick]);
 
@@ -2470,15 +2570,10 @@ export function CandleChart({
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
             onFocusCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}>
             <div className={styles.toolbar}>
-                {TIMEFRAMES.map((t, i) => (
-                    <button
-                        key={t.label}
-                        className={styles.tfBtn[i === tfIdx ? 'active' : 'normal']}
-                        onClick={() => pickTimeframe(i)}
-                    >
-                        {t.label}
-                    </button>
-                ))}
+                <ChartIntervalBar
+                    value={tf.label}
+                    onPick={(id) => pickTimeframe(TIMEFRAMES.findIndex((t) => t.label === id))}
+                />
                 {canDayOnly && !isUs && (
                     // 單一切換鈕 — 工具列寬度吃緊，不另開「全盤」鈕與分隔線，
                     // 窄面板才不會提早折行。台股期選：亮＝僅日盤
@@ -2675,7 +2770,7 @@ export function CandleChart({
                     <IndicatorSettingsModal
                         inst={settingsInst}
                         timeframes={TIMEFRAMES.map((t) => ({
-                            label: t.label,
+                            label: t.short,
                             minutes: t.minutes,
                         }))}
                         onPatch={(patch) =>
@@ -2686,7 +2781,20 @@ export function CandleChart({
                         onCancel={cancelSettings}
                     />
                 )}
-                <RefreshButton label="更新歷史" loading={loading} onClick={() => setHistorySeq(nextChartHistoryRevision())} />
+                {/* {monthCappedToYear(contract, tf.label) && <span className={tag({ tone: 'neutral' })}>僅載入近一年</span>} */}
+                {dataSince && <span className={tag({ tone: 'neutral' })}>資料起自 {dataSince}</span>}
+                {cooling && (
+                    <span className={styles.tfBtn.normal} style={{ cursor: 'default' }} data-testid='market-cooldown'>
+                        <AsyncStatus phase='loading' text='請求過多，稍後自動重試' />
+                    </span>
+                )}
+                {backfill !== 'idle' && !(cooling && backfill === 'loading') && (
+                    <span className={styles.tfBtn.normal} style={{ cursor: 'default' }} data-testid='kbar-backfill'>
+                        <AsyncStatus phase={backfill === 'loading' ? 'loading' : 'error'}
+                            text={backfill === 'loading' ? '載入較早資料中…' : '較早資料未載入完整，請按更新歷史'} />
+                    </span>
+                )}
+                <RefreshButton label="更新歷史" loading={loading || backfill === 'loading'} onClick={() => setHistorySeq(nextChartHistoryRevision())} />
             </div>
             <div className={styles.chartRow}>
             <ChartDrawingTools api={drawings} />
@@ -2697,7 +2805,7 @@ export function CandleChart({
                 />}
                 {loading && (
                     <div className={styles.emptyMsg}>
-                        <AsyncStatus phase='loading' text={`載入 ${tf.label} K 線…`} className={panel.mono} />
+                        <AsyncStatus phase='loading' text={`載入 ${tf.short} K 線…`} className={panel.mono} />
                     </div>
                 )}
                 {empty && !loading && (

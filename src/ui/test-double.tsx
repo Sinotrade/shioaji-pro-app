@@ -2,7 +2,7 @@
 // UI 套件的元件在這裡跑不起來。替身只畫最基本的按鈕，讓測試檢查頁面自己的邏輯。
 // 用法：vi.mock('../ui', () => import('../ui/test-double'))
 
-import { createElement as h } from 'react';
+import { createElement as h, useState } from 'react';
 import type {
     CollapsibleProps,
     DialogProps,
@@ -10,6 +10,7 @@ import type {
     EditorTabsProps,
     HoverPopoverProps,
     MenuProps,
+    PopoverProps,
     RadioGroupProps,
     SegmentedProps,
     SelectProps,
@@ -63,6 +64,13 @@ export const Select = ({ value, onChange, label, placeholder, groups }: SelectPr
             }, i.content)))));
 
 export const HoverPopover =({ label, children }: HoverPopoverProps) => h('span', null, label, children);
+
+export const Popover = ({ label, trigger, triggerClassName, children }: PopoverProps) => {
+    const [open, setOpen] = useState(false);
+    return h('span', null,
+        h('button', { type: 'button', className: triggerClassName, 'aria-label': label, 'aria-expanded': open, onClick: () => setOpen(!open) }, trigger),
+        open ? h('div', { role: 'dialog', 'aria-label': label }, typeof children === 'function' ? children(() => setOpen(false)) : children) : null);
+};
 
 // 替身一律展開，測試看得到裡面的內容
 export const Collapsible = ({ label, children }: CollapsibleProps) => h('div', null, h('button', null, label), children);

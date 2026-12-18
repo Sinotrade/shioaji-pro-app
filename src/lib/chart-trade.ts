@@ -23,7 +23,7 @@
 import { isUsSessionKind, sessionWindowFor, type SessionKind } from './intraday-session';
 import { usSessionAcceptsTrade, type UsChartSession } from './us/us-chart-session';
 import { isUsRegularTrade, isUsTiclTrade, nyWallClockSec, US_TRADING_DAY_SHIFT_SEC, usMinuteLabel, usSessionFrame, type UsTickMeta } from './us/us-quotes';
-import { wallClockToUtcPrecise } from './utils/kbars';
+import { periodStart, wallClockToUtcPrecise } from './utils/kbars';
 
 export interface ChartTrade {
     /** 牆鐘編碼秒數（含小數秒） */
@@ -94,7 +94,7 @@ export function candleMinuteLabel(kind: SessionKind, t: number): number {
 /** 1 分 K 標籤 → N 分 K／日 K 的標籤（與 aggregate 相同；dayShiftSec 見 aggregate） */
 export function barTimeOfLabel(label: number, minutes: number, dayShiftSec = 0): number {
     if (minutes <= 1) return label;
-    if (minutes >= 1440) return Math.floor((label + dayShiftSec) / 86400) * 86400;
+    if (minutes >= 1440) return periodStart(label + dayShiftSec, minutes);
     const bucketSec = minutes * 60;
     return Math.ceil(label / bucketSec) * bucketSec;
 }
@@ -103,7 +103,7 @@ export function barTimeOfLabel(label: number, minutes: number, dayShiftSec = 0):
 export function candleBarTime(kind: SessionKind, t: number, minutes: number): number {
     if (isUsSessionKind(kind)) return barTimeOfLabel(usKindMinuteLabel(kind, t), minutes, US_TRADING_DAY_SHIFT_SEC);
     // 台股照 main：日 K 依成交時間的日期，N 分 K floor+N
-    if (minutes >= 1440) return Math.floor(t / 86400) * 86400;
+    if (minutes >= 1440) return periodStart(t, minutes);
     const bucketSec = minutes * 60;
     return Math.floor(t / bucketSec) * bucketSec + bucketSec;
 }

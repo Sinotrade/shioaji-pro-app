@@ -489,7 +489,8 @@ function MiniIntraday({
             loadedRef.current = loadKey;
             chartApiRef.current?.timeScale().fitContent();
         };
-        const kbarsP = fetchChartHistory(contract, dateStrOffset(4), dateStrOffset(-1), { revision: reloadSeq });
+        const abort = new AbortController();
+        const kbarsP = fetchChartHistory(contract, dateStrOffset(4), dateStrOffset(-1), { revision: reloadSeq, priority: 'background', signal: abort.signal });
         kbarsP
             .then((k) => {
                 if (cancelled || !priceRef.current) return;
@@ -668,6 +669,7 @@ function MiniIntraday({
             });
         return () => {
             cancelled = true;
+            abort.abort();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contract, reloadSeq, themeKey, dispKey]);

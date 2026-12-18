@@ -35,6 +35,18 @@ describe('chart history request sharing', () => {
         mocks.base = 'other'; await fetchChartHistory(contract, '2026-09-01', '2026-09-13');
         expect(mocks.fetch).toHaveBeenCalledTimes(4);
     });
+    it('reusePast keeps a past range across revisions, but retries a failure on a new revision', async () => {
+        const { fetchChartHistory } = await import('./chart-history');
+        const get = (revision: number) => fetchChartHistory(contract, '2026-09-01', '2026-09-12', { reusePast: true, revision });
+        mocks.fetch.mockRejectedValueOnce(new Error('offline'));
+        await expect(get(0)).rejects.toThrow('offline');
+        await expect(get(0)).rejects.toThrow('offline');
+        expect(mocks.fetch).toHaveBeenCalledTimes(1);
+        await get(1);
+        await get(2);
+        await get(0);
+        expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    });
     it('refetches a range that reaches today after the live TTL, keeps past ranges forever', async () => {
         const { fetchChartHistory, LIVE_HISTORY_TTL_MS } = await import('./chart-history');
         const now = Date.parse('2026-11-19T15:00:00Z');

@@ -30,6 +30,7 @@ import type {
     MenuGroup,
     MenuProps,
     MenuRadioGroup,
+    PopoverProps,
     RadioGroupProps,
     SegmentedProps,
     SelectProps,
@@ -498,9 +499,9 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
 }
 
 // 點一下展開／收起；預設收起
-export function Collapsible({ label, triggerClassName, panelClassName, children }: CollapsibleProps) {
+export function Collapsible({ label, triggerClassName, panelClassName, children, defaultOpen }: CollapsibleProps) {
     return (
-        <BCollapsible.Root>
+        <BCollapsible.Root defaultOpen={defaultOpen}>
             <BCollapsible.Trigger className={triggerClassName}>
                 {label}
                 <ChevronDown size={14} aria-hidden className={css.chevron} />
@@ -533,6 +534,39 @@ export function HoverPopover({ label, children }: HoverPopoverProps) {
             <BPopover.Portal>
                 <BPopover.Positioner sideOffset={spacePx(4)} collisionPadding={spacePx(6)} className={css.positioner}>
                     <BPopover.Popup className={css.popup} aria-label={label}>{children}</BPopover.Popup>
+                </BPopover.Positioner>
+            </BPopover.Portal>
+        </BPopover.Root>
+    );
+}
+
+// 點一下開關的浮層。點外面由自己的遮罩接住（套件的 outside-press 在按下那一刻就關，
+// 放開時的 click 會落到底下的內容，例如武裝中的 K 線圖）
+export function Popover({ label, trigger, triggerClassName, children }: PopoverProps) {
+    const [open, setOpen] = useState(false);
+    const close = () => setOpen(false);
+    useEscClose(close, open);
+    return (
+        <BPopover.Root
+            open={open}
+            onOpenChange={(next, details) => {
+                if (!next && (details.reason === 'escape-key' || details.reason === 'outside-press')) {
+                    details.cancel();
+                    return;
+                }
+                setOpen(next);
+            }}
+        >
+            <BPopover.Trigger className={triggerClassName} aria-label={label} title={label}>
+                {trigger}
+            </BPopover.Trigger>
+            <BPopover.Portal>
+                <div className={css.popoverBackdrop} aria-hidden onClick={close} />
+                {/* 換算要讀根字級：只在開著時做（頁面可能每筆報價重畫，UX-PERF-1） */}
+                <BPopover.Positioner sideOffset={() => spacePx(2)} collisionPadding={open ? spacePx(6) : 0} align='start' className={css.positioner}>
+                    <BPopover.Popup className={css.menuPopup} aria-label={label}>
+                        {typeof children === 'function' ? children(close) : children}
+                    </BPopover.Popup>
                 </BPopover.Positioner>
             </BPopover.Portal>
         </BPopover.Root>

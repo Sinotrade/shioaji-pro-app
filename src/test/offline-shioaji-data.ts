@@ -1,3 +1,6 @@
+import { beforeEach } from 'vitest';
+import { resetMarketLimiter } from '../lib/market-limiter';
+
 // Vitest setup: tests never read the published shioaji-data site.
 // The product search hook loads US Chinese names from it on the first letter
 // or Chinese input; a real download finishing mid-test would re-run searches
@@ -13,3 +16,6 @@ if (typeof realFetch === 'function') {
         return realFetch(input, init);
     }) as typeof fetch;
 }
+
+// 行情限流器的計次與佇列是模組狀態：每個測試從零開始
+beforeEach(() => resetMarketLimiter());

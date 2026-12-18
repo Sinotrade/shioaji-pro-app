@@ -43,7 +43,35 @@ export function kbarsToCandles(k: KBars): Candle[] {
     return out;
 }
 
-// Aggregate 1-minute candles into N-minute or daily bars.
+/** 兩段 1 分 K 依時間先後接起來（older 在前） */
+export function joinKbars<T extends KBars & { usExtendedHistory?: boolean }>(older: T, newer: T): T {
+    const ext = older.usExtendedHistory ?? newer.usExtendedHistory;
+    return {
+        datetime: [...older.datetime, ...newer.datetime],
+        Open: [...older.Open, ...newer.Open],
+        High: [...older.High, ...newer.High],
+        Low: [...older.Low, ...newer.Low],
+        Close: [...older.Close, ...newer.Close],
+        Volume: [...older.Volume, ...newer.Volume],
+        Amount: [...older.Amount, ...newer.Amount],
+        ...(ext === undefined ? {} : { usExtendedHistory: ext && (newer.usExtendedHistory ?? ext) }),
+    } as T;
+}
+
+// 日／週／月的「分鐘數」（週期代號用；週、月的實際長度不固定）
+export const WEEK_MINUTES = 7 * 1440;
+export const MONTH_MINUTES = 30 * 1440;
+
+/** 日／週／月 K 棒的時間：該日、該週一、該月 1 日的 00:00（牆鐘編碼） */
+export function periodStart(time: number, minutes: number): number {
+    const day = Math.floor(time / 86400);
+    // 1970-01-01 是週四
+    if (minutes === WEEK_MINUTES) return (day - ((day + 3) % 7)) * 86400;
+    if (minutes === MONTH_MINUTES) return (day - (new Date(day * 86400_000).getUTCDate() - 1)) * 86400;
+    return day * 86400;
+}
+
+// Aggregate 1-minute candles into N-minute, daily, weekly or monthly bars.
 // 1 分 K 是 close-label-right（label 08:46 = 08:45:00–08:45:59 成交），
 // N 分 K 必須沿用同一慣例：ceil 到桶的收盤 label（5 分 K = 08:50、
 // 08:55…13:45，08:50 那根 = label 08:46–08:50）。floor 會整體早移
@@ -59,7 +87,7 @@ export function aggregate(candles: Candle[], minutes: number, dayShiftSec = 0): 
     for (const c of candles) {
         const bucket =
             minutes >= 1440
-                ? Math.floor((c.time + dayShiftSec) / 86400) * 86400
+                ? periodStart(c.time + dayShiftSec, minutes)
                 : Math.ceil(c.time / bucketSec) * bucketSec;
         if (!cur || cur.time !== bucket) {
             if (cur) out.push(cur);

@@ -268,7 +268,7 @@ describe('CandleChart 實際成交標記', () => {
         await move(undefined);
         expect(tooltips(r)).toHaveLength(0);
         await move(BAR);
-        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1m')[0]!.props.onClick());
+        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1分')[0]!.props.onClick());
         await flush();
         expect(tooltips(r)).toHaveLength(0);
         expect(captured.groups.map(g => g.time)).toEqual([wall('2026-10-08T09:03:00'), wall('2026-10-08T09:04:00')]);
@@ -562,7 +562,7 @@ describe('CandleChart 實際成交標記', () => {
         const night = tradeAt(futAccount, 20009, 'night', 'Buy', '2026-10-08T21:30:00'); night.contract = fut;
         const onSessionModeChange = vi.fn(); // 受控模式：sessionMode 由外部決定
         const r = mount({ contract: fut, trades: [day, night], sessionMode: 'day', onSessionModeChange }); await flush();
-        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '1D')[0]!.props.onClick());
+        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === 'D')[0]!.props.onClick());
         await flush();
         expect(captured.groups.map((g) => g.price)).toEqual([20003]);
         // 全盤時兩筆都在同一根日 K 上
@@ -705,7 +705,7 @@ describe('CandleChart 實際成交標記', () => {
         expect(captured.groups).toHaveLength(1);
         await act(async () => r.update(chart({ ...props, fillsReady: false })));
         expect(captured.groups).toHaveLength(1);
-        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1m')[0]!.props.onClick());
+        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1分')[0]!.props.onClick());
         await flush();
         expect(captured.groups).toEqual([]);
     });
@@ -729,7 +729,7 @@ describe('CandleChart 實際成交標記', () => {
         // 換週期、新週期的 K 線還沒回來：不拿舊 K 棒分類，數字是「…」
         let resolve!: (v: unknown) => void;
         fetchMock.mockReturnValue(new Promise((ok) => { resolve = ok; }));
-        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '1D')[0]!.props.onClick());
+        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === 'D')[0]!.props.onClick());
         await flush();
         expect(text(listButton(r))).toBe('明細 …');
         expect(filledRows(r)).toHaveLength(0);
@@ -904,7 +904,7 @@ describe('CandleChart 實際成交標記', () => {
         expect(lists(r)).toHaveLength(1);
     });
     it.each<[string, (r: ReactTestRenderer, props: any) => Promise<void>, (r: ReactTestRenderer, props: any) => Promise<void>]>([
-        ['換週期', (r) => click(r, '1m'), (r) => click(r, '5m')],
+        ['換週期', (r) => click(r, '1分'), (r) => click(r, '5分')],
         ['換帳戶', (r, props) => { captured.account = B; return act(async () => r.update(chart(props))); },
             (r, props) => { captured.account = A; return act(async () => r.update(chart(props))); }],
         ['切全部帳戶', async () => act(() => setChartFillScope('all')), async () => act(() => setChartFillScope('active'))],

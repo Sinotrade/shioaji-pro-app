@@ -6,6 +6,7 @@
 // baseline and sets the color.
 
 import { useEffect, useRef, useState } from 'react';
+import { isMarketCancelled, sharedAbort } from '../lib/market-limiter';
 import { fetchKbars } from '../lib/shioaji';
 import { useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import type { ContractBase } from '../lib/types/contract';
@@ -15,16 +16,29 @@ import { vars } from '../theme.css';
 const MAX_POINTS = 90;
 const CACHE_TTL = 5 * 60_000;
 
-const cache = new Map<string, { at: number; pts: Promise<number[]> }>();
+interface Entry {
+    at: number;
+    pts: Promise<number[]>;
+    controller: AbortController;
+    abort: ReturnType<typeof sharedAbort>;
+}
+const cache = new Map<string, Entry>();
 
-function loadPoints(contract: ContractBase): Promise<number[]> {
+function loadPoints(contract: ContractBase, signal: AbortSignal): Promise<number[]> {
     const hit = cache.get(contract.code);
-    if (hit && Date.now() - hit.at < CACHE_TTL) return hit.pts;
+    if (hit && !hit.controller.signal.aborted && Date.now() - hit.at < CACHE_TTL) {
+        hit.abort.join(signal);
+        return hit.pts;
+    }
+    const controller = new AbortController();
+    const abort = sharedAbort(() => controller.abort());
+    abort.join(signal);
     const pts = fetchKbars(
         contract,
         // yesterday..tomorrow covers stocks and the futures night session
         dateStrOffset(1),
         dateStrOffset(-1),
+        { priority: 'background', signal: controller.signal },
     )
         .then((k) => {
             const closes: number[] = [];
@@ -37,8 +51,12 @@ function loadPoints(contract: ContractBase): Promise<number[]> {
             }
             return closes;
         })
-        .catch(() => [] as number[]);
-    cache.set(contract.code, { at: Date.now(), pts });
+        .catch((e) => {
+            // 取消不是失敗：下次看得到時重抓
+            if (isMarketCancelled(e) && cache.get(contract.code)?.controller === controller) cache.delete(contract.code);
+            return [] as number[];
+        });
+    cache.set(contract.code, { at: Date.now(), pts, controller, abort });
     return pts;
 }
 
@@ -75,9 +93,28 @@ export function Sparkline({
     useEffect(() => {
         let cancelled = false;
         setPts([]);
-        loadPoints(contract).then((p) => {
-            if (!cancelled) setPts(p);
-        });
+        // 只載入畫面看得到的列；捲出去時還在排隊的請求取消
+        let abort: AbortController | undefined;
+        let loaded = false;
+        const load = () => {
+            if (loaded || abort) return;
+            const mine = (abort = new AbortController());
+            void loadPoints(contract, mine.signal).then((p) => {
+                if (cancelled || mine.signal.aborted) return;
+                loaded = true;
+                setPts(p);
+            });
+        };
+        const leave = () => {
+            if (!loaded) abort?.abort();
+            abort = undefined;
+        };
+        const canvas = canvasRef.current;
+        const view = canvas && typeof IntersectionObserver === 'function'
+            ? new IntersectionObserver((entries) => (entries.some((e) => e.isIntersecting) ? load() : leave()))
+            : null;
+        if (view) view.observe(canvas!);
+        else load();
         // extend the curve from live ticks, one close a minute: kbars count against Shioaji's 270/day intraday cap
         // shortcut: a row mounted before the open appends today's minutes after yesterday's curve; refetch once when the loaded day is not today if that matters
         let seen = lastRef.current;
@@ -89,6 +126,8 @@ export function Sparkline({
         }, 60_000);
         return () => {
             cancelled = true;
+            view?.disconnect();
+            leave();
             clearInterval(t);
         };
     }, [contract]);

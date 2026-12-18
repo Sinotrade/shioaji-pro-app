@@ -358,6 +358,9 @@ export const dialogActions = style({
 // 觸控時 44px 要寫在這裡：這條比 button 的觸控規則晚載入、權重一樣
 globalStyle(`${dialogActions} > *`, { minWidth: `calc(${vars.space[8]} * 2)`, '@media': { [TOUCH]: { minHeight: '44px' } } });
 
+// Popover：透明遮罩接住點外面的那一下（UX-TRADE-10）；層級同其他浮層，排在浮出內容下面
+export const popoverBackdrop = style({ position: 'fixed', inset: 0, zIndex: vars.z.popover });
+
 // 只給螢幕閱讀器讀的文字（例：分頁的狀態）
 export const srOnly = style({
     position: 'absolute',
