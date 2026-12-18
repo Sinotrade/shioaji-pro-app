@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from './chart-live-bars';
+import { emptyCumulativeVolume, emptyPending, liveTradeVolume, mergePendingTrades, mergeTradeIntoBars, pushPending } from './chart-live-bars';
 import type { Candle } from './types/market';
 
 const bar = (time: number, p = 10): Candle => ({ time, open: p, high: p, low: p, close: p, volume: 1 });
@@ -72,5 +72,34 @@ describe('pending trades', () => {
         mergePendingTrades(bars, trades, 180, minuteLabel, (l) => (l > 300 ? null : Math.ceil(l / 300) * 300));
         expect(bars).toHaveLength(1);
         expect(bars[0]).toMatchObject({ high: 14, close: 14, volume: 3 });
+    });
+});
+
+describe('liveTradeVolume (#555)', () => {
+    it('first trade and trades without a cumulative volume count their own volume', () => {
+        const s = emptyCumulativeVolume();
+        expect(liveTradeVolume(s, undefined, 3, 1, '')).toBe(3);
+        expect(liveTradeVolume(s, 0, 2, 2, '')).toBe(2);
+        expect(liveTradeVolume(s, 1000, 4, 3, '')).toBe(4); // 基準：不把累計整包算進來
+        expect(liveTradeVolume(s, 1010, 2, 4, '')).toBe(10);
+    });
+    it('a repeated or older cumulative volume adds nothing', () => {
+        const s = emptyCumulativeVolume();
+        liveTradeVolume(s, 1000, 1, 10, '');
+        expect(liveTradeVolume(s, 1000, 1, 11, '')).toBe(0); // 重複
+        expect(liveTradeVolume(s, 990, 5, 9, '')).toBe(0); // 亂序晚到：已含在後一筆的差裡
+        expect(liveTradeVolume(s, 1003, 3, 12, '')).toBe(3);
+    });
+    it('a reset (day roll, new session) starts a new baseline with the trade\'s own volume', () => {
+        const s = emptyCumulativeVolume();
+        liveTradeVolume(s, 50_000, 1, 100, '');
+        expect(liveTradeVolume(s, 7, 7, 200, '')).toBe(7); // 累計歸零、時間比較新
+        expect(liveTradeVolume(s, 20, 3, 201, '')).toBe(13);
+    });
+    it('a new scope (another session, a reconnect) starts a new baseline', () => {
+        const s = emptyCumulativeVolume();
+        liveTradeVolume(s, 2_000_000, 10, 1, 'PreMarket');
+        expect(liveTradeVolume(s, 2_090_000, 100, 2, 'Regular')).toBe(100);
+        expect(liveTradeVolume(s, 2_090_300, 100, 3, 'Regular')).toBe(300);
     });
 });

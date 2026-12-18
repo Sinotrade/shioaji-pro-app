@@ -72,6 +72,7 @@ import {
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
 import { useQuote } from '../hooks/use-stream';
+import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../lib/stream';
 import { useChartFills } from '../hooks/use-chart-fills';
 import { highLowAvoid } from '../lib/chart-fill-marks';
 import {
@@ -207,7 +208,7 @@ import {
 } from '../lib/us/us-chart-session';
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { useTickBandsVersion } from '../lib/tick-bands';
-import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
+import { emptyCumulativeVolume, emptyPending, liveTradeVolume, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
@@ -1383,7 +1384,7 @@ export function CandleChart({
         const p = Number(liveQuote.close);
         if (Number.isFinite(p)) lastPriceRef.current = p;
     }
-    // 一筆成交併進目前的 K 棒（台股從行情 store、美股從逐筆通知進來）。
+    // 一筆成交併進目前的 K 棒（成交從逐筆通知、指數從行情 store 進來）。
     // 時間、時段與分桶都由 chart-trade 決定（與走勢圖同一套）
     const applyTradeRef = useRef<(trade: ChartTrade) => void>(() => {});
     applyTradeRef.current = (trade) => {
@@ -1456,13 +1457,18 @@ export function CandleChart({
         setHistoryError(false);
     };
     useEffect(() => {
-        // 美股個股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏），
-        // 改用下方的逐筆通知。美股指數沒有逐筆，和台股指數一樣用 quote_idx（時間是美東牆鐘）
+        // 美股個股不走這裡：見下方的逐筆通知。美股指數沒有逐筆，和台股指數一樣用
+        // quote_idx（時間是美東牆鐘）
         if (isUs && !usIndex) return;
         const seen = seenQuoteRef.current;
         const fresh = seen.key === quoteKey && seen.quote !== liveQuote;
         seenQuoteRef.current = { key: quoteKey, quote: liveQuote };
         if (!liveQuote || liveQuote.code !== quoteKey) return;
+        // 台股成交：新的一筆由下方的逐筆通知併入（行情 store 每 50ms 才通知一次、只看得到
+        // 那一批的最後一筆，開盤價、量會漏，#555）。這裡只在掛上圖、換週期／盤別時把
+        // store 目前那一筆補進新的一組（歷史可能還沒有進行中的這一分）
+        const isTick = liveQuote === quote?.tick;
+        if (isTick && fresh) return;
         // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
         // Y 軸尺度撐爆（issue #5），一律排除
         if ('simtrade' in liveQuote && liveQuote.simtrade) return;
@@ -1471,15 +1477,35 @@ export function CandleChart({
         if (fresh) countTrade(tradeStreamKey(quoteKey, isUs, usPick));
         applyTradeRef.current(trade);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [liveQuote, quote?.tick?.volume, quoteKey, isUs, usIndex, tf.minutes, dayOnly]);
+    }, [liveQuote, quoteKey, isUs, usIndex, tf.minutes, dayOnly]);
+    // 台股：每筆成交（onAnyTick，已排除試撮與零股）。量用累計量前後兩筆的差
+    // （liveTradeVolume）：伺服器端落後丟掉的成交也算得到；重新連線後重新記基準
+    useEffect(() => {
+        if (isUs) return;
+        const cum = emptyCumulativeVolume();
+        return onAnyTick((tick) => {
+            if (tick.code !== quoteKey) return;
+            const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
+            if (!trade) return;
+            trade.volume = liveTradeVolume(cum, tick.total_volume, tick.volume, trade.time, String(streamConnectionEpoch()));
+            countTrade(tradeStreamKey(quoteKey, false, ''));
+            applyTradeRef.current(trade);
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isUs, quoteKey]);
     // 美股：每筆成交（recordUsTick 的通知，帶 session 與單筆量）依 session 欄位
     // 只併選定盤別的成交（一般盤＝一般盤＋收盤競價；與歷史查的 sessions 一致）。
-    // 零股、特殊條件成交只加量（usChartTrade 的 volumeOnly）
+    // 零股、特殊條件成交只加量（usChartTrade 的 volumeOnly）。量用累計量前後兩筆的差：
+    // 預設訂的 Tick 不含零股與特殊條件成交（#555）。每一筆都要記累計（不論畫不畫），
+    // 差只在同一個盤別內算；美股成交串流斷線重連後重新記基準
     useEffect(() => {
         if (!isUs || usIndex) return;
-        return subscribeUsSessionTicks(quoteKey, () => {
+        let cum = emptyCumulativeVolume();
+        const offReset = onUsTickStreamReset(() => { cum = emptyCumulativeVolume(); });
+        const offTicks = subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
             if (!meta) return;
+            const volume = liveTradeVolume(cum, meta.totalVolume, meta.volume, meta.tsUs ?? meta.ts * 1000, meta.session);
             // 這筆成交算進每個收它的盤別（與 usChartTrade 同一套判斷）。牆鐘只有盤後要看
             // （收盤競價歸一般盤），其他盤別只看 session 欄位：逐筆熱路徑上不多換算一次牆鐘
             const wall = meta.session === 'AfterHours' ? nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts) : 0;
@@ -1487,8 +1513,16 @@ export function CandleChart({
                 for (const s of US_CHART_SESSIONS) if (usSessionAcceptsTrade(s.key, meta.session, wall)) countTrade(tradeStreamKey(quoteKey, true, s.key));
             }
             const trade = usChartTrade(meta, usPick);
-            if (trade) applyTradeRef.current(trade);
+            if (!trade) return;
+            trade.volume = volume;
+            // 只加量的成交沒有量可加（重複、亂序）就不用動 K 棒
+            if (trade.volumeOnly && !(volume > 0)) return;
+            applyTradeRef.current(trade);
         });
+        return () => {
+            offReset();
+            offTicks();
+        };
     }, [isUs, usIndex, quoteKey, usPick]);
 
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉

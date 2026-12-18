@@ -6,7 +6,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created } from './chart-session.test-harness';
+import { created, emitTick } from './chart-session.test-harness';
 import type { Candle } from '../lib/types/market';
 
 vi.hoisted(() => {
@@ -20,6 +20,7 @@ vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => 
 const twFetch = vi.fn();
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {}, fetchKbars: (...a: unknown[]) => twFetch(...a) }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 let quote: any = undefined;
 const quoteListeners = new Set<() => void>();
 vi.mock('../hooks/use-stream', async () => {
@@ -232,7 +233,7 @@ describe('CandleChart: switch interval and back within the cache TTL (#552)', ()
     let twSeq = 0;
     const twTick = (time: string, close: number, volume: number) => {
         quote = { tick: { code: 'TXFR1', date: '2026-10-08', time, close, volume }, seq: ++twSeq, lastDir: 0, flashSeq: 0 };
-        act(() => quoteListeners.forEach((l) => l()));
+        act(() => { emitTick(quote.tick); quoteListeners.forEach((l) => l()); });
     };
 
     it('TW futures 1m → 5m → 1m: the same — re-asks and the current bar has the trades made while away', async () => {
@@ -328,7 +329,7 @@ describe('CandleChart: switch interval and back within the cache TTL (#552)', ()
         }
         expect(twMinuteFetches()).toBe(1);
         quote = { tick: { code: 'TXFR1', date: '2026-10-09', time: '08:46:10', close: 20110, volume: 3 }, seq: 99, lastDir: 0, flashSeq: 0 };
-        act(() => quoteListeners.forEach((l) => l()));
+        act(() => { emitTick(quote.tick); quoteListeners.forEach((l) => l()); });
         for (const iv of ['5m', '1m']) {
             act(() => r.update(createElement(CandleChart, twProps(iv) as any)));
             await flush();

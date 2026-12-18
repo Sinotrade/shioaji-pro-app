@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created, kbars } from './chart-session.test-harness';
+import { created, kbars, emitTick } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -15,6 +15,7 @@ vi.hoisted(() => {
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -45,7 +46,7 @@ const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: 
 
 function pushTick(date: string, time: string, close: number, code = 'TXFR1') {
     quote = { tick: { code, date, time, close, volume: 3 }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
-    act(() => listeners.forEach((l) => l()));
+    act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); });
 }
 const flush = async () => {
     for (let i = 0; i < 6; i++) await act(async () => {});

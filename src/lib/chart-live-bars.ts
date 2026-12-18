@@ -103,3 +103,49 @@ export function mergePendingTrades(
     }
     return tail;
 }
+
+// ---- 即時 K 棒的量：累計量（total_volume）前後兩筆的差（#555） ----
+//
+// 逐筆加總會少算：台股 SSE 端落後時伺服器會丟掉成交（不另外通知）；美股預設訂的
+// `Tick`（TICL）不含零股與特殊條件成交，量可以差到十幾倍。total_volume 是交易所的
+// 完整累計量，這一筆和上一筆的差＝這段時間所有計量成交，與伺服器 1 分 K 的量同一個來源。
+// 價格（開高低收）照舊逐筆。
+//
+// - 沒有累計量（0、缺）：用這一筆自己的量
+// - 第一筆、或 scope 換了（換商品、換盤別、重新連線）：先記基準，用自己的量 — 不把
+//   累計整包、或斷線／換盤別期間的量算進一根 K 棒
+// - 累計變大：用差
+// - 累計沒變：重複送的、或已算過的成交（晚到的舊交易日成交）→ 0
+// - 累計變小：時間比上一筆新＝換日或換盤歸零 → 重新記基準、用自己的量；
+//   時間比較舊＝亂序晚到，量已含在後一筆的差裡 → 0
+
+export interface CumulativeVolume {
+    total: number;
+    time: number;
+    scope: string;
+}
+
+export function emptyCumulativeVolume(): CumulativeVolume {
+    return { total: 0, time: -Infinity, scope: '' };
+}
+
+/** 這一筆成交要算進 K 棒的量（會更新 state）。time 只拿來比先後 */
+export function liveTradeVolume(state: CumulativeVolume, total: number | undefined, volume: number, time: number, scope: string): number {
+    const own = volume > 0 ? volume : 0;
+    if (!(total! > 0) || !Number.isFinite(total)) return own;
+    const t = total!;
+    if (state.total > 0 && state.scope === scope) {
+        if (t > state.total) {
+            const delta = t - state.total;
+            state.total = t;
+            if (time > state.time) state.time = time;
+            return delta;
+        }
+        if (t === state.total) return 0;
+        if (!(time > state.time)) return 0;
+    }
+    state.total = t;
+    state.time = time;
+    state.scope = scope;
+    return own;
+}
