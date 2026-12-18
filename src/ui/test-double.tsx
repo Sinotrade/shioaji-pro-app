@@ -26,9 +26,10 @@ export const Dialog = ({ open, onClose, title, actions, children }: DialogProps)
         title === undefined ? null : actions) : null);
 export const DialogTitle = ({ children }: DialogTitleProps) => h('h2', null, children);
 
-export const Tabs = <T extends string>({ items, value, onChange, children }: TabsProps<T>) =>
+export const Tabs = <T extends string>({ items, value, onChange, actions, children }: TabsProps<T>) =>
     h('div', null,
         items.map((i) => h('button', { key: i.value, role: 'tab', 'aria-selected': i.value === value, onClick: () => onChange(i.value) }, i.label)),
+        actions,
         children);
 
 export const Switch = ({ checked, label, onChange, disabled, title }: SwitchProps) =>

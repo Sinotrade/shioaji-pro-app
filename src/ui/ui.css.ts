@@ -133,6 +133,9 @@ export const collapsiblePanel = style({
 // 分頁列：指示線以這裡為基準定位
 export const tabList = style({ position: 'relative' });
 
+// Tabs 有 actions 時：分頁列與 actions 同一列，寬度不夠時換行（〈寬度不夠時〉）
+export const tabsHeader = style({ display: 'flex', alignItems: 'center', flexWrap: 'wrap' });
+
 // 指示線的位置與長度（--active-tab-* 由 Base UI 量）；顏色、粗細、貼哪一邊由頁面的 indicatorClassName 給
 export const tabIndicator = style({
     position: 'absolute',

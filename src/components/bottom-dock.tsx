@@ -60,7 +60,9 @@ import {
     type ViewMode,
 } from './bottom-dock-shared';
 import * as styles from './bottom-dock.css';
+import * as c from './controls.css';
 import * as panel from './panel.css';
+import { Segmented, Tabs } from '../ui';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
 
 type TabKey = 'positions' | 'orders' | 'account';
@@ -186,13 +188,13 @@ export function BottomDock({
     const posCount = sumRows.length + usPositions;
     const ordActive = activeOrders + (us.shown ? us.activeOrders : 0);
     const ordTotal = scopedTrades.length + (us.shown ? us.totalOrders : 0);
-    const tabs: { key: TabKey; label: string }[] = [
-        { key: 'positions', label: `持倉 Positions [${posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
+    const tabs: { value: TabKey; label: string }[] = [
+        { value: 'positions', label: `持倉 Positions [${posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
         {
-            key: 'orders',
+            value: 'orders',
             label: `委託 Orders [${ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
         },
-        { key: 'account', label: '帳務/交割 Account' },
+        { value: 'account', label: '帳務/交割 Account' },
     ];
 
     const totalPnl = sumRows.reduce((s, p) => s + p.pnl, 0);
@@ -241,35 +243,40 @@ export function BottomDock({
     const statusLabel = usOnly
         ? (usQuery.problem ? '待對帳' : modeLabel)
         : queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error) ? reconcileLabel(queryStatus.reasons) : modeLabel;
-    const statusTitle = usOnly ? usQuery.problem ?? modeTitle : queryStatus.error ?? modeTitle;
+    // 狀態的說明寫在摘要列尾端（看得到的提示，不用 title）。台股查詢錯誤已在下方的錯誤列顯示，這裡只寫估算方式；
+    // 只看美股時寫美股查詢的問題（沒有問題時寫估算方式）
+    const statusHint = usOnly ? usQuery.problem ?? modeTitle : modeTitle;
     const statusUpdatedAt = usOnly ? usQuery.updatedAt : queryStatus.updatedAt;
 
     // 帳務分頁的美股區只查範圍內的 H 帳戶
     const usScopeAccounts = tradable.filter((a) => a.account_type === 'H' && usInScope(a, market, scope));
 
-    const marketChips: { key: MarketFilter; label: string }[] = [
-        { key: 'all', label: '全部' },
-        { key: 'S', label: '證券' },
-        { key: 'F', label: '期貨' },
-        { key: 'H', label: '美股' },
+    const marketChips: { value: MarketFilter; label: string }[] = [
+        { value: 'all', label: '全部' },
+        { value: 'S', label: '證券' },
+        { value: 'F', label: '期貨' },
+        { value: 'H', label: '美股' },
     ];
 
+    const statusText = `${statusLabel}${statusUpdatedAt ? ` · 查詢 ${new Date(statusUpdatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}`;
+
+    // 分頁列與篩選同一列（Tabs 的 actions）；委託分頁有刪改單，換頁時內容只淡入（slide={false}，UX-TRADE-10）
     return (
-        <div className={styles.dock}>
-            <div className={styles.tabBar}>
-                {tabs.map((t) => (
-                    <button
-                        key={t.key}
-                        className={styles.tab[tab === t.key ? 'on' : 'off']}
-                        onClick={() => setTab(t.key)}
-                    >
-                        {t.label}
-                    </button>
-                ))}
-                <span className={styles.tabStatus} title={statusTitle}>
-                    {statusLabel}
-                    {statusUpdatedAt ? ` · 查詢 ${new Date(statusUpdatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
-                </span>
+        <Tabs
+            label='持倉、委託與帳務'
+            orientation='horizontal'
+            slide={false}
+            value={tab}
+            onChange={setTab}
+            items={tabs}
+            className={styles.dock}
+            headerClassName={styles.tabBar}
+            listClassName={`${c.tabList} ${styles.tabList}`}
+            // 不用滑動的 indicatorClassName：這個元件跟著持倉報價重畫，指示線每次 render 都會量版面（UX-PERF-1）；選中的外框與淡底由 tabOn 畫
+            tabClassName={(on) => `${c.tab({ on, size: 'sm' })} ${styles.tabOn}`}
+            panelClassName={styles.dockPanel}
+            actions={<>
+                <span className={styles.tabStatus}>{statusText}</span>
                 <span className={styles.tabSpacer} />
                 <select
                     className={styles.scopeSelect}
@@ -317,42 +324,17 @@ export function BottomDock({
                         );
                     })}
                 </select>
-                <span className={styles.ctrlGroup}>
-                    <button
-                        className={
-                            styles.ctrlOpt[mode === 'merged' ? 'on' : 'off']
-                        }
-                        aria-pressed={mode === 'merged'}
-                        onClick={() => setMode('merged')}
-                    >
-                        合併
-                    </button>
-                    <button
-                        className={
-                            styles.ctrlOpt[mode === 'grouped' ? 'on' : 'off']
-                        }
-                        aria-pressed={mode === 'grouped'}
-                        onClick={() => setMode('grouped')}
-                    >
-                        分帳戶
-                    </button>
-                </span>
-                <span className={styles.ctrlGroup}>
-                    {marketChips.map((c) => (
-                        <button
-                            key={c.key}
-                            className={
-                                styles.ctrlOpt[market === c.key ? 'on' : 'off']
-                            }
-                            aria-pressed={market === c.key}
-                            onClick={() => setMarket(c.key)}
-                        >
-                            {c.label}
-                        </button>
-                    ))}
-                </span>
+                <Segmented
+                    label='帳戶顯示方式'
+                    size='sm'
+                    value={mode}
+                    onChange={setMode}
+                    options={[{ value: 'merged', label: '合併' }, { value: 'grouped', label: '分帳戶' }]}
+                />
+                <Segmented label='市場' size='sm' value={market} onChange={setMarket} options={marketChips} />
                 <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
-            </div>
+            </>}
+        >
             <div className={styles.summaryRow}>
                 {!usOnly && <span className={styles.sumItem}>
                     <span className={styles.sumLabel}>{us.shown ? '總損益（台幣）' : '總損益'}</span>
@@ -411,6 +393,7 @@ export function BottomDock({
                         </span>
                     </span>
                 )}
+                <span className={styles.statusHint}>{statusHint}</span>
             </div>
             {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} className={styles.queryError}>{queryError}</div>}
             {tab === 'positions' && (
@@ -479,6 +462,6 @@ export function BottomDock({
                     {us.shown && <UsTodayPnlSection accounts={usScopeAccounts} />}
                 </div>
             )}
-        </div>
+        </Tabs>
     );
 }

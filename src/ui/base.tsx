@@ -86,16 +86,24 @@ export function DialogTitle({ className = css.dialogTitle, children }: DialogTit
 }
 
 export function Tabs<T extends string>(p: TabsProps<T>) {
+    const list = (
+        <BTabs.List className={`${css.tabList} ${p.listClassName}`} aria-label={p.label} activateOnFocus={p.activateOnFocus ?? false}>
+            {p.items.map((i) => (
+                <BTabs.Tab key={i.value} value={i.value} className={p.tabClassName(i.value === p.value)}>
+                    {i.label}
+                </BTabs.Tab>
+            ))}
+            {p.indicatorClassName && <BTabs.Indicator className={`${css.tabIndicator} ${p.indicatorClassName}`} />}
+        </BTabs.List>
+    );
     return (
         <BTabs.Root value={p.value} onValueChange={(v) => p.onChange(v as T)} orientation={p.orientation ?? 'vertical'} className={p.className}>
-            <BTabs.List className={`${css.tabList} ${p.listClassName}`} aria-label={p.label} activateOnFocus={p.activateOnFocus ?? false}>
-                {p.items.map((i) => (
-                    <BTabs.Tab key={i.value} value={i.value} className={p.tabClassName(i.value === p.value)}>
-                        {i.label}
-                    </BTabs.Tab>
-                ))}
-                {p.indicatorClassName && <BTabs.Indicator className={`${css.tabIndicator} ${p.indicatorClassName}`} />}
-            </BTabs.List>
+            {p.actions == null ? list : (
+                <div className={`${css.tabsHeader} ${p.headerClassName ?? ''}`}>
+                    {list}
+                    {p.actions}
+                </div>
+            )}
             {/* 換頁時重新掛上，內容的進場動畫才會再播 */}
             <BTabs.Panel key={p.value} value={p.value} className={`${p.slide === false ? css.tabPanelFade : css.tabPanel} ${p.panelClassName}`}>
                 {p.children}
@@ -298,7 +306,7 @@ export function Slider({ value, label, onChange, min, max, step = 1, disabled, v
     );
 }
 
-export function Segmented<T extends string | number>({ value, onChange, options, label }: SegmentedProps<T>) {
+export function Segmented<T extends string | number>({ value, onChange, options, label, size }: SegmentedProps<T>) {
     // shortcut: 選取塊的位置假設每段等寬（segmentGroup 的 gridAutoColumns 每格同寬）；要讓每段依文字長度不同寬時，改成量每段的位置
     const selected = options.findIndex((o) => o.value === value);
     return (
@@ -316,7 +324,7 @@ export function Segmented<T extends string | number>({ value, onChange, options,
             )}
             {options.map((o) => (
                 <BToggle key={String(o.value)} value={String(o.value)}
-                    className={segment({ active: o.value === value, pill: true })}>
+                    className={segment({ active: o.value === value, pill: true, size })}>
                     {o.label}
                 </BToggle>
             ))}
