@@ -18,6 +18,7 @@ import {
     fetchModels,
     needsTranslation,
     scrubKey,
+    visionOk,
 } from './ai.mjs';
 
 const KEY = 'sk-test-SECRET-1234567890abcd';
@@ -428,5 +429,110 @@ describe('外文貼文翻譯', () => {
         expect(rig({ disk }).ai.view().tr).toBe('auto');
         expect(a.ai.saveSettings({ provider: 'anthropic' }).ai.tr).toBe('auto'); // 舊版網頁沒送 tr：照舊
         expect(a.ai.deleteKey()).toMatchObject({ tr: 'manual', auto: false, hasKey: false });
+    });
+});
+
+describe('解讀一起看附圖', () => {
+    const IMG1 = 'https://img.example/a.jpg';
+    const IMG2 = 'https://img.example/b.png';
+    const IMG3 = 'https://img.example/c.jpg';
+    const imgRes = (type = 'image/jpeg') => new Response(new Uint8Array(12).fill(7), { status: 200, headers: { 'content-type': type } });
+
+    it('提示：有送圖寫送了幾張；有圖沒送寫「這次沒有送上」；規則要先對照圖片、看不出來不要猜代號', () => {
+        const p = post({ images: [IMG1, IMG2, IMG3] });
+        const sent = buildPrompt({ post: p, name: '巴ZZ', intro: '' }, '', { images: [{ type: 'image/jpeg', b64: 'AA' }] });
+        expect(sent.user).toContain('（貼文附了 3 張圖，這裡送上 1 張）');
+        expect(sent.images).toHaveLength(1);
+        expect(buildPrompt({ post: p, name: '巴ZZ', intro: '' }, '').user).toContain('這次沒有送上，看不到圖的內容');
+        expect(SYSTEM_RULES).toContain('先對照圖片');
+        expect(SYSTEM_RULES).toContain('不要自己猜是哪一檔股票');
+    });
+
+    it('各家帶圖的長相：Claude 圖片區塊在文字前、OpenAI 相容用 image_url（data 網址）、Gemini 用 inline_data；DeepSeek 不收圖', async () => {
+        const prompt = { system: 'SYS', user: 'USER', images: [{ type: 'image/jpeg', b64: 'QUJD' }] };
+        const net = fakeNet((c) =>
+            c.url.includes('anthropic')
+                ? claudeOk('ok')
+                : c.url.includes('generativelanguage')
+                  ? jsonRes({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] })
+                  : jsonRes({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }),
+        );
+        await callAi({ provider: 'anthropic', model: 'claude-opus-5-5' }, KEY, prompt, { fetchImpl: net.fetchImpl });
+        expect(net.calls[0].body.messages[0].content).toEqual([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } }, { type: 'text', text: 'USER' }]);
+        await callAi({ provider: 'openai', model: 'gpt-5' }, KEY, prompt, { fetchImpl: net.fetchImpl });
+        expect(net.calls[1].body.messages[1].content).toEqual([{ type: 'text', text: 'USER' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }]);
+        await callAi({ provider: 'gemini', model: 'gemini-3-pro' }, KEY, prompt, { fetchImpl: net.fetchImpl });
+        expect(net.calls[2].body.contents[0].parts).toEqual([{ inline_data: { mime_type: 'image/jpeg', data: 'QUJD' } }, { text: 'USER' }]);
+        expect(visionOk('deepseek')).toBe(false);
+        expect(visionOk('anthropic')).toBe(true);
+    });
+
+    it('解讀時拿附圖：最多 2 張、不是圖的跳過；只有圖沒有字的也能解讀；關掉看附圖就不拿圖', async () => {
+        const handler = (c) => {
+            if (c.url === IMG1) return imgRes('image/jpeg');
+            if (c.url === IMG2) return new Response('<html>', { status: 200, headers: { 'content-type': 'text/html' } });
+            if (c.url === IMG3) return imgRes('image/png');
+            return claudeOk('重點：正二報價 23.30。');
+        };
+        const r = rig({ posts: [post({ key: 7, text: '2330', images: [IMG1, IMG2, IMG3, 'https://img.example/d.jpg'] }), post({ key: 8, text: '', images: [IMG1] })], net: fakeNet(handler) });
+        r.ai.saveSettings({ provider: 'anthropic', key: KEY });
+        expect(r.ai.view().images).toBe(true);
+        expect(r.ai.explain(7).ok).toBe(true);
+        await r.ai.idle();
+        const aiCall = r.net.calls.find((c) => c.url.includes('anthropic'));
+        const blocks = aiCall.body.messages[0].content;
+        expect(blocks.filter((b) => b.type === 'image').map((b) => b.source.media_type)).toEqual(['image/jpeg', 'image/png']);
+        expect(blocks.at(-1).text).toContain('這裡送上 2 張');
+        expect(r.net.calls.some((c) => c.url === 'https://img.example/d.jpg')).toBe(false);
+        expect(r.watcher.map.get(7).ai).toMatchObject({ state: 'done', images: 2 });
+        expect(r.ai.explain(8).ok).toBe(true);
+        await r.ai.idle();
+        expect(r.watcher.map.get(8).ai.state).toBe('done');
+
+        r.ai.saveSettings({ provider: 'anthropic', images: false });
+        expect(r.ai.view().images).toBe(false);
+        const before = r.net.calls.length;
+        expect(r.ai.explain(8).error).toBe('這篇沒有文字，AI 讀不到圖片和影片');
+        expect(r.ai.explain(7).ok).toBe(true);
+        await r.ai.idle();
+        expect(r.net.calls.slice(before).some((c) => c.url.startsWith('https://img.example/'))).toBe(false);
+    });
+
+    it('DeepSeek：不拿圖，提示寫「這次沒有送上」', async () => {
+        const r = rig({
+            posts: [post({ key: 7, text: '2330', images: [IMG1] })],
+            net: fakeNet((c) => (c.url === IMG1 ? imgRes() : jsonRes({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }))),
+        });
+        r.ai.saveSettings({ provider: 'deepseek', key: KEY });
+        r.ai.explain(7);
+        await r.ai.idle();
+        expect(r.net.calls.some((c) => c.url === IMG1)).toBe(false);
+        expect(r.net.calls[0].body.messages[1].content).toContain('這次沒有送上');
+    });
+
+    it('這個模型不收圖（400）：改成只送文字再試一次、結果註明；不是 400 的錯照樣失敗', async () => {
+        let n = 0;
+        const handler = (c) => {
+            if (c.url === IMG1) return imgRes('image/jpeg');
+            n += 1;
+            return n === 1 ? jsonRes({ error: { message: 'image input not supported' } }, 400) : claudeOk('只看文字的解讀');
+        };
+        const r = rig({ posts: [post({ key: 7, text: '2330', images: [IMG1] })], net: fakeNet(handler) });
+        r.ai.saveSettings({ provider: 'anthropic', key: KEY });
+        r.ai.explain(7);
+        await r.ai.idle();
+        const ai = r.watcher.map.get(7).ai;
+        expect(ai).toMatchObject({ state: 'done', text: '只看文字的解讀', note: '這個模型不收圖片，只用文字解讀' });
+        expect(ai.images).toBeUndefined();
+        const calls = r.net.calls.filter((c) => c.url.includes('anthropic'));
+        expect(calls).toHaveLength(2);
+        expect(calls[1].body.messages[0].content).toContain('這次沒有送上');
+
+        const r2 = rig({ posts: [post({ key: 7, text: '2330', images: [IMG1] })], net: fakeNet((c) => (c.url === IMG1 ? imgRes() : jsonRes({}, 401))) });
+        r2.ai.saveSettings({ provider: 'anthropic', key: KEY });
+        r2.ai.explain(7);
+        await r2.ai.idle();
+        expect(r2.watcher.map.get(7).ai.state).toBe('error');
+        expect(r2.net.calls.filter((c) => c.url.includes('anthropic'))).toHaveLength(1);
     });
 });
