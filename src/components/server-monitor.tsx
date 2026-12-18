@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { getMarketLimiterState, subscribeMarketLimiter } from '../lib/market-limiter';
 import { getApiBase, isTauri } from '../lib/runtime';
 import { useMonitorResource } from '../hooks/use-monitor-resource';
 import { completionWindows, monitorWarnings, parseMetrics, parseSubscriptions, parseUsage, quotaState, type MetricsReport } from '../lib/server-monitor';
@@ -13,6 +14,23 @@ function RateCard({ report, label, seconds }: { report: MetricsReport | null; la
     const values = report ? completionWindows(report, seconds) : { latest: null, peak: null };
     return <Card label={label} value={<>{values.latest ?? '—'} <small>次 / {seconds} 秒</small></>}>
         <span className={styles.caption}>近 5 分鐘完整短窗尖峰 {values.peak ?? '—'} 次</span>
+    </Card>;
+}
+
+// 本視窗限流器的用量；冷卻中每秒更新剩餘秒數
+function LimiterCard({ active }: { active: boolean }) {
+    const limiter = useSyncExternalStore(subscribeMarketLimiter, getMarketLimiterState);
+    const [now, setNow] = useState(() => Date.now());
+    const cooling = limiter.cooldownUntil > 0;
+    useEffect(() => {
+        if (!cooling || !active) return;
+        setNow(Date.now());
+        const timer = setInterval(() => setNow(Date.now()), 1_000);
+        return () => clearInterval(timer);
+    }, [cooling, active]);
+    const left = Math.max(0, Math.ceil((limiter.cooldownUntil - now) / 1_000));
+    return <Card label="本視窗已送出行情請求" value={<>{limiter.requests} <small>次</small></>} tone={cooling ? 'warning' : 'normal'}>
+        <span className={styles.caption}>折算額度 {limiter.units} 次（K 線每 30 天算 1 次）<br />{cooling ? `冷卻中，約 ${left} 秒後自動續傳` : '未在冷卻'}<br />彈出視窗與系統匣另外計算。</span>
     </Card>;
 }
 
@@ -79,6 +97,7 @@ export function ServerMonitor() {
                 <span className={styles.caption}>Shioaji 限制：每人身分證最多 5 條登入連線。<br />SSE 用戶端與訂閱數不等於登入連線數。</span>
                 <span className={styles.caption}>每日登入限制 1,000 次；目前累計未提供。</span>
             </Card>
+            <LimiterCard active={enabled} />
         </div>
         <p className={styles.note}>80% 為 App 提醒門檻。額度耗盡時 ticks／snapshots／kbars 可能回空；即時訂閱不消耗這項流量，不能用額度判定 SSE 是否正常。</p>
         <h3 className={styles.subtitle}>查詢壓力 · 本 Server</h3>

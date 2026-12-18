@@ -357,3 +357,20 @@ export const dialogActions = style({
 });
 // 觸控時 44px 要寫在這裡：這條比 button 的觸控規則晚載入、權重一樣
 globalStyle(`${dialogActions} > *`, { minWidth: `calc(${vars.space[8]} * 2)`, '@media': { [TOUCH]: { minHeight: '44px' } } });
+
+// Popover：透明遮罩接住點外面的那一下（UX-TRADE-10）；層級同其他浮層，排在浮出內容下面
+export const popoverBackdrop = style({ position: 'fixed', inset: 0, zIndex: vars.z.popover });
+
+export const menuPopup = style([popupMotion, {
+    minWidth: '11rem',
+    maxHeight: 'var(--available-height)',
+    overflowY: 'auto',
+    padding: vars.space[2],
+    fontSize: vars.fontSize[3],
+    color: vars.color.foreground,
+    background: vars.color.panelRaised,
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: concentric(vars.space[2]),
+    boxShadow: vars.shadow.popover,
+    outline: '2px solid transparent',
+}]);

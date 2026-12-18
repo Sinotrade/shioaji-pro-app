@@ -1081,7 +1081,9 @@ export function IntradayChart({
         const recentStart = dateStrOffset(4);
         const usExtended = isUs && usPick !== 'regular';
         const usSessions = isUs ? usKbarSessions(usPick) : undefined;
-        fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision, usSessions })
+        const abort = new AbortController();
+        const queued = { priority: 'chart' as const, signal: abort.signal };
+        fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision, usSessions, ...queued })
             .then(async (k) => {
                 if (cancelled || !priceSeriesRef.current) return;
                 let all = kbarsToMinBars(k);
@@ -1094,7 +1096,7 @@ export function IntradayChart({
                 const usRegularForReference = async (): Promise<MinBar[]> => {
                     if (!usSessions || usSessions.includes('Regular')) return usRegular;
                     try {
-                        const r = await fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision });
+                        const r = await fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision, ...queued });
                         return kbarsToMinBars(r).filter((b) => isUsRegularLabel(b.time));
                     } catch {
                         return [];
@@ -1120,7 +1122,7 @@ export function IntradayChart({
                     if (!lastNight || sessionWindowFor(sk, lastNight.time).start < queryStart) {
                         const older = kbarsToMinBars(await fetchChartHistory(
                             contract, dateStrOffset(29), recentStart,
-                            { revision: historyRevision, usSessions },
+                            { revision: historyRevision, usSessions, ...queued },
                         ));
                         if (cancelled || !priceSeriesRef.current) return;
                         // The boundary date is intentionally queried twice.
@@ -1355,6 +1357,7 @@ export function IntradayChart({
             });
         return () => {
             cancelled = true;
+            abort.abort();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contract, reloadSeq, optsKey, sessionMode]);

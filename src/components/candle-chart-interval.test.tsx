@@ -13,6 +13,7 @@ vi.hoisted(() => {
 });
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
+vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
 
 let quote: any = undefined;
@@ -108,7 +109,7 @@ describe('CandleChart interval persistence (#331)', () => {
         const r = mount({ contract: { ...stk }, interval: '1D', onIntervalChange: onChange });
         await flush();
         expect(fromDays().at(-1)).toBe(dateStrOffset(240));
-        act(() => btn(r, '60m')[0]!.props.onClick());
+        act(() => btn(r, '1h')[0]!.props.onClick());
         expect(onChange).toHaveBeenCalledWith('60m');
         await flush();
         // controlled: until the workspace stores the new value the chart stays on 1D
@@ -132,7 +133,7 @@ describe('CandleChart interval persistence (#331)', () => {
         const r = mount({ contract: { ...stk }, interval: '15m' });
         await flush();
         expect(fromDays().at(-1)).toBe(dateStrOffset(20));
-        act(() => btn(r, '1m')[0]!.props.onClick());
+        act(() => btn(r, '1分')[0]!.props.onClick());
         await flush();
         expect(fromDays().at(-1)).toBe(dateStrOffset(3));
     });

@@ -1,3 +1,4 @@
+import { isMarketCancelled, sharedAbort, type MarketPriority } from './market-limiter';
 import { getApiBase } from './runtime';
 import { fetchKbars } from './shioaji';
 import type { ContractBase } from './types/contract';
@@ -44,14 +45,20 @@ export type ChartKBars = KBars & { usExtendedHistory?: boolean };
 export interface ChartHistoryOpts {
     timeoutMs?: number;
     revision?: number;
+    /** 純過去的範圍：成功有資料就一直沿用（不看 revision）；失敗或空結果在 revision 改變時重抓 */
+    reusePast?: boolean;
+    priority?: MarketPriority;
+    /** 換商品／週期時取消還在排隊的請求；共用快取的其他呼叫端還在等時不取消 */
+    signal?: AbortSignal;
     /** 美股要的盤別（kbars 的 sessions；省略＝一般盤，見 us-chart-session usKbarSessions）；台股忽略 */
     usSessions?: readonly UsHistorySession[];
 }
 
 /** 依 region 取 1 分 K：台股 /data/kbars；美股走 us-history（一次最多 30 天，自動分段） */
 function fetchMinuteKbars(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts): Promise<ChartKBars> {
-    if (contract.region === 'US') return fetchUsKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, sessions: opts?.usSessions }).then(usCandlesToKbars);
-    return fetchKbars(contract, start, end, { timeoutMs: opts?.timeoutMs });
+    const queued = { ...(opts?.priority ? { priority: opts.priority } : {}), ...(opts?.signal ? { signal: opts.signal } : {}) };
+    if (contract.region === 'US') return fetchUsKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, sessions: opts?.usSessions, ...queued }).then(usCandlesToKbars);
+    return fetchKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, ...queued });
 }
 
 /** 範圍含近兩天（可能還在長的當日資料）的快取只用這麼久 */
@@ -60,8 +67,11 @@ export const LIVE_HISTORY_TTL_MS = 60_000;
 interface CachedHistory {
     at: number;
     live: boolean;
+    revision: number;
     /** 成功且有資料才會變 true；失敗、空結果維持 false */
     hasData: boolean;
+    controller: AbortController;
+    abort: ReturnType<typeof sharedAbort>;
     promise: Promise<ChartKBars>;
 }
 const requests = new Map<string, CachedHistory>();
@@ -82,17 +92,28 @@ function marketToday(contract: ContractBase, nowMs: number): string {
  * 純過去的範圍不會再變，也一直沿用。 */
 export function fetchChartHistory(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts, nowMs = Date.now()) {
     const usSessions = contract.region === 'US' ? opts?.usSessions : undefined;
-    const key = JSON.stringify([getApiBase(), contract, start, end, opts?.revision ?? 0, usSessions ?? null]);
+    const revision = opts?.revision ?? 0;
+    const key = JSON.stringify([getApiBase(), contract, start, end, opts?.reusePast ? 'past' : revision, usSessions ?? null]);
     const hit = requests.get(key);
-    if (hit && !(hit.live && hit.hasData && nowMs - hit.at > LIVE_HISTORY_TTL_MS)) return hit.promise;
-    const promise = fetchMinuteKbars(contract, start, end, { ...opts, usSessions });
+    const retry = opts?.reusePast && hit && !hit.hasData && hit.revision !== revision;
+    if (hit && !retry && !hit.controller.signal.aborted && !(hit.live && hit.hasData && nowMs - hit.at > LIVE_HISTORY_TTL_MS)) {
+        hit.abort.join(opts?.signal);
+        return hit.promise;
+    }
+    const controller = new AbortController();
+    const abort = sharedAbort(() => controller.abort());
+    const promise = fetchMinuteKbars(contract, start, end, { ...opts, usSessions, signal: opts?.signal ? controller.signal : undefined });
+    abort.join(opts?.signal);
     // 範圍的結束日到了商品所在市場的今天，才算「含當日」
-    const entry: CachedHistory = { at: nowMs, live: end >= marketToday(contract, nowMs), hasData: false, promise };
+    const entry: CachedHistory = { at: nowMs, live: end >= marketToday(contract, nowMs), revision, hasData: false, controller, abort, promise };
     promise.then(
         (k) => {
             if ((k?.datetime?.length ?? 0) > 0) entry.hasData = true;
         },
-        () => {},
+        // 取消不是失敗：不留在快取
+        (e) => {
+            if (isMarketCancelled(e) && requests.get(key) === entry) requests.delete(key);
+        },
     );
     requests.delete(key);
     requests.set(key, entry);

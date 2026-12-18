@@ -31,6 +31,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 分段切換 | `src/ui` 的 `Segmented`（外觀是 `controls.css.ts` 的 `segment`；既有程式用的 `hud-header.css.ts` 的 `opt` 是另一份自己的樣式） | — |
 | 單選清單 | `src/ui` 的 `RadioGroup`；外觀用 `controls.css.ts` 的 `radioItem`（`itemClassName`）、`radio`（`dotClassName`） | — |
 | 浮出內容（滑過出現、點一下固定） | `src/ui` 的 `HoverPopover` | — |
+| 點一下開、裡面有按鈕的浮層（例：K 線週期選單） | `src/ui` 的 `Popover`（選項只有文字的單選仍用下拉選單） | — |
 | 展開收合 | `src/ui` 的 `Collapsible` | — |
 | 下拉選單（選項只有文字） | 原生 `<select>`＋`controls.css.ts` 的 `select` | — |
 | 下拉選單（選項有色塊等內容） | `src/ui` 的 `Select` | — |
@@ -85,6 +86,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項是強調色字＋`accentDim` 淡底，右邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
+| `Popover` | 點按鈕開關；點外面由透明遮罩接住，只關浮層、不傳到底下（UX-TRADE-10）；第一下 Esc 只關浮層；離按鈕 `space[2]`、靠按鈕左緣對齊，太高時自己捲；`vars.z.popover` | 內容要在選完後關閉時，`children` 用函式取得 `close`。按鈕外觀由頁面的 `triggerClassName` 給 |
 | `Collapsible` | 預設收起；高度用動畫展開收合 | 展開鈕上寫出目前的值；`panelClassName` 套在直接包住內容的那一層。外層是 `overflow: hidden`，`panelClassName` 要留內距，貼邊的焦點外框才不會被切掉 |
 
 ### 角色、名稱與狀態
@@ -101,6 +103,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `RadioGroup` | `radiogroup`、`radio` | 整組是 `label`，每列是 `content` 裡的文字 | `checked`、`disabled` | `label`；`content` 要有文字 |
 | `Select` | `combobox`（選單是 `listbox`、`option`） | `label` | `expanded`、目前的值（選中那一項的文字） | `label`；選項的 `content` 要有文字 |
 | `HoverPopover` | `button`（浮出內容是 `dialog`） | `label` | `expanded` | `label` |
+| `Popover` | `button`（浮層是 `dialog`） | `label` | `expanded` | 浮層裡的選中、收藏等狀態由頁面寫 `aria-pressed` |
 | `Collapsible` | `button` | `label` 裡的文字 | `expanded` | `label` 要有文字 |
 | `button` 樣式 | `button` | 按鈕上的文字 | `disabled`、`busy`（`aria-busy`）。完成（`data-done`）不在無障礙樹裡，靠按鈕上的文字 | 處理中寫 `aria-busy="true"`；完成時把文字換掉（例：「已儲存」） |
 | `iconButton` 樣式 | `button` | `aria-label` | `pressed`（`aria-pressed`） | `aria-label`；開啟狀態寫 `aria-pressed`，外觀會跟著變 |
@@ -440,7 +443,7 @@ shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）
 | 分頁 | `Tabs` 自己處理；要指示線時給 `indicatorClassName`；下單相關的分頁傳 `slide={false}`，內容只淡入、不移動 | 指示線 0.3 秒（`ease.spring`）；內容 0.24 秒從新分頁那一邊移 10px 淡入 | 指示線直接跳；內容只淡入 0.12 秒 |
 | 展開收合 | `Collapsible` 自己處理 | 高度 0.3 秒（`ease.out`），內容淡入 0.22 秒；箭頭轉 0.3 秒 | 高度直接變、箭頭直接轉，內容照樣淡入 |
 | 對話框 | `Dialog` 自己處理 | 進場 0.28 秒（`ease.out`），從下方 6px、小 4% 開始；退場 0.14 秒淡出並縮到 0.98（`ease-in`）；遮罩 0.22 秒進、0.14 秒退 | 只淡入 0.12 秒，退場直接關 |
-| 下拉選單、浮出內容 | `Select`、`HoverPopover` 自己處理 | 進場 0.18 秒（`ease.out`），從按鈕那一邊移 4px、從 0.96 放大淡入；退場 0.1 秒淡出 | 只淡入 0.12 秒，退場直接關 |
+| 下拉選單、浮出內容 | `Select`、`HoverPopover`、`Popover` 自己處理 | 進場 0.18 秒（`ease.out`），從按鈕那一邊移 4px、從 0.96 放大淡入；退場 0.1 秒淡出 | 只淡入 0.12 秒，退場直接關 |
 | 按下按鈕 | `button` 自己處理 | 縮到 0.97，0.14 秒 | 不縮，變淡 |
 | 處理中、完成 | `button` 加 `aria-busy="true"`（處理中。一般按鈕另加 `aria-disabled`，它不擋點擊，處理中時 onClick 直接 return；送單按鈕要真的 `disabled`）、`data-done`（完成，成功色）。內容：處理中放 `Orb` 加文字，完成放 lucide 的 `Check`（`className={drawnCheck}`）加文字；包內容的 span 用 `swapIn`，每個狀態給不同的 `key` | 內容 0.18 秒往上移 3px 淡入；勾號 0.26 秒畫出；完成狀態約 1.4 秒後換回，期間不擋下一次點擊 | 內容只淡入；勾號直接出現 |
 | 輸入錯誤 | `input` 加 `aria-invalid="true"`；使用者送出或離開欄位時加 `inputShake`，`onAnimationEnd` 拿掉；錯誤文字放 `fieldError`（一直掛著、`aria-live="polite"`、用 `aria-describedby` 連到輸入框；沒錯時內容是空字串，出錯時同一次放文字並加 `data-on`） | 晃 0.42 秒、越晃越小；錯誤文字 0.2 秒淡入、0.24 秒往下移 3px | 不晃；錯誤文字只淡入 |

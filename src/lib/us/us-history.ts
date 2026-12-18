@@ -26,6 +26,7 @@
 // 牆鐘 — 與 App 其他地方顯示美股時間（nyDateTime）一致。
 
 import { apiPost } from '../api';
+import { limitMarket, retryUpstream, type MarketPriority } from '../market-limiter';
 import { getApiBase } from '../runtime';
 import { knownServerInfo } from '../server-info-store';
 import type { ContractBase } from '../types/contract';
@@ -87,7 +88,7 @@ function usContractBody(c: Pick<ContractBase, 'code' | 'exchange'>) {
     return { security_type: 'STK', region: 'US', exchange: c.exchange, code: c.code.trim().toUpperCase() };
 }
 
-async function usPost<T>(path: string, body: unknown, parse: (raw: unknown) => T | null, opts?: { timeoutMs?: number }): Promise<T> {
+async function usPost<T>(path: string, body: unknown, parse: (raw: unknown) => T | null, opts?: { timeoutMs?: number; priority?: MarketPriority; signal?: AbortSignal }): Promise<T> {
     if (!usHistoryAvailable()) throw new UsHistoryUnavailable();
     // 實際送出的 sidecar：啟動閘門可能在送出前把請求改派到另一個 base，而
     // 桌面版等待原生傳輸時目前的 base 又可能已經變了 — 一律以 beforeDispatch
@@ -95,7 +96,10 @@ async function usPost<T>(path: string, body: unknown, parse: (raw: unknown) => T
     let base = getApiBase();
     let raw: unknown;
     try {
-        raw = await apiPost<unknown>(path, body, { timeoutMs: opts?.timeoutMs ?? 20_000, beforeDispatch: (url) => { base = url ? originOf(url) ?? base : base; } });
+        raw = await limitMarket(
+            () => apiPost<unknown>(path, body, { timeoutMs: opts?.timeoutMs ?? 20_000, beforeDispatch: (url) => { base = url ? originOf(url) ?? base : base; } }),
+            { priority: opts?.priority, signal: opts?.signal, key: `${base}|${path}|${JSON.stringify(body)}` },
+        );
     } catch (e) {
         const status = (e as { status?: unknown })?.status;
         const msg = e instanceof Error ? e.message : String(e);
@@ -243,13 +247,14 @@ function parseUsKbarsWithSessions(raw: unknown, wanted?: readonly UsHistorySessi
 }
 
 /** 美股 1 分 K；超過 30 天的區間依序分段抓再合併。sessions 省略＝一般盤 */
-export async function fetchUsKbars(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, opts?: { timeoutMs?: number; sessions?: readonly UsHistorySession[] }): Promise<UsKbars> {
+export async function fetchUsKbars(contract: Pick<ContractBase, 'code' | 'exchange'>, start: string, end: string, opts?: { timeoutMs?: number; sessions?: readonly UsHistorySession[]; priority?: MarketPriority; signal?: AbortSignal }): Promise<UsKbars> {
     const wanted = opts?.sessions;
     const extended = wanted !== undefined;
     const parts: Candle[][] = [];
     let sessions = true;
     for (const [a, b] of splitDateRange(start, end)) {
-        const r = await usPost('/api/v1/data/kbars', usKbarsBody(contract, a, b, wanted), (raw) => parseUsKbarsWithSessions(raw, wanted), opts);
+        // 這一段失敗到底就丟出錯誤，後面的段落不再送
+        const r = await retryUpstream(() => usPost('/api/v1/data/kbars', usKbarsBody(contract, a, b, wanted), (raw) => parseUsKbarsWithSessions(raw, wanted), opts));
         parts.push(r.bars);
         sessions &&= r.sessions;
     }

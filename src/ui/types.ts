@@ -226,6 +226,27 @@ export interface CollapsibleProps {
     panelClassName?: string;
     /** 展開後的內容 */
     children: ReactNode;
+    /** 掛上時就展開（預設 false） */
+    defaultOpen?: boolean;
+}
+
+/**
+ * 點一下開、內容可放按鈕的浮層。點外面只關閉浮層，那一下不會傳到底下（UX-TRADE-10）；Esc 由元件處理
+ * @example
+ * ```tsx
+ * <Popover label='K 線週期' trigger={<ChevronDown size={14} />} triggerClassName={css.trigger}>
+ *     {(close) => <button type='button' onClick={() => { pick(); close(); }}>5 分鐘</button>}
+ * </Popover>
+ * ```
+ */
+export interface PopoverProps {
+    /** 按鈕與浮層給螢幕閱讀器的名稱 */
+    label: string;
+    /** 按鈕上的內容 */
+    trigger: ReactNode;
+    triggerClassName: string;
+    /** 浮層內容；要在選完後關閉時用函式取得 close */
+    children: ReactNode | ((close: () => void) => ReactNode);
 }
 
 /**
