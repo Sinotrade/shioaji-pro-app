@@ -1,0 +1,385 @@
+// src/lib/odd-rank.ts — 零股撿便宜排行榜（盤中零股）：候選名單、訂閱額度、兩個排行的算法。
+// 這裡都是純函式；訂閱與讀行情在 hooks/use-odd-rank-feed.ts，畫面在 components/odd-rank.tsx。
+//
+// 兩個排行：
+//   零股比整股便宜：零股委賣一（現在掛著最便宜的零股賣單）比整股最新成交價低多少
+//                   折價幅度＝（零股委賣 − 整股現價）÷ 整股現價，負的才列，越負越前面
+//   股期與零股正價差：個股期貨近月的最新成交價比零股委賣一高多少
+//                   正價差幅度＝（股期現價 − 零股委賣）÷ 零股委賣，正的才列，越大越前面
+// 資料只能靠逐檔訂閱：Shioaji 的快照（snapshots）和排行（scanner）都沒有零股參數，
+// 零股五檔只能 subscribe(BidAsk, intraday_odd)，而一個連線最多 200 個訂閱，
+// 所以只排得了有訂閱的幾十檔，畫面要寫清楚「依 N 檔」，不是全市場。
+
+import type { ContractBase } from './types/contract';
+import type { SseBidAsk, SseTick } from './types/market';
+
+export type CheapTab = 'cheap' | 'futures';
+
+export const CHEAP_TABS: { key: CheapTab; label: string; title: string }[] = [
+    { key: 'cheap', label: '零股比整股便宜排行', title: '零股委賣一比整股最新成交價便宜的股票，便宜越多排越前面' },
+    { key: 'futures', label: '股期與零股正價差排行', title: '有個股期貨的股票：股期近月最新成交價比零股委賣一高（正價差），差越多排越前面' },
+];
+
+/** 一檔股票的零股委賣一（現在掛著最便宜的零股賣單）與那一檔的量（股） */
+export interface OddAsk {
+    price: number;
+    volume: number;
+    at: number;
+    date: string;
+}
+
+/** 整股或個股期貨的最新一筆真成交 */
+export interface LastTrade {
+    close: number;
+    at: number;
+    date: string;
+}
+
+/** 整股最新成交要在市場時鐘 60 秒內，才拿來跟零股委賣比 */
+export const FRESH_MS = 60_000;
+/** 個股期貨成交比較少：5 分鐘內的成交才拿來比 */
+export const FUT_FRESH_MS = 5 * 60_000;
+
+/** 'YYYY-MM-DD'（或 YYYY/MM/DD）＋'HH:MM:SS(.ffffff)'，台北時間 → epoch ms；格式不對回 NaN */
+export function tickTimeMs(date: string | undefined, time: string | undefined): number {
+    const d = /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(date ?? '');
+    const t = /^(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?/.exec(time ?? '');
+    if (!d || !t) return NaN;
+    const ms = t[4] ? Math.floor(Number(t[4].padEnd(6, '0')) / 1000) : 0;
+    return Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]) - 8, Number(t[2]), Number(t[3]), ms);
+}
+
+/** 交易日統一寫成 YYYY-MM-DD */
+export function tradeDate(date: string | undefined): string {
+    const d = /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(date ?? '');
+    return d ? `${d[1]}-${d[2]}-${d[3]}` : '';
+}
+
+/** 零股五檔 → 委賣一；試算（simtrade）、沒有賣單、欄位壞掉回 null */
+export function oddAskFromBidAsk(b: SseBidAsk | undefined | null): OddAsk | null {
+    if (!b || b.simtrade) return null;
+    const price = Number(b.ask_price?.[0]);
+    const volume = Number(b.ask_volume?.[0]);
+    const at = tickTimeMs(b.date, b.time);
+    if (!(price > 0) || !(volume > 0) || !Number.isFinite(at)) return null;
+    return { price, volume, at, date: tradeDate(b.date) };
+}
+
+/** 整股或期貨的 tick → 最新成交；試撮、量 0、欄位壞掉回 null */
+export function lastTradeFromTick(t: SseTick | undefined | null): LastTrade | null {
+    if (!t || t.simtrade || !(t.volume > 0)) return null;
+    const close = Number(t.close);
+    const at = tickTimeMs(t.date, t.time);
+    if (!(close > 0) || !Number.isFinite(at)) return null;
+    return { close, at, date: tradeDate(t.date) };
+}
+
+// ---- 訂閱額度 ----
+
+/** 跟 T 字一樣：網頁各面板、模組、Python 主機的行情訂閱合計壓在 180 以內（一個連線上限 200） */
+export const ODD_SUB_TARGET = 180;
+export const ODD_SUB_MIN = 20;
+export const ODD_SUB_MAX = 160;
+/** 每一檔要訂兩個：零股五檔＋整股 Tick（便宜排行）或股期 Tick（正價差排行） */
+export const SUBS_PER_STOCK = 2;
+
+/** 別人用掉 marketData − mine 個訂閱時，這個排行最多能訂幾個（ODD_SUB_MIN～ODD_SUB_MAX） */
+export function oddBudgetFor(marketData: number, mine: number): number {
+    const others = Math.max(0, marketData - mine);
+    return Math.max(ODD_SUB_MIN, Math.min(ODD_SUB_MAX, ODD_SUB_TARGET - others));
+}
+
+/**
+ * 每個排行列幾檔（使用者選）：也決定最多訂幾個行情＝檔數 × TOP_SUB_RATIO，
+ * 夾在 ODD_SUB_MIN～ODD_SUB_MAX：5 檔→20、10→40、15→60、20→80、30→120、50→160。
+ * 一檔訂兩個，所以候選股數＝訂閱數 ÷ 2（前 10 名→20 檔候選）。
+ * 排行只排有訂閱的股票，所以檔數越少訂閱越少，排行涵蓋的範圍也越小（候選名單從前面取）。
+ */
+export const TOP_OPTIONS: readonly number[] = [5, 10, 15, 20, 30, 50];
+export const TOP_DEFAULT = 20;
+export const TOP_SUB_RATIO = 4;
+
+/** 存著的值（字串或數字）不是選項之一就用預設 */
+export function normTop(v: unknown): number {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+    return TOP_OPTIONS.includes(n) ? n : TOP_DEFAULT;
+}
+
+/** 每榜 top 檔時，這個排行最多訂幾個 */
+export function subCapFor(top: number): number {
+    return Math.max(ODD_SUB_MIN, Math.min(ODD_SUB_MAX, Math.round(normTop(top) * TOP_SUB_RATIO)));
+}
+
+/** 額度可以排幾檔股票（一檔訂兩個） */
+export function stocksFor(budget: number): number {
+    return Math.max(0, Math.floor(budget / SUBS_PER_STOCK));
+}
+
+// ---- 候選名單 ----
+
+export type PoolSource = 'watch' | 'hot' | 'scan';
+
+export interface PoolEntry {
+    code: string;
+    exchange: 'TSE' | 'OTC';
+    name: string;
+    etf: boolean;
+    from: PoolSource;
+}
+
+export interface CatalogRow {
+    code: string;
+    name: string;
+    exchange: string;
+    kind?: 'ETF';
+}
+
+/**
+ * 零股常見的熱門標的：定期定額常見的 ETF、權值與高價股。只決定「先訂誰」（候選順序），
+ * 不影響排名；代號不在商品檔裡的會自己略過。
+ */
+export const HOT_ODD_CODES: readonly string[] = [
+    // ETF
+    '0050', '006208', '0056', '00878', '00919', '00929', '00713', '00940', '00692', '00850',
+    '00881', '00891', '00900', '00915', '00918', '00927', '00934', '00936', '00939', '00946',
+    '00757', '00646', '00662', '00830', '00631L', '00981A', '00679B', '00687B', '00937B',
+    // 個股
+    '2330', '2454', '2317', '2308', '2382', '2412', '2881', '2882', '2891', '2886',
+    '2884', '2892', '2890', '5880', '3008', '2303', '3711', '2603', '3231', '2357', '6669',
+    '3661', '5269', '2379', '3034', '2345', '2327', '6505', '2002', '1301', '1216',
+];
+
+/** 外幣計價的 ETF（第 6 碼 K／M／S／C）：零股成交價不是台幣，先不排 */
+export function isForeignCurrencyEtf(code: string): boolean {
+    return /^\d{5}[KMSC]$/.test(code);
+}
+
+/** 權證（6 碼、0 開頭但不是 00）不能零股交易 */
+function isWarrantLike(code: string): boolean {
+    return /^0[1-9]\d{4}$/.test(code) || /^[7-8]\d{5}$/.test(code);
+}
+
+/**
+ * 候選名單：自選 → 熱門 → 整股成交值排行，依序去重。
+ * 只收上市、上櫃的股票與 ETF（不收興櫃、權證、外幣 ETF、商品檔裡沒有的代號）。
+ */
+export function buildPool(
+    sources: { watch: readonly string[]; hot: readonly string[]; scan: readonly string[] },
+    catalog: ReadonlyMap<string, CatalogRow>,
+): PoolEntry[] {
+    const out: PoolEntry[] = [];
+    const seen = new Set<string>();
+    const add = (code: string, from: PoolSource) => {
+        if (seen.has(code)) return;
+        const row = catalog.get(code);
+        if (!row || (row.exchange !== 'TSE' && row.exchange !== 'OTC')) return;
+        if (isForeignCurrencyEtf(code) || isWarrantLike(code)) return;
+        seen.add(code);
+        out.push({ code, exchange: row.exchange, name: row.name || code, etf: row.kind === 'ETF' || code.startsWith('00'), from });
+    };
+    for (const c of sources.watch) add(c, 'watch');
+    for (const c of sources.hot) add(c, 'hot');
+    for (const c of sources.scan) add(c, 'scan');
+    return out;
+}
+
+export function contractOf(code: string, exchange: 'TSE' | 'OTC'): ContractBase {
+    return { region: 'TW', exchange, code, security_type: 'STK', target_code: null };
+}
+
+// ---- 個股期貨近月 ----
+
+/** 期貨合約清單裡用得到的欄位（/api/v1/data/contracts/futures） */
+export interface FutListRow {
+    code: string;
+    target_code?: string | null;
+    spec_kind?: string;
+    underlying_code?: string;
+    multiplier?: number;
+    name?: string;
+}
+
+/** 一檔股票的個股期貨近月：R1 代號（訂閱與行情都掛在這個代號）、實際月份代號、名稱 */
+export interface FutLeg {
+    contract: ContractBase;
+    name: string;
+    multiplier: number;
+}
+
+/**
+ * 從期貨合約清單挑出個股期貨近月（R1、有現貨代號）：現貨代號 → 期貨。
+ * 同一檔現貨有一般（每口 2000 股）和小型（100 股）兩種時，用一般的。
+ */
+export function stockFutMap(list: readonly FutListRow[]): Map<string, FutLeg> {
+    const out = new Map<string, FutLeg>();
+    for (const c of list) {
+        if (c.spec_kind !== 'stock_fut' || !c.code.endsWith('R1') || !c.underlying_code) continue;
+        const mult = Number(c.multiplier) || 2000;
+        const had = out.get(c.underlying_code);
+        if (had && had.multiplier >= mult) continue;
+        out.set(c.underlying_code, {
+            contract: { region: 'TW', exchange: 'TAIFEX', code: c.code, security_type: 'FUT', target_code: c.target_code ?? null },
+            name: c.name || c.code,
+            multiplier: mult,
+        });
+    }
+    return out;
+}
+
+// ---- 排行 ----
+
+export interface CheapRow {
+    code: string;
+    name: string;
+    exchange: 'TSE' | 'OTC';
+    etf: boolean;
+    /** 零股委賣一與量 */
+    ask: OddAsk;
+    /** 比的價格：整股現價（便宜排行）或股期現價（正價差排行） */
+    ref: LastTrade;
+    /** 便宜排行＝折價幅度（負的）；正價差排行＝正價差幅度（正的）；單位 % */
+    pct: number;
+    /** 正價差排行：期貨的名稱 */
+    futName?: string;
+}
+
+type Stock = Pick<PoolEntry, 'code' | 'name' | 'exchange' | 'etf'>;
+
+/**
+ * 零股比整股便宜：整股要在市場時鐘 60 秒內有成交、跟零股委賣同一個交易日；
+ * 只留零股委賣比整股現價低的，便宜越多越前面（一樣多時委賣量大的在前），取前 limit 名。
+ */
+export function rankCheap(stocks: readonly Stock[], ask: ReadonlyMap<string, OddAsk>, reg: ReadonlyMap<string, LastTrade>, clock: number, limit: number): CheapRow[] {
+    const out: CheapRow[] = [];
+    for (const s of stocks) {
+        const a = ask.get(s.code);
+        const r = reg.get(s.code);
+        if (!a || !r || a.date !== r.date || !(clock - r.at <= FRESH_MS)) continue;
+        const pct = ((a.price - r.close) / r.close) * 100;
+        if (!(pct < 0)) continue;
+        out.push({ ...s, ask: a, ref: r, pct });
+    }
+    return out.sort((x, y) => (x.pct - y.pct) || (y.ask.volume - x.ask.volume)).slice(0, Math.max(0, limit));
+}
+
+/**
+ * 股期與零股正價差：股期要在市場時鐘 5 分鐘內有成交、跟零股委賣同一個交易日；
+ * 只留股期現價比零股委賣高的，差越多越前面（一樣多時委賣量大的在前），取前 limit 名。
+ */
+export function rankFutures(
+    stocks: readonly Stock[],
+    ask: ReadonlyMap<string, OddAsk>,
+    fut: ReadonlyMap<string, LastTrade>,
+    futs: ReadonlyMap<string, FutLeg>,
+    clock: number,
+    limit: number,
+): CheapRow[] {
+    const out: CheapRow[] = [];
+    for (const s of stocks) {
+        const a = ask.get(s.code);
+        const f = fut.get(s.code);
+        const leg = futs.get(s.code);
+        if (!a || !f || !leg || a.date !== f.date || !(clock - f.at <= FUT_FRESH_MS)) continue;
+        const pct = ((f.close - a.price) / a.price) * 100;
+        if (!(pct > 0)) continue;
+        out.push({ ...s, ask: a, ref: f, pct, futName: leg.name });
+    }
+    return out.sort((x, y) => (y.pct - x.pct) || (y.ask.volume - x.ask.volume)).slice(0, Math.max(0, limit));
+}
+
+// ---- 時段 ----
+
+export type OddPhase = 'pre' | 'live' | 'auction' | 'closed';
+
+/** 台北時間的時段：開盤前、盤中、整股收盤集合競價（13:25～13:30）、收盤後 */
+export function phaseAt(ms: number): OddPhase {
+    const tw = new Date(ms + 8 * 3_600_000);
+    const sec = tw.getUTCHours() * 3600 + tw.getUTCMinutes() * 60 + tw.getUTCSeconds();
+    if (sec < 9 * 3600) return 'pre';
+    if (sec < 13 * 3600 + 25 * 60) return 'live';
+    if (sec < 13 * 3600 + 30 * 60) return 'auction';
+    return 'closed';
+}
+
+/** 台北時間的日期 YYYY-MM-DD */
+export function twDate(ms: number): string {
+    return new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/** 台北時間 HH:MM:SS */
+export function twClock(ms: number): string {
+    return Number.isFinite(ms) ? new Date(ms + 8 * 3_600_000).toISOString().slice(11, 19) : '';
+}
+
+// ── 更新頻率：排行多久重算一次（看得很花時可以放慢） ──
+
+/** 排行幾秒重算一次；1＝一有就更新（原本的做法） */
+export const REFRESH_OPTIONS: readonly number[] = [1, 2, 3, 5, 10, 30];
+export const REFRESH_DEFAULT = 1;
+
+export function normRefresh(v: unknown): number {
+    const n = Number(v);
+    return REFRESH_OPTIONS.includes(n) ? n : REFRESH_DEFAULT;
+}
+
+export function refreshLabel(sec: number): string {
+    return sec === 1 ? '一有就更新' : `每 ${sec} 秒`;
+}
+
+// ── 市值篩選（股票市值至少幾億元） ──
+
+const YI = 100_000_000;
+/** 市值門檻上限（億元） */
+export const CAP_MIN_MAX = 100_000;
+
+/** 使用者打的門檻（億元）→ 數字；0、空白、亂打＝不篩 */
+export function normCapMin(v: unknown): number {
+    const n = Number(String(v ?? '').replace(/[,，\s億]/g, ''));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(Math.round(n * 100) / 100, CAP_MIN_MAX);
+}
+
+/** 公開資料（shioaji-data 的 tw/market）裡一檔的收盤、市值、股數 */
+export interface CapQuote {
+    close: number | null;
+    market_cap_twd: number | null;
+    shares: number | null;
+}
+
+/** 收盤市值（元）：有現成的用現成的，沒有就收盤 × 股數；都沒有回 null */
+export function capOf(q: CapQuote | undefined): number | null {
+    if (!q) return null;
+    if (q.market_cap_twd !== null && q.market_cap_twd > 0) return q.market_cap_twd;
+    if (q.close !== null && q.shares !== null && q.close > 0 && q.shares > 0) return q.close * q.shares;
+    return null;
+}
+
+/** 市值夠不夠：門檻 0 不篩；ETF 不篩（篩的是股票市值）；查不到市值的股票不列 */
+export function capPasses(p: Pick<PoolEntry, 'etf'>, capTwd: number | null, minYi: number): boolean {
+    if (minYi <= 0 || p.etf) return true;
+    return capTwd !== null && capTwd >= minYi * YI;
+}
+
+/** 市值寫成「1,234 億」「56.7 億」 */
+export function fmtYi(capTwd: number): string {
+    const yi = capTwd / YI;
+    return yi >= 100 ? `${Math.round(yi).toLocaleString('en-US')} 億` : `${yi.toFixed(1)} 億`;
+}
+
+// ── 零股下單 ──
+
+/** 盤中零股一筆最多 999 股 */
+export const ODD_QTY_MAX = 999;
+export const QTY_DEFAULT = 1;
+
+export function normQty(v: unknown): number {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) && n >= 1 ? Math.min(n, ODD_QTY_MAX) : QTY_DEFAULT;
+}
+
+/** 按「下單」帶進去的股數：預設股數；勾了「不超過委賣量」再跟委賣量取小的 */
+export function quickQty(defaultQty: number, askVolume: number | null, capToAsk: boolean): number {
+    const q = normQty(defaultQty);
+    if (!capToAsk || askVolume === null || !(askVolume > 0)) return q;
+    return Math.max(1, Math.min(q, Math.floor(askVolume)));
+}

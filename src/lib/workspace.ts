@@ -79,7 +79,8 @@ export type BlockType =
     | 'optpnl'
     | 'backtest'
     | 'assistant'
-    | 'broadcast';
+    | 'broadcast'
+    | 'oddrank';
 
 // 'industries' 區塊已移出市場脈動（產業地圖歸產業全景面板）— 舊存檔的
 // 'industries' 值由面板端讀時過濾、權重按比例併入其餘區塊
@@ -631,6 +632,14 @@ export const BLOCK_META: Record<
         // 多個面板各有一份設定會互相衝突 → 只有一個全域設定中心。
         singleton: true,
         defaultSize: { w: 8, h: 14, minW: 6, minH: 8 },
+    },
+    oddrank: {
+        label: '零股撿便宜排行榜',
+        description: '盤中零股委賣比整股便宜、股期比零股正價差的排行（依有訂閱的自選與熱門股計算），右邊直接零股下單；可篩市值、調更新頻率',
+        category: 'market',
+        pinnable: false,
+        singleton: true,
+        defaultSize: { w: 11, h: 18, minW: 4, minH: 8 },
     },
 };
 

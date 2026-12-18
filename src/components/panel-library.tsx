@@ -42,6 +42,7 @@ import {
     Star,
     Table,
     TrendingUp,
+    ListOrdered,
     Users,
     Volume2,
     Zap,
@@ -108,6 +109,7 @@ const PANEL_ICONS: Record<BlockType, LucideIcon> = {
     backtest: FlaskConical,
     assistant: Bot,
     broadcast: Volume2,
+    oddrank: ListOrdered,
 };
 
 const ALL_TYPES = Object.keys(BLOCK_META) as BlockType[];
