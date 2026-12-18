@@ -153,6 +153,70 @@ describe('CandleChart: switch interval and back within the cache TTL (#552)', ()
         expect(usMinuteFetches()).toBe(1);
     });
 
+    it('US: the only trade happens while away, and the first 1m request is still on its way when switching back', async () => {
+        at('2026-11-19T15:30:10Z');
+        let release!: () => void;
+        const gate = new Promise<void>((res) => { release = res; });
+        // 1 分 K 的第一次查詢卡住；5 分 K 馬上回
+        usFetch.mockImplementation(async (_c, start) => {
+            if (start === nyDateStr(Date.now(), fetchDaysFor(1, true))) await gate;
+            return [usBar('2026-11-19T10:30:00', 327, 327, 327, 327, 50)];
+        });
+        const r = mount(usProps('1m'));
+        await flush();
+        act(() => r.update(createElement(CandleChart, usProps('5m') as any)));
+        await flush();
+        usTick('2026-11-19T15:30:30', '327.15', 5);
+        at('2026-11-19T15:30:40Z');
+        // 切回來時第一次查詢還沒回：它是送出時的狀態，少了剛才那筆
+        usFetch.mockImplementation(async () => [usBar('2026-11-19T10:30:00', 327, 327, 327, 327, 50), usBar('2026-11-19T10:31:00', 327.15, 327.15, 327.15, 327.15, 5)]);
+        act(() => r.update(createElement(CandleChart, usProps('1m') as any)));
+        await flush();
+        // 舊的查詢之後才回來也不蓋掉
+        release();
+        await flush();
+        expect(usMinuteFetches()).toBe(2);
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-11-19T10:31:00'), open: 327.15 });
+        expect(lastVolData().at(-1)).toMatchObject({ time: T('2026-11-19T10:31:00'), value: 5 });
+    });
+
+    it('US: a 1m request still on its way is not sent again on another switch back without new trades', async () => {
+        at('2026-11-19T15:30:10Z');
+        usFetch.mockResolvedValue([usBar('2026-11-19T10:30:00', 327, 327, 327, 327, 50)]);
+        const r = mount(usProps('1m'));
+        await flush();
+        usTick('2026-11-19T15:30:15', '327.2', 5);
+        let release!: () => void;
+        const gate = new Promise<void>((res) => { release = res; });
+        usFetch.mockImplementation(async () => {
+            await gate;
+            return [usBar('2026-11-19T10:30:00', 327, 327, 327, 327, 50)];
+        });
+        for (const iv of ['5m', '1m', '5m', '1m']) {
+            act(() => r.update(createElement(CandleChart, usProps(iv) as any)));
+            await flush();
+        }
+        release();
+        await flush();
+        // 1 分 K：第一次＋切回來重抓一次（還在路上時再切回來不再送）
+        expect(usMinuteFetches()).toBe(2);
+    });
+
+    it('US: a regular-session trade seen while on 全時段 re-asks the regular-session history', async () => {
+        at('2026-11-19T15:30:10Z');
+        usFetch.mockResolvedValue([usBar('2026-11-19T10:30:00', 327, 327, 327, 327, 50)]);
+        const sess = (sessionMode: string) => ({ contract: aapl, interval: '1m', sessionMode, onSessionModeChange: () => {} });
+        const regularFetches = () => usFetch.mock.calls.filter((c) => c[3]?.sessions === undefined).length;
+        const r = mount(sess('all'));
+        await flush();
+        act(() => r.update(createElement(CandleChart, sess('ext') as any)));
+        await flush();
+        usTick('2026-11-19T15:30:30', '327.15', 5);
+        act(() => r.update(createElement(CandleChart, sess('all') as any)));
+        await flush();
+        expect(regularFetches()).toBe(2);
+    });
+
     const fut = { code: 'TXFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'TXFL6' } as any;
     const twProps = (interval: string) => ({ contract: fut, interval, onIntervalChange: () => {} });
     const twMinuteFetches = () => twFetch.mock.calls.filter((c) => c[1] === dateStrOffset(fetchDaysFor(1, false))).length;
@@ -190,6 +254,64 @@ describe('CandleChart: switch interval and back within the cache TTL (#552)', ()
         expect(twMinuteFetches()).toBe(2);
         expect(lastData().at(-1)).toMatchObject({ time: T('2026-10-08T10:07:00'), open: 20100, high: 20110, low: 20090, close: 20090 });
         expect(lastVolData().at(-1)).toMatchObject({ time: T('2026-10-08T10:07:00'), value: 9 });
+    });
+
+    it('TW: one quote replayed by the store on each switch counts once', async () => {
+        at('2026-10-08T10:06:10+08:00');
+        twFetch.mockResolvedValue(twKbars([['2026-10-08 10:06:00', 20080, 20080, 20080, 20080, 30]]));
+        const r = mount(twProps('1m'));
+        await flush();
+        twTick('10:06:20', 20110, 3);
+        for (const iv of ['5m', '1m', '5m', '1m']) {
+            act(() => r.update(createElement(CandleChart, twProps(iv) as any)));
+            await flush();
+        }
+        // 1 分 K 兩次（第一次＋收到成交後切回來一次）、5 分 K 一次（成交在 5 分 K 查詢之前）
+        expect(twMinuteFetches()).toBe(2);
+        expect(twFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('TW: a quote already in the store when the chart mounts does not count', async () => {
+        at('2026-10-08T10:06:10+08:00');
+        quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '10:06:05', close: 20100, volume: 2 }, seq: 0, lastDir: 0, flashSeq: 0 };
+        twFetch.mockResolvedValue(twKbars([['2026-10-08 10:06:00', 20080, 20080, 20080, 20080, 30]]));
+        const r = mount(twProps('1m'));
+        await flush();
+        for (const iv of ['5m', '1m']) {
+            act(() => r.update(createElement(CandleChart, twProps(iv) as any)));
+            await flush();
+        }
+        expect(twMinuteFetches()).toBe(1);
+    });
+
+    it('TW: intervals sharing one history range (5m and 3m) share the staleness too', async () => {
+        at('2026-10-08T10:06:10+08:00');
+        twFetch.mockResolvedValue(twKbars([['2026-10-08 10:06:00', 20080, 20080, 20080, 20080, 30]]));
+        const tenDay = () => twFetch.mock.calls.filter((c) => c[1] === dateStrOffset(fetchDaysFor(5, false))).length;
+        expect(fetchDaysFor(3, false)).toBe(fetchDaysFor(5, false));
+        const r = mount(twProps('5m'));
+        await flush();
+        act(() => r.update(createElement(CandleChart, twProps('1m') as any)));
+        await flush();
+        twTick('10:06:20', 20110, 3);
+        act(() => r.update(createElement(CandleChart, twProps('3m') as any)));
+        await flush();
+        expect(tenDay()).toBe(2);
+    });
+
+    it('TW: 僅日盤 → 全盤 (trade) → 僅日盤 re-asks the shared history', async () => {
+        at('2026-10-08T10:06:10+08:00');
+        twFetch.mockResolvedValue(twKbars([['2026-10-08 10:06:00', 20080, 20080, 20080, 20080, 30]]));
+        const sess = (sessionMode: string) => ({ contract: fut, interval: '1m', onIntervalChange: () => {}, sessionMode, onSessionModeChange: () => {} });
+        const r = mount(sess('day'));
+        await flush();
+        act(() => r.update(createElement(CandleChart, sess('all') as any)));
+        await flush();
+        expect(twMinuteFetches()).toBe(1);
+        twTick('10:06:20', 20110, 3);
+        act(() => r.update(createElement(CandleChart, sess('day') as any)));
+        await flush();
+        expect(twMinuteFetches()).toBe(2);
     });
 
     it('TW: a failed history is still reused on switching back, even with trades (ADR 0002)', async () => {

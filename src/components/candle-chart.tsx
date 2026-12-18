@@ -241,6 +241,8 @@ const MAX_HISTORY_DAYS = 1095; // ~3 years
 // #545／#552 每張圖記住各組查歷史時的成交筆數、各組重抓用的 revision 最多這麼多組
 // （同 chart-history 快取的筆數上限）
 const HISTORY_KEY_MEMO_MAX = 100;
+/** 成交來源：台股＝商品（歷史含全盤，僅日盤只是畫法）；美股＝商品|盤別（歷史照盤別查） */
+const tradeStreamKey = (quoteKey: string, us: boolean, usPick: string) => (us ? `${quoteKey}|${usPick}` : quoteKey);
 // 明細「這根 K 棒」：提示框停留這麼久才算查看那根
 const FILL_DWELL_MS = 300;
 
@@ -452,19 +454,26 @@ export function CandleChart({
     // 跨午夜夜盤段，live 進來出現大斷層時補抓一次
     const [historySeq, setHistorySeq] = useState(0);
     const gapReloadAtRef = useRef(0);
-    // #545／#552 切走再切回來（商品|週期|盤別 這一組）：快取的歷史停在當初查的時間點，
-    // 之後即時畫的 K 棒在重建時丟掉、切走期間這組也沒收成交。查完之後這張圖收過這組
-    // （同商品、同盤別）的成交，快取就已過時：這一組用新的 revision 重抓一次，否則當下 K 棒
-    // 少掉這段成交（開盤價、量不對；空結果則把剛畫的 K 棒清掉）。沒收過成交照舊沿用快取、
-    // 查詢失敗也照舊沿用（重建不反覆重打，ADR 0002）；只換這一組的 revision，其他組不跟著重抓
-    const tradeSeqRef = useRef(new Map<string, number>()); // 商品|盤別 → 收到的成交筆數
-    const historySeqAtRef = useRef(new Map<string, number>()); // 商品|週期|盤別 → 查歷史時的成交筆數
+    // #545／#552 切走再切回來：快取的歷史停在當初查的時間點，之後即時畫的 K 棒在重建時丟掉、
+    // 切走期間這組也沒收成交。送出查詢之後這張圖收過這份歷史涵蓋的成交，快取就已過時：
+    // 這份歷史用新的 revision 重抓一次，否則當下 K 棒少掉這段成交（開盤價、量不對；空結果則
+    // 把剛畫的 K 棒清掉）。沒收過成交照舊沿用快取、查詢失敗也照舊沿用（重建不反覆重打，
+    // ADR 0002）；只換這一份的 revision，其他份不跟著重抓。
+    // 「一份歷史」＝同一個查詢：商品|美股盤別|查詢天數（週期不同但天數相同、台股全盤／僅日盤
+    // 都共用同一份）；成交依來源（商品|美股盤別）計數，美股一筆成交算進每個收它的盤別
+    const tradeSeqRef = useRef(new Map<string, number>());
+    // 歷史 → 這份目前用的 revision、送出查詢時的成交筆數、查詢失敗
+    const historyMemoRef = useRef(new Map<string, { rev: number; seq: number; failed?: true }>());
     const keyRevisionRef = useRef(new Map<string, number>());
+    // 台股行情 store 的報價在換週期／盤別時會重播、掛上圖時已有的是之前的報價：
+    // 只算這個商品掛上之後換過的新報價
+    const seenQuoteRef = useRef<{ key: string; quote: unknown }>({ key: '', quote: undefined });
     const remember = <V,>(m: Map<string, V>, key: string, v: V) => {
         m.delete(key);
         m.set(key, v);
         if (m.size > HISTORY_KEY_MEMO_MAX) m.delete(m.keys().next().value!);
     };
+    const countTrade = (stream: string) => remember(tradeSeqRef.current, stream, (tradeSeqRef.current.get(stream) ?? 0) + 1);
     // 覆蓋率自癒（issue #18 二報）：live 斷層觸發的那次補抓常常太早
     // （上游還沒發布），live bar 一堆積洞就變「內部洞」再也偵測不到 —
     // 載入後直接驗覆蓋率，有缺口就退避排程重抓直到上游補齊（封頂）
@@ -1287,19 +1296,25 @@ export function CandleChart({
                 });
         };
 
-        // #545／#552 這組上次查歷史之後收過成交：這組換新的 revision 重抓。
-        // 之後重建照用這個 revision（沿用這次的結果）；更新歷史／斷層補抓的 revision 較新時用那個
-        const tradeSeq = tradeSeqRef.current.get(`${contractLinkKey(contract)}|${sessionKey}`) ?? 0;
-        const seenSeq = historySeqAtRef.current.get(loadKey);
-        if (seenSeq !== undefined && tradeSeq > seenSeq) remember(keyRevisionRef.current, loadKey, nextChartHistoryRevision());
+        // #545／#552 這份歷史送出查詢之後收過成交：換新的 revision 重抓。之後重建照用這個
+        // revision（沿用這次的結果）；更新歷史／斷層補抓的 revision 較新時用那個。
+        // 送出時就記下成交筆數：查詢還在路上時切回來不重複送，載入期間的成交下次切回來才補抓
+        const stream = tradeStreamKey(contractLinkKey(contract), usContract, usPick);
+        const historyKey = `${stream}|${tf.days}`;
+        const tradeSeq = tradeSeqRef.current.get(stream) ?? 0;
+        let revision = Math.max(historySeq, keyRevisionRef.current.get(historyKey) ?? 0);
+        const memo = historyMemoRef.current.get(historyKey);
+        if (memo?.rev === revision && !memo.failed && tradeSeq > memo.seq) {
+            revision = nextChartHistoryRevision();
+            remember(keyRevisionRef.current, historyKey, revision);
+        }
+        if (memo?.rev !== revision) remember(historyMemoRef.current, historyKey, { rev: revision, seq: tradeSeq });
         fetchChartHistory(contract, dateStrOffset(tf.days), dateStrOffset(0), {
-            revision: Math.max(historySeq, keyRevisionRef.current.get(loadKey) ?? 0),
+            revision,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
             usSessions,
         })
             .then((k) => {
-                // 有結果（含空結果）：之後收到成交，這組的快取就過時
-                remember(historySeqAtRef.current, loadKey, tradeSeq);
                 if (cancelled || !candleSeriesRef.current) return;
                 // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
                 const raw = toRaw(k);
@@ -1330,7 +1345,8 @@ export function CandleChart({
             })
             .catch(() => {
                 // 失敗照舊沿用（不因切回來重打），等使用者手動更新
-                historySeqAtRef.current.delete(loadKey);
+                const failed = historyMemoRef.current.get(historyKey);
+                if (failed?.rev === revision) failed.failed = true;
                 if (cancelled) return;
                 // 保留即時作畫；歷史查詢失敗後由使用者手動更新。
                 clearSeries();
@@ -1361,13 +1377,6 @@ export function CandleChart({
         const { time: tickTime, price, volume } = trade;
         if (!Number.isFinite(price) || !Number.isFinite(tickTime)) return;
         const liveKey = `${quoteKey}|${tf.minutes}|${sessionKey}`;
-        const label = candleMinuteLabel(kind, tickTime);
-        // 這組（同商品、同盤別，各週期共用）查過的歷史之後收到成交：切回來時重抓（#552）。
-        // 僅日盤濾掉的夜盤成交不算
-        if (!(dayOnly && !isDaySessionLabel(kind, label))) {
-            const streamKey = `${quoteKey}|${sessionKey}`;
-            remember(tradeSeqRef.current, streamKey, (tradeSeqRef.current.get(streamKey) ?? 0) + 1);
-        }
         // history for this (symbol, timeframe) not in place yet — 暫存，
         // 載入完成後補（見 takePending）；滿了會標 overflow 並重抓歷史
         if (loadedKeyRef.current !== liveKey) {
@@ -1377,6 +1386,7 @@ export function CandleChart({
         }
         const series = candleSeriesRef.current;
         if (!series) return;
+        const label = candleMinuteLabel(kind, tickTime);
         // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
         if (dayOnly && !isDaySessionLabel(kind, label)) return;
         const bucketSec = tf.minutes * 60;
@@ -1436,12 +1446,18 @@ export function CandleChart({
         // 美股個股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏），
         // 改用下方的逐筆通知。美股指數沒有逐筆，和台股指數一樣用 quote_idx（時間是美東牆鐘）
         if (isUs && !usIndex) return;
+        const seen = seenQuoteRef.current;
+        const fresh = seen.key === quoteKey && seen.quote !== liveQuote;
+        seenQuoteRef.current = { key: quoteKey, quote: liveQuote };
         if (!liveQuote || liveQuote.code !== quoteKey) return;
         // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
         // Y 軸尺度撐爆（issue #5），一律排除
         if ('simtrade' in liveQuote && liveQuote.simtrade) return;
         const trade = twChartTrade(liveQuote.date, liveQuote.time, Number(liveQuote.close), quote?.tick?.volume ?? 0);
-        if (trade) applyTradeRef.current(trade);
+        if (!trade) return;
+        if (fresh) countTrade(tradeStreamKey(quoteKey, isUs, usPick));
+        applyTradeRef.current(trade);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [liveQuote, quote?.tick?.volume, quoteKey, isUs, usIndex, tf.minutes, dayOnly]);
     // 美股：每筆成交（recordUsTick 的通知，帶 session 與單筆量）依 session 欄位
     // 只併選定盤別的成交（一般盤＝一般盤＋收盤競價；與歷史查的 sessions 一致）。
@@ -1450,7 +1466,9 @@ export function CandleChart({
         if (!isUs || usIndex) return;
         return subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
-            const trade = meta ? usChartTrade(meta, usPick) : null;
+            if (!meta) return;
+            for (const s of US_CHART_SESSIONS) if (usChartTrade(meta, s.key)) countTrade(tradeStreamKey(quoteKey, true, s.key));
+            const trade = usChartTrade(meta, usPick);
             if (trade) applyTradeRef.current(trade);
         });
     }, [isUs, usIndex, quoteKey, usPick]);
