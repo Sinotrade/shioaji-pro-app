@@ -563,7 +563,7 @@ export function IndicatorSettingsModal({
             ? cur.filter((x) => x !== m)
             : [...cur, m];
         onPatch({
-            visibleTf: next.length >= all.length ? undefined : next,
+            visibleTf: all.every((x) => next.includes(x)) ? undefined : next,
         });
     };
 

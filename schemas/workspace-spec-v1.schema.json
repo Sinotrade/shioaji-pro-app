@@ -240,10 +240,14 @@
       "additionalProperties": false,
       "properties": {
         "interval": {
-          "enum": [
+          "type": "string",
+          "description": "K-line interval: N-minute bars as \"<N>m\" (N = 1-240, no leading zero) or daily \"1D\".",
+          "pattern": "^(?:(?:[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-3][0-9]|240)m|1D)$",
+          "examples": [
             "1m",
             "5m",
             "15m",
+            "30m",
             "60m",
             "1D"
           ],

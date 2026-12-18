@@ -639,7 +639,7 @@ describe('chart order settings button', () => {
             else if (entry === 'pagehide') drag.windowEvents.dispatchEvent(new Event('pagehide'));
             else if (entry === 'hidden') { Object.assign(document, { hidden: true }); drag.documentEvents.dispatchEvent(new Event('visibilitychange')); }
             else if (entry === '換商品') view.update(createElement(CandleChart, { contract: { ...stk, code: '2317' }, trades: [drag.trade] } as any));
-            else if (entry === '換週期') button(view.root, '1m').props.onClick();
+            else if (entry === '換週期') button(view.root, '1分').props.onClick();
             else if (entry.startsWith('UI ')) {
                 const target = view.root.findByType(ChartDrawingTools).findAllByType('button')[0]!;
                 capture(target, entry === 'UI PointerDown' ? 'PointerDown' : 'KeyDown');
