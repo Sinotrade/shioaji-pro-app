@@ -6,6 +6,7 @@ import * as controls from '../components/controls.css';
 import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
 import { concentric } from '../lib/radius';
 import { ease, vars } from '../theme.css';
+import { tint } from './tint';
 
 // 進出場用 Base UI 加的 data-starting-style（剛掛上那一刻）與 data-ending-style（關閉中）；
 // 減少動態效果時不位移、不縮放，只留短的淡入，退場直接關
@@ -384,6 +385,12 @@ export const editorTabStrip = style({
     height: vars.controlHeight.lg,
     background: vars.color.inset,
     borderBottom: `1px solid ${vars.color.border}`,
+    selectors: {
+        // 分割版面裡不是焦點的那一格：分頁列疊一層 4% 的前景色變暗（照 Orca 的 data-unfocused-split-group）
+        '[data-unfocused-split-group] &': {
+            backgroundImage: `linear-gradient(${tint('foreground', 0.04)}, ${tint('foreground', 0.04)})`,
+        },
+    },
     '@media': { [TOUCH]: { height: 'auto', minHeight: '44px' } },
 });
 
@@ -413,6 +420,24 @@ export const editorTab = style({
     selectors: {
         '&:hover': { color: vars.color.foreground, background: vars.color.muted },
         '&[data-selected]': { color: vars.color.foreground, background: vars.color.panel, borderBottomColor: vars.color.accent },
+        // 不是焦點的那一格：選中分頁的底線改成次要色，一眼看得出鍵盤與指令會作用在哪一格
+        '[data-unfocused-split-group] &[data-selected]': { borderBottomColor: vars.color.mutedForeground },
+    },
+});
+
+// 分頁拖曳的插入線：2px info 色，畫在插入位置後面那個分頁的左緣（最後一個畫在右緣），分頁本身不位移（照 Orca 的 drop-indicator）
+export const editorTabDropIndicator = style({
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    zIndex: 1,
+    width: '2px',
+    borderRadius: vars.radius.sm,
+    background: vars.color.info,
+    pointerEvents: 'none',
+    selectors: {
+        '&[data-side="left"]': { left: '-1px' },
+        '&[data-side="right"]': { right: '-1px' },
     },
 });
 

@@ -4,13 +4,36 @@ import {
     Bell, Check, ChevronDown, Columns2, Copy, Download, Ellipsis, Hand, Lock, Minus, Orbit, Pencil, Plus, RefreshCw, Search, Settings,
     ShieldAlert, ShieldCheck, Sparkle, SquareTerminal, Star, Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as c from '../components/controls.css';
 import * as ot from '../components/order-ticket.css';
 import * as panel from '../components/panel.css';
 import { Orb } from '../components/orb';
 import { PanelChrome } from '../components/panel-chrome';
-import { Collapsible, Dialog, EditorTabs, HoverPopover, Menu, RadioGroup, Segmented, Select, Slider, Switch, Tabs, type EditorTabItem } from '../ui';
+import {
+    buildSplitNode,
+    Collapsible,
+    collapseGroupLayout,
+    collectLayoutGroupIds,
+    Dialog,
+    EditorTabs,
+    HoverPopover,
+    Menu,
+    RadioGroup,
+    replaceLeaf,
+    RetainedPaneHost,
+    Segmented,
+    Select,
+    Slider,
+    Switch,
+    TabGroupPanel,
+    TabGroupSplitLayout,
+    Tabs,
+    updateSplitRatio,
+    type EditorTabItem,
+    type TabGroupLayoutNode,
+    type TabSplitDirection,
+} from '../ui';
 import * as ui from '../ui/ui.css';
 import { vars } from '../theme.css';
 import * as g from './gallery.css';
@@ -287,6 +310,7 @@ function Overview({ mode }: { mode: string }) {
                 </Card>
 
                 <AgentStationKitCard />
+                <TabGroupSplitCard />
             </div>
         </div>
     );
@@ -435,6 +459,191 @@ function AgentStationKitCard() {
                     <div className={ui.menuFooter}>選單的靜態預覽：選中、滑過、停用、危險動作</div>
                 </div>
             </div>
+        </Card>
+    );
+}
+
+// ---- 分頁群組分割（照 Orca 的 tab group）：左邊一格、右邊上下兩格；分頁可以排序、拖到別格、拖到邊緣開新的一格 ----
+
+interface SplitDemoState {
+    layout: TabGroupLayoutNode;
+    groups: Record<string, { tabs: Conv[]; active: Conv | null }>;
+    focused: string;
+}
+
+const SPLIT_DEMO_INITIAL: SplitDemoState = {
+    layout: {
+        type: 'split',
+        direction: 'horizontal',
+        ratio: 0.55,
+        first: { type: 'leaf', groupId: 'g1' },
+        second: { type: 'split', direction: 'vertical', first: { type: 'leaf', groupId: 'g2' }, second: { type: 'leaf', groupId: 'g3' } },
+    },
+    groups: { g1: { tabs: ['c1', 'c2'], active: 'c1' }, g2: { tabs: ['c3', 'c4'], active: 'c3' }, g3: { tabs: ['c5'], active: 'c5' } },
+    focused: 'g1',
+};
+
+// 重的內容（對話）：記掛上幾次，分割、收起、搬到別格時應該一直是 1。
+// 以元件實例計（StrictMode 開發時的模擬卸載、重掛沿用同一個實例，不算）
+const splitDemoInstances = new Map<Conv, Set<object>>();
+function SplitDemoConversation({ id }: { id: Conv }) {
+    const [instance] = useState(() => ({}));
+    const [count, setCount] = useState(0);
+    useEffect(() => {
+        const seen = splitDemoInstances.get(id) ?? new Set<object>();
+        seen.add(instance);
+        splitDemoInstances.set(id, seen);
+        setCount(seen.size);
+    }, [id, instance]);
+    return (
+        <div className={g.splitDemoBody}>
+            <span>「{CONVS[id].title}」的對話內容</span>
+            <span className={g.muted}>掛上 {count} 次（分割、收起、搬到別格時不重新掛上）</span>
+        </div>
+    );
+}
+
+function TabGroupSplitDemo() {
+    const [s, setS] = useState(SPLIT_DEMO_INITIAL);
+    const seq = useRef(3);
+    const setActive = (groupId: string, tab: Conv | null) =>
+        setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, active: tab } } }));
+    // 拿掉分頁；拖空的格子收起（焦點照 collapseGroupLayout）
+    const removeTab = (p: SplitDemoState, tab: Conv, nextFocus: string): SplitDemoState => {
+        const from = Object.keys(p.groups).find((id) => p.groups[id]!.tabs.includes(tab))!;
+        const src = p.groups[from]!;
+        const i = src.tabs.indexOf(tab);
+        const tabs = src.tabs.filter((t) => t !== tab);
+        const groups = { ...p.groups, [from]: { tabs, active: src.active === tab ? (tabs[i] ?? tabs[i - 1] ?? null) : src.active } };
+        if (tabs.length > 0 || Object.keys(groups).length === 1) return { ...p, groups, focused: nextFocus };
+        const collapsed = collapseGroupLayout(p.layout, nextFocus, from);
+        delete groups[from];
+        return { layout: collapsed.layout ?? p.layout, groups, focused: collapsed.activeGroupId };
+    };
+    const dropTab = (tab: Conv, target: { groupId: string; index?: number; splitDirection?: TabSplitDirection }) =>
+        setS((p) => {
+            // 目標格已經不在（例：拖曳中被收起）或分頁已經不在：不改
+            if (!p.groups[target.groupId] || !collectLayoutGroupIds(p.layout).has(target.groupId)) return p;
+            if (!Object.values(p.groups).some((grp) => grp.tabs.includes(tab))) return p;
+            let layout = p.layout;
+            let to = target.groupId;
+            const groups = { ...p.groups };
+            if (target.splitDirection) {
+                to = `g${++seq.current}`;
+                const horizontal = target.splitDirection === 'left' || target.splitDirection === 'right';
+                const first = target.splitDirection === 'left' || target.splitDirection === 'up';
+                layout = replaceLeaf(layout, target.groupId, buildSplitNode(target.groupId, to, horizontal ? 'horizontal' : 'vertical', first ? 'first' : 'second'));
+                groups[to] = { tabs: [], active: null };
+            }
+            const removed = removeTab({ ...p, layout, groups }, tab, to);
+            const dest = removed.groups[to]!;
+            const tabs = [...dest.tabs];
+            tabs.splice(target.index ?? tabs.length, 0, tab);
+            return { ...removed, groups: { ...removed.groups, [to]: { tabs, active: tab } } };
+        });
+    const ownerOf = (tab: Conv) => Object.keys(s.groups).find((id) => s.groups[id]!.tabs.includes(tab));
+    // 鍵盤也能做（UI-KIT-1）：每一格的分頁列右邊有自己的「移動分頁」選單，作用在那一格選中的分頁（排序、搬到下一格、
+    // 開新的分割）。拖曳只是捷徑，頁面要給這條路；選單綁在格子上，用 Tab 鍵走到別格時不會換成別格的分頁
+    const leaves = [...collectLayoutGroupIds(s.layout)];
+    const reorder = (groupId: string, delta: -1 | 1) =>
+        setS((p) => {
+            const grp = p.groups[groupId];
+            if (!grp?.active) return p;
+            const tabs = [...grp.tabs];
+            const i = tabs.indexOf(grp.active);
+            const j = i + delta;
+            if (i < 0 || j < 0 || j >= tabs.length) return p;
+            [tabs[i], tabs[j]] = [tabs[j]!, tabs[i]!];
+            return { ...p, groups: { ...p.groups, [groupId]: { ...grp, tabs } } };
+        });
+    const moveMenu = (groupId: string) => {
+        const grp = s.groups[groupId];
+        const activeTab = grp?.active ?? null;
+        const activeIndex = activeTab ? (grp?.tabs.indexOf(activeTab) ?? -1) : -1;
+        const nextGroup = leaves.length > 1 ? leaves[(leaves.indexOf(groupId) + 1) % leaves.length] : undefined;
+        const canSplit = activeTab !== null && (grp?.tabs.length ?? 0) > 1;
+        return (
+            <Menu
+                label='移動分頁'
+                triggerLabel={activeTab ? `移動「${CONVS[activeTab].title}」` : '移動分頁'}
+                trigger={<Columns2 className={c.icon.sm} aria-hidden />}
+                triggerClassName={c.iconButton({ size: 'sm' })}
+                align='end'
+                disabled={activeTab === null}
+                groups={[
+                    {
+                        label: '排序',
+                        items: [
+                            { key: 'left', label: '往前移', disabled: activeIndex <= 0, onSelect: () => reorder(groupId, -1) },
+                            { key: 'right', label: '往後移', disabled: activeIndex < 0 || activeIndex >= (grp?.tabs.length ?? 0) - 1, onSelect: () => reorder(groupId, 1) },
+                        ],
+                    },
+                    {
+                        label: '搬移與分割',
+                        items: [
+                            { key: 'next', label: '搬到下一格', disabled: nextGroup === undefined, onSelect: () => activeTab && nextGroup && dropTab(activeTab, { groupId: nextGroup }) },
+                            { key: 'split-right', label: '往右開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId, splitDirection: 'right' }) },
+                            { key: 'split-down', label: '往下開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId, splitDirection: 'down' }) },
+                        ],
+                    },
+                ]}
+            />
+        );
+    };
+    return (
+        <div className={g.splitDemoFrame}>
+            <TabGroupSplitLayout<string, Conv>
+                layout={s.layout}
+                groups={Object.entries(s.groups).map(([id, grp]) => ({ id, activeTabId: grp.active, tabOrder: grp.tabs }))}
+                focusedGroupId={s.focused}
+                onFocusGroup={(focused) => setS((p) => (p.focused === focused ? p : { ...p, focused }))}
+                onSplitRatioChange={(path, ratio) => setS((p) => ({ ...p, layout: updateSplitRatio(p.layout, path ? path.split('.') : [], ratio) }))}
+                onDropTab={dropTab}
+                onReorderTabs={(groupId, tabs) => setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, tabs } } }))}
+                onPreviewDragActiveTab={({ groupId, tabId, activeGroupId }) =>
+                    setS((p) => ({ ...p, focused: activeGroupId, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, active: tabId } } }))}
+                renderGroup={(groupId) => (
+                    <TabGroupPanel
+                        groupId={groupId}
+                        strip={
+                            <EditorTabs<Conv>
+                                groupId={groupId}
+                                label='對話'
+                                value={s.groups[groupId]?.active ?? null}
+                                onChange={(v) => setActive(groupId, v)}
+                                onClose={(v) => setS((p) => removeTab(p, v, p.focused))}
+                                actions={moveMenu(groupId)}
+                                items={(s.groups[groupId]?.tabs ?? []).map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
+                            />
+                        }
+                    />
+                )}
+            />
+            {(Object.keys(CONVS) as Conv[]).map((v) => {
+                const groupId = ownerOf(v);
+                return (
+                    <RetainedPaneHost<string>
+                        key={v}
+                        groupId={groupId}
+                        isVisible={groupId !== undefined && s.groups[groupId]!.active === v}
+                        onFocusOwningGroup={(focused) => setS((p) => (p.focused === focused ? p : { ...p, focused }))}
+                    >
+                        <SplitDemoConversation id={v} />
+                    </RetainedPaneHost>
+                );
+            })}
+        </div>
+    );
+}
+
+function TabGroupSplitCard() {
+    return (
+        <Card
+            title='分頁群組分割 TabGroupSplitLayout'
+            note='照 Orca 的 tab group。拖分隔線或用方向鍵（Shift 一次 10%、Home／End）調整，範圍 15–85%，拖拉中按 Esc 取消；分頁拖 12px 開始：在分頁列上排序、拖到別格、拖到某一格左右 20% 或內容上下 20% 開新的一格（藍色色塊標出新的一格），拖曳中按 Esc 取消、按鍵不會傳到下單快捷鍵。每一格分頁列右邊的「移動分頁」選單是鍵盤的替代路徑。拖空的格子收起；不是焦點的格子分頁列變暗'
+            className={g.full}
+        >
+            <TabGroupSplitDemo />
         </Card>
     );
 }

@@ -27,7 +27,8 @@ function onKeydown(e: KeyboardEvent) {
     stack[stack.length - 1]!();
 }
 
-// exported for tests（元件一律走 useEscClose）
+// exported for tests（元件一律走 useEscClose）；src/ui/tab-group 的拖曳鍵盤隔離（drag-keyboard-guard.ts）也用它：
+// 拖曳是 pointer 事件開始的，不是 React 狀態，拖曳期間直接疊在最上層
 export function pushEscHandler(h: Handler): () => void {
     if (!listener) {
         listener = onKeydown;

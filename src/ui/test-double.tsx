@@ -11,12 +11,35 @@ import type {
     HoverPopoverProps,
     MenuProps,
     RadioGroupProps,
+    RetainedPaneHostProps,
     SegmentedProps,
     SelectProps,
     SliderProps,
     SwitchProps,
+    TabGroupPanelProps,
+    TabGroupSplitLayoutProps,
     TabsProps,
 } from './types';
+
+// 分割版面樹的純函式與常數不需要瀏覽器，用真的
+export { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from './tab-group/pane-split-drag-ratio';
+export { TAB_DRAG_ACTIVATION_DISTANCE_PX } from './tab-group/drag/use-tab-drag-split';
+export { resolvePaneColumnEdgeZone } from './tab-group/drag/tab-drop-zone';
+export { isFocusKeepingPress, keepFocusPressProps } from './tab-group/focus-keeping-press';
+export {
+    buildSplitNode,
+    collapseGroupLayout,
+    collectLayoutGroupIds,
+    findClosedGroupSuccessorId,
+    findLayoutSiblingOnSplitSide,
+    findSiblingGroupId,
+    isPaneColumnSplitDropNoOp,
+    moveGroupLeafBeside,
+    moveGroupLeafBesideBranch,
+    removeGroupLayoutLeaf,
+    replaceLeaf,
+    updateSplitRatio,
+} from './tab-group/tab-group-layout-tree';
 
 export const Dialog = ({ open, onClose, title, actions, children }: DialogProps) =>
     (open ? h('div', { role: 'dialog' },
@@ -96,3 +119,49 @@ export const Menu = ({ label, trigger, triggerLabel, groups, footer, disabled }:
                     }, r.label))
                     : g.items.map((i) => h('button', { key: i.key, role: 'menuitem', disabled: disabled || i.disabled, onClick: i.onSelect }, i.label)))),
             footer));
+
+// 替身：分割版面照樹的順序把格子平鋪；每個分割一個「調整分割大小」按鈕（data-node-path 是 nodePath，按一下比例加 0.1，
+// 送 onSplitRatioChange）；每一格有「聚焦」按鈕（onFocusGroup）與每個分頁的拖曳替身按鈕，直接送 onDropTab／onReorderTabs
+// （拖到別格、拖到這一格的四邊開新的一格、移到最前面）。沒有真的拖曳、落點判定與無效分割的判斷
+const SPLIT_SIDES = [['left', '左'], ['right', '右'], ['up', '上'], ['down', '下']] as const;
+export const TabGroupSplitLayout = <G extends string, T extends string>(p: TabGroupSplitLayoutProps<G, T>) => {
+    const leaves: G[] = [];
+    const splits: { path: string; ratio: number }[] = [];
+    const walk = (node: TabGroupSplitLayoutProps<G, T>['layout'], path: string): void => {
+        if (node.type === 'leaf') {
+            leaves.push(node.groupId);
+            return;
+        }
+        splits.push({ path, ratio: node.ratio ?? 0.5 });
+        walk(node.first, path ? `${path}.first` : 'first');
+        walk(node.second, path ? `${path}.second` : 'second');
+    };
+    walk(p.layout, '');
+    return h('div', null,
+        splits.map(({ path, ratio }) => h('button', {
+            key: `split:${path}`, type: 'button', 'aria-label': '調整分割大小', 'data-node-path': path,
+            onClick: () => p.onSplitRatioChange(path, Math.min(0.85, ratio + 0.1)),
+        })),
+        leaves.map((g) => {
+            const tabs = p.groups.find((x) => x.id === g)?.tabOrder ?? [];
+            return h('div', { key: g, 'data-tab-group-panel-id': g },
+                p.renderGroup(g),
+                h('button', { type: 'button', 'aria-label': `聚焦 ${g}`, onClick: () => p.onFocusGroup(g) }),
+                tabs.map((t) => h('span', { key: t },
+                    leaves.filter((o) => o !== g).map((o) => h('button', {
+                        key: `to:${o}`, type: 'button', 'aria-label': `把 ${t} 拖到 ${o}`, onClick: () => p.onDropTab(t, { groupId: o }),
+                    })),
+                    SPLIT_SIDES.map(([side, name]) => h('button', {
+                        key: `split:${side}`, type: 'button', 'aria-label': `把 ${t} 拖到 ${g} 的${name}邊`,
+                        onClick: () => p.onDropTab(t, { groupId: g, splitDirection: side }),
+                    })),
+                    h('button', {
+                        type: 'button', 'aria-label': `把 ${t} 移到 ${g} 最前面`,
+                        onClick: () => p.onReorderTabs(g, [t, ...tabs.filter((x) => x !== t)]),
+                    }))));
+        }));
+};
+export const TabGroupPanel = <G extends string>({ strip, children }: TabGroupPanelProps<G>) => h('div', null, strip, children);
+// 替身：一直掛著（和真的一樣不卸載），看不見時 hidden；沒有瀏覽器，不呼叫 onShown
+export const RetainedPaneHost = <G extends string>({ isVisible, children }: RetainedPaneHostProps<G>) =>
+    h('div', { role: isVisible ? 'tabpanel' : undefined, hidden: !isVisible }, children);
