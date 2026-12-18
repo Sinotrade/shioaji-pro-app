@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created } from './chart-session.test-harness';
+import { created, kbars } from './chart-session.test-harness';
 import type { Candle } from '../lib/types/market';
 
 vi.hoisted(() => {
@@ -16,9 +16,23 @@ vi.hoisted(() => {
     (globalThis as any).document = { addEventListener() {}, removeEventListener() {}, createElement: () => ({ style: {}, getContext: () => null }), body: {} };
 });
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
-vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {}, fetchKbars: async () => ({ datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] }) }));
+const twFetch = vi.fn();
+vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {}, fetchKbars: (...a: unknown[]) => twFetch(...a) }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined }));
+let quote: any = undefined;
+const quoteListeners = new Set<() => void>();
+vi.mock('../hooks/use-stream', async () => {
+    const React = await import('react');
+    return {
+        useQuote: () => React.useSyncExternalStore(
+            (l: () => void) => {
+                quoteListeners.add(l);
+                return () => quoteListeners.delete(l);
+            },
+            () => quote,
+        ),
+    };
+});
 const usFetch = vi.fn<(contract: unknown, start: string, end: string, opts?: { sessions?: readonly string[] }) => Promise<Candle[]>>();
 vi.mock('../lib/us/us-history', async (orig) => ({
     ...(await orig<typeof import('../lib/us/us-history')>()),
@@ -60,6 +74,7 @@ const preTick = (isoUtc: string, price: string, volume = 5) => {
     const ms = Date.parse(`${isoUtc}Z`);
     act(() => recordUsTick({ key: 'US:AAPL', price, session: 'PreMarket', ts: ms, tsUs: ms * 1000, volume }));
 };
+const regularFetches = () => usFetch.mock.calls.filter((c) => c[3]?.sessions === undefined).length;
 const preFetches = () => usFetch.mock.calls.filter((c) => c[3]?.sessions?.length === 1 && c[3].sessions[0] === 'PreMarket').length;
 
 beforeEach(() => {
@@ -74,11 +89,14 @@ beforeEach(() => {
     vi.setSystemTime(new Date('2026-11-19T13:05:00Z'));
     created.length = 0;
     usFetch.mockReset();
+    twFetch.mockReset();
+    quote = undefined;
     resetChartHistoryCacheForTest();
     resetUsQuotesForTest();
 });
 afterEach(() => {
     for (const m of mounted.splice(0)) act(() => m.unmount());
+    quoteListeners.clear();
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -102,6 +120,8 @@ describe('CandleChart: empty history, then live bars, then switching sessions (#
             : [bar('2026-11-18T16:00:00', 350)]));
         await switchTo(r, 'pre');
         expect(preFetches()).toBe(2);
+        // 只有盤前這一組重抓：一般盤照舊用快取
+        expect(regularFetches()).toBe(1);
         expect(lastData().map((b) => [b.time, b.close])).toEqual([
             [T('2026-11-19T08:01:00'), 351.5],
             [T('2026-11-19T08:02:00'), 352],
@@ -113,6 +133,8 @@ describe('CandleChart: empty history, then live bars, then switching sessions (#
         await switchTo(r, 'all');
         await switchTo(r, 'pre');
         expect(preFetches()).toBe(2);
+        // 一般盤的歷史不跟著重抓（revision 只換盤前這一組）
+        expect(regularFetches()).toBe(1);
     });
 
     it('trades buffered while the empty history loads count too', async () => {
@@ -153,5 +175,33 @@ describe('CandleChart: empty history, then live bars, then switching sessions (#
         await switchTo(r, 'all');
         await switchTo(r, 'pre');
         expect(preFetches()).toBe(2);
+    });
+
+    it('TW: the refetch keeps the current quote buffered while it loads (no extra effect run)', async () => {
+        vi.setSystemTime(new Date('2026-09-25T10:06:00+08:00'));
+        const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null } as any;
+        const empty = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
+        twFetch.mockResolvedValue(empty);
+        const tw = (interval: string) => ({ contract: stk, interval, onIntervalChange: () => {} });
+        let r!: ReactTestRenderer;
+        act(() => {
+            r = create(createElement(CandleChart, tw('1m') as any), {
+                createNodeMock: () => ({ clientWidth: 800, clientHeight: 400, getBoundingClientRect: () => ({ width: 800, height: 400, left: 0, top: 0 }), addEventListener() {}, removeEventListener() {}, style: {} }),
+            });
+        });
+        mounted.push(r);
+        await flush();
+        quote = { tick: { code: '2330', date: '2026-09-25', time: '10:05:10', close: 101, volume: 4 }, seq: 1, lastDir: 0, flashSeq: 0 };
+        act(() => quoteListeners.forEach((l) => l()));
+        expect(updates().at(-1)).toMatchObject({ time: Date.parse('2026-09-25T10:06:00Z') / 1000, close: 101 });
+        act(() => r.update(createElement(CandleChart, tw('5m') as any)));
+        await flush();
+        const n = twFetch.mock.calls.length;
+        // 伺服器這時有 10:05 以前的 K 棒；10:05:10 的成交（10:06 那根）靠載入期間暫存補上
+        twFetch.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        act(() => r.update(createElement(CandleChart, tw('1m') as any)));
+        await flush();
+        expect(twFetch.mock.calls.length).toBe(n + 1);
+        expect(lastData().at(-1)).toMatchObject({ time: Date.parse('2026-09-25T10:06:00Z') / 1000, close: 101 });
     });
 });
