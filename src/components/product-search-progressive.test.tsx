@@ -49,7 +49,7 @@ import * as paletteStyles from './command-palette.css';
 import { invalidateProductCatalog } from '../lib/product-catalog-version';
 import * as watchStyles from './watchlist.css';
 import { ProductBadge } from './product-badge';
-import { optionText, resultDetail, resultMeta } from './search-surface.css';
+import { optionText, resultDetail, resultMeta, resultNarrowMonth } from './search-surface.css';
 import type { ContractInfo } from '../lib/types/contract';
 import {
     activeText, DEBOUNCE, escape, forget, future, hostChildren, input, key, kinds, listbox, optionNodes, render, row,
@@ -864,6 +864,43 @@ it.each(kinds)(
         }
     },
 );
+
+it.each(kinds)('$kind 近月／次月的實際月份也接在名稱後面（只在窄版顯示、不重複報讀）(#544)', async ({ kind }) => {
+    const { view } = render(kind);
+    const session = await start(view, '微型臺指');
+    const near: ProductSuggestion = {
+        code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', detail: '期貨 · 近月 2027/01',
+        contract: { code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202701' } as ContractInfo,
+    };
+    const dated: ProductSuggestion = {
+        code: 'TMFC7', name: '微型臺指期貨 202703', security_type: 'FUT', exchange: 'TAIFEX', detail: '期貨 · 2027/03',
+        contract: { code: 'TMFC7', name: '微型臺指期貨 202703', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202703' } as ContractInfo,
+    };
+    await act(async () => session.resolve([near, dated]));
+    const name = rowParts(row(view, 'TMFR1')!)[1]!;
+    const month = name.findByProps({ className: resultNarrowMonth });
+    expect(month.props['aria-hidden']).toBe(true);
+    expect(text(month).trim()).toBe('2027/01');
+    expect(text(name)).toBe('微型臺指期貨 近月 2027/01');
+    // 寬版與報讀仍由右側 resultMeta 提供
+    expect(text(rowParts(row(view, 'TMFR1')!)[2]!)).toContain('近月 2027/01');
+    expect(rowParts(row(view, 'TMFC7')!)[1]!.findAllByProps({ className: resultNarrowMonth })).toHaveLength(0);
+});
+
+it.each(kinds)('$kind 直接輸入近月代碼（說明是「直接代碼」）時，月份照常報讀且提示文字有月份 (#544)', async ({ kind }) => {
+    const { view } = render(kind);
+    const session = await start(view, 'TMFR1');
+    const direct: ProductSuggestion = {
+        code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', detail: '直接代碼',
+        contract: { code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202701' } as ContractInfo,
+    };
+    await act(async () => session.resolve([direct]));
+    const button = row(view, 'TMFR1')!;
+    const month = rowParts(button)[1]!.findByProps({ className: resultNarrowMonth });
+    expect(month.props['aria-hidden']).toBeUndefined();
+    expect(text(month).trim()).toBe('2027/01');
+    expect(rowText(button).props.title).toBe('微型臺指期貨 近月 · TMFR1 · 期貨 · 直接代碼 · 2027/01');
+});
 
 it('palette 面板命令描述也維持單行結構與完整 title', async () => {
     const { view } = render('palette', { withCommands: true });
