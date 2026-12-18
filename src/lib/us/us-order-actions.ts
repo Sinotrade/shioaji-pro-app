@@ -197,7 +197,7 @@ export async function placeReplacement(row: AccountedUsTrade, order: UsOrderReq,
     const exchange = usRowExchange(row);
     if (!exchange) throw Object.assign(new Error(US_EXCHANGE_PENDING), { mutationNotStarted: true as const });
     try {
-        const trade = await placeUsOrder({ code: row.contract.code, exchange }, order, account, { beforeDispatch: gate });
+        const trade = await placeUsOrder({ code: row.contract.code, exchange, security_type: row.contract.security_type }, order, account, { beforeDispatch: gate });
         observeUsTrade(trade, account);
         return trade;
     } catch (error) {

@@ -22,9 +22,10 @@ import {
     type ServerWatchlist,
     type ServerWatchlistContract,
 } from '../lib/shioaji';
-import { contractLinkKey, isUsKey, usLinkKey } from '../lib/contract-key';
+import { contractLinkKey, isUsKey, usIndexLinkKey, usLinkKey } from '../lib/contract-key';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
+import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
 import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
@@ -84,9 +85,13 @@ function noticeUsWatchlistOnce() {
 /** 自選成員（伺服器 wire 或 ContractInfo）共用的最小欄位 */
 type MemberBase = { security_type: string | null; code: string; region?: string | null };
 
-/** 成員的連動 key：美股 `US:CODE`，台股裸代碼（台股 `T` 與美股 `T` 不會撞名） */
+/** 成員的連動 key：美股 `US:CODE`、美股指數 `US:IND:CODE`，台股裸代碼（台股 `T` 與美股 `T` 不會撞名） */
 export const memberLinkKey = (contract: MemberBase) =>
-    contractLinkKey({ code: contract.code, region: contract.region === 'US' ? 'US' : 'TW' });
+    contractLinkKey({
+        code: contract.code,
+        region: contract.region === 'US' ? 'US' : 'TW',
+        security_type: contract.security_type === 'IND' ? 'IND' : null,
+    });
 
 const isUsMember = (contract: MemberBase) => contract.region === 'US';
 
@@ -115,6 +120,11 @@ async function resolveContract(
  * 交易所以清單內存的實際交易所墊底；絕不以 region=TW 查詢。
  */
 async function restoreUsMember(base: MemberBase & { exchange?: string | null }): Promise<ContractInfo> {
+    // 美股指數（SDK 1.8.1）：伺服器自選原樣存 security_type IND，名稱與參考價走指數資訊
+    if (base.security_type === 'IND') {
+        const info = await loadUsIndexInfo(base.code).catch(() => cachedUsIndexInfo(base.code));
+        return toUsIndexContractInfo(base.code, info, { exchange: base.exchange || 'NASDAQ' });
+    }
     const info = await loadUsInfo(base.code).catch(() => cachedUsInfo(base.code));
     const contract = toUsContractInfo(base.code, info, { exchange: base.exchange ?? '' });
     if (!contract.exchange) throw new Error(`查不到美股 ${base.code} 的交易所`);
@@ -243,7 +253,7 @@ export function useWatchlist() {
                     if (byKey.size === 0) return;
                     setItems((prev) => prev.map((i) => {
                         const row = isUsMember(i.contract) ? byKey.get(contractLinkKey(i.contract)) : undefined;
-                        if (row?.tradeDate) noteUsReference(usLinkKey(row.code), row.tradeDate, row.reference);
+                        if (row?.tradeDate) noteUsReference(row.securityType === 'IND' ? usIndexLinkKey(row.code) : usLinkKey(row.code), row.tradeDate, row.reference);
                         return row && isNewerUsSnapshot(row, i.usSnapshot) ? { ...i, usSnapshot: row } : i;
                     }));
                 })
@@ -611,7 +621,8 @@ export function useWatchlist() {
             let contract = resolved ?? (await resolveContract(code, type));
             // 美股：搜尋建議的合約可能還沒有參考價，加入前補齊商品資訊；
             // 送出的 exchange 必須是實際交易所（NASDAQ／NYSE／BATS／TXSE）
-            if (isUsMember(contract) && (!contract.us_reference || !contract.exchange)) {
+            // 美股指數沒有 us_reference（參考價在 reference），不可改查個股（COMP 會變成 NYSE 個股）
+            if (isUsMember(contract) && contract.security_type !== 'IND' && (!contract.us_reference || !contract.exchange)) {
                 const usContract = contract;
                 contract = await resolveUsContract(usContract.code).catch(() => usContract);
             }
