@@ -13,6 +13,7 @@ export function PanelChrome({
     title,
     symbolCode,
     symbolName,
+    symbolTags,
     pinnable = false,
     pin,
     currentCode,
@@ -28,6 +29,8 @@ export function PanelChrome({
     symbolCode?: string | null;
     /** 商品名稱（#125）：接在代碼後、省略號截斷；極窄時改隱藏面板名稱 */
     symbolName?: string | null;
+    /** 期貨的實際月份／到期日（#423）：逐段接在名稱後；寬度不夠時從最後一段起換到被裁掉的第二行 */
+    symbolTags?: readonly string[] | null;
     pinnable?: boolean;
     pin?: string | null;
     currentCode?: string | null;
@@ -67,9 +70,11 @@ export function PanelChrome({
         pinned && editCode.trim().toUpperCase() !== (pin ?? '').toUpperCase();
     const showCode = !!symbolCode && !pinned && !(link && link.mode !== 'main');
     const showName = !!symbolCode && !!symbolName && !editingPin;
+    const tags = symbolCode && !editingPin ? symbolTags ?? [] : [];
+    const showTag = tags.length > 0;
     // 面板名稱只在旁邊還有代碼或名稱時才可於極窄時隱藏
     const hasSymbol = showCode || showName;
-    const fullTitle = [title, symbolCode, symbolName]
+    const fullTitle = [title, symbolCode, symbolName, ...(symbolTags ?? [])]
         .filter(Boolean)
         .join(' · ');
     useEffect(() => setEditCode(pin ?? ''), [pin]);
@@ -96,19 +101,31 @@ export function PanelChrome({
                 {showCode && (
                     <span className={styles.symbolCode}>{symbolCode}</span>
                 )}
-                {showName && (
+                {(showName || showTag) && (
                     // 名稱放在自己的換行盒：寬度不足約三個字時整個換到
-                    // 第二行被裁掉（不留孤立的省略號），代碼不受影響
+                    // 第二行被裁掉（不留孤立的省略號），代碼不受影響。
+                    // 月份、到期日是同一盒的後續項目、不縮：放不下時從最後一段起換行被裁掉
                     <span className={styles.nameBox}>
                         <span className={styles.nameBreak} />
-                        <span
-                            className={
-                                styles.symbolName[showCode ? 'afterCode' : 'afterLabel']
-                            }
-                            title={fullTitle}
-                        >
-                            {symbolName}
-                        </span>
+                        {showName && (
+                            <span
+                                className={
+                                    styles.symbolName[showCode ? 'afterCode' : 'afterLabel']
+                                }
+                                title={fullTitle}
+                            >
+                                {symbolName}
+                            </span>
+                        )}
+                        {tags.map((tag, i) => (
+                            <span
+                                key={i}
+                                className={styles.symbolTag[showName || i > 0 ? 'afterName' : showCode ? 'afterCode' : 'afterLabel']}
+                                title={fullTitle}
+                            >
+                                {tag}
+                            </span>
+                        ))}
                     </span>
                 )}
                 {children}

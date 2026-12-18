@@ -50,6 +50,7 @@ import { UsRepriceHost } from './components/bottom-dock-us';
 import { primeOrderConfirmSimulation } from './lib/order-confirm';
 import { OrderTicket } from './components/order-ticket';
 import { PanelChrome } from './components/panel-chrome';
+import { useFuturesTitleTag } from './lib/futures-title';
 import { PanelErrorBoundary } from './components/panel-error-boundary';
 import { PanelLibrary } from './components/panel-library';
 import * as libraryStyles from './components/panel-library.css';
@@ -741,6 +742,9 @@ function BlockView(props: BlockViewProps) {
             ? 'loading' : 'idle';
     const meta = BLOCK_META[block.type];
     const symbol = meta.pinnable && contract ? contract : null;
+    // 閃電下單面板內的名稱列已有月份（#176），標題只加到期日
+    const nameInBody = block.type === 'flash' || block.type === 'oddspread';
+    const symbolTags = useFuturesTitleTag(symbol, { month: !nameInBody });
     const pulseMarket =
         block.type === 'pulse' && block.pulseIndex
             ? ` · ${block.pulseIndex === 'IX0001' ? '上市' : '上櫃'}`
@@ -757,7 +761,8 @@ function BlockView(props: BlockViewProps) {
                 title={`${meta.label}${pulseMarket}${panoramaMarket}`}
                 symbolCode={symbol?.code}
                 // 閃電下單的商品名稱改在面板內的名稱列顯示（#176）
-                symbolName={block.type === 'flash' || block.type === 'oddspread' ? undefined : symbol?.name}
+                symbolName={nameInBody ? undefined : symbol?.name}
+                symbolTags={symbolTags}
                 pinnable={meta.pinnable}
                 pin={block.pin}
                 currentCode={selected ? contractLinkKey(selected) : null}
@@ -824,6 +829,8 @@ function PopoutView({
     // useQuote; every popout must join the shared stream on its own.
     useEffect(ensureStream, []);
     const contract = useContract(code);
+    const popoutNameInBody = type === 'flash' || type === 'oddspread';
+    const popoutTags = useFuturesTitleTag(contract, { month: !popoutNameInBody });
     useEffect(() => {
         if (code) ensureContract(code).catch(() => undefined);
     }, [code]);
@@ -1025,7 +1032,8 @@ function PopoutView({
                 <PanelChrome
                     title={meta.label}
                     symbolCode={contract?.code}
-                    symbolName={type === 'flash' || type === 'oddspread' ? undefined : contract?.name}
+                    symbolName={popoutNameInBody ? undefined : contract?.name}
+                    symbolTags={popoutTags}
                     actions={type === 'tape' && contract?.region === 'US' ? <UsTickDetailToggle /> : undefined}
                 />
                 <PanelErrorBoundary label={meta.label}>
