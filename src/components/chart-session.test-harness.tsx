@@ -16,6 +16,8 @@ export const created: FakeSeries[] = [];
 export const crosshairHandlers: ((param: any) => void)[] = [];
 // 圖表訂閱的可視範圍回呼（測試用來模擬捲到最左邊觸發往前翻頁）
 export const rangeHandlers: ((range: { from: number; to: number } | null) => void)[] = [];
+// chart.priceScale(id, pane).applyOptions 收到的選項（依呼叫順序；測試用來檢查價格座標模式）
+export const priceScaleOptions: { id: string; pane: number; options: Record<string, any> }[] = [];
 
 function chain(): any {
     const f: any = function () {
@@ -84,6 +86,18 @@ export function makeChart(): any {
                                 q === 'subscribeVisibleLogicalRangeChange'
                                     ? (fn: (range: any) => void) => {
                                           rangeHandlers.push(fn);
+                                      }
+                                    : t[q],
+                        });
+                // 主圖＋一個副圖（指標重建時把副圖的價格軸設回線性，#415）
+                if (p === 'panes') return () => [chain(), chain()];
+                if (p === 'priceScale')
+                    return (id: string, pane = 0) =>
+                        new Proxy(chain(), {
+                            get: (t, q) =>
+                                q === 'applyOptions'
+                                    ? (o: Record<string, any>) => {
+                                          priceScaleOptions.push({ id, pane, options: o });
                                       }
                                     : t[q],
                         });

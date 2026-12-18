@@ -13,6 +13,7 @@ import {
     HistogramSeries,
     LineSeries,
     LineStyle,
+    PriceScaleMode,
     type IChartApi,
     type IPriceLine,
     type ISeriesApi,
@@ -265,6 +266,8 @@ export function CandleChart({
     onShowOhlcChange,
     showHighLow: showHighLowProp,
     onShowHighLowChange,
+    logScale: logScaleProp,
+    onLogScaleChange,
     fills: fillsProp,
     onFillsChange,
     fillsReady = false,
@@ -297,6 +300,9 @@ export function CandleChart({
     // 可見範圍最高／最低標記（#240）：存法同 K 棒讀值。缺省 = 顯示
     showHighLow?: boolean;
     onShowHighLowChange?: (show: boolean) => void;
+    // 價格座標用對數（#415）：存法同 K 棒讀值。缺省 = 線性
+    logScale?: boolean;
+    onLogScaleChange?: (log: boolean) => void;
     // 成交標記在這張圖的狀態（on 顯示／hidden 暫時隱藏、圖例列留著／off 已移除、從「指標」加回）：存法同 K 棒讀值。缺省 = on
     fills?: ChartFillsState;
     onFillsChange?: (state: ChartFillsState) => void;
@@ -373,6 +379,12 @@ export function CandleChart({
         onShowHighLowChange?.(!showHighLow);
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
+    const [localLogScale, setLocalLogScale] = useState(logScaleProp ?? false);
+    const logScale = onLogScaleChange ? logScaleProp === true : localLogScale;
+    const toggleLogScale = () => {
+        setLocalLogScale(!logScale);
+        onLogScaleChange?.(!logScale);
+    };
     const [localFills, setLocalFills] = useState<ChartFillsState>(fillsProp ?? 'on');
     const fills = onFillsChange ? fillsProp ?? 'on' : localFills;
     const showFills = fills === 'on';
@@ -1079,6 +1091,17 @@ export function CandleChart({
         [contract],
     );
 
+    // 價格座標模式（#415）：只改主圖右側價格軸；均線等疊在主圖的指標與畫圖都用同一個軸換算，
+    // 成交量（vol）與副圖指標各有自己的軸不受影響。組合商品的價差可能是負的，對數軸畫不出來，一律線性
+    const priceScaleLog = logScale && !isCombo;
+    useEffect(() => {
+        // 一併打開自動縮放：手動拖過價格軸（autoScale 關閉）後切換，會用舊的價格範圍換算，K 棒可能跑出畫面
+        chartRef.current?.priceScale('right').applyOptions({
+            mode: priceScaleLog ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+            autoScale: true,
+        });
+    }, [priceScaleLog]);
+
     // 最高／最低標記：顯示開關、主題配色、價格小數位（與 K 棒讀值一致）
     useEffect(() => {
         highLowRef.current?.setStyle({
@@ -1715,6 +1738,15 @@ export function CandleChart({
                     );
                 }
             });
+        } catch {
+            // pane API differences must never take the chart down
+        }
+        // 對數座標只給主圖（#415）：lightweight-charts 會把主圖 right 軸的設定當成之後新建
+        // pane 的預設，副圖重建後明確設回線性
+        try {
+            for (let i = chart.panes().length - 1; i >= 1; i--) {
+                chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal });
+            }
         } catch {
             // pane API differences must never take the chart down
         }
@@ -2555,6 +2587,19 @@ export function CandleChart({
                 >
                     <ArrowUpDown size={12} />
                 </button>
+                {!isCombo && (
+                    <button
+                        className={styles.tfBtn[logScale ? 'active' : 'normal']}
+                        onClick={toggleLogScale}
+                        title={logScale
+                            ? '價格座標：對數（同樣的漲跌幅同樣高）— 點擊切回線性'
+                            : '價格座標：線性 — 點擊切換對數（同樣的漲跌幅同樣高，適合看長期走勢）'}
+                        aria-label='對數座標'
+                        aria-pressed={logScale}
+                    >
+                        對數
+                    </button>
+                )}
                 {!isUs && (<>
                 <span className={styles.toolbarDivider} />
                 <button
