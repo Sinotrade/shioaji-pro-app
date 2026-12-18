@@ -48,7 +48,7 @@ import {
 import { onTrackedReport, recentReportsFor } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
-import { actionLabel, conditionLabel, contractLabel, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
+import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
 import {
@@ -449,7 +449,7 @@ function noteHistory(ids: Set<string>, text: string, tone?: HistoryEntry['tone']
 function recordEnded(t: TriggerOrder, reason: EndedTrigger['reason'], detail?: string) {
     if (t.bracketId) return;
     const at = Date.now();
-    const text = reason === 'fired' ? '觸發送單' : reason === 'oco' ? '另一邊已觸發，自動刪除' : reason === 'expired' ? '有效期已過' : '已取消';
+    const text = endedReasonText(t, reason);
     ended = [...ended.filter(e => e.id !== t.id), { id: t.id, trigger: withHistory(t, detail ? `${text}：${detail}` : text,
         reason === 'fired' ? 'ok' : undefined, at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
 }

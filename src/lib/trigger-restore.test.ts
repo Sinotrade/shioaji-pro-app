@@ -596,6 +596,12 @@ describe('restore confirmation (#144)', () => {
         expect(titles()).toContain('到價警示');
         expect(engine.getTriggers()).toHaveLength(0);
         expect(m.place).not.toHaveBeenCalled();
+        // #546 已結束（今日）的紀錄寫只通知，不寫送單
+        const ended = JSON.parse(store.get('sj-pro-trigger-ended') ?? '[]') as { reason: string; trigger: { history?: { text: string }[] } }[];
+        const lines = ended.flatMap(e => e.trigger.history ?? []).map(h => h.text);
+        expect(ended.map(e => e.reason)).toEqual(['fired']);
+        expect(lines.at(-1)).toMatch(/^已觸發（只通知）：現價 /);
+        expect(lines.join('\n')).not.toContain('送單');
     });
 
     it('the pending description masks the account in privacy mode', async () => {
