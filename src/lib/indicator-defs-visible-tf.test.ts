@@ -56,13 +56,46 @@ describe('舊版存的白名單（只有 1／5／15／60／日 K 五個週期）
         expect(toggleVisibleTf(next, 1)).toBeUndefined();
     });
 
-    it('[]（舊版每個都取消勾）維持都不顯示', () => {
-        expect(normalizeVisibleTf([])).toEqual([]);
-        for (const m of [1, 5, 7, 30, 1440]) expect(shown([], m)).toBe(false);
+    it('[]（舊版五個都取消勾）：舊五個週期不顯示，新週期顯示；勾回日 K 不會打開其他舊週期', () => {
+        for (const m of [1, 5, 15, 60, 1440]) expect(shown([], m)).toBe(false);
+        for (const m of [7, 30, 45]) expect(shown([], m)).toBe(true);
+        const d = toggleVisibleTf([], 1440);
+        expect(shown(d, 1440)).toBe(true);
+        for (const m of [1, 5, 15, 60]) expect(shown(d, m)).toBe(false);
+        // 再取消勾 7 分、勾回 7 分：只有 7 分在變
+        const off7 = toggleVisibleTf(d, 7);
+        expect(shown(off7, 7)).toBe(false);
+        for (const m of [1, 5, 15, 60]) expect(shown(off7, m)).toBe(false);
+        const on7 = toggleVisibleTf(off7, 7);
+        expect(shown(on7, 7)).toBe(true);
+        expect(shown(on7, 1440)).toBe(true);
+        for (const m of [1, 5, 15, 60]) expect(shown(on7, m)).toBe(false);
     });
 
     it('undefined＝全部顯示', () => {
         expect(normalizeVisibleTf(undefined)).toBeUndefined();
         for (const m of [1, 7, 240, 1440]) expect(shown(undefined, m)).toBe(true);
     });
+});
+
+// 模型：每個週期各自記「隱藏與否」；任意起點（未設定、每一種舊白名單）、任意勾選順序，只有被點的那個週期會變
+it('任意起點與勾選順序：每次只改被點的週期，存檔／重讀（JSON）後結果相同', () => {
+    const POOL = [1, 2, 5, 7, 15, 30, 45, 60, 90, 240, 1440];
+    const LEGACY = [1, 5, 15, 60, 1440];
+    const starts: (number[] | undefined)[] = [undefined];
+    for (let mask = 0; mask < 32; mask++) starts.push(LEGACY.filter((_, i) => mask & (1 << i)));
+    let seed = 42;
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (const start of starts) {
+        let v = start;
+        const hidden = new Set(start ? LEGACY.filter((m) => !start.includes(m)) : []);
+        for (let step = 0; step < 40; step++) {
+            const m = POOL[Math.floor(rand() * POOL.length)]!;
+            v = toggleVisibleTf(v, m);
+            v = v && (JSON.parse(JSON.stringify(v)) as number[]);
+            if (hidden.has(m)) hidden.delete(m); else hidden.add(m);
+            for (const p of POOL) expect(shown(v, p), `start=${JSON.stringify(start)} step=${step} m=${p}`).toBe(!hidden.has(p));
+            expect(v === undefined).toBe(hidden.size === 0);
+        }
+    }
 });

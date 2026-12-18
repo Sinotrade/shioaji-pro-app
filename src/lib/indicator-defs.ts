@@ -445,22 +445,26 @@ export const INDICATOR_TF_DOMAIN: readonly number[] = [
     ...Array.from({ length: CHART_INTERVAL_MAX_MINUTES }, (_, i) => i + 1),
     1440,
 ];
-/** 改版前只有這五個週期；白名單全落在這裡＝舊資料，隱藏的只是這五個裡沒列的 */
+/** 改版前只有這五個週期 */
 const LEGACY_TF = [1, 5, 15, 60, 1440];
+
+// 新寫入的白名單一定包含 2、3… 這些非舊週期（設定清單最多十幾項，扣不完 1–240），
+// 所以「全落在舊五個週期裡」（含 []）只會是改版前存的：只對舊五個週期有意義，其餘週期使用者沒設定過→顯示
+const isLegacyVisibleTf = (list: readonly number[]) => list.every((m) => LEGACY_TF.includes(m));
 
 /** visibleTf 正規化成全集白名單；undefined＝全部顯示 */
 export function normalizeVisibleTf(list: readonly number[] | undefined): number[] | undefined {
     if (!list) return undefined;
-    // [] 是使用者把每個週期都取消勾選，維持「都不顯示」
-    if (list.length === 0 || !list.every((m) => LEGACY_TF.includes(m))) return [...list];
-    const hidden = LEGACY_TF.filter((m) => !list.includes(m));
-    return INDICATOR_TF_DOMAIN.filter((m) => !hidden.includes(m));
+    if (!isLegacyVisibleTf(list)) return [...list];
+    return INDICATOR_TF_DOMAIN.filter((m) => !LEGACY_TF.includes(m) || list.includes(m));
 }
 
-/** 這個指標在 N 分（日 K＝1440）的圖上顯示嗎（不看 hidden 眼睛） */
+/** 這個指標在 N 分（日 K＝1440）的圖上顯示嗎（不看 hidden 眼睛）；圖表每次重繪都會叫，不配置陣列 */
 export function indicatorShownOnTf(inst: Pick<IndicatorInstance, 'visibleTf'>, minutes: number): boolean {
-    const list = normalizeVisibleTf(inst.visibleTf);
-    return !list || list.includes(minutes);
+    const list = inst.visibleTf;
+    if (!list) return true;
+    if (isLegacyVisibleTf(list) && !LEGACY_TF.includes(minutes)) return true;
+    return list.includes(minutes);
 }
 
 /** 設定裡勾／取消勾一個週期後的 visibleTf；清單外的週期不動，全集都顯示才存 undefined */
