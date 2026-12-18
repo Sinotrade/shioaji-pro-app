@@ -251,5 +251,43 @@ describe('N 分 K 從開盤起算 (#421)', () => {
         act(() => setChartBucketAnchor('clock'));
         await flush();
         expect(times()).toEqual(['09:00', '10:00', '11:00']);
+        // 08:45–09:00 那根只有 15 根 1 分 K（量 10×15）
+        const vol = created.filter((c) => c.kind === 'Histogram' && (c.last as any[]).length > 0).at(-1)!;
+        expect((vol.last as any[]).map((v) => v.value)).toEqual([150, 600, 450]);
+    });
+
+    it('1m and 1D charts do not rebuild when the setting changes', async () => {
+        setNow('2026-09-25T10:50:00');
+        fetchMock.mockResolvedValue(DAY);
+        mount({ contract: { ...fut }, interval: '1m', onIntervalChange: () => {} });
+        await flush();
+        const calls = fetchMock.mock.calls.length;
+        act(() => setChartBucketAnchor('session'));
+        await flush();
+        expect(fetchMock.mock.calls.length).toBe(calls);
+    });
+
+    it('long-day futures (FX) stay on the clock and do not rebuild', async () => {
+        setNow('2026-09-25T10:50:00');
+        fetchMock.mockResolvedValue(DAY);
+        mount({ contract: { code: 'RHFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'RHFL6', category: 'RHF', root: 'RHF' }, interval: '60m', onIntervalChange: () => {} });
+        await flush();
+        const calls = fetchMock.mock.calls.length;
+        act(() => setChartBucketAnchor('session'));
+        await flush();
+        expect(fetchMock.mock.calls.length).toBe(calls);
+        expect(times()).toEqual(['09:00', '10:00', '11:00']);
+    });
+
+    it('an empty history that later drew live bars is refetched after switching (#545 marker is shared by both modes)', async () => {
+        setNow('2026-09-25T10:50:00');
+        fetchMock.mockResolvedValue(kbars([]));
+        mount({ contract: { ...fut }, interval: '60m', onIntervalChange: () => {} });
+        await flush();
+        pushTick('10:46:00');
+        const before = fetchMock.mock.calls.at(-1)![3].revision;
+        act(() => setChartBucketAnchor('session'));
+        await flush();
+        expect(fetchMock.mock.calls.at(-1)![3].revision).not.toBe(before);
     });
 });

@@ -163,7 +163,7 @@ export function CustomIntervalDialog({ favorites, onApply, onClose }: {
                     </label>
                 )}
                 <div className={css.hint}>
-                    由 1 分 K 聚合，和 5／15／60 分相同：{anchor === 'session' ? '從每個時段開盤起' : '每天從 00:00 起'}每 {n ?? 'N'} 分切一根；
+                    由 1 分 K 聚合，和 5／15／60 分相同：{anchor === 'session' ? '從每個時段開盤起（匯率、黃金、原油期貨與選擇權仍從 00:00 起）' : '每天從 00:00 起'}每 {n ?? 'N'} 分切一根；
                     {anchor === 'session' ? '最後一根到收盤為止，可能不足' : '遇到開盤、收盤或跨日時，那一根可能不足'} {n ?? 'N'} 分（起算方式在「管理常用週期」切換）。只改這張圖，其他圖維持原週期。
                 </div>
             </div>

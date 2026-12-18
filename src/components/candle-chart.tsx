@@ -376,10 +376,13 @@ export function CandleChart({
     const usPick = usChartSessionOf(usContract && !usIndex ? sessionPick : undefined);
     const usExtended = usContract && usPick !== 'regular';
     const [usSessionMenuOpen, setUsSessionMenuOpen] = useState(false);
-    // N 分 K 起算點（全域設定，#421）：整點對齊／從開盤起算
-    const bucketAnchor = useChartBucketAnchor();
+    // N 分 K 起算點（全域設定，#421）：從開盤起算時的時段種類（null＝整點對齊）。歷史 aggregate、即時成交、
+    // 成交標記用同一個；只有 2–240 分 K、商品有時段表時才有作用，其他情況切換設定不必重建
+    const anchorPref = bucketAnchorKind(useChartBucketAnchor(), usContract ? usSessionKind(usPick) : sessionKindOf(contract), contract as SessionContractLike);
+    const anchorKind = intervalMinutes(interval) > 1 && intervalMinutes(interval) < 1440 ? anchorPref : null;
     // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）＋起算點：換切法要整組重建 K 棒
-    const sessionKey = `${dayOnly ? 'day' : usContract ? usPick : 'all'}${bucketAnchor === 'session' ? '|open' : ''}`;
+    //（歷史快取與重抓記號用另外的 historyKey，不分週期與起算點，#552）
+    const sessionKey = `${dayOnly ? 'day' : usContract ? usPick : 'all'}${anchorKind ? '|open' : ''}`;
     const pickSessionMode = (m: ChartSessionMode) => {
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
@@ -517,8 +520,6 @@ export function CandleChart({
     const kind = usContract ? usSessionKind(usPick) : sessionKindOf(contract);
     // 日 K 分桶：美股交易日在美東 21:00 換日（夜盤 21:00–24:00 歸下一個交易日）
     const dayShift = usContract ? US_TRADING_DAY_SHIFT_SEC : 0;
-    // 從開盤起算時的時段種類（null＝整點對齊）；歷史 aggregate、即時成交、成交標記用同一個
-    const anchorKind = bucketAnchorKind(bucketAnchor, kind, contract as SessionContractLike);
     const usSessions = usContract ? usKbarSessions(usPick) : undefined;
     const quoteKey = contractLinkKey(contract);
     const quote = useQuote(quoteKey);
@@ -1373,7 +1374,7 @@ export function CandleChart({
         return () => {
             cancelled = true;
         };
-    }, [contract, tf, historySeq, dayOnly, usPick, bucketAnchor]);
+    }, [contract, tf, historySeq, dayOnly, usPick, anchorKind]);
 
     // Live trade/index quote -> update the current bar. Index products use
     // quote_idx rather than the regular tick stream in Shioaji 1.7.

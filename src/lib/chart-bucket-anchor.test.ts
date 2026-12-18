@@ -95,10 +95,13 @@ describe('TW futures night session 15:00–05:00 (cross midnight)', () => {
         // 整點對齊（現行）：00:00 截斷 → 20:00–24:00 一根、00:00–04:00 一根
         expect(layout(night, 240, null, ymdhm)).toContainEqual([`${D1} 00:00`, 240]);
     });
-    it('session: 45m (not dividing 1440) runs on from 15:00 through midnight', () => {
-        const l = layout(night, 45, 'FUT', ymdhm);
-        expect(l.slice(0, -1).every(([, n]) => n === 45)).toBe(true);
-        expect(l[l.length - 1]).toEqual([`${D1} 05:00`, 840 % 45 || 45]);
+    it('session: 47m (divides neither 1440 nor the 15:00 offset) runs on from 15:00 through midnight', () => {
+        const l = layout(night, 47, 'FUT', ymdhm);
+        expect(l.slice(0, -1).every(([, n]) => n === 47)).toBe(true);
+        expect(l[0]![0]).toBe(`${D} 15:47`);
+        expect(l[l.length - 1]).toEqual([`${D1} 05:00`, 840 % 47]);
+        // 整點對齊（現行）在 00:00 截斷
+        expect(layout(night, 47, null, ymdhm)).toContainEqual([`${D1} 00:00`, 1440 % 47]);
     });
 });
 
@@ -131,6 +134,13 @@ describe('US sessions (New York wall clock)', () => {
     it('pre-market from 04:00, after-hours from 16:00 (cut at 20:00)', () => {
         expect(layout(minBars(`${D}T04:00:00`, `${D}T09:30:00`), 120, 'US_PRE')).toEqual([['06:00', 120], ['08:00', 120], ['09:30', 90]]);
         expect(layout(minBars(`${D}T16:00:00`, `${D}T20:00:00`), 90, 'US_AFTER')).toEqual([['17:30', 90], ['19:00', 90], ['20:00', 60]]);
+    });
+    it('after-hours closing grace joins the 20:00 bar; the 20:00–21:00 pause falls back to clock', () => {
+        expect(hm(anchoredBarTime('US_ALL', t(`${D}T20:03:00`), 60))).toBe('20:00');
+        expect(hm(anchoredBarTime('US_ALL', t(`${D}T20:30:00`), 60))).toBe('21:00');
+        expect(anchoredBarTime('US_ALL', t(`${D}T20:30:00`), 60)).toBe(anchoredBarTime(null, t(`${D}T20:30:00`), 60));
+        // 21:01 是夜盤第一根
+        expect(hm(anchoredBarTime('US_ALL', t(`${D}T21:01:00`), 120))).toBe('23:00');
     });
     it('overnight 21:00–04:00 runs across midnight from 21:00', () => {
         const l = layout(minBars(`${D}T21:00:00`, `${D1}T04:00:00`), 120, 'US_NIGHT', ymdhm);

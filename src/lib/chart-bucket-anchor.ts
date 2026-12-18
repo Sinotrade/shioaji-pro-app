@@ -48,12 +48,13 @@ interface Frame {
     end: number; // 收盤（最後一個標籤，含）
 }
 
-function usFrame(label: number): Frame {
+function usFrame(label: number): Frame | null {
     const tod = label - Math.floor(label / DAY) * DAY;
     if (tod > 4 * H && tod <= 9.5 * H) return usSessionFrame('PreMarket', label);
     if (tod > 9.5 * H && tod <= 16 * H) return usSessionFrame('Regular', label);
-    // 盤後 16:00–20:00；20:00–21:00 是維護暫停，零星的收盤寬限標籤併進盤後最後一根
-    if (tod > 16 * H && tod <= 21 * H) return usSessionFrame('AfterHours', label);
+    // 盤後 16:00–20:00，收盤寬限內的標籤併進最後一根；之後到 21:00 是維護暫停，不在任何時段
+    if (tod > 16 * H && tod <= 20 * H + CLOSE_GRACE) return usSessionFrame('AfterHours', label);
+    if (tod > 20 * H && tod <= 21 * H) return null;
     return usSessionFrame('Overnight', label);
 }
 
