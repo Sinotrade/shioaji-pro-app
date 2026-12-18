@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
     accounts: [] as Account[],
     place: vi.fn(),
     notify: vi.fn(),
+    systemNotify: vi.fn(),
     cached: vi.fn(),
     refreshed: vi.fn(),
     health: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null,
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
+vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
@@ -152,7 +154,7 @@ beforeEach(() => {
     m.status = 'live'; m.accounts = [F1, F2, S1]; m.base = 'http://sim.invalid'; m.search = '';
     m.env = 'http://sim.invalid|simulation'; m.lockGranted = true; m.continuous = true;
     m.positions = { rows: [], updatedAt: null, needsReconcile: false };
-    for (const f of [m.place, m.notify, m.cached, m.refreshed, m.health, m.subscribe, m.ensure, m.cancel, m.healthCheck]) f.mockReset();
+    for (const f of [m.place, m.notify, m.systemNotify, m.cached, m.refreshed, m.health, m.subscribe, m.ensure, m.cancel, m.healthCheck]) f.mockReset();
     m.healthCheck.mockResolvedValue(undefined);
     m.cancel.mockResolvedValue({});
     m.cached.mockResolvedValue([cacheTrade('fixture-f1', F1, []), cacheTrade('fixture-f9', F2, [])]); m.refreshed.mockResolvedValue([]); m.health.mockResolvedValue(healthy);
@@ -384,6 +386,22 @@ describe('trigger execution (main window only)', () => {
         const [, action, price, qty, opts] = m.place.mock.calls[0]!;
         expect([action, price, qty, opts.ocType, opts.account.account_id]).toEqual(['Sell', null, 2, 'Cover', 'fixture-account-F']);
         expect(triggersOf(plan.id)).toHaveLength(0);
+    });
+
+    it('a price alert fires the in-app notice and hands the OS notifier only symbol, condition, prices and time (#458)', async () => {
+        await boot();
+        await engine.addTrigger({ code: 'TXFR1', condition: 'above', price: 48500, action: 'Buy', quantity: 0, kind: 'alert' });
+        await flush();
+        await tick(48400);
+        expect(m.systemNotify).not.toHaveBeenCalled();
+        await tick(48510);
+        await tick(48520); // fires once
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '到價警示' }));
+        expect(m.systemNotify).toHaveBeenCalledTimes(1);
+        const [arg] = m.systemNotify.mock.calls[0]!;
+        expect(Object.keys(arg).sort()).toEqual(['at', 'code', 'condition', 'lastPrice', 'price']);
+        expect(arg).toMatchObject({ code: 'TXFR1', condition: 'above', price: 48500, lastPrice: 48510 });
     });
 
     it('same-tick sibling cannot fire even when both conditions match', async () => {

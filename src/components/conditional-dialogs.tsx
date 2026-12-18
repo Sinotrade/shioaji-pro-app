@@ -22,6 +22,7 @@ import { useRevealText } from '../lib/privacy-text';
 import { setRiskSettings, useRiskSettings } from '../lib/risk';
 import { useTradingState } from '../lib/trading-state';
 import type { ContractInfo } from '../lib/types/contract';
+import { AlertSystemNotifySetting } from './alert-system-notify-setting';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { Seg } from './conditional-form';
 import { Dialog } from './conditional-ui';
@@ -74,6 +75,7 @@ export function ConditionalSettingsDialog({ onClose }: { onClose: () => void }) 
                 <Row name='觸發與成交通知' hint='條件成立、送出、成交時跳通知；錯誤與待確認一律通知'>
                     <Switch on={s.notify} label='觸發與成交通知' onChange={v => setConditionalSettings({ notify: v })} />
                 </Row>
+                <AlertSystemNotifySetting />
                 <Row name='恢復時已穿價' hint='App 重開或連線恢復時，若條件早已成立：不自動送出，等你決定'>
                     <Seg label='恢復時已穿價' value='confirm' onChange={() => undefined} options={[{ id: 'confirm', label: '等我確認' }]} />
                 </Row>
