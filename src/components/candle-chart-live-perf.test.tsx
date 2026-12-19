@@ -138,7 +138,7 @@ beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-09-25T10:10:00+08:00'));
     await remount();
-});
+}, 60_000);
 // 3 張圖從頭掛上（同一段時間、同樣的歷史）
 async function remount() {
     for (const m of mounted.splice(0)) act(() => m.unmount());
@@ -164,7 +164,8 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-describe('CandleChart TW tick burst (#555, UX-PERF-1)', () => {
+// 開發版 React 重繪 3 張圖數百次：Windows CI 上超過預設的 5 秒（測的是 CPU time 與次數，不看牆鐘）
+describe('CandleChart TW tick burst (#555, UX-PERF-1)', { timeout: 60_000 }, () => {
     it('React commits and series updates follow the 50ms store batches, not the number of trades', async () => {
         const slow = await burst(500, 2); // 每批 25 筆
         await remount();
