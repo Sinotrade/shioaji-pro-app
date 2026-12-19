@@ -207,7 +207,7 @@ export const linkTrigger = style({
 });
 
 // z-index 300：蓋在對話框（209–213）上面
-export const positioner = style({ zIndex: 300 });
+export const positioner = style({ zIndex: vars.z.popover });
 
 // 下拉選單：按鈕外觀是 components/controls.css.ts 的 selectButton，另外排好內容和箭頭
 export const selectTrigger = style([
@@ -588,7 +588,7 @@ export const menuItemIcon = style({
     display: 'inline-flex',
     alignItems: 'center',
     flexShrink: 0,
-    height: '1.4em',
+    minHeight: '1.4em',
 });
 
 export const menuItemText = style({ display: 'flex', flexDirection: 'column', gap: vars.space[1], flex: 1, minWidth: 0 });
@@ -624,3 +624,14 @@ export const menuFooter = style({
     fontSize: vars.fontSize[1],
     color: vars.color.mutedForeground,
 });
+
+export const tooltip = style({
+    background: vars.color.foreground,
+    color: vars.color.background,
+    fontSize: vars.fontSize[2],
+    borderRadius: vars.radius.sm,
+    padding: `${vars.space[2]} ${vars.space[3]}`,
+    boxShadow: vars.shadow.popover,
+    maxWidth: '24rem',
+});
+export const confirm = style({ maxWidth: '24rem' });

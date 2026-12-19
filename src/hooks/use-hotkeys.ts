@@ -105,3 +105,10 @@ export function useHotkeys({
         };
     }, [onOpenPalette, onAfterCancelAll]);
 }
+
+// 面板內快捷鍵，不在 window 登記。只處理焦點所在清單的按鍵。
+export function watchlistKey(event: React.KeyboardEvent) {
+    if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        event.nativeEvent?.isComposing || (typeof document !== 'undefined' && isTyping())) return;
+    return event.key;
+}

@@ -30,6 +30,7 @@ import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
 import { expiredMembers, isExpiredMember } from '../lib/watchlist-expired';
+import { relocateView } from '../lib/watchlist-prefs';
 import { isChildWindow } from '../lib/window-role';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -681,37 +682,85 @@ export function useWatchlist() {
         ],
     );
 
-    // key：contractLinkKey（台股裸代碼、美股 `US:CODE`）
-    const removeSymbol = useCallback(
-        async (key: string) => {
-            if (loading || structureBusyRef.current) return;
-            const item = items.find((i) => memberLinkKey(i.contract) === key);
-            if (!item) return;
-            const id = activeIdRef.current;
-            if (id && !removing.current.has(`${id}:${key}`)) {
-                removing.current.add(`${id}:${key}`);
-                // The row's X drops this promise: report the failure here.
-                await enqueueMutation(id, async () => {
-                    await removeWatchlistContracts(id, [item.contract]);
-                    const changes = committedMembership.current.get(id) ?? new Map();
-                    changes.set(key, null);
-                    committedMembership.current.set(id, changes);
-                    const desired = desiredContracts.current.get(id);
-                    if (desired) {
-                        desiredContracts.current.set(id, desired.filter((contract) => memberLinkKey(contract) !== key));
-                        patchLocalContracts(id, desiredContracts.current.get(id)!);
+    // 批次移除也走成員 DELETE，不能用不完整的本機清單覆寫整份清單。
+    const removeMembers = useCallback(async (id: string, contracts: ContractInfo[]) => {
+        await removeWatchlistContracts(id, contracts);
+        const changes = committedMembership.current.get(id) ?? new Map();
+        const keys = new Set(contracts.map(memberLinkKey));
+        keys.forEach(key => changes.set(key, null));
+        committedMembership.current.set(id, changes);
+        const desired = desiredContracts.current.get(id);
+        if (desired) {
+            const remaining = desired.filter(c => !keys.has(memberLinkKey(c)));
+            desiredContracts.current.set(id, remaining);
+            patchLocalContracts(id, remaining);
+        }
+        if (activeIdRef.current === id) {
+            setItems(prev => prev.filter(i => !keys.has(memberLinkKey(i.contract))));
+        }
+        await refreshLists().catch(() => undefined);
+    }, [patchLocalContracts, refreshLists]);
+
+    const removeSymbol = useCallback(async (selection: string | string[]) => {
+        const id = activeIdRef.current;
+        if (!id || loading || structureBusyRef.current || activeListId !== id) return;
+        const keys = new Set(typeof selection === 'string' ? [selection] : selection);
+        const contracts = items.map(i => i.contract).filter(c =>
+            keys.has(memberLinkKey(c)) && !removing.current.has(`${id}:${memberLinkKey(c)}`));
+        if (!contracts.length) return;
+        const locks = contracts.map(c => `${id}:${memberLinkKey(c)}`);
+        locks.forEach(lock => removing.current.add(lock));
+        try {
+            await enqueueMutation(id, () => removeMembers(id, contracts));
+        } catch {
+            notify({ kind: 'err', title: '移除失敗', body: '與伺服器同步時發生錯誤' });
+        } finally {
+            locks.forEach(lock => removing.current.delete(lock));
+        }
+    }, [activeListId, items, loading, enqueueMutation, removeMembers]);
+
+    // 先確認目的清單已收齊，再從來源移除。兩份清單各自的寫入都須排在先前的異動之後。
+    const transferSymbols = useCallback(async (keys: string[], target: string, move: boolean) => {
+        const id = activeIdRef.current;
+        if (!id || id !== activeListId || target === id || !canReplaceList.current || structureBusyRef.current) return;
+        const selected = new Set(keys);
+        const contracts = items.map(i => i.contract).filter(c => selected.has(memberLinkKey(c)));
+        if (!contracts.length || contracts.length !== selected.size) return;
+        structureBusyRef.current = true;
+        setStructureBusy(true);
+        let copied = false;
+        try {
+            await enqueueMutation(id, async () => {
+                await enqueueMutation(target, async () => {
+                    const dest = (await fetchWatchlists()).find(list => list.id === target);
+                    if (!dest) throw new Error('找不到目的清單');
+                    const members = new Set(dest.contracts.map(membershipKey));
+                    const additions = contracts.filter(c => !members.has(membershipKey(c)));
+                    if (additions.length) {
+                        const saved = await addWatchlistContracts(target, additions);
+                        const confirmed = new Set(saved.contracts.map(membershipKey));
+                        if (saved.id !== target || !contracts.every(c => confirmed.has(membershipKey(c)))) throw new Error('未確認加入');
+                        const changes = committedMembership.current.get(target) ?? new Map();
+                        additions.forEach(c => changes.set(memberLinkKey(c), c));
+                        committedMembership.current.set(target, changes);
+                        desiredContracts.current.delete(target);
+                        pendingServerContracts.current.delete(target);
+                        applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
                     }
-                    if (activeIdRef.current === id) {
-                        setItems((prev) => prev.filter((i) => memberLinkKey(i.contract) !== key));
-                    }
-                    await refreshLists().catch(() => undefined);
-                })
-                    .catch(() => notify({ kind: 'err', title: '移除失敗', body: '與伺服器同步時發生錯誤' }))
-                    .finally(() => removing.current.delete(`${id}:${key}`));
-            }
-        },
-        [items, loading, enqueueMutation, patchLocalContracts, refreshLists],
-    );
+                });
+                copied = true;
+                if (move) await removeMembers(id, contracts);
+            });
+            notify({ kind: 'ok', title: move ? '已移到其他清單' : '已加到其他清單', body: `共 ${contracts.length} 檔` });
+        } catch {
+            notify({ kind: 'err', title: copied ? '已加入，來源清單移除失敗' : '無法確認加入，未移除來源商品',
+                body: '請重新讀取並核對兩份清單' });
+        } finally {
+            structureBusyRef.current = false;
+            setStructureBusy(false);
+            queueMicrotask(() => flushDeferredReload.current());
+        }
+    }, [activeListId, items, enqueueMutation, applyLocalLists, removeMembers]);
 
     // drag-to-reorder: move `fromKey` to the position of `toKey`
     // （contractLinkKey：台股裸代碼、美股 `US:CODE`）
@@ -736,15 +785,31 @@ export function useWatchlist() {
         [items, persistItems],
     );
 
+    const moveToTop = useCallback((keys: string[]) => {
+        const id = activeIdRef.current;
+        if (!id || id !== activeListId || !canReplaceList.current || structureBusyRef.current) return;
+        const selected = new Set(keys);
+        const first = (c: ContractInfo) => selected.has(memberLinkKey(c));
+        const current = desiredContracts.current.get(id);
+        if (!current || !current.some(first)) return;
+        desiredContracts.current.set(id, [...current.filter(first), ...current.filter(c => !first(c))]);
+        setItems(prev => [...prev.filter(i => first(i.contract)), ...prev.filter(i => !first(i.contract))]);
+        persistItems(id);
+    }, [activeListId, persistItems]);
+
     const createList = useCallback(
-        async (name: string) => {
-            const wl = await createWatchlist(name, []).catch((error: unknown) => {
+        async (name: string, copy = false) => {
+            const source = activeIdRef.current;
+            if (structureBusyRef.current || (copy && (!canReplaceList.current || source !== activeListId))) return;
+            const contracts = copy ? items.map(i => i.contract) : [];
+            const wl = await createWatchlist(name, contracts).catch((error: unknown) => {
                 notify({ kind: 'err', title: '建立清單失敗', body: '與伺服器同步時發生錯誤' });
                 // Rethrown so the name field stays open for another try.
                 throw error;
             });
             // The list now exists: a failed or stale read must not hide it,
             // or the next try would create a second list with the same name.
+            if (copy) relocateView(source, wl.id, true);
             pendingCreates.current.set(wl.id, wl);
             const fetched = await refreshLists().catch(() => serverListsRef.current);
             const lists = fetched.some((list) => list.id === wl.id) ? fetched : [...fetched, wl];
@@ -756,7 +821,7 @@ export function useWatchlist() {
                 body: `「${name}」已建立並切換`,
             });
         },
-        [refreshLists, applyLocalLists, setActiveList],
+        [refreshLists, applyLocalLists, setActiveList, items, activeListId],
     );
 
     // rename = recreate + delete on the server (no rename endpoint), so the
@@ -802,6 +867,7 @@ export function useWatchlist() {
                         : null;
                     const { oldDeleted, ...created } = await renameWatchlist(current, trimmed);
                     oldKept = oldDeleted === false;
+                    relocateView(id, created.id, oldKept);
                     // No full local copy (partly loaded list): keep none.
                     const desired = authoritative ?? desiredContracts.current.get(id);
                     if (desired) desiredContracts.current.set(created.id, desired);
@@ -887,6 +953,7 @@ export function useWatchlist() {
                 committedMembership.current.delete(id);
                 committedOrder.current.delete(id);
                 pendingDeletions.current.add(id);
+                relocateView(id);
                 deferredContractEvents.current.delete(id);
                 failedSaves.current.delete(id);
                 applyLocalLists(serverListsRef.current.filter((candidate) => candidate.id !== id));
@@ -1148,6 +1215,8 @@ export function useWatchlist() {
         addSymbol,
         removeSymbol,
         reorderSymbol,
+        moveToTop,
+        transferSymbols,
         serverLists,
         activeListId,
         setActiveList,

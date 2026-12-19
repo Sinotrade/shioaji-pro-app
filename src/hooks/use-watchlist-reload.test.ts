@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     sync: vi.fn(),
     fetchLists: vi.fn(),
     notify: vi.fn(),
+    add: vi.fn(),
     create: vi.fn(),
     del: vi.fn(),
     rename: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock('../lib/shioaji', () => ({
     createWatchlist: mocks.create,
     renameWatchlist: mocks.rename,
     deleteWatchlist: mocks.del,
-    addWatchlistContracts: vi.fn(),
+    addWatchlistContracts: mocks.add,
     removeWatchlistContracts: mocks.remove,
     fetchSnapshots: mocks.snapshots,
 }));
@@ -75,7 +76,7 @@ beforeEach(() => {
         server = server.map((l) => l.id === id ? list(l.id, l.name, contracts.map((c) => c.code)) : l);
     });
     mocks.notify.mockReset();
-    for (const mock of [mocks.create, mocks.del, mocks.rename, mocks.remove, mocks.prime]) mock.mockReset();
+    for (const mock of [mocks.add, mocks.create, mocks.del, mocks.rename, mocks.remove, mocks.prime]) mock.mockReset();
     mocks.snapshots.mockReset().mockResolvedValue([]);
     server = [list('first', '我的自選', ['A', 'B', 'C']), list('second', '第二組', ['X'])];
     mocks.fetchLists.mockReset().mockImplementation(async () => server.map((l) => ({ ...l, contracts: [...l.contracts] })));
@@ -452,4 +453,48 @@ it('puts a picked suggestion into the contract cache once', async () => {
     const picked = { code: 'D', security_type: 'STK', exchange: 'TSE', target_code: null };
     await act(async () => { await state.addSymbol('D', 'STK', picked as never); });
     expect(mocks.prime.mock.calls).toEqual([[picked]]);
+});
+
+it('批次置頂保留原本順序，只同步一次', async () => {
+    await mount();
+    await act(async () => { state.moveToTop(['C', 'B']); });
+    expect(codes()).toEqual(['B', 'C', 'A']);
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+    expect(server[0]!.contracts.map(c => c.code)).toEqual(codes());
+});
+
+it('移到其他清單時只補缺的商品，確認收齊後才一次移除', async () => {
+    await mount();
+    server[1] = list('second', '第二組', ['X', 'A']);
+    mocks.add.mockResolvedValue(list('second', '第二組', ['X', 'A', 'C']));
+    mocks.remove.mockResolvedValue(list('first', '我的自選', ['B']));
+    await act(async () => { await state.transferSymbols(['C', 'A'], 'second', true); });
+    expect(mocks.add).toHaveBeenCalledWith('second', [expect.objectContaining({ code: 'C' })]);
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    expect(mocks.remove.mock.calls[0]![1]).toHaveLength(2);
+    expect(codes()).toEqual(['B']);
+});
+
+it('目的清單未收齊時不移除，改成加到其他清單也不移除', async () => {
+    await mount();
+    mocks.add.mockResolvedValueOnce(list('second', '第二組', ['A']));
+    await act(async () => { await state.transferSymbols(['A', 'C'], 'second', true); });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err' }));
+    mocks.add.mockResolvedValueOnce(list('second', '第二組', ['X', 'A']));
+    await act(async () => { await state.transferSymbols(['A'], 'second', false); });
+    expect(mocks.add).toHaveBeenCalledTimes(2);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(codes()).toEqual(['A', 'B', 'C']);
+});
+
+it('複製時保留自訂順序與來源清單的呈現方式', async () => {
+    await mount();
+    const key = 'sj-pro-watchlist-view-by-list';
+    const view = { mode: 'compact', config: { spark: false } };
+    data.set(key, JSON.stringify({ first: view }));
+    mocks.create.mockResolvedValue(list('copy', '副本', ['A', 'B', 'C']));
+    await act(async () => { await state.createList('副本', true); });
+    expect(mocks.create.mock.calls[0]![1].map((c: { code: string }) => c.code)).toEqual(['A', 'B', 'C']);
+    expect(state.activeListId).toBe('copy');
+    expect(JSON.parse(data.get(key)!)).toEqual({ first: view, copy: view });
 });

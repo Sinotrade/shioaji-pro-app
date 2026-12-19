@@ -6,7 +6,7 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EditorTabs, Menu } from './index';
+import { ConfirmDialog, ContextMenu, EditorTabs, Menu, Tooltip } from './index';
 
 let root: Root | null = null;
 let host: HTMLElement;
@@ -296,5 +296,77 @@ describe('Menu', () => {
         window.removeEventListener('keydown', spy);
         expect(seen).toEqual(['b']);
         expect(menu()).not.toBeNull();
+    });
+});
+
+describe('自選清單使用的共用控制項', () => {
+    it('Menu 勾選狀態可讀，點選一次只切換一次', async () => {
+        const change = vi.fn();
+        await render(<Menu label="分區" trigger="更多" triggerClassName="" groups={[{
+            items: [{ key: 'group', label: '依類別分區', checked: true, onSelect: change }],
+        }]} />);
+        await click(host.querySelector('button')!);
+        await flush();
+        const item = document.querySelector('[role=menuitemcheckbox]')!;
+        expect(item.getAttribute('aria-checked')).toBe('true');
+        await click(item);
+        expect(change).toHaveBeenCalledTimes(1);
+    });
+
+    it('Shift+F10 和右鍵開啟同一份選單，Esc 關閉不執行動作', async () => {
+        const select = vi.fn();
+        await render(<ContextMenu label="商品操作" groups={[{
+            items: [{ key: 'copy', label: '複製代碼', onSelect: select }],
+        }]}><div tabIndex={0}>2330</div></ContextMenu>);
+        const row = host.firstElementChild as HTMLElement;
+        row.focus();
+        await key(row, 'F10', { shiftKey: true });
+        await flush();
+        expect(document.querySelector('[role=menu]')?.getAttribute('aria-label')).toBe('商品操作');
+        const keys: string[] = [];
+        const listen = (e: KeyboardEvent) => keys.push(e.key);
+        window.addEventListener('keydown', listen);
+        try {
+            await key(document.querySelector('[role=menuitem]')!, 'b');
+            await key(document.querySelector('[role=menuitem]')!, 's');
+            expect(keys).toEqual([]);
+        } finally {
+            window.removeEventListener('keydown', listen);
+        }
+        await key(document.activeElement!, 'Escape');
+        await flush();
+        expect(document.querySelector('[role=menu]')).toBeNull();
+        expect(select).not.toHaveBeenCalled();
+        await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })); });
+        await flush();
+        await click(document.querySelector('[role=menuitem]')!);
+        expect(select).toHaveBeenCalledTimes(1);
+    });
+
+    it('提示框沿用原來的按鈕，聚焦時顯示，Esc 關閉', async () => {
+        await render(<Tooltip label="加入商品"><button>＋</button></Tooltip>);
+        const trigger = host.querySelector('button')!;
+        // happy-dom 沒有鍵盤輸入模式，補上鍵盤 Tab 進入時的 :focus-visible。
+        const matches = trigger.matches.bind(trigger);
+        vi.spyOn(trigger, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector));
+        await key(document.body, 'Tab');
+        await act(async () => trigger.focus());
+        await flush();
+        expect(trigger.getAttribute('aria-describedby')).toBe(document.querySelector('[role=tooltip]')?.id);
+        expect(document.querySelector('[role=tooltip]')?.textContent).toBe('加入商品');
+        await key(trigger, 'Escape');
+        await flush();
+        expect(document.querySelector('[role=tooltip]')).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+    });
+
+    it('刪除確認預設聚焦取消，Esc 不會確認', async () => {
+        const confirm = vi.fn(), cancel = vi.fn();
+        await render(<ConfirmDialog title="刪除清單" open confirm="確認刪除" onConfirm={confirm} onClose={cancel}>無法復原</ConfirmDialog>);
+        await flush();
+        expect(document.activeElement?.textContent).toBe('取消');
+        await key(document.activeElement!, 'Escape');
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(confirm).not.toHaveBeenCalled();
     });
 });

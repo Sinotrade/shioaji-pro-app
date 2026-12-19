@@ -55,6 +55,7 @@ export function Sparkline({
     reference,
     width = 64,
     height = 18,
+    inheritColor = false,
     stretch = false, // fill the container width
 }: {
     contract: ContractBase;
@@ -63,6 +64,7 @@ export function Sparkline({
     width?: number;
     height?: number;
     stretch?: boolean;
+    inheritColor?: boolean;
 }) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [pts, setPts] = useState<number[]>([]);
@@ -145,8 +147,9 @@ export function Sparkline({
             const y = (v: number) =>
                 cssH - ((v - min) / (max - min)) * (cssH - 2) - 1;
 
+            const foreground = inheritColor ? getComputedStyle(cv).color : undefined;
             if (reference !== undefined && reference > 0) {
-                ctx.strokeStyle = cssColor(cv, vars.color.mutedForeground);
+                ctx.strokeStyle = foreground ?? cssColor(cv, vars.color.mutedForeground);
                 ctx.globalAlpha = 0.55;
                 ctx.lineWidth = 0.6;
                 ctx.setLineDash([2, 2]);
@@ -160,7 +163,7 @@ export function Sparkline({
 
             const lastV = data[data.length - 1]!;
             const d = lastV - (reference || data[0]!);
-            ctx.strokeStyle = cssColor(
+            ctx.strokeStyle = foreground ?? cssColor(
                 cv,
                 d > 0 ? vars.color.up : d < 0 ? vars.color.down : vars.color.flat,
             );
@@ -174,7 +177,7 @@ export function Sparkline({
             ctx.stroke();
         });
         return () => cancelAnimationFrame(raf);
-    }, [pts, last, reference, stretch, width, height, themeKey, resizeSeq]);
+    }, [pts, last, reference, stretch, width, height, themeKey, resizeSeq, inheritColor]);
 
     return (
         <canvas

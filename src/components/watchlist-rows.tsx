@@ -1,0 +1,317 @@
+import {
+    ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Bell, ChartCandlestick,
+    Copy, FolderPlus, GripVertical, Trash2, Undo2,
+} from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useQuote } from '../hooks/use-stream';
+import { useUsMarketClock } from '../hooks/use-us-market-clock';
+import { watchlistKey } from '../hooks/use-hotkeys';
+import type { WatchItem } from '../hooks/use-watchlist';
+import { contractLinkKey } from '../lib/contract-key';
+import { useLimitStyle } from '../lib/limit-style-prefs';
+import { useNumberGrouping } from '../lib/number-format-prefs';
+import { notify } from '../lib/trade';
+import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
+import { fmtUsPrice } from '../lib/us/decimal';
+import { usExtTitle } from '../lib/us/us-session-view';
+import { isExpiredMember } from '../lib/watchlist-expired';
+import { codeFirst, labels, measureWatchlist, watchlistLayout, type WatchLayout } from '../lib/watchlist-layout';
+import { nextSort, writeWatchPrefs, type SortColumn, type WatchPrefs } from '../lib/watchlist-prefs';
+import { ROOT_PX } from '../theme.css';
+import { ContextMenu, Tooltip } from '../ui';
+import { button, checkbox, icon, tag } from './controls.css';
+import * as panel from './panel.css';
+import { Sparkline } from './sparkline';
+import { UsSessionIcon } from './us-session-icon';
+import { currentQuote, extValues, formatted, watchQuote } from './watchlist-quotes';
+import { Tool } from './watchlist-view';
+import * as css from './watchlist.css';
+
+const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
+function category({ contract: c }: WatchItem) {
+    if (c.security_type === 'IND') return '指數';
+    if (c.region === 'US') return '美股';
+    return c.security_type === 'FUT' ? '期貨' : c.security_type === 'OPT' ? '選擇權' : c.security_type === 'WRT' ? '權證' : '台股';
+}
+
+export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, edit: boolean) {
+    const list = useRef<HTMLDivElement>(null);
+    // 初次量到寬度前不掛載小線圖，避免窄面板也先抓一次分 K。
+    const [width, setWidth] = useState(typeof ResizeObserver === 'undefined' ? 420 : 0);
+    const [tick, setTick] = useState(0);
+    const lastActive = useRef(0);
+    const markActive = () => { lastActive.current = Date.now(); };
+    const clock = useUsMarketClock();
+    const grouping = useNumberGrouping();
+    const { mode, primary, sort, config, grouped } = prefs;
+    useLayoutEffect(() => {
+        const node = list.current;
+        if (!node || typeof ResizeObserver === 'undefined') return;
+        const measure = () => {
+            const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || ROOT_PX;
+            if (node.clientWidth) setWidth((node.clientWidth + 2) * ROOT_PX / root);
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        const scale = new MutationObserver(measure);
+        scale.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+        return () => { observer.disconnect(); scale.disconnect(); };
+    }, []);
+
+    useEffect(() => {
+        if (sort === 'custom' || edit) return;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const schedule = () => {
+            clearInterval(timer);
+            if (typeof document !== 'undefined' && document.hidden) return;
+            timer = setInterval(() => {
+                if (list.current?.matches(':hover, :focus-within') && Date.now() - lastActive.current < 10000) return;
+                setTick(t => t + 1);
+            }, 10000);
+        };
+        schedule();
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', schedule);
+        return () => {
+            clearInterval(timer);
+            if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', schedule);
+        };
+    }, [sort, edit]);
+
+    // 保留上一輪排序的值，快照補到時只替原本沒有價格的列排位置。
+    const frozen = useMemo(() => new Map<string, number | string>(), [id, sort, tick, primary, clock]);
+    const rows = useMemo(() => {
+        let result = items;
+        if (sort !== 'custom') {
+            const asc = sort.endsWith('Asc');
+            const col = sort.slice(0, asc ? -3 : -4) as SortColumn;
+            const current = new Set(items.map(keyOf));
+            for (const key of frozen.keys()) if (!current.has(key)) frozen.delete(key);
+            for (const item of items) {
+                const key = keyOf(item);
+                if (frozen.has(key)) continue;
+                const c = item.contract;
+                const value = col === 'symbol' ? (codeFirst(primary, c.region === 'US') ? c.code : c.name)
+                    : watchQuote(item, currentQuote(item), clock).values[col];
+                if (typeof value === 'string' || (value !== undefined && Number.isFinite(value))) frozen.set(key, value);
+            }
+            result = [...items].sort((a, b) => {
+                const x = frozen.get(keyOf(a)), y = frozen.get(keyOf(b));
+                if (x === undefined) return y === undefined ? 0 : 1;
+                if (y === undefined) return -1;
+                return (asc ? 1 : -1) * (typeof x === 'number' ? x - Number(y) : x.localeCompare(String(y), 'zh-TW'));
+            });
+        }
+        if (!grouped) return result;
+        const groups = new Map<string, WatchItem[]>();
+        for (const item of result) {
+            const name = category(item);
+            if (!groups.has(name)) groups.set(name, []);
+            groups.get(name)!.push(item);
+        }
+        return [...groups.values()].flat();
+    }, [items, sort, frozen, primary, grouped, clock]);
+
+    const metrics = useMemo(() => measureWatchlist(items.map(item => {
+        const q = watchQuote(item, currentQuote(item), clock);
+        const cells = formatted(item, q);
+        // 尚未收到第一筆快照時也替價格及正負號留空間。
+        if (cells.price === '—') cells.price = formatted(item, { ...q, values: { ...q.values, price: item.contract.reference } }).price;
+        if (cells.bid === '—') cells.bid = cells.price;
+        if (cells.ask === '—') cells.ask = cells.price;
+        if (cells.vol === '—') cells.vol = '000,000';
+        if (cells.qty === '—') cells.qty = '000';
+        if (cells.pct.length < 6) cells.pct = '+0.00%';
+        if (cells.chg.length < 5) cells.chg = '+0.00';
+        if (cells.time === '—') cells.time = '00:00:00';
+        return { ...item.contract, us: item.contract.region === 'US', cells, ext: q.ext ? extValues(q.ext) : undefined };
+    }), { mode, primary }), [items, mode, primary, grouping, clock]);
+    const layout = useMemo(() => watchlistLayout(width, metrics, { ...prefs, ...config, edit }), [width, metrics, prefs, config, edit]);
+    return { list, markActive, layout, rows };
+}
+
+const rem = (px: number) => `${px / ROOT_PX}rem`;
+function tracks(layout: WatchLayout) {
+    const { symbol, lead, line, cols, sizes, end } = layout;
+    const main = cols.filter(c => c === 'price' || c === 'chg' || c === 'pct');
+    const other = cols.slice(main.length);
+    const tracks = [lead, symbol, line, ...cols.map(c => sizes[c]), end].filter(Boolean);
+    return { main, other, gridTemplateColumns: tracks.map(rem).join(' ') };
+}
+
+export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPrefs['sort'] }) {
+    const { gridTemplateColumns } = tracks(layout);
+    const heading = (col: SortColumn) => {
+        const name = col === 'symbol' ? '商品' : labels[col];
+        const desc = sort === col + 'Desc';
+        const active = desc || sort === col + 'Asc';
+        const Arrow = desc ? ArrowDown : ArrowUp;
+        const label = active ? `${name}，${desc ? '高到低' : '低到高'}` : `依${name}排序`;
+        return <button key={col} className={`${button({ tone: 'ghost', size: 'sm' })} ${css.heading}`}
+            aria-label={label} aria-pressed={active} onClick={() => writeWatchPrefs({ sort: nextSort(sort, col) })}>
+            {active && <Arrow className={icon.sm} aria-hidden />}{name}
+        </button>;
+    };
+    return <div className={css.header} style={{ gridTemplateColumns }}>
+        <span className={css.symbolHead} style={{ gridColumn: layout.lead ? 'span 2' : undefined }}>
+            {heading('symbol')}
+            {sort !== 'custom' && <Tool label="回到自訂順序" glyph={Undo2} onClick={() => writeWatchPrefs({ sort: 'custom' })} />}
+        </span>
+        {!!layout.line && <span />}
+        {layout.cols.map(heading)}
+    </div>;
+}
+
+export type RowAction = 'remove' | 'chart' | 'alert' | 'top' | 'bottom' | 'up' | 'down' | 'add' | 'check' | 'select';
+type RowProps = {
+    item: WatchItem; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
+    locked: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
+    onAction: (item: WatchItem, action: RowAction) => void;
+    drag: (type: 'start' | 'over' | 'drop' | 'end', key: string, event: DragEvent) => void;
+};
+
+function useFlash(seq: number | undefined, direction: number, price: number | undefined, us: boolean) {
+    const prev = useRef({ seq, price, at: -Infinity });
+    const [flash, setFlash] = useState<{ at: number; dir: 'up' | 'down' }>();
+    useEffect(() => {
+        const old = prev.current;
+        const delta = us ? (price ?? 0) - (old.price ?? 0) : direction;
+        const changed = us ? price !== undefined && old.price !== undefined && !!delta : seq && seq !== old.seq;
+        prev.current = { seq, price, at: old.at };
+        if (!changed) return;
+        if (!delta) return setFlash(undefined);
+        const now = Date.now();
+        if (now - old.at < 500) return;
+        prev.current.at = now;
+        setFlash({ at: now, dir: delta > 0 ? 'up' : 'down' });
+    }, [seq, direction, price, us]);
+    return flash;
+}
+const direction = (chg?: number) => !chg ? 'flat' : chg > 0 ? 'up' : 'down';
+
+export const WatchRow = memo(function WatchRow({
+    item, layout, prefs, selected, edit, checked, locked, canTransfer, drop, onAction, drag,
+}: RowProps) {
+    useNumberGrouping();
+    const c = item.contract;
+    const key = keyOf(item);
+    const expired = isExpiredMember(c);
+    const quote = useQuote(expired ? null : key);
+    const q = watchQuote(item, quote, useUsMarketClock());
+    const { us, ref, atLimit, values, ext } = q;
+    const halt = useUsHalt(us ? c : null);
+    const cells = formatted(item, q);
+    const { mode, primary, sort } = prefs;
+    const first = codeFirst(primary, c.region === 'US');
+    const limit = useLimitStyle();
+    const lit = limit === 'none' ? null : atLimit;
+    const limitLabel = lit === 'up' ? '漲停' : '跌停';
+    const solid = lit && limit === 'solid';
+    const block = lit && limit === 'block';
+    const flash = useFlash(quote?.flashSeq, quote?.lastDir ?? 0, values.price, us);
+    const overlay = flash && !solid && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
+    const { gridTemplateColumns, main, other } = tracks(layout);
+    const canDrag = !locked && sort === 'custom';
+    const sortHint = sort === 'custom' ? undefined : '回到自訂順序後即可拖曳';
+    const act = (action: RowAction) => onAction(item, action);
+    const code = <span className={`${panel.mono} ${first ? css.primary : css.secondary} ${css.code}`}>
+        {c.code}
+        {halt ? <Tooltip label={usHaltLabel(halt)}><span className={tag({ tone: 'warning' })}>停牌</span></Tooltip>
+            : quote?.tick?.simtrade && <span className={tag({ tone: 'warning' })}>試撮</span>}
+    </span>;
+    const name = <span className={`${first ? css.secondary : css.primary} ${css.name}`}>{c.name}</span>;
+    const color = block || solid ? '' : panel.dirText[direction(values.chg)];
+    const extCells = ext && extValues(ext);
+    const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
+    const numbers = <span className={`${css.numCell} ${block ? css.limitBlock[lit] : ''}`}
+        style={{ gridColumn: `span ${main.length}`, gridTemplateColumns: main.map(col => rem(layout.sizes[col])).join(' ') }}>
+        {main.map(col => <span key={col} className={`${col === 'price' ? css.price : css.change} ${color}`}>
+            {col === 'price' && prefs.flash === 'price' && overlay}
+            {col === 'price' && lit && <span className={css.srOnly}>{limitLabel} </span>}
+            <span>{cells[col]}</span>
+            {mode === 'big' && col === 'pct' && <span className={css.small}>{cells.chg}</span>}
+            {mode === 'list' && us && <span className={`${css.small} ${ext?.closed ? css.closed : panel.dirText[direction(ext?.chg)]}`}
+                data-us-ext={col === 'price' ? ext?.closed ? 'closed' : ext?.session ?? 'none' : undefined}
+                aria-hidden={!ext ? 'true' : undefined}>
+                {col === 'price' && extended}{extCells ? extCells[col as keyof typeof extCells] : '\u00a0'}
+            </span>}
+        </span>)}
+    </span>;
+    const grip = <GripVertical className={icon.sm} aria-hidden />;
+    return <ContextMenu label={`${c.code} 商品操作`} groups={[
+        { items: [
+            { key: 'chart', label: '開啟 K 線', icon: <ChartCandlestick className={icon.sm} />, disabled: expired, onSelect: () => act('chart') },
+            { key: 'alert', label: '新增到價通知', icon: <Bell className={icon.sm} />, disabled: expired || c.region === 'US',
+                description: c.region === 'US' ? '美股暫不支援' : '在 K 線圖點選警示價位', onSelect: () => act('alert') },
+        ] },
+        { items: [
+            { key: 'top', label: '移到最上', icon: <ArrowUpToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: () => act('top') },
+            { key: 'bottom', label: '移到最下', icon: <ArrowDownToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: () => act('bottom') },
+            { key: 'add', label: '加到其他清單…', icon: <FolderPlus className={icon.sm} />, disabled: locked || !canTransfer || expired, onSelect: () => act('add') },
+            { key: 'copy', label: '複製代碼', icon: <Copy className={icon.sm} />, onSelect: async () => {
+                try { await navigator.clipboard.writeText(c.code); }
+                catch { notify({ kind: 'err', title: '複製代碼失敗', body: c.code }); }
+            } },
+        ] },
+        { items: [{ key: 'remove', label: '從清單移除', shortcut: 'Delete', icon: <Trash2 className={icon.sm} />,
+            tone: 'danger', disabled: locked, onSelect: () => act('remove') }] },
+    ]}>
+        <div data-code={c.code} data-key={key} data-region={c.region === 'US' ? 'US' : undefined}
+            data-limit={atLimit ?? undefined} data-mode={mode} data-drop={drop ?? undefined}
+            className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
+            draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
+            aria-keyshortcuts="Delete Shift+F10 Alt+ArrowUp Alt+ArrowDown"
+            onClick={() => { if (edit) act('check'); else if (!expired) act('select'); }}
+            onKeyDown={event => {
+                if (event.target !== event.currentTarget || edit) return;
+                if (event.altKey && canDrag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                    event.preventDefault();
+                    act(event.key === 'ArrowUp' ? 'up' : 'down');
+                } else if (watchlistKey(event) === 'Delete' && !locked) {
+                    event.preventDefault();
+                    act('remove');
+                } else if (!expired && (event.key === 'Enter' || event.key === ' ')) {
+                    event.preventDefault();
+                    act('select');
+                }
+            }}
+            onDragStart={e => { if (canDrag) drag('start', key, e); }}
+            onDragOver={e => { if (canDrag) drag('over', key, e); }}
+            onDrop={e => { if (canDrag) drag('drop', key, e); }}
+            onDragEnd={e => drag('end', key, e)}>
+            {prefs.flash === 'row' && overlay}
+            <div className={css.grid} style={{ gridTemplateColumns }}>
+                {edit ? <label className={css.checkLabel} onClick={e => e.stopPropagation()}>
+                    <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
+                        disabled={locked} checked={checked} onChange={() => act('check')} />
+                </label> : !!layout.lead && <span className={css.logo} aria-hidden>
+                    <span>{(us ? c.code : c.name || c.code).slice(0, 1)}</span>{canDrag && grip}
+                </span>}
+                <span className={css.symbol} title={`${c.name} ${c.code}`}>
+                    {first ? code : name}
+                    {mode !== 'expanded' && (first ? name : code)}
+                </span>
+                {!!layout.line && <span className={css.sparkCell}>
+                    {c.region === 'US' || expired ? '—' :
+                        <Sparkline contract={c} inheritColor={!!solid} last={quote?.tick?.simtrade ? undefined : values.price}
+                            reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
+                </span>}
+                {lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}
+                {other.map(col => <span className={col === 'bid' || col === 'ask' ? css.change : css.small} key={col}>{cells[col]}</span>)}
+                {edit && canDrag && <span className={css.handle}>{grip}</span>}
+            </div>
+            {mode === 'expanded' && <div className={css.details}>
+                {first ? name : code}
+                {!main.includes('chg') && <span>漲跌 <b className={color}>{cells.chg}</b></span>}
+                {ext && <span>{extended}{extCells?.price} {extCells?.pct}</span>}
+                <span>買 <b>{cells.bid}</b></span><span>賣 <b>{cells.ask}</b></span>
+                <span>高 <b>{cells.high}</b></span><span>低 <b>{cells.low}</b></span><span>量 <b>{cells.vol}</b></span>
+            </div>}
+        </div>
+    </ContextMenu>;
+});
+
+export function sectionTitle(rows: WatchItem[], index: number) {
+    const name = category(rows[index]!);
+    return index === 0 || category(rows[index - 1]!) !== name ? name : null;
+}

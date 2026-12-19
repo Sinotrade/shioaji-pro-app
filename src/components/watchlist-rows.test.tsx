@@ -27,6 +27,9 @@ vi.mock('../hooks/use-product-search', () => ({
 
 import { expiredMembers } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 import * as styles from './watchlist.css';
 
@@ -93,7 +96,7 @@ const rowOf = (code: string) => r!.root.find((n) => n.type === 'div' && n.props[
 const codes = () => r!.root.findAll((n) => n.type === 'div' && typeof n.props['data-code'] === 'string').map((n) => n.props['data-code']);
 const text = (node: any): string => node.findAll(() => true)
     .flatMap((n: any) => (n.children ?? []).filter((c: unknown) => typeof c === 'string')).join('|');
-const button = (title: string) => r!.root.find((n) => n.type === 'button' && n.props.title === title);
+const button = (title: string) => r!.root.find((n) => n.type === 'button' && (n.props['aria-label'] === title || n.children.join('') === title));
 const listDiv = () => r!.root.find((n) => n.type === 'div' && n.props.className === styles.list);
 // 在清單上動一下（游標移動、按鍵、焦點移入）後再到下一輪：暫停只認 10 秒內的動作
 const tickWhileActive = (handler: 'onPointerMove' | 'onKeyDown' | 'onFocus') => {
@@ -121,32 +124,33 @@ it('列可用鍵盤選取：Tab 可停、Enter／空白鍵選取，列內按鈕�
     expect(press(' ')).toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(onSelect).toHaveBeenLastCalledWith(first.contract);
-    // 焦點在「從清單移除」上按 Enter：不選取、也不擋掉按鈕自己的動作
-    const remove = row.find((n) => n.type === 'button' && n.props.title === '從清單移除');
-    expect(press('Enter', remove)).not.toHaveBeenCalled();
+    expect(row.findAllByType('button')).toHaveLength(0);
+    expect(press('Enter', {})).not.toHaveBeenCalled();
     expect(press('ArrowDown')).not.toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledTimes(2);
 });
 
 it('調整順序時列不進 Tab 順序、按鍵不選取', () => {
     const { onSelect } = render([item('2330')]);
-    act(() => button('調整順序（拖曳或上下移，存回伺服器）').props.onClick());
+    act(() => button('編輯清單').props.onClick());
     const row = rowOf('2330');
     expect(row.props.tabIndex).toBeUndefined();
     act(() => row.props.onKeyDown({ key: 'Enter', target: row, currentTarget: row, preventDefault: () => undefined }));
     expect(onSelect).not.toHaveBeenCalled();
 });
 
-it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，也不進 Tab 順序，但可以移除', () => {
+it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，可用鍵盤移除', () => {
     const gone = item('TXF202001', { name: '已到期或下市' });
     expiredMembers.add(gone.contract);
     const { onSelect, onRemove } = render([gone, item('2330')]);
     const row = rowOf('TXF202001');
-    expect(row.props.tabIndex).toBeUndefined();
+    expect(row.props.tabIndex).toBe(0);
     act(() => row.props.onClick());
     act(() => row.props.onKeyDown({ key: 'Enter', target: row, currentTarget: row, preventDefault: () => undefined }));
     expect(onSelect).not.toHaveBeenCalled();
-    act(() => row.find((n) => n.type === 'button' && n.props.title === '從清單移除').props.onClick({ stopPropagation: () => undefined }));
+    act(() => row.props.onKeyDown({ key: 'Delete', target: row, currentTarget: row, preventDefault: vi.fn() }));
+    expect(onRemove).not.toHaveBeenCalled();
+    act(() => button('確認移除 1 檔').props.onClick());
     expect(onRemove).toHaveBeenCalledWith('TXF202001');
     // 一般列照常可選
     act(() => rowOf('2330').props.onClick());
@@ -209,7 +213,7 @@ it('今天還沒成交的快照（收盤 0）當成沒有價格：不顯示 -100
     expect(text(rowOf('B'))).not.toContain('0.00%');
     act(() => button('依漲跌幅排序').props.onClick());
     expect(codes()).toEqual(['A', 'B']);
-    act(() => button('漲幅在前 — 點擊改跌幅在前').props.onClick());
+    act(() => button('漲跌幅，高到低').props.onClick());
     expect(codes()).toEqual(['A', 'B']);
 });
 
@@ -247,7 +251,7 @@ it('依漲跌幅排序：同漲跌幅維持自訂順序，沒有價格的列排�
     render([item('C'), item('X', { region: 'US', exchange: 'NASDAQ', currency: 'USD' }), item('A'), item('B'), item('D')]);
     act(() => button('依漲跌幅排序').props.onClick());
     expect(codes()).toEqual(['A', 'B', 'D', 'C', 'X']);
-    act(() => button('漲幅在前 — 點擊改跌幅在前').props.onClick());
+    act(() => button('漲跌幅，高到低').props.onClick());
     expect(codes()).toEqual(['D', 'A', 'B', 'C', 'X']);
 });
 

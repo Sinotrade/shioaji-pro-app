@@ -28,6 +28,9 @@ vi.mock('../hooks/use-product-search', () => ({
     }),
 }));
 
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 import * as styles from './watchlist.css';
 import { toUsContractInfo } from '../lib/us/us-contracts';
@@ -46,6 +49,7 @@ afterEach(() => {
     r = null;
     for (const k of Object.keys(quotes)) delete quotes[k];
     asked.length = 0;
+    store.clear();
 });
 
 function render(props: Record<string, unknown> = {}) {
@@ -86,8 +90,8 @@ it('renders the US T and TW T as separate rows keyed by link key', () => {
     expect(asked).toEqual(expect.arrayContaining(['T', 'US:T']));
     act(() => { us.props.onClick(); });
     expect(onSelect).toHaveBeenCalledWith(usT);
-    const remove = us.find((n) => n.type === 'button' && n.props.title === '從清單移除');
-    act(() => { remove.props.onClick({ stopPropagation: () => undefined }); });
+    act(() => us.props.onKeyDown({ key: 'Delete', target: us, currentTarget: us, preventDefault: vi.fn() }));
+    act(() => r!.root.find(n => n.type === 'button' && n.children.join('') === '確認移除 1 檔').props.onClick());
     expect(onRemove).toHaveBeenCalledWith('US:T');
 });
 
@@ -184,7 +188,7 @@ it('sorting by change% uses the regular-session change, not the extended-hours p
         quotes['US:A'] = t('A', '101', '120');
         quotes['US:B'] = t('B', '103', '');
         render({ items: [{ contract: usA }, { contract: usB }] });
-        const sortBtn = r!.root.find((n) => n.type === 'button' && n.props.title === '依漲跌幅排序');
+        const sortBtn = r!.root.find((n) => n.type === 'button' && n.props['aria-label'] === '依漲跌幅排序');
         act(() => sortBtn.props.onClick());
         const keys = r!.root.findAll((n) => n.type === 'div' && typeof n.props['data-key'] === 'string').map((n) => n.props['data-key']);
         expect(keys).toEqual(['US:B', 'US:A']);
@@ -212,4 +216,12 @@ it('US rows flash only when the main (regular) price changes, not on odd-lot / e
     rerender();
     expect(overlays()).toHaveLength(1);
     expect(String(overlays()[0]!.props.className)).toContain('up');
+});
+
+it.each(['auto', 'name', 'code'])('第一行偏好 %s 同時套用台股和美股', primary => {
+    store.set('sj-pro-watchlist-primary', primary);
+    render();
+    const first = (key: string) => text(rowByKey(key).find(n => n.props.className?.split(' ').includes(styles.primary)));
+    expect(first('T')).toBe(primary === 'code' ? 'T' : '台測');
+    expect(first('US:T')).toBe(primary === 'name' ? 'AT&T' : 'T');
 });
