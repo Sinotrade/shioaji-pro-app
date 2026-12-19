@@ -50,6 +50,14 @@ describe('trade adapters', () => {
     it('TW keeps sub-second time', () => {
         expect(twChartTrade('2026-11-18', '10:19:00.500000', 100, 2)).toEqual({ time: hm(10, 19, 0.5), price: 100, volume: 2 });
     });
+    it('TW: the same trade converted again (one per chart) gives the same time; a different one is converted anew', () => {
+        const a = twChartTrade('2026-11-18', '10:19:00.500000', 100, 2);
+        const b = twChartTrade('2026-11-18', '10:19:00.500000', 101, 3);
+        expect(b).toEqual({ time: a!.time, price: 101, volume: 3 });
+        expect(b).not.toBe(a); // 每張圖拿到自己的一份（呼叫端會改 volume）
+        expect(twChartTrade('2026-11-18', '10:19:01', 100, 1)?.time).toBe(hm(10, 19, 1));
+        expect(twChartTrade('2026-11-17', '10:19:01', 100, 1)?.time).toBe(hm(10, 19, 1) - 86_400);
+    });
     it('US accepts regular and closing-cross trades only', () => {
         const ms = (h: number, m: number, s: number) => Date.UTC(2026, 10, 18, h + 5, m) + s * 1000; // 11/18 紐約 = UTC-5
         expect(usChartTrade({ ts: ms(16, 0, 1.445), session: 'AfterHours', price: '352.45', volume: 5_000_000 })?.time)

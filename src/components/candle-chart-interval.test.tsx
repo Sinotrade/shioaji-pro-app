@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created, kbars } from './chart-session.test-harness';
+import { created, emitTick, kbars } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -15,6 +15,7 @@ vi.hoisted(() => {
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -226,7 +227,7 @@ describe('N 分 K 從開盤起算 (#421)', () => {
     };
     const pushTick = (time: string) => {
         quote = { tick: { code: 'TXFR1', date: '2026-09-25', time, close: 101, volume: 1 }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
-        act(() => listeners.forEach((l) => l()));
+        act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); });
     };
 
     it('clock (default): TXF 60m first bar is 08:45–09:00', async () => {
@@ -251,9 +252,10 @@ describe('N 分 K 從開盤起算 (#421)', () => {
         act(() => setChartBucketAnchor('clock'));
         await flush();
         expect(times()).toEqual(['09:00', '10:00', '11:00']);
-        // 08:45–09:00 那根只有 15 根 1 分 K（量 10×15）
+        // 08:45–09:00 那根只有 15 根 1 分 K（量 10×15）；重建時 store 目前那一筆（10:45:30，量 1，
+        // 歷史還沒有）補進 10:00–11:00 那根（#555）
         const vol = created.filter((c) => c.kind === 'Histogram' && (c.last as any[]).length > 0).at(-1)!;
-        expect((vol.last as any[]).map((v) => v.value)).toEqual([150, 600, 450]);
+        expect((vol.last as any[]).map((v) => v.value)).toEqual([150, 600, 451]);
     });
 
     it('1m and 1D charts do not rebuild when the setting changes', async () => {

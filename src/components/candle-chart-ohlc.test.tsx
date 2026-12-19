@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created, crosshairHandlers, kbars, priceScaleOptions, T as wall } from './chart-session.test-harness';
+import { created, crosshairHandlers, kbars, priceScaleOptions, T as wall, emitTick } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -16,6 +16,7 @@ vi.hoisted(() => {
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -169,7 +170,7 @@ describe('CandleChart K 棒讀值（#240）', () => {
         const r = mount({ contract: fut });
         await flush();
         quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close: 20100, volume: 2 }, seq: 1, lastDir: 0, flashSeq: 0 };
-        act(() => listeners.forEach((l) => l()));
+        act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); });
         await flush();
         expect(text(field(r, 'close'))).toBe('收20,100');
         expect(text(field(r, 'high'))).toBe('高20,100');

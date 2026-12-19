@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created, kbars, rangeHandlers } from './chart-session.test-harness';
+import { created, emitTick, kbars, rangeHandlers, tickTap } from './chart-session.test-harness';
 import { usChartSessionTitle } from '../lib/us/us-chart-session';
 
 vi.hoisted(() => {
@@ -16,6 +16,7 @@ vi.hoisted(() => {
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -44,13 +45,18 @@ import { recordUsTick, resetUsQuotesForTest } from '../lib/us/us-quotes';
 const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null } as any;
 const aapl = { code: 'AAPL', region: 'US', security_type: 'STK', exchange: 'NASDAQ', target_code: null } as any;
 
-function pushTick(date: string, time: string, close: number, volume = 3, code = '2330') {
-    quote = { tick: { code, date, time, close, volume }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
-    act(() => listeners.forEach((l) => l()));
+// 行情 store 逐筆寫入、逐筆通知 onAnyTick；React 每 50ms 才收到一次（只看得到那一批的最後一筆）
+function pushTick(date: string, time: string, close: number, volume = 3, code = '2330', totalVolume?: number, notifyStore = true) {
+    const tick = { code, date, time, close, volume, ...(totalVolume !== undefined ? { total_volume: totalVolume } : {}) };
+    quote = { tick, seq: Math.random(), lastDir: 0, flashSeq: 0 };
+    act(() => {
+        emitTick(tick);
+        if (notifyStore) listeners.forEach((l) => l());
+    });
 }
-function pushUs(isoUtc: string, price: string, volume = 5, session: 'Regular' | 'AfterHours' | 'PreMarket' = 'Regular') {
+function pushUs(isoUtc: string, price: string, volume = 5, session: 'Regular' | 'AfterHours' | 'PreMarket' | 'Overnight' = 'Regular', totalVolume?: number) {
     const ms = Date.parse(`${isoUtc}Z`);
-    act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume }));
+    act(() => recordUsTick({ key: 'US:AAPL', price, session, ts: ms, tsUs: ms * 1000, volume, ...(totalVolume !== undefined ? { totalVolume } : {}) }));
 }
 const flush = async () => {
     for (let i = 0; i < 6; i++) await act(async () => {});
@@ -70,6 +76,8 @@ const candles = () => created.filter((c) => c.kind === 'Candlestick').at(-1)!;
 const T = (s: string) => Date.parse(`${s}Z`) / 1000;
 const lastData = () => (candles().setData.mock.calls.at(-1)![0] as any[]);
 const updates = () => candles().update.mock.calls.map((c) => ({ ...(c[0] as any), historical: c[1] === true }));
+const volUpdates = () => created.filter((c) => c.kind === 'Histogram').at(0)!.update.mock.calls.map((c) => c[0] as any);
+const lastVolData = () => created.filter((c) => c.kind === 'Histogram').at(0)!.setData.mock.calls.at(-1)![0] as any[];
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -88,6 +96,7 @@ beforeEach(() => {
 afterEach(() => {
     for (const m of mounted.splice(0)) act(() => m.unmount());
     listeners.clear();
+    tickTap.clear();
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -198,6 +207,134 @@ describe('CandleChart live trades', () => {
         const n = updates().length;
         pushTick('2026-09-25', '10:03:20', 90, 1); // 10:04 那根不存在
         expect(updates().length).toBe(n);
+    });
+});
+
+describe('CandleChart live volume (#555)', () => {
+    it('TW: every trade counts, not only the last one of a store batch (open and volume)', async () => {
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        mount({ contract: stk, interval: '1m' });
+        await flush();
+        // 同一個 50ms 批次裡的三筆：React 只被通知一次
+        pushTick('2026-09-25', '10:05:01', 101, 4, '2330', undefined, false);
+        pushTick('2026-09-25', '10:05:02', 99, 2, '2330', undefined, false);
+        pushTick('2026-09-25', '10:05:03', 103, 1);
+        expect(updates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), open: 101, high: 103, low: 99, close: 103 });
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), value: 7 });
+    });
+
+    it('TW: trades are merged per tick but drawn with the store notification (UX-PERF-1)', async () => {
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        mount({ contract: stk, interval: '1m' });
+        await flush();
+        const n = updates().length;
+        pushTick('2026-09-25', '10:05:01', 101, 4, '2330', undefined, false);
+        pushTick('2026-09-25', '10:05:59', 102, 1, '2330', undefined, false);
+        pushTick('2026-09-25', '10:06:01', 98, 2, '2330', undefined, false);
+        expect(updates().length).toBe(n); // 逐筆通知不直接畫
+        act(() => listeners.forEach((l) => l()));
+        // 一批跨了分鐘：兩根都畫，依時間
+        expect(updates().slice(n)).toMatchObject([
+            { time: T('2026-09-25T10:06:00'), open: 101, close: 102 },
+            { time: T('2026-09-25T10:07:00'), open: 98, close: 98 },
+        ]);
+        expect(volUpdates().slice(-2).map((v) => v.value)).toEqual([5, 2]);
+    });
+
+    it('TW: switching interval before the store notification still carries the latest trade over', async () => {
+        const d = deferred<any>();
+        fetchMock.mockResolvedValueOnce(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        const props = (interval: string) => ({ contract: stk, interval, onIntervalChange: () => {} });
+        const r = mount(props('1m'));
+        await flush();
+        fetchMock.mockReturnValueOnce(d.promise);
+        pushTick('2026-09-25', '10:05:10', 101, 4, '2330', undefined, false); // 還沒通知 React 就切週期
+        act(() => r.update(createElement(CandleChart, props('5m') as any)));
+        await flush();
+        d.resolve(kbars([['2026-09-25T09:00:00', '2026-09-25T10:05:00', () => 100]]));
+        await flush();
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-09-25T10:10:00'), close: 101 });
+    });
+
+    it('TW: volume follows total_volume deltas, so trades the stream never delivered still count', async () => {
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        mount({ contract: stk, interval: '1m' });
+        await flush();
+        pushTick('2026-09-25', '10:05:01', 101, 4, '2330', 1000); // 掛上後第一筆：只算自己的量（不把累計整包算進來）
+        pushTick('2026-09-25', '10:05:02', 102, 2, '2330', 1010); // 中間漏了 8 → 算 10
+        pushTick('2026-09-25', '10:05:03', 102, 1, '2330', 1011);
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), value: 15 });
+        // 亂序晚到（累計比較小、時間比較早）：量已含在後一筆的差裡，不重複算，也不蓋掉收盤
+        pushTick('2026-09-25', '10:05:02.500000', 99, 3, '2330', 1008);
+        expect(volUpdates().at(-1)).toMatchObject({ value: 15 });
+        expect(updates().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), close: 102 });
+        pushTick('2026-09-25', '10:06:01', 103, 2, '2330', 1020);
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-09-25T10:07:00'), value: 9 });
+    });
+
+    it('US: volume follows total_volume deltas (Tick omits odd lots and special-condition trades)', async () => {
+        vi.setSystemTime(new Date('2026-11-19T15:30:00Z'));
+        fetchMock.mockResolvedValue(kbars([['2026-11-19T10:00:00', '2026-11-19T10:29:00', () => 350]]));
+        mount({ contract: aapl, interval: '1m' });
+        await flush();
+        pushUs('2026-11-19T15:29:10', '350.10', 100, 'Regular', 5_000_000); // 第一筆：自己的量
+        pushUs('2026-11-19T15:29:20', '350.20', 100, 'Regular', 5_000_600); // 中間的零股等 500 也算
+        pushUs('2026-11-19T15:29:30', '350.30', 50, 'Regular', 5_000_700);
+        expect(updates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), open: 350.1, close: 350.3 });
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 800 });
+    });
+
+    it('US: after a history reload the next delta does not reach back into the reloaded history', async () => {
+        vi.setSystemTime(new Date('2026-11-19T15:30:00Z'));
+        fetchMock.mockResolvedValue(kbars([['2026-11-19T10:00:00', '2026-11-19T10:29:00', () => 350]]));
+        const r = mount({ contract: aapl, interval: '1m' });
+        await flush();
+        pushUs('2026-11-19T15:29:10', '350.10', 100, 'Regular', 1_000);
+        // 更新歷史：伺服器已含到這一刻的量（包括沒收到的零股）
+        fetchMock.mockResolvedValue(kbars([['2026-11-19T10:00:00', '2026-11-19T10:30:00', () => 350]]));
+        await act(async () => r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '更新歷史')[0]!.props.onClick());
+        await flush();
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00') });
+        pushUs('2026-11-19T15:29:50', '350.20', 100, 'Regular', 1_300);
+        // 歷史那根是 10，加上這一筆自己的 100；不是加上跨過歷史的 300
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 110 });
+    });
+
+    it('US: a trade buffered past the history keeps its baseline when history arrives', async () => {
+        vi.setSystemTime(new Date('2026-11-19T15:30:00Z'));
+        const d = deferred<any>();
+        fetchMock.mockReturnValue(d.promise);
+        mount({ contract: aapl, interval: '1m' });
+        await flush();
+        pushUs('2026-11-19T15:29:10', '350.10', 100, 'Regular', 1_000);
+        d.resolve(kbars([['2026-11-19T10:00:00', '2026-11-19T10:29:00', () => 350]]));
+        await flush();
+        pushUs('2026-11-19T15:29:20', '350.20', 100, 'Regular', 1_600);
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T10:30:00'), value: 700 });
+    });
+
+    it('TW: the store trade replayed on mount is the baseline for the next delta', async () => {
+        const d = deferred<any>();
+        fetchMock.mockReturnValue(d.promise);
+        quote = { tick: { code: '2330', date: '2026-09-25', time: '10:05:01', close: 101, volume: 2, total_volume: 1_000 }, seq: 1, lastDir: 0, flashSeq: 0 };
+        mount({ contract: stk, interval: '1m' });
+        await flush();
+        pushTick('2026-09-25', '10:05:02', 102, 1, '2330', 1_100);
+        d.resolve(kbars([['2026-09-25T10:00:00', '2026-09-25T10:05:00', () => 100]]));
+        await flush();
+        expect(lastData().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), open: 101, close: 102 });
+        expect(lastVolData().at(-1)).toMatchObject({ time: T('2026-09-25T10:06:00'), value: 102 });
+    });
+
+    it('US: the delta across a session change is not put on the first bar of the new session', async () => {
+        vi.setSystemTime(new Date('2026-11-19T14:31:00Z'));
+        fetchMock.mockResolvedValue(kbars([['2026-11-19T09:00:00', '2026-11-19T09:29:00', () => 350]]));
+        mount({ contract: aapl, interval: '1m' });
+        await flush();
+        pushUs('2026-11-19T14:29:50', '349', 10, 'PreMarket', 2_000_000); // 盤前：一般盤圖不畫，只記累計
+        pushUs('2026-11-19T14:30:01', '350', 100, 'Regular', 2_090_000); // 換盤別：只算自己的量
+        pushUs('2026-11-19T14:30:02', '350.5', 100, 'Regular', 2_090_300);
+        expect(volUpdates().at(-1)).toMatchObject({ time: T('2026-11-19T09:31:00'), value: 400 });
     });
 });
 

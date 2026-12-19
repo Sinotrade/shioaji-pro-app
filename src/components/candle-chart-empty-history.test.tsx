@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created, kbars } from './chart-session.test-harness';
+import { created, kbars, emitTick } from './chart-session.test-harness';
 import type { Candle } from '../lib/types/market';
 
 vi.hoisted(() => {
@@ -19,6 +19,7 @@ vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => 
 const twFetch = vi.fn();
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {}, fetchKbars: (...a: unknown[]) => twFetch(...a) }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 let quote: any = undefined;
 const quoteListeners = new Set<() => void>();
 vi.mock('../hooks/use-stream', async () => {
@@ -196,7 +197,7 @@ describe('CandleChart: empty history, then live bars, then switching sessions (#
         mounted.push(r);
         await flush();
         quote = { tick: { code: '2330', date: '2026-09-25', time: '10:05:10', close: 101, volume: 4 }, seq: 1, lastDir: 0, flashSeq: 0 };
-        act(() => quoteListeners.forEach((l) => l()));
+        act(() => { emitTick(quote.tick); quoteListeners.forEach((l) => l()); });
         expect(updates().at(-1)).toMatchObject({ time: Date.parse('2026-09-25T10:06:00Z') / 1000, close: 101 });
         act(() => r.update(createElement(CandleChart, tw('5m') as any)));
         await flush();
