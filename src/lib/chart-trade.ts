@@ -36,9 +36,18 @@ export interface ChartTrade {
     volumeOnly?: boolean;
 }
 
+// 同一筆成交，每張收逐筆的 K 線都會換算一次時間（#555）：記住上一筆的結果
+const lastTwTime = { date: '', time: '', t: NaN };
+
 /** 台股（行情 store 的 tick／指數 quote）：date＋time 字串，time 可帶小數秒 */
 export function twChartTrade(date: string, time: string, price: number, volume: number): ChartTrade | null {
-    const t = wallClockToUtcPrecise(`${date}T${time}`);
+    const m = lastTwTime;
+    if (time !== m.time || date !== m.date) {
+        m.t = wallClockToUtcPrecise(`${date}T${time}`);
+        m.date = date;
+        m.time = time;
+    }
+    const t = m.t;
     if (!Number.isFinite(t) || !Number.isFinite(price)) return null;
     return { time: t, price, volume: Number.isFinite(volume) ? volume : 0 };
 }

@@ -1404,7 +1404,16 @@ export function CandleChart({
         if (liveCumRef.current.key !== key) liveCumRef.current = { key, state: emptyCumulativeVolume() };
         return liveCumRef.current.state;
     };
-    const twCumScope = (date: string) => `${streamConnectionEpoch()}|${date}|${targetCodeRef.current}`;
+    // 逐筆熱路徑：三個部分都沒變就用上一次的字串（不每筆組一次）
+    const twCumScopeRef = useRef({ epoch: NaN, date: '', code: '', scope: '' });
+    const twCumScope = (date: string) => {
+        const m = twCumScopeRef.current;
+        const epoch = streamConnectionEpoch();
+        if (epoch !== m.epoch || date !== m.date || targetCodeRef.current !== m.code) {
+            twCumScopeRef.current = { epoch, date, code: targetCodeRef.current, scope: `${epoch}|${date}|${targetCodeRef.current}` };
+        }
+        return twCumScopeRef.current.scope;
+    };
     // 載入歷史（掛上圖、換週期／盤別、重抓）後要把行情 store 目前那一筆補進新的一組
     const replayDueRef = useRef(false);
     // 台股逐筆的 scope 要帶實際合約（連續月換約時累計量不能接著相減）
@@ -1449,10 +1458,10 @@ export function CandleChart({
         if (pending.key !== loadedKeyRef.current) return;
         for (const { bar, isNew, priced } of pending.bars) drawLiveBar(bar, isNew, priced);
     };
+    const liveKey = `${quoteKey}|${tf.minutes}|${sessionKey}`;
     applyTradeRef.current = (trade, deferPaint = false) => {
         const { time: tickTime, price, volume } = trade;
         if (!Number.isFinite(price) || !Number.isFinite(tickTime)) return;
-        const liveKey = `${quoteKey}|${tf.minutes}|${sessionKey}`;
         // history for this (symbol, timeframe) not in place yet — 暫存，
         // 載入完成後補（見 takePending）；滿了會標 overflow 並重抓歷史
         if (loadedKeyRef.current !== liveKey) {
@@ -1541,6 +1550,7 @@ export function CandleChart({
     // 台股：每筆成交（onAnyTick，已排除試撮與零股）併進記憶體裡的 K 棒，畫面跟著行情
     // store 的通知一批一起畫。量用累計量前後兩筆的差（liveTradeVolume）：伺服器端落後
     // 丟掉的成交也算得到；重新連線、換日重新記基準；亂序晚到的不入圖
+    // UX-PERF-1 核准的逐筆用法（維護者 2026-12-19；known-exceptions.md）：逐筆只動記憶體，效能測試見 candle-chart-live-perf.test.tsx
     useEffect(() => {
         if (isUs) return;
         return onAnyTick((tick) => {
