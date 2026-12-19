@@ -278,6 +278,38 @@ it('Delete 只啟動確認，逾時取消，再次明確確認才移除', () => 
     }
 });
 
+it('Esc 只在自選清單裡處理：先取消移除確認、再離開編輯模式；已被別的元件用掉的 Esc 不處理', () => {
+    render({ items: [ITEM, { contract: { ...ITEM.contract, code: '2317' } }] });
+    const frame = () => r!.root.find(n => n.type === 'div' && typeof n.props.onKeyDown === 'function' && n.props.className?.includes('frame'));
+    const esc = (defaultPrevented = false) => {
+        const event = { key: 'Escape', defaultPrevented, nativeEvent: {}, target: null, preventDefault: vi.fn() };
+        act(() => frame().props.onKeyDown(event));
+        return event.preventDefault;
+    };
+    click(byText('編輯清單'));
+    act(() => r!.root.findAllByType('input')[0]!.props.onChange());
+    click(r!.root.find(n => n.type === 'button' && n.props['aria-label'] === '移除'));
+    expect(hasTitle('確認移除 1 檔')).toBe(true);
+    expect(esc(true)).not.toHaveBeenCalled();
+    expect(hasTitle('確認移除 1 檔')).toBe(true);
+    expect(esc()).toHaveBeenCalledOnce();
+    expect(hasTitle('確認移除 1 檔')).toBe(false);
+    expect(shown()).toContain('已選');
+    expect(esc()).toHaveBeenCalledOnce();
+    expect(shown()).not.toContain('已選');
+    // 沒有可關的東西：不吃掉這一下 Esc（照常算進雙擊 Esc 全部刪單）
+    expect(esc()).not.toHaveBeenCalled();
+});
+
+it('Backspace 和 Delete 一樣只啟動移除確認（Mac 鍵盤的刪除鍵）', () => {
+    const remove = vi.fn();
+    render({ items: [ITEM], onRemove: remove });
+    const row = r!.root.findByProps({ 'data-code': '2330' });
+    act(() => row.props.onKeyDown({ key: 'Backspace', preventDefault: vi.fn(), target: undefined, currentTarget: undefined }));
+    expect(hasTitle('確認移除 1 檔')).toBe(true);
+    expect(remove).not.toHaveBeenCalled();
+});
+
 it('編輯清單勾選兩檔，整批置頂與確認移除都依原順序', () => {
     const top = vi.fn(), remove = vi.fn();
     render({ items: [ITEM, { contract: { ...ITEM.contract, code: '2317' } }], onToTop: top, onRemoveMany: remove });

@@ -611,7 +611,7 @@ it('穩定 callback 保留點選、同 frame 拖放、上下移及拖曳取消�
     });
     expect(watchProps.onSelect).not.toHaveBeenCalled();
     expect(watchProps.onReorder).toHaveBeenCalledExactlyOnceWith('1000', '1002');
-    act(() => watchRow(view, '1001').parent!.findAllByType('button').find((node) => node.children.join('') === '移到最上')!.props.onClick({ stopPropagation: vi.fn() }));
+    act(() => watchRow(view, '1001').parent!.parent!.findAllByType('button').find((node) => node.children.join('') === '移到最上')!.props.onClick({ stopPropagation: vi.fn() }));
     expect(watchProps.onReorder).toHaveBeenLastCalledWith('1001', '1000');
     vi.mocked(watchProps.onReorder).mockClear();
     act(() => {

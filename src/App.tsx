@@ -810,7 +810,8 @@ function BlockView(props: BlockViewProps) {
                         : undefined
                 }
             />}
-            <PanelErrorBoundary label={meta.label}>
+            <PanelErrorBoundary label={meta.label}
+                chrome={block.type === 'watchlist' ? <PanelChrome title={meta.label} onRemove={() => onRemove(block.id)} /> : undefined}>
                 <BlockBody
                     {...bodyProps}
                     watchlistProps={block.type === 'watchlist'

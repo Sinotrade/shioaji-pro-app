@@ -1,6 +1,7 @@
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { ROOT_PX, vars } from '../theme.css';
 import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
+import { checkbox } from './controls.css';
 import {
     resultActive, resultCodeWeight, resultDetailSize, resultTextSize, searchResults, searchSurface,
 } from './search-surface.css';
@@ -91,7 +92,8 @@ export const primary = style({ fontSize: fontSize[3], fontWeight: 600,
     selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] } } });
 export const secondary = style({ color: color.mutedForeground, fontSize: fontSize[2],
     selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[3] } } });
-export const sparkCell = style({ textAlign: 'center', color: color.mutedForeground, paddingRight: space[2] });
+// 間距放左邊：長名稱不會貼著走勢線，走勢線照樣貼著成交欄
+export const sparkCell = style({ textAlign: 'center', color: color.mutedForeground, paddingLeft: space[2] });
 export const numCell = style({ display: 'grid', alignItems: 'center', minHeight: vars.rowHeight.base });
 const number = style({ ...mono, position: 'relative', display: 'flex', flexDirection: 'column', textAlign: 'right',
     justifyContent: 'center', minWidth: 0, fontSize: fontSize[3] });
@@ -123,6 +125,12 @@ export const limitSolid = styleVariants({
 });
 for (const solid of Object.values(limitSolid)) {
     globalStyle(`${solid} ${secondary}, ${solid} ${details}, ${solid} ${details} b, ${solid} ${logo}, ${solid} ${sparkCell}`, { color: 'inherit' });
+    // 實心列上的標誌圓與未勾選的核取方塊：一般的深色底在紅綠底上是一塊黑，改成跟著列的白字（淡底、外框）
+    globalStyle(`${solid} ${logo} > span`, { position: 'relative', background: 'transparent', color: 'inherit' });
+    globalStyle(`${solid} ${logo} > span::before`, {
+        content: '""', position: 'absolute', inset: 0, borderRadius: 'inherit', background: 'currentColor', opacity: 0.22,
+    });
+    globalStyle(`${solid} ${checkbox}:not(:checked)`, { background: 'transparent', borderColor: 'currentColor', boxShadow: 'none' });
 }
 export const srOnly = style({ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' });
 const overlay = style({ position: 'absolute', inset: 0, pointerEvents: 'none' });

@@ -648,13 +648,20 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
     return <BTooltip.Provider delay={400}>{children}</BTooltip.Provider>;
 }
 
+// 提示框是滑鼠停著就出現的，不是使用者打開的一層：Esc 照樣收起它，但不登記到 Esc 堆疊、
+// 不 preventDefault、不擋傳遞，這一下 Esc 仍算進雙擊 Esc 全部刪單、也照常解除閃電（UX-KEY-1，
+// 和改版前用原生 title 時相同）
 export function Tooltip({ label, children }: TooltipProps) {
     const id = useId();
     const [open, setOpen] = useState(false);
-    useEscClose(() => setOpen(false), open);
     return (
         <BTooltip.Root open={open} onOpenChange={(next, details) => {
-            if (details.reason === 'escape-key') return details.cancel();
+            if (details.reason === 'escape-key') {
+                details.cancel();
+                details.allowPropagation();
+                setOpen(false);
+                return;
+            }
             setOpen(next);
         }}>
             <BTooltip.Trigger aria-describedby={open ? id : undefined} delay={400} render={children} />

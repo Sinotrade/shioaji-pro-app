@@ -2,8 +2,7 @@ import {
     ArrowUpToLine, Check, ChevronDown, Copy, Ellipsis, FolderInput, Layers, ListChecks, ListPlus,
     Palette, PencilLine, Plus, RefreshCw, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react';
-import { useEscClose } from '../hooks/use-esc-close';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import { watchlistKey } from '../hooks/use-hotkeys';
 import type { WatchItem } from '../hooks/use-watchlist';
 import type { ServerWatchlist } from '../lib/shioaji';
@@ -284,13 +283,24 @@ export function Watchlist({
         setDragging(null);
         setDrop(null);
     }, []);
+    const searchToggleRef = useRef<HTMLButtonElement>(null);
     const toggleSearch = () => {
         if (searchOpen) closePopup();
         setSearchOpen(!searchOpen);
     };
-    useEscClose(() => setSearchOpen(false), searchOpen && !popupOpen && !renaming && !creating);
-    useEscClose(finish, edit);
-    useEscClose(() => setPending(null), !!pending);
+    // 搜尋列、編輯模式、移除確認都是面板裡常駐的狀態，不是蓋在最上層的視窗：Esc 只在焦點在自選清單裡時處理，
+    // 不登記 useEscClose。登記了會讓整個 App 的 Esc 都先被它吃掉：雙擊 Esc 全部刪單要多按一下、
+    // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
+    const escape = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent?.isComposing || renaming || creating) return;
+        if (pending) setPending(null);
+        else if (searchOpen && !popupOpen && addRow?.contains(event.target as Node)) {
+            setSearchOpen(false);
+            searchToggleRef.current?.focus();
+        } else if (edit) finish();
+        else return;
+        event.preventDefault();
+    };
     useEffect(() => {
         finish();
         cancelDrag();
@@ -358,6 +368,7 @@ export function Watchlist({
     const dragDown = !!drop && rows.findIndex(i => keyOf(i) === dragging) < rows.findIndex(i => keyOf(i) === drop);
     return <TooltipProvider>
         <div className={styles.frame} onKeyDown={e => {
+            escape(e);
             if (watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();
             setSearchOpen(true);
@@ -439,7 +450,7 @@ export function Watchlist({
                                 disabled: loading || !activeList, onSelect: () => { if (!loading && activeList) setConfirmDelete(true); } }] },
                         ]} />
                     <ViewMenu id={activeListId} prefs={prefs} settings={settings} setSettings={setSettings} />
-                    <Tool label="加入商品（/）" glyph={Plus} aria-pressed={searchOpen} aria-expanded={searchOpen} aria-keyshortcuts="/"
+                    <Tool ref={searchToggleRef} label="加入商品（/）" glyph={Plus} aria-pressed={searchOpen} aria-expanded={searchOpen} aria-keyshortcuts="/"
                         disabled={!activeListId} onClick={toggleSearch} />
                     <Menu label="更多操作" tooltip triggerLabel="更多" triggerClassName={controls.iconButton()} align="end"
                         trigger={<Ellipsis className={controls.icon.sm} aria-hidden />} groups={[{ items: [

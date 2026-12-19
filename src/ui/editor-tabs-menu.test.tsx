@@ -7,6 +7,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialog, ContextMenu, EditorTabs, Menu, Tooltip } from './index';
+import { escStackDepth } from '../hooks/use-esc-close';
 
 let root: Root | null = null;
 let host: HTMLElement;
@@ -354,8 +355,19 @@ describe('自選清單使用的共用控制項', () => {
         await flush();
         expect(trigger.getAttribute('aria-describedby')).toBe(document.querySelector('[role=tooltip]')?.id);
         expect(document.querySelector('[role=tooltip]')?.textContent).toBe('加入商品');
-        await key(trigger, 'Escape');
+        // 提示框不是使用者打開的一層：這一下 Esc 要照樣傳到 window、不被 preventDefault，
+        // 雙擊 Esc 全部刪單與解除閃電才不會被滑鼠剛好停著的提示框吃掉（UX-KEY-1）
+        const seen: boolean[] = [];
+        const listen = (e: KeyboardEvent) => { if (e.key === 'Escape') seen.push(e.defaultPrevented); };
+        window.addEventListener('keydown', listen);
+        try {
+            await key(trigger, 'Escape');
+        } finally {
+            window.removeEventListener('keydown', listen);
+        }
         await flush();
+        expect(seen).toEqual([false]);
+        expect(escStackDepth()).toBe(0);
         expect(document.querySelector('[role=tooltip]')).toBeNull();
         expect(document.activeElement).toBe(trigger);
     });

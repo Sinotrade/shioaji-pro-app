@@ -2,7 +2,7 @@ import {
     ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Bell, ChartCandlestick,
     Copy, FolderPlus, GripVertical, Trash2, Undo2,
 } from 'lucide-react';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type KeyboardEvent, type Ref } from 'react';
 import { useQuote } from '../hooks/use-stream';
 import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { watchlistKey } from '../hooks/use-hotkeys';
@@ -189,9 +189,51 @@ function useFlash(seq: number | undefined, direction: number, price: number | un
 }
 const direction = (chg?: number) => !chg ? 'flat' : chg > 0 ? 'up' : 'down';
 
-export const WatchRow = memo(function WatchRow({
-    item, layout, prefs, selected, edit, checked, locked, canTransfer, drop, onAction, drag,
-}: RowProps) {
+// 右鍵選單只跟著列的屬性重畫；逐筆報價只重畫 RowBody（UX-PERF-1：ContextMenu 跟著每筆報價重畫，列的更新時間多約六成）。
+export const WatchRow = memo(function WatchRow(props: RowProps) {
+    const { item, locked, canTransfer, prefs, onAction } = props;
+    const c = item.contract;
+    const expired = isExpiredMember(c);
+    const canDrag = !locked && prefs.sort === 'custom';
+    const groups = useMemo(() => {
+        const sortHint = prefs.sort === 'custom' ? undefined : '回到自訂順序後即可拖曳';
+        const act = (action: RowAction) => () => onAction(item, action);
+        return [
+            { items: [
+                { key: 'chart', label: '開啟 K 線', icon: <ChartCandlestick className={icon.sm} />, disabled: expired, onSelect: act('chart') },
+                { key: 'alert', label: '新增到價通知', icon: <Bell className={icon.sm} />, disabled: expired || c.region === 'US',
+                    description: c.region === 'US' ? '美股暫不支援' : '在 K 線圖點選警示價位', onSelect: act('alert') },
+            ] },
+            { items: [
+                { key: 'top', label: '移到最上', icon: <ArrowUpToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: act('top') },
+                { key: 'bottom', label: '移到最下', icon: <ArrowDownToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: act('bottom') },
+                { key: 'add', label: '加到其他清單…', icon: <FolderPlus className={icon.sm} />, disabled: locked || !canTransfer || expired, onSelect: act('add') },
+                { key: 'copy', label: '複製代碼', icon: <Copy className={icon.sm} />, onSelect: async () => {
+                    try { await navigator.clipboard.writeText(c.code); }
+                    catch { notify({ kind: 'err', title: '複製代碼失敗', body: c.code }); }
+                } },
+            ] },
+            { items: [{ key: 'remove', label: '從清單移除', shortcut: 'Delete', icon: <Trash2 className={icon.sm} />,
+                tone: 'danger' as const, disabled: locked, onSelect: act('remove') }] },
+        ];
+    }, [item, c, expired, canDrag, prefs.sort, locked, canTransfer, onAction]);
+    return <ContextMenu label={`${c.code} 商品操作`} groups={groups}>
+        <RowBody {...props} />
+    </ContextMenu>;
+});
+
+// ContextMenu 的 Trigger 把自己的屬性（ref、右鍵與觸控長按的事件）接到這裡；同名事件兩邊都要跑。
+type TriggerProps = Omit<HTMLAttributes<HTMLDivElement>, keyof RowProps> & { ref?: Ref<HTMLDivElement> };
+function chain<E>(own: (event: E) => void, other: unknown) {
+    return (event: E) => {
+        own(event);
+        if (typeof other === 'function') other(event);
+    };
+}
+
+function RowBody({
+    item, layout, prefs, selected, edit, checked, locked, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
+}: RowProps & TriggerProps) {
     useNumberGrouping();
     const c = item.contract;
     const key = keyOf(item);
@@ -212,7 +254,6 @@ export const WatchRow = memo(function WatchRow({
     const overlay = flash && !solid && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
     const { gridTemplateColumns, main, other } = tracks(layout);
     const canDrag = !locked && sort === 'custom';
-    const sortHint = sort === 'custom' ? undefined : '回到自訂順序後即可拖曳';
     const act = (action: RowAction) => onAction(item, action);
     const code = <span className={`${panel.mono} ${first ? css.primary : css.secondary} ${css.code}`}>
         {c.code}
@@ -233,83 +274,66 @@ export const WatchRow = memo(function WatchRow({
             {mode === 'list' && us && <span className={`${css.small} ${ext?.closed ? css.closed : panel.dirText[direction(ext?.chg)]}`}
                 data-us-ext={col === 'price' ? ext?.closed ? 'closed' : ext?.session ?? 'none' : undefined}
                 aria-hidden={!ext ? 'true' : undefined}>
-                {col === 'price' && extended}{extCells ? extCells[col as keyof typeof extCells] : '\u00a0'}
+                {col === 'price' && extended}{extCells ? extCells[col as keyof typeof extCells] : ' '}
             </span>}
         </span>)}
     </span>;
     const grip = <GripVertical className={icon.sm} aria-hidden />;
-    return <ContextMenu label={`${c.code} 商品操作`} groups={[
-        { items: [
-            { key: 'chart', label: '開啟 K 線', icon: <ChartCandlestick className={icon.sm} />, disabled: expired, onSelect: () => act('chart') },
-            { key: 'alert', label: '新增到價通知', icon: <Bell className={icon.sm} />, disabled: expired || c.region === 'US',
-                description: c.region === 'US' ? '美股暫不支援' : '在 K 線圖點選警示價位', onSelect: () => act('alert') },
-        ] },
-        { items: [
-            { key: 'top', label: '移到最上', icon: <ArrowUpToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: () => act('top') },
-            { key: 'bottom', label: '移到最下', icon: <ArrowDownToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: () => act('bottom') },
-            { key: 'add', label: '加到其他清單…', icon: <FolderPlus className={icon.sm} />, disabled: locked || !canTransfer || expired, onSelect: () => act('add') },
-            { key: 'copy', label: '複製代碼', icon: <Copy className={icon.sm} />, onSelect: async () => {
-                try { await navigator.clipboard.writeText(c.code); }
-                catch { notify({ kind: 'err', title: '複製代碼失敗', body: c.code }); }
-            } },
-        ] },
-        { items: [{ key: 'remove', label: '從清單移除', shortcut: 'Delete', icon: <Trash2 className={icon.sm} />,
-            tone: 'danger', disabled: locked, onSelect: () => act('remove') }] },
-    ]}>
-        <div data-code={c.code} data-key={key} data-region={c.region === 'US' ? 'US' : undefined}
-            data-limit={atLimit ?? undefined} data-mode={mode} data-drop={drop ?? undefined}
-            className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
-            draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
-            aria-keyshortcuts="Delete Shift+F10 Alt+ArrowUp Alt+ArrowDown"
-            onClick={() => { if (edit) act('check'); else if (!expired) act('select'); }}
-            onKeyDown={event => {
-                if (event.target !== event.currentTarget || edit) return;
-                if (event.altKey && canDrag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-                    event.preventDefault();
-                    act(event.key === 'ArrowUp' ? 'up' : 'down');
-                } else if (watchlistKey(event) === 'Delete' && !locked) {
-                    event.preventDefault();
-                    act('remove');
-                } else if (!expired && (event.key === 'Enter' || event.key === ' ')) {
-                    event.preventDefault();
-                    act('select');
-                }
-            }}
-            onDragStart={e => { if (canDrag) drag('start', key, e); }}
-            onDragOver={e => { if (canDrag) drag('over', key, e); }}
-            onDrop={e => { if (canDrag) drag('drop', key, e); }}
-            onDragEnd={e => drag('end', key, e)}>
-            {prefs.flash === 'row' && overlay}
-            <div className={css.grid} style={{ gridTemplateColumns }}>
-                {edit ? <label className={css.checkLabel} onClick={e => e.stopPropagation()}>
-                    <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
-                        disabled={locked} checked={checked} onChange={() => act('check')} />
-                </label> : !!layout.lead && <span className={css.logo} aria-hidden>
-                    <span>{(us ? c.code : c.name || c.code).slice(0, 1)}</span>{canDrag && grip}
-                </span>}
-                <span className={css.symbol} title={`${c.name} ${c.code}`}>
-                    {first ? code : name}
-                    {mode !== 'expanded' && (first ? name : code)}
-                </span>
-                {!!layout.line && <span className={css.sparkCell}>
-                    {c.region === 'US' || expired ? '—' :
-                        <Sparkline contract={c} inheritColor={!!solid} last={quote?.tick?.simtrade ? undefined : values.price}
-                            reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
-                </span>}
-                {lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}
-                {other.map(col => <span className={col === 'bid' || col === 'ask' ? css.change : css.small} key={col}>{cells[col]}</span>)}
-                {edit && canDrag && <span className={css.handle}>{grip}</span>}
-            </div>
-            {mode === 'expanded' && <div className={css.details}>
-                {first ? name : code}
-                {!main.includes('chg') && <span>漲跌 <b className={color}>{cells.chg}</b></span>}
-                {ext && <span>{extended}{extCells?.price} {extCells?.pct}</span>}
-                <span>買 <b>{cells.bid}</b></span><span>賣 <b>{cells.ask}</b></span>
-                <span>高 <b>{cells.high}</b></span><span>低 <b>{cells.low}</b></span><span>量 <b>{cells.vol}</b></span>
-            </div>}
+    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.target !== event.currentTarget || edit) return;
+        if (event.altKey && canDrag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+            event.preventDefault();
+            act(event.key === 'ArrowUp' ? 'up' : 'down');
+        } else if ((watchlistKey(event) === 'Delete' || watchlistKey(event) === 'Backspace') && !locked) {
+            // Mac 鍵盤的刪除鍵送的是 Backspace（同 K 線圖刪畫圖物件）；兩個都只啟動移除確認
+            event.preventDefault();
+            act('remove');
+        } else if (!expired && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault();
+            act('select');
+        }
+    };
+    return <div {...trigger} data-code={c.code} data-key={key} data-region={c.region === 'US' ? 'US' : undefined}
+        data-limit={atLimit ?? undefined} data-mode={mode} data-drop={drop ?? undefined}
+        className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
+        draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
+        aria-keyshortcuts="Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown"
+        onClick={chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick)}
+        onKeyDown={chain(onKeyDown, trigger.onKeyDown)}
+        onDragStart={e => { if (canDrag) drag('start', key, e); }}
+        onDragOver={e => { if (canDrag) drag('over', key, e); }}
+        onDrop={e => { if (canDrag) drag('drop', key, e); }}
+        onDragEnd={e => drag('end', key, e)}>
+        {prefs.flash === 'row' && overlay}
+        <div className={css.grid} style={{ gridTemplateColumns }}>
+            {edit ? <label className={css.checkLabel} onClick={e => e.stopPropagation()}>
+                <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
+                    disabled={locked} checked={checked} onChange={() => act('check')} />
+            </label> : !!layout.lead && <span className={css.logo} aria-hidden>
+                <span>{(us ? c.code : c.name || c.code).slice(0, 1)}</span>{canDrag && grip}
+            </span>}
+            <span className={css.symbol} title={`${c.name} ${c.code}`}>
+                {first ? code : name}
+                {mode !== 'expanded' && (first ? name : code)}
+            </span>
+            {!!layout.line && <span className={css.sparkCell}>
+                {c.region === 'US' || expired ? '—' :
+                    <Sparkline contract={c} inheritColor={!!solid} last={quote?.tick?.simtrade ? undefined : values.price}
+                        reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
+            </span>}
+            {lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}
+            {other.map(col => <span className={col === 'bid' || col === 'ask' ? css.change : css.small} key={col}>{cells[col]}</span>)}
+            {edit && canDrag && <span className={css.handle}>{grip}</span>}
         </div>
-    </ContextMenu>;
-});
+        {mode === 'expanded' && <div className={css.details}>
+            {first ? name : code}
+            {!main.includes('chg') && <span>漲跌 <b className={color}>{cells.chg}</b></span>}
+            {ext && <span>{extended}{extCells?.price} {extCells?.pct}</span>}
+            <span>買 <b>{cells.bid}</b></span><span>賣 <b>{cells.ask}</b></span>
+            <span>高 <b>{cells.high}</b></span><span>低 <b>{cells.low}</b></span><span>量 <b>{cells.vol}</b></span>
+        </div>}
+    </div>;
+}
 
 export function sectionTitle(rows: WatchItem[], index: number) {
     const name = category(rows[index]!);
