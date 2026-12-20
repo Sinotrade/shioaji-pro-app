@@ -762,13 +762,14 @@ export function useWatchlist() {
                     if (!additions.length) return;
                     const saved = await addWatchlistContracts(target, additions);
                     const present = new Set(saved.contracts.map(membershipKey));
-                    if (saved.id !== target || !contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
+                    if (saved.id !== target) throw new Error('未確認加入');
+                    // 回應裡有的都記成已確認的成員（含原本就在的）：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
+                    contracts.filter(c => present.has(membershipKey(c))).forEach(c => changes.set(membershipKey(c), c));
+                    committedMembership.current.set(target, changes);
+                    if (!contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
                     confirmed = true;
                     desiredContracts.current.delete(target);
                     pendingServerContracts.current.delete(target);
-                    // 全部記成已確認的成員（含原本就在的）與順序：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
-                    contracts.forEach(c => changes.set(membershipKey(c), c));
-                    committedMembership.current.set(target, changes);
                     committedOrder.current.set(target, saved.contracts);
                     applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
                 });
@@ -902,8 +903,8 @@ export function useWatchlist() {
                     desiredContracts.current.delete(id);
                     pendingServerContracts.current.delete(id);
                     const membership = committedMembership.current.get(id);
-                    if (membership) committedMembership.current.set(created.id, new Map(membership));
-                    if (!oldKept) committedMembership.current.delete(id);
+                    if (membership) committedMembership.current.set(created.id, membership);
+                    committedMembership.current.delete(id);
                     const order = committedOrder.current.get(id);
                     if (order) committedOrder.current.set(created.id, order);
                     committedOrder.current.delete(id);

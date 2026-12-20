@@ -254,6 +254,61 @@ it('焦點還在面板、但最後點的是面板外（例：閃電價梯的標�
     expect(leaked).toBe(1);
 });
 
+const outside = (type: 'pointerdown' | 'wheel') => act(async () => {
+    document.body.dispatchEvent(type === 'wheel' ? new WheelEvent('wheel', { bubbles: true }) : new PointerEvent('pointerdown', { bubbles: true }));
+});
+
+it('點搜尋列的空白處讓焦點掉到 <body> 後，Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜尋商品"]')!;
+    await act(async () => {
+        input.parentElement!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        input.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('點過面板外又回到面板用鍵盤操作：Esc 歸面板', async () => {
+    await render();
+    await startEdit();
+    button('依成交排序')!.focus();
+    await outside('pointerdown');
+    await press('Enter');
+    await press('Escape');
+    expect(button('完成')).toBeUndefined();
+    expect(leaked).toBe(0);
+});
+
+it('編輯模式開著、最後在別的面板滾動（例：閃電價梯）：Esc 不被自選清單吃掉', async () => {
+    await render();
+    await startEdit();
+    await outside('wheel');
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
+it('移除確認開著時去操作別的面板，逾時收起後 Esc 不被自選清單吃掉', async () => {
+    await render();
+    await startEdit();
+    await click(row('2330'));
+    vi.useFakeTimers();
+    try {
+        await act(async () => { button('移除')!.focus(); button('移除')!.click(); });
+        await outside('pointerdown');
+        await act(async () => { vi.advanceTimersByTime(5100); });
+    } finally { vi.useRealTimers(); }
+    expect(button('確認移除 1 檔')).toBeUndefined();
+    expect(document.activeElement).toBe(document.body);
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
 it('按住 Esc 的連發不會一路收到下一層', async () => {
     await render();
     await startEdit();

@@ -591,12 +591,31 @@ it('搬到已有其中一檔的清單後改名：舊 GET 少了那一檔，新�
     expect(mocks.rename.mock.calls[0]![0].contracts.map((c: { code: string }) => c.code).sort()).toEqual(['X', 'Y', 'Z']);
 });
 
-it('改名後舊清單刪不掉而保留時，舊清單的移除記錄還在，舊 GET 不會把商品帶回來', async () => {
+it('改名後舊清單刪不掉而保留時，別處加回的商品不會在下次改名時被漏掉', async () => {
     await mount();
     await act(async () => { await state.removeSymbol('A'); });
-    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: 'new', name, oldDeleted: false }));
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: `id-${name}`, name, oldDeleted: false }));
+    await act(async () => { await state.renameCurrentList('甲'); });
+    await act(async () => { state.setActiveList('first'); });
+    await act(async () => { await state.renameCurrentList('乙'); });
+    expect(mocks.rename.mock.calls[1]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['A', 'B', 'C']);
+});
+
+it('搬移只收到一部分時來源保留，已確認加入的那檔之後改名不會漏掉', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['X', 'Y'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    mocks.remove.mockImplementation(async () => { server[1] = list('second', '二', ['Y']); });
+    await act(async () => { await state.removeSymbol('X'); });
+    await act(async () => { state.setActiveList('first'); });
+    mocks.remove.mockClear();
+    mocks.add.mockImplementation(async () => (server[1] = list('second', '二', ['X'])));
+    await act(async () => { await state.transferSymbols(['X', 'Y'], 'second', true); });
+    expect(mocks.remove).not.toHaveBeenCalled();
+    await act(async () => { state.setActiveList('second'); });
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: 'new', name, oldDeleted: true }));
     await act(async () => { await state.renameCurrentList('新名'); });
-    expect(state.serverLists.find(l => l.id === 'first')!.contracts.map(c => c.code)).toEqual(['B', 'C']);
+    expect(mocks.rename.mock.calls[0]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['X']);
 });
 
 it('同代碼的股票與指數調整順序後，面板仍是兩檔', async () => {

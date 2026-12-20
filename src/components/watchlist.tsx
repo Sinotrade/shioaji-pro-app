@@ -353,10 +353,8 @@ export function Watchlist({
     // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
     const nameInputRef = useRef<HTMLInputElement>(null);
     const closeLayer = (target: EventTarget | null) => {
-        // 清單名稱的輸入框、搜尋框收起結果：各自處理自己的 Esc，一下只收一層（在輸入框裡的 Esc 本來就不算進雙擊 Esc）
-        if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return false;
         if (pending) closePending();
-        else if (searchOpen && addRow?.contains(target as Node)) {
+        else if (searchOpen && (addRow?.contains(target as Node) || suggestBoxRef.current?.contains(target as Node))) {
             if (popupOpen) closePopup();
             else {
                 setSearchOpen(false);
@@ -369,34 +367,45 @@ export function Watchlist({
     const layered = edit || !!pending || searchOpen;
     const escape = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent?.isComposing) return;
-        // 最後點的是面板外、但對方沒有搶走焦點（例：閃電價梯的標記）：這下 Esc 留給別人（解除閃電、雙擊 Esc）
-        if (layered && !inside.current) return;
+        // 最後操作的是面板外、但對方沒有搶走焦點（例：閃電價梯的標記、滾輪）：這下 Esc 留給別人（解除閃電、雙擊 Esc）
+        if (layered && outside.current) return;
+        // 清單名稱的輸入框、搜尋框收起結果：各自處理自己的 Esc，一下只收一層（在輸入框裡的 Esc 本來就不算進雙擊 Esc）
+        const { target } = event;
+        if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return;
         // 按住 Esc 的連發不往下一層收（同 useEscClose）
-        if (event.repeat ? layered : closeLayer(event.target)) event.preventDefault();
+        if (event.repeat ? layered : closeLayer(target)) event.preventDefault();
     };
     // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
-    // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作還在面板裡（含它的選單、對話框）就照樣處理；
-    // 使用者已經點到或移到別處就不吃，照常算進雙擊 Esc。
-    const inside = useRef(false);
-    const enter = () => { inside.current = true; };
+    // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、焦點、按鍵、滾輪）還在面板裡（含它的選單、對話框）
+    // 就照樣處理；最後操作在別處就不吃，照常算進雙擊 Esc。
+    const outside = useRef(false);
+    const lastInside = useRef<EventTarget | null>(null);
+    const enter = (event: { target: EventTarget; key?: string }) => {
+        if (event.key === 'Escape') return;
+        outside.current = false;
+        lastInside.current = event.target;
+    };
     const closeLayerRef = useRef(closeLayer);
     closeLayerRef.current = closeLayer;
     useEffect(() => {
-        inside.current = true;
+        outside.current = false;
         const doc = frameRef.current?.ownerDocument;
         if (!layered || !doc) return;
-        const leave = () => { inside.current = false; };
-        const onKey = (event: globalThis.KeyboardEvent) => {
-            if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !inside.current || event.target !== doc.body) return;
-            if (event.repeat || closeLayerRef.current(doc.body)) event.preventDefault();
+        // 按 Esc 或單按修飾鍵不算操作（彈出視窗的事件類別不同，不用 instanceof 判斷）
+        const leave = (event: Event & { key?: string }) => {
+            if (event.key && ['Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+            outside.current = true;
         };
-        // 捕獲階段先當成離開；事件其實在面板裡時，外框的 onFocus／onPointerDownCapture 接著改回來
-        doc.addEventListener('pointerdown', leave, true);
-        doc.addEventListener('focusin', leave, true);
+        const onKey = (event: globalThis.KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || outside.current || event.target !== doc.body) return;
+            if (event.repeat || closeLayerRef.current(lastInside.current)) event.preventDefault();
+        };
+        // 捕獲階段先當成離開；事件其實在面板裡時，外框的 enter 接著改回來
+        const events = ['pointerdown', 'focusin', 'keydown', 'wheel'];
+        events.forEach(type => doc.addEventListener(type, leave, { capture: true, passive: true }));
         doc.addEventListener('keydown', onKey);
         return () => {
-            doc.removeEventListener('pointerdown', leave, true);
-            doc.removeEventListener('focusin', leave, true);
+            events.forEach(type => doc.removeEventListener(type, leave, true));
             doc.removeEventListener('keydown', onKey);
         };
     }, [layered]);
@@ -415,7 +424,7 @@ export function Watchlist({
         if (!pending) return;
         const timer = setTimeout(() => {
             const frame = frameRef.current;
-            keepFocus.current = !!frame?.contains(frame.ownerDocument.activeElement);
+            keepFocus.current = !outside.current && !!frame?.contains(frame.ownerDocument.activeElement);
             setPending(null);
         }, 5000);
         return () => clearTimeout(timer);
@@ -480,7 +489,7 @@ export function Watchlist({
     const toggleEdit = () => { keepFocus.current = true; setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
     const dragDown = !!drop && rows.findIndex(i => keyOf(i) === dragging) < rows.findIndex(i => keyOf(i) === drop);
     return <TooltipProvider>
-        <div ref={frameRef} className={styles.frame} onFocus={enter} onPointerDownCapture={enter} onKeyDown={e => {
+        <div ref={frameRef} className={styles.frame} onFocus={enter} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
             if (watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();
