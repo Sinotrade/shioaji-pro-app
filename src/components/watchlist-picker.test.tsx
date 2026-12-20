@@ -272,7 +272,7 @@ it('Delete 只啟動確認，逾時取消，再次明確確認才移除', () => 
         expect(remove).not.toHaveBeenCalled();
         press();
         click(byTitle('確認移除 1 檔'));
-        expect(remove).toHaveBeenCalledExactlyOnceWith('2330');
+        expect(remove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '2330' }));
     } finally {
         vi.useRealTimers();
     }
@@ -321,7 +321,7 @@ it('編輯清單勾選兩檔，整批置頂與確認移除都依原順序', () =
     click(tool('移除'));
     expect(remove).not.toHaveBeenCalled();
     click(byText('確認移除 2 檔'));
-    expect(remove).toHaveBeenCalledExactlyOnceWith(['2330', '2317']);
+    expect(remove.mock.calls.map(([list]) => list.map((c: { code: string }) => c.code))).toEqual([['2330', '2317']]);
 });
 
 it('呈現選單只提供四種列，切換清單、全部套用和還原各自生效', () => {

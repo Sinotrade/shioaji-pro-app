@@ -153,7 +153,7 @@ it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，�
     act(() => row.props.onKeyDown({ key: 'Delete', target: row, currentTarget: row, preventDefault: vi.fn() }));
     expect(onRemove).not.toHaveBeenCalled();
     act(() => button('確認移除 1 檔').props.onClick());
-    expect(onRemove).toHaveBeenCalledWith('TXF202001');
+    expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ code: 'TXF202001' }));
     // 一般列照常可選
     act(() => rowOf('2330').props.onClick());
     expect(onSelect).toHaveBeenCalledTimes(1);

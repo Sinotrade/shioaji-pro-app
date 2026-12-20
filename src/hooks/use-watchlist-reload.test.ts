@@ -213,9 +213,9 @@ it('still saves when the server only lags behind this session\'s own add', async
     const { serverMembershipChanged } = await import('./use-watchlist');
     const stk = (code: string) => ({ code, security_type: 'STK', exchange: 'TSE', target_code: null });
     const stale = list('first', '我的自選', ['A', 'B']);
-    expect(serverMembershipChanged(stale, [stk('B'), stk('A'), stk('C')], new Map([['C', stk('C')]]))).toBe(false);
+    expect(serverMembershipChanged(stale, [stk('B'), stk('A'), stk('C')], new Map([['STK:C', stk('C')]]))).toBe(false);
     expect(serverMembershipChanged(stale, [stk('B'), stk('A'), stk('C')])).toBe(true);
-    expect(serverMembershipChanged(list('first', 'x', ['A', 'B', 'C']), [stk('A'), stk('C')], new Map([['B', null]]))).toBe(false);
+    expect(serverMembershipChanged(list('first', 'x', ['A', 'B', 'C']), [stk('A'), stk('C')], new Map([['STK:B', null]]))).toBe(false);
     expect(serverMembershipChanged(stale, [stk('B'), stk('A')])).toBe(false);
 });
 
@@ -523,6 +523,64 @@ it('同代碼的股票與指數連動 key 相同：移除一檔只刪一檔，�
     expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('first', [expect.objectContaining({ code: 'A', security_type: 'STK' })]);
     expect(types()).toEqual(['IND:A', 'STK:B']);
     expect(state.serverLists[0]!.contracts.map(c => c.security_type)).toEqual(['IND', 'STK']);
+});
+
+// 同代碼的股票與指數（只有 Agent／SDK 能放進同一份清單）：覆蓋記錄要分得出是哪一檔
+const A_STK = { code: 'A', security_type: 'STK' }, A_IND = { code: 'A', security_type: 'IND' }, B = { code: 'B', security_type: 'STK' };
+const typed = async (code: string, type: string) => ({ code, security_type: type, exchange: 'TSE', target_code: null });
+const types = () => state.items.map(i => `${i.contract.security_type}:${i.contract.code}`);
+
+it('目的清單移除過股票、還留著同代碼指數時，舊 GET 不會讓搬移跳過加入', async () => {
+    server = [{ id: 'first', name: '一', contracts: [A_STK, B] }, { id: 'second', name: '二', contracts: [A_STK, A_IND] }];
+    mocks.info.mockImplementation(typed);
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await state.removeSymbol('A'); });
+    await act(async () => { state.setActiveList('first'); });
+    mocks.remove.mockClear();
+    mocks.add.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await state.transferSymbols(['A'], 'second', true); });
+    expect(mocks.add).toHaveBeenCalledWith('second', [expect.objectContaining(A_STK)]);
+    expect(mocks.remove).not.toHaveBeenCalled();
+});
+
+it('指定合約移除時只刪那一檔，不會刪到同代碼的股票', async () => {
+    server[0] = { id: 'first', name: '一', contracts: [A_STK, A_IND, B] };
+    mocks.info.mockImplementation(typed);
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await state.removeSymbol(state.items[1]!.contract); });
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('first', [expect.objectContaining(A_IND)]);
+    expect(types()).toEqual(['STK:A', 'STK:B']);
+});
+
+it('移除已載入的股票後，沒讀到的同代碼指數重試時仍會出現', async () => {
+    server[0] = { id: 'first', name: '一', contracts: [A_STK, A_IND, B] };
+    mocks.info.mockImplementation(async (code: string, type: string) => {
+        if (type === 'IND') throw new Error('timeout');
+        return typed(code, type);
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(state.loadError).toBe(true);
+    mocks.remove.mockImplementation(async () => { server[0] = { ...server[0]!, contracts: [A_IND, B] }; });
+    await act(async () => { await state.removeSymbol('A'); });
+    mocks.info.mockImplementation(typed);
+    await act(async () => { state.retryLoad(); });
+    expect(types()).toEqual(['IND:A', 'STK:B']);
+});
+
+it('部分讀取的清單移除後重讀失敗，切走再切回也不會把移除的商品帶回來', async () => {
+    mocks.info.mockImplementation(async (code: string, type: string) => {
+        if (code === 'C') throw new Error('timeout');
+        return typed(code, type);
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(codes()).toEqual(['A', 'B']);
+    mocks.fetchLists.mockRejectedValue(new Error('offline'));
+    await act(async () => { await state.removeSymbol('A'); });
+    expect(state.serverLists[0]!.contracts.map(c => c.code)).toEqual(['B', 'C']);
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    expect(codes()).toEqual(['B']);
 });
 
 it('複製時保留自訂順序與來源清單的呈現方式', async () => {

@@ -173,6 +173,15 @@ const membershipKey = (contract: MemberBase) =>
     `${contract.security_type}:${memberLinkKey(contract)}`;
 
 /**
+ * 這次開啟後加入或移除過的成員（key：membershipKey，同代碼的股票與指數分開記；值 null＝已移除）。
+ * 舊清單的成員可能沒有型別，只能比連動 key。
+ */
+type MembershipChanges = ReadonlyMap<string, MemberBase | null>;
+const hasMembershipChange = (changes: MembershipChanges, contract: MemberBase) =>
+    changes.has(membershipKey(contract)) || (!contract.security_type &&
+        [...changes.keys()].some((key) => key.slice(key.indexOf(':') + 1) === memberLinkKey(contract)));
+
+/**
  * True when the server list's members differ from what the panel is about
  * to save. This session's own confirmed adds/removes are overlaid first, so
  * a read from a slightly older server snapshot is not mistaken for a change.
@@ -180,10 +189,10 @@ const membershipKey = (contract: MemberBase) =>
 export function serverMembershipChanged(
     server: { contracts: readonly MemberBase[] },
     toSave: readonly MemberBase[],
-    committed?: ReadonlyMap<string, MemberBase | null>,
+    committed?: MembershipChanges,
 ): boolean {
     const members = new Set(server.contracts
-        .filter((contract) => !committed?.has(memberLinkKey(contract)))
+        .filter((contract) => !committed || !hasMembershipChange(committed, contract))
         .map(membershipKey));
     for (const contract of committed?.values() ?? []) {
         if (contract) members.add(membershipKey(contract));
@@ -316,7 +325,7 @@ export function useWatchlist() {
     const reconcileFailedMembership = useCallback((id: string, list: ServerWatchlist) => {
         const changes = committedMembership.current.get(id);
         if (!changes?.size) return keepCommittedOrder(id, list);
-        const unchanged = list.contracts.filter((contract) => !changes.has(memberLinkKey(contract)));
+        const unchanged = list.contracts.filter((contract) => !hasMembershipChange(changes, contract));
         const added = [...changes.values()].flatMap((contract) => contract ? [toWire(contract)] : []);
         return keepCommittedOrder(id, { ...list, contracts: [...unchanged, ...added] });
     }, [keepCommittedOrder]);
@@ -650,11 +659,12 @@ export function useWatchlist() {
             await enqueueMutation(id, async () => {
                 const desired = desiredContracts.current.get(id);
                 // A partly loaded list has no local copy; this session's confirmed adds still catch a double add.
-                if (desired?.some((item) => memberLinkKey(item) === key) || committedMembership.current.get(id)?.get(key)) return;
+                if (desired?.some((item) => memberLinkKey(item) === key) ||
+                    [...(committedMembership.current.get(id)?.values() ?? [])].some((item) => item && memberLinkKey(item) === key)) return;
                 await addWatchlistContracts(id, [contract]);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
                 const changes = committedMembership.current.get(id) ?? new Map();
-                changes.set(key, contract);
+                changes.set(membershipKey(contract), contract);
                 committedMembership.current.set(id, changes);
                 // A move can update the desired order while POST is in flight.
                 const latest = desiredContracts.current.get(id) ?? desired;
@@ -688,30 +698,34 @@ export function useWatchlist() {
         const changes = committedMembership.current.get(id) ?? new Map();
         const gone = new Set(contracts.map(membershipKey));
         const desired = desiredContracts.current.get(id);
-        const known = desired ?? (activeIdRef.current === id ? itemsRef.current.map(i => i.contract) : []);
-        const remaining = known.filter(c => !gone.has(membershipKey(c)));
-        // 同代碼的股票與指數共用連動 key：只移除其中一檔時，另一檔仍是成員
-        contracts.map(memberLinkKey).forEach(key => changes.set(key, remaining.find(c => memberLinkKey(c) === key) ?? null));
+        gone.forEach(key => changes.set(key, null));
         committedMembership.current.set(id, changes);
         if (desired) {
+            const remaining = desired.filter(c => !gone.has(membershipKey(c)));
             desiredContracts.current.set(id, remaining);
             patchLocalContracts(id, remaining);
+        } else {
+            // 部分讀取的清單沒有完整的本機順序：至少把移除的成員從已知的清單拿掉，重讀失敗時切走再切回才不會又出現
+            applyLocalLists(serverListsRef.current.map(list => list.id === id ? reconcileFailedMembership(id, list) : list));
         }
         if (activeIdRef.current === id) {
             setItems(prev => prev.filter(i => !gone.has(membershipKey(i.contract))));
         }
         await refreshLists().catch(() => undefined);
-    }, [patchLocalContracts, refreshLists]);
+    }, [applyLocalLists, patchLocalContracts, reconcileFailedMembership, refreshLists]);
 
-    const removeSymbol = useCallback(async (selection: string | string[]) => {
+    // 傳合約時只移除那一檔；傳連動 key 時移除第一檔符合的（同代碼的股票與指數 key 相同，不能一次刪掉兩檔）
+    const removeSymbol = useCallback(async (selection: string | ContractInfo | ContractInfo[]) => {
         const id = activeIdRef.current;
         if (!id || loading || structureBusyRef.current || activeListId !== id) return;
-        const keys = new Set(typeof selection === 'string' ? [selection] : selection);
-        // 一個 key 只移除一檔：同代碼的股票與指數 key 相同，不能一次刪掉兩檔
-        const contracts = [...keys].flatMap(key => items.find(i => memberLinkKey(i.contract) === key)?.contract ?? [])
-            .filter(c => !removing.current.has(`${id}:${memberLinkKey(c)}`));
+        const targets = new Set((Array.isArray(selection) ? selection : [selection]).flatMap(target => {
+            const found = typeof target === 'string' ? items.find(i => memberLinkKey(i.contract) === target)?.contract : target;
+            return found ? membershipKey(found) : [];
+        }));
+        const contracts = items.map(i => i.contract).filter(c =>
+            targets.has(membershipKey(c)) && !removing.current.has(`${id}:${membershipKey(c)}`));
         if (!contracts.length) return;
-        const locks = contracts.map(c => `${id}:${memberLinkKey(c)}`);
+        const locks = contracts.map(c => `${id}:${membershipKey(c)}`);
         locks.forEach(lock => removing.current.add(lock));
         try {
             await enqueueMutation(id, () => removeMembers(id, contracts));
@@ -740,13 +754,13 @@ export function useWatchlist() {
                     const members = new Set(dest.contracts.map(membershipKey));
                     // GET 可能還是舊快照：這次開啟後從目的清單移除過的，不能當成已在清單裡，要送出加入並確認
                     const removed = committedMembership.current.get(target);
-                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || removed?.get(memberLinkKey(c)) === null);
+                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || removed?.get(membershipKey(c)) === null);
                     if (additions.length) {
                         const saved = await addWatchlistContracts(target, additions);
                         const confirmed = new Set(saved.contracts.map(membershipKey));
                         if (saved.id !== target || !contracts.every(c => confirmed.has(membershipKey(c)))) throw new Error('未確認加入');
                         const changes = committedMembership.current.get(target) ?? new Map();
-                        additions.forEach(c => changes.set(memberLinkKey(c), c));
+                        additions.forEach(c => changes.set(membershipKey(c), c));
                         committedMembership.current.set(target, changes);
                         desiredContracts.current.delete(target);
                         pendingServerContracts.current.delete(target);

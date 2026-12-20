@@ -11,14 +11,18 @@ vi.mock('../lib/stream', () => ({ getQuote: () => undefined }));
 vi.mock('./sparkline', () => ({ Sparkline: () => null }));
 vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
-vi.mock('../hooks/use-product-search', () => ({
-    useProductSearch: () => ({
+vi.mock('../hooks/use-product-search', async () => {
+    const { useReducer } = await import('react');
+    return { useProductSearch: () => {
+        const [, redraw] = useReducer((n: number) => n + 1, 0);
+        return {
         suggestions: search.suggestions, staleSuggestions: [], searching: false, searchError: false, activeIdentity: null, setActiveIdentity: () => undefined,
         renderedVersion: 0, currentVersion: () => 0, isCurrent: () => true, isComposing: () => false, isStale: () => false,
-        cancel: () => undefined, clear: () => { search.suggestions = []; }, change: () => undefined, retry: search.retry,
+        cancel: () => undefined, clear: () => { search.suggestions = []; redraw(); }, change: () => undefined, retry: search.retry,
         startComposition: () => undefined, endComposition: () => undefined,
-    }),
-}));
+        };
+    } };
+});
 import { Watchlist } from './watchlist';
 
 const item = (code: string, over: object = {}) => ({ contract: {
@@ -96,7 +100,7 @@ it('編輯清單：確認批次移除後焦點在「完成」，Esc 照樣離開
     await click(row('2330'));
     await click(button('移除'));
     await click(button('確認移除 1 檔'));
-    expect(onRemove).toHaveBeenCalledExactlyOnceWith('2330');
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '2330' }));
     expect(document.activeElement).toBe(button('完成'));
     await press('Escape');
     expect(button('完成')).toBeUndefined();
@@ -162,7 +166,7 @@ it('部分商品讀取失敗時，已載入的列仍可移除，但不能調整�
     expect(onReorder).not.toHaveBeenCalled();
     await press('Delete');
     await click(button('確認移除 1 檔'));
-    expect(onRemove).toHaveBeenCalledExactlyOnceWith('2317');
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '2317' }));
 });
 
 it('依類別分區時，Alt+上下只和同一區看得到的相鄰列交換', async () => {
@@ -173,9 +177,54 @@ it('依類別分區時，Alt+上下只和同一區看得到的相鄰列交換', 
     expect(onReorder).not.toHaveBeenCalled();
     await press('ArrowUp', { altKey: true });
     expect(onReorder).toHaveBeenCalledExactlyOnceWith('1102', '1101');
+    onReorder.mockClear();
+    // 往下：改成把下一列移上來，這一區的第一檔位置不變，分區順序才不會跟著換
+    row('1101').focus();
+    await press('ArrowDown', { altKey: true });
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith('1102', '1101');
 });
 
-it('等伺服器建立清單時，Esc 照樣關閉輸入框', async () => {
+it('同代碼的股票與指數：刪的是有焦點的那一列', async () => {
+    const { onRemove } = await render({ items: [item('A1'), item('A1', { security_type: 'IND' })] });
+    document.querySelectorAll<HTMLElement>('[data-code="A1"]')[1]!.focus();
+    await press('Delete');
+    await click(button('確認移除 1 檔'));
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'A1', security_type: 'IND' }));
+});
+
+it('搜尋結果開著、焦點在搜尋列的按鈕時，Esc 先收結果再收搜尋列，不算進雙擊 Esc', async () => {
+    search.suggestions = [{ code: '1101', security_type: 'STK', exchange: 'TSE', detail: '', region: 'TW', name: '台泥' }];
+    await render();
+    await click(button('加入商品（/）'));
+    button('關閉搜尋')!.focus();
+    expect(document.querySelector('[role="option"]')).not.toBeNull();
+    await press('Escape');
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('移除確認逾時收起：使用者已離開面板就不搶焦點，還在面板裡才補回', async () => {
+    await render();
+    vi.useFakeTimers();
+    try {
+        const del = () => act(async () => {
+            row('2330').focus();
+            row('2330').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+        });
+        await del();
+        (document.activeElement as HTMLElement).blur();
+        await act(async () => { vi.advanceTimersByTime(5100); });
+        expect(button('取消')).toBeUndefined();
+        expect(document.activeElement).toBe(document.body);
+        await del();
+        expect(document.activeElement).toBe(button('取消'));
+        await act(async () => { vi.advanceTimersByTime(5100); });
+        expect(document.activeElement).toBe(row('2330'));
+    } finally { vi.useRealTimers(); }
+});
+
+it('等伺服器建立清單時不能先關掉輸入框（完成後會切到新清單），Esc 也不清掉草稿', async () => {
     let done!: () => void;
     await render({ onCreateList: () => new Promise<void>(resolve => { done = resolve; }) });
     await click(button('切換清單，W'));
@@ -188,6 +237,7 @@ it('等伺服器建立清單時，Esc 照樣關閉輸入框', async () => {
     input.focus();
     await press('Enter');
     await press('Escape');
-    expect(document.querySelector('[aria-label="新清單名稱"]')).toBeNull();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="新清單名稱"]')!.value).toBe('新的');
     await act(async () => done());
+    expect(document.querySelector('[aria-label="新清單名稱"]')).toBeNull();
 });

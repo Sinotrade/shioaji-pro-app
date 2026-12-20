@@ -92,7 +92,7 @@ it('renders the US T and TW T as separate rows keyed by link key', () => {
     expect(onSelect).toHaveBeenCalledWith(usT);
     act(() => us.props.onKeyDown({ key: 'Delete', target: us, currentTarget: us, preventDefault: vi.fn() }));
     act(() => r!.root.find(n => n.type === 'button' && n.children.join('') === '確認移除 1 檔').props.onClick());
-    expect(onRemove).toHaveBeenCalledWith('US:T');
+    expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ code: 'T', region: 'US' }));
 });
 
 it('shows the reference price until the first tick, without a 美股 market badge', () => {

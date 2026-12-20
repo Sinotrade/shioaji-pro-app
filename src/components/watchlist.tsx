@@ -26,6 +26,8 @@ import * as panel from './panel.css';
 import * as styles from './watchlist.css';
 
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
+// 同代碼的股票與指數連動 key 相同，列的身分要加上型別
+const memberOf = (item: WatchItem) => `${item.contract.security_type}:${keyOf(item)}`;
 const suggestionKey = (s: ProductSuggestion) => s.region === 'US' ? suggestionLinkKey(s) : s.code;
 
 export function Watchlist({
@@ -55,7 +57,7 @@ export function Watchlist({
     onAppearance?: () => void;
     onTransfer?: (keys: string[], target: string, move: boolean) => Promise<void>;
     onToTop?: (keys: string[]) => void;
-    onRemoveMany?: (keys: string[]) => void;
+    onRemoveMany?: (contracts: ContractInfo[]) => void;
     items: WatchItem[];
     /** 目前選取商品的連動 key（contractLinkKey：台股裸代碼、美股 `US:CODE`） */
     selectedCode: string | null;
@@ -65,8 +67,7 @@ export function Watchlist({
         type?: SecurityType,
         resolved?: ContractInfo,
     ) => Promise<unknown>;
-    /** key：contractLinkKey */
-    onRemove: (key: string) => void;
+    onRemove: (contract: ContractInfo) => void;
     /** key：contractLinkKey */
     onReorder: (fromKey: string, toKey: string) => void;
     serverLists: ServerWatchlist[];
@@ -243,7 +244,7 @@ export function Watchlist({
         if (!isMember(item)) return submit(item);
         if (!canRemove || !search.isCurrent(renderedVersion) || search.isStale()) return;
         closePopup();
-        askRemove([suggestionKey(item)], 'search');
+        askRemove(items.filter(i => isMember(item, i)), 'search');
     };
 
     const closeCreate = () => {
@@ -272,7 +273,7 @@ export function Watchlist({
     const [settings, setSettings] = useState(false);
     const [edit, setEdit] = useState(false);
     const [checked, setChecked] = useState<string[]>([]);
-    const [pending, setPending] = useState<string[] | null>(null);
+    const [pending, setPending] = useState<WatchItem[] | null>(null);
     const [transfer, setTransfer] = useState<{ keys: string[]; move: boolean } | null>(null);
     const [dragging, setDragging] = useState<string | null>(null);
     const [drop, setDrop] = useState<string | null>(null);
@@ -286,10 +287,13 @@ export function Watchlist({
     const canRemove = !(loading || busy || !activeListId);
     const locked = !canRemove || loadError;
     const targets = serverLists.filter(l => l.id !== activeListId);
-    const isMember = (s: ProductSuggestion) => items.some(i => keyOf(i) === suggestionKey(s) && i.contract.security_type === s.security_type);
+    const isMember = (s: ProductSuggestion, item?: WatchItem): boolean => item
+        ? keyOf(item) === suggestionKey(s) && item.contract.security_type === s.security_type
+        : items.some(i => isMember(s, i));
     const selection = useMemo(() => new Set(checked), [checked]);
     const selected = useMemo(() => items.map(keyOf).filter(key => selection.has(key)), [items, selection]);
-    const finish = () => { setEdit(false); setChecked([]); setPending(null); };
+    const reset = () => { setEdit(false); setChecked([]); setPending(null); };
+    const finish = () => { keepFocus.current = true; reset(); };
     const cancelDrag = useCallback(() => {
         source.current = null;
         setDragging(null);
@@ -300,14 +304,18 @@ export function Watchlist({
     const moreRef = useRef<HTMLButtonElement>(null);
     const removeRef = useRef<HTMLButtonElement>(null);
     const doneRef = useRef<HTMLButtonElement>(null);
-    // 移除確認從哪裡開的：確認列收起後，焦點回到那裡（row 記的是列的 key）
-    const removeFrom = useRef<{ from: 'row' | 'search' | 'edit'; key?: string }>({ from: 'row' });
-    const askRemove = useCallback((keys: string[], from: 'row' | 'search' | 'edit') => {
-        removeFrom.current = { from, key: keys[0] };
-        setPending(keys);
+    // 移除確認從哪裡開的：確認列收起後，焦點回到那裡（row 是那一列的 memberOf）
+    const removeFrom = useRef<{ from: 'row' | 'search' | 'edit'; row?: string }>({ from: 'row' });
+    const askRemove = useCallback((targets: WatchItem[], from: 'row' | 'search' | 'edit') => {
+        if (!targets.length) return;
+        removeFrom.current = { from, row: memberOf(targets[0]!) };
+        setPending(targets);
     }, []);
+    const closePending = () => { keepFocus.current = true; setPending(null); };
     // 確認列、編輯工具列收起或換掉時，原本有焦點的按鈕跟著卸載。焦點掉到 <body> 就補回面板裡，
     // 否則下一下 Esc 不經過面板，會算成雙擊 Esc 全部刪單的第一下（UX-KEY-1）。
+    // 只有使用者在面板裡操作造成的才補（keepFocus）：已經離開面板的不搶回來。
+    const keepFocus = useRef(false);
     const wasPending = useRef(false);
     const wasEdit = useRef(false);
     useEffect(() => {
@@ -315,16 +323,18 @@ export function Watchlist({
         const toggled = wasEdit.current !== edit;
         wasPending.current = !!pending;
         wasEdit.current = edit;
-        if (!closed && !toggled) return;
+        const keep = keepFocus.current;
+        keepFocus.current = false;
+        if (!keep || (!closed && !toggled)) return;
         const frame = frameRef.current;
         const restore = () => {
             if (!frame?.isConnected || frame.ownerDocument.activeElement !== frame.ownerDocument.body) return;
-            const { from, key } = removeFrom.current;
+            const { from, row } = removeFrom.current;
             const usable = (node: HTMLButtonElement | null) => node && !node.disabled ? node : null;
             const target = edit ? (closed && usable(removeRef.current)) || doneRef.current
                 : !closed ? moreRef.current
                     : from === 'search' ? inputRef.current
-                        : [...frame.querySelectorAll<HTMLElement>('[data-key]')].find(node => node.dataset.key === key);
+                        : frame.querySelectorAll<HTMLElement>('[data-key]')[rowsRef.current.findIndex(i => memberOf(i) === row)];
             (target ?? searchToggleRef.current)?.focus();
         };
         restore();
@@ -343,16 +353,22 @@ export function Watchlist({
     // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
     const escape = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent?.isComposing || renaming || creating) return;
-        if (pending) setPending(null);
-        else if (searchOpen && !popupOpen && addRow?.contains(event.target as Node)) {
-            setSearchOpen(false);
-            searchToggleRef.current?.focus();
+        if (pending) closePending();
+        else if (searchOpen && addRow?.contains(event.target as Node)) {
+            if (popupOpen) {
+                // 輸入框自己收起搜尋結果（在輸入框裡的 Esc 本來就不算進雙擊 Esc）
+                if (event.target === inputRef.current) return;
+                closePopup();
+            } else {
+                setSearchOpen(false);
+                searchToggleRef.current?.focus();
+            }
         } else if (edit) finish();
         else return;
         event.preventDefault();
     };
     useEffect(() => {
-        finish();
+        reset();
         cancelDrag();
         setConfirmDelete(false);
         setTransfer(null);
@@ -364,7 +380,11 @@ export function Watchlist({
     }, [activeListId, cancelDrag]);
     useEffect(() => {
         if (!pending) return;
-        const timer = setTimeout(() => setPending(null), 5000);
+        const timer = setTimeout(() => {
+            const frame = frameRef.current;
+            keepFocus.current = !!frame?.contains(frame.ownerDocument.activeElement);
+            setPending(null);
+        }, 5000);
         return () => clearTimeout(timer);
     }, [pending]);
     const held = !!(edit || renaming || creating || busy || confirmDelete || pending || dragging || transfer);
@@ -396,7 +416,7 @@ export function Watchlist({
         const key = keyOf(item);
         if (type === 'select') return onSelect(item.contract);
         if (type === 'chart' || type === 'alert') return onChart?.(key, type === 'alert');
-        if (type === 'remove') return canRemove ? askRemove([key], 'row') : undefined;
+        if (type === 'remove') return canRemove ? askRemove([item], 'row') : undefined;
         if (locked) return;
         if (type === 'check') {
             setPending(null);
@@ -411,7 +431,10 @@ export function Watchlist({
             // 上下移看畫面上的相鄰列；依類別分區時不跨區（跨區只改到儲存的順序，畫面不會動）
             const shown = rowsRef.current;
             const to = shown[shown.indexOf(item) + (type === 'up' ? -1 : 1)];
-            if (to && (!prefs.grouped || category(to) === category(item))) onReorder(key, keyOf(to));
+            if (!to || (prefs.grouped && category(to) !== category(item))) return;
+            // 分區的先後看每一區第一檔的位置：往下移改成把下一列移上來，第一檔的位置才不變
+            if (prefs.grouped && type === 'down') onReorder(keyOf(to), key);
+            else onReorder(key, keyOf(to));
         }
     }, [items, locked, canRemove, askRemove, onSelect, onChart, onReorder, prefs.sort, prefs.grouped]);
 
@@ -420,7 +443,7 @@ export function Watchlist({
         setNewName(duplicate ? `${activeList?.name} 副本` : '');
         setCreating(true);
     };
-    const toggleEdit = () => { setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
+    const toggleEdit = () => { keepFocus.current = true; setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
     const dragDown = !!drop && rows.findIndex(i => keyOf(i) === dragging) < rows.findIndex(i => keyOf(i) === drop);
     return <TooltipProvider>
         <div ref={frameRef} className={styles.frame} onKeyDown={e => {
@@ -441,11 +464,11 @@ export function Watchlist({
                             onChange={(e) => setNewName(e.target.value)}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') submitNewList();
-                                if (e.key === 'Escape') closeCreate();
+                                if (!saving && e.key === 'Escape') closeCreate();
                             }}
                         />
                         <Tool label={copy ? '確認複製' : '建立'} glyph={Check} disabled={saving || !newName.trim()} aria-busy={saving} onClick={submitNewList} />
-                        <Tool label="取消" glyph={X} onClick={closeCreate} />
+                        <Tool label="取消" glyph={X} disabled={saving} onClick={closeCreate} />
                     </>
                 ) : renaming ? (
                     <input
@@ -484,7 +507,7 @@ export function Watchlist({
                         onClick={() => onToTop?.(selected)} />
                     <Tool label="移到其他清單" glyph={FolderInput} disabled={!selected.length || locked || !targets.length}
                         onClick={() => setTransfer({ keys: selected, move: true })} />
-                    <Tool ref={removeRef} label="移除" glyph={Trash2} disabled={!selected.length || !canRemove} onClick={() => askRemove(selected, 'edit')} />
+                    <Tool ref={removeRef} label="移除" glyph={Trash2} disabled={!selected.length || !canRemove} onClick={() => askRemove(items.filter(i => selection.has(keyOf(i))), 'edit')} />
                     <Tool ref={doneRef} label="完成" glyph={Check} onClick={finish} />
                 </> : <>
                     <Menu label="自選清單" triggerRef={renameBtnRef} triggerLabel={`切換清單，${activeList?.name ?? '自選清單'}`}
@@ -531,16 +554,16 @@ export function Watchlist({
                     }}>{target.name}</button>)}
             </Dialog>
             {pending && <div className={styles.confirmBar}>
-                {pending.length === 1 && <span>{items.find(i => keyOf(i) === pending[0])?.contract.code}</span>}
-                <button autoFocus className={controls.button({ size: 'sm' })} onClick={() => setPending(null)}>取消</button>
+                {pending.length === 1 && <span>{pending[0]!.contract.code}</span>}
+                <button autoFocus className={controls.button({ size: 'sm' })} onClick={closePending}>取消</button>
                 <button className={controls.button({ tone: 'danger', size: 'sm' })} disabled={!canRemove} onClick={() => {
                     // 列要等伺服器確認才消失：先把焦點目標換成相鄰的列
-                    const index = rows.findIndex(i => keyOf(i) === removeFrom.current.key);
+                    const index = rows.findIndex(i => memberOf(i) === removeFrom.current.row);
                     const next = rows[index + 1] ?? rows[index - 1];
-                    removeFrom.current.key = next && keyOf(next);
-                    if (pending.length === 1) onRemove(pending[0]!);
-                    else onRemoveMany?.(pending);
-                    setPending(null);
+                    removeFrom.current.row = next && memberOf(next);
+                    if (pending.length === 1) onRemove(pending[0]!.contract);
+                    else onRemoveMany?.(pending.map(i => i.contract));
+                    closePending();
                     setChecked([]);
                 }}>確認移除 {pending.length} 檔</button>
             </div>}
@@ -695,7 +718,7 @@ export function Watchlist({
                         {rows.map((item, index) => {
                             const key = keyOf(item);
                             const heading = prefs.grouped && sectionTitle(rows, index);
-                            return <div key={key}>
+                            return <div key={memberOf(item)}>
                                 {heading && <div className={styles.section}>{heading}</div>}
                                 <WatchRow item={item} layout={layout} prefs={prefs} selected={!edit && key === selectedCode}
                                     edit={edit} checked={selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
