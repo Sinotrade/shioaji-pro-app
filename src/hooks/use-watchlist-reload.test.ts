@@ -463,16 +463,28 @@ it('批次置頂保留原本順序，只同步一次', async () => {
     expect(server[0]!.contracts.map(c => c.code)).toEqual(codes());
 });
 
-it('移到其他清單時只補缺的商品，確認收齊後才一次移除', async () => {
+it('移到其他清單時只補缺的商品，確認收齊後只移除這次加入的；目的清單原本就有的留在來源並告知', async () => {
     await mount();
     server[1] = list('second', '第二組', ['X', 'A']);
     mocks.add.mockResolvedValue(list('second', '第二組', ['X', 'A', 'C']));
     mocks.remove.mockResolvedValue(list('first', '我的自選', ['B']));
     await act(async () => { await state.transferSymbols(['C', 'A'], 'second', true); });
     expect(mocks.add).toHaveBeenCalledWith('second', [expect.objectContaining({ code: 'C' })]);
-    expect(mocks.remove).toHaveBeenCalledTimes(1);
-    expect(mocks.remove.mock.calls[0]![1]).toHaveLength(2);
-    expect(codes()).toEqual(['B']);
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('first', [expect.objectContaining({ code: 'C' })]);
+    expect(codes()).toEqual(['A', 'B']);
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'info', title: '已移動 1 檔，1 檔留在來源清單',
+        body: '目的清單已有這 1 檔；不需要的話，請在來源清單移除' });
+});
+
+it('同代碼的股票與指數一起搬：目的清單已有股票時只移走指數', async () => {
+    server = [{ id: 'first', name: '一', contracts: [A_STK, A_IND, B] }, { id: 'second', name: '二', contracts: [A_STK] }];
+    mocks.info.mockImplementation(typed);
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockResolvedValue({ id: 'second', name: '二', contracts: [A_STK, A_IND] });
+    mocks.remove.mockImplementation(async () => { server[0] = { ...server[0]!, contracts: [A_STK, B] }; });
+    await act(async () => { await state.transferSymbols(state.items.slice(0, 2).map(i => i.contract), 'second', true); });
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('first', [expect.objectContaining(A_IND)]);
+    expect(types()).toEqual(['STK:A', 'STK:B']);
 });
 
 it('目的清單未收齊時不移除，改成加到其他清單也不移除', async () => {

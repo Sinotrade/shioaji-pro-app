@@ -799,7 +799,8 @@ export function useWatchlist() {
         structureBusyRef.current = true;
         setStructureBusy(true);
         let copied = false;
-        let confirmed = false;
+        // 寫入回應確認這次加入的商品；只有這些會從來源移除
+        let moved: ContractInfo[] = [];
         try {
             await enqueueMutation(id, async () => {
                 await enqueueMutation(target, async () => {
@@ -835,15 +836,19 @@ export function useWatchlist() {
                     committedOrder.current.set(target, saved.contracts);
                     applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
                     if (!contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
-                    confirmed = true;
+                    moved = additions;
                 });
                 copied = true;
                 // 只有寫入的回應能證明商品在目的清單。GET 可能是舊快照（剛被移除、整份清單剛刪掉），
                 // 只憑它就刪來源，商品會從兩份清單一起消失。
-                if (move && confirmed) await removeMembers(id, contracts);
+                // 目的清單原本就有的留在來源（使用者決定）。
+                if (move && moved.length) await removeMembers(id, moved);
             });
-            if (move && !confirmed) notify({ kind: 'info', title: '目的清單已有這些商品',
+            const kept = contracts.length - moved.length;
+            if (move && !moved.length) notify({ kind: 'info', title: '目的清單已有這些商品',
                 body: '來源清單保留不動；不需要的話，請在來源清單移除' });
+            else if (move && kept) notify({ kind: 'info', title: `已移動 ${moved.length} 檔，${kept} 檔留在來源清單`,
+                body: `目的清單已有這 ${kept} 檔；不需要的話，請在來源清單移除` });
             else notify({ kind: 'ok', title: move ? '已移到其他清單' : '已加到其他清單', body: `共 ${contracts.length} 檔` });
         } catch {
             notify({ kind: 'err', title: copied ? '已加入，來源清單移除失敗' : '無法確認加入，未移除來源商品',
