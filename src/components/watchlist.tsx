@@ -356,7 +356,6 @@ export function Watchlist({
         // 清單名稱的輸入框、搜尋框收起結果：各自處理自己的 Esc，一下只收一層（在輸入框裡的 Esc 本來就不算進雙擊 Esc）
         if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return false;
         if (pending) closePending();
-        else if (renaming || creating) return false;
         else if (searchOpen && addRow?.contains(target as Node)) {
             if (popupOpen) closePopup();
             else {
@@ -367,26 +366,29 @@ export function Watchlist({
         else return false;
         return true;
     };
+    const layered = edit || !!pending || searchOpen;
     const escape = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent?.isComposing) return;
-        if (closeLayer(event.target)) event.preventDefault();
+        // 最後點的是面板外、但對方沒有搶走焦點（例：閃電價梯的標記）：這下 Esc 留給別人（解除閃電、雙擊 Esc）
+        if (layered && !inside.current) return;
+        // 按住 Esc 的連發不往下一層收（同 useEscClose）
+        if (event.repeat ? layered : closeLayer(event.target)) event.preventDefault();
     };
-    // 編輯模式或移除確認開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
+    // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
     // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作還在面板裡（含它的選單、對話框）就照樣處理；
     // 使用者已經點到或移到別處就不吃，照常算進雙擊 Esc。
-    const layered = edit || !!pending;
     const inside = useRef(false);
     const enter = () => { inside.current = true; };
     const closeLayerRef = useRef(closeLayer);
     closeLayerRef.current = closeLayer;
     useEffect(() => {
+        inside.current = true;
         const doc = frameRef.current?.ownerDocument;
         if (!layered || !doc) return;
-        inside.current = true;
         const leave = () => { inside.current = false; };
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !inside.current || event.target !== doc.body) return;
-            if (closeLayerRef.current(doc.body)) event.preventDefault();
+            if (event.repeat || closeLayerRef.current(doc.body)) event.preventDefault();
         };
         // 捕獲階段先當成離開；事件其實在面板裡時，外框的 onFocus／onPointerDownCapture 接著改回來
         doc.addEventListener('pointerdown', leave, true);

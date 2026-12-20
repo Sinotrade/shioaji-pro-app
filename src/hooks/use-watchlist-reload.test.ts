@@ -544,7 +544,7 @@ it('目的清單移除過股票、還留著同代碼指數時，舊 GET 不會�
     expect(mocks.remove).not.toHaveBeenCalled();
 });
 
-it('手動重新讀取後，從目的清單移除過的商品仍要送出加入並確認', async () => {
+it('只有 GET 說目的清單已有、沒有寫入回應確認時，搬移不刪來源並告知使用者', async () => {
     server = [list('first', '一', ['A', 'X']), list('second', '二', ['X'])];
     await act(async () => { root = create(createElement(Probe)); });
     await act(async () => { state.setActiveList('second'); });
@@ -552,10 +552,29 @@ it('手動重新讀取後，從目的清單移除過的商品仍要送出加入�
     await act(async () => { state.setActiveList('first'); });
     await act(async () => { await state.reloadFromServer({ source: 'user' }); });
     mocks.remove.mockClear();
-    mocks.add.mockRejectedValueOnce(new Error('offline'));
+    mocks.notify.mockClear();
     await act(async () => { await state.transferSymbols(['X'], 'second', true); });
-    expect(mocks.add).toHaveBeenCalledWith('second', [expect.objectContaining({ code: 'X' })]);
     expect(mocks.remove).not.toHaveBeenCalled();
+    expect(codes()).toEqual(['A', 'X']);
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'info', title: '目的清單已有這些商品' }));
+});
+
+it('搬移後目的清單照寫入回應的順序，舊 GET 不會把順序換回去', async () => {
+    server = [list('first', '一', ['A', 'X']), list('second', '二', ['X', 'Z'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await state.removeSymbol('X'); });
+    await act(async () => { state.setActiveList('first'); });
+    mocks.add.mockResolvedValue(list('second', '二', ['Z', 'X']));
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    expect(state.serverLists[1]!.contracts.map(c => c.code)).toEqual(['Z', 'X']);
+});
+
+it('移除同代碼的指數後，沒有型別的舊成員（股票）仍在清單裡', async () => {
+    const { serverMembershipChanged } = await import('./use-watchlist');
+    const legacy = { code: 'A', security_type: null };
+    expect(serverMembershipChanged({ contracts: [legacy] }, [legacy], new Map([['IND:A', null]]))).toBe(false);
+    expect(serverMembershipChanged({ contracts: [legacy] }, [], new Map([['STK:A', null]]))).toBe(false);
 });
 
 it('搬到已有其中一檔的清單後改名：舊 GET 少了那一檔，新清單仍收齊，原有順序不變', async () => {

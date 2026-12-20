@@ -174,12 +174,12 @@ const membershipKey = (contract: MemberBase) =>
 
 /**
  * 這次開啟後加入或移除過的成員（key：membershipKey，同代碼的股票與指數分開記；值 null＝已移除）。
- * 舊清單的成員可能沒有型別，只能比連動 key。
+ * 舊清單的成員可能沒有型別，只能比連動 key；指數一定有型別，指數的異動不算到沒有型別的成員上。
  */
 type MembershipChanges = ReadonlyMap<string, MemberBase | null>;
 const hasMembershipChange = (changes: MembershipChanges, contract: MemberBase) =>
     changes.has(membershipKey(contract)) || (!contract.security_type &&
-        [...changes.keys()].some((key) => key.slice(key.indexOf(':') + 1) === memberLinkKey(contract)));
+        [...changes.keys()].some((key) => !key.startsWith('IND:') && key.slice(key.indexOf(':') + 1) === memberLinkKey(contract)));
 
 /**
  * True when the server list's members differ from what the panel is about
@@ -222,12 +222,9 @@ export function useWatchlist() {
     const pendingCreates = useRef(new Map<string, ServerWatchlist>());
     const pendingDeletions = useRef(new Set<string>());
     const committedMembership = useRef(new Map<string, Map<string, ContractInfo | null>>());
-    // 這次開啟後從各清單移除過、還沒再加回的成員（`清單 id:membershipKey`）。重新讀取會清掉上面的覆蓋記錄，
-    // 這份不清：之後的 GET 仍可能是移除前的舊快照，不能拿來當「已在目的清單」的證據（transferSymbols）。
-    const removedMembers = useRef(new Set<string>());
     // `${listId}:${key}` of removals queued or in flight: a double click on X sends one DELETE.
     const removing = useRef(new Set<string>());
-    const committedOrder = useRef(new Map<string, ContractInfo[]>());
+    const committedOrder = useRef(new Map<string, readonly MemberBase[]>());
     const desiredContracts = useRef(new Map<string, ContractInfo[]>());
     const mutationTails = useRef(new Map<string, Promise<void>>());
     const pendingMutations = useRef(new Map<string, number>());
@@ -671,7 +668,6 @@ export function useWatchlist() {
                 const changes = committedMembership.current.get(id) ?? new Map();
                 changes.set(membershipKey(contract), contract);
                 committedMembership.current.set(id, changes);
-                removedMembers.current.delete(`${id}:${membershipKey(contract)}`);
                 // A move can update the desired order while POST is in flight.
                 const latest = desiredContracts.current.get(id) ?? desired;
                 // A partly loaded list has no full local copy to extend:
@@ -704,7 +700,7 @@ export function useWatchlist() {
         const changes = committedMembership.current.get(id) ?? new Map();
         const gone = new Set(contracts.map(membershipKey));
         const desired = desiredContracts.current.get(id);
-        gone.forEach(key => { changes.set(key, null); removedMembers.current.add(`${id}:${key}`); });
+        gone.forEach(key => changes.set(key, null));
         committedMembership.current.set(id, changes);
         if (desired) {
             const remaining = desired.filter(c => !gone.has(membershipKey(c)));
@@ -745,7 +741,7 @@ export function useWatchlist() {
         }
     }, [activeListId, selectMembers, loading, enqueueMutation, removeMembers]);
 
-    // 先確認目的清單已收齊，再從來源移除。兩份清單各自的寫入都須排在先前的異動之後。
+    // 先由加入的回應確認目的清單已收齊，再從來源移除。兩份清單各自的寫入都須排在先前的異動之後。
     const transferSymbols = useCallback(async (selection: readonly (string | ContractInfo)[], target: string, move: boolean) => {
         const id = activeIdRef.current;
         if (!id || id !== activeListId || target === id || !canReplaceList.current || structureBusyRef.current) return;
@@ -754,34 +750,36 @@ export function useWatchlist() {
         structureBusyRef.current = true;
         setStructureBusy(true);
         let copied = false;
+        let confirmed = false;
         try {
             await enqueueMutation(id, async () => {
                 await enqueueMutation(target, async () => {
                     const dest = (await fetchWatchlists()).find(list => list.id === target);
                     if (!dest) throw new Error('找不到目的清單');
                     const members = new Set(dest.contracts.map(membershipKey));
-                    // GET 可能還是舊快照：這次開啟後從目的清單移除過的，不能當成已在清單裡，要送出加入並確認
-                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || removedMembers.current.has(`${target}:${membershipKey(c)}`));
-                    if (additions.length) {
-                        const saved = await addWatchlistContracts(target, additions);
-                        const confirmed = new Set(saved.contracts.map(membershipKey));
-                        if (saved.id !== target || !contracts.every(c => confirmed.has(membershipKey(c)))) throw new Error('未確認加入');
-                        desiredContracts.current.delete(target);
-                        pendingServerContracts.current.delete(target);
-                        applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
-                    }
-                    // 全部記成已確認的成員（含原本就在的）：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
                     const changes = committedMembership.current.get(target) ?? new Map();
-                    contracts.forEach(c => {
-                        changes.set(membershipKey(c), c);
-                        removedMembers.current.delete(`${target}:${membershipKey(c)}`);
-                    });
+                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || changes.get(membershipKey(c)) === null);
+                    if (!additions.length) return;
+                    const saved = await addWatchlistContracts(target, additions);
+                    const present = new Set(saved.contracts.map(membershipKey));
+                    if (saved.id !== target || !contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
+                    confirmed = true;
+                    desiredContracts.current.delete(target);
+                    pendingServerContracts.current.delete(target);
+                    // 全部記成已確認的成員（含原本就在的）與順序：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
+                    contracts.forEach(c => changes.set(membershipKey(c), c));
                     committedMembership.current.set(target, changes);
+                    committedOrder.current.set(target, saved.contracts);
+                    applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
                 });
                 copied = true;
-                if (move) await removeMembers(id, contracts);
+                // 只有寫入的回應能證明商品在目的清單。GET 可能是舊快照（剛被移除、整份清單剛刪掉），
+                // 只憑它就刪來源，商品會從兩份清單一起消失。
+                if (move && confirmed) await removeMembers(id, contracts);
             });
-            notify({ kind: 'ok', title: move ? '已移到其他清單' : '已加到其他清單', body: `共 ${contracts.length} 檔` });
+            if (move && !confirmed) notify({ kind: 'info', title: '目的清單已有這些商品',
+                body: '來源清單保留不動；不需要的話，請在來源清單移除' });
+            else notify({ kind: 'ok', title: move ? '已移到其他清單' : '已加到其他清單', body: `共 ${contracts.length} 檔` });
         } catch {
             notify({ kind: 'err', title: copied ? '已加入，來源清單移除失敗' : '無法確認加入，未移除來源商品',
                 body: '請重新讀取並核對兩份清單' });
@@ -906,9 +904,6 @@ export function useWatchlist() {
                     const membership = committedMembership.current.get(id);
                     if (membership) committedMembership.current.set(created.id, new Map(membership));
                     if (!oldKept) committedMembership.current.delete(id);
-                    for (const key of [...removedMembers.current]) {
-                        if (key.startsWith(`${id}:`)) removedMembers.current.add(created.id + key.slice(id.length));
-                    }
                     const order = committedOrder.current.get(id);
                     if (order) committedOrder.current.set(created.id, order);
                     committedOrder.current.delete(id);

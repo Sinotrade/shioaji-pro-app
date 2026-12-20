@@ -233,6 +233,39 @@ it('建立清單的輸入框還開著時，列的移除確認照樣先吃 Esc', 
     expect(leaked).toBe(0);
 });
 
+it('建立清單的輸入框還開著時，搜尋列按鈕上的 Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    await click(button('切換清單，W'));
+    await click(button('新增清單'));
+    button('關閉搜尋')!.focus();
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('焦點還在面板、但最後點的是面板外（例：閃電價梯的標記不搶焦點）時，不吃 Esc', async () => {
+    await render();
+    await startEdit();
+    expect(document.activeElement).toBe(button('完成'));
+    await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); });
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
+it('按住 Esc 的連發不會一路收到下一層', async () => {
+    await render();
+    await startEdit();
+    await click(row('2330'));
+    await click(button('移除'));
+    await press('Escape');
+    await press('Escape', { repeat: true });
+    expect(button('確認移除 1 檔')).toBeUndefined();
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(0);
+});
+
 it('一下 Esc 只收一層：搜尋框收結果時不會連移除確認一起關掉', async () => {
     await render();
     await click(button('加入商品（/）'));
