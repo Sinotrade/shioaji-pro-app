@@ -5,7 +5,7 @@ import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
 import { voiceIntentSend } from './broadcast/broadcast-intent';
-import { isSharedOrder, orderRowId } from './shared-order';
+import { isUnidentified, orderRowId } from './shared-order';
 import { cancelEligible, cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -573,7 +573,7 @@ export async function cancelAllOrders(): Promise<number> {
     const seen = new Set<string>();
     const all: Trade[] = [];
     for (const t of merged) {
-        const k = isSharedOrder(t) && !t.order.ordno ? null : orderRowId(t);
+        const k = isUnidentified(t) ? null : orderRowId(t);
         if (k && seen.has(k)) continue;
         if (k) seen.add(k);
         all.push(t);

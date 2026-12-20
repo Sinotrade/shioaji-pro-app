@@ -1,7 +1,7 @@
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
-import { isSharedOrder, orderRowId } from '../lib/shared-order';
+import { isSharedOrder, isUnidentified, orderRowId } from '../lib/shared-order';
 import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
@@ -75,8 +75,7 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
  *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
  *  不讓多筆空序號共用同一個 key。 */
 export function twOrderRowKey(t: Trade, index: number): string {
-    if (isSharedOrder(t) && !t.order.ordno) return `shared:${index}:${t.order.id}`;
-    return orderRowId(t) || `idless:${index}:${t.contract.code}`;
+    return isUnidentified(t) ? `idless:${index}:${t.contract.code}` : orderRowId(t);
 }
 
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */

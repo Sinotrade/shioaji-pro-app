@@ -2209,7 +2209,7 @@ export function CandleChart({
         const findNear = (y: number, includeFixed = false) => {
             const series = candleSeriesRef.current;
             if (!series) return null;
-            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的
+            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的，但不能改價的（#563）讓給可以改的
             let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
             for (const t of workingOrdersRef.current) {
                 // 零股委託不能改價（#204）：委託線不可拖曳
@@ -2218,7 +2218,8 @@ export function CandleChart({
                 if (!line) continue;
                 const coord = series.priceToCoordinate(line.options().price);
                 if (coord !== null && Math.abs(coord - y) <= 6 &&
-                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
+                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y)
+                        || (Math.abs(coord - y) === Math.abs(best.coord - y) && isSharedOrder(best.trade) && !isSharedOrder(t)))) {
                     best = { trade: t, line, coord };
                 }
             }
@@ -2269,6 +2270,7 @@ export function CandleChart({
             const hit = findNear(yOf(e), locked);
             if (!hit || !mayTake(e)) return;
             if (locked || isSharedOrder(hit.trade)) {
+                if (modeRef.current === 'observe') return; // 瀏覽時照樣平移圖表
                 // 已武裝時仍吃掉委託線點擊，避免穿透成新委託。
                 e.preventDefault();
                 e.stopPropagation();

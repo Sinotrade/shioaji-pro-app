@@ -225,4 +225,5 @@ it.each(['split', 'compact'])('#563 閃電 %s 只含其他通路時保留數量�
     expect(locked?.props['aria-disabled']).toBe(true);
     expect(text(locked!)).toContain('4');
     expect(locked?.props.onClick).toBeUndefined();
+    expect(locked?.props['data-seg']).toBe('working');
 });

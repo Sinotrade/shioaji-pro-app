@@ -607,11 +607,11 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
 
 export function Tooltip({ label, children }: TooltipProps) {
     const [open, setOpen] = useState(false);
-    useEscClose(() => setOpen(false), open);
     return (
         <BTooltip.Root open={open} onOpenChange={(next, details) => {
-            if (details.reason === 'escape-key') details.cancel();
-            else setOpen(next);
+            // 提示不算一層，不用 useEscClose：滑鼠剛好停在上面時，雙擊 Esc 全部刪單的第一下不能被它用掉（UX-KEY-1）
+            if (details.reason === 'escape-key') { details.cancel(); details.allowPropagation(); }
+            setOpen(next);
         }}>
             <BTooltip.Trigger render={children} />
             <BTooltip.Portal>

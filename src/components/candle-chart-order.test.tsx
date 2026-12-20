@@ -360,6 +360,23 @@ describe('chart order settings button', () => {
         expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith(id, 107);
     });
 
+    it('#563 同價的其他通路委託排在前面時，一般單仍可拖曳改價', async () => {
+        const drag = await orderDrag(t => [
+            { ...t, account: F1, order: { ...t.order, id: 'shared', seqno: '000000', ordno: 'a0001', price: 120 } },
+            { ...t, order: { ...t.order, id: 'same-price', price: 120 } }]);
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 120)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', 125)); });
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', 125)); });
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('same-price', 125);
+    });
+
+    it('#563 瀏覽模式按在其他通路的委託線上仍可平移圖表', async () => {
+        const drag = await orderDrag(t => [{ ...t, account: F1, order: { ...t.order, id: 'shared', seqno: '000000', ordno: 'a0001', price: 120 } }]);
+        const down = drag.mouse('mousedown', 120);
+        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        expect(down.defaultPrevented).toBe(false);
+    });
+
     it('#563 同 id 兩條委託線都不能刪改，拖曳不誤抓鄰近一般單', async () => {
         const drag = await orderDrag(t => [103, 120].map(price => ({ ...t, account: F1,
             order: { ...t.order, id: 'shared', seqno: '000000', ordno: String(price), price } })));

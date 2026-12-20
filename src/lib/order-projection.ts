@@ -1,6 +1,6 @@
 import { canTrade } from './account-tradable';
-import { isSharedOrder } from './shared-order';
-import { orderLookupOrdno, isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
+import { hasBookNo, isDealOf, isSharedOrder } from './shared-order';
+import { isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
@@ -34,7 +34,8 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         || typeof contract.code !== 'string' || !['STK', 'FUT', 'OPT', 'WRT'].includes(String(contract.security_type))) return null;
     const shared = isSharedOrder({ order: report, account });
     const old = rows.find(t => t.order.id === report.id
-        && ((!shared && !isSharedOrder(t)) || t.order.ordno === report.ordno)
+        && ((!shared && !isSharedOrder(t)) || (t.order.ordno === report.ordno
+            && (hasBookNo(report.ordno) || t.status.order_ts === report.ts)))
         && t.account?.account_type === account.account_type && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
     const code = report.market === 'futures'
         ? (typeof contract.full_code === 'string' && contract.full_code ? contract.full_code
@@ -132,8 +133,7 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (body?.subaccount) return null;
     const seq = body?.exchange_seq;
     if (typeof seq !== 'string' || !seq) return null;
-    const old = rows.find(t => t.order.id === report.tradeId
-        && (!isSharedOrder(t) || t.order.ordno === orderLookupOrdno(report))
+    const old = rows.find(t => isDealOf(t, report)
         && t.account?.account_id === body?.account_id
         && t.account?.broker_id === body?.broker_id && t.account?.account_type === (report.market === 'stock' ? 'S' : 'F'));
     if (!old) return null;

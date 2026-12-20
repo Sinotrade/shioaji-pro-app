@@ -2,6 +2,7 @@ import { anchoredBarTime } from './chart-bucket-anchor';
 import { scopedFlashRows } from './flash-account';
 import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike, type SessionKind } from './intraday-session';
 import { stockQtyUnit } from './odd-lot';
+import { orderRowId } from './shared-order';
 import type { ContractBase } from './types/contract';
 import type { Candle } from './types/market';
 import type { AccountedTrade, Deal } from './types/order';
@@ -296,7 +297,7 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
         const action = trade.order.action;
         if (!nonempty(trade.order.id) || (action !== 'Buy' && action !== 'Sell')) continue;
         const ownerKey = `${owner.account_type}:${owner.broker_id}:${owner.account_id}`;
-        const key = `${ownerKey}|${code}|${trade.order.id}`;
+        const key = `${ownerKey}|${code}|${orderRowId(trade)}`;
         const deals = Array.isArray(trade.status.deals) ? trade.status.deals : [];
         const unit = contract.security_type === 'FUT' || contract.security_type === 'OPT' ? '口' : stockQtyUnit(trade.order.order_lot);
         const duplicate = tradesNow.has(key);

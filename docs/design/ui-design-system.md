@@ -92,7 +92,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段 `border` 色外框、透明底、次要文字色，段與段之間 `space[1]`；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（強調色外框＋`accentDim` 淡底，和那一段一樣大）會滑過去，選中那一段的字用強調色並加粗；高度預設 `md`，工具列、面板標題列裡傳 `size="sm"`；不另做灰色的分段樣式；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項是強調色字＋`accentDim` 淡底，右邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
-| `Tooltip` | 滑過 400ms 或鍵盤聚焦時顯示，Esc 關閉。根層的 `TooltipProvider` 讓相鄰提示立即切換 | 子元素要能聚焦。停用時用 `aria-disabled` 並移除動作 |
+| `Tooltip` | 滑過 400ms 或鍵盤聚焦時顯示。Esc 會收起，但提示不算一層：那一下照常往下傳，仍算進雙擊 Esc 全部刪單，在對話框裡也只按一次就關對話框（不用 `useEscClose`）。根層的 `TooltipProvider` 讓相鄰提示立即切換 | 子元素要能聚焦。停用時用 `aria-disabled` 並移除動作 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
 | `Collapsible` | 預設收起；高度用動畫展開收合 | 展開鈕上寫出目前的值；`panelClassName` 套在直接包住內容的那一層。外層是 `overflow: hidden`，`panelClassName` 要留內距，貼邊的焦點外框才不會被切掉 |
 
@@ -665,5 +665,5 @@ UX-TRADE-3、`type="number"`、拿掉焦點外框（`outline` 設成 none 或 0�
 
 `src/ui/types.ts` 加介面或參數與 `@example`，`src/ui/base.tsx` 用 Base UI 實作，`src/ui/index.tsx` 匯出，`src/ui/test-double.tsx` 加替身。
 頁面測試需要 UI 元件時，用 `vi.mock('../ui', () => import('../ui/test-double'))`（路徑依測試檔位置調整）。
-會開關的元件，Esc 用 `useEscClose(close, open)`，並在 `onOpenChange` 遇到 `details.reason === 'escape-key'` 時呼叫 `details.cancel()`，照 `base.tsx` 的 `Dialog`（理由見 ADR 0008）。
+會開關的元件（`Tooltip` 除外），Esc 用 `useEscClose(close, open)`，並在 `onOpenChange` 遇到 `details.reason === 'escape-key'` 時呼叫 `details.cancel()`，照 `base.tsx` 的 `Dialog`（理由見 ADR 0008）。
 最後在〈現在必須用什麼〉、〈`src/ui` 元件的預設行為〉、〈角色、名稱與狀態〉各加一列；有動畫時在〈動態〉的表加一列；`src/ui/index.tsx` 檔頭的元件清單一起改。
