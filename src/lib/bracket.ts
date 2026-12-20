@@ -42,7 +42,7 @@ import {
     allocatedFill,
     averageFillPrice,
 } from './bracket-core';
-import { onTrackedReport, recentReportsFor, type TrackedReportInfo } from './bracket-reports';
+import { onTrackedReport, recentReportsFor, refreshProtectionTrades, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
 import {
@@ -396,7 +396,10 @@ function onReport(report: OrderEventReport, info: TrackedReportInfo, base: strin
             next = addIssue(next, 'untrackable', '收到沒有可追蹤事件 ID 的回報，無法確認是否漏回報', now);
         }
         next = applyReport(next, report, now);
-        if (next !== p) update(p.id, () => next);
+        if (next !== p) {
+            update(p.id, () => next);
+            if (report.kind === 'order') reconcilePending(next);
+        }
     }
 }
 
@@ -515,10 +518,16 @@ function lookupLiveAccounts(restore = false) {
     const seen = new Map<string, AccountRef>();
     for (const p of plans) if (p.env === env && isLive(p)) seen.set(accountRefKey(p.account), p.account);
     for (const account of seen.values()) void lookup(account, env, restore);
+    for (const p of plans) if (p.env === env && !p.dismissed) reconcilePending(p, restore);
 }
 
-/** Explicit, authoritative reconciliation (update_status). User action only. */
-async function reconcile(id: string): Promise<{ health: TradeCacheHealth['state'] }> {
+function reconcilePending(p: BracketPlan, restore = false) {
+    if ((!p.entryClosed && p.entryCancel === 'unconfirmed') || (p.exit?.status === 'incomplete' && p.exit.orderId)) {
+        // Already flagged as unconfirmed. Failed or empty reads leave it so.
+        void reconcile(p.id, { restore }).catch(() => undefined);
+    }
+}
+async function reconcile(id: string, automatic?: { restore: boolean }): Promise<{ health: TradeCacheHealth['state'] }> {
     const plan = plans.find(p => p.id === id);
     if (!plan) throw new Error('找不到此括號單');
     if (plan.env !== currentProtectionEnv()) throw new Error('此括號單屬於其他伺服器或模擬／正式模式，請切回原環境後對帳');
@@ -528,22 +537,23 @@ async function reconcile(id: string): Promise<{ health: TradeCacheHealth['state'
     const task = (async () => {
         const env = plan.env;
         const query = createAccountQuery();
-        const trades = await query.read(plan.account.account_type, plan.account, current => fetchTrades(plan.account.account_type, current, { refresh: true }));
+        const trades = await refreshProtectionTrades(env, plan.account);
         query.assertCurrent();
         const now = Date.now();
-        for (const p of closedPlansFor(plan.account, env)) {
-            const trade = trades.find(t => tradeMatchesPlan(t, p));
-            if (trade) update(p.id, x => applyEntryTrade(x, trade, now, 'refreshed'));
+        for (const p of plans) {
+            if (p.dismissed || p.env !== env || accountRefKey(p.account) !== accountRefKey(plan.account)) continue;
+            const rows = trades.filter(t => tradeMatchesPlan(t, p));
+            const trade = rows.length === 1 ? rows[0] : undefined;
+            if (trade && (!automatic || p.entryCancel === 'unconfirmed')) {
+                restoringDo(automatic?.restore ?? false, () => update(p.id, x => applyEntryTrade(x, trade, now, 'refreshed')));
+            }
+            if (p.exit?.orderId && (!automatic || p.exit.status === 'incomplete')) {
+                const exits = trades.filter(t => t.order.id === p.exit?.orderId);
+                if (exits.length === 1) applyExitTrade(exits[0]!, { account: plan.account });
+            }
         }
-        for (const p of plansFor(plan.account, env)) {
-            const trade = trades.find(t => tradeMatchesPlan(t, p));
-            if (trade) update(p.id, x => {
-                const next = applyEntryTrade(x, trade, now, 'refreshed');
-                return next.entryClosed && next.entryCancel ? { ...next, entryCancel: undefined } : next;
-            });
-            const exitTrade = p.exit?.orderId ? trades.find(t => t.order.id === p.exit?.orderId) : undefined;
-            if (exitTrade) applyExitTrade(exitTrade);
-        }
+        // Automatic settlement must not acknowledge unrelated stream warnings.
+        if (automatic) return;
         const health = await checkHealth(plan.account, env, query);
         query.assertCurrent();
         result = health.state;
@@ -556,7 +566,7 @@ async function reconcile(id: string): Promise<{ health: TradeCacheHealth['state'
             for (const p of plansFor(plan.account, env)) {
                 const row = trades.find(t => tradeMatchesPlan(t, p));
                 // a row whose counts contradict each other proves nothing: its warning stays
-                if (row && listingRowFinality(row) === 'inconsistent') continue;
+                if (p.entryCancel === 'unconfirmed' || (row && listingRowFinality(row, p.filled) === 'inconsistent')) continue;
                 if (row) {
                     // what the listing cannot undo stays: an overfill, a fill after the close
                     update(p.id, x => ({ ...x, updatedAt: now, issues: x.issues.filter(i => i.code === 'overfill' || i.code === 'fill-after-close') }));
@@ -597,6 +607,7 @@ function register(spec: BracketSpec): BracketPlan {
     syncProtection(undefined, plan);
     commit();
     void lookup(plan.account, plan.env);
+    reconcilePending(plan);
     return plan;
 }
 

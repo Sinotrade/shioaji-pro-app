@@ -2,6 +2,7 @@
 // no network, no real or simulated order is sent. Wire payloads come from
 // the de-identified 1.7.6 simulation capture.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import shared from './bracket-finality-scenarios.json';
 import { normalizeOrderEvent, type OrderEventReport } from './order-report';
 import fixture from './fixtures/native-simulation-bracket-reports-1.7.6.json';
 import type { Trade } from './types/order';
@@ -494,6 +495,19 @@ describe('trigger execution (main window only)', () => {
     }
     const RESERVE = () => `${m.env}|F:fixture-broker-F:fixture-account-F|TXFJ6|Sell`;
 
+    it('recovers an incomplete bracket exit after restart without another order', async () => {
+        const plan = await armed();
+        await tick(47000);
+        await emit(edit(fNew1!, { order: { id: 'exit-1', account: F1, action: 'Sell' },
+            operation: { op_type: 'Reject', op_code: '00' } }));
+        expect(planOf(plan.id).exit?.status).toBe('incomplete');
+        m.refreshed.mockResolvedValue([exitRow('Filled', [{ seq: 'd1', quantity: 1 }], 1)]);
+        await boot({ keepStore: true });
+        await flush();
+        expect(planOf(plan.id).exit).toMatchObject({ filled: 1, status: 'incomplete' });
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('IOC exit PartFilled: settles only when a second read is unchanged (2 cache-only reads, never resent)', async () => {
         const plan = await armed();
         await tick(47000);
@@ -922,4 +936,117 @@ describe('pre-order bracket validation (entry is not sent when invalid)', () => 
         expect(validateBracketRequest({ ...base, isFutures: false, orderCond: 'MarginTrading' })).toMatch('僅支援現股');
         expect(validateBracketRequest({ ...base, isFutures: false, orderLot: 'Common', orderCond: 'Cash' })).toBeNull();
     });
+});
+
+describe('#564 — 20 lots, 12 executed, 8 returned', () => {
+    function listing(id: string, split = false) {
+        const t = cacheTrade(id, F1, split ? [{ seq: 'd5', quantity: 5 }, { seq: 'd7', quantity: 7 }] : [{ seq: 'd12', quantity: 12 }]);
+        t.order.quantity = t.status.order_quantity = 20;
+        t.status.status = 'Filled';
+        t.status.cancel_quantity = 8;
+        return t;
+    }
+
+    function report(step: string, id: string, n: number) {
+        if (step.startsWith('Deal')) {
+            const quantity = Number(step.slice(4));
+            return edit(fDeal1!, { trade_id: id, exchange_seq: 'd' + quantity, quantity,
+                event_id: 'v1:FD:FIXTURESTREAMFD:FIXTURERESET:' + n });
+        }
+        const cancel = step.startsWith('Cancel');
+        return edit(fNew1!, {
+            order: { id, quantity: step === 'Reject' ? 0 : 20, account: F1, action: 'Buy' },
+            operation: { op_type: cancel ? 'Cancel' : step, op_code: '00' },
+            status: { cancel_quantity: step === 'Cancel8' ? 8 : step === 'CancelFraction' ? 8.5 : cancel ? undefined : 0 },
+            event_id: 'v1:FO:FIXTURESTREAMFO:FIXTURERESET:' + n,
+        });
+    }
+
+    async function pair() {
+        await engine.addTriggerGroup([
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+        ], TXF as never);
+        await tick(48200);
+        await tick(48400);
+    }
+
+    it('coalesces a burst and keeps unresolved entries visible', async () => {
+        await boot();
+        const plans = await Promise.all(['fixture-f1', 'other'].map(id => bracket.registerBracket(spec(F1, id, { quantity: 20 }))));
+        await flush();
+        for (const [i, p] of plans.entries()) m.order!(report('CancelMissing', p.orderId, i + 1));
+        await flush();
+        expect(m.refreshed).toHaveBeenCalledTimes(1);
+        for (const p of plans) expect(planOf(p.id)).toMatchObject({ entryClosed: false, entryCancel: 'unconfirmed' });
+    });
+
+    it('OCO ignores a short cache row and waits for a covered refreshed deal_quantity', async () => {
+        await boot();
+        await pair();
+        const id = engine.getExits()[0]!.orderId!;
+        const t = listing(id);
+        t.status.cancel_quantity = 0;
+        engine.applyExitTrade(t, { settle: true });
+        expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+        await emit(report('CancelMissing', id, 1));
+        t.status.deal_quantity = 15;
+        m.refreshed.mockResolvedValue([t]);
+        await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+        expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+        await emit(report('Deal3', id, 2));
+        await vi.advanceTimersByTimeAsync(engine.OCO_RECHECK_MS + 10);
+        expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+        expect(engine.getTriggers()[0]!.quantity).toBe(5);
+    });
+
+    it('PartFilled with working lots never releases OCO', async () => {
+        await boot();
+        await pair();
+        const id = engine.getExits()[0]!.orderId!;
+        await emit(report('CancelMissing', id, 1));
+        const t = listing(id);
+        t.status.status = 'PartFilled';
+        t.status.cancel_quantity = 0;
+        m.refreshed.mockResolvedValue([t]);
+        await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+        expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+    });
+
+    for (const steps of shared.settlement) {
+        it('entry ' + steps.join(' '), async () => {
+            await boot();
+            const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { quantity: 20 }));
+            await flush();
+            if (steps.includes('Listing') && !steps.includes('Restart')) m.refreshed.mockResolvedValue([listing(plan.orderId)]);
+            for (const [i, step] of steps.entries()) {
+                if (step === 'Restart') {
+                    if (steps.includes('Listing')) m.refreshed.mockResolvedValue([listing(plan.orderId)]);
+                    await boot({ keepStore: true });
+                }
+                else if (step !== 'Listing') await emit(report(step, plan.orderId, i + 1));
+                if (step === 'Reject' && !planOf(plan.id).entryClosed) expect(planOf(plan.id).entryCancel).toBe('unconfirmed');
+            }
+            expect(triggersOf(plan.id).map(t => t.quantity)).toEqual([12, 12]);
+            expect(planOf(plan.id).entryClosed).toBe(true);
+        });
+
+        it('exit ' + steps.join(' '), async () => {
+            await boot();
+            await pair();
+            const id = engine.getExits()[0]!.orderId!;
+            for (const [i, step] of steps.entries()) {
+                if (step === 'Restart') await boot({ keepStore: true });
+                else if (step !== 'Listing') await emit(report(step, id, i + 1));
+                if (step === 'Reject') expect(engine.getExits()[0]!.status).toBe('incomplete');
+                if (engine.getExits()[0]!.filled < 12) expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+            }
+            if (!steps.includes('Listing')) expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+            m.refreshed.mockResolvedValue([listing(id, steps.includes('Deal5'))]);
+            await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+            expect(engine.getTriggers()[0]).toMatchObject({ quantity: 8 });
+            expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+            expect(m.place).toHaveBeenCalledTimes(1);
+        });
+    }
 });
