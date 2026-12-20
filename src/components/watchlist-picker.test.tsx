@@ -317,7 +317,7 @@ it('編輯清單勾選兩檔，整批置頂與確認移除都依原順序', () =
     for (const box of r!.root.findAllByType('input').reverse()) act(() => box.props.onChange());
     const tool = (label: string) => r!.root.find(n => n.type === 'button' && n.props['aria-label'] === label);
     click(tool('移到最上'));
-    expect(top).toHaveBeenCalledExactlyOnceWith(['2330', '2317']);
+    expect(top).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ code: '2330' }), expect.objectContaining({ code: '2317' })]);
     click(tool('移除'));
     expect(remove).not.toHaveBeenCalled();
     click(byText('確認移除 2 檔'));

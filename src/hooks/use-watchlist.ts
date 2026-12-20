@@ -172,6 +172,11 @@ export function resolveWatchlistContract(
 const membershipKey = (contract: MemberBase) =>
     `${contract.security_type}:${memberLinkKey(contract)}`;
 
+/** 給合約就比型別＋連動 key（同代碼的股票與指數是兩檔）；只給連動 key 就比 key，呼叫端取第一檔 */
+const matchesMember = (target: string | MemberBase) => typeof target === 'string'
+    ? (contract: MemberBase) => memberLinkKey(contract) === target
+    : (contract: MemberBase) => membershipKey(contract) === membershipKey(target);
+
 /**
  * 這次開啟後加入或移除過的成員（key：membershipKey，同代碼的股票與指數分開記；值 null＝已移除）。
  * 舊清單的成員可能沒有型別，只能比連動 key；指數一定有型別，指數的異動不算到沒有型別的成員上。
@@ -557,9 +562,9 @@ export function useWatchlist() {
                     setItems((prev) => {
                         // A re-read keeps the prices on screen until the new snapshots
                         // arrive; a changed reference makes the old TW snapshot wrong.
-                        const old = new Map(prev.map((item) => [memberLinkKey(item.contract), item]));
+                        const old = new Map(prev.map((item) => [membershipKey(item.contract), item]));
                         return contracts.map((contract) => {
-                            const shown = old.get(memberLinkKey(contract));
+                            const shown = old.get(membershipKey(contract));
                             return {
                                 contract,
                                 snapshot: shown && !isExpiredMember(contract) && shown.contract.reference === contract.reference ? shown.snapshot : undefined,
@@ -850,15 +855,14 @@ export function useWatchlist() {
         }
     }, [activeListId, selectMembers, enqueueMutation, applyLocalLists, removeMembers]);
 
-    // drag-to-reorder: move `fromKey` to the position of `toKey`
-    // （contractLinkKey：台股裸代碼、美股 `US:CODE`）
+    // drag-to-reorder: move `from` to the position of `to`
     const reorderSymbol = useCallback(
-        (fromKey: string, toKey: string) => {
+        (from: string | ContractInfo, to: string | ContractInfo) => {
             const id = activeIdRef.current;
             if (!id || !canReplaceList.current) return;
             const current = desiredContracts.current.get(id) ?? items.map((item) => item.contract);
-            const fromIdx = current.findIndex((contract) => memberLinkKey(contract) === fromKey);
-            const toIdx = current.findIndex((contract) => memberLinkKey(contract) === toKey);
+            const fromIdx = current.findIndex(matchesMember(from));
+            const toIdx = current.findIndex(matchesMember(to));
             if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
             const next = [...current];
             const [moved] = next.splice(fromIdx, 1);
@@ -873,13 +877,14 @@ export function useWatchlist() {
         [items, persistItems],
     );
 
-    const moveToTop = useCallback((keys: string[]) => {
+    const moveToTop = useCallback((targets: readonly (string | ContractInfo)[]) => {
         const id = activeIdRef.current;
         if (!id || id !== activeListId || !canReplaceList.current || structureBusyRef.current) return;
-        const selected = new Set(keys);
-        const first = (c: ContractInfo) => selected.has(memberLinkKey(c));
         const current = desiredContracts.current.get(id);
-        if (!current || !current.some(first)) return;
+        if (!current) return;
+        const selected = new Set(targets.map(t => current.find(matchesMember(t))).filter(c => c !== undefined).map(membershipKey));
+        if (!selected.size) return;
+        const first = (c: ContractInfo) => selected.has(membershipKey(c));
         desiredContracts.current.set(id, [...current.filter(first), ...current.filter(c => !first(c))]);
         setItems(prev => [...prev.filter(i => first(i.contract)), ...prev.filter(i => !first(i.contract))]);
         persistItems(id);

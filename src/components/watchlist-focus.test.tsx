@@ -176,12 +176,77 @@ it('依類別分區時，Alt+上下只和同一區看得到的相鄰列交換', 
     await press('ArrowDown', { altKey: true });
     expect(onReorder).not.toHaveBeenCalled();
     await press('ArrowUp', { altKey: true });
-    expect(onReorder).toHaveBeenCalledExactlyOnceWith('1102', '1101');
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '1102' }), expect.objectContaining({ code: '1101' }));
     onReorder.mockClear();
     // 往下：改成把下一列移上來，這一區的第一檔位置不變，分區順序才不會跟著換
     row('1101').focus();
     await press('ArrowDown', { altKey: true });
-    expect(onReorder).toHaveBeenCalledExactlyOnceWith('1102', '1101');
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '1102' }), expect.objectContaining({ code: '1101' }));
+});
+
+// 同代碼、不同型別的兩檔（只有 Agent 或 SDK 加得進來）：排序、置頂、移動、拖曳與選取各算各的
+const pair = () => [item('A1', { name: '股票' }), item('A1', { name: '指數', security_type: 'IND' }), item('2330')];
+const rowsOf = (code: string) => [...document.querySelectorAll<HTMLElement>(`[data-code="${code}"]`)];
+const typed = (code: string, security_type: string) => expect.objectContaining({ code, security_type });
+
+it('同代碼的股票與指數：Alt+上下移動有焦點的那一檔，兩檔之間也換得過來', async () => {
+    const { onReorder } = await render({ items: pair() });
+    rowsOf('A1')[1]!.focus();
+    await press('ArrowDown', { altKey: true });
+    expect(onReorder).toHaveBeenLastCalledWith(typed('A1', 'IND'), typed('2330', 'STK'));
+    await press('ArrowUp', { altKey: true });
+    expect(onReorder).toHaveBeenLastCalledWith(typed('A1', 'IND'), typed('A1', 'STK'));
+    row('2330').focus();
+    await press('ArrowUp', { altKey: true });
+    expect(onReorder).toHaveBeenLastCalledWith(typed('2330', 'STK'), typed('A1', 'IND'));
+});
+
+it('同代碼的股票與指數：編輯清單只勾一檔時，移到最上只帶那一檔', async () => {
+    const onToTop = vi.fn();
+    await render({ items: pair(), onToTop });
+    await startEdit();
+    await click(rowsOf('A1')[1]);
+    await click(button('移到最上'));
+    expect(onToTop).toHaveBeenCalledExactlyOnceWith([typed('A1', 'IND')]);
+});
+
+it('同代碼的股票與指數：可以互相拖曳，落點只標在目標那一列', async () => {
+    const { onReorder } = await render({ items: pair() });
+    const fire = (node: HTMLElement, type: string) => act(async () => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.assign(event, { dataTransfer: { setData: vi.fn() } });
+        node.dispatchEvent(event);
+    });
+    const marks = () => [...document.querySelectorAll('[data-code]')].map(n => n.getAttribute('data-drop'));
+    await fire(rowsOf('A1')[0]!, 'dragstart');
+    await fire(rowsOf('A1')[1]!, 'dragover');
+    expect(marks()).toEqual([null, 'after', null]);
+    await fire(rowsOf('A1')[1]!, 'drop');
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith(typed('A1', 'STK'), typed('A1', 'IND'));
+    await fire(row('2330'), 'dragstart');
+    await fire(rowsOf('A1')[1]!, 'dragover');
+    expect(marks()).toEqual([null, 'before', null]);
+    await fire(rowsOf('A1')[1]!, 'drop');
+    expect(onReorder).toHaveBeenLastCalledWith(typed('2330', 'STK'), typed('A1', 'IND'));
+});
+
+it('同代碼的股票與指數：排序時各用自己的值，不會都排在一起', async () => {
+    localStorage.setItem('sj-pro-watchlist-sort', 'priceDesc');
+    const at = (close: number) => ({ snapshot: { close, change_price: 0, change_rate: 0, total_volume: 1 } });
+    await render({ items: [
+        { ...item('A1', { security_type: 'IND' }), ...at(50) }, { ...item('2330'), ...at(100) }, { ...item('A1'), ...at(200) },
+    ] });
+    const shown = [...document.querySelectorAll('[data-code]')].map(n => n.textContent!.match(/200|100|50/)![0]);
+    expect(shown).toEqual(['200', '100', '50']);
+});
+
+it('同代碼的股票與指數：選取的列只標使用者點的那一檔；型別對不上時照舊用代碼', async () => {
+    const current = () => [...document.querySelectorAll('[data-code]')].map(n => n.getAttribute('aria-current'));
+    await render({ items: pair(), selectedCode: 'A1', selectedType: 'IND' });
+    expect(current()).toEqual([null, 'true', null]);
+    await act(async () => root.unmount());
+    await render({ items: pair(), selectedCode: '2330', selectedType: 'WRT' });
+    expect(current()).toEqual([null, null, 'true']);
 });
 
 it('同代碼的股票與指數：刪的是有焦點的那一列', async () => {

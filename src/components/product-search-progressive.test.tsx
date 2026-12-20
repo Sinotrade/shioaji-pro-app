@@ -610,9 +610,9 @@ it('穩定 callback 保留點選、同 frame 拖放、上下移及拖曳取消�
         watchRow(view, '1002').props.onDrop({ preventDefault: vi.fn() });
     });
     expect(watchProps.onSelect).not.toHaveBeenCalled();
-    expect(watchProps.onReorder).toHaveBeenCalledExactlyOnceWith('1000', '1002');
+    expect(watchProps.onReorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '1000' }), expect.objectContaining({ code: '1002' }));
     act(() => watchRow(view, '1001').parent!.parent!.findAllByType('button').find((node) => node.children.join('') === '移到最上')!.props.onClick({ stopPropagation: vi.fn() }));
-    expect(watchProps.onReorder).toHaveBeenLastCalledWith('1001', '1000');
+    expect(watchProps.onReorder).toHaveBeenLastCalledWith(expect.objectContaining({ code: '1001' }), expect.objectContaining({ code: '1000' }));
     vi.mocked(watchProps.onReorder).mockClear();
     act(() => {
         watchRow(view, '1000').props.onDragStart({ dataTransfer: {} });
@@ -641,7 +641,7 @@ it('callback 不凍結新 onReorder，漲跌排序及選取狀態仍隨 props �
         watchRow(view, '1001').props.onDragOver({ preventDefault: vi.fn() });
         watchRow(view, '1001').props.onDrop({ preventDefault: vi.fn() });
     });
-    expect(nextReorder).toHaveBeenCalledExactlyOnceWith('1000', '1001');
+    expect(nextReorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '1000' }), expect.objectContaining({ code: '1001' }));
     expect(watchProps.onReorder).not.toHaveBeenCalled();
 });
 

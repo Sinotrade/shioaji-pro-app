@@ -28,6 +28,8 @@ import { Tool } from './watchlist-view';
 import * as css from './watchlist.css';
 
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
+/** 列的身分：同代碼的股票與指數連動 key 相同，所以加上型別（同 use-watchlist 的 membershipKey） */
+export const memberOf = (item: WatchItem) => `${item.contract.security_type}:${keyOf(item)}`;
 export function category({ contract: c }: WatchItem) {
     if (c.security_type === 'IND') return '指數';
     if (c.region === 'US') return '美股';
@@ -85,10 +87,10 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         if (sort !== 'custom') {
             const asc = sort.endsWith('Asc');
             const col = sort.slice(0, asc ? -3 : -4) as SortColumn;
-            const current = new Set(items.map(keyOf));
+            const current = new Set(items.map(memberOf));
             for (const key of frozen.keys()) if (!current.has(key)) frozen.delete(key);
             for (const item of items) {
-                const key = keyOf(item);
+                const key = memberOf(item);
                 if (frozen.has(key)) continue;
                 const c = item.contract;
                 const value = col === 'symbol' ? (codeFirst(primary, c.region === 'US') ? c.code : c.name)
@@ -96,7 +98,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
                 if (typeof value === 'string' || (value !== undefined && Number.isFinite(value))) frozen.set(key, value);
             }
             result = [...items].sort((a, b) => {
-                const x = frozen.get(keyOf(a)), y = frozen.get(keyOf(b));
+                const x = frozen.get(memberOf(a)), y = frozen.get(memberOf(b));
                 if (x === undefined) return y === undefined ? 0 : 1;
                 if (y === undefined) return -1;
                 return (asc ? 1 : -1) * (typeof x === 'number' ? x - Number(y) : x.localeCompare(String(y), 'zh-TW'));
@@ -167,7 +169,7 @@ type RowProps = {
     item: WatchItem; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
     locked: boolean; canRemove: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
     onAction: (item: WatchItem, action: RowAction) => void;
-    drag: (type: 'start' | 'over' | 'drop' | 'end', key: string, event: DragEvent) => void;
+    drag: (type: 'start' | 'over' | 'drop' | 'end', item: WatchItem, event: DragEvent) => void;
 };
 
 /** place：閃動畫在哪裡（null＝不閃）。位置一換，舊的閃動就作廢；否則重新掛上時動畫會重播舊成交 */
@@ -267,18 +269,19 @@ function RowBody({
     const name = <span className={`${first ? css.secondary : css.primary} ${css.name}`}>{c.name}</span>;
     const color = block || solid ? '' : panel.dirText[direction(values.chg)];
     const extCells = ext && extValues(ext);
+    // 美股條列有盤前盤後價時，成交、漲跌、漲跌幅多一行；沒有就和台股一樣單行置中、同列高
+    const twoLine = mode === 'list' && ext;
     const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
-    const numbers = <span className={`${css.numCell} ${block ? css.limitBlock[lit] : ''}`}
+    const numbers = <span className={`${css.numCell} ${css.quoteCell} ${block ? css.limitBlock[lit] : ''}`}
         style={{ gridColumn: `span ${main.length}`, gridTemplateColumns: main.map(col => rem(layout.sizes[col])).join(' ') }}>
         {main.map(col => <span key={col} className={`${col === 'price' ? css.price : css.change} ${color}`}>
             {col === 'price' && prefs.flash === 'price' && overlay}
             {col === 'price' && lit && <span className={css.srOnly}>{limitLabel} </span>}
             <span>{cells[col]}</span>
             {mode === 'big' && col === 'pct' && <span className={css.small}>{cells.chg}</span>}
-            {mode === 'list' && us && <span className={`${css.small} ${ext?.closed ? css.closed : panel.dirText[direction(ext?.chg)]}`}
-                data-us-ext={col === 'price' ? ext?.closed ? 'closed' : ext?.session ?? 'none' : undefined}
-                aria-hidden={!ext ? 'true' : undefined}>
-                {col === 'price' && extended}{extCells ? extCells[col as keyof typeof extCells] : ' '}
+            {twoLine && <span className={`${css.small} ${twoLine.closed ? css.closed : panel.dirText[direction(twoLine.chg)]}`}
+                data-us-ext={col === 'price' ? twoLine.closed ? 'closed' : twoLine.session : undefined}>
+                {col === 'price' && extended}{extCells?.[col as keyof typeof extCells]}
             </span>}
         </span>)}
     </span>;
@@ -298,16 +301,16 @@ function RowBody({
         }
     };
     return <div {...trigger} data-code={c.code} data-key={key} data-region={c.region === 'US' ? 'US' : undefined}
-        data-limit={atLimit ?? undefined} data-mode={mode} data-drop={drop ?? undefined}
+        data-limit={atLimit ?? undefined} data-mode={mode} data-ext={twoLine ? '' : undefined} data-drop={drop ?? undefined}
         className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
         draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
         aria-keyshortcuts="Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown"
         onClick={chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick)}
         onKeyDown={chain(onKeyDown, trigger.onKeyDown)}
-        onDragStart={e => { if (canDrag) drag('start', key, e); }}
-        onDragOver={e => { if (canDrag) drag('over', key, e); }}
-        onDrop={e => { if (canDrag) drag('drop', key, e); }}
-        onDragEnd={e => drag('end', key, e)}>
+        onDragStart={e => { if (canDrag) drag('start', item, e); }}
+        onDragOver={e => { if (canDrag) drag('over', item, e); }}
+        onDrop={e => { if (canDrag) drag('drop', item, e); }}
+        onDragEnd={e => drag('end', item, e)}>
         {prefs.flash === 'row' && overlay}
         <div className={css.grid} style={{ gridTemplateColumns }}>
             {edit ? <label className={css.checkLabel} onClick={e => e.stopPropagation()}>
@@ -326,7 +329,7 @@ function RowBody({
                         reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
             </span>}
             {lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}
-            {other.map(col => <span className={col === 'bid' || col === 'ask' ? css.change : css.small} key={col}>{cells[col]}</span>)}
+            {other.map(col => <span className={`${col === 'bid' || col === 'ask' ? css.change : css.small} ${css.quoteCell}`} key={col}>{cells[col]}</span>)}
             {edit && canDrag && <span className={css.handle}>{grip}</span>}
         </div>
         {mode === 'expanded' && <div className={css.details}>

@@ -131,7 +131,7 @@ it('main line is the regular price; odd-lot / extended prints do not move it', (
     expect(us).not.toContain('25.37');
 });
 
-it('US rows always reserve the extended-hours line (no row-height jump); TW rows have none', () => {
+it('US rows get a second line only while there is an extended-hours price; TW rows have none', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
         // 美東 2026-11-19 07:00（盤前）
@@ -148,6 +148,7 @@ it('US rows always reserve the extended-hours line (no row-height jump); TW rows
         const ext = (key: string) => rowByKey(key).findAll((n) => n.props['data-us-ext'] !== undefined);
         expect(ext('T')).toHaveLength(0);
         expect(ext('US:T')).toHaveLength(1);
+        expect(rowByKey('US:T').props['data-ext']).toBe('');
         expect(ext('US:T')[0]!.props['data-us-ext']).toBe('PreMarket');
         const us = text(rowByKey('US:T'));
         expect(us).toContain('24.10'); // 主行：前一日收盤
@@ -159,14 +160,12 @@ it('US rows always reserve the extended-hours line (no row-height jump); TW rows
         expect(us).toContain('24.60');
         expect(us).toContain('+0.50');
         act(() => r?.unmount());
-        // 一般盤：副行仍在（空白、aria-hidden），列高不變
+        // 一般盤沒有盤前盤後價：不留空白的第二行，列和台股一樣高、一樣置中
         vi.setSystemTime(Date.UTC(2026, 10, 19, 17, 0));
         resetUsMarketClockForTest(Date.now());
         render();
-        const blank = ext('US:T');
-        expect(blank).toHaveLength(1);
-        expect(blank[0]!.props['data-us-ext']).toBe('none');
-        expect(blank[0]!.props['aria-hidden']).toBe('true');
+        expect(ext('US:T')).toHaveLength(0);
+        expect(rowByKey('US:T').props['data-ext']).toBeUndefined();
     } finally {
         vi.useRealTimers();
         resetUsMarketClockForTest();

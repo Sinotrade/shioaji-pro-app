@@ -1817,6 +1817,7 @@ function MainApp() {
     const watchlistProps = {
         items,
         selectedCode: selectedKey,
+        selectedType: selected?.security_type,
         onSelect: setSelected,
         onAdd: addSymbol,
         onRemove: removeSymbol,

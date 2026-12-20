@@ -61,7 +61,7 @@ const base = style({
     ':hover': { background: color.muted },
     ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: -2 },
     selectors: {
-        '&[data-mode="list"][data-region="US"]': { minHeight: rem(46) },
+        '&[data-ext]': { minHeight: rem(46) },
         '&[data-mode="compact"]': { minHeight: vars.controlHeight.md },
         '&[data-mode="expanded"]': { minHeight: rem(50) },
         '&[data-mode="big"]': { minHeight: rem(62) },
@@ -95,6 +95,8 @@ export const secondary = style({ color: color.mutedForeground, fontSize: fontSiz
 // 間距放左邊：長名稱不會貼著走勢線，走勢線照樣貼著成交欄
 export const sparkCell = style({ textAlign: 'center', color: color.mutedForeground, paddingLeft: space[2] });
 export const numCell = style({ display: 'grid', alignItems: 'center', minHeight: vars.rowHeight.base });
+// 多一行盤前盤後價的列：買賣、量等單行欄位和成交對齊第一行的基線，不置中
+export const quoteCell = style({ selectors: { [`${base}[data-ext] &`]: { alignSelf: 'baseline' } } });
 const number = style({ ...mono, position: 'relative', display: 'flex', flexDirection: 'column', textAlign: 'right',
     justifyContent: 'center', minWidth: 0, fontSize: fontSize[3] });
 export const price = style([number, { fontWeight: 700, selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] } } }]);

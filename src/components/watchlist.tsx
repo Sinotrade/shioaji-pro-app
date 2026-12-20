@@ -15,7 +15,7 @@ import { ConfirmDialog, Dialog, Menu, TooltipProvider } from '../ui';
 import { ROOT_PX, vars } from '../theme.css';
 import { PanelChrome } from './panel-chrome';
 import { Tool, ViewMenu } from './watchlist-view';
-import { category, WatchRow, WatchHead, useWatchRows, sectionTitle, type RowAction } from './watchlist-rows';
+import { category, memberOf, WatchRow, WatchHead, useWatchRows, sectionTitle, type RowAction } from './watchlist-rows';
 import * as controls from './controls.css';
 import { AsyncStatus } from './async-status';
 import { ProductSearchDetails } from './product-search-details';
@@ -29,13 +29,11 @@ import * as styles from './watchlist.css';
 const NOT_INPUT = new Set(['Escape', 'Shift', 'Control', 'Alt', 'Meta']);
 
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
-// 同代碼的股票與指數連動 key 相同，列的身分要加上型別
-const memberOf = (item: WatchItem) => `${item.contract.security_type}:${keyOf(item)}`;
 const suggestionKey = (s: ProductSuggestion) => s.region === 'US' ? suggestionLinkKey(s) : s.code;
 
 export function Watchlist({
     items,
-    selectedCode,
+    selectedCode, selectedType,
     onSelect,
     onAdd,
     onRemove,
@@ -59,11 +57,13 @@ export function Watchlist({
     onChart?: (key: string, alert: boolean) => void;
     onAppearance?: () => void;
     onTransfer?: (contracts: ContractInfo[], target: string, move: boolean) => Promise<void>;
-    onToTop?: (keys: string[]) => void;
+    onToTop?: (contracts: ContractInfo[]) => void;
     onRemoveMany?: (contracts: ContractInfo[]) => void;
     items: WatchItem[];
     /** 目前選取商品的連動 key（contractLinkKey：台股裸代碼、美股 `US:CODE`） */
     selectedCode: string | null;
+    /** 選取商品的型別：清單裡有同代碼的股票與指數時，只標選的那一檔 */
+    selectedType?: SecurityType | null;
     onSelect: (c: ContractInfo) => void;
     onAdd: (
         code: string,
@@ -71,8 +71,7 @@ export function Watchlist({
         resolved?: ContractInfo,
     ) => Promise<unknown>;
     onRemove: (contract: ContractInfo) => void;
-    /** key：contractLinkKey */
-    onReorder: (fromKey: string, toKey: string) => void;
+    onReorder: (from: ContractInfo, to: ContractInfo) => void;
     serverLists: ServerWatchlist[];
     activeListId: string;
     onSelectList: (id: string) => void;
@@ -447,11 +446,12 @@ export function Watchlist({
     }, [held, onHoldReload]);
     useEffect(() => { if (locked || prefs.sort !== 'custom') cancelDrag(); }, [locked, prefs.sort, cancelDrag]);
 
-    const drag = useCallback((type: 'start' | 'over' | 'drop' | 'end', key: string, event: DragEvent) => {
+    const drag = useCallback((type: 'start' | 'over' | 'drop' | 'end', item: WatchItem, event: DragEvent) => {
         if (type === 'end') return cancelDrag();
+        const key = memberOf(item);
         if (type === 'start') {
             event.dataTransfer.effectAllowed = 'move';
-            event.dataTransfer.setData?.('text/plain', key);
+            event.dataTransfer.setData?.('text/plain', keyOf(item));
             source.current = key;
             setDragging(key);
             return;
@@ -461,13 +461,13 @@ export function Watchlist({
         event.preventDefault();
         if (type === 'over') return setDrop(key);
         cancelDrag();
-        if (from !== key) onReorder(from, key);
+        const moved = from !== key && rowsRef.current.find(i => memberOf(i) === from);
+        if (moved) onReorder(moved.contract, item.contract);
     }, [cancelDrag, onReorder]);
 
     const action = useCallback((item: WatchItem, type: RowAction) => {
-        const key = keyOf(item);
         if (type === 'select') return onSelect(item.contract);
-        if (type === 'chart' || type === 'alert') return onChart?.(key, type === 'alert');
+        if (type === 'chart' || type === 'alert') return onChart?.(keyOf(item), type === 'alert');
         if (type === 'remove') return canRemove ? askRemove([item], 'row') : undefined;
         if (locked) return;
         if (type === 'check') {
@@ -478,7 +478,7 @@ export function Watchlist({
         else if (prefs.sort === 'custom') {
             if (type === 'top' || type === 'bottom') {
                 const to = items[type === 'top' ? 0 : items.length - 1];
-                if (to && to !== item) onReorder(key, keyOf(to));
+                if (to && to !== item) onReorder(item.contract, to.contract);
                 return;
             }
             // 上下移看畫面上的相鄰列；依類別分區時不跨區（跨區只改到儲存的順序，畫面不會動）
@@ -486,8 +486,8 @@ export function Watchlist({
             const to = shown[shown.indexOf(item) + (type === 'up' ? -1 : 1)];
             if (!to || (prefs.grouped && category(to) !== category(item))) return;
             // 分區的先後看每一區第一檔的位置：往下移改成把下一列移上來，第一檔的位置才不變
-            if (prefs.grouped && type === 'down') onReorder(keyOf(to), key);
-            else onReorder(key, keyOf(to));
+            if (prefs.grouped && type === 'down') onReorder(to.contract, item.contract);
+            else onReorder(item.contract, to.contract);
         }
     }, [items, locked, canRemove, askRemove, onSelect, onChart, onReorder, prefs.sort, prefs.grouped]);
 
@@ -497,7 +497,10 @@ export function Watchlist({
         setCreating(true);
     };
     const toggleEdit = () => { keepFocus.current = true; setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
-    const dragDown = !!drop && rows.findIndex(i => keyOf(i) === dragging) < rows.findIndex(i => keyOf(i) === drop);
+    const dragDown = !!drop && rows.findIndex(i => memberOf(i) === dragging) < rows.findIndex(i => memberOf(i) === drop);
+    const current = rows.filter(i => keyOf(i) === selectedCode);
+    const exact = current.filter(i => i.contract.security_type === selectedType);
+    const highlighted = new Set((exact.length ? exact : current).map(memberOf));
     return <TooltipProvider>
         <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
@@ -557,7 +560,7 @@ export function Watchlist({
                 ) : edit ? <>
                     <span className={styles.count}>已選 {selected.length}／{items.length}</span>
                     <Tool label="移到最上" glyph={ArrowUpToLine} disabled={!selected.length || locked || prefs.sort !== 'custom'}
-                        onClick={() => onToTop?.(selected.map(keyOf))} />
+                        onClick={() => onToTop?.(selected.map(i => i.contract))} />
                     <Tool label="移到其他清單" glyph={FolderInput} disabled={!selected.length || locked || !targets.length}
                         onClick={() => setTransfer({ items: selected, move: true })} />
                     <Tool ref={removeRef} label="移除" glyph={Trash2} disabled={!selected.length || !canRemove} onClick={() => askRemove(selected, 'edit')} />
@@ -769,12 +772,12 @@ export function Watchlist({
                     {rows.length > 0 && <div className={styles.track} style={layout.overflow ? { width: `calc(100% + ${layout.overflow / ROOT_PX}rem)` } : undefined}>
                         <WatchHead layout={layout} sort={prefs.sort} />
                         {rows.map((item, index) => {
-                            const key = keyOf(item);
+                            const key = memberOf(item);
                             const heading = prefs.grouped && sectionTitle(rows, index);
-                            return <div key={memberOf(item)}>
+                            return <div key={key}>
                                 {heading && <div className={styles.section}>{heading}</div>}
-                                <WatchRow item={item} layout={layout} prefs={prefs} selected={!edit && key === selectedCode}
-                                    edit={edit} checked={selection.has(memberOf(item))} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
+                                <WatchRow item={item} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
+                                    edit={edit} checked={selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
                                     drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
                             </div>;
                         })}

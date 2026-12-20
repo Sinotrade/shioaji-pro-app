@@ -897,3 +897,47 @@ it('複製時保留自訂順序與來源清單的呈現方式', async () => {
     expect(state.activeListId).toBe('copy');
     expect(JSON.parse(data.get(key)!)).toEqual({ first: view, copy: view });
 });
+
+// 同代碼、不同型別的兩檔（Agent 或 SDK 加的）：移動、置頂與保留舊價格都認得是哪一檔
+const pairStk = (code: string) => ({ code, security_type: 'STK' });
+const pairInd = (code: string) => ({ code, security_type: 'IND' });
+const pairTypes = () => state.items.map((i) => `${i.contract.security_type}:${i.contract.code}`);
+async function mountPair() {
+    mocks.resolve.mockImplementation(async (code: string, type = 'STK') => ({ code, security_type: type, exchange: 'TSE', target_code: null, reference: 10 }));
+    mocks.info.mockImplementation(async (code: string, type = 'STK') => ({ code, security_type: type, exchange: 'TSE', target_code: null, reference: 10 }));
+    server = [{ id: 'first', name: '我的自選', contracts: [pairStk('B'), pairStk('A'), pairInd('A')] }];
+    mocks.sync.mockImplementation(async (id: string, contracts: Lists[number]['contracts']) => {
+        server = server.map((l) => l.id === id ? { ...l, contracts: contracts.map(({ code, security_type }) => ({ code, security_type })) } : l);
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(pairTypes()).toEqual(['STK:B', 'STK:A', 'IND:A']);
+}
+const pairMember = (type: string) => state.items.find((i) => i.contract.code === 'A' && i.contract.security_type === type)!.contract;
+
+it('同代碼的股票與指數：移動指定的那一檔，送出的清單格式不變', async () => {
+    await mountPair();
+    await act(async () => { state.reorderSymbol(pairMember('IND'), state.items[0]!.contract); });
+    expect(pairTypes()).toEqual(['IND:A', 'STK:B', 'STK:A']);
+    expect(server[0]!.contracts).toEqual([pairInd('A'), pairStk('B'), pairStk('A')]);
+    await act(async () => { state.reorderSymbol(pairMember('STK'), pairMember('IND')); });
+    expect(pairTypes()).toEqual(['STK:A', 'IND:A', 'STK:B']);
+    // 舊呼叫端只給代碼：第一檔相符的
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    expect(pairTypes()).toEqual(['IND:A', 'STK:B', 'STK:A']);
+});
+
+it('同代碼的股票與指數：移到最上只動指定的那一檔', async () => {
+    await mountPair();
+    await act(async () => { state.moveToTop([pairMember('IND')]); });
+    expect(pairTypes()).toEqual(['IND:A', 'STK:B', 'STK:A']);
+    expect(server[0]!.contracts).toEqual([pairInd('A'), pairStk('B'), pairStk('A')]);
+});
+
+it('同代碼的股票與指數：重新讀取時各自保留原本的快照', async () => {
+    await mountPair();
+    const shot = (close: number) => ({ code: 'A', close });
+    act(() => { state.items.forEach((i) => { if (i.contract.code === 'A') i.snapshot = shot(i.contract.security_type === 'IND' ? 9 : 5) as never; }); });
+    mocks.snapshots.mockImplementation(() => new Promise(() => undefined));
+    await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+    expect(state.items.filter((i) => i.contract.code === 'A').map((i) => i.snapshot?.close)).toEqual([5, 9]);
+});
