@@ -55,7 +55,7 @@ export function Watchlist({
     onClosePanel?: () => void;
     onChart?: (key: string, alert: boolean) => void;
     onAppearance?: () => void;
-    onTransfer?: (keys: string[], target: string, move: boolean) => Promise<void>;
+    onTransfer?: (contracts: ContractInfo[], target: string, move: boolean) => Promise<void>;
     onToTop?: (keys: string[]) => void;
     onRemoveMany?: (contracts: ContractInfo[]) => void;
     items: WatchItem[];
@@ -274,7 +274,7 @@ export function Watchlist({
     const [edit, setEdit] = useState(false);
     const [checked, setChecked] = useState<string[]>([]);
     const [pending, setPending] = useState<WatchItem[] | null>(null);
-    const [transfer, setTransfer] = useState<{ keys: string[]; move: boolean } | null>(null);
+    const [transfer, setTransfer] = useState<{ items: WatchItem[]; move: boolean } | null>(null);
     const [dragging, setDragging] = useState<string | null>(null);
     const [drop, setDrop] = useState<string | null>(null);
     const source = useRef<string | null>(null);
@@ -291,7 +291,7 @@ export function Watchlist({
         ? keyOf(item) === suggestionKey(s) && item.contract.security_type === s.security_type
         : items.some(i => isMember(s, i));
     const selection = useMemo(() => new Set(checked), [checked]);
-    const selected = useMemo(() => items.map(keyOf).filter(key => selection.has(key)), [items, selection]);
+    const selected = useMemo(() => items.filter(i => selection.has(memberOf(i))), [items, selection]);
     const reset = () => { setEdit(false); setChecked([]); setPending(null); };
     const finish = () => { keepFocus.current = true; reset(); };
     const cancelDrag = useCallback(() => {
@@ -351,22 +351,53 @@ export function Watchlist({
     // 搜尋列、編輯模式、移除確認都是面板裡常駐的狀態，不是蓋在最上層的視窗：Esc 只在焦點在自選清單裡時處理，
     // 不登記 useEscClose。登記了會讓整個 App 的 Esc 都先被它吃掉：雙擊 Esc 全部刪單要多按一下、
     // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
-    const escape = (event: KeyboardEvent<HTMLDivElement>) => {
-        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent?.isComposing || renaming || creating) return;
+    const nameInputRef = useRef<HTMLInputElement>(null);
+    const closeLayer = (target: EventTarget | null) => {
+        // 清單名稱的輸入框、搜尋框收起結果：各自處理自己的 Esc，一下只收一層（在輸入框裡的 Esc 本來就不算進雙擊 Esc）
+        if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return false;
         if (pending) closePending();
-        else if (searchOpen && addRow?.contains(event.target as Node)) {
-            if (popupOpen) {
-                // 輸入框自己收起搜尋結果（在輸入框裡的 Esc 本來就不算進雙擊 Esc）
-                if (event.target === inputRef.current) return;
-                closePopup();
-            } else {
+        else if (renaming || creating) return false;
+        else if (searchOpen && addRow?.contains(target as Node)) {
+            if (popupOpen) closePopup();
+            else {
                 setSearchOpen(false);
                 searchToggleRef.current?.focus();
             }
         } else if (edit) finish();
-        else return;
-        event.preventDefault();
+        else return false;
+        return true;
     };
+    const escape = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent?.isComposing) return;
+        if (closeLayer(event.target)) event.preventDefault();
+    };
+    // 編輯模式或移除確認開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
+    // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作還在面板裡（含它的選單、對話框）就照樣處理；
+    // 使用者已經點到或移到別處就不吃，照常算進雙擊 Esc。
+    const layered = edit || !!pending;
+    const inside = useRef(false);
+    const enter = () => { inside.current = true; };
+    const closeLayerRef = useRef(closeLayer);
+    closeLayerRef.current = closeLayer;
+    useEffect(() => {
+        const doc = frameRef.current?.ownerDocument;
+        if (!layered || !doc) return;
+        inside.current = true;
+        const leave = () => { inside.current = false; };
+        const onKey = (event: globalThis.KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !inside.current || event.target !== doc.body) return;
+            if (closeLayerRef.current(doc.body)) event.preventDefault();
+        };
+        // 捕獲階段先當成離開；事件其實在面板裡時，外框的 onFocus／onPointerDownCapture 接著改回來
+        doc.addEventListener('pointerdown', leave, true);
+        doc.addEventListener('focusin', leave, true);
+        doc.addEventListener('keydown', onKey);
+        return () => {
+            doc.removeEventListener('pointerdown', leave, true);
+            doc.removeEventListener('focusin', leave, true);
+            doc.removeEventListener('keydown', onKey);
+        };
+    }, [layered]);
     useEffect(() => {
         reset();
         cancelDrag();
@@ -420,8 +451,9 @@ export function Watchlist({
         if (locked) return;
         if (type === 'check') {
             setPending(null);
-            setChecked(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]);
-        } else if (type === 'add') setTransfer({ keys: [key], move: false });
+            const member = memberOf(item);
+            setChecked(prev => prev.includes(member) ? prev.filter(k => k !== member) : [...prev, member]);
+        } else if (type === 'add') setTransfer({ items: [item], move: false });
         else if (prefs.sort === 'custom') {
             if (type === 'top' || type === 'bottom') {
                 const to = items[type === 'top' ? 0 : items.length - 1];
@@ -446,7 +478,7 @@ export function Watchlist({
     const toggleEdit = () => { keepFocus.current = true; setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
     const dragDown = !!drop && rows.findIndex(i => keyOf(i) === dragging) < rows.findIndex(i => keyOf(i) === drop);
     return <TooltipProvider>
-        <div ref={frameRef} className={styles.frame} onKeyDown={e => {
+        <div ref={frameRef} className={styles.frame} onFocus={enter} onPointerDownCapture={enter} onKeyDown={e => {
             escape(e);
             if (watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();
@@ -459,7 +491,7 @@ export function Watchlist({
                         <input
                             autoFocus
                             className={`${controls.input({ size: 'sm' })} ${styles.addInput}`}
-                            aria-label='新清單名稱' placeholder='新清單名稱'
+                            ref={nameInputRef} aria-label='新清單名稱' placeholder='新清單名稱'
                             value={newName} readOnly={saving}
                             onChange={(e) => setNewName(e.target.value)}
                             onKeyDown={(e) => {
@@ -474,7 +506,7 @@ export function Watchlist({
                     <input
                         autoFocus
                         className={`${controls.input({ size: 'sm' })} ${styles.addInput}`}
-                        aria-label='清單名稱' placeholder='清單名稱'
+                        ref={nameInputRef} aria-label='清單名稱' placeholder='清單名稱'
                         value={renameValue}
                         onChange={(e) => setRenameValue(e.target.value)}
                         onFocus={(e) => e.currentTarget.select()}
@@ -504,10 +536,10 @@ export function Watchlist({
                 ) : edit ? <>
                     <span className={styles.count}>已選 {selected.length}／{items.length}</span>
                     <Tool label="移到最上" glyph={ArrowUpToLine} disabled={!selected.length || locked || prefs.sort !== 'custom'}
-                        onClick={() => onToTop?.(selected)} />
+                        onClick={() => onToTop?.(selected.map(keyOf))} />
                     <Tool label="移到其他清單" glyph={FolderInput} disabled={!selected.length || locked || !targets.length}
-                        onClick={() => setTransfer({ keys: selected, move: true })} />
-                    <Tool ref={removeRef} label="移除" glyph={Trash2} disabled={!selected.length || !canRemove} onClick={() => askRemove(items.filter(i => selection.has(keyOf(i))), 'edit')} />
+                        onClick={() => setTransfer({ items: selected, move: true })} />
+                    <Tool ref={removeRef} label="移除" glyph={Trash2} disabled={!selected.length || !canRemove} onClick={() => askRemove(selected, 'edit')} />
                     <Tool ref={doneRef} label="完成" glyph={Check} onClick={finish} />
                 </> : <>
                     <Menu label="自選清單" triggerRef={renameBtnRef} triggerLabel={`切換清單，${activeList?.name ?? '自選清單'}`}
@@ -548,7 +580,7 @@ export function Watchlist({
             <Dialog open={!!transfer} title={transfer?.move ? '移到其他清單' : '加到其他清單'} onClose={() => setTransfer(null)}>
                 {targets.map(target => <button key={target.id} className={controls.button()} disabled={locked}
                     onClick={() => {
-                        if (transfer) void onTransfer?.(transfer.keys, target.id, transfer.move);
+                        if (transfer) void onTransfer?.(transfer.items.map(i => i.contract), target.id, transfer.move);
                         setTransfer(null);
                         setChecked([]);
                     }}>{target.name}</button>)}
@@ -721,7 +753,7 @@ export function Watchlist({
                             return <div key={memberOf(item)}>
                                 {heading && <div className={styles.section}>{heading}</div>}
                                 <WatchRow item={item} layout={layout} prefs={prefs} selected={!edit && key === selectedCode}
-                                    edit={edit} checked={selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
+                                    edit={edit} checked={selection.has(memberOf(item))} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
                                     drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
                             </div>;
                         })}

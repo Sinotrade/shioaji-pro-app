@@ -192,6 +192,77 @@ it('同代碼的股票與指數：刪的是有焦點的那一列', async () => {
     expect(onRemove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'A1', security_type: 'IND' }));
 });
 
+it('編輯模式：焦點掉到 <body>（搬到其他清單、回到自訂順序）時，Esc 仍先離開編輯模式', async () => {
+    const lists = [{ id: 'w', name: 'W', contracts: [] }, { id: 'v', name: 'V', contracts: [] }];
+    const onTransfer = vi.fn(async () => {});
+    await render({ serverLists: lists, onTransfer });
+    await startEdit();
+    await click(row('2330'));
+    await click(button('移到其他清單'));
+    await click(button('V'));
+    expect(onTransfer).toHaveBeenCalledOnce();
+    await press('Escape');
+    expect(button('完成')).toBeUndefined();
+    await startEdit();
+    await click(button('依成交排序'));
+    await click(button('回到自訂順序'));
+    await press('Escape');
+    expect(button('完成')).toBeUndefined();
+    expect(leaked).toBe(0);
+    // 最後一次操作在面板外：不吃掉，照常算進雙擊 Esc
+    await startEdit();
+    await act(async () => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        (document.activeElement as HTMLElement).blur();
+    });
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
+it('建立清單的輸入框還開著時，列的移除確認照樣先吃 Esc', async () => {
+    await render();
+    await click(button('切換清單，W'));
+    await click(button('新增清單'));
+    row('2330').focus();
+    await press('Delete');
+    expect(document.activeElement).toBe(button('確認移除 1 檔')!.previousElementSibling);
+    await press('Escape');
+    expect(button('確認移除 1 檔')).toBeUndefined();
+    expect(document.querySelector('[aria-label="新清單名稱"]')).not.toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('一下 Esc 只收一層：搜尋框收結果時不會連移除確認一起關掉', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    row('2330').focus();
+    await press('Delete');
+    search.suggestions = [{ code: '1101', security_type: 'STK', exchange: 'TSE', detail: '', region: 'TW', name: '台泥' }];
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜尋商品"]')!;
+    await act(async () => {
+        input.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '台泥');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.querySelector('[role="option"]')).not.toBeNull();
+    await press('Escape');
+    expect(document.querySelector('[role="option"]')).toBeNull();
+    expect(button('確認移除 1 檔')).toBeDefined();
+});
+
+it('編輯清單：同代碼的股票與指數可以只勾其中一檔', async () => {
+    const onTransfer = vi.fn(async () => {});
+    await render({ onTransfer, items: [item('A1'), item('A1', { security_type: 'IND' })],
+        serverLists: [{ id: 'w', name: 'W', contracts: [] }, { id: 'v', name: 'V', contracts: [] }] });
+    await startEdit();
+    await click(document.querySelectorAll<HTMLElement>('[data-code="A1"]')[1]);
+    expect(document.querySelectorAll('input[type=checkbox]:checked')).toHaveLength(1);
+    await click(button('移到其他清單'));
+    await click(button('V'));
+    expect(onTransfer).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ security_type: 'IND' })], 'v', true);
+});
+
 it('搜尋結果開著、焦點在搜尋列的按鈕時，Esc 先收結果再收搜尋列，不算進雙擊 Esc', async () => {
     search.suggestions = [{ code: '1101', security_type: 'STK', exchange: 'TSE', detail: '', region: 'TW', name: '台泥' }];
     await render();
@@ -213,6 +284,7 @@ it('移除確認逾時收起：使用者已離開面板就不搶焦點，還在�
             row('2330').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
         });
         await del();
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
         (document.activeElement as HTMLElement).blur();
         await act(async () => { vi.advanceTimersByTime(5100); });
         expect(button('取消')).toBeUndefined();

@@ -544,6 +544,50 @@ it('目的清單移除過股票、還留著同代碼指數時，舊 GET 不會�
     expect(mocks.remove).not.toHaveBeenCalled();
 });
 
+it('手動重新讀取後，從目的清單移除過的商品仍要送出加入並確認', async () => {
+    server = [list('first', '一', ['A', 'X']), list('second', '二', ['X'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await state.removeSymbol('X'); });
+    await act(async () => { state.setActiveList('first'); });
+    await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+    mocks.remove.mockClear();
+    mocks.add.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    expect(mocks.add).toHaveBeenCalledWith('second', [expect.objectContaining({ code: 'X' })]);
+    expect(mocks.remove).not.toHaveBeenCalled();
+});
+
+it('搬到已有其中一檔的清單後改名：舊 GET 少了那一檔，新清單仍收齊，原有順序不變', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['X', 'Z'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockImplementation(async () => (server[1] = list('second', '二', ['X', 'Z', 'Y'])));
+    mocks.remove.mockImplementation(async () => { server[0] = list('first', '一', []); });
+    await act(async () => { await state.transferSymbols(['X', 'Y'], 'second', true); });
+    expect(state.serverLists[1]!.contracts.map(c => c.code)).toEqual(['X', 'Z', 'Y']);
+    await act(async () => { state.setActiveList('second'); });
+    server[1] = list('second', '二', ['Z']);
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: 'new', name, oldDeleted: true }));
+    await act(async () => { await state.renameCurrentList('新名'); });
+    expect(mocks.rename.mock.calls[0]![0].contracts.map((c: { code: string }) => c.code).sort()).toEqual(['X', 'Y', 'Z']);
+});
+
+it('改名後舊清單刪不掉而保留時，舊清單的移除記錄還在，舊 GET 不會把商品帶回來', async () => {
+    await mount();
+    await act(async () => { await state.removeSymbol('A'); });
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: 'new', name, oldDeleted: false }));
+    await act(async () => { await state.renameCurrentList('新名'); });
+    expect(state.serverLists.find(l => l.id === 'first')!.contracts.map(c => c.code)).toEqual(['B', 'C']);
+});
+
+it('同代碼的股票與指數調整順序後，面板仍是兩檔', async () => {
+    server[0] = { id: 'first', name: '一', contracts: [A_IND, A_STK, B] };
+    mocks.info.mockImplementation(typed);
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect([...types()].sort()).toEqual(['IND:A', 'STK:A', 'STK:B']);
+});
+
 it('指定合約移除時只刪那一檔，不會刪到同代碼的股票', async () => {
     server[0] = { id: 'first', name: '一', contracts: [A_STK, A_IND, B] };
     mocks.info.mockImplementation(typed);

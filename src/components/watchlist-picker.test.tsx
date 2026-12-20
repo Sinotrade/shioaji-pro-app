@@ -351,5 +351,5 @@ it('右鍵的圖表與到價通知傳入該列的商品，加入其他清單保�
     expect(onChart.mock.calls).toEqual([['2330', false], ['2330', true]]);
     click(byText('加到其他清單…'));
     click(byText('B'));
-    expect(onTransfer).toHaveBeenCalledExactlyOnceWith(['2330'], 'b', false);
+    expect(onTransfer).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ code: '2330' })], 'b', false);
 });
