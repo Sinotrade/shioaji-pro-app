@@ -15,8 +15,10 @@ function statusOf(quantity: number, deals: number, cancelled: number): OrderStat
 // Display projection from documented raw reports; native trading continues to
 // validate against broker state. Null means insufficient/ambiguous evidence.
 /** `codeHint`: the full code of an order this window did not send (the
- * background engine's), used only for a New report without full_code. */
-export function projectOrderReport(rows: AccountedTrade[], report: OrderEventReport, accounts: Account[], codeHint?: string | null): AccountedTrade[] | null {
+ * background engine's), used only for a New report without full_code.
+ *  `counted`: replaying a futures UpdateQty onto a row a read returned, which may
+ *  hold it already: the cancelled total known locally, taken instead of adding. */
+export function projectOrderReport(rows: AccountedTrade[], report: OrderEventReport, accounts: Account[], codeHint?: string | null, counted?: number): AccountedTrade[] | null {
     // 美股委託另由 us-trading-state 投影；台股委託列不收
     if (report.kind !== 'order' || report.market === 'us') return null;
     const body = reportBody(report);
@@ -67,16 +69,18 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: cancelled + report.cancelQuantity } });
     }
     if (report.opType === 'UpdateQty') {
-        // Native 1.7.5 and 1.7.6 report cancel_quantity as this operation's
-        // reduction (1.7.6 simulation: quantity 2 → UpdateQty cancel 1, order 1).
-        // With no fills, its post-reduction order_quantity gives an idempotent
-        // absolute total. Its meaning after fills is not yet wire-verified.
-        if (deals > 0 || !num(rec(body?.status)?.order_quantity) || report.orderQuantity > quantity) return null;
-        const absoluteCancelled = quantity - report.orderQuantity;
-        // 正式期貨一般連線的 order_quantity 是這次減的口數，興櫃整股不足一張或空值會是 0：
-        // 和已知刪單量＋這次減量對不上時（重播除外）交給對帳，不顯示推算的數量。
-        if (absoluteCancelled !== cancelled && absoluteCancelled !== cancelled + report.cancelQuantity) return null;
-        cancelled = absoluteCancelled;
+        if (report.cancelQuantity <= 0) return null;
+        if (report.market === 'futures') {
+            // order_quantity 在正式是這次減的口數、在模擬是剩餘口數；cancel_quantity 兩邊都是這次減的口數。
+            cancelled = counted === undefined ? cancelled + report.cancelQuantity : Math.max(cancelled, counted);
+        } else {
+            // 證券 order_quantity 是不含成交的剩餘量。興櫃整股會被除以 1000 捨去，空值會變 0：
+            // 和已知刪單量＋這次減量對不上（未成交時的重播除外）就交給對帳，不推算。
+            if (!num(rec(body?.status)?.order_quantity) || (contract.exchange === 'OES' && report.orderLot !== 'Odd')) return null;
+            const total = quantity - deals - report.orderQuantity;
+            if (total !== cancelled + report.cancelQuantity && (deals > 0 || total !== cancelled)) return null;
+            cancelled = total;
+        }
     } else if (report.opType === 'Cancel') {
         // Only confirm when known fills and this cancellation account for the
         // whole original order; missing reports require manual reconciliation.

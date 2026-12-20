@@ -426,6 +426,10 @@ const pendingReportKeys = new Set<string>();
 // or count one whose report is still on its way: every deal onto such a row, live or
 // replayed, uses the floor rule (projectTradeDeal). A later read of the order replaces it.
 const responseGaps = new Set<string>();
+// Futures orders whose last read counted more cancelled lots than our reports did.
+// A reduction of at most that many may be one of them arriving late.
+const cancelGaps = new Map<string, number>();
+const isFuturesReduction = (report: OrderReport) => report.market === 'futures' && report.opType === 'UpdateQty' && !report.failed;
 const orderKey = (account: Account, id: string) => `${accountKey(account)}:${id}`;
 let queryEvents: OrderEventReport[] | null = null;
 let queryOverflow = false;
@@ -455,7 +459,7 @@ function ensurePositionEnvironment() {
     snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
-    pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear();
+    pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear(); cancelGaps.clear();
     ++positionDealSequence;
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
@@ -770,9 +774,10 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
         merged.push(...identified.filter(t => !known.has(t.order.id)), ...[...idless.values()].flat());
     }
     let replayFailed = false;
+    const local = new Map(state.trades.filter(t => matches(t.account)).map(t => [t.order.id, t.status.cancel_quantity]));
     for (const report of queryEvents ?? []) {
         const projected = report.kind === 'order'
-            ? projectOrderReport(merged, report, accounts) : projectTradeDeal(merged, report);
+            ? projectOrderReport(merged, report, accounts, null, isFuturesReduction(report) ? local.get(report.id) ?? 0 : undefined) : projectTradeDeal(merged, report);
         if (projected) merged = projected;
         else replayFailed = true;
     }
@@ -780,6 +785,11 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const applied = !queryOverflow && !replayFailed;
     if (applied) {
         state = { ...state, trades: merged };
+        if (account.account_type === 'F') for (const t of incoming) {
+            const gap = t.status.cancel_quantity - (local.get(t.order.id) ?? 0);
+            if (gap > 0) cancelGaps.set(orderKey(account, t.order.id), gap);
+            else cancelGaps.delete(orderKey(account, t.order.id));
+        }
         // A read that lists every fill it counts ends the response's gap; one that still
         // omits details may count a fill whose report is on its way, so the floor stays.
         for (const t of merged) if (t.order.id && matches(t.account)
@@ -1206,7 +1216,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         if (base !== getApiBase()) return;
         query.assertCurrent();
         const saved = state.trades;
-        const savedGaps = new Set(responseGaps);
+        const savedGaps = new Set(responseGaps), savedCancelGaps = new Map(cancelGaps);
         const problems: Problem[] = [];
         const merged = accounts.every((account, i) => mergeOrders(account, rows[i]!, accounts, problems, 'upsert'));
         // A local working order the cache does not know means the cache does
@@ -1225,6 +1235,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
             || connectionEpoch !== before.epochBefore || getStreamStatus() !== 'live') {
             state = { ...state, trades: saved };
             responseGaps.clear(); savedGaps.forEach(key => responseGaps.add(key));
+            cancelGaps.clear(); savedCancelGaps.forEach((gap, key) => cancelGaps.set(key, gap));
             return;
         }
         resolve('orders', CACHE_RESYNC_RESOLVES, before.clockBefore);
@@ -1671,9 +1682,14 @@ function start() {
             const ended = returned || (report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00');
             const owner = ended ? tradableAccounts().find(a => a.account_type === 'F' && a.broker_id === ref?.broker_id && a.account_id === ref.account_id) : undefined;
             const returnKey = owner && report.id && report.ordno ? `${orderKey(owner, report.id)}:${report.ordno}` : '';
-            if (report.ts && report.ts < (orderTimes.get(key) ?? 0) && !returned && !pendingReturns.has(returnKey)) return;
+            if (report.ts && report.ts < (orderTimes.get(key) ?? 0) && !returned && !pendingReturns.has(returnKey)) {
+                // Its price is superseded, its lots are not.
+                if (isFuturesReduction(report)) { raise('orders', 'projection-failed', '減量回報晚到，剩餘數量待手動對帳'); schedulePublish(); }
+                return;
+            }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);
-            const trades = returned ? null : projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
+            const maybeRead = isFuturesReduction(report) && report.cancelQuantity <= (cancelGaps.get(`F:${ref?.broker_id}:${ref?.account_id}:${report.id}`) ?? 0);
+            const trades = returned || maybeRead ? null : projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
             if (!trades && owner && returnKey) {
                 if (pendingReturns.size >= 500 && !pendingReturns.has(returnKey)) {
                     pendingReturns.delete(pendingReturns.keys().next().value!);

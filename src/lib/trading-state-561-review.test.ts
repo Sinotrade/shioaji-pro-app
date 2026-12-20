@@ -283,3 +283,61 @@ describe('#561 reservations', () => {
         expect(row().status.status).toBe('Submitted');
     });
 });
+
+describe('#565 futures reductions against reads', () => {
+    beforeEach(mount);
+    /** 正式一般連線：三個數量欄位都是這次減的口數 */
+    let n = 0;
+    const cut = (quantity: number, ts = 4 + ++n) => order('UpdateQty', { quantity }, { ts, cancel: quantity });
+    const placed = () => order('New', { quantity: 12 });
+    const read = (cancel: number) => queried({ quantity: 12 }, { cancel_quantity: cancel });
+    it('adds every reduction once', async () => {
+        await emit(placed(), cut(4), cut(4), order('UpdatePrice', { quantity: 12, price: 101 }, { ts: 60 }));
+        expect(row()).toMatchObject({ order: { quantity: 12, price: 101 }, status: { status: 'Submitted', cancel_quantity: 8 } });
+        expect(orders().needsReconcile).toBe(false);
+    });
+    it.each([false, true])('a reduction during a refresh is counted once (read includes it: %s)', async included => {
+        await emit(placed(), cut(3));
+        const pending = deferred<AccountedTrade[]>();
+        mocks.trades.mockReset().mockImplementationOnce(() => pending.promise);
+        await wait(1500);
+        let done!: Promise<void>;
+        await act(async () => { done = store.refreshTradingState('orders'); });
+        await emit(cut(4));
+        await act(async () => { pending.resolve([read(included ? 7 : 3)]); await done; });
+        expect(row().status.cancel_quantity).toBe(7);
+    });
+    it('a reduction delivered after the read that already holds it asks to reconcile', async () => {
+        await emit(placed());
+        mocks.trades.mockResolvedValue([read(4)]);
+        await refresh('orders');
+        expect(orders().needsReconcile).toBe(false);
+        await emit(cut(4));
+        expect(row().status.cancel_quantity).toBe(4);
+        expect(orders().needsReconcile).toBe(true);
+        await refresh('orders');
+        expect(orders().needsReconcile).toBe(false);
+        await emit(cut(4));
+        expect(row().status.cancel_quantity).toBe(8);
+        expect(orders().needsReconcile).toBe(false);
+    });
+    it('a reduction larger than anything the read left unexplained is new', async () => {
+        mocks.trades.mockResolvedValue([read(1)]);
+        await refresh('orders');
+        await emit(cut(4));
+        expect(row().status.cancel_quantity).toBe(5);
+    });
+    it('keeps adding after a read that only confirms what the reports said', async () => {
+        await emit(placed(), cut(4));
+        mocks.trades.mockResolvedValue([read(4)]);
+        await refresh('orders');
+        await emit(cut(2));
+        expect(row().status.cancel_quantity).toBe(6);
+        expect(orders().needsReconcile).toBe(false);
+    });
+    it('does not lose an out-of-order reduction silently', async () => {
+        await emit(placed(), order('UpdatePrice', { quantity: 12, price: 101 }, { ts: 900 }), cut(4));
+        expect(row().order.price).toBe(101);
+        expect(orders().needsReconcile).toBe(true);
+    });
+});
