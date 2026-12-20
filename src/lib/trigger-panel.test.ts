@@ -431,6 +431,25 @@ describe('二擇一 (#226)', () => {
         expect(only().ocoLock).toBeUndefined();
     });
 
+    it('成交後刪對應口數: an exit called Filled with lots left over is over for what it filled', async () => {
+        await boot();
+        await pair('fill');
+        await tick(48200);
+        await tick(48400);
+        const rec = engine.getExits()[0]!;
+        const row = (seqno: string) => ({ order: { id: rec.orderId, seqno, ordno: 'o1', account: null, quantity: 3 }, status: { status: 'Filled', deal_quantity: 2, cancel_quantity: 0,
+            deals: [{ seq: 's1', quantity: 2, price: 48400, ts: 1 }] } });
+        engine.applyExitTrade(row('000000') as never); // another channel's order with this id
+        expect(engine.getExits()[0]).toMatchObject({ status: 'working', filled: 0 });
+        (m as unknown as { trades: unknown[] }).trades = [row('S1')];
+        engine.applyExitTrade(row('S1') as never);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'incomplete', filled: 2 });
+        await flush();
+        await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+        expect(only().quantity).toBe(1);
+        expect(only().ocoLock).toBeUndefined();
+    });
+
     it('成交後刪對應口數: fully filled removes the other side', async () => {
         await boot();
         await pair('fill', 2);

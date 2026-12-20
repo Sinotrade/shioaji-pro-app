@@ -148,10 +148,37 @@ function epochSeconds(v: unknown): number | undefined {
     return n;
 }
 
+/** A reservation may be dated with the session it waits for: the day it belongs
+ * to is the one it arrived on (#561). */
+const arrived = (ts: number | undefined, outcome: OperationOutcome) =>
+    outcome === 'Reserved' && ts !== undefined ? Math.min(ts, Date.now() / 1000) : ts;
+
 /** The order number（委託書號）of an order: until a reserved order is released
  * the sidecar repeats the order id there, which is no order number yet (#561). */
 export function realOrdno(id: string, ordno: string | undefined): string {
     return ordno && ordno !== id ? ordno : '';
+}
+
+/** Futures orders of some other channels all carry seqno 000000, so their ids
+ * repeat within one account and day: only the order number tells them apart (#561). */
+export const isSharedSeqno = (seqno: string | undefined) => !!seqno && /^0+$/.test(seqno);
+
+/** Whether `seen` (a report or another row) can be about `order`, which has the
+ * same id and account. A number still unknown (a reservation before its
+ * release) matches by the id alone. A production futures deal adds three
+ * characters to the five of its order. */
+export function sameOrderNumber(order: { id: string; seqno: string; ordno: string }, seen: { kind?: string; seqno: string; ordno: string }): boolean {
+    if (!isSharedSeqno(order.seqno) && !isSharedSeqno(seen.seqno)) return true;
+    if (order.seqno && seen.seqno && isSharedSeqno(order.seqno) !== isSharedSeqno(seen.seqno)) return false;
+    const known = realOrdno(order.id, order.ordno);
+    const named = realOrdno(order.id, seen.ordno);
+    return !known || !named || known === named || (seen.kind === 'deal' && named.length === 8 && named.slice(0, 5) === known);
+}
+
+/** The order's id, with the order number where the id alone names several. */
+export function orderRowId(order: { id: string; seqno: string; ordno: string }): string {
+    const ordno = isSharedSeqno(order.seqno) ? realOrdno(order.id, order.ordno) : '';
+    return ordno ? `${order.id}#${ordno}` : order.id;
 }
 
 function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderReport {
@@ -187,7 +214,7 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
         orderQuantity: num(status.order_quantity),
         cancelQuantity: num(status.cancel_quantity),
         modifiedPrice: num(status.modified_price),
-        ts: epochSeconds(status.exchange_ts),
+        ts: arrived(epochSeconds(status.exchange_ts), outcome),
         eventId: str(body.event_id),
         ...(market === 'us' ? {
             timeInForce: str(order.time_in_force),

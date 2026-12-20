@@ -41,6 +41,7 @@ import {
     applyExitFill,
     applyExitOrderReport,
     fillsFromTrade,
+    listingRowFinality,
     matchDeal,
     type AccountRef,
     type BracketExit,
@@ -50,7 +51,7 @@ import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
-import type { OrderEventReport } from './order-report';
+import { isSharedSeqno, type OrderEventReport } from './order-report';
 import {
     currentProtectionEnv,
     envBase,
@@ -2117,7 +2118,7 @@ function applyExitReport(report: OrderEventReport, base: string) {
 export function applyExitTrade(trade: Trade, opts: { settle?: boolean; env?: string } = {}) {
     if (!main) return;
     for (const rec of exits.slice()) {
-        if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
+        if (rec.orderId !== trade.order.id || !acceptsFills(rec) || isSharedSeqno(trade.order.seqno)) continue;
         if (opts.env && (opts.env !== rec.env || trade.order.account?.account_type !== rec.account.account_type
             || (trade.contract.target_code || trade.contract.code) !== rec.orderCode || trade.order.action !== rec.action)) continue;
         const a = trade.order.account;
@@ -2125,7 +2126,7 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; env?: str
         updateExit(rec.id, e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());
-            const ended = ['Cancelled', 'Failed'].includes(trade.status.status)
+            const ended = ['Cancelled', 'Failed'].includes(trade.status.status) || listingRowFinality(trade) === 'short'
                 || (opts.settle && trade.status.status === 'PartFilled');
             if (next.status === 'working' && ended) {
                 next = { ...next, status: 'incomplete', at: Date.now(),

@@ -221,6 +221,11 @@ describe('bracket registration and partial-fill accumulation', () => {
         expect((await bracket.registerBracket(spec(F1))).createdAt).toBe(today.createdAt); // idempotent the same day
     });
 
+    it('#561 refuses an entry whose id several orders can have (seqno 000000): its fills could not be followed', async () => {
+        await boot();
+        await expect(bracket.registerBracket({ ...spec(F1), seqno: '000000' })).rejects.toThrow('無法辨識');
+    });
+
     it('#561 refuses, visibly, a reused id while the earlier day\'s bracket still protects a position', async () => {
         await boot();
         const old = await bracket.registerBracket(spec(F1));

@@ -19,7 +19,7 @@
 //   become explicit unprotected quantity. Nothing here resends orders.
 
 import type { TrailRules } from './conditional/trailing';
-import { rejectText, type OrderEventReport } from './order-report';
+import { isSharedSeqno, rejectText, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -268,6 +268,8 @@ export type DealMatch =
 export function matchDeal(report: OrderEventReport, orderId: string, account: AccountRef,
     market: BracketPlan['market'], orderCode: string, action: Action): DealMatch {
     if (report.kind !== 'deal' || report.market !== market || report.tradeId !== orderId) return { kind: 'unrelated' };
+    // another channel's order (seqno 000000): its id is no evidence it is this one (#561)
+    if (isSharedSeqno(report.seqno)) return { kind: 'unrelated' };
     const accountOk = reportAccountMatches(report, account);
     if (accountOk === false) return { kind: 'unrelated' }; // same id, other account
     if (accountOk === null) return { kind: 'mismatch', detail: '成交回報缺少帳戶欄位，未計入保護量' };
@@ -295,7 +297,7 @@ export function fillsFromTrade(trade: Trade): FillEvidence[] {
 }
 
 export function tradeMatchesPlan(trade: Trade, p: Pick<BracketPlan, 'account' | 'orderId' | 'orderCode' | 'action'>): boolean {
-    if (trade.order.id !== p.orderId) return false;
+    if (trade.order.id !== p.orderId || isSharedSeqno(trade.order.seqno)) return false;
     const a = trade.order.account;
     if (a && (a.broker_id !== p.account.broker_id || a.account_id !== p.account.account_id)) return false;
     if ((trade.contract.target_code || trade.contract.code) !== p.orderCode) return false;
@@ -372,7 +374,7 @@ export function applyEntryFill(p: BracketPlan, fill: FillEvidence, now: number):
  * (#561). 111 announces fills without stating them: the deals do.
  */
 export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, now: number): BracketPlan {
-    if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market) return p;
+    if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market || isSharedSeqno(report.seqno)) return p;
     if (reportAccountMatches(report, p.account) === false) return p;
     const closed = report.opType === 'Cancel' ? report.outcome === 'Ok'
         : report.outcome === 'Ended' ? p.filled + report.cancelQuantity >= (p.tier?.entryQuantity ?? p.quantity)
@@ -399,14 +401,16 @@ export function applyEntryTrade(p: BracketPlan, trade: Trade, now: number, sourc
     }
     if (source !== 'refreshed' || next.entryClosed) return next;
     const finality = listingRowFinality(trade);
-    if (finality === 'ended' || finality === 'filled') return { ...next, entryClosed: true, updatedAt: now };
+    // short: its fills are in; a lot still to be listed would be protected, so the
+    // entry stays open while that can matter (no exit out yet)
+    if (finality === 'ended' || finality === 'filled' || (finality === 'short' && next.exit)) return { ...next, entryClosed: true, updatedAt: now };
     if (finality === 'inconsistent') {
         next = addIssue(next, 'report-mismatch', '對帳結果的委託數量彼此不一致，未據此判斷委託已結束；請至委託分頁確認', now);
     }
     return next;
 }
 
-export type ListingFinality = 'working' | 'ended' | 'filled' | 'inconsistent';
+export type ListingFinality = 'working' | 'ended' | 'filled' | 'short' | 'inconsistent';
 
 const MAX_SAFE_QUANTITY = Number.MAX_SAFE_INTEGER;
 
@@ -436,6 +440,8 @@ function optionalQuantity(v: unknown): number | undefined | null {
  * (src-tauri execution/sidecar.rs `row_evidence`), pinned by the shared
  * cases in `bracket-finality-scenarios.json`:
  * - Filled: every lot filled (or filled what a reduction left, all counted);
+ *   with lots left over, every count stated: short (New 120/141 ended it,
+ *   #561; or a fill is not listed yet): over, for what it filled;
  * - Cancelled: only with every count stated and accounting for every lot;
  *   Failed: ended;
  * - any status with every lot accounted for: filled / ended;
@@ -473,7 +479,7 @@ export function listingRowFinality(row: unknown): ListingFinality {
     const status = st.status;
     if (status === 'Filled') {
         if (filled === qty || (counted && filled > 0 && gone === qty)) return 'filled';
-        return 'inconsistent';
+        return counted && filled > 0 ? 'short' : 'inconsistent';
     }
     if (status === 'PartFilled' && filled === 0) return 'inconsistent';
     if (status === 'Cancelled') return counted && gone === qty ? 'ended' : 'inconsistent';
@@ -496,7 +502,7 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
 /** Exit order report: a failed New, an ended order, or a Cancel that did not fail,
  * ends the exit. It keeps counting fills and shows what is outstanding. */
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
-    if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
+    if (report.kind !== 'order' || report.id !== exit.orderId || isSharedSeqno(report.seqno)) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
     const ended = report.opType === 'Cancel' ? !report.failed : report.outcome === 'Ended' || (report.opType === 'New' && report.failed);
     if (!ended || exit.status === 'filled' || exit.status === 'incomplete') return exit;

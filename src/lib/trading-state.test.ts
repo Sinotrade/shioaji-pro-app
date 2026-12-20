@@ -3168,3 +3168,152 @@ describe('#561 reserved rows across reads, days and reconnects', () => {
         expect(row()!.status.status).toBe('Submitted');
     });
 });
+
+describe('#561 facts from production reports', () => {
+    const DAY = 86400;
+    /** A 3-lot order report; `o` / `s`: order and status fields. */
+    const rep = (op: string, code = '00', ts = epoch + 2, o: object = {}, s: object = {}, msg = '') => {
+        const body = (order('new', 100, ts, op).raw as { data: { StockOrder: { operation: object; order: object; status: object } } }).data.StockOrder;
+        return normalizeOrderEvent({ state: 'StockOrder', data: { StockOrder: { ...body, operation: { op_type: op, op_code: code, op_msg: msg },
+            order: { ...body.order, ordno: 'A1', ...o }, status: { ...body.status, ...s } } } })!;
+    };
+    const rows = () => store.getTradingState().trades;
+    const reasons = () => store.getTradingState().queries.orders.reasons;
+    /** A futures reservation announced with 00 carries a text only futures have: 53 here. */
+    const reserve = (ts: number) => rep('New', '53', ts);
+
+    it('a reservation dated in the future holds back neither its cancel nor its release', async () => {
+        await emit(reserve(epoch + DAY));
+        expect(rows()[0]!.status.order_ts).toBeLessThan(epoch + 60);
+        await emit(rep('Cancel', '00', epoch - 5, {}, { cancel_quantity: 3 }));
+        expect(rows()[0]!.status.status).toBe('Cancelled');
+    });
+
+    it('a reservation dated in the future by a read is dated when it is read', async () => {
+        await emit(rep('New'));
+        const held = rows()[0]!;
+        mocks.trades.mockResolvedValue([{ ...held, status: { ...held.status, status: 'PreSubmitted', order_ts: epoch + DAY } }]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); await store.refreshTradingState('orders'); });
+        expect(rows()[0]!.status.order_ts).toBeLessThan(epoch + 60);
+        // the next day the id is another order's
+        vi.setSystemTime((epoch + DAY) * 1000);
+        await emit(rep('New', '00', epoch + DAY, { quantity: 2, price: 90, ordno: 'B2' }));
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0]).toMatchObject({ order: { ordno: 'B2', quantity: 2 }, status: { status: 'Submitted' } });
+    });
+
+    it('a New after the Reject does not make the order work again', async () => {
+        mocks.trades.mockClear().mockRejectedValue(new Error('offline'));
+        await emit(rep('Reject', '00', epoch + 3, { quantity: 0, price: 120 }));
+        await recovery();
+        await emit(rep('New', '00', epoch + 2));
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0]).toMatchObject({ order: { quantity: 3, price: 100 }, status: { status: 'Cancelled' } });
+        expect(remainingWorkingOrderQuantity(rows()[0]!)).toBe(0);
+        // nor does an order response
+        await emit(rep('New', '00', epoch + DAY, { ordno: 'B2' })); // the next day's order is its own
+        expect(rows()[0]!.status.status).toBe('Submitted');
+    });
+
+    it('an order response after the Reject is over too', async () => {
+        await emit(rep('New'));
+        const response = { ...rows()[0]!, status: { ...rows()[0]!.status, status: 'PendingSubmit' as const } };
+        mocks.trades.mockResolvedValue([]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); await store.refreshTradingState('orders'); });
+        expect(rows()).toHaveLength(0);
+        mocks.trades.mockRejectedValue(new Error('offline'));
+        await emit(rep('Reject', '00', epoch + 3, { quantity: 0 }));
+        await act(async () => { mocks.response!({ trade: response, account: mocks.account } as never); vi.advanceTimersByTime(50); });
+        expect(remainingWorkingOrderQuantity(rows()[0]!)).toBe(0);
+    });
+
+    it('the Cancel of a Reject counts although it is stamped earlier', async () => {
+        await emit(rep('New'));
+        await emit(stockFill({ ordno: 'A1' }));
+        await emit(rep('Reject', '00', epoch + 12, { quantity: 0 }));
+        for (let i = 0; i < 2; i++) await emit(rep('Cancel', '00', epoch + 11, {}, { cancel_quantity: 2 }));
+        expect(rows()[0]!.status).toMatchObject({ status: 'Cancelled', deal_quantity: 1, cancel_quantity: 2 });
+        // the new SDK lists what is left of it as Filled: that settles it
+        const row = rows()[0]!;
+        mocks.trades.mockResolvedValue([{ ...row, status: { ...row.status, status: 'Filled', cancel_quantity: 0 } }]);
+        await recovery();
+        expect(rows()[0]!.status).toMatchObject({ deal_quantity: 1, cancel_quantity: 2 });
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+    });
+
+    it('an older SDK that still lists it as Submitted ends nothing and settles nothing', async () => {
+        await emit(rep('New'));
+        await emit(stockFill({ ordno: 'A1' }));
+        mocks.trades.mockResolvedValue([rows()[0]!]);
+        await emit(rep('New', '120', epoch + 12));
+        await recovery();
+        expect(rows()[0]!.status).toMatchObject({ status: 'Cancelled', deal_quantity: 1 });
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+    });
+
+    describe('two orders of another channel with one id (seqno 000000)', () => {
+        const x = { seqno: '000000', ordno: 'X1' };
+        const y = { seqno: '000000', ordno: 'Y1' };
+        const of = (ordno: string) => rows().filter(t => t.order.ordno === ordno);
+
+        it('each keeps its own report times, end and read', async () => {
+            await emit(rep('New', '00', epoch + 2, x));
+            await emit(rep('New', '00', epoch + 9, y));
+            const [first, second] = [of('X1')[0]!, of('Y1')[0]!];
+            await emit(rep('UpdatePrice', '00', epoch + 5, x, { modified_price: 101 })); // earlier than the other's New
+            expect(of('X1')[0]!.status.modified_price).toBe(101);
+            mocks.trades.mockClear().mockResolvedValue([first, { ...second, status: { ...second.status, status: 'Cancelled', cancel_quantity: 3 } }]);
+            await emit(rep('Reject', '00', epoch + 10, { ...y, quantity: 0 }));
+            expect([of('X1')[0]!.status.status, of('Y1')[0]!.status.status]).toEqual(['Submitted', 'Cancelled']);
+            await recovery();
+            expect(rows()).toHaveLength(2);
+            expect(of('X1')[0]!.status.modified_price).toBe(101);
+            expect(of('Y1')[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3 });
+            expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+            // the other one's end is read as well
+            await emit(rep('Reject', '00', epoch + 11, { ...x, quantity: 0 }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+            expect(mocks.trades).toHaveBeenCalledTimes(2);
+        });
+
+        it('a cache read adds and updates each without merging them', async () => {
+            await emit(rep('New', '00', epoch + 2, x));
+            await emit(rep('New', '00', epoch + 2, y));
+            const listed = rows().map(t => ({ ...t, status: { ...t.status, msg: `read ${t.order.ordno}` } }));
+            mocks.trades.mockClear().mockResolvedValue([...listed].reverse());
+            await emit(rep('New', '77', epoch + 3, { id: 'other', seqno: 'other', ordno: 'O1' }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1500); await store.refreshTradingState('orders'); });
+            expect(rows().map(t => [t.order.ordno, t.status.msg]).filter(r => r[0] !== 'O1').sort()).toEqual([['X1', 'read X1'], ['Y1', 'read Y1']]);
+        });
+
+        it('two reservations without their numbers are never made one by a cache read', async () => {
+            await emit(rep('New', '53', epoch + 2, { seqno: '000000', ordno: 'new' }));
+            const [first] = rows();
+            const pair = [first!, { ...first!, order: { ...first!.order, price: 90 } }];
+            mocks.trades.mockClear().mockResolvedValue(pair);
+            await act(async () => { await vi.advanceTimersByTimeAsync(1500); await store.refreshTradingState('orders'); });
+            expect(rows().map(t => t.order.price)).toEqual([100, 90]);
+            // a cancel naming neither ends neither
+            await emit(rep('Cancel', '00', epoch + 4, { seqno: '000000', ordno: '' }, { cancel_quantity: 3 }));
+            expect(rows().map(t => t.status.status)).toEqual(['PreSubmitted', 'PreSubmitted']);
+            expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+            // nor does the reconnect's cache read
+            mocks.trades.mockClear();
+            await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+            await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+            expect(mocks.trades.mock.calls.map(c => c[2].refresh)).toContain(false);
+            expect(rows().map(t => t.order.price)).toEqual([100, 90]);
+        });
+
+        it('a deal that names neither waits and is never guessed', async () => {
+            await emit(rep('New', '00', epoch + 2, x));
+            await emit(rep('New', '00', epoch + 2, y));
+            await emit(stockFill({ seqno: '000000', ordno: 'Z1' }));
+            expect(rows().map(t => t.status.deal_quantity)).toEqual([0, 0]);
+            expect(reasons().length).toBeGreaterThan(0);
+            await emit(stockFill({ seqno: '000000', ordno: 'Y1', exchange_seq: 'f2' }));
+            expect([of('X1')[0]!.status.deal_quantity, of('Y1')[0]!.status.deal_quantity]).toEqual([0, 1]);
+        });
+    });
+});

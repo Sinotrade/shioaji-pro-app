@@ -1,8 +1,8 @@
 import { canTrade } from './account-tradable';
-import { rejectText, type OrderEventReport } from './order-report';
+import { isSharedSeqno, realOrdno, rejectText, sameOrderNumber, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
-import type { AccountedTrade, OrderStatusName } from './types/order';
+import type { AccountedTrade, OrderStatusName, Trade } from './types/order';
 
 const rec = (v: unknown) => v && typeof v === 'object' ? v as Record<string, unknown> : undefined;
 // Statuses a reserved order can have before its release is known.
@@ -26,6 +26,27 @@ export function fromEarlierDay(row: AccountedTrade, ts: number): boolean {
     return last > 0 && orderDay(last) < orderDay(ts);
 }
 
+/** A row the broker calls Filled although lots are left over: the exchange
+ * cancelled the rest (New 120/141). It is over, and its fills are what it says. */
+export const filledShort = (t: Trade) => t.status.status === 'Filled' && t.status.deal_quantity + t.status.cancel_quantity < t.order.quantity;
+
+/** The row a report is about, of those with its id and account; undefined for
+ * none. Where the id names several orders (`isSharedSeqno`) it must be the one
+ * with the report's order number, or the one reservation still without a
+ * number on the same terms; null when that cannot be told. */
+function rowOf(rows: AccountedTrade[], report: OrderEventReport): AccountedTrade | null | undefined {
+    const fits = rows.filter(t => sameOrderNumber(t.order, report));
+    if (!isSharedSeqno(report.seqno)) return fits[0];
+    const numbered = fits.filter(t => realOrdno(t.order.id, t.order.ordno));
+    if (report.ordno && numbered.length) return numbered[0];
+    if (fits.length > 1 || numbered.length) return null;
+    const row = fits[0];
+    const same = !row || !report.ordno || (row.order.action === report.action
+        && (report.kind === 'deal' || report.opType !== 'New' || (row.order.quantity === report.quantity
+            && [row.order.price, row.status.modified_price].includes(report.price))));
+    return same ? row : undefined;
+}
+
 // Display projection from documented raw reports; native trading continues to
 // validate against broker state. Null means insufficient/ambiguous evidence.
 /** `codeHint`: the full code of an order this window did not send (the
@@ -46,7 +67,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         || !['Buy', 'Sell'].includes(report.action ?? '') || !num(order.quantity)
         || !num(order.price) || !num(rec(body?.status)?.cancel_quantity)
         || typeof contract.code !== 'string' || !['STK', 'FUT', 'OPT', 'WRT'].includes(String(contract.security_type))) return null;
-    const found = rows.find(t => t.order.id === report.id && t.account?.account_type === account.account_type && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
+    const found = rowOf(rows.filter(t => t.order.id === report.id && t.account?.account_type === account.account_type
+        && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id), report);
+    if (found === null) return null;
     // A New on a later day than the row: the release of a reserved order only
     // when it is the same order (a read may have shown it working already);
     // otherwise the id names a new one (#561).
@@ -67,6 +90,12 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (old && ['Unknown', 'Reserved', 'InProgress'].includes(report.outcome)
         && !['PendingSubmit', 'Inactive'].includes(old.status.status)) return rows;
     if (!old && report.opType !== 'New') return null;
+    // The Cancel that states what an already ended order lost: counted once, and
+    // only when it accounts for the rest (a Reject says nothing about it, #561).
+    if (old && ['Cancelled', 'Filled'].includes(old.status.status) && report.opType === 'Cancel' && report.outcome === 'Ok' && report.cancelQuantity > 0
+        && old.status.deal_quantity + old.status.cancel_quantity + report.cancelQuantity === old.order.quantity) {
+        return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: t.status.cancel_quantity + report.cancelQuantity } });
+    }
     // The exchange rejected it, or cancelled it on a price change: its terms stay as
     // they were. Counts only when they add up on an order never reduced (the
     // report may count a reduction in or not); else update_status has them.
@@ -158,8 +187,8 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (body?.subaccount) return null;
     const seq = body?.exchange_seq;
     if (typeof seq !== 'string' || !seq) return null;
-    const old = rows.find(t => t.order.id === report.tradeId && t.account?.account_id === body?.account_id
-        && t.account?.broker_id === body?.broker_id && t.account?.account_type === (report.market === 'stock' ? 'S' : 'F'));
+    const old = rowOf(rows.filter(t => t.order.id === report.tradeId && t.account?.account_id === body?.account_id
+        && t.account?.broker_id === body?.broker_id && t.account?.account_type === (report.market === 'stock' ? 'S' : 'F')), report);
     if (!old) return null;
     if (old.order.action !== report.action) return null;
     const code = report.market === 'futures' ? (body?.full_code || body?.code) : body?.code;
@@ -182,7 +211,7 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     }
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
         ...(AWAITING_RELEASE.includes(t.status.status) ? { status_code: '', msg: '' } : {}),
-        status: t.status.status === 'Cancelled' && quantity < t.order.quantity
-            ? 'Cancelled' : statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
+        status: ['Cancelled', 'Filled'].includes(t.status.status) && quantity < t.order.quantity
+            ? t.status.status : statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
         deals: [...held, detail] } });
 }

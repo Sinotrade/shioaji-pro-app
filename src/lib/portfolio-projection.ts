@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import type { OrderEventReport } from './order-report';
+import { sameOrderNumber, type OrderEventReport } from './order-report';
 import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
 import { consumeFifo } from './futures-fifo';
@@ -48,7 +48,7 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     if (!account || text(body.subaccount) || body.combo === true || (body.combo && typeof body.combo === 'object')) return null;
     const trade = trades.find(t => t.order.id === report.tradeId
         && t.account?.account_type === account.account_type
-        && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
+        && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id && sameOrderNumber(t.order, report));
     const lot = text(body.order_lot);
     if (type === 'S' && !['Common', 'Odd', 'IntradayOdd', 'Fixing', 'BlockTrade'].includes(lot)) return null;
     const condition = type === 'S' ? text(body.order_cond) : '';

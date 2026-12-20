@@ -45,7 +45,7 @@ import {
 import { orderDay } from './order-projection';
 import { onTrackedReport, recentReportsFor, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
-import type { OrderEventReport } from './order-report';
+import { isSharedSeqno, type OrderEventReport } from './order-report';
 import {
     currentProtectionEnv,
     envBase,
@@ -577,6 +577,7 @@ async function reconcile(id: string): Promise<{ health: TradeCacheHealth['state'
 function register(spec: BracketSpec): BracketPlan {
     if (!spec.env || spec.env !== currentProtectionEnv()) throw new Error('伺服器或模擬／正式模式已切換或未確認，括號單未登記');
     if (!spec.orderId || !spec.account?.broker_id || !spec.account?.account_id) throw new Error('進場單缺少委託或帳戶識別，括號單未登記');
+    if (isSharedSeqno(spec.seqno)) throw new Error('進場單的委託序號無法辨識是哪一筆，括號單未登記');
     if (!Number.isSafeInteger(spec.quantity) || spec.quantity <= 0) throw new Error('進場數量無效');
     if (spec.orderLot && spec.orderLot !== 'Common' && (spec.account.account_type !== 'S' || spec.orderLot !== 'IntradayOdd')) {
         throw new Error('括號單僅支援整股與盤中零股，未登記');
