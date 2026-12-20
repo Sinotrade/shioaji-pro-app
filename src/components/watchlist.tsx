@@ -379,7 +379,7 @@ export function Watchlist({
         const { target } = event;
         if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return;
         // 按住 Esc 的連發不往下一層收（同 useEscClose）
-        if (event.repeat ? layered : closeLayer(inSearch(target))) event.preventDefault();
+        if (event.repeat ? layered : closeLayer(inSearch(target) || lastInSearch.current)) event.preventDefault();
     };
     // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
     // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、焦點、按鍵、滾輪）還在面板裡（含它的選單、對話框）
@@ -639,7 +639,10 @@ export function Watchlist({
                         // Expanded details handle their own Esc; anything else closes and returns to the input.
                         if (e.key !== 'Escape') return;
                         e.preventDefault();
+                        // Moving the focus here is not a user action: after one in another panel, the next Esc stays there (UX-KEY-1).
+                        const left = outside.current;
                         inputRef.current?.focus();
+                        outside.current = left;
                         closePopup();
                     }}>
                         {suggestions.length > 0 && <div id={listId} role='listbox' aria-label='搜尋結果'>

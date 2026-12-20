@@ -660,6 +660,48 @@ it('舊代碼轉換的寫入還在進行時搬入商品，搬移排在它後面�
     expect(serverCodes('first')).toEqual(['Y']);
 });
 
+it('搬移只收到一部分時，目的清單的畫面照回應更新，之後調整順序不會漏掉已加入的那檔', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['P', 'Q'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockImplementation(async () => (server[1] = list('second', '二', ['P', 'Q', 'X'])));
+    await act(async () => { await state.transferSymbols(['X', 'Y'], 'second', true); });
+    expect(mocks.remove).not.toHaveBeenCalled();
+    await act(async () => { state.setActiveList('second'); });
+    mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { state.reorderSymbol('P', 'Q'); });
+    expect(serverCodes('second')).toEqual(['Q', 'P', 'X']);
+});
+
+it('目的清單先前存順序失敗，搬入成功後打開它會載入，不會一直轉圈', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['P', 'Q'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    mocks.sync.mockRejectedValueOnce(new Error('offline'));
+    mocks.fetchLists.mockImplementationOnce(async () => server).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { state.reorderSymbol('P', 'Q'); });
+    expect(state.loadError).toBe(true);
+    await act(async () => { state.setActiveList('first'); });
+    mocks.add.mockImplementation(async () => (server[1] = list('second', '二', ['P', 'Q', 'X'])));
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    await act(async () => { state.setActiveList('second'); });
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(codes()).toEqual(['P', 'Q', 'X']);
+});
+
+it('舊代碼轉換寫入後清單從伺服器消失，切回來顯示載入失敗，不會一直轉圈', async () => {
+    server = [list('first', '一', ['X']), list('second', '二', ['OLD'])];
+    mocks.info.mockImplementation(migrateOld);
+    let release!: () => void;
+    mocks.sync.mockImplementationOnce(() => new Promise<void>(r => { release = r; }));
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    await act(async () => { state.setActiveList('second'); });
+    server = [server[0]!];
+    await act(async () => { release(); await new Promise(r => setTimeout(r, 20)); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+});
+
 it('舊代碼轉換還沒寫入前切走再切回來不能調整順序，清單不會被清空', async () => {
     server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD', 'A'])];
     mocks.info.mockImplementation(migrateOld);

@@ -347,6 +347,36 @@ it('清單載入中打開搜尋列，焦點留在「加入商品」：Esc 照樣
     expect(leaked).toBe(0);
 });
 
+it('焦點在工具列、最後在搜尋列上滾動：Esc 收搜尋列，不算進雙擊 Esc', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    button('更多')!.focus();
+    await act(async () => {
+        document.querySelector('[aria-label="搜尋商品"]')!.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    });
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('焦點在搜尋結果的商品資料、最後在別的面板滾動：第一下 Esc 只收結果，之後的不被自選清單吃掉', async () => {
+    search.suggestions = [{ code: '2454', security_type: 'STK', exchange: 'TSE', detail: '', region: 'TW', name: '聯發科' }];
+    await render();
+    await click(button('加入商品（/）'));
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜尋商品"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => { setter.call(input, '2454'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    const inside = [...document.querySelectorAll<HTMLElement>('summary, button:not([role=option])')].find(n => !host.contains(n));
+    expect(inside).toBeDefined();
+    await act(async () => inside!.focus());
+    await outside('wheel');
+    await press('Escape');
+    expect(document.activeElement).toBe(input);
+    await press('Escape');
+    expect(leaked).toBe(1);
+    expect(document.querySelector('[aria-label="搜尋商品"]')).not.toBeNull();
+});
+
 it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
     await render();
     await startEdit();

@@ -644,6 +644,12 @@ export function useWatchlist() {
             const desired = desiredContracts.current.get(id);
             const contracts = desired?.map(toWire) ?? list.contracts;
             void loadList({ ...list, contracts }, true);
+        } else {
+            // 等待重新載入的清單已經不在伺服器上：結束載入，讓使用者重試
+            ++loadSeq.current;
+            canReplaceList.current = false;
+            setLoading(false);
+            setLoadError(true);
         }
     };
 
@@ -799,12 +805,15 @@ export function useWatchlist() {
                     // 回應裡有的都記成已確認的成員（含原本就在的）：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
                     contracts.filter(c => present.has(membershipKey(c))).forEach(c => changes.set(membershipKey(c), c));
                     committedMembership.current.set(target, changes);
-                    if (!contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
-                    confirmed = true;
+                    // 只收到一部分也照回應更新：舊的本機內容少了已加入的那檔，之後存順序會把它蓋掉。
+                    // 先前存失敗的順序也以這份為準
                     desiredContracts.current.delete(target);
                     pendingServerContracts.current.delete(target);
+                    failedSaves.current.delete(target);
                     committedOrder.current.set(target, saved.contracts);
                     applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
+                    if (!contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
+                    confirmed = true;
                 });
                 copied = true;
                 // 只有寫入的回應能證明商品在目的清單。GET 可能是舊快照（剛被移除、整份清單剛刪掉），
