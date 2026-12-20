@@ -419,6 +419,49 @@ it('最後操作在別的面板時，列自己換位置還原焦點不會把 Esc
     expect(leaked).toBe(1);
 });
 
+it('最後操作在別的面板時，選單收起後自動把焦點還給按鈕，不會把 Esc 搶回來', async () => {
+    await render();
+    await startEdit();
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    await outside('wheel');
+    await act(async () => button('完成')!.focus());
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
+it('最後在搜尋列滾動時，選單收起後自動把焦點還給「更多」，Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    await act(async () => {
+        document.querySelector('[aria-label="搜尋商品"]')!.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+        button('更多')!.focus();
+    });
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('從別的面板按 Tab 移進來後，Esc 歸面板；按 Tab 移出去後不吃 Esc', async () => {
+    await render();
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    await startEdit();
+    await act(async () => other.focus());
+    await outside('pointerdown');
+    await press('Tab');
+    await act(async () => button('完成')!.focus());
+    await press('Escape');
+    expect(button('完成')).toBeUndefined();
+    expect(leaked).toBe(0);
+    await startEdit();
+    await press('Tab');
+    await act(async () => { other.focus(); other.blur(); });
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
 it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
     await render();
     await startEdit();

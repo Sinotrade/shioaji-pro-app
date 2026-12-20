@@ -382,9 +382,11 @@ export function Watchlist({
         if (event.repeat ? layered : closeLayer(inSearch(target) || lastInSearch.current)) event.preventDefault();
     };
     // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
-    // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、焦點、按鍵、滾輪）還在面板裡（含它的選單、對話框）
+    // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、按鍵、滾輪）還在面板裡（含它的選單、對話框）
     // 就照樣處理；最後操作在別處就不吃，照常算進雙擊 Esc。
+    // 取得焦點本身不算操作：選單收起、列換位置都會由程式還原焦點。只有按 Tab 移過來的才算。
     const outside = useRef(false);
+    const tabbed = useRef(false);
     // 操作當下就記在哪一區：點過的搜尋建議可能馬上卸載，之後再查 DOM 就查不到
     const lastInSearch = useRef(false);
     const enter = (event: { target: EventTarget; key?: string }) => {
@@ -398,12 +400,14 @@ export function Watchlist({
     closeLayerRef.current = closeLayer;
     useEffect(() => {
         outside.current = false;
+        tabbed.current = false;
         const doc = frameRef.current?.ownerDocument;
         if (!layered || !doc) return;
         const leave = (event: Event & { key?: string }) => {
             if (event.key && NOT_INPUT.has(event.key)) return;
-            // 有焦點的列換位置時，React 會自己還原焦點（這時 onFocus 不會觸發）：不是使用者操作，維持原狀
-            if (event.type === 'focusin' && frameRef.current?.contains(event.target as Node)) return;
+            if (event.type !== 'focusin') tabbed.current = event.key === 'Tab';
+            // 有焦點的列換位置時，React 還原焦點不會觸發 onFocus，所以面板裡的一律留給 onFocus 判斷
+            else if (!tabbed.current || frameRef.current?.contains(event.target as Node)) return;
             outside.current = true;
         };
         const onKey = (event: globalThis.KeyboardEvent) => {
@@ -499,7 +503,7 @@ export function Watchlist({
     const toggleEdit = () => { keepFocus.current = true; setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
     const dragDown = !!drop && rows.findIndex(i => keyOf(i) === dragging) < rows.findIndex(i => keyOf(i) === drop);
     return <TooltipProvider>
-        <div ref={frameRef} className={styles.frame} onFocus={enter} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
+        <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
             if (watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();
@@ -641,10 +645,7 @@ export function Watchlist({
                         // Expanded details handle their own Esc; anything else closes and returns to the input.
                         if (e.key !== 'Escape') return;
                         e.preventDefault();
-                        // Moving the focus here is not a user action: after one in another panel, the next Esc stays there (UX-KEY-1).
-                        const left = outside.current;
                         inputRef.current?.focus();
-                        outside.current = left;
                         closePopup();
                     }}>
                         {suggestions.length > 0 && <div id={listId} role='listbox' aria-label='搜尋結果'>
