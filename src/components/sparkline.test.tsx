@@ -40,24 +40,41 @@ const ctx = {
     },
 };
 
-const kbars = (closes: number[]) => ({ datetime: closes.map(() => '2026-12-04 09:00:00'), Close: closes });
-const contract = (code: string) => ({ code }) as ContractBase;
+const kbars = (closes: number[], at = '2026-12-04 09:00:00') => ({ datetime: closes.map(() => at), Close: closes });
+const contract = (code: string, security_type = 'STK') => ({ code, security_type }) as ContractBase;
+
+// 畫面上看不看得到由測試決定；沒有指定就一律看得到
+let onScreen: (code: number, visible: boolean) => void;
+let startVisible = true;
+const dwell = () => act(async () => { await new Promise((r) => setTimeout(r, 170)); });
 
 describe('Sparkline', () => {
     let renderer: ReactTestRenderer | null = null;
-    const el = (props: ComponentProps<typeof Sparkline>) => createElement(Sparkline, props);
-    const mount = (props: ComponentProps<typeof Sparkline>) =>
-        act(async () => {
-            renderer = create(el(props), {
-                createNodeMock: () => ({ clientWidth: 64, width: 0, height: 0, getContext: () => ctx }),
-            });
+    const createNodeMock = () => ({ clientWidth: 64, width: 0, height: 0, getContext: () => ctx });
+    const mount = async (...rows: ComponentProps<typeof Sparkline>[]) => {
+        await act(async () => {
+            renderer = create(createElement('div', null, rows.map((row, key) => createElement(Sparkline, { key, ...row }))), { createNodeMock });
         });
+        await dwell();
+    };
+    const el = (props: ComponentProps<typeof Sparkline>) => createElement('div', null, [createElement(Sparkline, { key: 0, ...props })]);
 
     beforeEach(() => {
         line = null;
         mocks.kbars.mockReset();
-        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+        startVisible = true;
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: new Date('2026-12-04T09:01:00+08:00') });
         vi.stubGlobal('window', { devicePixelRatio: 1 });
+        vi.stubGlobal('document', { hidden: false, addEventListener() {}, removeEventListener() {} });
+        const nodes: unknown[] = [];
+        vi.stubGlobal('IntersectionObserver', class {
+            constructor(notify: (entries: object[]) => void) {
+                onScreen = (i, visible) => notify([{ target: nodes[i], isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]);
+            }
+            observe(node: unknown) { nodes.push(node); onScreen(nodes.length - 1, startVisible); }
+            unobserve() {}
+            disconnect() {}
+        });
         vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: (name: string) => name }));
         vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
             cb(0);
@@ -103,13 +120,81 @@ describe('Sparkline', () => {
         await act(async () => {
             await vi.advanceTimersByTimeAsync(60_000);
         });
-        expect(line?.points).toBe(4);
+        // 隔天的成交是新的交易日：不接在昨天的曲線後面
+        expect(line?.points).toBe(2);
 
         // traded, then the market closed with the app open: no repeat closes all night
         await act(async () => {
             await vi.advanceTimersByTimeAsync(30 * 60_000);
         });
-        expect(line?.points).toBe(4);
+        expect(line?.points).toBe(2);
+    });
+
+    it.each([
+        ['2026-12-05 週六', '2026-12-05T10:00:00+08:00', '2026-12-04', '2026-12-06'],
+        ['2026-12-06 週日', '2026-12-06T10:00:00+08:00', '2026-12-04', '2026-12-07'],
+        ['2026-12-07 週一開盤前', '2026-12-07T08:00:00+08:00', '2026-12-04', '2026-12-08'],
+        ['2026-12-08 週二', '2026-12-08T08:00:00+08:00', '2026-12-07', '2026-12-09'],
+    ])('%s：從前一個平日查起，一次就有上一個交易日的走勢', async (name, now, start, end) => {
+        vi.setSystemTime(new Date(now));
+        mocks.kbars.mockResolvedValue(kbars([10, 11, 12], '2026-12-04 13:30:00'));
+        await mount({ contract: contract(name) });
+        expect(mocks.kbars).toHaveBeenCalledExactlyOnceWith(expect.anything(), start, end);
+        expect(line?.points).toBe(3);
+    });
+
+    it('連假查不到時只往回多查一次，仍然沒有就留空', async () => {
+        mocks.kbars.mockResolvedValueOnce(kbars([])).mockResolvedValueOnce(kbars([10, 11], '2026-11-25 13:30:00'));
+        await mount({ contract: contract('HOLIDAY') });
+        expect(mocks.kbars.mock.calls[1]!.slice(1)).toEqual(['2026-11-19', '2026-12-05']);
+        expect(line?.points).toBe(2);
+
+        act(() => renderer!.unmount());
+        mocks.kbars.mockReset().mockResolvedValue(kbars([]));
+        await mount({ contract: contract('NODATA') });
+        expect(mocks.kbars).toHaveBeenCalledTimes(2);
+        expect(line).toBeNull();
+    });
+
+    it('週末晚到的快照不會把上一個交易日的走勢洗掉', async () => {
+        vi.setSystemTime(new Date('2026-12-06T10:00:00+08:00'));
+        mocks.kbars.mockResolvedValue(kbars([10, 11, 12], '2026-12-04 13:30:00'));
+        const c = contract('LATE');
+        await mount({ contract: c });
+        act(() => renderer!.update(el({ contract: c, last: 12 })));
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(line!.points).toBeGreaterThanOrEqual(4);
+    });
+
+    it('只查看得到的列：快速捲過不查，同時最多 4 筆，捲走再捲回不重查', async () => {
+        startVisible = false;
+        let finish!: (k: object) => void;
+        mocks.kbars.mockImplementation(() => new Promise((r) => { finish = r; }));
+        await mount(...Array.from({ length: 30 }, (_, i) => ({ contract: contract(`ROW${i}`) })));
+        expect(mocks.kbars).not.toHaveBeenCalled();
+
+        await act(async () => { onScreen(20, true); });
+        await act(async () => { onScreen(20, false); });
+        await dwell();
+        expect(mocks.kbars).not.toHaveBeenCalled();
+
+        await act(async () => { for (let i = 0; i < 6; i++) onScreen(i, true); });
+        await dwell();
+        expect(mocks.kbars.mock.calls.map(([c]) => c.code)).toEqual(['ROW0', 'ROW1', 'ROW2', 'ROW3']);
+        mocks.kbars.mockResolvedValue(kbars([10, 11]));
+        await act(async () => { finish(kbars([10, 11])); });
+        expect(mocks.kbars).toHaveBeenCalledTimes(6);
+
+        await act(async () => { onScreen(4, false); });
+        await act(async () => { onScreen(4, true); });
+        await dwell();
+        expect(mocks.kbars).toHaveBeenCalledTimes(6);
+    });
+
+    it('同代碼的股票與指數各查各的', async () => {
+        mocks.kbars.mockResolvedValue(kbars([10, 11]));
+        await mount({ contract: contract('SAME') }, { contract: contract('SAME', 'IND') }, { contract: contract('SAME') });
+        expect(mocks.kbars.mock.calls.map(([c]) => c.security_type)).toEqual(['STK', 'IND']);
     });
 
     it('draws at most 90 evenly spaced points plus the live price, loaded and appended alike', async () => {
