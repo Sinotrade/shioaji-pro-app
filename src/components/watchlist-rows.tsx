@@ -137,6 +137,7 @@ function tracks(layout: WatchLayout) {
     const { symbol, lead, line, cols, sizes, end } = layout;
     const main = cols.filter(c => c === 'price' || c === 'chg' || c === 'pct');
     const other = cols.slice(main.length);
+    // 漲跌幅疊在成交下面時兩者共用一欄（sizes.pct 是 0）
     const tracks = [lead, symbol, line, ...cols.map(c => sizes[c]), end].filter(Boolean);
     return { main, other, gridTemplateColumns: tracks.map(rem).join(' ') };
 }
@@ -154,13 +155,13 @@ export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPr
             {active && <Arrow className={icon.sm} aria-hidden />}{name}
         </button>;
     };
-    return <div className={css.header} style={{ gridTemplateColumns }}>
+    return <div className={css.header} data-fit={layout.fit} style={{ gridTemplateColumns }}>
         <span className={css.symbolHead} style={{ gridColumn: layout.lead ? 'span 2' : undefined }}>
             {heading('symbol')}
             {sort !== 'custom' && <Tool label="回到自訂順序" glyph={Undo2} onClick={() => writeWatchPrefs({ sort: 'custom' })} />}
         </span>
         {!!layout.line && <span />}
-        {layout.cols.map(heading)}
+        {layout.stack ? <span className={css.stackHead}>{layout.cols.map(heading)}</span> : layout.cols.map(heading)}
     </div>;
 }
 
@@ -270,15 +271,17 @@ function RowBody({
     const color = block || solid ? '' : panel.dirText[direction(values.chg)];
     const extCells = ext && extValues(ext);
     // 美股條列有盤前盤後價時，成交、漲跌、漲跌幅多一行；沒有就單行置中（列高都是 46，見 watchlist.css.ts）
-    const twoLine = mode === 'list' && ext;
+    // 漲跌幅已經疊成第二行時放不下，改放滑過的提示
+    const twoLine = mode === 'list' && !layout.stack && ext;
     const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
     const numbers = <span className={`${css.numCell} ${css.quoteCell} ${block ? css.limitBlock[lit] : ''}`}
-        style={{ gridColumn: `span ${main.length}`, gridTemplateColumns: main.map(col => rem(layout.sizes[col])).join(' ') }}>
+        title={ext && layout.stack ? usExtTitle(ext, fmtUsPrice) : undefined}
+        style={{ gridColumn: `span ${layout.stack ? 1 : main.length}`, gridTemplateColumns: main.map(col => layout.sizes[col]).filter(Boolean).map(rem).join(' ') }}>
         {main.map(col => <span key={col} className={`${col === 'price' ? css.price : css.change} ${color}`}>
             {col === 'price' && prefs.flash === 'price' && overlay}
             {col === 'price' && lit && <span className={css.srOnly}>{limitLabel} </span>}
             <span>{cells[col]}</span>
-            {mode === 'big' && col === 'pct' && <span className={css.small}>{cells.chg}</span>}
+            {mode === 'big' && layout.change && col === 'pct' && <span className={css.small}>{cells.chg}</span>}
             {twoLine && <span className={`${css.small} ${twoLine.closed ? css.closed : panel.dirText[direction(twoLine.chg)]}`}
                 data-us-ext={col === 'price' ? twoLine.closed ? 'closed' : twoLine.session : undefined}>
                 {col === 'price' && extended}{extCells?.[col as keyof typeof extCells]}
@@ -301,7 +304,7 @@ function RowBody({
         }
     };
     return <div {...trigger} data-code={c.code} data-key={key} data-region={c.region === 'US' ? 'US' : undefined}
-        data-limit={atLimit ?? undefined} data-mode={mode} data-ext={twoLine ? '' : undefined} data-drop={drop ?? undefined}
+        data-limit={atLimit ?? undefined} data-mode={mode} data-fit={layout.fit} data-ext={twoLine ? '' : undefined} data-drop={drop ?? undefined}
         className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
         draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
         aria-keyshortcuts="Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown"
@@ -321,10 +324,11 @@ function RowBody({
             </span>}
             <span className={css.symbol} title={`${c.name} ${c.code}`}>
                 {first ? code : name}
-                {mode !== 'expanded' && (first ? name : code)}
+                {mode !== 'expanded' && layout.code && (first ? name : code)}
             </span>
             {!!layout.line && <span className={css.sparkCell}>
-                {c.region === 'US' || expired ? '—' :
+                {/* 沒有走勢可畫的列一律留空：美股、已到期和查不到資料的看起來一樣 */}
+                {c.region !== 'US' && !expired &&
                     <Sparkline contract={c} inheritColor={!!solid} last={quote?.tick?.simtrade ? undefined : values.price}
                         reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
             </span>}

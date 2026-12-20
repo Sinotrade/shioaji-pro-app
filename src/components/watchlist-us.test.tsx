@@ -32,6 +32,9 @@ vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
+import { WatchRow } from './watchlist-rows';
+import { getWatchPrefs } from '../lib/watchlist-prefs';
+import { measureWatchlist, watchlistLayout } from '../lib/watchlist-layout';
 import * as styles from './watchlist.css';
 import { toUsContractInfo } from '../lib/us/us-contracts';
 import { resetUsMarketClockForTest } from '../hooks/use-us-market-clock';
@@ -254,4 +257,40 @@ it.each(['auto', 'name', 'code'])('第一行偏好 %s 同時套用台股和美�
     const first = (key: string) => text(rowByKey(key).find(n => n.props.className?.split(' ').includes(styles.primary)));
     expect(first('T')).toBe(primary === 'code' ? 'T' : '台測');
     expect(first('US:T')).toBe(primary === 'name' ? 'AT&T' : 'T');
+});
+
+it('窄面板把漲跌幅疊到成交下面時，美股的盤前盤後價改放提示，不再多一行；大字最窄時不放漲跌', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        vi.setSystemTime(Date.UTC(2026, 10, 19, 12, 0)); // 美東 07:00（盤前）
+        resetUsMarketClockForTest(Date.now());
+        quotes['US:T'] = { tick: {
+            code: 'US:T', date: '2026-11-19', close: '24.60', open: '', price_chg: '0', pct_chg: '0',
+            us: { session: 'PreMarket', regular: '24.10', regularChg: '', regularPct: '', extClose: '24.60', extHigh: '', extLow: '' },
+        }, lastDir: 1, flashSeq: 0 };
+        const index = { name: '加權指數', code: 'IX0001', us: false, cells: { price: '38,437.38', chg: '+170.15', pct: '+0.44%', vol: '', bid: '', ask: '', qty: '', time: '' } } as any;
+        const draw = (mode: 'list' | 'big', width: number) => {
+            store.set('sj-pro-watchlist-view', mode);
+            const prefs = getWatchPrefs('w');
+            const layout = watchlistLayout(width, measureWatchlist([index], prefs), { ...prefs, ...prefs.config });
+            act(() => {
+                r = create(createElement(WatchRow, { item: { contract: usT }, layout, prefs, onAction: () => {}, drag: () => {} } as any));
+            });
+            return rowByKey('US:T');
+        };
+        const list = draw('list', 180);
+        expect(list.props).toMatchObject({ 'data-fit': 'stack', 'data-ext': undefined, 'data-region': 'US' });
+        expect(list.findAll(n => n.props['data-us-ext'])).toHaveLength(0);
+        expect(list.findAll(n => n.type === 'span' && String(n.props.title).includes('盤前'))).toHaveLength(1);
+        act(() => r?.unmount());
+        vi.setSystemTime(Date.UTC(2026, 10, 19, 17, 0)); // 一般盤
+        resetUsMarketClockForTest(Date.now());
+        quotes['US:T'].tick.us = { session: 'Regular', regular: '24.60', regularChg: '0.50', regularPct: '2.07', extClose: '', extHigh: '', extLow: '' };
+        expect(text(draw('big', 260))).toContain('+0.50');
+        act(() => r?.unmount());
+        expect(text(draw('big', 194))).not.toContain('+0.50');
+    } finally {
+        vi.useRealTimers();
+        resetUsMarketClockForTest();
+    }
 });

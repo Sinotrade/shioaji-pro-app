@@ -55,14 +55,51 @@ describe('watchlist sizing', () => {
     });
     it('accounts for every pixel, never stretches the price gap and preserves codes on overflow', () => {
         for (const mode of ['list', 'expanded', 'compact', 'big'] as const) {
+            const m = measureWatchlist([row, long], { ...options, mode });
             for (let width = 130; width <= 1250; width += 3) {
-                const l = layout(width, { mode });
-                expect(l.symbol).toBeGreaterThanOrEqual(metrics.minCode);
-                expect(l.sizes.price).toBe(metrics.widths.price);
-                const total = l.cols.reduce((sum, col) => sum + l.sizes[col], l.symbol + l.line + l.lead + l.end + 22);
+                const l = watchlistLayout(width, m, { ...options, mode });
+                if (!l.fit) expect(l.symbol).toBeGreaterThanOrEqual(m.minCode);
+                if (!l.fit) expect(l.sizes.price).toBe(m.widths.price);
+                const total = l.cols.reduce((sum, col) => sum + l.sizes[col], l.symbol + l.line + l.lead + l.end + l.inset);
                 expect(total).toBe(width + l.overflow);
                 if (width >= 260) expect(l.overflow).toBe(0);
             }
         }
+    });
+});
+
+describe('窄面板', () => {
+    // 真實清單：一檔很長的指數價格、一般台股、美股（有盤前盤後價）
+    const cells = (price: string, chg: string, pct: string) => ({ ...row.cells, price, chg, pct, bid: price, ask: price });
+    const rows: SizingRow[] = [
+        { name: '發行量加權股價指數', code: 'IX0001', us: false, cells: cells('38,437.38', '+170.15', '+0.44%') },
+        { name: '元大台灣50', code: '0050', us: false, cells: cells('90.00', '+0.05', '+0.06%') },
+        { name: '台積電', code: '2330', us: false, cells: cells('2,125', '+35.00', '+1.67%') },
+        { name: 'Apple', code: 'AAPL', us: true, cells: cells('337.76', '+9.03', '+2.75%'), ext: { price: '338.63', chg: '+0.87', pct: '+0.26%' } },
+    ];
+    const at = (mode: LayoutOptions['mode'], width: number) => watchlistLayout(width, measureWatchlist(rows, { mode, primary: 'auto' }), { ...options, mode });
+
+    // 預設寬 268；直向捲軸再吃掉 8px
+    it.each([[202, 194], [229, 221], [268, 260], [308, 300], [620, 612]])('面板 %dpx 時每種條列都不用左右捲', (panel, scrolled) => {
+        for (const mode of ['list', 'compact', 'expanded', 'big'] as const) for (const width of [panel, scrolled]) {
+            expect(at(mode, width).overflow, `${mode} ${width}`).toBe(0);
+        }
+    });
+    it('大字條列在預設寬度把漲跌疊到成交下面，名稱至少看得到四個字；再窄先縮字級、最後不放漲跌', () => {
+        expect(at('big', 260)).toMatchObject({ fit: 'stack', stack: true, change: true, sizes: { pct: 0 } });
+        expect(at('big', 260).symbol).toBeGreaterThanOrEqual(4 * 20);
+        expect(at('big', 221)).toMatchObject({ fit: 'small', change: true });
+        expect(at('big', 221).symbol).toBeGreaterThanOrEqual(4 * 16);
+        expect(at('big', 194)).toMatchObject({ fit: 'small', change: false });
+        expect(at('big', 194).symbol).toBeGreaterThanOrEqual(4 * 16);
+        expect(at('big', 612)).toMatchObject({ fit: undefined, stack: false });
+    });
+    it('其他條列在預設寬度維持原本的字級，更窄才縮；緊湊先收代碼', () => {
+        for (const mode of ['list', 'compact', 'expanded'] as const) expect(at(mode, 260).fit).toBeUndefined();
+        expect(at('list', 221)).toMatchObject({ fit: 'dense', stack: false });
+        expect(at('list', 194)).toMatchObject({ fit: 'stack', stack: true });
+        expect(at('compact', 221)).toMatchObject({ fit: 'dense', code: false });
+        expect(at('compact', 194)).toMatchObject({ fit: 'tight', code: false });
+        expect(at('expanded', 194).fit).toBe('tight');
     });
 });

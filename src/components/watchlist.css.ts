@@ -39,12 +39,15 @@ globalStyle(`${thumbnail}[data-mode="expanded"] > span`, { borderBottom: `1px so
 export const list = style({ height: '100%', overflow: 'auto', fontFamily: vars.font.body, fontSize: fontSize[3] });
 export const track = style({ minWidth: '100%' });
 const rowInset = { paddingLeft: space[4], paddingRight: `calc(${space[4]} + ${space[1]})` };
-export const grid = style({ ...rowInset, display: 'grid', alignItems: 'center', minWidth: 0 });
+// 窄面板的排法（data-fit，watchlist-layout.ts 選）：dense 縮字級，tight 再縮左右內距，stack／small 把漲跌幅疊到成交下面
+const tightInset = { '[data-fit="tight"] > &, &[data-fit="tight"]': { paddingLeft: space[2], paddingRight: space[2] } };
+export const grid = style({ ...rowInset, display: 'grid', alignItems: 'center', minWidth: 0, selectors: tightInset });
 export const header = style([grid, {
     position: 'sticky', top: 0, zIndex: 2, background: color.panelRaised, borderBottom: border,
     borderLeft: `${space[1]} solid transparent`,
 }]);
 export const symbolHead = style({ ...flex });
+export const stackHead = style({ ...flex, justifyContent: 'flex-end', gap: space[3] });
 export const heading = style({
     selectors: {
         '&&': { ...flex, justifyContent: 'flex-end', padding: 0, gap: 0, color: color.mutedForeground },
@@ -89,10 +92,12 @@ export const symbol = style({
     selectors: { [`${base}[data-mode="compact"] &`]: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] } },
 });
 export const code = style({ ...flex, flexShrink: 0, gap: space[2] });
+const narrowText = { [`${base}:is([data-fit="dense"], [data-fit="tight"]) &`]: { fontSize: fontSize[2] } };
+const bigSmall = `${base}[data-mode="big"][data-fit="small"] &`;
 export const primary = style({ fontSize: fontSize[3], fontWeight: 600,
-    selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] } } });
+    selectors: { ...narrowText, [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] }, [bigSmall]: { fontSize: fontSize[5] } } });
 export const secondary = style({ color: color.mutedForeground, fontSize: fontSize[2],
-    selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[3] } } });
+    selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[3] }, [bigSmall]: { fontSize: fontSize[2] } } });
 // 間距放左邊：長名稱不會貼著走勢線，走勢線照樣貼著成交欄
 export const sparkCell = style({ textAlign: 'center', color: color.mutedForeground, paddingLeft: space[2] });
 export const numCell = style({ display: 'grid', alignItems: 'center', minHeight: vars.rowHeight.base });
@@ -100,13 +105,23 @@ export const numCell = style({ display: 'grid', alignItems: 'center', minHeight:
 export const quoteCell = style({ selectors: { [`${base}[data-ext] &`]: { alignSelf: 'baseline' } } });
 const number = style({ ...mono, position: 'relative', display: 'flex', flexDirection: 'column', textAlign: 'right',
     justifyContent: 'center', minWidth: 0, fontSize: fontSize[3] });
-export const price = style([number, { fontWeight: 700, selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] } } }]);
-export const change = style([number, { selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[6], fontWeight: 600 } } }]);
+export const price = style([number, { fontWeight: 700, selectors: {
+    ...narrowText, [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] }, [bigSmall]: { fontSize: fontSize[5] },
+} }]);
+export const change = style([number, { selectors: {
+    ...narrowText, [`${base}[data-fit="stack"] &`]: { fontSize: fontSize[2] },
+    [`${base}[data-mode="big"] &`]: { fontSize: fontSize[6], fontWeight: 600 },
+    // 大字的第二行：漲跌在左、漲跌幅靠右，各列的漲跌幅對齊
+    [`${base}[data-mode="big"][data-fit] &`]: { flexDirection: 'row-reverse', justifyContent: 'flex-start', gap: space[3], fontSize: fontSize[3] },
+    [bigSmall]: { fontSize: fontSize[2] },
+} }]);
 export const small = style({ ...flex, ...mono, justifyContent: 'flex-end', fontSize: fontSize[2], gap: space[1], fontWeight: 400 });
+globalStyle(`${base}[data-mode="big"][data-fit] ${change} ${small}`, { fontSize: 'inherit' });
 export const closed = style({ color: color.mutedForeground });
 export const details = style({
     ...rowInset, ...flex, marginTop: space[1], flexWrap: 'wrap', gap: space[5], fontSize: fontSize[2],
     color: color.mutedForeground, height: rem(18), lineHeight: 1.45, overflow: 'hidden',
+    selectors: tightInset,
 });
 globalStyle(`${details} > span`, { flexShrink: 0, maxWidth: '100%' });
 globalStyle(`${details} b`, { ...mono, fontWeight: 400 });

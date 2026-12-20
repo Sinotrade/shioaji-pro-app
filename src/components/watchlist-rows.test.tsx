@@ -167,7 +167,9 @@ it('已到期或下市的替代列不訂閱報價、不抓走勢圖，但留著�
     expect(quoted).not.toContain('TXF202001');
     expect(quoted).toContain(null);
     expect(text(rowOf('TXF202001'))).not.toContain('SPARK');
-    expect(rowOf('TXF202001').findAll((n) => n.type === 'span' && n.props.className === styles.sparkCell)).toHaveLength(1);
+    const cells = rowOf('TXF202001').findAll((n) => n.type === 'span' && n.props.className === styles.sparkCell);
+    expect(cells).toHaveLength(1);
+    expect(text(cells[0])).toBe(''); // 沒有走勢的列一律留空，不和查不到資料的列混用「—」
     expect(text(rowOf('2330'))).toContain('SPARK');
 });
 

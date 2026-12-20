@@ -34,46 +34,92 @@ function textWidth(value: string, size: number, mono = false) {
     return em * size;
 }
 const numbers = Object.keys(labels) as Column[];
-export function measureWatchlist(rows: SizingRow[], { mode, primary }: Pick<LayoutOptions, 'mode' | 'primary'>) {
+
+// 面板窄到放不下時依序改用的排法：先縮字級與間距，再把漲跌幅疊到成交下面。整份清單用同一種，
+// 只在清單內容、呈現設定或寬度變動時重選，不跟著報價變（UX-PERF-1）；各呈現方式的列高不變。
+export type Fit = 'dense' | 'tight' | 'stack' | 'small';
+type Step = {
+    /** 寫在列上的 data-fit，對應 watchlist.css.ts 的字級與內距 */
+    fit?: Fit;
+    /** 名稱與成交、漲跌幅、代碼的字級 */
+    size: number; pct: number; small: number;
+    gap: number;
+    /** 左右內距加選取條與面板外框 */
+    inset: number;
+    stack?: boolean;
+    /** 緊湊條列不放代碼（滑過名稱看得到）、大字條列不放漲跌 */
+    code?: false; change?: false;
+};
+const normal: Step = { size: 13, pct: 13, small: 12, gap: 14, inset: 22 };
+const dense: Step = { ...normal, fit: 'dense', size: 12, pct: 12, gap: 8 };
+const steps: Record<RowMode, Step[]> = {
+    list: [normal, dense, { ...normal, fit: 'stack', pct: 12, stack: true }],
+    compact: [normal, dense, { ...dense, code: false }, { ...dense, fit: 'tight', inset: 12, code: false }],
+    expanded: [normal, dense, { ...dense, fit: 'tight', inset: 12 }],
+    big: [
+        { ...normal, size: 20, pct: 18, small: 13, gap: 16 },
+        { ...normal, fit: 'stack', size: 20, gap: 12, stack: true },
+        { ...normal, fit: 'small', size: 16, pct: 12, gap: 12, stack: true },
+        { ...normal, fit: 'small', size: 16, pct: 12, gap: 12, stack: true, change: false },
+    ],
+};
+
+function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: Step) {
     const big = mode === 'big';
+    const { size, small, gap, stack } = step;
     const widths = {} as Record<Column, number>;
     for (const col of numbers) {
-        const size = big ? (col === 'price' ? 20 : 18) : ['vol', 'time', 'qty'].includes(col) ? 12 : 13;
+        const font = col === 'pct' ? step.pct : ['vol', 'time', 'qty'].includes(col) ? 12 : size;
         let max = textWidth(labels[col], 12);
         for (const row of rows) {
-            max = Math.max(max, textWidth(row.cells[col], size, true));
-            if (big && col === 'pct') max = Math.max(max, textWidth(row.cells.chg, 13, true));
+            max = Math.max(max, textWidth(row.cells[col], font, true));
+            if (col === 'pct' && big) {
+                const chg = textWidth(row.cells.chg, small, true);
+                if (!stack) max = Math.max(max, chg);
+                else if (step.change !== false) max = Math.max(max, textWidth(row.cells.pct + row.cells.chg, font, true) + 6);
+            }
             const second = row.ext?.[col];
-            if (second && mode === 'list') max = Math.max(max, textWidth(second, 12, true) + (col === 'price' ? 16 : 0));
+            if (second && mode === 'list' && !stack) max = Math.max(max, textWidth(second, 12, true) + (col === 'price' ? 16 : 0));
         }
-        widths[col] = Math.ceil(max) + (big ? 16 : 14);
+        widths[col] = Math.ceil(max) + gap;
     }
+    // 疊成兩行時只剩一欄，寬度取兩行較寬的；表頭的兩個欄名並排，也要放得下
+    if (stack) widths.price = Math.max(widths.price, widths.pct, Math.ceil(textWidth(labels.price + labels.pct, 12)) + 8);
     let ideal = 64;
     let minCode = 0;
+    let need = 0;
     for (const { name, code, us } of rows) {
         const first = codeFirst(primary, us);
-        const large = big ? 20 : 13;
-        const small = big ? 13 : 12;
-        const a = textWidth(us ? name.slice(0, 12) : name, first ? small : large);
-        const b = textWidth(code, first ? large : small, true);
+        const a = textWidth(us ? name.slice(0, 12) : name, first ? small : size);
+        const b = textWidth(code, first ? size : small, true);
+        const oneLine = mode === 'compact' && step.code !== false;
         // 單行要在代碼旁留出間距與一個字，不能讓名稱把代碼擠出欄外。
-        minCode = Math.max(minCode, Math.ceil(b) + (mode === 'compact' ? 20 : 0));
+        if (first || step.code !== false && mode !== 'expanded') minCode = Math.max(minCode, Math.ceil(b) + (oneLine ? 20 : 0));
+        // 選排法的門檻：名稱至少看得到前四個字，和代碼同一行時兩個多字
+        if (!first) need = Math.max(need, Math.ceil(oneLine ? b + 6 + Math.min(a, size * 2.5) : Math.min(a, size * 4) + 4));
         const width = mode === 'compact' || mode === 'expanded'
             ? b + 6 + (first ? Math.min(a, 80) : a)
             : Math.max(a, b);
         ideal = Math.max(ideal, Math.ceil(width) + 4);
     }
-    return { widths, minCode, ideal: Math.min(ideal, mode === 'list' ? 132 : 190) };
+    return { step, widths, minCode, need: Math.max(48, need, minCode), ideal: Math.min(ideal, mode === 'list' ? 132 : 190) };
+}
+export function measureWatchlist(rows: SizingRow[], { mode, primary }: Pick<LayoutOptions, 'mode' | 'primary'>) {
+    const [first, ...narrow] = steps[mode].map(step => measureStep(rows, mode, primary, step));
+    return { ...first!, narrow };
 }
 
 export function watchlistLayout(width: number, metrics: ReturnType<typeof measureWatchlist>, options: LayoutOptions) {
-    const { widths, minCode, ideal } = metrics;
     const { mode, logo, spark, columns, edit } = options;
     const auto = mode === 'list' || mode === 'compact';
     const lead = edit ? 24 : auto && logo && width >= 300 ? 28 : 0;
     const end = edit ? 24 : 0;
-    const room = Math.floor(width) - 22 - lead - end;
-    const free = room - widths.price - widths.pct;
+    const freeOf = ({ step, widths }: typeof metrics.narrow[number]) =>
+        Math.floor(width) - step.inset - lead - end - widths.price - (step.stack ? 0 : widths.pct);
+    const choices = [metrics, ...metrics.narrow];
+    const chosen = choices.find(m => freeOf(m) >= m.need) ?? choices[choices.length - 1]!;
+    const { step, widths, minCode, ideal } = chosen;
+    const free = freeOf(chosen);
     const sparkWidth = auto && spark && width >= 340 ? (width >= 600 ? 84 : 60) : 0;
     const line = sparkWidth && free - sparkWidth - 4 >= Math.max(48, minCode) ? sparkWidth + 4 : 0;
     let available = free - line;
@@ -92,10 +138,16 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
     const cols = numbers.filter(col => on.has(col));
     const symbol = Math.max(minCode, 48, mode === 'big' ? available : Math.min(available, ideal));
     const slack = Math.max(0, available - symbol);
-    const extra = Math.floor(slack / (cols.length - 1));
     const sizes = { ...widths };
-    for (const col of cols) if (col !== 'price') sizes[col] += extra;
-    sizes[cols[cols.length - 1]!] += slack % (cols.length - 1);
-    return { cols, sizes, symbol, lead, end, line, overflow: Math.max(0, symbol - available) };
+    if (step.stack) {
+        sizes.price += slack;
+        sizes.pct = 0;
+    } else {
+        const extra = Math.floor(slack / (cols.length - 1));
+        for (const col of cols) if (col !== 'price') sizes[col] += extra;
+        sizes[cols[cols.length - 1]!] += slack % (cols.length - 1);
+    }
+    return { cols, sizes, symbol, lead, end, line, overflow: Math.max(0, symbol - available),
+        fit: step.fit, inset: step.inset, stack: !!step.stack, code: step.code !== false, change: step.change !== false };
 }
 export type WatchLayout = ReturnType<typeof watchlistLayout>;
