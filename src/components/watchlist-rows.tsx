@@ -269,7 +269,7 @@ function RowBody({
     const name = <span className={`${first ? css.secondary : css.primary} ${css.name}`}>{c.name}</span>;
     const color = block || solid ? '' : panel.dirText[direction(values.chg)];
     const extCells = ext && extValues(ext);
-    // 美股條列有盤前盤後價時，成交、漲跌、漲跌幅多一行；沒有就和台股一樣單行置中、同列高
+    // 美股條列有盤前盤後價時，成交、漲跌、漲跌幅多一行；沒有就單行置中（列高都是 46，見 watchlist.css.ts）
     const twoLine = mode === 'list' && ext;
     const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
     const numbers = <span className={`${css.numCell} ${css.quoteCell} ${block ? css.limitBlock[lit] : ''}`}

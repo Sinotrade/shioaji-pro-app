@@ -61,7 +61,8 @@ const base = style({
     ':hover': { background: color.muted },
     ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: -2 },
     selectors: {
-        '&[data-ext]': { minHeight: rem(46) },
+        // 有沒有盤前盤後價都一樣高：時段切換時列不能在指標底下移動
+        '&[data-mode="list"][data-region="US"]': { minHeight: rem(46) },
         '&[data-mode="compact"]': { minHeight: vars.controlHeight.md },
         '&[data-mode="expanded"]': { minHeight: rem(50) },
         '&[data-mode="big"]': { minHeight: rem(62) },

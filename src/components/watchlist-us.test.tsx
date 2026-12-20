@@ -160,12 +160,36 @@ it('US rows get a second line only while there is an extended-hours price; TW ro
         expect(us).toContain('24.60');
         expect(us).toContain('+0.50');
         act(() => r?.unmount());
-        // 一般盤沒有盤前盤後價：不留空白的第二行，列和台股一樣高、一樣置中
+        // 一般盤沒有盤前盤後價：不留空白的第二行，所有欄位置中
         vi.setSystemTime(Date.UTC(2026, 10, 19, 17, 0));
         resetUsMarketClockForTest(Date.now());
         render();
         expect(ext('US:T')).toHaveLength(0);
         expect(rowByKey('US:T').props['data-ext']).toBeUndefined();
+    } finally {
+        vi.useRealTimers();
+        resetUsMarketClockForTest();
+    }
+});
+
+// 列高由 data-mode、data-region 決定（規則見 watchlist-height.css.test.ts）：報價、時段變了，這兩個屬性都不能變
+it('US rows keep the attributes that set their height with or without an extended-hours line', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        vi.setSystemTime(Date.UTC(2026, 10, 19, 12, 0)); // 美東 07:00（盤前）
+        resetUsMarketClockForTest(Date.now());
+        quotes['US:X'] = { tick: {
+            code: 'US:X', date: '2026-11-19', close: '24.60', open: '', price_chg: '0', pct_chg: '0',
+            us: { session: 'PreMarket', regular: '24.10', regularChg: '', regularPct: '', extClose: '24.60', extHigh: '', extLow: '' },
+        }, lastDir: 1, flashSeq: 0 };
+        const usX = toUsContractInfo('X', { code: 'X', exchange: 'NYSE', shortName: 'X', reference: '24.1', referenceDate: '2026-11-18', fetchedOn: '2026-11-19' });
+        const usIndex = { ...usT, code: 'COMP', security_type: 'IND', exchange: 'NASDAQ', name: 'NASDAQ' };
+        render({ items: [{ contract: twT }, { contract: usX }, { contract: usT }, { contract: usIndex }] });
+        const attrs = (key: string) => ['data-mode', 'data-region', 'data-ext'].map(name => rowByKey(key).props[name]);
+        expect(attrs('US:X')).toEqual(['list', 'US', '']); // 有盤前價
+        expect(attrs('US:T')).toEqual(['list', 'US', undefined]); // 只有參考價
+        expect(attrs('US:IND:COMP')).toEqual(['list', 'US', undefined]); // 指數
+        expect(attrs('T')).toEqual(['list', undefined, undefined]);
     } finally {
         vi.useRealTimers();
         resetUsMarketClockForTest();
