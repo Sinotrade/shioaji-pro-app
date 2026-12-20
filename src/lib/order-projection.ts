@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import type { OrderEventReport } from './order-report';
+import { isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
@@ -37,6 +37,8 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (!code || (old && (old.contract.target_code || old.contract.code) !== code)) return null;
     if (report.failed && report.opType !== 'New') return rows; // rejected cancel/change must not erase a working order
     if (!old && report.opType !== 'New') return null;
+    const reserved = isFuturesReservation(report);
+    if (old && reserved && !['Inactive', 'PendingSubmit'].includes(old.status.status)) return rows;
     // Callback status.order_quantity can be the reduced quantity (UpdateQty),
     // while HTTP Trade stores the original quantity alongside cumulative cancels.
     // Keep that Trade invariant; never subtract cancelled quantity twice.
@@ -47,10 +49,23 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     const futuresOperationQuantity = report.market === 'futures'
         && ['UpdateQty', 'Cancel'].includes(report.opType)
         && report.quantity > 0 && report.quantity <= quantity;
-    if (old && report.quantity !== quantity && !futuresOperationQuantity) return null;
     const deals = old?.status.deal_quantity ?? 0;
-    if (old && ['Cancelled', 'Filled'].includes(old.status.status)) return rows;
     let cancelled = old?.status.cancel_quantity ?? 0;
+    if (old && isExchangeReturn(report)) {
+        // Reject ends the order but states no order terms or cancelled lots.
+        if (old.order.action !== report.action || (old.order.ordno && report.ordno && old.order.ordno !== report.ordno)) return null;
+        if (old.status.status === 'Filled') return rows;
+        return rows.map(t => t !== old ? t : { ...t, status: { ...t.status,
+            status: 'Cancelled', msg: ['交易所退單', report.opMsg].filter(Boolean).join(' ') } });
+    }
+    if (old && report.quantity !== quantity && !futuresOperationQuantity) return null;
+    if (old?.status.status === 'Filled') return rows;
+    if (old?.status.status === 'Cancelled') {
+        // The accompanying Cancel may arrive second. Only accept the exact balance once.
+        if (report.market !== 'futures' || report.opType !== 'Cancel' || report.opCode !== '00' || deals + cancelled === quantity) return rows;
+        if ((old.order.ordno && old.order.ordno !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
+        return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: cancelled + report.cancelQuantity } });
+    }
     if (report.opType === 'UpdateQty') {
         // Native 1.7.5 and 1.7.6 report cancel_quantity as this operation's
         // reduction (1.7.6 simulation: quantity 2 → UpdateQty cancel 1, order 1).
@@ -67,6 +82,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         if (cancelled + deals !== quantity) return null;
     }
     if (!quantity || deals + cancelled > quantity) return null;
+    const status = statusOf(quantity, deals, cancelled);
+    const stillReserved = old?.status.status === 'PreSubmitted' && report.market === 'futures'
+        && (report.opType === 'UpdatePrice' || report.opType === 'UpdateQty');
     const next: AccountedTrade = {
         account,
         contract: { code, security_type: contract.security_type as 'STK' | 'FUT' | 'OPT' | 'WRT',
@@ -80,7 +98,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             ...(['ROD', 'IOC', 'FOK'].includes(report.orderType) ? { order_type: report.orderType as 'ROD' | 'IOC' | 'FOK' } : {}),
             ...(typeof order.custom_field === 'string' ? { custom_field: order.custom_field } : {}) },
         status: { ...old?.status, id: report.id, order_ts: old?.status.order_ts ?? report.ts,
-            status: report.failed ? 'Failed' : statusOf(quantity, deals, cancelled),
+            status: report.failed ? 'Failed' : status === 'Submitted' && (reserved || stillReserved) ? 'PreSubmitted' : status,
             status_code: report.opCode, msg: report.opMsg, order_quantity: quantity,
             deal_quantity: deals, cancel_quantity: cancelled, modified_price: report.modifiedPrice,
             deals: old?.status.deals ?? [] },
@@ -127,6 +145,6 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
         return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
     }
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
-        status: statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
+        status: report.market === 'futures' && t.status.status === 'Cancelled' ? 'Cancelled' : statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
         deals: [...held, detail] } });
 }

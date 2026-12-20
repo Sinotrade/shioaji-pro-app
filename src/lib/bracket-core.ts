@@ -19,7 +19,7 @@
 //   become explicit unprotected quantity. Nothing here resends orders.
 
 import type { TrailRules } from './conditional/trailing';
-import type { OrderEventReport } from './order-report';
+import { isExchangeReturn, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -368,7 +368,7 @@ export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, 
     if (reportAccountMatches(report, p.account) === false) return p;
     // a Cancel closes it only when it explicitly succeeded (op_code 00): a
     // report without a code is no evidence (#177)
-    if ((report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && report.opCode === '00')) {
+    if (isExchangeReturn(report) || (report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && report.opCode === '00')) {
         return p.entryClosed ? p : { ...p, entryClosed: true, entryCancel: undefined, updatedAt: now };
     }
     return p;
@@ -484,11 +484,11 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
         ...(merged.conflict ? { fillConflict: true } : {}) };
 }
 
-/** Exit order report: a failed New or a successful Cancel ends the exit. */
+/** A failed New, exchange return or successful Cancel ends the exit. */
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
     if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
-    const ended = (report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && !report.failed);
+    const ended = isExchangeReturn(report) || (report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && !report.failed);
     if (!ended || exit.status === 'filled' || exit.status === 'incomplete') return exit;
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
     return { ...exit, status: 'incomplete', at: now,

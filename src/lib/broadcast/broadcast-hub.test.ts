@@ -1603,14 +1603,14 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         });
         // 帳戶 A 標了反手，但帳戶 B 同商品的單先回報 → B 不能拿走
         intent.tagNextReport({ code: 'MXFL9', label: '反手', account: A });
-        for (const cb of mocks.orderListeners) cb(order(B, 'X1'));
+        for (const cb of mocks.orderListeners) cb(order(B, 'v000F'));
         await flush();
-        for (const cb of mocks.orderListeners) cb(order(A, 'X1'));
+        for (const cb of mocks.orderListeners) cb(order(A, 'v000F'));
         await flush();
         // 兩個帳戶的委託書號相同（不同帳戶可能撞號）：成交的語意各自對到自己的委託
-        for (const cb of mocks.orderListeners) cb(deal(B, 'X1', 's1'));
+        for (const cb of mocks.orderListeners) cb(deal(B, 'v000FK1Y', 's1'));
         await flush();
-        for (const cb of mocks.orderListeners) cb(deal(A, 'X1', 's2'));
+        for (const cb of mocks.orderListeners) cb(deal(A, 'v000FK1Y', 's2'));
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));

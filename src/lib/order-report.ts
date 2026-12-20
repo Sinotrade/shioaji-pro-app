@@ -77,6 +77,29 @@ export interface DealReport {
 
 export type OrderEventReport = OrderReport | DealReport;
 
+/** 正式期權成交書號多三碼。只供回查委託，成交識別仍用完整書號。 */
+export function orderLookupOrdno(r: OrderEventReport): string {
+    return r.kind === 'deal' && r.market === 'futures' && r.ordno.length === 8 ? r.ordno.slice(0, 5) : r.ordno;
+}
+
+export function isFuturesReservation(r: OrderReport): boolean {
+    return r.market === 'futures' && r.opType === 'New' && r.opCode === '00' && r.opMsg?.trim() === '預約完成';
+}
+
+export function isExchangeReturn(r: OrderReport): boolean {
+    return r.market === 'futures' && r.opType === 'Reject' && r.opCode === '00';
+}
+
+export function orderFailureTitle(r: OrderReport): string {
+    if (r.market !== 'us') {
+        if (isExchangeReturn(r)) return '交易所退單';
+        if (r.opType === 'Cancel') return '刪單失敗';
+        if (r.opType === 'UpdatePrice') return '改價失敗';
+        if (r.opType === 'UpdateQty') return '減量失敗';
+    }
+    return '委託失敗';
+}
+
 type Rec = Record<string, unknown>;
 
 function asRec(v: unknown): Rec | null {
@@ -325,8 +348,9 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.failed || r.opType === 'Reject') {
         return {
             kind: 'err',
-            title: `委託失敗 ${r.code}`,
-            lines: [
+            title: `${orderFailureTitle(r)} ${r.code}`,
+            // 退單的價格是交易所上下限，數量是 0，兩者都不是原委託內容。
+            lines: isExchangeReturn(r) ? [{ text: [act, symbol].join(' ').trim(), dir }, { text: r.opMsg }] : [
                 {
                     text: [act, symbol, `${qtyText(r.quantity, r.quantityText)} ${unit}`, priceText(r.priceType, r.price, r.priceText)]
                         .filter(Boolean)
@@ -374,9 +398,10 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     }
 
     const meta = orderMeta(r);
+    const reserved = isFuturesReservation(r);
     return {
-        kind: 'ok',
-        title: `${OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
+        kind: reserved ? 'info' : 'ok',
+        title: `${reserved ? '委託預約中' : OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
         lines: [{ text: main, dir }, ...(meta ? [{ text: meta }] : [])],
     };
 }

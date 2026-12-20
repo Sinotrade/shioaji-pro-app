@@ -85,6 +85,79 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => { root?.unmount(); }); root = undefined; vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+describe('#561 ordinary futures reports', () => {
+    function report(op = 'New', ts = epoch + 3, msg = '', cancelled = 3) {
+        mocks.account.account_type = 'F';
+        return normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: {
+            operation: { op_type: op, op_code: '00', op_msg: msg },
+            order: { account: mocks.account, id: 't', ordno: 'v000F', seqno: '123456', action: 'Buy', oc_type: 'New',
+                quantity: op === 'Reject' ? 0 : 3, price: op === 'Reject' ? 120 : 100 },
+            status: { exchange_ts: ts, order_quantity: 3, cancel_quantity: op === 'Cancel' ? cancelled : 0 },
+            contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        } } })!;
+    }
+    const row = () => store.getTradingState().trades[0]!;
+    it('applies a late suffixed fill locally and settles the pending cancellation once', async () => {
+        const accepted = report();
+        mocks.positions.mockResolvedValue([]);
+        mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        mocks.positions.mockClear();
+        await emit(accepted);
+        await emit(report('Reject'));
+        const removed = report('Cancel', epoch + 3, '', 2);
+        await emit(removed);
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+        await emit(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: 't', seqno: '123456', ordno: 'v000FK1Y', exchange_seq: 'f1', broker_id: 'fixture', account_id: 'a',
+            code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts: epoch + 3,
+        } } })!);
+        await emit(removed);
+        await recovery();
+        expect(row().status).toMatchObject({ status: 'Cancelled', deal_quantity: 1, cancel_quantity: 2 });
+        expect(store.getTradingState().positions[0]?.quantity).toBe(1);
+        expect(mocks.positions).not.toHaveBeenCalled();
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+    });
+    it('applies a return to the matching placement reply even before the reply has a book number', async () => {
+        await emit(report('Reject'));
+        const { projectOrderReport } = await import('./order-projection');
+        const [trade] = projectOrderReport([], report(), [mocks.account as Account])!;
+        await act(async () => { mocks.response!({ account: mocks.account, trade: { ...trade!,
+            order: { ...trade!.order, ordno: '' }, status: { ...trade!.status, status: 'PendingSubmit' } } }); });
+        expect(row().status.status).toBe('Cancelled');
+        await emit(report());
+        expect(row().status.status).toBe('Cancelled');
+    });
+    it('releases even when reservation has a later timestamp', async () => {
+        await emit(report('New', epoch + 600, '預約完成'));
+        await emit(report());
+        expect(row().status).toMatchObject({ status: 'Submitted', msg: '' });
+    });
+    it('keeps a settled query row when the reservation repeats', async () => {
+        const reserved = report('New', epoch + 600, '預約完成');
+        await emit(reserved);
+        mocks.trades.mockResolvedValue([{ ...row(), status: { ...row().status, status: 'Submitted', msg: '' } }]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(reserved);
+        expect(row().status).toMatchObject({ status: 'Submitted', msg: '' });
+    });
+    it.each([['Reject', 'New', 'Cancel'], ['Reject', 'Cancel', 'New'], ['Cancel', 'Reject', 'New'], ['New', 'Reject', 'Cancel']])(
+        'does not revive the order on %s → %s → %s', async (...ops) => {
+            for (const op of ops) await emit(report(op, op === 'Reject' ? epoch + 4 : epoch + 3));
+            expect(row()).toMatchObject({ order: { price: 100, quantity: 3 }, status: { status: 'Cancelled', cancel_quantity: 3 } });
+            expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+        });
+    it('leaves a Reject without a Cancel closed and pending confirmation', async () => {
+        await emit(report('Reject'));
+        await emit(report());
+        expect(row().status).toMatchObject({ status: 'Cancelled', cancel_quantity: 0 });
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+    });
+});
+
 describe('#401 real-time position books', () => {
     it('does not reuse fills or their identities across a simulation/production mode change', async () => {
         const info = await import('./server-info-store');

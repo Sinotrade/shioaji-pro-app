@@ -147,6 +147,13 @@ describe('exit outcome and unprotected quantity', () => {
     const exit = (over: Partial<BracketExit> = {}): BracketExit => ({ status: 'working', kind: 'stop', quantity: 2, filled: 0,
         fills: {}, orderId: 'fixture-f2', at: 0, ...over });
 
+    it('#561 Reject/00 ends the entry or exit without erasing partial fills', () => {
+        const operation = { op_type: 'Reject', op_code: '00', op_msg: '超過動態價格穩定標準' };
+        expect.soft(feed(plan(), [reports[0]!, withBody(reports[1]!, { operation })])).toMatchObject({ entryClosed: true, filled: 1 });
+        expect(applyExitOrderReport(exit({ filled: 1 }), withBody(reports[3]!, { operation }), F, 3))
+            .toMatchObject({ status: 'incomplete', filled: 1 });
+    });
+
     it('accumulates exit fills to filled, idempotently', () => {
         const [, , , , d1, d2] = reports;
         const m1 = matchDeal(d1!, 'fixture-f2', F, 'futures', 'TXFJ6', 'Sell');
