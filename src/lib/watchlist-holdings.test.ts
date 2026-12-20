@@ -66,4 +66,6 @@ it('orders rows by account so one account’s re-read cannot reshuffle the list'
 it('treats a row without a code as a failed read instead of throwing in the main window', () => {
     const broken = [{ account: stock, code: null as unknown as string, quantity: 1 }];
     expect(holdingsView({ ...input, accounts: [stock], tw: broken, intl: [] }, '')).toMatchObject({ phase: 'error', keys: [] });
+    const numeric = [{ account: stock, code: 2330 as unknown as string, quantity: 1 }];
+    expect(holdingsView({ ...input, accounts: [stock], tw: numeric, intl: [] }, '')).toMatchObject({ phase: 'error', keys: [] });
 });

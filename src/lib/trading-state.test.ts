@@ -2812,3 +2812,20 @@ it('an account that left the list and came back is unconfirmed until it is read 
     change([future]);
     expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
 });
+
+it('rows left from another mode are not this environment’s until the account is read again', async () => {
+    const info = await import('./server-info-store');
+    const observe = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    observe(true);
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    const account = mocks.account as Account;
+    expect(store.positionRowsCurrent(account)).toBe(true);
+    observe(false);
+    mocks.positions.mockRejectedValue(new Error('offline'));
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    expect(store.getTradingState().positions).toHaveLength(1);
+    expect(store.positionRowsCurrent(account)).toBe(false);
+    mocks.positions.mockResolvedValue([baseline()]);
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    expect(store.positionRowsCurrent(account)).toBe(true);
+});

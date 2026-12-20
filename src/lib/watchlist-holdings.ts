@@ -40,7 +40,7 @@ export function holdingsView(input: Input, saved: string) {
         for (const p of region === 'US' ? input.intl : input.tw) {
             if (!p.account || accountKey(p.account) !== id) continue;
             const qty = region === 'US' ? decCompare(p.quantity, '0') : p.quantity;
-            if (!Number.isFinite(qty) || !p.code?.trim()) {
+            if (!Number.isFinite(qty) || typeof p.code !== 'string' || !p.code.trim()) {
                 status.set(id, 'error');
                 continue;
             }

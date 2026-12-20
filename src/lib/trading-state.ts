@@ -410,6 +410,16 @@ const reportKey = (report: OrderEventReport) => report.eventId ? `event:${report
 const recoveryReports = new Set<string>();
 const positionMetadataIssues = new Map<string, PositionIssue>();
 let positionModeVersion = getServerModeVersion();
+/** Which server and mode each account's position rows were read from. */
+const positionRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
+/** False when the retained rows come from another server or mode (a failed read after a
+ * switch keeps the old rows). An unknown mode on either side is not a difference. */
+export function positionRowsCurrent(account: Account): boolean {
+    const from = positionRowsFrom.get(accountKey(account));
+    if (!from) return true;
+    const mode = knownServerInfo()?.simulation;
+    return from.base === getApiBase() && (mode === undefined || from.simulation === undefined || mode === from.simulation);
+}
 /** A broker identity may be reused in another simulation/production session.
  * No fill, pending metadata replay or baseline can cross a mode generation. */
 function ensurePositionEnvironment() {
@@ -578,6 +588,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
+        positionRowsFrom.set(key, { base: getApiBase(), simulation: knownServerInfo()?.simulation });
         // Only classified reports may be retired by an authoritative read.
         // A parked report may not yet be in broker accounting. Keep its arrival
         // sequence and warning until metadata arrives, then query after that.

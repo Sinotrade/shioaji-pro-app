@@ -2,7 +2,9 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { refreshAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { serverReadsReady, subscribeServerIdentity } from '../lib/server-identity';
-import { retryPositions, type TradingState } from '../lib/trading-state';
+import { getServerModeVersion, subscribeServerInfo } from '../lib/server-info-store';
+import { getStreamStatus, subscribeStatusStore } from '../lib/stream';
+import { positionRowsCurrent, retryPositions, type TradingState } from '../lib/trading-state';
 import type { Account } from '../lib/types/portfolio';
 import { getUsTradingState, refreshUsPositions, subscribeUsTradingState } from '../lib/us/us-trading-state';
 import { accountKey, holdingsView, type WatchlistHoldings } from '../lib/watchlist-holdings';
@@ -19,6 +21,8 @@ function usRevision() {
 // Automatic read: US only (TW reconciles itself) and independent of a manual retry.
 const readUs = () => { void refreshUsPositions().catch(() => undefined); };
 
+const streamDown = () => getStreamStatus() !== 'live';
+
 // The saved filter is kept when its account is missing: the list falls back to
 // all accounts, and an account that is only absent for now (its tradability
 // depends on the server mode, learned after boot) gets its choice back.
@@ -30,6 +34,10 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     // The US store re-reads orders, not positions, after a gap or reconnect, so
     // a fill may be missing: one new position read is needed from that moment.
     const usUnread = us.positionsMissed || (us.positionsStatus === 'idle' ? -1 : 0);
+    // While reports are cut off no read can confirm the US rows; the reconnect asks for a new one.
+    const down = useSyncExternalStore(subscribeStatusStore, streamDown);
+    const usLost = down && usUnread > 0;
+    const mode = useSyncExternalStore(subscribeServerInfo, getServerModeVersion);
     const [saved, setSaved] = useState(() => {
         try { return localStorage.getItem(FILTER) ?? ''; } catch { return ''; }
     });
@@ -51,7 +59,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             if (a.account_type === 'H') {
                 if (us.positionsStatus === 'loading') return 'loading';
                 const specific = us.positionStatusByAccount?.[key];
-                if (specific) return specific === 'ready' && usUnread ? 'loading' : specific;
+                if (specific) return specific === 'ready' && usUnread ? usLost ? 'error' : 'loading' : specific;
                 if (us.positionsStatus === 'error' || us.positionsStatus === 'unsupported') return 'error';
                 return 'loading';
             }
@@ -64,12 +72,12 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
         return holdingsView({
             connected, loaded, loadError,
             accounts: accounts.filter(a => ['S', 'F', 'H'].includes(a.account_type) && canTrade(a)),
-            tw: positions, intl: us.positions, status,
+            tw: positions.filter(p => !p.account || positionRowsCurrent(p.account)), intl: us.positions, status,
         }, saved);
-    }, [accounts, connected, loaded, loadError, saved, us, usUnread, positions, positionStatusByAccount, q, unreconciled, loading]);
+    }, [accounts, connected, loaded, loadError, saved, us, usUnread, usLost, mode, positions, positionStatusByAccount, q, unreconciled, loading]);
 
     const { failed, ...result } = view;
-    const unread = connected && view.options.some(o => o.account.account_type === 'H' && (!view.selected || o.value === view.selected)) ? usUnread : 0;
+    const unread = connected && view.options.some(o => o.account.account_type === 'H' && (!view.selected || o.value === view.selected)) && !usLost ? usUnread : 0;
     const [retrying, setRetrying] = useState(false);
     const retry = async () => {
         if (retrying) return;
@@ -86,7 +94,8 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     };
     return {
         ...result, phase: retrying && connected ? 'loading' : result.phase,
-        reconcile: !loadError && unreconciled && failed.some(a => a.account_type !== 'H'),
+        reconcile: !loadError && failed.some(a => a.account_type !== 'H' ? unreconciled
+            : usLost && us.positionStatusByAccount?.[accountKey(a)] === 'ready'),
         unread, read: readUs, select, retry,
     };
 }

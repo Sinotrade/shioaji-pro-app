@@ -15,7 +15,8 @@ const resolve = vi.hoisted(() => vi.fn());
 const events = vi.hoisted(() => ({ contract: (_: unknown) => {} }));
 const notify = vi.hoisted(() => vi.fn());
 vi.mock('../lib/shioaji', () => api);
-vi.mock('../lib/contracts-cache', () => ({ ensureContract: resolve, primeContract: vi.fn(), refreshCachedContracts: async () => {} }));
+const prime = vi.hoisted(() => vi.fn());
+vi.mock('../lib/contracts-cache', () => ({ ensureContract: resolve, primeContract: prime, refreshCachedContracts: async () => {} }));
 vi.mock('../lib/stream', () => ({
     onContractEvent: (cb: (e: unknown) => void) => { events.contract = cb; return () => {}; }, subscribeStatusStore: () => () => {}, subscribeStreamOwner: () => () => {},
     ensureStream: vi.fn(), subscribeQuoteStore: () => () => {}, getQuote: () => undefined, getStreamStatus: () => 'live',
@@ -327,10 +328,34 @@ it('a holding never takes the row or the cached contract of an index with the sa
     await act(async () => { state.setActiveList(HOLDINGS_ID); });
     expect(state.items.map(i => i.contract.security_type)).toEqual(['STK']);
     const held = state.items[0]!.contract;
+    // 點選與報價訂閱依代碼查快取：快取也要換成股票
+    expect(prime).toHaveBeenLastCalledWith(held);
     const target = { ...list, id: 'target', contracts: [index] };
     api.fetchWatchlists.mockResolvedValue([target]);
     api.addWatchlistContracts.mockResolvedValue({ ...target, contracts: [index, held] });
     await act(async () => { await state.transferSymbols([held], 'target', false); });
     expect(api.addWatchlistContracts).toHaveBeenCalledWith('target', [held]);
     expect(api.removeWatchlistContracts).not.toHaveBeenCalled();
+});
+
+it('a failed preference write cannot leave held rows under a server list', async () => {
+    data.set(active, HOLDINGS_ID);
+    await act(async () => { root = create(render(['T'])); });
+    vi.stubGlobal('localStorage', { getItem: () => null, removeItem: () => {}, setItem: () => { throw new Error('quota'); } });
+    await act(async () => { state.setActiveList(list.id); });
+    expect(state.activeListId).toBe(list.id);
+    expect(codes()).toEqual(['A']);
+});
+
+it('after a failed save, a failed re-read from holdings still leaves a retry on that list', async () => {
+    const two = { ...list, contracts: [{ code: 'A', security_type: 'STK' }, { code: 'B', security_type: 'STK' }] };
+    api.fetchWatchlists.mockResolvedValue([two]);
+    await act(async () => { root = create(render()); });
+    api.syncWatchlist.mockRejectedValue(new Error('offline'));
+    api.fetchWatchlists.mockRejectedValue(new Error('offline'));
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    await act(async () => { await state.reloadFromServer(); });
+    await act(async () => { state.setActiveList(list.id); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
 });

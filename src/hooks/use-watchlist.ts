@@ -208,6 +208,14 @@ export function serverMembershipChanged(
     return members.size !== saving.size || [...saving].some((key) => !members.has(key));
 }
 
+// 存不進偏好（例：容量滿）只影響下次開啟；切換本身要做完，不能留下前一份清單的列
+function saveActiveList(id: string) {
+    try {
+        if (id) localStorage.setItem(ACTIVE_KEY, id);
+        else localStorage.removeItem(ACTIVE_KEY);
+    } catch { /* session only */ }
+}
+
 export function useWatchlist(holdings?: WatchlistHoldings) {
     const [items, setItems] = useState<WatchItem[]>([]);
     const [loading, setLoading] = useState(true);
@@ -647,8 +655,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 canReplaceList.current = false;
                 activeIdRef.current = listId;
                 setActiveListId(listId);
-                if (leaveForEmpty) localStorage.removeItem(ACTIVE_KEY);
-                else localStorage.setItem(ACTIVE_KEY, listId);
+                saveActiveList(leaveForEmpty ? '' : listId);
                 setItems([]);
                 // 伺服器清單還沒讀到過：離開庫存時照實顯示讀取中或失敗，不當成沒有清單
                 const unread = leaveForEmpty && refreshApplied.current === 0;
@@ -662,7 +669,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             if (!list) return;
             setActiveListId(listId);
             activeIdRef.current = listId;
-            localStorage.setItem(ACTIVE_KEY, listId);
+            saveActiveList(listId);
             if (pendingMutations.current.has(listId) || failedSaves.current.has(listId)) {
                 ++loadSeq.current;
                 // The picker still holds the pre-save server snapshot. Show
@@ -671,7 +678,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 const desired = desiredContracts.current.get(listId);
                 canReplaceList.current = !!desired && !failedSaves.current.has(listId);
                 setItems(desired?.map((contract) => ({ contract })) ?? []);
-                setLoading(!desired);
+                // 沒有寫入在等、也沒有本機內容：不會有東西來結束載入，留著錯誤讓使用者重試
+                setLoading(!desired && pendingMutations.current.has(listId));
                 setLoadError(failedSaves.current.has(listId));
                 if (desired) attachSnapshots(desired);
                 deferredContractEvents.current.add(listId);

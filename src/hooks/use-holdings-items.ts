@@ -43,8 +43,11 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
         if (!missing.length) return;
         const pending = missing.map(async key => {
             const found = await ensureContract(key);
-            const contract = found.security_type === 'IND' && !isUsKey(key) ? await ensureContract(key, 'STK') : found;
+            const swapped = found.security_type === 'IND' && !isUsKey(key);
+            const contract = swapped ? await ensureContract(key, 'STK') : found;
             if (contractLinkKey(contract) !== key || contract.security_type === 'IND') throw new Error('庫存商品代碼不符');
+            // 連動與報價訂閱依代碼查快取：指數留在快取會讓點選與訂閱變成指數
+            if (swapped && current) primeContract(contract);
             if (current) setItems(prev => prev.some(i => contractLinkKey(i.contract) === key) ? prev : [...prev, { contract }]);
             return contract;
         });

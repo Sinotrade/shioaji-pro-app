@@ -602,6 +602,47 @@ describe('partial H failure and the rows other code derives from the last full r
         expect(us.getUsTradingState().positionsMissed).toBe(0);
     });
 
+    it('another account’s lost fills mark positions again while the first one has recovered', async () => {
+        m.trades.mockResolvedValue([]);
+        const lost = { state: 'Degraded', reasons: [] };
+        const fine = { state: 'Healthy', reasons: [] };
+        m.health.mockResolvedValueOnce(lost).mockResolvedValueOnce(fine);
+        await us.refreshUsTrades();
+        const first = us.getUsTradingState().positionsMissed;
+        expect(first).toBeGreaterThan(0);
+        m.health.mockResolvedValueOnce(fine).mockResolvedValueOnce(lost);
+        await us.refreshUsTrades();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(first!);
+    });
+
+    it('while the stream is down, a read does not confirm positions', async () => {
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
+        us.startUsTradingState();
+        m.streamStatus = 'live'; m.statusListener!();
+        await vi.waitFor(() => expect(us.getUsTradingState().positionsMissed || 0).toBe(0));
+        m.streamStatus = 'down'; m.statusListener!();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        m.positions.mockResolvedValue([position]);
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        m.streamStatus = 'live'; m.statusListener!();
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        m.streamStatus = 'down';
+    });
+
+    it('drops the confirmed status of an account that left the list', async () => {
+        await us.refreshUsPositions();
+        const keys = Object.keys(us.getUsTradingState().positionStatusByAccount!);
+        expect(keys).toHaveLength(2);
+        const all = m.accounts;
+        m.accounts = all.slice(0, 1);
+        us.dropRemovedAccounts();
+        m.accounts = all;
+        expect(Object.keys(us.getUsTradingState().positionStatusByAccount!)).toEqual(keys.slice(0, 1));
+    });
+
     it('keeps the rows when the mode is only briefly unknown', async () => {
         observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
         await us.refreshUsPositions();

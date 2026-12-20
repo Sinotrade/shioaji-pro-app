@@ -18,15 +18,19 @@ vi.mock('../lib/server-identity', () => ({ serverReadsReady: () => true, subscri
 vi.mock('../lib/us/us-trading-state', () => ({
     subscribeUsTradingState: (l: () => void) => { usListeners.add(l); return () => usListeners.delete(l); }, getUsTradingState: () => us, refreshUsPositions: () => retryUs(),
 }));
-vi.mock('../lib/trading-state', () => ({ retryPositions: () => retryTw() }));
+let rowsCurrent = true;
+let stream = 'live';
+const streamListeners = new Set<() => void>();
+vi.mock('../lib/trading-state', () => ({ retryPositions: () => retryTw(), positionRowsCurrent: () => rowsCurrent }));
+vi.mock('../lib/stream', () => ({ getStreamStatus: () => stream, subscribeStatusStore: (l: () => void) => { streamListeners.add(l); return () => streamListeners.delete(l); } }));
 
 let renders = 0;
 let result: ReturnType<typeof useHoldingsSource>;
 let root: ReactTestRenderer;
-function Probe({ reasons = [] }: { reasons?: string[] }) {
+function Probe({ reasons = [], positions = [], status = 'ready' }: { reasons?: string[]; positions?: unknown[]; status?: string }) {
     renders += 1;
-    result = useHoldingsSource({ positions: [], queries: { positions: { updatedAt: 1, reasons } },
-        positionStatusByAccount: { 'S:9A95:1234567': 'ready' } } as unknown as TradingState);
+    result = useHoldingsSource({ positions, queries: { positions: { updatedAt: 1, reasons } },
+        positionStatusByAccount: { 'S:9A95:1234567': status } } as unknown as TradingState);
     return null;
 }
 const data = new Map<string, string>();
@@ -35,6 +39,8 @@ beforeEach(() => {
     usListeners.clear();
     accounts.accounts = [stock, intl];
     us = initialUs;
+    rowsCurrent = true;
+    stream = 'live';
     data.clear();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: (k: string) => data.get(k), setItem: (k: string, v: string) => data.set(k, v),
@@ -138,4 +144,21 @@ it('possibly missed US fills need a new read before an empty result is confirmed
     }
     act(() => { us = { ...us, positionsMissed: 0 }; usListeners.forEach(l => l()); });
     expect(result).toMatchObject({ phase: 'empty', unread: 0 });
+});
+
+it('US holdings wait for reconciliation while the stream is down, without reading on their own', () => {
+    us = { ...initialUs, positions: [], positionsStatus: 'ready', positionsMissed: 3, positionStatusByAccount: { 'H:9A95:1234567': 'ready' } };
+    stream = 'down';
+    act(() => { root = create(createElement(Probe)); });
+    expect(result).toMatchObject({ phase: 'partial', reconcile: true, unread: 0 });
+    act(() => { stream = 'live'; streamListeners.forEach(l => l()); });
+    expect(result).toMatchObject({ phase: 'loading', reconcile: false, unread: 3 });
+});
+
+it('never lists TW rows left from another server mode', () => {
+    accounts.accounts = [stock];
+    const positions = [{ account: stock, code: '2330', quantity: 1 }];
+    rowsCurrent = false;
+    act(() => { root = create(createElement(Probe, { positions, status: 'error' })); });
+    expect(result).toMatchObject({ phase: 'error', keys: [], retained: false });
 });
