@@ -364,6 +364,29 @@ it('#563 全平並取消只送一般單的刪單，兩筆共用 id 的同商品�
     expect(placeQuickOrder).not.toHaveBeenCalled();
 });
 
+it.each(['Submitted', 'Filled'])('#563 其他通路委託（%s）只擋自己的商品：別的商品照平，結果提醒可能不完整，不多查詢', async status => {
+    const { executeFlatten, ordersMayBePartial } = await import('./conditional/flatten');
+    const { placeQuickOrder } = await import('./trade');
+    const { flattenSummary } = await import('./conditional/runtime');
+    vi.mocked(placeQuickOrder).mockClear();
+    vi.mocked((await import('./contracts-cache')).ensureContract).mockResolvedValue({ code: 'QEFI6', security_type: 'FUT' } as never);
+    const other = { ...row(), contract: { ...row().contract, code: 'MXFI6', target_code: null }, order: { ...row().order, id: 'shared', seqno: '000000', ordno: 'a0001' }, status: { ...row().status, status, deal_quantity: status === 'Filled' ? 3 : 0 } } as AccountedTrade;
+    m.post.mockImplementation(async (path, body) => {
+        if (path.endsWith('/position_unit')) return [{ code: 'QEFI6', direction: 'Buy', quantity: 1 }];
+        if (path.endsWith('/trades')) return body.refresh ? [other] : m.readback!(body);
+        return row();
+    });
+    const result = await executeFlatten({ type: 'all' }, { stopConditional: async () => ({ stopped: 0, failed: [] }), sleep: async () => undefined });
+    expect(placeQuickOrder).toHaveBeenCalledTimes(1);
+    expect(result.ordersMayBePartial).toBe(true);
+    expect(flattenSummary(result)).toContain('其他通路的委託可能不完整，請到原下單通路核對');
+    expect(m.post.mock.calls.filter(([p]) => p.endsWith('/trades'))).toHaveLength(1);
+    const trades = [{ ...other, order: { ...other.order, account } }];
+    expect(ordersMayBePartial(trades, { type: 'account', account: account as never })).toBe(true);
+    expect(ordersMayBePartial(trades, { type: 'account', account: { ...account, account_id: 'x' } as never })).toBe(false);
+    expect(ordersMayBePartial([row()], { type: 'all' })).toBe(false);
+});
+
 it('#563 直接傳入 id 清單也逐筆拒絕，兩筆不能互相搶鎖或被當成結果未知', async () => {
     const blocked = ['a0001', 'a0002'].map(ordno => ({ ...row(), order: { ...row().order, id: 'shared', seqno: '000000', ordno } }));
     m.rows.push(...blocked);

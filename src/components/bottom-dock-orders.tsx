@@ -1,7 +1,7 @@
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
-import { isSharedOrder, isUnidentified, orderRowId } from '../lib/shared-order';
+import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
@@ -361,6 +361,12 @@ export function OrdersPane({
         });
     }, [trades, market, scopeKey, fallback]);
 
+    // 委託可能不完整的帳戶（#563）：不看狀態篩選，看得到的那一筆可能已成交，沒回來的還掛著
+    const partialAccounts = useMemo(() => new Map(scoped.filter(isSharedOrder).map(t => {
+        const ref = tradeAccountRef(t, fallback);
+        return [refKey(ref), accountRefLabel(ref, priv)] as const;
+    })), [scoped, fallback, priv]);
+
     // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
     // 篩證券／期貨或選了單一台股帳戶時不顯示
     const usRows = useMemo<OrderRow[]>(() => {
@@ -490,7 +496,7 @@ export function OrdersPane({
 
     // 批次刪單：同時送出各筆 cancelOrder（每筆各自回讀確認，同帳戶讀取共用），
     // 逐筆完成時更新進度，最後回報確認筆數
-    const runBatchCancel = async (targets: Trade[]) => {
+    const runBatchCancel = async (targets: Trade[], partial = false) => {
         if (targets.length === 0 || busy || cancelling) return;
         setBusy({ done: 0, total: targets.length });
         const results = await cancelEligible(targets, ids => {
@@ -501,7 +507,7 @@ export function OrdersPane({
         setSelected(new Set());
         notify({
             title: '批次刪單結果',
-            ...cancellationSummary(results),
+            ...cancellationSummary(results, partial),
         });
         onChanged();
     };
@@ -925,6 +931,9 @@ export function OrdersPane({
                         {us.error}
                     </div>
                 )}
+                {[...partialAccounts].map(([key, label]) => (
+                    <div key={key} className={styles.usNote} role='status'>{label} {SHARED_ORDERS_PARTIAL}</div>
+                ))}
                 {rows.length === 0 ? (
                     <div className={styles.emptyState}>
                         {initialStatus !== 'ready' ? (
@@ -1025,7 +1034,7 @@ export function OrdersPane({
                                                         : '已鎖定 — 點下方鎖頭解鎖批次刪單'
                                                 }
                                                 onConfirm={() =>
-                                                    void runBatchCancel(gActive)
+                                                    void runBatchCancel(gActive, partialAccounts.has(g.key))
                                                 }
                                             />
                                         </span>

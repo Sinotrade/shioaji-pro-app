@@ -2,9 +2,9 @@
 // UI 套件的元件在這裡跑不起來。替身只畫最基本的按鈕，讓測試檢查頁面自己的邏輯。
 // 用法：vi.mock('../ui', () => import('../ui/test-double'))
 
-import { createElement as h } from 'react';
+import { createElement as h, type ReactNode } from 'react';
 import type {
-    CollapsibleProps,
+    CollapsibleProps, TooltipProps,
     DialogProps,
     DialogTitleProps,
     EditorTabsProps,
@@ -19,7 +19,6 @@ import type {
     TabGroupPanelProps,
     TabGroupSplitLayoutProps,
     TabsProps,
-    TooltipProps,
 } from './types';
 
 // 分割版面樹的純函式與常數不需要瀏覽器，用真的
@@ -167,5 +166,5 @@ export const TabGroupPanel = <G extends string>({ strip, children }: TabGroupPan
 export const RetainedPaneHost = <G extends string>({ isVisible, children }: RetainedPaneHostProps<G>) =>
     h('div', { role: isVisible ? 'tabpanel' : undefined, hidden: !isVisible }, children);
 
-export function Tooltip({ children }: TooltipProps) { return children; }
-export function TooltipProvider({ children }: { children: React.ReactNode }) { return children; }
+export const TooltipProvider = ({ children }: { children: ReactNode }) => children;
+export const Tooltip = ({ children }: TooltipProps) => children;

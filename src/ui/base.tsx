@@ -6,6 +6,7 @@
 
 import { Collapsible as BCollapsible } from '@base-ui/react/collapsible';
 import { Dialog as BDialog } from '@base-ui/react/dialog';
+import { Tooltip as BTooltip } from '@base-ui/react/tooltip';
 import { Menu as BMenu } from '@base-ui/react/menu';
 import { Popover as BPopover } from '@base-ui/react/popover';
 import { Radio as BRadio } from '@base-ui/react/radio';
@@ -14,7 +15,6 @@ import { Select as BSelect } from '@base-ui/react/select';
 import { Slider as BSlider } from '@base-ui/react/slider';
 import { Switch as BSwitch } from '@base-ui/react/switch';
 import { Tabs as BTabs } from '@base-ui/react/tabs';
-import { Tooltip as BTooltip } from '@base-ui/react/tooltip';
 import { Toggle as BToggle } from '@base-ui/react/toggle';
 import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
 import { SortableContext, useSortable } from '@dnd-kit/sortable';
@@ -24,7 +24,7 @@ import { icon, iconButton, segment, segmentGroup, segmentPill } from '../compone
 import { useEscClose } from '../hooks/use-esc-close';
 import { ROOT_PX, SPACE_PX, vars } from '../theme.css';
 import type {
-    CollapsibleProps,
+    CollapsibleProps, TooltipProps,
     DialogProps,
     DialogTitleProps,
     EditorTabsProps,
@@ -38,7 +38,6 @@ import type {
     SliderProps,
     SwitchProps,
     TabsProps,
-    TooltipProps,
 } from './types';
 import type { TabDragItemData } from './tab-group/drag/tab-drag-data';
 import { resolveTabIndicatorEdges } from './tab-group/drag/tab-insertion';
@@ -601,28 +600,6 @@ export function Collapsible({ label, triggerClassName, panelClassName, children 
     );
 }
 
-export function TooltipProvider({ children }: { children: ReactNode }) {
-    return <BTooltip.Provider delay={400}>{children}</BTooltip.Provider>;
-}
-
-export function Tooltip({ label, children }: TooltipProps) {
-    const [open, setOpen] = useState(false);
-    return (
-        <BTooltip.Root open={open} onOpenChange={(next, details) => {
-            // 提示不算一層，不用 useEscClose：滑鼠剛好停在上面時，雙擊 Esc 全部刪單的第一下不能被它用掉（UX-KEY-1）
-            if (details.reason === 'escape-key') { details.cancel(); details.allowPropagation(); }
-            setOpen(next);
-        }}>
-            <BTooltip.Trigger render={children} />
-            <BTooltip.Portal>
-                <BTooltip.Positioner className={css.tooltipLayer} sideOffset={spacePx(2)} collisionPadding={spacePx(3)}>
-                    <BTooltip.Popup className={css.tooltip}>{label}</BTooltip.Popup>
-                </BTooltip.Positioner>
-            </BTooltip.Portal>
-        </BTooltip.Root>
-    );
-}
-
 // 滑過去出現、點一下固定（套件內建：openOnHover）
 export function HoverPopover({ label, children }: HoverPopoverProps) {
     const [open, setOpen] = useState(false);
@@ -647,5 +624,35 @@ export function HoverPopover({ label, children }: HoverPopoverProps) {
                 </BPopover.Positioner>
             </BPopover.Portal>
         </BPopover.Root>
+    );
+}
+
+export function TooltipProvider({ children }: { children: ReactNode }) {
+    return <BTooltip.Provider delay={400}>{children}</BTooltip.Provider>;
+}
+
+// 提示框是滑鼠停著就出現的，不是使用者打開的一層：Esc 照樣收起它，但不登記到 Esc 堆疊、
+// 不 preventDefault、不擋傳遞，這一下 Esc 仍算進雙擊 Esc 全部刪單、也照常解除閃電（UX-KEY-1，
+// 和改版前用原生 title 時相同）
+export function Tooltip({ label, children }: TooltipProps) {
+    const id = useId();
+    const [open, setOpen] = useState(false);
+    return (
+        <BTooltip.Root open={open} onOpenChange={(next, details) => {
+            if (details.reason === 'escape-key') {
+                details.cancel();
+                details.allowPropagation();
+                setOpen(false);
+                return;
+            }
+            setOpen(next);
+        }}>
+            <BTooltip.Trigger aria-describedby={open ? id : undefined} delay={400} render={children} />
+            <BTooltip.Portal>
+                <BTooltip.Positioner className={css.positioner} sideOffset={spacePx(2)} collisionPadding={spacePx(4)}>
+                    <BTooltip.Popup id={id} role="tooltip" className={css.tooltip}>{label}</BTooltip.Popup>
+                </BTooltip.Positioner>
+            </BTooltip.Portal>
+        </BTooltip.Root>
     );
 }

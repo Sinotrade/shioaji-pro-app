@@ -1,4 +1,4 @@
-import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON } from './shared-order';
+import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON, SHARED_ORDERS_PARTIAL } from './shared-order';
 import { getApiBase } from './runtime';
 import type { Trade } from './types/order';
 import { brokerStatusNote, cancelledByQuantity } from './cancel-verification';
@@ -39,7 +39,8 @@ export async function cancelEligible(rows: Trade[], send: (ids: string[]) => Pro
     return skipped.map(skip => skip ? { status: 'rejected' as const, reason: new SharedOrderError() } : results[i++]!);
 }
 
-export function cancellationSummary(results: PromiseSettledResult<Trade>[]) {
+/** partial：刪單範圍的帳戶有共用 id 的委託，畫面上的委託可能不完整 */
+export function cancellationSummary(results: PromiseSettledResult<Trade>[], partial = false) {
     let skipped = 0;
     let confirmed = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0, denied = 0;
     const notes = new Map<string, number>();
@@ -76,8 +77,8 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[]) {
     // Anything not cancelled as asked (not sent, unconfirmed, unknown) is an
     // error tone: a cancel-all that left orders working must not look fine.
     return {
-        kind: skipped || unresolved || notSent || denied ? 'err' as const : filled ? 'info' as const : 'ok' as const,
-        body: `${parts.join('；')}。${unresolved ? '未確認項目請手動更新委託核對，勿自動重送。' : notSent ? '未送出的委託仍在，請確認後再處理。' : ''}${denied ? NO_TRADE_PERMISSION_GUIDANCE : ''}`,
+        kind: skipped || unresolved || notSent || denied ? 'err' as const : partial ? 'warn' as const : filled ? 'info' as const : 'ok' as const,
+        body: `${parts.join('；')}。${unresolved ? '未確認項目請手動更新委託核對，勿自動重送。' : notSent ? '未送出的委託仍在，請確認後再處理。' : ''}${denied ? NO_TRADE_PERMISSION_GUIDANCE : ''}${partial ? `${SHARED_ORDERS_PARTIAL}。` : ''}`,
     };
 }
 // Results that cancelOrder read back and confirmed (same id/account, Cancelled,

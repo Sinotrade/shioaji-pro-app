@@ -312,3 +312,22 @@ it('#563 Esc 全刪按查詢帳戶判斷，保留兩筆共用 id 的未刪數，
         expect(operationNotice(notice, /全部刪單/)).toMatchObject({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) });
     } finally { off(); }
 });
+
+it.each([['000000', 'warn'], ['123456', 'ok']])('#563 全刪：帳戶有其他通路的委託（已成交也算）時提醒可能不完整（seqno %s）', async (seqno, kind) => {
+    m.accounts = [{ ...account, account_type: 'F' }];
+    const row = (id: string, no: string, status: string) => ({
+        order: { id, seqno: no, ordno: 'a0001', quantity: 1 },
+        status: { status, deal_quantity: status === 'Filled' ? 1 : 0, cancel_quantity: 0 },
+    });
+    m.fetch.mockResolvedValue([row('one', '123456', 'Submitted'), row('other', seqno, 'Filled')]);
+    m.cancel.mockResolvedValue({ status: { status: 'Cancelled' } });
+    const notice = vi.fn();
+    const off = onNotice(notice);
+    try {
+        expect(await cancelAllOrders()).toBe(1);
+        const n = operationNotice(notice, /全部刪單/);
+        expect(n.kind).toBe(kind);
+        expect(n.body.includes('其他通路的委託可能不完整，請到原下單通路核對')).toBe(kind === 'warn');
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+    } finally { off(); }
+});

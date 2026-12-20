@@ -5,7 +5,7 @@ import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
 import { voiceIntentSend } from './broadcast/broadcast-intent';
-import { isUnidentified, orderRowId } from './shared-order';
+import { isSharedOrder, isUnidentified, orderRowId } from './shared-order';
 import { cancelEligible, cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -582,7 +582,7 @@ export async function cancelAllOrders(): Promise<number> {
         remainingWorkingOrderQuantity(t) > 0,
     );
     const results = await cancelEligible(working, cancelOrders);
-    const summary = cancellationSummary(results);
+    const summary = cancellationSummary(results, all.some(isSharedOrder));
     const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
     notify({
         kind: failedAccounts ? 'err' : summary.kind,

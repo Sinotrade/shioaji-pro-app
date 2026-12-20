@@ -54,6 +54,7 @@ import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { isSharedOrder, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
@@ -1680,18 +1681,16 @@ function FlashOrderTw({
             : stop.failed.length ? `停損停利取消未確認：${stop.failed.join('；')}` : stop.stopped ? `已取消停損停利 ${stop.stopped} 張` : '';
         if (protectNote) notify({ kind: stop.blocked.length || stop.failed.length ? 'err' : 'info', title: '⚡ 全刪・停損停利', body: `${code}：${protectNote}` });
         // both units of a stock (全刪), whoever placed the order
-        const targets = tradesRef.current.filter(
-            (t) =>
-                accountMatches((t as Trade & { account?: Account }).account ?? t.order.account, capturedAccount) &&
-                onLadder(t, code, null),
-        );
+        const mine = tradesRef.current.filter(t => accountMatches((t as Trade & { account?: Account }).account ?? t.order.account, capturedAccount));
+        const targets = mine.filter(t => onLadder(t, code, null));
         if (targets.length === 0) {
-            if (!protectNote) notify({ kind: 'info', title: '⚡ 全刪', body: '沒有可刪的委託' });
+            const partial = mine.some(isSharedOrder);
+            if (partial || !protectNote) notify({ kind: partial ? 'warn' : 'info', title: '⚡ 全刪', body: `沒有可刪的委託${partial ? `。${SHARED_ORDERS_PARTIAL}` : ''}` });
             return;
         }
         noteOrderTraceEntry(targets.map((t) => t.order.id), 'flash 全刪');
         const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
-        const summary = cancellationSummary(results);
+        const summary = cancellationSummary(results, mine.some(isSharedOrder));
         notify({
             kind: summary.kind,
             title: '⚡ 全刪',
@@ -1715,16 +1714,15 @@ function FlashOrderTw({
             const guard = cancelGuard();
             const c = contractRef.current;
             const title = side === 'buy' ? '⚡ 買全刪' : '⚡ 賣全刪';
-            const targets = flashWorkingOrders(
-                tradesRef.current.filter(t => accountMatches((t as Trade & { account?: Account }).account ?? t.order.account, capturedAccount)),
-                totalsScope(c, oddRef.current), flashTotalsSince(contractMarket(c.security_type) === 'S'))[side];
+            const mine = tradesRef.current.filter(t => accountMatches((t as Trade & { account?: Account }).account ?? t.order.account, capturedAccount));
+            const targets = flashWorkingOrders(mine, totalsScope(c, oddRef.current), flashTotalsSince(contractMarket(c.security_type) === 'S'))[side];
             if (targets.length === 0) {
                 notify({ kind: 'err', title, body: `${code}：找不到可刪的${side === 'buy' ? '買' : '賣'}單（可能剛成交或已刪），沒有送出；請到委託分頁核對` });
                 return;
             }
             noteOrderTraceEntry(targets.map((t) => t.order.id), side === 'buy' ? 'flash 買全刪' : 'flash 賣全刪');
             const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
-            const summary = cancellationSummary(results);
+            const summary = cancellationSummary(results, mine.some(isSharedOrder));
             notify({ kind: summary.kind, title, body: `${code}：${summary.body}` });
             onOrdersChangedRef.current?.();
         } finally { inflightRef.current.delete(key); }

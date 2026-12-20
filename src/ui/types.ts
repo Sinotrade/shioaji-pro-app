@@ -1,11 +1,6 @@
 // src/ui/types.ts — src/ui 元件的介面。頁面只認這些介面，不直接碰 UI 套件。
 
-import type { ReactElement, ReactNode } from 'react';
-
-/** 滑過或聚焦時顯示一句說明。觸發元件必須可以聚焦。
- * @example <Tooltip label='更新'><button aria-label='更新'><RefreshCw /></button></Tooltip>
- */
-export interface TooltipProps { label: string; children: ReactElement }
+import type { ReactNode, ReactElement } from 'react';
 
 /**
  * 一般用法只給 `title`：元件畫標題列（標題與右上 ✕）、置中的預設外觀與遮罩，內容有內距、太長會自己捲。Esc 由元件處理
@@ -575,4 +570,11 @@ export interface RetainedPaneHostProps<G extends string> {
     /** 每次從看不見變成看得見時呼叫一次（含掛上時就看得見）；在量到位置、children 掛上之後。換成新的函式不會再呼叫 */
     onShown?: (host: HTMLElement) => void;
     children: ReactNode;
+}
+
+
+/** @example <Tooltip label='加入'><button aria-label='加入'>…</button></Tooltip> */
+export interface TooltipProps {
+    label: string;
+    children: ReactElement;
 }

@@ -219,6 +219,17 @@ it.each(['同價', '全刪', '買全刪'])('#563 閃電%s 略過兩筆，正常�
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) }));
 });
 
+it.each(['全刪', '買全刪'])('#563 閃電%s：帳戶另一商品有其他通路的委託時，提醒可能不完整', async action => {
+    const normal = fut('normal', { code: 'MXFJ6' }, 'Buy');
+    normal.order.price = 100;
+    const elsewhere = { ...sharedBuys[0]!, contract: { ...sharedBuys[0]!.contract, code: 'TXFJ6' } };
+    await render({ contract: { ...mxf('MXFJ6', null), reference: 100, limit_up: 110, limit_down: 90 }, trades: [normal, elsewhere] });
+    await arm();
+    await act(async () => { (action === '全刪' ? button('全刪') : cell('buy')).props.onClick(); });
+    expect(cancelled()).toEqual(['normal']);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('其他通路的委託可能不完整，請到原下單通路核對') }));
+});
+
 it.each(['split', 'compact'])('#563 閃電 %s 只含其他通路時保留數量、停用點價刪單', async orderCells => {
     await render({ contract: { ...mxf('MXFJ6', null), reference: 100, limit_up: 110, limit_down: 90 }, trades: sharedBuys, orderOpts: { orderCells } });
     const locked = view.root.findAllByType('button').find(b => b.props['aria-label']?.includes('原下單通路'));

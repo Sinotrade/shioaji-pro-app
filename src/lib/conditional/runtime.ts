@@ -10,6 +10,7 @@ import { beginWindowFlatten, endWindowFlatten, getBackgroundPrograms, keepWindow
 import { bracketViews } from '../execution/bracket-contract';
 import { currentProtectionEnv } from '../protection-env';
 import { secretMoney } from '../privacy';
+import { SHARED_ORDERS_PARTIAL } from '../shared-order';
 import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
@@ -61,7 +62,8 @@ export function flattenSummary(r: FlattenResult): string {
     ];
     const problems = [
         ...remainingText(r),
-        ...r.cancelFailed, ...r.notSent, ...r.skipped];
+        ...r.cancelFailed, ...r.notSent, ...r.skipped,
+        ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
     return `${parts.join('；')}${problems.length ? `。需要你處理：${problems.join('；')}` : ''}`;
 }
 
@@ -131,7 +133,7 @@ export async function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
     if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env);
     // the 委託／持倉 panels show what the broker has now (QA 10/12: stale rows after a flatten)
     if (r.sent.length || r.cancelled) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
-    const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0;
+    const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial;
     notify({ kind: bad ? 'err' : 'ok', title: bad ? '全平並取消未完全完成' : '全平並取消已送出', body: flattenSummary(r) });
     return r;
 }

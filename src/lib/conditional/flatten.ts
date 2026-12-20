@@ -10,7 +10,7 @@
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
-import { SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
+import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
 import { createAccountQuery } from '../account-query';
 import { canTrade } from '../account-tradable';
 import { getAccountState } from '../account-store';
@@ -95,6 +95,12 @@ export function workingInScope(trades: readonly Trade[], scope: FlattenScope): T
     });
 }
 
+/** 範圍內的帳戶有共用 id 的委託（#563，哪個商品、什麼狀態都算）：可能還有沒查到的 */
+export function ordersMayBePartial(trades: readonly Trade[], scope: FlattenScope): boolean {
+    return trades.some(t => isSharedOrder(t)
+        && (scope.type === 'all' || !scope.account || sameAccount(t.order.account as AccountRef | undefined, scope.account)));
+}
+
 export interface FlattenHooks {
     /** step 1: stop the conditional orders in scope; returns how many */
     stopConditional(): Promise<{ stopped: number; failed: string[] }>;
@@ -117,6 +123,8 @@ export interface FlattenResult {
     /** Read back after sending: what is still held of a product a close was
      * sent for (an IOC market order may fill only partly). */
     remaining: RemainingOrder[];
+    /** 有帳戶的委託可能不完整（ordersMayBePartial），請使用者到原下單通路核對 */
+    ordersMayBePartial?: boolean;
 }
 
 /** `unconfirmed`: the read-back failed — treat as still held until checked. */
@@ -208,7 +216,9 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
             blocked.add(`${account.account_type}:${account.account_id}:*`);
             continue;
         }
-        const working = workingInScope(trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } })), scope);
+        const owned = trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } }));
+        if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
+        const working = workingInScope(owned, scope);
         if (!working.length) continue;
         if (!sameServer()) return switched();
         if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);

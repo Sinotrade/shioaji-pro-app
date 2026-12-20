@@ -2,6 +2,8 @@ import { orderLookupOrdno, type DealReport } from './order-report';
 import type { Trade } from './types/order';
 
 export const SHARED_ORDER_REASON = '其他通路的委託無法在此刪改，請到原下單通路操作';
+// 查詢只會回同帳戶其中一筆，其他筆（也可能是別的商品）看不到。sw 與 SDK 修好後移除。
+export const SHARED_ORDERS_PARTIAL = '其他通路的委託可能不完整，請到原下單通路核對';
 
 // 一般連線的 id 只由序號產生。書號可以區分畫面上的列，但刪改只接受 id。
 export function isSharedOrder(t: { order: { seqno?: string; account?: { account_type: string } }; account?: { account_type: string } }): boolean {

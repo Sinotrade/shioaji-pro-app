@@ -275,3 +275,35 @@ it.each(['grouped', 'merged'])('#563 %s 保留兩筆同 id、停用刪改；批�
     expect(m.cancelTw).toHaveBeenCalledExactlyOnceWith('f1');
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) }));
 });
+
+it.each(['grouped', 'merged'])('#563 %s 有其他通路委託的帳戶只提醒一行，被狀態篩選隱藏時也在；切到別的帳戶就不顯示', async mode => {
+    const { notify } = await import('../lib/trade');
+    const PARTIAL = '其他通路的委託可能不完整，請到原下單通路核對';
+    const normal = { ...futTrade, account: futTrade.order.account };
+    const filled = ['A0001', 'A0002'].map(ordno => ({ ...normal, order: { ...normal.order, id: 'shared', seqno: '000000', ordno },
+        status: { ...normal.status, status: 'Filled', deal_quantity: 1 } }));
+    const show = (over: object) => act(async () => {
+        const el = createElement(OrdersPane, ordersProps({ mode, us: null, ...over }));
+        if (view) view.update(el); else view = create(el);
+    });
+    const lines = () => view!.root.findAll(n => n.type === 'div' && n.props.role === 'status' && text(n).includes(PARTIAL)).map(text);
+    await show({ trades: [twTrade, normal, ...filled] });
+    expect(lines()).toEqual([`[期] F002-9 ${PARTIAL}`]);
+    if (mode === 'grouped') {
+        m.cancelTw.mockResolvedValue({ status: { status: 'Cancelled' } });
+        const buttons = () => view!.root.findAllByType('button');
+        await act(async () => buttons().find(b => b.props.title?.includes('預設鎖定'))!.props.onClick());
+        for (const [i, partial] of [true, false].entries()) {
+            vi.mocked(notify).mockClear();
+            const batch = () => buttons().filter(b => /^(全刪|確認刪)/.test(text(b)))[i]!;
+            await act(async () => batch().props.onClick());
+            await act(async () => batch().props.onClick());
+            const n = vi.mocked(notify).mock.calls.at(-1)![0];
+            expect([n.kind, n.body!.includes(PARTIAL)]).toEqual([partial ? 'warn' : 'ok', partial]);
+        }
+    }
+    await show({ trades: [twTrade, normal, ...filled], scopeKey: 'S:9A95-0000001' });
+    expect(lines()).toEqual([]);
+    await show({ trades: [twTrade, normal] });
+    expect(lines()).toEqual([]);
+});
