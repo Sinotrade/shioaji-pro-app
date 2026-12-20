@@ -358,4 +358,10 @@ it('after a failed save, a failed re-read from holdings still leaves a retry on 
     await act(async () => { await state.reloadFromServer(); });
     await act(async () => { state.setActiveList(list.id); });
     expect(state).toMatchObject({ loading: false, loadError: true });
+    // 還有寫入沒回來時切走再切回，一樣要看得到重試
+    api.addWatchlistContracts.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { void state.addSymbol('C').catch(() => {}); });
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    await act(async () => { state.setActiveList(list.id); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
 });

@@ -286,11 +286,14 @@ function invalidateOrdersSnapshot(markMirrorStale = true) {
 }
 let ordersModeVersion = getServerModeVersion();
 let ordersModeKnown = typeof knownServerInfo()?.simulation === 'boolean';
+/** Last confirmed mode: a later /info failure does not undo a known switch. */
+let confirmedMode = knownServerInfo()?.simulation;
 // This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
 let ordersModeRelearned = false;
 const stopOrdersMode = subscribeServerInfo(() => {
     const version = getServerModeVersion();
     const known = typeof knownServerInfo()?.simulation === 'boolean';
+    confirmedMode = knownServerInfo()?.simulation ?? confirmedMode;
     const invalidated = version !== ordersModeVersion || !known;
     ordersModeVersion = version;
     // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
@@ -417,7 +420,7 @@ const positionRowsFrom = new Map<string, { base: string; simulation?: boolean }>
 export function positionRowsCurrent(account: Account): boolean {
     const from = positionRowsFrom.get(accountKey(account));
     if (!from) return true;
-    const mode = knownServerInfo()?.simulation;
+    const mode = confirmedMode;
     return from.base === getApiBase() && (mode === undefined || from.simulation === undefined || mode === from.simulation);
 }
 /** A broker identity may be reused in another simulation/production session.

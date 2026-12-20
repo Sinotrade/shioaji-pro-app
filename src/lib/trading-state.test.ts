@@ -2825,6 +2825,10 @@ it('rows left from another mode are not this environment’s until the account i
     await act(async () => { await store.refreshTradingStateForModeChange(); });
     expect(store.getTradingState().positions).toHaveLength(1);
     expect(store.positionRowsCurrent(account)).toBe(false);
+    // /info 暫時失敗：已經知道換過模式，不能又當成目前的列
+    info.observeServerInfo(info.beginServerInfoRequest(), undefined);
+    expect(store.positionRowsCurrent(account)).toBe(false);
+    observe(false);
     mocks.positions.mockResolvedValue([baseline()]);
     await act(async () => { await store.refreshTradingStateForModeChange(); });
     expect(store.positionRowsCurrent(account)).toBe(true);

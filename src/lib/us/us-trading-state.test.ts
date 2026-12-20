@@ -621,7 +621,8 @@ describe('partial H failure and the rows other code derives from the last full r
         m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
         us.startUsTradingState();
         m.streamStatus = 'live'; m.statusListener!();
-        await vi.waitFor(() => expect(us.getUsTradingState().positionsMissed || 0).toBe(0));
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed || 0).toBe(0);
         m.streamStatus = 'down'; m.statusListener!();
         expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
         m.positions.mockResolvedValue([position]);

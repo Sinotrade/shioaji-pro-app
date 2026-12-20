@@ -678,8 +678,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 const desired = desiredContracts.current.get(listId);
                 canReplaceList.current = !!desired && !failedSaves.current.has(listId);
                 setItems(desired?.map((contract) => ({ contract })) ?? []);
-                // 沒有寫入在等、也沒有本機內容：不會有東西來結束載入，留著錯誤讓使用者重試
-                setLoading(!desired && pendingMutations.current.has(listId));
+                // 儲存失敗又沒有本機內容：寫入回來也不會重新載入，留著錯誤讓使用者重試
+                setLoading(!desired && !failedSaves.current.has(listId));
                 setLoadError(failedSaves.current.has(listId));
                 if (desired) attachSnapshots(desired);
                 deferredContractEvents.current.add(listId);
