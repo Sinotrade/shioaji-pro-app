@@ -402,6 +402,8 @@ export function Watchlist({
         if (!layered || !doc) return;
         const leave = (event: Event & { key?: string }) => {
             if (event.key && NOT_INPUT.has(event.key)) return;
+            // 有焦點的列換位置時，React 會自己還原焦點（這時 onFocus 不會觸發）：不是使用者操作，維持原狀
+            if (event.type === 'focusin' && frameRef.current?.contains(event.target as Node)) return;
             outside.current = true;
         };
         const onKey = (event: globalThis.KeyboardEvent) => {

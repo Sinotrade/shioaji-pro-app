@@ -377,6 +377,48 @@ it('焦點在搜尋結果的商品資料、最後在別的面板滾動：第一�
     expect(document.querySelector('[aria-label="搜尋商品"]')).not.toBeNull();
 });
 
+async function renderReorderable() {
+    const { useState } = await import('react');
+    const all = [item('2330'), item('2317')];
+    let swap!: () => void;
+    function Harness() {
+        const [items, setItems] = useState(all);
+        swap = () => setItems(list => [...list].reverse());
+        return <Watchlist items={items} selectedCode={null} serverLists={[{ id: 'w', name: 'W', contracts: [] }]} activeListId='w'
+            onSelectList={() => {}} onCreateList={async () => {}} onRenameList={async () => true} onDeleteList={async () => {}}
+            loading={false} structureBusy={false} loadError={false} onRetryLoad={() => {}}
+            onSelect={() => {}} onRemove={() => {}} onRemoveMany={() => {}} onReorder={swap} onAdd={async () => {}} />;
+    }
+    root = createRoot(host);
+    await act(async () => root.render(<Harness />));
+    return () => act(async () => swap());
+}
+
+it('移除確認開著時用 Alt+方向鍵移動有焦點的列，Esc 仍先收確認', async () => {
+    await renderReorderable();
+    await act(async () => row('2317').focus());
+    await press('Delete');
+    expect(button('確認移除 1 檔')).toBeDefined();
+    await act(async () => row('2330').focus());
+    await press('ArrowDown', { altKey: true });
+    expect([...document.querySelectorAll('[data-code]')].map(n => n.getAttribute('data-code'))).toEqual(['2317', '2330']);
+    await press('Escape');
+    expect(button('確認移除 1 檔')).toBeUndefined();
+    expect(leaked).toBe(0);
+});
+
+it('最後操作在別的面板時，列自己換位置還原焦點不會把 Esc 搶回來', async () => {
+    const swap = await renderReorderable();
+    await act(async () => row('2317').focus());
+    await press('Delete');
+    await act(async () => row('2330').focus());
+    await outside('wheel');
+    await swap();
+    await press('Escape');
+    expect(button('確認移除 1 檔')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
 it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
     await render();
     await startEdit();

@@ -222,6 +222,8 @@ export function useWatchlist() {
     const pendingCreates = useRef(new Map<string, ServerWatchlist>());
     const pendingDeletions = useRef(new Set<string>());
     const committedMembership = useRef(new Map<string, Map<string, ContractInfo | null>>());
+    // 送出加入、但還沒收到確認回應的成員（`清單 id:membershipKey`）：再搬一次時要重送確認，不能只看 GET
+    const unconfirmedAdds = useRef(new Set<string>());
     // `${listId}:${key}` of removals queued or in flight: a double click on X sends one DELETE.
     const removing = useRef(new Set<string>());
     const committedOrder = useRef(new Map<string, readonly MemberBase[]>());
@@ -644,7 +646,7 @@ export function useWatchlist() {
             const desired = desiredContracts.current.get(id);
             const contracts = desired?.map(toWire) ?? list.contracts;
             void loadList({ ...list, contracts }, true);
-        } else {
+        } else if (id) {
             // 等待重新載入的清單已經不在伺服器上：結束載入，讓使用者重試
             ++loadSeq.current;
             canReplaceList.current = false;
@@ -696,9 +698,11 @@ export function useWatchlist() {
                 // A partly loaded list has no local copy; this session's confirmed adds still catch a double add.
                 if (desired?.some((item) => memberLinkKey(item) === key) ||
                     [...(committedMembership.current.get(id)?.values() ?? [])].some((item) => item && memberLinkKey(item) === key)) return;
+                const changes = committedMembership.current.get(id) ?? new Map();
+                // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它（同 transferSymbols）
+                if (changes.get(membershipKey(contract)) === null) changes.delete(membershipKey(contract));
                 const saved = await addWatchlistContracts(id, [contract]);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
-                const changes = committedMembership.current.get(id) ?? new Map();
                 // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉（同 transferSymbols）
                 saved?.contracts?.forEach((member) => {
                     if (changes.get(membershipKey(member)) === null) changes.delete(membershipKey(member));
@@ -795,15 +799,24 @@ export function useWatchlist() {
                     if (!dest) throw new Error('找不到目的清單');
                     const members = new Set(dest.contracts.map(membershipKey));
                     const changes = committedMembership.current.get(target) ?? new Map();
-                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || changes.get(membershipKey(c)) === null);
+                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || changes.get(membershipKey(c)) === null ||
+                        unconfirmedAdds.current.has(`${target}:${membershipKey(c)}`));
                     if (!additions.length) return;
+                    // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它
+                    additions.forEach(c => {
+                        if (changes.get(membershipKey(c)) === null) changes.delete(membershipKey(c));
+                        unconfirmedAdds.current.add(`${target}:${membershipKey(c)}`);
+                    });
                     const saved = await addWatchlistContracts(target, additions);
                     const present = new Set(saved.contracts.map(membershipKey));
                     if (saved.id !== target) throw new Error('未確認加入');
                     // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉，否則改名會把它漏掉
                     present.forEach(key => { if (changes.get(key) === null) changes.delete(key); });
                     // 回應裡有的都記成已確認的成員（含原本就在的）：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
-                    contracts.filter(c => present.has(membershipKey(c))).forEach(c => changes.set(membershipKey(c), c));
+                    contracts.filter(c => present.has(membershipKey(c))).forEach(c => {
+                        changes.set(membershipKey(c), c);
+                        unconfirmedAdds.current.delete(`${target}:${membershipKey(c)}`);
+                    });
                     committedMembership.current.set(target, changes);
                     // 只收到一部分也照回應更新：舊的本機內容少了已加入的那檔，之後存順序會把它蓋掉。
                     // 先前存失敗的順序也以這份為準

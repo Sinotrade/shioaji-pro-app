@@ -702,6 +702,21 @@ it('舊代碼轉換寫入後清單從伺服器消失，切回來顯示載入失�
     expect(state).toMatchObject({ loading: false, loadError: true });
 });
 
+it('加回商品的回應遺失（其實已加入）後改名，不會漏掉那檔', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['Z'])];
+    mocks.add.mockImplementationOnce(async () => (server[1] = list('second', '二', ['Z', 'X'])));
+    mocks.remove.mockImplementationOnce(async () => { server[0] = list('first', '一', ['Y']); });
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    await act(async () => { state.setActiveList('second'); });
+    mocks.add.mockImplementationOnce(async () => { server[0] = list('first', '一', ['Y', 'X']); throw new Error('timeout'); });
+    await act(async () => { await state.transferSymbols(['X'], 'first', true); });
+    await act(async () => { state.setActiveList('first'); });
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: 'new', name, oldDeleted: true }));
+    await act(async () => { await state.renameCurrentList('新名'); });
+    expect(mocks.rename.mock.calls[0]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['Y', 'X']);
+});
+
 it('舊代碼轉換還沒寫入前切走再切回來不能調整順序，清單不會被清空', async () => {
     server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD', 'A'])];
     mocks.info.mockImplementation(migrateOld);
