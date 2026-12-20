@@ -938,6 +938,9 @@ it('同代碼的股票與指數：重新讀取時各自保留原本的快照', a
     const shot = (close: number) => ({ code: 'A', close });
     act(() => { state.items.forEach((i) => { if (i.contract.code === 'A') i.snapshot = shot(i.contract.security_type === 'IND' ? 9 : 5) as never; }); });
     mocks.snapshots.mockImplementation(() => new Promise(() => undefined));
+    // 伺服器把兩檔對調：順序要跟著換（證明真的重新讀取），價格跟著各自那一檔
+    server = [{ id: 'first', name: '我的自選', contracts: [pairStk('B'), pairInd('A'), pairStk('A')] }];
     await act(async () => { await state.reloadFromServer({ source: 'user' }); });
-    expect(state.items.filter((i) => i.contract.code === 'A').map((i) => i.snapshot?.close)).toEqual([5, 9]);
+    expect(pairTypes()).toEqual(['STK:B', 'IND:A', 'STK:A']);
+    expect(state.items.filter((i) => i.contract.code === 'A').map((i) => i.snapshot?.close)).toEqual([9, 5]);
 });

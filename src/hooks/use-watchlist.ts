@@ -882,9 +882,12 @@ export function useWatchlist() {
         if (!id || id !== activeListId || !canReplaceList.current || structureBusyRef.current) return;
         const current = desiredContracts.current.get(id);
         if (!current) return;
-        const selected = new Set(targets.map(t => current.find(matchesMember(t))).filter(c => c !== undefined).map(membershipKey));
-        if (!selected.size) return;
+        const selected = new Set(targets.map(t => {
+            const found = typeof t === 'string' ? current.find(matchesMember(t)) : t;
+            return found && membershipKey(found);
+        }));
         const first = (c: ContractInfo) => selected.has(membershipKey(c));
+        if (!current.some(first)) return;
         desiredContracts.current.set(id, [...current.filter(first), ...current.filter(c => !first(c))]);
         setItems(prev => [...prev.filter(i => first(i.contract)), ...prev.filter(i => !first(i.contract))]);
         persistItems(id);
