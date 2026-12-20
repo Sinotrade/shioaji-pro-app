@@ -663,9 +663,13 @@ export function useWatchlist() {
                 // A partly loaded list has no local copy; this session's confirmed adds still catch a double add.
                 if (desired?.some((item) => memberLinkKey(item) === key) ||
                     [...(committedMembership.current.get(id)?.values() ?? [])].some((item) => item && memberLinkKey(item) === key)) return;
-                await addWatchlistContracts(id, [contract]);
+                const saved = await addWatchlistContracts(id, [contract]);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
                 const changes = committedMembership.current.get(id) ?? new Map();
+                // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉（同 transferSymbols）
+                saved?.contracts?.forEach((member) => {
+                    if (changes.get(membershipKey(member)) === null) changes.delete(membershipKey(member));
+                });
                 changes.set(membershipKey(contract), contract);
                 committedMembership.current.set(id, changes);
                 // A move can update the desired order while POST is in flight.
@@ -763,6 +767,8 @@ export function useWatchlist() {
                     const saved = await addWatchlistContracts(target, additions);
                     const present = new Set(saved.contracts.map(membershipKey));
                     if (saved.id !== target) throw new Error('未確認加入');
+                    // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉，否則改名會把它漏掉
+                    present.forEach(key => { if (changes.get(key) === null) changes.delete(key); });
                     // 回應裡有的都記成已確認的成員（含原本就在的）：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
                     contracts.filter(c => present.has(membershipKey(c))).forEach(c => changes.set(membershipKey(c), c));
                     committedMembership.current.set(target, changes);

@@ -309,6 +309,33 @@ it('移除確認開著時去操作別的面板，逾時收起後 Esc 不被自�
     expect(leaked).toBe(1);
 });
 
+it('最後點的搜尋建議已經收掉、焦點在 <body>：Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    const row = document.querySelector<HTMLInputElement>('[aria-label="搜尋商品"]')!;
+    const gone = document.createElement('button');
+    row.parentElement!.appendChild(gone);
+    await act(async () => {
+        gone.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        gone.remove();
+        row.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
+    await render();
+    await startEdit();
+    await outside('wheel');
+    await press('Shift');
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
 it('按住 Esc 的連發不會一路收到下一層', async () => {
     await render();
     await startEdit();

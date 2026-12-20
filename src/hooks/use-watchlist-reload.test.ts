@@ -601,6 +601,21 @@ it('改名後舊清單刪不掉而保留時，別處加回的商品不會在下�
     expect(mocks.rename.mock.calls[1]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['A', 'B', 'C']);
 });
 
+it('加入的回應裡已有的商品，即使之前從這份清單移除過，改名也不會漏掉', async () => {
+    server = [list('first', '一', ['Y']), list('second', '二', ['X', 'Z'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    mocks.remove.mockImplementation(async () => { server[1] = list('second', '二', ['Z']); });
+    await act(async () => { await state.removeSymbol('X'); });
+    await act(async () => { state.setActiveList('first'); });
+    mocks.add.mockImplementation(async () => (server[1] = list('second', '二', ['Z', 'X', 'Y'])));
+    await act(async () => { await state.transferSymbols(['Y'], 'second', false); });
+    await act(async () => { state.setActiveList('second'); });
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: 'new', name, oldDeleted: true }));
+    await act(async () => { await state.renameCurrentList('新名'); });
+    expect(mocks.rename.mock.calls[0]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['Z', 'X', 'Y']);
+});
+
 it('搬移只收到一部分時來源保留，已確認加入的那檔之後改名不會漏掉', async () => {
     server = [list('first', '一', ['X', 'Y']), list('second', '二', ['X', 'Y'])];
     await act(async () => { root = create(createElement(Probe)); });

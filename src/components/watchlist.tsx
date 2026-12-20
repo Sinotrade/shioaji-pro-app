@@ -25,6 +25,9 @@ import { useProductSearch } from '../hooks/use-product-search';
 import * as panel from './panel.css';
 import * as styles from './watchlist.css';
 
+// 按 Esc 或單按修飾鍵不算操作，不改變「最後操作在哪個面板」
+const NOT_INPUT = new Set(['Escape', 'Shift', 'Control', 'Alt', 'Meta']);
+
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
 // 同代碼的股票與指數連動 key 相同，列的身分要加上型別
 const memberOf = (item: WatchItem) => `${item.contract.security_type}:${keyOf(item)}`;
@@ -352,9 +355,11 @@ export function Watchlist({
     // 不登記 useEscClose。登記了會讓整個 App 的 Esc 都先被它吃掉：雙擊 Esc 全部刪單要多按一下、
     // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
     const nameInputRef = useRef<HTMLInputElement>(null);
-    const closeLayer = (target: EventTarget | null) => {
+    const inSearch = (target: EventTarget | null) =>
+        !!(addRow?.contains(target as Node) || suggestBoxRef.current?.contains(target as Node));
+    const closeLayer = (fromSearch: boolean) => {
         if (pending) closePending();
-        else if (searchOpen && (addRow?.contains(target as Node) || suggestBoxRef.current?.contains(target as Node))) {
+        else if (searchOpen && fromSearch) {
             if (popupOpen) closePopup();
             else {
                 setSearchOpen(false);
@@ -373,17 +378,18 @@ export function Watchlist({
         const { target } = event;
         if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return;
         // 按住 Esc 的連發不往下一層收（同 useEscClose）
-        if (event.repeat ? layered : closeLayer(target)) event.preventDefault();
+        if (event.repeat ? layered : closeLayer(inSearch(target))) event.preventDefault();
     };
     // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
     // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、焦點、按鍵、滾輪）還在面板裡（含它的選單、對話框）
     // 就照樣處理；最後操作在別處就不吃，照常算進雙擊 Esc。
     const outside = useRef(false);
-    const lastInside = useRef<EventTarget | null>(null);
+    // 操作當下就記在哪一區：點過的搜尋建議可能馬上卸載，之後再查 DOM 就查不到
+    const lastInSearch = useRef(false);
     const enter = (event: { target: EventTarget; key?: string }) => {
-        if (event.key === 'Escape') return;
+        if (event.key && NOT_INPUT.has(event.key)) return;
         outside.current = false;
-        lastInside.current = event.target;
+        lastInSearch.current = inSearch(event.target);
     };
     const closeLayerRef = useRef(closeLayer);
     closeLayerRef.current = closeLayer;
@@ -391,14 +397,13 @@ export function Watchlist({
         outside.current = false;
         const doc = frameRef.current?.ownerDocument;
         if (!layered || !doc) return;
-        // 按 Esc 或單按修飾鍵不算操作（彈出視窗的事件類別不同，不用 instanceof 判斷）
         const leave = (event: Event & { key?: string }) => {
-            if (event.key && ['Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+            if (event.key && NOT_INPUT.has(event.key)) return;
             outside.current = true;
         };
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || outside.current || event.target !== doc.body) return;
-            if (event.repeat || closeLayerRef.current(lastInside.current)) event.preventDefault();
+            if (event.repeat || closeLayerRef.current(lastInSearch.current)) event.preventDefault();
         };
         // 捕獲階段先當成離開；事件其實在面板裡時，外框的 enter 接著改回來
         const events = ['pointerdown', 'focusin', 'keydown', 'wheel'];
