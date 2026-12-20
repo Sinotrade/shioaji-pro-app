@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { contractLinkKey } from '../lib/contract-key';
-import { ensureContract } from '../lib/contracts-cache';
+import { ensureContract, primeContract } from '../lib/contracts-cache';
+import { isExpiredMember } from '../lib/watchlist-expired';
 import type { ContractInfo } from '../lib/types/contract';
 import type { WatchItem } from './use-watchlist';
 
@@ -31,14 +32,16 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
         setFailure(undefined);
         if (!keys) return;
         let current = true;
+        const wanted = new Set(keys);
         const retained = new Set(visible.map(item => contractLinkKey(item.contract)));
         const missing = keys.filter(key => !retained.has(key));
-        setItems(visible);
+        setItems(prev => prev.every(i => wanted.has(contractLinkKey(i.contract))) ? prev
+            : prev.filter(i => wanted.has(contractLinkKey(i.contract))));
         if (!missing.length) return;
         const pending = missing.map(async key => {
             const contract = await ensureContract(key);
             if (contractLinkKey(contract) !== key) throw new Error('庫存商品代碼不符');
-            if (current) setItems(prev => [...prev, { contract }]);
+            if (current) setItems(prev => prev.some(i => contractLinkKey(i.contract) === key) ? prev : [...prev, { contract }]);
             return contract;
         });
         void Promise.allSettled(pending).then(results => {
@@ -49,6 +52,23 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
         // Snapshot/tick changes must not restart in-flight contract resolution.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [signature, attempt]);
+    // 合約資料換日更新：庫存沒有伺服器清單可以重讀，直接重查畫面上的商品。查不到就留著原本的列。
+    const latest = useRef({ visible, generation: 0 });
+    latest.current.visible = visible;
+    const refresh = async (read: (contract: ContractInfo) => Promise<ContractInfo>) => {
+        const generation = ++latest.current.generation;
+        const results = await Promise.allSettled(latest.current.visible.map(i => read(i.contract)));
+        if (generation !== latest.current.generation) return;
+        const fresh = new Map(results.flatMap(r => r.status === 'fulfilled' && !isExpiredMember(r.value)
+            ? [[contractLinkKey(r.value), r.value] as const] : []));
+        if (!fresh.size) return;
+        fresh.forEach(contract => primeContract(contract));
+        setItems(prev => prev.map(i => {
+            const contract = fresh.get(contractLinkKey(i.contract));
+            return contract ? { ...i, contract, snapshot: contract.reference === i.contract.reference ? i.snapshot : undefined } : i;
+        }));
+        attachSnapshots([...fresh.values()]);
+    };
     const error = !!signature && failure === signature;
-    return { visible, error, loading: !!keys && !error && visible.length < keys.length, retry: () => setAttempt(n => n + 1) };
+    return { visible, error, loading: !!keys && !error && visible.length < keys.length, refresh, retry: () => setAttempt(n => n + 1) };
 }

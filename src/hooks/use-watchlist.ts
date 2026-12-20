@@ -223,6 +223,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     });
     const inventory = activeListId === HOLDINGS_ID ? holdings : undefined;
     const initStarted = useRef(false);
+    const booting = useRef(false);
     const loadSeq = useRef(0);
     const canReplaceList = useRef(false);
     const activeIdRef = useRef('');
@@ -310,6 +311,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     }, [attachUsSnapshots]);
 
     const members = useHoldingsItems(inventory?.keys, items, setItems, attachSnapshots);
+    const refreshHeld = useRef(() => Promise.resolve());
+    refreshHeld.current = () => members.refresh(contract => resolveWatchlistContract(toWire(contract)));
 
     // 美東時段界線（04:00、09:30、16:00、20:00 ET）一過就重抓美股快照：沒有即時成交的
     // 商品也會換到正確的狀態（盤前價、盤後價、收盤後轉灰、04:00 換日清掉）
@@ -637,8 +640,10 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 if (leaveForEmpty) localStorage.removeItem(ACTIVE_KEY);
                 else localStorage.setItem(ACTIVE_KEY, listId);
                 setItems([]);
-                setLoading(false);
-                setLoadError(false);
+                // 伺服器清單還沒讀到過：離開庫存時照實顯示讀取中或失敗，不當成沒有清單
+                const unread = leaveForEmpty && refreshApplied.current === 0;
+                setLoading(unread && booting.current);
+                setLoadError(unread && !booting.current);
                 return;
             }
             const list = (listsOverride ?? serverLists).find(
@@ -846,6 +851,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                         unconfirmedAdds.current.set(`${target}:${membershipKey(c)}`, true);
                     });
                     const saved = await addWatchlistContracts(target, additions);
+                    if (id === HOLDINGS_ID && additions.some(isUsMember)) noticeUsWatchlistOnce();
                     const present = new Set(saved.contracts.map(membershipKey));
                     if (saved.id !== target) throw new Error('未確認加入');
                     // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉，否則改名會把它漏掉
@@ -1172,7 +1178,11 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             try {
                 dropOverlays();
                 const lists = await refreshLists();
-                if (activeIdRef.current === HOLDINGS_ID) return 'reloaded';
+                if (activeIdRef.current === HOLDINGS_ID) {
+                    // 一般清單走上面的 retryLoad；庫存沒有清單可重載，只清掉失敗標記，切回去時照伺服器載入
+                    failedSaves.current.clear();
+                    return 'reloaded';
+                }
                 const target =
                     (request.select ? lists.find((list) => list.id === request.select) : undefined) ??
                     lists.find((list) => list.id === activeIdRef.current) ??
@@ -1231,6 +1241,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     useEffect(() => {
         if (initStarted.current) return;
         initStarted.current = true;
+        booting.current = true;
         setLoadError(false);
         (async () => {
             try {
@@ -1311,6 +1322,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             } catch {
                 setLoadError(true);
                 setLoading(false);
+            } finally {
+                booting.current = false;
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1331,7 +1344,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             timer = setTimeout(() => {
                 const id = activeIdRef.current;
                 void refreshCachedContracts(pendingType ?? undefined);
-                if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
+                if (id === HOLDINGS_ID) void refreshHeld.current();
+                else if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
                 else replayContractEvent.current(id);
                 timer = null;
                 pendingType = undefined;

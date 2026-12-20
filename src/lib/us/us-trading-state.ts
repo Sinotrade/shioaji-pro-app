@@ -19,7 +19,7 @@ import type { OrderEventReport } from '../order-report';
 import { reportBody } from '../portfolio-projection';
 import { usReportLedger } from '../report-ledger';
 import { getApiBase } from '../runtime';
-import { getServerModeVersion, subscribeServerInfo } from '../server-info-store';
+import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from '../server-info-store';
 import { serverReadsReady, subscribeServerIdentity } from '../server-identity';
 import { ensureStream, getStreamStatus, onAnyTick, onOrderEvent, onUsTickStreamReset, subscribeStatusStore } from '../stream';
 import { retainQuote } from '../quote-ownership';
@@ -49,6 +49,7 @@ export interface UsTradingState {
     /** 回報可能漏收的提示（重連、跳號、快取不健康）；權威查詢成功後清除 */
     hint: string | null;
     positions: (IntlPosition & { account: Account })[];
+    /** 各帳戶最後一次庫存查詢的結果；重新查詢期間維持上次結果，沒有可信結果時為 undefined */
     positionStatusByAccount?: Record<string, 'ready' | 'error'>;
     positionsStatus: UsPositionsStatus;
     positionsError: string | null;
@@ -629,6 +630,9 @@ function retryPositionsSoon() {
 
 // 庫存查詢可能重疊（分頁切換、成交後排程、更新鍵）：只採用最後發出的那次
 let positionsSeq = 0;
+/** `state.positions` 來自哪個伺服器與模式：換了就不能拿來當「上次資料」保留 */
+let positionsOrigin = '';
+const currentOrigin = () => `${getApiBase()}|${knownServerInfo()?.simulation}`;
 
 export async function refreshUsPositions(): Promise<void> {
     if (!serverReadsReady()) return;
@@ -640,18 +644,19 @@ export async function refreshUsPositions(): Promise<void> {
     const mode = getServerModeVersion();
     const superseded = () => seq !== positionsSeq;
     const stale = () => base !== getApiBase() || mode !== getServerModeVersion();
-    publish({ positionStatusByAccount: undefined, positionsStatus: state.positionsStatus === 'ready' ? 'ready' : 'loading' });
+    const origin = currentOrigin();
+    publish({ ...(origin === positionsOrigin ? {} : { positionStatusByAccount: undefined }), positionsStatus: state.positionsStatus === 'ready' ? 'ready' : 'loading' });
     const capability = await hasUsPortfolioCapability();
     if (superseded()) return;
     if (stale()) { retryPositionsSoon(); return; }
     if (capability === 'no') {
         serverPositions = [];
-        publish({ positions: [], positionsStatus: 'unsupported', positionsError: null });
+        publish({ positions: [], positionStatusByAccount: undefined, positionsStatus: 'unsupported', positionsError: null });
         syncPositionQuotes();
         return;
     }
     if (capability === 'unknown') {
-        publish({ positionsStatus: 'error', positionsError: '暫時無法確認美股庫存功能，請按更新重試' });
+        publish({ positionStatusByAccount: undefined, positionsStatus: 'error', positionsError: '暫時無法確認美股庫存功能，請按更新重試' });
         return;
     }
     const results = await Promise.allSettled(accounts.map(a => fetchUsPositions(a)));
@@ -668,11 +673,13 @@ export async function refreshUsPositions(): Promise<void> {
         if (parsed) rows.push(...parsed.map(p => ({ ...p, account })));
         else {
             error ??= r.status === 'rejected' ? `美股庫存查詢失敗，請按更新重試（${errorText(r.reason)}）` : '美股庫存回應格式不符，請按更新重試';
-            rows.push(...state.positions.filter(p => keyOf(p.account) === key));
+            if (origin === positionsOrigin) rows.push(...state.positions.filter(p => keyOf(p.account) === key));
         }
     }
+    positionsOrigin = origin;
     if (error) {
-        // 僅替換成功帳號，整批仍非 ready，不推進完整快照時間。
+        // 只替換成功的帳戶。整批不是 ready：持倉頁不顯示這些列，remarkPositions 也不會用
+        // 上次完整查詢的 serverPositions 蓋掉它們；serverPositions 等下次整批成功才換。
         const changed = Object.values(positionStatusByAccount).includes('ready');
         publish({ positions: rows, positionStatusByAccount, positionsStatus: 'error', positionsError: error,
             positionsVersion: state.positionsVersion + (changed ? 1 : 0) });
@@ -1021,6 +1028,7 @@ export function resetUsTradingStateForTest(next: Partial<UsTradingState> = {}) {
     exchangeLookups.clear();
     serverPositions = [];
     serverPositionsAt = 0;
+    positionsOrigin = '';
     regularSnapshotClose.clear();
     snapshotLookups.clear();
     listeners.forEach(l => l());

@@ -34,6 +34,9 @@ import fx from './__fixtures__/intl-order-events.json';
 import { normalizeOrderEvent } from '../order-report';
 import * as us from './us-trading-state';
 import { onUsDealSettled } from './us-account-events';
+import { setUsPnlSession } from './us-pnl-prefs';
+import { beginServerInfoRequest, observeServerInfo } from '../server-info-store';
+import type { ServerInfo } from '../shioaji';
 import type { AccountedUsTrade } from '../types/us';
 import type { Account } from '../types/portfolio';
 
@@ -463,4 +466,68 @@ it('keeps only the failed H account’s old rows and accepts the other account�
     expect(us.getUsTradingState().positions.map(p => p.code)).toEqual(['AAPL', 'NVDA']);
     expect(us.getUsTradingState().positionStatusByAccount).toEqual({ 'H:9A95:0000001': 'ready', 'H:9A95:0000002': 'error' });
     expect(us.getUsTradingState().positionsStatus).toBe('error');
+});
+
+describe('partial H failure and the rows other code derives from the last full read', () => {
+    const H2 = { ...H, account_id: '0000002' };
+    const position = { code: 'NVDA', price: '10', quantity: '1', cost_basis: '10', currency: 'USD', direction: 'Buy' };
+    const rows = () => us.getUsTradingState().positions.map(p => `${p.account.account_id}:${p.code}:${p.quantity}`);
+    beforeEach(async () => {
+        m.accounts = [H, H2];
+        m.apiGet.mockResolvedValue({ components: { schemas: { IntlPosition: {} } } });
+        m.positions.mockResolvedValue([position]);
+        await us.refreshUsPositions();
+    });
+    afterEach(() => {
+        setUsPnlSession('all');
+        observeServerInfo(beginServerInfoRequest(), undefined);
+    });
+
+    it('a later tick or pricing-session switch keeps the mixed rows, and a full read replaces them', async () => {
+        us.startUsTradingState();
+        m.positions.mockResolvedValueOnce([{ ...position, quantity: '3', cost_basis: '30' }]).mockRejectedValueOnce(new Error('offline'));
+        await us.refreshUsPositions();
+        const mixed = ['0000001:NVDA:3', '0000002:NVDA:1'];
+        expect(rows()).toEqual(mixed);
+        m.onTick!({ code: 'US:NVDA', close: '12' });
+        expect(us.getUsTradingState().positions.map(p => p.pnl)).toEqual(['6', '2']);
+        setUsPnlSession('regular');
+        expect(rows()).toEqual(mixed);
+        expect(us.getUsTradingState().positionsStatus).toBe('error');
+        m.positions.mockResolvedValue([{ ...position, quantity: '5' }]);
+        await us.refreshUsPositions();
+        expect(rows()).toEqual(['0000001:NVDA:5', '0000002:NVDA:5']);
+        expect(us.getUsTradingState().positionsStatus).toBe('ready');
+    });
+
+    it('a background re-read keeps the confirmed account status until the new result arrives', async () => {
+        const confirmed = { 'H:9A95:0000001': 'ready', 'H:9A95:0000002': 'ready' };
+        let finish!: () => void;
+        const held = new Promise<unknown[]>(resolve => { finish = () => resolve([]); });
+        m.positions.mockReturnValue(held);
+        const pending = us.refreshUsPositions();
+        expect(us.getUsTradingState().positionStatusByAccount).toEqual(confirmed);
+        finish();
+        await pending;
+        expect(rows()).toEqual([]);
+    });
+
+    it('an unconfirmed capability is an error for every account, not the last confirmed status', async () => {
+        us.resetUsTradingStateForTest({ positionStatusByAccount: { 'H:9A95:0000001': 'ready' } });
+        m.apiGet.mockRejectedValue(new Error('offline'));
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsStatus).toBe('error');
+        expect(us.getUsTradingState().positionStatusByAccount).toBeUndefined();
+    });
+
+    it('never keeps a failed account’s rows from another mode', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await us.refreshUsPositions();
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        m.positions.mockResolvedValueOnce([{ ...position, code: 'AAPL' }]).mockRejectedValueOnce(new Error('offline'));
+        const pending = us.refreshUsPositions();
+        expect(us.getUsTradingState().positionStatusByAccount).toBeUndefined();
+        await pending;
+        expect(rows()).toEqual(['0000001:AAPL:1']);
+    });
 });

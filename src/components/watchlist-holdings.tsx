@@ -33,17 +33,19 @@ export function HoldingsAccounts({ holdings }: { holdings: WatchlistHoldings }) 
     </div>;
 }
 
-export function HoldingsStatus({ phase, loading, error, hasRows, retained, retry }: {
-    phase: WatchlistHoldings['phase']; loading: boolean; error: boolean; hasRows: boolean; retained: boolean; retry(): void;
+/** 狀態列在清單上方；有列時的背景更新由 watchlist.tsx 放在列的後面，列不會跟著上下移動 */
+export function HoldingsStatus({ phase, loading, error, hasRows, retained, reconcile, retry }: {
+    phase: WatchlistHoldings['phase']; loading: boolean; error: boolean; hasRows: boolean; retained: boolean; reconcile: boolean; retry(): void;
 }) {
     if (phase === 'signedOut') return <AsyncStatus phase="idle" text="未登入，請先登入查看庫存" className={css.loadingHint} />;
     if (error) {
-        const message = phase === 'partial' ? '部分帳號庫存查詢失敗' : phase === 'error' ? '庫存查詢失敗' : '庫存商品資料讀取失敗';
+        const problem = reconcile ? '待對帳' : '查詢失敗';
+        const message = phase === 'partial' ? `部分帳號庫存${problem}` : phase === 'error' ? `庫存${problem}` : '庫存商品資料讀取失敗';
         return <AsyncStatus phase="error" className={css.loadingHint}
             text={hasRows && retained ? `${message}，保留上次取得的資料` : message}
             action={<button className={button({ size: 'sm' })} onClick={retry}>重試</button>} />;
     }
-    if (loading) return <AsyncStatus phase="loading" text={hasRows ? '更新庫存…' : '載入庫存…'} className={css.loadingHint} />;
+    if (loading) return hasRows ? null : <AsyncStatus phase="loading" text="載入庫存…" className={css.loadingHint} />;
     if (phase === 'empty') return <AsyncStatus phase="empty" text="目前沒有持倉" className={css.loadingHint} />;
     return null;
 }

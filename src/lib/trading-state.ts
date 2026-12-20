@@ -147,7 +147,8 @@ const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile:
 export interface TradingState {
     queries: Record<TradingQueryScope, TradingQueryStatus>;
     positions: AccountedPosition[];
-    /** 整批部分失敗時，空陣列不足以判斷單一帳號是否查詢成功。 */
+    /** 各帳號這一輪持倉查詢的結果。整批部分失敗時，空陣列不足以判斷單一帳號是否查詢成功。
+     *  只跟著查詢本身的 publish 送出，不另外通知。 */
     positionStatusByAccount?: Record<string, 'loading' | 'ready' | 'error'>;
     /** Issues scoped to a book, including books with no last known row. */
     positionIssues: PositionIssue[];
@@ -620,11 +621,9 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         // after that classification. Do not let this early read retire it.
         if (classifiedDuringRead.length) queuedPositionReads.set(key, account);
         state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'ready' } };
-        schedulePublish();
         return raced;
     } catch (error) {
         state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'error' } };
-        schedulePublish();
         throw error;
     } finally {
         positionReads.delete(key);
@@ -986,7 +985,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
         // reason, timestamp or settled-with-error status is recorded here.
         if (failed.size && superseded()) {
             reread = true;
-            state = { ...state, loading: false };
+            state = { ...state, loading: false, ...(readPositions ? { positionStatusByAccount: {} } : {}) };
             publish();
             return;
         }

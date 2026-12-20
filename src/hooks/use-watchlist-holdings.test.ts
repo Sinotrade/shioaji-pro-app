@@ -12,13 +12,15 @@ const api = vi.hoisted(() => ({
     fetchWatchlists: vi.fn(), fetchSnapshots: vi.fn(), fetchContractInfo: vi.fn(),
 }));
 const resolve = vi.hoisted(() => vi.fn());
+const events = vi.hoisted(() => ({ contract: (_: unknown) => {} }));
+const notify = vi.hoisted(() => vi.fn());
 vi.mock('../lib/shioaji', () => api);
-vi.mock('../lib/contracts-cache', () => ({ ensureContract: resolve, primeContract: vi.fn() }));
+vi.mock('../lib/contracts-cache', () => ({ ensureContract: resolve, primeContract: vi.fn(), refreshCachedContracts: async () => {} }));
 vi.mock('../lib/stream', () => ({
-    onContractEvent: () => () => {}, subscribeStatusStore: () => () => {}, subscribeStreamOwner: () => () => {},
+    onContractEvent: (cb: (e: unknown) => void) => { events.contract = cb; return () => {}; }, subscribeStatusStore: () => () => {}, subscribeStreamOwner: () => () => {},
     ensureStream: vi.fn(), subscribeQuoteStore: () => () => {}, getQuote: () => undefined, getStreamStatus: () => 'live',
 }));
-vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../lib/trade', () => ({ notify }));
 vi.mock('../lib/us/us-history', () => ({ fetchUsSnapshots: async () => [] }));
 
 const list = { id: 'server', name: '庫存', contracts: [{ code: 'A', security_type: 'STK' }] };
@@ -27,7 +29,7 @@ const active = 'sj-pro-active-watchlist';
 let state: ReturnType<typeof useWatchlist>;
 let root: ReactTestRenderer;
 function Probe({ keys }: { keys: string[] }) {
-    state = useWatchlist({ keys, phase: 'ready', retained: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+    state = useWatchlist({ keys, phase: 'ready', retained: false, reconcile: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
     return null;
 }
 const render = (keys = ['T', 'US:T']) => createElement(Probe, { keys });
@@ -107,6 +109,8 @@ it('only copies to an explicit server destination, never moves or accepts holdin
     await act(async () => { await state.transferSymbols(['US:T'], list.id, false); });
     expect(api.addWatchlistContracts).toHaveBeenCalledExactlyOnceWith(list.id, [expect.objectContaining({ region: 'US', code: 'T' })]);
     expect(codes()).toEqual(['T', 'T']);
+    // 第一次把美股寫進伺服器清單：和「加入商品」一樣提示舊版 SDK 讀不到
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: '自選清單已含美股' }));
     api.addWatchlistContracts.mockClear();
     await act(async () => { state.setActiveList(list.id); });
     expect(codes()).toEqual(['A']);
@@ -165,7 +169,7 @@ it('switching out releases only the watchlist share of a held quote', async () =
     const contract = { code: 'T', exchange: 'TSE', security_type: 'STK', target_code: null } as const;
     const otherPanel = retainQuote(contract, 'Tick');
     function Quotes() {
-        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, reconcile: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
         useQuote(state.items[0]?.contract.code ?? null);
         return null;
     }
@@ -189,4 +193,79 @@ it('can leave holdings for the empty watchlist screen without creating any serve
     expect(state.items).toEqual([]);
     expect(data.has(active)).toBe(false);
     noWrites();
+});
+
+it('daily contract updates refresh held rows in place and drop a snapshot priced on the old reference', async () => {
+    vi.useFakeTimers();
+    data.set(active, HOLDINGS_ID);
+    let reference = 100;
+    resolve.mockImplementation(async (key: string) => ({ code: key, security_type: 'STK', exchange: 'TSE', reference }));
+    api.fetchSnapshots.mockImplementation(async (rows: { code: string }[]) => rows.map(({ code }) => ({ code, close: 50 })));
+    await act(async () => { root = create(render(['T', 'B'])); });
+    expect(state.items.map(i => i.contract.reference)).toEqual([100, 100]);
+    reference = 110;
+    api.fetchSnapshots.mockResolvedValue([]);
+    await act(async () => {
+        events.contract({ info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(codes()).toEqual(['T', 'B']);
+    expect(state.items.map(i => i.contract.reference)).toEqual([110, 110]);
+    expect(state.items.map(i => i.snapshot)).toEqual([undefined, undefined]);
+    noWrites();
+});
+
+it('a failed or 404 contract update keeps the held row as it was', async () => {
+    vi.useFakeTimers();
+    data.set(active, HOLDINGS_ID);
+    await act(async () => { root = create(render(['T', 'B'])); });
+    const before = state.items.map(i => i.contract);
+    api.fetchContractInfo.mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+        events.contract({ info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(state.items.map(i => i.contract)).toEqual(before);
+    expect(state.loadError).toBe(false);
+});
+
+it('leaving holdings before the server lists were ever read shows the failure, not an empty directory', async () => {
+    data.set(active, HOLDINGS_ID);
+    api.fetchWatchlists.mockRejectedValue({ status: 403 });
+    await act(async () => { root = create(render()); });
+    await act(async () => { state.setActiveList(''); });
+    expect(state).toMatchObject({ activeListId: '', loadError: true, loading: false });
+    api.fetchWatchlists.mockResolvedValue([list]);
+    await act(async () => { state.retryLoad(); });
+    expect(codes()).toEqual(['A']);
+    noWrites();
+});
+
+it('leaving holdings while the first read is still retrying keeps loading', async () => {
+    data.set(active, HOLDINGS_ID);
+    let finish!: (lists: unknown[]) => void;
+    api.fetchWatchlists.mockImplementation(() => new Promise(r => { finish = r; }));
+    await act(async () => { root = create(render()); });
+    await act(async () => { state.setActiveList(''); });
+    expect(state).toMatchObject({ loadError: false, loading: true });
+    await act(async () => { finish([list]); });
+    expect(codes()).toEqual(['A']);
+    noWrites();
+});
+
+it('a re-read from holdings also clears another list’s rejected save, so switching back loads it', async () => {
+    const two = { ...list, contracts: [...list.contracts, { code: 'B', security_type: 'STK' }] };
+    api.fetchWatchlists.mockResolvedValue([two]);
+    await act(async () => { root = create(render()); });
+    api.syncWatchlist.mockRejectedValue(new Error('rejected'));
+    api.fetchWatchlists.mockRejectedValue(new Error('offline'));
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect(state.loadError).toBe(true);
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    api.fetchWatchlists.mockResolvedValue([two]);
+    await act(async () => { await state.reloadFromServer(); });
+    await act(async () => { state.setActiveList(list.id); });
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(codes()).toEqual(['A', 'B']);
+    expect(api.syncWatchlist).toHaveBeenCalledTimes(1);
 });

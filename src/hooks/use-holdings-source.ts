@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { refreshAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { serverReadsReady, subscribeServerIdentity } from '../lib/server-identity';
@@ -9,12 +9,16 @@ import { accountKey, holdingsView, type WatchlistHoldings } from '../lib/watchli
 
 const FILTER = 'sj-pro-watchlist-holdings-account';
 
-// MainApp already starts both stores. Ignore changes to US orders and tick P&L.
+// MainApp already starts both stores. Ignore changes to US orders and tick P&L:
+// this hook runs in MainApp even when another list is shown.
 function usRevision() {
     const us = getUsTradingState();
-    return `${us.positionsVersion}:${us.positionsStatus}:${us.positionStatusByAccount ? 'settled' : 'pending'}`;
+    return `${us.positionsVersion}:${us.positionsStatus}`;
 }
 
+// The saved filter is kept when its account is missing: the list falls back to
+// all accounts, and an account that is only absent for now (its tradability
+// depends on the server mode, learned after boot) gets its choice back.
 export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     const connected = useSyncExternalStore(subscribeServerIdentity, serverReadsReady);
     const { accounts, loaded, loadError } = useAccounts();
@@ -32,10 +36,14 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     }, []);
     const { positions, positionStatusByAccount, loading } = trading;
     const q = trading.queries.positions;
+    // A query failure can be isolated by account. A stream gap or pending
+    // reconciliation invalidates the shared baseline.
+    const unreconciled = q.reasons.some(reason => reason !== 'query-failed' && reason !== 'cost-estimate');
     const view = useMemo(() => {
         function status(a: Account) {
             const key = accountKey(a);
             if (a.account_type === 'H') {
+                if (us.positionsStatus === 'loading') return 'loading';
                 const specific = us.positionStatusByAccount?.[key];
                 if (specific) return specific;
                 if (us.positionsStatus === 'error' || us.positionsStatus === 'unsupported') return 'error';
@@ -43,9 +51,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             }
             const specific = positionStatusByAccount?.[key];
             if (specific === 'loading' || (!specific && loading)) return 'loading';
-            // A query failure can be isolated by account. A stream gap or
-            // pending reconciliation invalidates the shared baseline.
-            if (q.reasons.some(reason => reason !== 'query-failed' && reason !== 'cost-estimate')) return 'error';
+            if (unreconciled) return 'error';
             if (specific) return specific;
             return q.error || q.updatedAt !== null ? 'error' : 'loading';
         }
@@ -54,10 +60,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             accounts: accounts.filter(a => ['S', 'F', 'H'].includes(a.account_type) && canTrade(a)),
             tw: positions, intl: us.positions, status,
         }, saved);
-    }, [accounts, connected, loaded, loadError, saved, us, positions, positionStatusByAccount, q, loading]);
-    useEffect(() => {
-        if (connected && loaded && !loadError && saved && !view.selected) select('');
-    }, [connected, loaded, loadError, saved, view.selected, select]);
+    }, [accounts, connected, loaded, loadError, saved, us, positions, positionStatusByAccount, q, unreconciled, loading]);
 
     const { failed, ...result } = view;
     const [retrying, setRetrying] = useState(false);
@@ -74,5 +77,9 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             setRetrying(false);
         }
     };
-    return { ...result, phase: retrying && connected ? 'loading' : result.phase, select, retry };
+    return {
+        ...result, phase: retrying && connected ? 'loading' : result.phase,
+        reconcile: !loadError && unreconciled && failed.some(a => a.account_type !== 'H'),
+        select, retry,
+    };
 }

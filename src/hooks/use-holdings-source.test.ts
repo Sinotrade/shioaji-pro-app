@@ -7,20 +7,24 @@ import { useHoldingsSource } from './use-holdings-source';
 const stock = { account_type: 'S', broker_id: '9A95', account_id: '1234567', signed: true };
 const intl = { ...stock, account_type: 'H' };
 const accounts = { accounts: [stock, intl], loaded: true, loadError: false };
-const us = { positions: [{ account: intl, code: 'AAPL', quantity: '1' }], positionsStatus: 'error' };
+const initialUs = { positions: [{ account: intl, code: 'AAPL', quantity: '1' }], positionsStatus: 'error', positionsVersion: 1 };
+let us: typeof initialUs & { positionStatusByAccount?: Record<string, string>; trades?: unknown[] } = initialUs;
+const usListeners = new Set<() => void>();
 const retryUs = vi.fn();
 const retryTw = vi.fn();
 vi.mock('../lib/account-store', () => ({ useAccounts: () => accounts }));
 vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/server-identity', () => ({ serverReadsReady: () => true, subscribeServerIdentity: () => () => {} }));
 vi.mock('../lib/us/us-trading-state', () => ({
-    subscribeUsTradingState: () => () => {}, getUsTradingState: () => us, refreshUsPositions: () => retryUs(),
+    subscribeUsTradingState: (l: () => void) => { usListeners.add(l); return () => usListeners.delete(l); }, getUsTradingState: () => us, refreshUsPositions: () => retryUs(),
 }));
 vi.mock('../lib/trading-state', () => ({ retryPositions: () => retryTw() }));
 
+let renders = 0;
 let result: ReturnType<typeof useHoldingsSource>;
 let root: ReactTestRenderer;
 function Probe({ reasons = [] }: { reasons?: string[] }) {
+    renders += 1;
     result = useHoldingsSource({ positions: [], queries: { positions: { updatedAt: 1, reasons } },
         positionStatusByAccount: { 'S:9A95:1234567': 'ready' } } as unknown as TradingState);
     return null;
@@ -29,6 +33,7 @@ const data = new Map<string, string>();
 beforeEach(() => {
     vi.clearAllMocks();
     accounts.accounts = [stock, intl];
+    us = initialUs;
     data.clear();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: (k: string) => data.get(k), setItem: (k: string, v: string) => data.set(k, v),
@@ -55,6 +60,11 @@ it('restores a masked filter across remounts, retries only failed markets and fa
     accounts.accounts = [stock];
     act(() => root.update(createElement(Probe)));
     expect(result).toMatchObject({ selected: '', keys: [], phase: 'empty' });
+    // 帳號可能只是暫時不在清單（例如還沒得知模擬／正式模式）：回來時還原原本的選擇
+    accounts.accounts = [stock, intl];
+    act(() => root.update(createElement(Probe)));
+    expect(result.selected).toBe(value);
+    act(() => result.select(''));
     expect(data.size).toBe(0);
 });
 
@@ -74,8 +84,27 @@ it('ignores cost estimates for membership but treats a gap in the reports as unc
     act(() => { root = create(createElement(Probe, { reasons: ['cost-estimate'] })); });
     expect(result.phase).toBe('empty');
     act(() => root.update(createElement(Probe, { reasons: ['disconnect'] })));
-    expect(result.phase).toBe('error');
+    expect(result).toMatchObject({ phase: 'error', reconcile: true });
     await act(async () => { await result.retry(); });
     expect(retryTw).toHaveBeenCalledTimes(1);
     expect(retryUs).not.toHaveBeenCalled();
+});
+
+it('a US tick, order report or background re-read does not re-render the main window', () => {
+    us = { ...initialUs, positionsStatus: 'ready', positionStatusByAccount: { 'H:9A95:1234567': 'ready' } };
+    act(() => { root = create(createElement(Probe)); });
+    expect(result.phase).toBe('ready');
+    const before = renders;
+    act(() => { us = { ...us, positions: us.positions.map(p => ({ ...p })), trades: [] }; usListeners.forEach(l => l()); });
+    expect(renders).toBe(before);
+    act(() => { us = { ...us, positions: [], positionsVersion: 2 }; usListeners.forEach(l => l()); });
+    expect(result).toMatchObject({ phase: 'empty', keys: [] });
+});
+
+it('shows a failed US read as loading while it is read again, and only the query failure as a failure', () => {
+    us = { ...initialUs, positionStatusByAccount: { 'H:9A95:1234567': 'error' } };
+    act(() => { root = create(createElement(Probe)); });
+    expect(result).toMatchObject({ phase: 'partial', reconcile: false });
+    act(() => { us = { ...us, positionsStatus: 'loading' }; usListeners.forEach(l => l()); });
+    expect(result).toMatchObject({ phase: 'loading', keys: ['US:AAPL'] });
 });

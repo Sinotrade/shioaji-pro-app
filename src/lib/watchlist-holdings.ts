@@ -33,11 +33,12 @@ export function holdingsView(input: Input, saved: string) {
     const status = new Map(scope.map(a => [accountKey(a), input.status(a)]));
     let retained = false;
     const keys = new Set<string>();
-    function collect(rows: Position[], region: 'TW' | 'US') {
-        for (const p of rows) {
-            if (!p.account) continue;
-            const id = accountKey(p.account);
-            if (!status.has(id)) continue;
+    // trading-state 把剛重查的帳號排到最後：依帳號順序收集，單一帳號更新時其他列不換位置。
+    for (const account of scope) {
+        const id = accountKey(account);
+        const region = account.account_type === 'H' ? 'US' : 'TW';
+        for (const p of region === 'US' ? input.intl : input.tw) {
+            if (!p.account || accountKey(p.account) !== id) continue;
             const qty = region === 'US' ? decCompare(p.quantity, '0') : p.quantity;
             if (!Number.isFinite(qty) || !p.code.trim()) {
                 status.set(id, 'error');
@@ -48,8 +49,6 @@ export function holdingsView(input: Input, saved: string) {
             keys.add(contractLinkKey({ region, code: p.code }));
         }
     }
-    collect(input.tw, 'TW');
-    collect(input.intl, 'US');
     const failed = scope.filter(a => status.get(accountKey(a)) === 'error');
     const phase: 'signedOut' | 'error' | 'loading' | 'partial' | 'ready' | 'empty' = !input.connected ? 'signedOut'
         : input.loadError ? 'error'
@@ -62,6 +61,8 @@ export function holdingsView(input: Input, saved: string) {
 }
 
 export type WatchlistHoldings = Omit<ReturnType<typeof holdingsView>, 'failed'> & {
+    /** 不是查詢失敗，而是可能漏收成交（例如串流中斷過），要重新查詢才能確認 */
+    reconcile: boolean;
     select(value: string): void;
     retry(): void;
 };

@@ -2784,3 +2784,19 @@ it('honours an immediate manual positions retry once the shared cooldown ends', 
     expect(mocks.positions).toHaveBeenCalledTimes(1);
     expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
 });
+
+it('per-account position status adds no publish to a refresh, so other panels do not re-render for it', async () => {
+    mocks.extraAccounts = [{ ...mocks.account, account_type: 'F' }];
+    const pending = deferred<unknown[]>();
+    mocks.positions.mockImplementation((type: string) => type === 'F' ? pending.promise : Promise.resolve([]));
+    vi.advanceTimersByTime(1500);
+    const seen = vi.fn();
+    const off = store.subscribeTradingState(seen);
+    let done!: Promise<void>;
+    await act(async () => { done = store.refreshTradingState('positions'); await vi.advanceTimersByTimeAsync(200); });
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready', 'F:fixture:a': 'loading' });
+    expect(seen).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve([]); await done; await vi.advanceTimersByTimeAsync(200); });
+    off();
+    expect(seen).toHaveBeenCalledTimes(2);
+});

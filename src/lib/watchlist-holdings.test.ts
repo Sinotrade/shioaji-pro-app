@@ -54,3 +54,11 @@ it('distinguishes partial success from a failed subset that includes no previous
     const missing = holdingsView({ ...input, tw: [], status: a => a === stock ? 'error' : 'ready' }, '');
     expect(missing).toMatchObject({ phase: 'partial', retained: false });
 });
+
+it('orders rows by account so one account’s re-read cannot reshuffle the list', () => {
+    // trading-state appends the account it just read: the same rows arrive as F, S or S, F.
+    const rows = [input.tw[4]!, input.tw[0]!, input.tw[2]!];
+    const keys = holdingsView({ ...input, tw: rows, intl: [] }, '').keys;
+    expect(keys).toEqual(['T', '2330', 'TXFA7']);
+    expect(holdingsView({ ...input, tw: [...rows].reverse(), intl: [] }, '').keys).toEqual(keys);
+});

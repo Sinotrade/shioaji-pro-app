@@ -763,7 +763,7 @@ export function Watchlist({
             </div>}
             <div className={panel.panelBody}>
                 <div ref={list} className={styles.list} onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
-                    {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
+                    {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} reconcile={holdings.reconcile} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
                     {!readOnly && fetching && items.length === 0 && (
                         <AsyncStatus phase='loading' text='載入清單…' className={styles.loadingHint} />
                     )}
@@ -795,8 +795,8 @@ export function Watchlist({
                             </div>;
                         })}
                     </div>}
-                    {!readOnly && fetching && items.length > 0 && (
-                        <AsyncStatus phase='loading' text='載入其餘商品…' className={styles.loadingHint} />
+                    {(readOnly ? loading && !loadError : fetching) && items.length > 0 && (
+                        <AsyncStatus phase='loading' text={readOnly ? '更新庫存…' : '載入其餘商品…'} className={styles.loadingHint} />
                     )}
                 </div>
             </div>

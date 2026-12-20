@@ -390,6 +390,11 @@ it('庫存查詢錯誤與空結果分開，更新時保留既有列', () => {
     const row = r!.root.findByProps({ 'data-key': '2330' });
     act(() => r!.update(element({ ...props, items: [ITEM], loadError: false, loading: true, holdings: { ...props.holdings, phase: 'loading' } })));
     expect(r!.root.findByProps({ 'data-key': '2330' })).toBe(row);
+    // 背景更新的提示放在列的後面：出現、消失時不把整份清單往下推
+    expect(shown().indexOf('更新庫存…')).toBeGreaterThan(shown().lastIndexOf('2330'));
+    act(() => r!.update(element({ ...props, items: [ITEM], holdings: { ...props.holdings, phase: 'partial', retained: true, reconcile: true } })));
+    expect(shown()).toContain('部分帳號庫存待對帳');
+    expect(shown()).not.toContain('查詢失敗');
     act(() => r!.update(element({ ...props, loadError: false, holdings: { ...props.holdings, phase: 'empty' } })));
     expect(shown()).toContain('沒有持倉');
     act(() => r!.update(element({ ...props, loadError: false, holdings: { ...props.holdings, phase: 'signedOut' } })));
