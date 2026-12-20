@@ -742,3 +742,19 @@ it('搜尋列、編輯或移除確認開著時切到庫存：看不到的那一�
         if (button('關閉搜尋')) await click(button('關閉搜尋'));
     }
 });
+
+it('庫存只標選取的那一檔：選的是同代碼的指數時不標庫存的股票，拖曳與置頂也不作用', async () => {
+    const onToTop = vi.fn();
+    const handlers = await render({ ...HELD, selectedCode: '2330', selectedType: 'IND', onToTop });
+    expect(row('2330').getAttribute('aria-current')).toBeNull();
+    await act(async () => {
+        for (const type of ['dragstart', 'dragover', 'drop']) row(type === 'dragstart' ? '2330' : '2317')
+            .dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer: { setData() {} } }));
+    });
+    expect(handlers.onReorder).not.toHaveBeenCalled();
+    expect(onToTop).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    await render({ ...HELD, selectedCode: '2330', selectedType: 'STK' });
+    expect(row('2330').getAttribute('aria-current')).toBe('true');
+    expect(row('2317').getAttribute('aria-current')).toBeNull();
+});

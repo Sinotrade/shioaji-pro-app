@@ -78,6 +78,9 @@ it('isolates holdings from all write paths, stale callbacks, Agent selection and
             await actions.removeSymbol(held);
             actions.moveToTop(['US:T']);
             actions.reorderSymbol('T', 'US:T');
+            // 改版後的介面傳合約
+            actions.reorderSymbol(held[0]!, held[1]!);
+            actions.moveToTop([held[1]!]);
             await actions.transferSymbols(['T'], list.id, true);
             await actions.createList('新清單', true);
             await actions.renameCurrentList('新版');

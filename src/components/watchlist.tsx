@@ -509,7 +509,8 @@ export function Watchlist({
     const dragDown = !!drop && rows.findIndex(i => memberOf(i) === dragging) < rows.findIndex(i => memberOf(i) === drop);
     const current = rows.filter(i => keyOf(i) === selectedCode);
     const exact = current.filter(i => i.contract.security_type === selectedType);
-    const highlighted = new Set((exact.length ? exact : current).map(memberOf));
+    // 庫存的合約一定有型別：選的是同代碼的指數時，不退回只比代碼
+    const highlighted = new Set((exact.length || (readOnly && selectedType) ? exact : current).map(memberOf));
     return <TooltipProvider>
         <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
