@@ -1007,3 +1007,25 @@ it('lands on the renamed list and keeps the old one listed when its delete faile
     await act(async () => { await state.reloadFromServer(); });
     expect(state.serverLists.map((list) => list.id)).toEqual(['first', 'renamed']);
 });
+
+it('a contract event does not make a failed save look saved; 重試 reads the server order', async () => {
+    const lists = [{ id: 'first', name: '一', contracts: ['A', 'B'].map((code) => ({ code, security_type: 'STK' })) }];
+    mocks.fetchLists.mockResolvedValueOnce(lists).mockRejectedValue(new Error('offline'));
+    mocks.sync.mockRejectedValue(new Error('PUT failed'));
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    vi.useFakeTimers();
+    await act(async () => {
+        mocks.contractEvent?.({ base_changed: false, info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    const saves = mocks.sync.mock.calls.length;
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect(mocks.sync.mock.calls.length).toBe(saves);
+    mocks.fetchLists.mockReset().mockResolvedValue(lists);
+    await act(async () => { state.retryLoad(); await vi.advanceTimersByTimeAsync(300); });
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B']);
+});

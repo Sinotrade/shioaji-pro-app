@@ -694,7 +694,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
 
     replayContractEvent.current = (id) => {
         if (activeIdRef.current !== id) return;
-        if (pendingMutations.current.has(id)) {
+        // 存檔失敗、還沒讀回伺服器順序：重新載入會把沒存成的順序當成已存，留著錯誤等重試
+        if (pendingMutations.current.has(id) || failedSaves.current.has(id)) {
             deferredContractEvents.current.add(id);
             return;
         }
@@ -759,7 +760,11 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 const changes = committedMembership.current.get(id) ?? new Map();
                 // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它（同 transferSymbols）
                 if (changes.get(membershipKey(contract)) === null) changes.delete(membershipKey(contract));
+                // 沒收到回應前都算結果不明：讀不到伺服器內容時，整份存檔不能把它蓋掉（同 transferSymbols）
+                const pendingKey = `${id}:${membershipKey(contract)}`;
+                unconfirmedAdds.current.set(pendingKey, true);
                 const saved = await addWatchlistContracts(id, [contract]);
+                unconfirmedAdds.current.delete(pendingKey);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
                 // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉（同 transferSymbols）
                 saved?.contracts?.forEach((member) => {
