@@ -509,6 +509,7 @@ export function Watchlist({
         setCreating(true);
     };
     const toggleEdit = () => { keepFocus.current = true; setPending(null); setSearchOpen(false); closePopup(); setEdit(true); };
+    const overflow = rows.length && layout.overflow ? `${layout.overflow / ROOT_PX}rem` : '';
     const dragDown = !!drop && rows.findIndex(i => memberOf(i) === dragging) < rows.findIndex(i => memberOf(i) === drop);
     const current = rows.filter(i => keyOf(i) === selectedCode);
     const exact = current.filter(i => i.contract.security_type === selectedType);
@@ -784,39 +785,42 @@ export function Watchlist({
                     style={table ? { scrollPaddingLeft: `${(layout.symbol + layout.lead) / ROOT_PX}rem`, scrollPaddingTop: vars.controlHeight.sm } : undefined}
                     onScroll={table ? e => e.currentTarget.toggleAttribute('data-scrolled', e.currentTarget.scrollLeft > 0) : undefined}
                     onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
-                    {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} reconcile={holdings.reconcile} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
-                    {!readOnly && fetching && items.length === 0 && (
-                        <AsyncStatus phase='loading' text='載入清單…' className={styles.loadingHint} />
-                    )}
-                    {!readOnly && !fetching && loadError && (
-                        <AsyncStatus phase='error' text='自選清單讀取或同步失敗。'
-                            action={<button className={controls.button()} type="button" disabled={loading} onClick={onRetryLoad}>重試</button>}
-                            className={styles.loadingHint} />
-                    )}
-                    {!readOnly && !fetching && !loadError && items.length === 0 && (activeListId ? (
-                        <AsyncStatus phase='empty' text='清單是空的，按「加入商品」搜尋'
-                            className={styles.loadingHint} />
-                    ) : (
-                        // 沒有清單時下方輸入框是停用的，改給建立清單的入口
-                        <AsyncStatus phase='empty' text='還沒有自選清單'
-                            action={<button className={controls.button()} type="button" disabled={loading} onClick={() => setCreating(true)}>建立清單</button>}
-                            className={styles.loadingHint} />
-                    ))}
+                    {/* 整份和最寬的列一樣寬，左右捲動時狀態與重試才能固定在看得到的地方 */}
+                    <div className={styles.track} style={overflow ? { ['--overflow' as string]: overflow, width: `calc(100% + ${overflow})` } : undefined}>
+                        {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} reconcile={holdings.reconcile} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
+                        {!readOnly && fetching && items.length === 0 && (
+                            <AsyncStatus phase='loading' text='載入清單…' className={styles.loadingHint} />
+                        )}
+                        {!readOnly && !fetching && loadError && (
+                            <AsyncStatus phase='error' text='自選清單讀取或同步失敗。'
+                                action={<button className={controls.button()} type="button" disabled={loading} onClick={onRetryLoad}>重試</button>}
+                                className={styles.loadingHint} />
+                        )}
+                        {!readOnly && !fetching && !loadError && items.length === 0 && (activeListId ? (
+                            <AsyncStatus phase='empty' text='清單是空的，按「加入商品」搜尋'
+                                className={styles.loadingHint} />
+                        ) : (
+                            // 沒有清單時下方輸入框是停用的，改給建立清單的入口
+                            <AsyncStatus phase='empty' text='還沒有自選清單'
+                                action={<button className={controls.button()} type="button" disabled={loading} onClick={() => setCreating(true)}>建立清單</button>}
+                                className={styles.loadingHint} />
+                        ))}
 
-                    {rows.length > 0 && (table ? <table className={`${controls.table} ${styles.table}`} aria-label="自選清單">
-                        <WatchHead table readOnly={readOnly} layout={layout} sort={prefs.sort} />
-                        <tbody>{content}</tbody>
-                    </table> : cards ? <>
-                        {prefs.sort !== 'custom' && <button className={controls.button({ size: 'sm', tone: 'ghost' })}
-                            onClick={() => writeWatchPrefs({ sort: 'custom' })}>回到自訂順序</button>}
-                        <div className={styles.cards} style={{ gridTemplateColumns: `repeat(${layout.count}, minmax(0, 1fr))` }}>{content}</div>
-                    </> : <div className={styles.track} style={layout.overflow ? { width: `calc(100% + ${layout.overflow / ROOT_PX}rem)` } : undefined}>
-                        <WatchHead readOnly={readOnly} layout={layout} sort={prefs.sort} />
-                        {content}
-                    </div>)}
-                    {(readOnly ? loading && !loadError : fetching) && items.length > 0 && (
-                        <AsyncStatus phase='loading' text={readOnly ? '更新庫存…' : '載入其餘商品…'} className={styles.loadingHint} />
-                    )}
+                        {rows.length > 0 && (table ? <table className={`${controls.table} ${styles.table}`} aria-label="自選清單">
+                            <WatchHead table readOnly={readOnly} layout={layout} sort={prefs.sort} />
+                            <tbody>{content}</tbody>
+                        </table> : cards ? <>
+                            {prefs.sort !== 'custom' && <button className={controls.button({ size: 'sm', tone: 'ghost' })}
+                                onClick={() => writeWatchPrefs({ sort: 'custom' })}>回到自訂順序</button>}
+                            <div className={styles.cards} style={{ gridTemplateColumns: `repeat(${layout.count}, minmax(0, 1fr))` }}>{content}</div>
+                        </> : <div>
+                            <WatchHead readOnly={readOnly} layout={layout} sort={prefs.sort} />
+                            {content}
+                        </div>)}
+                        {(readOnly ? loading && !loadError : fetching) && items.length > 0 && (
+                            <AsyncStatus phase='loading' text={readOnly ? '更新庫存…' : '載入其餘商品…'} className={styles.loadingHint} />
+                        )}
+                    </div>
                 </div>
             </div>
         </div>

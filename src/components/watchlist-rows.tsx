@@ -294,10 +294,12 @@ function RowBody({
     const overlay = flash && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
     const canDrag = !readOnly && !locked && sort === 'custom';
     const act = (action: RowAction) => onAction(item, action);
-    const trial = !halt && c.security_type !== 'IND' && !!quote?.tick?.simtrade;
+    // 編輯中的表格列還要放勾選框與把手：讓出位置給商品名稱
+    const status = !(edit && mode === 'table');
+    const trial = status && !halt && c.security_type !== 'IND' && !!quote?.tick?.simtrade;
     const code = <span className={`${panel.mono} ${first ? css.primary : css.secondary} ${css.code}`}>
         {(first || layout.code) && <span className={css.name}>{c.code}</span>}
-        {halt ? <Tooltip label={usHaltLabel(halt)}><span className={tag({ tone: 'warning' })}>停牌</span></Tooltip>
+        {halt && status ? <Tooltip label={usHaltLabel(halt)}><span className={tag({ tone: 'warning' })}>停牌</span></Tooltip>
             : trial && <span className={tag({ tone: 'warning' })}>試撮</span>}
     </span>;
     const name = <span className={`${first ? css.secondary : css.primary} ${css.name}`}>{c.name}</span>;
@@ -339,7 +341,7 @@ function RowBody({
         <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
             disabled={locked} checked={checked} onChange={() => act('check')} />
     </label>;
-    const identity = <span className={css.symbol} data-status={halt || trial || undefined} title={`${c.name} ${c.code}`}>
+    const identity = <span className={css.symbol} data-status={(status && halt) || trial ? '' : undefined} title={`${c.name} ${c.code}`}>
         {first ? code : name}
         {/* 窄面板收掉代碼時，停牌與試撮照樣標示 */}
         {mode !== 'expanded' && (first ? layout.code && name : (layout.code || halt || trial) && code)}

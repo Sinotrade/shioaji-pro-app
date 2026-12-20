@@ -63,12 +63,13 @@ function tradingDay(win: { start: number; night: boolean }) {
     return !win.night ? day : day + (new Date(day * 1000).getUTCDay() === 5 ? 3 * DAY : DAY);
 }
 
-/** 成交帶的當日開高低；time 是那筆成交的分鐘（liveMinute） */
-export type Today = { time: number; open: number; high: number; low: number };
+/** 成交帶的開高低，期貨夜盤與日盤各一份；time 是那筆成交的分鐘（liveMinute） */
+export type SessionPrices = { time: number; open: number; high: number; low: number };
+export const sessionStart = (kind: SessionKind, time: number, longDay: boolean) => windowOf(kind, time, longDay).start;
 
 // 卡片的日 K 只彙整已載入的分鐘，不為切換呈現另外查詢。行情一批只看得到最後一筆，
-// 所以今天那根另外併入成交帶的開高低。
-export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: 'all' | 'day', longDay: boolean, today?: Today) {
+// 所以即時收到的時段另外併入成交帶的開高低。
+export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: 'all' | 'day', longDay: boolean, sessions: readonly SessionPrices[] = []) {
     const result: Candle[] = [];
     const full = hasNightSession(kind) && session === 'all';
     let complete = !full, night = false;
@@ -86,16 +87,18 @@ export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: '
             last.volume += bar.volume;
         } else result.push({ ...bar, time });
     }
-    const last = result.at(-1);
-    const win = today && windowOf(kind, today.time, longDay);
-    if (last && today && win && last.time === tradingDay(win)) {
+    for (const { time, open, high, low } of sessions) {
+        const win = windowOf(kind, time, longDay);
+        const candle = result.find(c => c.time === tradingDay(win));
+        if (!candle || (win.night && session === 'day')) continue;
+        if (win.night && candle === result[0]) complete = true;
         // 期貨日盤成交帶的開盤是日盤的，含夜盤的那根從夜盤開始
-        if (today.open > 0 && (!full || win.night)) last.open = today.open;
-        if (today.high > 0) last.high = Math.max(last.high, today.high);
-        if (today.low > 0) last.low = Math.min(last.low, today.low);
+        if (open > 0 && (!full || win.night)) candle.open = open;
+        if (high > 0) candle.high = Math.max(candle.high, high);
+        if (low > 0) candle.low = Math.min(candle.low, low);
     }
     // 查詢範圍從日曆日開始，第一個交易日常缺前半夜盤，開高低不對就不畫
-    return night && !complete && result.length > 1 ? result.slice(1) : result;
+    return night && !complete ? result.slice(1) : result;
 }
 
 /** 時間刻度：[文字, 位置 0–1, 對齊 0 左 0.5 中 1 右, 幾級：0 兩端、1 主要、2 次要] */

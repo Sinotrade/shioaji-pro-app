@@ -448,3 +448,22 @@ it('呈現設定即時生效，套用到全部後繼續修改，再切回單份�
     act(() => r!.update(element({ activeListId: 'b', items: [ITEM] })));
     expect(volume()).toBe(true);
 });
+
+it.each(['table', 'grid', 'chart'])('%s 庫存待對帳時留著上次的列，可以重試；載入、沒有持倉、未登入照樣分開', mode => {
+    store.set('sj-pro-watchlist-view', mode);
+    const onRetryLoad = vi.fn();
+    const holdings = { phase: 'partial', retained: true, reconcile: true, options: [], selected: '', select: vi.fn() };
+    const props = { activeListId: HOLDINGS_ID, items: [ITEM], loadError: true, onRetryLoad, holdings };
+    render(props);
+    expect(shown()).toContain('部分帳號庫存待對帳，保留上次取得的資料');
+    expect(r!.root.findByProps({ 'data-code': '2330' }).props['data-mode']).toBe(mode);
+    const retry = r!.root.findAll(n => n.type === 'button' && n.children.join('') === '重試')[0]!;
+    act(() => retry.props.onClick());
+    expect(onRetryLoad).toHaveBeenCalledOnce();
+    const states = [['error', true, '庫存待對帳'], ['empty', false, '目前沒有持倉'], ['signedOut', false, '未登入']] as const;
+    for (const [phase, loadError, text] of states) {
+        act(() => r!.update(element({ ...props, items: [], loadError, holdings: { ...holdings, phase, retained: false } })));
+        expect(shown()).toContain(text);
+        expect(r!.root.findAllByProps({ 'data-code': '2330' })).toHaveLength(0);
+    }
+});

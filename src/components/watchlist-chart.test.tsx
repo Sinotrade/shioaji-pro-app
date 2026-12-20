@@ -113,6 +113,35 @@ it('換伺服器或換月後，留在行情 store 的舊成交不接到新走勢
     } finally { await card.close(); }
 });
 
+it('換伺服器後切走再切回來，舊成交照樣不接', async () => {
+    vi.mocked(fetchChartHistory).mockResolvedValue(kbars([100, 101]));
+    const old = tick('09:06:10', '50');
+    let card = await single();
+    await card.render({ trade: old });
+    await card.show(true);
+    await act(async () => { window.dispatchEvent(new Event('sj-pro-api-base-changed')); });
+    await card.close();
+    card = await single();
+    try {
+        await card.render({ trade: old });
+        await card.show(true);
+        expect(points(card)).toHaveLength(2);
+    } finally { await card.close(); }
+});
+
+it('歷史還在讀的時候，開始讀之前的最後一筆與之後的成交都留著', async () => {
+    let done!: (data: KBars) => void;
+    vi.mocked(fetchChartHistory).mockReturnValue(new Promise(resolve => { done = resolve; }));
+    const card = await single();
+    try {
+        await card.render({ trade: tick('09:05:10', '103') });
+        await card.show(true);
+        await card.render({ trade: tick('09:06:10', '104') });
+        await act(async () => done(kbars([100, 101])));
+        expect(points(card)).toHaveLength(4);
+    } finally { await card.close(); }
+});
+
 it('看到卡片之前已收到的最後一筆成交也畫得到', async () => {
     vi.mocked(fetchChartHistory).mockResolvedValue(kbars([100, 101]));
     const card = await single();

@@ -74,13 +74,16 @@ it('刻度的位置和同一時間的價格點相同', () => {
     }
 });
 
-it('日 K 不畫缺了前半夜盤的第一天，只有這一天時照畫', () => {
+it('日 K 不畫缺了前半夜盤的第一天，只有這一天也不畫', () => {
     const bars = [bar('2026-12-16T03:00', 9), bar('2026-12-16T09:00', 10), bar('2026-12-16T15:01', 11), bar('2026-12-17T09:00', 12)]
         .map(b => ({ ...b, open: b.close, high: b.close, low: b.close, volume: 1 }));
     expect(dailyBars('FUT', bars, 'all', false)).toMatchObject([{ open: 11, close: 12 }]);
     // 起點是週一：週五晚上的夜盤不在範圍內，一樣算不完整
     expect(dailyBars('FUT', bars.slice(1), 'all', false)).toMatchObject([{ open: 11, close: 12 }]);
-    expect(dailyBars('FUT', bars.slice(0, 2), 'all', false)).toHaveLength(1);
+    expect(dailyBars('FUT', bars.slice(0, 2), 'all', false)).toEqual([]);
+    // 夜盤成交帶的開高低補得齊，就是完整的
+    expect(dailyBars('FUT', bars.slice(0, 2), 'all', false, [{ time: bars[0]!.time, open: 8, high: 12, low: 7 }]))
+        .toMatchObject([{ open: 8, high: 12, low: 7, close: 10 }]);
     // 只看日盤、或沒有夜盤的商品，第一天是完整的
     expect(dailyBars('FUT', bars, 'day', false)).toHaveLength(2);
     expect(dailyBars('FUT', [bars[1]!, bars[3]!], 'all', false)).toHaveLength(2);
@@ -90,8 +93,16 @@ it('今天的日 K 併入成交帶的開高低；夜盤開始的那天，日盤�
     const bars = [bar('2026-12-17T15:01', 100), bar('2026-12-18T08:46', 101)]
         .map(b => ({ ...b, open: b.close, high: b.close, low: b.close, volume: 1 }));
     const today = { time: bars[1]!.time, open: 105, high: 110, low: 99 };
-    expect(dailyBars('FUT', bars, 'all', false, today)).toMatchObject([{ open: 100, high: 110, low: 99, close: 101 }]);
-    expect(dailyBars('FUT', bars, 'day', false, today)).toMatchObject([{ open: 105, high: 110, low: 99, close: 101 }]);
-    expect(dailyBars('FUT', bars, 'day', false, { ...today, time: today.time + 86400 * 3 })).toMatchObject([{ open: 101, high: 101 }]);
-    expect(dailyBars('FUT', bars, 'day', false, { time: today.time, open: 0, high: 0, low: 0 })).toMatchObject([{ open: 101, low: 101 }]);
+    expect(dailyBars('FUT', bars, 'all', false, [today])).toMatchObject([{ open: 100, high: 110, low: 99, close: 101 }]);
+    expect(dailyBars('FUT', bars, 'day', false, [today])).toMatchObject([{ open: 105, high: 110, low: 99, close: 101 }]);
+    expect(dailyBars('FUT', bars, 'day', false, [{ ...today, time: today.time + 86400 * 3 }])).toMatchObject([{ open: 101, high: 101 }]);
+    expect(dailyBars('FUT', bars, 'day', false, [{ time: today.time, open: 0, high: 0, low: 0 }])).toMatchObject([{ open: 101, low: 101 }]);
+});
+
+it('夜盤與日盤各自的開高低都併進同一根日 K', () => {
+    const bars = [bar('2026-12-17T15:01', 101), bar('2026-12-18T08:46', 103)]
+        .map(b => ({ ...b, open: b.close, high: b.close, low: b.close, volume: 1 }));
+    const night = { time: bars[0]!.time, open: 100, high: 110, low: 99 }, day = { time: bars[1]!.time, open: 102, high: 104, low: 102 };
+    expect(dailyBars('FUT', bars, 'all', false, [night, day])).toMatchObject([{ open: 100, high: 110, low: 99, close: 103 }]);
+    expect(dailyBars('FUT', bars, 'day', false, [night, day])).toMatchObject([{ open: 102, high: 104, low: 102, close: 103 }]);
 });

@@ -9,7 +9,7 @@ import type { Snapshot, SseBidAsk, SseIndexQuote, SseTick } from '../lib/types/m
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { usSnapshotToTw } from '../lib/us/us-adapter';
 import type { UsSnapshot } from '../lib/us/us-history';
-import type { UsClock, UsExtLine } from '../lib/us/us-session-view';
+import { usTickTradeDate, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
 import { fmtVolumeRatio, ratioSnapshotStale, volumeRatioOf } from '../lib/volume-ratio';
 import { fmtClock, fmtInt, fmtNum, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
@@ -111,9 +111,9 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
 
     const snapshot = item.usSnapshot;
     const outdated = tradedSince(tick, rowSnap, us ? snapshot : undefined);
-    // 美股同報價板：參考價取成交那天的；快照是前一個交易日的就不用它的
-    const prev = us ? numeric(pickUsReference(tick, snapshot ?? null, item.contract).price)
-        ?? (main?.chg != null ? main.price - main.chg : 0) : ref;
+    // 美股同 usSessionViewFor：取成交與快照中較新那個交易日的參考價；沒有就留空，不從成交價倒推
+    const usDate = us ? [usTickTradeDate(tick), snapshot?.tradeDate ?? ''].sort().pop() : '';
+    const prev = us ? numeric(pickUsReference(usDate ? { date: usDate } : undefined, snapshot ?? null, item.contract).price) : ref;
     const high = numeric(tick?.high ?? index?.high ?? rowSnap?.high ?? snapshot?.high);
     const low = numeric(tick?.low ?? index?.low ?? rowSnap?.low ?? snapshot?.low);
     const vol = tick?.total_volume ?? index?.vol_sum ?? rowSnap?.total_volume ?? snapshot?.totalVolume;
@@ -140,7 +140,7 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
         post: session?.ext?.session === 'AfterHours' ? session.ext.price : undefined,
         extChg: session?.ext?.chg,
     };
-    return { values, us, ref: prev, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
+    return { values, us, ref: prev ?? 0, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
 }
 
 export function extValues(ext: UsExtLine) {

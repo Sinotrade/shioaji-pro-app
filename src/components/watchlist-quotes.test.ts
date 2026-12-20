@@ -22,3 +22,14 @@ it('指數換日後，量比不拿前一天快照的昨量當分母', () => {
     expect(watchQuote(item, quote('2026/12/18'), clock).values.ratio).toBeUndefined();
     expect(watchQuote(item, quote('2026/12/17'), clock).values.ratio).toBe(2);
 });
+
+it('美股快照已換日時用新一天的參考價；沒有參考價就不顯示昨收與振幅，不從成交價倒推', () => {
+    const contract = { code: 'AAPL', region: 'US', exchange: 'NASDAQ', security_type: 'STK' };
+    const snapshot = { tradeDate: '2026-12-18', reference: '100', close: 102, changePrice: 2, changeRate: 2, high: 103, low: 99, session: 'Regular' };
+    const old = { date: '2026-12-17', time: '15:59:00', close: '100', open: '95', high: '101', low: '94',
+        us: { session: 'Regular', tradeDate: '2026-12-17', regular: '100', regularChg: '5', regularPct: '5', extClose: '', extHigh: '', extLow: '' } };
+    const of = (usSnapshot: object, tick?: object) => watchQuote({ contract, usSnapshot } as unknown as WatchItem,
+        tick && { tick } as unknown as QuoteState, clock).values;
+    expect(of(snapshot, old).prev).toBe(100);
+    expect(of({ ...snapshot, code: 'ZZZZ', reference: null, changePrice: 0 })).toMatchObject({ price: 102, prev: undefined, amp: undefined });
+});

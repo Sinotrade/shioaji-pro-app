@@ -160,7 +160,7 @@ export const flashOverlay = styleVariants({
     up: [overlay, { animation: 'flash-up 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
     down: [overlay, { animation: 'flash-down 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
 });
-export const loadingHint = style({ padding: space[4], textAlign: 'center', fontSize: fontSize[2], color: color.mutedForeground });
+export const loadingHint = style({ position: 'sticky', left: 0, boxSizing: 'border-box', width: 'calc(100% - var(--overflow, 0px))', padding: space[4], textAlign: 'center', fontSize: fontSize[2], color: color.mutedForeground });
 export const addRow = style({ ...flex, gap: space[2], padding: space[3], borderBottom: border });
 export const confirmBar = style([addRow, { flexWrap: 'wrap', justifyContent: 'flex-end', fontSize: fontSize[2] }]);
 export const addInput = style({ flex: 1, minWidth: 0 });
