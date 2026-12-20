@@ -3,7 +3,7 @@
 // after the server was healthy (#142)
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import shared from './bracket-finality-scenarios.json';
+import { expectedOutcome, opCodes } from './fixtures/op-code-cases';
 import { normalizeOrderEvent } from './order-report';
 import { EXPECTED_SERVER_VERSION } from './runtime';
 
@@ -601,10 +601,10 @@ describe('bounded auto-restart at boot (#506)', () => {
 it('#561 tray and log reflect the operation without inferring fills', async () => {
     await boot(null);
     const listener = m.order.mock.lastCall![0];
-    for (const c of shared.opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+    for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
         m.tray.mockClear();
         listener(normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: {} }));
-        const result = op === 'New' ? c.New : c.mutation;
+        const result = expectedOutcome(c, op);
         expect(m.log.mock.lastCall![0].kind).toBe(result === 'Failed' || op === 'Reject' ? 'err' : 'info');
         if (result === 'Failed') expect(m.tray).toHaveBeenCalledWith('error');
         else if (op === 'New' && !['Unknown', 'Ended'].includes(result)) expect(m.tray).toHaveBeenCalledWith('order');

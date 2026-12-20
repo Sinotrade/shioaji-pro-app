@@ -2,7 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeOrderEvent, type OrderEventReport } from './order-report';
-import shared from './bracket-finality-scenarios.json';
+import { expectedOutcome, opCodes } from './fixtures/op-code-cases';
 import schema from './fixtures/order-callback-openapi-1.7.5.json';
 import type { TradeObservation } from './trade-observations';
 import type { Account } from './types/portfolio';
@@ -2139,8 +2139,9 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
                 noteMutationIntent('fx04', { kind: 'qty', quantity: 1 });
                 return reply(known);
             }));
-            for (const c of shared.opCodes.filter(c => c.mutation === 'Failed')) {
+            for (const c of opCodes) {
                 for (const op of ['Cancel', 'UpdatePrice', 'UpdateQty']) {
+                    if (expectedOutcome(c, op, true) !== 'Failed') continue;
                     const event = structuredClone(byId('v1:FO:FSTREAM:RESET1:10'));
                     body(event).operation = { op_type: op, op_code: c.code, op_msg: '操作未完成' };
                     await emit(normalizeOrderEvent(event)!);
@@ -2833,6 +2834,63 @@ describe('#561 scoped report reconciliation', () => {
         expect(remainingWorkingOrderQuantity(store.getTradingState().trades[0]!)).toBe(3);
     });
 
+    it.each(['0', '5', '6', '7', '25'])('%s is queued: no read, no warning, and its 00 takes over', async code => {
+        mocks.trades.mockClear();
+        await emit(report(code, 'New', epoch + 4));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+        expect(mocks.trades).not.toHaveBeenCalled();
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+        expect(store.getTradingState().trades[0]!.status.status).toBe('PendingSubmit');
+        // stamped by another clock: an earlier time does not hold the release back
+        await emit(report('00', 'New', epoch + 3));
+        expect(store.getTradingState().trades[0]!.status.status).toBe('Submitted');
+    });
+
+    it.each([['120', 'Cancel'], ['120', 'UpdateQty'], ['141', 'Cancel'], ['141', 'UpdateQty'], ['141', 'UpdatePrice']])('%s on %s keeps the order and reads it once', async (code, op) => {
+        await emit(report('00'));
+        const row = store.getTradingState().trades[0]!;
+        mocks.trades.mockClear().mockResolvedValue([row]);
+        await emit(report(code, op, epoch + 3));
+        expect(store.getTradingState().trades[0]).toBe(row);
+        await emit(report(code, op, epoch + 3));
+        await recovery();
+        await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        expect(store.getTradingState().trades[0]!.status.status).toBe('Submitted');
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+    });
+
+    it('a plain failed operation reads nothing', async () => {
+        await emit(report('00'));
+        mocks.trades.mockClear();
+        for (const code of ['99', '9910', '9916', '25']) for (const op of ['Cancel', 'UpdatePrice', 'UpdateQty']) await emit(report(code, op, epoch + 3));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+        expect(mocks.trades).not.toHaveBeenCalled();
+    });
+
+    it('UpdatePrice/120 ends the row, reads it once and settles the waiting change', async () => {
+        await emit(report('00'));
+        const working = store.getTradingState().trades[0]!;
+        const { observeTradeMutation } = await import('./trade-mutations');
+        const { noteMutationIntent } = await import('./mutation-intent');
+        await act(async () => {
+            await observeTradeMutation('new', async () => {
+                noteMutationIntent('new', { kind: 'price', price: 105 });
+                return { ...working, status: { ...working.status, status: 'PendingSubmit' as const } };
+            });
+            vi.advanceTimersByTime(50);
+        });
+        expect(store.getTradingState().queries.orders.reasons).toContain('mutation-outcome');
+        mocks.trades.mockClear().mockResolvedValue([{ ...working, status: { ...working.status, status: 'Cancelled', cancel_quantity: 3 } }]);
+        await emit(report('120', 'UpdatePrice', epoch + 3));
+        expect(store.getTradingState().trades[0]!.status.status).toBe('Cancelled');
+        expect(store.getTradingState().queries.orders.reasons).not.toContain('mutation-outcome');
+        await recovery();
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        expect(store.getTradingState().trades[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3 });
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+    });
+
     it('failed operations and late reservations cannot block a valid release', async () => {
         await emit(report('53'));
         await emit(report('88', 'Cancel', epoch + 7));
@@ -3001,6 +3059,7 @@ describe('#561 reserved rows across reads, days and reconnects', () => {
         };
         await emit(futures('00'));
         await emit(futures('53'));
+        await emit(futures('25'));
         expect(rows()).toHaveLength(0); // no full_code yet
         const trade = { contract: { code: 'TXF', target_code: null, security_type: 'FUT', exchange: 'TAIFEX' },
             order: { id: 'r1', seqno: 'r1', ordno: '', action: 'Buy', price: 100, quantity: 3, octype: 'New', account: mocks.account },

@@ -24,7 +24,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
-import type { OrderEventReport, OrderReport } from './order-report';
+import { mayHaveEnded, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
@@ -524,6 +524,23 @@ function queueOrderRead(report: OrderReport, key: string) {
     raise('orders', 'snapshot-boundary', '委託狀態待核對，請更新委託，確認前請勿重送', cause);
     if (!account || !report.id || order?.subaccount || body?.subaccount) return;
     queueOrderId(account, report.id, cause);
+}
+
+const orderReportKey = (report: OrderReport) => {
+    const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
+    return `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
+};
+
+/** Queues the read of an order a report leaves unclear, once per order, day
+ * and outcome (a failed change: per report, it can be tried again). False:
+ * this report was handled before. */
+function readOrderOnce(report: OrderReport, key: string): boolean {
+    const receipt = `order:${key}:${report.outcome}:${report.failed ? report.ts : orderDay(report.ts ?? Date.now() / 1000)}`;
+    if (recoveryReports.has(receipt)) return false;
+    if (recoveryReports.size >= 10000) recoveryReports.delete(recoveryReports.values().next().value!);
+    recoveryReports.add(receipt);
+    queueOrderRead(report, key);
+    return true;
 }
 
 function queueOrderId(account: Account, id: string, cause: string) {
@@ -1342,9 +1359,10 @@ function confirmMutation(report: OrderEventReport) {
     if (report.kind !== 'order' || report.failed) return;
     const intent = awaitingConfirmation.get(report.id);
     if (!intent) return;
-    const matches = intent.kind === 'price'
+    // an order that is over has no change left to confirm
+    const matches = report.outcome === 'Ended' || (intent.kind === 'price'
         ? report.opType === 'UpdatePrice' && (report.modifiedPrice || report.price) === intent.price
-        : report.opType === 'UpdateQty' && report.cancelQuantity === intent.quantity;
+        : report.opType === 'UpdateQty' && report.cancelQuantity === intent.quantity);
     if (!matches) return;
     awaitingConfirmation.delete(report.id);
     resolve('orders', ['mutation-outcome'], undefined, `mutation:${report.id}`);
@@ -1724,7 +1742,13 @@ function start() {
             noteOrderReport(report);
             // Failed mutations neither confirm an intent nor advance the
             // original order's clock, even with incomplete callback fields.
-            if (report.failed && ['Cancel', 'UpdatePrice', 'UpdateQty'].includes(report.opType)) return;
+            if (report.failed && ['Cancel', 'UpdatePrice', 'UpdateQty'].includes(report.opType)) {
+                if (mayHaveEnded(report)) {
+                    readOrderOnce(report, orderReportKey(report));
+                    schedulePublish();
+                }
+                return;
+            }
         }
         eventSequence++;
         if (queryEvents && queryEvents.length >= 1000) queryOverflow = true;
@@ -1756,22 +1780,16 @@ function start() {
         }
         else {
             const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } })?.account;
-            const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
+            const key = orderReportKey(report);
             if (report.ts && report.ts < (orderTimes.get(key) ?? 0)) return;
             const recover = report.outcome === 'Unknown' || report.outcome === 'Ended';
-            if (recover) {
-                const receipt = `order:${key}:${report.outcome}:${orderDay(report.ts ?? Date.now() / 1000)}`;
-                if (recoveryReports.has(receipt)) return;
-                if (recoveryReports.size >= 10000) recoveryReports.delete(recoveryReports.values().next().value!);
-                recoveryReports.add(receipt);
-                queueOrderRead(report, key);
-            }
+            if (recover && !readOrderOnce(report, key)) return;
             const trades = projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
-            if (trades === state.trades && report.outcome === 'Reserved') return;
+            if (trades === state.trades && (report.outcome === 'Reserved' || report.outcome === 'InProgress')) return;
             if (queryEvents && queryEvents.length < 1000 && (!recover || trades)) queryEvents.push(report);
             if (trades) {
                 state = { ...state, trades };
-                if (report.ts && report.outcome !== 'Unknown') orderTimes.set(key, report.ts);
+                if (report.ts && report.outcome !== 'Unknown' && report.outcome !== 'InProgress') orderTimes.set(key, report.ts);
                 if (ref && report.outcome !== 'Reserved') resolve('orders', ['snapshot-boundary'], undefined, `unlisted:${report.market === 'stock' ? 'S' : 'F'}:${ref.broker_id}:${ref.account_id}:${report.id}`);
                 releasePendingDeals(report.id);
                 rememberOrderReport(report);
@@ -1779,10 +1797,11 @@ function start() {
             } else if (!recover) {
                 const known = state.trades.some(t => t.order.id === report.id && !(report.ts && fromEarlierDay(t, report.ts)));
                 const previous = pendingOrders.get(key);
-                // a late 53 says nothing new about an order already released
-                const late = report.outcome === 'Reserved' && previous?.kind === 'order' && previous.outcome !== 'Reserved'
+                // a late 53 or 25 says nothing new about an order already released
+                const early = (r: OrderReport) => r.outcome === 'Reserved' || r.outcome === 'InProgress';
+                const late = early(report) && previous?.kind === 'order' && !early(previous)
                     && orderDay(previous.ts ?? 0) === orderDay(report.ts ?? 0);
-                if (report.opType === 'New' && !late && (!previous?.ts || (report.ts ?? 0) >= previous.ts)) {
+                if (report.opType === 'New' && !late && (!previous?.ts || (report.ts ?? 0) >= previous.ts || (previous.kind === 'order' && previous.outcome === 'InProgress'))) {
                     if (pendingOrders.size >= 500 && !pendingOrders.has(key)) pendingOrders.delete(pendingOrders.keys().next().value!);
                     pendingOrders.set(key, report);
                 }

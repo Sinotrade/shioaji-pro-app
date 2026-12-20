@@ -64,9 +64,19 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             : old?.contract.target_code || old?.contract.code || (report.opType === 'New' ? codeHint ?? undefined : undefined))
         : contract.code;
     if (!code || (old && (old.contract.target_code || old.contract.code) !== code)) return null;
-    if (old && (report.outcome === 'Unknown' || report.outcome === 'Reserved')
+    if (old && ['Unknown', 'Reserved', 'InProgress'].includes(report.outcome)
         && !['PendingSubmit', 'Inactive'].includes(old.status.status)) return rows;
     if (!old && report.opType !== 'New') return null;
+    // The exchange cancelled the order on a price change: its terms stay as
+    // they were. Counts only when they add up on an order never reduced (the
+    // report may count a reduction in or not); else update_status has them.
+    if (old && report.outcome === 'Ended' && report.opType !== 'New') {
+        if (['Cancelled', 'Filled'].includes(old.status.status)) return rows;
+        const { deal_quantity: filled, cancel_quantity: reduced } = old.status;
+        const exact = !reduced && report.quantity === old.order.quantity && report.cancelQuantity + filled === old.order.quantity;
+        return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, status: 'Cancelled', status_code: report.opCode,
+            msg: report.opMsg, cancel_quantity: exact ? report.cancelQuantity : reduced } });
+    }
     // Callback status.order_quantity can be the reduced quantity (UpdateQty),
     // while HTTP Trade stores the original quantity alongside cumulative cancels.
     // Keep that Trade invariant; never subtract cancelled quantity twice.
@@ -120,10 +130,10 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         status: { ...old?.status, id: report.id, order_ts: (later ? undefined : old?.status.order_ts) ?? report.ts,
             status: report.failed ? 'Failed'
                 : report.outcome === 'Reserved' || unreleased ? 'PreSubmitted'
-                : report.outcome === 'Unknown' ? 'PendingSubmit'
+                : report.outcome === 'Unknown' || report.outcome === 'InProgress' ? 'PendingSubmit'
                 : report.outcome === 'Ended' ? 'Cancelled' : status,
             status_code: unreleased ? old.status.status_code : report.opCode, order_quantity: quantity,
-            msg: unreleased ? old.status.msg : report.outcome === 'Ended' ? '委託已結束'
+            msg: unreleased ? old.status.msg : report.outcome === 'Ended' ? (report.opMsg || '委託已取消')
                 : report.outcome === 'Unknown' ? `${report.opMsg}（代碼 ${report.opCode}），請核對委託` : report.opMsg,
             deal_quantity: deals, cancel_quantity: cancelled, modified_price: report.modifiedPrice,
             deals: old?.status.deals ?? [] },
@@ -170,7 +180,7 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
         return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
     }
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
-        ...(t.status.status === 'PreSubmitted' ? { status_code: '', msg: '' } : {}),
+        ...(AWAITING_RELEASE.includes(t.status.status) ? { status_code: '', msg: '' } : {}),
         status: t.status.status === 'Cancelled' && quantity < t.order.quantity
             ? 'Cancelled' : statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
         deals: [...held, detail] } });

@@ -1,4 +1,4 @@
-import shared from '../bracket-finality-scenarios.json';
+import { expectedOutcome, opCodes } from '../fixtures/op-code-cases';
 import { normalizeOrderEvent } from '../order-report';
 import { describe, expect, it } from 'vitest';
 import {
@@ -152,11 +152,11 @@ describe('bracket adapter', () => {
 
 
 describe('#561 execution slots and orphans', () => {
-    for (const c of shared.opCodes) for (const op of ['New', 'Cancel', 'UpdateQty', 'UpdatePrice'] as const) {
+    for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdateQty', 'UpdatePrice'] as const) {
         it(`${op} / ${c.code || 'missing'} before and after binding`, () => {
             const report = normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: {} });
             if (report?.kind !== 'order') throw new Error('fixture');
-            const outcome = op === 'New' ? c.New : c.mutation;
+            const outcome = expectedOutcome(c, op);
             // an ended entry waits for the refreshed listing: its fills may still come
             const ended = op === 'New' ? outcome === 'Failed' : op === 'Cancel' && outcome === 'Ok';
             for (const early of [true, false]) {

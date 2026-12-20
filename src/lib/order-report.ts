@@ -18,14 +18,24 @@ export type OrderMarket = 'stock' | 'futures' | 'us';
 
 // Only domestic New uses this table. IntlOrder and all mutation reports
 // retain the operation's own 00/non-00 convention. Missing is not evidence.
-export type OperationOutcome = 'Ok' | 'Reserved' | 'Alive' | 'Filled' | 'Ended' | 'Failed' | 'Unknown' | 'Missing';
+// Ended: the exchange cancelled what was left of an accepted order.
+export type OperationOutcome = 'Ok' | 'Reserved' | 'InProgress' | 'Alive' | 'Filled' | 'Ended' | 'Failed' | 'Unknown' | 'Missing';
+
+/** Futures New off VPN: a rejection is 99 plus two characters (99Q9, 9910).
+ * On VPN op_code is a plain 99 and these are only in op_msg, never read. */
+const isFuturesRejection = (market: OrderMarket, code: string) => market === 'futures' && /^99[0-9A-Z]{2}$/.test(code);
 
 function classifyOperation(market: OrderMarket, op: string, code: string): OperationOutcome {
     if (!code) return 'Missing';
     if (code === '00') return 'Ok';
+    // seen on IOC/FOK left unfilled and on the dynamic price band: the
+    // exchange cancelled the order, not just the price change
+    if (market !== 'us' && op === 'UpdatePrice' && code === '120') return 'Ended';
     if (market === 'us' || op !== 'New') return 'Failed';
+    if (isFuturesRejection(market, code)) return 'Failed';
     switch (code) {
         case '53': return 'Reserved';
+        case '0': case '5': case '6': case '7': case '25': return 'InProgress'; // a 00 follows; '0' is not '00'
         case '110': return 'Alive';
         case '111': return 'Filled'; // the deals alone supply quantities
         case '120': case '141': return 'Ended';
@@ -33,6 +43,11 @@ function classifyOperation(market: OrderMarket, op: string, code: string): Opera
         default: return 'Unknown';
     }
 }
+
+/** A failed change whose code can also mean the exchange cancelled the order:
+ * no evidence either way, so the listing is read. */
+export const mayHaveEnded = (r: OrderReport) => r.market !== 'us' && r.outcome === 'Failed' && r.opType !== 'New'
+    && (r.opCode === '120' || r.opCode === '141');
 
 export interface OrderReport {
     kind: 'order';
@@ -335,8 +350,9 @@ export function failureTitle(r: OrderReport): string {
 export function reportInfoTitle(r: OrderReport): string | undefined {
     switch (r.outcome) {
         case 'Reserved': return '委託預約中';
+        case 'InProgress': return '委託處理中';
         case 'Filled': return '委託已成交';
-        case 'Ended': return '委託已結束';
+        case 'Ended': return '委託已取消';
         case 'Unknown': return '委託待確認';
     }
 }
@@ -388,7 +404,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     }
 
     let main: string;
-    switch (r.opType) {
+    switch (r.outcome === 'Ended' ? 'New' : r.opType) {
         case 'Cancel': {
             const qty = r.cancelQuantity > 0 ? qtyText(r.cancelQuantity, r.cancelQuantityText) : qtyText(r.quantity, r.quantityText);
             main = [act, symbol, `已取消 ${qty} ${unit}`]
@@ -426,6 +442,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.outcome === 'Unknown') {
         lines.push({ text: `${r.opMsg}（代碼 ${r.opCode}）` }, { text: '請到「委託」分頁核對，確認前請勿重送' });
     }
+    if (r.outcome === 'Ended') lines.push({ text: `未成交的數量已由交易所取消${r.opMsg ? `：${r.opMsg}` : ''}（代碼 ${r.opCode}）` });
     const meta = orderMeta(r);
     if (meta) lines.push({ text: meta });
     return {

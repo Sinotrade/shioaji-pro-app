@@ -145,6 +145,8 @@ export function describeOrderVoice(
         return `${failureTitle(ev)} ${code}${act ? ` ${act}` : ''}，請檢查`;
     }
 
+    // the report that settles it follows at once and is the one to speak
+    if (ev.outcome === 'InProgress') return null;
     const info = reportInfoTitle(ev);
     if (info) return `${info} ${code}${ev.outcome === 'Unknown' ? '，請核對，勿重送' : ''}`;
 
