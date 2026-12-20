@@ -423,8 +423,13 @@ export function useWatchlist() {
             // desired order when the PUT starts so a preceding add/remove is
             // included even if the user moved another row while it was pending.
             const write = enqueueMutation(id, async () => {
-                const contractsToSave = desiredContracts.current.get(id) ?? [];
                 if (conflictReload.current) return;
+                const contractsToSave = desiredContracts.current.get(id);
+                if (!contractsToSave) {
+                    // 沒有本機內容可存：寫入空陣列會清空整份清單，改為重新載入
+                    deferredContractEvents.current.add(id);
+                    return;
+                }
                 // The PUT replaces the whole list and the API has no version
                 // check. Read the server first: if its membership differs from
                 // this panel's snapshot (an Agent, the CLI or another device
@@ -507,7 +512,7 @@ export function useWatchlist() {
     );
 
     const loadList = useCallback(
-        async (list: ServerWatchlist, preserveVisible = false) => {
+        async (list: ServerWatchlist, preserveVisible = false, retried = false): Promise<void> => {
             const seq = ++loadSeq.current;
             canReplaceList.current = false;
             setLoading(true);
@@ -559,21 +564,32 @@ export function useWatchlist() {
                     });
                     attachSnapshots(contracts);
                 }
-                if (!resolveFailed) desiredContracts.current.set(list.id, contracts);
+                if (!resolveFailed && !migrated) desiredContracts.current.set(list.id, contracts);
                 if (migrated) {
                     // PUT 會換掉整份清單：和其他異動排同一個佇列，寫入前重讀。成員和這次載入的不同
-                    // （例：剛從別的清單搬進來）就不寫，改用新的內容重新載入。
+                    // （例：剛從別的清單搬進來）就不寫，用新的內容重新載入一次；還是不同就當載入失敗。
+                    // 寫入成功前不留本機內容，切走再切回來時才不會拿還沒存的代碼編輯。
+                    desiredContracts.current.delete(list.id);
+                    let latest = null as ServerWatchlist | null;
                     await enqueueMutation(list.id, async () => {
-                        const now = (await refreshLists()).find((candidate) => candidate.id === list.id);
-                        if (now?.contracts.length !== list.contracts.length ||
-                            now.contracts.some((contract, index) => membershipKey(contract) !== membershipKey(list.contracts[index]!))) {
-                            desiredContracts.current.delete(list.id);
-                            deferredContractEvents.current.add(list.id);
+                        const raw = (await fetchWatchlists()).find((candidate) => candidate.id === list.id);
+                        if (!raw) throw new Error('找不到清單');
+                        const now = reconcileFailedMembership(list.id, raw);
+                        const loaded = new Set(list.contracts.map(membershipKey));
+                        const members = new Set(now.contracts.map(membershipKey));
+                        if (members.size !== loaded.size || [...members].some((key) => !loaded.has(key))) {
+                            latest = now;
                             return;
                         }
                         await syncWatchlist(list.id, contracts);
+                        desiredContracts.current.set(list.id, contracts);
                         await refreshLists();
                     });
+                    if (latest) {
+                        if (loadSeq.current !== seq) return;
+                        if (retried) throw new Error('清單內容持續變動');
+                        return await loadList(latest, true, true);
+                    }
                 }
                 if (loadSeq.current === seq) {
                     canReplaceList.current = !resolveFailed;
@@ -585,7 +601,7 @@ export function useWatchlist() {
                 if (loadSeq.current === seq) setLoading(false);
             }
         },
-        [attachSnapshots, refreshLists, enqueueMutation],
+        [attachSnapshots, refreshLists, enqueueMutation, reconcileFailedMembership],
     );
 
     const setActiveList = useCallback(

@@ -660,6 +660,83 @@ it('舊代碼轉換的寫入還在進行時搬入商品，搬移排在它後面�
     expect(serverCodes('first')).toEqual(['Y']);
 });
 
+it('舊代碼轉換還沒寫入前切走再切回來不能調整順序，清單不會被清空', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD', 'A'])];
+    mocks.info.mockImplementation(migrateOld);
+    await act(async () => { root = create(createElement(Probe)); });
+    let answer!: (lists: Lists) => void;
+    mocks.fetchLists.mockImplementationOnce(() => new Promise<Lists>(r => { answer = r; }));
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.reorderSymbol('NEW', 'A'); });
+    server[1] = list('second', '二', ['OLD', 'A', 'B']);
+    mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { answer(server); await new Promise(r => setTimeout(r, 20)); });
+    for (const [, saved] of mocks.sync.mock.calls) expect(saved.length).toBeGreaterThan(0);
+    expect(serverCodes('second')).toContain('B');
+    expect(serverCodes('second')).toContain('A');
+});
+
+it('舊代碼轉換用這次讀到的內容比對，不受別份清單同時寫入影響', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD'])];
+    mocks.info.mockImplementation(migrateOld);
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockImplementationOnce(async () => (server[1] = list('second', '二', ['OLD', 'X'])));
+    await act(async () => { await state.transferSymbols(['X', 'Y'], 'second', true); });
+    let added!: () => void;
+    mocks.add.mockImplementationOnce(async (id: string) => { await new Promise<void>(r => { added = r; }); return (server[0] = list(id, '一', ['X', 'Y', 'Z'])); });
+    let adding!: Promise<unknown>;
+    await act(async () => { adding = state.addSymbol('Z'); });
+    let answer!: () => void;
+    mocks.fetchLists.mockImplementationOnce(() => new Promise<Lists>(r => { answer = () => r(server.map(l => ({ ...l }))); }));
+    await act(async () => { state.setActiveList('second'); });
+    mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { added(); await adding; });
+    await act(async () => { answer(); await new Promise(r => setTimeout(r, 20)); });
+    expect(serverCodes('second')).toEqual(['NEW', 'X']);
+});
+
+it('舊代碼轉換寫入失敗時，切走再切回來仍顯示載入失敗，不能照新代碼編輯', async () => {
+    server = [list('first', '一', ['X']), list('second', '二', ['OLD'])];
+    mocks.info.mockImplementation(migrateOld);
+    let fail!: () => void;
+    mocks.sync.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error('offline')); }))
+        .mockRejectedValue(new Error('offline'));
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { fail(); await new Promise(r => setTimeout(r, 20)); });
+    expect(serverCodes('second')).toEqual(['OLD']);
+    expect(state).toMatchObject({ loading: false, loadError: true });
+});
+
+it('舊代碼轉換時伺服器每次回的順序都不同，也不會一直重新載入', async () => {
+    server = [list('first', '一', ['X']), list('second', '二', ['OLD', 'A'])];
+    mocks.info.mockImplementation(migrateOld);
+    await act(async () => { root = create(createElement(Probe)); });
+    let n = 0;
+    mocks.fetchLists.mockImplementation(async () => [server[0]!, list('second', '二', n++ % 2 ? ['OLD', 'A'] : ['A', 'OLD'])]);
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+    expect(n).toBeLessThan(5);
+    expect(state.loading).toBe(false);
+});
+
+it('舊代碼轉換時伺服器成員一直在變，重載一次後就顯示載入失敗', async () => {
+    server = [list('first', '一', ['X']), list('second', '二', ['OLD'])];
+    mocks.info.mockImplementation(migrateOld);
+    await act(async () => { root = create(createElement(Probe)); });
+    let n = 0;
+    mocks.fetchLists.mockImplementation(async () => [server[0]!, list('second', '二', ['OLD', `S${n++}`])]);
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+    expect(n).toBeLessThan(5);
+    expect(mocks.sync).not.toHaveBeenCalled();
+    expect(state).toMatchObject({ loading: false, loadError: true });
+});
+
 it('搬移只收到一部分時來源保留，已確認加入的那檔之後改名不會漏掉', async () => {
     server = [list('first', '一', ['X', 'Y']), list('second', '二', ['X', 'Y'])];
     await act(async () => { root = create(createElement(Probe)); });
