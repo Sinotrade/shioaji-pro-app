@@ -306,6 +306,28 @@ describe('#401 real-time position books', () => {
         await recovery();
         expect(mocks.positions).toHaveBeenCalledTimes(before + 1);
     });
+    it('#561 production futures deals (order number + 3 characters) move the position at once, without a position read', async () => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValue([]);
+        mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        const wire = order().raw as { data: { StockOrder: Record<string, unknown> } };
+        const old = wire.data.StockOrder;
+        await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...old,
+            order: { ...(old.order as object), id: 'prod', seqno: '006406', ordno: 'v01qs', action: 'Buy', oc_type: 'New' },
+            contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        } } })!);
+        const before = mocks.positions.mock.calls.length;
+        await emit(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: 'prod', seqno: '006406', ordno: 'v01qsX1O', exchange_seq: 'x1', broker_id: 'fixture', account_id: 'a',
+            code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts: epoch + 10,
+        } } })!);
+        expect(store.getTradingState().positions).toEqual([expect.objectContaining({ code: 'TXFI6', direction: 'Buy', quantity: 1, price: 100 })]);
+        expect(store.getTradingState().positionIssues).toEqual([]);
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(before);
+    });
     it('replays out-of-order futures fills from the snapshot to preserve FIFO cost and deduplicates each fill', async () => {
         mocks.account.account_type = 'F';
         mocks.positions.mockResolvedValue([]);

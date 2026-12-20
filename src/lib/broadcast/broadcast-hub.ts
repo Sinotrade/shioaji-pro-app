@@ -13,7 +13,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { getCachedContract, ensureContract } from '../contracts-cache';
-import type { OrderEventReport } from '../order-report';
+import { orderNumberOf, type OrderEventReport } from '../order-report';
 import { retainQuote } from '../quote-ownership';
 import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
@@ -453,11 +453,15 @@ function reportAccount(ev: OrderEventReport): IntentAccount | null {
  * 委託書號只在「同一帳戶、同一交易日」內唯一：兩個帳戶（含跨市場的股票／期貨／美股）
  * 撞號是可能的（審查發現），所以用「市場 + 帳戶 + 書號」當 key。
  */
-function ordnoKey(ev: OrderEventReport): string {
-    if (!ev.ordno) return '';
+function ordnoKey(ev: OrderEventReport, ordno = ev.ordno): string {
+    if (!ordno) return '';
     const acct = reportAccount(ev);
-    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ev.ordno}`;
+    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ordno}`;
 }
+
+/** 回查委託的備忘：整串書號優先，其次是正式環境期貨成交去掉後綴的委託書號（#561） */
+const recallByOrdno = (map: Map<string, string>, ev: OrderEventReport) =>
+    ev.ordno ? map.get(ordnoKey(ev)) ?? map.get(ordnoKey(ev, orderNumberOf(ev))) : undefined;
 
 /**
  * 急件去重用的事件識別：同一筆回報重複處理才算重複。
@@ -489,7 +493,7 @@ function resolveOcType(ev: OrderEventReport): string | undefined {
         rememberByOrdno(ocTypeByOrdno, ordnoKey(ev), ev.ocType);
         return ev.ocType;
     }
-    return ocTypeByOrdno.get(ordnoKey(ev));
+    return recallByOrdno(ocTypeByOrdno, ev);
 }
 
 /**
@@ -555,7 +559,7 @@ function resolveSpeakCodeText(ev: OrderEventReport): string {
     if (ev.market !== 'stock') return ev.code;
     const raw =
         (ev.kind === 'order' ? ev.name?.trim() : '') ||
-        nameByOrdno.get(ordnoKey(ev)) ||
+        recallByOrdno(nameByOrdno, ev) ||
         getCachedContract(ev.code)?.name?.trim() ||
         '';
     const spoken = raw ? toSpeakName(raw) : '';
@@ -584,7 +588,7 @@ function onOrderEventReport(ev: OrderEventReport) {
         if (label) rememberByOrdno(labelByOrdno, ordnoKey(ev), label);
     } else if (ev.kind === 'deal') {
         // 成交回報沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
-        label = labelByOrdno.get(ordnoKey(ev));
+        label = recallByOrdno(labelByOrdno, ev);
     }
     if (!settings.enabled || !settings.dealEnabled) return;
     const text = stripSpeechSymbols(

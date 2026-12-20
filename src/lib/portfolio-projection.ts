@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import { sameOrderNumber, type OrderEventReport } from './order-report';
+import { namesOrderNumber, sameOrderNumber, type OrderEventReport } from './order-report';
 import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
 import { consumeFifo } from './futures-fifo';
@@ -59,7 +59,7 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     if ((text(body.full_code) || text(body.code)) !== code) return null;
     if (trade && (trade.order.action !== report.action
         || (trade.order.seqno && report.seqno && trade.order.seqno !== report.seqno)
-        || (trade.order.ordno && report.ordno && trade.order.ordno !== report.ordno)
+        || (trade.order.ordno && report.ordno && !namesOrderNumber(report, trade.order.ordno))
         || (type === 'S' && trade.order.order_cond && trade.order.order_cond !== condition))) return null;
     if (!code || !report.tradeId) return null;
     // Request-only flags: recorded when this App window sent the order, or the

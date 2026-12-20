@@ -24,7 +24,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
-import { isSharedSeqno, mayHaveEnded, orderRowId, sameOrderNumber, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
+import { isSharedSeqno, mayHaveEnded, orderNumberOf, orderRowId, sameOrderNumber, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
@@ -1600,9 +1600,8 @@ function ordersAwaitedByDeals(account: Account): Set<string> {
     }
     return ids;
 }
-/** `orderRowId` of the order a deal is of: a production futures deal adds three
- * characters to the order number. */
-const dealRowId = (deal: DealReport) => orderRowId({ id: deal.tradeId, seqno: deal.seqno, ordno: deal.ordno.length === 8 ? deal.ordno.slice(0, 5) : deal.ordno });
+/** `orderRowId` of the order a deal is of. */
+const dealRowId = (deal: DealReport) => orderRowId({ id: deal.tradeId, seqno: deal.seqno, ordno: orderNumberOf(deal) });
 /** Replay fills parked for this order, an `orderKey` (`replayed`: projectTradeDeal's floor rule,
  *  so a row that already counts a fill only gains its detail). */
 function releasePendingDeals(order: string) {

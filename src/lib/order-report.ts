@@ -163,16 +163,25 @@ export function realOrdno(id: string, ordno: string | undefined): string {
  * repeat within one account and day: only the order number tells them apart (#561). */
 export const isSharedSeqno = (seqno: string | undefined) => !!seqno && /^0+$/.test(seqno);
 
+interface NumberedReport { kind?: string; market?: string; ordno: string }
+/** The order number a report names. A production futures / options deal adds
+ * three characters to the five of its order (v01qs -> v01qsX1O, the SDK's
+ * futures_deal_base); every other report has its order's own number. */
+export const orderNumberOf = (report: NumberedReport) =>
+    report.kind === 'deal' && report.market === 'futures' && report.ordno.length === 8 ? report.ordno.slice(0, 5) : report.ordno;
+/** Whether a report names the order number `ordno`: whole (a paper deal
+ * repeats the number, which may itself have 8 characters) or by its base. */
+export const namesOrderNumber = (report: NumberedReport, ordno: string) => report.ordno === ordno || orderNumberOf(report) === ordno;
+
 /** Whether `seen` (a report or another row) can be about `order`, which has the
  * same id and account. A number still unknown (a reservation before its
- * release) matches by the id alone. A production futures deal adds three
- * characters to the five of its order. */
-export function sameOrderNumber(order: { id: string; seqno: string; ordno: string }, seen: { kind?: string; seqno: string; ordno: string }): boolean {
+ * release) matches by the id alone. */
+export function sameOrderNumber(order: { id: string; seqno: string; ordno: string }, seen: NumberedReport & { seqno: string }): boolean {
     if (!isSharedSeqno(order.seqno) && !isSharedSeqno(seen.seqno)) return true;
     if (order.seqno && seen.seqno && isSharedSeqno(order.seqno) !== isSharedSeqno(seen.seqno)) return false;
     const known = realOrdno(order.id, order.ordno);
     const named = realOrdno(order.id, seen.ordno);
-    return !known || !named || known === named || (seen.kind === 'deal' && named.length === 8 && named.slice(0, 5) === known);
+    return !known || !named || namesOrderNumber({ ...seen, ordno: named }, known);
 }
 
 /** The order's id, with the order number where the id alone names several. */
