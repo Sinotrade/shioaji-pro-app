@@ -616,6 +616,50 @@ it('加入的回應裡已有的商品，即使之前從這份清單移除過，�
     expect(mocks.rename.mock.calls[0]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['Z', 'X', 'Y']);
 });
 
+const migrateOld = async (code: string) => ({ code: code === 'OLD' ? 'NEW' : code, security_type: 'STK', exchange: 'TSE', target_code: null });
+const saveToServer = async (id: string, contracts: { code: string }[]) => {
+    server = server.map(l => l.id === id ? { ...l, contracts: contracts.map(c => ({ code: c.code, security_type: 'STK' })) } : l);
+};
+const serverCodes = (id: string) => server.find(l => l.id === id)!.contracts.map(c => c.code);
+
+it('舊代碼轉換的寫入不會蓋掉剛加入目的清單、但畫面還沒收到的商品', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD'])];
+    mocks.info.mockImplementation(migrateOld);
+    mocks.sync.mockImplementation(saveToServer);
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockImplementation(async () => (server[1] = list('second', '二', ['OLD', 'X'])));
+    await act(async () => { await state.transferSymbols(['X', 'Y'], 'second', true); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(serverCodes('second')).toEqual(['NEW', 'X']);
+    expect(codes()).toEqual(['NEW', 'X']);
+    expect(state).toMatchObject({ loading: false, loadError: false });
+});
+
+it('舊代碼轉換的寫入還在進行時搬入商品，搬移排在它後面，商品不會兩邊都消失', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD'])];
+    mocks.info.mockImplementation(migrateOld);
+    let release!: () => void;
+    mocks.sync.mockImplementation(async (id: string, contracts: { code: string }[]) => {
+        await new Promise<void>(r => { release = r; });
+        await saveToServer(id, contracts);
+    });
+    mocks.add.mockImplementation(async (id: string, added: { code: string }[]) =>
+        (server[1] = list(id, '二', [...serverCodes(id), ...added.map(c => c.code)])));
+    mocks.remove.mockImplementation(async (id: string, gone: { code: string }[]) => {
+        server[0] = list(id, '一', serverCodes(id).filter(c => !gone.some(g => g.code === c)));
+    });
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    expect(mocks.sync).toHaveBeenCalledOnce();
+    await act(async () => { state.setActiveList('first'); });
+    let move!: Promise<void>;
+    await act(async () => { move = state.transferSymbols(['X'], 'second', true); });
+    await act(async () => { release(); await move; });
+    expect(serverCodes('second')).toEqual(['NEW', 'X']);
+    expect(serverCodes('first')).toEqual(['Y']);
+});
+
 it('搬移只收到一部分時來源保留，已確認加入的那檔之後改名不會漏掉', async () => {
     server = [list('first', '一', ['X', 'Y']), list('second', '二', ['X', 'Y'])];
     await act(async () => { root = create(createElement(Probe)); });

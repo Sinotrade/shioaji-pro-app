@@ -356,7 +356,8 @@ export function Watchlist({
     // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
     const nameInputRef = useRef<HTMLInputElement>(null);
     const inSearch = (target: EventTarget | null) =>
-        !!(addRow?.contains(target as Node) || suggestBoxRef.current?.contains(target as Node));
+        !!(addRow?.contains(target as Node) || suggestBoxRef.current?.contains(target as Node) ||
+            searchToggleRef.current?.contains(target as Node));
     const closeLayer = (fromSearch: boolean) => {
         if (pending) closePending();
         else if (searchOpen && fromSearch) {
@@ -391,6 +392,8 @@ export function Watchlist({
         outside.current = false;
         lastInSearch.current = inSearch(event.target);
     };
+    // 打開搜尋列就算在搜尋區操作：輸入框自動取得焦點時，搜尋列的節點還沒登記好
+    useEffect(() => { if (searchOpen) lastInSearch.current = true; }, [searchOpen]);
     const closeLayerRef = useRef(closeLayer);
     closeLayerRef.current = closeLayer;
     useEffect(() => {

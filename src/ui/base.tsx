@@ -722,7 +722,8 @@ export function ConfirmDialog({ open, title, confirm, children, onClose, onConfi
                     <BDialog.Description className={css.dialogBody}>{children}</BDialog.Description>
                     <div className={css.dialogActions}>
                         <button className={button()} ref={cancel} onClick={onClose}>取消</button>
-                        <button className={button({ tone: 'danger' })} disabled={disabled} onClick={onConfirm}>{confirm}</button>
+                        {/* 收起動畫期間按鈕還在畫面上：再點一次不能又確認一次（這時動作對象可能已經換了） */}
+                        <button className={button({ tone: 'danger' })} disabled={disabled} onClick={() => { if (open) onConfirm(); }}>{confirm}</button>
                     </div>
                 </BDialog.Popup>
             </BDialog.Portal>

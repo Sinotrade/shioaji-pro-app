@@ -561,8 +561,19 @@ export function useWatchlist() {
                 }
                 if (!resolveFailed) desiredContracts.current.set(list.id, contracts);
                 if (migrated) {
-                    await syncWatchlist(list.id, contracts);
-                    await refreshLists();
+                    // PUT 會換掉整份清單：和其他異動排同一個佇列，寫入前重讀。成員和這次載入的不同
+                    // （例：剛從別的清單搬進來）就不寫，改用新的內容重新載入。
+                    await enqueueMutation(list.id, async () => {
+                        const now = (await refreshLists()).find((candidate) => candidate.id === list.id);
+                        if (now?.contracts.length !== list.contracts.length ||
+                            now.contracts.some((contract, index) => membershipKey(contract) !== membershipKey(list.contracts[index]!))) {
+                            desiredContracts.current.delete(list.id);
+                            deferredContractEvents.current.add(list.id);
+                            return;
+                        }
+                        await syncWatchlist(list.id, contracts);
+                        await refreshLists();
+                    });
                 }
                 if (loadSeq.current === seq) {
                     canReplaceList.current = !resolveFailed;
@@ -574,7 +585,7 @@ export function useWatchlist() {
                 if (loadSeq.current === seq) setLoading(false);
             }
         },
-        [attachSnapshots, refreshLists],
+        [attachSnapshots, refreshLists, enqueueMutation],
     );
 
     const setActiveList = useCallback(

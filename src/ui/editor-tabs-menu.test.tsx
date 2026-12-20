@@ -372,6 +372,23 @@ describe('自選清單使用的共用控制項', () => {
         expect(document.activeElement).toBe(trigger);
     });
 
+    it('刪除確認收起的動畫期間再點一次，不會再確認一次', async () => {
+        const confirm = vi.fn();
+        const dialog = (open: boolean) => <ConfirmDialog title="刪除清單" open={open} confirm="確認刪除" onConfirm={confirm} onClose={() => undefined}>無法復原</ConfirmDialog>;
+        const original = Element.prototype.getAnimations;
+        Element.prototype.getAnimations = () => [{ finished: new Promise(() => undefined), playState: 'running', pending: true } as unknown as Animation];
+        try {
+            await render(dialog(true));
+            await flush();
+            const button = [...document.querySelectorAll('button')].find(b => b.textContent === '確認刪除')!;
+            await act(async () => button.click());
+            await act(async () => root!.render(dialog(false)));
+            expect(button.isConnected).toBe(true);
+            await act(async () => button.click());
+            expect(confirm).toHaveBeenCalledOnce();
+        } finally { Element.prototype.getAnimations = original; }
+    });
+
     it('刪除確認預設聚焦取消，Esc 不會確認', async () => {
         const confirm = vi.fn(), cancel = vi.fn();
         await render(<ConfirmDialog title="刪除清單" open confirm="確認刪除" onConfirm={confirm} onClose={cancel}>無法復原</ConfirmDialog>);

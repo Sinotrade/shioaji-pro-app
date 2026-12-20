@@ -326,6 +326,27 @@ it('最後點的搜尋建議已經收掉、焦點在 <body>：Esc 照樣收搜�
     expect(leaked).toBe(0);
 });
 
+it('打開搜尋列後沒再操作，輸入框停用讓焦點掉到 <body>：Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜尋商品"]')!;
+    expect(document.activeElement).toBe(input);
+    await act(async () => input.blur());
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('清單載入中打開搜尋列，焦點留在「加入商品」：Esc 照樣收搜尋列', async () => {
+    await render({ loading: true });
+    await click(button('加入商品（/）'));
+    expect(document.querySelector('[aria-label="搜尋商品"]')).not.toBeNull();
+    button('加入商品（/）')!.focus();
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
 it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
     await render();
     await startEdit();
