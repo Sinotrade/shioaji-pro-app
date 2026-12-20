@@ -69,10 +69,12 @@ it('isolates holdings from all write paths, stale callbacks, Agent selection and
     expect(state.activeListId).toBe(HOLDINGS_ID);
     expect(state.serverLists).toEqual([list]);
     expect(codes()).toEqual(['T', 'T']);
+    const held = state.items.map(i => i.contract);
     await act(async () => {
         for (const actions of [state, stale]) {
             await expect(actions.addSymbol('B')).rejects.toThrow('庫存');
-            await actions.removeSymbol(['T', 'US:T']);
+            await actions.removeSymbol('T');
+            await actions.removeSymbol(held);
             actions.moveToTop(['US:T']);
             actions.reorderSymbol('T', 'US:T');
             await actions.transferSymbols(['T'], list.id, true);
@@ -312,4 +314,23 @@ it('says so when the holding to copy is gone by the time a destination is chosen
     await act(async () => { await state.transferSymbols(['T'], list.id, false); });
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: '未加到其他清單' }));
     noWrites();
+});
+
+it('a holding never takes the row or the cached contract of an index with the same code', async () => {
+    const index = { code: 'T', security_type: 'IND', exchange: 'TSE', reference: 9 };
+    api.fetchWatchlists.mockResolvedValue([{ ...list, contracts: [index] }]);
+    api.fetchContractInfo.mockResolvedValue(index);
+    resolve.mockImplementation(async (code: string, type?: string) => type === 'STK'
+        ? { code, security_type: 'STK', exchange: 'TSE' } : index);
+    await act(async () => { root = create(render(['T'])); });
+    expect(state.items.map(i => i.contract.security_type)).toEqual(['IND']);
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    expect(state.items.map(i => i.contract.security_type)).toEqual(['STK']);
+    const held = state.items[0]!.contract;
+    const target = { ...list, id: 'target', contracts: [index] };
+    api.fetchWatchlists.mockResolvedValue([target]);
+    api.addWatchlistContracts.mockResolvedValue({ ...target, contracts: [index, held] });
+    await act(async () => { await state.transferSymbols([held], 'target', false); });
+    expect(api.addWatchlistContracts).toHaveBeenCalledWith('target', [held]);
+    expect(api.removeWatchlistContracts).not.toHaveBeenCalled();
 });

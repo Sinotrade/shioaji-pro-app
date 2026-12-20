@@ -24,6 +24,7 @@ vi.mock('../hooks/use-product-search', async () => {
     } };
 });
 import { Watchlist } from './watchlist';
+import { HOLDINGS_ID } from '../lib/watchlist-holdings';
 
 const item = (code: string, over: object = {}) => ({ contract: {
     exchange: 'TSE', code, security_type: 'STK', target_code: null, name: `商品${code}`, currency: 'TWD',
@@ -699,4 +700,45 @@ it('等伺服器建立清單時不能先關掉輸入框（完成後會切到新�
     expect(document.querySelector<HTMLInputElement>('[aria-label="新清單名稱"]')!.value).toBe('新的');
     await act(async () => done());
     expect(document.querySelector('[aria-label="新清單名稱"]')).toBeNull();
+});
+
+const HELD = { activeListId: HOLDINGS_ID, holdings: { keys: ['2330', '2317'], phase: 'ready', retained: false, reconcile: false, unread: 0,
+    options: [], selected: '', select: () => {}, retry: () => {}, read: () => {} } };
+
+it('庫存是目前清單時：刪除鍵、Alt+方向鍵、/ 都不動作，Esc 照常算進雙擊 Esc', async () => {
+    const handlers = await render({ ...HELD, onTransfer: vi.fn(), onToTop: vi.fn() });
+    await click(row('2330'));
+    for (const key of ['Delete', 'Backspace', '/']) await press(key);
+    for (const key of ['ArrowUp', 'ArrowDown']) await press(key, { altKey: true });
+    expect(button('取消')).toBeUndefined();
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    for (const call of [handlers.onRemove, handlers.onRemoveMany, handlers.onReorder, handlers.onAdd]) expect(call).not.toHaveBeenCalled();
+    await press('Escape');
+    expect(leaked).toBe(1);
+});
+
+it('搜尋列、編輯或移除確認開著時切到庫存：看不到的那一層不會吃掉 Esc', async () => {
+    const at = (props: Record<string, unknown>) => act(async () => root.render(<Watchlist items={[item('2330'), item('2317')]} selectedCode={null}
+        serverLists={[{ id: 'w', name: 'W', contracts: [] }]} activeListId='w' onSelectList={() => {}}
+        onCreateList={async () => {}} onRenameList={async () => true} onDeleteList={async () => {}} onSelect={() => {}} onRemove={() => {}} onReorder={() => {}} onAdd={async () => {}}
+        loading={false} structureBusy={false} loadError={false} onRetryLoad={() => {}} {...props} />));
+    const open = [
+        () => click(button('加入商品（/）')),
+        startEdit,
+        async () => { await act(async () => row('2330').focus()); await press('Delete'); },
+    ];
+    await render();
+    for (const [index, layer] of open.entries()) {
+        await layer();
+        await at(HELD);
+        await settle();
+        await act(async () => row('2330').focus());
+        await press('Escape');
+        await act(async () => (document.activeElement as HTMLElement).blur());
+        await press('Escape');
+        expect(leaked).toBe((index + 1) * 2);
+        await at({});
+        await settle();
+        if (button('關閉搜尋')) await click(button('關閉搜尋'));
+    }
 });

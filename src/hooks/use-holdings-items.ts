@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { contractLinkKey } from '../lib/contract-key';
+import { contractLinkKey, isUsKey } from '../lib/contract-key';
 import { ensureContract, primeContract } from '../lib/contracts-cache';
 import { isExpiredMember } from '../lib/watchlist-expired';
 import type { ContractInfo } from '../lib/types/contract';
@@ -14,7 +14,8 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
     const [attempt, setAttempt] = useState(0);
     const visible = useMemo(() => {
         if (!signature) return items;
-        const byKey = new Map(items.map(item => [contractLinkKey(item.contract), item]));
+        // 指數不會是持倉：同代碼的指數列（連動 key 相同）不能當成庫存
+        const byKey = new Map(items.filter(item => item.contract.security_type !== 'IND').map(item => [contractLinkKey(item.contract), item]));
         return (JSON.parse(signature) as string[]).flatMap(key => byKey.get(key) ?? []);
     }, [items, signature]);
 
@@ -37,12 +38,13 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
         const wanted = new Set(keys);
         const retained = new Set(visible.map(item => contractLinkKey(item.contract)));
         const missing = keys.filter(key => !retained.has(key));
-        setItems(prev => prev.every(i => wanted.has(contractLinkKey(i.contract))) ? prev
-            : prev.filter(i => wanted.has(contractLinkKey(i.contract))));
+        const held = (i: WatchItem) => i.contract.security_type !== 'IND' && wanted.has(contractLinkKey(i.contract));
+        setItems(prev => prev.every(held) ? prev : prev.filter(held));
         if (!missing.length) return;
         const pending = missing.map(async key => {
-            const contract = await ensureContract(key);
-            if (contractLinkKey(contract) !== key) throw new Error('庫存商品代碼不符');
+            const found = await ensureContract(key);
+            const contract = found.security_type === 'IND' && !isUsKey(key) ? await ensureContract(key, 'STK') : found;
+            if (contractLinkKey(contract) !== key || contract.security_type === 'IND') throw new Error('庫存商品代碼不符');
             if (current) setItems(prev => prev.some(i => contractLinkKey(i.contract) === key) ? prev : [...prev, { contract }]);
             return contract;
         });

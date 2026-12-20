@@ -435,7 +435,9 @@ export function Watchlist({
         setCreating(false);
         setCopy(false);
         setNewName('');
-    }, [activeListId, cancelDrag]);
+        // 庫存沒有搜尋列：留著開啟狀態，看不到的那一層會吃掉 Esc
+        if (readOnly) setSearchOpen(false);
+    }, [activeListId, readOnly, cancelDrag]);
     useEffect(() => {
         if (!pending) return;
         const timer = setTimeout(() => {
