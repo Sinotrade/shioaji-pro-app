@@ -2,11 +2,16 @@
 // never during a quote update. The caller converts tracks to rem.
 export const labels = {
     price: '成交', chg: '漲跌', pct: '漲跌幅', vol: '總量', bid: '買進', ask: '賣出', qty: '單量', time: '時間',
+    open: '開盤', high: '最高', low: '最低', prev: '昨收', amp: '振幅',
+    yesterday: '昨量', ratio: '量比', amount: '成交金額', avg: '均價', basis: '基差', expiry: '到期日',
+    pre: '盤前', post: '盤後', extChg: '時段漲跌',
 };
 export type Column = keyof typeof labels;
+export const quoteColumns: Column[] = ['price', 'chg', 'pct', 'qty', 'vol', 'bid', 'ask', 'open', 'high', 'low', 'prev', 'amp', 'time'];
 export const priorities = ['chg', 'vol', 'bidAsk', 'time', 'qty'] as const;
-export type Priority = typeof priorities[number];
-export type RowMode = 'list' | 'compact' | 'expanded' | 'big';
+export const optionalColumns = [...priorities, 'amp'] as const;
+export type Priority = typeof optionalColumns[number];
+export type RowMode = 'list' | 'compact' | 'expanded' | 'big' | 'table' | 'chart' | 'grid';
 export type Primary = 'auto' | 'name' | 'code';
 export type LayoutOptions = {
     mode: RowMode;
@@ -15,12 +20,17 @@ export type LayoutOptions = {
     logo: boolean;
     columns: readonly Priority[];
     edit?: boolean;
+    tableColumns?: Column[];
+    symbolWidth?: 'narrow' | 'standard' | 'wide';
+    chartColumns?: number;
+    gridColumns?: number;
+    panelWidth?: number;
 };
 export type SizingRow = {
     name: string;
     code: string;
     us: boolean;
-    cells: Record<Column, string>;
+    cells: Partial<Record<Column, string>>;
     ext?: Partial<Record<Column, string>>;
 };
 export function codeFirst(primary: Primary, us: boolean) {
@@ -52,7 +62,8 @@ type Step = {
 };
 const normal: Step = { size: 13, pct: 13, small: 12, gap: 14, inset: 22 };
 const dense: Step = { ...normal, fit: 'dense', size: 12, pct: 12, gap: 8 };
-const steps: Record<RowMode, Step[]> = {
+// 表格本來就左右捲，卡片不分欄，都不用換
+const steps: Partial<Record<RowMode, Step[]>> = {
     list: [normal, dense, { ...normal, fit: 'stack', pct: 12, stack: true }],
     compact: [normal, dense, { ...dense, code: false }, { ...dense, fit: 'tight', inset: 12, code: false }],
     expanded: [normal, dense, { ...dense, fit: 'tight', inset: 12 }],
@@ -74,11 +85,11 @@ function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: S
         // 縮過間距後多一位數就會壓到成交，先留漲跌停那麼寬
         if (col === 'pct' && step.fit) max = Math.max(max, textWidth('+10.00%', font, true));
         for (const row of rows) {
-            max = Math.max(max, textWidth(row.cells[col], font, true));
+            max = Math.max(max, textWidth(row.cells[col] ?? '', font, true));
             if (col === 'pct' && big) {
-                const chg = textWidth(row.cells.chg, small, true);
+                const chg = textWidth(row.cells.chg ?? '', small, true);
                 if (!stack) max = Math.max(max, chg);
-                else if (step.change !== false) max = Math.max(max, textWidth(row.cells.pct + row.cells.chg, font, true) + 6);
+                else if (step.change !== false) max = Math.max(max, textWidth(`${row.cells.pct ?? ''}${row.cells.chg ?? ''}`, font, true) + 6);
             }
             const second = row.ext?.[col];
             if (second && mode === 'list' && !stack) max = Math.max(max, textWidth(second, 12, true) + (col === 'price' ? 16 : 0));
@@ -96,7 +107,7 @@ function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: S
         const b = textWidth(code, first ? size : small, true);
         const oneLine = mode === 'compact' && step.code !== false;
         // 單行要在代碼旁留出間距與一個字，不能讓名稱把代碼擠出欄外。
-        if (first || step.code !== false && mode !== 'expanded') minCode = Math.max(minCode, Math.ceil(b) + (oneLine ? 20 : 0));
+        if (first || step.code !== false && mode !== 'expanded') minCode = Math.max(minCode, Math.ceil(b) + (oneLine || mode === 'table' ? 20 : 0));
         // 選排法的門檻：名稱至少看得到前四個字，和代碼同一行時兩個多字
         if (!first) need = Math.max(need, Math.ceil(oneLine ? b + 6 + Math.min(a, size * 2.5) : Math.min(a, size * 4) + 4));
         const width = mode === 'compact' || mode === 'expanded'
@@ -107,12 +118,36 @@ function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: S
     return { step, widths, minCode, need: Math.max(48, need, minCode), ideal: Math.min(ideal, mode === 'list' ? 132 : 190) };
 }
 export function measureWatchlist(rows: SizingRow[], { mode, primary }: Pick<LayoutOptions, 'mode' | 'primary'>) {
-    const [first, ...narrow] = steps[mode].map(step => measureStep(rows, mode, primary, step));
+    const [first, ...narrow] = (steps[mode] ?? [normal]).map(step => measureStep(rows, mode, primary, step));
     return { ...first!, narrow };
 }
 
 export function watchlistLayout(width: number, metrics: ReturnType<typeof measureWatchlist>, options: LayoutOptions) {
     const { mode, logo, spark, columns, edit } = options;
+    const panel = options.panelWidth ?? width;
+    const plain = { fit: undefined, inset: normal.inset, stack: false, code: true, change: true };
+    if (mode === 'chart' || mode === 'grid') {
+        const maxGrid = Math.max(1, Math.floor((Math.min(width, panel) - 8) / (118 + 8)));
+        const autoChart = panel >= 980 ? 3 : panel >= 600 ? 2 : 1;
+        const count = mode === 'grid' ? Math.min(options.gridColumns || maxGrid, maxGrid)
+            : options.chartColumns ? Math.min(options.chartColumns, Math.max(1, Math.floor(panel / 250))) : autoChart;
+        return { count, cols: [] as Column[], sizes: metrics.widths, symbol: 0, lead: 0, end: 0, line: 0, overflow: 0, ...plain };
+    }
+    if (mode === 'table') {
+        const cols = options.tableColumns ?? quoteColumns;
+        const lead = edit ? 24 : 0;
+        const { widths, minCode } = metrics;
+        const symbol = Math.max(minCode, Math.min(width * 0.55, { narrow: 104, standard: 132, wide: 168 }[options.symbolWidth ?? 'standard']));
+        const sizes = { ...widths };
+        let total = symbol + lead;
+        // 快照尚未帶回成交金額和到期日時也先留空間，不隨報價重算欄寬。
+        const minimum: Partial<Record<Column, number>> = { qty: 58, amount: 150, expiry: 96, yesterday: 104 };
+        for (const col of cols) {
+            sizes[col] = Math.max(widths[col], labels[col].length * 12 + 32, minimum[col] ?? 72);
+            total += sizes[col];
+        }
+        return { count: 1, cols, sizes, symbol, lead, end: 0, line: 0, overflow: Math.max(0, total - width), ...plain };
+    }
     const auto = mode === 'list' || mode === 'compact';
     const lead = edit ? 24 : auto && logo && width >= 300 ? 28 : 0;
     const end = edit ? 24 : 0;
@@ -151,7 +186,7 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
         for (const col of cols) if (col !== 'price') sizes[col] += extra;
         sizes[cols[cols.length - 1]!] += slack % (cols.length - 1);
     }
-    return { cols, sizes, symbol, lead, end, line, overflow: Math.max(0, symbol - available),
+    return { count: 1, cols, sizes, symbol, lead, end, line, overflow: Math.max(0, symbol - available),
         fit: step.fit, inset: step.inset, stack: !!step.stack, code: step.code !== false, change: step.change !== false };
 }
 export type WatchLayout = ReturnType<typeof watchlistLayout>;

@@ -9,7 +9,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 it('normalizes mobile and deferred modes without changing their stored values', () => {
-    for (const value of ['spark', 'klines', 'chips', 'table', 'chart', 'grid', 'heat', 'unknown', undefined]) expect(rowMode(value)).toBe('list');
+    for (const value of ['spark', 'klines', 'chips', 'heat', 'unknown', undefined]) expect(rowMode(value)).toBe('list');
     expect(rowMode('pager')).toBe('big');
     writeWatchPrefs({ view: 'compact', lists: '{"a":{"mode":"pager","config":{"spark":false}}}' });
     expect(getWatchPrefs('a')).toMatchObject({ mode: 'big', config: { spark: false } });
@@ -38,4 +38,36 @@ it('recovers malformed preferences and cycles a shared sort across lists', () =>
     expect(nextSort('pctDesc', 'pct')).toBe('pctAsc');
     expect(nextSort('pctAsc', 'pct')).toBe('custom');
     expect(nextSort('pctAsc', 'price')).toBe('priceDesc');
+});
+
+it('keeps mode details across switches, relocations and global defaults without changing other panels', () => {
+    writeWatchPrefs({ columns: '["vol"]', logo: 'on' });
+    saveView('a', 'chart', { session: 'day', chartColumns: 2, primary: 'code', logo: false });
+    const a = getWatchPrefs('a');
+    expect(a).toMatchObject({ mode: 'chart', primary: 'code', logo: false, config: { columns: ['vol'], session: 'day' } });
+    expect(getWatchPrefs('b')).toMatchObject({ mode: 'list', primary: 'auto', logo: true, config: { session: 'all' } });
+    saveView('a', 'grid', { ...a.config, gridColumns: 5, gridVolume: false });
+    relocateView('a', 'c');
+    saveView('c', 'grid', getWatchPrefs('c').config, true);
+    expect(getWatchPrefs('new')).toMatchObject({
+        mode: 'grid', primary: 'code', config: { session: 'day', gridVolume: false, gridColumns: 5, chartColumns: 2 },
+    });
+    expect(storage.get('sj-pro-symbol-logo')).toBe('on');
+    expect(storage.get('sj-pro-watchlist-view-by-list')).toBe('{}');
+});
+
+it('rejects invalid dimensions, stale columns and empty groups', () => {
+    writeWatchPrefs({ lists: '{"a":{"mode":"table","config":{"gridColumns":99,"chartColumns":-1,"tableGroups":[null,{"name":"X","columns":["__proto__"]}],"tableGroup":100,"session":"ext"}}}' });
+    expect(getWatchPrefs('a').config).toMatchObject({ gridColumns: 0, chartColumns: 0, session: 'all', tableGroup: 0 });
+    expect(getWatchPrefs('a').config.tableGroups[0]?.columns).toHaveLength(13);
+});
+
+it('starts compact without logos or sparklines and keeps its priorities separate from list', () => {
+    const initial = getWatchPrefs('w').config;
+    expect(initial).toMatchObject({ logo: true, spark: true, compactLogo: false, compactSpark: false });
+    saveView('w', 'compact', { ...initial, compactSpark: true, compactColumns: ['time'] });
+    const changed = getWatchPrefs('w').config;
+    expect(changed.compactColumns).toEqual(['time']);
+    expect(changed.columns).toEqual(initial.columns);
+    expect(changed.compactSpark).toBe(true);
 });

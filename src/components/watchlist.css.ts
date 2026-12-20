@@ -18,6 +18,10 @@ export const toolbar = style({
 export const picker = style({
     selectors: { '&&': { minWidth: 0, flex: '0 1 auto', marginRight: 'auto', maxWidth: `max(3rem, calc(100% - ${rem(84)}))`, justifyContent: 'flex-start', padding: 0, gap: space[2], fontSize: fontSize[3], fontWeight: 600 } },
 });
+// 特大字下不要讓檔數吃掉清單名稱。最窄時整個選擇器獨佔一行。
+globalStyle(`${toolbar} ${picker}`, {
+    '@container': { '(max-width: 10.5rem)': { flexBasis: '100%', maxWidth: '100%' } },
+});
 export const name = style({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
 export const count = style({ ...mono, fontSize: fontSize[2], flex: 1, textAlign: 'left', whiteSpace: 'nowrap', color: color.mutedForeground });
 export const setting = style({ ...flex, justifyContent: 'space-between', flexWrap: 'wrap', gap: space[3], minHeight: vars.controlHeight.lg,
@@ -170,3 +174,107 @@ export const suggestRow = style({
     vars: { [resultTextSize]: fontSize[3], [resultCodeWeight]: '600', [resultDetailSize]: fontSize[2] },
     selectors: { [`&:hover:not(${resultActive})`]: { background: color.muted } },
 });
+
+// 同一個捲動容器固定表頭和左欄。分離邊框，避免捲動時 WebKit 把框線留在原位。
+export const table = style({
+    selectors: { '&&': { borderCollapse: 'separate', borderSpacing: 0, tableLayout: 'fixed', width: '100%' } },
+});
+export const tableRow = style({
+    cursor: 'pointer', userSelect: 'none',
+    ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: -2 },
+    selectors: {
+        '&[data-drop="before"]': { boxShadow: `inset 0 2px ${color.info}` },
+        '&[data-drop="after"]': { boxShadow: `inset 0 -2px ${color.info}` },
+    },
+});
+export const pinned = style({ position: 'sticky', left: 0, zIndex: 1, background: color.panel, borderRight: border });
+export const identity = style({ ...flex, gap: space[2], minWidth: 0 });
+globalStyle(`${table} thead th`, { position: 'sticky', top: 0, zIndex: 2, background: color.panelRaised });
+globalStyle(`${table} thead ${pinned}`, { zIndex: 3 });
+globalStyle(`${table} th:not(:first-child)`, { textAlign: 'right' });
+globalStyle(`${table} th:not(:first-child) ${heading}`, { marginLeft: 'auto' });
+globalStyle(`${table} ${section}`, { position: 'sticky', left: 0, width: 'max-content' });
+globalStyle(`${tableRow} td`, {
+    height: vars.controlHeight.md, fontSize: fontSize[3],
+    '@media': { [TOUCH]: { height: '44px' } },
+});
+globalStyle(`${tableRow} td[data-col]`, { position: 'relative' });
+globalStyle(`${tableRow} td[data-col="price"]`, { fontWeight: 700 });
+globalStyle(`${tableRow}:hover ${pinned}`, { background: color.muted });
+globalStyle(`${tableRow}[aria-selected=true] ${pinned}`, { background: color.panel, boxShadow: `inset 0 0 0 100vmax ${color.accentDim}` });
+globalStyle(`${tableRow}:focus-visible ${pinned}`, { outline: `2px solid ${color.accent}`, outlineOffset: -2 });
+globalStyle(`${tableRow} td[data-edge~="start"]`, { borderTopLeftRadius: vars.radius.sm, borderBottomLeftRadius: vars.radius.sm });
+globalStyle(`${tableRow} td[data-edge~="end"]`, { borderTopRightRadius: vars.radius.sm, borderBottomRightRadius: vars.radius.sm });
+export const tableBlock = styleVariants({
+    up: { background: color.upSolid, color: color.upForeground },
+    down: { background: color.downSolid, color: color.downForeground },
+});
+
+export const cards = style({ display: 'grid', padding: space[3], gap: space[4], alignContent: 'start' });
+globalStyle(`${cards} > ${section}`, { gridColumn: '1 / -1' });
+export const card = style({
+    position: 'relative', display: 'grid', minWidth: 0, minHeight: rem(96), alignItems: 'center',
+    background: color.panelRaised, border, borderRadius: vars.radius.md, cursor: 'pointer',
+    padding: space[3], userSelect: 'none', gap: space[2], lineHeight: 1.2,
+    ':hover': { background: color.muted, borderColor: color.borderBright },
+    ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: 1 },
+    selectors: {
+        '&[data-mode="chart"]': { gridTemplateColumns: `minmax(0, min(${rem(150)}, 61%)) minmax(0, 1fr)` },
+        '&[aria-current], &[data-checked]': { borderColor: color.accent, background: color.accentDim },
+        '&[data-drop="before"]': { boxShadow: `inset ${space[2]} 0 ${color.info}` },
+        '&[data-drop="after"]': { boxShadow: `inset calc(-1 * ${space[2]}) 0 ${color.info}` },
+    },
+});
+export const cardQuote = style({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space[1], minWidth: 0 });
+globalStyle(`${identity} ${symbol}, ${card} ${symbol}`, { flexDirection: 'row', gap: space[2], alignItems: 'baseline' });
+globalStyle(`${card}[data-mode="grid"] ${symbol}`, { justifyContent: 'space-between' });
+export const editCard = style({ ...flex, justifyContent: 'space-between' });
+export const cardPrice = style({ ...mono, fontWeight: 700, position: 'relative', fontSize: fontSize[7],
+    overflowWrap: 'anywhere', selectors: {
+        [`${card}[data-mode="chart"] &`]: { fontSize: fontSize[8] },
+        '&&[data-long]': { fontSize: fontSize[6] },
+        '&&[data-extra]': { fontSize: fontSize[5] },
+    } });
+export const cardChange = style({ ...flex, ...mono, gap: space[2], fontSize: fontSize[3], flexWrap: 'wrap',
+    selectors: { [`${card}[data-mode="grid"] &`]: { justifyContent: 'space-between', fontSize: fontSize[2] } } });
+globalStyle(`${cardChange}[data-lit]`, { fontSize: fontSize[2], gap: space[1] });
+export const cardVolume = style({ ...flex, ...mono, gap: space[2], flexWrap: 'wrap', fontSize: fontSize[2], color: color.mutedForeground });
+globalStyle(`${cardVolume} span`, { whiteSpace: 'normal' });
+export const limitWord = style({ selectors: { '&&': { color: 'inherit', borderColor: 'currentColor', fontFamily: vars.font.body } } });
+export const chart = style({
+    display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0, height: rem(80),
+    color: color.mutedForeground, fontSize: fontSize[2], containerType: 'inline-size',
+});
+export const plot = style({ display: 'block', width: '100%', height: 0, flex: 1 });
+export const axis = style({ ...mono, position: 'relative', height: '1.3em', fontSize: fontSize[2] });
+globalStyle(`${axis} span`, { position: 'absolute', whiteSpace: 'nowrap' });
+globalStyle(`${axis} span:not(:first-child):not(:last-child)`, { '@container': { '(max-width: 10rem)': { display: 'none' } } });
+globalStyle(`${axis}[data-full] span:not(:first-child):not(:last-child)`, { '@container': { '(max-width: 12.75rem)': { display: 'none' } } });
+globalStyle(`${axis}[data-daily] span`, { '@container': { '(max-width: 11rem)': { display: 'none' } } });
+globalStyle(`${axis} span`, { '@container': { '(max-width: 4rem)': { display: 'none' } } });
+for (const dir of ['up', 'down'] as const) {
+    const solid = limitSolid[dir];
+    const bg = dir === 'up' ? color.upSolid : color.downSolid;
+    const hover = dir === 'up' ? color.upSolidHover : color.downSolidHover;
+    const tint = dir === 'up' ? color.upBg : color.downBg;
+    globalStyle(`${card}${solid}, ${tableRow}${solid}, ${tableRow}${solid} ${pinned}`, { background: bg });
+    globalStyle(`${card}${solid}:hover, ${tableRow}${solid}:hover, ${tableRow}${solid}:hover ${pinned}`, { background: hover });
+    globalStyle(`${solid} ${chart}, ${solid} ${cardVolume}`, { color: 'inherit' });
+    globalStyle(`${card}${limitTint[dir]}`, { background: tint });
+    globalStyle(`${card}${limitTint[dir]}:not([data-drop])`, { boxShadow: 'none' });
+    globalStyle(`${tableRow}${limitTint[dir]}`, { background: tint });
+    globalStyle(`${tableRow}${limitTint[dir]} ${pinned}`, { background: color.panel, boxShadow: `inset 0 0 0 100vmax ${tint}` });
+}
+
+globalStyle(`${tableRow}[aria-selected=true] ${pinned}::before`, {
+    content: '""', position: 'absolute', insetBlock: 0, left: 0, width: space[1], background: color.accent,
+});
+export const settingsBox = style({ background: color.panel, border, borderRadius: vars.radius.md, padding: space[3] });
+export const group = style({ display: 'grid', gap: space[2], paddingBlock: space[3], overflowWrap: 'anywhere' });
+export const chips = style({ ...flex, flexWrap: 'wrap', gap: space[2] });
+export const help = style({ color: color.mutedForeground, fontSize: fontSize[2], marginBottom: space[3] });
+export const footer = style({ ...flex, flexWrap: 'wrap', gap: space[3], width: '100%' });
+globalStyle(`${footer} > button`, { marginLeft: 'auto' });
+globalStyle(`${thumbnail}[data-mode="chart"] span i:not(:first-child)`, { display: 'none' });
+globalStyle(`${thumbnail}[data-mode="chart"] svg`, { flex: 2 });
+globalStyle(`${thumbnail}[data-mode="grid"] span i:last-child, ${thumbnail}[data-mode="grid"] i`, { flex: 1, height: '100%', border: `1px solid ${color.mutedForeground}`, background: 'transparent' });

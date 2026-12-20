@@ -2,7 +2,7 @@ import {
     ArrowUpToLine, Check, ChevronDown, Copy, Ellipsis, FolderInput, Layers, ListChecks, ListPlus,
     Palette, PencilLine, Plus, RefreshCw, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import { watchlistKey } from '../hooks/use-hotkeys';
 import type { WatchItem } from '../hooks/use-watchlist';
 import type { ServerWatchlist } from '../lib/shioaji';
@@ -287,7 +287,10 @@ export function Watchlist({
     const [dragging, setDragging] = useState<string | null>(null);
     const [drop, setDrop] = useState<string | null>(null);
     const source = useRef<string | null>(null);
-    const prefs = useWatchPrefs(activeListId);
+    const stored = useWatchPrefs(activeListId);
+    const prefs = useMemo(() => readOnly ? { ...stored, sort: 'custom' as const } : stored, [readOnly, stored]);
+    const table = prefs.mode === 'table';
+    const cards = prefs.mode === 'chart' || prefs.mode === 'grid';
     const { list, markActive, layout, rows, opened } = useWatchRows(items, activeListId, prefs, edit);
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
@@ -511,6 +514,18 @@ export function Watchlist({
     const exact = current.filter(i => i.contract.security_type === selectedType);
     // 庫存的合約一定有型別：選的是同代碼的指數時，不退回只比代碼
     const highlighted = new Set((exact.length || (readOnly && selectedType) ? exact : current).map(memberOf));
+    const content = rows.map((item, index) => {
+        const key = memberOf(item);
+        const heading = prefs.grouped && sectionTitle(rows, index);
+        return <Fragment key={key}>
+            {heading && (table ? <tr><th className={controls.th} scope="rowgroup" colSpan={layout.cols.length + 1}>
+                <span className={styles.section}>{heading}</span>
+            </th></tr> : <div className={styles.section}>{heading}</div>)}
+            <WatchRow readOnly={readOnly} item={item} opened={opened.get(key)} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
+                edit={edit && !readOnly} checked={!readOnly && selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
+                drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
+        </Fragment>;
+    });
     return <TooltipProvider>
         <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
@@ -598,7 +613,7 @@ export function Watchlist({
                             ...(readOnly ? [] : [{ items: [{ key: 'delete', label: '刪除目前清單', icon: <Trash2 className={controls.icon.sm} />, tone: 'danger' as const,
                                 disabled: loading || !activeList, onSelect: () => { if (!loading && activeList) setConfirmDelete(true); } }] }]),
                         ]} />
-                    <ViewMenu id={activeListId} prefs={prefs} settings={settings} setSettings={setSettings} />
+                    <ViewMenu key={activeListId} id={activeListId} prefs={prefs} settings={settings} setSettings={setSettings} />
                     {!readOnly && <Tool ref={searchToggleRef} label="加入商品（/）" glyph={Plus} aria-pressed={searchOpen} aria-expanded={searchOpen} aria-keyshortcuts="/"
                         disabled={!activeListId} onClick={toggleSearch} />}
                     <Menu label="更多操作" tooltip triggerRef={moreRef} triggerLabel="更多" triggerClassName={controls.iconButton()} align="end"
@@ -765,7 +780,9 @@ export function Watchlist({
                 <Tool label="關閉搜尋" glyph={X} onClick={toggleSearch} />
             </div>}
             <div className={panel.panelBody}>
-                <div ref={list} className={styles.list} onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
+                <div ref={list} className={styles.list}
+                    style={table ? { scrollPaddingLeft: `${(layout.symbol + layout.lead) / ROOT_PX}rem`, scrollPaddingTop: vars.controlHeight.sm } : undefined}
+                    onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
                     {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} reconcile={holdings.reconcile} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
                     {!readOnly && fetching && items.length === 0 && (
                         <AsyncStatus phase='loading' text='載入清單…' className={styles.loadingHint} />
@@ -785,19 +802,17 @@ export function Watchlist({
                             className={styles.loadingHint} />
                     ))}
 
-                    {rows.length > 0 && <div className={styles.track} style={layout.overflow ? { width: `calc(100% + ${layout.overflow / ROOT_PX}rem)` } : undefined}>
+                    {rows.length > 0 && (table ? <table className={`${controls.table} ${styles.table}`} aria-label="自選清單">
+                        <WatchHead table readOnly={readOnly} layout={layout} sort={prefs.sort} />
+                        <tbody>{content}</tbody>
+                    </table> : cards ? <>
+                        {prefs.sort !== 'custom' && <button className={controls.button({ size: 'sm', tone: 'ghost' })}
+                            onClick={() => writeWatchPrefs({ sort: 'custom' })}>回到自訂順序</button>}
+                        <div className={styles.cards} style={{ gridTemplateColumns: `repeat(${layout.count}, minmax(0, 1fr))` }}>{content}</div>
+                    </> : <div className={styles.track} style={layout.overflow ? { width: `calc(100% + ${layout.overflow / ROOT_PX}rem)` } : undefined}>
                         <WatchHead readOnly={readOnly} layout={layout} sort={prefs.sort} />
-                        {rows.map((item, index) => {
-                            const key = memberOf(item);
-                            const heading = prefs.grouped && sectionTitle(rows, index);
-                            return <div key={key}>
-                                {heading && <div className={styles.section}>{heading}</div>}
-                                <WatchRow readOnly={readOnly} item={item} opened={opened.get(key)} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
-                                    edit={edit} checked={selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
-                                    drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
-                            </div>;
-                        })}
-                    </div>}
+                        {content}
+                    </div>)}
                     {(readOnly ? loading && !loadError : fetching) && items.length > 0 && (
                         <AsyncStatus phase='loading' text={readOnly ? '更新庫存…' : '載入其餘商品…'} className={styles.loadingHint} />
                     )}

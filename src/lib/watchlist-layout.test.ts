@@ -110,3 +110,26 @@ describe('窄面板', () => {
         expect(at('expanded', 194).fit).toBe('tight');
     });
 });
+
+it('keeps all selected table columns even at 260 and leaves room for the sticky identity', () => {
+    const table = layout(260, { mode: 'table', tableColumns: ['time', 'open', 'pct', 'high', 'low', 'prev', 'amp'], symbolWidth: 'wide' });
+    expect(table.cols).toEqual(['time', 'open', 'pct', 'high', 'low', 'prev', 'amp']);
+    expect(table.overflow).toBeGreaterThan(0);
+    expect(table.symbol).toBeGreaterThan(layout(260, { mode: 'table', symbolWidth: 'narrow' }).symbol);
+    expect(table.line).toBe(0);
+});
+
+it('respects chart breakpoints and caps manual card counts by usable space', () => {
+    expect([260, 420, 599, 600, 720, 979, 980].map(w => layout(w, { mode: 'chart' }).count)).toEqual([1, 1, 1, 2, 2, 2, 3]);
+    expect([260, 420, 720].map(w => layout(w, { mode: 'grid' }).count)).toEqual([2, 3, 5]);
+    expect(layout(260, { mode: 'grid', gridColumns: 5 }).count).toBe(2);
+    expect(layout(720, { mode: 'grid', gridColumns: 2 }).count).toBe(2);
+    expect(layout(980, { mode: 'chart', chartColumns: 1 }).count).toBe(1);
+});
+
+it('keeps grid cells at least 118 CSS pixels at smaller font sizes and reserves late table values', () => {
+    expect(layout(300, { mode: 'grid', panelWidth: 250 }).count).toBe(1);
+    const table = layout(260, { mode: 'table', tableColumns: ['amount', 'expiry'] });
+    expect(table.sizes.amount).toBeGreaterThanOrEqual(140);
+    expect(table.sizes.expiry).toBeGreaterThanOrEqual(94);
+});

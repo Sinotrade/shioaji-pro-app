@@ -61,6 +61,7 @@ let r: ReactTestRenderer | null = null;
 afterEach(() => {
     act(() => r?.unmount());
     r = null;
+    store.clear();
     for (const k of Object.keys(quotes)) delete quotes[k];
     limitStyle = 'block';
 });
@@ -253,6 +254,7 @@ describe('watchlist 漲跌停亮燈', () => {
             expect(row.props['data-limit']).toBe('up');
             act(() => r?.unmount());
             r = null;
+    store.clear();
         }
     });
 
@@ -294,5 +296,21 @@ describe('watchlist 漲跌停亮燈', () => {
     it('國際配色：亮燈色取自主題的漲跌 token（intl 自動反轉為綠漲紅跌）', () => {
         expect(styles.limitTone.up).toBe(vars.color.up);
         expect(styles.limitTone.down).toBe(vars.color.down);
+    });
+});
+
+describe.each(['chart', 'grid'])('%s 卡片漲跌停', mode => {
+    it.each(['block', 'solid', 'tint', 'none'])('%s 整格樣式和文字一致', style => {
+        store.set('sj-pro-watchlist-view', mode);
+        limitStyle = style;
+        tick('2330', 1100, 1000);
+        tick('2317', 900, 1000);
+        const root = render([{ contract: contract({}) }, { contract: contract({ code: '2317' }) }]);
+        for (const [code, dir, label] of [['2330', 'up', '漲停'], ['2317', 'down', '跌停']] as const) {
+            const row = rowOf(root, code);
+            expect(hasClass(row, styles.limitSolid[dir])).toBe(style === 'solid' || style === 'block');
+            expect(hasClass(row, styles.limitTint[dir])).toBe(style === 'tint');
+            expect(texts(row).includes(label)).toBe(style !== 'none');
+        }
     });
 });

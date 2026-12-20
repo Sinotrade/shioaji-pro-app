@@ -211,7 +211,8 @@ it('同代碼的股票與指數：編輯清單只勾一檔時，移到最上只�
     expect(onToTop).toHaveBeenCalledExactlyOnceWith([typed('A1', 'IND')]);
 });
 
-it('同代碼的股票與指數：可以互相拖曳，落點只標在目標那一列', async () => {
+it.each(['list', 'table', 'chart', 'grid'])('%s 同代碼的股票與指數：可以互相拖曳，落點只標在目標那一列', async mode => {
+    localStorage.setItem('sj-pro-watchlist-view', mode);
     const { onReorder } = await render({ items: pair() });
     const fire = (node: HTMLElement, type: string) => act(async () => {
         const event = new Event(type, { bubbles: true, cancelable: true });
@@ -757,4 +758,38 @@ it('庫存只標選取的那一檔：選的是同代碼的指數時不標庫存�
     await render({ ...HELD, selectedCode: '2330', selectedType: 'STK' });
     expect(row('2330').getAttribute('aria-current')).toBe('true');
     expect(row('2317').getAttribute('aria-current')).toBeNull();
+});
+
+it.each(['table', 'chart', 'grid'])('%s 同代碼只選到指定型別，Alt 移動、移除取消與 Esc 沿用條列規則', async mode => {
+    localStorage.setItem('sj-pro-watchlist-view', mode);
+    const { onReorder, onSelect, onRemove } = await render({ items: pair(), selectedCode: 'A1', selectedType: 'IND' });
+    const [stock, index] = rowsOf('A1');
+    expect(stock!.getAttribute('aria-current')).toBeNull();
+    expect(index!.getAttribute('aria-current')).toBe('true');
+    index!.focus();
+    await press('Enter');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(typed('A1', 'IND'));
+    await press('ArrowUp', { altKey: true });
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith(typed('A1', 'IND'), typed('A1', 'STK'));
+    await press('Backspace');
+    expect(button('確認移除 1 檔')).toBeDefined();
+    await press('Escape');
+    expect(leaked).toBe(0);
+    expect(button('確認移除 1 檔')).toBeUndefined();
+    expect(onRemove).not.toHaveBeenCalled();
+    await press('Escape');
+    expect(leaked).toBe(1);
+});
+
+it('欄位表只留選定欄位，分區表頭不算商品，按欄位值分區內排序', async () => {
+    localStorage.setItem('sj-pro-watchlist-view-by-list', JSON.stringify({ w: { mode: 'table', config: {
+        tableGroups: [{ name: '開盤', columns: ['open', 'amp'] }],
+    } } }));
+    localStorage.setItem('sj-pro-watchlist-group', 'type');
+    localStorage.setItem('sj-pro-watchlist-sort', 'openDesc');
+    await render({ items: pair().map((i, n) => ({ ...i, snapshot: { close: 100, change_price: 0, high: 105, low: 99, open: 97 + n } })) });
+    expect([...host.querySelectorAll('thead th')].map(n => n.textContent)).toEqual(['商品', '開盤', '振幅']);
+    expect([...host.querySelectorAll('tbody th')].map(n => n.textContent)).toEqual(['台股', '指數']);
+    expect([...host.querySelectorAll('[data-code]')].map(n => n.getAttribute('data-code'))).toEqual(['2330', 'A1', 'A1']);
+    expect([...row('2330').querySelectorAll('[data-col]')].map(n => n.textContent)).toEqual(['99.00', '6.00%']);
 });
