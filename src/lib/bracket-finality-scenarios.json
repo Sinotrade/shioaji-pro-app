@@ -561,8 +561,10 @@
     {"name":"failed cancel leaves reservation working","steps":[{"op":"New","opCode":"53"},{"op":"Cancel","opCode":"88"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
     {"name":"filled report before deal","steps":[{"op":"New","opCode":"111"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
     {"name":"unknown before deal","steps":[{"op":"New","opCode":"77"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
-    {"name":"ended with protection","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"120"}],"expect":{"closed":true,"protected":1,"unprotected":0}},
-    {"name":"other end with protection","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"141"}],"expect":{"closed":true,"protected":1,"unprotected":0}},
+    {"name":"ended with protection","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"120","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"other end with protection","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"141","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"ended before its fill arrives: the fill is still protected","steps":[{"op":"New","opCode":"120"},{"fill":"001","quantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"ended after one fill, another arrives later: both are protected","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"141"},{"fill":"002","quantity":1}],"expect":{"protected":2,"unprotected":0}},
     {
       "name": "a successful Cancel closes the entry",
       "steps": [

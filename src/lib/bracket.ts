@@ -42,6 +42,7 @@ import {
     allocatedFill,
     averageFillPrice,
 } from './bracket-core';
+import { orderDay } from './order-projection';
 import { onTrackedReport, recentReportsFor, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
@@ -402,6 +403,8 @@ function onReport(report: OrderEventReport, info: TrackedReportInfo, base: strin
 
 function onExit(rec: ExitRecord) {
     if (!rec.bracketId) return;
+    // the exit of an earlier day's order with the same id
+    if (rec.at < (plans.find(p => p.id === rec.bracketId)?.createdAt ?? 0)) return;
     exitIds.set(rec.bracketId, rec.id);
     update(rec.bracketId, p => {
         const next: BracketPlan = { ...p, exit: {
@@ -579,9 +582,15 @@ function register(spec: BracketSpec): BracketPlan {
         throw new Error('括號單僅支援整股與盤中零股，未登記');
     }
     const id = planId(spec.env, spec.account, spec.orderId) + (spec.tier ? `#t${spec.tier.index}` : '');
-    const existing = plans.find(p => p.id === id);
-    if (existing) return existing; // idempotent
     const now = Date.now();
+    const existing = plans.find(p => p.id === id);
+    if (existing && orderDay(existing.createdAt / 1000) >= orderDay(now / 1000)) return existing; // idempotent
+    if (existing) {
+        // order ids repeat on later days (#561): this is another order
+        if (isLive(existing) && existing.filled > 0) throw new Error('同編號的前一交易日括號單仍在保護部位，這筆未登記');
+        plans = plans.filter(p => p !== existing);
+        exitIds.delete(id);
+    }
     let plan: BracketPlan = {
         ...spec, id, market: spec.account.account_type === 'S' ? 'stock' : 'futures',
         group: `bracket:${spec.orderId}:${now.toString(36)}${spec.tier ? `:t${spec.tier.index}` : ''}`, fills: {}, filled: 0,

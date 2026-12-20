@@ -1062,6 +1062,12 @@ function ensureAccepted<
     return t;
 }
 
+/** A reserved order carries its own id as ordno until it is released: drop
+ *  it here, so nothing shows or matches it as the order number (#561). */
+function withRealOrdno(t: Trade): Trade {
+    return t.order?.ordno && t.order.ordno === t.order.id ? { ...t, order: { ...t.order, ordno: '' } } : t;
+}
+
 // `account` routes the order to an explicit account (split orders / 分倉);
 // omitted keeps the existing behavior — the store's selected account.
 export function placeStockOrder(
@@ -1085,7 +1091,7 @@ export function placeStockOrder(
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
         stock_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => {
+    }, selected, opts).then(ensureAccepted).then(withRealOrdno).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
         noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, selected);
@@ -1106,7 +1112,7 @@ export function placeFuturesOrder(
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
+    }, selected, opts).then(ensureAccepted).then(withRealOrdno).then(trade => observeTradeResponse(trade, selected));
 }
 
 /** Preflight for cancel/update. Shioaji 1.7.6 fixed Sinotrade/Shioaji#235
@@ -1399,7 +1405,8 @@ export function fetchTrades(
     const query = () => {
         if (getApiBase() !== base) return Promise.reject(new Error('查詢期間伺服器已變更，已丟棄回應；請重新更新'));
         return accountQueryPost<Trade[]>('/api/v1/order/trades', accountType, account,
-            options?.refresh === undefined ? {} : { refresh: options.refresh }, undefined, generation);
+            options?.refresh === undefined ? {} : { refresh: options.refresh }, undefined, generation)
+            .then(rows => Array.isArray(rows) ? rows.map(withRealOrdno) : rows);
     };
     // 證券帳戶：這個 sidecar 第一次查委託成交前先載入權證合約表，權證委託才會
     // 標 WRT（#409）；載過之後照原本同步送出

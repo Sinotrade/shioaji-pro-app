@@ -128,6 +128,12 @@ function epochSeconds(v: unknown): number | undefined {
     return n;
 }
 
+/** The order number（委託書號）of an order: until a reserved order is released
+ * the sidecar repeats the order id there, which is no order number yet (#561). */
+export function realOrdno(id: string, ordno: string | undefined): string {
+    return ordno && ordno !== id ? ordno : '';
+}
+
 function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderReport {
     const op = asRec(body.operation) ?? {};
     const order = asRec(body.order) ?? {};
@@ -136,6 +142,7 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
     const opCode = str(op.op_code);
     const opType = str(op.op_type);
     const outcome = classifyOperation(market, opType, opCode);
+    const ordno = market === 'us' ? str(order.ordno) : realOrdno(str(order.id), str(order.ordno));
     return {
         kind: 'order',
         market,
@@ -144,7 +151,7 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
         opCode,
         opMsg: str(op.op_msg),
         failed: outcome === 'Failed',
-        code: str(contract.code) || str(order.ordno),
+        code: str(contract.code) || ordno,
         name: str(contract.name),
         action: (str(order.action) || undefined) as Action | undefined,
         price: num(order.price),
@@ -156,7 +163,7 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
         orderLot: str(order.order_lot),
         id: str(order.id),
         seqno: str(order.seqno),
-        ordno: str(order.ordno),
+        ordno,
         orderQuantity: num(status.order_quantity),
         cancelQuantity: num(status.cancel_quantity),
         modifiedPrice: num(status.modified_price),
@@ -182,7 +189,7 @@ function buildDealReport(market: OrderMarket, body: Rec, raw: unknown): DealRepo
         price: num(body.price),
         quantity: num(body.quantity),
         seqno: str(body.seqno),
-        ordno: str(body.ordno),
+        ordno: market === 'us' ? str(body.ordno) : realOrdno(str(body.trade_id), str(body.ordno)),
         tradeId: str(body.trade_id),
         orderLot: str(body.order_lot),
         ts: epochSeconds(body.ts),

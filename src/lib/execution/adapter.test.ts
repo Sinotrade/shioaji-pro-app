@@ -157,7 +157,8 @@ describe('#561 execution slots and orphans', () => {
             const report = normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: {} });
             if (report?.kind !== 'order') throw new Error('fixture');
             const outcome = op === 'New' ? c.New : c.mutation;
-            const ended = op === 'New' ? ['Failed', 'Ended'].includes(outcome) : op === 'Cancel' && outcome === 'Ok';
+            // an ended entry waits for the refreshed listing: its fills may still come
+            const ended = op === 'New' ? outcome === 'Failed' : op === 'Cancel' && outcome === 'Ok';
             for (const early of [true, false]) {
                 const [p] = programsFromTriggers([trigger({})]);
                 const sent = run([live(1), create(2, p!), tick(3, 99)]);

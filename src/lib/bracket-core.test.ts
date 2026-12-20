@@ -225,12 +225,14 @@ describe('#561 entry and exit use the same evidence', () => {
         it(`${op} / ${c.code || 'missing'}`, () => {
             const operation = { op_type: op, op_code: c.code, op_msg: '' };
             const closed = op === 'New' ? ['Failed', 'Ended'].includes(c.New) : op === 'Cancel' && c.mutation === 'Ok';
-            const entry = feed(plan(), [reports[0]!, withBody(reports[1]!, { operation })]);
+            // one of two lots filled, the report cancels the other
+            const entry = feed(plan(), [reports[0]!, withBody(reports[1]!, { operation, status: { cancel_quantity: 1 } })]);
             expect(entry.entryClosed).toBe(closed);
             expect(protectionQuantity(entry)).toBe(1);
             const exit = applyExitOrderReport<BracketExit>({ status: 'working', kind: 'stop', quantity: 2, filled: 0,
                 fills: {}, orderId: 'fixture-f2', at: 0 }, withBody(reports[3]!, { operation }), F, 3);
-            expect(exit.status).toBe(closed ? 'incomplete' : 'working');
+            // a code-less cancel still ends an exit, which keeps counting fills
+            expect(exit.status).toBe(closed || (op === 'Cancel' && c.mutation === 'Missing') ? 'incomplete' : 'working');
             if (op === 'New' && c.New === 'Ended') expect(exit.detail).toContain('已結束');
         });
     }

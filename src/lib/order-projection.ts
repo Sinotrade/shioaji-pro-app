@@ -5,11 +5,25 @@ import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
 
 const rec = (v: unknown) => v && typeof v === 'object' ? v as Record<string, unknown> : undefined;
+// Statuses a reserved order can have before its release is known.
+const AWAITING_RELEASE: readonly OrderStatusName[] = ['PreSubmitted', 'PendingSubmit', 'Inactive'];
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 function statusOf(quantity: number, deals: number, cancelled: number): OrderStatusName {
     if (deals >= quantity && quantity > 0) return 'Filled';
     if (cancelled + deals >= quantity && cancelled > 0) return 'Cancelled';
     return deals > 0 ? 'PartFilled' : 'Submitted';
+}
+
+/** The day an order id belongs to, from 06:40 Taipei (before any reserved
+ * order is released): ids repeat on later days. `ts` in epoch seconds. */
+export const orderDay = (ts: number) => Math.floor((ts + 4800) / 86400);
+
+/** The row's last evidence is from an earlier day than `ts`. A row without
+ * any time cannot be dated and stays the same order. */
+export function fromEarlierDay(row: AccountedTrade, ts: number): boolean {
+    const { order_ts: at = 0, deals } = row.status;
+    const last = Math.max(at > 1e11 ? at / 1000 : at, ...(deals ?? []).map(d => d.ts || 0));
+    return last > 0 && orderDay(last) < orderDay(ts);
 }
 
 // Display projection from documented raw reports; native trading continues to
@@ -32,7 +46,19 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         || !['Buy', 'Sell'].includes(report.action ?? '') || !num(order.quantity)
         || !num(order.price) || !num(rec(body?.status)?.cancel_quantity)
         || typeof contract.code !== 'string' || !['STK', 'FUT', 'OPT', 'WRT'].includes(String(contract.security_type))) return null;
-    const old = rows.find(t => t.order.id === report.id && t.account?.account_type === account.account_type && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
+    const found = rows.find(t => t.order.id === report.id && t.account?.account_type === account.account_type && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
+    // A New on a later day than the row: the release of a reserved order only
+    // when it is the same order (a read may have shown it working already);
+    // otherwise the id names a new one (#561).
+    const later = !!found && report.opType === 'New' && fromEarlierDay(found, report.ts);
+    const wireCode = report.market === 'futures' ? contract.full_code : contract.code;
+    const rest = found ? found.order.quantity - found.status.cancel_quantity : 0;
+    const released = !!found && report.opType === 'New'
+        && (AWAITING_RELEASE.includes(found.status.status) || (found.status.status === 'Submitted' && !found.status.cancel_quantity))
+        && found.order.action === report.action && [found.order.price, found.status.modified_price].includes(report.price)
+        && [found.order.quantity, rest].includes(report.quantity)
+        && (!wireCode || wireCode === (found.contract.target_code || found.contract.code));
+    const old = later && !released ? undefined : found;
     const code = report.market === 'futures'
         ? (typeof contract.full_code === 'string' && contract.full_code ? contract.full_code
             : old?.contract.target_code || old?.contract.code || (report.opType === 'New' ? codeHint ?? undefined : undefined))
@@ -51,7 +77,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     const futuresOperationQuantity = report.market === 'futures'
         && ['UpdateQty', 'Cancel'].includes(report.opType)
         && report.quantity > 0 && report.quantity <= quantity;
-    if (old && report.quantity !== quantity && !futuresOperationQuantity) return null;
+    if (old && report.quantity !== quantity && !futuresOperationQuantity && !released) return null;
     const deals = old?.status.deal_quantity ?? 0;
     if (old && ['Cancelled', 'Filled'].includes(old.status.status)) return rows;
     let cancelled = old?.status.cancel_quantity ?? 0;
@@ -75,11 +101,15 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         if (cancelled + deals !== quantity) return null;
     }
     if (!quantity || deals + cancelled > quantity) return null;
+    const status = statusOf(quantity, deals, cancelled);
+    // Changing an order that is still reserved does not release it.
+    const unreleased = old?.status.status === 'PreSubmitted' && status === 'Submitted' && !report.ordno
+        && ['UpdatePrice', 'UpdateQty'].includes(report.opType);
     const next: AccountedTrade = {
         account,
         contract: { code, security_type: contract.security_type as 'STK' | 'FUT' | 'OPT' | 'WRT',
             exchange: contract.exchange as 'TSE' | 'OTC' | 'OES' | 'TAIFEX', target_code: null },
-        order: { ...old?.order, id: report.id, seqno: report.seqno, ordno: report.ordno,
+        order: { ...old?.order, id: report.id, seqno: report.seqno, ordno: report.ordno || old?.order.ordno || '',
             action: report.action as 'Buy' | 'Sell', price: report.price, quantity,
             order_lot: report.orderLot, octype: report.ocType, account,
             // 股票委託回報帶 order_cond（不帶 daytrade_short）：SSE 比 HTTP 回應早到時也有信用條件
@@ -87,18 +117,18 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             ...(['LMT', 'MKT', 'MKP'].includes(report.priceType) ? { price_type: report.priceType } : {}),
             ...(['ROD', 'IOC', 'FOK'].includes(report.orderType) ? { order_type: report.orderType as 'ROD' | 'IOC' | 'FOK' } : {}),
             ...(typeof order.custom_field === 'string' ? { custom_field: order.custom_field } : {}) },
-        status: { ...old?.status, id: report.id, order_ts: old?.status.order_ts ?? report.ts,
+        status: { ...old?.status, id: report.id, order_ts: (later ? undefined : old?.status.order_ts) ?? report.ts,
             status: report.failed ? 'Failed'
-                : report.outcome === 'Reserved' ? 'PreSubmitted'
+                : report.outcome === 'Reserved' || unreleased ? 'PreSubmitted'
                 : report.outcome === 'Unknown' ? 'PendingSubmit'
-                : report.outcome === 'Ended' ? 'Cancelled' : statusOf(quantity, deals, cancelled),
-            status_code: report.opCode, order_quantity: quantity,
-            msg: report.outcome === 'Ended' ? '委託已結束'
+                : report.outcome === 'Ended' ? 'Cancelled' : status,
+            status_code: unreleased ? old.status.status_code : report.opCode, order_quantity: quantity,
+            msg: unreleased ? old.status.msg : report.outcome === 'Ended' ? '委託已結束'
                 : report.outcome === 'Unknown' ? `${report.opMsg}（代碼 ${report.opCode}），請核對委託` : report.opMsg,
             deal_quantity: deals, cancel_quantity: cancelled, modified_price: report.modifiedPrice,
             deals: old?.status.deals ?? [] },
     };
-    return old ? rows.map(t => t === old ? next : t) : [...rows, next];
+    return found ? rows.map(t => t === found ? next : t) : [...rows, next];
 }
 
 /** `floor`: the row's deal_quantity came from a read (order response, cache,

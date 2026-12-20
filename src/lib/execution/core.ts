@@ -600,6 +600,8 @@ function applyOrder(ctx: Ctx, p: OrderProgram, lv: Level, slot: OrderSlot, e: Or
         }
         if (slot.cancel) { slot.cancel.status = 'confirmed'; slot.cancel.outstanding = []; }
     }
+    // not a rejection: fills may still follow, so the refreshed listing ends an entry (#561)
+    if (e.op === 'Ended' && slot.role === 'entry') return;
     const ended = e.op === 'Ended' || (e.op === 'New' && e.failed) || (e.op === 'Cancel' && !e.failed);
     if (!ended || !isActive(slot)) return;
     slot.status = slot.filled >= slot.qty ? 'filled' : 'ended';

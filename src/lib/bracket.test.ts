@@ -188,6 +188,50 @@ describe('bracket registration and partial-fill accumulation', () => {
         expect(m.place).not.toHaveBeenCalled();
     });
 
+    it('#561 an entry ended before its fill arrives is protected once the fill does', async () => {
+        await boot();
+        const plan = await bracket.registerBracket(spec(F1));
+        await flush();
+        await emit(edit(fNew1!, { operation: { op_type: 'New', op_code: '120' } }));
+        await emit(fDeal1!);
+        expect(planOf(plan.id)).toMatchObject({ filled: 1, entryClosed: false });
+        expect(triggersOf(plan.id).map(t => t.quantity)).toEqual([1, 1]);
+        // update_status then states the rest
+        const row = cacheTrade('fixture-f1', F1, [{ seq: '000001', quantity: 1 }]);
+        Object.assign(row.status, { status: 'Cancelled', cancel_quantity: 1 });
+        m.recovered.mock.lastCall![0](row, F1);
+        expect(planOf(plan.id).entryClosed).toBe(true);
+        expect(triggersOf(plan.id).map(t => t.quantity)).toEqual([1, 1]);
+    });
+
+    it('#561 an order id reused on a later day gets its own bracket, untouched by the earlier order', async () => {
+        await boot();
+        const old = await bracket.registerBracket(spec(F1));
+        await flush();
+        await emit(edit(fNew1!, { operation: { op_type: 'Cancel', op_code: '00' } }));
+        expect(planOf(old.id).entryClosed).toBe(true);
+        vi.setSystemTime(Date.now() + 24 * 3600_000);
+        m.cached.mockResolvedValue([]);
+        const today = await bracket.registerBracket(spec(F1, 'fixture-f1', { stopPrice: 47000 }));
+        await flush();
+        expect(bracket.getBrackets().filter(p => p.orderId === 'fixture-f1')).toHaveLength(1);
+        expect(planOf(today.id)).toMatchObject({ entryClosed: false, stopPrice: 47000, filled: 0 });
+        await emit(fDeal1!);
+        expect(triggersOf(today.id).map(t => t.quantity)).toEqual([1, 1]);
+        expect((await bracket.registerBracket(spec(F1))).createdAt).toBe(today.createdAt); // idempotent the same day
+    });
+
+    it('#561 refuses, visibly, a reused id while the earlier day\'s bracket still protects a position', async () => {
+        await boot();
+        const old = await bracket.registerBracket(spec(F1));
+        await flush();
+        await emit(fDeal1!);
+        vi.setSystemTime(Date.now() + 24 * 3600_000);
+        await expect(bracket.registerBracket(spec(F1, 'fixture-f1', { stopPrice: 47000 }))).rejects.toThrow('前一交易日');
+        expect(planOf(old.id)).toMatchObject({ filled: 1, stopPrice: 48000 });
+        expect(triggersOf(old.id)).toHaveLength(2);
+    });
+
     it('uses one cache-only lookup (refresh:false API) + health, never refresh polling', async () => {
         await boot();
         m.cached.mockResolvedValue([cacheTrade('fixture-f1', F1, [])]);

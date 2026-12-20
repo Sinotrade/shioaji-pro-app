@@ -93,7 +93,7 @@ it('keeps the original Trade quantity through native price and quantity updates'
     const raw = nativeMutations[0]!.data.FuturesOrder!;
     const known = { ...baseline, contract: { ...baseline.contract, code: raw.contract.code },
         order: { ...baseline.order, id: raw.order.id, quantity: 2 },
-        status: { ...baseline.status, order_quantity: 2 } };
+        status: { ...baseline.status, order_ts: newEvent!.ts, order_quantity: 2 } };
     let rows = projectOrderReport([known], newEvent!, [account])!;
     rows = projectOrderReport(rows, priceEvent!, [account])!;
     expect(rows[0]!.status).toMatchObject({status:'Submitted', modified_price:44990, order_quantity:2});
@@ -124,7 +124,7 @@ it('replays native reductions, final cancel and New/Cover fills without duplicat
                 const baseline = projectOrderReport([], order(account), [account])![0]!;
                 rows.push({...baseline, contract:{...baseline.contract,code:body.contract.code},
                     order:{...baseline.order,id:report.id,quantity:report.quantity},
-                    status:{...baseline.status,order_quantity:report.quantity}});
+                    status:{...baseline.status,order_ts:report.ts,order_quantity:report.quantity}});
             }
             rows = projectOrderReport(rows, report, [account])!;
             expect(rows).not.toBeNull();
@@ -376,5 +376,68 @@ describe('#561 Taiwan operation outcomes', () => {
         expect(apply(reserved, '88', 'Cancel')).toBe(reserved);
         for (const rows of [released, partial, filled, cancelled]) expect(apply(rows, '53')).toBe(rows);
         expect(projectOrderReport(reserved, order(account, 'New', { id: 'other' }), [account])).toHaveLength(2);
+    });
+});
+
+describe('#561 reserved orders and reused order ids', () => {
+    const DAY = 86400;
+    const at = (exchange_ts: number) => ({ exchange_ts });
+    const unreleased = { ordno: 'trade-1' }; // the sidecar repeats the order id until the release
+
+    it('never shows the placeholder of an unreleased order as its 委託書號', () => {
+        const reserved = order(stock, 'New', unreleased, {}, {}, '53');
+        expect(JSON.stringify(describeOrderReport(reserved).lines)).not.toContain('委託書號');
+        const rows = projectOrderReport([], reserved, [stock])!;
+        expect(rows[0]!.order.ordno).toBe('');
+        expect(projectOrderReport(rows, order(), [stock])![0]!.order.ordno).toBe('ord-1');
+        expect(describeOrderReport(order()).lines.some(l => l.text.includes('委託書號 ord-1'))).toBe(true);
+    });
+
+    it.each(['UpdatePrice', 'UpdateQty'])('a successful %s leaves an unreleased order 預約中', op => {
+        const rows = projectOrderReport([], order(stock, 'New', unreleased, {}, {}, '53'), [stock])!;
+        const status = op === 'UpdateQty' ? { order_quantity: 2, cancel_quantity: 1 } : { modified_price: 99 };
+        const changed = projectOrderReport(rows, order(stock, op, unreleased, status), [stock])!;
+        expect(changed[0]!.status).toMatchObject({ status: 'PreSubmitted', status_code: '53', cancel_quantity: op === 'UpdateQty' ? 1 : 0 });
+        expect(remainingWorkingOrderQuantity(changed[0]!)).toBe(op === 'UpdateQty' ? 2 : 3);
+        // the release then carries what is left of it
+        const released = projectOrderReport(changed, order(stock, 'New', { quantity: op === 'UpdateQty' ? 2 : 3 }, at(1789200000 + DAY)), [stock])!;
+        expect(released).toHaveLength(1);
+        expect(released[0]!.status.status).toBe('Submitted');
+        expect(remainingWorkingOrderQuantity(released[0]!)).toBe(op === 'UpdateQty' ? 2 : 3);
+    });
+
+    it('a reservation released on a later day stays the one row and belongs to the new day', () => {
+        const rows = projectOrderReport([], order(stock, 'New', unreleased, {}, {}, '53'), [stock])!;
+        const released = projectOrderReport(rows, order(stock, 'New', {}, at(1789200000 + 3 * DAY)), [stock])!;
+        expect(released).toHaveLength(1);
+        expect(released[0]!.status).toMatchObject({ status: 'Submitted', order_ts: 1789200000 + 3 * DAY });
+        // a repeat of the release is still this order
+        const filled = projectTradeDeal(released, deal(stock, { ts: 1789200000 + 3 * DAY + 5 }))!;
+        expect(projectOrderReport(filled, order(stock, 'New', {}, at(1789200000 + 3 * DAY)), [stock])![0]!.status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        // and its rejection at the release fails it
+        expect(projectOrderReport(rows, order(stock, 'New', {}, at(1789200000 + 3 * DAY), {}, '99'), [stock])![0]!.status.status).toBe('Failed');
+    });
+
+    it.each(['Cancelled', 'Filled', 'PartFilled', 'Submitted', 'Failed'] as const)('an earlier day\'s %s row neither hides nor joins a new order with its id', status => {
+        const [old] = projectOrderReport([], order(), [stock])!;
+        const deals = status === 'Filled' ? 3 : status === 'PartFilled' ? 1 : 0;
+        const yesterday = { ...old!, status: { ...old!.status, status, deal_quantity: deals, cancel_quantity: status === 'Cancelled' ? 3 : 0,
+            deals: deals ? [{ seq: 'y', price: 1, quantity: deals, ts: 1789200100 }] : [] } };
+        for (const code of ['00', '53', '77']) {
+            const rows = projectOrderReport([yesterday], order(stock, 'New', { price: 55, quantity: 2 }, at(1789200000 + DAY), { code: '2317' }, code), [stock])!;
+            expect(rows).toHaveLength(1);
+            expect(rows[0]!.status).toMatchObject({ deal_quantity: 0, cancel_quantity: 0, deals: [], order_ts: 1789200000 + DAY });
+            expect(remainingWorkingOrderQuantity(rows[0]!)).toBe(2);
+            expect(rows[0]!.contract.code).toBe('2317');
+        }
+        // the same day, 06:40 Taipei to 06:40, is still the same order
+        if (status === 'Cancelled' || status === 'Filled') expect(projectOrderReport([yesterday], order(stock, 'New', {}, at(1789200000 + 3600)), [stock])![0]).toBe(yesterday);
+    });
+
+    it('a row read in milliseconds is dated like one in seconds', () => {
+        const [old] = projectOrderReport([], order(), [stock])!;
+        const done = { ...old!, status: { ...old!.status, status: 'Cancelled' as const, cancel_quantity: 3, order_ts: 1789200000000 } };
+        expect(projectOrderReport([done], order(stock, 'New', {}, at(1789200060)), [stock])![0]).toBe(done);
+        expect(projectOrderReport([done], order(stock, 'New', {}, at(1789200000 + DAY)), [stock])![0]!.status.status).toBe('Submitted');
     });
 });

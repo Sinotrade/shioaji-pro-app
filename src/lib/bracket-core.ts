@@ -362,18 +362,21 @@ export function applyEntryFill(p: BracketPlan, fill: FillEvidence, now: number):
     return next;
 }
 
-// 111 is a fill notice without fill evidence. Keep listening for deals.
-// A code-less cancel closes neither leg (#177).
-function closesOrder(report: Extract<OrderEventReport, { kind: 'order' }>): boolean {
-    return (report.opType === 'New' && (report.failed || report.outcome === 'Ended'))
-        || (report.opType === 'Cancel' && report.outcome === 'Ok');
-}
-
-/** Entry order report: terminal operations close the entry. */
+/**
+ * Entry order report: a rejected New, or a Cancel that explicitly succeeded
+ * (a report without a code is no evidence, #177), closes the entry.
+ * An ended New (120/141) was no rejection, so fills may still be on their
+ * way: it closes the entry only when the fills seen and the quantity it
+ * cancelled account for the whole order. Otherwise the refreshed listing
+ * read for that report closes it; until then a late fill stays protected
+ * (#561). 111 announces fills without stating them: the deals do.
+ */
 export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, now: number): BracketPlan {
     if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market) return p;
     if (reportAccountMatches(report, p.account) === false) return p;
-    if (closesOrder(report)) {
+    const closed = report.opType === 'Cancel' ? report.outcome === 'Ok' : report.opType === 'New' && (report.failed
+        || (report.outcome === 'Ended' && p.filled + report.cancelQuantity >= (p.tier?.entryQuantity ?? p.quantity)));
+    if (closed) {
         return p.entryClosed ? p : { ...p, entryClosed: true, entryCancel: undefined, updatedAt: now };
     }
     return p;
@@ -489,11 +492,13 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
         ...(merged.conflict ? { fillConflict: true } : {}) };
 }
 
-/** An ended exit retains all fills and exposes its outstanding balance. */
+/** Exit order report: a failed or ended New, or a Cancel that did not fail,
+ * ends the exit. It keeps counting fills and shows what is outstanding. */
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
     if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
-    if (!closesOrder(report) || exit.status === 'filled' || exit.status === 'incomplete') return exit;
+    const ended = report.opType === 'Cancel' ? !report.failed : report.opType === 'New' && (report.failed || report.outcome === 'Ended');
+    if (!ended || exit.status === 'filled' || exit.status === 'incomplete') return exit;
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
     return { ...exit, status: 'incomplete', at: now,
         detail: report.failed ? (report.opMsg || '出場委託失敗') : `出場委託已結束，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };

@@ -2853,3 +2853,159 @@ it('#561 an empty recovery cannot erase an unknown order or settle it by price',
     expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
     expect(remainingWorkingOrderQuantity(store.getTradingState().trades[0]!)).toBe(3);
 });
+
+describe('#561 reserved rows across reads, days and reconnects', () => {
+    const DAY = 86400;
+    function report(code: string, id = 'r1', ts = epoch + 2, op = 'New') {
+        const wire = order(id, 100, ts, op).raw as { data: { StockOrder: { operation: { op_code: string }; order: { ordno: string } } } };
+        wire.data.StockOrder.operation.op_code = code;
+        if (code !== '53') wire.data.StockOrder.order.ordno = `o-${id}`;
+        return normalizeOrderEvent(wire)!;
+    }
+    const rows = () => store.getTradingState().trades;
+    const row = (id = 'r1') => rows().find(t => t.order.id === id);
+    async function refresh() {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); await store.refreshTradingState('orders'); });
+    }
+
+    it('a reserved row missing from update_status is kept as 待確認, never dropped', async () => {
+        await refresh();
+        await emit(report('53'));
+        await refresh();
+        expect(remainingWorkingOrderQuantity(row()!)).toBe(3);
+        expect(row()!.status.status).not.toBe('PreSubmitted');
+        expect(row()!.status.msg).toContain('核對');
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+        await refresh(); // still missing
+        expect(row()).toBeDefined();
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+        mocks.trades.mockResolvedValue([{ ...row()!, status: { ...row()!.status, status: 'Submitted', msg: '' } }]);
+        await refresh();
+        expect(row()!.status.status).toBe('Submitted');
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+    });
+
+    it('an order reserved while the read was under way is not 待確認', async () => {
+        await refresh();
+        const read = deferred<unknown[]>();
+        mocks.trades.mockReturnValue(read.promise);
+        let done!: Promise<void>;
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); done = store.refreshTradingState('orders'); });
+        await emit(report('53'));
+        await act(async () => { read.resolve([]); await done; });
+        expect(row()!.status).toMatchObject({ status: 'PreSubmitted', msg: '' });
+    });
+
+    it('a working row missing from update_status is still replaced, and no reserved row crosses a mode change', async () => {
+        const info = await import('./server-info-store');
+        const mode = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+        mode(true);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        await emit(report('00', 'w1'));
+        await emit(report('53'));
+        await refresh();
+        expect(row('w1')).toBeUndefined();
+        expect(row()).toBeDefined();
+        mode(false);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(row()).toBeUndefined();
+    });
+
+    it('a reconnect settles reserved rows with one scoped update_status', async () => {
+        await refresh();
+        await emit(report('53'));
+        const reserved = row()!;
+        // the sidecar's cache learns of the missed release only from update_status
+        let cached = reserved;
+        mocks.trades.mockReset().mockImplementation(async (_type, _account, options) => {
+            if (options.refresh) cached = { ...reserved, order: { ...reserved.order, ordno: 'o-r1' }, status: { ...reserved.status, status: 'Submitted', status_code: '00' } };
+            return [cached];
+        });
+        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(row()).toMatchObject({ order: { ordno: 'o-r1' }, status: { status: 'Submitted' } });
+        expect(mocks.trades.mock.calls.filter(c => c[2].refresh)).toHaveLength(1);
+        // nothing reserved: a reconnect stays cache-only
+        mocks.trades.mockClear();
+        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+        expect(mocks.trades.mock.calls.filter(c => c[2].refresh)).toHaveLength(0);
+    });
+
+    it('a reserved row the reconnect read does not list becomes 待確認', async () => {
+        await refresh();
+        await emit(report('53'));
+        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(row()!.status.status).toBe('PendingSubmit');
+        expect(row()!.status.msg).toContain('核對');
+        expect(remainingWorkingOrderQuantity(row()!)).toBe(3);
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+    });
+
+    it('a stream of unclear reports reads an account at most once per 5 seconds', async () => {
+        mocks.trades.mockClear();
+        for (let i = 0; i < 40; i++) {
+            await emit(report('77', `u${i}`));
+            await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+        }
+        // 40 orders over 20 seconds
+        expect(mocks.trades.mock.calls.length).toBeLessThanOrEqual(5);
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        const last = mocks.trades.mock.calls.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+        expect(mocks.trades.mock.calls.length).toBe(last); // nothing queued: no polling
+    });
+
+    it('waiting for the next order read never delays a position read', async () => {
+        await emit(report('77', 'u1'));
+        await recovery();
+        await emit(report('77', 'u2'));
+        await stockOrder({ action: 'Sell' });
+        mocks.positions.mockClear();
+        await emit(stockFill({ action: 'Sell' })); // a cash sell of unknown kind
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(1);
+    });
+
+    it('an unclear report of a reused id is handled again the next day', async () => {
+        await emit(report('77'));
+        await recovery();
+        vi.setSystemTime((epoch + DAY) * 1000);
+        mocks.trades.mockClear();
+        await emit(report('77', 'r1', epoch + DAY + 2));
+        expect(row()!.status.order_ts).toBe(epoch + DAY + 2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(5300); });
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+    });
+
+    it('a place answer is shown although an earlier day used its id', async () => {
+        await emit(report('00'));
+        await emit(report('00', 'r1', epoch + 3, 'Cancel'));
+        vi.setSystemTime((epoch + DAY) * 1000);
+        const today = { ...row()!, order: { ...row()!.order, price: 55 }, status: { ...row()!.status, status: 'PendingSubmit' as const, order_ts: undefined, cancel_quantity: 0 } };
+        await act(async () => { mocks.response!({ trade: today, account: mocks.account }); await vi.advanceTimersByTimeAsync(50); });
+        expect(rows()).toHaveLength(1);
+        expect(row()).toMatchObject({ order: { price: 55 }, status: { status: 'PendingSubmit' } });
+    });
+
+    it('a late 53 never replaces a release still waiting for its order', async () => {
+        mocks.account.account_type = 'F';
+        const futures = (code: string) => {
+            const body = (report(code).raw as { data: { StockOrder: object } }).data.StockOrder as { order: object };
+            return normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...body,
+                order: { ...body.order, oc_type: 'New' }, contract: { code: 'TXF', security_type: 'FUT', exchange: 'TAIFEX' } } } })!;
+        };
+        await emit(futures('00'));
+        await emit(futures('53'));
+        expect(rows()).toHaveLength(0); // no full_code yet
+        const trade = { contract: { code: 'TXF', target_code: null, security_type: 'FUT', exchange: 'TAIFEX' },
+            order: { id: 'r1', seqno: 'r1', ordno: '', action: 'Buy', price: 100, quantity: 3, octype: 'New', account: mocks.account },
+            status: { id: 'r1', status: 'PendingSubmit', status_code: '0', order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, msg: '', deals: [] } };
+        await act(async () => { mocks.response!({ trade, account: mocks.account } as unknown as TradeObservation); await vi.advanceTimersByTimeAsync(50); });
+        expect(row()!.status.status).toBe('Submitted');
+    });
+});
