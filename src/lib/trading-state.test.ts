@@ -2848,7 +2848,7 @@ it('rows read before the mode is confirmed stay listed as unconfirmed, only unde
     expect(rows()).toEqual({ listed: true, unconfirmed: true });
     // 又換了模式：一定不是現在這個模式讀到的
     observe(false);
-    expect(rows().listed).toBe(false);
+    expect(rows()).toEqual({ listed: false, unconfirmed: false });
     observe(true);
     await read();
     expect(rows()).toEqual({ listed: true, unconfirmed: false });

@@ -12,6 +12,8 @@ let us: typeof initialUs & { positionStatusByAccount?: Record<string, string>; t
 const usListeners = new Set<() => void>();
 const retryUs = vi.fn();
 const retryTw = vi.fn();
+const askMode = vi.fn(async () => {});
+vi.mock('../lib/protection-env', () => ({ refreshProtectionEnv: () => askMode() }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => accounts }));
 vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/server-identity', () => ({ serverReadsReady: () => true, subscribeServerIdentity: () => () => {} }));
@@ -158,6 +160,14 @@ it('US holdings wait for reconciliation while the stream is down, without readin
     expect(result).toMatchObject({ phase: 'loading', reconcile: false, unread: 3 });
 });
 
+it('a plain query failure retries without asking the server mode again', async () => {
+    accounts.accounts = [stock];
+    act(() => { root = create(createElement(Probe, { status: 'error' })); });
+    await act(async () => { await result.retry(); });
+    expect(retryTw).toHaveBeenCalledTimes(1);
+    expect(askMode).not.toHaveBeenCalled();
+});
+
 it('never lists TW rows left from another server mode', () => {
     accounts.accounts = [stock];
     const positions = [{ account: stock, code: '2330', quantity: 1 }];
@@ -179,8 +189,10 @@ it.each(['ready', 'error'])('TW rows read before the mode was confirmed are list
     const positions = [{ account: stock, code: '2330', quantity: 1 }];
     act(() => { root = create(createElement(Probe, { positions, status })); });
     expect(result).toMatchObject({ phase: 'error', reconcile: true, keys: ['2330'], retained: true });
+    // 只重查持倉還是不知道模式：先問模式再查
     await act(async () => { await result.retry(); });
     expect(retryTw).toHaveBeenCalledTimes(1);
+    expect(askMode.mock.invocationCallOrder[0]).toBeLessThan(retryTw.mock.invocationCallOrder[0]!);
     act(() => root.update(createElement(Probe, { positions, status: 'loading' })));
     expect(result).toMatchObject({ phase: 'loading', reconcile: false });
 });

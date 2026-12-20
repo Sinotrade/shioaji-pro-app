@@ -438,7 +438,7 @@ export function positionRowsCurrent(account: Account): boolean {
  * confirmed: the server may have restarted in another mode, so only a new read settles them. */
 export function positionRowsUnconfirmed(account: Account): boolean {
     const from = positionRowsFrom.get(accountKey(account));
-    return !!from && !from.confirmed && confirmedModes.has(from.base);
+    return !!from && !from.confirmed && confirmedModes.has(from.base) && positionRowsCurrent(account);
 }
 /** A broker identity may be reused in another simulation/production session.
  * No fill, pending metadata replay or baseline can cross a mode generation. */

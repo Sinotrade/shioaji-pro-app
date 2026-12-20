@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { refreshAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { serverReadsReady, subscribeServerIdentity } from '../lib/server-identity';
+import { refreshProtectionEnv } from '../lib/protection-env';
 import { getServerModeVersion, subscribeServerInfo } from '../lib/server-info-store';
 import { getStreamStatus, subscribeStatusStore } from '../lib/stream';
 import { positionRowsCurrent, positionRowsUnconfirmed, retryPositions, type TradingState } from '../lib/trading-state';
@@ -86,6 +87,8 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
         setRetrying(true);
         try {
             if (loadError) await refreshAccounts();
+            // Without the mode a new read stays unconfirmed.
+            if (failed.some(a => a.account_type !== 'H' && positionRowsUnconfirmed(a))) await refreshProtectionEnv();
             await Promise.allSettled([
                 (loadError || failed.some(a => a.account_type !== 'H')) && retryPositions(),
                 (unread !== 0 || failed.some(a => a.account_type === 'H')) && refreshUsPositions(),
