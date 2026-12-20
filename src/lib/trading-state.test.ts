@@ -2753,3 +2753,34 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
         } finally { hints.setOrderCodeHint(null); }
     });
 });
+
+it('distinguishes an empty stock account from a failed futures read and keeps its last positions', async () => {
+    mocks.extraAccounts = [{ ...mocks.account, account_type: 'F' }];
+    mocks.positions.mockImplementation(async (type: string) => type === 'F' ? [{ ...baseline(), code: 'TXFA7' }] : []);
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    mocks.positions.mockImplementation(async (type: string) => {
+        if (type === 'F') throw new Error('offline');
+        return [];
+    });
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready', 'F:fixture:a': 'error' });
+    expect(store.getTradingState().positions.map(p => p.code)).toEqual(['TXFA7']);
+});
+
+it('honours an immediate manual positions retry once the shared cooldown ends', async () => {
+    vi.advanceTimersByTime(1500);
+    mocks.positions.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await store.refreshTradingState('positions'); });
+    mocks.positions.mockClear();
+    await act(async () => {
+        const pending = store.retryPositions();
+        await vi.advanceTimersByTimeAsync(1499);
+        expect(mocks.positions).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10);
+        await pending;
+    });
+    expect(mocks.positions).toHaveBeenCalledTimes(1);
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
+});

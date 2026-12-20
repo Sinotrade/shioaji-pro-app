@@ -68,6 +68,7 @@ import { WarrantPanel } from './components/warrant-panel';
 import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
+import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
 import { isExpiredMember } from './lib/watchlist-expired';
 import { markWorkspaceVisible } from './lib/frontend-ready';
@@ -488,7 +489,7 @@ function BlockBody({
                 <StockFuturesPanel
                     onPick={onSelectCode}
                     contract={contract}
-                    onAdd={(selectedContract) =>
+                    onAdd={watchlistProps.holdings ? undefined : (selectedContract) =>
                         watchlistProps.onAdd(
                             selectedContract.code,
                             selectedContract.security_type,
@@ -501,7 +502,7 @@ function BlockBody({
             return (
                 <WarrantPanel
                     onPick={onSelectCode}
-                    onAdd={(selectedContract) =>
+                    onAdd={watchlistProps.holdings ? undefined : (selectedContract) =>
                         watchlistProps.onAdd(
                             selectedContract.code,
                             selectedContract.security_type,
@@ -1074,8 +1075,11 @@ export default function App() {
 const resolveInputContract = (code: string) => resolvePinInput(code, (key) => ensureContract(key));
 
 function MainApp() {
+    const trading = useTradingState();
+    const source = useHoldingsSource(trading);
     const {
         items,
+        holdings,
         loading,
         structureBusy,
         loadError,
@@ -1092,7 +1096,7 @@ function MainApp() {
         reloadFromServer,
         reloading: watchlistReloading,
         holdReload,
-    } = useWatchlist();
+    } = useWatchlist(source);
     const [selected, setSelected] = useState<ContractInfo | null>(null);
     const [agentHarnessEnabled, setAgentHarnessEnabledState] = useState(
         isAgentHarnessEnabled,
@@ -1169,7 +1173,6 @@ function MainApp() {
         }
     }, [cachedSelected, selected]);
 
-    const trading = useTradingState();
     const positionsState = { data: trading.positions };
     const tradesState = { data: trading.trades };
     const balanceState = { data: trading.balance };
@@ -1816,6 +1819,7 @@ function MainApp() {
 
     const watchlistProps = {
         items,
+        holdings,
         selectedCode: selectedKey,
         selectedType: selected?.security_type,
         onSelect: setSelected,

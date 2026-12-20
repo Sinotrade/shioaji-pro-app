@@ -147,6 +147,8 @@ const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile:
 export interface TradingState {
     queries: Record<TradingQueryScope, TradingQueryStatus>;
     positions: AccountedPosition[];
+    /** 整批部分失敗時，空陣列不足以判斷單一帳號是否查詢成功。 */
+    positionStatusByAccount?: Record<string, 'loading' | 'ready' | 'error'>;
     /** Issues scoped to a book, including books with no last known row. */
     positionIssues: PositionIssue[];
     trades: AccountedTrade[];
@@ -617,7 +619,13 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         // If metadata resolved during this request, a new read must start
         // after that classification. Do not let this early read retire it.
         if (classifiedDuringRead.length) queuedPositionReads.set(key, account);
+        state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'ready' } };
+        schedulePublish();
         return raced;
+    } catch (error) {
+        state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'error' } };
+        schedulePublish();
+        throw error;
     } finally {
         positionReads.delete(key);
         if (followup && version !== (accountDealVersions.get(key) ?? 0)) queuePositionRead(account);
@@ -796,6 +804,13 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
         : scope === 'positions' && positionsAwaitOrder() ? ['positions', 'orders'] : [scope];
     return refreshTradingScopes(scopes);
 }
+/** A manual retry immediately after failure should survive the shared cooldown. */
+export async function retryPositions(): Promise<void> {
+    const wait = nextRefreshAt.positions - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    return refreshTradingState('positions');
+}
+
 function positionsAwaitOrder(): boolean {
     for (const [key, deal] of pendingDeals) {
         const owner = dealAccount(deal);
@@ -850,6 +865,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
         const clockBefore = reasonClock;
         const ledgerBefore = reportLedger.clock();
         state = { ...state, loading: true };
+        if (readPositions) state = { ...state, positionStatusByAccount: {} };
         publish();
         const problems: Record<TradingQueryScope, Problem[]> = { positions: [], orders: [], account: [] };
         const failed = new Set<TradingQueryScope>();
@@ -871,6 +887,8 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 if (!getAccountState().accounts.length) await refreshAccounts();
                 const accounts = tradableAccounts();
                 if (!accounts.length) throw new Error('尚未取得可查詢帳戶；請連線後按更新');
+                if (readPositions) state = { ...state, positionStatusByAccount:
+                    Object.fromEntries(accounts.map(a => [accountKey(a), 'loading' as const])) };
                 ordersReadScope = tradableAccountScope(accounts);
                 ordersReadAccountsVersion = ordersAccountsVersion;
                 let ordersOk = true;

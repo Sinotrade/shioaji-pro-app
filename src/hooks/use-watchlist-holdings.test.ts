@@ -1,0 +1,192 @@
+import { createElement } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { HOLDINGS_ID } from '../lib/watchlist-holdings';
+import { emitWatchlistChanged } from '../lib/watchlist-sync';
+import { useWatchlist } from './use-watchlist';
+
+const api = vi.hoisted(() => ({
+    subscribeQuote: vi.fn(), unsubscribeQuote: vi.fn(),
+    createWatchlist: vi.fn(), deleteWatchlist: vi.fn(), renameWatchlist: vi.fn(),
+    addWatchlistContracts: vi.fn(), removeWatchlistContracts: vi.fn(), syncWatchlist: vi.fn(),
+    fetchWatchlists: vi.fn(), fetchSnapshots: vi.fn(), fetchContractInfo: vi.fn(),
+}));
+const resolve = vi.hoisted(() => vi.fn());
+vi.mock('../lib/shioaji', () => api);
+vi.mock('../lib/contracts-cache', () => ({ ensureContract: resolve, primeContract: vi.fn() }));
+vi.mock('../lib/stream', () => ({
+    onContractEvent: () => () => {}, subscribeStatusStore: () => () => {}, subscribeStreamOwner: () => () => {},
+    ensureStream: vi.fn(), subscribeQuoteStore: () => () => {}, getQuote: () => undefined, getStreamStatus: () => 'live',
+}));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../lib/us/us-history', () => ({ fetchUsSnapshots: async () => [] }));
+
+const list = { id: 'server', name: '庫存', contracts: [{ code: 'A', security_type: 'STK' }] };
+const data = new Map<string, string>();
+const active = 'sj-pro-active-watchlist';
+let state: ReturnType<typeof useWatchlist>;
+let root: ReactTestRenderer;
+function Probe({ keys }: { keys: string[] }) {
+    state = useWatchlist({ keys, phase: 'ready', retained: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+    return null;
+}
+const render = (keys = ['T', 'US:T']) => createElement(Probe, { keys });
+const codes = () => state.items.map(i => i.contract.code);
+const noWrites = () => {
+    for (const write of [api.createWatchlist, api.deleteWatchlist, api.renameWatchlist,
+        api.addWatchlistContracts, api.removeWatchlistContracts, api.syncWatchlist]) expect(write).not.toHaveBeenCalled();
+};
+beforeEach(() => {
+    vi.clearAllMocks();
+    data.clear();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('localStorage', {
+        getItem: (k: string) => data.get(k) ?? null,
+        setItem: (k: string, v: string) => data.set(k, v),
+        removeItem: (k: string) => data.delete(k),
+    });
+    resolve.mockImplementation(async (key: string) => key.startsWith('US:')
+        ? { code: key.slice(3), region: 'US', security_type: 'STK', exchange: 'NYSE' }
+        : { code: key, security_type: 'STK', exchange: 'TSE' });
+    api.fetchWatchlists.mockResolvedValue([list]);
+    api.fetchContractInfo.mockImplementation(resolve);
+    api.fetchSnapshots.mockResolvedValue([]);
+});
+afterEach(async () => {
+    await act(async () => { root?.unmount(); });
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
+
+it('isolates holdings from all write paths, stale callbacks, Agent selection and CLI reload', async () => {
+    await act(async () => { root = create(render()); });
+    const stale = state;
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    expect(state.activeListId).toBe(HOLDINGS_ID);
+    expect(state.serverLists).toEqual([list]);
+    expect(codes()).toEqual(['T', 'T']);
+    await act(async () => {
+        for (const actions of [state, stale]) {
+            await expect(actions.addSymbol('B')).rejects.toThrow('庫存');
+            await actions.removeSymbol(['T', 'US:T']);
+            actions.moveToTop(['US:T']);
+            actions.reorderSymbol('T', 'US:T');
+            await actions.transferSymbols(['T'], list.id, true);
+            await actions.createList('新清單', true);
+            await actions.renameCurrentList('新版');
+            await actions.deleteCurrentList();
+        }
+        emitWatchlistChanged({ source: 'agent', select: list.id });
+    });
+    api.fetchWatchlists.mockResolvedValue([]);
+    await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+    expect(state.activeListId).toBe(HOLDINGS_ID);
+    expect(data.get(active)).toBe(HOLDINGS_ID);
+    expect(codes()).toEqual(['T', 'T']);
+    noWrites();
+});
+
+it('restores holdings without seeding a server list, even while the server list read fails', async () => {
+    data.set(active, HOLDINGS_ID);
+    api.fetchWatchlists.mockResolvedValue([]);
+    await act(async () => { root = create(render()); });
+    expect(codes()).toEqual(['T', 'T']);
+    expect(state.loading).toBe(false);
+    api.fetchWatchlists.mockRejectedValue({ status: 403 });
+    await act(async () => { await state.reloadFromServer(); });
+    expect(state.loadError).toBe(false);
+    expect(codes()).toEqual(['T', 'T']);
+    noWrites();
+});
+
+it('only copies to an explicit server destination, never moves or accepts holdings as a destination', async () => {
+    data.set(active, HOLDINGS_ID);
+    await act(async () => { root = create(render()); });
+    api.addWatchlistContracts.mockResolvedValue({ ...list, contracts: [...list.contracts, { code: 'T', security_type: 'STK', region: 'US' }] });
+    await act(async () => { await state.transferSymbols(['US:T'], list.id, false); });
+    expect(api.addWatchlistContracts).toHaveBeenCalledExactlyOnceWith(list.id, [expect.objectContaining({ region: 'US', code: 'T' })]);
+    expect(codes()).toEqual(['T', 'T']);
+    api.addWatchlistContracts.mockClear();
+    await act(async () => { state.setActiveList(list.id); });
+    expect(codes()).toEqual(['A']);
+    await act(async () => { await state.transferSymbols(['A'], HOLDINGS_ID, true); });
+    noWrites();
+});
+
+it('keeps an existing row and snapshot when another member leaves mid-resolution', async () => {
+    data.set(active, HOLDINGS_ID);
+    let finish!: (contract: unknown) => void;
+    resolve.mockImplementationOnce(async () => ({ code: 'T', security_type: 'STK' }))
+        .mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    api.fetchSnapshots.mockImplementation(async (rows: { code: string }[]) => rows.map(({ code }) => ({ code, close: 50 })));
+    await act(async () => { root = create(render()); });
+    expect(codes()).toEqual(['T']);
+    expect(state.items[0]?.snapshot?.close).toBe(50);
+    const retained = state.items[0];
+    await act(async () => { root.update(render(['B', 'T'])); });
+    await act(async () => { finish({ code: 'T', region: 'US' }); });
+    expect(state.items[1]).toBe(retained);
+    expect(codes()).toEqual(['B', 'T']);
+    expect(resolve).toHaveBeenCalledTimes(3);
+    noWrites();
+});
+
+it('a delayed holdings action cannot write to the list selected afterwards', async () => {
+    data.set(active, HOLDINGS_ID);
+    await act(async () => { root = create(render()); });
+    const stale = state;
+    await act(async () => { state.setActiveList(list.id); });
+    await act(async () => { await stale.deleteCurrentList(); });
+    noWrites();
+    expect(state.activeListId).toBe(list.id);
+});
+
+it('contract resolution failure stays retryable and never replaces a successful row', async () => {
+    data.set(active, HOLDINGS_ID);
+    resolve.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { root = create(render()); });
+    expect(state.loadError).toBe(true);
+    expect(codes()).toEqual(['T']);
+    const retained = state.items[0];
+    await act(async () => { state.retryLoad(); });
+    expect(state.loadError).toBe(false);
+    expect(state.items[1]).toBe(retained);
+    expect(codes()).toEqual(['T', 'T']);
+    noWrites();
+});
+
+it('switching out releases only the watchlist share of a held quote', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    vi.useFakeTimers();
+    data.set(active, HOLDINGS_ID);
+    const { retainQuote, RELEASE_GRACE_MS } = await import('../lib/quote-ownership');
+    const { useQuote } = await import('./use-stream');
+    const contract = { code: 'T', exchange: 'TSE', security_type: 'STK', target_code: null } as const;
+    const otherPanel = retainQuote(contract, 'Tick');
+    function Quotes() {
+        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+        useQuote(state.items[0]?.contract.code ?? null);
+        return null;
+    }
+    await act(async () => { root = create(createElement(Quotes)); });
+    expect(api.subscribeQuote.mock.calls.map(c => c[1])).toEqual(['Tick', 'BidAsk']);
+    await act(async () => { state.setActiveList(list.id); });
+    await vi.advanceTimersByTimeAsync(RELEASE_GRACE_MS * 2);
+    expect(api.unsubscribeQuote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'T' }), 'BidAsk');
+    otherPanel();
+    await vi.advanceTimersByTimeAsync(RELEASE_GRACE_MS * 2);
+    expect(api.unsubscribeQuote).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'T' }), 'Tick');
+});
+
+it('can leave holdings for the empty watchlist screen without creating any server list', async () => {
+    data.set(active, HOLDINGS_ID);
+    api.fetchWatchlists.mockResolvedValue([]);
+    await act(async () => { root = create(render()); });
+    await act(async () => { state.setActiveList(''); });
+    expect(state.activeListId).toBe('');
+    expect(state.loading).toBe(false);
+    expect(state.items).toEqual([]);
+    expect(data.has(active)).toBe(false);
+    noWrites();
+});

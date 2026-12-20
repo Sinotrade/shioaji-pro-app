@@ -451,3 +451,16 @@ describe('unhealthy hint lifecycle', () => {
         expect(us.getUsTradingState().hint).toBe(us.US_DEAL_UNHEALTHY_HINT);
     });
 });
+
+it('keeps only the failed H account’s old rows and accepts the other account’s new snapshot', async () => {
+    m.accounts = [H, { ...H, account_id: '0000002' }];
+    m.apiGet.mockResolvedValue({ components: { schemas: { IntlPosition: {} } } });
+    const position = { code: 'NVDA', price: '12', quantity: '1', currency: 'USD' };
+    m.positions.mockResolvedValue([position]);
+    await us.refreshUsPositions();
+    m.positions.mockResolvedValueOnce([{ ...position, code: 'AAPL' }]).mockRejectedValueOnce(new Error('offline'));
+    await us.refreshUsPositions();
+    expect(us.getUsTradingState().positions.map(p => p.code)).toEqual(['AAPL', 'NVDA']);
+    expect(us.getUsTradingState().positionStatusByAccount).toEqual({ 'H:9A95:0000001': 'ready', 'H:9A95:0000002': 'error' });
+    expect(us.getUsTradingState().positionsStatus).toBe('error');
+});
