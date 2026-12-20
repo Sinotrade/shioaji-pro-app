@@ -183,6 +183,7 @@ it('US rows keep the attributes that set their height with or without an extende
             us: { session: 'PreMarket', regular: '24.10', regularChg: '', regularPct: '', extClose: '24.60', extHigh: '', extLow: '' },
         }, lastDir: 1, flashSeq: 0 };
         const usX = toUsContractInfo('X', { code: 'X', exchange: 'NYSE', shortName: 'X', reference: '24.1', referenceDate: '2026-11-18', fetchedOn: '2026-11-19' });
+        store.set('sj-pro-watchlist-spark', '0'); // 讓出寬度，才排得下成交三欄以外的數字欄
         const usIndex = { ...usT, code: 'COMP', security_type: 'IND', exchange: 'NASDAQ', name: 'NASDAQ' };
         render({ items: [{ contract: twT }, { contract: usX }, { contract: usT }, { contract: usIndex }] });
         const attrs = (key: string) => ['data-mode', 'data-region', 'data-ext'].map(name => rowByKey(key).props[name]);
@@ -190,6 +191,12 @@ it('US rows keep the attributes that set their height with or without an extende
         expect(attrs('US:T')).toEqual(['list', 'US', undefined]); // 只有參考價
         expect(attrs('US:IND:COMP')).toEqual(['list', 'US', undefined]); // 指數
         expect(attrs('T')).toEqual(['list', undefined, undefined]);
+        // 成交那一組與後面每個單行數字欄都要套對齊樣式；少套一欄，有盤前價的列就會上下錯開
+        const cells = rowByKey('US:X').find(n => n.props.className === styles.grid).findAll(n => n.type === 'span'
+            && [styles.numCell, styles.small].some(c => String(n.props.className).startsWith(c)) && n.props['data-us-ext'] === undefined
+            && n.parent!.props.className === styles.grid);
+        expect(cells.length).toBeGreaterThan(1);
+        for (const cell of cells) expect(String(cell.props.className)).toContain(styles.quoteCell);
     } finally {
         vi.useRealTimers();
         resetUsMarketClockForTest();
