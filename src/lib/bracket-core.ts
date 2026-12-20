@@ -19,7 +19,7 @@
 //   become explicit unprotected quantity. Nothing here resends orders.
 
 import type { TrailRules } from './conditional/trailing';
-import type { OrderEventReport } from './order-report';
+import { rejectText, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -365,7 +365,7 @@ export function applyEntryFill(p: BracketPlan, fill: FillEvidence, now: number):
 /**
  * Entry order report: a rejected New, or a Cancel that explicitly succeeded
  * (a report without a code is no evidence, #177), closes the entry.
- * An ended order (New 120/141, UpdatePrice 120) was no rejection, so fills
+ * An ended order (New 120/141, UpdatePrice 120, Reject 00) had been accepted, so fills
  * may still be on their way: it closes the entry only when the fills seen and the quantity it
  * cancelled account for the whole order. Otherwise the refreshed listing
  * read for that report closes it; until then a late fill stays protected
@@ -502,5 +502,5 @@ export function applyExitOrderReport<E extends BracketExit>(exit: E, report: Ord
     if (!ended || exit.status === 'filled' || exit.status === 'incomplete') return exit;
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
     return { ...exit, status: 'incomplete', at: now,
-        detail: report.failed ? (report.opMsg || '出場委託失敗') : `出場委託已結束，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
+        detail: report.failed ? (report.opMsg || '出場委託失敗') : `${report.opType === 'Reject' ? rejectText(report) : '出場委託已結束'}，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
 }

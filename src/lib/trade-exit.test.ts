@@ -136,6 +136,26 @@ it('reports failed account queries even when no cancel requests could be made', 
     } finally { off(); }
 });
 
+it('#561 full cancel does not skip an order because another account has the same id', async () => {
+    const other = { ...account, account_id: 'c' };
+    const row = (a: Account) => ({ contract, order: { id: 'same', account: a, action: 'Buy', price: 1, quantity: 1 },
+        status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, deals: [] } });
+    m.accounts = [account, other];
+    m.cancel.mockRejectedValue(Object.assign(new Error('委託序號重複'), { mutationNotStarted: true }));
+    const notice = vi.fn();
+    const off = onNotice(notice);
+    try {
+        m.fetch.mockImplementation(async (_t: string, a: Account) => [row(a)]);
+        await cancelAllOrders();
+        expect(operationNotice(notice, '🚨 全部刪單')!.body).toContain('未送出 2 筆');
+        // a server answering each account with its whole cache lists one order twice
+        m.cancel.mockClear();
+        m.fetch.mockResolvedValue([row(account), row(other)]);
+        await cancelAllOrders();
+        expect(m.cancel).toHaveBeenCalledTimes(2);
+    } finally { off(); }
+});
+
 it('full cancel always reads trades authoritatively and never consults the cache health', async () => {
     const future = { ...account, account_type: 'F', account_id: 'f' };
     m.accounts = [account, future]; m.continuous = true; m.fetch.mockResolvedValue([]);

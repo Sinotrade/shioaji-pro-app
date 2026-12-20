@@ -568,11 +568,13 @@ export async function cancelAllOrders(): Promise<number> {
     const merged = rs.flatMap((r) =>
         r.status === 'fulfilled' ? r.value : [],
     );
-    // server 可能每呼叫回整份快取 — 以委託 id 去重，空 id 不合併
+    // server 可能每呼叫回整份快取 — 以帳戶＋委託 id 去重，空 id 不合併
+    // （不同帳戶同一天可能有相同的 id）
     const seen = new Set<string>();
     const all: Trade[] = [];
     for (const t of merged) {
-        const k = t.order.id;
+        const a = t.order.account;
+        const k = t.order.id && `${a ? `${a.account_type}:${a.broker_id}:${a.account_id}` : ''}:${t.order.id}`;
         if (k && seen.has(k)) continue;
         if (k) seen.add(k);
         all.push(t);

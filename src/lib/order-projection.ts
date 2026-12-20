@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import type { OrderEventReport } from './order-report';
+import { rejectText, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
@@ -35,7 +35,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (report.kind !== 'order' || report.market === 'us') return null;
     // A refused mutation can omit all order fields. It says nothing about
     // the order, even when replayed over an authoritative read.
-    if (report.failed && report.opType !== 'New') return rows;
+    if ((report.failed && report.opType !== 'New') || (report.opType === 'Reject' && report.outcome !== 'Ended')) return rows;
     const body = reportBody(report);
     const order = rec(body?.order);
     const ref = rec(order?.account);
@@ -67,15 +67,15 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (old && ['Unknown', 'Reserved', 'InProgress'].includes(report.outcome)
         && !['PendingSubmit', 'Inactive'].includes(old.status.status)) return rows;
     if (!old && report.opType !== 'New') return null;
-    // The exchange cancelled the order on a price change: its terms stay as
+    // The exchange rejected it, or cancelled it on a price change: its terms stay as
     // they were. Counts only when they add up on an order never reduced (the
     // report may count a reduction in or not); else update_status has them.
     if (old && report.outcome === 'Ended' && report.opType !== 'New') {
-        if (['Cancelled', 'Filled'].includes(old.status.status)) return rows;
+        if (['Cancelled', 'Filled', 'Failed'].includes(old.status.status)) return rows;
         const { deal_quantity: filled, cancel_quantity: reduced } = old.status;
         const exact = !reduced && report.quantity === old.order.quantity && report.cancelQuantity + filled === old.order.quantity;
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, status: 'Cancelled', status_code: report.opCode,
-            msg: report.opMsg, cancel_quantity: exact ? report.cancelQuantity : reduced } });
+            msg: report.opType === 'Reject' ? rejectText(report) : report.opMsg, cancel_quantity: exact ? report.cancelQuantity : reduced } });
     }
     // Callback status.order_quantity can be the reduced quantity (UpdateQty),
     // while HTTP Trade stores the original quantity alongside cumulative cancels.
@@ -113,7 +113,8 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (!quantity || deals + cancelled > quantity) return null;
     const status = statusOf(quantity, deals, cancelled);
     // Changing an order that is still reserved does not release it.
-    const unreleased = old?.status.status === 'PreSubmitted' && status === 'Submitted' && !report.ordno
+    const unreleased = old?.status.status === 'PreSubmitted' && status === 'Submitted'
+        && (!report.ordno || report.ordno === old.order.ordno)
         && ['UpdatePrice', 'UpdateQty'].includes(report.opType);
     const next: AccountedTrade = {
         account,

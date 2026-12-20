@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.stubGlobal('window', new EventTarget());
 const store = new Map<string, string>();
 vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
-const { manualExitCheck } = await import('./exit-intent');
+const { holdManualExit, manualExitCheck } = await import('./exit-intent');
 const { checkOrderAllowed, reportDailyPnl, setRiskSettings } = await import('../risk');
 const { plainText } = await import('../privacy');
 type State = Parameters<typeof manualExitCheck>[1];
@@ -151,4 +151,13 @@ describe('checkOrderAllowed with the daily-loss limit reached (#478)', () => {
         setRiskSettings({ locked: true });
         expect(checkOrderAllowed(1, undefined, exit)).toContain('風控鎖');
     });
+});
+
+it('#561 a cover already sent still counts when only another account lists an order with its id', () => {
+    const s = state({ trades: [dayShort(1)] });
+    expect(manualExitCheck(stkOrder('Buy', 1), s).role).toBe('exit');
+    const settle = holdManualExit(stkOrder('Buy', 1) as Parameters<typeof holdManualExit>[0], s);
+    settle('same');
+    const other = { ...working({ ...S, account_id: '7654321' }, '2330', 'Buy', 1, { id: 'same' }) };
+    expect(manualExitCheck(stkOrder('Buy', 1), state({ trades: [dayShort(1), other] })).role).toBe('entry');
 });

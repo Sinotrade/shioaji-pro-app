@@ -564,7 +564,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             if (op === 'New' && ['Ok', 'Alive', 'InProgress', 'Missing'].includes(result)) expect(text).toBe('');
             else {
                 expect(text).not.toBe('');
-                expect(text.includes('失敗')).toBe(op === 'Reject' || result === 'Failed');
+                expect(text.includes('失敗')).toBe(op !== 'Reject' && result === 'Failed');
+                expect(text.includes('交易所退單')).toBe(op === 'Reject');
             }
         }
         settings.setBroadcastSettings({ enabled: false });

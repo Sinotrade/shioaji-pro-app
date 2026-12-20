@@ -226,7 +226,7 @@ describe('委託語音', () => {
             '委託失敗 2330 買進，請檢查',
         );
         expect(describeOrderVoice(order({ opType: 'Reject' }))).toBe(
-            '委託失敗 2330 買進，請檢查',
+            '交易所退單 2330 買進，請檢查',
         );
     });
 });

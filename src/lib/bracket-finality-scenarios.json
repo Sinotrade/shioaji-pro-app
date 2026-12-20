@@ -540,9 +540,9 @@
       "expect": "ended"
     }
   ],
-  "opCodesAbout": "outcome of a Taiwan order report by op_code. New / mutation (Cancel, UpdatePrice, UpdateQty, Reject); futuresNew and UpdatePrice override them. reads: mutations with this code that fail without saying whether the order still lives, so the listing is read once.",
+  "opCodesAbout": "outcome of a Taiwan order report by op_code. New / mutation (Cancel, UpdatePrice, UpdateQty, Reject); futuresNew, UpdatePrice and Reject override them. reads: changes with this code that fail without saying whether the order still lives, so the listing is read once. A Reject other than 00 always reads.",
   "opCodes": [
-    {"code":"00","New":"Ok","mutation":"Ok"},
+    {"code":"00","New":"Ok","mutation":"Ok","Reject":"Ended"},
     {"code":"53","New":"Reserved","mutation":"Failed"},
     {"code":"0","New":"InProgress","mutation":"Failed"},
     {"code":"5","New":"InProgress","mutation":"Failed"},
@@ -557,12 +557,12 @@
     {"code":"99","New":"Failed","mutation":"Failed"},
     {"code":"99Q9","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
     {"code":"99Q1","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
-    {"code":"9910","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
+    {"code":"9910","New":"Unknown","futuresNew":"Failed","mutation":"Failed","reads":["Cancel","UpdatePrice","UpdateQty"]},
     {"code":"95","New":"Unknown","mutation":"Failed"},
     {"code":"77","New":"Unknown","mutation":"Failed"},
     {"code":"05","New":"Unknown","mutation":"Failed"},
-    {"code":"991","New":"Unknown","mutation":"Failed"},
-    {"code":"99Q99","New":"Unknown","mutation":"Failed"},
+    {"code":"991","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
+    {"code":"99Q99","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
     {"code":"199Q","New":"Unknown","mutation":"Failed"},
     {"code":"","New":"Missing","mutation":"Missing"}
   ],
@@ -574,6 +574,10 @@
     {"name":"the exchange cancelled the order on a price change: the fill stays protected","steps":[{"fill":"001","quantity":1},{"op":"UpdatePrice","opCode":"120","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
     {"name":"cancelled on a price change before its fill arrives: the fill is still protected","steps":[{"op":"UpdatePrice","opCode":"120"},{"fill":"001","quantity":1}],"expect":{"protected":1,"unprotected":0}},
     {"name":"cancelled on a price change after one fill, another arrives later: both are protected","steps":[{"fill":"001","quantity":1},{"op":"UpdatePrice","opCode":"120"},{"fill":"002","quantity":1}],"expect":{"protected":2,"unprotected":0}},
+    {"name":"the exchange rejects an accepted order: the fill stays protected","steps":[{"op":"New","opCode":"00"},{"fill":"001","quantity":1},{"op":"Reject","opCode":"00","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"rejected by the exchange before its fill arrives: the fill is still protected","steps":[{"op":"New","opCode":"00"},{"op":"Reject","opCode":"00"},{"fill":"001","quantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"a reserved futures order announced with 00 stays open","steps":[{"op":"New","opCode":"00","opMsg":"預約完成"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"Cancel / 9910 does not end the order","steps":[{"op":"Cancel","opCode":"9910","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
     {"name":"Cancel / 120 does not end the order","steps":[{"op":"Cancel","opCode":"120","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
     {"name":"UpdateQty / 141 does not end the order","steps":[{"op":"UpdateQty","opCode":"141","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
     {"name":"UpdatePrice / 141 does not end the order","steps":[{"op":"UpdatePrice","opCode":"141","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},

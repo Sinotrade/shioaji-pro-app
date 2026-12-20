@@ -234,7 +234,7 @@ describe('#561 entry and exit use the same evidence', () => {
                 fills: {}, orderId: 'fixture-f2', at: 0 }, withBody(reports[3]!, { operation }), F, 3);
             // a code-less cancel still ends an exit, which keeps counting fills
             expect(exit.status).toBe(closed || (op === 'Cancel' && c.mutation === 'Missing') ? 'incomplete' : 'working');
-            if (result === 'Ended') expect(exit.detail).toContain('已結束');
+            if (result === 'Ended') expect(exit.detail).toContain(op === 'Reject' ? '交易所退單' : '已結束');
         });
     }
 });

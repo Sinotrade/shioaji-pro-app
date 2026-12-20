@@ -393,7 +393,7 @@ const pendingReportKeys = new Set<string>();
 // or count one whose report is still on its way: every deal onto such a row, live or
 // replayed, uses the floor rule (projectTradeDeal). A later read of the order replaces it.
 const responseGaps = new Set<string>();
-const orderKey = (account: Account, id: string) => `${accountKey(account)}:${id}`;
+const orderKey = (account: Parameters<typeof accountKey>[0], id: string) => `${accountKey(account)}:${id}`;
 let queryEvents: OrderEventReport[] | null = null;
 let queryOverflow = false;
 let connectionEpoch = 0;
@@ -526,6 +526,11 @@ function queueOrderRead(report: OrderReport, key: string) {
     queueOrderId(account, report.id, cause);
 }
 
+/** `orderKey` of a report's order: one id can belong to two accounts. */
+const reportOrderKey = (report: OrderReport) => {
+    const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
+    return `${report.market === 'stock' ? 'S' : 'F'}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
+};
 const orderReportKey = (report: OrderReport) => {
     const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
     return `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
@@ -592,7 +597,7 @@ async function recoverOrders(account: Account, ids: Map<string, string>, query: 
         // partial fill, undo a reduction or reopen a terminal order.
         if (t.status.deal_quantity < old.status.deal_quantity || t.status.cancel_quantity < old.status.cancel_quantity) return false;
         if (old.status.status === 'Filled') return t.status.status === 'Filled';
-        if (old.status.status === 'Cancelled') return ['Cancelled', 'Filled'].includes(t.status.status);
+        if (old.status.status === 'Cancelled') return ['Cancelled', 'Filled', 'Failed'].includes(t.status.status);
         return true;
     });
     const unlisted = new Set([...ids.keys()].filter(id => !trades.some(t => t.order.id === id))
@@ -607,7 +612,7 @@ async function recoverOrders(account: Account, ids: Map<string, string>, query: 
             if (responseGaps.size >= 1000) responseGaps.delete(responseGaps.values().next().value!);
             responseGaps.add(orderKey(account, id));
         }
-        releasePendingDeals(id);
+        releasePendingDeals(orderKey(account, id));
         resolve('orders', ['snapshot-boundary'], clock, ids.get(id)!);
         applyToProtection?.(t, account);
     }
@@ -882,8 +887,8 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     if (applied) {
         if (mode === 'replace') ordersReadEnv.set(accountKey(account), currentProtectionEnv());
         // one a report named during the read is as that report left it
-        const named = new Set((queryEvents ?? []).flatMap(r => r.kind === 'order' && r.opType === 'New' ? [r.id] : []));
-        merged = merged.map(t => unlisted.has(t) && !named.has(t.order.id) ? markUnlistedReserved(t) : t);
+        const named = new Set((queryEvents ?? []).flatMap(r => r.kind === 'order' && r.opType === 'New' ? [reportOrderKey(r)] : []));
+        merged = merged.map(t => unlisted.has(t) && !named.has(orderKey(account, t.order.id)) ? markUnlistedReserved(t) : t);
         state = { ...state, trades: merged };
         // A read that lists every fill it counts ends the response's gap; one that still
         // omits details may count a fill whose report is on its way, so the floor stays.
@@ -1048,7 +1053,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
                         // #489: the read supplied an order its parked fills waited for (its
                         // place_order reply was lost). Replay them as a late reply would.
-                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(orderKey(account, id));
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1332,7 +1337,8 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         }
         resolve('orders', CACHE_RESYNC_RESOLVES, before.clockBefore);
         for (const [key, deal] of [...pendingDeals]) {
-            if (deal.kind === 'deal' && state.trades.some(t => t.order.id === deal.tradeId)) { pendingDeals.delete(key); applyDeal(deal, true); }
+            const owner = dealAccount(deal);
+            if (deal.kind === 'deal' && owner && orderInView(deal.tradeId, owner)) { pendingDeals.delete(key); applyDeal(deal, true); }
         }
     } catch {
         // A failed cache read keeps existing reasons; the user can reconcile.
@@ -1340,32 +1346,34 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
 }
 
 // Price/quantity changes whose HTTP reply settled without confirming them.
-// A successful report for the same order id arriving afterwards that carries
+// A successful report for the same order (account and id) arriving afterwards that carries
 // exactly the requested price / reduction confirms that one mutation.
 const awaitingConfirmation = new Map<string, MutationIntent>();
-// Recently applied order reports per order id (with their event sequence), so
+// Recently applied order reports per order (with their event sequence), so
 // a report that beat the HTTP reply can still confirm the settled mutation.
 const recentOrderReports = new Map<string, { report: OrderEventReport; sequence: number }[]>();
 function rememberOrderReport(report: OrderEventReport) {
     if (report.kind !== 'order') return;
-    const list = recentOrderReports.get(report.id) ?? [];
+    const key = reportOrderKey(report);
+    const list = recentOrderReports.get(key) ?? [];
     list.push({ report, sequence: eventSequence });
     if (list.length > 5) list.shift();
-    recentOrderReports.delete(report.id);
-    recentOrderReports.set(report.id, list);
+    recentOrderReports.delete(key);
+    recentOrderReports.set(key, list);
     if (recentOrderReports.size > 500) recentOrderReports.delete(recentOrderReports.keys().next().value!);
 }
 function confirmMutation(report: OrderEventReport) {
     if (report.kind !== 'order' || report.failed) return;
-    const intent = awaitingConfirmation.get(report.id);
+    const key = reportOrderKey(report);
+    const intent = awaitingConfirmation.get(key);
     if (!intent) return;
     // an order that is over has no change left to confirm
     const matches = report.outcome === 'Ended' || (intent.kind === 'price'
         ? report.opType === 'UpdatePrice' && (report.modifiedPrice || report.price) === intent.price
         : report.opType === 'UpdateQty' && report.cancelQuantity === intent.quantity);
     if (!matches) return;
-    awaitingConfirmation.delete(report.id);
-    resolve('orders', ['mutation-outcome'], undefined, `mutation:${report.id}`);
+    awaitingConfirmation.delete(key);
+    resolve('orders', ['mutation-outcome'], undefined, `mutation:${key}`);
 }
 
 let started = false;
@@ -1538,11 +1546,12 @@ function ordersAwaitedByDeals(account: Account): Set<string> {
     }
     return ids;
 }
-/** Replay fills parked for this order (`replayed`: projectTradeDeal's floor rule,
+/** Replay fills parked for this order, an `orderKey` (`replayed`: projectTradeDeal's floor rule,
  *  so a row that already counts a fill only gains its detail). */
-function releasePendingDeals(tradeId: string) {
+function releasePendingDeals(order: string) {
     for (const [key, deal] of [...pendingDeals]) {
-        if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal, true); }
+        const owner = dealAccount(deal);
+        if (deal.kind === 'deal' && owner && orderKey(owner, deal.tradeId) === order) { pendingDeals.delete(key); applyDeal(deal, true); }
     }
 }
 /** A cancellation that cancelOrder read back from the order's own account
@@ -1570,9 +1579,10 @@ function applyConfirmedCancellation(trade: AccountedTrade): boolean {
     state = { ...state, trades: state.trades.map(t => t === current ? { ...current, status } : t) };
     // The order is terminal and read back: an earlier unconfirmed change or
     // cancel of this same order no longer needs reconciling.
-    awaitingConfirmation.delete(trade.order.id);
+    const key = orderKey(ref, trade.order.id);
+    awaitingConfirmation.delete(key);
     takeMutationIntent(trade.order.id); // a leftover (e.g. broadcast from a popout) intent is moot now
-    resolve('orders', ['mutation-outcome'], undefined, `mutation:${trade.order.id}`);
+    resolve('orders', ['mutation-outcome'], undefined, `mutation:${key}`);
     return true;
 }
 /** Start the shared trading store outside React (idempotent; the hook's
@@ -1639,16 +1649,18 @@ function start() {
             state = { ...state, trades: state.trades.map(t => t === old ? { ...trade, account: old.account } : t) };
         } else {
             // One cause per order: a later matching report clears only this one.
-            raise('orders', 'mutation-outcome', '刪單／改單結果待確認；請手動更新委託，不要自動重送', `mutation:${event.tradeId}`);
+            const owner = account ?? old?.account;
+            const key = owner ? orderKey(owner, event.tradeId) : event.tradeId;
+            raise('orders', 'mutation-outcome', '刪單／改單結果待確認；請手動更新委託，不要自動重送', `mutation:${key}`);
             const intent = takeMutationIntent(event.tradeId);
             if (intent && event.trade) {
                 if (awaitingConfirmation.size >= 500) awaitingConfirmation.delete(awaitingConfirmation.keys().next().value!);
-                awaitingConfirmation.set(event.tradeId, intent);
+                awaitingConfirmation.set(key, intent);
                 // The confirming report may have arrived before the reply.
-                if (baseline) for (const { report, sequence } of recentOrderReports.get(event.tradeId) ?? []) {
+                if (baseline) for (const { report, sequence } of recentOrderReports.get(key) ?? []) {
                     if (sequence > baseline.sequence) confirmMutation(report);
                 }
-            } else awaitingConfirmation.delete(event.tradeId);
+            } else awaitingConfirmation.delete(key);
         }
         if (queryEvents) queryOverflow = true;
         schedulePublish();
@@ -1701,7 +1713,7 @@ function start() {
         // Do not allow an in-flight snapshot to overwrite a response that was
         // received afterwards; the user can explicitly reconcile once settled.
         if (queryEvents) queryOverflow = true;
-        releasePendingDeals(trade.order.id);
+        releasePendingDeals(orderKey(account, trade.order.id));
         schedulePublish();
     });
     // a background-engine New report parked before the engine's snapshot
@@ -1719,7 +1731,7 @@ function start() {
             if (pending.ts) orderTimes.set(key, pending.ts);
             pendingOrders.delete(key);
             if (pendingReportKeys.delete(key) && pendingReportKeys.size === 0) resolve('orders', ['pending-report'], undefined, MSG.pendingReport);
-            releasePendingDeals(pending.id);
+            releasePendingDeals(reportOrderKey(pending));
             changed = true;
         }
         // a cash sell parked for its 當沖先賣 flag: the engine may now name
@@ -1742,8 +1754,9 @@ function start() {
             noteOrderReport(report);
             // Failed mutations neither confirm an intent nor advance the
             // original order's clock, even with incomplete callback fields.
-            if (report.failed && ['Cancel', 'UpdatePrice', 'UpdateQty'].includes(report.opType)) {
-                if (mayHaveEnded(report)) {
+            const unclear = mayHaveEnded(report);
+            if (unclear || (report.failed && ['Cancel', 'UpdatePrice', 'UpdateQty'].includes(report.opType))) {
+                if (unclear) {
                     readOrderOnce(report, orderReportKey(report));
                     schedulePublish();
                 }
@@ -1790,12 +1803,12 @@ function start() {
             if (trades) {
                 state = { ...state, trades };
                 if (report.ts && report.outcome !== 'Unknown' && report.outcome !== 'InProgress') orderTimes.set(key, report.ts);
-                if (ref && report.outcome !== 'Reserved') resolve('orders', ['snapshot-boundary'], undefined, `unlisted:${report.market === 'stock' ? 'S' : 'F'}:${ref.broker_id}:${ref.account_id}:${report.id}`);
-                releasePendingDeals(report.id);
+                if (ref && report.outcome !== 'Reserved') resolve('orders', ['snapshot-boundary'], undefined, `unlisted:${reportOrderKey(report)}`);
+                releasePendingDeals(reportOrderKey(report));
                 rememberOrderReport(report);
                 confirmMutation(report);
             } else if (!recover) {
-                const known = state.trades.some(t => t.order.id === report.id && !(report.ts && fromEarlierDay(t, report.ts)));
+                const known = state.trades.some(t => t.account && orderKey(t.account, t.order.id) === reportOrderKey(report) && !(report.ts && fromEarlierDay(t, report.ts)));
                 const previous = pendingOrders.get(key);
                 // a late 53 or 25 says nothing new about an order already released
                 const early = (r: OrderReport) => r.outcome === 'Reserved' || r.outcome === 'InProgress';

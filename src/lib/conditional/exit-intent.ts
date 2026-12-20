@@ -223,7 +223,7 @@ export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTr
     if (!positionsKnown || !ordersKnown) return entry('unknown');
     // today's 當沖先賣 still to cover: working and filled cash buys in the
     // order list already taken off; closes sent but not listed yet too
-    const listed = new Set(state.trades.map(t => t.order.id));
+    const listed = new Set(state.trades.filter(t => t.account && sameAccount(t.account, a)).map(t => t.order.id));
     const pending = liveHolds(state, a, code, 'Buy', nowMs).filter(h => !(h.orderId && listed.has(h.orderId)))
         .reduce((s, h) => s + h.units, 0);
     const room = Math.max(0, Math.floor((accountCoverRoom(state.trades, a, code, odd, nowMs) * per - pending) / per));

@@ -108,7 +108,7 @@ import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
-import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
+import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
 import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
 
@@ -1764,7 +1764,7 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
     const room = accountCoverRoom(state.trades, t.account, t.orderCode, odd, nowMs) * (odd ? 1 : SHARES_PER_LOT);
     // the cover room already takes off working buys and filled covers: an
     // exit whose order is in the order list is counted there, not again here
-    const listed = new Set(state.trades.map(x => x.order.id));
+    const listed = listedIds(state.trades, t.account!);
     const others = shares(earlier.filter(e => !(e.orderId && listed.has(e.orderId))));
     return room - others < own;
 }
@@ -1784,6 +1784,10 @@ function planFor(t: TriggerOrder) {
         closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot));
 }
 
+/** Order ids in this account's order list (another account can repeat one). */
+const listedIds = (trades: readonly AccountedTrade[], a: AccountRef) => new Set(trades
+    .filter(x => x.account && accountRefKey(x.account as AccountRef) === accountRefKey(a)).map(x => x.order.id));
+
 /** A chart 回補 when it fires: today's 當沖先賣 still to cover (the order
  * reports; working and filled covers already taken off) less the
  * unresolved exits of the same side whose orders are not listed yet. */
@@ -1794,7 +1798,7 @@ function chartCoverPlan(t: TriggerOrder): { quantity: number; detail?: string } 
     const odd = isOddLot(t.orderLot);
     const unit = odd ? 1 : SHARES_PER_LOT;
     const key = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
-    const listed = new Set(state.trades.map(x => x.order.id));
+    const listed = listedIds(state.trades, t.account!);
     const others = exits.filter(e => e.reserveKey === key && !isResolved(e) && !(e.orderId && listed.has(e.orderId)))
         .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
     const free = Math.floor(Math.max(0, accountCoverRoom(state.trades, t.account!, t.orderCode!, odd) * unit - others) / unit);

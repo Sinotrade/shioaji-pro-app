@@ -606,7 +606,7 @@ it('#561 tray and log reflect the operation without inferring fills', async () =
         listener(normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: {} }));
         const result = expectedOutcome(c, op);
         expect(m.log.mock.lastCall![0].kind).toBe(result === 'Failed' || op === 'Reject' ? 'err' : 'info');
-        if (result === 'Failed') expect(m.tray).toHaveBeenCalledWith('error');
+        if (result === 'Failed' || op === 'Reject') expect(m.tray).toHaveBeenCalledWith('error');
         else if (op === 'New' && !['Unknown', 'Ended'].includes(result)) expect(m.tray).toHaveBeenCalledWith('order');
         else expect(m.tray).not.toHaveBeenCalled();
     }

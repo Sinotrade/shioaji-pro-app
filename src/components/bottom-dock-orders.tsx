@@ -19,7 +19,7 @@ import {
 } from '../lib/shioaji';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { notify } from '../lib/trade';
-import type { Trade } from '../lib/types/order';
+import type { AccountedTrade, Trade } from '../lib/types/order';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
 import { vars } from '../theme.css';
 import { Orb } from './orb';
@@ -71,9 +71,11 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
 
 /** 台股委託列的 React key。SDK 1.8.1（!527）起，還沒拿到委託序號就被拒的單
  *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
- *  不讓多筆空序號共用同一個 key。 */
+ *  不讓多筆空序號共用同一個 key。不同帳戶同一天可能有相同序號，key 帶帳戶。 */
 export function twOrderRowKey(t: Trade, index: number): string {
-    return t.order.id || `idless:${index}:${t.contract.code}`;
+    const account = (t as Partial<AccountedTrade>).account;
+    if (!t.order.id) return `idless:${index}:${t.contract.code}`;
+    return account ? `${account.account_type}:${account.broker_id}:${account.account_id}:${t.order.id}` : t.order.id;
 }
 
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */

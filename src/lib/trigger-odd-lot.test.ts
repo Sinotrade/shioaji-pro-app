@@ -272,6 +272,19 @@ describe('stock exits re-checked when they fire (#403)', () => {
         expect([optsOf(0).bypassRisk, optsOf(1).bypassRisk]).toEqual([true, true]);
     });
 
+    it('#561 another account\'s order with the same id does not release the reservation of the first cover', async () => {
+        await boot();
+        m.trades = [shortSale(1, 1)]; m.ordersAt = 1;
+        await coverBuy(1);
+        await engine.addTrigger({ code: '2330', condition: 'above', price: 1020, action: 'Buy', quantity: 1, kind: 'stop' }, STK as never);
+        await tick(1011);
+        m.trades = [...m.trades, { account: { ...S1, account_id: 'fixture-account-S2' }, contract: { code: '2330' },
+            order: { id: 'exit-1', action: 'Buy', price: 0, quantity: 1, order_cond: 'Cash' },
+            status: { status: 'Submitted', order_ts: Date.now() / 1000, deal_quantity: 0, cancel_quantity: 0, deals: [] } }];
+        await tick(1021);
+        expect([optsOf(0).bypassRisk, optsOf(1).bypassRisk]).toEqual([true, false]);
+    });
+
     // Codex review P1 (rebase 12/03): two covers crossed by one tick share the
     // room in admission order — the first stays an exit, only the second is an entry
     it('two covers fired by one tick: the first admitted keeps the room', async () => {

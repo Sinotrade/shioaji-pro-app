@@ -2846,7 +2846,8 @@ describe('#561 scoped report reconciliation', () => {
         expect(store.getTradingState().trades[0]!.status.status).toBe('Submitted');
     });
 
-    it.each([['120', 'Cancel'], ['120', 'UpdateQty'], ['141', 'Cancel'], ['141', 'UpdateQty'], ['141', 'UpdatePrice']])('%s on %s keeps the order and reads it once', async (code, op) => {
+    it.each([['120', 'Cancel'], ['120', 'UpdateQty'], ['141', 'Cancel'], ['141', 'UpdateQty'], ['141', 'UpdatePrice'],
+        ['9910', 'Cancel'], ['9910', 'UpdatePrice'], ['9910', 'UpdateQty'], ['99', 'Reject']])('%s on %s keeps the order and reads it once', async (code, op) => {
         await emit(report('00'));
         const row = store.getTradingState().trades[0]!;
         mocks.trades.mockClear().mockResolvedValue([row]);
@@ -2863,7 +2864,7 @@ describe('#561 scoped report reconciliation', () => {
     it('a plain failed operation reads nothing', async () => {
         await emit(report('00'));
         mocks.trades.mockClear();
-        for (const code of ['99', '9910', '9916', '25']) for (const op of ['Cancel', 'UpdatePrice', 'UpdateQty']) await emit(report(code, op, epoch + 3));
+        for (const code of ['99', '99Q9', '9916', '25']) for (const op of ['Cancel', 'UpdatePrice', 'UpdateQty']) await emit(report(code, op, epoch + 3));
         await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
         expect(mocks.trades).not.toHaveBeenCalled();
     });
@@ -2910,6 +2911,105 @@ it('#561 an empty recovery cannot erase an unknown order or settle it by price',
     expect(mocks.trades).toHaveBeenCalledTimes(1);
     expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
     expect(remainingWorkingOrderQuantity(store.getTradingState().trades[0]!)).toBe(3);
+});
+
+describe('#561 an exchange rejection', () => {
+    const report = (op: string, code = '00', ts = epoch + 2) => {
+        const wire = order('new', 100, ts, op).raw as { data: { StockOrder: { operation: { op_code: string } } } };
+        wire.data.StockOrder.operation.op_code = code;
+        return normalizeOrderEvent(wire)!;
+    };
+    it.each(['Failed', 'Cancelled'] as const)('ends the row and one read settles it as %s', async status => {
+        await emit(report('New'));
+        const row = store.getTradingState().trades[0]!;
+        mocks.trades.mockClear().mockResolvedValue([{ ...row, status: { ...row.status, status, cancel_quantity: status === 'Failed' ? 0 : 3 } }]);
+        await emit(report('Reject', '00', epoch + 3));
+        expect(store.getTradingState().trades[0]!.status.status).toBe('Cancelled');
+        await recovery();
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        expect(store.getTradingState().trades[0]!.status.status).toBe(status);
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+        // a late New cannot bring it back
+        await emit(report('New'));
+        expect(remainingWorkingOrderQuantity(store.getTradingState().trades[0]!)).toBe(0);
+    });
+});
+
+describe('#561 one order id in two accounts on the same day', () => {
+    const other = { account_type: 'S', broker_id: 'fixture', account_id: 'b', person_id: '', signed: true, username: '' } as unknown as Account;
+    const mine = (account: Account, op = 'New', code = '00', ts = epoch + 2, status: object = {}) => {
+        const body = (order('new', 100, ts, op).raw as { data: { StockOrder: { operation: object; order: object; status: object } } }).data.StockOrder;
+        return normalizeOrderEvent({ state: 'StockOrder', data: { StockOrder: { ...body, operation: { op_type: op, op_code: code, op_msg: '' },
+            order: { ...body.order, account }, status: { ...body.status, ...status } } } })!;
+    };
+    const rowOf = (account: Account) => store.getTradingState().trades.find(t => t.account?.account_id === account.account_id);
+    beforeEach(() => { mocks.extraAccounts = [other]; });
+
+    it('reports of one never change the other, nor use up its read', async () => {
+        await emit(mine(mocks.account));
+        await emit(mine(other));
+        await emit(mine(other, 'Reject', '00', epoch + 3));
+        expect(rowOf(mocks.account)!.status.status).toBe('Submitted');
+        expect(rowOf(other)!.status.status).toBe('Cancelled');
+        mocks.trades.mockClear();
+        await recovery();
+        await emit(mine(mocks.account, 'Reject', '00', epoch + 3));
+        await recovery();
+        expect(mocks.trades.mock.calls.map(c => (c[1] as Account).account_id).sort()).toEqual(['a', 'b']);
+    });
+
+    it('a change waiting for its report is not confirmed by the other account', async () => {
+        await emit(mine(mocks.account));
+        const known = rowOf(mocks.account)!;
+        const { observeTradeMutation } = await import('./trade-mutations');
+        const { noteMutationIntent } = await import('./mutation-intent');
+        const send = (early?: () => Promise<void>) => act(async () => {
+            await observeTradeMutation('new', async () => {
+                noteMutationIntent('new', { kind: 'price', price: 105 });
+                await early?.();
+                return { ...known, order: { ...known.order, account: mocks.account }, status: { ...known.status, status: 'PendingSubmit' as const } };
+            });
+            vi.advanceTimersByTime(50);
+        });
+        await emit(mine(other));
+        const price = (account: Account, ts: number) => mine(account, 'UpdatePrice', '00', ts, { modified_price: 105 });
+        await send(() => emit(price(other, epoch + 3))); // beats the reply
+        expect(store.getTradingState().queries.orders.reasons).toContain('mutation-outcome');
+        await emit(price(other, epoch + 4));
+        expect(store.getTradingState().queries.orders.reasons).toContain('mutation-outcome');
+        await emit(price(mocks.account, epoch + 4));
+        expect(store.getTradingState().queries.orders.reasons).not.toContain('mutation-outcome');
+    });
+
+    it('a parked fill waits for its own account\'s order', async () => {
+        const raw = deal().raw as { data: { StockDeal: object } };
+        await emit(normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: { ...raw.data.StockDeal, account_id: 'b' } } })!);
+        await emit(mine(mocks.account));
+        expect(rowOf(mocks.account)!.status.deal_quantity).toBe(0);
+        await emit(mine(other));
+        expect(rowOf(other)!.status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(rowOf(mocks.account)!.status.deal_quantity).toBe(0);
+    });
+
+    it('a reserved row missing from its read is 待確認 although the other account\'s New arrived meanwhile', async () => {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); await store.refreshTradingState('orders'); });
+        await emit(mine(mocks.account, 'New', '53'));
+        const read = deferred<unknown[]>();
+        mocks.trades.mockImplementation((_t: string, a: Account) => a.account_id === 'a' ? read.promise : Promise.resolve([]));
+        let done!: Promise<void>;
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); done = store.refreshTradingState('orders'); });
+        await emit(mine(other));
+        await act(async () => { read.resolve([]); await done; });
+        expect(rowOf(mocks.account)!.status.msg).toContain('核對');
+    });
+
+    it('a report that cannot be shown waits for its order even if the other account has that id', async () => {
+        await emit(mine(mocks.account));
+        const body = (mine(other).raw as { data: { StockOrder: { contract: object } } }).data.StockOrder;
+        await emit(normalizeOrderEvent({ state: 'StockOrder', data: { StockOrder: { ...body, contract: { code: '2330', security_type: 'X' } } } })!);
+        expect(store.getTradingState().queries.orders.reasons).toContain('pending-report');
+        expect(store.getTradingState().queries.orders.reasons).not.toContain('projection-failed');
+    });
 });
 
 describe('#561 reserved rows across reads, days and reconnects', () => {

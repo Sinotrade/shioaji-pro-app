@@ -21,18 +21,20 @@ export type OrderMarket = 'stock' | 'futures' | 'us';
 // Ended: the exchange cancelled what was left of an accepted order.
 export type OperationOutcome = 'Ok' | 'Reserved' | 'InProgress' | 'Alive' | 'Filled' | 'Ended' | 'Failed' | 'Unknown' | 'Missing';
 
-/** Futures New off VPN: a rejection is 99 plus two characters (99Q9, 9910).
- * On VPN op_code is a plain 99 and these are only in op_msg, never read. */
-const isFuturesRejection = (market: OrderMarket, code: string) => market === 'futures' && /^99[0-9A-Z]{2}$/.test(code);
-
-function classifyOperation(market: OrderMarket, op: string, code: string): OperationOutcome {
+function classifyOperation(market: OrderMarket, op: string, code: string, msg: string): OperationOutcome {
     if (!code) return 'Missing';
-    if (code === '00') return 'Ok';
+    if (code === '00') {
+        // the exchange rejects an order it had accepted (usually after its 00)
+        if (market !== 'us' && op === 'Reject') return 'Ended';
+        // a reserved futures order off VPN: the only outcome read from op_msg
+        if (market === 'futures' && op === 'New' && msg.trim() === '預約完成') return 'Reserved';
+        return 'Ok';
+    }
     // seen on IOC/FOK left unfilled and on the dynamic price band: the
     // exchange cancelled the order, not just the price change
     if (market !== 'us' && op === 'UpdatePrice' && code === '120') return 'Ended';
     if (market === 'us' || op !== 'New') return 'Failed';
-    if (isFuturesRejection(market, code)) return 'Failed';
+    if (market === 'futures' && code.startsWith('99')) return 'Failed'; // 99Q9, 9910, …
     switch (code) {
         case '53': return 'Reserved';
         case '0': case '5': case '6': case '7': case '25': return 'InProgress'; // a 00 follows; '0' is not '00'
@@ -44,10 +46,13 @@ function classifyOperation(market: OrderMarket, op: string, code: string): Opera
     }
 }
 
-/** A failed change whose code can also mean the exchange cancelled the order:
- * no evidence either way, so the listing is read. */
-export const mayHaveEnded = (r: OrderReport) => r.market !== 'us' && r.outcome === 'Failed' && r.opType !== 'New'
-    && (r.opCode === '120' || r.opCode === '141');
+/** A failed change whose code can also mean the order is over, or a Reject
+ * without its 00: no evidence either way, so the listing is read. */
+export const mayHaveEnded = (r: OrderReport) => r.market !== 'us' && (r.opType === 'Reject' ? r.outcome !== 'Ended'
+    : r.outcome === 'Failed' && r.opType !== 'New' && ['120', '141', '9910'].includes(r.opCode));
+
+/** Why the exchange rejected an accepted order, for its row and protection. */
+export const rejectText = (r: OrderReport) => `交易所退單${r.opMsg ? `：${r.opMsg}` : ''}`;
 
 export interface OrderReport {
     kind: 'order';
@@ -156,7 +161,7 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
     const contract = asRec(body.contract) ?? {};
     const opCode = str(op.op_code);
     const opType = str(op.op_type);
-    const outcome = classifyOperation(market, opType, opCode);
+    const outcome = classifyOperation(market, opType, opCode, str(op.op_msg));
     const ordno = market === 'us' ? str(order.ordno) : realOrdno(str(order.id), str(order.ordno));
     return {
         kind: 'order',
@@ -343,6 +348,7 @@ export function failureTitle(r: OrderReport): string {
         case 'Cancel': return '刪單失敗';
         case 'UpdatePrice': return '改價失敗';
         case 'UpdateQty': return '改量失敗';
+        case 'Reject': return r.market === 'us' ? '委託失敗' : '交易所退單';
         default: return '委託失敗';
     }
 }
@@ -399,6 +405,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
                 },
                 // 美股拒單照 op_msg 原文顯示
                 { text: `${r.opMsg || '請檢查委託條件'}（代碼 ${r.opCode}）` },
+                ...(r.opType === 'Reject' && mayHaveEnded(r) ? [{ text: '請到「委託」分頁核對，確認前請勿重送' }] : []),
             ],
         };
     }
@@ -442,6 +449,8 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.outcome === 'Unknown') {
         lines.push({ text: `${r.opMsg}（代碼 ${r.opCode}）` }, { text: '請到「委託」分頁核對，確認前請勿重送' });
     }
+    // a cancel by the exchange says why: not the user's own
+    if (r.market !== 'us' && r.opType === 'Cancel' && r.opMsg) lines.push({ text: r.opMsg });
     if (r.outcome === 'Ended') lines.push({ text: `未成交的數量已由交易所取消${r.opMsg ? `：${r.opMsg}` : ''}（代碼 ${r.opCode}）` });
     const meta = orderMeta(r);
     if (meta) lines.push({ text: meta });

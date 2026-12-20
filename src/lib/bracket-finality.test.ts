@@ -33,11 +33,11 @@ const reports = (fixture as unknown[]).map(f => normalizeOrderEvent(f)!);
 const raws = fixture as unknown as { state: string; data: Record<string, Record<string, unknown>> }[];
 
 /** The entry's order report (fixture #1) as this operation with this op_code. */
-function orderReport(opType: string, opCode: string, cancelQuantity = 0) {
+function orderReport(opType: string, opCode: string, cancelQuantity = 0, opMsg = opCode === '00' ? '' : '失敗') {
     const raw = raws[1]!;
     return normalizeOrderEvent({ ...raw, data: { [raw.state]: { ...raw.data[raw.state],
         status: { ...raw.data[raw.state]!.status as object, cancel_quantity: cancelQuantity },
-        operation: { op_type: opType, op_code: opCode, op_msg: opCode === '00' ? '' : '失敗' } } } })!;
+        operation: { op_type: opType, op_code: opCode, op_msg: opMsg } } } })!;
 }
 const cancelReport = (opCode: string) => orderReport('Cancel', opCode);
 
@@ -66,7 +66,7 @@ describe('shared with the background engine: a 2-lot entry driven by its reports
             let p = plan();
             c.steps.forEach((step, i) => {
                 p = 'op' in step
-                    ? applyEntryOrderReport(p, orderReport(step.op!, step.opCode!, (step as { cancelQuantity?: number }).cancelQuantity), i + 1)
+                    ? applyEntryOrderReport(p, orderReport(step.op!, step.opCode!, (step as { cancelQuantity?: number }).cancelQuantity, (step as { opMsg?: string }).opMsg), i + 1)
                     : applyEntryFill(p, { orderId: 'fixture-f1', key: `fixture-f1:${step.fill}`, quantity: step.quantity! }, i + 1);
             });
             expect({ closed: p.entryClosed, protected: protectionQuantity(p), unprotected: unprotectedQuantity(p) })
