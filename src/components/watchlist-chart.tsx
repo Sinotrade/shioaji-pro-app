@@ -1,5 +1,6 @@
 import { RotateCcw } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useOnScreen, queueVisibleLoad } from '../hooks/use-visible-load';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { contractLinkKey } from '../lib/contract-key';
 import { hasNightSession, isUsChartTrade, sessionKindOf, supportsSessionSplit, type SessionKind } from '../lib/intraday-session';
@@ -8,23 +9,11 @@ import type { ContractInfo } from '../lib/types/contract';
 import type { Candle, SseIndexQuote, SseTick } from '../lib/types/market';
 import { nyWallClockSec } from '../lib/us/us-quotes';
 import { dateStrOffset, kbarsToCandles, wallClockToUtcPrecise } from '../lib/utils/kbars';
-import { chartPoints, dailyBars, dayStart, fitAxis, liveMinute, nightEnd, timeAxis, sessionStart, type AxisLabel, type SessionPrices } from '../lib/watchlist-chart';
+import { chartPoints, dailyBars, dayLineReference, dayStart, fitAxis, liveMinute, nightEnd, timeAxis, sessionStart, type AxisLabel, type SessionPrices } from '../lib/watchlist-chart';
 import { vars } from '../theme.css';
 import { AsyncStatus } from './async-status';
 import { Tool } from './watchlist-view';
 import * as css from './watchlist.css';
-
-// 一份觀察器批次處理捲動、分區與縮放。離開視窗就不畫，歷史與即時資料留著。
-const targets = new Map<Element, (visible: boolean) => void>();
-let observer: IntersectionObserver | undefined;
-function observeVisible() {
-    for (const [node, set] of targets) {
-        if (document.hidden) {
-            observer?.unobserve(node);
-            set(false);
-        } else observer?.observe(node);
-    }
-}
 
 type Live = { bars: Candle[]; sessions: SessionPrices[] };
 const nothing: Live = { bars: [], sessions: [] };
@@ -52,7 +41,7 @@ type Props = {
     contract: ContractInfo;
     trade?: SseTick | SseIndexQuote;
     reference: number;
-    /** 畫面上的漲跌：走勢線照它上色，不另外拿最後一根 K 比一次 */
+    /** 畫面上的漲跌：走勢線照它上色，不另外拿最後一根 K 比一次（只看日盤而畫面已是夜盤價時除外） */
     trend: 'up' | 'down' | 'flat';
     session: 'all' | 'day';
     daily: boolean;
@@ -61,7 +50,7 @@ type Props = {
 
 export function WatchChart(props: Props) {
     const host = useRef<HTMLDivElement>(null);
-    const [visible, setVisible] = useState(false);
+    const visible = useOnScreen(host);
     // 換伺服器（或原本的位址被擋下、放行）就整個重來，不留前一個伺服器的走勢
     const [server, setServer] = useState(0);
     useEffect(() => {
@@ -70,42 +59,10 @@ export function WatchChart(props: Props) {
         window.addEventListener('sj-pro-api-base-changed', reset);
         return () => window.removeEventListener('sj-pro-api-base-changed', reset);
     }, []);
-    useEffect(() => {
-        const node = host.current;
-        if (!node || typeof IntersectionObserver === 'undefined') return;
-        if (!observer) {
-            observer = new IntersectionObserver(entries => {
-                for (const entry of entries) targets.get(entry.target)?.(!document.hidden && entry.isIntersecting && entry.intersectionRatio > 0);
-            }, { threshold: [0, 0.001] });
-            document.addEventListener('visibilitychange', observeVisible);
-        }
-        targets.set(node, setVisible);
-        if (!document.hidden) observer.observe(node);
-        return () => {
-            observer?.unobserve(node);
-            targets.delete(node);
-            if (!targets.size) {
-                observer?.disconnect();
-                observer = undefined;
-                document.removeEventListener('visibilitychange', observeVisible);
-            }
-        };
-    }, []);
     return <div className={css.chart} ref={host}><CardChart key={server} server={server} {...props} visible={visible} /></div>;
 }
 
-// 和走勢牆用同一查詢範圍與快取。捲動途中排隊但已不在畫面上的商品不發出請求。
-const waiting = new Set<() => Promise<void>>();
-let pending = 0;
-function drain() {
-    while (pending < 4 && waiting.size) {
-        const start = waiting.values().next().value!;
-        waiting.delete(start);
-        pending++;
-        void start().finally(() => { pending--; drain(); });
-    }
-}
-
+// 和走勢牆用同一查詢範圍與快取。
 // 第一次看得到才查，之後捲走、捲回或切換視窗都不重查（分 K 每天的查詢次數有上限），畫面外的成交照樣接在後面。
 const CardChart = memo(function CardChart({ contract, trade, visible, server, ...plot }: Props & { visible: boolean; server: number }) {
     const [history, setHistory] = useState<Candle[] | 'error'>();
@@ -155,9 +112,7 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
             }
             if (asked.current === request) setHistory(result);
         };
-        // 快速捲過的不查：停留一下才排進去，不浪費每天的查詢次數
-        const timer = setTimeout(() => { waiting.add(load); drain(); }, 150);
-        return () => { clearTimeout(timer); waiting.delete(load); };
+        return queueVisibleLoad(load);
     }, [request, retries, target, visible]);
 
     useEffect(() => {
@@ -209,18 +164,21 @@ const Plot = memo(function Plot({ bars, sessions, kind, longDay, session, refere
     const prices = daily ? candles.flatMap(b => [b.low, b.high]) : [...night, ...day].map(p => p.close);
     if (!prices.length) return loading ? <AsyncStatus phase="loading" text="載入走勢…" /> : <AsyncStatus phase="empty" text={daily && bars.length ? '日 K 資料不足' : '尚無成交'} />;
     const last = prices[prices.length - 1]!;
-    const low = Math.min(...prices, reference || last);
-    const high = Math.max(...prices, reference || last);
+    // 夜盤開始後，畫面上的漲跌是夜盤的；日盤的走勢要和日盤自己的參考價比
+    const own = session === 'day' ? dayLineReference(kind, bars, longDay) : undefined;
+    const base = own ?? reference;
+    const low = Math.min(...prices, base || last);
+    const high = Math.max(...prices, base || last);
     const y = (v: number) => high === low ? 50 : 94 - (v - low) / (high - low) * 88;
     const tone = (delta: number) => solid ? 'currentColor' : delta > 0 ? vars.color.up : delta < 0 ? vars.color.down : vars.color.flat;
-    const stroke = solid ? 'currentColor' : vars.color[trend];
+    const stroke = own === undefined ? solid ? 'currentColor' : vars.color[trend] : tone(last - (own || prices[0]!));
     const axis: AxisLabel[] = daily ? candles.map((b, i) => [new Date(b.time * 1000).toISOString().slice(5, 10),
         (i + 0.5) / candles.length, 0.5, i === 0 || i === candles.length - 1 ? 0 : i * 2 === candles.length - 1 ? 1 : 2])
         : timeAxis(kind, session, longDay);
     return <>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={css.plot} aria-label={daily ? '日 K' : '當日分時'}>
             {full && !daily && <rect x={nightEnd * 100} width={(dayStart - nightEnd) * 100} height="100" fill="currentColor" opacity=".12" />}
-            {reference > 0 && <line x2="100" y1={y(reference)} y2={y(reference)} stroke="currentColor" strokeDasharray="3 2" vectorEffect="non-scaling-stroke" />}
+            {base > 0 && <line x2="100" y1={y(base)} y2={y(base)} stroke="currentColor" strokeDasharray="3 2" vectorEffect="non-scaling-stroke" />}
             {daily ? candles.map((b, i) => {
                 const x = (i + 0.5) * 100 / candles.length;
                 const color = tone(b.close - b.open);

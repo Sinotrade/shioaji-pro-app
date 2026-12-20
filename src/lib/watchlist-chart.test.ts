@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { chartPoints, dailyBars, fitAxis, liveMinute, timeAxis } from './watchlist-chart';
+import { chartPoints, dailyBars, dayLineReference, fitAxis, liveMinute, timeAxis } from './watchlist-chart';
 
 const bar = (dt: string, close: number) => ({ time: Date.parse(dt + ':00Z') / 1000, close });
 
@@ -105,4 +105,18 @@ it('夜盤與日盤各自的開高低都併進同一根日 K', () => {
     const night = { time: bars[0]!.time, open: 100, high: 110, low: 99 }, day = { time: bars[1]!.time, open: 102, high: 104, low: 102 };
     expect(dailyBars('FUT', bars, 'all', false, [night, day])).toMatchObject([{ open: 100, high: 110, low: 99, close: 103 }]);
     expect(dailyBars('FUT', bars, 'day', false, [night, day])).toMatchObject([{ open: 102, high: 104, low: 102, close: 103 }]);
+});
+
+it('只看日盤、最新成交已是夜盤時，用日盤的前一個日盤收盤當參考價', () => {
+    const bars = [bar('2026-12-17T13:45', 100), bar('2026-12-17T15:01', 120), bar('2026-12-18T08:46', 105), bar('2026-12-18T13:45', 98)];
+    expect(dayLineReference('FUT', bars, false)).toBeUndefined(); // 夜盤還沒成交：畫面上的就是日盤
+    const night = [...bars, bar('2026-12-18T15:01', 130)];
+    expect(dayLineReference('FUT', night, false)).toBe(100);
+    expect(dayLineReference('FUT', night.slice(2), false)).toBe(0); // 查詢範圍內沒有前一個日盤
+    expect(dayLineReference('FUT', [...night, bar('2026-12-21T08:46', 129)], false)).toBeUndefined();
+    expect(dayLineReference('STK', bars, false)).toBeUndefined();
+    // 日盤到 16:15 的商品：16:00 是日盤、17:16 才是夜盤
+    const long = [bar('2026-12-17T16:15', 50), bar('2026-12-18T08:46', 51), bar('2026-12-18T16:00', 52)];
+    expect(dayLineReference('FUT', long, true)).toBeUndefined();
+    expect(dayLineReference('FUT', [...long, bar('2026-12-18T17:16', 60)], true)).toBe(50);
 });

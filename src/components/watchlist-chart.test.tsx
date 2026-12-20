@@ -265,3 +265,23 @@ it('只取可見的走勢，離開排隊區不查，換時段不重抓，卸載�
     }
     expect(observed.size).toBe(0);
 });
+
+it('只看日盤時，夜盤成交不接進日盤走勢，線色與參考線也照日盤自己的', async () => {
+    vi.mocked(fetchChartHistory).mockResolvedValue({
+        datetime: ['2026-12-17T13:45:00', '2026-12-18T08:46:00', '2026-12-18T13:45:00'],
+        Close: [100, 105, 90], Open: [], High: [], Low: [], Volume: [], Amount: [],
+    });
+    const fut = { code: 'TXFR1', security_type: 'FUT' } as ContractInfo;
+    const card = await single();
+    const reference = () => card.host.querySelector('svg > line')!.getAttribute('y1');
+    try {
+        // 畫面上的參考價 90 與漲跌（紅）是夜盤的
+        await card.render({ contract: fut, session: 'day', reference: 90, trend: 'up', trade: tick('15:02:10', '130') });
+        await card.show(true);
+        expect(points(card)).toHaveLength(2);
+        expect(card.line()!.getAttribute('stroke')).toBe(vars.color.down); // 日盤 100 → 90
+        expect(Number(reference())).toBeCloseTo(94 - 10 / 15 * 88); // 參考線在 100
+        await card.render({ contract: fut, session: 'all', reference: 90, trend: 'up', trade: tick('15:02:10', '130') });
+        expect(card.host.querySelector('circle')!.getAttribute('fill')).toBe(vars.color.up);
+    } finally { await card.close(); }
+});

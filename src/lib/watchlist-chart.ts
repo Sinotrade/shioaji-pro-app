@@ -58,6 +58,25 @@ export function chartPoints(kind: SessionKind, bars: readonly Close[], session: 
     return { day: day.reverse(), night: night.reverse(), full };
 }
 
+/**
+ * 只看日盤時，畫面上的漲跌與參考價在夜盤開始後屬於夜盤，不能拿來配日盤的走勢。最新一筆是夜盤時，
+ * 傳回前一個日盤的收盤（沒有結算價可用，和個股走勢回看日盤一樣），查詢範圍內沒有就是 0；其他情況傳回 undefined。
+ */
+export function dayLineReference(kind: SessionKind, bars: readonly Close[], longDay: boolean): number | undefined {
+    if (!hasNightSession(kind)) return undefined;
+    let shown: number | undefined, night = false;
+    for (let i = bars.length - 1; i >= 0; i--) {
+        const { time, close } = bars[i]!;
+        const win = windowOf(kind, time, longDay);
+        if (!(close > 0) || time <= win.start || time > win.end + CLOSE_GRACE) continue;
+        if (win.night) night = true;
+        else if (!night) return undefined;
+        else if (shown === undefined) shown = win.start;
+        else if (win.start < shown) return close;
+    }
+    return night ? 0 : undefined;
+}
+
 function tradingDay(win: { start: number; night: boolean }) {
     const day = Math.floor(win.start / DAY) * DAY;
     return !win.night ? day : day + (new Date(day * 1000).getUTCDay() === 5 ? 3 * DAY : DAY);
