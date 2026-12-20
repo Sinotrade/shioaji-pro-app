@@ -1,3 +1,4 @@
+import shared from './bracket-finality-scenarios.json';
 import { describe, expect, it } from 'vitest';
 import {
     applyEntryFill,
@@ -216,4 +217,21 @@ describe('one identity per fill', () => {
         const c = mergeFill(a.fills, a.fillTs, { orderId: 'x', key: 'x:000003', quantity: 2, ts: 11 })!;
         expect(c).toMatchObject({ added: 2, conflict: true });
     });
+});
+
+
+describe('#561 entry and exit use the same evidence', () => {
+    for (const c of shared.opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+        it(`${op} / ${c.code || 'missing'}`, () => {
+            const operation = { op_type: op, op_code: c.code, op_msg: '' };
+            const closed = op === 'New' ? ['Failed', 'Ended'].includes(c.New) : op === 'Cancel' && c.mutation === 'Ok';
+            const entry = feed(plan(), [reports[0]!, withBody(reports[1]!, { operation })]);
+            expect(entry.entryClosed).toBe(closed);
+            expect(protectionQuantity(entry)).toBe(1);
+            const exit = applyExitOrderReport<BracketExit>({ status: 'working', kind: 'stop', quantity: 2, filled: 0,
+                fills: {}, orderId: 'fixture-f2', at: 0 }, withBody(reports[3]!, { operation }), F, 3);
+            expect(exit.status).toBe(closed ? 'incomplete' : 'working');
+            if (op === 'New' && c.New === 'Ended') expect(exit.detail).toContain('已結束');
+        });
+    }
 });

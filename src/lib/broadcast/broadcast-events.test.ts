@@ -32,6 +32,7 @@ function order(over: Partial<OrderReport> = {}): OrderReport {
         opType: 'New',
         opCode: '00',
         opMsg: '',
+        outcome: 'Ok',
         failed: false,
         code: '2330',
         name: '台積電',

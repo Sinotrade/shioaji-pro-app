@@ -2110,10 +2110,12 @@ function applyExitReport(report: OrderEventReport, base: string) {
 /** Apply a Trade row (explicit refresh:true, or the bounded IOC cache check)
  * to an exit order. Fills always apply, also after the exit ended. With
  * `settle`, a PartFilled IOC row ends the exit too (caller proved it stable). */
-export function applyExitTrade(trade: Trade, opts: { settle?: boolean } = {}) {
+export function applyExitTrade(trade: Trade, opts: { settle?: boolean; env?: string } = {}) {
     if (!main) return;
     for (const rec of exits.slice()) {
         if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
+        if (opts.env && (opts.env !== rec.env || trade.order.account?.account_type !== rec.account.account_type
+            || (trade.contract.target_code || trade.contract.code) !== rec.orderCode || trade.order.action !== rec.action)) continue;
         const a = trade.order.account;
         if (a && (a.broker_id !== rec.account.broker_id || a.account_id !== rec.account.account_id)) continue;
         updateExit(rec.id, e => {

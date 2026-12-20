@@ -575,7 +575,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     //     都不是這筆單，不能把標記搶走（否則舊單成交會被念成反手）。
     const ocType = resolveOcType(ev);
     let label: string | undefined;
-    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed) {
+    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed && ev.outcome !== 'Unknown' && ev.outcome !== 'Ended') {
         const full = reportFullCode(ev);
         const aliases = [getAliasFor(ev.code), full, full ? getAliasFor(full) : undefined]
             .filter((c): c is string => !!c);
@@ -615,7 +615,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     markReportSpoken(ev.code, fullCode);
     // 取消屬於「下單交易」：這一句已經講了「取消…」，同一次操作的「刪單結果」
     // 通知就不必再念（見 takeSpokenCancelEcho）。失敗的取消不記 —— 那時念的是
-    // 「委託失敗…」，不是取消成功。
+    // 「刪單失敗…」，不代表原委託已刪除。
     // 正式環境期貨回報 code 可能只有根代碼（QEF），通知寫完整代碼（QEFI6）→ 兩個都記
     if (ev.kind === 'order' && ev.opType === 'Cancel' && !ev.failed)
         markCancelReportSpoken(ev.code, fullCode);

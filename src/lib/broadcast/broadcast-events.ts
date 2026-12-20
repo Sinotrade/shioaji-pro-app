@@ -8,7 +8,7 @@
 // 只吃「已經整理好的資料」→ 純函式、可單獨測試。
 
 import type { Action } from '../types/order';
-import type { OrderEventReport, OrderMarket } from '../order-report';
+import { failureTitle, reportInfoTitle, type OrderEventReport, type OrderMarket } from '../order-report';
 
 /** 通知事件（與 lib/trade.ts 的 AppNotice 同形，這裡只宣告需要的欄位） */
 export interface BroadcastNotice {
@@ -142,8 +142,11 @@ export function describeOrderVoice(
 
     // 委託類
     if (ev.failed || ev.opType === 'Reject') {
-        return `委託失敗 ${code}${act ? ` ${act}` : ''}，請檢查`;
+        return `${failureTitle(ev)} ${code}${act ? ` ${act}` : ''}，請檢查`;
     }
+
+    const info = reportInfoTitle(ev);
+    if (info) return `${info} ${code}${ev.outcome === 'Unknown' ? '，請核對，勿重送' : ''}`;
 
     switch (ev.opType) {
         case 'Cancel': {
@@ -215,7 +218,7 @@ export function describeOrderVoice(
 export function isMarketNewOrder(ev: OrderEventReport): boolean {
     if (ev.kind !== 'order') return false;
     if (ev.opType !== 'New') return false;
-    if (ev.failed) return false;
+    if (ev.failed || reportInfoTitle(ev)) return false;
     if (ev.priceType === 'MKT' || ev.priceType === 'MKP') return true;
     return !(ev.price > 0);
 }

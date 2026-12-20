@@ -87,3 +87,20 @@ describe('order trace across windows and reports (#244 QA: second cancel missing
         vi.unstubAllGlobals();
     });
 });
+
+it('#561 traces only mutations and keeps their operation code', async () => {
+    vi.stubEnv('VITE_DEBUG_ORDER_TRACE', '1');
+    vi.stubGlobal('BroadcastChannel', undefined);
+    try {
+        vi.spyOn(console, 'info').mockImplementation(() => {});
+        const trace = await import('./order-trace');
+        const { normalizeOrderEvent } = await import('./order-report');
+        const { default: shared } = await import('./bracket-finality-scenarios.json');
+        for (const c of shared.opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+            const before = trace.getOrderTrace().length;
+            trace.noteOrderReport(normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: { id: 'test' } })!);
+            if (op === 'New' || op === 'Reject') expect(trace.getOrderTrace()).toHaveLength(before);
+            else expect(trace.getOrderTrace().at(-1)?.report).toMatchObject({ op_type: op, op_code: c.code });
+        }
+    } finally { vi.unstubAllGlobals(); }
+});

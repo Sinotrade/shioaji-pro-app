@@ -3,11 +3,16 @@
 // after the server was healthy (#142)
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import shared from './bracket-finality-scenarios.json';
+import { normalizeOrderEvent } from './order-report';
 import { EXPECTED_SERVER_VERSION } from './runtime';
 
 const m = vi.hoisted(() => ({
     child: false,
     navType: 'reload' as string,
+    order: vi.fn(),
+    tray: vi.fn(),
+    log: vi.fn(),
     ensureStream: vi.fn(),
     holdStream: vi.fn(),
     releaseStream: vi.fn(),
@@ -25,8 +30,8 @@ vi.mock('./server-read-gate', async (orig) => {
 vi.mock('./runtime', async (orig) => ({ ...(await orig<object>()), isTauri: true }));
 vi.mock('./window-role', () => ({ isChildWindow: () => m.child }));
 vi.mock('./features', () => ({ agentModule: undefined }));
-vi.mock('./stream', () => ({ ensureStream: m.ensureStream, holdStream: m.holdStream, releaseStream: m.releaseStream, onOrderEvent: vi.fn(), getStreamStatus: () => 'disconnected', subscribeStatusStore: vi.fn() }));
-vi.mock('./trade', () => ({ notify: vi.fn(), logNotice: vi.fn() }));
+vi.mock('./stream', () => ({ ensureStream: m.ensureStream, holdStream: m.holdStream, releaseStream: m.releaseStream, onOrderEvent: m.order, getStreamStatus: () => 'disconnected', subscribeStatusStore: vi.fn() }));
+vi.mock('./trade', () => ({ notify: vi.fn(), logNotice: m.log }));
 vi.mock('./frontend-ready', () => ({ appReadySignals: () => [], watchFrontendReady: vi.fn(), startStallProbe: vi.fn() }));
 vi.mock('./trading-state', () => ({ startTradingState: m.startTrading }));
 vi.mock('./account-store', () => ({ ensureAccounts: vi.fn(), loadAccountsShared: vi.fn(), getAccountState: vi.fn(() => ({ accounts: [] })) }));
@@ -54,7 +59,7 @@ vi.mock('./tauri', () => ({
     learnOwnIdentity: vi.fn(async () => undefined),
     consumeTrayReadyOnReload: () => false,
     markTrayReadyOnReload: vi.fn(),
-    setTrayStatus: vi.fn(),
+    setTrayStatus: m.tray,
 }));
 
 const store = new Map<string, string>();
@@ -591,4 +596,18 @@ describe('bounded auto-restart at boot (#506)', () => {
         ({ tauri } = await bootWith(oldServer));
         await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
     });
+});
+
+it('#561 tray and log reflect the operation without inferring fills', async () => {
+    await boot(null);
+    const listener = m.order.mock.lastCall![0];
+    for (const c of shared.opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+        m.tray.mockClear();
+        listener(normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: {} }));
+        const result = op === 'New' ? c.New : c.mutation;
+        expect(m.log.mock.lastCall![0].kind).toBe(result === 'Failed' || op === 'Reject' ? 'err' : 'info');
+        if (result === 'Failed') expect(m.tray).toHaveBeenCalledWith('error');
+        else if (op === 'New' && !['Unknown', 'Ended'].includes(result)) expect(m.tray).toHaveBeenCalledWith('order');
+        else expect(m.tray).not.toHaveBeenCalled();
+    }
 });

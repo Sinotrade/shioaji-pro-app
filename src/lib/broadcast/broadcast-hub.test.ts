@@ -5,6 +5,8 @@
 // 「移除播報商品後仍然持續播報」這個 bug 藏身的地方。
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import shared from '../bracket-finality-scenarios.json';
+import { normalizeOrderEvent } from '../order-report';
 import type { ContractInfo } from '../types/contract';
 
 const mocks = vi.hoisted(() => ({
@@ -546,6 +548,25 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         settings.setBroadcastSettings({ enabled: false });
         await flush();
+    });
+
+    it('#561 語音中樞依操作播報，預約與待確認不套用市價靜音', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        for (const c of shared.opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+            mocks.speak.mockClear();
+            const r = normalizeOrderEvent({ operation: { op_type: op, op_code: c.code },
+                order: { id: 'test', quantity: 1, price: 0, price_type: 'MKT' }, contract: { code: '2330' } });
+            for (const cb of mocks.orderListeners) cb(r);
+            await flush();
+            const text = mocks.speak.mock.calls.map(call => call[0]).join('');
+            if (op === 'New' && ['Ok', 'Alive', 'Missing'].includes(c.New)) expect(text).toBe('');
+            else {
+                expect(text).not.toBe('');
+                expect(text.includes('失敗')).toBe(op === 'Reject' || (op === 'New' ? c.New : c.mutation) === 'Failed');
+            }
+        }
+        settings.setBroadcastSettings({ enabled: false });
     });
 
     /** 取消回報（兩次實測的實際內容：原始量 5、取消 1 口） */

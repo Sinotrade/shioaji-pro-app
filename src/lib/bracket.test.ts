@@ -28,6 +28,7 @@ const m = vi.hoisted(() => ({
     refreshed: vi.fn(),
     health: vi.fn(),
     subscribe: vi.fn(),
+    recovered: vi.fn(),
     healthCheck: vi.fn(),
     ensure: vi.fn(),
     cancel: vi.fn(),
@@ -57,7 +58,7 @@ vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
-vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
+vi.mock('./trading-state', () => ({ setOrderRecoveryHandler: m.recovered, tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
     queries: { positions: { updatedAt: m.positions.updatedAt, needsReconcile: m.positions.needsReconcile, error: null } } }) }));
 vi.mock('./shioaji', () => ({
     fetchTrades: (_type: string, account: unknown, opts: { refresh: boolean }) => opts.refresh ? m.refreshed(account) : m.cached(account),
@@ -169,6 +170,24 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('bracket registration and partial-fill accumulation', () => {
+    it('#561 applies fills from the unknown order recovery before closing the entry', async () => {
+        await boot();
+        const plan = await bracket.registerBracket(spec(F1));
+        await flush();
+        await emit(edit(fNew1!, { operation: { op_type: 'New', op_code: '77' } }));
+        expect(planOf(plan.id).entryClosed).toBe(false);
+        const row = cacheTrade('fixture-f1', F1, [{ seq: 'deal', quantity: 1 }]);
+        row.status.status = 'Cancelled';
+        row.status.cancel_quantity = 1;
+        const recover = m.recovered.mock.lastCall![0];
+        recover(row, F2);
+        expect(planOf(plan.id).entryClosed).toBe(false);
+        recover(row, F1);
+        expect(planOf(plan.id)).toMatchObject({ entryClosed: true, filled: 1 });
+        expect(triggersOf(plan.id).map(t => t.quantity)).toEqual([1, 1]);
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
     it('uses one cache-only lookup (refresh:false API) + health, never refresh polling', async () => {
         await boot();
         m.cached.mockResolvedValue([cacheTrade('fixture-f1', F1, [])]);

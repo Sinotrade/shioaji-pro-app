@@ -16,12 +16,32 @@ import { fmtInt, fmtPrice } from './utils/format';
 // 'us'：美股（複委託 H 帳戶）的 IntlOrder／IntlDeal 回報
 export type OrderMarket = 'stock' | 'futures' | 'us';
 
+// Only domestic New uses this table. IntlOrder and all mutation reports
+// retain the operation's own 00/non-00 convention. Missing is not evidence.
+export type OperationOutcome = 'Ok' | 'Reserved' | 'Alive' | 'Filled' | 'Ended' | 'Failed' | 'Unknown' | 'Missing';
+
+function classifyOperation(market: OrderMarket, op: string, code: string): OperationOutcome {
+    if (!code) return 'Missing';
+    if (code === '00') return 'Ok';
+    if (market === 'us' || op !== 'New') return 'Failed';
+    switch (code) {
+        case '53': return 'Reserved';
+        case '110': return 'Alive';
+        case '111': return 'Filled'; // the deals alone supply quantities
+        case '120': case '141': return 'Ended';
+        case '88': case '99': return 'Failed';
+        default: return 'Unknown';
+    }
+}
+
 export interface OrderReport {
     kind: 'order';
     market: OrderMarket;
     opType: string; // New | Cancel | UpdatePrice | UpdateQty | Reject
     opCode: string; // '00' = success
     opMsg: string;
+    outcome: OperationOutcome;
+    /** Failure of this operation only. False includes unknown and missing. */
     failed: boolean;
     code: string;
     name: string; // contract name（股票才有，期貨為空）
@@ -114,13 +134,16 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
     const status = asRec(body.status) ?? {};
     const contract = asRec(body.contract) ?? {};
     const opCode = str(op.op_code);
+    const opType = str(op.op_type);
+    const outcome = classifyOperation(market, opType, opCode);
     return {
         kind: 'order',
         market,
-        opType: str(op.op_type),
+        opType,
+        outcome,
         opCode,
         opMsg: str(op.op_msg),
-        failed: !!opCode && opCode !== '00',
+        failed: outcome === 'Failed',
         code: str(contract.code) || str(order.ordno),
         name: str(contract.name),
         action: (str(order.action) || undefined) as Action | undefined,
@@ -293,6 +316,24 @@ function orderMeta(r: OrderReport): string {
         .join(' ｜ ');
 }
 
+export function failureTitle(r: OrderReport): string {
+    switch (r.opType) {
+        case 'Cancel': return '刪單失敗';
+        case 'UpdatePrice': return '改價失敗';
+        case 'UpdateQty': return '改量失敗';
+        default: return '委託失敗';
+    }
+}
+
+export function reportInfoTitle(r: OrderReport): string | undefined {
+    switch (r.outcome) {
+        case 'Reserved': return '委託預約中';
+        case 'Filled': return '委託已成交';
+        case 'Ended': return '委託已結束';
+        case 'Unknown': return '委託待確認';
+    }
+}
+
 export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.kind === 'deal') {
         const line = [
@@ -325,7 +366,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.failed || r.opType === 'Reject') {
         return {
             kind: 'err',
-            title: `委託失敗 ${r.code}`,
+            title: `${failureTitle(r)} ${r.code}`,
             lines: [
                 {
                     text: [act, symbol, `${qtyText(r.quantity, r.quantityText)} ${unit}`, priceText(r.priceType, r.price, r.priceText)]
@@ -373,10 +414,16 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
                 .join(' ');
     }
 
+    const info = reportInfoTitle(r);
+    const lines: ReportMessage['lines'] = [{ text: main, dir }];
+    if (r.outcome === 'Unknown') {
+        lines.push({ text: `${r.opMsg}（代碼 ${r.opCode}）` }, { text: '請到「委託」分頁核對，確認前請勿重送' });
+    }
     const meta = orderMeta(r);
+    if (meta) lines.push({ text: meta });
     return {
-        kind: 'ok',
-        title: `${OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
-        lines: [{ text: main, dir }, ...(meta ? [{ text: meta }] : [])],
+        kind: info ? 'info' : 'ok',
+        title: info ?? `${OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
+        lines,
     };
 }

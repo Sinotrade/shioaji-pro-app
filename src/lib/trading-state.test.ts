@@ -2,6 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeOrderEvent, type OrderEventReport } from './order-report';
+import shared from './bracket-finality-scenarios.json';
 import schema from './fixtures/order-callback-openapi-1.7.5.json';
 import type { TradeObservation } from './trade-observations';
 import type { Account } from './types/portfolio';
@@ -2130,6 +2131,27 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
             await deliver(byId('v1:FO:FSTREAM:RESET1:10')); // UpdateQty cancel_quantity 1
             expect(reasons('orders')).toContain('mutation-outcome'); // 'other' still unconfirmed
         });
+        it('#561 only the successful change confirms an intent, even with matching amounts', async () => {
+            const known = await working();
+            const { observeTradeMutation } = await import('./trade-mutations');
+            const { noteMutationIntent } = await import('./mutation-intent');
+            await mutate(() => observeTradeMutation('fx04', async () => {
+                noteMutationIntent('fx04', { kind: 'qty', quantity: 1 });
+                return reply(known);
+            }));
+            for (const c of shared.opCodes.filter(c => c.mutation === 'Failed')) {
+                for (const op of ['Cancel', 'UpdatePrice', 'UpdateQty']) {
+                    const event = structuredClone(byId('v1:FO:FSTREAM:RESET1:10'));
+                    body(event).operation = { op_type: op, op_code: c.code, op_msg: '操作未完成' };
+                    await emit(normalizeOrderEvent(event)!);
+                    expect(reasons('orders')).toContain('mutation-outcome');
+                    expect(store.getTradingState().trades.find(t => t.order.id === 'fx04')!.status).toEqual(known.status);
+                }
+            }
+            await deliver(byId('v1:FO:FSTREAM:RESET1:10'));
+            expect(reasons('orders')).not.toContain('mutation-outcome');
+        });
+
         it('clears the reason when the only unconfirmed change is confirmed', async () => {
             const known = await working();
             const { observeTradeMutation } = await import('./trade-mutations');
@@ -2752,4 +2774,82 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
             expect(remainingWorkingOrderQuantity(row())).toBe(2);
         } finally { hints.setOrderCodeHint(null); }
     });
+});
+
+describe('#561 scoped report reconciliation', () => {
+    function report(code: string, op = 'New', ts = epoch + 2) {
+        const wire = order('new', 100, ts, op).raw as { data: { StockOrder: { operation: { op_code: string } } } };
+        wire.data.StockOrder.operation.op_code = code;
+        return normalizeOrderEvent(wire)!;
+    }
+
+    it.each(['77', '120', '141'])('adopts update_status for %s once for just this account', async code => {
+        mocks.extraAccounts = [{ ...mocks.account, account_type: 'S', account_id: 'other' }];
+        mocks.trades.mockClear();
+        await emit(report(code));
+        const row = store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        expect(row.status.status).toBe(code === '77' ? 'PendingSubmit' : 'Cancelled');
+        await emit(report(code));
+        mocks.trades.mockResolvedValue([{ ...row, status: { ...row.status, status: 'Cancelled', cancel_quantity: 3 } }]);
+        await recovery();
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        expect(mocks.trades).toHaveBeenCalledWith('S', expect.objectContaining({ account_id: 'a' }), { refresh: true });
+        expect(store.getTradingState().trades[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3 });
+        await emit(report(code));
+        await recovery();
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reopen an ended row from a stale working snapshot or drop known fills', async () => {
+        await emit(report('53'));
+        const reserved = store.getTradingState().trades[0]!;
+        await emit(deal());
+        mocks.trades.mockResolvedValue([reserved]);
+        await emit(report('120'));
+        await recovery();
+        expect(store.getTradingState().trades[0]!.status).toMatchObject({ status: 'Cancelled', deal_quantity: 1 });
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+    });
+
+    it('a release racing update_status wins over an older response', async () => {
+        const read = deferred<unknown[]>();
+        mocks.trades.mockReturnValue(read.promise);
+        await emit(report('77'));
+        const pending = store.getTradingState().trades[0]!;
+        await recovery();
+        await emit(report('00', 'New', epoch + 4));
+        await act(async () => { read.resolve([pending]); });
+        expect(store.getTradingState().trades[0]!.status.status).toBe('Submitted');
+    });
+
+    it('keeps unknown possibly working when recovery fails, without retrying', async () => {
+        mocks.trades.mockClear().mockRejectedValue(new Error('offline'));
+        await emit(report('77'));
+        await recovery();
+        await emit(report('77'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+        expect(remainingWorkingOrderQuantity(store.getTradingState().trades[0]!)).toBe(3);
+    });
+
+    it('failed operations and late reservations cannot block a valid release', async () => {
+        await emit(report('53'));
+        await emit(report('88', 'Cancel', epoch + 7));
+        await emit(report('00', 'New', epoch + 3));
+        await emit(report('53', 'New', epoch + 9));
+        expect(store.getTradingState().trades).toHaveLength(1);
+        expect(store.getTradingState().trades[0]!.status).toMatchObject({ status: 'Submitted', status_code: '00' });
+    });
+});
+
+it('#561 an empty recovery cannot erase an unknown order or settle it by price', async () => {
+    const wire = order().raw as { data: { StockOrder: { operation: { op_code: string } } } };
+    wire.data.StockOrder.operation.op_code = '77';
+    mocks.trades.mockClear();
+    await emit(normalizeOrderEvent(wire)!);
+    await recovery();
+    expect(mocks.trades).toHaveBeenCalledTimes(1);
+    expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+    expect(remainingWorkingOrderQuantity(store.getTradingState().trades[0]!)).toBe(3);
 });

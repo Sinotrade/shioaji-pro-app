@@ -20,7 +20,7 @@ import { useSyncExternalStore } from 'react';
 import { createAccountQuery } from './account-query';
 import { reportLedger } from './report-ledger';
 import { cancelOrder, fetchTradeCacheHealth, fetchTrades } from './shioaji';
-import { checkTradeCacheHealth, tradeCacheContinuous } from './trading-state';
+import { checkTradeCacheHealth, setOrderRecoveryHandler, tradeCacheContinuous } from './trading-state';
 import {
     accountRefKey,
     addIssue,
@@ -805,6 +805,17 @@ function run() {
         : addIssue(p, 'reload', 'App 重新載入，期間的回報可能未收到', now));
     commit();
     onTrackedReport(onReport);
+    setOrderRecoveryHandler((trade, account) => {
+        const env = currentProtectionEnv();
+        if (!env || !executing || !isExecutor()) return;
+        const now = Date.now();
+        const { account_type } = account;
+        if (account_type !== 'F' && account_type !== 'S') return;
+        for (const p of plansFor({ ...account, account_type }, env)) {
+            if (tradeMatchesPlan(trade, p)) update(p.id, x => applyEntryTrade(x, trade, now, 'refreshed'));
+        }
+        applyExitTrade({ ...trade, order: { ...trade.order, account } }, { env });
+    });
     onEntryPlaced(registerTriggeredEntry);
     reportLedger.onGap(base => onGap(base));
     onExitUpdate(onExit);

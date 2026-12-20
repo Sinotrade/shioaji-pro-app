@@ -438,7 +438,8 @@ export interface IntentResultEvent extends Source {
 }
 export interface OrderEvent extends Source {
     type: 'order'; ts: number; orderId: string;
-    op: 'New' | 'Cancel' | 'UpdatePrice' | 'UpdateQty';
+    /** Ended is the internal projection of a terminal New, not a cancel attempt. */
+    op: 'New' | 'Cancel' | 'UpdatePrice' | 'UpdateQty' | 'Ended';
     failed: boolean; detail?: string;
     /** Cancel reports: the cancel intent key (attempt) this report answers.
      * Without it, a Cancel failure counts for the current attempt only when
