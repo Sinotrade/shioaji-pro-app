@@ -1,5 +1,5 @@
 import type { WatchItem } from '../hooks/use-watchlist';
-import { usSessionViewFor } from '../hooks/use-us-snapshot';
+import { pickUsReference, usSessionViewFor } from '../hooks/use-us-snapshot';
 import { contractLinkKey } from '../lib/contract-key';
 import { marketTime } from '../lib/display-book';
 import { limitStateOf } from '../lib/limit-state';
@@ -111,11 +111,13 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
 
     const snapshot = item.usSnapshot;
     const outdated = tradedSince(tick, rowSnap, us ? snapshot : undefined);
-    const prev = us ? numeric(snapshot?.reference) ?? (main?.chg != null ? main.price - main.chg : ref) : ref;
+    // 美股同報價板：參考價取成交那天的；快照是前一個交易日的就不用它的
+    const prev = us ? numeric(pickUsReference(tick, snapshot ?? null, item.contract).price)
+        ?? (main?.chg != null ? main.price - main.chg : 0) : ref;
     const high = numeric(tick?.high ?? index?.high ?? rowSnap?.high ?? snapshot?.high);
     const low = numeric(tick?.low ?? index?.low ?? rowSnap?.low ?? snapshot?.low);
     const vol = tick?.total_volume ?? index?.vol_sum ?? rowSnap?.total_volume ?? snapshot?.totalVolume;
-    const yesterday = ratioSnapshotStale(tick?.us?.tradeDate ?? tick?.date, rowSnap?.datetime ?? snapshot?.tradeDate)
+    const yesterday = ratioSnapshotStale(tick?.us?.tradeDate ?? tick?.date ?? index?.date, rowSnap?.datetime ?? snapshot?.tradeDate)
         ? undefined : rowSnap?.yesterday_volume ?? snapshot?.yesterdayVolume;
     const underlying = numeric(tick?.underlying_price);
     const values = {

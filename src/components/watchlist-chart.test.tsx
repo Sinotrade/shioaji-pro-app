@@ -85,6 +85,85 @@ it('換伺服器後丟掉前一個伺服器的走勢，晚到的結果也不用'
     } finally { await card.close(); }
 });
 
+const tick = (time: string, close: string, over: object = {}) => ({ date: '2026-12-18', time, close, ...over }) as SseTick;
+const points = (card: Awaited<ReturnType<typeof single>>) => card.line()!.getAttribute('points')!.split(' ');
+
+it('換伺服器或換月後，留在行情 store 的舊成交不接到新走勢上；新的成交才接', async () => {
+    vi.mocked(fetchChartHistory).mockResolvedValue(kbars([100, 101]));
+    const old = tick('09:06:10', '50');
+    const card = await single();
+    try {
+        await card.render({ trade: old });
+        await card.show(true);
+        expect(points(card)).toHaveLength(3);
+        await act(async () => { window.dispatchEvent(new Event('sj-pro-api-base-changed')); });
+        expect(points(card)).toHaveLength(2);
+        await card.render({ trade: tick('09:07:10', '102') });
+        expect(points(card)).toHaveLength(3);
+        const last = tick('09:08:10', '103');
+        await card.render({ trade: last });
+        await card.render({ trade: last, contract: { code: '2603', security_type: 'STK', target_code: 'X' } as ContractInfo });
+        expect(points(card)).toHaveLength(2);
+    } finally { await card.close(); }
+});
+
+it('看到卡片之前已收到的最後一筆成交也畫得到', async () => {
+    vi.mocked(fetchChartHistory).mockResolvedValue(kbars([100, 101]));
+    const card = await single();
+    try {
+        await card.render({ trade: tick('09:05:10', '103') });
+        await card.show(true);
+        expect(points(card)).toHaveLength(3);
+    } finally { await card.close(); }
+});
+
+it('美股成交帶毫秒分到正確的分鐘，不蓋掉前一分鐘', async () => {
+    vi.mocked(fetchChartHistory).mockResolvedValue(kbars([100, 101], '2026-12-18T10:0'));
+    const card = await single();
+    try {
+        await card.render({ contract: { code: 'AAPL', security_type: 'STK', region: 'US' } as ContractInfo });
+        await card.show(true);
+        await card.render({ contract: { code: 'AAPL', security_type: 'STK', region: 'US' } as ContractInfo,
+            trade: tick('10:02:00', '103', { us: { session: 'Regular', ts: Date.parse('2026-12-18T15:02:00.500Z') } }) });
+        expect(points(card)).toHaveLength(3);
+    } finally { await card.close(); }
+});
+
+it('今天的日 K 用成交帶的當日開高低，不只看得到的那幾筆', async () => {
+    vi.mocked(fetchChartHistory).mockResolvedValue(kbars([100, 100], '2026-12-17T09:0'));
+    const card = await single();
+    try {
+        await card.render({ daily: true });
+        await card.show(true);
+        await card.render({ daily: true, trade: tick('09:00:01', '101', { open: '100', high: '110', low: '100' }) });
+        const [, today] = card.host.querySelectorAll('g');
+        // 高 110 在最上面（6），低 100 在最下面（94），實體從 100 到 101
+        expect(today!.querySelector('line')!.getAttribute('y1')).toBe('6');
+        expect(today!.querySelector('line')!.getAttribute('y2')).toBe('94');
+        expect(today!.getAttribute('fill')).toBe(vars.color.up);
+    } finally { await card.close(); }
+});
+
+it('重試成功後，切走再切回來沿用成功的那次', async () => {
+    vi.mocked(fetchChartHistory).mockImplementation(async (_c, _s, _e, opts) => {
+        if (!opts?.revision) throw new Error('503');
+        return kbars([100, 101]);
+    });
+    const contract = { code: '9999', security_type: 'STK' } as ContractInfo;
+    let card = await single();
+    await card.render({ contract });
+    await card.show(true);
+    await act(async () => card.host.querySelector('button')!.click());
+    expect(points(card)).toHaveLength(2);
+    await card.close();
+    card = await single();
+    try {
+        await card.render({ contract });
+        await card.show(true);
+        expect(points(card)).toHaveLength(2);
+    } finally { await card.close(); }
+});
+
 it('讀取失敗可重試', async () => {
     vi.mocked(fetchChartHistory).mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce(kbars([100, 101]));
     const card = await single();

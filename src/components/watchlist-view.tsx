@@ -58,6 +58,8 @@ function Columns<T extends Column | Priority>({ choices, columns, onChange, requ
         {[...columns, ...choices.filter(col => !columns.includes(col))].map((key, index) => {
             const name = key === 'bidAsk' ? '買進／賣出' : labels[key as Column];
             const checked = index < columns.length;
+            const locked = required && checked && columns.length === 1;
+            const toggle = () => onChange(checked ? columns.filter(c => c !== key) : [...columns, key]);
             return <div key={key} className={css.setting} draggable={checked}
                 onDragStart={e => { dragging.current = key; e.dataTransfer.setData('text/plain', key); }}
                 onDragEnd={() => { dragging.current = null; }}
@@ -68,13 +70,12 @@ function Columns<T extends Column | Priority>({ choices, columns, onChange, requ
                     dragging.current = null;
                 }}>
                 {checked && <GripVertical className={icon.sm} aria-hidden />}
-                <span className={css.name} style={{ marginRight: 'auto' }}>{name}</span>
+                <span className={css.columnName} onClick={() => { if (!locked) toggle(); }}>{name}</span>
                 {checked && <>
                     <Tool label={`上移${name}`} glyph={ArrowUp} disabled={index === 0} onClick={() => move(key, index - 1)} />
                     <Tool label={`下移${name}`} glyph={ArrowDown} disabled={index === columns.length - 1} onClick={() => move(key, index + 1)} />
                 </>}
-                <Switch label={name} checked={checked} disabled={required && checked && columns.length === 1}
-                    onChange={() => onChange(checked ? columns.filter(c => c !== key) : [...columns, key])} />
+                <Switch label={name} checked={checked} disabled={locked} onChange={toggle} />
             </div>;
         })}
     </div>;

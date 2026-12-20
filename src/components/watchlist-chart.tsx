@@ -1,11 +1,14 @@
 import { RotateCcw } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
-import { hasNightSession, isUsChartTrade, sessionKindOf, supportsSessionSplit } from '../lib/intraday-session';
+import { contractLinkKey } from '../lib/contract-key';
+import { hasNightSession, isUsChartTrade, sessionKindOf, supportsSessionSplit, type SessionKind } from '../lib/intraday-session';
+import { getApiBase } from '../lib/runtime';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Candle, SseIndexQuote, SseTick } from '../lib/types/market';
+import { nyWallClockSec } from '../lib/us/us-quotes';
 import { dateStrOffset, kbarsToCandles, wallClockToUtcPrecise } from '../lib/utils/kbars';
-import { chartPoints, dailyBars, dayStart, fitAxis, liveMinute, nightEnd, timeAxis, type AxisLabel } from '../lib/watchlist-chart';
+import { chartPoints, dailyBars, dayStart, fitAxis, liveMinute, nightEnd, timeAxis, type AxisLabel, type Today } from '../lib/watchlist-chart';
 import { vars } from '../theme.css';
 import { AsyncStatus } from './async-status';
 import { Tool } from './watchlist-view';
@@ -21,6 +24,25 @@ function observeVisible() {
             set(false);
         } else observer?.observe(node);
     }
+}
+
+type Live = { bars: Candle[]; today?: Today };
+// 日 K 最多五天；期貨一個交易日 1140 分鐘，多留一天，畫得到的每一天才完整
+const KEEP = 6 * 1140;
+// 重試成功的查詢版本：切走再切回來沿用它，不會又拿到快取裡失敗的那次
+const revisions = new Map<string, number>();
+
+function tradeBar(trade: SseTick | SseIndexQuote, kind: SessionKind, longDay: boolean) {
+    if (!trade.date || !trade.time || ('simtrade' in trade && trade.simtrade)) return;
+    const us = 'us' in trade ? trade.us : undefined;
+    // 美股的 time 只到秒，整分後幾毫秒的成交會算進前一分鐘：改用毫秒時間
+    const t = us?.ts ? nyWallClockSec(us.ts) : wallClockToUtcPrecise(`${trade.date}T${trade.time}`);
+    if (us && (!isUsChartTrade(us.session, t) || us.updatesLast === false)) return;
+    const close = Number(trade.close);
+    if (!Number.isFinite(t) || !(close > 0)) return;
+    const time = liveMinute(kind, t, longDay);
+    const value = (n: unknown) => Number(n) || 0;
+    return time ? { time, close, open: value(trade.open), high: value(trade.high), low: value(trade.low) } : undefined;
 }
 
 type Props = {
@@ -66,7 +88,7 @@ export function WatchChart(props: Props) {
             }
         };
     }, []);
-    return <div className={css.chart} ref={host}><CardChart key={server} {...props} visible={visible} /></div>;
+    return <div className={css.chart} ref={host}><CardChart key={server} server={server} {...props} visible={visible} /></div>;
 }
 
 // 和走勢牆用同一查詢範圍與快取。捲動途中排隊但已不在畫面上的商品不發出請求。
@@ -82,31 +104,40 @@ function drain() {
 }
 
 // 第一次看得到才查，之後捲走、捲回或切換視窗都不重查（分 K 每天的查詢次數有上限），畫面外的成交照樣接在後面。
-const CardChart = memo(function CardChart({ contract, trade, visible, ...plot }: Props & { visible: boolean }) {
+const CardChart = memo(function CardChart({ contract, trade, visible, server, ...plot }: Props & { visible: boolean; server: number }) {
     const [history, setHistory] = useState<Candle[] | 'error'>();
-    const [live, setLive] = useState<Candle[]>([]);
+    const [live, setLive] = useState<Live>({ bars: [] });
     const [retries, setRetries] = useState(0);
     const asked = useRef<string | null>(null);
-    const latest = useRef(contract);
-    latest.current = contract;
+    const stale = useRef<Props['trade']>(undefined);
+    const previous = useRef<string>(undefined);
+    const latest = useRef({ contract, trade });
+    latest.current = { contract, trade };
     // 卡片的 key 已經是商品身分，只有連續月換月會在同一張卡片換資料
     const target = contract.target_code ?? '';
     const request = `${target}|${retries}`;
     const kind = sessionKindOf(contract);
     const longDay = hasNightSession(kind) && !supportsSessionSplit(contract);
     useEffect(() => {
+        // 行情 store 換伺服器、換月後還留著前一個來源的最後一筆，不能接到新的走勢上
+        if (server || (previous.current !== undefined && previous.current !== target)) stale.current = latest.current.trade;
+        previous.current = target;
         setHistory(undefined);
-        setLive([]);
+        setLive({ bars: [] });
         return () => { asked.current = null; };
-    }, [target]);
+    }, [server, target]);
     useEffect(() => {
         if (!visible || asked.current === request) return;
         const load = async () => {
             asked.current = request;
             let result: Candle[] | 'error';
             try {
-                const opts = retries ? { revision: nextChartHistoryRevision() } : undefined;
-                const data = await fetchChartHistory(latest.current, dateStrOffset(4), dateStrOffset(-1), opts);
+                const current = latest.current.contract;
+                const key = JSON.stringify([getApiBase(), contractLinkKey(current), current.security_type, target]);
+                if (retries) revisions.set(key, nextChartHistoryRevision());
+                const revision = revisions.get(key);
+                const opts = revision ? { revision } : undefined;
+                const data = await fetchChartHistory(current, dateStrOffset(4), dateStrOffset(-1), opts);
                 result = kbarsToCandles(data).filter(bar => bar.close > 0);
             } catch {
                 result = 'error';
@@ -116,29 +147,29 @@ const CardChart = memo(function CardChart({ contract, trade, visible, ...plot }:
         waiting.add(load);
         drain();
         return () => { waiting.delete(load); };
-    }, [request, retries, visible]);
+    }, [request, retries, target, visible]);
 
     useEffect(() => {
-        if (!asked.current || !trade?.date || !trade.time || ('simtrade' in trade && trade.simtrade)) return;
-        const t = wallClockToUtcPrecise(`${trade.date}T${trade.time}`);
-        const us = 'us' in trade ? trade.us : undefined;
-        if (us && (!isUsChartTrade(us.session, t) || us.updatesLast === false)) return;
-        const close = Number(trade.close);
-        if (!Number.isFinite(t) || !(close > 0)) return;
-        const time = liveMinute(kind, t, longDay);
-        if (!time) return;
+        // 還沒查過就不累積；查到之後（history 變了）先接上目前這一筆
+        if (!asked.current || !trade || trade === stale.current) return;
+        const now = tradeBar(trade, kind, longDay);
+        if (!now) return;
+        const { time, close, open, high, low } = now;
         setLive(prev => {
-            const last = prev.at(-1);
-            if (last && (last.time > time || (last.time === time && last.close === close))) return prev;
-            if (last?.time === time) return [...prev.slice(0, -1), { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close) }];
-            return [...prev.slice(-2879), { time, open: close, high: close, low: close, close, volume: 0 }];
+            const last = prev.bars.at(-1);
+            const old = prev.today;
+            if (last && last.time > time) return prev;
+            const today = old?.time === time && old.open === open && old.high === high && old.low === low ? old : { time, open, high, low };
+            if (last?.time !== time) return { today, bars: [...prev.bars.slice(1 - KEEP), { time, open: close, high: close, low: close, close, volume: 0 }] };
+            if (last.close === close) return old === today ? prev : { today, bars: prev.bars };
+            return { today, bars: [...prev.bars.slice(0, -1), { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close) }] };
         });
-    }, [trade, kind, longDay]);
+    }, [trade, kind, longDay, history]);
     const bars = useMemo(() => {
         if (!visible) return [];
         const base = Array.isArray(history) ? history : [];
         const end = base.at(-1)?.time ?? 0;
-        const tail = live.filter(bar => bar.time >= end);
+        const tail = live.bars.filter(bar => bar.time >= end);
         if (tail[0]?.time !== end) return base.concat(tail);
         const last = base.at(-1)!;
         tail[0] = { ...tail[0], open: last.open, high: Math.max(last.high, tail[0].high), low: Math.min(last.low, tail[0].low) };
@@ -152,14 +183,14 @@ const CardChart = memo(function CardChart({ contract, trade, visible, ...plot }:
             setHistory(undefined);
             setRetries(n => n + 1);
         }} />} />;
-    return <Plot {...plot} bars={bars} kind={kind} longDay={longDay} loading={!history} />;
+    return <Plot {...plot} bars={bars} today={plot.daily ? live.today : undefined} kind={kind} longDay={longDay} loading={!history} />;
 });
 
-const Plot = memo(function Plot({ bars, kind, longDay, session, reference, trend, daily, solid, loading }: Omit<Props, 'contract' | 'trade'> & {
-    bars: Candle[]; kind: ReturnType<typeof sessionKindOf>; longDay: boolean; loading: boolean;
+const Plot = memo(function Plot({ bars, today, kind, longDay, session, reference, trend, daily, solid, loading }: Omit<Props, 'contract' | 'trade'> & {
+    bars: Candle[]; today?: Today; kind: ReturnType<typeof sessionKindOf>; longDay: boolean; loading: boolean;
 }) {
     const { day, night, full } = chartPoints(kind, daily ? [] : bars, session, longDay);
-    const candles = daily ? dailyBars(kind, bars, session, longDay).slice(-5) : [];
+    const candles = daily ? dailyBars(kind, bars, session, longDay, today).slice(-5) : [];
     const prices = daily ? candles.flatMap(b => [b.low, b.high]) : [...night, ...day].map(p => p.close);
     if (!prices.length) return loading ? <AsyncStatus phase="loading" text="載入走勢…" /> : <AsyncStatus phase="empty" text="尚無成交" />;
     const last = prices[prices.length - 1]!;

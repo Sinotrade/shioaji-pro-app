@@ -339,7 +339,7 @@ function RowBody({
         <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
             disabled={locked} checked={checked} onChange={() => act('check')} />
     </label>;
-    const identity = <span className={css.symbol} title={`${c.name} ${c.code}`}>
+    const identity = <span className={css.symbol} data-status={halt || trial || undefined} title={`${c.name} ${c.code}`}>
         {first ? code : name}
         {/* 窄面板收掉代碼時，停牌與試撮照樣標示 */}
         {mode !== 'expanded' && (first ? layout.code && name : (layout.code || halt || trial) && code)}

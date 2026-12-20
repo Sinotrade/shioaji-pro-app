@@ -104,10 +104,10 @@ export function rowMode(value: unknown): RowMode {
 }
 export function saveView(id: string, mode: RowMode, config: Config, all = false) {
     if (all) {
-        // 原有的全域 key 照原本的格式寫，讀這些 key 的較早版本不受影響；各模式的細項放在保留的 '*'，清掉各清單自己的設定。
-        const full = normalize(config);
-        writeWatchPrefs({ view: mode, spark: full.spark ? '1' : '0', primary: full.primary, columns: JSON.stringify(full.columns),
-            lists: JSON.stringify({ [ALL]: { mode, config: full } }) });
+        // 原有的全域 key 照原本的格式寫，較早的版本讀得懂，改了也算數；各模式的細項放在保留的 '*'，清掉各清單自己的設定。
+        const { spark, primary, ...rest } = normalize(config);
+        writeWatchPrefs({ view: mode, spark: spark ? '1' : '0', primary, columns: JSON.stringify(baseColumns(rest.columns)),
+            lists: JSON.stringify({ [ALL]: { mode, config: rest } }) });
     } else if (id) {
         writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config } }) });
     }
@@ -129,11 +129,16 @@ function parseSort(value: string | null): Sort {
 function columnsOf(value: unknown) {
     return Array.isArray(value) && value.every(v => optionalColumns.includes(v)) ? [...new Set<Priority>(value)] : [...priorities];
 }
+/** 較早的版本認得的欄位；多一個不認得的，它整組都不採用 */
+const baseColumns = (value: unknown) => columnsOf(value).filter(col => (priorities as readonly Priority[]).includes(col));
 export function getWatchPrefs(id: string) {
     const { [ALL]: shared, [id]: view } = byList();
+    const columns = parse(read('columns'));
+    // 原有的 key 被較早的版本改過，就照它的，不用 '*' 裡的舊值
+    const all = JSON.stringify(baseColumns(shared?.config?.columns)) === JSON.stringify(columns);
     const config = normalize({
-        primary: read('primary') as Primary, logo: read('logo') !== 'off', spark: read('spark') !== '0', columns: parse(read('columns')),
-        ...shared?.config, ...view?.config,
+        logo: read('logo') !== 'off', ...shared?.config, ...(all ? {} : { columns }),
+        primary: read('primary') as Primary, spark: read('spark') !== '0', ...view?.config,
     });
     const flash = read('flash');
     return {

@@ -63,6 +63,15 @@ it('keeps mode details across switches, relocations and global defaults without 
     expect(getWatchPrefs('y')).toMatchObject({ mode: 'grid', config: { gridColumns: 5 } });
 });
 
+it('keeps values an earlier version reads, and takes what it wrote since', () => {
+    saveView('a', 'list', { columns: ['amp', 'vol'], spark: false, primary: 'code' }, true);
+    // 較早的版本不認得 amp，整組會退回預設；只寫它認得的
+    expect(storage.get('sj-pro-watchlist-columns')).toBe('["vol"]');
+    expect(getWatchPrefs('b').config).toMatchObject({ columns: ['amp', 'vol'], spark: false, primary: 'code' });
+    writeWatchPrefs({ spark: '1', primary: 'name', columns: '["time"]' });
+    expect(getWatchPrefs('b').config).toMatchObject({ columns: ['time'], spark: true, primary: 'name' });
+});
+
 it('ignores a columns or view value of the wrong shape', () => {
     writeWatchPrefs({ columns: '{"order":["vol"],"session":"day"}', lists: '{"*":5,"a":null,"b":{"mode":"grid","config":"x"}}' });
     expect(getWatchPrefs('a')).toMatchObject({ mode: 'list', config: { session: 'all', columns: ['chg', 'vol', 'bidAsk', 'time', 'qty'] } });

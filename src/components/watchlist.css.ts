@@ -242,6 +242,10 @@ export const card = style({
 });
 export const cardQuote = style({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space[1], minWidth: 0 });
 globalStyle(`${identity} ${symbol}, ${card} ${symbol}`, { flexDirection: 'row', gap: space[3], alignItems: 'baseline' });
+// 試撮、停牌不能被裁掉：卡片放不下就換行，表格一列只有一行，先縮名稱再縮代碼（滑過有全名）
+globalStyle(`${card} ${symbol}[data-status]`, { flexWrap: 'wrap' });
+globalStyle(`${symbol}[data-status] > ${code}`, { maxWidth: `calc(100% - ${space[3]})` });
+globalStyle(`${symbol}[data-status] > ${code} > :last-child`, { flexShrink: 0 });
 globalStyle(`${card}[data-mode="grid"] ${symbol}`, { justifyContent: 'space-between' });
 export const editCard = style({ ...flex, justifyContent: 'space-between' });
 export const cardPrice = style({ ...mono, fontWeight: 700, position: 'relative', fontSize: fontSize[7],
@@ -284,6 +288,8 @@ export const settingsBox = style({ background: color.panel, border, borderRadius
 export const group = style({ display: 'grid', gap: space[2], paddingBlock: space[3], overflowWrap: 'anywhere' });
 // 這裡的單選圓點疊在凹陷底上，共用的 input 外框（＝border）深色只剩 1.2:1，未選的看不出來
 export const groupDot = style({ selectors: { '&&:not([data-checked])': { borderColor: color.mutedForeground } } });
+// 點名稱也切換，不必點到小小的開關
+export const columnName = style({ ...flex, flex: 1, alignSelf: 'stretch', minWidth: 0, cursor: 'pointer' });
 export const chips = style({ ...flex, flexWrap: 'wrap', gap: space[2] });
 export const help = style({ color: color.mutedForeground, fontSize: fontSize[2], marginBottom: space[3] });
 export const footer = style({ ...flex, flexWrap: 'wrap', gap: space[3], width: '100%' });
