@@ -1029,3 +1029,22 @@ it('a contract event does not make a failed save look saved; 重試 reads the se
     expect(state).toMatchObject({ loading: false, loadError: false });
     expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B']);
 });
+
+it('a contract event after a failed 重試 shows the last server order, not the unsaved one', async () => {
+    const lists = [{ id: 'first', name: '一', contracts: ['A', 'B'].map((code) => ({ code, security_type: 'STK' })) }];
+    mocks.fetchLists.mockResolvedValueOnce(lists).mockRejectedValue(new Error('offline'));
+    mocks.sync.mockRejectedValue(new Error('PUT failed'));
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B', 'A']);
+    vi.useFakeTimers();
+    await act(async () => { state.retryLoad(); });
+    // 開機讀取會間隔重試，全部失敗後才停
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    await act(async () => {
+        mocks.contractEvent?.({ base_changed: false, info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B']);
+});

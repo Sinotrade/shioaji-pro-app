@@ -268,6 +268,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const retryLoad = useCallback(() => {
         initStarted.current = false;
         canReplaceList.current = false;
+        // 沒存成的順序不留：重試又失敗時，商品檔異動不會把它當成已存的重新載入
+        failedSaves.current.forEach((id) => desiredContracts.current.delete(id));
         failedSaves.current.clear();
         setLoadError(false);
         setLoading(true);
