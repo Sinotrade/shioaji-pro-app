@@ -37,7 +37,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 下拉選單（選項只有文字） | 原生 `<select>`＋`controls.css.ts` 的 `select` | — |
 | 下拉選單（選項有色塊等內容） | `src/ui` 的 `Select` | — |
 | 選單（`role="menu"`、右鍵選單） | `src/ui` 的 `Menu`（＝shadcn DropdownMenu，外觀由元件處理）、`ContextMenu`（〈選單〉） | `ContextMenu` 還沒做；要用時先照〈新增 src/ui 元件或參數〉加。既有自己標 `role="menu"` 的選單逐面板換 |
-| 提示框（滑過顯示的說明） | `src/ui` 的 `Tooltip`（〈提示框〉）；原生 `title` 只用來顯示被截斷文字的全文 | 元件還沒做；做好之前只有圖示的按鈕寫 `aria-label`，`title` 寫同樣的文字 |
+| 提示框（滑過顯示的說明） | `src/ui` 的 `Tooltip`（〈提示框〉）；原生 `title` 只用來顯示被截斷文字的全文 | 既有的原生提示逐步改用 `Tooltip` |
 | 危險動作的確認 | 面板內、看得到對象的：按鈕兩段式；跨面板或不能復原的：確認對話框（〈危險動作的確認〉） | 兩個共用元件還沒做；要用時先照〈新增 src/ui 元件或參數〉加 |
 | 數字輸入＋步進鈕（−／＋） | 共用元件（Base UI NumberField，〈數字輸入〉）；先只給新畫面用，下單面板最後換 | 元件還沒做 |
 | 圖示 | `lucide-react`，大小用 `controls.css.ts` 的 `icon.sm`／`icon.md`／`icon.inline`（〈圖示〉）；不用 emoji 與符號字元 | — |
@@ -92,6 +92,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Segmented` | 外觀 `controls.css.ts` 的 `segmentGroup`、`segment`（`pill`）、`segmentPill`：每段 `border` 色外框、透明底、次要文字色，段與段之間 `space[1]`；每段等寬、至少 3.5em（觸控時至少 44px），寬度不夠時整組超出容器、不會互相重疊（照〈寬度不夠時〉換行）；選中那一段底下的選取塊（強調色外框＋`accentDim` 淡底，和那一段一樣大）會滑過去，選中那一段的字用強調色並加粗；高度預設 `md`，工具列、面板標題列裡傳 `size="sm"`；不另做灰色的分段樣式；高對比模式（`forced-colors`）時選取塊改畫系統色 `Highlight` 的外框 | `label` 必填；選項太長時字會換行、那一排變高（不能斷行的英數字會超出那一段） |
 | `RadioGroup` | 方向鍵只移動焦點，按空白鍵或點擊才選（和原生 radio 不同） | 選項的值會寫進隱藏欄位，不得放帳號號碼 |
 | `Select` | 選單開著時，第一下 Esc 只關選單；選單離按鈕 `space[2]`；選項高 24px，選中的選項是強調色字＋`accentDim` 淡底，右邊有勾號；觸控時每個選項至少 44px 高；焦點在選單按鈕上時，沒有修飾鍵的字元鍵只用來找選項，不傳到 B／S 等全域快捷鍵（和原生 `<select>` 一樣） | z-index 300，z-index 更高的層裡不要用 |
+| `Tooltip` | 滑過 400ms 或鍵盤聚焦時顯示，Esc 關閉。根層的 `TooltipProvider` 讓相鄰提示立即切換 | 子元素要能聚焦。停用時用 `aria-disabled` 並移除動作 |
 | `HoverPopover` | 滑過 200ms 後出現、離開 150ms 後收起；點一下固定；點外面或 Esc 關閉；離觸發文字 `space[4]`、離視窗邊緣至少 `space[6]`；寬度固定 36rem（視窗比較窄時是視窗寬度減 `space[8]`） | z-index 300，z-index 更高的層裡不要用。點外面時不擋住，那一下點擊會傳到底下的內容；下單相關畫面要用時，先在 `src/ui` 加阻擋的參數（UX-TRADE-10） |
 | `Collapsible` | 預設收起；高度用動畫展開收合 | 展開鈕上寫出目前的值；`panelClassName` 套在直接包住內容的那一層。外層是 `overflow: hidden`，`panelClassName` 要留內距，貼邊的焦點外框才不會被切掉 |
 
@@ -113,6 +114,7 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | `Segmented` | `group`，每段是 `button` | 整組是 `label`，每段是 `options` 的 `label` | 每段的 `pressed` | `label` |
 | `RadioGroup` | `radiogroup`、`radio` | 整組是 `label`，每列是 `content` 裡的文字 | `checked`、`disabled` | `label`；`content` 要有文字 |
 | `Select` | `combobox`（選單是 `listbox`、`option`） | `label` | `expanded`、目前的值（選中那一項的文字） | `label`；選項的 `content` 要有文字 |
+| `Tooltip` | 沿用觸發元件的角色 | 觸發元件的名稱 | 沿用觸發元件的狀態 | 只有圖示時，`aria-label` 寫出 `label` 的內容 |
 | `HoverPopover` | `button`（浮出內容是 `dialog`） | `label` | `expanded` | `label` |
 | `Collapsible` | `button` | `label` 裡的文字 | `expanded` | `label` 要有文字 |
 | `button` 樣式 | `button` | 按鈕上的文字 | `disabled`、`busy`（`aria-busy`）。完成（`data-done`）不在無障礙樹裡，靠按鈕上的文字 | 處理中寫 `aria-busy="true"`；完成時把文字換掉（例：「已儲存」） |
@@ -542,7 +544,7 @@ motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]
 
 ### 提示框（Tooltip）
 
-`src/ui` 加 `Tooltip`（還沒做，known-exceptions.md〈待做〉）：
+將可聚焦的控制項放在 `src/ui` 的 `Tooltip` 內，說明文字傳給 `label`。
 
 - 外觀：反色小卡：`foreground` 底、`background` 字，字級 `[2]`，圓角 `sm`，內距 `space[2]` `space[3]`，`vars.z.popover`。
 - 時間：滑過 400ms 後出現；在相鄰元件間移動時立即換（交易畫面滑鼠一直在動，不要到處跳）。

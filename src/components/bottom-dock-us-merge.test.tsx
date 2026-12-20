@@ -6,10 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Trade } from '../lib/types/order';
 import type { AccountedPosition } from '../lib/types/portfolio';
 
+vi.mock('../ui', () => import('../ui/test-double'));
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const S = { ...H, account_type: 'S' };
 const m = vi.hoisted(() => ({ cancelTw: vi.fn(), cancelUs: vi.fn(), us: null as unknown, funds: undefined as unknown }));
-vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancelTw, cancelOrders: vi.fn(), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn() }));
+vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancelTw, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancelTw(id))), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn() }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: '', security_type: code === 'TXFL6' ? 'FUT' : 'STK' }) }));
@@ -253,3 +254,24 @@ it('expands a TW position row into its lot detail with the same toggle, keyed by
 
 // 美股帳務另見 us-account-panels.test.tsx
 
+
+it.each(['grouped', 'merged'])('#563 %s 保留兩筆同 id、停用刪改；批次只送一般單並顯示略過筆數', async mode => {
+    const { notify } = await import('../lib/trade');
+    const normal = { ...futTrade, account: futTrade.order.account };
+    const blocked = (mode === 'merged' ? ['', ''] : ['A0001', 'A0002']).map(ordno => ({ ...normal, order: { ...normal.order, id: 'shared', seqno: '000000', ordno } }));
+    m.cancelTw.mockResolvedValue({ status: { status: 'Cancelled' } });
+    await act(async () => { view = create(createElement(OrdersPane, ordersProps({ mode, trades: [normal, ...blocked], us: null }))); });
+    const buttons = () => view!.root.findAllByType('button');
+    const locks = buttons().filter(b => b.props['aria-label']?.includes('原下單通路'));
+    expect(locks).toHaveLength(2);
+    expect(locks.every(b => b.props['aria-disabled'] && b.props.tabIndex !== -1)).toBe(true);
+    expect(buttons().filter(b => text(b) === 'CANCEL')).toHaveLength(1);
+    expect(buttons().filter(b => ['改價', '改量'].includes(text(b)))).toHaveLength(2);
+    await act(async () => buttons().find(b => b.props.title?.includes('預設鎖定'))!.props.onClick());
+    if (mode === 'merged') await act(async () => view!.root.findAllByType('input').find(i => i.props.title?.includes('全選有效單'))!.props.onChange());
+    const batch = buttons().find(b => text(b).startsWith(mode === 'merged' ? '刪除已選' : '全刪'))!;
+    await act(async () => batch.props.onClick());
+    await act(async () => batch.props.onClick());
+    expect(m.cancelTw).toHaveBeenCalledExactlyOnceWith('f1');
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) }));
+});

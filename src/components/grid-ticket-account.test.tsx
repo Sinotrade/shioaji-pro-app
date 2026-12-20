@@ -14,7 +14,7 @@ const accounts = h.accounts as Account[];
 vi.mock('../lib/account-store', () => ({ getAccountState: () => ({ accounts: m.dropped ? h.accounts.filter(a => a.account_id !== 'A') : h.accounts, selectedStock: null, selectedFutures: h.accounts.find(a => a.account_id === m.selected) ?? null, loaded: true }), useAccounts: () => ({}) }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => m.blocked, getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }) }));
-vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: vi.fn(), placeFuturesOrder: m.future, placeStockOrder: vi.fn() }));
+vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancel(id))), placeFuturesOrder: m.future, placeStockOrder: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, isFuturesContract: () => true }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' } }), useTradingLive: () => true }));
@@ -187,4 +187,19 @@ it.each([false, true])('follow stops with the permission explanation when a canc
     expect(m.notify.mock.calls.some(c => c[0].title === '鋪單跟隨：刪單未確認')).toBe(false);
     expect(operationNotice(m.notify, '鋪單跟隨已停止')).toMatchObject({ body: expect.stringContaining('此金鑰沒有交易權限') });
     expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
+});
+
+it.each(['全撤', '動態跟隨現價'])('#563 鋪單%s 不刪共用 id，說明原因', async action => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+    const { recordGridOwner } = await import('./grid-ticket');
+    recordGridOwner(accounts[0]!, 'shared', 'grid:p1');
+    const t = gridTrade(accounts[0]!, 90, 'shared');
+    t.order.seqno = '000000';
+    await act(async () => { view = create(createElement(GridTicket, { contract, trades: [t], panelId: 'p1' })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { btn(action).props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.cancel).not.toHaveBeenCalled();
+    expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('原下單通路') }));
 });

@@ -4,6 +4,8 @@
 // authoritative reconcile (update_status), acknowledging an unknown exit and
 // removing a plan. Nothing here sends or resends an order.
 
+import { SharedOrderLock } from './shared-order-lock';
+import { isSharedOrder } from '../lib/shared-order';
 import { useEffect, useState } from 'react';
 import {
     acknowledgeBracketExit,
@@ -157,7 +159,7 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
                     </button>
                 )}
                 {workingEntry > 0 && plan.entryCancel !== 'unconfirmed' && (
-                    <button
+                    isSharedOrder({ order: plan, account: plan.account }) ? <SharedOrderLock /> : <button
                         className={styles.button}
                         disabled={busy || plan.entryCancel === 'sending'}
                         title='只送出一次刪單，不會自動重試或重送任何委託'

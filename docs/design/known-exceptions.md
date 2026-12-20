@@ -79,7 +79,7 @@
 - **設計系統定案（2026-12-10）後要做的元件與設定**（ui-design-system.md 對應章節已寫好規格）：
   - 字級設定加 150%「特大」（`src/lib/theme-store.ts` 的 `FontScale` 目前只有 1／1.15／1.3）；做好之前截圖用開發者工具把 `html` 的 `font-size` 設成 24px。
   - 設定〈顯示〉加「自選清單閃動」：整列閃（預設）／只閃價格格／不閃；報價表、T 字報價改成只閃最新價那一格；同一列或同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。
-  - `src/ui` 加 `Tooltip`、`ContextMenu`、按鈕兩段式與確認對話框、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。
+  - `src/ui` 加 `ContextMenu`、按鈕兩段式與確認對話框、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。
   - 共用格式函式：已建在 `src/lib/utils/format.ts`，千分位跟著設定「數字千分位」（〈數字格式〉）；剩下逐面板換。
   - 字體：清單加 `'PingFang TC'`、`'Microsoft JhengHei'`；Inter 與 JetBrains Mono 隨 App 打包（不從 Google Fonts 載入）；JetBrains Mono 補載 600；`display` 與 `body` 併成 `sans`。
   - 通知（`event-toasts`）照色彩 v3 換樣式：拿掉色條與彩色外光，只有圖示帶色；標題拿掉 emoji。

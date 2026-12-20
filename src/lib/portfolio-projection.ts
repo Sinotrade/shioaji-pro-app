@@ -1,4 +1,5 @@
 import { canTrade } from './account-tradable';
+import { isSharedOrder } from './shared-order';
 import { orderLookupOrdno, type OrderEventReport } from './order-report';
 import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
@@ -47,6 +48,7 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     // Never apply its fill to the parent account's position.
     if (!account || text(body.subaccount) || body.combo === true || (body.combo && typeof body.combo === 'object')) return null;
     const trade = trades.find(t => t.order.id === report.tradeId
+        && (!isSharedOrder(t) || t.order.ordno === orderLookupOrdno(report))
         && t.account?.account_type === account.account_type
         && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
     const lot = text(body.order_lot);

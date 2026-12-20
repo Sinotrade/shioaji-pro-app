@@ -207,6 +207,13 @@ export const linkTrigger = style({
 });
 
 // z-index 300：蓋在對話框（209–213）上面
+export const tooltipLayer = style({ zIndex: vars.z.popover });
+export const tooltip = style({
+    background: vars.color.foreground, color: vars.color.background,
+    fontSize: vars.fontSize[2], borderRadius: vars.radius.sm,
+    padding: `${vars.space[2]} ${vars.space[3]}`, maxWidth: 'var(--available-width)', boxShadow: vars.shadow.popover,
+});
+
 export const positioner = style({ zIndex: 300 });
 
 // 下拉選單：按鈕外觀是 components/controls.css.ts 的 selectButton，另外排好內容和箭頭

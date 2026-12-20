@@ -19,6 +19,7 @@ import type {
     TabGroupPanelProps,
     TabGroupSplitLayoutProps,
     TabsProps,
+    TooltipProps,
 } from './types';
 
 // 分割版面樹的純函式與常數不需要瀏覽器，用真的
@@ -165,3 +166,6 @@ export const TabGroupPanel = <G extends string>({ strip, children }: TabGroupPan
 // 替身：一直掛著（和真的一樣不卸載），看不見時 hidden；沒有瀏覽器，不呼叫 onShown
 export const RetainedPaneHost = <G extends string>({ isVisible, children }: RetainedPaneHostProps<G>) =>
     h('div', { role: isVisible ? 'tabpanel' : undefined, hidden: !isVisible }, children);
+
+export function Tooltip({ children }: TooltipProps) { return children; }
+export function TooltipProvider({ children }: { children: React.ReactNode }) { return children; }

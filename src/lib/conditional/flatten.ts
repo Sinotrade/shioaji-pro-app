@@ -10,6 +10,7 @@
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
+import { SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
 import { createAccountQuery } from '../account-query';
 import { canTrade } from '../account-tradable';
 import { getAccountState } from '../account-store';
@@ -215,15 +216,18 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
         const answers = await Promise.allSettled(working.map(t => cancelVerifiedOrder(t, account, {
             beforeSend: () => { if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單'); },
         })));
+        const skipped: string[] = [];
         answers.forEach((r, i) => {
             const t = working[i]!;
             const code = t.contract.target_code || t.contract.code;
             if (r.status === 'fulfilled' && r.value.status.status === 'Cancelled') result.cancelled += 1;
             else {
                 blocked.add(`${account.account_type}:${account.account_id}:${code}`);
+                if (r.status === 'rejected' && r.reason instanceof SharedOrderError) { skipped.push(code); return; }
                 result.cancelFailed.push(`${code} 刪單未確認${r.status === 'rejected' ? `（${r.reason instanceof Error ? r.reason.message : String(r.reason)}）` : ''}`);
             }
         });
+        if (skipped.length) result.cancelFailed.push(`${[...new Set(skipped)].join('、')} 未刪單 ${skipped.length} 筆（${SHARED_ORDER_REASON}）`);
     }
     // 3. read positions again and close exactly what is held
     if (!sameServer()) return switched();

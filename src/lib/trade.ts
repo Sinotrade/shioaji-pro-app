@@ -5,7 +5,8 @@ import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
 import { voiceIntentSend } from './broadcast/broadcast-intent';
-import { cancellationSummary } from './trade-mutations';
+import { isSharedOrder, orderRowId } from './shared-order';
+import { cancelEligible, cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
@@ -565,14 +566,14 @@ export async function cancelAllOrders(): Promise<number> {
     const rs = await Promise.allSettled(fetches);
     query.assertCurrent();
     const failedAccounts = rs.filter(r => r.status === 'rejected').length;
-    const merged = rs.flatMap((r) =>
-        r.status === 'fulfilled' ? r.value : [],
+    const merged = rs.flatMap((r, i) =>
+        r.status === 'fulfilled' ? r.value.map(t => ({ ...t, account: t.order.account ?? tradable[i] })) : [],
     );
-    // server 可能每呼叫回整份快取 — 以委託 id 去重，空 id 不合併
+    // server 可能每呼叫回整份快取。共用 id 按帳戶與書號去重，缺書號時逐列計數。
     const seen = new Set<string>();
     const all: Trade[] = [];
     for (const t of merged) {
-        const k = t.order.id;
+        const k = isSharedOrder(t) && !t.order.ordno ? null : orderRowId(t);
         if (k && seen.has(k)) continue;
         if (k) seen.add(k);
         all.push(t);
@@ -580,7 +581,7 @@ export async function cancelAllOrders(): Promise<number> {
     const working = all.filter((t) =>
         remainingWorkingOrderQuantity(t) > 0,
     );
-    const results = await cancelOrders(working.map((t) => t.order.id));
+    const results = await cancelEligible(working, cancelOrders);
     const summary = cancellationSummary(results);
     const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
     notify({

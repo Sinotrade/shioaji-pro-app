@@ -14,6 +14,7 @@ import { Select as BSelect } from '@base-ui/react/select';
 import { Slider as BSlider } from '@base-ui/react/slider';
 import { Switch as BSwitch } from '@base-ui/react/switch';
 import { Tabs as BTabs } from '@base-ui/react/tabs';
+import { Tooltip as BTooltip } from '@base-ui/react/tooltip';
 import { Toggle as BToggle } from '@base-ui/react/toggle';
 import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
 import { SortableContext, useSortable } from '@dnd-kit/sortable';
@@ -37,6 +38,7 @@ import type {
     SliderProps,
     SwitchProps,
     TabsProps,
+    TooltipProps,
 } from './types';
 import type { TabDragItemData } from './tab-group/drag/tab-drag-data';
 import { resolveTabIndicatorEdges } from './tab-group/drag/tab-insertion';
@@ -596,6 +598,28 @@ export function Collapsible({ label, triggerClassName, panelClassName, children 
                 <div className={panelClassName}>{children}</div>
             </BCollapsible.Panel>
         </BCollapsible.Root>
+    );
+}
+
+export function TooltipProvider({ children }: { children: ReactNode }) {
+    return <BTooltip.Provider delay={400}>{children}</BTooltip.Provider>;
+}
+
+export function Tooltip({ label, children }: TooltipProps) {
+    const [open, setOpen] = useState(false);
+    useEscClose(() => setOpen(false), open);
+    return (
+        <BTooltip.Root open={open} onOpenChange={(next, details) => {
+            if (details.reason === 'escape-key') details.cancel();
+            else setOpen(next);
+        }}>
+            <BTooltip.Trigger render={children} />
+            <BTooltip.Portal>
+                <BTooltip.Positioner className={css.tooltipLayer} sideOffset={spacePx(2)} collisionPadding={spacePx(3)}>
+                    <BTooltip.Popup className={css.tooltip}>{label}</BTooltip.Popup>
+                </BTooltip.Positioner>
+            </BTooltip.Portal>
+        </BTooltip.Root>
     );
 }
 

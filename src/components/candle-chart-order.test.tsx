@@ -360,6 +360,18 @@ describe('chart order settings button', () => {
         expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith(id, 107);
     });
 
+    it('#563 同 id 兩條委託線都不能刪改，拖曳不誤抓鄰近一般單', async () => {
+        const drag = await orderDrag(t => [103, 120].map(price => ({ ...t, account: F1,
+            order: { ...t.order, id: 'shared', seqno: '000000', ordno: String(price), price } })));
+        expect(view.root.findAllByType('button').filter(b => b.props['aria-disabled'] && b.props['aria-label']?.includes('原下單通路'))).toHaveLength(2);
+        for (const y of [103, 120]) {
+            await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', y)); });
+            await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', 107)); });
+            await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', 107)); });
+        }
+        expect(m.updatePrice).not.toHaveBeenCalled();
+    });
+
     it('委託線正常拖曳放開只送出一次改價', async () => {
         const drag = await orderDrag();
         await drag.start(); await drag.release(); await drag.release();

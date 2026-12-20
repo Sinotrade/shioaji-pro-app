@@ -1,3 +1,5 @@
+import { SharedOrderLock } from './shared-order-lock';
+import { isSharedOrder } from '../lib/shared-order';
 import { RefreshButton } from './refresh-button';
 import { reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -638,7 +640,7 @@ export function ComboTicket() {
 
     const doCancel = async (t: ComboTrade) => {
         try {
-            await cancelComboOrder(t.order.id);
+            await cancelComboOrder(t.order);
             notify({ kind: 'ok', title: '🗑 組合刪單已送出', body: t.order.id });
         } catch (e) {
             notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
@@ -987,8 +989,8 @@ export function ComboTicket() {
             {working.length > 0 && (
                 <>
                     <span className={styles.fieldLabel}>在途組合單</span>
-                    {working.map((t) => (
-                        <span key={t.order.id} className={styles.costRow}>
+                    {working.map((t, i) => (
+                        <span key={`${t.order.id}:${i}`} className={styles.costRow}>
                             {t.order.action === 'Buy' ? '買' : '賣'}{' '}
                             {t.contract.legs
                                 .map((l) =>
@@ -999,12 +1001,12 @@ export function ComboTicket() {
                                 .join(' ')}{' '}
                             {t.order.quantity} @ {fmtPrice(t.order.price)}（
                             {orderStatusLabel(t.status.status)}）{' '}
-                            <button
+                            {isSharedOrder({ order: t.order, account: { account_type: 'F' } }) ? <SharedOrderLock /> : <button
                                 className={dock.cancelBtn}
                                 onClick={() => void doCancel(t)}
                             >
                                 刪單
-                            </button>
+                            </button>}
                         </span>
                     ))}
                 </>

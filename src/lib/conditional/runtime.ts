@@ -57,7 +57,7 @@ export function flattenSummary(r: FlattenResult): string {
         `停止條件單 ${r.stopped} 張`,
         `刪除委託 ${r.cancelled} 筆`,
         // 平倉量／剩餘量＝持倉數量：遮金額時不露，畫面渲染時可重遮（#268）
-        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : '沒有需要平倉的部位',
+        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : r.cancelFailed.length ? '未送出平倉單' : '沒有需要平倉的部位',
     ];
     const problems = [
         ...remainingText(r),

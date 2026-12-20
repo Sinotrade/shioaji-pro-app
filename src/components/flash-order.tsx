@@ -53,7 +53,7 @@ import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
@@ -1647,7 +1647,7 @@ function FlashOrderTw({
         cancelTimers.current.add(timer);
         let results: PromiseSettledResult<Trade>[];
         try {
-            results = await cancelOrders(ids, undefined, cancelGuard());
+            results = await cancelEligible(targets, eligible => cancelOrders(eligible, undefined, cancelGuard()));
         } catch (e) {
             release(ids);
             throw e;
@@ -1690,7 +1690,7 @@ function FlashOrderTw({
             return;
         }
         noteOrderTraceEntry(targets.map((t) => t.order.id), 'flash 全刪');
-        const results = await cancelOrders(targets.map((t) => t.order.id), undefined, guard);
+        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
         const summary = cancellationSummary(results);
         notify({
             kind: summary.kind,
@@ -1723,7 +1723,7 @@ function FlashOrderTw({
                 return;
             }
             noteOrderTraceEntry(targets.map((t) => t.order.id), side === 'buy' ? 'flash 買全刪' : 'flash 賣全刪');
-            const results = await cancelOrders(targets.map((t) => t.order.id), undefined, guard);
+            const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
             const summary = cancellationSummary(results);
             notify({ kind: summary.kind, title, body: `${code}：${summary.body}` });
             onOrdersChangedRef.current?.();

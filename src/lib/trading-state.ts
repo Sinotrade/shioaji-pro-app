@@ -24,6 +24,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
+import { isSharedOrder, orderRowId } from './shared-order';
 import { isExchangeReturn, isFuturesReservation, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
@@ -394,7 +395,7 @@ function settleReturns(id?: string) {
         if (id !== undefined && report.id !== id) continue;
         const old = state.trades.find(t => t.order.id === report.id && t.account?.account_type === 'F'
             && `${orderKey(t.account, t.order.id)}:${report.ordno}` === key
-            && (t.order.ordno === report.ordno || (!t.order.ordno && report.seqno !== '000000'
+            && (t.order.ordno === report.ordno || (!t.order.ordno && !isSharedOrder({ order: report, account: t.account })
                 && !!report.seqno && t.order.seqno === report.seqno)));
         if (old) {
             let rows = [old];
@@ -762,16 +763,16 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
         // those by content instead (one-to-one, in place, so the list stays
         // chronological); unmatched local ones are kept like any other order.
         const identified = incoming.filter(t => t.order.id);
-        const byId = new Map(identified.map(t => [t.order.id, t]));
+        const byId = new Map(identified.map(t => [orderRowId(t), t]));
         const idless = new Map<string, AccountedTrade[]>();
         for (const t of incoming) if (!t.order.id) idless.set(idlessKey(t), [...idless.get(idlessKey(t)) ?? [], t]);
         merged = state.trades.map(t => {
             if (!matches(t.account)) return t;
-            if (t.order.id) { const fresh = byId.get(t.order.id); return fresh ? keepHeldDeals(fresh, t) : t; }
+            if (t.order.id) { const fresh = byId.get(orderRowId(t)); return fresh ? keepHeldDeals(fresh, t) : t; }
             return idless.get(idlessKey(t))?.shift() ?? t;
         });
-        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => t.order.id));
-        merged.push(...identified.filter(t => !known.has(t.order.id)), ...[...idless.values()].flat());
+        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(orderRowId));
+        merged.push(...identified.filter(t => !known.has(orderRowId(t))), ...[...idless.values()].flat());
     }
     let replayFailed = false;
     const local = new Map(state.trades.filter(t => matches(t.account)).map(t => [t.order.id, t.status.cancel_quantity]));
@@ -1676,7 +1677,8 @@ function start() {
         }
         else {
             const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } })?.account;
-            const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
+            const shared = isSharedOrder({ order: report, account: { account_type: report.market === 'futures' ? 'F' : 'S' } });
+            const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}${shared ? ':' + report.ordno : ''}`;
             noteOrderReport(report); // debug trace only (VITE_DEBUG_ORDER_TRACE=1)
             const returned = isExchangeReturn(report);
             const ended = returned || (report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00');

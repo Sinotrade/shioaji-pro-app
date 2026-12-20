@@ -227,6 +227,12 @@ describe('#561 returns and cancellations settle and clear', () => {
         await refresh('orders');
         expect(orders().needsReconcile).toBe(false);
     });
+    it('#563 preserves both working rows and assigns the fill by book number', async () => {
+        const shared = { id: '64e88605', seqno: '000000' };
+        await emit(order('New', { ...shared, ordno: 'a0001' }), order('New', { ...shared, ordno: 'a0002', price: 102 }, { ts: 2 }));
+        await emit(deal('D1', 1, { trade_id: shared.id, seqno: shared.seqno, ordno: 'a0002K1Y' }));
+        expect(store.getTradingState().trades.map(t => [t.order.price, t.status.deal_quantity])).toEqual([[100, 0], [102, 1]]);
+    });
     it('keeps orders that share an id (seqno 000000) apart by book number', async () => {
         const shared = { id: '64e88605', seqno: '000000' };
         mocks.trades.mockResolvedValue([queried({ ...shared, ordno: 'a0001' }), queried({ ...shared, ordno: 'a0002' })]);

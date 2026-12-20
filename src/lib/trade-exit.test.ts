@@ -293,3 +293,22 @@ it('foreign-underlying warrant: one-click market exit refused before confirmatio
     expect(m.confirm).not.toHaveBeenCalled();
     expect(m.stock).not.toHaveBeenCalled();
 });
+
+it('#563 Esc 全刪按查詢帳戶判斷，保留兩筆共用 id 的未刪數，正常單仍去重', async () => {
+    m.accounts = [{ ...account, account_type: 'F' }];
+    const row = (id: string, seqno: string, ordno: string) => ({
+        order: { id, seqno, ordno, quantity: 1 },
+        status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0 },
+    });
+    const normal = row('one', '123456', 'a0001');
+    const shared = row('shared', '000000', 'a0002');
+    m.fetch.mockResolvedValue([normal, normal, shared, shared, row('shared', '000000', 'a0003')]);
+    m.cancel.mockResolvedValue({ status: { status: 'Cancelled' } });
+    const notice = vi.fn();
+    const off = onNotice(notice);
+    try {
+        expect(await cancelAllOrders()).toBe(1);
+        expect(m.cancel).toHaveBeenCalledExactlyOnceWith('one');
+        expect(operationNotice(notice, /全部刪單/)).toMatchObject({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) });
+    } finally { off(); }
+});
