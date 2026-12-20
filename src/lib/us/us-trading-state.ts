@@ -48,6 +48,8 @@ export interface UsTradingState {
     error: string | null;
     /** 回報可能漏收的提示（重連、跳號、快取不健康）；權威查詢成功後清除 */
     hint: string | null;
+    /** 庫存可能漏收成交（重連、跳號）的最新一次編號；那之後開始的庫存查詢有結果才歸零（hint 只管委託的對帳） */
+    positionsMissed?: number;
     positions: (IntlPosition & { account: Account })[];
     /** 各帳戶最後一次庫存查詢的結果；重新查詢期間維持上次結果，沒有可信結果時為 undefined */
     positionStatusByAccount?: Record<string, 'ready' | 'error'>;
@@ -157,7 +159,7 @@ let hintGeneration = 0;
 function raiseHint() {
     hintGeneration += 1;
     for (const a of usAccounts()) pendingReconcile.add(keyOf(a));
-    publish({ hint: US_DEAL_UNHEALTHY_HINT });
+    publish({ hint: US_DEAL_UNHEALTHY_HINT, positionsMissed: hintGeneration });
 }
 let hintCheck: { generation: number; run: Promise<void> } | null = null;
 /** 每次健康度檢查加一：只有最新的那次能發布結果 */
@@ -632,12 +634,12 @@ function retryPositionsSoon() {
 let positionsSeq = 0;
 /** `state.positions` 來自哪個伺服器與模式：換了就不能拿來當「上次資料」保留 */
 let positionsOrigin: { base: string; simulation?: boolean } | null = null;
-/** 模式暫時未知（/info 失敗）不算換了：之後得知是另一個模式時才清 */
+/** 模式暫時未知（/info 失敗）不算換了：之後得知是另一個模式時才清。從沒得知模式時查的，得知後也不沿用 */
 function positionsFromElsewhere(): boolean {
     if (!positionsOrigin) return false;
     if (positionsOrigin.base !== getApiBase()) return true;
     const mode = knownServerInfo()?.simulation;
-    return mode !== undefined && positionsOrigin.simulation !== undefined && mode !== positionsOrigin.simulation;
+    return mode !== undefined && mode !== positionsOrigin.simulation;
 }
 function notePositionsOrigin() {
     const base = getApiBase();
@@ -648,6 +650,9 @@ function notePositionsOrigin() {
 export async function refreshUsPositions(): Promise<void> {
     if (!serverReadsReady()) return;
     const seq = ++positionsSeq;
+    // 這次查詢取代作廢查詢排的重查
+    if (positionsRetry) { clearTimeout(positionsRetry); positionsRetry = null; }
+    const missed = state.positionsMissed;
     const queriedAt = Date.now();
     const accounts = usAccounts();
     if (!accounts.length) { serverPositions = []; publish({ positions: [], positionStatusByAccount: {}, positionsStatus: 'idle', positionsError: null }); syncPositionQuotes(); return; }
@@ -695,11 +700,13 @@ export async function refreshUsPositions(): Promise<void> {
         }
     }
     notePositionsOrigin();
+    // 失敗的帳戶已標 error；查詢期間又漏收的不算涵蓋
+    const positionsMissed = state.positionsMissed === missed ? 0 : state.positionsMissed;
     if (error) {
         // 只替換成功的帳戶。整批不是 ready：持倉頁不顯示這些列，remarkPositions 也不會用
         // 上次完整查詢的 serverPositions 蓋掉它們；serverPositions 等下次整批成功才換。
         const changed = Object.values(positionStatusByAccount).includes('ready');
-        publish({ positions: rows, positionStatusByAccount, positionsStatus: 'error', positionsError: error,
+        publish({ positions: rows, positionStatusByAccount, positionsMissed, positionsStatus: 'error', positionsError: error,
             positionsVersion: state.positionsVersion + (changed ? 1 : 0) });
         syncPositionQuotes();
         return;
@@ -707,7 +714,7 @@ export async function refreshUsPositions(): Promise<void> {
     // 查詢回來的 market_price 是後端參考價（不一定是最後成交）：依計價時段偏好用即時成交重算
     serverPositions = rows;
     serverPositionsAt = queriedAt;
-    publish({ positions: rows.map(markFromServer), positionStatusByAccount, positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: queriedAt });
+    publish({ positions: rows.map(markFromServer), positionStatusByAccount, positionsMissed, positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: queriedAt });
     syncPositionQuotes();
     loadRegularSnapshots();
 }

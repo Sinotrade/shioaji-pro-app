@@ -311,9 +311,9 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     }, [attachUsSnapshots]);
 
     const members = useHoldingsItems(inventory?.keys, items, setItems, attachSnapshots);
-    const unread = !!inventory?.unread;
-    const readHoldings = useRef(inventory?.retry);
-    readHoldings.current = inventory?.retry;
+    const unread = inventory?.unread ?? 0;
+    const readHoldings = useRef(inventory?.read);
+    readHoldings.current = inventory?.read;
     useEffect(() => { if (unread) readHoldings.current?.(); }, [unread]);
     const refreshHeld = useRef(() => Promise.resolve());
     refreshHeld.current = () => members.refresh(contract => resolveWatchlistContract(toWire(contract)));

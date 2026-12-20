@@ -532,6 +532,63 @@ describe('partial H failure and the rows other code derives from the last full r
         expect(rows()).toEqual(['0000001:AAPL:1']);
     });
 
+    it('drops rows read before the mode was known once another environment may be behind them', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        m.positions.mockRejectedValue(new Error('offline'));
+        await us.refreshUsPositions();
+        expect(rows()).toEqual([]);
+        expect(us.getUsTradingState().positionsStatus).toBe('error');
+    });
+
+    it('a retry left by a dropped read does not replace a newer read in flight', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Date.UTC(2026, 10, 18, 15, 0));
+        us.startUsTradingState();
+        const dropped = us.refreshUsPositions();
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await dropped;
+        m.positions.mockClear();
+        let finish!: () => void;
+        const held = new Promise<unknown[]>(r => { finish = () => r([position]); });
+        m.positions.mockReturnValue(held);
+        await vi.advanceTimersByTimeAsync(400); // 模式變更後的重查已送出，還沒回來
+        expect(m.positions).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(m.positions).toHaveBeenCalledTimes(2);
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(us.getUsTradingState().positionsStatus).toBe('ready');
+    });
+
+    it('a gap marks positions as possibly missed until a read that started after it succeeds, also for one account', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Date.UTC(2026, 10, 18, 15, 0));
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Degraded', reasons: [] });
+        us.startUsTradingState();
+        const gap = async () => {
+            m.streamStatus = 'live'; m.statusListener!();
+            m.streamStatus = 'down'; m.statusListener!();
+            m.streamStatus = 'live'; m.statusListener!();
+            await vi.advanceTimersByTimeAsync(0);
+        };
+        await gap();
+        const first = us.getUsTradingState().positionsMissed;
+        expect(first).toBeGreaterThan(0);
+        let finish!: () => void;
+        const held = new Promise<unknown[]>(r => { finish = () => r([position]); });
+        m.positions.mockReturnValueOnce(held).mockRejectedValueOnce(new Error('offline'));
+        const early = us.refreshUsPositions();
+        await gap();
+        finish();
+        await early;
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(first!);
+        m.positions.mockResolvedValueOnce([position]).mockRejectedValueOnce(new Error('offline'));
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState()).toMatchObject({ positionsMissed: 0, positionsStatus: 'error' });
+        m.streamStatus = 'down';
+    });
+
     it('keeps the rows when the mode is only briefly unknown', async () => {
         observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
         await us.refreshUsPositions();

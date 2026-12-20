@@ -29,8 +29,8 @@ const active = 'sj-pro-active-watchlist';
 let state: ReturnType<typeof useWatchlist>;
 let root: ReactTestRenderer;
 const read = vi.fn();
-function Probe({ keys, unread = false }: { keys: string[]; unread?: boolean }) {
-    state = useWatchlist({ keys, phase: 'ready', retained: false, reconcile: false, unread, options: [], selected: '', select: vi.fn(), retry: read });
+function Probe({ keys, unread = 0 }: { keys: string[]; unread?: number }) {
+    state = useWatchlist({ keys, phase: 'ready', retained: false, reconcile: false, unread, options: [], selected: '', select: vi.fn(), retry: vi.fn(), read });
     return null;
 }
 const render = (keys = ['T', 'US:T']) => createElement(Probe, { keys });
@@ -170,7 +170,7 @@ it('switching out releases only the watchlist share of a held quote', async () =
     const contract = { code: 'T', exchange: 'TSE', security_type: 'STK', target_code: null } as const;
     const otherPanel = retainQuote(contract, 'Tick');
     function Quotes() {
-        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, reconcile: false, unread: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, reconcile: false, unread: 0, options: [], selected: '', select: vi.fn(), retry: vi.fn(), read: vi.fn() });
         useQuote(state.items[0]?.contract.code ?? null);
         return null;
     }
@@ -272,12 +272,15 @@ it('a re-read from holdings also clears another list’s rejected save, so switc
 });
 
 it('reads unread holdings only once 庫存 is the active list', async () => {
-    await act(async () => { root = create(createElement(Probe, { keys: [], unread: true })); });
+    await act(async () => { root = create(createElement(Probe, { keys: [], unread: 1 })); });
     expect(read).not.toHaveBeenCalled();
     await act(async () => { state.setActiveList(HOLDINGS_ID); });
     expect(read).toHaveBeenCalledTimes(1);
-    await act(async () => { root.update(createElement(Probe, { keys: [], unread: true })); });
+    await act(async () => { root.update(createElement(Probe, { keys: [], unread: 1 })); });
     expect(read).toHaveBeenCalledTimes(1);
+    // 讀取中又漏收：再查一次
+    await act(async () => { root.update(createElement(Probe, { keys: [], unread: 2 })); });
+    expect(read).toHaveBeenCalledTimes(2);
     noWrites();
 });
 

@@ -63,8 +63,11 @@ export function holdingsView(input: Input, saved: string) {
 export type WatchlistHoldings = Omit<ReturnType<typeof holdingsView>, 'failed'> & {
     /** 不是查詢失敗，而是可能漏收成交（例如串流中斷過），要重新查詢才能確認 */
     reconcile: boolean;
-    /** 範圍內的美股庫存還沒有人查過，或可能漏收成交後還沒重查：只有庫存是目前清單時才查（retry） */
-    unread: boolean;
+    /** 範圍內的美股庫存還沒有人查過，或可能漏收成交後還沒重查：只有庫存是目前清單時才查（read）。
+     * 0＝不用查；每次漏收換一個值，讀取中又漏收也會再查 */
+    unread: number;
+    /** 只重查美股庫存；台股的對帳由 trading-state 自己安排 */
+    read(): void;
     select(value: string): void;
     retry(): void;
 };

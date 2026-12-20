@@ -8,7 +8,7 @@ const stock = { account_type: 'S', broker_id: '9A95', account_id: '1234567', sig
 const intl = { ...stock, account_type: 'H' };
 const accounts = { accounts: [stock, intl], loaded: true, loadError: false };
 const initialUs = { positions: [{ account: intl, code: 'AAPL', quantity: '1' }], positionsStatus: 'error', positionsVersion: 1 };
-let us: typeof initialUs & { positionStatusByAccount?: Record<string, string>; trades?: unknown[]; hint?: string | null; positionsUpdatedAt?: number } = initialUs;
+let us: typeof initialUs & { positionStatusByAccount?: Record<string, string>; trades?: unknown[]; positionsMissed?: number } = initialUs;
 const usListeners = new Set<() => void>();
 const retryUs = vi.fn();
 const retryTw = vi.fn();
@@ -110,27 +110,32 @@ it('shows a failed US read as loading while it is read again, and only the query
     expect(result).toMatchObject({ phase: 'loading', keys: ['US:AAPL'] });
 });
 
-it('reports US holdings nobody has read yet, and reads only that market when asked', async () => {
+it('reports US holdings nobody has read yet, and reads only that market, even during a manual retry', async () => {
     us = { ...initialUs, positions: [], positionsStatus: 'idle' };
-    act(() => { root = create(createElement(Probe)); });
-    expect(result).toMatchObject({ phase: 'loading', unread: true });
+    act(() => { root = create(createElement(Probe, { reasons: ['disconnect'] })); });
+    expect(result.unread).not.toBe(0);
     expect(retryUs).not.toHaveBeenCalled();
-    await act(async () => { await result.retry(); });
+    retryUs.mockResolvedValue(undefined);
+    let finish!: () => void;
+    retryTw.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    act(() => { void result.retry(); });
+    retryUs.mockClear();
+    act(() => result.read());
     expect(retryUs).toHaveBeenCalledTimes(1);
-    expect(retryTw).not.toHaveBeenCalled();
+    expect(retryTw).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
     act(() => result.select(result.options[0]!.value));
-    expect(result).toMatchObject({ phase: 'empty', unread: false });
+    expect(result.unread).toBe(0);
 });
 
-it('possibly missed US fills need one new read before an empty result is confirmed', () => {
-    const ready = { ...initialUs, positions: [], positionsStatus: 'ready', positionStatusByAccount: { 'H:9A95:1234567': 'ready' } };
-    us = { ...ready, positionsUpdatedAt: Date.now() - 1000 };
+it('possibly missed US fills need a new read before an empty result is confirmed, once per gap', () => {
+    us = { ...initialUs, positions: [], positionsStatus: 'ready', positionStatusByAccount: { 'H:9A95:1234567': 'ready' } };
     act(() => { root = create(createElement(Probe)); });
-    expect(result).toMatchObject({ phase: 'empty', unread: false });
-    act(() => { us = { ...us, hint: 'gap' }; usListeners.forEach(l => l()); });
-    expect(result).toMatchObject({ phase: 'loading', unread: true });
-    act(() => { us = { ...us, hint: null }; usListeners.forEach(l => l()); });
-    expect(result.unread).toBe(true);
-    act(() => { us = { ...us, positionsUpdatedAt: Date.now() + 1000, positionsVersion: 2 }; usListeners.forEach(l => l()); });
-    expect(result).toMatchObject({ phase: 'empty', unread: false });
+    expect(result).toMatchObject({ phase: 'empty', unread: 0 });
+    for (const gap of [1, 2]) {
+        act(() => { us = { ...us, positionsMissed: gap }; usListeners.forEach(l => l()); });
+        expect(result).toMatchObject({ phase: 'loading', unread: gap });
+    }
+    act(() => { us = { ...us, positionsMissed: 0 }; usListeners.forEach(l => l()); });
+    expect(result).toMatchObject({ phase: 'empty', unread: 0 });
 });
