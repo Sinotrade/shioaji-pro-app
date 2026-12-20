@@ -947,6 +947,22 @@ describe('#564 — 20 lots, 12 executed, 8 returned', () => {
         return t;
     }
 
+    /** The refreshed row of the sequence's listing step. */
+    function listed(steps: string[], id: string) {
+        if (steps.includes('ListingShort')) {
+            const t = cacheTrade(id, F1, [{ seq: 'd5', quantity: 5 }]);
+            t.order.quantity = t.status.order_quantity = 20;
+            t.status.status = 'Filled';
+            return t;
+        }
+        const t = listing(id, steps.includes('Deal5'));
+        if (steps.includes('ListingNoCancel')) {
+            t.status.status = 'PartFilled';
+            t.status.cancel_quantity = 0;
+        }
+        return t;
+    }
+
     function report(step: string, id: string, n: number) {
         if (step.startsWith('Deal')) {
             const quantity = Number(step.slice(4));
@@ -1000,6 +1016,53 @@ describe('#564 — 20 lots, 12 executed, 8 returned', () => {
         expect(engine.getTriggers()[0]!.quantity).toBe(5);
     });
 
+    it('another order that repeats the exit id settles nothing and adds no fills', async () => {
+        await boot();
+        await pair();
+        const id = engine.getExits()[0]!.orderId!;
+        await emit(report('CancelMissing', id, 1));
+        for (const change of [(t: Trade) => { t.contract.code = 'MXFJ6'; }, (t: Trade) => { t.order.action = 'Sell'; }]) {
+            const other = listing(id);
+            change(other);
+            m.refreshed.mockResolvedValue([other]);
+            await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + engine.OCO_RECHECK_MS + 10);
+            expect(engine.getExits()[0]!.filled).toBe(0);
+            expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+        }
+    });
+
+    it('a cancel read back as final, or answered after its report, leaves no pending warning', async () => {
+        const fired = async () => {
+            await boot();
+            const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { quantity: 20 }));
+            await flush();
+            await emit(report('Deal5', plan.orderId, 1));
+            await tick(47000);
+            return plan;
+        };
+        // the report comes first, the response then proves every lot
+        let plan = await fired();
+        m.cancel.mockImplementationOnce(async () => {
+            await emit(report('CancelMissing', plan.orderId, 2));
+            const t = listing(plan.orderId, true);
+            t.status.status = 'Cancelled';
+            return t;
+        });
+        await expect(bracket.cancelRemainingEntry(planOf(plan.id))).resolves.toBe('cancelled');
+        expect(planOf(plan.id)).toMatchObject({ entryClosed: true, filled: 12 });
+        expect(planOf(plan.id).issues.filter(i => i.detail.includes('待確認'))).toEqual([]);
+        // the balanced report closes the entry, the response itself proves nothing
+        plan = await fired();
+        m.cancel.mockImplementationOnce(async () => {
+            await emit(report('Deal7', plan.orderId, 2));
+            await emit(report('Cancel8', plan.orderId, 3));
+            return listing(plan.orderId, true); // sw: Filled for partial + cancel
+        });
+        await bracket.cancelRemainingEntry(planOf(plan.id));
+        expect(planOf(plan.id).entryClosed).toBe(true);
+        expect(planOf(plan.id).entryCancel).toBeUndefined();
+    });
+
     it('PartFilled with working lots never releases OCO', async () => {
         await boot();
         await pair();
@@ -1018,13 +1081,14 @@ describe('#564 — 20 lots, 12 executed, 8 returned', () => {
             await boot();
             const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { quantity: 20 }));
             await flush();
-            if (steps.includes('Listing') && !steps.includes('Restart')) m.refreshed.mockResolvedValue([listing(plan.orderId)]);
+            if (steps.some(x => x.startsWith('Listing')) && !steps.includes('Restart')) m.refreshed.mockResolvedValue([listed(steps, plan.orderId)]);
             for (const [i, step] of steps.entries()) {
                 if (step === 'Restart') {
                     if (steps.includes('Listing')) m.refreshed.mockResolvedValue([listing(plan.orderId)]);
                     await boot({ keepStore: true });
                 }
-                else if (step !== 'Listing') await emit(report(step, plan.orderId, i + 1));
+                else if (!step.startsWith('Listing')) await emit(report(step, plan.orderId, i + 1));
+                if (planOf(plan.id).filled < 12) expect(planOf(plan.id).entryClosed).toBe(false);
                 if (step === 'Reject' && !planOf(plan.id).entryClosed) expect(planOf(plan.id).entryCancel).toBe('unconfirmed');
             }
             expect(triggersOf(plan.id).map(t => t.quantity)).toEqual([12, 12]);
@@ -1035,14 +1099,16 @@ describe('#564 — 20 lots, 12 executed, 8 returned', () => {
             await boot();
             await pair();
             const id = engine.getExits()[0]!.orderId!;
+            if (steps.includes('ListingShort')) m.refreshed.mockResolvedValue([listed(steps, id)]);
             for (const [i, step] of steps.entries()) {
                 if (step === 'Restart') await boot({ keepStore: true });
-                else if (step !== 'Listing') await emit(report(step, id, i + 1));
+                else if (step === 'ListingShort') { await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10); await flush(); }
+                else if (!step.startsWith('Listing')) await emit(report(step, id, i + 1));
                 if (step === 'Reject') expect(engine.getExits()[0]!.status).toBe('incomplete');
                 if (engine.getExits()[0]!.filled < 12) expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
             }
-            if (!steps.includes('Listing')) expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
-            m.refreshed.mockResolvedValue([listing(id, steps.includes('Deal5'))]);
+            if (steps.at(-1) !== 'Listing' && steps.at(-1) !== 'ListingNoCancel') expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+            m.refreshed.mockResolvedValue([steps.includes('ListingNoCancel') ? listed(steps, id) : listing(id, steps.includes('Deal5'))]);
             await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
             expect(engine.getTriggers()[0]).toMatchObject({ quantity: 8 });
             expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();

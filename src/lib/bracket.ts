@@ -27,6 +27,7 @@ import {
     applyEntryFill,
     applyEntryOrderReport,
     applyEntryTrade,
+    closeEntry,
     bracketPhase,
     isLive,
     matchDeal,
@@ -566,7 +567,7 @@ async function reconcile(id: string, automatic?: { restore: boolean }): Promise<
             for (const p of plansFor(plan.account, env)) {
                 const row = trades.find(t => tradeMatchesPlan(t, p));
                 // a row whose counts contradict each other proves nothing: its warning stays
-                if (p.entryCancel === 'unconfirmed' || (row && listingRowFinality(row, p.filled) === 'inconsistent')) continue;
+                if ((!p.entryClosed && p.entryCancel === 'unconfirmed') || (row && listingRowFinality(row, p.filled) === 'inconsistent')) continue;
                 if (row) {
                     // what the listing cannot undo stays: an overfill, a fill after the close
                     update(p.id, x => ({ ...x, updatedAt: now, issues: x.issues.filter(i => i.code === 'overfill' || i.code === 'fill-after-close') }));
@@ -746,6 +747,8 @@ async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
     if (plan.entryCancel) throw new Error(plan.entryCancel === 'sending' ? '刪單處理中' : '刪單待確認，請先對帳，勿重送');
     if (workingEntryAfterExit(plan) <= 0) throw new Error('進場單已無剩餘委託');
     if (plan.env !== currentProtectionEnv()) throw new Error('此括號單屬於其他伺服器或模式，未送出刪單');
+    // the Cancel report may have closed the entry before this answer
+    const unconfirmed = (p: BracketPlan): BracketPlan => ({ ...p, entryCancel: p.entryClosed ? undefined : 'unconfirmed', updatedAt: Date.now() });
     update(id, p => ({ ...p, entryCancel: 'sending', updatedAt: Date.now() }));
     try {
         const trade = await cancelOrder(plan.orderId);
@@ -755,7 +758,7 @@ async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
         const final = trade?.order?.id === plan.orderId && trade.status?.status === 'Cancelled'
             && ['ended', 'filled'].includes(listingRowFinality(trade));
         if (!final) {
-            update(id, p => ({ ...p, entryCancel: 'unconfirmed', updatedAt: Date.now() }));
+            update(id, unconfirmed);
         } else {
             // every plan of this entry order (the tiers) is over, its fills first
             const siblings = plans.filter(p => p.orderId === plan.orderId && p.env === plan.env
@@ -763,7 +766,7 @@ async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
             for (const sib of siblings) {
                 update(sib.id, p => {
                     const next = applyEntryTrade({ ...p, entryCancel: undefined }, trade, Date.now(), 'cache');
-                    return { ...next, entryClosed: true };
+                    return closeEntry(next, Date.now());
                 });
             }
         }
@@ -774,7 +777,7 @@ async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
             throw error;
         }
         // CANCEL_UNCONFIRMED (#129) or any ambiguous failure: outcome unknown.
-        update(id, p => ({ ...p, entryCancel: 'unconfirmed', updatedAt: Date.now() }));
+        update(id, unconfirmed);
         return 'unconfirmed';
     }
 }

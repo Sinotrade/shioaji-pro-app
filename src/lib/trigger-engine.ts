@@ -41,7 +41,7 @@ import {
     applyExitFill,
     applyExitOrderReport,
     exitAccounted,
-    listingRowFinality,
+    exitRowFinality,
     fillsFromTrade,
     matchDeal,
     type AccountRef,
@@ -596,6 +596,14 @@ async function reconcileOcoExit(id: string, attempt = 1) {
         setTimeout(() => void reconcileOcoExit(id, attempt + 1), OCO_RECHECK_MS);
     }
 }
+/** Order ids repeat on other days: what the row states must be this order's. */
+function isExitRow(trade: Trade, rec: ExitRecord): boolean {
+    const { account: a, action } = trade.order;
+    const code = trade.contract?.target_code || trade.contract?.code;
+    return (!a || (a.broker_id === rec.account.broker_id && a.account_id === rec.account.account_id))
+        && (!code || code === rec.orderCode) && (!action || action === rec.action);
+}
+
 async function reconcileExit(rec: ExitRecord) {
     if (!rec.orderId || currentProtectionEnv() !== rec.env) return false;
     const rows = await refreshProtectionTrades(rec.env, rec.account);
@@ -603,13 +611,12 @@ async function reconcileExit(rec: ExitRecord) {
     const matches = rows.filter(t => t.order.id === rec.orderId);
     const trade = matches[0];
     if (!trade || matches.length !== 1) return false;
-    const a = trade.order.account;
-    if (a && (a.broker_id !== rec.account.broker_id || a.account_id !== rec.account.account_id)) return false;
+    if (!isExitRow(trade, rec)) return false;
     if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return false;
     applyExitTrade(trade, { account: rec.account });
     const current = exits.find(e => e.id === rec.id);
     if (!current || current.fillConflict) return false;
-    const finality = listingRowFinality({ order: { quantity: rec.quantity }, status: trade.status }, current.filled);
+    const finality = exitRowFinality(current, trade);
     return finality === 'filled' || finality === 'ended';
 }
 
@@ -2127,8 +2134,7 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
     for (const rec of exits.slice()) {
         if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
         if (opts.account && (rec.env !== currentProtectionEnv() || accountRefKey(opts.account) !== accountRefKey(rec.account))) continue;
-        const a = trade.order.account;
-        if (a && (a.broker_id !== rec.account.broker_id || a.account_id !== rec.account.account_id)) continue;
+        if (!isExitRow(trade, rec)) continue;
         updateExit(rec.id, e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());

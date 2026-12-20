@@ -370,7 +370,7 @@ export function applyEntryFill(p: BracketPlan, fill: FillEvidence, now: number):
 
 const pendingDetail = '刪單或退單數量待確認，請手動更新委託';
 
-function closeEntry(p: BracketPlan, now: number): BracketPlan {
+export function closeEntry(p: BracketPlan, now: number): BracketPlan {
     return { ...p, entryClosed: true, entryCancel: undefined, updatedAt: now,
         issues: p.issues.filter(i => i.detail !== pendingDetail) };
 }
@@ -383,6 +383,10 @@ function cancellation(r: OrderReport, account: AccountRef) {
     if (r.opType !== 'Cancel' || !reportAccountMatches(r, account)) return undefined;
     const status = reportBody(r)?.status as { cancel_quantity?: unknown } | undefined;
     return exactQuantity(status?.cancel_quantity, true) ?? undefined;
+}
+
+export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
+    return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
 }
 
 export function exitAccounted(e: BracketExit) {
@@ -417,8 +421,9 @@ export function applyEntryTrade(p: BracketPlan, trade: Trade, now: number, sourc
     if (trade.status.deal_quantity > Math.max(listed, next.filled)) {
         next = addIssue(next, 'lookup-failed', `委託顯示成交 ${trade.status.deal_quantity}，但成交明細只有 ${listed}；請對帳`, now);
     }
-    if (source !== 'refreshed' || next.entryClosed) return next;
-    const finality = listingRowFinality(trade, next.filled);
+    if (source !== 'refreshed') return next;
+    if (next.entryClosed) return next.entryCancel === 'unconfirmed' ? closeEntry(next, now) : next;
+    const finality = listingRowFinality(trade, next.filled, next[cancelled]);
     if (finality === 'ended' || finality === 'filled') return closeEntry(next, now);
     if (finality === 'inconsistent') {
         next = addIssue(next, 'report-mismatch', '對帳結果的委託數量彼此不一致，未據此判斷委託已結束；請至委託分頁確認', now);
@@ -463,7 +468,7 @@ function optionalQuantity(v: unknown): number | undefined | null {
  *   status: still working;
  * - counts that contradict each other: inconsistent (no evidence).
  */
-export function listingRowFinality(row: unknown, refreshedHeld?: number): ListingFinality {
+export function listingRowFinality(row: unknown, refreshedHeld?: number, reportedCancel = 0): ListingFinality {
     const r = (row ?? {}) as { order?: { quantity?: unknown }; status?: Record<string, unknown> };
     const st = r.status ?? {};
     const qty = exactQuantity(r.order?.quantity, true);
@@ -490,7 +495,9 @@ export function listingRowFinality(row: unknown, refreshedHeld?: number): Listin
     if (gone > qty || new Set(deals.map(d => d.seq)).size !== deals.length) return 'inconsistent';
     // A successful update_status can report Filled for a partial execution
     // without stating the returned balance. Never infer fills from the total.
+    // A reported cancellation that leaves lots unexplained proves the count stale.
     if (st.status === 'Filled' && refreshedHeld !== undefined && dealt !== undefined) {
+        if (reportedCancel > 0 && dealt + Math.max(cancelled ?? 0, reportedCancel) < qty) return 'inconsistent';
         return dealt > 0 && refreshedHeld === dealt && filled <= dealt && dealt + (cancelled ?? 0) <= qty
             ? 'filled' : 'inconsistent';
     }
