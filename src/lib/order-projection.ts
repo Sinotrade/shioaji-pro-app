@@ -73,7 +73,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         // absolute total. Its meaning after fills is not yet wire-verified.
         if (deals > 0 || !num(rec(body?.status)?.order_quantity) || report.orderQuantity > quantity) return null;
         const absoluteCancelled = quantity - report.orderQuantity;
-        if (absoluteCancelled < cancelled || report.cancelQuantity > absoluteCancelled) return null;
+        // 正式期貨一般連線的 order_quantity 是這次減的口數，興櫃整股不足一張或空值會是 0：
+        // 和已知刪單量＋這次減量對不上時（重播除外）交給對帳，不顯示推算的數量。
+        if (absoluteCancelled !== cancelled && absoluteCancelled !== cancelled + report.cancelQuantity) return null;
         cancelled = absoluteCancelled;
     } else if (report.opType === 'Cancel') {
         // Only confirm when known fills and this cancellation account for the
@@ -144,7 +146,9 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (quantity === old.status.deal_quantity) {
         return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
     }
+    const status = statusOf(old.order.quantity, quantity, old.status.cancel_quantity);
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
-        status: report.market === 'futures' && t.status.status === 'Cancelled' ? 'Cancelled' : statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
+        // 退單後補到的部分成交不會讓委託變回有效
+        status: report.market === 'futures' && t.status.status === 'Cancelled' && status === 'PartFilled' ? 'Cancelled' : status,
         deals: [...held, detail] } });
 }

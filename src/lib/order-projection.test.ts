@@ -264,6 +264,16 @@ it('hydrates missing PendingSubmit identifiers from production futures New and i
     expect(rows[1]!.status).toMatchObject({status:'Cancelled',order_quantity:3,cancel_quantity:3});
 });
 
+// 一般連線期貨：relay 把 order.quantity、order_quantity、cancel_quantity 都填這次減的口數
+it.each([1, 2, 3, 4])('never shows a wrong remainder for an ordinary futures reduction of 5 by %i', cut => {
+    const rows = projectOrderReport([], order(future, 'New', {quantity:5}, {order_quantity:5}), [future])!;
+    expect(projectOrderReport(rows, order(future, 'UpdateQty', {quantity:cut}, {order_quantity:cut,cancel_quantity:cut}), [future])).toBeNull();
+});
+it.each([stock, future])('does not end an order whose reduction states order_quantity 0 ($account_type)', account => {
+    const rows = projectOrderReport([], order(account, 'New', {quantity:5}, {order_quantity:5}), [account])!;
+    expect(projectOrderReport(rows, order(account, 'UpdateQty', {quantity:5}, {order_quantity:0,cancel_quantity:2}), [account])).toBeNull();
+});
+
 it('preserves original futures quantity across native UPD/UPL/CXL order field changes', async () => {
     const { default: events } = await import('./fixtures/production-futures-reduced-order-fields-1.7.5.json');
     const { remainingWorkingOrderQuantity } = await import('./working-order-quantity');

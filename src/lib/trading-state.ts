@@ -376,8 +376,11 @@ const pendingDealVersions = new Map<string, number>();
 const pendingContracts = new Map<string, number>();
 const orderTimes = new Map<string, number>();
 function noteOrderTime(key: string, report: OrderReport) {
-    // 預約回報可能標在未來，不能擋住放單。
-    if (report.ts && !isFuturesReservation(report)) orderTimes.set(key, report.ts);
+    // 期權預約與預約中的改單，時間可能標在未來，不能擋住放單與刪單。
+    const ref = report.market === 'futures' ? (reportBody(report)?.order as { account?: Account })?.account : undefined;
+    if (!report.ts || isFuturesReservation(report) || (ref && state.trades.some(t => t.order.id === report.id
+        && t.status.status === 'PreSubmitted' && t.account && accountKey(t.account) === accountKey(ref)))) return;
+    orderTimes.set(key, report.ts);
 }
 const pendingOrders = new Map<string, OrderReport>();
 // Reject can precede the order itself. Keep the paired reports only until
@@ -408,6 +411,10 @@ function settleReturns(id?: string) {
     }
     if (!pendingReturns.size) resolve('orders', ['projection-failed'], undefined, RETURN_PENDING);
     else if (!reasonState.orders.get('projection-failed')?.has(RETURN_PENDING)) raise('orders', 'projection-failed', RETURN_PENDING);
+}
+function clearReturns() {
+    pendingReturns.clear();
+    resolve('orders', ['projection-failed'], undefined, RETURN_PENDING);
 }
 // Reports parked because the order (orders tab) or order/contract metadata
 // (positions tab) was missing. Replaying all of them clears only that reason.
@@ -442,8 +449,7 @@ function ensurePositionEnvironment() {
     const version = getServerModeVersion();
     if (version === positionModeVersion) return;
     positionModeVersion = version;
-    pendingReturns.clear();
-    resolve('orders', ['projection-failed'], undefined, RETURN_PENDING);
+    clearReturns();
     for (const issue of state.positionIssues) resolve('positions', [issue.reason], undefined, issue.cause);
     state = { ...state, positionIssues: [] };
     snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
@@ -1037,7 +1043,8 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
         }
         // The authoritative read covers event_id gaps detected before it began.
         if (ordersRead) {
-            settleReturns();
+            // A read that began after every report already states the outcome.
+            if (before === eventSequence) clearReturns(); else settleReturns();
             ordersBaseline = true;
             if (!failed.has('orders') && problems.orders.length === 0
                 && ordersReadAccountsVersion === ordersAccountsVersion && ordersReadScope === tradableAccountScope()) {
@@ -1221,6 +1228,8 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
             return;
         }
         resolve('orders', CACHE_RESYNC_RESOLVES, before.clockBefore);
+        // A healthy cache settles an ordinary Cancel; a Reject still waits for its Cancel.
+        for (const [key, pair] of pendingReturns) if (!pair.reject) pendingReturns.delete(key);
         settleReturns();
         for (const [key, deal] of [...pendingDeals]) {
             if (deal.kind === 'deal' && state.trades.some(t => t.order.id === deal.tradeId)) { pendingDeals.delete(key); applyDeal(deal, true); }
@@ -1463,6 +1472,7 @@ function applyConfirmedCancellation(trade: AccountedTrade): boolean {
     // The order is terminal and read back: an earlier unconfirmed change or
     // cancel of this same order no longer needs reconciling.
     awaitingConfirmation.delete(trade.order.id);
+    settleReturns(trade.order.id);
     takeMutationIntent(trade.order.id); // a leftover (e.g. broadcast from a popout) intent is moot now
     resolve('orders', ['mutation-outcome'], undefined, `mutation:${trade.order.id}`);
     return true;
@@ -1658,12 +1668,13 @@ function start() {
             const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
             noteOrderReport(report); // debug trace only (VITE_DEBUG_ORDER_TRACE=1)
             const returned = isExchangeReturn(report);
-            const cancel = report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00';
-            const returnKey = `F:${ref?.broker_id}:${ref?.account_id}:${report.id}:${report.ordno}`;
-            if (report.ts && report.ts < (orderTimes.get(key) ?? 0) && !returned && !(cancel && pendingReturns.has(returnKey))) return;
+            const ended = returned || (report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00');
+            const owner = ended ? tradableAccounts().find(a => a.account_type === 'F' && a.broker_id === ref?.broker_id && a.account_id === ref.account_id) : undefined;
+            const returnKey = owner && report.id && report.ordno ? `${orderKey(owner, report.id)}:${report.ordno}` : '';
+            if (report.ts && report.ts < (orderTimes.get(key) ?? 0) && !returned && !pendingReturns.has(returnKey)) return;
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);
             const trades = returned ? null : projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
-            if (!trades && (returned || cancel) && ref && report.id && report.ordno) {
+            if (!trades && owner && returnKey) {
                 if (pendingReturns.size >= 500 && !pendingReturns.has(returnKey)) {
                     pendingReturns.delete(pendingReturns.keys().next().value!);
                     raise('orders', 'overflow', '待確認的刪單或退單過多，請手動更新委託');
@@ -1673,6 +1684,7 @@ function start() {
                 else pair.cancel = report;
                 pendingReturns.set(returnKey, pair);
                 settleReturns(report.id);
+                if (pendingReturns.has(returnKey) && !orderInView(report.id, owner)) onParked();
             } else if (trades) {
                 state = { ...state, trades };
                 noteOrderTime(key, report);
@@ -1682,8 +1694,7 @@ function start() {
             } else {
                 const known = state.trades.some(t => t.order.id === report.id);
                 const previous = pendingOrders.get(key);
-                if (report.opType === 'New' && (!previous?.ts || isFuturesReservation(previous)
-                    || (!isFuturesReservation(report) && (report.ts ?? 0) >= previous.ts))) {
+                if (report.opType === 'New' && (!previous?.ts || (report.ts ?? 0) >= previous.ts)) {
                     if (pendingOrders.size >= 500 && !pendingOrders.has(key)) pendingOrders.delete(pendingOrders.keys().next().value!);
                     pendingOrders.set(key, report);
                 }
@@ -1706,7 +1717,7 @@ function start() {
     // back empty-handed: check again (still cache-only, no accounting quota), at most
     // PARKED_CHECKS times per parked burst, while the report stays parked.
     let parkedChecks = 0;
-    const stillParked = () => reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing');
+    const stillParked = () => reasonState.orders.has('pending-report') || reasonState.orders.has('metadata-missing') || pendingReturns.size > 0;
     const scheduleParkedCheck = () => {
         if (parkedTimer) return;
         parkedTimer = setTimeout(() => {
