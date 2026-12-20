@@ -35,6 +35,11 @@ function numeric(value: unknown) {
     return value != null && value !== '' && Number.isFinite(Number(value)) ? Number(value) : undefined;
 }
 
+// 鎖漲跌停時五檔第一檔可能是市價委託（價格 0、有量，見 display-book.ts）：買進／賣出取第一個有價格的檔位
+function firstPriced(prices: readonly unknown[], volumes: readonly unknown[]) {
+    return numeric(prices.find((price, i) => Number(price) > 0 && Number(volumes[i]) > 0));
+}
+
 export function currentQuote(item: WatchItem) {
     return isExpiredMember(item.contract) ? undefined : getQuote(contractLinkKey(item.contract));
 }
@@ -96,8 +101,8 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
         price: us ? main?.price : close,
         chg: us ? main?.chg : chg,
         pct: us ? main?.pct : pct,
-        bid: numeric(bidask ? bidask.bid_price[0] : rowSnap?.buy_price ?? snapshot?.buyPrice),
-        ask: numeric(bidask ? bidask.ask_price[0] : rowSnap?.sell_price ?? snapshot?.sellPrice),
+        bid: bidask ? firstPriced(bidask.bid_price, bidask.bid_volume) : numeric((rowSnap?.buy_price ?? snapshot?.buyPrice) || undefined),
+        ask: bidask ? firstPriced(bidask.ask_price, bidask.ask_volume) : numeric((rowSnap?.sell_price ?? snapshot?.sellPrice) || undefined),
         vol: tick?.total_volume ?? index?.vol_sum ?? rowSnap?.total_volume ?? snapshot?.totalVolume,
         qty: tick?.volume ?? index?.volume ?? rowSnap?.volume,
         time: fmtClock(tick?.time ?? index?.time ?? rowSnap?.datetime) || undefined,

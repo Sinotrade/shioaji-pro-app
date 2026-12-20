@@ -686,17 +686,19 @@ export function useWatchlist() {
     const removeMembers = useCallback(async (id: string, contracts: ContractInfo[]) => {
         await removeWatchlistContracts(id, contracts);
         const changes = committedMembership.current.get(id) ?? new Map();
-        const keys = new Set(contracts.map(memberLinkKey));
-        keys.forEach(key => changes.set(key, null));
-        committedMembership.current.set(id, changes);
+        const gone = new Set(contracts.map(membershipKey));
         const desired = desiredContracts.current.get(id);
+        const known = desired ?? (activeIdRef.current === id ? itemsRef.current.map(i => i.contract) : []);
+        const remaining = known.filter(c => !gone.has(membershipKey(c)));
+        // 同代碼的股票與指數共用連動 key：只移除其中一檔時，另一檔仍是成員
+        contracts.map(memberLinkKey).forEach(key => changes.set(key, remaining.find(c => memberLinkKey(c) === key) ?? null));
+        committedMembership.current.set(id, changes);
         if (desired) {
-            const remaining = desired.filter(c => !keys.has(memberLinkKey(c)));
             desiredContracts.current.set(id, remaining);
             patchLocalContracts(id, remaining);
         }
         if (activeIdRef.current === id) {
-            setItems(prev => prev.filter(i => !keys.has(memberLinkKey(i.contract))));
+            setItems(prev => prev.filter(i => !gone.has(membershipKey(i.contract))));
         }
         await refreshLists().catch(() => undefined);
     }, [patchLocalContracts, refreshLists]);
@@ -705,8 +707,9 @@ export function useWatchlist() {
         const id = activeIdRef.current;
         if (!id || loading || structureBusyRef.current || activeListId !== id) return;
         const keys = new Set(typeof selection === 'string' ? [selection] : selection);
-        const contracts = items.map(i => i.contract).filter(c =>
-            keys.has(memberLinkKey(c)) && !removing.current.has(`${id}:${memberLinkKey(c)}`));
+        // 一個 key 只移除一檔：同代碼的股票與指數 key 相同，不能一次刪掉兩檔
+        const contracts = [...keys].flatMap(key => items.find(i => memberLinkKey(i.contract) === key)?.contract ?? [])
+            .filter(c => !removing.current.has(`${id}:${memberLinkKey(c)}`));
         if (!contracts.length) return;
         const locks = contracts.map(c => `${id}:${memberLinkKey(c)}`);
         locks.forEach(lock => removing.current.add(lock));
@@ -735,7 +738,9 @@ export function useWatchlist() {
                     const dest = (await fetchWatchlists()).find(list => list.id === target);
                     if (!dest) throw new Error('找不到目的清單');
                     const members = new Set(dest.contracts.map(membershipKey));
-                    const additions = contracts.filter(c => !members.has(membershipKey(c)));
+                    // GET 可能還是舊快照：這次開啟後從目的清單移除過的，不能當成已在清單裡，要送出加入並確認
+                    const removed = committedMembership.current.get(target);
+                    const additions = contracts.filter(c => !members.has(membershipKey(c)) || removed?.get(memberLinkKey(c)) === null);
                     if (additions.length) {
                         const saved = await addWatchlistContracts(target, additions);
                         const confirmed = new Set(saved.contracts.map(membershipKey));

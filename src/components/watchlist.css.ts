@@ -130,7 +130,7 @@ for (const solid of Object.values(limitSolid)) {
     globalStyle(`${solid} ${logo} > span::before`, {
         content: '""', position: 'absolute', inset: 0, borderRadius: 'inherit', background: 'currentColor', opacity: 0.22,
     });
-    globalStyle(`${solid} ${checkbox}:not(:checked)`, { background: 'transparent', borderColor: 'currentColor', boxShadow: 'none' });
+    globalStyle(`${solid} ${checkbox}:not(:checked)`, { color: 'inherit', background: 'transparent', borderColor: 'currentColor', boxShadow: 'none' });
 }
 export const srOnly = style({ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' });
 const overlay = style({ position: 'absolute', inset: 0, pointerEvents: 'none' });

@@ -28,7 +28,7 @@ import { Tool } from './watchlist-view';
 import * as css from './watchlist.css';
 
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
-function category({ contract: c }: WatchItem) {
+export function category({ contract: c }: WatchItem) {
     if (c.security_type === 'IND') return '指數';
     if (c.region === 'US') return '美股';
     return c.security_type === 'FUT' ? '期貨' : c.security_type === 'OPT' ? '選擇權' : c.security_type === 'WRT' ? '權證' : '台股';
@@ -165,33 +165,36 @@ export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPr
 export type RowAction = 'remove' | 'chart' | 'alert' | 'top' | 'bottom' | 'up' | 'down' | 'add' | 'check' | 'select';
 type RowProps = {
     item: WatchItem; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
-    locked: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
+    locked: boolean; canRemove: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
     onAction: (item: WatchItem, action: RowAction) => void;
     drag: (type: 'start' | 'over' | 'drop' | 'end', key: string, event: DragEvent) => void;
 };
 
-function useFlash(seq: number | undefined, direction: number, price: number | undefined, us: boolean) {
-    const prev = useRef({ seq, price, at: -Infinity });
-    const [flash, setFlash] = useState<{ at: number; dir: 'up' | 'down' }>();
+/** place：閃動畫在哪裡（null＝不閃）。位置一換，舊的閃動就作廢；否則重新掛上時動畫會重播舊成交 */
+function useFlash(seq: number | undefined, direction: number, price: number | undefined, us: boolean, place: string | null) {
+    const prev = useRef({ seq, price, place, at: -Infinity });
+    const [flash, setFlash] = useState<{ at: number; dir: 'up' | 'down'; place: string }>();
     useEffect(() => {
         const old = prev.current;
         const delta = us ? (price ?? 0) - (old.price ?? 0) : direction;
         const changed = us ? price !== undefined && old.price !== undefined && !!delta : seq && seq !== old.seq;
-        prev.current = { seq, price, at: old.at };
-        if (!changed) return;
-        if (!delta) return setFlash(undefined);
+        const moved = place !== old.place;
+        prev.current = { seq, price, place, at: old.at };
         const now = Date.now();
-        if (now - old.at < 500) return;
+        if (!changed || !place || !delta || now - old.at < 500) {
+            if (moved || (changed && !delta)) setFlash(undefined);
+            return;
+        }
         prev.current.at = now;
-        setFlash({ at: now, dir: delta > 0 ? 'up' : 'down' });
-    }, [seq, direction, price, us]);
-    return flash;
+        setFlash({ at: now, dir: delta > 0 ? 'up' : 'down', place });
+    }, [seq, direction, price, us, place]);
+    return flash?.place === place ? flash : undefined;
 }
 const direction = (chg?: number) => !chg ? 'flat' : chg > 0 ? 'up' : 'down';
 
 // 右鍵選單只跟著列的屬性重畫；逐筆報價只重畫 RowBody（UX-PERF-1：ContextMenu 跟著每筆報價重畫，列的更新時間多約六成）。
 export const WatchRow = memo(function WatchRow(props: RowProps) {
-    const { item, locked, canTransfer, prefs, onAction } = props;
+    const { item, locked, canRemove, canTransfer, prefs, onAction } = props;
     const c = item.contract;
     const expired = isExpiredMember(c);
     const canDrag = !locked && prefs.sort === 'custom';
@@ -214,9 +217,9 @@ export const WatchRow = memo(function WatchRow(props: RowProps) {
                 } },
             ] },
             { items: [{ key: 'remove', label: '從清單移除', shortcut: 'Delete', icon: <Trash2 className={icon.sm} />,
-                tone: 'danger' as const, disabled: locked, onSelect: act('remove') }] },
+                tone: 'danger' as const, disabled: !canRemove, onSelect: act('remove') }] },
         ];
-    }, [item, c, expired, canDrag, prefs.sort, locked, canTransfer, onAction]);
+    }, [item, c, expired, canDrag, prefs.sort, locked, canRemove, canTransfer, onAction]);
     return <ContextMenu label={`${c.code} 商品操作`} groups={groups}>
         <RowBody {...props} />
     </ContextMenu>;
@@ -232,7 +235,7 @@ function chain<E>(own: (event: E) => void, other: unknown) {
 }
 
 function RowBody({
-    item, layout, prefs, selected, edit, checked, locked, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
+    item, layout, prefs, selected, edit, checked, locked, canRemove, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
 }: RowProps & TriggerProps) {
     useNumberGrouping();
     const c = item.contract;
@@ -250,8 +253,9 @@ function RowBody({
     const limitLabel = lit === 'up' ? '漲停' : '跌停';
     const solid = lit && limit === 'solid';
     const block = lit && limit === 'block';
-    const flash = useFlash(quote?.flashSeq, quote?.lastDir ?? 0, values.price, us);
-    const overlay = flash && !solid && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
+    const flash = useFlash(quote?.flashSeq, quote?.lastDir ?? 0, values.price, us,
+        prefs.flash === 'none' || solid ? null : `${prefs.flash}:${lit ?? ''}`);
+    const overlay = flash && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
     const { gridTemplateColumns, main, other } = tracks(layout);
     const canDrag = !locked && sort === 'custom';
     const act = (action: RowAction) => onAction(item, action);
@@ -284,7 +288,7 @@ function RowBody({
         if (event.altKey && canDrag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
             event.preventDefault();
             act(event.key === 'ArrowUp' ? 'up' : 'down');
-        } else if ((watchlistKey(event) === 'Delete' || watchlistKey(event) === 'Backspace') && !locked) {
+        } else if ((watchlistKey(event) === 'Delete' || watchlistKey(event) === 'Backspace') && canRemove) {
             // Mac 鍵盤的刪除鍵送的是 Backspace（同 K 線圖刪畫圖物件）；兩個都只啟動移除確認
             event.preventDefault();
             act('remove');

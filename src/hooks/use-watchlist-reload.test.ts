@@ -487,6 +487,44 @@ it('目的清單未收齊時不移除，改成加到其他清單也不移除', a
     expect(codes()).toEqual(['A', 'B', 'C']);
 });
 
+it('目的清單的讀取還停在移除前的舊資料時，仍送出加入並確認，才從來源移除', async () => {
+    server = [list('first', '我的自選', ['A', 'X']), list('second', '第二組', ['X'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    // 伺服器收下移除，但之後的 GET 還回舊快照（X 仍在第二組）
+    await act(async () => { await state.removeSymbol('X'); });
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    await act(async () => { state.setActiveList('first'); });
+    expect(codes()).toEqual(['A', 'X']);
+    mocks.remove.mockClear();
+
+    mocks.add.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    expect(mocks.add).toHaveBeenCalledWith('second', [expect.objectContaining({ code: 'X' })]);
+    expect(mocks.remove).not.toHaveBeenCalled();
+
+    mocks.add.mockResolvedValueOnce(list('second', '第二組', ['X']));
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    expect(mocks.add).toHaveBeenCalledTimes(2);
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('first', [expect.objectContaining({ code: 'X' })]);
+    expect(codes()).toEqual(['A']);
+    expect(state.serverLists[1]!.contracts.map(c => c.code)).toEqual(['X']);
+});
+
+it('同代碼的股票與指數連動 key 相同：移除一檔只刪一檔，另一檔留在面板與清單', async () => {
+    const pair = [{ code: 'A', security_type: 'STK' }, { code: 'A', security_type: 'IND' }, { code: 'B', security_type: 'STK' }];
+    server[0] = { id: 'first', name: '我的自選', contracts: pair };
+    mocks.info.mockImplementation(async (code: string, type: string) => ({ code, security_type: type, exchange: 'TSE', target_code: null }));
+    await act(async () => { root = create(createElement(Probe)); });
+    const types = () => state.items.map(i => `${i.contract.security_type}:${i.contract.code}`);
+    expect(types()).toEqual(['STK:A', 'IND:A', 'STK:B']);
+    mocks.remove.mockImplementation(async () => { server[0] = { ...server[0]!, contracts: pair.slice(1) }; });
+    await act(async () => { await state.removeSymbol('A'); });
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('first', [expect.objectContaining({ code: 'A', security_type: 'STK' })]);
+    expect(types()).toEqual(['IND:A', 'STK:B']);
+    expect(state.serverLists[0]!.contracts.map(c => c.security_type)).toEqual(['IND', 'STK']);
+});
+
 it('複製時保留自訂順序與來源清單的呈現方式', async () => {
     await mount();
     const key = 'sj-pro-watchlist-view-by-list';

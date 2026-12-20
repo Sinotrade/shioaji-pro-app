@@ -31,6 +31,8 @@ vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
+import { watchQuote } from './watchlist-quotes';
+import { writeWatchPrefs } from '../lib/watchlist-prefs';
 import * as styles from './watchlist.css';
 
 function item(code: string, over: Record<string, unknown> = {}, snapshot?: Record<string, unknown>) {
@@ -228,6 +230,40 @@ it('台股列只在掛載後的新成交閃爍，方向未定的成交不閃', (
     tick('2330', 98, -2, { lastDir: 0, flashSeq: 5 });
     rerender([item('2330')]);
     expect(overlays('2330')).toHaveLength(0);
+});
+
+it('鎖漲跌停期間的成交不留閃動：打開漲停時只閃新成交的方向，重新開啟閃動設定也不重播舊成交', () => {
+    const at = (close: number, dir: number, flashSeq: number) => {
+        tick('2330', close, close - 100, { lastDir: dir, flashSeq });
+        rerender([item('2330')]);
+    };
+    vi.useFakeTimers();
+    store.set('sj-pro-watchlist-flash', 'price');
+    tick('2330', 109, 9, { lastDir: 1, flashSeq: 1 });
+    render([item('2330')]);
+    at(109.5, 1, 2);
+    expect(overlays('2330')).toHaveLength(1);
+    // 0.5 秒內鎖上漲停又打開：舊的上漲閃動不重播
+    at(110, 1, 3);
+    at(109.5, -1, 4);
+    expect(overlays('2330').map(n => String(n.props.className)).filter(c => c.includes('up'))).toHaveLength(0);
+    vi.advanceTimersByTime(1000);
+    at(109, -1, 5);
+    expect(overlays('2330')).toHaveLength(1);
+    act(() => writeWatchPrefs({ flash: 'none' }));
+    act(() => writeWatchPrefs({ flash: 'price' }));
+    expect(overlays('2330')).toHaveLength(0);
+});
+
+it('漲停時第一檔是市價委託（價格 0）：買進顯示第一個有價格的檔位，沒有就留白', () => {
+    const contract = item('2330');
+    const book = (bid_price: string[], bid_volume: number[]) => watchQuote(contract, {
+        bidask: { bid_price, bid_volume, ask_price: ['0', '0'], ask_volume: [0, 0] },
+    } as any, {} as any).values;
+    expect(book(['0', '134.5', '134'], [1172, 1369, 4])).toMatchObject({ bid: 134.5, ask: undefined });
+    expect(book([], [])).toMatchObject({ bid: undefined });
+    expect(watchQuote(item('2330', {}, { close: 110, change_price: 10, buy_price: 110, sell_price: 0 }), undefined, {} as any).values)
+        .toMatchObject({ bid: 110, ask: undefined });
 });
 
 it('指數與小數跳動的期貨價格固定小數位，整數跳動的股票不變', () => {
