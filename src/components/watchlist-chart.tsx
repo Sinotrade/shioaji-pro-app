@@ -144,9 +144,9 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
             }
             if (asked.current === request) setHistory(result);
         };
-        waiting.add(load);
-        drain();
-        return () => { waiting.delete(load); };
+        // 快速捲過的不查：停留一下才排進去，不浪費每天的查詢次數
+        const timer = setTimeout(() => { waiting.add(load); drain(); }, 150);
+        return () => { clearTimeout(timer); waiting.delete(load); };
     }, [request, retries, target, visible]);
 
     useEffect(() => {

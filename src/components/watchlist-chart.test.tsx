@@ -16,6 +16,7 @@ beforeEach(() => { vi.mocked(fetchChartHistory).mockReset(); server.base = 'a'; 
 const kbars = (Close: number[], at = '2026-12-18T09:0'): KBars => ({
     datetime: Close.map((_, i) => `${at}${i + 1}:00`), Close, Open: Close, High: Close, Low: Close, Volume: [], Amount: [],
 });
+const dwell = (ms = 170) => act(async () => { await new Promise(r => setTimeout(r, ms)); });
 async function single() {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let notify!: (entries: Partial<IntersectionObserverEntry>[]) => void;
@@ -31,7 +32,10 @@ async function single() {
     const render = (props: Partial<Parameters<typeof WatchChart>[0]> = {}) => act(async () => root.render(
         <WatchChart contract={{ code: '2603', security_type: 'STK' } as ContractInfo} reference={100} trend="flat"
             session="all" daily={false} solid={false} {...props} />));
-    const show = (visible: boolean) => act(async () => notify([{ target: node, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]));
+    const show = async (visible: boolean) => {
+        await act(async () => notify([{ target: node, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]));
+        await dwell();
+    };
     return { host, render, show, line: () => host.querySelector('polyline'),
         close: async () => { await act(async () => root.unmount()); vi.unstubAllGlobals(); } };
 }
@@ -97,12 +101,14 @@ it('換伺服器或換月後，留在行情 store 的舊成交不接到新走勢
         await card.show(true);
         expect(points(card)).toHaveLength(3);
         await act(async () => { window.dispatchEvent(new Event('sj-pro-api-base-changed')); });
+        await dwell();
         expect(points(card)).toHaveLength(2);
         await card.render({ trade: tick('09:07:10', '102') });
         expect(points(card)).toHaveLength(3);
         const last = tick('09:08:10', '103');
         await card.render({ trade: last });
         await card.render({ trade: last, contract: { code: '2603', security_type: 'STK', target_code: 'X' } as ContractInfo });
+        await dwell();
         expect(points(card)).toHaveLength(2);
     } finally { await card.close(); }
 });
@@ -154,6 +160,7 @@ it('重試成功後，切走再切回來沿用成功的那次', async () => {
     await card.render({ contract });
     await card.show(true);
     await act(async () => card.host.querySelector('button')!.click());
+    await dwell();
     expect(points(card)).toHaveLength(2);
     await card.close();
     card = await single();
@@ -173,6 +180,7 @@ it('讀取失敗可重試', async () => {
         const retry = card.host.querySelector('button')!;
         expect(retry.getAttribute('aria-label')).toBe('重試走勢');
         await act(async () => retry.click());
+        await dwell();
         expect(vi.mocked(fetchChartHistory).mock.lastCall![3]).toEqual({ revision: 7 });
         expect(card.line()).not.toBeNull();
     } finally { await card.close(); }
@@ -203,7 +211,13 @@ it('只取可見的走勢，離開排隊區不查，換時段不重抓，卸載�
         expect(observed.size).toBe(8);
         expect(fetchChartHistory).not.toHaveBeenCalled();
         const entries = [...observed].slice(0, 5).map(target => ({ target, isIntersecting: true, intersectionRatio: 1 }));
+        // 快速捲過、停不到 150ms 的不查
         await act(async () => notify(entries));
+        await act(async () => notify(entries.map(e => ({ ...e, isIntersecting: false, intersectionRatio: 0 }))));
+        await dwell();
+        expect(fetchChartHistory).not.toHaveBeenCalled();
+        await act(async () => notify(entries));
+        await dwell();
         expect(fetchChartHistory).toHaveBeenCalledTimes(4);
         await act(async () => notify([{ target: entries[4]!.target, isIntersecting: false, intersectionRatio: 0 }]));
         await act(async () => finish({
