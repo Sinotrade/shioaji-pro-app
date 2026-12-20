@@ -579,7 +579,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     //     都不是這筆單，不能把標記搶走（否則舊單成交會被念成反手）。
     const ocType = resolveOcType(ev);
     let label: string | undefined;
-    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed && !['Unknown', 'Ended', 'InProgress'].includes(ev.outcome)) {
+    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed && !['Unknown', 'Ended', 'InProgress', 'ReleaseFailed'].includes(ev.outcome)) {
         const full = reportFullCode(ev);
         const aliases = [getAliasFor(ev.code), full, full ? getAliasFor(full) : undefined]
             .filter((c): c is string => !!c);

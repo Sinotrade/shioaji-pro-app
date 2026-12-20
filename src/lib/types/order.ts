@@ -129,6 +129,8 @@ export interface TradeCacheHealth {
 // dock 的帳戶範圍篩選比對不會因 order.account 格式差異落空
 export type AccountedTrade = Trade & {
     account?: import('./portfolio').Account;
+    /** This App only: when the last order report about it arrived (epoch s). */
+    seenAt?: number;
 };
 
 // statuses where the order is still working (cancellable / modifiable)

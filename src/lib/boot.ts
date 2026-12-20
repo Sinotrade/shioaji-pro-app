@@ -213,7 +213,7 @@ export function bootstrap() {
     onOrderEvent((ev) => {
         if (ev.kind === 'deal') setTrayStatus('filled');
         else if (ev.failed || ev.opType === 'Reject') setTrayStatus('error');
-        else if (ev.opType === 'New' && ev.outcome !== 'Unknown' && ev.outcome !== 'Ended') setTrayStatus('order');
+        else if (ev.opType === 'New' && !['Unknown', 'Ended', 'ReleaseFailed'].includes(ev.outcome)) setTrayStatus('order');
         const d = describeOrderReport(ev);
         logNotice({
             kind: d.kind === 'err' ? 'err' : 'info',

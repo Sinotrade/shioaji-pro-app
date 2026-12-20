@@ -163,8 +163,8 @@ describe('#561 execution slots and orphans', () => {
                 const [p] = programsFromTriggers([trigger({})]);
                 const sent = run([live(1), create(2, p!), tick(3, 99)]);
                 const bind: ExecEvent = { type: 'intentResult', ts: 5, ...SRC, key: sent.intents[0]!.key, outcome: 'accepted', orderId: 'o' };
-                // The reference reducer takes classified events. Missing and unclear reports stay outside it.
-                const events: ExecEvent[] = ['Missing', 'Unknown'].includes(outcome) ? [] : [{
+                // The reference reducer takes classified events. Missing, unclear and queued-change reports stay outside it.
+                const events: ExecEvent[] = ['Missing', 'Unknown'].includes(outcome) || (op !== 'New' && outcome === 'InProgress') ? [] : [{
                     type: 'order', ts: early ? 4 : 6, ...SRC, orderId: 'o', failed: report.failed,
                     op: report.outcome === 'Ended' ? 'Ended' : op,
                 }];

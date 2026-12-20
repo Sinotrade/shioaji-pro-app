@@ -15,7 +15,7 @@ import { fetchAccountBalance, fetchMargin, fetchPositions, fetchTradeCacheHealth
 import { ensureStream, getStreamStatus, isStreamOwner, onAnyTick, onOrderEvent, subscribeStatusStore } from './stream';
 import { markPosition, positionFill, reportBody, type PositionFill } from './portfolio-projection';
 import { PositionJournal } from './position-replay';
-import { filledShort, fromEarlierDay, orderDay, projectOrderReport, projectTradeDeal } from './order-projection';
+import { filledShort, fromEarlierDay, isReserved, orderDay, projectOrderReport, projectTradeDeal, refusesReserved, releaseFailed } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { stockOrderRequestPending } from './stock-order-conditions';
@@ -24,7 +24,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
-import { isSharedSeqno, mayHaveEnded, orderNumberOf, orderRowId, sameOrderNumber, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
+import { isSharedSeqno, mayHaveEnded, orderNumberOf, orderRowId, sameOrderNumber, setReservedOrderLookup, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
@@ -356,6 +356,8 @@ let queuedRefresh: Promise<void> | null = null;
 let resyncInFlight: Promise<void> | null = null;
 const snapshotEnds = new Map<string, number>();
 const snapshotStarts = new Map<string, number>();
+/** Accounts whose snapshot is the first: nothing tells which fills it has. */
+const firstSnapshots = new Set<string>();
 const changedSnapshotBooks = new Map<string, Set<string>>();
 const seenFills = new Set<string>();
 const SEEN_FILL_LIMIT = 10000;
@@ -381,7 +383,9 @@ export function setOrderRecoveryHandler(handler: typeof applyToProtection) {
 const pendingDeals = new Map<string, OrderEventReport>();
 const pendingDealVersions = new Map<string, number>();
 const pendingContracts = new Map<string, number>();
-const orderTimes = new Map<string, number>();
+/** Latest exchange time known of an order, and of its price, on the day its
+ * reports arrived: an older report adds only what is missing. */
+const orderTimes = new Map<string, { day: number; at: number; priced: number }>();
 const pendingOrders = new Map<string, OrderEventReport>();
 /** Orders the exchange ended before this window had their row (a Reject can
  * come before the New): the row starts as ended (#561). */
@@ -421,7 +425,7 @@ function ensurePositionEnvironment() {
     positionModeVersion = version;
     for (const issue of state.positionIssues) resolve('positions', [issue.reason], undefined, issue.cause);
     state = { ...state, positionIssues: [] };
-    snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
+    snapshotEnds.clear(); snapshotStarts.clear(); firstSnapshots.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear(); queuedOrderReads.clear();
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear();
@@ -540,26 +544,40 @@ const orderReportKey = (report: OrderReport) => {
     return `${report.market}:${ref?.broker_id}:${ref?.account_id}:${orderRowId(report)}`;
 };
 
+/** The times known of the order a report names: none from another day, its id
+ * is another order's then. */
+function timesOf(key: string, report: OrderReport) {
+    const day = orderDay(report.receivedAt), known = orderTimes.get(key);
+    return known?.day === day ? known : { day, at: 0, priced: 0 };
+}
+
 /** The report's time becomes the order's: not that of a reservation (it can
  * name the session it waits for), nor of a state a 00 from another clock follows. */
 function noteOrderTime(key: string, report: OrderReport) {
-    if (report.ts && !['Reserved', 'Unknown', 'InProgress'].includes(report.outcome)) orderTimes.set(key, Math.max(report.ts, orderTimes.get(key) ?? 0));
+    if (!report.ts || ['Reserved', 'ReleaseFailed', 'Unknown', 'InProgress'].includes(report.outcome)) return;
+    const { day, at, priced } = timesOf(key, report);
+    orderTimes.set(key, { day, at: Math.max(report.ts, at), priced: report.opType === 'UpdatePrice' ? Math.max(report.ts, priced) : priced });
 }
 
-/** A New, or its response, made this order's row at `ts`: end it when its end
- * came first, unless that was an earlier day's order. */
-function applyEarlyEnd(key: string, ts: number) {
+/** A New, or its response, that arrived at `at` made this order's row: end it
+ * when its end came first, unless that was an earlier day's order. */
+function applyEarlyEnd(key: string, at: number) {
     const end = earlyEnds.get(key);
-    if (!end || !earlyEnds.delete(key) || orderDay(end.ts ?? 0) !== orderDay(ts)) return;
+    if (!end || !earlyEnds.delete(key) || orderDay(end.receivedAt) !== orderDay(at)) return;
     const trades = projectOrderReport(state.trades, end, getAccountState().accounts);
     if (trades) state = { ...state, trades };
 }
+
+setReservedOrderLookup(report => {
+    const parked = pendingOrders.get(orderReportKey(report));
+    return refusesReserved(state.trades, report) || (parked?.kind === 'order' && parked.outcome === 'Reserved');
+});
 
 /** Queues the read of an order a report leaves unclear, once per order, day
  * and outcome (a failed change: per report, it can be tried again). False:
  * this report was handled before. */
 function readOrderOnce(report: OrderReport, key: string): boolean {
-    const receipt = `order:${key}:${report.outcome}:${report.failed ? report.ts : orderDay(report.ts ?? Date.now() / 1000)}`;
+    const receipt = `order:${key}:${report.outcome}:${report.failed || report.outcome === 'ReleaseFailed' ? report.ts : orderDay(report.receivedAt)}`;
     if (recoveryReports.has(receipt)) return false;
     if (recoveryReports.size >= 10000) recoveryReports.delete(recoveryReports.values().next().value!);
     recoveryReports.add(receipt);
@@ -575,18 +593,19 @@ function queueOrderId(account: Account, id: string, cause: string) {
     scheduleRecovery();
 }
 
-/** Still reserved as far as known, or marked below after a read left it out. */
-const isReserved = (t: Trade) => t.status.status === 'PreSubmitted'
-    || (t.status.status === 'PendingSubmit' && t.status.status_code === '53');
 const unlistedCause = (account: Account, id: string) => `unlisted:${orderKey(account, id)}`;
 
 /** A read can date a reserved order with the session it waits for: keep the
- * time it is known since, the day its id belongs to (#561). */
+ * time it is known since, the day its id belongs to (#561). Nor does it know
+ * that a release was refused while it still calls the order reserved. */
 function datedRow(t: AccountedTrade): AccountedTrade {
     const at = t.status.order_ts ?? 0, now = Date.now() / 1000;
-    if (!isReserved(t) || (at > 1e11 ? at / 1000 : at) <= now) return t;
     const held = state.trades.find(h => h.order.id === t.order.id && h.account && accountKey(h.account) === accountKey(t.account!) && sameOrderNumber(h.order, t.order));
-    return { ...t, status: { ...t.status, order_ts: held?.status.order_ts ?? now } };
+    const row = held?.seenAt ? { ...t, seenAt: held.seenAt } : t;
+    if (!isReserved(t)) return row;
+    return { ...row, status: { ...t.status,
+        ...((at > 1e11 ? at / 1000 : at) > now ? { order_ts: held?.status.order_ts ?? now } : {}),
+        ...(held && releaseFailed(held) ? { status: 'PendingSubmit' as const, status_code: '53', msg: held.status.msg } : {}) } };
 }
 
 /** A successful update_status leaves out a reserved order: it may have been
@@ -594,7 +613,7 @@ function datedRow(t: AccountedTrade): AccountedTrade {
  * and ask the user, until a report or a later read settles it. */
 function markUnlistedReserved(t: AccountedTrade): AccountedTrade {
     raise('orders', 'snapshot-boundary', '預約委託不在查詢結果，狀態待確認；請核對委託，確認前請勿重送', unlistedCause(t.account!, orderRowId(t.order)));
-    return { ...t, status: { ...t.status, status: 'PendingSubmit', status_code: '53', msg: '預約委託不在查詢結果，請核對委託' } };
+    return { ...t, status: { ...t.status, status: 'PendingSubmit', status_code: '53', msg: releaseFailed(t) ? t.status.msg : '預約委託不在查詢結果，請核對委託' } };
 }
 
 /** A release missed while the stream was down is in no cache: read the
@@ -751,6 +770,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
             if (sell > 0 || buy < 0) changed.add(`${book}:Sell`);
         }
         changedSnapshotBooks.set(key, changed);
+        if (positionBaselines.has(key)) firstSnapshots.delete(key); else firstSnapshots.add(key);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
         // Only classified reports may be retired by an authoritative read.
@@ -1504,7 +1524,10 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     }
     const cutoff = fill ? snapshotStarts.get(accountKey(fill.account)) : undefined;
     const received = pendingDealVersions.get(key) ?? recentPositionDealVersions.get(key);
-    const afterSnapshot = cutoff !== undefined && received !== undefined && received > cutoff;
+    // A report can come minutes after its fill: one filled before the first
+    // snapshot, though received after it, may be in there (then read once).
+    const inFirst = !!fill && firstSnapshots.has(accountKey(fill.account)) && fill.ts + 5 < (snapshotEnds.get(accountKey(fill.account)) ?? 0);
+    const afterSnapshot = cutoff !== undefined && received !== undefined && received > cutoff && !inFirst;
     const changedBook = fill && changedSnapshotBooks.get(accountKey(fill.account))?.has(`${snapshotBookKey(fill.code, fill.condition)}:${fill.action}`);
     const c = fill && getCachedContract(fill.code);
     if (fill?.account.account_type === 'F' && !c) {
@@ -1752,7 +1775,7 @@ function start() {
         const pendingOrder = pendingOrders.get(pendingKey);
         if (pendingOrder && pendingOrder.kind === 'order' && !old
             && ['PendingSubmit', 'PreSubmitted'].includes(trade.status.status)
-            && (!pendingOrder.ts || pendingOrder.ts >= (orderTimes.get(pendingKey) ?? 0))) {
+            && (!pendingOrder.ts || pendingOrder.ts >= timesOf(pendingKey, pendingOrder).at)) {
             const body = reportBody(pendingOrder);
             const eventContract = body?.contract as { code?: string; full_code?: string } | undefined;
             const canonical = trade.contract.target_code || trade.contract.code;
@@ -1786,7 +1809,7 @@ function start() {
             if (!projected) continue;
             state = { ...state, trades: projected };
             noteOrderTime(key, pending);
-            applyEarlyEnd(key, pending.ts ?? 0);
+            applyEarlyEnd(key, pending.receivedAt);
             pendingOrders.delete(key);
             if (pendingReportKeys.delete(key) && pendingReportKeys.size === 0) resolve('orders', ['pending-report'], undefined, MSG.pendingReport);
             releasePendingDeals(reportOrderKey(pending));
@@ -1804,7 +1827,8 @@ function start() {
         }
         if (changed) schedulePublish();
     });
-    const stopOrders = onOrderEvent(report => {
+    const stopOrders = onOrderEvent(event => {
+        let report = event;
         // 美股（H）回報由 us-trading-state 處理，不影響台股的快照邊界與對帳原因
         if (report.market === 'us') return;
         ensurePositionEnvironment();
@@ -1820,6 +1844,8 @@ function start() {
                 }
                 return;
             }
+            // Queued: its result follows, nothing is confirmed or refused yet.
+            if (report.outcome === 'InProgress' && report.opType !== 'New') return;
         }
         eventSequence++;
         if (queryEvents && queryEvents.length >= 1000) queryOverflow = true;
@@ -1854,19 +1880,31 @@ function start() {
             const key = orderReportKey(report);
             // An order's end holds whatever it is stamped with, within its day:
             // a Reject, its Cancel and the New can arrive in any order.
-            const last = orderTimes.get(key) ?? 0;
-            const ends = report.outcome === 'Ended' || (report.opType === 'Cancel' && report.outcome === 'Ok');
-            if (report.ts && report.ts < last && !(ends && orderDay(report.ts) === orderDay(last))) return;
-            const recover = report.outcome === 'Unknown' || report.outcome === 'Ended';
+            // Any other late one (they can trail by hours) adds what it alone
+            // says: a reduction, the latest price, a release.
+            const last = timesOf(key, report);
+            const older = !!report.ts && report.ts < last.at;
+            const refused = report.outcome === 'ReleaseFailed' || refusesReserved(state.trades, report);
+            if (older && report.opType === 'UpdatePrice' && report.outcome === 'Ok') {
+                // a newer price is known: this one confirms its own change only
+                if (report.ts! < last.priced) { rememberOrderReport(report); confirmMutation(report); schedulePublish(); return; }
+            } else if (older) report = { ...report, stale: true };
+            const recover = report.outcome === 'Unknown' || report.outcome === 'Ended' || refused
+                // refused before something that shows it working: which holds is read
+                || (older && report.failed);
             if (recover && !readOrderOnce(report, key)) return;
+            if (older && report.failed && !refused) { schedulePublish(); return; }
             const trades = projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
             if (trades === state.trades && (report.outcome === 'Reserved' || report.outcome === 'InProgress')) return;
             if (queryEvents && queryEvents.length < 1000 && (!recover || trades)) queryEvents.push(report);
             if (trades) {
+                const released = report.opType === 'New' && !recover && state.trades.some(t => isReserved(t) && !trades.includes(t));
                 state = { ...state, trades };
                 noteOrderTime(key, report);
-                if (report.opType === 'New') applyEarlyEnd(key, report.ts ?? 0);
-                if (ref && report.outcome !== 'Reserved') resolve('orders', ['snapshot-boundary'], undefined, `unlisted:${reportOrderKey(report, orderRowId(report))}`);
+                if (report.opType === 'New') applyEarlyEnd(key, report.receivedAt);
+                if (ref && report.outcome !== 'Reserved' && !refused) resolve('orders', ['snapshot-boundary'], undefined, `unlisted:${reportOrderKey(report, orderRowId(report))}`);
+                // what a refused release left open is settled by the release
+                if (released && report.outcome !== 'Reserved') resolve('orders', ['snapshot-boundary'], undefined, `report:${key}`);
                 releasePendingDeals(reportOrderKey(report));
                 rememberOrderReport(report);
                 confirmMutation(report);
@@ -1876,13 +1914,14 @@ function start() {
                     earlyEnds.set(key, report);
                 }
             } else {
-                const known = state.trades.some(t => t.account && orderKey(t.account, t.order.id) === reportOrderKey(report) && sameOrderNumber(t.order, report) && !(report.ts && fromEarlierDay(t, report.ts)));
+                const parked = report;
+                const known = state.trades.some(t => t.account && orderKey(t.account, t.order.id) === reportOrderKey(parked) && sameOrderNumber(t.order, parked) && !fromEarlierDay(t, parked.receivedAt));
                 const previous = pendingOrders.get(key);
                 // a late 53 or 25 says nothing new about an order already released
-                const early = (r: OrderReport) => r.outcome === 'Reserved' || r.outcome === 'InProgress';
-                const late = early(report) && previous?.kind === 'order' && !early(previous)
-                    && orderDay(previous.ts ?? 0) === orderDay(report.ts ?? 0);
-                if (report.opType === 'New' && !late && (!previous?.ts || (report.ts ?? 0) >= previous.ts || (previous.kind === 'order' && early(previous)))) {
+                const early = (r: OrderEventReport) => r.kind === 'order' && (r.outcome === 'Reserved' || r.outcome === 'InProgress');
+                const sameDay = previous?.kind === 'order' && orderDay(previous.receivedAt) === orderDay(report.receivedAt);
+                const late = early(report) && sameDay && !!previous && !early(previous);
+                if (report.opType === 'New' && !late && (!previous?.ts || !sameDay || (report.ts ?? 0) >= previous.ts || early(previous))) {
                     if (pendingOrders.size >= 500 && !pendingOrders.has(key)) pendingOrders.delete(pendingOrders.keys().next().value!);
                     pendingOrders.set(key, report);
                 }

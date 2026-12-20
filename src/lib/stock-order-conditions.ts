@@ -9,9 +9,9 @@
 // 不是本 App 送的委託（其他下單軟體、別台電腦）查不到 → 呼叫端視為「條件未知」，
 // 不猜成現股。
 //
-// 識別：帳戶＋券商序號 seqno（券商端編的，sidecar 重啟不變；Trade.order.id
-// 是 sidecar 的，重啟後可能變或被重用）。送單時有委託書號 ordno 就一起存，
-// 讀取時兩邊都有 ordno 而不同 → 不是同一筆，當成條件未知。
+// 識別：帳戶＋委託 id 或委託書號 ordno。seqno 在 VPN 通道會重複（#561），不能
+// 單獨認委託，只用來核對：seqno 或 ordno 兩邊都有而不同 → 不是同一筆（id 在
+// sidecar 重啟後可能變或被重用），當成條件未知。
 //
 // 存在 localStorage，主視窗與彈出視窗共用：寫入前重讀並合併（不整包覆寫別的
 // 視窗寫的紀錄），storage 事件時丟掉快取。只保留股票的今日（台北時間當日
@@ -25,14 +25,14 @@ export interface StockOrderConditions {
     cond: string;
     daytradeShort: boolean;
 }
-interface Entry extends StockOrderConditions { at: number; ordno?: string }
+interface Entry extends StockOrderConditions { at: number; id?: string; seqno?: string; ordno?: string }
 type Entries = Record<string, Entry>;
 type AccountRef = Pick<Account, 'broker_id' | 'account_id'> | undefined;
-/** 券商識別：seqno 必要，ordno 有就核對 */
-export interface BrokerOrderRef { seqno?: string; ordno?: string }
+/** 委託識別：id 或 ordno 相同才是同一筆，seqno 只核對 */
+export interface BrokerOrderRef { id?: string; seqno?: string; ordno?: string }
 
 const KEY = 'sj-pro-stock-order-conds';
-const keyOf = (account: AccountRef, seqno: string) => `${account?.broker_id ?? ''}:${account?.account_id ?? ''}:${seqno}`;
+const prefixOf = (account: AccountRef) => `${account?.broker_id ?? ''}:${account?.account_id ?? ''}:`;
 
 /** 股票的今日起點（台北時間當日 00:00，epoch 秒） */
 export function stockDayStart(nowMs = Date.now()): number {
@@ -47,15 +47,17 @@ const listeners = new Set<() => void>();
 function valid(v: unknown): v is Entry {
     const e = v as Partial<Entry> | null;
     return !!e && typeof e.cond === 'string' && typeof e.daytradeShort === 'boolean' && typeof e.at === 'number'
-        && (e.ordno === undefined || typeof e.ordno === 'string');
+        && [e.id, e.seqno, e.ordno].every(x => x === undefined || typeof x === 'string');
 }
+
+const refOf = ({ id, seqno, ordno }: BrokerOrderRef): BrokerOrderRef => ({ ...(id ? { id } : {}), ...(seqno ? { seqno } : {}), ...(ordno ? { ordno } : {}) });
 
 /** 只留今日、格式正確的紀錄 */
 function prune(raw: unknown, since: number): Entries {
     const out: Entries = {};
     if (raw && typeof raw === 'object') {
         for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-            if (valid(v) && v.at >= since) out[k] = { cond: v.cond, daytradeShort: v.daytradeShort, at: v.at, ...(v.ordno ? { ordno: v.ordno } : {}) };
+            if (valid(v) && v.at >= since) out[k] = { cond: v.cond, daytradeShort: v.daytradeShort, at: v.at, ...refOf(v) };
         }
     }
     return out;
@@ -85,12 +87,12 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     window.addEventListener('storage', e => { if (e.key === KEY || e.key === null) { cache = null; changed(); } });
 }
 
-/** 送單成功時記下這筆股票委託的條件。只是顯示用，失敗不影響送單。沒有 seqno 就不記。 */
+/** 送單成功時記下這筆股票委託的條件。只是顯示用，失敗不影響送單。id 與 ordno 都沒有就不記。 */
 export function noteStockOrderConditions(account: Account | undefined, ref: BrokerOrderRef, order: { order_cond?: string; daytrade_short?: boolean }, nowMs = Date.now()) {
-    if (!ref.seqno) return;
+    if (!ref.id && !ref.ordno) return;
     const since = stockDayStart(nowMs);
-    const entry: Entry = { cond: order.order_cond ?? 'Cash', daytradeShort: order.daytrade_short === true, at: nowMs / 1000, ...(ref.ordno ? { ordno: ref.ordno } : {}) };
-    const key = keyOf(account, ref.seqno);
+    const entry: Entry = { cond: order.order_cond ?? 'Cash', daytradeShort: order.daytrade_short === true, at: nowMs / 1000, ...refOf(ref) };
+    const key = prefixOf(account) + (ref.id || ref.ordno);
     // merge-on-write：以 storage 現況（其他視窗剛寫的）為底，加上這個視窗的與這一筆
     const stored = readStorage(since);
     cache = { ...current(since), ...(stored ?? {}), [key]: entry };
@@ -98,12 +100,16 @@ export function noteStockOrderConditions(account: Account | undefined, ref: Brok
     changed();
 }
 
-/** 本 App 送出時記下的條件；查不到、不是今日、或 ordno 對不上＝undefined（條件未知） */
+/** 本 App 送出時記下的條件；查不到、不是今日、或 seqno／ordno 對不上＝undefined（條件未知） */
 export function stockOrderConditions(account: AccountRef, ref: BrokerOrderRef, nowMs = Date.now()): StockOrderConditions | undefined {
-    if (!ref.seqno) return undefined;
-    const e = current(stockDayStart(nowMs))[keyOf(account, ref.seqno)];
-    if (!e) return undefined;
-    if (e.ordno && ref.ordno && e.ordno !== ref.ordno) return undefined;
+    const prefix = prefixOf(account);
+    const differ = (a?: string, b?: string) => !!a && !!b && a !== b;
+    const same = (a?: string, b?: string) => !!a && a === b;
+    const found = Object.entries(current(stockDayStart(nowMs))).filter(([k, e]) => k.startsWith(prefix)
+        && (same(e.id, ref.id) || same(e.ordno, ref.ordno)) && !differ(e.ordno, ref.ordno) && !differ(e.seqno, ref.seqno));
+    const e = found[0]?.[1];
+    // 兩筆都對得上而條件不同：不猜
+    if (!e || found.some(([, o]) => o.cond !== e.cond || o.daytradeShort !== e.daytradeShort)) return undefined;
     return { cond: e.cond, daytradeShort: e.daytradeShort };
 }
 
@@ -156,7 +162,7 @@ function storedRequests(nowMs: number): RequestEntry[] {
  * function once it settled (after its flags were noted). */
 export function beginStockOrderRequest(account: AccountRef, nowMs = Date.now()): () => void {
     const id = `${nowMs}:${++requestSeq}:${Math.random().toString(36).slice(2)}`;
-    const entry = { account: keyOf(account, ''), at: nowMs };
+    const entry = { account: prefixOf(account), at: nowMs };
     ownRequests.set(id, entry);
     try { globalThis.localStorage?.setItem(REQUEST_PREFIX + id, JSON.stringify(entry)); } catch { /* storage full or unavailable */ }
     let ended = false;
@@ -170,7 +176,7 @@ export function beginStockOrderRequest(account: AccountRef, nowMs = Date.now()):
 
 /** Some App window still waits for a stock place_order response of the account. */
 export function stockOrderRequestPending(account: AccountRef, nowMs = Date.now()): boolean {
-    const key = keyOf(account, '');
+    const key = prefixOf(account);
     for (const e of ownRequests.values()) if (e.account === key) return true;
     return storedRequests(nowMs).some(e => e.account === key);
 }

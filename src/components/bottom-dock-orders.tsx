@@ -2,8 +2,8 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
-import { filledShort } from '../lib/order-projection';
-import { orderRowId } from '../lib/order-report';
+import { filledShort, releaseFailed } from '../lib/order-projection';
+import { orderRowId, RELEASE_FAILED } from '../lib/order-report';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
@@ -74,6 +74,7 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
 /** 台股委託列的狀態文字。券商的 Filled 可能還有沒成交的量（剩餘由交易所取消），不寫成全部成交（#561）。 */
 export function twStatusLabel(t: Trade): string {
     if (ACTIVE_STATUSES.has(t.status.status) && remainingWorkingOrderQuantity(t) === 0) return '無未成交量';
+    if (releaseFailed(t)) return RELEASE_FAILED;
     return filledShort(t) ? '部分成交，已結束' : orderStatusLabel(t.status.status);
 }
 

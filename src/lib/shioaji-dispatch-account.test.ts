@@ -185,7 +185,7 @@ it('a reserved order is recorded without its placeholder order number, so the re
     const placed = await placeStockOrder({ ...contract, security_type: 'STK', day_trade: 'Yes' } as ContractBase,
         { action: 'Sell', price: 100, quantity: 1, price_type: 'LMT', order_type: 'ROD', order_lot: 'Common', daytrade_short: true }, m.accounts[0]);
     expect(placed.order).toMatchObject({ id: 'R1', ordno: '' });
-    expect(stockOrderConditions(m.accounts[0], { seqno: 'S9', ordno: 'O9' })).toEqual({ cond: 'Cash', daytradeShort: true });
+    expect(stockOrderConditions(m.accounts[0], { id: 'R1', seqno: 'S9', ordno: 'O9' })).toEqual({ cond: 'Cash', daytradeShort: true });
     m.accounts[0]!.account_type = 'F';
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([reserved, { ...reserved, order: { ...reserved.order, ordno: 'O9' } }])));
     const { fetchTrades } = await import('./shioaji');

@@ -561,7 +561,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             await flush();
             const text = mocks.speak.mock.calls.map(call => call[0]).join('');
             const result = expectedOutcome(c, op);
-            if (op === 'New' && ['Ok', 'Alive', 'InProgress', 'Missing'].includes(result)) expect(text).toBe('');
+            if (result === 'InProgress' || (op === 'New' && ['Ok', 'Alive', 'Missing'].includes(result))) expect(text).toBe('');
             else {
                 expect(text).not.toBe('');
                 expect(text.includes('失敗')).toBe(op !== 'Reject' && result === 'Failed');

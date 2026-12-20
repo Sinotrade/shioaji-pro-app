@@ -1093,7 +1093,7 @@ export function placeStockOrder(
         stock_order: { ...order, account: selected },
     }, selected, opts).then(ensureAccepted).then(withRealOrdno).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
-        noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+        noteStockOrderConditions(selected, { id: trade.order?.id, seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, selected);
     }).finally(requestDone);
 }
@@ -1186,7 +1186,8 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
     const resolveId = (rows: Trade[]) => {
         query.assertCurrent();
         const candidates = rows.filter(r => (!r.order.account || (r.order.account.broker_id === account!.broker_id && r.order.account.account_id === account!.account_id))
-            && ((seqno && r.order.seqno === seqno) || (ordno && r.order.ordno === ordno)));
+            // never by seqno alone: it repeats on some channels (#561)
+            && (r.order.id === tradeId || (ordno && r.order.ordno === ordno)));
         const found = candidates[0];
         if (candidates.length !== 1 || !found
             || (seqno && found.order.seqno && found.order.seqno !== seqno) || (ordno && found.order.ordno && found.order.ordno !== ordno)

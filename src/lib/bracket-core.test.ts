@@ -220,6 +220,35 @@ describe('one identity per fill', () => {
 });
 
 
+describe('#561 a reserved order refused on release is not over', () => {
+    const says = (i: number, op: string, code: string) => withBody(reports[i]!, { operation: { op_type: op, op_code: code, op_msg: '' } });
+    const listed = (status: string, filled = 0) => ({ contract: { code: 'TXFI6' }, order: { id: 'fixture-f1', quantity: 2 },
+        status: { status, deal_quantity: filled, cancel_quantity: 0, deals: filled ? [{ seq: 'r1', quantity: filled, price: 1, ts: 1 }] : [] } }) as unknown as Trade;
+    it('entry: neither the refusal nor a Failed listing closes it, the release opens it as before', () => {
+        for (const reserved of [feed(plan(), [says(1, 'New', '53')]), applyEntryTrade(plan(), listed('PreSubmitted'), 1, 'cache')]) {
+            let p = feed(reserved, [says(1, 'New', '99')]);
+            expect(p.entryClosed).toBe(false);
+            p = applyEntryTrade(p, listed('Failed'), 2, 'refreshed');
+            expect(p.entryClosed).toBe(false);
+            expect(bracketPhase(p)).toBe('waiting');
+            p = feed(p, [says(1, 'New', '00'), reports[0]!]);
+            expect(protectionQuantity(p)).toBeGreaterThan(0);
+            expect(unprotectedQuantity(p)).toBe(0);
+            // released: a refusal, a late 53 before it or not, ends it again
+            expect(feed(p, [says(1, 'New', '53'), says(1, 'New', '99')]).entryClosed).toBe(true);
+        }
+        expect(applyEntryTrade(plan(), listed('Failed'), 2, 'refreshed').entryClosed).toBe(true);
+    });
+    it('exit: unresolved until the release', () => {
+        const exit: BracketExit = { status: 'working', kind: 'stop', quantity: 2, filled: 0, fills: {}, orderId: 'fixture-f2', at: 0 };
+        const on = (e: BracketExit, code: string, outcome?: string) => applyExitOrderReport(e, { ...says(3, 'New', code), ...(outcome ? { outcome, failed: false } : {}) } as OrderEventReport, F, 3);
+        const refused = on(exit, '99', 'ReleaseFailed');
+        expect(refused).toMatchObject({ status: 'unknown', detail: expect.stringContaining('預約異常，待確認') });
+        expect(on(refused, '00')).toMatchObject({ status: 'working' });
+        expect(on(on(refused, '00'), '99').status).toBe('incomplete');
+    });
+});
+
 describe('#561 entry and exit use the same evidence', () => {
     for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
         it(`${op} / ${c.code || 'missing'}`, () => {

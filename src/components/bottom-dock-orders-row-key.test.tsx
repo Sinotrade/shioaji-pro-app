@@ -25,6 +25,12 @@ describe('台股委託列 key', () => {
         expect(twOrderRowKey(of('v01qs'), 0)).not.toBe(twOrderRowKey(of('v022j'), 1));
     });
 
+    it('#561 預約委託被退但還可能送出：預約異常，待確認', () => {
+        const of = (msg: string, status_code = '53') => ({ ...trade('1', '2330'), order: { id: '1', quantity: 1 }, status: { status: 'PendingSubmit', status_code, msg, deal_quantity: 0, cancel_quantity: 0 } }) as unknown as Trade;
+        expect(twStatusLabel(of('預約異常，待確認：預約委託失敗（代碼 99）'))).toBe('預約異常，待確認');
+        expect(twStatusLabel(of('預約委託不在查詢結果'))).toBe('送出中');
+    });
+
     it('#561 券商回 Filled 但還有沒成交的量，不寫成全部成交', () => {
         const of = (status: string, deal_quantity: number, cancel_quantity = 0) => ({ ...trade('1', 'TXFJ6'), order: { id: '1', quantity: 20 }, status: { status, deal_quantity, cancel_quantity } }) as unknown as Trade;
         expect(twStatusLabel(of('Filled', 12))).toBe('部分成交，已結束');
