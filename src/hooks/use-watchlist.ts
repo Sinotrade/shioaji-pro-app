@@ -494,6 +494,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     failedSaves.current.add(id);
                     throw error;
                 }
+                // 整份清單已存成功：之前失敗的存檔不再需要復原
+                failedSaves.current.delete(id);
                 committedOrder.current.set(id, contractsToSave);
                 patchLocalContracts(id, contractsToSave);
                 // The PUT committed. A failed follow-up GET must not make us

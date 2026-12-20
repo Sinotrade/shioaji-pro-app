@@ -4,7 +4,7 @@ import { canTrade } from '../lib/account-tradable';
 import { serverReadsReady, subscribeServerIdentity } from '../lib/server-identity';
 import { getServerModeVersion, subscribeServerInfo } from '../lib/server-info-store';
 import { getStreamStatus, subscribeStatusStore } from '../lib/stream';
-import { positionRowsCurrent, retryPositions, type TradingState } from '../lib/trading-state';
+import { positionRowsCurrent, positionRowsUnconfirmed, retryPositions, type TradingState } from '../lib/trading-state';
 import type { Account } from '../lib/types/portfolio';
 import { getUsTradingState, refreshUsPositions, subscribeUsTradingState } from '../lib/us/us-trading-state';
 import { accountKey, holdingsView, type WatchlistHoldings } from '../lib/watchlist-holdings';
@@ -65,7 +65,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             }
             const specific = positionStatusByAccount?.[key];
             if (specific === 'loading' || (!specific && loading)) return 'loading';
-            if (unreconciled) return 'error';
+            if (unreconciled || positionRowsUnconfirmed(a)) return 'error';
             // Rows of the previous mode are left out below; the mode change asks for a new read.
             if (specific === 'ready' && !positionRowsCurrent(a)) return 'loading';
             if (specific) return specific;
@@ -96,7 +96,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     };
     return {
         ...result, phase: retrying && connected ? 'loading' : result.phase,
-        reconcile: !loadError && failed.some(a => a.account_type !== 'H' ? unreconciled
+        reconcile: !loadError && failed.some(a => a.account_type !== 'H' ? unreconciled || positionRowsUnconfirmed(a)
             : usLost && us.positionStatusByAccount?.[accountKey(a)] === 'ready'),
         unread, read: readUs, select, retry,
     };

@@ -2834,26 +2834,35 @@ it('rows left from another mode are not this environment’s until the account i
     expect(store.positionRowsCurrent(account)).toBe(true);
 });
 
-it('rows read while /info was failing still belong to the mode last confirmed, or first confirmed after', async () => {
+it('rows read before the mode is confirmed stay listed as unconfirmed, only under the mode confirmed next', async () => {
     const info = await import('./server-info-store');
     const observe = (simulation?: boolean) => info.observeServerInfo(info.beginServerInfoRequest(),
         simulation === undefined ? undefined : { simulation } as import('./shioaji').ServerInfo);
     const account = mocks.account as Account;
     const read = async () => { vi.advanceTimersByTime(1500); await act(async () => { await store.refreshTradingState('positions'); }); };
-    // 還沒得知模式時讀到的列：第一次得知的模式就是它的模式
+    const rows = () => ({ listed: store.positionRowsCurrent(account), unconfirmed: store.positionRowsUnconfirmed(account) });
+    // 從沒得知過模式（舊版 server 可能不回）：沒有可比對的，不當成待對帳
     await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: false });
     observe(true);
-    expect(store.positionRowsCurrent(account)).toBe(true);
+    expect(rows()).toEqual({ listed: true, unconfirmed: true });
+    // 又換了模式：一定不是現在這個模式讀到的
     observe(false);
-    expect(store.positionRowsCurrent(account)).toBe(false);
-    await read();
-    expect(store.positionRowsCurrent(account)).toBe(true);
-    // 已得知後 /info 暫時失敗時讀到的列
-    observe(undefined);
-    await read();
-    expect(store.positionRowsCurrent(account)).toBe(true);
+    expect(rows().listed).toBe(false);
     observe(true);
-    expect(store.positionRowsCurrent(account)).toBe(false);
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: false });
+    // 同一位址由模擬重啟成正式：/info 回來前讀到的列，可能已是正式的
+    info.forgetServerInfo((await import('./runtime')).getApiBase());
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: true });
+    observe(false);
+    mocks.positions.mockRejectedValue(new Error('offline'));
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    expect(rows()).toEqual({ listed: true, unconfirmed: true });
+    mocks.positions.mockResolvedValue([baseline()]);
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: false });
 });
 
 it('a mode confirmed on another server does not hide this server’s rows', async () => {

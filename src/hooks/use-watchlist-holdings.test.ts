@@ -385,3 +385,29 @@ it('a save that fails after leaving for holdings and coming back still shows the
     await act(async () => { state.setActiveList(HOLDINGS_ID); });
     expect(state.loadError).toBe(false);
 });
+
+it('a later successful save clears an older failure even when the recovery read fails', async () => {
+    const two = { ...list, contracts: [{ code: 'A', security_type: 'STK' }, { code: 'B', security_type: 'STK' }] };
+    api.fetchWatchlists.mockResolvedValue([two]);
+    await act(async () => { root = create(render()); });
+    let fail!: (e: Error) => void;
+    api.syncWatchlist.mockReset();
+    api.syncWatchlist.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    // 第二次存檔成功、讀回也成功；之後那次復原讀取失敗
+    api.syncWatchlist.mockImplementation(async (_id: string, contracts: typeof two.contracts) => {
+        api.fetchWatchlists.mockReset();
+        api.fetchWatchlists.mockResolvedValueOnce([{ ...two, contracts }]).mockRejectedValue(new Error('offline'));
+    });
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    await act(async () => { state.setActiveList(list.id); });
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    await act(async () => { fail(new Error('offline')); });
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(codes()).toEqual(['B', 'A']);
+    const saves = api.syncWatchlist.mock.calls.length;
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    expect(api.syncWatchlist.mock.calls.length).toBe(saves + 1);
+    expect(codes()).toEqual(['A', 'B']);
+});

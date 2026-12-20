@@ -19,9 +19,11 @@ vi.mock('../lib/us/us-trading-state', () => ({
     subscribeUsTradingState: (l: () => void) => { usListeners.add(l); return () => usListeners.delete(l); }, getUsTradingState: () => us, refreshUsPositions: () => retryUs(),
 }));
 let rowsCurrent = true;
+let rowsUnconfirmed = false;
 let stream = 'live';
 const streamListeners = new Set<() => void>();
-vi.mock('../lib/trading-state', () => ({ retryPositions: () => retryTw(), positionRowsCurrent: () => rowsCurrent }));
+vi.mock('../lib/trading-state', () => ({ retryPositions: () => retryTw(), positionRowsCurrent: () => rowsCurrent,
+    positionRowsUnconfirmed: () => rowsUnconfirmed }));
 vi.mock('../lib/stream', () => ({ getStreamStatus: () => stream, subscribeStatusStore: (l: () => void) => { streamListeners.add(l); return () => streamListeners.delete(l); } }));
 
 let renders = 0;
@@ -40,6 +42,7 @@ beforeEach(() => {
     accounts.accounts = [stock, intl];
     us = initialUs;
     rowsCurrent = true;
+    rowsUnconfirmed = false;
     stream = 'live';
     data.clear();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -168,4 +171,16 @@ it('excluded TW rows are never a confirmed empty result', () => {
     rowsCurrent = false;
     act(() => { root = create(createElement(Probe, { positions: [{ account: stock, code: '2330', quantity: 1 }] })); });
     expect(result).toMatchObject({ phase: 'loading', keys: [] });
+});
+
+it.each(['ready', 'error'])('TW rows read before the mode was confirmed are listed as needing reconciliation (%s)', async status => {
+    accounts.accounts = [stock];
+    rowsUnconfirmed = true;
+    const positions = [{ account: stock, code: '2330', quantity: 1 }];
+    act(() => { root = create(createElement(Probe, { positions, status })); });
+    expect(result).toMatchObject({ phase: 'error', reconcile: true, keys: ['2330'], retained: true });
+    await act(async () => { await result.retry(); });
+    expect(retryTw).toHaveBeenCalledTimes(1);
+    act(() => root.update(createElement(Probe, { positions, status: 'loading' })));
+    expect(result).toMatchObject({ phase: 'loading', reconcile: false });
 });

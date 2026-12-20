@@ -288,14 +288,15 @@ let ordersModeVersion = getServerModeVersion();
 let ordersModeKnown = typeof knownServerInfo()?.simulation === 'boolean';
 /** Last confirmed mode per server: a later /info failure does not undo a known switch. */
 const confirmedModes = new Map<string, boolean>();
-/** Which server and mode each account's position rows were read from. */
-const positionRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
+/** Which server and mode each account's position rows were read from. `confirmed` is false
+ * when the mode was unknown during the read; `simulation` is then the next mode confirmed. */
+const positionRowsFrom = new Map<string, { base: string; simulation?: boolean; confirmed: boolean }>();
 function confirmMode() {
     const mode = knownServerInfo()?.simulation;
     if (typeof mode !== 'boolean') return;
     const base = getApiBase();
     confirmedModes.set(base, mode);
-    // Rows read before this server's mode was ever known belong to the first mode confirmed
+    // Rows read while the mode was unknown can belong to this mode, never to a later one
     for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
 }
 confirmMode();
@@ -432,6 +433,12 @@ export function positionRowsCurrent(account: Account): boolean {
     const base = getApiBase();
     const mode = confirmedModes.get(base);
     return from.base === base && (mode === undefined || from.simulation === undefined || mode === from.simulation);
+}
+/** True when the mode was unknown while the rows were read, on a server whose mode has been
+ * confirmed: the server may have restarted in another mode, so only a new read settles them. */
+export function positionRowsUnconfirmed(account: Account): boolean {
+    const from = positionRowsFrom.get(accountKey(account));
+    return !!from && !from.confirmed && confirmedModes.has(from.base);
 }
 /** A broker identity may be reused in another simulation/production session.
  * No fill, pending metadata replay or baseline can cross a mode generation. */
@@ -601,7 +608,8 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
-        positionRowsFrom.set(key, { base: getApiBase(), simulation: knownServerInfo()?.simulation ?? confirmedModes.get(getApiBase()) });
+        const simulation = knownServerInfo()?.simulation;
+        positionRowsFrom.set(key, { base: getApiBase(), simulation, confirmed: typeof simulation === 'boolean' });
         // Only classified reports may be retired by an authoritative read.
         // A parked report may not yet be in broker accounting. Keep its arrival
         // sequence and warning until metadata arrives, then query after that.
