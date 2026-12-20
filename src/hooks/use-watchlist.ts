@@ -311,6 +311,10 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     }, [attachUsSnapshots]);
 
     const members = useHoldingsItems(inventory?.keys, items, setItems, attachSnapshots);
+    const unread = !!inventory?.unread;
+    const readHoldings = useRef(inventory?.retry);
+    readHoldings.current = inventory?.retry;
+    useEffect(() => { if (unread) readHoldings.current?.(); }, [unread]);
     const refreshHeld = useRef(() => Promise.resolve());
     refreshHeld.current = () => members.refresh(contract => resolveWatchlistContract(toWire(contract)));
 
@@ -827,7 +831,10 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         if (!id || id !== activeListId || target === id || target === HOLDINGS_ID || structureBusyRef.current) return;
         if (id === HOLDINGS_ID ? move : !canReplaceList.current) return;
         const { contracts, wanted } = selectMembers(selection);
-        if (!contracts.length || contracts.length !== wanted) return;
+        if (!contracts.length || contracts.length !== wanted) {
+            if (id === HOLDINGS_ID) notify({ kind: 'err', title: '未加到其他清單', body: '選取的商品已不在庫存，請重新選取' });
+            return;
+        }
         structureBusyRef.current = true;
         setStructureBusy(true);
         let copied = false;

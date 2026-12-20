@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { refreshAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { serverReadsReady, subscribeServerIdentity } from '../lib/server-identity';
@@ -13,7 +13,7 @@ const FILTER = 'sj-pro-watchlist-holdings-account';
 // this hook runs in MainApp even when another list is shown.
 function usRevision() {
     const us = getUsTradingState();
-    return `${us.positionsVersion}:${us.positionsStatus}`;
+    return `${us.positionsVersion}:${us.positionsStatus}:${us.positionsUpdatedAt}:${us.hint ? 'hint' : ''}`;
 }
 
 // The saved filter is kept when its account is missing: the list falls back to
@@ -24,6 +24,12 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     const { accounts, loaded, loadError } = useAccounts();
     const revision = useSyncExternalStore(subscribeUsTradingState, usRevision);
     const us = useMemo(getUsTradingState, [revision]);
+    // The US store re-reads orders, not positions, after a gap or reconnect, so
+    // a fill may be missing: one new position read is needed from that moment.
+    const [hintAt, setHintAt] = useState(0);
+    const hinted = !!us.hint;
+    useEffect(() => { if (hinted) setHintAt(Date.now()); }, [hinted]);
+    const usStale = us.positionsStatus === 'idle' || hintAt > (us.positionsUpdatedAt ?? 0);
     const [saved, setSaved] = useState(() => {
         try { return localStorage.getItem(FILTER) ?? ''; } catch { return ''; }
     });
@@ -45,7 +51,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             if (a.account_type === 'H') {
                 if (us.positionsStatus === 'loading') return 'loading';
                 const specific = us.positionStatusByAccount?.[key];
-                if (specific) return specific;
+                if (specific) return specific === 'ready' && usStale ? 'loading' : specific;
                 if (us.positionsStatus === 'error' || us.positionsStatus === 'unsupported') return 'error';
                 return 'loading';
             }
@@ -60,9 +66,10 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             accounts: accounts.filter(a => ['S', 'F', 'H'].includes(a.account_type) && canTrade(a)),
             tw: positions, intl: us.positions, status,
         }, saved);
-    }, [accounts, connected, loaded, loadError, saved, us, positions, positionStatusByAccount, q, unreconciled, loading]);
+    }, [accounts, connected, loaded, loadError, saved, us, usStale, positions, positionStatusByAccount, q, unreconciled, loading]);
 
     const { failed, ...result } = view;
+    const unread = connected && usStale && view.options.some(o => o.account.account_type === 'H' && (!view.selected || o.value === view.selected));
     const [retrying, setRetrying] = useState(false);
     const retry = async () => {
         if (retrying) return;
@@ -71,7 +78,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             if (loadError) await refreshAccounts();
             await Promise.allSettled([
                 (loadError || failed.some(a => a.account_type !== 'H')) && retryPositions(),
-                failed.some(a => a.account_type === 'H') && refreshUsPositions(),
+                (unread || failed.some(a => a.account_type === 'H')) && refreshUsPositions(),
             ]);
         } finally {
             setRetrying(false);
@@ -80,6 +87,6 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     return {
         ...result, phase: retrying && connected ? 'loading' : result.phase,
         reconcile: !loadError && unreconciled && failed.some(a => a.account_type !== 'H'),
-        select, retry,
+        unread, select, retry,
     };
 }

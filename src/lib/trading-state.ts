@@ -316,6 +316,10 @@ const stopOrdersAccounts = subscribeAccounts(() => {
     if (next !== ordersAccountScope) {
         ordersAccountScope = next;
         ordersAccountsVersion++;
+        // 離開清單的帳號不再有可信的持倉結果：之後回來也要重新查詢才算確認
+        const keys = new Set(tradableAccounts().map(accountKey));
+        if (state.positionStatusByAccount) state = { ...state, positionStatusByAccount:
+            Object.fromEntries(Object.entries(state.positionStatusByAccount).filter(([key]) => keys.has(key))) };
         // Initial account discovery in a new popout may use the main's
         // existing current snapshot; later scope changes must invalidate it.
         // Re-learning the mode changes the tradable accounts too (unsigned simulation accounts); record no invalidation time in the same round

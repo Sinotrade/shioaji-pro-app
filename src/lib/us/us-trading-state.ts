@@ -631,8 +631,19 @@ function retryPositionsSoon() {
 // 庫存查詢可能重疊（分頁切換、成交後排程、更新鍵）：只採用最後發出的那次
 let positionsSeq = 0;
 /** `state.positions` 來自哪個伺服器與模式：換了就不能拿來當「上次資料」保留 */
-let positionsOrigin = '';
-const currentOrigin = () => `${getApiBase()}|${knownServerInfo()?.simulation}`;
+let positionsOrigin: { base: string; simulation?: boolean } | null = null;
+/** 模式暫時未知（/info 失敗）不算換了：之後得知是另一個模式時才清 */
+function positionsFromElsewhere(): boolean {
+    if (!positionsOrigin) return false;
+    if (positionsOrigin.base !== getApiBase()) return true;
+    const mode = knownServerInfo()?.simulation;
+    return mode !== undefined && positionsOrigin.simulation !== undefined && mode !== positionsOrigin.simulation;
+}
+function notePositionsOrigin() {
+    const base = getApiBase();
+    const known = positionsOrigin?.base === base ? positionsOrigin.simulation : undefined;
+    positionsOrigin = { base, simulation: knownServerInfo()?.simulation ?? known };
+}
 
 export async function refreshUsPositions(): Promise<void> {
     if (!serverReadsReady()) return;
@@ -644,8 +655,15 @@ export async function refreshUsPositions(): Promise<void> {
     const mode = getServerModeVersion();
     const superseded = () => seq !== positionsSeq;
     const stale = () => base !== getApiBase() || mode !== getServerModeVersion();
-    const origin = currentOrigin();
-    publish({ ...(origin === positionsOrigin ? {} : { positionStatusByAccount: undefined }), positionsStatus: state.positionsStatus === 'ready' ? 'ready' : 'loading' });
+    if (positionsFromElsewhere()) {
+        // 換了伺服器或模式：舊環境的庫存不留到新查詢回來（失敗時也不會被當成上次資料）
+        positionsOrigin = null;
+        serverPositions = [];
+        publish({ positions: [], positionStatusByAccount: undefined, positionsStatus: 'loading', positionsError: null,
+            positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: null });
+        syncPositionQuotes();
+    }
+    publish({ positionsStatus: state.positionsStatus === 'ready' ? 'ready' : 'loading' });
     const capability = await hasUsPortfolioCapability();
     if (superseded()) return;
     if (stale()) { retryPositionsSoon(); return; }
@@ -673,10 +691,10 @@ export async function refreshUsPositions(): Promise<void> {
         if (parsed) rows.push(...parsed.map(p => ({ ...p, account })));
         else {
             error ??= r.status === 'rejected' ? `美股庫存查詢失敗，請按更新重試（${errorText(r.reason)}）` : '美股庫存回應格式不符，請按更新重試';
-            if (origin === positionsOrigin) rows.push(...state.positions.filter(p => keyOf(p.account) === key));
+            rows.push(...state.positions.filter(p => keyOf(p.account) === key));
         }
     }
-    positionsOrigin = origin;
+    notePositionsOrigin();
     if (error) {
         // 只替換成功的帳戶。整批不是 ready：持倉頁不顯示這些列，remarkPositions 也不會用
         // 上次完整查詢的 serverPositions 蓋掉它們；serverPositions 等下次整批成功才換。
@@ -1028,7 +1046,7 @@ export function resetUsTradingStateForTest(next: Partial<UsTradingState> = {}) {
     exchangeLookups.clear();
     serverPositions = [];
     serverPositionsAt = 0;
-    positionsOrigin = '';
+    positionsOrigin = null;
     regularSnapshotClose.clear();
     snapshotLookups.clear();
     listeners.forEach(l => l());

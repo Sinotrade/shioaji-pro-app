@@ -40,7 +40,7 @@ export function holdingsView(input: Input, saved: string) {
         for (const p of region === 'US' ? input.intl : input.tw) {
             if (!p.account || accountKey(p.account) !== id) continue;
             const qty = region === 'US' ? decCompare(p.quantity, '0') : p.quantity;
-            if (!Number.isFinite(qty) || !p.code.trim()) {
+            if (!Number.isFinite(qty) || !p.code?.trim()) {
                 status.set(id, 'error');
                 continue;
             }
@@ -63,6 +63,8 @@ export function holdingsView(input: Input, saved: string) {
 export type WatchlistHoldings = Omit<ReturnType<typeof holdingsView>, 'failed'> & {
     /** 不是查詢失敗，而是可能漏收成交（例如串流中斷過），要重新查詢才能確認 */
     reconcile: boolean;
+    /** 範圍內的美股庫存還沒有人查過，或可能漏收成交後還沒重查：只有庫存是目前清單時才查（retry） */
+    unread: boolean;
     select(value: string): void;
     retry(): void;
 };

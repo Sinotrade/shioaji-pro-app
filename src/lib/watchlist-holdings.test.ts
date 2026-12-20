@@ -62,3 +62,8 @@ it('orders rows by account so one account’s re-read cannot reshuffle the list'
     expect(keys).toEqual(['T', '2330', 'TXFA7']);
     expect(holdingsView({ ...input, tw: [...rows].reverse(), intl: [] }, '').keys).toEqual(keys);
 });
+
+it('treats a row without a code as a failed read instead of throwing in the main window', () => {
+    const broken = [{ account: stock, code: null as unknown as string, quantity: 1 }];
+    expect(holdingsView({ ...input, accounts: [stock], tw: broken, intl: [] }, '')).toMatchObject({ phase: 'error', keys: [] });
+});

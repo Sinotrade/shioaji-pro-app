@@ -2800,3 +2800,15 @@ it('per-account position status adds no publish to a refresh, so other panels do
     off();
     expect(seen).toHaveBeenCalledTimes(2);
 });
+
+it('an account that left the list and came back is unconfirmed until it is read again', async () => {
+    const future = { ...mocks.account, account_type: 'F' };
+    const change = (accounts: Account[]) => { mocks.extraAccounts = accounts; act(() => mocks.accountsChanged.forEach(l => l())); };
+    change([future]);
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(store.getTradingState().positionStatusByAccount).toHaveProperty('F:fixture:a', 'ready');
+    change([]);
+    change([future]);
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
+});

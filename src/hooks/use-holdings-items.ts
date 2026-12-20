@@ -21,8 +21,10 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
     // Batch the additions of each render. A slow lookup for another member
     // must not delay snapshots or lose them when that member disappears.
     const shown = useRef(new Set<string>());
+    // generation: leaving the list drops a contract refresh still in flight.
+    const latest = useRef({ visible, generation: 0 });
     useEffect(() => {
-        if (!signature) { shown.current.clear(); return; }
+        if (!signature) { shown.current.clear(); latest.current.generation++; return; }
         const fresh = visible.filter(i => !shown.current.has(contractLinkKey(i.contract)));
         shown.current = new Set(visible.map(i => contractLinkKey(i.contract)));
         if (fresh.length) attachSnapshots(fresh.map(i => i.contract));
@@ -53,7 +55,6 @@ export function useHoldingsItems(keys: string[] | undefined, items: WatchItem[],
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [signature, attempt]);
     // 合約資料換日更新：庫存沒有伺服器清單可以重讀，直接重查畫面上的商品。查不到就留著原本的列。
-    const latest = useRef({ visible, generation: 0 });
     latest.current.visible = visible;
     const refresh = async (read: (contract: ContractInfo) => Promise<ContractInfo>) => {
         const generation = ++latest.current.generation;

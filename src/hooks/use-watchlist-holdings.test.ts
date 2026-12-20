@@ -28,8 +28,9 @@ const data = new Map<string, string>();
 const active = 'sj-pro-active-watchlist';
 let state: ReturnType<typeof useWatchlist>;
 let root: ReactTestRenderer;
-function Probe({ keys }: { keys: string[] }) {
-    state = useWatchlist({ keys, phase: 'ready', retained: false, reconcile: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+const read = vi.fn();
+function Probe({ keys, unread = false }: { keys: string[]; unread?: boolean }) {
+    state = useWatchlist({ keys, phase: 'ready', retained: false, reconcile: false, unread, options: [], selected: '', select: vi.fn(), retry: read });
     return null;
 }
 const render = (keys = ['T', 'US:T']) => createElement(Probe, { keys });
@@ -169,7 +170,7 @@ it('switching out releases only the watchlist share of a held quote', async () =
     const contract = { code: 'T', exchange: 'TSE', security_type: 'STK', target_code: null } as const;
     const otherPanel = retainQuote(contract, 'Tick');
     function Quotes() {
-        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, reconcile: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
+        state = useWatchlist({ keys: ['T'], phase: 'ready', retained: false, reconcile: false, unread: false, options: [], selected: '', select: vi.fn(), retry: vi.fn() });
         useQuote(state.items[0]?.contract.code ?? null);
         return null;
     }
@@ -268,4 +269,40 @@ it('a re-read from holdings also clears another list’s rejected save, so switc
     expect(state).toMatchObject({ loading: false, loadError: false });
     expect(codes()).toEqual(['A', 'B']);
     expect(api.syncWatchlist).toHaveBeenCalledTimes(1);
+});
+
+it('reads unread holdings only once 庫存 is the active list', async () => {
+    await act(async () => { root = create(createElement(Probe, { keys: [], unread: true })); });
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { root.update(createElement(Probe, { keys: [], unread: true })); });
+    expect(read).toHaveBeenCalledTimes(1);
+    noWrites();
+});
+
+it('a contract update that finishes after switching lists does not touch the new list', async () => {
+    vi.useFakeTimers();
+    data.set(active, HOLDINGS_ID);
+    await act(async () => { root = create(render(['A', 'B'])); });
+    let finish!: () => void;
+    const held = new Promise<void>(r => { finish = r; });
+    api.fetchContractInfo.mockImplementation(async (code: string) => { await held; return { code, security_type: 'STK', reference: 1 }; });
+    await act(async () => {
+        events.contract({ info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    api.fetchContractInfo.mockImplementation(async (code: string) => ({ code, security_type: 'STK', reference: 2 }));
+    await act(async () => { state.setActiveList(list.id); });
+    await act(async () => { finish(); });
+    expect(state.items.map(i => i.contract.reference)).toEqual([2]);
+});
+
+it('says so when the holding to copy is gone by the time a destination is chosen', async () => {
+    data.set(active, HOLDINGS_ID);
+    await act(async () => { root = create(render(['T'])); });
+    await act(async () => { root.update(render([])); });
+    await act(async () => { await state.transferSymbols(['T'], list.id, false); });
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: '未加到其他清單' }));
+    noWrites();
 });

@@ -526,8 +526,25 @@ describe('partial H failure and the rows other code derives from the last full r
         observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
         m.positions.mockResolvedValueOnce([{ ...position, code: 'AAPL' }]).mockRejectedValueOnce(new Error('offline'));
         const pending = us.refreshUsPositions();
-        expect(us.getUsTradingState().positionStatusByAccount).toBeUndefined();
+        // 查詢期間也不能把另一個模式的庫存當成已確認的資料
+        expect(us.getUsTradingState()).toMatchObject({ positions: [], positionsStatus: 'loading', positionStatusByAccount: undefined });
         await pending;
         expect(rows()).toEqual(['0000001:AAPL:1']);
+    });
+
+    it('keeps the rows when the mode is only briefly unknown', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await us.refreshUsPositions();
+        observeServerInfo(beginServerInfoRequest(), undefined);
+        const pending = us.refreshUsPositions();
+        expect(rows()).toEqual(['0000001:NVDA:1', '0000002:NVDA:1']);
+        await pending;
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        const again = us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsStatus).toBe('ready');
+        await again;
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        void us.refreshUsPositions();
+        expect(rows()).toEqual([]);
     });
 });
