@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
-import { refreshAccounts, useAccounts } from '../lib/account-store';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { getAccountState, refreshAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { serverReadsReady, subscribeServerIdentity } from '../lib/server-identity';
 import { refreshProtectionEnv } from '../lib/protection-env';
@@ -21,6 +21,9 @@ function usRevision() {
 
 // Automatic read: US only (TW reconciles itself) and independent of a manual retry.
 const readUs = () => { void refreshUsPositions().catch(() => undefined); };
+
+/** 帳號清單讀不到時的重試間隔；都失敗就停在錯誤與「重試」，等重新連上再試 */
+const ACCOUNT_RETRY_MS = [5_000, 15_000, 45_000];
 
 const streamDown = () => getStreamStatus() !== 'live';
 
@@ -51,6 +54,32 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     }, []);
     const { positions, positionStatusByAccount, loading } = trading;
     const q = trading.queries.positions;
+    // 開機時只有委託回報訂閱會讀帳號，它失敗不會記進 account-store：這裡補讀，否則一直停在載入中。
+    // 讀到空的清單（真的沒有帳號）就是結果，不再重試，也不會被之後的失敗蓋掉。
+    const missing = connected && !accounts.length && (!loaded || loadError);
+    useEffect(() => {
+        if (!missing || (down && getAccountState().loaded)) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let stopped = false;
+        const attempt = async (n: number) => {
+            await refreshAccounts();
+            if (!stopped && getAccountState().loadError && n < ACCOUNT_RETRY_MS.length) {
+                timer = setTimeout(() => void attempt(n + 1), ACCOUNT_RETRY_MS[n]);
+            }
+        };
+        void attempt(0);
+        return () => { stopped = true; clearTimeout(timer); };
+    }, [missing, down]);
+    // 持倉的第一次讀取也跟著失敗過：帳號補到後補讀一次。
+    const accountsFailed = useRef(false);
+    const positionsNeverRead = !loading && q.updatedAt === null && !!q.error;
+    useEffect(() => {
+        if (missing) accountsFailed.current ||= loadError;
+        else if (connected && accountsFailed.current) {
+            accountsFailed.current = false;
+            if (positionsNeverRead) void retryPositions();
+        }
+    }, [missing, connected, loadError, positionsNeverRead]);
     // A query failure can be isolated by account. A stream gap or pending
     // reconciliation invalidates the shared baseline.
     const unreconciled = q.reasons.some(reason => reason !== 'query-failed' && reason !== 'cost-estimate');

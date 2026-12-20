@@ -1,12 +1,15 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TradingState } from '../lib/trading-state';
 import { useHoldingsSource } from './use-holdings-source';
 
 const stock = { account_type: 'S', broker_id: '9A95', account_id: '1234567', signed: true };
 const intl = { ...stock, account_type: 'H' };
-const accounts = { accounts: [stock, intl], loaded: true, loadError: false };
+let accounts = { accounts: [stock, intl], loaded: true, loadError: false };
+const accountListeners = new Set<() => void>();
+const setAccounts = (next: typeof accounts) => { accounts = next; accountListeners.forEach(l => l()); };
+const readAccounts = vi.fn(async () => {});
 const initialUs = { positions: [{ account: intl, code: 'AAPL', quantity: '1' }], positionsStatus: 'error', positionsVersion: 1 };
 let us: typeof initialUs & { positionStatusByAccount?: Record<string, string>; trades?: unknown[]; positionsMissed?: number } = initialUs;
 const usListeners = new Set<() => void>();
@@ -14,9 +17,18 @@ const retryUs = vi.fn();
 const retryTw = vi.fn();
 const askMode = vi.fn(async () => {});
 vi.mock('../lib/protection-env', () => ({ refreshProtectionEnv: () => askMode() }));
-vi.mock('../lib/account-store', () => ({ useAccounts: () => accounts }));
+vi.mock('../lib/account-store', async () => {
+    const { useSyncExternalStore } = await import('react');
+    return {
+        useAccounts: () => useSyncExternalStore(l => { accountListeners.add(l); return () => accountListeners.delete(l); }, () => accounts),
+        getAccountState: () => accounts, refreshAccounts: () => readAccounts(),
+    };
+});
 vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
-vi.mock('../lib/server-identity', () => ({ serverReadsReady: () => true, subscribeServerIdentity: () => () => {} }));
+let ready = true;
+const readyListeners = new Set<() => void>();
+vi.mock('../lib/server-identity', () => ({ serverReadsReady: () => ready,
+    subscribeServerIdentity: (l: () => void) => { readyListeners.add(l); return () => readyListeners.delete(l); } }));
 vi.mock('../lib/us/us-trading-state', () => ({
     subscribeUsTradingState: (l: () => void) => { usListeners.add(l); return () => usListeners.delete(l); }, getUsTradingState: () => us, refreshUsPositions: () => retryUs(),
 }));
@@ -31,9 +43,9 @@ vi.mock('../lib/stream', () => ({ getStreamStatus: () => stream, subscribeStatus
 let renders = 0;
 let result: ReturnType<typeof useHoldingsSource>;
 let root: ReactTestRenderer;
-function Probe({ reasons = [], positions = [], status = 'ready' }: { reasons?: string[]; positions?: unknown[]; status?: string }) {
+function Probe({ reasons = [], positions = [], status = 'ready', query = { updatedAt: 1 } }: { reasons?: string[]; positions?: unknown[]; status?: string; query?: object }) {
     renders += 1;
-    result = useHoldingsSource({ positions, queries: { positions: { updatedAt: 1, reasons } },
+    result = useHoldingsSource({ positions, queries: { positions: { ...query, reasons } },
         positionStatusByAccount: { 'S:9A95:1234567': status } } as unknown as TradingState);
     return null;
 }
@@ -41,7 +53,9 @@ const data = new Map<string, string>();
 beforeEach(() => {
     vi.clearAllMocks();
     usListeners.clear();
-    accounts.accounts = [stock, intl];
+    accounts = { accounts: [stock, intl], loaded: true, loadError: false };
+    readAccounts.mockReset().mockResolvedValue(undefined);
+    ready = true;
     us = initialUs;
     rowsCurrent = true;
     rowsUnconfirmed = false;
@@ -195,4 +209,81 @@ it.each(['ready', 'error'])('TW rows read before the mode was confirmed are list
     expect(askMode.mock.invocationCallOrder[0]).toBeLessThan(retryTw.mock.invocationCallOrder[0]!);
     act(() => root.update(createElement(Probe, { positions, status: 'loading' })));
     expect(result).toMatchObject({ phase: 'loading', reconcile: false });
+});
+
+describe('帳號清單讀取失敗', () => {
+    const none = { accounts: [] as typeof accounts.accounts, loaded: false, loadError: false };
+    const failed = { ...none, loaded: true, loadError: true };
+    const unread = { query: { updatedAt: null, error: 'x' }, status: 'error' };
+    beforeEach(() => { vi.useFakeTimers(); accounts = none; });
+    afterEach(() => { vi.useRealTimers(); });
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    it('沒有人讀過帳號時自己讀，失敗顯示錯誤與重試，間隔拉長重試三次就停', async () => {
+        readAccounts.mockImplementation(async () => setAccounts(failed));
+        await act(async () => { root = create(createElement(Probe, unread)); });
+        expect(readAccounts).toHaveBeenCalledTimes(1);
+        expect(result.phase).toBe('error');
+        await wait(5_000);
+        expect(readAccounts).toHaveBeenCalledTimes(2);
+        await wait(10_000);
+        expect(readAccounts).toHaveBeenCalledTimes(2);
+        await wait(60 * 60_000);
+        expect(readAccounts).toHaveBeenCalledTimes(4);
+        expect(result.phase).toBe('error');
+        readAccounts.mockImplementation(async () => setAccounts({ ...none, accounts: [stock], loaded: true }));
+        await act(async () => { await result.retry(); });
+        expect(readAccounts).toHaveBeenCalledTimes(5);
+        expect(retryTw).toHaveBeenCalled();
+    });
+
+    it('伺服器恢復後自己補讀帳號，從來沒讀成功的持倉也補讀一次', async () => {
+        readAccounts.mockImplementationOnce(async () => setAccounts(failed))
+            .mockImplementation(async () => setAccounts({ ...none, accounts: [stock], loaded: true }));
+        await act(async () => { root = create(createElement(Probe, unread)); });
+        await wait(5_000);
+        expect(readAccounts).toHaveBeenCalledTimes(2);
+        expect(retryTw).toHaveBeenCalledTimes(1);
+        await wait(60 * 60_000);
+        expect(readAccounts).toHaveBeenCalledTimes(2);
+        expect(retryTw).toHaveBeenCalledTimes(1);
+    });
+
+    it('等重試時別處已讀到空的清單：停止重試，不把未登入改成錯誤', async () => {
+        readAccounts.mockImplementation(async () => setAccounts(failed));
+        await act(async () => { root = create(createElement(Probe, unread)); });
+        await act(async () => setAccounts({ ...none, loaded: true }));
+        await wait(60 * 60_000);
+        expect(readAccounts).toHaveBeenCalledTimes(1);
+        expect(result.phase).toBe('signedOut');
+    });
+
+    it('重新連上時立刻再試；斷線期間不追加', async () => {
+        readAccounts.mockImplementation(async () => setAccounts(failed));
+        await act(async () => { root = create(createElement(Probe, unread)); });
+        await wait(60 * 60_000);
+        readAccounts.mockClear();
+        await act(async () => { stream = 'down'; streamListeners.forEach(l => l()); });
+        await wait(60 * 60_000);
+        expect(readAccounts).not.toHaveBeenCalled();
+        await act(async () => { stream = 'live'; streamListeners.forEach(l => l()); });
+        expect(readAccounts).toHaveBeenCalledTimes(1);
+    });
+
+    it('伺服器確認前不讀；確認後才讀。真的沒有帳號、或正常開啟時不多讀', async () => {
+        ready = false;
+        await act(async () => { root = create(createElement(Probe)); });
+        expect(readAccounts).not.toHaveBeenCalled();
+        readAccounts.mockImplementation(async () => setAccounts({ ...none, loaded: true }));
+        await act(async () => { ready = true; readyListeners.forEach(l => l()); });
+        await wait(60 * 60_000);
+        expect(readAccounts).toHaveBeenCalledTimes(1);
+        expect(result.phase).toBe('signedOut');
+        act(() => root.unmount());
+        readAccounts.mockClear();
+        accounts = { accounts: [stock], loaded: true, loadError: false };
+        await act(async () => { root = create(createElement(Probe)); });
+        expect(readAccounts).not.toHaveBeenCalled();
+        expect(retryTw).not.toHaveBeenCalled();
+    });
 });
