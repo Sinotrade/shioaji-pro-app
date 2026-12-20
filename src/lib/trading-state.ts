@@ -286,14 +286,25 @@ function invalidateOrdersSnapshot(markMirrorStale = true) {
 }
 let ordersModeVersion = getServerModeVersion();
 let ordersModeKnown = typeof knownServerInfo()?.simulation === 'boolean';
-/** Last confirmed mode: a later /info failure does not undo a known switch. */
-let confirmedMode = knownServerInfo()?.simulation;
+/** Last confirmed mode per server: a later /info failure does not undo a known switch. */
+const confirmedModes = new Map<string, boolean>();
+/** Which server and mode each account's position rows were read from. */
+const positionRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
+function confirmMode() {
+    const mode = knownServerInfo()?.simulation;
+    if (typeof mode !== 'boolean') return;
+    const base = getApiBase();
+    confirmedModes.set(base, mode);
+    // Rows read before this server's mode was ever known belong to the first mode confirmed
+    for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
+}
+confirmMode();
 // This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
 let ordersModeRelearned = false;
 const stopOrdersMode = subscribeServerInfo(() => {
     const version = getServerModeVersion();
     const known = typeof knownServerInfo()?.simulation === 'boolean';
-    confirmedMode = knownServerInfo()?.simulation ?? confirmedMode;
+    confirmMode();
     const invalidated = version !== ordersModeVersion || !known;
     ordersModeVersion = version;
     // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
@@ -413,15 +424,14 @@ const reportKey = (report: OrderEventReport) => report.eventId ? `event:${report
 const recoveryReports = new Set<string>();
 const positionMetadataIssues = new Map<string, PositionIssue>();
 let positionModeVersion = getServerModeVersion();
-/** Which server and mode each account's position rows were read from. */
-const positionRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
 /** False when the retained rows come from another server or mode (a failed read after a
  * switch keeps the old rows). An unknown mode on either side is not a difference. */
 export function positionRowsCurrent(account: Account): boolean {
     const from = positionRowsFrom.get(accountKey(account));
     if (!from) return true;
-    const mode = confirmedMode;
-    return from.base === getApiBase() && (mode === undefined || from.simulation === undefined || mode === from.simulation);
+    const base = getApiBase();
+    const mode = confirmedModes.get(base);
+    return from.base === base && (mode === undefined || from.simulation === undefined || mode === from.simulation);
 }
 /** A broker identity may be reused in another simulation/production session.
  * No fill, pending metadata replay or baseline can cross a mode generation. */
@@ -591,7 +601,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
-        positionRowsFrom.set(key, { base: getApiBase(), simulation: knownServerInfo()?.simulation });
+        positionRowsFrom.set(key, { base: getApiBase(), simulation: knownServerInfo()?.simulation ?? confirmedModes.get(getApiBase()) });
         // Only classified reports may be retired by an authoritative read.
         // A parked report may not yet be in broker accounting. Keep its arrival
         // sequence and warning until metadata arrives, then query after that.

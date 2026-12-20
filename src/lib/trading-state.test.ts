@@ -2833,3 +2833,43 @@ it('rows left from another mode are not this environment’s until the account i
     await act(async () => { await store.refreshTradingStateForModeChange(); });
     expect(store.positionRowsCurrent(account)).toBe(true);
 });
+
+it('rows read while /info was failing still belong to the mode last confirmed, or first confirmed after', async () => {
+    const info = await import('./server-info-store');
+    const observe = (simulation?: boolean) => info.observeServerInfo(info.beginServerInfoRequest(),
+        simulation === undefined ? undefined : { simulation } as import('./shioaji').ServerInfo);
+    const account = mocks.account as Account;
+    const read = async () => { vi.advanceTimersByTime(1500); await act(async () => { await store.refreshTradingState('positions'); }); };
+    // 還沒得知模式時讀到的列：第一次得知的模式就是它的模式
+    await read();
+    observe(true);
+    expect(store.positionRowsCurrent(account)).toBe(true);
+    observe(false);
+    expect(store.positionRowsCurrent(account)).toBe(false);
+    await read();
+    expect(store.positionRowsCurrent(account)).toBe(true);
+    // 已得知後 /info 暫時失敗時讀到的列
+    observe(undefined);
+    await read();
+    expect(store.positionRowsCurrent(account)).toBe(true);
+    observe(true);
+    expect(store.positionRowsCurrent(account)).toBe(false);
+});
+
+it('a mode confirmed on another server does not hide this server’s rows', async () => {
+    const info = await import('./server-info-store');
+    const runtime = await import('./runtime');
+    const observe = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    const account = mocks.account as Account;
+    const home = runtime.getApiBase();
+    observe(true);
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    const base = vi.spyOn(runtime, 'getApiBase').mockReturnValue('http://127.0.0.1:1');
+    try {
+        observe(false);
+        expect(store.positionRowsCurrent(account)).toBe(false);
+        base.mockReturnValue(home);
+        info.forgetServerInfo(home);
+        expect(store.positionRowsCurrent(account)).toBe(true);
+    } finally { base.mockRestore(); }
+});

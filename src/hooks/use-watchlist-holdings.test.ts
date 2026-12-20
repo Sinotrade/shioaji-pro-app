@@ -368,3 +368,20 @@ it('after a failed save, a failed re-read from holdings still leaves a retry on 
     await act(async () => { state.setActiveList(list.id); });
     expect(state).toMatchObject({ loading: false, loadError: true });
 });
+
+it('a save that fails after leaving for holdings and coming back still shows the retry', async () => {
+    const two = { ...list, contracts: [{ code: 'A', security_type: 'STK' }, { code: 'B', security_type: 'STK' }] };
+    api.fetchWatchlists.mockResolvedValue([two]);
+    await act(async () => { root = create(render()); });
+    let fail!: (e: Error) => void;
+    api.syncWatchlist.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    await act(async () => { state.setActiveList(list.id); });
+    api.fetchWatchlists.mockRejectedValue(new Error('offline'));
+    await act(async () => { fail(new Error('offline')); });
+    expect(state).toMatchObject({ activeListId: list.id, loading: false, loadError: true });
+    // 離開後才失敗：庫存本身不顯示清單的錯誤
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    expect(state.loadError).toBe(false);
+});

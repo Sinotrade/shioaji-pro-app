@@ -457,7 +457,6 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const persistItems = useCallback(
         (id: string) => {
             if (!id || !canReplaceList.current) return;
-            const seq = loadSeq.current;
             // Every list mutation shares this list's queue. Read the latest
             // desired order when the PUT starts so a preceding add/remove is
             // included even if the user moved another row while it was pending.
@@ -503,7 +502,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             });
             void write
                 .catch(() => {
-                    if (activeIdRef.current === id && loadSeq.current === seq) {
+                    // 存檔期間切走再切回也要看得到重試，不比對載入序號
+                    if (activeIdRef.current === id) {
                         canReplaceList.current = false;
                         setLoadError(true);
                     }
