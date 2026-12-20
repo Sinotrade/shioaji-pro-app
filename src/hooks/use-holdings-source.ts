@@ -66,6 +66,8 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
             const specific = positionStatusByAccount?.[key];
             if (specific === 'loading' || (!specific && loading)) return 'loading';
             if (unreconciled) return 'error';
+            // Rows of the previous mode are left out below; the mode change asks for a new read.
+            if (specific === 'ready' && !positionRowsCurrent(a)) return 'loading';
             if (specific) return specific;
             return q.error || q.updatedAt !== null ? 'error' : 'loading';
         }

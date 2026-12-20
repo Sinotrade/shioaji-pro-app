@@ -162,3 +162,10 @@ it('never lists TW rows left from another server mode', () => {
     act(() => { root = create(createElement(Probe, { positions, status: 'error' })); });
     expect(result).toMatchObject({ phase: 'error', keys: [], retained: false });
 });
+
+it('excluded TW rows are never a confirmed empty result', () => {
+    accounts.accounts = [stock];
+    rowsCurrent = false;
+    act(() => { root = create(createElement(Probe, { positions: [{ account: stock, code: '2330', quantity: 1 }] })); });
+    expect(result).toMatchObject({ phase: 'loading', keys: [] });
+});

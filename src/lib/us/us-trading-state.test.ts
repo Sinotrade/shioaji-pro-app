@@ -590,6 +590,7 @@ describe('partial H failure and the rows other code derives from the last full r
     });
 
     it('a health check that reports lost US fills also marks positions, once until it recovers', async () => {
+        m.streamStatus = 'live';
         m.trades.mockResolvedValue([]);
         m.health.mockResolvedValue({ state: 'Degraded', reasons: [{ type: 'SequenceGap', event_type: 'IntlDeal' }] });
         await us.refreshUsTrades();
@@ -632,13 +633,49 @@ describe('partial H failure and the rows other code derives from the last full r
         m.streamStatus = 'down';
     });
 
+    it('a read before the stream was ever up does not confirm positions; the first connection asks for another', async () => {
+        m.streamStatus = 'down';
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
+        us.startUsTradingState();
+        m.statusListener!();
+        await us.refreshUsPositions();
+        const before = us.getUsTradingState().positionsMissed;
+        expect(before).toBeGreaterThan(0);
+        m.streamStatus = 'live'; m.statusListener!();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(before!);
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        m.streamStatus = 'down'; m.statusListener!();
+    });
+
+    it('lost fills count again for an account that left and came back', async () => {
+        m.streamStatus = 'live';
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Degraded', reasons: [] });
+        await us.refreshUsTrades();
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        const all = m.accounts;
+        m.accounts = [];
+        us.dropRemovedAccounts();
+        await us.refreshUsTrades();
+        m.accounts = all;
+        await us.refreshUsTrades();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        m.streamStatus = 'down';
+    });
+
     it('drops the confirmed status of an account that left the list', async () => {
+        m.positions.mockReset().mockResolvedValue([]); // 沒有持倉：離開時列數不變
         await us.refreshUsPositions();
         const keys = Object.keys(us.getUsTradingState().positionStatusByAccount!);
         expect(keys).toHaveLength(2);
         const all = m.accounts;
+        const version = us.getUsTradingState().positionsVersion;
         m.accounts = all.slice(0, 1);
         us.dropRemovedAccounts();
+        expect(us.getUsTradingState().positionsVersion).toBeGreaterThan(version);
         m.accounts = all;
         expect(Object.keys(us.getUsTradingState().positionStatusByAccount!)).toEqual(keys.slice(0, 1));
     });

@@ -160,8 +160,6 @@ let hintGeneration = 0;
 let missedSeq = 0;
 /** 上次健康度檢查回報漏收的帳戶：hint 還亮著時，別的帳戶新出現漏收也要再重查庫存 */
 let unhealthyAccounts = new Set<string>();
-/** 串流斷線中：這段期間查到的庫存不算確認，之後的成交收不到回報 */
-let streamLost = false;
 function raiseHint() {
     hintGeneration += 1;
     for (const a of usAccounts()) pendingReconcile.add(keyOf(a));
@@ -307,6 +305,7 @@ export function refreshUsTrades(): Promise<void> {
     if (!accounts.length) {
         // 沒有 H 帳戶：沒有可漏的回報，提示與錯誤一起清掉
         pendingReconcile.clear();
+        unhealthyAccounts = new Set();
         publish({ trades: [], loading: false, hint: null, error: null });
         return Promise.resolve();
     }
@@ -712,8 +711,9 @@ export async function refreshUsPositions(): Promise<void> {
         }
     }
     notePositionsOrigin();
-    // 失敗的帳戶已標 error；查詢期間又漏收、或串流還斷著的不算涵蓋
-    const positionsMissed = state.positionsMissed === missed && !streamLost ? 0 : state.positionsMissed;
+    // 失敗的帳戶已標 error；查詢期間又漏收的不算涵蓋。串流沒連上時查到的也不算確認：之後的成交收不到回報
+    const positionsMissed = getStreamStatus() !== 'live' ? state.positionsMissed || ++missedSeq
+        : state.positionsMissed === missed ? 0 : state.positionsMissed;
     if (error) {
         // 只替換成功的帳戶。整批不是 ready：持倉頁不顯示這些列，remarkPositions 也不會用
         // 上次完整查詢的 serverPositions 蓋掉它們；serverPositions 等下次整批成功才換。
@@ -920,9 +920,10 @@ export function dropRemovedAccounts() {
     // 離開的帳戶回來後要重新查詢才算確認
     const known = state.positionStatusByAccount;
     const left = known && Object.keys(known).some(key => !keys.has(key));
+    unhealthyAccounts = new Set([...unhealthyAccounts].filter(key => keys.has(key)));
     if (left || trades.length !== state.trades.length || positions.length !== state.positions.length) {
         publish({ trades, positions, ...(left ? { positionStatusByAccount: Object.fromEntries(Object.entries(known).filter(([key]) => keys.has(key))) } : {}),
-            positionsVersion: state.positionsVersion + (positions.length !== state.positions.length ? 1 : 0) });
+            positionsVersion: state.positionsVersion + (left || positions.length !== state.positions.length ? 1 : 0) });
     }
     syncPositionQuotes();
 }
@@ -961,14 +962,14 @@ export function startUsTradingState() {
         if (live && !wasLive) {
             if (!confirmed) return;
             wasLive = true;
-            streamLost = false;
             // 第一次連上或重連：回報不重播，H 帳戶一律重查
             if (hadDown) { raiseHint(); clearUsTickMarks(); }
+            // 連上之前查過（或正在查）的庫存，到連上為止的成交沒有回報
+            else if (state.positionsStatus !== 'idle') publish({ positionsMissed: ++missedSeq });
             void refreshUsTrades().catch(() => undefined);
         } else if (!live && wasLive) {
             wasLive = false;
             if (confirmed) hadDown = true;
-            streamLost = true;
             publish({ positionsMissed: ++missedSeq });
             clearUsTickMarks(); // 與台股相同：斷線期間的成交可能漏收
         }
@@ -1074,7 +1075,6 @@ export function resetUsTradingStateForTest(next: Partial<UsTradingState> = {}) {
     serverPositionsAt = 0;
     positionsOrigin = null;
     unhealthyAccounts = new Set();
-    streamLost = false;
     regularSnapshotClose.clear();
     snapshotLookups.clear();
     listeners.forEach(l => l());
