@@ -509,6 +509,30 @@ it('在別的面板操作後按 Tab 移進面板開出來的搜尋結果（在�
     expect(leaked).toBe(0);
 });
 
+it('搜尋列開著時在面板別處點過，焦點掉到 <body>：Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    await act(async () => {
+        button('更多')!.parentElement!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        (document.activeElement as HTMLElement).blur();
+    });
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('只有搜尋列開著、焦點在清單的列上：Esc 不收搜尋列，照常算進雙擊 Esc', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    await act(async () => {
+        row('2330').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        row('2330').focus();
+    });
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).not.toBeNull();
+    expect(leaked).toBe(1);
+});
+
 it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
     await render();
     await startEdit();

@@ -355,12 +355,9 @@ export function Watchlist({
     // 不登記 useEscClose。登記了會讓整個 App 的 Esc 都先被它吃掉：雙擊 Esc 全部刪單要多按一下、
     // 閃電下單的 Esc 解除也失效、K 線圖的 Esc 畫圖操作停用（UX-KEY-1）。
     const nameInputRef = useRef<HTMLInputElement>(null);
-    const inSearch = (target: EventTarget | null) =>
-        !!(addRow?.contains(target as Node) || suggestBoxRef.current?.contains(target as Node) ||
-            searchToggleRef.current?.contains(target as Node));
-    const closeLayer = (fromSearch: boolean) => {
+    const closeLayer = (target: EventTarget | null) => {
         if (pending) closePending();
-        else if (searchOpen && fromSearch) {
+        else if (searchOpen && !(target as Element | null)?.closest?.('[data-code]')) {
             if (popupOpen) closePopup();
             else {
                 setSearchOpen(false);
@@ -379,7 +376,7 @@ export function Watchlist({
         const { target } = event;
         if (target && (target === nameInputRef.current || (popupOpen && target === inputRef.current))) return;
         // 按住 Esc 的連發不往下一層收（同 useEscClose）
-        if (event.repeat ? layered : closeLayer(inSearch(target) || lastInSearch.current)) event.preventDefault();
+        if (event.repeat ? layered : closeLayer(target)) event.preventDefault();
     };
     // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
     // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、按鍵、滾輪）還在面板裡（含它的選單、對話框）
@@ -387,15 +384,10 @@ export function Watchlist({
     // 取得焦點本身不算操作：選單收起、列換位置都會由程式還原焦點。只有按 Tab 移過來的才算，一次 Tab 只算一次。
     const outside = useRef(false);
     const tabbed = useRef(false);
-    // 操作當下就記在哪一區：點過的搜尋建議可能馬上卸載，之後再查 DOM 就查不到
-    const lastInSearch = useRef(false);
-    const enter = (event: { target: EventTarget; key?: string }) => {
+    const enter = (event: { type: string; key?: string }) => {
         if (event.key && NOT_INPUT.has(event.key)) return;
         outside.current = false;
-        lastInSearch.current = inSearch(event.target);
     };
-    // 打開搜尋列就算在搜尋區操作：輸入框自動取得焦點時，搜尋列的節點還沒登記好
-    useEffect(() => { if (searchOpen) lastInSearch.current = true; }, [searchOpen]);
     const closeLayerRef = useRef(closeLayer);
     closeLayerRef.current = closeLayer;
     useEffect(() => {
@@ -412,7 +404,7 @@ export function Watchlist({
         };
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || outside.current || event.target !== doc.body) return;
-            if (event.repeat || closeLayerRef.current(lastInSearch.current)) event.preventDefault();
+            if (event.repeat || closeLayerRef.current(doc.body)) event.preventDefault();
         };
         // 捕獲階段先當成離開；事件其實在面板裡時，外框的 enter 接著改回來
         const events = ['pointerdown', 'focusin', 'keydown', 'wheel'];
@@ -513,7 +505,6 @@ export function Watchlist({
             e.preventDefault();
             setSearchOpen(true);
             inputRef.current?.focus();
-            lastInSearch.current = true;
         }}>
             <PanelChrome title="" actions={onClosePanel && <Tool label="關閉面板" glyph={X} onClick={onClosePanel} />} toolbar={<div className={styles.toolbar}>
                 {creating ? (

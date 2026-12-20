@@ -729,6 +729,22 @@ it('加入的回應遺失後，存順序前又讀不到伺服器內容：不覆�
     expect(serverCodes('second')).toEqual(['P', 'Q', 'X']);
 });
 
+it('加入的回應遺失後改名，再存順序時讀不到伺服器內容：仍不覆寫整份清單', async () => {
+    server = [list('first', '一', ['X', 'Y']), list('second', '二', ['P', 'Q'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockImplementationOnce(async () => { server[1] = list('second', '二', ['P', 'Q', 'X']); throw new Error('timeout'); });
+    await act(async () => { await state.transferSymbols(['X'], 'second', true); });
+    await act(async () => { state.setActiveList('second'); });
+    mocks.rename.mockImplementation(async (l: Lists[number], name: string) => {
+        server[1] = { ...l, id: 'new', name };
+        return { ...server[1], oldDeleted: true };
+    });
+    await act(async () => { await state.renameCurrentList('新名'); });
+    mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { state.reorderSymbol('P', 'Q'); });
+    expect(serverCodes('new')).toContain('X');
+});
+
 it('舊代碼轉換還沒寫入前切走再切回來不能調整順序，清單不會被清空', async () => {
     server = [list('first', '一', ['X', 'Y']), list('second', '二', ['OLD', 'A'])];
     mocks.info.mockImplementation(migrateOld);

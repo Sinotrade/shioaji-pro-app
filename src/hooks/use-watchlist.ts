@@ -964,6 +964,9 @@ export function useWatchlist() {
                     const membership = committedMembership.current.get(id);
                     if (membership) committedMembership.current.set(created.id, membership);
                     committedMembership.current.delete(id);
+                    for (const [key, lost] of unconfirmedAdds.current) {
+                        if (key.startsWith(`${id}:`)) unconfirmedAdds.current.set(created.id + key.slice(id.length), lost);
+                    }
                     const order = committedOrder.current.get(id);
                     if (order) committedOrder.current.set(created.id, order);
                     committedOrder.current.delete(id);
