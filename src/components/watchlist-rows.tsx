@@ -355,7 +355,7 @@ function RowBody({
             {layout.cols.map((col, i) => {
                 const lockedCell = block && mainQuote(col);
                 const edge = lockedCell ? [!mainQuote(layout.cols[i - 1]) && 'start', !mainQuote(layout.cols[i + 1]) && 'end'].filter(Boolean).join(' ') : undefined;
-                const compare = col === 'open' || col === 'high' || col === 'low' || col === 'bid' || col === 'ask';
+                const compare = col === 'open' || col === 'high' || col === 'low';
                 const delta = compare ? values[col] && ref ? values[col] - ref : undefined
                     : mainQuote(col) ? values.chg
                     : col === 'extChg' || col === 'basis' ? values[col] : undefined;
@@ -387,10 +387,11 @@ function RowBody({
                     {(chart || !lit) && <span>{cells.chg}</span>}<span>{cells.pct}</span>
                 </div>
                 {(chart ? chartVolume : gridVolume) && <div className={css.cardVolume}>
-                    {chart && <span>單量 {cells.qty}</span>}<span>總量 {cells.vol}</span>
+                    {chart && <span><span className={css.volumeLabel}>單量 </span>{cells.qty}</span>}
+                    <span><span className={css.volumeLabel}>總量 </span>{cells.vol}</span>
                 </div>}
             </div>
-            {chart && !expired && <WatchChart key={memberOf(item)} contract={c} trade={trade} reference={ref}
+            {chart && !expired && <WatchChart key={memberOf(item)} contract={c} trade={trade} reference={ref} trend={direction(values.chg)}
                 session={session} daily={chartType === 'daily'} solid={!!solid} />}
         </div>;
     }

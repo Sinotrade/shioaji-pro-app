@@ -793,3 +793,22 @@ it('欄位表只留選定欄位，分區表頭不算商品，按欄位值分區�
     expect([...host.querySelectorAll('[data-code]')].map(n => n.getAttribute('data-code'))).toEqual(['2330', 'A1', 'A1']);
     expect([...row('2330').querySelectorAll('[data-col]')].map(n => n.textContent)).toEqual(['99.00', '6.00%']);
 });
+
+it.each(['list', 'table', 'chart', 'grid'])('%s 呈現設定開著時，一下 Esc 只關設定；面板的狀態留給下一下，都收完才算進雙擊 Esc', async mode => {
+    localStorage.setItem('sj-pro-watchlist-view', mode);
+    await render();
+    row('2330').focus();
+    await press('Delete');
+    await click(button('更多'));
+    await click(button('呈現設定…'));
+    const dialog = () => document.querySelector('[role="dialog"]');
+    expect(dialog()).not.toBeNull();
+    await press('Escape');
+    expect(dialog()).toBeNull();
+    expect(button('確認移除 1 檔')).toBeDefined();
+    await press('Escape');
+    expect(button('確認移除 1 檔')).toBeUndefined();
+    expect(leaked).toBe(0);
+    await press('Escape');
+    expect(leaked).toBe(1);
+});

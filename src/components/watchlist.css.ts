@@ -203,30 +203,45 @@ globalStyle(`${tableRow} td[data-col="price"]`, { fontWeight: 700 });
 globalStyle(`${tableRow}:hover ${pinned}`, { background: color.muted });
 globalStyle(`${tableRow}[aria-selected=true] ${pinned}`, { background: color.panel, boxShadow: `inset 0 0 0 100vmax ${color.accentDim}` });
 globalStyle(`${tableRow}:focus-visible ${pinned}`, { outline: `2px solid ${color.accent}`, outlineOffset: -2 });
-globalStyle(`${tableRow} td[data-edge~="start"]`, { borderTopLeftRadius: vars.radius.sm, borderBottomLeftRadius: vars.radius.sm });
-globalStyle(`${tableRow} td[data-edge~="end"]`, { borderTopRightRadius: vars.radius.sm, borderBottomRightRadius: vars.radius.sm });
+globalStyle(`${tableRow} td:is([data-col="qty"], [data-col="vol"], [data-col="time"])`, { fontSize: fontSize[2], color: color.mutedForeground });
+// 色塊畫在文字後面，上下留 2px，相鄰三格連成一塊；列的分隔線照樣看得到
+const tableLimit = style({ selectors: {
+    '&::before': { content: '""', position: 'absolute', inset: `${space[1]} 0`, background: 'var(--limit)' },
+    '&[data-edge~="start"]::before': { borderTopLeftRadius: vars.radius.sm, borderBottomLeftRadius: vars.radius.sm },
+    '&[data-edge~="end"]::before': { borderTopRightRadius: vars.radius.sm, borderBottomRightRadius: vars.radius.sm },
+} });
+globalStyle(`${tableLimit} > span`, { position: 'relative' });
 export const tableBlock = styleVariants({
-    up: { background: color.upSolid, color: color.upForeground },
-    down: { background: color.downSolid, color: color.downForeground },
+    up: [tableLimit, { color: color.upForeground, vars: { '--limit': color.upSolid } }],
+    down: [tableLimit, { color: color.downForeground, vars: { '--limit': color.downSolid } }],
+});
+// 往右捲以後，商品欄右緣多一道陰影分層（捲動時直接標在容器上，不重畫清單）
+globalStyle(`${list}[data-scrolled] ${pinned}::after`, {
+    content: '""', position: 'absolute', insetBlock: 0, left: '100%', width: space[3], pointerEvents: 'none',
+    background: `linear-gradient(to right, ${color.mutedForeground}, transparent)`, opacity: 0.25,
 });
 
-export const cards = style({ display: 'grid', padding: space[3], gap: space[4], alignContent: 'start' });
+export const cards = style({ display: 'grid', padding: space[4], gap: space[4], alignContent: 'start' });
 globalStyle(`${cards} > ${section}`, { gridColumn: '1 / -1' });
 export const card = style({
     position: 'relative', display: 'grid', minWidth: 0, minHeight: rem(96), alignItems: 'center',
     background: color.panelRaised, border, borderRadius: vars.radius.md, cursor: 'pointer',
-    padding: space[3], userSelect: 'none', gap: space[2], lineHeight: 1.2,
+    padding: space[4], userSelect: 'none', lineHeight: 1.2,
     ':hover': { background: color.muted, borderColor: color.borderBright },
     ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: 1 },
     selectors: {
-        '&[data-mode="chart"]': { gridTemplateColumns: `minmax(0, min(${rem(150)}, 61%)) minmax(0, 1fr)` },
+        // 上下 8、左 10、右 6px；左欄放得下漲跌停那一行（標籤＋漲跌＋漲跌幅），窄卡片才換行
+        '&[data-mode="chart"]': {
+            gridTemplateColumns: `minmax(0, min(${rem(148)}, 61%)) minmax(0, 1fr)`, columnGap: space[2],
+            paddingLeft: `calc(${space[4]} + ${space[1]})`, paddingRight: space[3],
+        },
         '&[aria-current], &[data-checked]': { borderColor: color.accent, background: color.accentDim },
         '&[data-drop="before"]': { boxShadow: `inset ${space[2]} 0 ${color.info}` },
         '&[data-drop="after"]': { boxShadow: `inset calc(-1 * ${space[2]}) 0 ${color.info}` },
     },
 });
 export const cardQuote = style({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space[1], minWidth: 0 });
-globalStyle(`${identity} ${symbol}, ${card} ${symbol}`, { flexDirection: 'row', gap: space[2], alignItems: 'baseline' });
+globalStyle(`${identity} ${symbol}, ${card} ${symbol}`, { flexDirection: 'row', gap: space[3], alignItems: 'baseline' });
 globalStyle(`${card}[data-mode="grid"] ${symbol}`, { justifyContent: 'space-between' });
 export const editCard = style({ ...flex, justifyContent: 'space-between' });
 export const cardPrice = style({ ...mono, fontWeight: 700, position: 'relative', fontSize: fontSize[7],
@@ -235,12 +250,12 @@ export const cardPrice = style({ ...mono, fontWeight: 700, position: 'relative',
         '&&[data-long]': { fontSize: fontSize[6] },
         '&&[data-extra]': { fontSize: fontSize[5] },
     } });
-export const cardChange = style({ ...flex, ...mono, gap: space[2], fontSize: fontSize[3], flexWrap: 'wrap',
-    selectors: { [`${card}[data-mode="grid"] &`]: { justifyContent: 'space-between', fontSize: fontSize[2] } } });
-globalStyle(`${cardChange}[data-lit]`, { fontSize: fontSize[2], gap: space[1] });
-export const cardVolume = style({ ...flex, ...mono, gap: space[2], flexWrap: 'wrap', fontSize: fontSize[2], color: color.mutedForeground });
-globalStyle(`${cardVolume} span`, { whiteSpace: 'normal' });
-export const limitWord = style({ selectors: { '&&': { color: 'inherit', borderColor: 'currentColor', fontFamily: vars.font.body } } });
+export const cardChange = style({ ...flex, ...mono, columnGap: space[4], fontSize: fontSize[3], flexWrap: 'wrap',
+    selectors: { [`${card}[data-mode="grid"] &`]: { justifyContent: 'space-between', columnGap: space[2], fontSize: fontSize[2] } } });
+globalStyle(`${cardChange}[data-lit]`, { fontSize: fontSize[2], columnGap: space[3] });
+export const cardVolume = style({ ...flex, ...mono, columnGap: space[4], flexWrap: 'wrap', fontSize: fontSize[2], color: color.mutedForeground });
+export const volumeLabel = style({ fontFamily: vars.font.body, whiteSpace: 'pre' });
+export const limitWord = style({ selectors: { '&&': { color: 'inherit', borderColor: 'currentColor', padding: `0 ${space[2]}`, fontFamily: vars.font.body } } });
 export const chart = style({
     display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0, height: rem(80),
     color: color.mutedForeground, fontSize: fontSize[2], containerType: 'inline-size',
@@ -248,10 +263,6 @@ export const chart = style({
 export const plot = style({ display: 'block', width: '100%', height: 0, flex: 1 });
 export const axis = style({ ...mono, position: 'relative', height: '1.3em', fontSize: fontSize[2] });
 globalStyle(`${axis} span`, { position: 'absolute', whiteSpace: 'nowrap' });
-globalStyle(`${axis} span:not(:first-child):not(:last-child)`, { '@container': { '(max-width: 10rem)': { display: 'none' } } });
-globalStyle(`${axis}[data-full] span:not(:first-child):not(:last-child)`, { '@container': { '(max-width: 12.75rem)': { display: 'none' } } });
-globalStyle(`${axis}[data-daily] span`, { '@container': { '(max-width: 11rem)': { display: 'none' } } });
-globalStyle(`${axis} span`, { '@container': { '(max-width: 4rem)': { display: 'none' } } });
 for (const dir of ['up', 'down'] as const) {
     const solid = limitSolid[dir];
     const bg = dir === 'up' ? color.upSolid : color.downSolid;
@@ -259,7 +270,7 @@ for (const dir of ['up', 'down'] as const) {
     const tint = dir === 'up' ? color.upBg : color.downBg;
     globalStyle(`${card}${solid}, ${tableRow}${solid}, ${tableRow}${solid} ${pinned}`, { background: bg });
     globalStyle(`${card}${solid}:hover, ${tableRow}${solid}:hover, ${tableRow}${solid}:hover ${pinned}`, { background: hover });
-    globalStyle(`${solid} ${chart}, ${solid} ${cardVolume}`, { color: 'inherit' });
+    globalStyle(`${solid} ${chart}, ${solid} ${cardVolume}, ${tableRow}${solid} td[data-col]`, { color: 'inherit' });
     globalStyle(`${card}${limitTint[dir]}`, { background: tint });
     globalStyle(`${card}${limitTint[dir]}:not([data-drop])`, { boxShadow: 'none' });
     globalStyle(`${tableRow}${limitTint[dir]}`, { background: tint });
@@ -271,6 +282,8 @@ globalStyle(`${tableRow}[aria-selected=true] ${pinned}::before`, {
 });
 export const settingsBox = style({ background: color.panel, border, borderRadius: vars.radius.md, padding: space[3] });
 export const group = style({ display: 'grid', gap: space[2], paddingBlock: space[3], overflowWrap: 'anywhere' });
+// 這裡的單選圓點疊在凹陷底上，共用的 input 外框（＝border）深色只剩 1.2:1，未選的看不出來
+export const groupDot = style({ selectors: { '&&:not([data-checked])': { borderColor: color.mutedForeground } } });
 export const chips = style({ ...flex, flexWrap: 'wrap', gap: space[2] });
 export const help = style({ color: color.mutedForeground, fontSize: fontSize[2], marginBottom: space[3] });
 export const footer = style({ ...flex, flexWrap: 'wrap', gap: space[3], width: '100%' });

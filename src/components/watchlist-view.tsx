@@ -101,7 +101,7 @@ function TableSettings({ config, change }: { config: Config; change: Change }) {
         </div>
         <div className={css.settingsBox}>
             <RadioGroup label="欄位組" value={String(index)} onChange={v => change({ tableGroup: Number(v) })}
-                itemClassName={radioItem} dotClassName={() => radio}
+                itemClassName={radioItem} dotClassName={() => `${radio} ${css.groupDot}`}
                 items={groups.map((g, i) => ({ value: String(i), content: <span className={css.group}>
                     <span>{g.name || '未命名'} {index === i && <span className={tag({ tone: 'accent' })}>使用中</span>}</span>
                     <span className={css.chips}>{g.columns.map(c => <span className={tag()} key={c}>{labels[c]}</span>)}</span>

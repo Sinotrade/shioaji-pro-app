@@ -26,7 +26,7 @@ it('keeps overrides on rename/copy, removes deleted IDs and clears overrides whe
     relocateView('d');
     expect(getWatchPrefs('d').mode).toBe('list');
     saveView('c', 'compact', { spark: false, columns: ['qty', 'chg'] }, true);
-    expect(storage.get('sj-pro-watchlist-view-by-list')).toBe('{}');
+    expect(Object.keys(JSON.parse(storage.get('sj-pro-watchlist-view-by-list')!))).toEqual(['*']);
     expect(getWatchPrefs('b')).toMatchObject({ mode: 'compact', config: { spark: false, columns: ['qty', 'chg'] } });
 });
 
@@ -53,7 +53,20 @@ it('keeps mode details across switches, relocations and global defaults without 
         mode: 'grid', primary: 'code', config: { session: 'day', gridVolume: false, gridColumns: 5, chartColumns: 2 },
     });
     expect(storage.get('sj-pro-symbol-logo')).toBe('on');
-    expect(storage.get('sj-pro-watchlist-view-by-list')).toBe('{}');
+    // 原有的全域 key 格式不變，其他讀取程式（較早的版本）照樣讀得懂；新細項只放在 '*'
+    expect(storage.get('sj-pro-watchlist-view')).toBe('grid');
+    expect(storage.get('sj-pro-watchlist-columns')).toBe('["vol"]');
+    expect(storage.get('sj-pro-watchlist-primary')).toBe('code');
+    expect(storage.get('sj-pro-watchlist-spark')).toBe('1');
+    // 之後單改一份清單，所有清單的預設留著
+    saveView('x', 'table', { symbolWidth: 'wide' });
+    expect(getWatchPrefs('y')).toMatchObject({ mode: 'grid', config: { gridColumns: 5 } });
+});
+
+it('ignores a columns or view value of the wrong shape', () => {
+    writeWatchPrefs({ columns: '{"order":["vol"],"session":"day"}', lists: '{"*":5,"a":null,"b":{"mode":"grid","config":"x"}}' });
+    expect(getWatchPrefs('a')).toMatchObject({ mode: 'list', config: { session: 'all', columns: ['chg', 'vol', 'bidAsk', 'time', 'qty'] } });
+    expect(getWatchPrefs('b')).toMatchObject({ mode: 'grid', config: { session: 'all' } });
 });
 
 it('rejects invalid dimensions, stale columns and empty groups', () => {

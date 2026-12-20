@@ -67,6 +67,8 @@ function normalize(config: Config): Required<Config> {
 }
 
 type Views = Record<string, { mode: ViewMode; config: Config }>;
+/** by-list 裡「套用到所有清單」的那一筆；清單 id 由伺服器產生，不會是這個字 */
+const ALL = '*';
 const listeners = new Set<() => void>();
 function subscribe(fn: () => void) {
     listeners.add(fn);
@@ -102,9 +104,10 @@ export function rowMode(value: unknown): RowMode {
 }
 export function saveView(id: string, mode: RowMode, config: Config, all = false) {
     if (all) {
-        // 原本 columns 是陣列。沿用同一個全域 key 放完整 config，view 仍只存模式字串。
-        writeWatchPrefs({ view: mode, lists: '{}', spark: config.spark === false ? '0' : '1',
-            columns: JSON.stringify(normalize(config)) });
+        // 原有的全域 key 照原本的格式寫，讀這些 key 的較早版本不受影響；各模式的細項放在保留的 '*'，清掉各清單自己的設定。
+        const full = normalize(config);
+        writeWatchPrefs({ view: mode, spark: full.spark ? '1' : '0', primary: full.primary, columns: JSON.stringify(full.columns),
+            lists: JSON.stringify({ [ALL]: { mode, config: full } }) });
     } else if (id) {
         writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config } }) });
     }
@@ -127,12 +130,10 @@ function columnsOf(value: unknown) {
     return Array.isArray(value) && value.every(v => optionalColumns.includes(v)) ? [...new Set<Priority>(value)] : [...priorities];
 }
 export function getWatchPrefs(id: string) {
-    const view = byList()[id];
-    const stored = parse(read('columns'));
+    const { [ALL]: shared, [id]: view } = byList();
     const config = normalize({
-        primary: read('primary'), logo: read('logo') !== 'off', spark: read('spark') !== '0',
-        ...(Array.isArray(stored) ? { columns: stored } : stored),
-        ...view?.config,
+        primary: read('primary') as Primary, logo: read('logo') !== 'off', spark: read('spark') !== '0', columns: parse(read('columns')),
+        ...shared?.config, ...view?.config,
     });
     const flash = read('flash');
     return {

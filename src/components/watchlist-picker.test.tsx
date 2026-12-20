@@ -441,7 +441,7 @@ it('呈現設定即時生效，套用到全部後繼續修改，再切回單份�
     expect(volume()).toBe(false);
     act(() => byText('所有清單').props.onClick());
     act(() => byTitle('顯示總量').props.onClick());
-    expect(store.get('sj-pro-watchlist-view-by-list')).toBe('{}');
+    expect(Object.keys(JSON.parse(store.get('sj-pro-watchlist-view-by-list')!))).toEqual(['*']);
     act(() => byText('這份清單').props.onClick());
     act(() => byTitle('顯示總量').props.onClick());
     expect(volume()).toBe(false);

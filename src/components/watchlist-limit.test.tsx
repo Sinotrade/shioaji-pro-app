@@ -27,6 +27,7 @@ vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
+import { dirText } from './panel.css';
 import * as styles from './watchlist.css';
 
 function contract(over: Record<string, unknown>) {
@@ -313,4 +314,14 @@ describe.each(['chart', 'grid'])('%s 卡片漲跌停', mode => {
             expect(texts(row).includes(label)).toBe(style !== 'none');
         }
     });
+});
+
+it('欄位表只有開高低照昨收上色，買賣與量不上色', () => {
+    store.set('sj-pro-watchlist-view', 'table');
+    tick('2330', 1010, 1000);
+    const snapshot = { close: 1010, change_price: 10, open: 1005, high: 1020, low: 990, buy_price: 1010, sell_price: 1015, total_volume: 5 };
+    render([{ contract: contract({}), snapshot: snapshot as never }]);
+    const tones = Object.fromEntries(r!.root.findAll(n => n.type === 'td' && !!n.props['data-col'])
+        .map(n => [n.props['data-col'], ['up', 'down'].find(dir => String(n.props.className).includes(dirText[dir as 'up'])) ?? null]));
+    expect(tones).toMatchObject({ price: 'up', chg: 'up', high: 'up', low: 'down', bid: null, ask: null, vol: null, qty: null });
 });

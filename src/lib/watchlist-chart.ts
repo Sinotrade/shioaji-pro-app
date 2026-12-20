@@ -8,8 +8,8 @@ const DAY = 86400;
 const HOUR = 3600;
 
 // 休市帶不按實際經過時間伸展，週五夜盤和週一日盤也留相同的間隔。
-export const nightEnd = 0.62;
-export const dayStart = 0.68;
+export const nightEnd = 0.51;
+export const dayStart = 0.57;
 
 function windowOf(kind: SessionKind, time: number, longDay: boolean) {
     const midnight = Math.floor(time / DAY) * DAY;
@@ -75,4 +75,39 @@ export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: '
         } else result.push({ ...bar, time });
     }
     return result;
+}
+
+/** 時間刻度：[文字, 位置 0–1, 對齊 0 左 0.5 中 1 右, 幾級：0 兩端、1 主要、2 次要] */
+export type AxisLabel = [text: string, x: number, anchor: number, level: number];
+
+export function timeAxis(kind: SessionKind, session: 'all' | 'day', longDay: boolean): AxisLabel[] {
+    if (hasNightSession(kind)) {
+        const close = longDay ? '16:15' : '13:45';
+        if (session === 'all') return [
+            [longDay ? '17:15' : '15:00', 0, 0, 0],
+            ['22:00', nightEnd * (longDay ? 4.75 / 11.75 : 0.5), 0.5, 2],
+            ['08:45', dayStart, 0, 1], [close, 1, 1, 0],
+        ];
+        return longDay ? [['08:45', 0, 0, 0], ['11', 0.3, 0.5, 1], ['14', 0.7, 0.5, 1], [close, 1, 1, 0]]
+            : [['08:45', 0, 0, 0], ['10', 0.25, 0.5, 2], ['12', 0.65, 0.5, 1], [close, 1, 1, 0]];
+    }
+    if (kind === 'US') return [['09:30', 0, 0, 0], ['12:00', 2.5 / 6.5, 0.5, 1], ['16:00', 1, 1, 0]];
+    return ['09', '10', '11', '12', '13'].map((text, i) => [text, i / 4.5, i ? 0.5 : 0, i % 4 ? i % 2 + 1 : 0]);
+}
+
+/** 依寬度（以刻度字級的 em 計）留下不會相疊的刻度。同一級一起收，間隔才一致。等寬字每字 0.6em。 */
+export function fitAxis(labels: AxisLabel[], em: number): AxisLabel[] {
+    for (let level = 2; level >= 0; level--) {
+        const kept = labels.filter(label => label[3] <= level);
+        let end = -Infinity;
+        const fits = kept.every(([text, x, anchor]) => {
+            const width = text.length * 0.6;
+            const start = x * em - width * anchor;
+            const ok = start >= end + 0.3 && start > -0.01 && start + width <= em + 0.01;
+            end = start + width;
+            return ok;
+        });
+        if (fits) return kept;
+    }
+    return [];
 }

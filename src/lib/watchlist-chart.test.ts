@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { chartPoints, dailyBars, liveMinute } from './watchlist-chart';
+import { chartPoints, dailyBars, fitAxis, liveMinute, timeAxis } from './watchlist-chart';
 
 const bar = (dt: string, close: number) => ({ time: Date.parse(dt + ':00Z') / 1000, close });
 
@@ -48,4 +48,28 @@ it('keeps afternoon trades and excludes the night for long-day futures in day mo
     expect(view.day.map(p => p.close)).toEqual([10, 11]);
     expect(view.day.at(-1)!.x).toBe(1);
     expect(dailyBars('FUT', bars, 'day', true)).toMatchObject([{ open: 10, high: 11, close: 11 }]);
+});
+
+const shown = (kind: Parameters<typeof timeAxis>[0], session: 'all' | 'day', em: number, longDay = false) =>
+    fitAxis(timeAxis(kind, session, longDay), em).map(([label]) => label);
+
+it('刻度放得下就全部標，放不下先收次要的，不留一邊疏一邊密', () => {
+    expect(shown('STK', 'all', 15)).toEqual(['09', '10', '11', '12', '13']);
+    expect(shown('STK', 'all', 7)).toEqual(['09', '11', '13']);
+    expect(shown('FUT', 'all', 19)).toEqual(['15:00', '22:00', '08:45', '13:45']);
+    expect(shown('FUT', 'all', 15)).toEqual(['15:00', '08:45', '13:45']);
+    expect(shown('FUT', 'all', 8)).toEqual(['15:00', '13:45']);
+    expect(shown('FUT', 'day', 18)).toEqual(['08:45', '10', '12', '13:45']);
+    expect(shown('FUT', 'day', 13)).toEqual(['08:45', '12', '13:45']);
+    expect(shown('FUT', 'all', 24, true)).toEqual(['17:15', '22:00', '08:45', '16:15']);
+    expect(shown('US', 'all', 15)).toEqual(['09:30', '12:00', '16:00']);
+    expect(shown('STK', 'all', 0)).toEqual([]);
+});
+
+it('刻度的位置和同一時間的價格點相同', () => {
+    for (const [kind, label, dt] of [['STK', '11', '2026-12-18T11:00'], ['US', '12:00', '2026-12-18T12:00'],
+        ['FUT', '22:00', '2026-12-17T22:00']] as const) {
+        const { day, night } = chartPoints(kind, [bar(dt, 1), bar('2026-12-18T13:00', 2)], 'all');
+        expect(timeAxis(kind, 'all', false).find(([text]) => text === label)![1]).toBeCloseTo([...night, ...day][0]!.x);
+    }
 });

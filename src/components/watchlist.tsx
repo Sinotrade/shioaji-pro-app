@@ -782,6 +782,7 @@ export function Watchlist({
             <div className={panel.panelBody}>
                 <div ref={list} className={styles.list}
                     style={table ? { scrollPaddingLeft: `${(layout.symbol + layout.lead) / ROOT_PX}rem`, scrollPaddingTop: vars.controlHeight.sm } : undefined}
+                    onScroll={table ? e => e.currentTarget.toggleAttribute('data-scrolled', e.currentTarget.scrollLeft > 0) : undefined}
                     onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
                     {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} reconcile={holdings.reconcile} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
                     {!readOnly && fetching && items.length === 0 && (

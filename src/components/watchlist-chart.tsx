@@ -1,15 +1,17 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchChartHistory } from '../lib/chart-history';
+import { RotateCcw } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { hasNightSession, isUsChartTrade, sessionKindOf, supportsSessionSplit } from '../lib/intraday-session';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Candle, SseIndexQuote, SseTick } from '../lib/types/market';
 import { dateStrOffset, kbarsToCandles, wallClockToUtcPrecise } from '../lib/utils/kbars';
-import { chartPoints, dailyBars, dayStart, liveMinute, nightEnd } from '../lib/watchlist-chart';
+import { chartPoints, dailyBars, dayStart, fitAxis, liveMinute, nightEnd, timeAxis, type AxisLabel } from '../lib/watchlist-chart';
 import { vars } from '../theme.css';
 import { AsyncStatus } from './async-status';
+import { Tool } from './watchlist-view';
 import * as css from './watchlist.css';
 
-// 一份觀察器批次處理捲動、分區與縮放。離開視窗就卸下歷史與即時線圖。
+// 一份觀察器批次處理捲動、分區與縮放。離開視窗就不畫，歷史與即時資料留著。
 const targets = new Map<Element, (visible: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 function observeVisible() {
@@ -25,6 +27,8 @@ type Props = {
     contract: ContractInfo;
     trade?: SseTick | SseIndexQuote;
     reference: number;
+    /** 畫面上的漲跌：走勢線照它上色，不另外拿最後一根 K 比一次 */
+    trend: 'up' | 'down' | 'flat';
     session: 'all' | 'day';
     daily: boolean;
     solid: boolean;
@@ -33,6 +37,14 @@ type Props = {
 export function WatchChart(props: Props) {
     const host = useRef<HTMLDivElement>(null);
     const [visible, setVisible] = useState(false);
+    // 換伺服器（或原本的位址被擋下、放行）就整個重來，不留前一個伺服器的走勢
+    const [server, setServer] = useState(0);
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.addEventListener) return;
+        const reset = () => setServer(n => n + 1);
+        window.addEventListener('sj-pro-api-base-changed', reset);
+        return () => window.removeEventListener('sj-pro-api-base-changed', reset);
+    }, []);
     useEffect(() => {
         const node = host.current;
         if (!node || typeof IntersectionObserver === 'undefined') return;
@@ -54,7 +66,7 @@ export function WatchChart(props: Props) {
             }
         };
     }, []);
-    return <div className={css.chart} ref={host}>{visible && <VisibleChart {...props} />}</div>;
+    return <div className={css.chart} ref={host}><CardChart key={server} {...props} visible={visible} /></div>;
 }
 
 // 和走勢牆用同一查詢範圍與快取。捲動途中排隊但已不在畫面上的商品不發出請求。
@@ -69,28 +81,45 @@ function drain() {
     }
 }
 
-const VisibleChart = memo(function VisibleChart({ contract, trade, reference, session, daily, solid }: Props) {
+// 第一次看得到才查，之後捲走、捲回或切換視窗都不重查（分 K 每天的查詢次數有上限），畫面外的成交照樣接在後面。
+const CardChart = memo(function CardChart({ contract, trade, visible, ...plot }: Props & { visible: boolean }) {
     const [history, setHistory] = useState<Candle[] | 'error'>();
     const [live, setLive] = useState<Candle[]>([]);
+    const [retries, setRetries] = useState(0);
+    const asked = useRef<string | null>(null);
+    const latest = useRef(contract);
+    latest.current = contract;
+    // 卡片的 key 已經是商品身分，只有連續月換月會在同一張卡片換資料
+    const target = contract.target_code ?? '';
+    const request = `${target}|${retries}`;
     const kind = sessionKindOf(contract);
     const longDay = hasNightSession(kind) && !supportsSessionSplit(contract);
     useEffect(() => {
-        let cancelled = false;
+        setHistory(undefined);
+        setLive([]);
+        return () => { asked.current = null; };
+    }, [target]);
+    useEffect(() => {
+        if (!visible || asked.current === request) return;
         const load = async () => {
+            asked.current = request;
+            let result: Candle[] | 'error';
             try {
-                const data = await fetchChartHistory(contract, dateStrOffset(4), dateStrOffset(-1));
-                if (!cancelled) setHistory(kbarsToCandles(data).filter(bar => bar.close > 0));
+                const opts = retries ? { revision: nextChartHistoryRevision() } : undefined;
+                const data = await fetchChartHistory(latest.current, dateStrOffset(4), dateStrOffset(-1), opts);
+                result = kbarsToCandles(data).filter(bar => bar.close > 0);
             } catch {
-                if (!cancelled) setHistory('error');
+                result = 'error';
             }
+            if (asked.current === request) setHistory(result);
         };
         waiting.add(load);
         drain();
-        return () => { cancelled = true; waiting.delete(load); };
-    }, [contract]);
+        return () => { waiting.delete(load); };
+    }, [request, retries, visible]);
 
     useEffect(() => {
-        if (!trade?.date || !trade.time || ('simtrade' in trade && trade.simtrade)) return;
+        if (!asked.current || !trade?.date || !trade.time || ('simtrade' in trade && trade.simtrade)) return;
         const t = wallClockToUtcPrecise(`${trade.date}T${trade.time}`);
         const us = 'us' in trade ? trade.us : undefined;
         if (us && (!isUsChartTrade(us.session, t) || us.updatesLast === false)) return;
@@ -106,6 +135,7 @@ const VisibleChart = memo(function VisibleChart({ contract, trade, reference, se
         });
     }, [trade, kind, longDay]);
     const bars = useMemo(() => {
+        if (!visible) return [];
         const base = Array.isArray(history) ? history : [];
         const end = base.at(-1)?.time ?? 0;
         const tail = live.filter(bar => bar.time >= end);
@@ -113,37 +143,34 @@ const VisibleChart = memo(function VisibleChart({ contract, trade, reference, se
         const last = base.at(-1)!;
         tail[0] = { ...tail[0], open: last.open, high: Math.max(last.high, tail[0].high), low: Math.min(last.low, tail[0].low) };
         return base.slice(0, -1).concat(tail);
-    }, [history, live]);
+    }, [history, live, visible]);
 
-    return <Plot bars={bars} kind={kind} longDay={longDay} session={session} reference={reference} daily={daily}
-        solid={solid} phase={history === 'error' ? 'error' : history ? 'empty' : 'loading'} />;
+    if (!visible) return null;
+    if (history === 'error') return <AsyncStatus phase="error" text="走勢讀取失敗"
+        action={<Tool label="重試走勢" glyph={RotateCcw} onClick={event => {
+            event.stopPropagation();
+            setHistory(undefined);
+            setRetries(n => n + 1);
+        }} />} />;
+    return <Plot {...plot} bars={bars} kind={kind} longDay={longDay} loading={!history} />;
 });
 
-const Plot = memo(function Plot({ bars, kind, longDay, session, reference, daily, solid, phase }: Omit<Props, 'contract' | 'trade'> & {
-    bars: Candle[]; kind: ReturnType<typeof sessionKindOf>; longDay: boolean; phase: 'loading' | 'empty' | 'error';
+const Plot = memo(function Plot({ bars, kind, longDay, session, reference, trend, daily, solid, loading }: Omit<Props, 'contract' | 'trade'> & {
+    bars: Candle[]; kind: ReturnType<typeof sessionKindOf>; longDay: boolean; loading: boolean;
 }) {
     const { day, night, full } = chartPoints(kind, daily ? [] : bars, session, longDay);
     const candles = daily ? dailyBars(kind, bars, session, longDay).slice(-5) : [];
     const prices = daily ? candles.flatMap(b => [b.low, b.high]) : [...night, ...day].map(p => p.close);
-    if (!prices.length) {
-        if (phase === 'loading') return <AsyncStatus phase="loading" text="載入走勢…" />;
-        return phase === 'error' ? <AsyncStatus phase="error" text="走勢讀取失敗" /> : <AsyncStatus phase="empty" text="尚無成交" />;
-    }
+    if (!prices.length) return loading ? <AsyncStatus phase="loading" text="載入走勢…" /> : <AsyncStatus phase="empty" text="尚無成交" />;
     const last = prices[prices.length - 1]!;
     const low = Math.min(...prices, reference || last);
     const high = Math.max(...prices, reference || last);
     const y = (v: number) => high === low ? 50 : 94 - (v - low) / (high - low) * 88;
     const tone = (delta: number) => solid ? 'currentColor' : delta > 0 ? vars.color.up : delta < 0 ? vars.color.down : vars.color.flat;
-    const stroke = tone(last - (reference || prices[0]!));
-    // 時間刻度要對上價格線。全盤的兩個內側時間分別貼在休市帶左右。
-    const axis: [string, number, number][] = daily ? candles.map((b, i) => {
-        const x = (i + 0.5) / candles.length;
-        return [new Date(b.time * 1000).toISOString().slice(5, 10), x, 0.5];
-    }) : full ? [[longDay ? '17:15' : '15:00', 0, 0], ['05:00', nightEnd, 1], ['08:45', dayStart, 0], [longDay ? '16:15' : '13:45', 1, 1]]
-        : kind === 'US' ? [['09:30', 0, 0], ['12', 2.5 / 6.5, 0.5], ['14', 4.5 / 6.5, 0.5], ['16:00', 1, 1]]
-        : longDay ? [['08:45', 0, 0], ['11', 0.3, 0.5], ['14', 0.7, 0.5], ['16:15', 1, 1]]
-        : hasNightSession(kind) ? [['08:45', 0, 0], ['10', 0.25, 0.5], ['12', 0.65, 0.5], ['13:45', 1, 1]]
-        : [['09', 0, 0], ['10', 1 / 4.5, 0.5], ['11', 2 / 4.5, 0.5], ['12', 3 / 4.5, 0.5], ['13:30', 1, 1]];
+    const stroke = solid ? 'currentColor' : vars.color[trend];
+    const axis: AxisLabel[] = daily ? candles.map((b, i) => [new Date(b.time * 1000).toISOString().slice(5, 10),
+        (i + 0.5) / candles.length, 0.5, i === 0 || i === candles.length - 1 ? 0 : i * 2 === candles.length - 1 ? 1 : 2])
+        : timeAxis(kind, session, longDay);
     return <>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={css.plot} aria-label={daily ? '日 K' : '當日分時'}>
             {full && !daily && <rect x={nightEnd * 100} width={(dayStart - nightEnd) * 100} height="100" fill="currentColor" opacity=".12" />}
@@ -161,7 +188,22 @@ const Plot = memo(function Plot({ bars, kind, longDay, session, reference, daily
                 strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"
                 points={points.map(p => `${(p.x * 100).toFixed(2)},${y(p.close).toFixed(2)}`).join(' ')} />)}
         </svg>
-        <div className={css.axis} data-daily={daily || undefined} data-full={full || undefined}>{axis.map(([label, x, anchor]) =>
-            <span key={label} style={{ left: `${x * 100}%`, transform: `translateX(-${anchor * 100}%)` }}>{label}</span>)}</div>
+        <Axis labels={axis} />
     </>;
 });
+
+function Axis({ labels }: { labels: AxisLabel[] }) {
+    const ref = useRef<HTMLDivElement>(null);
+    const [em, setEm] = useState(0);
+    useLayoutEffect(() => {
+        const node = ref.current;
+        if (!node || typeof ResizeObserver === 'undefined') return;
+        const measure = () => setEm(node.clientWidth / (parseFloat(getComputedStyle(node).fontSize) || 12));
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, []);
+    return <div className={css.axis} ref={ref}>{fitAxis(labels, em).map(([label, x, anchor]) =>
+        <span key={label} style={{ left: `${x * 100}%`, transform: `translateX(-${anchor * 100}%)` }}>{label}</span>)}</div>;
+}
