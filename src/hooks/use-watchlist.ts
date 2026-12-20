@@ -222,8 +222,9 @@ export function useWatchlist() {
     const pendingCreates = useRef(new Map<string, ServerWatchlist>());
     const pendingDeletions = useRef(new Set<string>());
     const committedMembership = useRef(new Map<string, Map<string, ContractInfo | null>>());
-    // 送出加入、但還沒收到確認回應的成員（`清單 id:membershipKey`）：再搬一次時要重送確認，不能只看 GET
-    const unconfirmedAdds = useRef(new Set<string>());
+    // 送出加入、但沒有確認加入的成員（`清單 id:membershipKey`；值 true＝連回應都沒收到，可能其實已加入）。
+    // 再搬一次時要重送確認，不能只看 GET
+    const unconfirmedAdds = useRef(new Map<string, boolean>());
     // `${listId}:${key}` of removals queued or in flight: a double click on X sends one DELETE.
     const removing = useRef(new Set<string>());
     const committedOrder = useRef(new Map<string, readonly MemberBase[]>());
@@ -451,6 +452,8 @@ export function useWatchlist() {
                     return;
                 }
                 try {
+                    // 有加入結果不明的成員、又讀不到伺服器內容：整份覆寫可能把它刪掉，當作存檔失敗
+                    if (!lists && [...unconfirmedAdds.current].some(([key, lost]) => lost && key.startsWith(`${id}:`))) throw new Error('無法確認清單內容');
                     await syncWatchlist(id, contractsToSave);
                 } catch (error) {
                     failedSaves.current.add(id);
@@ -805,7 +808,7 @@ export function useWatchlist() {
                     // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它
                     additions.forEach(c => {
                         if (changes.get(membershipKey(c)) === null) changes.delete(membershipKey(c));
-                        unconfirmedAdds.current.add(`${target}:${membershipKey(c)}`);
+                        unconfirmedAdds.current.set(`${target}:${membershipKey(c)}`, true);
                     });
                     const saved = await addWatchlistContracts(target, additions);
                     const present = new Set(saved.contracts.map(membershipKey));
@@ -813,6 +816,7 @@ export function useWatchlist() {
                     // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉，否則改名會把它漏掉
                     present.forEach(key => { if (changes.get(key) === null) changes.delete(key); });
                     // 回應裡有的都記成已確認的成員（含原本就在的）：之後的舊 GET 少了哪一檔，改名或存順序時都不會漏掉
+                    additions.forEach(c => unconfirmedAdds.current.set(`${target}:${membershipKey(c)}`, false));
                     contracts.filter(c => present.has(membershipKey(c))).forEach(c => {
                         changes.set(membershipKey(c), c);
                         unconfirmedAdds.current.delete(`${target}:${membershipKey(c)}`);

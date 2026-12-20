@@ -384,7 +384,7 @@ export function Watchlist({
     // 編輯模式、移除確認或搜尋列開著時，有焦點的按鈕可能停用、卸載，或點了按鈕但沒拿到焦點（macOS 的 WKWebView），
     // 這時 Esc 的目標是 <body>，不經過面板。最後一次操作（點選、按鍵、滾輪）還在面板裡（含它的選單、對話框）
     // 就照樣處理；最後操作在別處就不吃，照常算進雙擊 Esc。
-    // 取得焦點本身不算操作：選單收起、列換位置都會由程式還原焦點。只有按 Tab 移過來的才算。
+    // 取得焦點本身不算操作：選單收起、列換位置都會由程式還原焦點。只有按 Tab 移過來的才算，一次 Tab 只算一次。
     const outside = useRef(false);
     const tabbed = useRef(false);
     // 操作當下就記在哪一區：點過的搜尋建議可能馬上卸載，之後再查 DOM 就查不到
@@ -418,9 +418,13 @@ export function Watchlist({
         const events = ['pointerdown', 'focusin', 'keydown', 'wheel'];
         events.forEach(type => doc.addEventListener(type, leave, { capture: true, passive: true }));
         doc.addEventListener('keydown', onKey);
+        // 冒泡到 document 時 onFocus 已經處理完：這次 Tab 到此為止，之後程式還原的焦點不算
+        const settle = () => { tabbed.current = false; };
+        doc.addEventListener('focusin', settle);
         return () => {
             events.forEach(type => doc.removeEventListener(type, leave, true));
             doc.removeEventListener('keydown', onKey);
+            doc.removeEventListener('focusin', settle);
         };
     }, [layered]);
     useEffect(() => {
@@ -509,6 +513,7 @@ export function Watchlist({
             e.preventDefault();
             setSearchOpen(true);
             inputRef.current?.focus();
+            lastInSearch.current = true;
         }}>
             <PanelChrome title="" actions={onClosePanel && <Tool label="關閉面板" glyph={X} onClick={onClosePanel} />} toolbar={<div className={styles.toolbar}>
                 {creating ? (

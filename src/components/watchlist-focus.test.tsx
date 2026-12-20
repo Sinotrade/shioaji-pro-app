@@ -462,6 +462,53 @@ it('從別的面板按 Tab 移進來後，Esc 歸面板；按 Tab 移出去後�
     expect(leaked).toBe(1);
 });
 
+it('按 Tab 移到別的面板後，程式才把焦點還回來：Esc 不被自選清單吃掉', async () => {
+    await render();
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    await startEdit();
+    await press('Tab');
+    await act(async () => other.focus());
+    await act(async () => button('完成')!.focus());
+    await press('Escape');
+    expect(button('完成')).toBeDefined();
+    expect(leaked).toBe(1);
+});
+
+it('搜尋列已開著時在列上按 / 回到輸入框，之後輸入框停用：Esc 照樣收搜尋列', async () => {
+    await render();
+    await click(button('加入商品（/）'));
+    await act(async () => {
+        row('2330').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        row('2330').focus();
+    });
+    await press('/');
+    expect(document.activeElement).toBe(document.querySelector('[aria-label="搜尋商品"]'));
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    await press('Escape');
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
+it('在別的面板操作後按 Tab 移進面板開出來的搜尋結果（在面板外的節點上），Esc 歸面板', async () => {
+    search.suggestions = [{ code: '2454', security_type: 'STK', exchange: 'TSE', detail: '', region: 'TW', name: '聯發科' }];
+    await render();
+    await click(button('加入商品（/）'));
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜尋商品"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => { setter.call(input, '2454'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    const summary = document.querySelector<HTMLElement>('summary')!;
+    await act(async () => input.blur());
+    await outside('wheel');
+    await press('Tab');
+    await act(async () => summary.focus());
+    await press('Escape');
+    await press('Escape');
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    expect(document.querySelector('[aria-label="搜尋商品"]')).toBeNull();
+    expect(leaked).toBe(0);
+});
+
 it('在面板外操作後單按修飾鍵，不算回到面板', async () => {
     await render();
     await startEdit();
