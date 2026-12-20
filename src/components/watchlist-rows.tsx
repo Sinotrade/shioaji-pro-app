@@ -262,10 +262,11 @@ function RowBody({
     const { gridTemplateColumns, main, other } = tracks(layout);
     const canDrag = !locked && sort === 'custom';
     const act = (action: RowAction) => onAction(item, action);
+    const trial = !halt && !!quote?.tick?.simtrade;
     const code = <span className={`${panel.mono} ${first ? css.primary : css.secondary} ${css.code}`}>
-        {c.code}
+        {(first || layout.code) && <span className={css.name}>{c.code}</span>}
         {halt ? <Tooltip label={usHaltLabel(halt)}><span className={tag({ tone: 'warning' })}>停牌</span></Tooltip>
-            : quote?.tick?.simtrade && <span className={tag({ tone: 'warning' })}>試撮</span>}
+            : trial && <span className={tag({ tone: 'warning' })}>試撮</span>}
     </span>;
     const name = <span className={`${first ? css.secondary : css.primary} ${css.name}`}>{c.name}</span>;
     const color = block || solid ? '' : panel.dirText[direction(values.chg)];
@@ -324,7 +325,8 @@ function RowBody({
             </span>}
             <span className={css.symbol} title={`${c.name} ${c.code}`}>
                 {first ? code : name}
-                {mode !== 'expanded' && layout.code && (first ? name : code)}
+                {/* 窄面板收掉代碼時，停牌與試撮照樣標示 */}
+                {mode !== 'expanded' && (first ? layout.code && name : (layout.code || halt || trial) && code)}
             </span>
             {!!layout.line && <span className={css.sparkCell}>
                 {/* 沒有走勢可畫的列一律留空：美股、已到期和查不到資料的看起來一樣 */}

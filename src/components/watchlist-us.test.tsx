@@ -294,3 +294,16 @@ it('窄面板把漲跌幅疊到成交下面時，美股的盤前盤後價改放�
         resetUsMarketClockForTest();
     }
 });
+
+it('緊湊條列窄到收掉代碼時，試撮照樣標示', () => {
+    store.set('sj-pro-watchlist-view', 'compact');
+    quotes.T = { tick: { code: 'T', date: '2026-12-18', time: '08:50:00', close: '101', price_chg: '1', pct_chg: '1', simtrade: true }, lastDir: 1, flashSeq: 0 };
+    const index = { name: '加權指數', code: 'IX0001', us: false, cells: { price: '38,437.38', chg: '+170.15', pct: '+0.44%', vol: '', bid: '', ask: '', qty: '', time: '' } } as any;
+    const prefs = getWatchPrefs('w');
+    const layout = watchlistLayout(194, measureWatchlist([index], prefs), { ...prefs, ...prefs.config });
+    expect(layout.code).toBe(false);
+    act(() => { r = create(createElement(WatchRow, { item: { contract: twT }, layout, prefs, onAction: () => {}, drag: () => {} } as any)); });
+    const symbol = r!.root.findAll(n => n.type === 'span' && n.props.className === styles.symbol)[0]!;
+    expect(text(symbol)).toContain('試撮');
+    expect(text(symbol).split('|')).not.toContain('T');
+});

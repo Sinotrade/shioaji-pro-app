@@ -91,7 +91,7 @@ export const symbol = style({
     display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden',
     selectors: { [`${base}[data-mode="compact"] &`]: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] } },
 });
-export const code = style({ ...flex, flexShrink: 0, gap: space[2] });
+export const code = style({ ...flex, flexShrink: 0, maxWidth: '100%', gap: space[2] });
 const narrowText = { [`${base}:is([data-fit="dense"], [data-fit="tight"]) &`]: { fontSize: fontSize[2] } };
 const bigSmall = `${base}[data-mode="big"][data-fit="small"] &`;
 export const primary = style({ fontSize: fontSize[3], fontWeight: 600,

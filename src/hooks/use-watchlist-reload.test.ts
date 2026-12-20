@@ -476,6 +476,19 @@ it('移到其他清單時只補缺的商品，確認收齊後只移除這次加�
         body: '目的清單已有這 1 檔；不需要的話，請在來源清單移除' });
 });
 
+it('先前已確認在目的清單的，即使舊 GET 漏掉，搬移時也留在來源', async () => {
+    await mount();
+    mocks.add.mockResolvedValue(list('second', '第二組', ['X', 'A']));
+    await act(async () => { await state.transferSymbols(['A'], 'second', false); });
+    server[1] = list('second', '第二組', ['X']);
+    mocks.notify.mockClear();
+    await act(async () => { await state.transferSymbols(['A'], 'second', true); });
+    expect(mocks.add).toHaveBeenCalledTimes(2);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(codes()).toEqual(['A', 'B', 'C']);
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'info', title: '目的清單已有這些商品' }));
+});
+
 it('同代碼的股票與指數一起搬：目的清單已有股票時只移走指數', async () => {
     server = [{ id: 'first', name: '一', contracts: [A_STK, A_IND, B] }, { id: 'second', name: '二', contracts: [A_STK] }];
     mocks.info.mockImplementation(typed);

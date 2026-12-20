@@ -71,6 +71,8 @@ function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: S
     for (const col of numbers) {
         const font = col === 'pct' ? step.pct : ['vol', 'time', 'qty'].includes(col) ? 12 : size;
         let max = textWidth(labels[col], 12);
+        // 縮過間距後多一位數就會壓到成交，先留漲跌停那麼寬
+        if (col === 'pct' && step.fit) max = Math.max(max, textWidth('+10.00%', font, true));
         for (const row of rows) {
             max = Math.max(max, textWidth(row.cells[col], font, true));
             if (col === 'pct' && big) {
@@ -118,8 +120,10 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
         Math.floor(width) - step.inset - lead - end - widths.price - (step.stack ? 0 : widths.pct);
     const choices = [metrics, ...metrics.narrow];
     const chosen = choices.find(m => freeOf(m) >= m.need) ?? choices[choices.length - 1]!;
-    const { step, widths, minCode, ideal } = chosen;
+    const { step, widths, ideal } = chosen;
     const free = freeOf(chosen);
+    // 最窄的排法還是放不下：寧可截短代碼（滑過看得到），也不讓漲跌幅跑出畫面
+    const minCode = free < chosen.need ? Math.min(chosen.minCode, Math.max(48, free)) : chosen.minCode;
     const sparkWidth = auto && spark && width >= 340 ? (width >= 600 ? 84 : 60) : 0;
     const line = sparkWidth && free - sparkWidth - 4 >= Math.max(48, minCode) ? sparkWidth + 4 : 0;
     let available = free - line;

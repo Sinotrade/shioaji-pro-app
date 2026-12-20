@@ -117,6 +117,7 @@ describe('Sparkline', () => {
         expect(line?.points).toBe(3);
 
         act(() => renderer!.update(el({ contract: c, last: 12 })));
+        expect(line?.points).toBe(2); // 換天的第一筆不畫在昨天的曲線後面
         await act(async () => {
             await vi.advanceTimersByTimeAsync(60_000);
         });
@@ -163,7 +164,43 @@ describe('Sparkline', () => {
         await mount({ contract: c });
         act(() => renderer!.update(el({ contract: c, last: 12 })));
         await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
-        expect(line!.points).toBeGreaterThanOrEqual(4);
+        expect(line!.points).toBe(3);
+    });
+
+    it('開盤前還沒有價格，週一第一筆成交也不接在週五後面', async () => {
+        vi.setSystemTime(new Date('2026-12-07T08:59:00+08:00'));
+        mocks.kbars.mockResolvedValue(kbars([10, 11, 12], '2026-12-04 13:30:00'));
+        const c = contract('MONDAY');
+        await mount({ contract: c });
+        act(() => renderer!.update(el({ contract: c, last: 20 })));
+        expect(line!.points).toBe(3);
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(line!.points).toBe(3);
+        act(() => renderer!.update(el({ contract: c, last: 21 })));
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(line!.points).toBe(2);
+    });
+
+    it('期貨夜盤跨過午夜仍是同一段', async () => {
+        vi.setSystemTime(new Date('2026-12-06T10:00:00+08:00'));
+        mocks.kbars.mockResolvedValue({ Close: [9, 10, 11, 12, 13],
+            datetime: ['2026-12-04 13:45:00', '2026-12-04 15:01:00', '2026-12-04 23:59:00', '2026-12-05 00:01:00', '2026-12-05 05:00:00'] });
+        await mount({ contract: contract('NIGHT', 'FUT') });
+        expect(line!.points).toBe(4);
+    });
+
+    it('連續月換月後，前一個月份留下的價格不畫在新的走勢上', async () => {
+        mocks.kbars.mockResolvedValue(kbars([100, 101, 102]));
+        const month = (target_code: string) => ({ code: 'TXFR1', security_type: 'FUT', target_code }) as ContractBase;
+        const next = month('B');
+        await mount({ contract: month('A'), last: 11 });
+        expect(line!.points).toBe(4);
+        act(() => renderer!.update(el({ contract: next, last: 11 })));
+        await dwell();
+        expect(line!.points).toBe(3);
+        act(() => renderer!.update(el({ contract: next, last: 103 })));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(line!.points).toBe(4);
     });
 
     it('只查看得到的列：快速捲過不查，同時最多 4 筆，捲走再捲回不重查', async () => {

@@ -31,14 +31,21 @@ async function fetchLatestSession(contract: ContractBase): Promise<Session> {
     // 連假才多查這一次
     if (!k.datetime.length) k = await fetchKbars(contract, dateStrOffset(LOOK_BACK_DAYS), dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
-    // keep only the latest session day
-    const closes = k.Close.filter((c, i) => c && k.datetime[i]?.slice(0, 10) === last.slice(0, 10));
-    return { closes, end: last ? wallClockToUtc(last) : 0 };
+    const end = last ? wallClockToUtc(last) : 0;
+    // keep only the latest session day; 停在午夜後的夜盤從前一天 15:00 算起
+    const midnight = end - (end % 86400);
+    const night = (contract.security_type === 'FUT' || contract.security_type === 'OPT') && end - midnight < 6 * 3600;
+    const start = night ? midnight - 9 * 3600 : midnight;
+    const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
+    return { closes, end };
 }
 
+/** 同代碼的股票與指數、不同伺服器、換月後的連續月各是各的 */
+const sourceOf = (contract: ContractBase) =>
+    JSON.stringify([getApiBase(), contract.region, contract.security_type, contract.code, contract.target_code]);
+
 function loadSession(contract: ContractBase): Promise<Session> {
-    // 同代碼的股票與指數、不同伺服器、換月後的連續月各存各的
-    const key = JSON.stringify([getApiBase(), contract.region, contract.security_type, contract.code, contract.target_code]);
+    const key = sourceOf(contract);
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CACHE_TTL) return hit.session;
     const session = fetchLatestSession(contract).catch(() => ({ closes: [], end: 0 }));
@@ -81,10 +88,16 @@ export function Sparkline({
     const asked = useRef<ContractBase | null>(null);
     /** 曲線最後一點的時間（台灣牆鐘秒） */
     const end = useRef(0);
+    const source = useRef<string>(undefined);
+    /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
+    const held = useRef<number>(undefined);
 
     useEffect(() => {
         setPts([]);
         end.current = 0;
+        const next = sourceOf(contract);
+        if (source.current !== undefined && source.current !== next) held.current = lastRef.current;
+        source.current = next;
         // extend the curve from live ticks, one close a minute: kbars count against Shioaji's 270/day intraday cap
         let seen = lastRef.current;
         const t = setInterval(() => {
@@ -95,9 +108,10 @@ export function Sparkline({
             seen = v;
             const now = nowWallClockUtc();
             // 掛著過了一夜或週末：新的交易日重新畫，不接在上一個交易日後面
-            const fresh = traded && end.current > 0 && now - end.current > NEW_SESSION_GAP;
+            const gap = end.current > 0 && now - end.current > NEW_SESSION_GAP;
+            if (gap && !traded) return;
             if (traded) end.current = now;
-            setPts((p) => (fresh ? [v] : [...p, v]));
+            setPts((p) => (gap ? [v] : [...p, v]));
         }, 60_000);
         return () => {
             asked.current = null;
@@ -132,9 +146,11 @@ export function Sparkline({
     useEffect(() => {
         const cv = canvasRef.current;
         if (!cv) return;
+        if (last !== held.current) held.current = undefined;
         const raf = requestAnimationFrame(() => {
+            const stale = end.current > 0 && nowWallClockUtc() - end.current > NEW_SESSION_GAP;
             const all =
-                last !== undefined && Number.isFinite(last)
+                last !== undefined && Number.isFinite(last) && !stale && last !== held.current
                     ? [...pts, last]
                     : pts;
             // downsample at draw time so loaded and appended points stay evenly spaced

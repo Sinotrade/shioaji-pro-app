@@ -810,6 +810,8 @@ export function useWatchlist() {
                     const changes = committedMembership.current.get(target) ?? new Map();
                     const additions = contracts.filter(c => !members.has(membershipKey(c)) || changes.get(membershipKey(c)) === null ||
                         unconfirmedAdds.current.has(`${target}:${membershipKey(c)}`));
+                    // 舊的 GET 可能漏掉先前已確認加入的：仍然重送確認，但那不是這次加入的
+                    const added = additions.filter(c => !changes.get(membershipKey(c)));
                     if (!additions.length) return;
                     // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它
                     additions.forEach(c => {
@@ -836,7 +838,7 @@ export function useWatchlist() {
                     committedOrder.current.set(target, saved.contracts);
                     applyLocalLists(serverListsRef.current.map(list => list.id === target ? saved : list));
                     if (!contracts.every(c => present.has(membershipKey(c)))) throw new Error('未確認加入');
-                    moved = additions;
+                    moved = added;
                 });
                 copied = true;
                 // 只有寫入的回應能證明商品在目的清單。GET 可能是舊快照（剛被移除、整份清單剛刪掉），

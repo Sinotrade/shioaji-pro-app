@@ -94,6 +94,13 @@ describe('窄面板', () => {
         expect(at('big', 194).symbol).toBeGreaterThanOrEqual(4 * 16);
         expect(at('big', 612)).toMatchObject({ fit: undefined, stack: false });
     });
+    it('代碼很長又代碼優先時截短代碼，不把漲跌幅推出畫面；漲跌幅留到漲跌停的位數', () => {
+        const long = [...rows, { name: '臺指選擇權', code: 'TX423400C', us: false, cells: cells('120', '+2.00', '+1.69%') }];
+        for (const mode of ['list', 'compact', 'expanded', 'big'] as const) {
+            expect(watchlistLayout(194, measureWatchlist(long, { mode, primary: 'code' }), { ...options, mode }).overflow, mode).toBe(0);
+        }
+        expect(at('compact', 194).sizes.pct).toBeGreaterThanOrEqual(7 * 0.6 * 12 + 8);
+    });
     it('其他條列在預設寬度維持原本的字級，更窄才縮；緊湊先收代碼', () => {
         for (const mode of ['list', 'compact', 'expanded'] as const) expect(at(mode, 260).fit).toBeUndefined();
         expect(at('list', 221)).toMatchObject({ fit: 'dense', stack: false });
