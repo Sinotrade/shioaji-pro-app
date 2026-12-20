@@ -281,6 +281,10 @@ it('reads unread holdings only once 庫存 is the active list', async () => {
     // 讀取中又漏收：再查一次
     await act(async () => { root.update(createElement(Probe, { keys: [], unread: 2 })); });
     expect(read).toHaveBeenCalledTimes(2);
+    // 讀取中離開再回來：同一次漏收不重送，也就不會取代還沒回來的查詢
+    await act(async () => { state.setActiveList(list.id); });
+    await act(async () => { state.setActiveList(HOLDINGS_ID); });
+    expect(read).toHaveBeenCalledTimes(2);
     noWrites();
 });
 

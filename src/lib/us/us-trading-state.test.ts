@@ -589,6 +589,19 @@ describe('partial H failure and the rows other code derives from the last full r
         m.streamStatus = 'down';
     });
 
+    it('a health check that reports lost US fills also marks positions, once until it recovers', async () => {
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Degraded', reasons: [{ type: 'SequenceGap', event_type: 'IntlDeal' }] });
+        await us.refreshUsTrades();
+        await vi.waitFor(() => expect(us.getUsTradingState().hint).toBe(us.US_DEAL_UNHEALTHY_HINT));
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        await us.refreshUsPositions().catch(() => undefined);
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        await us.refreshUsTrades();
+        await new Promise(r => setTimeout(r));
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+    });
+
     it('keeps the rows when the mode is only briefly unknown', async () => {
         observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
         await us.refreshUsPositions();

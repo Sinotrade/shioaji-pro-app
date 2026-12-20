@@ -156,10 +156,12 @@ let allQueued: Promise<void> | null = null;
 const pendingReconcile = new Set<string>();
 /** 提示每亮一次加一：亮起前就開始的查詢不算對帳過 */
 let hintGeneration = 0;
+/** positionsMissed 的編號 */
+let missedSeq = 0;
 function raiseHint() {
     hintGeneration += 1;
     for (const a of usAccounts()) pendingReconcile.add(keyOf(a));
-    publish({ hint: US_DEAL_UNHEALTHY_HINT, positionsMissed: hintGeneration });
+    publish({ hint: US_DEAL_UNHEALTHY_HINT, positionsMissed: ++missedSeq });
 }
 let hintCheck: { generation: number; run: Promise<void> } | null = null;
 /** 每次健康度檢查加一：只有最新的那次能發布結果 */
@@ -176,7 +178,8 @@ function recomputeHint(): Promise<void> {
     const run = anyDealUnhealthy(usAccounts()).then(unhealthy => {
         // 查詢期間又有新的跳號／重連、有更新的檢查，或換了伺服器：不採用這次結果
         if (generation !== hintGeneration || seq !== hintCheckSeq || pendingReconcile.size || base !== getApiBase()) return;
-        publish({ hint: unhealthy ? US_DEAL_UNHEALTHY_HINT : null });
+        // 由健康度檢查才發現漏收（本機沒看到跳號）：庫存同樣要重查一次
+        publish({ hint: unhealthy ? US_DEAL_UNHEALTHY_HINT : null, ...(unhealthy && !state.hint ? { positionsMissed: ++missedSeq } : {}) });
     }).finally(() => { if (hintCheck?.run === run) hintCheck = null; });
     hintCheck = { generation, run };
     return run;

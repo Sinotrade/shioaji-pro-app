@@ -314,7 +314,13 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const unread = inventory?.unread ?? 0;
     const readHoldings = useRef(inventory?.read);
     readHoldings.current = inventory?.read;
-    useEffect(() => { if (unread) readHoldings.current?.(); }, [unread]);
+    const lastRead = useRef(0);
+    useEffect(() => {
+        // 同一次漏收只查一次：讀取中離開再回來，不取代還沒回來的查詢
+        if (!unread || (unread > 0 && unread === lastRead.current)) return;
+        lastRead.current = unread;
+        readHoldings.current?.();
+    }, [unread]);
     const refreshHeld = useRef(() => Promise.resolve());
     refreshHeld.current = () => members.refresh(contract => resolveWatchlistContract(toWire(contract)));
 
