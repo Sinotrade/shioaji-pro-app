@@ -543,7 +543,7 @@ const BRACKET_FIRED_TEXT: Record<string, string> = {
 /** The quantities of a reduced send (「2 張」「300 股」) are masked like the
  * main window's (遮金額). */
 function secretQuantities(text: string): string {
-    return text.replace(/\d+ [張股口]/g, q => secretMoney(q));
+    return text.replace(/\d+ (?:[張股口]|單位)/g, q => secretMoney(q));
 }
 
 const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);

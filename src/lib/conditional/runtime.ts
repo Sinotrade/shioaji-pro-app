@@ -65,7 +65,9 @@ export function flattenSummary(r: FlattenResult): string {
         ...remainingText(r),
         ...r.cancelFailed, ...r.notSent, ...r.skipped,
         ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
-    if (r.stopped && problems.length) problems.unshift('剩餘部位沒有停損停利，請立即核對持倉並手動處理');
+    // every conditional order in scope was stopped first (also by an earlier run): nothing protects what is left
+    const open = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0;
+    if (open && (!r.stopFailed || r.stopped)) problems.unshift(`${r.stopFailed ? '部分停損停利已停止' : '剩餘部位沒有停損停利'}，請立即核對持倉並手動處理`);
     return `${parts.join('；')}${problems.length ? `。需要你處理：${problems.join('；')}` : ''}`;
 }
 

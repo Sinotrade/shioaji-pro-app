@@ -314,6 +314,64 @@ describe('#569 flatten settlement', () => {
         expect(r).toMatchObject({ cancelled: 1, gone: 1, sent: [{ quantity: 1 }] });
     });
 
+    // the listing (or the fills) is the authority: a second cancel refused changes nothing
+    it.each([['cancelled', '88'], ['cancelled', '9916'], ['filled', '88']])('an order %s still settles when a cancel of it was answered %s', async (how, code) => {
+        m.cancel.mockImplementation(async () => {
+            if (how === 'filled') fill();
+            cancel(code);
+            return how === 'filled' ? unknown : [{ status: 'fulfilled', value: { ...row(), status: { status: 'Cancelled', deal_quantity: 0, cancel_quantity: 1 } } }];
+        });
+        const r = await executeFlatten(scope, hooks);
+        expect(r).toMatchObject({ cancelled: how === 'filled' ? 0 : 1, cancelFailed: [], notSent: [], sent: [{ quantity: 2 }] });
+        expect(r.gone).toBe(how === 'filled' ? 1 : undefined);
+    });
+
+    it('9910 answered as 9916 too is not settled', async () => {
+        m.cancel.mockImplementation(async () => { cancel(); cancel('9916'); return unknown; });
+        const r = await executeFlatten(scope, hooks);
+        expect(r.cancelFailed).toHaveLength(1);
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    const placing = (at: (sentBefore: number) => void) => {
+        const sent: number[] = [];
+        let n = 0;
+        m.place.mockImplementation(async (_c, _a, _p, q, opts) => {
+            at(n++);
+            try { opts.beforeSend?.(); } catch (e) { throw Object.assign(e as Error, { mutationNotStarted: true }); }
+            sent.push(q);
+        });
+        return sent;
+    };
+
+    it('a 9910 repeated at dispatch does not block the close; a 9916 does', async () => {
+        const sent = placing(() => cancel());
+        expect((await executeFlatten(scope, hooks)).sent).toHaveLength(1);
+        expect(sent).toEqual([2]);
+        m.positions.mockResolvedValueOnce([pos({})]);
+        placing(() => cancel('9916'));
+        const r = await executeFlatten(scope, hooks);
+        expect(r.sent).toEqual([]);
+        expect(r.notSent.join()).toContain('刪單回報有變動');
+    });
+
+    it('a fill naming only the product root waits 1 s and reads again; closed meanwhile sends nothing', async () => {
+        const root = () => emit('FuturesDeal', { ...F, code: 'TXF', full_code: '', trade_id: 'x', exchange_seq: '12', quantity: 1, action: 'Sell' });
+        m.positions.mockResolvedValueOnce([]);
+        const sent = placing(n => { if (n === 0) root(); });
+        const r = await executeFlatten(scope, hooks);
+        expect(sleep.mock.calls.slice(0, 2)).toEqual([[2000], [1000]]);
+        expect(sent).toEqual([]);
+        expect(r).toMatchObject({ sent: [], notSent: [], skipped: [] });
+    });
+
+    it('a fill that came after the 9910 gets its own quiet period', async () => {
+        sleep.mockImplementationOnce(async () => { fill(); });
+        await executeFlatten(scope, hooks);
+        expect(sleep.mock.calls.slice(0, 2)).toEqual([[2000], [2000]]);
+        expect(sleep.mock.invocationCallOrder[1]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
+    });
+
     it('a fill during each position query is bounded, without blocking another product', async () => {
         m.positions.mockReset().mockImplementation(async () => { fill(); return [pos({}), pos({ code: 'MXFJ6' })]; });
         const r = await executeFlatten(scope, hooks);

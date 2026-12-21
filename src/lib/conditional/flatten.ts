@@ -118,7 +118,10 @@ export interface FlattenHooks {
 
 export interface FlattenResult {
     stopped: number;
+    /** a conditional order in scope was not stopped: nothing was cancelled or closed */
+    stopFailed?: boolean;
     cancelled: number;
+    /** cancels answered by an order no longer in the market (filled or cancelled, not known which) */
     gone?: number;
     cancelFailed: string[];
     sent: { code: string; action: 'Buy' | 'Sell'; quantity: number; market: 'stock' | 'futures'; account: AccountRef }[];
@@ -175,7 +178,14 @@ function accountsFor(scope: FlattenScope): Account[] {
     return all;
 }
 
+/** A fill just reported: the position is read again this long after it. */
+const REREAD_DELAY_MS = 1000;
+
+/** `fills` / `late` / `blocked`: account:code — a fill, a 9910, a refused cancel of a product this run closes. */
 type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>; release: (() => void)[] };
+
+/** Filled since its position was read. A report without the full code names the product by its root. */
+const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
 
 /** The watch outlives cancel verification, through the last close dispatch. */
 export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): Promise<FlattenResult> {
@@ -200,7 +210,8 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
         && !('legs' in contract || 'combo' in contract || 'combo_type' in contract)
         && ['Submitted', 'PartFilled'].includes(status.status) && !['8014', '53'].includes(status.status_code)
         && status.msg?.trim() !== '預約完成';
-    let gone = false, failed = false;
+    // `ended`: known filled or cancelled — the answer to another cancel of it changes nothing
+    let gone = false, failed = false, ended = false, settled = false;
     // The listing may already include a delayed deal in its total but omit its detail.
     const seen = new Map(status.deals?.map(d => [d.seq, d.quantity]));
     let remaining = order.quantity - status.cancel_quantity;
@@ -221,27 +232,30 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
                 if (r.kind === 'order') {
                     if (r.opType !== 'Cancel') return;
                     if (r.opCode === '9910') { gone = true; watch.late.add(key); }
-                    else if (r.opCode !== '00') { failed = true; watch.blocked.add(key); }
+                    else if (r.opCode !== '00') { failed = true; if (settled && !ended) watch.blocked.add(key); }
                 } else {
                     const seq = body?.exchange_seq;
                     if (!seq || typeof seq !== 'string' || seen.has(seq) || !Number.isSafeInteger(r.quantity) || r.quantity <= 0
-                        || r.action !== order.action || reportCode(r) !== (contract.target_code || contract.code)) return;
+                        || r.action !== order.action || !reportCode(r) || !(contract.target_code || contract.code).startsWith(reportCode(r))) return;
                     seen.set(seq, r.quantity);
                     remaining -= r.quantity;
-                    if (remaining === 0) gone = true;
+                    if (remaining === 0) gone = ended = true;
                 }
             });
         } });
         if (off && row.status.status === 'Filled' && row.status.deal_quantity > 0
-            && row.status.deal_quantity + row.status.cancel_quantity === order.quantity) gone = true;
-        if (!failed && !gone && row.status.status === 'Cancelled') return 'cancelled';
+            && row.status.deal_quantity + row.status.cancel_quantity === order.quantity) gone = ended = true;
+        // the read-back is the authority on a cancel, whatever else was answered
+        if (!gone && row.status.status === 'Cancelled') return 'cancelled';
+        if (row.status.status === 'Cancelled') ended = true;
     } catch (e) {
         if (!gone || (e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
     } finally {
+        settled = true;
         if (gone && off) watch.release.push(off);
         else off?.();
     }
-    return gone && !failed ? 'gone' : 'blocked';
+    return gone && (ended || !failed) ? 'gone' : 'blocked';
 }
 
 async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observation): Promise<FlattenResult> {
@@ -256,6 +270,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
     result.stopped = stop.stopped;
     if (stop.failed.length) {
         // one still armed could fire after the close: stop here
+        result.stopFailed = true;
         result.notSent.push(...stop.failed, '條件單沒有全部停止，未刪單也未平倉；請處理後再試');
         return result;
     }
@@ -268,6 +283,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         const again = await hooks.stopConditional();
         result.stopped += again.stopped;
         if (again.failed.length) {
+            result.stopFailed = true;
             result.notSent.push(...again.failed, '條件單沒有全部停止，未刪單也未平倉；請處理後再試');
             return result;
         }
@@ -312,11 +328,13 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         if (skipped.length) result.cancelFailed.push(`${[...new Set(skipped)].join('、')} 未刪單 ${skipped.length} 筆（${SHARED_ORDER_REASON}）`);
     }
     // 3. read positions again and close exactly what is held
-    // One extra quiet period for a late 9910. More reports veto that product.
+    // The fill of a 9910 comes up to 1 s after it, the position may lag the fill:
+    // 2 s of quiet, once more if either still came
     for (let i = 0; result.gone && i < 2; i++) {
         watch.late.clear();
+        watch.fills.clear();
         await (hooks.sleep ?? sleep)(2000);
-        if (!watch.late.size) break;
+        if (!watch.late.size && !watch.fills.size) break;
     }
     if (!sameServer()) return switched();
     const sentFor: { account: Account; order: FlattenOrder }[] = [];
@@ -345,8 +363,8 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             try {
                 let stale = false;
                 const guard = () => {
-                    if (watch.late.has(key) || blocked.has(key)) throw Object.assign(new Error('刪單回報有變動，未平倉'), { mutationNotStarted: true });
-                    stale = watch.fills.has(key);
+                    if (blocked.has(key)) throw Object.assign(new Error('刪單回報有變動，未平倉'), { mutationNotStarted: true });
+                    stale = filled(watch, key);
                     if (stale) throw Object.assign(new Error('持倉又有成交，請核對持倉'), { mutationNotStarted: true });
                 };
                 try {
@@ -355,7 +373,8 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 } catch (e) {
                     // Only our own pre-dispatch veto permits a second sizing attempt.
                     if (!stale || !(e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
-                    watch.fills.delete(key);
+                    await (hooks.sleep ?? sleep)(REREAD_DELAY_MS);
+                    for (const f of [...watch.fills]) if (key.startsWith(f)) watch.fills.delete(f);
                     const fresh = await query.read(type, account, a => fetchPositions(type, a, 3000))
                         .catch(() => { throw Object.assign(new Error('持倉查詢失敗，未平倉'), { mutationNotStarted: true }); });
                     const next = planFlatten(fresh.map(p => ({ ...p, account })), { type: 'code', codes: [o.code], account: o.account });

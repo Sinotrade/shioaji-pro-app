@@ -83,6 +83,6 @@ it('#569 incomplete timed flatten warns and keeps the explanation', async () => 
 
 it.each(['flatten.done', 'flatten.failed'])('#569 protects quantities in %s', async code => {
     await started();
-    m.handlers['execution://notice']!({ payload: [{ code, detail: '送出平倉 TXFJ6 賣 2 口、2330 賣 3 張' }] });
-    expect(m.notify.mock.calls.at(-1)![0].body.match(/\u2061/g)).toHaveLength(2);
+    m.handlers['execution://notice']!({ payload: [{ code, detail: '送出平倉 TXFJ6 賣 2 口、2330 賣 3 張；未滿一張的 40 單位未平倉' }] });
+    expect(m.notify.mock.calls.at(-1)![0].body.match(/\u2061/g)).toHaveLength(3);
 });
