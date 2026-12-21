@@ -113,6 +113,20 @@ it('re-reads the server after an Agent change, even over this session\'s own com
     expect(mocks.notify).not.toHaveBeenCalled();
 });
 
+it('切走再切回：前一次晚到的舊快照不蓋掉新的', async () => {
+    const row = (time: string, buy_price: number) => [{ code: 'X', datetime: `2026-12-21T${time}`, buy_price }];
+    await mount();
+    let late!: (rows: object[]) => void;
+    mocks.snapshots.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { state.setActiveList('first'); });
+    mocks.snapshots.mockResolvedValueOnce(row('09:30:05.000', 102));
+    await act(async () => { state.setActiveList('second'); });
+    expect(state.items[0]!.snapshot?.buy_price).toBe(102);
+    await act(async () => { late(row('09:30:00.000', 101)); });
+    expect(state.items[0]!.snapshot?.buy_price).toBe(102);
+});
+
 it('switches to the list an Agent selected', async () => {
     await mount();
     await act(async () => { emitWatchlistChanged({ source: 'agent', select: 'second' }); });

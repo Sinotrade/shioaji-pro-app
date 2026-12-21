@@ -268,6 +268,48 @@ it('漲停時第一檔是市價委託（價格 0）：買進顯示第一個有�
         .toMatchObject({ bid: 110, ask: undefined });
 });
 
+it('五檔還沒到：開清單的快照之後沒有成交才用它的買賣價，累計量變了就留空', () => {
+    const clock = { today: '2026-12-21' } as any;
+    const row = item('2890', {}, { close: 35, change_price: 0.5, buy_price: 35, sell_price: 35.05, total_volume: 500, datetime: '2026-12-21T09:30:00.123000' });
+    const at = (time: string, total_volume: number, over: object = {}) => ({ tick: { date: '2026/12/21', time, close: '34.6', price_chg: '0.1', volume: 1, total_volume, ...over } }) as any;
+    const book = (quote?: any, of = row) => { const { bid, ask } = watchQuote(of, quote, clock).values; return [bid, ask]; };
+    const kept = [35, 35.05], blank = [undefined, undefined];
+    expect(book()).toEqual(kept);
+    expect(book(at('09:30:00.123', 500))).toEqual(kept); // 同一筆，時間精度不同
+    expect(book(at('09:41:12.000000', 501))).toEqual(blank);
+    expect(book(at('09:41:12.000000', 500, { simtrade: true }))).toEqual(kept);
+    expect(book(at('09:41:12.000000', 500, { volume: 0 }))).toEqual(kept);
+    expect(book(at('09:41:12.000000', 501, { volume: 0 }))).toEqual(blank); // 成交後接零量，舊快照不再出現
+    expect(book(at('09:20:00.000000', 400))).toEqual(kept); // 上次訂閱留下的舊成交
+    expect(book(at('09:00:00.000000', 3, { date: '2026/12/22' }))).toEqual(blank); // 換日後累計量重算
+    expect(book({ ...at('09:41:12.000000', 501), bidask: { bid_price: ['34.55'], bid_volume: [1], ask_price: ['34.6'], ask_volume: [1] } })).toEqual([34.55, 34.6]);
+    const us = { ...item('AAPL', { region: 'US', exchange: 'NASDAQ' }), usSnapshot: { ts: 1000, tradeDate: '2026-12-18', close: 100, buyPrice: 99, sellPrice: 101, totalVolume: 500 } } as any;
+    const ustick = (ts: number, total: number) => at('10:00:00', total, { us: { session: 'Regular', ts, tradeDate: '2026-12-18', regular: '100' } });
+    expect(book(ustick(2000, 500), us)).toEqual([99, 101]);
+    expect(book(ustick(2000, 501), us)).toEqual(blank);
+});
+
+it('開清單前就在的五檔不算即時：先用快照，收到新的一筆才換', () => {
+    const five = (bid: string, ask: string) => ({ bidask: { bid_price: [bid], bid_volume: [1], ask_price: [ask], ask_volume: [1] }, lastDir: 0, flashSeq: 0 });
+    quotes.A = five('91', '92');
+    const a = item('A', {}, { close: 100, change_price: 0, buy_price: 93, sell_price: 94, total_volume: 5, datetime: '2026-12-21T09:30:00' });
+    render([a]);
+    const props = () => { const { item: of, opened } = r!.root.find((n) => n.props.item?.contract?.code === 'A' && 'opened' in n.props).props as any; return watchQuote(of, quotes.A as any, {} as any, opened).values; };
+    expect(props()).toMatchObject({ bid: 93, ask: 94 });
+    quotes.A = five('95', '96');
+    rerender([{ ...a }]);
+    expect(props()).toMatchObject({ bid: 95, ask: 96 });
+    rerender([{ ...a }, item('B')]);
+    expect(props()).toMatchObject({ bid: 95, ask: 96 });
+    // 直接換成另一份也有這一檔的清單：基準跟著重算
+    act(() => r!.update(createElement(Watchlist, { ...(r!.root.props as any), items: [{ ...a }], activeListId: 'v' })));
+    expect(props()).toMatchObject({ bid: 93, ask: 94 });
+    // 離開再回來：這時留著的又是舊的
+    rerender([item('B')]);
+    rerender([a]);
+    expect(props()).toMatchObject({ bid: 93, ask: 94 });
+});
+
 it('指數與小數跳動的期貨價格固定小數位，整數跳動的股票不變', () => {
     quotes['101'] = { index: { close: '23456.1', reference: '23000' }, lastDir: 0, flashSeq: 0 };
     tick('EXF', 2345.1, 5.1);

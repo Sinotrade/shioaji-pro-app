@@ -23,6 +23,7 @@ import {
     type ServerWatchlistContract,
 } from '../lib/shioaji';
 import { contractLinkKey, isUsKey, usIndexLinkKey, usLinkKey } from '../lib/contract-key';
+import { canReplaceSnapshotTime } from '../lib/display-book';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
@@ -294,7 +295,8 @@ export function useWatchlist() {
                             (i.contract.target_code
                                 ? byCode.get(i.contract.target_code)
                                 : undefined);
-                        return snap ? { ...i, snapshot: snap } : i;
+                        // 晚回來的舊快照不蓋掉新的（同美股）
+                        return snap && canReplaceSnapshotTime({ date: snap.datetime }, i.snapshot?.datetime ?? '') ? { ...i, snapshot: snap } : i;
                     }),
                 );
             })

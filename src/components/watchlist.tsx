@@ -281,7 +281,7 @@ export function Watchlist({
     const [drop, setDrop] = useState<string | null>(null);
     const source = useRef<string | null>(null);
     const prefs = useWatchPrefs(activeListId);
-    const { list, markActive, layout, rows } = useWatchRows(items, activeListId, prefs, edit);
+    const { list, markActive, layout, rows, opened } = useWatchRows(items, activeListId, prefs, edit);
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
     const fetching = loading && (!structureBusy || reloading);
@@ -776,7 +776,7 @@ export function Watchlist({
                             const heading = prefs.grouped && sectionTitle(rows, index);
                             return <div key={key}>
                                 {heading && <div className={styles.section}>{heading}</div>}
-                                <WatchRow item={item} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
+                                <WatchRow item={item} opened={opened.get(key)} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
                                     edit={edit} checked={selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
                                     drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
                             </div>;

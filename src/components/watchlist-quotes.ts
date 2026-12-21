@@ -1,12 +1,14 @@
 import type { WatchItem } from '../hooks/use-watchlist';
 import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import { contractLinkKey } from '../lib/contract-key';
+import { marketTime } from '../lib/display-book';
 import { limitStateOf } from '../lib/limit-state';
 import { getQuote, type QuoteState } from '../lib/stream';
 import type { ContractInfo } from '../lib/types/contract';
-import type { Snapshot, SseIndexQuote, SseTick } from '../lib/types/market';
+import type { Snapshot, SseBidAsk, SseIndexQuote, SseTick } from '../lib/types/market';
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { usSnapshotToTw } from '../lib/us/us-adapter';
+import type { UsSnapshot } from '../lib/us/us-history';
 import type { UsClock, UsExtLine } from '../lib/us/us-session-view';
 import { fmtClock, fmtInt, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
@@ -40,15 +42,23 @@ function firstPriced(prices: readonly unknown[], volumes: readonly unknown[]) {
     return numeric(prices.find((price, i) => Number(price) > 0 && Number(volumes[i]) > 0));
 }
 
+/** 快照之後又有成交：累計量不同，而且不是更早留下的 tick。試撮、零量不改累計量；換日換盤歸零也算 */
+function tradedSince(tick: SseTick | undefined, snap: Snapshot | undefined, us: UsSnapshot | undefined) {
+    if (!tick || !(tick.total_volume > 0) || tick.total_volume === (us?.totalVolume ?? snap?.total_volume)) return false;
+    return !(us ? (tick.us?.ts ?? NaN) < (us.ts ?? NaN) : marketTime(tick.date, tick.time) < marketTime(snap?.datetime));
+}
+
 export function currentQuote(item: WatchItem) {
     return isExpiredMember(item.contract) ? undefined : getQuote(contractLinkKey(item.contract));
 }
 
-export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock: UsClock) {
+/** opened：這一列打開時就有的五檔，可能是上次訂閱留下的；收到新的一筆才算即時 */
+export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock: UsClock, opened?: SseBidAsk) {
     const us = isUs(item.contract);
     const usIndex = isUsIndex(item.contract);
     const rowSnap = rowSnapshot(item);
-    const { tick, index, bidask } = quote ?? {};
+    const { tick, index } = quote ?? {};
+    const bidask = quote?.bidask === opened ? undefined : quote?.bidask;
     const session = us ? usSessionViewFor(item.contract, tick, item.usSnapshot ?? null, clock) : null;
     const main = session?.main;
     // 今天還沒成交的快照收盤是 0（同報價板）：當成沒有價格，不算成 -100%、不進走勢圖
@@ -97,12 +107,13 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
     const atLimit = us || usIndex ? null : limitStateOf(item.contract, limitPx);
 
     const snapshot = item.usSnapshot;
+    const outdated = tradedSince(tick, rowSnap, us ? snapshot : undefined);
     const values = {
         price: us ? main?.price : close,
         chg: us ? main?.chg : chg,
         pct: us ? main?.pct : pct,
-        bid: bidask ? firstPriced(bidask.bid_price, bidask.bid_volume) : numeric((rowSnap?.buy_price ?? snapshot?.buyPrice) || undefined),
-        ask: bidask ? firstPriced(bidask.ask_price, bidask.ask_volume) : numeric((rowSnap?.sell_price ?? snapshot?.sellPrice) || undefined),
+        bid: bidask ? firstPriced(bidask.bid_price, bidask.bid_volume) : outdated ? undefined : numeric((rowSnap?.buy_price ?? snapshot?.buyPrice) || undefined),
+        ask: bidask ? firstPriced(bidask.ask_price, bidask.ask_volume) : outdated ? undefined : numeric((rowSnap?.sell_price ?? snapshot?.sellPrice) || undefined),
         vol: tick?.total_volume ?? index?.vol_sum ?? rowSnap?.total_volume ?? snapshot?.totalVolume,
         qty: tick?.volume ?? index?.volume ?? rowSnap?.volume,
         time: fmtClock(tick?.time ?? index?.time ?? rowSnap?.datetime) || undefined,

@@ -7,6 +7,7 @@ import { useQuote } from '../hooks/use-stream';
 import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { watchlistKey } from '../hooks/use-hotkeys';
 import type { WatchItem } from '../hooks/use-watchlist';
+import type { SseBidAsk } from '../lib/types/market';
 import { contractLinkKey } from '../lib/contract-key';
 import { useLimitStyle } from '../lib/limit-style-prefs';
 import { useNumberGrouping } from '../lib/number-format-prefs';
@@ -45,6 +46,15 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
     const markActive = () => { lastActive.current = Date.now(); };
     const clock = useUsMarketClock();
     const grouping = useNumberGrouping();
+    const openedRef = useRef({ id, books: new Map<string, SseBidAsk | undefined>() });
+    const opened = useMemo(() => {
+        const { id: last, books } = openedRef.current;
+        openedRef.current = { id, books: new Map(items.map(item => {
+            const key = memberOf(item);
+            return [key, last === id && books.has(key) ? books.get(key) : currentQuote(item)?.bidask];
+        })) };
+        return openedRef.current.books;
+    }, [items, id]);
     const { mode, primary, sort, config, grouped } = prefs;
     useLayoutEffect(() => {
         const node = list.current;
@@ -94,7 +104,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
                 if (frozen.has(key)) continue;
                 const c = item.contract;
                 const value = col === 'symbol' ? (codeFirst(primary, c.region === 'US') ? c.code : c.name)
-                    : watchQuote(item, currentQuote(item), clock).values[col];
+                    : watchQuote(item, currentQuote(item), clock, opened.get(key)).values[col];
                 if (typeof value === 'string' || (value !== undefined && Number.isFinite(value))) frozen.set(key, value);
             }
             result = [...items].sort((a, b) => {
@@ -129,7 +139,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         return { ...item.contract, us: item.contract.region === 'US', cells, ext: q.ext ? extValues(q.ext) : undefined };
     }), { mode, primary }), [items, mode, primary, grouping, clock]);
     const layout = useMemo(() => watchlistLayout(width, metrics, { ...prefs, ...config, edit }), [width, metrics, prefs, config, edit]);
-    return { list, markActive, layout, rows };
+    return { list, markActive, layout, rows, opened };
 }
 
 const rem = (px: number) => `${px / ROOT_PX}rem`;
@@ -167,7 +177,7 @@ export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPr
 
 export type RowAction = 'remove' | 'chart' | 'alert' | 'top' | 'bottom' | 'up' | 'down' | 'add' | 'check' | 'select';
 type RowProps = {
-    item: WatchItem; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
+    item: WatchItem; opened: SseBidAsk | undefined; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
     locked: boolean; canRemove: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
     onAction: (item: WatchItem, action: RowAction) => void;
     drag: (type: 'start' | 'over' | 'drop' | 'end', item: WatchItem, event: DragEvent) => void;
@@ -238,14 +248,14 @@ function chain<E>(own: (event: E) => void, other: unknown) {
 }
 
 function RowBody({
-    item, layout, prefs, selected, edit, checked, locked, canRemove, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
+    item, opened, layout, prefs, selected, edit, checked, locked, canRemove, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
 }: RowProps & TriggerProps) {
     useNumberGrouping();
     const c = item.contract;
     const key = keyOf(item);
     const expired = isExpiredMember(c);
     const quote = useQuote(expired ? null : key);
-    const q = watchQuote(item, quote, useUsMarketClock());
+    const q = watchQuote(item, quote, useUsMarketClock(), opened);
     const { us, ref, atLimit, values, ext } = q;
     const halt = useUsHalt(us ? c : null);
     const cells = formatted(item, q);
