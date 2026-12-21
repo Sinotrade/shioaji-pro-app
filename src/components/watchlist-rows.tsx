@@ -130,7 +130,9 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         return [...groups.values()].flat();
     }, [items, sort, frozen, primary, grouped, clock]);
 
-    const metrics = useMemo(() => measureWatchlist(mode === 'chart' || mode === 'grid' ? [] : items.map(item => {
+    const metrics = useMemo(() => measureWatchlist(mode === 'chart' ? [] : items.map(item => {
+        // 方格只用名稱決定欄數
+        if (mode === 'grid') return { ...item.contract, us: item.contract.region === 'US', cells: {} };
         const q = watchQuote(item, currentQuote(item), clock);
         const cells = formatted(item, q, mode === 'table');
         // 尚未收到第一筆快照時也替價格及正負號留空間。

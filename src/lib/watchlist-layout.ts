@@ -112,6 +112,8 @@ function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: S
         if (!first) need = Math.max(need, Math.ceil(oneLine ? b + 6 + Math.min(a, size * 2.5) : Math.min(a, size * 4) + 4));
         const width = mode === 'compact' || mode === 'expanded'
             ? b + 6 + (first ? Math.min(a, 80) : a)
+            // 表格與方格的名稱、代碼同一行；加上儲存格／卡片的左右內距與框線
+            : mode === 'table' || mode === 'grid' ? a + 6 + b + 18
             : Math.max(a, b);
         ideal = Math.max(ideal, Math.ceil(width) + 4);
     }
@@ -127,9 +129,12 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
     const panel = options.panelWidth ?? width;
     const plain = { fit: undefined, inset: normal.inset, stack: false, code: true, change: true };
     if (mode === 'chart' || mode === 'grid') {
-        const maxGrid = Math.max(1, Math.floor((Math.min(width, panel) - 8) / (118 + 8)));
+        const fits = (card: number) => Math.max(1, Math.floor((Math.min(width, panel) - 8) / (card + 8)));
+        const maxGrid = fits(118);
+        // 面板夠寬時，自動欄數讓卡片放得下「臺股期貨 近月 TXFR1」這種名稱；更長的照樣截短
+        const autoGrid = panel >= 600 ? fits(Math.max(118, Math.min(metrics.ideal, 150))) : maxGrid;
         const autoChart = panel >= 980 ? 3 : panel >= 600 ? 2 : 1;
-        const count = mode === 'grid' ? Math.min(options.gridColumns || maxGrid, maxGrid)
+        const count = mode === 'grid' ? Math.min(options.gridColumns || autoGrid, maxGrid)
             : options.chartColumns ? Math.min(options.chartColumns, Math.max(1, Math.floor(panel / 250))) : autoChart;
         return { count, cols: [] as Column[], sizes: metrics.widths, symbol: 0, lead: 0, end: 0, line: 0, overflow: 0, ...plain };
     }
@@ -137,7 +142,10 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
         const cols = options.tableColumns ?? quoteColumns;
         const lead = edit ? 24 : 0;
         const { widths, minCode } = metrics;
-        const symbol = Math.max(minCode, Math.min(width * 0.55, { narrow: 104, standard: 132, wide: 168 }[options.symbolWidth ?? 'standard']));
+        const choice = options.symbolWidth ?? 'standard';
+        // 標準：面板夠寬時跟著名稱加寬，最多佔四分之一；使用者自己選的窄、寬不動
+        const base = choice === 'standard' ? Math.max(132, Math.min(metrics.ideal, width / 4)) : { narrow: 104, wide: 168 }[choice];
+        const symbol = Math.max(minCode, Math.min(width * 0.55, base));
         const sizes = { ...widths };
         let total = symbol + lead;
         // 快照尚未帶回成交金額和到期日時也先留空間，不隨報價重算欄寬。
