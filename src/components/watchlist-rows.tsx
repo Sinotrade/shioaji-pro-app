@@ -169,7 +169,7 @@ export function WatchHead({ layout, sort, readOnly, table }: { table?: boolean; 
     const { gridTemplateColumns } = tracks(layout);
     const heading = (col: SortColumn) => {
         const name = col === 'symbol' ? '商品' : labels[col];
-        if (readOnly) return <span key={col}>{name}</span>;
+        if (readOnly) return <span key={col} className={css.heading}>{name}</span>;
         const desc = sort === col + 'Desc';
         const active = desc || sort === col + 'Asc';
         const Arrow = desc ? ArrowDown : ArrowUp;
