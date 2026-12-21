@@ -44,6 +44,7 @@ import {
     matchDeal,
     type AccountRef,
     type BracketExit,
+    type BracketTimeExit,
 } from './bracket-core';
 import { onTrackedReport, recentReportsFor } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
@@ -139,6 +140,8 @@ export interface BracketEntryPlan {
     breakeven: { afterTier: number; offsetTicks: number } | null;
     /** 停損停利有用百分比，照送單那一刻的價換成檔數：觸價單的觸發價不能改（改了換算就不準） */
     fromPct?: boolean;
+    /** 時間出場 (a time, or N minutes after the first fill): what is still held then leaves at market */
+    timeExit?: BracketTimeExit | null;
 }
 
 /** #226 send style: 市價, 範圍市價 (futures), or 觸價後限價 at the trigger
@@ -547,7 +550,8 @@ function checkTimed(now = Date.now()) {
             triggers = triggers.filter(x => x.id !== t.id);
             recordEnded(t, 'expired', '時間已過（App 當時沒有執行或連線中斷），沒有送出');
             commit();
-            notify({ kind: 'err', title: '時間條件單沒有執行', body: `${describe(t)}：時間已過，沒有送出` });
+            notify({ kind: 'err', title: t.bracketId ? '括號單時間出場沒有執行' : '時間條件單沒有執行',
+                body: `${describe(t)}：時間已過，沒有送出${t.bracketId ? '；停損停利照常保護，請自行決定是否出場' : ''}` });
             continue;
         }
         if (t.env !== env) continue; // waits (within the grace) for the stream / environment
@@ -810,8 +814,8 @@ function newId() {
 }
 
 /** 停損 / 停利, or 觸價單 for an entry (#226). */
-export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role'>): string {
-    return t.role === 'entry' ? '觸價單' : t.kind === 'stop' ? '停損' : '停利';
+export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role'> & Partial<Pick<TriggerOrder, 'time' | 'bracketId'>>): string {
+    return t.role === 'entry' ? '觸價單' : t.time && t.bracketId ? '時間出場' : t.kind === 'stop' ? '停損' : '停利';
 }
 
 function kindLabel(t: Pick<TriggerOrder, 'kind' | 'role'>) {
@@ -1547,6 +1551,8 @@ export interface BracketArm {
     edited?: boolean;
     /** #226 移動停損 for the stop leg (state kept across resizes). */
     trail?: TrailState;
+    /** 時間出場: at this time (ms), whatever is still held leaves the way the stop does (same OCO group) */
+    timeAt?: number;
 }
 
 /** Create or resize the OCO pair of a bracket. Returns false when the group
@@ -1583,6 +1589,13 @@ export function armBracketGroup(arm: BracketArm): boolean {
     } else if (arm.restore || restoreWindowOpen()) {
         const reason: RestoreReason = arm.restore ? lastRestoreReason : startRestore ? 'restart' : 'disconnect';
         for (const t of added) restoreCheck.set(t.id, reason);
+    }
+    // 時間出場: a third leg of the group that never watches a price; at its
+    // time it goes out like the stop (market) and the OCO removes stop / take.
+    // Already past: not armed (never sent late) — stop / take still protect.
+    if (arm.timeAt !== undefined && arm.timeAt > Date.now()) {
+        added.push({ ...base, id: newId(), kind: 'stop', price: 0,
+            condition: arm.entryAction === 'Buy' ? 'below' : 'above', time: { kind: 'send', at: arm.timeAt } });
     }
     triggers = [...triggers, ...added];
     commit();
@@ -1714,6 +1727,7 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
         market: account.account_type === 'S' ? 'stock' : 'futures', orderCode, action: t.action,
         reserveKey, requested: t.quantity, kind: t.kind, quantity: plan.quantity,
         ...(isOddLot(t.orderLot) ? { orderLot: t.orderLot } : {}),
+        ...(t.time && t.bracketId ? { timed: true } : {}),
         status: plan.quantity > 0 ? 'sending' : 'not-sent', filled: 0, fills: {}, detail: plan.detail, at: Date.now(),
     };
     exits = [...exits, rec];
@@ -2155,7 +2169,7 @@ function trailed(t: TriggerOrder, price: number): TriggerOrder | null {
  * applied only when it is in the position's favour. */
 export function tightenBracketStop(env: string, group: string, price: number, why: string): boolean {
     if (!main || !Number.isFinite(price) || price <= 0) return false;
-    const stop = triggers.find(t => t.group === group && t.env === env && t.kind === 'stop' && t.bracketId);
+    const stop = triggers.find(t => t.group === group && t.env === env && t.kind === 'stop' && !t.time && t.bracketId);
     if (!stop) return false;
     const long = stop.condition === 'below';
     if (long ? price <= stop.price : price >= stop.price) return false;

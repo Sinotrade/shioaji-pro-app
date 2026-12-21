@@ -14,7 +14,9 @@ export function tierSpecs(base: Omit<BracketSpec, 'quantity' | 'stopPrice' | 'ta
         const spec: BracketSpec = { ...base, quantity: t.quantity, stopPrice: null, takePrice: null,
             tier: { index, count: plan.tiers.length, offset, entryQuantity },
             rules: { stopTicks: plan.stopTicks, takeTicks: t.takeTicks,
-                trail: plan.trail && (t.takeTicks === null || trailAll) ? plan.trail : null, breakeven: plan.breakeven } };
+                trail: plan.trail && (t.takeTicks === null || trailAll) ? plan.trail : null, breakeven: plan.breakeven,
+                // 時間出場: every tier leaves at the same time
+                ...(plan.timeExit ? { timeExit: plan.timeExit } : {}) } };
         offset += t.quantity;
         return spec;
     });
@@ -41,6 +43,15 @@ export function bracketPlanProblem(plan: BracketEntryPlan): string | null {
         || plan.breakeven.afterTier < 1 || plan.breakeven.afterTier > plan.tiers.length || plan.tiers[plan.breakeven.afterTier - 1]!.takeTicks === null)) {
         return '保本要選有停利價的一層';
     }
+    if (plan.timeExit) {
+        const te = plan.timeExit;
+        if ('at' in te ? !(Number.isSafeInteger(te.at) && te.at > 0)
+            : !(Number.isSafeInteger(te.afterMin) && te.afterMin >= 1 && te.afterMin <= TIME_EXIT_MAX_MIN)) {
+            return `時間出場要填時間，或成交後 1～${TIME_EXIT_MAX_MIN} 分鐘`;
+        }
+    }
     return null;
 }
 
+/** 時間出場「成交後 N 分鐘」: at most one day. */
+export const TIME_EXIT_MAX_MIN = 1440;

@@ -21,6 +21,7 @@ import {
     unprotectedQuantity,
     lateFillQuantity,
     workingEntryAfterExit,
+    exitKindWord,
 } from '../lib/bracket-core';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
@@ -97,7 +98,7 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
             </div>
             {plan.exit && (
                 <div className={styles.note[tone === 'ok' ? 'ok' : 'err']}>
-                    {plan.exit.kind === 'stop' ? '停損' : '停利'} {EXIT[plan.exit.status] ?? plan.exit.status}
+                    {exitKindWord(plan.exit)} {EXIT[plan.exit.status] ?? plan.exit.status}
                     {` ${plan.exit.filled}/${plan.exit.quantity}`}
                     {plan.exit.detail ? ` — ${reveal(plan.exit.detail)}` : ''}
                 </div>

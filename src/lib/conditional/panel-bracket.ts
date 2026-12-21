@@ -105,6 +105,8 @@ export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed
         const env = currentProtectionEnv();
         if (!env) return { error: '伺服器模式（模擬／正式）尚未確認，括號單未送出' };
         const owner = await backgroundOwnerForNew({ liveOn: env });
+        // the background engine has no 時間出場: refuse rather than miss the exit
+        if (owner === 'background' && r.plan.timeExit) return { error: '背景持續執行還不支援時間出場；請關閉背景持續執行，或取消時間出場' };
         if (owner === 'background') return placeBackgroundPanelBracket(r, qty, env);
         if (owner !== 'window') return { error: owner.refused };
     }

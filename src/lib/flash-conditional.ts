@@ -45,7 +45,7 @@ export async function flashStopProtections(scope: Omit<ProtectionScope, 'env'>):
     const full: ProtectionScope = { ...scope, env };
     const read = () => protectionTargets(full,
         getBrackets().map(p => ({ ...p, live: isLive(p),
-            legs: getTriggers().filter(t => t.bracketId === p.id).map(t => ({ kind: t.kind, price: t.price, quantity: t.quantity, action: t.action })) })),
+            legs: getTriggers().filter(t => t.bracketId === p.id && !t.time).map(t => ({ kind: t.kind, price: t.price, quantity: t.quantity, action: t.action })) })),
         getExits(),
         bracketViews(bg.getBackgroundPrograms()).map(v => ({ ...v, canEnd: v.actions.markHandled,
             exitBusy: !!v.exit && (v.exit.status === 'pendingSubmit' || v.exit.status === 'working') })),

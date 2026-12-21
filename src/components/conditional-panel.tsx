@@ -518,7 +518,7 @@ function OcoEdit({ legs, onDone }: { legs: TriggerOrder[]; onDone: () => void })
 function BracketEdit({ row, onDone }: { row: CondRow; onDone: () => void }) {
     const plan = row.source.type === 'bracket' ? row.source.plan : null;
     // the armed stop may have moved (移動停損／保本): edit from where it is now
-    const curStop = row.source.type === 'bracket' ? (row.source.legs.find(l => l.kind === 'stop')?.price ?? plan?.stopPrice ?? null) : null;
+    const curStop = row.source.type === 'bracket' ? (row.source.legs.find(l => l.kind === 'stop' && !l.time)?.price ?? plan?.stopPrice ?? null) : null;
     const [stop, setStop] = useState(curStop === null ? '' : String(curStop));
     const [take, setTake] = useState(plan?.takePrice === null || !plan ? '' : String(plan.takePrice));
     const { busy, message, run } = useRun();

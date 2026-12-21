@@ -434,3 +434,64 @@ describe('panel brackets — a stop below zero is reported, not parked at the lo
         expect(lostNotices()).toHaveLength(0);
     });
 });
+
+describe('panel brackets — 時間出場', () => {
+    const FILL_S = 1789000000; // the entry's first fill, exchange time (s)
+    const ONE_TIER = { tiers: [{ quantity: 2, takeTicks: 30 }], trail: null, breakeven: null };
+
+    it('成交後 N 分鐘 counts from the first fill; at the time the rest leaves at market like the stop, stop / take removed', async () => {
+        vi.setSystemTime(FILL_S * 1000 + 60_000); // the report arrives a minute after the fill
+        const [t0] = await tiered({ ...ONE_TIER, timeExit: { afterMin: 5 } });
+        await emit(edit(fDeal1!, { price: 48150, ts: FILL_S }));
+        const at = FILL_S * 1000 + 5 * 60_000;
+        expect(triggersOf(t0!.id).find(t => t.time)?.time).toEqual({ kind: 'send', at });
+        expect(planOf(t0!.id).timeExitAt).toBe(at);
+        expect(legsOf(t0!.id)).toEqual([['stop', 48110, 1], ['take', 48180, 1], ['stop', 0, 1]]);
+        await vi.advanceTimersByTimeAsync(3 * 60_000);
+        expect(m.place).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(61_500);
+        await flush();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]![1]).toBe('Sell');
+        expect(m.place.mock.calls[0]![2]).toBeNull(); // market
+        expect(m.place.mock.calls[0]![3]).toBe(1);
+        expect(triggersOf(t0!.id)).toEqual([]);
+        expect(planOf(t0!.id).exit).toMatchObject({ kind: 'stop', timed: true });
+    });
+
+    it('指定時間: the stop fills first → the time leg goes with the OCO, nothing at the time', async () => {
+        vi.setSystemTime(FILL_S * 1000);
+        const at = FILL_S * 1000 + 10 * 60_000;
+        const [t0] = await tiered({ ...ONE_TIER, timeExit: { at } });
+        await emit(edit(fDeal1!, { price: 48150, ts: FILL_S }));
+        expect(triggersOf(t0!.id).find(t => t.time)?.time?.at).toBe(at);
+        await tick(48100); // the stop at 48,110
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(triggersOf(t0!.id)).toEqual([]);
+        await vi.advanceTimersByTimeAsync(11 * 60_000);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(planOf(t0!.id).exit?.timed).toBeUndefined();
+    });
+
+    it('指定時間 already past at the fill: no time leg (never sent late), stop / take only, said in the history', async () => {
+        vi.setSystemTime(FILL_S * 1000 + 20 * 60_000);
+        const [t0] = await tiered({ ...ONE_TIER, timeExit: { at: FILL_S * 1000 + 10 * 60_000 } });
+        await emit(edit(fDeal1!, { price: 48150, ts: FILL_S + 15 * 60 }));
+        expect(legsOf(t0!.id)).toEqual([['stop', 48110, 1], ['take', 48180, 1]]);
+        expect(planOf(t0!.id).edits?.at(-1)?.text).toContain('沒有掛時間出場');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('every tier carries the same 時間出場; 成交後 takes 1–1440 minutes', async () => {
+        await boot();
+        const base = { env: m.env!, account: { account_type: 'F' as const, broker_id: F1.broker_id, account_id: F1.account_id },
+            orderId: 'fixture-f1', seqno: 'fixture-f1', quoteCode: 'TXFR1', orderCode: 'TXFJ6', securityType: 'FUT' as const, exchange: 'TAIFEX',
+            action: 'Buy' as const };
+        expect(bracket.tierSpecs(base, PLAN({ timeExit: { afterMin: 30 } })).map(s => s.rules?.timeExit)).toEqual([{ afterMin: 30 }, { afterMin: 30 }]);
+        expect(bracket.tierSpecs(base, PLAN()).every(s => !s.rules || !('timeExit' in s.rules))).toBe(true);
+        expect(bracket.bracketPlanProblem(PLAN({ timeExit: { afterMin: 0 } }))).toContain('時間出場');
+        expect(bracket.bracketPlanProblem(PLAN({ timeExit: { afterMin: 1441 } }))).toContain('時間出場');
+        expect(bracket.bracketPlanProblem(PLAN({ timeExit: { afterMin: 30 } }))).toBeNull();
+    });
+});

@@ -69,7 +69,14 @@ export interface BracketExit {
     orderId?: string;
     detail?: string;
     acknowledged?: boolean; // user confirmed an unknown outcome by hand
+    /** 時間出場: sent because its time came (the stop leg's send style) */
+    timed?: boolean;
     at: number;
+}
+
+/** The leg an exit came from: 停損, 停利, or 時間到 (時間出場). */
+export function exitKindWord(e: Pick<BracketExit, 'kind' | 'timed'>): string {
+    return e.timed ? '時間到' : e.kind === 'stop' ? '停損' : '停利';
 }
 
 export interface BracketPlan {
@@ -122,6 +129,8 @@ export interface BracketPlan {
     fillPx?: Record<string, number>;
     /** a price for the cost basis when fills carry none (limit / last) */
     refPrice?: number;
+    /** 時間出場: when (ms) it is due — fixed at the first protected fill, never moved */
+    timeExitAt?: number;
     createdAt: number;
     updatedAt: number;
 }
@@ -136,6 +145,25 @@ export interface BracketRules {
     /** 保本: after tier `afterTier` (1-based) has taken profit, the stop
      * moves to cost + offset ticks */
     breakeven: { afterTier: number; offsetTicks: number } | null;
+    /** 時間出場: what is still held then leaves the way the stop does (market) */
+    timeExit?: BracketTimeExit | null;
+}
+
+/** 時間出場: a time (`at`, ms), or `afterMin` minutes after the entry's first fill. */
+export type BracketTimeExit = { at: number } | { afterMin: number };
+
+/** When (ms) a plan's 時間出場 is due: `at` as set; `afterMin` counted from
+ * the entry's first fill (its exchange time — now when no fill carries one,
+ * or when it is later than now). null without a 時間出場. */
+export function timeExitAtOf(p: Pick<BracketPlan, 'rules' | 'fillTs' | 'lateKeys'>, now: number): number | null {
+    const te = p.rules?.timeExit;
+    if (!te) return null;
+    if ('at' in te) return te.at;
+    const firsts = Object.entries(p.fillTs ?? {})
+        .filter(([key, ts]) => !p.lateKeys?.includes(key) && Number.isFinite(ts) && ts > 0)
+        .map(([, ts]) => ts * 1000);
+    const first = firsts.length ? Math.min(now, ...firsts) : now;
+    return first + te.afterMin * 60_000;
 }
 
 /** Entry fills this plan protects (a tier: its share, in order). Fills
