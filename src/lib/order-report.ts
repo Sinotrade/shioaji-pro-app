@@ -10,6 +10,7 @@
 // normalizeOrderEvent unwraps that (and tolerates legacy flat payloads) into
 // a discriminated union every consumer can rely on.
 
+import { hasOrderNo } from './order-status-label';
 import type { Action } from './types/order';
 import { fmtInt, fmtPrice } from './utils/format';
 
@@ -398,7 +399,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     }
 
     const meta = orderMeta(r);
-    const reserved = isFuturesReservation(r);
+    const reserved = isFuturesReservation(r) && !hasOrderNo(r.ordno);
     return {
         kind: reserved ? 'info' : 'ok',
         title: `${reserved ? '委託預約中' : OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,

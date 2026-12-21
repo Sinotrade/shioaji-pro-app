@@ -142,7 +142,7 @@ export function cancelledByQuantity(row: Trade, quantity = row?.order?.quantity)
 }
 /** Display detail when the broker status still reads as working. */
 export function brokerStatusNote(row: Trade): string | null {
-    return cancelledByQuantity(row) ? `券商狀態仍為${orderStatusLabel(row.status.status)}，取消量已涵蓋全部` : null;
+    return cancelledByQuantity(row) ? `券商狀態仍為${orderStatusLabel(row.status.status, row.order.ordno)}，取消量已涵蓋全部` : null;
 }
 
 /** Nothing of the order is left working. Same order id and account (checked

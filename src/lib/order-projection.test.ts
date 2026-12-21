@@ -46,8 +46,13 @@ describe('#561 ordinary and simulation reports', () => {
         expect(positionFill(deal(stock, { ordno: 'ord-1K1Y' }), [stock], projectOrderReport([], order(stock), [stock])!)).toBeNull();
     });
     it('announces only the exact futures reservation, including market orders', () => {
-        expect(describeOrderReport(reserved)).toMatchObject({ kind: 'info', title: '委託預約中 TXF' });
-        expect(describeOrderVoice(reserved)).toContain('委託預約中');
+        // 有真的書號就是已委託；書號空白或 00000 才是預約中
+        expect(describeOrderReport(reserved)).toMatchObject({ kind: 'ok', title: describeOrderReport(accepted).title });
+        expect(describeOrderVoice(reserved)).toBe(describeOrderVoice(accepted));
+        for (const ordno of ['', '     ', '00000']) {
+            expect(describeOrderReport({ ...reserved, ordno })).toMatchObject({ kind: 'info', title: '委託預約中 TXF' });
+            expect(describeOrderVoice({ ...reserved, ordno })).toContain('委託預約中');
+        }
         expect(isMarketNewOrder({ ...reserved, price: 0 })).toBe(false);
         expect(describeOrderReport({ ...reserved, opMsg: '預約完成。' }).kind).toBe('ok');
         expect(describeOrderReport({ ...order(stock), opMsg: '預約完成' }).kind).toBe('ok');
