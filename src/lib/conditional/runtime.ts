@@ -57,13 +57,15 @@ export function flattenSummary(r: FlattenResult): string {
     const parts = [
         `停止條件單 ${r.stopped} 張`,
         `刪除委託 ${r.cancelled} 筆`,
+        ...r.gone ? [`另有 ${r.gone} 筆已不在市場上（可能已成交或已取消）`] : [],
         // 平倉量／剩餘量＝持倉數量：遮金額時不露，畫面渲染時可重遮（#268）
-        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : r.cancelFailed.length ? '未送出平倉單' : '沒有需要平倉的部位',
+        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : r.notSent.length ? '未確認平倉' : r.cancelFailed.length || r.skipped.length ? '未送出平倉單' : '沒有需要平倉的部位',
     ];
     const problems = [
         ...remainingText(r),
         ...r.cancelFailed, ...r.notSent, ...r.skipped,
         ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
+    if (r.stopped && problems.length) problems.unshift('剩餘部位沒有停損停利，請立即核對持倉並手動處理');
     return `${parts.join('；')}${problems.length ? `。需要你處理：${problems.join('；')}` : ''}`;
 }
 
@@ -132,9 +134,9 @@ export async function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
     // what is still held after the read-back goes to 需要你處理 (with 再平倉)
     if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env);
     // the 委託／持倉 panels show what the broker has now (QA 10/12: stale rows after a flatten)
-    if (r.sent.length || r.cancelled) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
+    if (r.sent.length || r.cancelled || r.gone) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
     const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial;
-    notify({ kind: bad ? 'err' : 'ok', title: bad ? '全平並取消未完全完成' : '全平並取消已送出', body: flattenSummary(r) });
+    notify({ kind: bad ? 'warn' : 'ok', title: bad ? '全平並取消未完成' : '全平並取消已送出', body: flattenSummary(r) });
     return r;
 }
 

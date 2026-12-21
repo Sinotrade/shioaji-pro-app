@@ -73,3 +73,16 @@ it('#479 a reduced send (sentLess) tells the user what went out, quantities mask
     m.handlers['execution://notice']!({ payload: [{ code: 'sentLess', programId: 'chart:g1', levelId: 'S', detail: '' }] });
     expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'warn', title: '背景觸價單已減量送出：可賣出現股不足', body: '' });
 });
+
+it('#569 incomplete timed flatten warns and keeps the explanation', async () => {
+    await started();
+    const detail = 'TXFJ6 未平倉，剩餘部位沒有停損停利';
+    m.handlers['execution://notice']!({ payload: [{ code: 'flatten.failed', detail }] });
+    expect(m.notify.mock.calls.at(-1)![0]).toMatchObject({ kind: 'warn', body: detail });
+});
+
+it.each(['flatten.done', 'flatten.failed'])('#569 protects quantities in %s', async code => {
+    await started();
+    m.handlers['execution://notice']!({ payload: [{ code, detail: '送出平倉 TXFJ6 賣 2 口、2330 賣 3 張' }] });
+    expect(m.notify.mock.calls.at(-1)![0].body.match(/\u2061/g)).toHaveLength(2);
+});

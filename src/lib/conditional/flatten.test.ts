@@ -2,6 +2,7 @@
 // fresh positions, closes exactly what is held, never reverses. All broker
 // I/O is mocked: no order is sent.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { normalizeOrderEvent, type OrderEventReport } from '../order-report';
 import type { AccountedPosition, Account } from '../types/portfolio';
 
 const F: Account = { account_type: 'F', broker_id: 'bf', account_id: 'f1', person_id: '', signed: true, username: '' };
@@ -14,7 +15,10 @@ const m = vi.hoisted(() => ({
     place: vi.fn(),
     order: [] as string[],
     same: true,
+    listeners: new Set<(e: OrderEventReport) => void>(),
+    before: vi.fn(),
 }));
+vi.mock('../stream', () => ({ onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
 vi.mock('../server-info-store', () => ({ captureServerMode: () => () => m.same }));
 vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: [F, S] }) }));
 vi.mock('../account-tradable', () => ({ canTrade: () => true }));
@@ -24,7 +28,7 @@ vi.mock('../contracts-cache', () => ({ ensureContract: async (code: string) => c
 vi.mock('../shioaji', () => ({
     fetchTrades: (t: string, a: Account) => { m.order.push(`trades:${a.account_id}`); return m.trades(a); },
     fetchPositions: (t: string, a: Account) => { m.order.push(`positions:${a.account_id}`); return m.positions(a); },
-    cancelVerifiedOrder: (row: { order: { id: string } }) => { m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
+    cancelVerifiedOrder: (row: { order: { id: string } }, _a: Account, opts: { beforeSend(): void }) => { m.before(); opts.beforeSend(); m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
 }));
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
 
@@ -38,6 +42,7 @@ const working = (id: string, code: string, account: Account) => ({ contract: { c
 
 beforeEach(() => {
     m.same = true;
+    m.before.mockReset();
     m.order = [];
     for (const f of [m.trades, m.positions, m.cancel, m.place]) f.mockReset();
     m.trades.mockResolvedValue([]);
@@ -256,3 +261,112 @@ describe('loadFlattenPreview (QA 10/12: preview showed 2 lots when 1 was held)',
     });
 });
 
+
+describe('#569 flatten settlement', () => {
+    const scope = { type: 'account' as const, account: { ...F, account_type: 'F' as const } };
+    const sleep = vi.fn(noWait);
+    const hooks = { sleep, stopConditional: async () => ({ stopped: 1, failed: [] }) };
+    const row = () => ({ ...working('g', 'TXFJ6', F), contract: { code: 'TXFJ6', security_type: 'FUT' },
+        order: { id: 'g', account: F, seqno: '123456', ordno: 'v000F', quantity: 1, action: 'Sell' } });
+    const emit = (variant: string, body: unknown) => {
+        const report = normalizeOrderEvent({ state: variant, data: { [variant]: body } })!;
+        m.listeners.forEach(f => f(report));
+    };
+    const cancel = (op_code = '9910', order = {}, op_type = 'Cancel') =>
+        emit('FuturesOrder', { operation: { op_type, op_code, op_msg: '此單已不存在,請查是否成交或取消' },
+            order: { ...row().order, ...order }, contract: row().contract });
+    const fill = (id = 'g') => emit('FuturesDeal', { ...F, code: 'TXFJ6', trade_id: id, exchange_seq: '11', ordno: 'v000FK1Y', quantity: 1, action: 'Sell' });
+    const unknown = [{ status: 'rejected', reason: Object.assign(new Error('未確認'), { code: 'CANCEL_UNCONFIRMED' }) }];
+    beforeEach(() => {
+        sleep.mockReset().mockImplementation(noWait);
+        m.trades.mockResolvedValue([row()]);
+        m.positions.mockResolvedValueOnce([pos({})]);
+        m.cancel.mockImplementation(async () => { cancel(); return unknown; });
+    });
+
+    it.each(['9910', 'Filled', 'deal'])('waits before fresh sizing for %s, without a cancellation', async kind => {
+        if (kind === 'Filled') m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { ...row(), status: { status: 'Filled', deal_quantity: 1, cancel_quantity: 0 } } }]);
+        if (kind === 'deal') m.cancel.mockImplementation(async () => { fill(); return unknown; });
+        const r = await executeFlatten(scope, hooks);
+        expect(sleep.mock.calls[0]).toEqual([2000]);
+        expect(sleep.mock.invocationCallOrder[0]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
+        expect(r).toMatchObject({ cancelled: 0, gone: 1, cancelFailed: [], sent: [{ quantity: 2 }] });
+        expect(m.listeners.size).toBe(0);
+    });
+
+    it('a real cancel beside a ghost, then a late fill at dispatch re-sizes only the unsent Cover', async () => {
+        m.trades.mockResolvedValue([row(), working('real', 'TXFJ6', F)]);
+        m.cancel.mockImplementation(async ([id]) => {
+            if (id === 'real') return [{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }];
+            cancel();
+            return unknown;
+        });
+        m.positions.mockResolvedValueOnce([pos({ quantity: 1 })]);
+        const sent: number[] = [];
+        m.place.mockImplementation(async (_c, _a, _p, q, opts) => {
+            expect(opts.ocType).toBe('Cover');
+            if (q === 2) fill('other-order');
+            try { opts.beforeSend?.(); } catch (e) { throw Object.assign(e as Error, { mutationNotStarted: true }); }
+            sent.push(q);
+        });
+        const r = await executeFlatten(scope, hooks);
+        expect(sent).toEqual([1]);
+        expect(r).toMatchObject({ cancelled: 1, gone: 1, sent: [{ quantity: 1 }] });
+    });
+
+    it('a fill during each position query is bounded, without blocking another product', async () => {
+        m.positions.mockReset().mockImplementation(async () => { fill(); return [pos({}), pos({ code: 'MXFJ6' })]; });
+        const r = await executeFlatten(scope, hooks);
+        expect(r.sent.map(s => s.code)).toEqual(['MXFJ6']);
+        expect(r.notSent.join()).toContain('TXFJ6');
+        expect(m.positions.mock.calls.length).toBeLessThanOrEqual(5);
+    });
+
+    it('waits again after the final 9910, even when the first evidence was a fill', async () => {
+        m.cancel.mockImplementation(async () => { fill(); return unknown; });
+        sleep.mockImplementationOnce(async () => { cancel(); });
+        await executeFlatten(scope, hooks);
+        expect(sleep.mock.calls.slice(0, 2)).toEqual([[2000], [2000]]);
+        expect(sleep.mock.invocationCallOrder[1]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
+    });
+
+    it('does not close if the fresh read failed', async () => {
+        m.positions.mockReset().mockRejectedValue(new Error('timeout'));
+        const r = await executeFlatten(scope, hooks);
+        expect(r).toMatchObject({ gone: 1, sent: [] });
+        expect(r.notSent.join()).toContain('持倉查詢失敗');
+    });
+
+    it.each(['other code', 'wrong account', 'wrong id', 'wrong ordno', 'wrong op', 'before send', 'silence',
+        'shared', 'reserved', '8014', 'combo', 'stock', 'duplicate partial', 'counted already', 'combo report', 'combo order', 'combo deal', 'stock report'])('blocks %s', async kind => {
+        const t = row();
+        if (kind === 'shared') t.order.seqno = '000000';
+        if (kind === 'reserved') t.status.status = 'PreSubmitted';
+        if (kind === '8014') Object.assign(t.status, { status_code: '8014' });
+        if (kind === 'combo') Object.assign(t.contract, { legs: [{}, {}] });
+        if (kind === 'stock') t.order.account = S;
+        if (kind === 'duplicate partial') t.order.quantity = 2;
+        if (kind === 'counted already') { t.order.quantity = 2; t.status.deal_quantity = 1; }
+        if (kind === 'combo order') Object.assign(t.order, { combo: true });
+        m.trades.mockResolvedValue([t]);
+        if (kind === 'before send') m.before.mockImplementation(() => cancel());
+        m.cancel.mockImplementation(async () => {
+            if (kind === 'other code') cancel('9916');
+            else if (kind === 'wrong account') cancel('9910', { account: { ...F, broker_id: 'other' } });
+            else if (kind === 'wrong id') cancel('9910', { id: 'other' });
+            else if (kind === 'wrong ordno') cancel('9910', { ordno: 'v000X' });
+            else if (kind === 'wrong op') cancel('9910', {}, 'UpdatePrice');
+            else if (kind === 'counted already') fill();
+            else if (kind === 'combo report') cancel('9910', { combo: true });
+            else if (kind === 'combo deal') emit('FuturesDeal', { ...F, code: 'TXFJ6', trade_id: 'g', exchange_seq: '11', combo: true, quantity: 1, action: 'Sell' });
+            else if (kind === 'stock report') emit('StockOrder', { order: row().order, operation: { op_type: 'Cancel', op_code: '9910' } });
+            else if (kind === 'duplicate partial') { fill(); fill(); }
+            else if (!['before send', 'silence'].includes(kind)) cancel();
+            return unknown;
+        });
+        const r = await executeFlatten(kind === 'stock' ? { type: 'account', account: { ...S, account_type: 'S' } } : scope, hooks);
+        expect(r.cancelFailed).toHaveLength(1);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.listeners.size).toBe(0);
+    });
+});

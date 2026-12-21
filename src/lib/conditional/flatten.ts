@@ -2,7 +2,7 @@
 // chosen scope (此商品／此帳戶／全部帳戶):
 // 1. stop the conditional orders (nothing new can be sent by them);
 // 2. cancel the working orders (authoritative order listing) and wait for
-//    every cancel to be confirmed;
+//    each to be confirmed cancelled or (single futures/options) gone;
 // 3. read the positions again (fills that happened meanwhile count) and close
 //    exactly what is held: futures with 範圍市價 + 平倉 (Cover), stocks (現股
 //    only) with market lots and a limit-price odd remainder.
@@ -14,7 +14,10 @@ import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON } from '../shared-
 import { createAccountQuery } from '../account-query';
 import { canTrade } from '../account-tradable';
 import { getAccountState } from '../account-store';
-import type { AccountRef } from '../bracket-core';
+import { reportAccountMatches, reportCode, type AccountRef } from '../bracket-core';
+import { reportBody } from '../portfolio-projection';
+import { orderLookupOrdno } from '../order-report';
+import { onOrderEvent } from '../stream';
 import { ensureContract } from '../contracts-cache';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
@@ -116,6 +119,7 @@ export interface FlattenHooks {
 export interface FlattenResult {
     stopped: number;
     cancelled: number;
+    gone?: number;
     cancelFailed: string[];
     sent: { code: string; action: 'Buy' | 'Sell'; quantity: number; market: 'stock' | 'futures'; account: AccountRef }[];
     notSent: string[];
@@ -171,9 +175,76 @@ function accountsFor(scope: FlattenScope): Account[] {
     return all;
 }
 
-/** Runs the three steps. Every request is authoritative (refresh); nothing
- * is retried automatically. */
+type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>; release: (() => void)[] };
+
+/** The watch outlives cancel verification, through the last close dispatch. */
 export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): Promise<FlattenResult> {
+    const watch: Observation = { fills: new Set(), late: new Set(), blocked: new Set(), release: [] };
+    watch.release.push(onOrderEvent(r => {
+        if (r.market !== 'futures' || r.kind !== 'deal' || r.quantity <= 0) return;
+        for (const a of accountsFor(scope)) {
+            if (a.account_type === 'F' && reportAccountMatches(r, a as AccountRef) !== false)
+                watch.fills.add(`F:${a.broker_id}:${a.account_id}:${reportCode(r)}`);
+        }
+    }));
+    try { return await flatten(scope, hooks, watch); } finally { watch.release.forEach(off => off()); }
+}
+
+// Observe only this attempt. Never project a 9910 onto the order row.
+async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerModeGuard, unique: boolean, watch: Observation) {
+    const { order, contract, status } = t;
+    const key = `F:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`;
+    const eligible = unique && account.account_type === 'F' && !isSharedOrder(t)
+        && sameAccount(order.account as AccountRef, account as AccountRef) && !('combo' in order && order.combo) && !('subaccount' in order && order.subaccount)
+        && (contract.security_type === 'FUT' || contract.security_type === 'OPT')
+        && !('legs' in contract || 'combo' in contract || 'combo_type' in contract)
+        && ['Submitted', 'PartFilled'].includes(status.status) && !['8014', '53'].includes(status.status_code)
+        && status.msg?.trim() !== '預約完成';
+    let gone = false, failed = false;
+    // The listing may already include a delayed deal in its total but omit its detail.
+    const seen = new Map(status.deals?.map(d => [d.seq, d.quantity]));
+    let remaining = order.quantity - status.cancel_quantity;
+    for (const [seq, q] of seen) if (seq && Number.isSafeInteger(q) && q > 0) remaining -= q;
+    let off: (() => void) | undefined;
+    try {
+        const row = await cancelVerifiedOrder(t, account, { beforeSend: () => {
+            if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單');
+            if (!eligible || off) return;
+            off = onOrderEvent(r => {
+                const body = reportBody(r);
+                const detail = (r.kind === 'deal' ? body : body?.order) as { combo?: boolean; subaccount?: string } | undefined;
+                if (r.market !== 'futures' || !reportAccountMatches(r, account as AccountRef)
+                    || (r.kind === 'order' ? r.id : r.tradeId) !== order.id || r.seqno === '000000'
+                    || (r.seqno && order.seqno && r.seqno !== order.seqno)
+                    || (r.ordno && order.ordno && r.ordno !== order.ordno && orderLookupOrdno(r) !== order.ordno)
+                    || detail?.combo || detail?.subaccount) return;
+                if (r.kind === 'order') {
+                    if (r.opType !== 'Cancel') return;
+                    if (r.opCode === '9910') { gone = true; watch.late.add(key); }
+                    else if (r.opCode !== '00') { failed = true; watch.blocked.add(key); }
+                } else {
+                    const seq = body?.exchange_seq;
+                    if (!seq || typeof seq !== 'string' || seen.has(seq) || !Number.isSafeInteger(r.quantity) || r.quantity <= 0
+                        || r.action !== order.action || reportCode(r) !== (contract.target_code || contract.code)) return;
+                    seen.set(seq, r.quantity);
+                    remaining -= r.quantity;
+                    if (remaining === 0) gone = true;
+                }
+            });
+        } });
+        if (off && row.status.status === 'Filled' && row.status.deal_quantity > 0
+            && row.status.deal_quantity + row.status.cancel_quantity === order.quantity) gone = true;
+        if (!failed && !gone && row.status.status === 'Cancelled') return 'cancelled';
+    } catch (e) {
+        if (!gone || (e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
+    } finally {
+        if (gone && off) watch.release.push(off);
+        else off?.();
+    }
+    return gone && !failed ? 'gone' : 'blocked';
+}
+
+async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observation): Promise<FlattenResult> {
     const result: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
     // bound to the server / mode it started on: any switch stops it before the next request
     const sameServer = captureServerMode();
@@ -205,7 +276,7 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
     const accounts = accountsFor(scope);
     const query = createAccountQuery();
     // 2. cancel working orders, per account, and wait for each answer
-    const blocked = new Set<string>(); // account:code with an unconfirmed cancel
+    const { blocked } = watch;
     for (const account of accounts) {
         const type = account.account_type as 'S' | 'F';
         let trades: Trade[];
@@ -213,7 +284,7 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
             trades = await query.read(type, account, current => fetchTrades(type, current, { refresh: true }));
         } catch (e) {
             result.cancelFailed.push(`${account.account_type === 'F' ? '期貨' : '證券'}帳戶委託查詢失敗：${e instanceof Error ? e.message : String(e)}`);
-            blocked.add(`${account.account_type}:${account.account_id}:*`);
+            blocked.add(`${type}:${account.broker_id}:${account.account_id}:*`);
             continue;
         }
         const owned = trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } }));
@@ -223,16 +294,17 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
         if (!sameServer()) return switched();
         if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
         // each cancel targets the row just read (verified, not resolved by id from older state)
-        const answers = await Promise.allSettled(working.map(t => cancelVerifiedOrder(t, account, {
-            beforeSend: () => { if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單'); },
-        })));
+        const counts = new Map<string, number>();
+        for (const { order } of owned) counts.set(order.id, (counts.get(order.id) ?? 0) + 1);
+        const answers = await Promise.allSettled(working.map(t => cancelForFlatten(t, account, sameServer, counts.get(t.order.id) === 1, watch)));
         const skipped: string[] = [];
         answers.forEach((r, i) => {
             const t = working[i]!;
             const code = t.contract.target_code || t.contract.code;
-            if (r.status === 'fulfilled' && r.value.status.status === 'Cancelled') result.cancelled += 1;
+            if (r.status === 'fulfilled' && r.value === 'cancelled') result.cancelled += 1;
+            else if (r.status === 'fulfilled' && r.value === 'gone') result.gone = (result.gone ?? 0) + 1;
             else {
-                blocked.add(`${account.account_type}:${account.account_id}:${code}`);
+                blocked.add(`${type}:${account.broker_id}:${account.account_id}:${code}`);
                 if (r.status === 'rejected' && r.reason instanceof SharedOrderError) { skipped.push(code); return; }
                 result.cancelFailed.push(`${code} 刪單未確認${r.status === 'rejected' ? `（${r.reason instanceof Error ? r.reason.message : String(r.reason)}）` : ''}`);
             }
@@ -240,11 +312,19 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
         if (skipped.length) result.cancelFailed.push(`${[...new Set(skipped)].join('、')} 未刪單 ${skipped.length} 筆（${SHARED_ORDER_REASON}）`);
     }
     // 3. read positions again and close exactly what is held
+    // One extra quiet period for a late 9910. More reports veto that product.
+    for (let i = 0; result.gone && i < 2; i++) {
+        watch.late.clear();
+        await (hooks.sleep ?? sleep)(2000);
+        if (!watch.late.size) break;
+    }
     if (!sameServer()) return switched();
     const sentFor: { account: Account; order: FlattenOrder }[] = [];
     for (const account of accounts) {
         const type = account.account_type as 'S' | 'F';
-        if (blocked.has(`${type}:${account.account_id}:*`)) continue;
+        const prefix = `${type}:${account.broker_id}:${account.account_id}:`;
+        if (blocked.has(prefix + '*')) continue;
+        watch.fills.clear();
         let rows: AccountedPosition[];
         try {
             const raw = await query.read(type, account, current => fetchPositions(type, current));
@@ -255,14 +335,37 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
         }
         const plan = planFlatten(rows, scope);
         result.skipped.push(...plan.skipped.map(s => `${s.code}：${s.reason}`));
-        for (const o of plan.orders) {
-            if (blocked.has(`${type}:${account.account_id}:${o.code}`)) {
+        for (let o of plan.orders) {
+            const key = prefix + o.code;
+            if (blocked.has(key)) {
                 result.notSent.push(`${o.code}：刪單未確認，未平倉；請核對委託後再試`);
                 continue;
             }
             if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
             try {
-                await sendClose(o, account, sameServer);
+                let stale = false;
+                const guard = () => {
+                    if (watch.late.has(key) || blocked.has(key)) throw Object.assign(new Error('刪單回報有變動，未平倉'), { mutationNotStarted: true });
+                    stale = watch.fills.has(key);
+                    if (stale) throw Object.assign(new Error('持倉又有成交，請核對持倉'), { mutationNotStarted: true });
+                };
+                try {
+                    guard();
+                    await sendClose(o, account, sameServer, guard);
+                } catch (e) {
+                    // Only our own pre-dispatch veto permits a second sizing attempt.
+                    if (!stale || !(e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
+                    watch.fills.delete(key);
+                    const fresh = await query.read(type, account, a => fetchPositions(type, a, 3000))
+                        .catch(() => { throw Object.assign(new Error('持倉查詢失敗，未平倉'), { mutationNotStarted: true }); });
+                    const next = planFlatten(fresh.map(p => ({ ...p, account })), { type: 'code', codes: [o.code], account: o.account });
+                    result.skipped.push(...next.skipped.map(s => `${s.code}：${s.reason}`));
+                    guard();
+                    if (!next.orders[0]) continue;
+                    o = next.orders[0];
+                    if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
+                    await sendClose(o, account, sameServer, guard);
+                }
                 result.sent.push({ code: o.code, action: o.action, quantity: o.quantity, market: o.market, account: o.account });
                 sentFor.push({ account, order: o });
             } catch (e) {
@@ -319,13 +422,16 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
     return left;
 }
 
-async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard) {
+async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void) {
     const contract = await ensureContract(o.code) as Awaited<ReturnType<typeof ensureContract>> & { limit_up?: number; limit_down?: number };
     if (o.market === 'futures') {
+        beforeSend();
+        if (!['FUT', 'OPT'].includes(contract.security_type ?? '') || (contract.target_code || contract.code) !== o.code)
+            throw Object.assign(new Error('平倉商品不符'), { mutationNotStarted: true });
         // 範圍市價 + 平倉: the broker refuses closing more than is open
         await placeQuickOrder(contract, o.action, null, o.quantity, {
-            source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode,
-            ...(contract.security_type === 'FUT' || contract.security_type === 'OPT' ? { futuresPriceType: 'MKP' as const } : {}),
+            source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
+            futuresPriceType: 'MKP',
         });
         return;
     }

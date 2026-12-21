@@ -1381,13 +1381,13 @@ export interface AccountSelector {
 }
 
 function accountQueryPost<T>(path: string, type: AccountTypeName, selector?: AccountSelector, extra: Record<string, unknown> = {},
-    guard?: () => void, query = createAccountQuery()): Promise<T> {
+    guard?: () => void, query = createAccountQuery(), timeoutMs?: number): Promise<T> {
     return query.read(type, selector, account => apiPost<T>(path, {
         ...extra,
         account_type: type,
         broker_id: account.broker_id,
         account_id: account.account_id,
-    }, { beforeDispatch: () => { query.assertCurrent(); guard?.(); } }));
+    }, { timeoutMs, beforeDispatch: () => { query.assertCurrent(); guard?.(); } }));
 }
 
 export interface FetchTradesOptions {
@@ -1433,11 +1433,12 @@ export function fetchTradeCacheHealth(
 export function fetchPositions(
     accountType: AccountTypeName,
     account?: AccountSelector,
+    timeoutMs?: number,
 ) {
     // stocks use Share unit so odd lots aren't truncated (issue #2);
     // futures stay in contracts (Common)
     return accountQueryPost<(StockPosition | FuturePosition)[]>('/api/v1/portfolio/position_unit', accountType, account,
-        { unit: accountType === 'S' ? 'Share' : 'Common' });
+        { unit: accountType === 'S' ? 'Share' : 'Common' }, undefined, undefined, timeoutMs);
 }
 
 /** 台股庫存明細（逐筆成交批次）：`detail_id` 是 sidecar 最近一次 position_unit 回傳的列 `id`。

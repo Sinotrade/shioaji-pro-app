@@ -150,3 +150,12 @@ describe('flattenSummary / leftovers (2330 QA 10/12)', () => {
         expect(getFlattenLeftovers().map(l => l.order.code)).toEqual(['2317']);
     });
 });
+
+it('#569 separates gone orders from cancellations and warns about protection', async () => {
+    const { flattenSummary } = await import('./runtime');
+    const text = flattenSummary({ stopped: 1, gone: 2, cancelled: 1, cancelFailed: [], notSent: ['TXF 未平倉'], skipped: [], sent: [], remaining: [] });
+    expect(text).toContain('刪除委託 1 筆');
+    expect(text).toContain('2 筆已不在市場上（可能已成交或已取消）');
+    expect(text).toContain('沒有停損停利');
+    expect(text).not.toContain('沒有需要平倉');
+});
