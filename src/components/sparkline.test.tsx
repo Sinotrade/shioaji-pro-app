@@ -178,6 +178,16 @@ describe('Sparkline', () => {
         expect(mocks.retry).not.toHaveBeenCalled();
     });
 
+    it('查詢出錯不是連假：流量還有也排進節流，不馬上再查（#650）', async () => {
+        vi.setSystemTime(new Date('2026-12-04T09:07:00+08:00'));
+        mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+        mocks.kbars.mockRejectedValue(new Error('timeout'));
+        await mount({ contract: contract('FAILED') });
+        await dwell();
+        expect(mocks.kbars).toHaveBeenCalledTimes(1);
+        expect(mocks.retry).toHaveBeenCalledTimes(1);
+    });
+
     it('流量用完就不排重查（#650）', async () => {
         vi.setSystemTime(new Date('2026-12-04T09:10:00+08:00')); // 過了前一次流量查詢的共用時間
         mocks.usage.mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });

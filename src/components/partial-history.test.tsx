@@ -224,6 +224,18 @@ describe('歷史真的到那裡為止：不重查、不說沒有查到 (#650)', 
             }
         });
     });
+    it('開盤前打開、整段都空、流量也查不到：過了寬限再查一次', async () => {
+        vi.setSystemTime(new Date('2026-12-22T08:50:00+08:00'));
+        m.kbars.mockResolvedValue(kbars([]));
+        m.usage.mockRejectedValue(new Error('503'));
+        await mount(stock);
+        m.usage.mockImplementation(usage(500));
+        const asked = m.kbars.mock.calls.length;
+        vi.setSystemTime(new Date('2026-12-22T09:06:00+08:00'));
+        await trade('2330', '2026-12-22', '09:06:00', 1500, 3, 12000);
+        await wait(3600_000);
+        expect(m.kbars.mock.calls.length - asked).toBe(1);
+    });
     it('剛開盤時打開、之後流量用完：過了寬限說明', async () => {
         vi.setSystemTime(new Date('2026-12-22T09:00:40+08:00'));
         m.kbars.mockResolvedValue(before);

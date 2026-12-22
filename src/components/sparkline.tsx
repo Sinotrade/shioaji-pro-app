@@ -23,7 +23,7 @@ const LOOK_BACK_DAYS = 15;
 /** 期貨日夜盤之間最多休 3 小時 45 分；隔更久的成交就是新的交易日 */
 const NEW_SESSION_GAP = 6 * 3600;
 
-type Session = { closes: number[]; end: number };
+type Session = { closes: number[]; end: number; failed?: boolean };
 const cache = new Map<string, { at: number; session: Promise<Session> }>();
 
 async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Promise<Session> {
@@ -49,7 +49,7 @@ function loadSession(contract: ContractBase, lookBack: boolean): Promise<Session
     const key = `${sourceOf(contract)}|${lookBack}`;
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CACHE_TTL) return hit.session;
-    const session = fetchLatestSession(contract, lookBack).catch(() => ({ closes: [], end: 0 }));
+    const session = fetchLatestSession(contract, lookBack).catch(() => ({ closes: [], end: 0, failed: true }));
     cache.set(key, { at: Date.now(), session });
     return session;
 }
@@ -130,7 +130,7 @@ export function Sparkline({
         if (!visible || asked.current === contract) return;
         return queueVisibleLoad(async () => {
             asked.current = contract;
-            const { closes, end: loaded } = await loadSession(contract, lookBack.current);
+            const { closes, end: loaded, failed } = await loadSession(contract, lookBack.current);
             // 沒有資料時留著已經接上的成交
             if (asked.current !== contract) return;
             if (!closes.length) {
@@ -145,7 +145,7 @@ export function Sparkline({
                 stopReset.current();
                 if (quota === 'used') afterReset();
                 else if (lookBack.current) return;
-                else if (quota === 'left') {
+                else if (quota === 'left' && !failed) {
                     // 流量還有，空的就是真的沒有（連假）：直接往回查，不去排 K 線也在用的重查節流
                     lookBack.current = true;
                     again();

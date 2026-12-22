@@ -1535,7 +1535,8 @@ export function CandleChart({
                 // 流量用完、更新拿到空的結果，這一組已經有畫：留著（含即時畫的），接上載入期間的成交（#650）
                 const quota = quotaMessage(error);
                 const retried = historyRetriedRef.current.has(historyKey);
-                if (emptyUnconfirmed(error) && !usContract) setHistoryWatch({ last: -Infinity, askedAt, settle });
+                // 整段都空、流量也查不到：不是剛開盤還沒有，過了寬限仍要再查一次
+                if (emptyUnconfirmed(error) && !usContract) setHistoryWatch({ last: -Infinity, askedAt: Infinity, settle });
                 if ((quota || retried) && barsRef.current.length) {
                     keepDrawn();
                     // 自動重查的結果寫在圖上就好，不每次跳通知；重查時出錯也不清掉已有的圖
