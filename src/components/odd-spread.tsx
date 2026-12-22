@@ -72,6 +72,7 @@ import type { Account, AccountedPosition } from '../lib/types/portfolio';
 import { isBondEtfCode, stockTaxRate } from '../lib/utils/contract-cost';
 import { fmtCompactInt, fmtNum, fmtPrice } from '../lib/utils/format';
 import { stepPrice } from '../lib/utils/ticksize';
+import { usePressGuard } from './confirm-press';
 import * as styles from './odd-spread.css';
 
 const DIRECTIONS: SpreadDirection[] = ['buyRoundSellOdd', 'buyOddSellRound'];
@@ -631,6 +632,7 @@ function SpreadExecuteButton({ q, blocked, label, privMoney, contextKey, onExecu
     const belowCostOnly = q.block === 'belowCost' && blocked === BLOCK_LABEL.belowCost;
     const on = (q.canExecute && !blocked) || belowCostOnly;
     const confirming = belowCostOnly && confirmation?.key === key && Date.now() < confirmation.expiresAt;
+    const settled = usePressGuard(String(confirming));
     useEffect(() => {
         if (!confirmation) return;
         if (!belowCostOnly || confirmation.key !== key) {
@@ -655,6 +657,7 @@ function SpreadExecuteButton({ q, blocked, label, privMoney, contextKey, onExecu
                     setConfirmation({ key, expiresAt: Date.now() + 5000 });
                     return;
                 }
+                if (belowCostOnly && !settled()) return; // a double-click never passes both steps
                 setConfirmation(null);
                 onExecute(belowCostOnly);
             }}

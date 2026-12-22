@@ -32,6 +32,7 @@ import {
     fmtStockLots,
 } from '../lib/utils/format';
 import { AsyncStatus } from './async-status';
+import { useLastingQuery } from '../hooks/use-lasting-query';
 import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
 import * as styles from './tray-panel.css';
@@ -159,7 +160,7 @@ export function TrayPanel() {
     }, [watchlistIdle, retryLoad]);
 
     const portfolio = useTradingState();
-    const positionsQuery = portfolio.queries.positions;
+    const positionsQuery = useLastingQuery(portfolio.queries.positions);
     const moversPoll = useQuery<ScannerItem[]>(
         useCallback(
             () =>
