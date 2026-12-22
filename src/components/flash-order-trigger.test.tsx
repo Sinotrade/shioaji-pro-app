@@ -16,13 +16,15 @@ const m = vi.hoisted(() => ({ readClose: vi.fn(), watch: vi.fn(), readHeld: vi.f
     marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(), background: false, protectedQty: 0,
     /** 今天還沒有任何成交（開盤前）：沒有即時成交、沒有快照 */
     noTrade: false,
+    /** 指定這筆行情（試撮用） */
+    quote: undefined as unknown,
     /** 設定的字級（html font-size＝16px×字級） */
     scale: 1 as 1 | 1.15 | 1.3 }));
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'F5678', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: undefined, selectedFutures: accounts[0] }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => (m.noTrade ? { quote: undefined, snapshot: undefined, book: undefined }
-    : { quote: { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
+    : { quote: m.quote ?? { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: m.marks, protectedQty: m.protectedQty, background: m.background }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModifyTrigger: m.modify, flashRemoveTrigger: m.remove, flashPlaceBracket: m.bracket, flashStopProtections: m.stop,
     flashReadHeld: m.readHeld, flashRestoreProtection: m.restoreProt, flashReadClose: m.readClose, flashLastPrice: async () => 100, flashEnvIs: async () => true }));
@@ -804,4 +806,29 @@ it('觸價單 place, move and delete hold the switch until answered, also when t
     expect(holds.count).toBe(1);
     await act(async () => { remove.reject(new Error('主視窗沒有回應')); });
     expect(holds.count).toBe(0);
+});
+
+// 整股／期貨的試撮（開盤前、收盤前、暫停交易後）不是成交：不能拿來判斷觸價方向
+const trialTick = { date: '2026/12/22', time: '08:45:05.000000', close: '100', volume: 1, simtrade: true };
+it('a trial price is never the trigger reference: refused with the reason until a real trade', async () => {
+    m.quote = { tick: trialTick };
+    try {
+        const r = await mount();
+        await arm(r);
+        await trig(r, 'buy', 105);
+        expect(m.add).not.toHaveBeenCalled();
+        expect(JSON.stringify(m.notify.mock.calls)).toContain('尚未收到成交價');
+    } finally { m.quote = undefined; }
+});
+
+it('a trial phase during the day uses the last real trade of the day as the reference', async () => {
+    // 試撮價 100、最後成交 107：105 在成交價下方
+    m.quote = { tick: { ...trialTick, time: '13:25:05.000000' }, lastTrade: { ...trialTick, time: '13:24:58.000000', close: '107', simtrade: false } };
+    try {
+        const r = await mount();
+        await arm(r);
+        await trig(r, 'buy', 105);
+        expect(m.add).toHaveBeenCalledTimes(1);
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ condition: 'below', price: 105 });
+    } finally { m.quote = undefined; }
 });
