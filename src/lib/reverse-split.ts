@@ -6,7 +6,7 @@
 
 import { flashReadHeld } from './flash-conditional';
 import { requestOrderConfirm, accountConfirmLabel } from './order-confirm';
-import { partsText, splitParts, splitStoppedText } from './order-split';
+import { partsText, reversePlan, splitStoppedText, type ReversePlan } from './order-split';
 import { trackSplit } from './order-split-stop';
 import { secretMoney } from './privacy';
 import { checkOrderAllowed } from './risk';
@@ -20,21 +20,6 @@ export const REVERSE_FLAT_WAIT_MS = 15_000;
 const POLL_MS = 1_000;
 
 const refuse = (message: string) => Object.assign(new Error(message), { mutationNotStarted: true as const });
-
-export interface ReversePlan { close: number[]; open: number[] }
-
-/** 這個反手要分開送時的各筆口數；不必分開（一筆 2 倍口數就好）回 null；不能送丟出原因。 */
-export function reversePlan(contract: ContractBase, quantity: number): ReversePlan | null {
-    const whole = splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity: quantity * 2, entry: true });
-    if ('problem' in whole) throw refuse(whole.problem);
-    if (whole.parts.length === 1) return null;
-    const part = (entry: boolean) => {
-        const how = splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity, entry });
-        if ('problem' in how) throw refuse(how.problem);
-        return how.parts;
-    };
-    return { close: part(false), open: part(true) };
-}
 
 /** 確認視窗的說明。 */
 export function reverseNote(contract: ContractBase, quantity: number, open: 'Buy' | 'Sell', plan: ReversePlan): string {
@@ -69,7 +54,7 @@ export async function reverseInParts(contract: ContractBase, p: { direction: 'Bu
     };
     // source 'auto'：上面已經確認過整筆，不再逐段問；風控照樣檢查
     const send = (ocType: 'Cover' | 'Auto') => placeQuickOrder(contract, action, null, quantity, { account, serverMode, source: 'auto', ocType,
-        split: { entry: ocType === 'Auto', quiet: true }, beforeSend: part => { if (part === 0 && ocType === 'Cover') opts.beforeSend?.(); } });
+        split: { entry: ocType === 'Auto', quiet: true }, beforeSend: (part = 0) => { if (part === 0 && ocType === 'Cover') opts.beforeSend?.(); } });
 
     // 刪單、全平並取消在等待期間按下：開倉也不送
     let cancelled: string | null = null;
@@ -78,12 +63,12 @@ export async function reverseInParts(contract: ContractBase, p: { direction: 'Bu
         const closed = (await send('Cover')).split;
         const closeStopped = closed && splitStoppedText(closed, secretMoney);
         if (closeStopped) throw await stop(`平倉${closeStopped}，沒有送出開倉`);
-        const until = Date.now() + (opts.waitMs ?? REVERSE_FLAT_WAIT_MS);
+        const until = performance.now() + (opts.waitMs ?? REVERSE_FLAT_WAIT_MS);
         for (;;) {
             if (cancelled) throw await stop(`${cancelled}，沒有送出開倉`);
             if (!serverMode()) throw await stop(`${SERVER_MODE_CHANGED_MESSAGE}，沒有送出開倉`);
             if (await read() === 0) break;
-            if (Date.now() >= until) throw await stop('平倉還沒有全部成交，沒有送出開倉');
+            if (performance.now() >= until) throw await stop('平倉還沒有全部成交，沒有送出開倉');
             await new Promise(r => setTimeout(r, opts.pollMs ?? POLL_MS));
         }
         if (cancelled) throw await stop(`${cancelled}，沒有送出開倉`);

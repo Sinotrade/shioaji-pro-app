@@ -71,9 +71,9 @@ it('關掉開關：存起來，並說有幾張停損停利受影響', async () =
     mocks.triggers = [{ id: 't', code: 'TXFR1', kind: 'stop', quantity: 6, account: accounts[0] }, { id: 'u', code: 'TXFR1', kind: 'stop', quantity: 2, account: accounts[0] }];
     mocks.place.mockResolvedValue(outcome({}));
     await market(1);
-    const sw = r.root.findAll(n => n.type === 'button' && n.props['aria-label'] === '自動拆單')[0]!;
-    await act(async () => { sw.props.onClick(); });
+    const sw = r.root.findAll(n => n.props.label === '自動拆單' && typeof n.props.onChange === 'function')[0]!;
+    await act(async () => { sw.props.onChange(false); });
     expect(mocks.store.get('sj-pro-order-auto-split')).toBe('0');
-    expect(said()).toContain('有 1 張停損停利');
+    await vi.waitFor(() => expect(said()).toContain('有 1 張停損停利'));
     expect(row()).toHaveLength(1); // 這一行一直都在，按鈕不會移位
 });

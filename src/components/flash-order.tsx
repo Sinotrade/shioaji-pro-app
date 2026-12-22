@@ -1386,7 +1386,7 @@ function FlashOrderTw({
                     ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
                     split: { quiet: true },
                     // 拆單的後面幾筆是同一張單；持倉已因前一筆改變，不再重新判斷進場／減倉
-                    beforeSend: part => { if (part === 0) guarded(); },
+                    beforeSend: (part = 0) => { if (part === 0) guarded(); },
                     ...(oddLot ? { orderLot: 'IntradayOdd' as const } : {}),
                     ...(creditOn ? { orderCond: clickCredit.cond, daytradeShort: clickCredit.daytradeShort } : {}),
                     // 委託條件：效期用於限價；期貨另帶倉別與市價鈕的價別
@@ -1840,7 +1840,7 @@ function FlashOrderTw({
                     await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend });
                 } else {
                     const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account),
-                        split: { entry: false, quiet: true }, beforeSend: part => { if (part === 0) beforeSend(); } });
+                        split: { entry: false, quiet: true }, beforeSend: (part = 0) => { if (part === 0) beforeSend(); } });
                     split = trade?.split;
                     closeIds = (split?.trades ?? [trade]).flatMap(t => t?.order?.id ? [t.order.id] : []);
                 }

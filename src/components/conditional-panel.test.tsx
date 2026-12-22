@@ -51,7 +51,7 @@ vi.mock('../lib/privacy', async (orig) => ({
     usePrivacyMode: () => m.priv,
     maskAccountId: (id: string, priv: boolean) => priv ? `•••••${id.slice(-2)}` : id,
 }));
-vi.mock('../lib/contracts-cache', () => ({ useContract: () => undefined, ensureContract: async () => undefined }));
+vi.mock('../lib/contracts-cache', () => ({ useContract: () => undefined, getCachedContract: () => undefined, ensureContract: async () => undefined }));
 vi.mock('../lib/stream', () => ({ getQuote: () => ({ tick: { close: 48212 } }), subscribeQuoteStore: () => () => undefined,
     subscribeStatusStore: () => () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../lib/execution/background', () => ({

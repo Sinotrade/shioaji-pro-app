@@ -8,22 +8,23 @@ import { getCachedContract } from '../lib/contracts-cache';
 import { dismissSplitRecord, mayNeedSplit, setAutoSplit, splitInterrupted, splitLine, splitRecordText, unsentOf, useAutoSplit, useSplitRecords,
     type SplitOrder } from '../lib/order-split';
 import { notify } from '../lib/trade';
-import { getTriggers } from '../lib/trigger-engine';
 import type { ContractBase } from '../lib/types/contract';
+import { Switch } from '../ui';
+import { icon } from './controls.css';
 import * as styles from './order-split-row.css';
 
 /** 換盤、開始收單都跟時間有關：定時重算 */
 const TICK_MS = 5_000;
 
 /** 關掉以後觸發時不會自動送出的停損停利張數。 */
-const affectedConditions = () => getTriggers().filter(t => {
+const affectedConditions = async () => (await import('../lib/trigger-engine')).getTriggers().filter(t => {
     const c = t.kind !== 'alert' && t.role !== 'entry' && !t.time && t.account?.account_type === 'F' ? getCachedContract(t.code) : undefined;
     return !!c && mayNeedSplit(c, { quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT' });
 }).length;
 
-function toggle(on: boolean) {
+async function toggle(on: boolean) {
     setAutoSplit(on);
-    const n = on ? 0 : affectedConditions();
+    const n = on ? 0 : await affectedConditions();
     if (n > 0) notify({ kind: 'warn', title: '自動拆單已關閉',
         body: `有 ${n} 張停損停利的口數可能超過每筆上限。觸發時若超過就不會自動送出，部位會留著，並列為待確認讓你決定` });
 }
@@ -45,15 +46,14 @@ export function OrderSplitRow({ contract, order, inPanel }: { contract: Contract
             <span className={styles.line[line?.tone ?? 'muted']} title={line?.text} role='status'>{line?.text}</span>
             {unfinished && (
                 <button type='button' className={styles.dismiss} aria-label='知道了，收起這則拆單紀錄' title='知道了' onClick={() => dismissSplitRecord(unfinished.id)}>
-                    <X size={11} aria-hidden />
+                    <X className={icon.sm} aria-hidden />
                 </button>
             )}
-            <button type='button' role='switch' aria-checked={auto} aria-label='自動拆單' className={styles.toggle}
-                title={auto ? '超過期交所每筆口數上限時，自動拆成幾筆依序送出；總口數、價別、價格都不變' : '關閉：超過期交所每筆口數上限的委託不送出'}
-                onClick={() => toggle(!auto)}>
+            <label className={styles.toggle}>
                 自動拆單
-                <span className={styles.trackState[auto ? 'on' : 'off']} aria-hidden />
-            </button>
+                <Switch checked={auto} label='自動拆單' onChange={on => { void toggle(on); }}
+                    title={auto ? '超過期交所每筆口數上限時，自動拆成幾筆依序送出；總口數、價別、價格都不變' : '關閉：超過期交所每筆口數上限的委託不送出'} />
+            </label>
         </div>
     );
 }

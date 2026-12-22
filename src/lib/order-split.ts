@@ -89,6 +89,25 @@ export function splitParts(c: ContractBase, o: SplitOrder, opts: { auto?: boolea
     return { parts: Array.from({ length: n }, (_, i) => i < n - 1 ? limit : o.quantity - limit * (n - 1)) };
 }
 
+const notSent = (message: string) => Object.assign(new Error(message), { mutationNotStarted: true as const });
+
+// ---- 反手（送出在 reverse-split.ts） ----
+
+export interface ReversePlan { close: number[]; open: number[] }
+
+/** 這個反手要分開送時的各筆口數；不必分開（一筆 2 倍口數就好）回 null；不能送丟出原因。 */
+export function reversePlan(contract: ContractBase, quantity: number): ReversePlan | null {
+    const whole = splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity: quantity * 2, entry: true });
+    if ('problem' in whole) throw notSent(whole.problem);
+    if (whole.parts.length === 1) return null;
+    const part = (entry: boolean) => {
+        const how = splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity, entry });
+        if ('problem' in how) throw notSent(how.problem);
+        return how.parts;
+    };
+    return { close: part(false), open: part(true) };
+}
+
 /** 「5＋5＋2」；筆數多時「5×20＋2」 */
 export function partsText(parts: readonly number[]): string {
     if (parts.length <= 4) return parts.join('＋');

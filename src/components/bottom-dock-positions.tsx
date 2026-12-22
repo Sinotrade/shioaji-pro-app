@@ -11,13 +11,12 @@ import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
-import { splitParts, splitStoppedText } from '../lib/order-split';
-import { reverseInParts, reversePlan } from '../lib/reverse-split';
+import { reversePlan, splitParts, splitStoppedText } from '../lib/order-split';
 import { stillOpenText } from '../lib/taifex-order-limit';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
 import {
     notify,
-    placeQuickOrder,
+    placeQuickOrder, type PlacedOrder,
     placeStockExitByShares,
 } from '../lib/trade';
 import type { AccountedPosition } from '../lib/types/portfolio';
@@ -331,13 +330,17 @@ export function PositionsPane({
             );
             try {
                 if (apart) {
+                    // 少用到的路徑：用到才載入；載入失敗時還沒有送出任何委託
+                    const { reverseInParts } = await import('../lib/reverse-split').catch((e: unknown) => {
+                        throw Object.assign(new Error(`反手程式載入失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
+                    });
                     await reverseInParts(contract, { direction: p.direction as 'Buy' | 'Sell', quantity: p.quantity }, account, apart, { beforeSend: voice.beforeSend });
                     return { exit, qty };
                 }
-                const { split } = await placeQuickOrder(contract, exit, null, qty,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: part => { if (part === 0) voice.beforeSend(); },
+                const placed: PlacedOrder | undefined = await placeQuickOrder(contract, exit, null, qty,
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: (part = 0) => { if (part === 0) voice.beforeSend(); },
                         ...(mode2 === 'close' ? { split: { entry: false, quiet: true } } : {}) });
-                const stopped = split && splitStoppedText(split, secretMoney);
+                const stopped = placed?.split && splitStoppedText(placed.split, secretMoney);
                 if (stopped) throw new Error(stopped);
             } catch (e) {
                 voice.settle(e);

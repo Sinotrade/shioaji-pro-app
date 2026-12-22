@@ -10,8 +10,8 @@ vi.mock('./flash-conditional', () => ({ flashReadHeld: m.held }));
 vi.mock('./order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: () => 'demo' }));
 vi.mock('./risk', () => ({ checkOrderAllowed: () => m.risk }));
 vi.mock('./server-info-store', () => ({ captureServerMode: () => () => true, knownServerInfo: () => null, SERVER_MODE_CHANGED_MESSAGE: '' }));
-import { stopSplits } from './order-split';
-import { reverseInParts, reversePlan } from './reverse-split';
+import { reversePlan, stopSplits } from './order-split';
+import { reverseInParts } from './reverse-split';
 
 const account = { account_type: 'F', broker_id: 'b', account_id: 'demo' } as Account;
 const TXF = { code: 'TXFR1', target_code: 'TXFA7', security_type: 'FUT', exchange: 'TAIFEX', underlying_kind: 'I' } as ContractBase;

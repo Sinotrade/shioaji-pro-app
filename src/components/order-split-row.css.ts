@@ -6,12 +6,12 @@ export const row = style({
     display: 'flex',
     alignItems: 'center',
     gap: vars.space.sm,
-    height: '22px',
+    height: vars.controlHeight.sm,
     minWidth: 0,
     flexShrink: 0,
     overflow: 'hidden',
     fontFamily: vars.font.body,
-    fontSize: '0.66rem',
+    fontSize: vars.fontSize[1],
     whiteSpace: 'nowrap',
 });
 export const inPanel = style({ padding: `0 ${vars.space.sm}`, borderBottom: `1px solid ${vars.color.border}` });
@@ -26,7 +26,7 @@ export const line = styleVariants({
 export const toggle = style({
     display: 'inline-flex',
     alignItems: 'center',
-    gap: '5px',
+    gap: vars.space[3],
     flexShrink: 0,
     padding: 0,
     border: 'none',
@@ -36,34 +36,10 @@ export const toggle = style({
     cursor: 'pointer',
     ':hover': { color: vars.color.foreground },
 });
-const track = style({
-    position: 'relative',
-    width: '24px',
-    height: '14px',
-    borderRadius: '7px',
-    background: vars.color.border,
-    transition: 'background 120ms',
-    '::after': {
-        content: '',
-        position: 'absolute',
-        top: '2px',
-        left: '2px',
-        width: '10px',
-        height: '10px',
-        borderRadius: '50%',
-        background: vars.color.mutedForeground,
-        transition: 'left 120ms',
-    },
-});
-export const trackState = styleVariants({
-    off: [track],
-    on: [track, { background: vars.color.accent, '::after': { left: '12px', background: vars.color.accentForeground } }],
-});
-
 export const dismiss = style({
     display: 'inline-flex',
     flexShrink: 0,
-    padding: '2px',
+    padding: vars.space[1],
     border: 'none',
     background: 'none',
     color: vars.color.mutedForeground,

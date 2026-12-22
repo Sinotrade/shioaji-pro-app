@@ -26,7 +26,7 @@ import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
-import { placeQuickOrder } from '../trade';
+import { placeQuickOrder, type PlacedOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { ContractBase } from '../types/contract';
 import type { Trade } from '../types/order';
@@ -617,10 +617,11 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         const how = futuresCloseNow(contract, o.quantity);
         if ('problem' in how) throw Object.assign(new Error(how.problem), { mutationNotStarted: true });
         // 平倉: the broker refuses closing more than is open
-        const { split } = await placeQuickOrder(contract, o.action, null, o.quantity, {
+        const placed: PlacedOrder | undefined = await placeQuickOrder(contract, o.action, null, o.quantity, {
             source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
             futuresPriceType: how.futuresPriceType, split: { entry: false, quiet: true },
         });
+        const split = placed?.split;
         const stopped = split && splitStoppedText(split, secretMoney);
         if (stopped) throw Object.assign(new Error(stopped), { splitStopped: stopped, partialSent: split.sent,
             ...(split.unknown ? {} : { mutationNotStarted: true }) });

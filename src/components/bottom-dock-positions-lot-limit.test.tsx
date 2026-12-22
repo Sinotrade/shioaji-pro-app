@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account, AccountedPosition } from '../lib/types/portfolio';
 const mocks = vi.hoisted(() => ({ place: vi.fn(), stock: vi.fn(), notify: vi.fn(), simulation: undefined as boolean | undefined, auto: null as string | null, reverse: vi.fn() }));
 vi.mock('../lib/trade', () => ({ placeQuickOrder: mocks.place, placeStockExitByShares: mocks.stock, notify: mocks.notify }));
-vi.mock('../lib/reverse-split', async original => ({ ...await original<object>(), reverseInParts: mocks.reverse }));
+vi.mock('../lib/reverse-split', () => ({ reverseInParts: mocks.reverse }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: 'FUT', underlying_kind: 'I', root: code }) }));
 vi.mock('../lib/server-info-store', () => ({ useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }), subscribeServerInfo: () => () => undefined }));
@@ -56,7 +56,7 @@ it.each([
     await mount({ ...position, quantity: held });
     await click(label);
     expect(mocks.place).not.toHaveBeenCalled();
-    expect(said()).toContain('市價單每筆最多');
+    expect(said()).toContain('市價每筆最多');
     expect(said()).toContain(`仍有 ${held} 口`);
 });
 
