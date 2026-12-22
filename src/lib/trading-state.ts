@@ -27,6 +27,7 @@ import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
+import './order-op-report'; // 每個視窗都要在送出刪改之前開始記被拒絕的回報
 import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';

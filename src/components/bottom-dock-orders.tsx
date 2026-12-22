@@ -20,6 +20,7 @@ import {
     updateOrderPrice,
     updateOrderQty,
 } from '../lib/shioaji';
+import { changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { notify } from '../lib/trade';
 import type { Trade } from '../lib/types/order';
@@ -230,6 +231,7 @@ export function OrderEditor({
         }
         if (valid) {
             noteOrderTraceEntry([trade.order.id], 'orders tab');
+            const sentAt = Date.now();
             const req =
                 field === 'qty'
                     ? updateOrderQty(trade.order.id, remaining - n)
@@ -238,12 +240,18 @@ export function OrderEditor({
                 notify({
                     kind: 'info',
                     title: field === 'qty' ? '改量已送出' : '改價已送出',
-                    body: `${trade.contract.code} → ${n}；等待回報確認，請手動更新委託核對`,
+                    body: `${trade.contract.code} → ${n}；等待確認`,
                 });
                 onChanged();
+                void changeResult(trade, field === 'qty' ? { kind: 'qty', quantity: remaining - n } : { kind: 'price', price: n }, sentAt)
+                    .then(r => { if (r === 'unconfirmed') notify(changeUnconfirmedNotice(field === 'qty' ? '減量' : '改價', `${trade.contract.code} → ${n}`)); });
             }).catch((err) => {
                 if (classifyOrderError(err) === 'unknown') {
                     reportOrderError(field === 'qty' ? '改量' : '改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                    return;
+                }
+                if ((err as { orderRefused?: boolean } | null)?.orderRefused) {
+                    notify({ kind: 'err', title: field === 'qty' ? '改量被拒' : '改價被拒', body: (err instanceof Error ? err.message : String(err)).replace(/^400\s+/, '') });
                     return;
                 }
                 notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {
