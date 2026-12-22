@@ -59,6 +59,7 @@ import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
 import { useTickBandsVersion } from '../lib/tick-bands';
+import { realTrade, trialTick } from '../lib/trial-frame';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type OrderType, type Trade } from '../lib/types/order';
@@ -79,7 +80,7 @@ import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrde
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
-import { BookLockLabel } from './book-lock-label';
+import { BookLockLabel, TrialBadge } from './book-lock-label';
 import { FitVol } from './fit-vol';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 import { LadderMine } from './flash-split-qty';
@@ -793,7 +794,10 @@ function FlashOrderTw({
     // 零股的試撮五檔會被誤標成鎖漲停（book-lock.ts）
     const lock = useBookLock(odd ? undefined : display, contract, quote, initialSnapshot);
     // 零股約每 5 秒撮合一次 — 顯示最近一次撮合（零股成交）時間
-    const oddMatchTime = odd ? fmtClock(oddQuote?.tick?.time) : '';
+    // 08:30～09:00 的試撮不是成交：現價、單量、置中、觸價參考都不用，只在橫幅與提示列標「試撮」
+    const oddTrade = odd ? realTrade(oddQuote) : undefined;
+    const oddTrial = odd ? trialTick(oddQuote) : undefined;
+    const oddMatchTime = fmtClock(oddTrade?.time);
     const [armed, setArmed] = useState(false);
     const triggerRef = useRef({ setting: triggerSendSetting, block: triggerBlock });
     triggerRef.current = { setting: triggerSendSetting, block: triggerBlock };
@@ -808,12 +812,12 @@ function FlashOrderTw({
         ? Number(quote.tick.close)
         : initialSnapshot?.close || contract.reference || null;
     const last = odd
-        ? (oddQuote?.tick ? Number(oddQuote.tick.close) : null)
+        ? (oddTrade ? Number(oddTrade.close) : null)
         : lotLast;
     // 價差對照只用成交價（即時或快照），不拿參考價充數
     const tradedLast = quote?.tick ? Number(quote.tick.close) : initialSnapshot?.close || null;
     const lastVol = odd
-        ? (oddQuote?.tick?.volume ?? 0)
+        ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
     // ladder centre: the shown unit's last trade, else the regular-lot price
     const centerPrice = last ?? lotLast;
@@ -1210,7 +1214,7 @@ function FlashOrderTw({
     heldRef.current = { held: pos ? (market === 'S' && !odd ? pos.net / 1000 : pos.net) : 0, exitSafe: !!pos?.safeExit, coverRoom };
     // 觸價方向只看真正的成交價（零股看零股成交），不拿參考價充數
     const triggerPriceRef = useRef<number | null>(null);
-    triggerPriceRef.current = odd ? (oddQuote?.tick ? Number(oddQuote.tick.close) : null) : tradedLast;
+    triggerPriceRef.current = odd ? last : tradedLast;
     const lastTradeRef = useRef<number | null>(null);
     lastTradeRef.current = tradedLast;
     const ladder = useFlashLadder({ code: contract.code, odd, account: activeAccount }, market === 'F');
@@ -2226,7 +2230,9 @@ function FlashOrderTw({
                 <div className={styles.oddBanner} title='盤中零股與整股分開撮合，成交價可能與整股五檔不同'>
                     盤中零股 · 以股計 · 只限價 ROD · 僅現股；五檔與成交為零股行情（股）
                     {(panelCredit.cond !== 'Cash' || panelCredit.daytradeShort) && ' · 面板的信用條件在切回整股時恢復'}
-                    {oddMatchTime && <span className={styles.oddMatchTime} title='盤中零股約每 5 秒撮合一次；五檔與成交價在撮合時更新'> · 最近撮合 {oddMatchTime}</span>}
+                    {oddTrial
+                        ? <span className={styles.oddMatchTime}> · <TrialBadge /> {fmtPrice(oddTrial.close)} {fmtClock(oddTrial.time)}</span>
+                        : oddMatchTime && <span className={styles.oddMatchTime} title='盤中零股約每 5 秒撮合一次；五檔與成交價在撮合時更新'> · 最近撮合 {oddMatchTime}</span>}
                 </div>
             )}
             {creditTag && !paused && (
@@ -2361,6 +2367,7 @@ function FlashOrderTw({
                 重算列數、頂端價格位移一檔，游標下的價位會換掉（可能點錯價下單或刪單） */}
             <div className={styles.totalsRow} data-testid='flash-notices'>
                 {lock && <BookLockLabel lock={lock} />}
+                {odd && display?.simtrade && <TrialBadge />}
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
                 {([['buy', mktBid, MKT_UP, '買'], ['sell', mktAsk, MKT_DOWN, '賣']] as const).map(([side, v, row, word]) => {

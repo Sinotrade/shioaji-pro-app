@@ -6,15 +6,16 @@ import { useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useEscClose } from '../hooks/use-esc-close';
 import { getQuote, subscribeQuoteStore } from '../lib/stream';
+import { realTrade } from '../lib/trial-frame';
 import { conditionalDemoActive, DEMO_PRICES } from '../lib/conditional/demo';
 import * as styles from './conditional-panel.css';
 
 /** Latest trade price of a code from the shared quote store (no request);
- * `oddLot`: the 盤中零股 feed (what an odd-lot trigger watches). */
+ * `oddLot`: the 盤中零股 feed (what an odd-lot trigger watches; 試撮 is not a trade). */
 export function useLastPrice(code: string, oddLot = false): number | undefined {
     const close = useSyncExternalStore(
         l => subscribeQuoteStore(code, l, oddLot),
-        () => getQuote(code, oddLot)?.tick?.close,
+        () => (oddLot ? realTrade(getQuote(code, true)) : getQuote(code)?.tick)?.close,
     );
     if (conditionalDemoActive() && DEMO_PRICES[code] !== undefined) return DEMO_PRICES[code];
     const n = Number(close);
