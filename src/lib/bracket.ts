@@ -19,6 +19,7 @@
 import { useSyncExternalStore } from 'react';
 import { createAccountQuery } from './account-query';
 import { reportLedger } from './report-ledger';
+import { isSharedOrder, SharedOrderError } from './shared-order';
 import { cancelOrder, fetchTradeCacheHealth, fetchTrades } from './shioaji';
 import { checkTradeCacheHealth, tradeCacheContinuous } from './trading-state';
 import {
@@ -744,6 +745,7 @@ export function cancelRemainingEntry(plan: BracketPlan) {
 async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
     const plan = plans.find(p => p.id === id);
     if (!plan) throw new Error('找不到此括號單');
+    if (isSharedOrder({ order: plan, account: plan.account })) throw new SharedOrderError();
     if (plan.entryCancel) throw new Error(plan.entryCancel === 'sending' ? '刪單處理中' : '刪單待確認，請先對帳，勿重送');
     if (workingEntryAfterExit(plan) <= 0) throw new Error('進場單已無剩餘委託');
     if (plan.env !== currentProtectionEnv()) throw new Error('此括號單屬於其他伺服器或模式，未送出刪單');

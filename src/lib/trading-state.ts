@@ -25,7 +25,8 @@ import { hasOrderNo } from './order-status-label';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
-import { isExchangeReturn, isFuturesReservation, type OrderEventReport, type OrderReport } from './order-report';
+import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
+import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
@@ -417,7 +418,7 @@ function settleReturns(id?: string) {
         if (id !== undefined && report.id !== id) continue;
         const old = state.trades.find(t => t.order.id === report.id && t.account?.account_type === 'F'
             && `${orderKey(t.account, t.order.id)}:${report.ordno}` === key
-            && (t.order.ordno === report.ordno || (!t.order.ordno && report.seqno !== '000000'
+            && (t.order.ordno === report.ordno || (!t.order.ordno && !isSharedOrder({ order: report, account: t.account })
                 && !!report.seqno && t.order.seqno === report.seqno)));
         if (old) {
             let rows = [old];
@@ -554,7 +555,7 @@ function positionProblem(report: OrderEventReport, reason: ReconcileReason, mess
     const body = reportBody(report);
     // A futures deal may name only the product (TXF): use the contract of its
     // known order in this account, which is the code the position row has.
-    const known = report.kind === 'deal' && report.market === 'futures' && !body?.full_code && account ? state.trades.find(t => t.order.id === report.tradeId
+    const known = report.kind === 'deal' && report.market === 'futures' && !body?.full_code && account ? state.trades.find(t => isDealOf(t, report)
         && t.account && accountKey(t.account) === accountKey(account)) : undefined;
     const code = String(body?.full_code || known?.contract.target_code || known?.contract.code || report.code || '?');
     const condition = report.market === 'stock' && typeof body?.order_cond === 'string' ? body.order_cond : undefined;
@@ -805,23 +806,23 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
         // assigned all come back with an empty id, one trade each. Match
         // those by content instead (one-to-one, in place, so the list stays
         // chronological); unmatched local ones are kept like any other order.
-        const identified = incoming.filter(t => t.order.id);
-        const byId = new Map(identified.map(t => [t.order.id, t]));
+        const identified = incoming.filter(t => !isUnidentified(t));
+        const byId = new Map(identified.map(t => [orderRowId(t), t]));
         const idless = new Map<string, AccountedTrade[]>();
-        for (const t of incoming) if (!t.order.id) idless.set(idlessKey(t), [...idless.get(idlessKey(t)) ?? [], t]);
+        for (const t of incoming) if (isUnidentified(t)) idless.set(idlessKey(t), [...idless.get(idlessKey(t)) ?? [], t]);
         merged = state.trades.map(t => {
             if (!matches(t.account)) return t;
-            if (t.order.id) { const fresh = byId.get(t.order.id); return fresh ? keepHeldDeals(fresh, t) : t; }
+            if (!isUnidentified(t)) { const fresh = byId.get(orderRowId(t)); return fresh ? keepHeldDeals(fresh, t) : t; }
             return idless.get(idlessKey(t))?.shift() ?? t;
         });
-        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => t.order.id));
-        merged.push(...identified.filter(t => !known.has(t.order.id)), ...[...idless.values()].flat());
+        const known = new Set(state.trades.filter(t => matches(t.account) && !isUnidentified(t)).map(orderRowId));
+        merged.push(...identified.filter(t => !known.has(orderRowId(t))), ...[...idless.values()].flat());
     }
     let replayFailed = false;
-    const local = new Map(state.trades.filter(t => matches(t.account)).map(t => [t.order.id, t.status.cancel_quantity]));
+    const local = new Map(state.trades.filter(t => matches(t.account)).map(t => [orderRowId(t), t.status.cancel_quantity]));
     for (const report of queryEvents ?? []) {
         const projected = report.kind === 'order'
-            ? projectOrderReport(merged, report, accounts, null, isFuturesReduction(report) ? local.get(report.id) ?? 0 : undefined) : projectTradeDeal(merged, report);
+            ? projectOrderReport(merged, report, accounts, null, isFuturesReduction(report) ? local.get(orderRowId({ order: report, account })) ?? 0 : undefined) : projectTradeDeal(merged, report);
         if (projected) merged = projected;
         else replayFailed = true;
     }
@@ -830,9 +831,10 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     if (applied) {
         state = { ...state, trades: merged };
         if (account.account_type === 'F') for (const t of incoming) {
-            const gap = t.status.cancel_quantity - (local.get(t.order.id) ?? 0);
-            if (gap > 0) cancelGaps.set(orderKey(account, t.order.id), gap);
-            else cancelGaps.delete(orderKey(account, t.order.id));
+            const id = orderRowId(t);
+            const gap = t.status.cancel_quantity - (local.get(id) ?? 0);
+            if (gap > 0) cancelGaps.set(orderKey(account, id), gap);
+            else cancelGaps.delete(orderKey(account, id));
         }
         // A read that lists every fill it counts ends the response's gap; one that still
         // omits details may count a fill whose report is on its way, so the floor stays.
@@ -901,7 +903,7 @@ export async function retryPositions(): Promise<void> {
 function positionsAwaitOrder(): boolean {
     for (const [key, deal] of pendingDeals) {
         const owner = dealAccount(deal);
-        if (deal.kind === 'deal' && positionMetaPending.has(key) && owner && !orderInView(deal.tradeId, owner)) return true;
+        if (deal.kind === 'deal' && positionMetaPending.has(key) && owner && !dealInView(deal, owner)) return true;
     }
     return false;
 }
@@ -1297,7 +1299,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         for (const [key, pair] of pendingReturns) if (!pair.reject) pendingReturns.delete(key);
         settleReturns();
         for (const [key, deal] of [...pendingDeals]) {
-            if (deal.kind === 'deal' && state.trades.some(t => t.order.id === deal.tradeId)) { pendingDeals.delete(key); applyDeal(deal, true); }
+            if (deal.kind === 'deal' && state.trades.some(t => isDealOf(t, deal))) { pendingDeals.delete(key); applyDeal(deal, true); }
         }
     } catch {
         // A failed cache read keeps existing reasons; the user can reconcile.
@@ -1378,8 +1380,7 @@ function applyDeal(report: OrderEventReport, replayed = false) {
         positionProblem(report, 'unknown-fill', '成交帳戶無法投影至目前持倉，請核對帳戶', false);
         return;
     }
-    const knownOrder = state.trades.some(t => t.order.id === report.tradeId && t.account && account
-        && accountKey(t.account) === accountKey(account));
+    const knownOrder = dealInView(report, account);
     const fill = positionFill(report, getAccountState().accounts, state.trades);
     // responseGaps is empty on the common path: skip building the key for every fill.
     const floor = replayed || (responseGaps.size > 0 && !!report.tradeId && responseGaps.has(orderKey(account, report.tradeId)));
@@ -1493,13 +1494,14 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     }
 }
 const orderInView = (tradeId: string, account: Account) => state.trades.some(t => t.order.id === tradeId && t.account && accountKey(t.account) === accountKey(account));
+const dealInView = (deal: DealReport, account: Account) => state.trades.some(t => isDealOf(t, deal) && t.account && accountKey(t.account) === accountKey(account));
 /** #489: ids of orders not in the view that this account's parked fills wait
  *  for (the place_order reply was lost, e.g. timed out). */
 function ordersAwaitedByDeals(account: Account): Set<string> {
     const ids = new Set<string>();
     for (const deal of pendingDeals.values()) {
         const owner = dealAccount(deal);
-        if (deal.kind === 'deal' && owner && accountKey(owner) === accountKey(account) && !orderInView(deal.tradeId, account)) ids.add(deal.tradeId);
+        if (deal.kind === 'deal' && owner && accountKey(owner) === accountKey(account) && !dealInView(deal, account)) ids.add(deal.tradeId);
     }
     return ids;
 }
@@ -1508,7 +1510,9 @@ function ordersAwaitedByDeals(account: Account): Set<string> {
 function releasePendingDeals(tradeId: string) {
     settleReturns(tradeId);
     for (const [key, deal] of [...pendingDeals]) {
-        if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal, true); }
+        // 共用 id 的另一筆委託出現時，這筆成交繼續等自己的委託
+        const owner = deal.kind === 'deal' && deal.tradeId === tradeId ? dealAccount(deal) : undefined;
+        if (deal.kind === 'deal' && owner && dealInView(deal, owner)) { pendingDeals.delete(key); applyDeal(deal, true); }
     }
 }
 /** A cancellation that cancelOrder read back from the order's own account
@@ -1730,7 +1734,8 @@ function start() {
         }
         else {
             const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } })?.account;
-            const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
+            const rowId = orderRowId({ order: report, account: { account_type: report.market === 'futures' ? 'F' : 'S', broker_id: ref?.broker_id ?? '', account_id: ref?.account_id ?? '' } });
+            const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${rowId}`;
             noteOrderReport(report); // debug trace only (VITE_DEBUG_ORDER_TRACE=1)
             const returned = isExchangeReturn(report);
             const ended = returned || (report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00');
@@ -1742,7 +1747,7 @@ function start() {
                 return;
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);
-            const maybeRead = isFuturesReduction(report) && report.cancelQuantity <= (cancelGaps.get(`F:${ref?.broker_id}:${ref?.account_id}:${report.id}`) ?? 0);
+            const maybeRead = isFuturesReduction(report) && report.cancelQuantity <= (cancelGaps.get(`F:${ref?.broker_id}:${ref?.account_id}:${rowId}`) ?? 0);
             const trades = returned || maybeRead ? null : projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
             if (!trades && owner && returnKey) {
                 if (pendingReturns.size >= 500 && !pendingReturns.has(returnKey)) {

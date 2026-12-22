@@ -7,6 +7,7 @@
 //   精簡：只顯示未成交；這個價位沒有未成交才顯示實心成交數
 // 分段只有左右並排一種排法；面板寬度 < splitMinWidth（版面與字級換算）時整個面板改用精簡。
 // 只看面板寬度、不看數字位數：同樣寬度一定同樣排法，成交量變大不會讓面板跳版。
+import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from './shared-order';
 import { fmtCompactInt } from './utils/format';
 import type { Trade } from './types/order';
 
@@ -71,6 +72,7 @@ export interface LadderCell {
     filled: number;
     /** 這個價位、這一邊還在場上的委託筆數（點一下會刪的筆數） */
     orders: number;
+    blockedQty?: number;
     /** 這些在場上的委託全部已送出刪單、還沒有結果 */
     pending: boolean;
     detail: CellOrder[];
@@ -105,10 +107,11 @@ export function ladderCells(trades: readonly Trade[], opts: {
     };
     const orderAt = (c: LadderCell, t: Trade): CellOrder => {
         const byId = index.get(c)!;
-        let o = byId.get(t.order.id);
+        const key = orderRowId(t);
+        let o = byId.get(key);
         if (!o) {
             o = { id: t.order.id, ordno: t.order.ordno || t.order.seqno || '', working: 0, filled: 0 };
-            byId.set(t.order.id, o);
+            byId.set(key, o);
             c.detail.push(o);
         }
         return o;
@@ -120,6 +123,7 @@ export function ladderCells(trades: readonly Trade[], opts: {
         if (w > 0) {
             const c = cellAt(opts.orderKey(t), side);
             c.working += w;
+            if (isSharedOrder(t)) c.blockedQty = (c.blockedQty ?? 0) + w;
             c.orders += 1;
             if (!opts.cancelling?.has(t.order.id)) c.pending = false;
             orderAt(c, t).working += w;
@@ -143,14 +147,14 @@ export function ladderCells(trades: readonly Trade[], opts: {
  * 有成交或多筆時逐筆列出。遮金額時不帶任何數量與委託書號 */
 export function cellTitle(side: 'buy' | 'sell', priceText: string, c: LadderCell, unit: string, priv: boolean): string {
     const word = side === 'buy' ? '買' : '賣';
-    const lines: string[] = [];
+    const lines: string[] = c.blockedQty ? [SHARED_ORDER_REASON] : [];
     if (priv) {
         if (c.working > 0) lines.push(`刪除 ${priceText} ${word}單`);
         if (c.filled > 0) lines.push(`今日${word === '買' ? '買進' : '賣出'}在 ${priceText} 有成交`);
         if (c.pending) lines.push('刪單送出中…');
         return lines.join('\n');
     }
-    if (c.working > 0) lines.push(`刪除 ${priceText} ${word}單 ${c.working}`);
+    if (c.working > 0) lines.push(`刪除 ${priceText} ${word}單 ${c.working - (c.blockedQty ?? 0)}`);
     if (c.pending) lines.push('刪單送出中…');
     if (c.filled > 0 || c.orders > 1) {
         lines.push(`今日${word === '買' ? '買進' : '賣出'}成交 ${c.filled} @ ${priceText}・未成交 ${c.working} ${unit}`);

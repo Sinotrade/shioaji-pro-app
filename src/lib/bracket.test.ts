@@ -563,6 +563,16 @@ describe('trigger execution (main window only)', () => {
         expect(planOf(plan.id).exit?.status).toBe('working');
     });
 
+    it('#563 broadcast cancel-entry refuses the shared order even if absent in local trades', async () => {
+        await boot();
+        const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { seqno: '000000' }));
+        await flush();
+        await emit(fDeal1!);
+        await tick(47000);
+        await expect(bracket.cancelRemainingEntry(planOf(plan.id))).rejects.toThrow('其他通路');
+        expect(m.cancel).not.toHaveBeenCalled();
+    });
+
     it('entry still working after the exit fired: one cancel on request; unconfirmed → 待確認, never resent', async () => {
         const plan = await armed(1); // 1 of 2 filled, entry still working
         await tick(47000);

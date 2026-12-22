@@ -227,6 +227,52 @@ describe('#561 returns and cancellations settle and clear', () => {
         await refresh('orders');
         expect(orders().needsReconcile).toBe(false);
     });
+    it('#563 preserves both working rows and assigns the fill by book number', async () => {
+        const shared = { id: '64e88605', seqno: '000000' };
+        await emit(order('New', { ...shared, ordno: 'a0001' }), order('New', { ...shared, ordno: 'a0002', price: 102 }, { ts: 2 }));
+        await emit(deal('D1', 1, { trade_id: shared.id, seqno: shared.seqno, ordno: 'a0002K1Y' }));
+        expect(store.getTradingState().trades.map(t => [t.order.price, t.status.deal_quantity])).toEqual([[100, 0], [102, 1]]);
+    });
+    it('#563 a fill that beats its New waits for it while another order has the same id', async () => {
+        const shared = { id: '64e88605', seqno: '000000' };
+        const status = () => store.getTradingState().trades.map(t => [t.order.ordno, t.status.deal_quantity]);
+        await emit(order('New', { ...shared, ordno: 'a0001' }));
+        await emit(deal('D1', 1, { trade_id: shared.id, seqno: shared.seqno, ordno: 'a0002K1Y' }));
+        expect(status()).toEqual([['a0001', 0]]);
+        await emit(order('New', { ...shared, ordno: 'a0002' }));
+        expect(status()).toEqual([['a0001', 0], ['a0002', 1]]);
+        expect(orders().needsReconcile).toBe(false);
+    });
+    it('#563 a fill whose order never shows up does not keep reading the cache', async () => {
+        const shared = { id: '64e88605', seqno: '000000' };
+        mocks.trades.mockResolvedValue([queried({ ...shared, ordno: 'a0001' })]);
+        await refresh('orders');
+        await emit(deal('D1', 1, { trade_id: shared.id, seqno: shared.seqno, ordno: 'a0002K1Y' }));
+        await wait(20_000);
+        const reads = mocks.trades.mock.calls.length;
+        await wait(60_000);
+        expect(mocks.trades.mock.calls.length).toBe(reads);
+        expect(reads).toBeLessThan(8);
+        await refresh('orders');
+        await wait(20_000);
+        const after = mocks.trades.mock.calls.length;
+        await wait(60_000);
+        expect(mocks.trades.mock.calls.length).toBe(after);
+    });
+    it('#563 refused orders without a book number stay one row each', async () => {
+        const refused = (ts: number, f: Fields = {}, over = {}) => order('New', { id: '64e88605', seqno: '000000', ordno: '00', ...f }, { ts, code: '99Q9', msg: '可委託金額不足', ...over });
+        await emit(refused(3), refused(4), refused(4), refused(5, { quantity: 1 }, { contract: { ...TXF, full_code: 'TXFJ6' } }));
+        expect(store.getTradingState().trades.map(t => [t.contract.code, t.order.quantity, t.status.status, t.status.order_ts]))
+            .toEqual([['TXFI6', 3, 'Failed', epoch + 3], ['TXFI6', 3, 'Failed', epoch + 4], ['TXFJ6', 1, 'Failed', epoch + 5]]);
+        expect(orders().needsReconcile).toBe(false);
+        // a cache read of the same rows neither merges nor repeats them
+        const before = store.getTradingState().trades;
+        mocks.trades.mockResolvedValue(before);
+        await emit(cancelled(3, { id: 'gone', seqno: '7', ordno: 'v000Q' }));
+        await wait(2000);
+        expect(mocks.trades).toHaveBeenLastCalledWith('F', expect.anything(), { refresh: false });
+        expect(store.getTradingState().trades).toEqual(before);
+    });
     it('keeps orders that share an id (seqno 000000) apart by book number', async () => {
         const shared = { id: '64e88605', seqno: '000000' };
         mocks.trades.mockResolvedValue([queried({ ...shared, ordno: 'a0001' }), queried({ ...shared, ordno: 'a0002' })]);
@@ -311,6 +357,28 @@ describe('#565 futures reductions against reads', () => {
         await emit(cut(4));
         await act(async () => { pending.resolve([read(included ? 7 : 3)]); await done; });
         expect(row().status.cancel_quantity).toBe(7);
+    });
+    it('#563 reductions of orders that share an id are counted per order', async () => {
+        const A = { id: '64e88605', seqno: '000000', ordno: 'a0001' }, B = { ...A, ordno: 'a0002' };
+        const at = (f: Fields, quantity: number) => order('UpdateQty', { ...f, quantity }, { ts: 4 + ++n, cancel: quantity });
+        const totals = () => store.getTradingState().trades.map(t => t.status.cancel_quantity);
+        await emit(order('New', { ...A, quantity: 12 }), order('New', { ...B, quantity: 12 }), at(B, 5));
+        const pending = deferred<AccountedTrade[]>();
+        mocks.trades.mockReset().mockImplementationOnce(() => pending.promise);
+        await wait(1500);
+        let done!: Promise<void>;
+        await act(async () => { done = store.refreshTradingState('orders'); });
+        await emit(at(A, 2));
+        await act(async () => { pending.resolve([queried({ ...A, quantity: 12 }), queried({ ...B, quantity: 12 }, { cancel_quantity: 5 })]); await done; });
+        expect(totals()).toEqual([2, 5]);
+        await emit(at(A, 1), at(B, 1));
+        expect(totals()).toEqual([3, 6]);
+        // a read that explains 4 more lots of B only: A's own 4 are new
+        mocks.trades.mockResolvedValue([queried({ ...A, quantity: 12 }, { cancel_quantity: 3 }), queried({ ...B, quantity: 12 }, { cancel_quantity: 10 })]);
+        await refresh('orders');
+        await emit(at(A, 4));
+        expect(totals()).toEqual([7, 10]);
+        expect(orders().needsReconcile).toBe(false);
     });
     it('a reduction delivered after the read that already holds it asks to reconcile', async () => {
         await emit(placed());

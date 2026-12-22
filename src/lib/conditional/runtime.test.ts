@@ -116,6 +116,12 @@ describe('pauseAllButton', () => {
 });
 
 describe('flattenSummary / leftovers (2330 QA 10/12)', () => {
+    it('#563 刪單未完成而未平倉時，不可說沒有需要平倉的部位', async () => {
+        const { flattenSummary } = await import('./runtime');
+        const text = flattenSummary({ stopped: 0, cancelled: 1, cancelFailed: ['TXF 未刪單 2 筆'], notSent: ['TXF 未平倉'], skipped: [], sent: [], remaining: [] });
+        expect(text).toContain('未刪單 2 筆');
+        expect(text).not.toContain('沒有需要平倉的部位');
+    });
     it('the summary says 張＋股 and what is still held', async () => {
         const { flattenSummary } = await import('./runtime');
         const acct = { account_type: 'S' as const, broker_id: 'b', account_id: 's' };

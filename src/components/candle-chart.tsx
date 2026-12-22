@@ -120,6 +120,8 @@ import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
 import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
+import { isSharedOrder, orderRowId } from '../lib/shared-order';
+import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
@@ -786,23 +788,25 @@ export function CandleChart({
     workingOrdersRef.current = workingOrders;
     const orderLinesRef = useRef(new Map<string, IPriceLine>());
     // 'all'：連不能改價的線（零股）也算 — 鎖定時「點在線上不下單」要涵蓋圖上每一條委託線
-    // 'draggable'：只找可改價的線；零股委託不能改價（#204）
+    // 'draggable'：只找可改價的線；零股委託不能改價（#204）。離游標最近的是不能改價的共用編號
+    // 委託（#563）時當作沒有，不改抓旁邊那條
     const findOrderLine = (y: number, scope: 'all' | 'draggable') => {
         const series = candleSeriesRef.current;
         if (!series) return null;
-        // 兩條線很近時抓離游標最近的那條；距離相同取先出現的
+        // 兩條線很近時抓離游標最近的那條；距離相同取先出現的，但不能改價的（#563）讓給可以改的
         let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
         for (const t of workingOrdersRef.current) {
             if (scope === 'draggable' && !canUpdateOrderPrice(t.order)) continue;
-            const line = orderLinesRef.current.get(t.order.id);
+            const line = orderLinesRef.current.get(orderRowId(t));
             if (!line) continue;
             const coord = series.priceToCoordinate(line.options().price);
             if (coord !== null && Math.abs(coord - y) <= 6 &&
-                (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
+                (!best || Math.abs(coord - y) < Math.abs(best.coord - y)
+                    || (Math.abs(coord - y) === Math.abs(best.coord - y) && isSharedOrder(best.trade) && !isSharedOrder(t)))) {
                 best = { trade: t, line, coord };
             }
         }
-        return best;
+        return scope === 'draggable' && best && isSharedOrder(best.trade) ? null : best;
     };
     const onOrdersChangedRef = useRef(onOrdersChanged);
     onOrdersChangedRef.current = onOrdersChanged;
@@ -2160,7 +2164,7 @@ export function CandleChart({
     // draw working-order price lines (buy=up color / sell=down color)
     const orderKey = JSON.stringify(
         workingOrders.map((t) => [
-            t.order.id,
+            orderRowId(t),
             t.status.modified_price || t.order.price,
             remainingWorkingOrderQuantity(t),
         ]),
@@ -2173,7 +2177,7 @@ export function CandleChart({
             const price = t.status.modified_price || t.order.price;
             const remaining = remainingWorkingOrderQuantity(t);
             lines.set(
-                t.order.id,
+                orderRowId(t),
                 series.createPriceLine({
                     price,
                     color: t.order.action === 'Buy' ? colors.up : colors.down,
@@ -2181,7 +2185,7 @@ export function CandleChart({
                     lineStyle: 0, // solid
                     axisLabelVisible: true,
                     // 非現股的委託標出信用條件（融資買2、現沖賣1）
-                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
+                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || isSharedOrder(t) || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
                 }),
             );
         }
@@ -2292,7 +2296,7 @@ export function CandleChart({
             const hit = locked ? null : findOrderLine(yOf(e), 'draggable');
             if (!(hit || (armed && findOrderLine(yOf(e), 'all'))) || !mayTake(e)) return;
             if (!hit) {
-                // 已武裝時，鎖定或不能改價（零股）的線仍吃掉點擊，避免穿透成新委託。
+                // 已武裝時，鎖定或不能改價（零股、共用編號）的線仍吃掉點擊，避免穿透成新委託。
                 e.preventDefault();
                 e.stopPropagation();
                 return;
@@ -2823,7 +2827,7 @@ export function CandleChart({
                     type='button'
                     // 放在下單區塊開頭：委託線是下單互動，與點價買／賣同一組。
                     // 鎖定＝按下；未鎖定時只有圖上真的有拖得動的委託線才用強調色提醒
-                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
+                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => !isSharedOrder(t) && canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
                     onClick={() => setRiskSettings({ orderLineLock: !orderLineLock })}
                     title={orderLineLock
                         ? `委託線已鎖定（所有圖表）：按住線只會平移圖表，點價時點在線上不下單 — 點擊或按 ${orderLockShortcut} 解鎖`
@@ -3036,7 +3040,7 @@ export function CandleChart({
                             const remaining = remainingWorkingOrderQuantity(t);
                             return (
                                 <div
-                                    key={t.order.id}
+                                    key={orderRowId(t)}
                                     className={styles.triggerRow}
                                 >
                                     <span
@@ -3051,7 +3055,7 @@ export function CandleChart({
                                         委{t.order.action === 'Buy' ? '買' : '賣'}
                                         {remaining} @{fmtPrice(price)}
                                     </span>
-                                    <button
+                                    {isSharedOrder(t) ? <SharedOrderLock /> : <button
                                         className={styles.orderCancel}
                                         title='刪單'
                                         onClick={() =>
@@ -3080,7 +3084,7 @@ export function CandleChart({
                                         }
                                     >
                                         CANCEL
-                                    </button>
+                                    </button>}
                                 </div>
                             );
                         })}

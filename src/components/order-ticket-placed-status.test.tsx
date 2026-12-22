@@ -154,7 +154,7 @@ it.each(['', '000000'])('a row with seqno %j may be another order sharing the id
     await place('F', [], response('F', 'PendingSubmit', { seqno }));
     const before = view!.root.findAll(n => n.type === 'span').map(text).filter(t => t.startsWith('▸'));
     await emit(report('F', 'New', { seqno: '000000' }), deal('F', 3));
-    expect(store.getTradingState().trades[0]!.status.status).toBe('Filled');
+    expect(store.getTradingState().trades.some(t => t.status.status === 'Filled')).toBe(true);
     expect(view!.root.findAll(n => n.type === 'span').map(text).filter(t => t.startsWith('▸'))).toEqual(before);
     expect(before[0]).toContain('送出中');
 });
