@@ -29,6 +29,7 @@ import { AlertSystemNotifySetting } from './alert-system-notify-setting';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { Seg } from './conditional-form';
 import { Dialog } from './conditional-ui';
+import { StableLabel, usePressGuard } from './confirm-press';
 import * as styles from './conditional-panel.css';
 
 function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
@@ -135,10 +136,10 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         ? { account_type: selected.account_type, broker_id: selected.broker_id, account_id: selected.account_id } : null;
     const [kind, setKind] = useState<ScopeKind>(contract ? 'code' : 'account');
     const [armed, setArmed] = useState(false);
-    const armedAt = useRef(0);
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<FlattenResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const settled = usePressGuard([armed, busy, result !== null].join('|'));
     const runEnv = useRef<string | null>(null);
     const scope = scopeOf(kind, contract, account);
     useEffect(() => { setArmed(false); }, [kind]);
@@ -182,8 +183,8 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     }, [scope, rows, source.trades, source.positions]);
     const go = () => {
         if (!scope) return;
-        if (!armed) { armedAt.current = Date.now(); setArmed(true); return; }
-        if (Date.now() - armedAt.current < 400) return; // a double-click never passes both steps
+        if (!settled()) return; // a double-click never passes both steps
+        if (!armed) { setArmed(true); return; }
         setArmed(false);
         if (conditionalDemoActive()) { setError('示範資料：不會執行全平並取消'); return; }
         setBusy(true);
@@ -200,7 +201,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     ];
     const closes = preview?.closes ?? [];
     const retryRemaining = () => {
-        if (!result?.remaining.length) return;
+        if (!result?.remaining.length || !settled()) return;
         // only where it ran: another server / mode never gets these closes
         if (runEnv.current !== currentProtectionEnv()) {
             setError('伺服器或模擬／正式模式已和全平時不同，未再平倉；請重新開啟全平並取消預覽');
@@ -240,7 +241,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                     <span className={styles.grow} />
                     <button type='button' className={styles.button.plain} onClick={onClose}>取消</button>
                     <button type='button' className={styles.button.dangerSolid} disabled={busy || !scope || loading} onClick={go}>
-                        {busy ? '處理中…' : armed ? '再按一次：確認全平' : '確認全平'}
+                        <StableLabel label={busy ? '處理中…' : armed ? '再按一次：確認全平' : '確認全平'} all={['再按一次：確認全平']} />
                     </button>
                 </>
             )}>
