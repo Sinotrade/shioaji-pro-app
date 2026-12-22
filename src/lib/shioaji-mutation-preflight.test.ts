@@ -337,6 +337,7 @@ describe('mutation without an authoritative baseline on this sidecar', () => {
             ['time', {}, { order_ts: T + 300 }],
             ['trading day', {}, { order_ts: T - 86400 }],
             ['unknown time', {}, { order_ts: undefined }],
+            ['price type', { price_type: 'MKT' }, { order_ts: T }],
         ] as const)('ours has none yet and the %s differs: refused', async (_n, order, status) => {
             for (const ordno of ['00000', 'ord-2']) { mine('00000'); reads(restarted('new-id', { ordno, ...order }, status)); await refused(); }
         });
@@ -350,6 +351,9 @@ describe('mutation without an authoritative baseline on this sidecar', () => {
             m.base = `fixture-${Math.random()}`; m.post.mockClear();
             reads(restarted('other', { ordno: 'ord-2' }, { order_ts: T }), restarted('fixture', { ordno: 'ord-3', quantity: 2 }, { order_ts: T }));
             await refused();
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(restarted('fixture', { ordno: 'ord-3' }, { order_ts: undefined }));
+            await refused(); // the id is made of the seqno: it proves nothing without the time
         });
         it('a futures night order listed after 08:00 with a date one day late is the same order; one of the day before is not', async () => {
             const night = Date.UTC(2026, 10, 10, 12) / 1000; // Tue 20:00
@@ -373,6 +377,9 @@ describe('mutation without an authoritative baseline on this sidecar', () => {
             const local = { ...own({ id: 'fixture', ordno: '00000', order_lot: 'Common' }, T) } as unknown as AccountedTrade;
             m.rows = [local];
             reads(own({ ordno: 'ord-2', order_lot: 'IntradayOdd' }, T));
+            await refused();
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(own({ ordno: 'ord-2', order_lot: 'Common', order_cond: 'MarginTrading' }, T));
             await refused();
             m.base = `fixture-${Math.random()}`; m.post.mockClear();
             reads(own({ ordno: 'ord-2', order_lot: 'Common' }, T + 86400));

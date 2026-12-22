@@ -1182,7 +1182,9 @@ async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace
 const DAY_S = 86400;
 /** When an order was placed. A futures list row keeps only the time of day and
  * takes the date of the query (UTC), so a night order read after 08:00 is
- * dated a day late, i.e. in the future: take that day off again. */
+ * dated a day late, i.e. in the future: take that day off again. (A row kept
+ * on screen until that time the next evening is no longer in the future: then
+ * only the seqno, the terms and the minute tell it from a new order.) */
 function placedAt(ts: number | undefined, futures: boolean): number {
     if (!ts || !Number.isFinite(ts)) return 0;
     return futures && ts > Date.now() / 1000 + 60 ? ts - DAY_S : ts;
@@ -1232,14 +1234,16 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
     };
     const code = (t: Trade) => t.contract.target_code || t.contract.code;
     // Our order has no number of its own yet: a seqno alone may be another
-    // order's, so the terms, the trading day and the time must agree too. A
-    // term the row with our id leaves out does not count against it.
+    // order's, so the terms, the trading day and the time must agree too. The
+    // same id proves no more than the seqno it is made of; a row with another
+    // id must also have our price type and, for stocks, credit condition.
     const sameUnnumbered = (r: Trade) => {
         const sameId = r.order.id === trade.order.id;
         const [ours, theirs] = [trade, r].map(t => placedAt(t.status.order_ts, futures));
         return r.order.quantity === trade.order.quantity
-            && (futures || r.order.order_lot === trade.order.order_lot || (sameId && (!r.order.order_lot || !trade.order.order_lot)))
-            && (ours && theirs ? samePlacement(ours, theirs, futures) : sameId);
+            && (futures || r.order.order_lot === trade.order.order_lot)
+            && (sameId || (r.order.price_type === trade.order.price_type && (futures || r.order.order_cond === trade.order.order_cond)))
+            && !!ours && !!theirs && samePlacement(ours, theirs, futures);
     };
     const resolveId = (rows: Trade[]) => {
         query.assertCurrent();
