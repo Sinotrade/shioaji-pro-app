@@ -120,6 +120,6 @@ it('counts a zero-remaining Submitted read-back as confirmed and shows the broke
 
 it('a refused cancel reads 刪單被拒 with the reason, alone and in a batch', () => {
     const reason = Object.assign(new Error('該筆委託已無剩餘量，請檢查是否已成交'), { orderRefused: true });
-    expect(cancelErrorNotice(reason)).toEqual({ kind: 'err', title: '刪單被拒', body: reason.message });
+    expect(cancelErrorNotice(reason)).toEqual({ kind: 'err', title: '刪單被拒', body: `${reason.message}；請看委託列` });
     expect(cancellationSummary([{ status: 'rejected', reason }])).toMatchObject({ kind: 'err', body: expect.stringContaining('刪單被拒 1 筆（該筆委託已無剩餘量，請檢查是否已成交）') });
 });

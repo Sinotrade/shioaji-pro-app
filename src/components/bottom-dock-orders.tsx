@@ -6,7 +6,7 @@ import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from
 import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
-import { classifyOrderError, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
+import { classifyOrderError, reconcileAfterUnknownOutcome, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -251,7 +251,8 @@ export function OrderEditor({
                     return;
                 }
                 if ((err as { orderRefused?: boolean } | null)?.orderRefused) {
-                    notify({ kind: 'err', title: field === 'qty' ? '改量被拒' : '改價被拒', body: (err instanceof Error ? err.message : String(err)).replace(/^400\s+/, '') });
+                    reconcileAfterUnknownOutcome(); // 清掉「改單結果待確認」
+                    notify({ kind: 'err', title: field === 'qty' ? '減量被拒' : '改價被拒', body: (err instanceof Error ? err.message : String(err)).replace(/^400\s+/, '') });
                     return;
                 }
                 notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {

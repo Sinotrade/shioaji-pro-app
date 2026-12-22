@@ -78,4 +78,5 @@ it('改價回 400（沒有回報）：寫出原因', async () => {
     vi.mocked(updateOrderPrice).mockRejectedValueOnce(Object.assign(new Error('400 無原委託內容'), { orderRefused: true }));
     await reprice('38001');
     expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'err', title: '改價被拒', body: '無原委託內容' });
+    await vi.waitFor(() => expect(mocks.reconcile).toHaveBeenCalledTimes(1));
 });

@@ -7,6 +7,7 @@ import { isAgentHarnessEnabled } from './agent-harness-state';
 import { isMainWindow } from './main-window-commands';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { noteMutationIntent } from './mutation-intent';
+import { guardQtyChange } from './qty-change-guard';
 import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
@@ -16,6 +17,7 @@ import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
 import { unbookedKind } from './order-status-label';
 import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult, type SentOrder } from './order-refusal';
+import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
@@ -1335,6 +1337,7 @@ export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeS
 const cancelRefused = (row: Trade & { account: Account }, sentAt: number) => async (error: unknown): Promise<never> => {
     const reason = isCancelUnconfirmed(error)
         ? await import('./order-op-report').then(({ refusalSince }) => refusalSince(row, 'Cancel', sentAt)).catch(() => undefined) : undefined;
+    if (reason !== undefined) reconcileAfterUnknownOutcome(); // 清掉「刪單結果待確認」
     throw reason === undefined ? error : Object.assign(new Error(reason), { orderRefused: true as const, cause: error });
 };
 
@@ -1463,11 +1466,13 @@ export function updateOrderQty(tradeId: string, quantity: number) {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_qty');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
-        noteMutationIntent(tradeId, { kind: 'qty', quantity });
-        return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
-        trade_id: target.tradeId,
-        quantity,
-    }, target.account, { onResponse: traceResponse(trace) }); });
+        return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity, () => {
+            noteMutationIntent(tradeId, { kind: 'qty', quantity });
+            return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
+                trade_id: target.tradeId,
+                quantity,
+            }, target.account, { onResponse: traceResponse(trace) });
+        }); });
 }
 
 // Explicit account selector — omitted resolves the store's selected account.

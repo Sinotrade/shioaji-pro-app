@@ -61,6 +61,7 @@ it('收到這筆改價被拒的回報就是被拒；其他委託、帳戶或刪�
     m.report!(report());
     await vi.advanceTimersByTimeAsync(600);
     expect(result).toBe('refused');
+    expect(m.reconcile).toHaveBeenCalledTimes(1); // 清掉「結果待確認」
     // 回報比 HTTP 回應早到也算；再上一次的不算
     m.report!(report());
     expect(await settle({ kind: 'price', price: 31 }, 0)).toBe('refused');

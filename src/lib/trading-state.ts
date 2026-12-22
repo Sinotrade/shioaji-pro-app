@@ -24,10 +24,11 @@ import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { hasOrderNo, unbookedKind } from './order-status-label';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
+import { settleQtyChange, settleQtyChangesByUpdate } from './qty-change-guard';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
-import './order-op-report'; // 每個視窗都要在送出刪改之前開始記被拒絕的回報
+import { isOperationReportOf } from './order-op-report'; // 每個視窗都要在送出刪改之前開始記被拒絕的回報
 import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
@@ -1084,6 +1085,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                     if (readOrders) try {
                         // Initial/manual reconciliation stays authoritative:
                         // refresh:true runs update_status(account) (accounting quota).
+                        const startedAt = Date.now();
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
                         const awaiting = ordersAwaitedByDeals(account);
@@ -1091,7 +1093,10 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
                         // #489: the read supplied an order its parked fills waited for (its
                         // place_order reply was lost). Replay them as a late reply would.
-                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                        else {
+                            for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                            settleQtyChangesByUpdate(account, startedAt, id => state.trades.find(t => t.order.id === id)?.status.cancel_quantity);
+                        }
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1855,6 +1860,9 @@ function start() {
                 releasePendingDeals(report.id);
                 rememberOrderReport(report);
                 confirmMutation(report);
+                settleQtyChange(report);
+                // 證券減量被拒的回報帶自己的編號，用書號認。回報沒有請求編號：連送兩次減量時，前一次晚到的拒絕也會放開
+                if (report.kind === 'order' && report.failed && report.opType === 'UpdateQty') settleQtyChange({ ...report, id: state.trades.find(t => isOperationReportOf(t, report))?.order.id });
             } else {
                 const known = state.trades.some(t => t.order.id === report.id);
                 const previous = pendingOrders.get(key);

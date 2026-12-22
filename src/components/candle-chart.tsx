@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
+import { reconcileAfterUnknownOutcome, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
@@ -2393,6 +2393,7 @@ export function CandleChart({
                     .catch((err) => {
                         restoreLine();
                         reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                        if ((err as { orderRefused?: boolean } | null)?.orderRefused) reconcileAfterUnknownOutcome(); // 清掉「改單結果待確認」
                         onOrdersChangedRef.current?.();
                     });
             };
