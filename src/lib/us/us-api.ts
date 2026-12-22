@@ -144,7 +144,7 @@ export function hQuery<T>(path: string, account: Account, extra: Record<string, 
 /** refresh:true 跑 update_status（權威對帳）；false 只讀 sidecar 快取 */
 export function fetchUsTrades(account: Account, refresh = true): Promise<UsTrade[]> {
     return hQuery<UsTrade[]>('/api/v1/order/trades', account, { refresh })
-        .then(rows => Array.isArray(rows) ? rows.map(withUnknownResult) : rows);
+        .then(rows => Array.isArray(rows) ? rows.map(row => withUnknownResult(row)) : rows);
 }
 
 export function fetchUsTradeCacheHealth(account: Account): Promise<TradeCacheHealth> {

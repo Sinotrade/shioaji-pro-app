@@ -49,10 +49,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe.each(Object.entries(SENDS))('%s: Failed without the broker\'s answer', (_name, send) => {
-    it.each([
+    it.each<[string, Record<string, unknown>]>([
         ['74010', { }],
         ['another code, 請再確認委託狀態', { status_code: '1', msg: '連線逾時,請再確認委託狀態' }],
-        ...['74014', '30004', '20057', '20058'].map(code => [code, { status_code: code, msg: '委託失敗' }] as const),
+        ...['74014', '30004', '20057', '20058'].map((code): [string, Record<string, unknown>] => [code, { status_code: code, msg: '委託失敗' }]),
         ['a code without any message', { status_code: '99999', msg: '' }],
         ['忙線中', { status_code: '2', msg: '忙線中, 請稍後再查' }],
     ])('%s is an unknown result, sent once', async (_case, over) => {
@@ -93,8 +93,10 @@ it.each([
     answers(row);
     if ('listed' in over) { /* as the answer of a send it is unknown, see above */ } else if (refused) expect(classifyOrderError(await failure(SENDS.stock()))).not.toBe('unknown');
     else await expect(SENDS.stock()).resolves.toBeTruthy();
-    answers([row]);
-    expect((await fetchTrades('F', F1, { refresh: true }))[0]!.status.status).toBe(refused ? 'Failed' : 'PendingSubmit');
+    answers([row, row]);
+    const want = refused ? 'Failed' : 'PendingSubmit';
+    expect((await fetchTrades('F', F1, { refresh: true })).map(t => t.status.status)).toEqual([want, want]);
+    expect((await fetchUsTrades(H1)).map(t => t.status.status)).toEqual([want, want]);
 });
 
 it('the order is listed as 未確認 by its id, only when it has one', async () => {

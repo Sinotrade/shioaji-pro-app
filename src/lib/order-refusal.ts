@@ -7,7 +7,7 @@ import { ACTIVE_ORDER_STATUSES } from './types/order';
 
 interface Answer { status?: string | null; status_code?: string | number | null; msg?: string | null }
 /** A place answer or a listed order. */
-interface Answered { status: Answer; order?: { ordno?: string | null } | null }
+interface Answered { status: Answer; order?: { id?: string | null; ordno?: string | null } | null }
 
 // 74010-74014: 「處理中, 請再確認委託狀態」, without any order id. 74015: 「忙線中」.
 // The others may stand too, as far as we know.

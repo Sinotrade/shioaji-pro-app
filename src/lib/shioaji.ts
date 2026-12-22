@@ -1072,7 +1072,7 @@ const sentOrder = (code: string, { action, price, quantity, price_type, custom_f
 
 /** An order whose result is unknown is listed as 未確認 when it has an id: a
  * later report or 更新委託 corrects the same row. */
-const answeredTrade = (account: Account) => (trade: Trade): Trade => {
+const answeredTrade = (account: Account | undefined) => (trade: Trade): Trade => {
     if (isResultUnknown(trade, true) && trade.order?.id) observeTradeResponse(withUnknownResult(trade, true), account);
     return ensureAccepted(trade);
 };
@@ -1425,7 +1425,7 @@ export function fetchTrades(
         if (getApiBase() !== base) return Promise.reject(new Error('查詢期間伺服器已變更，已丟棄回應；請重新更新'));
         return accountQueryPost<Trade[]>('/api/v1/order/trades', accountType, account,
             options?.refresh === undefined ? {} : { refresh: options.refresh }, undefined, generation)
-            .then(rows => Array.isArray(rows) ? rows.map(withUnknownResult) : rows);
+            .then(rows => Array.isArray(rows) ? rows.map(row => withUnknownResult(row)) : rows);
     };
     // 證券帳戶：這個 sidecar 第一次查委託成交前先載入權證合約表，權證委託才會
     // 標 WRT（#409）；載過之後照原本同步送出
