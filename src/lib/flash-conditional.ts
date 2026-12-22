@@ -5,8 +5,11 @@
 
 import type { PanelBracketRequest } from './conditional/panel-bracket';
 import { protectionTargets, type ProtectionScope, type ProtectionSnapshot } from './flash-trigger';
+import { lastOpen } from './limit-state';
+import { sessionTrade } from './session-price';
 import type { NewTrigger, TriggerOrder, TriggerPatch } from './trigger-engine';
 import type { ContractBase } from './types/contract';
+import type { Snapshot } from './types/market';
 import type { Account } from './types/portfolio';
 
 export async function flashAddTrigger(t: NewTrigger, contract: ContractBase, account: Account): Promise<TriggerOrder | null> {
@@ -110,11 +113,12 @@ export async function flashReadClose(account: Account, orderId: string): Promise
     return { final, filled: Math.max(Number(t.status?.deal_quantity) || 0, deals) };
 }
 
-/** #216 the traded price of `code` now (null: no tick yet). */
-export async function flashLastPrice(code: string): Promise<number | null> {
+/** #216 the price `contract` traded at in this session: the live one, else the
+ * panel's snapshot (null: none yet; a price of an earlier session never counts, #677). */
+export async function flashLastPrice(contract: Parameters<typeof lastOpen>[0] & { code: string }, snapshot?: Snapshot): Promise<number | null> {
     const { getQuote } = await import('./stream');
-    const close = Number(getQuote(code)?.tick?.close);
-    return Number.isFinite(close) && close > 0 ? close : null;
+    const price = sessionTrade(getQuote(contract.code), snapshot, lastOpen(contract));
+    return price !== null && Number.isFinite(price) && price > 0 ? price : null;
 }
 
 /** #216 still the protection environment `env` (server + mode). */

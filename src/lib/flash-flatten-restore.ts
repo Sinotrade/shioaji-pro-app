@@ -5,8 +5,10 @@
 // re-reads the position and, once, puts the protection back for what is
 // still held (capped by the position and by what was protected), as plain
 // protective stop / take triggers at the prices they had. It never sends an
-// order: a stop already crossed now is not put back (it would fire at once)
-// and the user is told.
+// order: a stop already crossed by a trade of this session is not put back (it
+// would fire at once) and the user is told. Without such a trade everything is
+// put back (#677): the engine judges it on the first new trade, as it would
+// have done without the close.
 
 import type { ProtectionSnapshot } from './flash-trigger';
 // 「仍持有 N」是持倉數量：遮金額時不露，通知中心渲染時可重遮（#268）
@@ -82,7 +84,7 @@ export interface WatchDeps {
     readClose: () => Promise<CloseState | null>;
     /** signed held quantity in the order unit now (null: could not read) */
     readHeld: () => Promise<number | null>;
-    /** the traded price of THIS product now (null: unknown) */
+    /** the price THIS product traded at in this session (null: none yet) */
     last: () => number | null | Promise<number | null>;
     /** the protection environment is still the one the close was sent in */
     envOk: () => boolean | Promise<boolean>;
@@ -106,8 +108,7 @@ const UNPROTECTED_TAIL = '請到委託與持倉確認，必要時自行設定停
 /** After a 平倉: wait until the close order is final, re-read the position,
  * then put back (once) the protection for what is still held. `before` is
  * the signed position the close was sent for (order units). Nothing is put
- * back while the close may still fill, in another environment, or without a
- * price of this product to check crossed legs against. */
+ * back while the close may still fill or in another environment. */
 export async function restoreAfterUnfilledClose(before: number, snapshots: readonly ProtectionSnapshot[], code: string, unit: string,
     deps: WatchDeps): Promise<WatchOutcome> {
     if (!snapshots.length || before === 0) return 'none';
@@ -144,11 +145,8 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
         say('⚡ 平倉未成交，停損停利未恢復（未受保護）', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}；伺服器或模擬／正式模式已切換，沒有恢復。${UNPROTECTED_TAIL}`);
         return 'failed';
     }
-    const last = await deps.last();
-    if (last === null) {
-        say('⚡ 平倉未成交，停損停利未恢復（未受保護）', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}；沒有即時成交價可確認停損停利是否已穿價，沒有恢復。${UNPROTECTED_TAIL}`);
-        return 'failed';
-    }
+    // a price that cannot be read never costs the protection (#677)
+    const last = await bounded(Promise.resolve().then(() => deps.last()));
     // only protections that close what is held (a long's protection sells)
     const exit = held > 0 ? 'Sell' : 'Buy';
     const plan = restorePlan(snapshots.filter(s => s.exitAction === exit), remaining, last);
@@ -166,15 +164,16 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
     }
     const what = plan.legs.map(l => `${l.stop !== null ? `停損 ${l.stop}` : ''}${l.stop !== null && l.take !== null ? '・' : ''}${l.take !== null ? `停利 ${l.take}` : ''}`).join('；');
     const timed = snapshots.some(s => s.exitAction === exit && s.timed);
+    const waits = last === null ? '。目前沒有這個時段的成交價可比對，收到新的成交時若已到價，會照原設定觸發' : '';
     const notes = [...plan.skipped, ...(failed.length ? [`恢復未確認：${failed.join('、')}`] : [])];
     const unprotected = remaining - restored;
     if (restored > 0 && unprotected <= 0 && !notes.length) {
-        say('⚡ 平倉未成交，已恢復停損停利', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${what}（固定價格，不含移動停損${timed ? '與時間出場' : ''}）。不會自動再平倉`);
+        say('⚡ 平倉未成交，已恢復停損停利', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${what}（固定價格，不含移動停損${timed ? '與時間出場' : ''}）${waits}。不會自動再平倉`);
         return 'restored';
     }
     if (restored > 0) {
         say('⚡ 平倉未成交，停損停利只恢復一部分', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${secretMoney(`${restored} ${unit}`)}（${what}${timed ? '，不含時間出場' : ''}）${
-            unprotected > 0 ? `；未受保護 ${secretMoney(`${unprotected} ${unit}`)}` : ''}。${notes.join('；')}；請自行補上沒有恢復的部分`);
+            unprotected > 0 ? `；未受保護 ${secretMoney(`${unprotected} ${unit}`)}` : ''}${waits}。${notes.join('；')}${notes.length ? '；' : ''}請自行補上沒有恢復的部分`);
         return 'partly';
     }
     say('⚡ 平倉未成交，停損停利未恢復（未受保護）', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}，沒有停損停利。${notes.join('；') || '恢復未確認'}；請自行處理`);

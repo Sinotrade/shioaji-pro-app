@@ -19,6 +19,15 @@ export function sessionOpened(quote: Quote, snapshot: Snapshot | undefined, open
     return [timeOf(quote?.tick), timeOf(quote?.bidask), snapshotTime(snapshot)].some(t => t >= opened - LEAD_MS);
 }
 
+/** 這個時段真正的成交價；即時價與快照都不是這個時段的就是 null（不拿上一個時段的價判斷已穿價，#677） */
+export function sessionTrade(quote: Quote, snapshot: Snapshot | undefined, opened: number): number | null {
+    const real = realTrade(quote);
+    if (real && !beforeOpen(real, opened)) return Number(real.close) || null;
+    // 試撮中還沒有成交
+    if (quote?.tick && !real && !beforeOpen(quote.tick, opened)) return null;
+    return (snapshot && !(snapshotTime(snapshot) < opened) && snapshot.close) || null;
+}
+
 /**
  * last：最新的價（含試撮），給畫面置中與估值。traded：真正的成交價，給觸價方向與停損停利。
  * 依序用這個時段的即時價、這個時段的快照；都沒有而且已經開盤是 null，還沒開盤就用最近一個時段的。

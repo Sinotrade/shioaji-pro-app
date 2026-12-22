@@ -820,7 +820,11 @@ function FlashOrderTw({
 
     // 整股成交價：持倉損益估值與零股尚無成交前的梯形置中都用它
     // initialSnapshot 只有這個時段的；還沒開盤（例如國定假日）時用手上最近的
-    const lotPrices = sessionPrices(quote, initialSnapshot ?? latestSnapshot, opened);
+    const lotSnapshot = initialSnapshot ?? latestSnapshot;
+    const lotPrices = sessionPrices(quote, lotSnapshot, opened);
+    // 平倉的後續核對用最新的快照；面板換了商品就不是它的
+    const snapshotRef = useRef({ code: contract.code, snapshot: lotSnapshot });
+    snapshotRef.current = { code: contract.code, snapshot: lotSnapshot };
     const lotLast = lotPrices.last ?? (contract.reference || null);
     const priced = lotPrices.last !== null; // 不是參考價
     const last = odd ? sessionPrices(oddQuote, undefined, opened).traded : lotLast;
@@ -1825,7 +1829,7 @@ function FlashOrderTw({
                 return restoreAfterUnfilledClose(net, restoreFor(), contract.code, unit, {
                     readClose,
                     readHeld: () => flashReadHeld(account, codes, false),
-                    last: () => flashLastPrice(contract.code),
+                    last: () => flashLastPrice(contract, snapshotRef.current.code === contract.code ? snapshotRef.current.snapshot : undefined),
                     envOk: () => flashEnvIs(stop?.env),
                     // every restored protection its own OCO group (one firing never cancels another's legs)
                     restore: leg => flashRestoreProtection(restoreTriggers(leg, { code: contract.code, futures: true, odd: false,
