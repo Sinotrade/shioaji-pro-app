@@ -396,6 +396,8 @@ it('動態跟隨 stops with a notice when the session changes; the user starts i
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); }); // 13:45 過了
     expect(m.stock).toHaveBeenCalledTimes(4);
     expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '鋪單跟隨已停止', body: expect.stringContaining('時段') }));
+    const trades = m.stock.mock.calls.map((c, i) => gridTrade(c[1].price, `placed-${i + 1}`, 'Common'));
+    await act(async () => { view.update(createElement(GridTicket, { contract, trades })); });
     await act(async () => { btn('動態跟隨現價').props.onClick(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(m.stock.mock.calls.length).toBeGreaterThan(4);
