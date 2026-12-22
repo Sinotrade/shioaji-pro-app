@@ -52,6 +52,19 @@ function remember(key: string, { contract, type, odd }: Desired) {
 function forget(key: string) {
     if (ledger.delete(key)) saveLedger();
 }
+// #94 彈出視窗當掉、被強制結束時不會跑 pagehide，它要的行情沒有人退。每個彈出視窗活著
+// 就一直持有一把自己的鎖，主視窗排隊等同一把：只有那個視窗真的不見，瀏覽器才會把鎖讓
+// 出來。不用逾時判斷：隱藏視窗的計時器會變慢，會把活著的視窗誤認成不見。
+// 沒有 Web Locks 時維持原樣（不猜、不退）。
+const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+const lifeLock = (id: string) => `sj-quote-client:${id}`;
+let locked = false;
+let releaseLife: (() => void) | undefined;
+const watched = new Map<string, AbortController>();
+function stopWatching() {
+    for (const abort of watched.values()) abort.abort();
+    watched.clear();
+}
 let queue = Promise.resolve();
 const keyOf = (d: Desired) => JSON.stringify([d.contract.security_type, d.contract.exchange, d.contract.target_code || d.contract.code, d.type, ...(d.odd ? ['odd'] : [])]);
 const oddOpts = (d: Desired) => (d.odd ? [{ oddLot: true }] as const : [] as const);
@@ -92,7 +105,7 @@ async function subscribeKey(key: string, value: Desired, failed: Set<string>) {
     try { await subscribeQuote(value.contract, value.type, ...oddOpts(value)); active.set(key, value); } catch { failed.add(key); /* reconnect registry/manual re-acquire retries */ }
 }
 function sync(immediate = false) {
-    if (!canOwn()) { channel?.postMessage({ kind: 'desired', client, desired: [...local.values()].map(v => v.desired) }); return; }
+    if (!canOwn()) { channel?.postMessage({ kind: 'desired', client, locked, desired: [...local.values()].map(v => v.desired) }); return; }
     clients.set(client, new Map([...local].map(([k, v]) => [k, v.desired])));
     queue = queue.catch(() => undefined).then(async () => {
         if (!canOwn()) return;
@@ -145,6 +158,41 @@ function scheduleOrphanSweep() {
         sweepTimer = setTimeout(sweepOrphans, HELD_REPLY_MS);
     }, ORPHAN_SWEEP_DELAY_MS - HELD_REPLY_MS);
 }
+if (mirror && locks?.request) {
+    void locks.request(lifeLock(client), () => {
+        locked = true;
+        if (local.size) sync(); // 拿到鎖之前送出的清單沒有帶 locked，補送一次
+        return new Promise<void>(resolve => { releaseLife = resolve; });
+    }).catch(() => undefined);
+}
+/** 只等已持有自己那把鎖的視窗：等到了就是它不見了 */
+function watchClient(id: string) {
+    if (!locks?.request || watched.has(id)) return;
+    const watch = new AbortController();
+    watched.set(id, watch);
+    void locks.request(lifeLock(id), { signal: watch.signal }, () => { void clientGone(id, watch.signal); }).catch(() => undefined);
+}
+const wantedReplies = new Set<Set<string>>();
+/** 其他主視窗分頁自己的面板在用的行情（sidecar 的訂閱不分頁面，退了對方也斷） */
+async function askWantedElsewhere() {
+    const keys = new Set<string>();
+    wantedReplies.add(keys);
+    channel?.postMessage({ kind: 'wanted?' });
+    await new Promise(resolve => setTimeout(resolve, HELD_REPLY_MS));
+    wantedReplies.delete(keys);
+    return keys;
+}
+async function clientGone(id: string, signal: AbortSignal) {
+    const elsewhere = clients.get(id)?.size ? await askWantedElsewhere() : new Set<string>();
+    if (signal.aborted) return;
+    const gone = clients.get(id);
+    clients.delete(id);
+    watched.delete(id);
+    const desired = desiredNow();
+    // 別的分頁還在用的交給它退，這裡只是不再追蹤；其餘照一般的退訂流程
+    for (const key of gone?.keys() ?? []) if (elsewhere.has(key) && !desired.has(key)) { active.delete(key); forget(key); }
+    sync();
+}
 channel?.addEventListener('message', e => {
     if (e.data?.kind === 'hello') { if (!canOwn()) sync(); return; }
     if (e.data?.kind === 'held?') {
@@ -155,10 +203,19 @@ channel?.addEventListener('message', e => {
         if (Array.isArray(e.data.keys)) for (const key of e.data.keys) if (typeof key === 'string') heldElsewhere.add(key);
         return;
     }
+    if (e.data?.kind === 'wanted?') {
+        if (canOwn()) channel?.postMessage({ kind: 'wanted', keys: [...local.keys(), ...pinned.keys()] });
+        return;
+    }
+    if (e.data?.kind === 'wanted') {
+        if (Array.isArray(e.data.keys)) for (const key of e.data.keys) if (typeof key === 'string') for (const keys of wantedReplies) keys.add(key);
+        return;
+    }
     if (!canOwn() || e.data?.kind !== 'desired' || typeof e.data.client !== 'string' || !Array.isArray(e.data.desired)) return;
     const desired = (e.data.desired as Desired[]).filter(d => d?.contract?.code && ['Tick', 'BidAsk', 'Quote'].includes(d.type))
         .map((d): Desired => (d.odd === true ? { contract: d.contract, type: d.type, odd: true } : { contract: d.contract, type: d.type }));
     clients.set(e.data.client, new Map(desired.map(d => [keyOf(d), d])));
+    if (e.data.locked === true) watchClient(e.data.client);
     sync();
 });
 if (!mirror) channel?.postMessage({ kind: 'hello' });
@@ -166,7 +223,7 @@ const stopStatus = subscribeStatusStore(() => {
     if (getStreamStatus() === 'live') { sync(); scheduleOrphanSweep(); }
 });
 const stopOwner = subscribeStreamOwner(() => {
-    if (!canOwn()) { active.clear(); clients.clear(); }
+    if (!canOwn()) { active.clear(); clients.clear(); stopWatching(); }
     if (canOwn()) channel?.postMessage({ kind: 'hello' });
     sync();
 });
@@ -224,6 +281,8 @@ function dispose() {
     saveLedger();
     local.clear();
     sync(true);
+    stopWatching();
+    releaseLife?.();
     channel?.close();
 }
 if (typeof window !== 'undefined') window.addEventListener('pagehide', dispose, { once: true });
