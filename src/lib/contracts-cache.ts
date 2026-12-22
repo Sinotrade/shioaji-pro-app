@@ -71,18 +71,32 @@ export function primeContract(contract: ContractInfo) {
     emit();
 }
 
+const refreshSeq = new Map<string, number>();
+let refreshes = 0;
+
+/** 內容一樣就留著原本的物件：連線一重連就重讀，圖表不必因此重載歷史 */
+const sameContract = (a: ContractInfo, b: ContractInfo) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * 重新讀取這個視窗用到的商品；`only` 只讀這幾個（上次回傳的）。
+ * 回傳沒讀到、值得再試的商品；404（下市、到期）不會因為再試而有，不列。
+ */
 export async function refreshCachedContracts(
     securityType?: SecurityType,
-): Promise<void> {
+    only?: ReadonlySet<string>,
+): Promise<string[]> {
     const targets = new Map<string, ContractInfo>();
     for (const contract of typedCache.values()) {
         if (securityType && contract.security_type !== securityType) continue;
+        if (only && !only.has(typedKey(contract.code, contract.security_type))) continue;
         targets.set(
             typedKey(contract.code, contract.security_type),
             contract,
         );
     }
-    if (targets.size === 0) return;
+    if (targets.size === 0) return [];
+    const seq = ++refreshes;
+    for (const key of targets.keys()) refreshSeq.set(key, seq);
 
     const targetList = [...targets.values()];
     const refreshed = await Promise.allSettled(
@@ -91,11 +105,19 @@ export async function refreshCachedContracts(
         ),
     );
     let changed = false;
+    const failed: string[] = [];
     refreshed.forEach((result, index) => {
-        if (result.status !== 'fulfilled') return;
         const previous = targetList[index];
         if (!previous) return;
+        const key = typedKey(previous.code, previous.security_type);
+        // 之後又重讀了一次：以那一次為準，晚到的舊回覆不能蓋回去
+        if (refreshSeq.get(key) !== seq) return;
+        if (result.status !== 'fulfilled') {
+            if ((result.reason as { status?: unknown } | null)?.status !== 404) failed.push(key);
+            return;
+        }
         const next = result.value;
+        if (sameContract(typedCache.get(key) ?? previous, next)) return;
         for (const entries of [cache, typedCache]) {
             for (const [key, cached] of entries) {
                 if (
@@ -118,6 +140,7 @@ export async function refreshCachedContracts(
         changed = true;
     });
     if (changed) emit();
+    return failed;
 }
 
 export async function ensureContract(

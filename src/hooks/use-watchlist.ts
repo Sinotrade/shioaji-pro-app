@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ensureContract,
     primeContract,
-    refreshCachedContracts,
 } from '../lib/contracts-cache';
 import {
     addWatchlistContracts,
@@ -1395,25 +1394,17 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     }, [retryKey]);
 
     useEffect(() => {
+        // 商品快取由 contract-refresh 在每個視窗重讀，這裡只重讀清單
         let timer: ReturnType<typeof setTimeout> | null = null;
-        let pendingType: SecurityType | null | undefined;
         const off = onContractEvent((event) => {
             if (!event.base_changed && !event.info_changed) return;
-            const eventType = event.security_type as SecurityType | null;
-            if (!timer) {
-                pendingType = eventType;
-            } else if (pendingType !== eventType) {
-                pendingType = null;
-            }
             if (timer) clearTimeout(timer);
             timer = setTimeout(() => {
                 const id = activeIdRef.current;
-                void refreshCachedContracts(pendingType ?? undefined);
                 if (id === HOLDINGS_ID) void refreshHeld.current();
                 else if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
                 else replayContractEvent.current(id);
                 timer = null;
-                pendingType = undefined;
             }, 250);
         });
         return () => {
