@@ -155,9 +155,6 @@ describe('NewConditionalDialog', () => {
         expect(m.add.mock.calls[0]![0]).toMatchObject({ price: 902, send: { type: 'LMT', ticks: -2 } });
     });
 
-    it('an option at night: a trigger with a limit far from every live price is a typo, said before it is created (#659)', async () => {
-    });
-
     it('an option at night: a price far from every live price is pointed out next to the field, never refused (#659)', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(new Date('2026-12-22T21:00:00+08:00'));
