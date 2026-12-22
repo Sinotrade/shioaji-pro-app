@@ -3,7 +3,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useQuery } from './use-query';
 import type { Account } from '../lib/types/portfolio';
-import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
+import { beginServerInfoRequest, forgetServerInfo, knownServerInfo, observeServerInfo } from '../lib/server-info-store';
 
 const api = vi.hoisted(() => ({ base: 'http://fixture', accounts: [] as Account[] }));
 vi.mock('../lib/runtime', () => ({ getApiBase: () => api.base }));
@@ -21,7 +21,7 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1789200000000); api.base
 afterEach(async () => { await act(async () => { for (const root of roots.splice(0)) root.unmount(); }); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('session shared query', () => {
-    it.each(['production', 'unknown', 'roundtrip', 'removed'] as const)('discards a buffered account report after %s changes while another read waits', async change => {
+    it.each(['unknown', 'removed'] as const)('discards a buffered account report after %s changes while another read waits', async change => {
         const mode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
         mode(true);
         api.accounts = ['a', 'b'].map(account_id => ({ account_type: 'S', broker_id: 'fixture', account_id, signed: false, username: '', person_id: '' }));
@@ -37,10 +37,58 @@ describe('session shared query', () => {
         let run!: Promise<void>;
         await act(async () => { vi.advanceTimersByTime(1600); run = value.refresh(); });
         if (change === 'removed') api.accounts = api.accounts.slice(1);
-        else if (change === 'unknown') forgetServerInfo(api.base);
-        else { mode(false); if (change === 'roundtrip') mode(true); }
+        else forgetServerInfo(api.base);
         await act(async () => { pending.resolve('late'); await run; });
         expect(value).toMatchObject({ data: 'previous', updatedAt, loading: false, error: expect.stringContaining('已丟棄回應') });
+    });
+
+    describe('server comes back in the other mode', () => {
+        const mode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
+        const account: Account = { account_type: 'S', broker_id: 'fixture', account_id: 'a', signed: true, username: '', person_id: '' };
+        beforeEach(() => { api.accounts = [account]; mode(true); });
+
+        it.each([['with accounts', true], ['without accounts', false]] as const)('drops the figures and reads again, never showing the old ones (%s)', async (_name, scoped) => {
+            const next = deferred(); const seen: { mode?: boolean; data?: string }[] = [];
+            const fetcher = vi.fn<() => Promise<string>>().mockResolvedValueOnce('simulated').mockReturnValueOnce(next.promise);
+            const receive = (v: Snapshot) => { seen.push({ mode: knownServerInfo()?.simulation, data: v.data }); };
+            await mount({ fetcher, scope: 'pnl', accounts: scoped ? api.accounts : undefined, receive });
+            expect(seen.at(-1)).toEqual({ mode: true, data: 'simulated' });
+            await act(async () => { forgetServerInfo(api.base); });
+            await act(async () => { mode(false); });
+            expect(fetcher).toHaveBeenCalledTimes(2);
+            expect(seen.at(-1)).toEqual({ mode: false, data: undefined });
+            await act(async () => { next.resolve('production'); });
+            expect(seen.at(-1)!.data).toBe('production');
+            expect(seen.filter(v => v.mode === false && v.data === 'simulated')).toEqual([]);
+        });
+        it('an unmounted panel finds nothing of the old mode when it opens again', async () => {
+            let value!: Snapshot; const receive = (v: Snapshot) => { value = v; };
+            const root = await mount({ fetcher: async () => 'simulated', scope: 'pnl', receive });
+            await act(async () => { root.unmount(); });
+            mode(false);
+            const next = deferred();
+            await mount({ fetcher: () => next.promise, scope: 'pnl', receive });
+            expect(value.data).toBeUndefined();
+            await act(async () => { next.resolve('production'); });
+            expect(value.data).toBe('production');
+        });
+        it.each(['production', 'roundtrip'] as const)('a read under way during the switch is never shown (%s)', async change => {
+            const old = deferred(); const seen: Snapshot[] = [];
+            const fetcher = vi.fn<() => Promise<string>>().mockResolvedValue('fresh').mockReturnValueOnce(old.promise);
+            await mount({ fetcher, scope: 'pnl', receive: v => { seen.push(v); } });
+            await act(async () => { mode(false); if (change === 'roundtrip') mode(true); });
+            await act(async () => { old.resolve('late'); });
+            expect(seen.at(-1)).toMatchObject({ data: 'fresh', error: null, loading: false });
+            expect(seen.some(v => v.data === 'late')).toBe(false);
+        });
+        it('a reconnect in the same mode keeps the figures without another query', async () => {
+            let value!: Snapshot; const fetcher = vi.fn(async () => 'simulated');
+            await mount({ fetcher, scope: 'pnl', accounts: api.accounts, receive: v => { value = v; } });
+            await act(async () => { forgetServerInfo(api.base); });
+            await act(async () => { mode(true); });
+            expect(value.data).toBe('simulated');
+            expect(fetcher).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe('mode learned while the first query is running (page start)', () => {
@@ -81,11 +129,21 @@ describe('session shared query', () => {
             info(true);
             await act(async () => { q.first.resolve('early'); });
             expect(q.last().loading).toBe(true);
-            info(false);
+            await act(async () => { info(false); });
             await act(async () => { second.resolve('simulation'); });
+            // the production read replaces it
+            expect(q.last()).toMatchObject({ data: 'reread', error: null, loading: false });
+            expect(q.fetcher).toHaveBeenCalledTimes(3);
+            expect(q.seen.some(v => v.data === 'simulation')).toBe(false);
+        });
+        it('stops after three silent rereads and shows the error', async () => {
+            const q = await start();
+            q.fetcher.mockImplementation(async () => { forgetServerInfo(api.base); return 'never current'; });
+            forgetServerInfo(api.base);
+            await act(async () => { q.first.resolve('early'); await q.last().refresh(); });
+            expect(q.fetcher).toHaveBeenCalledTimes(4);
             expect(q.last()).toMatchObject({ error: expect.stringContaining('已丟棄回應'), loading: false });
             expect(q.last().data).toBeUndefined();
-            expect(q.fetcher).toHaveBeenCalledTimes(2);
         });
         it('another server is never read into this scope', async () => {
             const q = await start();

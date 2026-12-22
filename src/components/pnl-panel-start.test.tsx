@@ -15,7 +15,7 @@ vi.mock('../lib/shared-stream', () => ({
 
 import { PnlPanel } from './pnl-panel';
 import { ensureStream } from '../lib/stream';
-import { watchProtectionEnv } from '../lib/protection-env';
+import { refreshProtectionEnv, watchProtectionEnv } from '../lib/protection-env';
 import { knownServerInfo } from '../lib/server-info-store';
 
 class FakeEventSource {
@@ -34,7 +34,7 @@ const text = () => JSON.stringify(view!.toJSON());
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)); });
 afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); });
 
-it('第一次得知模式後自動重讀，不顯示模式已變更', async () => {
+it('第一次得知模式後自動重讀，不顯示模式已變更；真的換成正式時不留模擬損益', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('EventSource', FakeEventSource);
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
@@ -62,4 +62,19 @@ it('第一次得知模式後自動重讀，不顯示模式已變更', async () =
     await settle();
     expect(text()).toContain('+300');
     expect(text()).not.toContain('111');
+
+    // the sidecar restarts in production on the same address: the simulated
+    // profit leaves the screen before the production answer arrives
+    m.simulation = false;
+    await act(async () => { FakeEventSource.last.onerror!(); });
+    await settle();
+    await act(async () => { await refreshProtectionEnv(); });
+    await settle();
+    expect(knownServerInfo()?.simulation).toBe(false);
+    expect(text()).not.toContain('300');
+    expect(m.pnl).toHaveLength(3);
+    await act(async () => { m.pnl[2]!([row(777)]); });
+    await settle();
+    expect(text()).toContain('+777');
+    expect(text()).not.toContain('300');
 });
