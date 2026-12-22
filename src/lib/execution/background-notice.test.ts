@@ -152,7 +152,7 @@ it('an exit whose report has an unknown code: told at once and once more, on the
     const risk = 'TXFR1：可能沒送出，部位可能沒有保護。請先到委託分頁核對，不要重送。';
     expect(fire('unconfirmed', '委託處理中')).toEqual({ kind: 'err', title: '停損停利單結果不明',
         body: `${risk}\n券商回覆：委託處理中。正在查詢，仍不明會再通知。` });
-    const again = { title: '停損停利單仍無法確認', body: 'TXFR1：請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。' };
+    const again = { title: '停損停利單仍無法確認', body: 'TXFR1：部位可能沒有保護。請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。' };
     expect(fire('stillUnconfirmed', '')).toEqual({ kind: 'err', ...again });
     // the system one has the same text without the broker's words
     expect(m.unconfirmedNotify.mock.calls).toEqual([
@@ -177,6 +177,23 @@ it.each([['price', '觸價單'], ['time', '條件單']])('an entry (%s) with an 
     expect(shown()[0]).toEqual({ kind: 'err', title: `${what}結果不明`,
         body: 'TXFR1：委託可能已成立。請先到委託分頁核對，不要重送。\n券商回覆：委託處理中。正在查詢，仍不明會再通知。' });
     expect(m.unconfirmedNotify).not.toHaveBeenCalled();
+});
+
+it.each(['flatten', 'trigger'])('a close (%s) with an unknown code says the position may still be open', async kind => {
+    await started();
+    const id = `close-${kind}`;
+    const close = { ...bracket(id), kind, levels: [{ id: 't0', phase: 'firing', exit: null, orders: [], entry: { type: 'time' } }] };
+    bg.__setBackgroundInvokeForTest((async (cmd: string) => cmd === 'execution_programs' ? { revision: id, programs: [close] } : null) as never, { desktop: true });
+    m.unconfirmedNotify.mockClear(); m.notify.mockClear();
+    const fire = (code: string) => m.handlers['execution://notice']!({ payload: [{ code, programId: id, levelId: 't0', detail: '' }] });
+    const first = { title: '平倉單結果不明', body: 'TXFR1：可能沒送出，部位可能還沒平倉。請先到委託分頁核對，不要重送。\n正在查詢，仍不明會再通知。' };
+    const again = { title: '平倉單仍無法確認', body: 'TXFR1：部位可能還沒平倉。請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。' };
+    fire('unconfirmed');
+    await vi.waitFor(() => expect(m.unconfirmedNotify).toHaveBeenCalledTimes(1));
+    fire('stillUnconfirmed');
+    await vi.waitFor(() => expect(m.unconfirmedNotify.mock.calls).toEqual([[first], [again]]));
+    const shown = m.notify.mock.calls.map(c => c[0]).filter(n => n.title.startsWith('平倉單'));
+    expect(shown).toEqual([{ kind: 'err', ...first }, { kind: 'err', ...again }]);
 });
 
 it('a notice of a program not in the list yet: the list is read again, else a neutral warning', async () => {

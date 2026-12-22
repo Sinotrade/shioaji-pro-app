@@ -554,16 +554,18 @@ function secretQuantities(text: string): string {
 /** An order whose report has a code we do not know: it may stand or not.
  * `again`: still open after the last look at the order list. Short, with
  * what to do first; `broker` (the broker's own words) only in the App. */
-function unconfirmedText(o: { owner: OrderProgram | undefined; exit: boolean; again: boolean; broker?: string }): { title: string; body: string } {
+function unconfirmedText(o: { owner: OrderProgram | undefined; exit: boolean; closes: boolean; again: boolean; broker?: string }): { title: string; body: string } {
     const timed = !!o.owner?.levels.some(lv => lv.entry.type === 'time');
-    const what = o.exit ? '停損停利單' : o.owner && !timed ? '觸價單' : '條件單';
+    const what = o.exit ? '停損停利單' : o.closes ? '平倉單' : o.owner && !timed ? '觸價單' : '條件單';
     const code = o.owner ? `${o.owner.binding.contract.quoteCode}：` : '';
     if (o.again) {
-        return { title: `${what}仍無法確認`, body: `${code}請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。` };
+        const still = o.exit ? '部位可能沒有保護。' : o.closes ? '部位可能還沒平倉。' : '';
+        return { title: `${what}仍無法確認`, body: `${code}${still}請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。` };
     }
     const risk = o.exit ? '可能沒送出，部位可能沒有保護。'
-        : o.owner ? '委託可能已成立。'
-            : '可能沒送出。若是停損停利，部位可能沒有保護。';
+        : o.closes ? '可能沒送出，部位可能還沒平倉。'
+            : o.owner ? '委託可能已成立。'
+                : '可能沒送出。若是停損停利，部位可能沒有保護。';
     const broker = o.broker?.trim().replace(/。$/, '');
     return {
         title: `${what}結果不明`,
@@ -742,9 +744,12 @@ function showNotice(n: Notice, reread = false): void {
     // a stop / take that may not have gone out: the position may have no protection
     const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
     if (unconfirmed) {
-        const about = { owner, exit: exit && !!owner, again: code === 'stillUnconfirmed' };
+        // a timed exit or a 收盤前平倉 closes the position without being a stop
+        const closes = !exit && !!owner && !owner.opens
+            && (owner.kind === 'flatten' || (owner.kind === 'trigger' && owner.levels.some(lv => lv.entry.type === 'time')));
+        const about = { owner, exit: exit && !!owner, closes, again: code === 'stillUnconfirmed' };
         notify({ kind: 'err', ...unconfirmedText({ ...about, broker: noticeBody(code, n.detail, false) ?? '' }) });
-        if (about.exit) void sendUnconfirmedExitSystemNotification(unconfirmedText(about));
+        if (about.exit || closes) void sendUnconfirmedExitSystemNotification(unconfirmedText(about));
         return;
     }
     const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];

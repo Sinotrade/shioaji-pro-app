@@ -77,7 +77,7 @@ export function sendExitProblemSystemNotification(code: string, word: string, re
     }));
 }
 
-/** A stop / take whose report leaves it open. Always, like the one above;
+/** A stop / take or a close whose report leaves it open. Always, like the one above;
  * the caller leaves the broker's own words out (they may name an amount). */
 export function sendUnconfirmedExitSystemNotification(text: { title: string; body: string }): Promise<boolean> {
     return send(() => text);
