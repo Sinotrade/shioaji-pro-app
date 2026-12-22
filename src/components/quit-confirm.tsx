@@ -64,8 +64,8 @@ export function QuitConfirmHost() {
             {protective && <div>{protective}</div>}
             {ask.armed.total > 0 && <div>
                 {update
-                    ? '重新啟動期間沒有人盯價，停損停利不會觸發。啟動後若已穿價，會先等你確認。'
-                    : '結束後沒有人盯價，停損停利不會觸發。下次開啟時若已穿價，會先等你確認。'}
+                    ? '重新啟動期間沒有人盯價，這些條件單不會觸發。啟動後若已穿價，會先等你確認。'
+                    : '結束後沒有人盯價，這些條件單不會觸發。下次開啟時若已穿價，會先等你確認。'}
             </div>}
             {running && <div>{running}</div>}
         </Dialog>

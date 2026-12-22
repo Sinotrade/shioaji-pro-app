@@ -31,9 +31,9 @@ it('names how many, what they protect, and what quitting means', async () => {
     act(() => { quit = confirmLeaving('quit', { total: 3, protective: 2, running: [{ name: '鋪單跟隨', count: 1 }] }); });
     const all = text(r.root);
     expect(all).toContain('還有 3 張條件單在盯價');
-    expect(all).toContain('其中 2 張是停損停利。');
+    expect(all).toContain('其中至少 2 張是停損停利。');
     expect(all).toContain('另有 1 個鋪單跟隨在執行，也會停止。');
-    expect(all).toContain('結束後沒有人盯價，停損停利不會觸發');
+    expect(all).toContain('結束後沒有人盯價，這些條件單不會觸發');
     act(() => { r.root.findAllByType('button').find(b => text(b) === '仍要結束')!.props.onClick(); });
     await expect(quit).resolves.toBe(true);
     let update!: Promise<boolean>;

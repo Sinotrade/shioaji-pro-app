@@ -76,7 +76,7 @@ describe('what counts', () => {
     });
 
     it('says in one line what they protect', () => {
-        expect(protectiveText({ total: 3, protective: 2, running: [] })).toBe('其中 2 張是停損停利。');
+        expect(protectiveText({ total: 3, protective: 2, running: [] })).toBe('其中至少 2 張是停損停利。');
         expect(protectiveText({ total: 2, protective: 2, running: [] })).toBe('都是停損停利。');
         expect(protectiveText({ total: 2, protective: 0, running: [] })).toBeNull();
     });
@@ -138,6 +138,20 @@ describe('quit', () => {
         await flush();
         expect(m.invoke).toHaveBeenLastCalledWith('app_quit_answer', { id: 3, answer: 'quit' });
         expect(getLeaveAsk()).toBeNull();
+    });
+
+    it('does not ask a second time while the App asks by itself', async () => {
+        m.triggers = [stop('a')];
+        await listenQuitRequests();
+        m.onQuit!({ payload: 6 }); // asked, then the page hung
+        await flush();
+        expect(getLeaveAsk()).not.toBeNull();
+        m.invoke.mockRejectedValue(new Error('native question open'));
+        m.onQuit!({ payload: 7 });
+        await flush();
+        expect(getLeaveAsk()).toBeNull();
+        expect(m.invoke.mock.calls.map(c => c[1])).not.toContainEqual({ id: 7, answer: 'stay' });
+        m.invoke.mockReset().mockResolvedValue(undefined);
     });
 
     it('a second quit press keeps one question open', async () => {

@@ -72,9 +72,10 @@ export function armedNow(): Armed {
     });
 }
 
+/** 「至少」: a futures condition does not tell whether it opens or closes. */
 export function protectiveText(a: Armed): string | null {
     if (a.protective === 0) return null;
-    return a.protective === a.total ? '都是停損停利。' : `其中 ${a.protective} 張是停損停利。`;
+    return a.protective === a.total ? '都是停損停利。' : `其中至少 ${a.protective} 張是停損停利。`;
 }
 
 const runningCount = (a: Armed) => a.running.reduce((sum, r) => sum + r.count, 0);
@@ -163,7 +164,15 @@ export async function listenQuitRequests(): Promise<() => void> {
         void (async () => {
             const armed = armedNow();
             // the App waits for the user only once it knows the question is open
-            if (armed.total + runningCount(armed) > 0) await reply('asking');
+            if (armed.total + runningCount(armed) > 0) {
+                try {
+                    await reply('asking');
+                } catch {
+                    // the App asks by itself, or was already answered: one question only
+                    if (ask?.why === 'quit') answerLeave(false);
+                    return;
+                }
+            }
             await reply(await confirmLeaving('quit', armed) ? 'quit' : 'stay');
         })().catch(() => undefined); // no answer: the App asks or quits by itself
     });
