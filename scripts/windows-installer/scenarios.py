@@ -23,14 +23,14 @@ ZH = {
     "me": "只有我", "all": "所有人", "install": "安裝", "update": "更新", "cancel": "取消", "retry": "重試",
     "desktop": "建立桌面捷徑", "login": "登入 Windows 時啟動", "open": "裝完後開啟", "open_up": "更新後開啟",
     "default": "用預設位置", "change": "變更", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
-    "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "remove": "解除安裝", "removed": "已解除安裝", "not_removed": "解除安裝沒有完成",
+    "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "remove": "解除安裝", "removing": "正在解除安裝", "removed": "已解除安裝", "not_removed": "解除安裝沒有完成",
     "data": "一併刪除設定和版面", "bad": "無法寫入", "path": "完整的資料夾",
 }
 EN = {
     "me": "Only me", "all": "All users", "install": "Install", "update": "Update", "cancel": "Cancel", "retry": "Retry",
     "desktop": "Desktop shortcut", "login": "Start when I sign in", "open": "Open when finished", "open_up": "Open when finished",
     "default": "Use default", "change": "Change", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
-    "still": "still open", "working": "ing", "now": "New version", "close": "Close", "remove": "Uninstall", "removed": "Uninstalled", "not_removed": "Uninstall did not finish",
+    "still": "still open", "working": "ing", "now": "New version", "close": "Close", "remove": "Uninstall", "removing": "Uninstalling", "removed": "Uninstalled", "not_removed": "Uninstall did not finish",
     "data": "Also delete settings and layouts", "bad": "Can't write", "path": "full folder path",
 }
 
@@ -464,11 +464,14 @@ def uninstall_pages(who, lang, percent):
         w.click(L["data"])
         check(w.checked(L["data"]), "the box can be ticked")
         w.shot(f"{n}-43-uninstall-ticked")
-    w.click(L["remove"])
-    for i in range(3):
-        if setups():
-            setups()[0].grab(f"{n}-44-uninstall-progress-{i}")
-        time.sleep(0.4)
+    w.front()
+    u.PostMessageW(w.find(L["remove"], "Button"), 0xF5, 0, 0)  # BM_CLICK: the next page is only there for a moment
+    end, seen = time.time() + 5, False
+    while time.time() < end and not seen:
+        seen = any(x.has(L["removing"]) for x in setups())
+        if seen:
+            w.grab(f"{n}-44-uninstall-progress")
+    say(f"  progress page seen: {seen}")
     w = window(L["removed"], 60)
     if not check(bool(w), "last page"):
         return
@@ -965,6 +968,7 @@ def locked_file():
             x = window("安裝沒有完成", 10)
             if check(bool(x), "the window says that it did not finish"):
                 x.shot("zh-100-27-failed")
+                check(x.has("無法寫入 mkcert.exe"), f"and names the file {x.texts()}")
                 x.click("關閉")
             check(p.wait(15) not in (0, None), "can be closed, ends with an error")
             holder.terminate()

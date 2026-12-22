@@ -1469,6 +1469,13 @@ FunctionEnd
 Function SjFinishPage
   !insertmacro SjTrace "SjFinishPage"
   ${If} ${Abort}
+    ; Stopped at a file: the last text is "Copying x".
+    StrLen $0 "$(sjCopying) "
+    StrCpy $1 $SjFailure $0
+    ${If} $1 == "$(sjCopying) "
+      StrCpy $R5 $SjFailure "" $0
+      StrCpy $SjFailure "$(sjCopyFailed)"
+    ${EndIf}
     StrCpy $R1 "$(sjFailed)"
     Call SjFailedPage
     Return

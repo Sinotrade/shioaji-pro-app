@@ -66,7 +66,7 @@ Function un.SjConfirmPage
     !insertmacro SjLabel $R3 740 690 2430 90 "$(sjMe)" ${SJ_FG}
   ${EndIf}
   !insertmacro SjCheck $DeleteAppDataCheckbox CheckBox 140 950 3030 "$(sjRemoveData)" 0
-  !insertmacro SjLabel $R3 300 1080 2870 90 "$(sjRemoveDataHint)" ${SJ_MUTED}
+  !insertmacro SjLabel $R3 277 1080 2893 90 "$(sjRemoveDataHint)" ${SJ_MUTED}
   !insertmacro SjButtons "$(sjRemove)" 500 "$(^CancelBtn)"
   nsDialogs::Show
 FunctionEnd
