@@ -8,11 +8,13 @@ Copy-Item "$PSScriptRoot\*.ps1" $T
 icacls $T /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $log = [Collections.Generic.List[string]]::new()
+trap { $log.Add("SCRIPT ERROR $_ $($_.InvocationInfo.PositionMessage)"); $log | Set-Content "$O\log.txt" -Encoding utf8; Write-Host $log[-1]; exit 2 }
 function Say($s) { $line = "$(Get-Date -Format HH:mm:ss) $s"; Write-Host $line; $log.Add($line) }
 
 # ---- versions: the newest published release and the one before it ----
-$rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=20" |
-  Where-Object { -not $_.draft -and -not $_.prerelease } | Sort-Object { [version]$_.tag_name.TrimStart('v') } -Descending
+# the parentheses matter: Invoke-RestMethod emits a JSON array as one object
+$rel = @((Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=20" -MaximumRetryCount 6 -RetryIntervalSec 20) |
+  Where-Object { -not $_.draft -and -not $_.prerelease } | Sort-Object { [version]$_.tag_name.TrimStart('v') } -Descending)
 $to = $rel[0].tag_name.TrimStart('v'); $from = $rel[1].tag_name.TrimStart('v')
 if ($Scenario -like '3*') { $from = '0.1.40' }
 function Get-Asset($v, $kind) {
