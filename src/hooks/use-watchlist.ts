@@ -98,15 +98,19 @@ export const memberLinkKey = (contract: MemberBase) =>
 
 const isUsMember = (contract: MemberBase) => contract.region === 'US';
 
+// 伺服器上存的 target_code：和商品資料裡的可能不同，之後查不到商品資料時要照存的送回
+const storedTargets = new WeakMap<ContractInfo, string | null>();
+
 /** ContractInfo → 伺服器清單的成員格式；美股帶 region（台股維持舊格式） */
 function toWire(contract: ContractInfo): ServerWatchlistContract {
+    const stored = storedTargets.get(contract);
+    const target = stored === undefined ? contract.target_code : stored;
     return {
         security_type: contract.security_type,
         exchange: contract.exchange ?? '',
         code: contract.code,
         ...(contract.region === 'US' ? { region: 'US' as const } : {}),
-        // 查不到商品資料的成員沒有別處可以補回這個欄位
-        ...(isExpiredMember(contract) && contract.target_code ? { target_code: contract.target_code } : {}),
+        ...(target ? { target_code: target } : {}),
     };
 }
 
@@ -181,6 +185,12 @@ function placeholder(base: ServerWatchlistContract, reason: string): ContractInf
 
 /** 一檔查不到不能讓整份清單失敗：沿用先前查到的商品資料（known），沒有就留一列標出原因 */
 async function resolveMember(base: ServerWatchlistContract, known?: ContractInfo): Promise<ContractInfo> {
+    const contract = await lookupMember(base, known);
+    storedTargets.set(contract, base.target_code ?? null);
+    return contract;
+}
+
+async function lookupMember(base: ServerWatchlistContract, known?: ContractInfo): Promise<ContractInfo> {
     try {
         const contract = await resolveWatchlistContract(base);
         failedLookups.delete(contract);
@@ -192,6 +202,12 @@ async function resolveMember(base: ServerWatchlistContract, known?: ContractInfo
         failedLookups.add(contract);
         return contract;
     }
+}
+
+/** 整份存回；存成功後伺服器上的 target_code 就是這次送出的 */
+async function saveContracts(id: string, contracts: ContractInfo[]) {
+    await syncWatchlist(id, contracts);
+    contracts.forEach((contract) => storedTargets.set(contract, contract.target_code ?? null));
 }
 
 const membershipKey = (contract: MemberBase) =>
@@ -302,7 +318,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const attachUsSnapshots = useCallback((all: ContractInfo[]) => {
         // 美股快照另外批次抓（載入／加入時一次，之後只在美東時段界線再抓，不輪詢）；
         // 舊 SDK 或非正式環境拿不到就維持「參考價」顯示
-        const us = all.filter(isUsMember);
+        const us = all.filter((contract) => isUsMember(contract) && !isExpiredMember(contract));
         for (let i = 0; i < us.length; i += US_SNAPSHOT_BATCH) {
             const batch = us.slice(i, i + US_SNAPSHOT_BATCH);
             fetchUsSnapshots(batch)
@@ -514,7 +530,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 try {
                     // 有加入結果不明的成員、又讀不到伺服器內容：整份覆寫可能把它刪掉，當作存檔失敗
                     if (!lists && [...unconfirmedAdds.current].some(([key, lost]) => lost && key.startsWith(`${id}:`))) throw new Error('無法確認清單內容');
-                    await syncWatchlist(id, contractsToSave);
+                    await saveContracts(id, contractsToSave);
                 } catch (error) {
                     failedSaves.current.add(id);
                     throw error;
@@ -644,7 +660,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                             latest = now;
                             return;
                         }
-                        await syncWatchlist(list.id, contracts);
+                        await saveContracts(list.id, contracts);
                         desiredContracts.current.set(list.id, contracts);
                         await refreshLists();
                     });
@@ -1360,9 +1376,11 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     lists.find((l) => l.name === DEFAULT_LIST_NAME) ??
                     lists[0];
                 if (target) {
+                    // 重試同一份清單時留著畫面上的列，讀到新的再換
+                    const shown = target.id === activeIdRef.current && itemsRef.current.length > 0;
                     setActiveListId(target.id);
                     if (saved !== HOLDINGS_ID || supportsHoldings) localStorage.setItem(ACTIVE_KEY, target.id);
-                    await loadList(target);
+                    await loadList(target, shown);
                 } else {
                     setLoading(false);
                 }

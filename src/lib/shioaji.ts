@@ -21,6 +21,7 @@ import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 
 import { accountFor, getAccountState } from './account-store';
 import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
+import { isExpiredMember } from './watchlist-expired';
 import {
     registerCapabilitySubscription,
     registerSubscription,
@@ -1889,7 +1890,8 @@ export interface ServerWatchlist {
 // 自選成員的 wire 格式：region 一律送（舊伺服器忽略）；美股必須帶實際
 // 交易所（NASDAQ／NYSE／BATS／TXSE），缺交易所就不送，避免存成無法還原的成員
 function watchlistContractKey(c: ContractBase) {
-    if (c.region === 'US' && !c.exchange) {
+    // 查不到商品資料的成員本來就在清單裡：照伺服器存的送回，才能移動、移除
+    if (c.region === 'US' && !c.exchange && !isExpiredMember(c as ContractInfo)) {
         throw new Error(`美股 ${c.code} 缺少交易所，無法加入自選`);
     }
     return contractKey(c);

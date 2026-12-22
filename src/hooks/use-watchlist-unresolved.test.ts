@@ -4,7 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    info: vi.fn(), get: vi.fn(), write: vi.fn(), snapshots: vi.fn(), prime: vi.fn(), notify: vi.fn(),
+    info: vi.fn(), get: vi.fn(), write: vi.fn(), snapshots: vi.fn(), prime: vi.fn(), usSnapshots: vi.fn(), notify: vi.fn(),
     contractEvent: null as null | ((event: { base_changed: boolean; info_changed: boolean; security_type: string | null }) => void),
 }));
 // 只換掉網路：送出的 payload 走真正的 lib/shioaji，才看得到伺服器收到什麼
@@ -22,6 +22,7 @@ vi.mock('../lib/stream', () => ({
         return () => undefined;
     },
 }));
+vi.mock('../lib/us/us-history', () => ({ fetchUsSnapshots: mocks.usSnapshots }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 
 const { useWatchlist } = await import('./use-watchlist');
@@ -65,7 +66,7 @@ beforeEach(() => {
     mocks.info.mockReset().mockImplementation(async (code: string) => {
         if (failing.has(code)) throw Object.assign(new Error('contract unavailable'), { status: failing.get(code) });
         const member = server.flatMap((list) => list.contracts).find((c) => c.code === code) ?? tw(code);
-        return { ...member, target_code: null, name: `商品${code}`, reference: 100 };
+        return { ...member, target_code: member.security_type === 'FUT' ? `${code}-NEW` : null, name: `商品${code}`, reference: 100 };
     });
     mocks.get.mockReset().mockImplementation(async (path: string) => {
         if (path === '/api/v1/watchlist') return structuredClone(server);
@@ -91,6 +92,7 @@ beforeEach(() => {
     mocks.snapshots.mockReset().mockResolvedValue([]);
     mocks.prime.mockReset();
     mocks.notify.mockReset();
+    mocks.usSnapshots.mockReset().mockResolvedValue([]);
     mocks.contractEvent = null;
 });
 
@@ -240,4 +242,67 @@ it('別處改過清單時取消這次存檔，查不到的成員不會被舊畫�
     await act(async () => { state.reorderSymbol('B', 'A'); });
     expect(stored()).toEqual([A, GONE, B, tw('C')]);
     expect(codes()).toEqual(['A', 'TXFL6', 'B', 'C']);
+});
+
+const contractEvent = () => act(async () => {
+    mocks.contractEvent!({ base_changed: true, info_changed: true, security_type: 'FUT' });
+    await vi.advanceTimersByTimeAsync(300);
+});
+
+it.each([403, 404, 503])('原本查得到的成員在商品檔異動後變成查不到（%i），存回時仍帶伺服器存的 target_code', async (status) => {
+    vi.useFakeTimers();
+    failing.clear();
+    await mount();
+    failing.set('TXFL6', status);
+    await contractEvent();
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    // 503 沿用先前的商品資料，和一般成員一樣送商品資料裡的 target_code
+    expect(stored()?.find((c) => c.code === 'TXFL6')?.target_code).toBe(status === 503 ? 'TXFL6-NEW' : 'TXFL6-OLD');
+});
+
+it('伺服器沒有存 target_code 的成員變成查不到後，不會多送商品資料裡的值；存過就以存進去的為準', async () => {
+    vi.useFakeTimers();
+    failing.clear();
+    server[0]!.contracts = [A, tw('TXFL6', 'FUT', 'TAIFEX'), B];
+    await mount();
+    failing.set('TXFL6', 403);
+    await contractEvent();
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect(stored()?.find((c) => c.code === 'TXFL6')?.target_code ?? null).toBeNull();
+    failing.clear();
+    await contractEvent();
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect(stored()?.find((c) => c.code === 'TXFL6')?.target_code).toBe('TXFL6-NEW');
+    failing.set('TXFL6', 403);
+    await contractEvent();
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect(stored()?.find((c) => c.code === 'TXFL6')?.target_code).toBe('TXFL6-NEW');
+});
+
+it('沒有交易所又查不到資料的美股成員可以移動、移除，不抓快照', async () => {
+    const us: Member = { security_type: 'STK', region: 'US', exchange: '', code: 'QQQX' };
+    server[0]!.contracts = [A, us, B];
+    await mount();
+    expect(placeholders()).toEqual([['QQQX', '資料讀取失敗']]);
+    await act(async () => { state.reorderSymbol('B', 'A'); });
+    expect(stored()).toMatchObject([B, A, us]);
+    expect(state.loadError).toBe(false);
+    await act(async () => { await state.removeSymbol('US:QQQX'); });
+    expect(stored()).toMatchObject([B, A]);
+    expect(stored()).toHaveLength(2);
+    expect(mocks.usSnapshots).not.toHaveBeenCalled();
+});
+
+it('重試時畫面上的列留著，不先清空', async () => {
+    await mount();
+    let answer!: () => void;
+    const info = mocks.info.getMockImplementation()!;
+    mocks.info.mockImplementation((code: string) => new Promise((resolve, reject) => { const last = answer; answer = () => { last?.(); info(code).then(resolve, reject); }; }));
+    await act(async () => { state.retryLoad(); });
+    expect(state.loading).toBe(true);
+    expect(codes()).toEqual(['A', 'TXFL6', 'B']);
+    failing.clear();
+    await act(async () => { answer(); });
+    expect(state.loading).toBe(false);
+    expect(placeholders()).toEqual([]);
 });
