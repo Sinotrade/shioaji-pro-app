@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({ tick: undefined as unknown, snapshot: undefined as
 const account = vi.hoisted(() => ({ account_type: 'F', broker_id: 'BR', account_id: 'F', signed: true, person_id: '', username: '' }));
 vi.mock('../lib/account-store', () => ({ getAccountState: () => ({ accounts: [account], selectedStock: null, selectedFutures: account, loaded: true }), useAccounts: () => ({}) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn(), placeFuturesOrder: vi.fn(), placeStockOrder: vi.fn() }));
+vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: true }) }));
+vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: vi.fn(), accountConfirmLabel: () => '' }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), isFuturesContract: () => true }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code && m.tick ? { tick: m.tick } : undefined), useTradingLive: () => true }));
