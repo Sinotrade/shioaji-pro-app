@@ -221,6 +221,31 @@ describe('gesture coordinate epoch', () => {
         expect(grid().width).toBe(next);
     });
 
+    it('拉寬面板：右邊的面板往右讓位，放開才存；拉回原寬不寫入', async () => {
+        const layout = [
+            { i: 'a', x: 0, y: 0, w: 72, h: 8 }, { i: 'b', x: 72, y: 0, w: 72, h: 8 }, { i: 'c', x: 144, y: 0, w: 72, h: 8 },
+        ];
+        const { api, stats } = await mountHarness({ layout });
+        const at = (w: number) => ({ node: physicalNode, size: position(w, 8), handle: 'se' });
+        const shown = () => view!.root.findAllByType(GridItem).slice(0, 3).map(row => [row.props.i, row.props.x, row.props.y, row.props.w]);
+        await act(async () => resizable().props.onResizeStart({ nativeEvent: {} }, at(12)));
+        await act(async () => resizable().props.onResize({ nativeEvent: {} }, at(16)));
+        expect(shown()).toEqual([['a', 0, 0, 16], ['b', 16, 0, 12], ['c', 28, 0, 12]]);
+        await act(async () => resizable().props.onResize({ nativeEvent: {} }, at(12)));
+        expect(shown()).toEqual([['a', 0, 0, 12], ['b', 12, 0, 12], ['c', 24, 0, 12]]);
+        await act(async () => resizable().props.onResizeStop({ nativeEvent: {} }, at(12)));
+        expect(stats.writes).toBe(0);
+        expect(api.stored).toEqual(layout);
+
+        await act(async () => resizable().props.onResizeStart({ nativeEvent: {} }, at(12)));
+        await act(async () => resizable().props.onResize({ nativeEvent: {} }, at(16)));
+        await act(async () => resizable().props.onResizeStop({ nativeEvent: {} }, at(16)));
+        expect(stats.writes).toBe(1);
+        expect(api.stored).toMatchObject([
+            { i: 'a', x: 0, y: 0, w: 96 }, { i: 'b', x: 96, y: 0, w: 72 }, { i: 'c', x: 168, y: 0, w: 72 },
+        ]);
+    });
+
     it('no-op stop still unlocks a pending narrow projection without a write', async () => {
         const { api, stats } = await mountHarness();
         await act(async () => item().props.onDragStart('a', 0, 0, { e: {}, node }));
