@@ -2740,7 +2740,7 @@ function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unkno
 /** Look an unknown send up until it is settled: by its order id, else by what
  * was sent. Its reports settle it too, and the user can at any time. No look
  * right away: the order may not be listed yet, and the server holds the next
- * stop while it reads. The first look also updates the order list. */
+ * stop while it reads. */
 export const UNKNOWN_LOOKUP_MS = [2000, 5000, 15_000, 60_000];
 function lookUpUnknown(id: string, n = 0) {
     const wait = UNKNOWN_LOOKUP_MS[n];
@@ -2748,7 +2748,7 @@ function lookUpUnknown(id: string, n = 0) {
     setTimeout(() => {
         const rec = exits.find(e => e.id === id);
         if (!rec || !executing || !(isUnsettled(rec) || rec.status === 'working')) return;
-        if (n === 0) reconcileAfterUnknownOutcome(rec.account); // the same read
+        reconcileAfterUnknownOutcome(rec.account); // the order list takes the same read
         void (rec.orderId ? reconcileExit(rec) : findSent(rec)).catch(() => false).then(done => { if (!done) lookUpUnknown(id, n + 1); });
     }, wait);
 }

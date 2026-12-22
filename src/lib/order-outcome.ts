@@ -123,7 +123,11 @@ export function reconcileAfterUnknownOutcome(account?: SentFrom | null): void {
     if (reconcileQueued.has(key) || reconcileQueued.has('')) return;
     reconcileQueued.add(key);
     void import('./trading-state')
-        .then(({ reconcileOrdersOnce }) => reconcileOrdersOnce(account ?? undefined))
+        .then(({ reconcileOrdersOnce }) => {
+            // one that turns unknown while this reads needs its own read
+            if (account) reconcileQueued.delete(key);
+            return reconcileOrdersOnce(account ?? undefined);
+        })
         .catch(() => { /* 對帳失敗由委託分頁的待對帳狀態呈現 */ })
         .finally(() => { reconcileQueued.delete(key); });
 }

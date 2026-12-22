@@ -7,7 +7,7 @@ import { getAccountState, refreshAccounts, subscribeAccounts, useAccounts } from
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { getApiBase } from './runtime';
 import { currentProtectionEnv } from './protection-env';
-import { refreshProtectionTrades } from './bracket-reports';
+import { noteOrderChange, refreshProtectionTrades, staleListing } from './bracket-reports';
 import { subscribeTradeReports } from './boot';
 import { serverReadsReady, subscribeServerIdentity } from './server-identity';
 import { retainQuote } from './quote-ownership';
@@ -1234,47 +1234,78 @@ async function recoveryRefresh(scopes: TradingQueryScope[]): Promise<void> {
     return refreshTradingScopes(scopes);
 }
 
+type AccountId = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
+/** One-account reads that wait for their turn. */
+const waitingReads = new Map<string, Promise<void>>();
 /** One orders reconciliation that really reads orders (#249: after an unknown
  *  order outcome). Wait out any active batch and the orders cooldown before
  *  issuing the authoritative read. `account`: only the orders of the account
  *  the order was sent from (the server sends nothing while it reads).
  *  Never sends or resends anything. */
-export async function reconcileOrdersOnce(account?: AccountId): Promise<void> {
-    if (isMirror) { channel?.postMessage({ kind: 'refresh', scope: 'orders', account }); return; }
-    for (let i = 0; i < 20; i += 1) {
-        if (inFlight) { await inFlight.catch(() => {}); continue; }
-        // before the first full read there is nothing to add one account to
-        if (account && ordersBaseline) return readOrdersOf(account);
-        const wait = nextRefreshAt.orders - Date.now();
-        if (wait > 0) { await new Promise(resolve => setTimeout(resolve, wait + 10)); continue; }
-        return refreshTradingState('orders');
-    }
+export function reconcileOrdersOnce(account?: AccountId): Promise<void> {
+    if (isMirror) { channel?.postMessage({ kind: 'refresh', scope: 'orders', account }); return Promise.resolve(); }
+    if (!account) return reconcileInTurn();
+    const key = accountKey(account);
+    const waiting = waitingReads.get(key);
+    if (waiting) return waiting;
+    let started = false;
+    const run = reconcileInTurn(account, () => { started = true; waitingReads.delete(key); });
+    if (!started) waitingReads.set(key, run);
+    return run;
+}
+async function reconcileInTurn(account?: AccountId, onStart?: () => void): Promise<void> {
+    try {
+        for (let i = 0; i < 20; i += 1) {
+            if (inFlight) { await inFlight.catch(() => {}); continue; }
+            // before the first full read there is nothing to add one account to
+            if (account && ordersBaseline) { onStart?.(); return await readOrdersOf(account); }
+            const wait = nextRefreshAt.orders - Date.now();
+            if (wait > 0) { await new Promise(resolve => setTimeout(resolve, wait + 10)); continue; }
+            onStart?.();
+            return await refreshTradingState('orders');
+        }
+        onStart?.();
+    } catch (e) { onStart?.(); throw e; }
 }
 
-type AccountId = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
-/** The authoritative orders of one account. It says nothing about the others,
- *  so it clears no 待對帳 reason and leaves the 更新時間 alone. */
+/** The authoritative orders of one account. It settles only what that account's
+ *  list proves and leaves the 更新時間 alone. */
 function readOrdersOf(ref: AccountId): Promise<void> {
-    const account = tradableAccounts().find(a => accountKey(a) === accountKey(ref as Account));
+    const account = tradableAccounts().find(a => accountKey(a) === accountKey(ref));
     if (!account || !serverReadsReady()) return Promise.resolve();
     const type = account.account_type as 'S' | 'F';
+    const from = { account_type: type, broker_id: account.broker_id, account_id: account.account_id };
+    const failure = `query-failed:${accountKey(account)}`;
     const run = (async () => {
         if (resyncInFlight) await resyncInFlight;
         const problems: Problem[] = [];
-        queryEvents = [];
-        queryOverflow = false;
         try {
-            // a conditional order looking for the same send shares this read
-            const trades = await refreshProtectionTrades(currentProtectionEnv() ?? getApiBase(), { account_type: type, broker_id: account.broker_id, account_id: account.account_id });
-            const awaiting = ordersAwaitedByDeals(account);
-            if (mergeOrders(account, trades, tradableAccounts(), problems)) {
-                for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+            // An answer or a settled cancel during the read makes it unusable: read once more.
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const env = currentProtectionEnv() ?? getApiBase();
+                // A conditional order looking for the same send shares this read, but
+                // one asked for before the latest report would take that report back.
+                for (let stale = staleListing(env, from); stale; stale = staleListing(env, from)) await stale.catch(() => {});
+                const clock = reasonClock;
+                queryEvents = [];
+                queryOverflow = false;
+                const trades = await refreshProtectionTrades(env, from);
+                const awaiting = ordersAwaitedByDeals(account);
+                if (mergeOrders(account, trades, tradableAccounts(), problems)) {
+                    for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                    for (const t of trades) resolve('orders', ['mutation-outcome'], clock, `mutation:${t.order.id}`);
+                    resolve('orders', ['query-failed'], clock, failure);
+                } else if (queryOverflow) {
+                    if (attempt === 0 && !problems.length) continue;
+                    problems.push(['overflow', '更新期間回報過多，已保留即時資料；請稍後手動確認']);
+                }
+                break;
             }
         } catch (e) {
             problems.push(['query-failed', isNoTradePermissionError(e)
-                ? `${type} ${noAccountPermissionText('委託')}，保留上次資料` : `${type} 委託查詢失敗，保留上次資料`]);
+                ? `${type} ${noAccountPermissionText('委託')}，保留上次資料` : `${type} 委託查詢失敗，保留上次資料`, failure]);
         } finally { queryEvents = null; }
-        for (const [reason, message] of problems) raise('orders', reason, message);
+        for (const [reason, message, cause] of problems) raise('orders', reason, message, cause);
         publish();
     })().finally(() => { inFlight = null; });
     inFlight = run;
@@ -1720,6 +1751,7 @@ function start() {
         mutationBaselines.delete(event.token);
         const trade = event.trade;
         if (event.confirmed && trade?.order.id === event.tradeId && applyConfirmedCancellation(trade)) {
+            noteOrderChange();
             if (queryEvents) queryOverflow = true;
             schedulePublish();
             return;
@@ -1747,6 +1779,7 @@ function start() {
                 }
             } else awaitingConfirmation.delete(event.tradeId);
         }
+        noteOrderChange();
         if (queryEvents) queryOverflow = true;
         schedulePublish();
     });
@@ -1793,6 +1826,7 @@ function start() {
         }
         // Do not allow an in-flight snapshot to overwrite a response that was
         // received afterwards; the user can explicitly reconcile once settled.
+        noteOrderChange();
         if (queryEvents) queryOverflow = true;
         releasePendingDeals(trade.order.id);
         schedulePublish();
@@ -1831,6 +1865,7 @@ function start() {
         if (report.market === 'us') return;
         ensurePositionEnvironment();
         eventSequence++;
+        noteOrderChange();
         if (queryEvents && queryEvents.length >= 1000) queryOverflow = true;
         // A nonempty ID outside the supported v1 format cannot show gaps; keep
         // the report but say so. Empty IDs (pre-1.7.6/history) use legacy paths.

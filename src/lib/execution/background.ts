@@ -717,7 +717,7 @@ function showNotice(n: Notice, reread = false): void {
     const code = notFound ? 'unknown' : n.code;
     const risky = code === 'unknown' || code === 'notSent';
     // it can fire before the list has it
-    if (risky && !owner && n.programId && !reread) { void refreshBackground().finally(() => showNotice(n, true)); return; }
+    if (risky && !owner && n.programId && !reread) { void settled().finally(() => showNotice(n, true)); return; }
     const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];
     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
     const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
