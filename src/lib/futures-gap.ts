@@ -5,12 +5,14 @@
 // 不會留到下一盤。所以送出前就擋下；停損停利在這段時間不觸發，繼續盯價。
 // 開盤前十分鐘（14:50–15:00、17:15–17:25）收限價與市價，不收範圍市價；
 // 觸價單仍等開盤後的行情。
+// 「現在」是交易所時間（lib/exchange-clock.ts），不受電腦時鐘快慢影響。
 // 時間依期交所：盤後交易說明（taifex.com.tw/cht/4/aHIntroduction 與問答集）、
 // 各契約規格頁與 cht/2/stockLists（2026-12-22 核對）。05:01 是依實際委託結果。
 //
 // 只擋清楚知道時間的商品，不認得的照送。非交易日送的是預約單，不擋。
 
 import { taipeiParts } from './conditional/session';
+import { exchangeNow } from './exchange-clock';
 import { getMarketSnapshot } from './market-snapshot-store';
 import { getQuote } from './stream';
 import type { ContractBase } from './types/contract';
@@ -24,7 +26,7 @@ const NIGHT_1725 = { accepts: 17 * 60 + 15, opens: 17 * 60 + 25 };
 const NO_NIGHT_UNTIL = NIGHT_1725.accepts;
 /** 夜盤 05:00 收盤，05:01 起收預約單 */
 const NIGHT_CLOSE = 5 * 60, NIGHT_CLOSE_END = NIGHT_CLOSE + 1;
-/** 電腦時鐘可能差幾秒：前後各讓 5 秒，寧可照送也不擋錯 */
+/** 交易所時間是量出來的，可能差幾秒：前後各讓 5 秒，寧可照送也不擋錯 */
 export const CLOCK_SLACK_MS = 5_000;
 
 export type GapContract = Partial<Pick<ContractBase, 'code' | 'security_type'>> & {
@@ -40,7 +42,7 @@ const LONG_NIGHT = /^(TJF|RTF|RHF|XEF|XJF|XBF|XAF|GDF|TGF|TGO|RZF)$/;
 // 13:45 收盤、17:25 開夜盤：台積電、小型台積電、聯電、台灣 50、小型台灣 50
 const STOCK_NIGHT = /^(CD|QF|CC|NY|SR)F$/;
 // 13:45 收盤、沒有夜盤的國內 ETF 期貨
-const ETF_DAY = /^(VH|PF|SS|RI|SM|RY|SN|SU)F$/;
+const ETF_DAY = /^(VH|PF|SS|RI|SM|RY|SN|SU|VW|VX|VY)F$/;
 // 16:15 收盤、沒有夜盤：國外 ETF 期貨、人民幣選擇權
 const LONG_DAY = /^((OA|OB|OJ|OK|OO|RX|SG|SI|SQ|UJ|UK|UR|US)F|RHO|RTO)$/;
 
@@ -75,7 +77,7 @@ function clock(now: number) {
 
 /** `now` 是這個商品收盤後不收單的時段 → 原因；可以送單或不認得 → null。
  * `rangeMarket`：這筆是範圍市價。只看平日與時間；國定假日見 [`futuresGapProblem`]。 */
-export function futuresGap(c: GapContract | null | undefined, now = Date.now(), slackMs = CLOCK_SLACK_MS, rangeMarket = false): string | null {
+export function futuresGap(c: GapContract | null | undefined, now = exchangeNow(), slackMs = CLOCK_SLACK_MS, rangeMarket = false): string | null {
     const at = c && clock(now);
     const hours = at ? hoursOf(c) : null;
     if (!at || !hours) return null;
@@ -91,17 +93,18 @@ export function futuresGap(c: GapContract | null | undefined, now = Date.now(), 
     return hours.night ? `夜盤 ${hhmm(hours.night.accepts)} 起可下單` : '今天已經收盤，這個商品沒有夜盤，請等下一個交易日';
 }
 
-/** 觸價單在收盤到夜盤開盤之間不觸發，也不用掉：開盤後第一筆行情再判斷。 */
-export function triggerHeld(c: GapContract, now = Date.now()): boolean {
+/** 觸價單在收盤到夜盤開盤之間不觸發，也不用掉：開盤後第一筆行情再判斷。
+ * 有行情時 `now` 用那筆行情自己的時間、`slackMs` 用 0。 */
+export function triggerHeld(c: GapContract, now = exchangeNow(), slackMs = CLOCK_SLACK_MS): boolean {
     const at = clock(now);
     if (!at) return false;
-    if (futuresGap(c, now)) return true;
+    if (futuresGap(c, now, slackMs)) return true;
     const night = at.morning ? null : hoursOf(c)?.night;
-    return !!night && at.ms >= night.accepts * 60_000 - CLOCK_SLACK_MS && at.ms < night.opens * 60_000 - CLOCK_SLACK_MS;
+    return !!night && at.ms >= night.accepts * 60_000 - slackMs && at.ms < night.opens * 60_000 - slackMs;
 }
 
 /** ETF 期貨不知道 13:45 還是 16:15 收盤：不擋，只提醒。 */
-export function futuresGapHint(c: GapContract, now = Date.now()): string | null {
+export function futuresGapHint(c: GapContract, now = exchangeNow()): string | null {
     const at = clock(now);
     return at && !at.morning && at.ms < NO_NIGHT_UNTIL * 60_000 && c.security_type === 'FUT' && !hoursOf(c) && c.underlying_code?.startsWith('0')
         ? '這個商品現在可能已經收盤，送出後可能被退，請留意委託回報' : null;
@@ -120,14 +123,19 @@ function noTradeInSession(c: ContractBase, now: number): boolean {
     return !!latest && latest < `${p.y}-${pad(p.mo)}-${pad(p.d)} ${morning ? '14:50' : '08:00'}`;
 }
 
+/** 因為 [`futuresGapProblem`] 沒有送出。觸價單遇到這個錯誤要繼續盯價，不能當成用掉。 */
+export class FuturesGapError extends Error {
+    readonly mutationNotStarted = true as const;
+}
+
 /** 手動送單前：現在送會被退 → 給使用者看的原因；否則 null。 */
-export function futuresGapProblem(c: ContractBase, o: { rangeMarket?: boolean } = {}, now = Date.now()): string | null {
+export function futuresGapProblem(c: ContractBase, o: { rangeMarket?: boolean } = {}, now = exchangeNow()): string | null {
     const why = futuresGap(c, now, CLOCK_SLACK_MS, o.rangeMarket);
     return why && !noTradeInSession(c, now) ? `這筆沒有送出，${why}` : null;
 }
 
 /** 下單畫面數量旁的提醒。`blocks`：現在按下去會被擋；否則只是提醒。隨時間改變，畫面要自己定時重算。 */
-export function futuresGapNotice(c: ContractBase, o: { rangeMarket?: boolean } = {}, now = Date.now()): { text: string; blocks: boolean } | null {
+export function futuresGapNotice(c: ContractBase, o: { rangeMarket?: boolean } = {}, now = exchangeNow()): { text: string; blocks: boolean } | null {
     const why = futuresGap(c, now, CLOCK_SLACK_MS, o.rangeMarket);
     if (why) return noTradeInSession(c, now) ? null : { text: why, blocks: true };
     const hint = futuresGapHint(c, now);
