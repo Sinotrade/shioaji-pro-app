@@ -7,10 +7,10 @@ import type { ContractBase } from '../lib/types/contract';
 import { Sparkline } from './sparkline';
 
 const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn() }));
-vi.mock('../lib/history-retry', () => ({ scheduleRetry: mocks.retry }));
+vi.mock('../lib/history-retry', () => ({ OPEN_GRACE_S: 300, scheduleRetry: mocks.retry }));
 vi.mock('../lib/api', () => ({ apiGet: mocks.usage }));
 vi.mock('../lib/shioaji', () => ({ fetchKbars: mocks.kbars }));
-vi.mock('../lib/us/us-history', () => ({ fetchUsKbars: mocks.usKbars }));
+vi.mock('../lib/us/us-history', () => ({ fetchUsKbars: mocks.usKbars, isUsHistoryUnavailable: (e: Error) => e.name === 'UsHistoryUnavailable' }));
 vi.mock('../lib/theme-store', () => ({ useThemeSettings: () => ({}), themeKey: () => 'dark' }));
 vi.mock('../theme.css', () => ({
     vars: { color: { up: 'var(--up)', down: 'var(--down)', flat: 'var(--flat)', mutedForeground: 'var(--muted)' } },
@@ -377,6 +377,93 @@ describe('Sparkline', () => {
             expect(mocks.usKbars).toHaveBeenCalledTimes(1);
             await remount('2026-12-07T09:40:00-05:00');
             expect(asked()[1]).toEqual(['2026-12-07', '2026-12-07']);
+        });
+
+        const remount = async (c: ContractBase, now: string) => {
+            act(() => renderer?.unmount());
+            vi.setSystemTime(new Date(now));
+            await mount({ contract: c });
+            await dwell();
+        };
+
+        it('收盤後查到卻少了收盤那根：晚點再查一次，提早收盤的日子也只多這一次', async () => {
+            const c = us('SHORT');
+            mocks.usKbars.mockResolvedValue(bars([10, 11], '2026-12-09T15:57:00'));
+            await remount(c, '2026-12-09T16:04:30-05:00');
+            await remount(c, '2026-12-09T16:06:00-05:00');
+            expect(mocks.usKbars).toHaveBeenCalledTimes(1);
+            mocks.usKbars.mockResolvedValue(bars([10, 11, 12], '2026-12-09T15:58:00'));
+            await remount(c, '2026-12-09T16:20:00-05:00');
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+            expect(line?.points).toBe(3);
+
+            mocks.usKbars.mockClear().mockResolvedValue(bars([10, 11], '2026-12-24T12:59:00'));
+            const half = us('HALFDAY');
+            for (const at of ['16:10', '16:20', '16:30', '18:00', '19:00']) await remount(half, `2026-12-24T${at}:00-05:00`);
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+        });
+
+        it('休市當天記住結果：切換清單不重查；同一天別檔有成交就不算休市', async () => {
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+            const holiday = async (_c: unknown, start: string, end: string) => start === end ? [] : bars([10, 11], '2027-01-15T15:59:00');
+            mocks.usKbars.mockImplementation(holiday);
+            const c = us('MLK');
+            for (const at of ['18T10:00', '18T10:20', '18T15:00', '18T20:30', '19T08:00']) {
+                await remount(c, `2027-01-${at}:00-05:00`);
+                expect(line?.points).toBe(2);
+            }
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+
+            mocks.usKbars.mockClear().mockImplementation(async (of: ContractBase, start: string, end: string) =>
+                of.code === 'BUSY' ? bars([1, 2], '2027-01-20T09:31:00') : holiday(of, start, end));
+            const thin = us('THIN');
+            await remount(thin, '2027-01-20T10:00:00-05:00');
+            await remount(us('BUSY'), '2027-01-20T10:01:00-05:00');
+            mocks.usKbars.mockClear();
+            await remount(thin, '2027-01-20T10:10:00-05:00');
+            expect(asked()[0]).toEqual(['2027-01-20', '2027-01-20']);
+        });
+
+        it('剛開盤還沒有 K 棒不當成休市', async () => {
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+            mocks.usKbars.mockImplementation(async (_c: unknown, start: string, end: string) => start === end ? [] : bars([10, 11], '2027-01-20T15:59:00'));
+            const c = us('EARLY');
+            await remount(c, '2027-01-21T09:31:00-05:00');
+            mocks.usKbars.mockClear().mockResolvedValue(bars([20, 21, 22], '2027-01-21T09:31:00'));
+            await remount(c, '2027-01-21T09:40:00-05:00');
+            expect(asked()).toEqual([['2027-01-21', '2027-01-21']]);
+            expect(line?.points).toBe(3);
+        });
+
+        it('美股查詢卡住時台股照樣查：各有名額（台股 4、美股 2）', async () => {
+            vi.setSystemTime(new Date('2027-01-22T10:00:00-05:00'));
+            let finish: ((v: never[]) => void)[] = [];
+            mocks.usKbars.mockImplementation(() => new Promise((r) => { finish.push(r); }));
+            mocks.kbars.mockResolvedValue(kbars([10, 11]));
+            await mount(...Array.from({ length: 6 }, (_, i) => ({ contract: us(`SLOW${i}`) })), { contract: contract('TWFREE') });
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+            expect(mocks.kbars).toHaveBeenCalledTimes(1);
+            // 放掉名額，不影響後面的測試
+            act(() => renderer!.unmount());
+            await act(async () => { while (finish.length) { const f = finish; finish = []; f.forEach((r) => r([])); await new Promise((r) => setTimeout(r, 0)); } });
+        });
+
+        it('伺服器沒有美股歷史：不查流量也不重查；其他失敗自己錯開再查一次，不佔共用的重查節流', async () => {
+            vi.setSystemTime(new Date('2027-01-25T10:00:00-05:00'));
+            mocks.usKbars.mockRejectedValue(Object.assign(new Error('old'), { name: 'UsHistoryUnavailable' }));
+            await mount({ contract: us('OLDSDK') });
+            expect(mocks.usage).not.toHaveBeenCalled();
+
+            act(() => renderer!.unmount());
+            vi.useRealTimers();
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], now: new Date('2027-01-25T10:10:00-05:00') });
+            mocks.usKbars.mockReset().mockRejectedValue(new Error('timeout'));
+            await act(async () => { renderer = create(createElement('div', null, [createElement(Sparkline, { key: 0, contract: us('DOWN') })]), { createNodeMock }); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+            expect(mocks.usKbars).toHaveBeenCalledTimes(1);
+            for (let i = 0; i < 10; i++) await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+            expect(mocks.retry).not.toHaveBeenCalled();
         });
 
         it('盤中每分鐘接一點；收盤後價格再變也不接', async () => {
