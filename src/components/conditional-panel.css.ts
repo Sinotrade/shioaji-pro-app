@@ -1,6 +1,6 @@
 // src/components/conditional-panel.css.ts — 條件單管理面板 (#226), design v4.
 
-import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
+import { createVar, globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 import { tint } from '../ui/tint';
 
@@ -154,13 +154,25 @@ export const body = style({
     overflow: 'auto',
 });
 
+const shownWidth = createVar();
+const opsWidth = createVar();
 export const table = style({
     width: '100%',
     borderCollapse: 'collapse',
     fontVariantNumeric: 'tabular-nums',
     // fixed widths from the colgroup: every section lines up, rows stay one line
     tableLayout: 'fixed',
+    // widths of the columns shown (cName to cOps below, see also colAccount…)
+    vars: { [shownWidth]: '370px', [opsWidth]: '196px' },
+    '@container': {
+        'condpanel (min-width: 740px)': { vars: { [shownWidth]: '488px' } },
+        'condpanel (min-width: 860px)': { vars: { [shownWidth]: '568px' } },
+        'condpanel (min-width: 960px)': { vars: { [shownWidth]: '660px' } },
+    },
 });
+/** 已結束 with nothing to press: no 操作 column */
+export const tableNoOps = style({});
+globalStyle(`${table}${tableNoOps}`, { vars: { [opsWidth]: '0px' } });
 
 globalStyle(`${table} th`, {
     position: 'sticky',
@@ -185,7 +197,8 @@ globalStyle(`${table} td`, {
     verticalAlign: 'middle',
 });
 
-export const thRight = style({ textAlign: 'right' });
+export const thRight = style({});
+globalStyle(`${table} th${thRight}`, { textAlign: 'right' });
 
 export const section = style({});
 globalStyle(`${section} td`, {
@@ -525,13 +538,16 @@ export const numText = style({ fontFamily: vars.font.mono, fontVariantNumeric: '
 export const statusFull = style({ padding: '0 0 8px', lineHeight: 1.5, whiteSpace: 'normal', overflowWrap: 'anywhere' });
 
 // column widths (colgroup)
-export const cName = style({ width: '118px' });
+// 商品 and 帳戶 take the space left beside a readable 條件 (150px) first, up to
+// a whole name / account; 條件 gets what remains after that
+const spare = `(100cqw - ${shownWidth} - ${opsWidth} - 150px)`;
+export const cName = style({ width: `clamp(118px, calc(118px + ${spare} * 0.7), 200px)` });
 export const cKind = style({ width: '68px' });
 export const cSide = style({ width: '92px' });
 export const cPrice = style({ width: '118px' });
 export const cStatus = style({ width: '92px' });
 export const cValidity = style({ width: '80px' });
-export const cAccount = style({ width: '92px' });
+export const cAccount = style({ width: `clamp(92px, calc(92px + ${spare} * 0.3), 126px)` });
 export const cOps = style({ width: '196px' });
 
 // 操作: fixed slots — primary text button | edit | pause/resume | delete

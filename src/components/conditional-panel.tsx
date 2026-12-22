@@ -614,7 +614,7 @@ function StatusLabel({ row }: { row: CondRow }) {
     return <span className={styles.tone[row.status.tone]} title={text} data-testid='cond-status'>{shortStatus(text)}</span>;
 }
 
-function TableRow({ row, expanded, onToggle }: { row: CondRow; expanded: boolean; onToggle: () => void }) {
+function TableRow({ row, ops, cols, expanded, onToggle }: { row: CondRow; ops: boolean; cols: number; expanded: boolean; onToggle: () => void }) {
     const cls = [row.attention ? styles.rowAlert : '', expanded ? styles.rowSelected : '', styles.rowClickable].filter(Boolean).join(' ');
     return (
         <>
@@ -628,46 +628,52 @@ function TableRow({ row, expanded, onToggle }: { row: CondRow; expanded: boolean
                 <td className={styles.statusCell}><StatusLabel row={row} /></td>
                 <td className={`${styles.muted} ${styles.colValidity}`}>{row.validity}</td>
                 <td className={styles.colAccount}><AccountText row={row} /></td>
-                <td className={styles.opsCell}><RowActions row={row} expanded={expanded} onToggle={onToggle} /></td>
+                {ops && <td className={styles.opsCell}><RowActions row={row} expanded={expanded} onToggle={onToggle} /></td>}
             </tr>
             {expanded && (
                 <tr className={styles.expand}>
-                    <td colSpan={9}><Expanded row={row} onClose={onToggle} /></td>
+                    <td colSpan={cols}><Expanded row={row} onClose={onToggle} /></td>
                 </tr>
             )}
         </>
     );
 }
 
-function Table({ rows, ended, expanded, onToggle }: {
+function Table({ rows, width, ended, expanded, onToggle }: {
     rows: CondRow[];
+    width: number;
     ended: boolean;
     expanded: string | null;
     onToggle: (id: string) => void;
 }) {
     const attention = rows.filter(r => r.attention);
     const running = rows.filter(r => !r.attention);
+    // 已結束: usually nothing left to press, then its width goes to the other columns
+    const ops = !ended || rows.some(r => Object.values(r.actions).some(Boolean));
+    // only the columns shown (colPrice, colValidity, colAccount): spanning a
+    // hidden one makes an empty column that takes its share of 條件
+    const cols = (ops ? 6 : 5) + [740, 860, 960].filter(w => width >= w).length;
     return (
-        <table className={styles.table}>
+        <table className={ops ? styles.table : `${styles.table} ${styles.tableNoOps}`}>
             {/* one table, one set of widths: 需要你處理 and 執行中 line up */}
             <colgroup>
                 <col className={styles.cName} /><col className={styles.cKind} /><col className={styles.cSide} /><col />
                 <col className={`${styles.cPrice} ${styles.colPrice}`} /><col className={styles.cStatus} />
                 <col className={`${styles.cValidity} ${styles.colValidity}`} /><col className={`${styles.cAccount} ${styles.colAccount}`} />
-                <col className={styles.cOps} />
+                {ops && <col className={styles.cOps} />}
             </colgroup>
             <thead>
                 <tr>
                     <th>商品</th><th>類型</th><th>方向／數量</th><th className={styles.thRight}>條件</th><th className={`${styles.colPrice} ${styles.thRight}`}>現價／距離</th>
                     <th>狀態</th><th className={styles.colValidity}>{ended ? '結束時間' : '有效期'}</th>
-                    <th className={styles.colAccount}>帳戶</th><th className={`${styles.thRight} ${styles.opsCell}`}>操作</th>
+                    <th className={styles.colAccount}>帳戶</th>{ops && <th className={`${styles.thRight} ${styles.opsCell}`}>操作</th>}
                 </tr>
             </thead>
             <tbody>
-                {attention.length > 0 && <tr className={styles.section}><td colSpan={9}>需要你處理</td></tr>}
-                {attention.map(r => <TableRow key={r.id} row={r} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />)}
-                {!ended && attention.length > 0 && running.length > 0 && <tr className={styles.section}><td colSpan={9}>執行中</td></tr>}
-                {running.map(r => <TableRow key={r.id} row={r} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />)}
+                {attention.length > 0 && <tr className={styles.section}><td colSpan={cols}>需要你處理</td></tr>}
+                {attention.map(r => <TableRow key={r.id} row={r} ops={ops} cols={cols} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />)}
+                {!ended && attention.length > 0 && running.length > 0 && <tr className={styles.section}><td colSpan={cols}>執行中</td></tr>}
+                {running.map(r => <TableRow key={r.id} row={r} ops={ops} cols={cols} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />)}
             </tbody>
         </table>
     );
@@ -825,7 +831,7 @@ export function ConditionalPanel({ contract }: { contract?: ContractInfo | null 
                                     {rows.map(r => <Card key={r.id} row={r} expanded={expanded === r.id} onToggle={() => toggle(r.id)} />)}
                                 </div>
                             ) : (
-                                <Table rows={rows} ended={tab === 'ended'} expanded={expanded} onToggle={toggle} />
+                                <Table rows={rows} width={width} ended={tab === 'ended'} expanded={expanded} onToggle={toggle} />
                             )}
                         </div>
                     </>
