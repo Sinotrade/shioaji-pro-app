@@ -7,6 +7,7 @@
 // checks. The UI never shows which engine runs a row.
 
 import { triggerCreditText } from '../trigger-credit';
+import { EXIT_WAIT_TEXT } from '../bracket-core';
 import {
     bracketPhase,
     isLive,
@@ -190,6 +191,7 @@ function triggerStatus(t: TriggerOrder, s: Sources): { text: string; tone: Tone 
     if (!('background' in t) && !s.executing) return { text: '主視窗未執行，暫停盯價', tone: 'warn' };
     if (s.feedMissing.includes(t.code)) return { text: '行情未訂閱，自動重試中', tone: 'warn' };
     if (t.ocoLock) return { text: '另一邊已觸發，等成交後扣掉對應口數', tone: 'warn' };
+    if (!('background' in t) && t.history?.at(-1)?.text === EXIT_WAIT_TEXT) return { text: '等其他出場委託結束', tone: 'warn' };
     if (t.awaitingRecross) return { text: t.cross ? '盯價中（等待穿越）' : '等待價格回到另一側再穿過', tone: 'ok' };
     return { text: t.kind === 'alert' ? '盯價中（只通知）' : '盯價中', tone: 'ok' };
 }
