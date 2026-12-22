@@ -82,16 +82,19 @@ import.meta.hot?.dispose(() => { stop?.(); stop = null; });
 
 // One authoritative listing for concurrent entry, exit and OCO checks.
 const refreshing = new Map<string, Promise<Trade[]>>();
-/** A read that never answers counts as failed: retries would join it, and what
- * waits for it (stops on hold) would wait for good. */
-export const REFRESH_TIMEOUT_MS = 15_000;
-export function refreshProtectionTrades(env: string, account: AccountRef) {
+/** `limitMs`: how long this caller waits. Others on the same read keep waiting
+ * (a slow answer is still used); the next caller asks anew, so a read that
+ * never answers is not joined again. */
+export function refreshProtectionTrades(env: string, account: AccountRef, limitMs?: number): Promise<Trade[]> {
     const query = createAccountQuery();
     const key = [env, query.version, accountRefKey(account)].join('|');
+    const forget = (read: Promise<Trade[]>) => { if (refreshing.get(key) === read) refreshing.delete(key); };
+    const limited = (read: Promise<Trade[]>) => limitMs
+        ? readWithin(read, limitMs).catch((e: unknown) => { forget(read); throw e; }) : read;
     const running = refreshing.get(key);
-    if (running) return running;
-    const task = readWithin(query.read(account.account_type, account, current =>
-        fetchTrades(account.account_type, current, { refresh: true })), REFRESH_TIMEOUT_MS).finally(() => refreshing.delete(key));
+    if (running) return limited(running);
+    const task: Promise<Trade[]> = query.read(account.account_type, account, current =>
+        fetchTrades(account.account_type, current, { refresh: true })).finally(() => forget(task));
     refreshing.set(key, task);
-    return task;
+    return limited(task);
 }

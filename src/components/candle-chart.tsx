@@ -2372,7 +2372,7 @@ export function CandleChart({
                     .then(() => {
                         notify({
                             kind: 'ok',
-                            title: '✏️ 改價已送出',
+                            title: '改價已送出',
                             body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
                         });
                         onOrdersChangedRef.current?.();

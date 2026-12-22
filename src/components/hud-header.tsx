@@ -194,6 +194,7 @@ export function HudHeader({
     onRenameProfile,
     onResetWorkspace,
     onLoadPreset,
+    onFillHeightChange,
     workspaceUndo = null,
     onUndoWorkspace,
     flashCodes = [],
@@ -210,6 +211,7 @@ export function HudHeader({
     onRenameProfile: (oldName: string, newName: string) => void;
     onResetWorkspace: () => void;
     onLoadPreset: (name: string) => void;
+    onFillHeightChange: (fill: boolean) => void;
     // Agent 套用版面規格後可復原的那一步（#331）；null = 沒有可復原的變更
     workspaceUndo?: { label: string; at: number } | null;
     onUndoWorkspace?: () => void;
@@ -371,6 +373,7 @@ export function HudHeader({
                 onDeleteProfile={onDeleteProfile}
                 onRenameProfile={onRenameProfile}
                 onLoadPreset={onLoadPreset}
+                onFillHeightChange={onFillHeightChange}
             />
 
             {headerItems.clock && (

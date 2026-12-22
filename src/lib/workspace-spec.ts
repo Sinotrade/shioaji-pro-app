@@ -868,6 +868,7 @@ export function workspaceRevision(workspace: Workspace): string {
             blocks: workspace.blocks,
             linkGroups: workspace.linkGroups ?? {},
             // 此版本略過的面板也算內容：不同版面的快照不能互相復原蓋掉
+            ...(workspace.fillHeight ? { fillHeight: true } : {}),
             ...(workspace.unsupported ? { unsupported: workspace.unsupported } : {}),
             layout: workspace.layout.map((l) => [l.i, l.x, Number.isFinite(l.y) ? l.y : null, l.w, l.h]),
         }),
@@ -880,6 +881,7 @@ export function workspaceContentRevision(workspace: Workspace): string {
         stableStringify({
             blocks: workspace.blocks,
             linkGroups: workspace.linkGroups ?? {},
+            ...(workspace.fillHeight ? { fillHeight: true } : {}),
             ...(workspace.unsupported ? { unsupported: workspace.unsupported } : {}),
         }),
     );
@@ -992,6 +994,8 @@ export function buildWorkspaceFromSpec(
         });
     }
     const next: Workspace = { blocks, layout };
+    // 自動滿版是版面自己的設定，不在規格裡：改版面時照舊
+    if (current.fillHeight !== undefined) next.fillHeight = current.fillHeight;
     // 此版本不認得的面板（較新版本的存檔）不在規格裡，照樣帶著存回
     if (current.unsupported) next.unsupported = structuredClone(current.unsupported);
     if (Object.keys(normalized.linkGroups).length) {
