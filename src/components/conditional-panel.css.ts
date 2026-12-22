@@ -1,6 +1,6 @@
 // src/components/conditional-panel.css.ts — 條件單管理面板 (#226), design v4.
 
-import { createVar, globalStyle, style, styleVariants } from '@vanilla-extract/css';
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 import { tint } from '../ui/tint';
 
@@ -154,25 +154,13 @@ export const body = style({
     overflow: 'auto',
 });
 
-const shownWidth = createVar();
-const opsWidth = createVar();
 export const table = style({
     width: '100%',
     borderCollapse: 'collapse',
     fontVariantNumeric: 'tabular-nums',
     // fixed widths from the colgroup: every section lines up, rows stay one line
     tableLayout: 'fixed',
-    // widths of the columns shown (cName to cOps below, see also colAccount…)
-    vars: { [shownWidth]: '370px', [opsWidth]: '196px' },
-    '@container': {
-        'condpanel (min-width: 740px)': { vars: { [shownWidth]: '488px' } },
-        'condpanel (min-width: 860px)': { vars: { [shownWidth]: '568px' } },
-        'condpanel (min-width: 960px)': { vars: { [shownWidth]: '660px' } },
-    },
 });
-/** 已結束 with nothing to press: no 操作 column */
-export const tableNoOps = style({});
-globalStyle(`${table}${tableNoOps}`, { vars: { [opsWidth]: '0px' } });
 
 globalStyle(`${table} th`, {
     position: 'sticky',
@@ -537,30 +525,15 @@ export const numCell = style({ textAlign: 'right', fontFamily: vars.font.mono, f
 export const numText = style({ fontFamily: vars.font.mono, fontVariantNumeric: 'tabular-nums' });
 export const statusFull = style({ padding: '0 0 8px', lineHeight: 1.5, whiteSpace: 'normal', overflowWrap: 'anywhere' });
 
-// column widths (colgroup)
-// 商品 and 帳戶 take the space left beside a readable 條件 (150px) first, up to
-// a whole name / account; 條件 gets what remains after that
-const spare = `(100cqw - ${shownWidth} - ${opsWidth} - 150px)`;
-export const cName = style({ width: `clamp(118px, calc(118px + ${spare} * 0.7), 200px)` });
-export const cKind = style({ width: '68px' });
-export const cSide = style({ width: '92px' });
-export const cPrice = style({ width: '118px' });
-export const cStatus = style({ width: '92px' });
-export const cValidity = style({ width: '80px' });
-export const cAccount = style({ width: `clamp(92px, calc(92px + ${spare} * 0.3), 126px)` });
-export const cOps = style({ width: '196px' });
+/** 條件: parts that do not fit wrap to a second line, which is hidden */
+export const condition = style({ position: 'relative', display: 'block' });
+export const conditionParts = style({ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', height: '1.5em', lineHeight: '1.5em', overflow: 'hidden' });
+globalStyle(`${conditionParts} > span`, { flex: 'none' });
+/** in the cell's own padding, so it moves nothing */
+export const conditionMore = style({ position: 'absolute', right: '-9px', top: 0, lineHeight: '1.5em', color: vars.color.mutedForeground });
 
-// 操作: fixed slots — primary text button | edit | pause/resume | delete
+// 操作: packed to the right — primary text button | edit | pause/resume | delete
 export const actionsWrap = style({ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' });
-export const opsGrid = style({
-    display: 'grid',
-    gridTemplateColumns: '72px 24px 24px 24px 24px',
-    gap: '4px',
-    alignItems: 'center',
-    justifyItems: 'end',
-});
-export const opsPrimary = style({ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', width: '100%' });
-export const opsSlot = style({ display: 'inline-flex', width: '24px', height: '24px', alignItems: 'center', justifyContent: 'center' });
 const opButtonBase = style({
     height: '24px',
     minWidth: '70px',
@@ -579,7 +552,7 @@ export const opButton = styleVariants({
     primary: [opButtonBase, { background: vars.color.accent, borderColor: vars.color.accent, color: vars.color.accentForeground, fontWeight: 600, selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover, borderColor: vars.color.accentHover } } }],
     danger: [opButtonBase, { borderColor: vars.color.danger, color: vars.color.danger, fontWeight: 600 }],
 });
-const opsNoteBase = style({ fontSize: '0.64rem', maxWidth: '212px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+const opsNoteBase = style({ fontSize: '0.64rem', maxWidth: '212px', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'right' });
 export const opsNote = styleVariants({
     ok: [opsNoteBase, { color: vars.color.foreground }],
     err: [opsNoteBase, { color: vars.color.danger }],
@@ -606,8 +579,8 @@ export const group = style({ display: 'inline-flex', alignItems: 'center', gap: 
 
 // ---- column priority (TXF QA 2026-10-12: at ~800px the 操作 column
 // scrolled out of view) ----
-// 操作 stays pinned to the right edge; 帳戶, 有效期 and 現價／距離 give way
-// first as the panel narrows (cards take over below 640px).
+// 操作 stays pinned to the right edge; which columns give way as the panel
+// narrows is decided in conditional-panel.tsx (cards take over below 640px).
 
 export const opsCell = style({});
 globalStyle(`${table} ${opsCell}`, {
@@ -623,16 +596,6 @@ globalStyle(`${rowAlert} td${opsCell}`, {
     background: `linear-gradient(${alertTint}, ${alertTint}), ${vars.color.panel}`,
 });
 globalStyle(`${rowSelected} td${opsCell}`, { background: vars.color.inset });
-
-export const colAccount = style({
-    '@container': { 'condpanel (max-width: 959px)': { display: 'none' } },
-});
-export const colValidity = style({
-    '@container': { 'condpanel (max-width: 859px)': { display: 'none' } },
-});
-export const colPrice = style({
-    '@container': { 'condpanel (max-width: 739px)': { display: 'none' } },
-});
 
 // ---- runner tag (shown while 背景持續執行 is on) ----
 const runnerBase = style({
