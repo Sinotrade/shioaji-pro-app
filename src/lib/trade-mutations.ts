@@ -16,7 +16,7 @@ export function cancellationOutcome(trade: Trade): MutationOutcome {
     if (['Submitted', 'PreSubmitted', 'PendingSubmit', 'PartFilled'].includes(trade?.status?.status)) return 'pending';
     return 'unknown';
 }
-const flag = (reason: unknown, key: 'mutationNotStarted' | 'mutationOutcomeUnknown') =>
+const flag = (reason: unknown, key: 'mutationNotStarted' | 'mutationOutcomeUnknown' | 'orderRefused') =>
     typeof reason === 'object' && reason !== null && (reason as Record<string, unknown>)[key] === true;
 // National ID / ARC numbers (e.g. "CA not activated for: A123456789") and
 // account-length digit runs never go into a toast or the notification log.
@@ -42,11 +42,11 @@ export async function cancelEligible(rows: Trade[], send: (ids: string[]) => Pro
 /** partial：刪單範圍的帳戶有共用 id 的委託，畫面上的委託可能不完整 */
 export function cancellationSummary(results: PromiseSettledResult<Trade>[], partial = false) {
     let skipped = 0;
-    let confirmed = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0, denied = 0;
+    let confirmed = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0, denied = 0, refused = 0;
     const notes = new Map<string, number>();
     // Each failure kind shows its reason (#244: a refused cancel only said
     // "失敗或結果未知"). Server text can carry identity numbers, so they are masked.
-    const notSentReasons = new Set<string>(), unknownReasons = new Set<string>();
+    const notSentReasons = new Set<string>(), unknownReasons = new Set<string>(), refusedReasons = new Set<string>();
     const reasonOf = (reason: unknown) => maskIdentifiers(
         reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : '').trim();
     for (const result of results) {
@@ -63,6 +63,7 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[], part
         else if (flag(result.reason, 'mutationOutcomeUnknown')) unconfirmed++;
         // 403：金鑰沒有交易權限，sw 擋下、委託仍在；不是「結果未知」
         else if (isNoTradePermissionError(result.reason)) denied++;
+        else if (flag(result.reason, 'orderRefused')) { refused++; refusedReasons.add(reasonOf(result.reason)); }
         else { unknown++; unknownReasons.add(reasonOf(result.reason)); }
     }
     const detail = [...notes].map(([note, n]) => `（${n} 筆${note}）`).join('');
@@ -72,12 +73,13 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[], part
     if (unconfirmed) parts.push(`已送出未確認 ${unconfirmed} 筆`);
     if (notSent) parts.push(`未送出 ${notSent} 筆${why(notSentReasons)}`);
     if (unknown) parts.push(`失敗或結果未知 ${unknown} 筆${why(unknownReasons)}`);
+    if (refused) parts.push(`刪單被拒 ${refused} 筆${why(refusedReasons)}`);
     if (denied) parts.push(`${NO_TRADE_PERMISSION}，未刪單 ${denied} 筆`);
     const unresolved = unconfirmed + unknown;
     // Anything not cancelled as asked (not sent, unconfirmed, unknown) is an
     // error tone: a cancel-all that left orders working must not look fine.
     return {
-        kind: skipped || unresolved || notSent || denied ? 'err' as const : partial ? 'warn' as const : filled ? 'info' as const : 'ok' as const,
+        kind: skipped || unresolved || notSent || denied || refused ? 'err' as const : partial ? 'warn' as const : filled ? 'info' as const : 'ok' as const,
         body: `${parts.join('；')}。${unresolved ? '未確認項目請手動更新委託核對，勿自動重送。' : notSent ? '未送出的委託仍在，請確認後再處理。' : ''}${denied ? NO_TRADE_PERMISSION_GUIDANCE : ''}${partial ? `${SHARED_ORDERS_PARTIAL}。` : ''}`,
     };
 }
@@ -191,6 +193,7 @@ export function cancelErrorNotice(error: unknown): { kind: 'err'; title: string;
     const body = error instanceof Error ? error.message : String(error);
     if (isCancelUnconfirmed(error)) return { kind: 'err', title: '刪單未確認', body };
     if (isNoTradePermissionError(error)) return noTradePermissionNotice('刪單');
+    if (flag(error, 'orderRefused')) return { kind: 'err', title: '刪單被拒', body: body.replace(/^400\s+/, '') };
     if (error instanceof SharedOrderError || flag(error, 'mutationNotStarted')) return { kind: 'err', title: '刪單未送出', body };
     return { kind: 'err', title: '刪單失敗或結果未知', body: `${body}；請手動更新委託確認，勿自動重送` };
 }
