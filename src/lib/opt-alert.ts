@@ -1,7 +1,8 @@
 // src/lib/opt-alert.ts — 選擇權提醒（面板 optalert）：設定、時間窗、跌破／漲破判斷（純函式）
 //
 // 規則：在設定的星期與時間內，加權指數（或台指期近月）的漲跌幅跌破／漲破設定的幾 % 時，
-// 跳出跑馬燈（使用者按 X 才關）。每一級每天只提醒一次；一次跨好幾級（例如開盤就跌 5.5%）只提醒最深的那一級。
+// 在右上角跳通知（停留幾秒可以設，預設不會自己消失、按 X 才關）。每一級每天只提醒一次；
+// 一次跨好幾級（例如開盤就跌 5.5%）只提醒最深的那一級。
 
 import type { SseIndexQuote, SseTick } from './types/market';
 import { fmtNum } from './utils/format';
@@ -20,13 +21,15 @@ export interface OptAlertSettings {
     /** 跌幅門檻（%，正數，小到大） */
     downLevels: number[];
     upLevels: number[];
-    /** 跑馬燈上接在數字後面的文字 */
+    /** 通知上接在數字後面的文字 */
     downText: string;
     upText: string;
     sound: boolean;
+    /** 通知幾秒後自己消失；0＝不會，要按 X 才關 */
+    noticeTtl: number;
 }
 
-// 預設關著：App 使用者在面板裡打開才盯盤、頂欄才出現標籤
+// 預設關著：App 使用者在面板裡打開才盯盤
 export const DEFAULT_SETTINGS: OptAlertSettings = {
     enabled: false,
     source: 'index',
@@ -38,7 +41,17 @@ export const DEFAULT_SETTINGS: OptAlertSettings = {
     downText: '請注意 buy call',
     upText: '請注意 buy put',
     sound: true,
+    noticeTtl: 0,
 };
+
+/** 通知停留時間的選項（秒）；0＝不會自己消失 */
+export const NOTICE_TTL_CHOICES = [0, 5, 10, 15, 30, 60, 120, 300, 600];
+
+/** 選單上的字：0 寫「不會自己消失」，其他寫幾秒或幾分鐘 */
+export function noticeTtlLabel(sec: number): string {
+    if (sec <= 0) return '不會自己消失（按 X 才關）';
+    return sec < 60 ? `${sec} 秒後自己消失` : `${sec / 60} 分鐘後自己消失`;
+}
 
 export const SOURCE_LABEL: Record<OptAlertSource, string> = { index: '加權指數', txf: '台指期近月' };
 export const SOURCE_CODE: Record<OptAlertSource, string> = { index: 'IX0001', txf: 'TXFR1' };
@@ -94,6 +107,7 @@ export function normSettings(raw: unknown): OptAlertSettings {
         downText: text(r.downText, d.downText),
         upText: r.upText === OLD_UP_TEXT ? d.upText : text(r.upText, d.upText),
         sound: typeof r.sound === 'boolean' ? r.sound : d.sound,
+        noticeTtl: typeof r.noticeTtl === 'number' && NOTICE_TTL_CHOICES.includes(r.noticeTtl) ? r.noticeTtl : d.noticeTtl,
     };
 }
 
@@ -242,7 +256,7 @@ export function fmtValue(v: number): string {
     return fmtNum(v, { min: 2, max: 2 });
 }
 
-/** 跑馬燈上的一段字：「09:12 加權指數 27,512.30（−3.12%，跌破 3%）請注意 buy call」 */
+/** 通知的內容：「09:12 加權指數 27,512.30（−3.12%，跌破 3%）請注意 buy call」 */
 export function alertLine(a: AlertItem): string {
     const t = twParts(a.at).hhmm;
     const cross = `${a.dir === 'down' ? '跌破' : '漲破'} ${a.level}%`;

@@ -16,7 +16,7 @@ import * as styles from './App.css';
 import { BottomDock } from './components/bottom-dock';
 import { AsyncStatus, type AsyncPhase } from './components/async-status';
 import { BroadcastPanel } from './components/broadcast-panel';
-import { OptAlertPanel } from './components/opt-alert';
+import { OptAlertPanel, OptAlertWatcher } from './components/opt-alert';
 import { LiveCandleChart } from './components/live-candle-chart';
 import { ChainMap } from './components/chain-map';
 import { PortfolioSectorPanel } from './components/portfolio-sector-panel';
@@ -1933,7 +1933,6 @@ function MainApp() {
                 appearanceRequest={appearanceRequest}
                 accBalance={balanceState.data?.acc_balance}
                 onOpenPanelLibrary={() => setPanelLibraryOpen(true)}
-                onOpenOptAlert={() => addBlock('optalert')}
                 profiles={profiles}
                 currentWorkspace={workspace}
                 onSaveProfile={saveProfileAs}
@@ -1950,6 +1949,8 @@ function MainApp() {
                     .map((i) => i.contract.code)}
             />
 <EventToasts />
+            {/* 選擇權提醒：只在主視窗盯盤與跳通知（面板關掉照樣會提醒） */}
+            <OptAlertWatcher />
             <ShortcutHelpHost />
             <OrderConfirmHost />
             <UsRepriceHost />

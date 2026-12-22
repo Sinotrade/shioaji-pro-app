@@ -1,6 +1,6 @@
 # 視覺守則（Design System）
 
-最後修改：2026-12-20（自選清單改版 #558：窄面板的排法、`src/ui` 加 `Tooltip`、`ContextMenu`、`ConfirmDialog`，`Menu` 加勾選項目；自選清單列高 40／46／28／50／62px、標題列改成工具列、「自選清單閃動」設定已做）；2026-12-18（`Tabs` 加 `actions`、`headerClassName`，`Segmented` 加 `size`，`tab` 加 `size`；底部面板改用 `Tabs`／`Segmented`，狀態說明改成摘要列的提示，#505）；2026-12-17（加 `src/ui` 的 `EditorTabs`、`Menu`；`@base-ui` 引用檢查涵蓋私有 `modules/`）；2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
+最後修改：2026-12-22（`notify()` 加 `ttlMs`：停留時間與關閉鈕，選擇權提醒 #518）；2026-12-20（自選清單改版 #558：窄面板的排法、`src/ui` 加 `Tooltip`、`ContextMenu`、`ConfirmDialog`，`Menu` 加勾選項目；自選清單列高 40／46／28／50／62px、標題列改成工具列、「自選清單閃動」設定已做）；2026-12-18（`Tabs` 加 `actions`、`headerClassName`，`Segmented` 加 `size`，`tab` 加 `size`；底部面板改用 `Tabs`／`Segmented`，狀態說明改成摘要列的提示，#505）；2026-12-17（加 `src/ui` 的 `EditorTabs`、`Menu`；`@base-ui` 引用檢查涵蓋私有 `modules/`）；2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
 英文摘要：[README-en.md](README-en.md)。畫面用字：[terminology.md](terminology.md)。
 
 本文件是介面框架的參考：用哪個元件、有哪些設計變數、怎麼新增。規則在 [README.md](README.md)〈介面規範〉；操作方式、交易安全、Esc 與快捷鍵見
@@ -595,6 +595,7 @@ UX-TRADE-10 的兩段式，依範圍分兩種（使用者 2026-12-10 決定；�
 `notify()`（`src/components/event-toasts.tsx`）。使用者 2026-12-10 決定維持位置與時間，只換樣式：
 
 - 位置：右上（頂欄下方），從右滑入；同時最多 5 則；一般 6 秒、錯誤 9 秒後消失。`vars.z.toast`。
+- `notify()` 給了 `ttlMs` 的通知照它的時間收（0＝不會自己消失），右上角有關閉鈕（`iconButton`＋`Tooltip`「關閉通知」）；超過 5 則時先收會自己消失的。目前只有選擇權提醒用（停留時間由使用者在面板設定）。
 - 樣式照色彩 v3：`panelRaised` 底＋1px 外框＋`shadow.popover`；只有圖示帶顏色（成功 `CircleCheck` 中性色、錯誤 `CircleX` `danger`、資訊 `Info` `info`、警示 `TriangleAlert` `warning`），不加左側色條、不加彩色外光。
 - 標題不放 emoji：圖示由 `kind` 決定。
 

@@ -1,61 +1,7 @@
-// src/components/opt-alert.css.ts — 選擇權提醒的樣式：頂欄標籤的狀態字、跑馬燈、設定面板（只用設計變數）
+// src/components/opt-alert.css.ts — 選擇權提醒的設定面板（只用設計變數；提醒本身是右上角的通知，樣式在 event-toasts.css.ts）
 
-import { keyframes, style, styleVariants } from '@vanilla-extract/css';
-import { REDUCED_MOTION } from '../lib/breakpoints';
+import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
-import { tint } from '../ui/tint';
-
-// ── 頂欄標籤的狀態字 ──
-export const chipState = styleVariants({
-    on: { color: vars.color.accent },
-    idle: { color: vars.color.mutedForeground },
-});
-
-// ── 跑馬燈：頂欄的標籤展開，跟頂欄的控制項同高；警示色（danger）的淡底、外框與字 ──
-const scroll = keyframes({
-    from: { transform: 'translateX(0)' },
-    to: { transform: 'translateX(-50%)' },
-});
-
-export const marquee = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: vars.space[3],
-    boxSizing: 'border-box',
-    height: vars.controlHeight.sm,
-    width: 'clamp(16rem, 36vw, 42rem)',
-    minWidth: 0,
-    flexShrink: 1,
-    paddingLeft: vars.space[3],
-    paddingRight: vars.space[1],
-    borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.danger}`,
-    background: tint('danger', 0.14),
-    color: vars.color.danger,
-    fontSize: vars.fontSize[2],
-    fontWeight: 600,
-});
-export const marqueeTag = style({ flexShrink: 0, fontWeight: 700 });
-export const marqueeTrack = style({ flex: 1, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' });
-export const marqueeRun = style({
-    display: 'inline-block',
-    whiteSpace: 'nowrap',
-    animationName: scroll,
-    animationTimingFunction: 'linear',
-    animationIterationCount: 'infinite',
-    selectors: { [`${marquee}:hover &`]: { animationPlayState: 'paused' } },
-    '@media': {
-        [REDUCED_MOTION]: { animation: 'none', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis' },
-    },
-});
-export const marqueeCopy = style({
-    paddingRight: vars.space[8],
-    '@media': { [REDUCED_MOTION]: { paddingRight: 0 } },
-});
-export const marqueeDup = style({
-    '@media': { [REDUCED_MOTION]: { display: 'none' } },
-});
-export const marqueeSep = style({ paddingLeft: vars.space[5], paddingRight: vars.space[5], opacity: 0.6 });
 
 // ── 設定面板 ──
 export const wrap = style({
@@ -77,7 +23,6 @@ const statusBase = {
 export const status = styleVariants({
     on: { ...statusBase, background: vars.color.inset, color: vars.color.accent },
     idle: { ...statusBase, background: vars.color.inset, color: vars.color.mutedForeground },
-    alert: { ...statusBase, background: tint('danger', 0.1), color: vars.color.danger },
 });
 export const statusLine = style({ display: 'block' });
 export const reading = style({ fontFamily: vars.font.mono, fontWeight: 600 });
@@ -98,6 +43,8 @@ export const group = style({
 export const groupTitle = style({ fontWeight: 700 });
 export const levels = style({ width: '9em' });
 export const textInput = style({ flex: 1, minWidth: '10em' });
+// 原生下拉選單預設撐滿；這裡只要選項的寬度
+export const ttl = style({ width: 'auto' });
 export const hint = style({ fontSize: vars.fontSize[1], color: vars.color.mutedForeground, lineHeight: 1.5 });
 export const btns = style({ display: 'flex', flexWrap: 'wrap', gap: vars.space[3] });
 export const disclaimer = style({

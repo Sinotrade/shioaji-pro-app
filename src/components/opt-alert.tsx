@@ -1,25 +1,24 @@
 // src/components/opt-alert.tsx — 選擇權提醒
 //
-// 頂欄的「選擇權」標籤一直掛著（hud-header.tsx）：在設定的星期與時間內盯加權指數（或台指期近月），
-// 跌破／漲破設定的幾 % 時，標籤展開成跑馬燈（就在頂欄裡，不蓋住選單），App 使用者按 X 才收掉；
-// 同時用 notify() 送通知、可以嗶兩聲。面板只放設定與今天的狀態，關掉面板照樣會提醒。
+// 主視窗掛著 OptAlertWatcher（App.tsx）：在設定的星期與時間內盯加權指數（或台指期近月），
+// 跌破／漲破設定的幾 % 時用 notify() 跳右上角的通知（停留時間在面板設定，預設按 X 才關）、寫進通知中心、可以嗶兩聲。
+// 面板只放設定與今天的狀態，關掉面板照樣會提醒。
 
-import { Bell, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { optAlert, useOptAlertMonitor, useOptAlertStore } from '../hooks/use-opt-alert';
+import { optAlert, useOptAlertMonitor } from '../hooks/use-opt-alert';
 import {
     LEVEL_MAX,
     LEVEL_MIN,
+    NOTICE_TTL_CHOICES,
     SOURCE_LABEL,
     TEXT_MAX,
     WEEKDAYS,
-    alertLine,
     fmtSignedPct,
     fmtValue,
     levelsText,
+    noticeTtlLabel,
     parseLevels,
     twParts,
-    type AlertItem,
     type OptAlertSettings,
     type OptAlertSource,
     type Reading,
@@ -27,7 +26,6 @@ import {
 } from '../lib/opt-alert';
 import { Segmented, Switch } from '../ui';
 import * as c from './controls.css';
-import * as hud from './hud-header.css';
 import * as s from './opt-alert.css';
 
 function daysText(days: number[]): string {
@@ -51,56 +49,11 @@ function stateText(st: WindowState, set: OptAlertSettings): string {
     }
 }
 
-// ── 跑馬燈（頂欄的標籤展開成跑馬燈） ──
+// ── 盯盤：主視窗一直掛著（App.tsx），面板關掉照樣會提醒 ──
 
-export function OptAlertMarquee({ items, onClose }: { items: AlertItem[]; onClose: () => void }) {
-    if (items.length === 0) return null;
-    // 最新的放前面
-    const lines = [...items].sort((a, b) => b.at - a.at).map(alertLine);
-    const text = lines.join('　｜　');
-    // 字越多跑越久：大約每秒 7 個字，最少 14 秒一輪
-    const seconds = Math.max(14, Math.round(text.length / 7));
-    const copy = (dup: boolean) => (
-        <span className={dup ? `${s.marqueeCopy} ${s.marqueeDup}` : s.marqueeCopy} aria-hidden={dup || undefined}>
-            {lines.map((l, i) => (
-                <span key={i}>
-                    {i > 0 && <span className={s.marqueeSep}>｜</span>}
-                    {l}
-                </span>
-            ))}
-        </span>
-    );
-    return (
-        <div className={s.marquee} aria-live='assertive' aria-label='選擇權提醒'>
-            <span className={s.marqueeTag}>選擇權提醒{items.length > 1 ? ` ${items.length}` : ''}</span>
-            <div className={s.marqueeTrack}>
-                <span className={s.marqueeRun} style={{ animationDuration: `${seconds}s` }}>
-                    {copy(false)}
-                    {copy(true)}
-                </span>
-            </div>
-            <button type='button' className={c.iconButton({ size: 'sm' })} onClick={onClose} aria-label='關閉提醒' title='關閉提醒'>
-                <X className={c.icon.sm} aria-hidden />
-            </button>
-        </div>
-    );
-}
-
-// ── 頂欄標籤：一直掛著，負責盯盤與跑馬燈 ──
-
-export function OptAlertChip({ onClick }: { onClick?: () => void }) {
-    const { snap, state } = useOptAlertMonitor();
-    const active = snap.active;
-    if (active.length > 0) return <OptAlertMarquee items={active} onClose={optAlert.dismissAll} />;
-    if (!snap.settings.enabled) return null;
-    const title = `選擇權提醒：${stateText(state, snap.settings)}`;
-    return (
-        <button type='button' className={hud.chip} title={title} aria-label={title} onClick={onClick}>
-            <Bell className={c.icon.inline} aria-hidden />
-            選擇權
-            <span className={s.chipState[state === 'on' ? 'on' : 'idle']}>{state === 'on' ? '監看中' : '待命'}</span>
-        </button>
-    );
+export function OptAlertWatcher() {
+    useOptAlertMonitor({ fire: true });
+    return null;
 }
 
 // ── 設定面板 ──
@@ -166,20 +119,18 @@ function TextInput({ value, onSave, label }: { value: string; onSave: (v: string
 }
 
 export function OptAlertPanel() {
-    const { snap, state, reading, now } = useOptAlertMonitor(true);
+    const { snap, state, reading, now } = useOptAlertMonitor({ watchAlways: true });
     const set = snap.settings;
     const today = twParts(now).date;
     const day = snap.day?.date === today ? snap.day : null;
     const firedText = day ? [...day.down.map((l) => `跌破 ${l}%`), ...day.up.map((l) => `漲破 ${l}%`)].join('、') || '還沒有' : '還沒有';
-    const statusKind = snap.active.length > 0 ? 'alert' : state === 'on' ? 'on' : 'idle';
+    const statusKind = state === 'on' ? 'on' : 'idle';
     const toggleDay = (d: number, on: boolean) => optAlert.setSettings({ days: on ? [...set.days, d] : set.days.filter((x) => x !== d) });
 
     return (
         <div className={s.wrap}>
             <div className={s.status[statusKind]}>
-                <span className={s.statusLine}>
-                    {snap.active.length > 0 ? `有 ${snap.active.length} 則提醒還沒關（頂欄的跑馬燈按 X 關掉）` : stateText(state, set)}
-                </span>
+                <span className={s.statusLine}>{stateText(state, set)}</span>
                 <ReadingLine r={reading} source={set.source} state={state} />
                 <span className={s.statusLine}>今天提醒過：{firedText}</span>
             </div>
@@ -241,8 +192,8 @@ export function OptAlertPanel() {
                         <span>%</span>
                     </div>
                     <div className={s.row}>
-                        <span className={c.fieldLabel}>跑馬燈寫</span>
-                        <TextInput value={set.downText} label='下跌時跑馬燈的字' onSave={(v) => optAlert.setSettings({ downText: v })} />
+                        <span className={c.fieldLabel}>通知寫</span>
+                        <TextInput value={set.downText} label='下跌時通知的字' onSave={(v) => optAlert.setSettings({ downText: v })} />
                     </div>
                 </div>
 
@@ -254,13 +205,32 @@ export function OptAlertPanel() {
                         <span>%</span>
                     </div>
                     <div className={s.row}>
-                        <span className={c.fieldLabel}>跑馬燈寫</span>
-                        <TextInput value={set.upText} label='上漲時跑馬燈的字' onSave={(v) => optAlert.setSettings({ upText: v })} />
+                        <span className={c.fieldLabel}>通知寫</span>
+                        <TextInput value={set.upText} label='上漲時通知的字' onSave={(v) => optAlert.setSettings({ upText: v })} />
                     </div>
                 </div>
                 <div className={s.hint}>
                     門檻用逗號隔開（{LEVEL_MIN}～{LEVEL_MAX}%，最多 8 級）。每一級每天只跳一次；一次跨好幾級（例如開盤就跌 5.5%）只跳最深的那一級。
                 </div>
+
+                <div className={s.row}>
+                    <label className={c.fieldLabel} htmlFor='optalert-ttl'>
+                        通知停留
+                    </label>
+                    <select
+                        id='optalert-ttl'
+                        className={`${c.select} ${s.ttl}`}
+                        value={set.noticeTtl}
+                        onChange={(e) => optAlert.setSettings({ noticeTtl: Number(e.target.value) })}
+                    >
+                        {NOTICE_TTL_CHOICES.map((sec) => (
+                            <option key={sec} value={sec}>
+                                {noticeTtlLabel(sec)}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+                <div className={s.hint}>通知跳在右上角，同時寫進通知中心。選「不會自己消失」時，要按通知上的 X 才關。</div>
 
                 <div className={s.row}>
                     <Switch checked={set.sound} label='跳出時嗶兩聲' onChange={(v) => optAlert.setSettings({ sound: v })} />
@@ -269,7 +239,7 @@ export function OptAlertPanel() {
 
                 <div className={s.btns}>
                     <button type='button' className={c.button({ tone: 'neutral', size: 'sm' })} onClick={() => optAlert.test(Date.now())}>
-                        試播跑馬燈
+                        試播通知
                     </button>
                     <button type='button' className={c.button({ tone: 'outline', size: 'sm' })} disabled={!day} onClick={optAlert.resetToday}>
                         重設今天的紀錄
@@ -278,7 +248,7 @@ export function OptAlertPanel() {
             </div>
 
             <div className={s.disclaimer}>
-                條件與跑馬燈的字都是你自己設定的；這只是指數漲跌提醒，不是投資建議。結算日選擇權價格變化很快，買方可能整筆權利金虧光。設定只存在這台電腦，App 要開著才會提醒。
+                條件與通知的字都是你自己設定的；這只是指數漲跌提醒，不是投資建議。結算日選擇權價格變化很快，買方可能整筆權利金虧光。設定只存在這台電腦，App 要開著才會提醒。
             </div>
         </div>
     );

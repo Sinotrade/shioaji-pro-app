@@ -638,10 +638,10 @@ export const BLOCK_META: Record<
     },
     optalert: {
         label: '選擇權提醒',
-        description: '設定的星期與時間內（預設週三、週五 08:45～11:00），加權指數或台指期跌破／漲破設定的幾 % 就在頂欄跳跑馬燈，按 X 才關；面板關掉照樣會提醒',
+        description: '設定的星期與時間內（預設週三、週五 08:45～11:00），加權指數或台指期跌破／漲破設定的幾 % 就在右上角跳通知（停留時間可以設，預設按 X 才關）；面板關掉照樣會提醒',
         category: 'tools',
         pinnable: false,
-        // singleton：提醒的設定與盯盤是全 App 一份（頂欄的標籤）
+        // singleton：提醒的設定與盯盤是全 App 一份（主視窗的 OptAlertWatcher）
         singleton: true,
         defaultSize: { w: 6, h: 18, minW: 4, minH: 8 },
     },

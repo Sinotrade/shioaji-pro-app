@@ -1,7 +1,7 @@
-// src/hooks/use-opt-alert.ts — 選擇權提醒（面板 optalert）：設定與提醒狀態（存在這台電腦的瀏覽器）、盯盤
+// src/hooks/use-opt-alert.ts — 選擇權提醒（面板 optalert）：設定與今天的紀錄（存在這台電腦的瀏覽器）、盯盤
 //
-// 設定、今天提醒過哪幾級、還沒按 X 的提醒都存在 localStorage：重新整理不會重跳、也不會不見；
-// 開好幾個分頁時靠 storage 事件同步（一個分頁按 X，其他分頁的跑馬燈也收掉）。
+// 設定、今天提醒過哪幾級存在 localStorage：重新整理不會重跳；開好幾個視窗時靠 storage 事件同步。
+// 提醒用 notify() 跳右上角的通知（停留時間照設定，0＝按 X 才關），同時寫進通知中心。
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useQuote } from './use-stream';
@@ -27,13 +27,10 @@ import { notify } from '../lib/trade';
 
 const KEY_SETTINGS = 'sj-optalert-settings';
 const KEY_DAY = 'sj-optalert-day';
-const KEY_ACTIVE = 'sj-optalert-active';
-const ACTIVE_MAX = 30;
 
 export interface OptAlertSnapshot {
     settings: OptAlertSettings;
     day: DayState | null;
-    active: AlertItem[];
 }
 
 function readJson(key: string): unknown {
@@ -60,15 +57,8 @@ function normDay(raw: unknown): DayState | null {
     return { date: r.date, down: nums(r.down), up: nums(r.up) };
 }
 
-function normActive(raw: unknown): AlertItem[] {
-    if (!Array.isArray(raw)) return [];
-    return raw
-        .filter((a): a is AlertItem => !!a && typeof a === 'object' && typeof (a as AlertItem).id === 'string' && typeof (a as AlertItem).at === 'number')
-        .slice(-ACTIVE_MAX);
-}
-
 function load(): OptAlertSnapshot {
-    return { settings: normSettings(readJson(KEY_SETTINGS) ?? DEFAULT_SETTINGS), day: normDay(readJson(KEY_DAY)), active: normActive(readJson(KEY_ACTIVE)) };
+    return { settings: normSettings(readJson(KEY_SETTINGS) ?? DEFAULT_SETTINGS), day: normDay(readJson(KEY_DAY)) };
 }
 
 let snap: OptAlertSnapshot | null = null;
@@ -90,7 +80,7 @@ function subscribe(l: () => void) {
     if (!storageHooked && typeof window !== 'undefined') {
         storageHooked = true;
         window.addEventListener('storage', (e) => {
-            if (e.key === null || e.key === KEY_SETTINGS || e.key === KEY_DAY || e.key === KEY_ACTIVE) emit(load());
+            if (e.key === null || e.key === KEY_SETTINGS || e.key === KEY_DAY) emit(load());
         });
     }
     return () => {
@@ -128,12 +118,9 @@ function beep() {
     }
 }
 
-function pushActive(items: AlertItem[]) {
-    const s = current();
-    const ids = new Set(items.map((a) => a.id));
-    const active = [...s.active.filter((a) => !ids.has(a.id)), ...items].slice(-ACTIVE_MAX);
-    writeJson(KEY_ACTIVE, active);
-    emit({ ...s, active });
+/** 跳通知（右上角＋通知中心）：停留時間照設定，0＝按 X 才關 */
+function show(a: AlertItem, s: OptAlertSettings) {
+    notify({ kind: 'info', title: '選擇權提醒', body: alertLine(a), ttlMs: s.noticeTtl * 1000 });
 }
 
 export const optAlert = {
@@ -144,7 +131,7 @@ export const optAlert = {
         emit({ ...s, settings });
     },
 
-    /** 有新的行情就看一次：跨過新的一級就跳跑馬燈、寫進通知中心、嗶兩聲 */
+    /** 有新的行情就看一次：跨過新的一級就跳通知、嗶兩聲 */
     check(r: Reading, nowMs: number): AlertItem[] {
         const s = current();
         // 不是今天的行情（開盤前伺服器先給的是昨天收盤）不算
@@ -156,16 +143,9 @@ export const optAlert = {
         writeJson(KEY_DAY, res.day);
         emit({ ...current(), day: res.day });
         const items = res.fired.map((f) => makeAlert(f, r, s.settings, nowMs));
-        pushActive(items);
-        for (const a of items) notify({ kind: 'info', title: '選擇權提醒', body: alertLine(a) });
+        for (const a of items) show(a, s.settings);
         if (s.settings.sound) beep();
         return items;
-    },
-
-    /** 按 X：收掉所有還在跑的提醒（今天已經跳過的那幾級不會再跳） */
-    dismissAll() {
-        writeJson(KEY_ACTIVE, []);
-        emit({ ...current(), active: [] });
     },
 
     /** 試播：用現在的設定跳一次跌破最小那一級的樣子（不算進今天的紀錄） */
@@ -177,7 +157,7 @@ export const optAlert = {
             test: true,
         };
         a.id += ':test';
-        pushActive([a]);
+        show(a, s);
         if (s.sound) beep();
     },
 
@@ -211,10 +191,11 @@ export interface OptAlertMonitor {
 }
 
 /**
- * 盯盤：只有在設定的星期與時間內才訂行情（其他時間不占訂閱），每來一筆就看要不要提醒。
+ * 盯盤：只有在設定的星期與時間內才訂行情（其他時間不占訂閱）。
+ * fire＝每來一筆就看要不要提醒：只有主視窗的 OptAlertWatcher 開，面板（可能在彈出視窗）不提醒，同一級不會在兩個視窗各跳一次。
  * watchAlways＝面板開著時也訂（給面板顯示現在幾 %），但只有時間內才會提醒。
  */
-export function useOptAlertMonitor(watchAlways = false): OptAlertMonitor {
+export function useOptAlertMonitor({ watchAlways = false, fire = false }: { watchAlways?: boolean; fire?: boolean } = {}): OptAlertMonitor {
     const store = useOptAlertStore();
     const now = useNow(15_000);
     const state = windowState(store.settings, now);
@@ -224,11 +205,11 @@ export function useOptAlertMonitor(watchAlways = false): OptAlertMonitor {
     const reading = !code || !q ? null : source === 'index' ? readingFromIndex(q.index) : readingFromTick(q.tick);
     const key = reading ? `${reading.date} ${reading.time} ${reading.pct}` : '';
     useEffect(() => {
-        if (state !== 'on' || !reading) return;
+        if (!fire || state !== 'on' || !reading) return;
         optAlert.check(reading, Date.now());
         // 新的一筆行情、或設定改了（例如門檻調低）才再看一次
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [state, key, store.settings]);
+    }, [fire, state, key, store.settings]);
     return { snap: store, state, reading, now };
 }
 

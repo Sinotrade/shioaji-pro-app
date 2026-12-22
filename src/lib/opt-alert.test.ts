@@ -5,6 +5,7 @@ import {
     evaluate,
     makeAlert,
     normDate,
+    noticeTtlLabel,
     normSettings,
     parseLevels,
     readingFromIndex,
@@ -39,6 +40,16 @@ describe('設定', () => {
         expect(s.downLevels).toEqual([3, 5]);
         expect(s.upText).toBe('請注意');
         expect(normSettings({ source: 'xx' }).source).toBe('index');
+    });
+
+    it('通知停留：只收選單上的秒數，其他的回到預設 0（按 X 才關）', () => {
+        expect(DEFAULT_SETTINGS.noticeTtl).toBe(0);
+        expect(normSettings({ noticeTtl: 30 }).noticeTtl).toBe(30);
+        expect(normSettings({ noticeTtl: 7 }).noticeTtl).toBe(0);
+        expect(normSettings({ noticeTtl: '30' }).noticeTtl).toBe(0);
+        expect(noticeTtlLabel(0)).toBe('不會自己消失（按 X 才關）');
+        expect(noticeTtlLabel(15)).toBe('15 秒後自己消失');
+        expect(noticeTtlLabel(120)).toBe('2 分鐘後自己消失');
     });
 
     it('預設：關著；週三、週五 08:45～11:00，跌漲各 3、5、8%', () => {
@@ -118,7 +129,7 @@ describe('跌破／漲破', () => {
         expect(r.day.down).toEqual([3, 5, 8]);
     });
 
-    it('跑馬燈的字：時間、指數、漲跌幅、跌破幾 %、自己設的字', () => {
+    it('通知的字：時間、指數、漲跌幅、跌破幾 %、自己設的字', () => {
         const r = { pct: -3.12, value: 27512.3, date: '2026-12-16', time: '09:12:05' };
         const a = makeAlert({ dir: 'down', level: 3 }, r, s, WED(9, 12));
         expect(a.id).toBe('2026-12-16:down:3');
