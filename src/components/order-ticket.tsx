@@ -80,6 +80,7 @@ import { hasOrderNo, orderNumber, orderStatusWithNumber } from '../lib/order-sta
 import { orderRowStatusLabel } from '../lib/working-order-quantity';
 import { findOrderRow } from '../lib/cancel-verification';
 import { getTradingState, subscribeTradingState } from '../lib/trading-state';
+import { useOrderPanelBusy } from '../lib/order-panel-hold';
 
 const acctKey = (a: Account) => `${a.broker_id}-${a.account_id}`;
 
@@ -94,6 +95,9 @@ function sendFailureText(label: string, e: unknown): string {
     }
     return `✕ ${e instanceof Error ? e.message : String(e)}`;
 }
+
+/** 同一面板切換一般下單／閃電時，一般下單的數量（只在記憶體） */
+export type TicketDraftRef = { current: { code: string; qty: number } | null };
 
 interface PlacedOrder { trade: Trade; account: Account }
 type TicketStatus = { kind: 'ok' | 'err'; text: string };
@@ -130,9 +134,11 @@ const placedStatusOf = (trade: Trade, text = orderStatusWithNumber(trade)): Tick
 export function OrderTicket({
     contract,
     onPlaced,
+    draft,
 }: {
     contract: ContractInfo;
     onPlaced: () => void;
+    draft?: TicketDraftRef;
 }) {
     if (contract.security_type === 'IND' && isUsContract(contract)) {
         // 美股指數（US:IND）不可下單：不可進美股下單面板（送單 body 寫死 STK，會變成同代碼個股的委託）
@@ -147,15 +153,17 @@ export function OrderTicket({
     if (isUsContract(contract)) {
         return <UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} />;
     }
-    return <TwOrderTicket contract={contract} onPlaced={onPlaced} />;
+    return <TwOrderTicket contract={contract} onPlaced={onPlaced} draft={draft} />;
 }
 
 function TwOrderTicket({
     contract,
     onPlaced,
+    draft,
 }: {
     contract: ContractInfo;
     onPlaced: () => void;
+    draft?: TicketDraftRef;
 }) {
     const isFutures =
         contract.security_type === 'FUT' || contract.security_type === 'OPT';
@@ -171,10 +179,14 @@ function TwOrderTicket({
 
     const [action, setAction] = useState<Action>('Buy');
     const [price, setPrice] = useState('');
-    const [qty, setQty] = useState(1);
+    const [qty, setQty] = useState(() => (draft?.current?.code === contract.code ? draft.current.qty : 1));
     const [priceType, setPriceType] = useState('LMT');
     const [orderType, setOrderType] = useState<OrderType>('ROD');
     const [orderLot, setOrderLot] = useState<StockOrderLot>(() => (isWarrantContract(contract) ? 'Common' : loadOrderLotPreference('ticket', contract, TICKET_LOTS, 'Common')));
+    // 切到閃電再回來：同一檔整股／期貨的數量留著；零股與換商品照舊歸 1
+    useEffect(() => {
+        if (draft) draft.current = orderLot === 'Common' ? { code: contract.code, qty } : null;
+    }, [draft, contract.code, orderLot, qty]);
     const lotPreferences = useRef(new Map<string, StockOrderLot>());
     const [orderCond, setOrderCond] = useState<StockOrderCond>('Cash');
     // 盤中零股：帶價與括號單參考價只看零股行情（另一個撮合市場，#204）—
@@ -217,6 +229,7 @@ function TwOrderTicket({
         loadAllocPresets(),
     );
     const [presetSel, setPresetSel] = useState('');
+    useOrderPanelBusy(busy || splitBusy);
     const [presetName, setPresetName] = useState('');
 
     const unitClassRef = useRef(isFutures);
@@ -328,7 +341,7 @@ function TwOrderTicket({
     }, [liveClose, intradayOdd]);
 
     // price picked from chart hover/click or depth ladder (same symbol only)
-    const picked = usePickedPrice(contract.code);
+    const picked = usePickedPrice(contract.code, { sinceMount: true });
     useEffect(() => {
         if (picked) {
             priceTouched.current = true;
