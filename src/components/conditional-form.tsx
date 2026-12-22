@@ -14,7 +14,7 @@ import { addTrigger, addTriggerGroup, type BracketEntryPlan, type TriggerSend, t
 import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
-import { dateEnd, dayEnd, fmtNum, fmtUntil, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
+import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { contractLabel } from '../lib/pending-trigger-view';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
@@ -820,12 +820,13 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
     const { busy, error, submit } = useSubmit();
     const unit = unitOf(target);
     const odd = !target.futures && target.lot === 'IntradayOdd';
-    // expiry day (last trading day): futures close at 13:30, no night session
-    const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date;
+    // last trading day: most futures close at 13:30, the others (US indexes, currencies) do not trade until 05:00 either
+    const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date?.replaceAll('/', '-');
     const today = (() => { const p = taipeiParts(Date.now()); return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; })();
     const expiryDay = !!lastDay && lastDay === today;
+    const dayClose = expiryDay && flattenLastDay(target.contract) ? '13:30' : '13:45';
     const closeAt = target.futures
-        ? (expiryDay ? taipeiTimeToday('13:30') : session === 'day' ? taipeiTimeToday('13:45') : taipeiTimeToday('05:00', Date.now(), true))
+        ? (expiryDay || session === 'day' ? taipeiTimeToday(dayClose) : taipeiTimeToday('05:00', Date.now(), true))
         : taipeiTimeToday('13:30');
     const leadN = Number(lead);
     const at = mode === 'send' ? taipeiTimeToday(time) : closeAt !== null && Number.isSafeInteger(leadN) && leadN >= 1 && leadN <= 60 ? closeAt - leadN * 60_000 : null;
@@ -883,7 +884,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                         {target.futures && !expiryDay ? (
                             <Seg label='盤別' value={session} onChange={setSession}
                                 options={[{ id: 'day', label: '日盤 13:45' }, { id: 'night', label: '夜盤 05:00' }]} />
-                        ) : <span>{expiryDay ? '最後交易日收盤 13:30' : '收盤 13:30'}</span>}
+                        ) : <span>{!expiryDay ? '收盤 13:30' : dayClose === '13:30' ? '最後交易日收盤 13:30' : '日盤 13:45（今天最後交易）'}</span>}
                         <span>提前</span>
                         <input className={styles.inputNarrow} value={lead} inputMode='numeric' aria-label='提前分鐘' onChange={e => setLead(e.target.value)} />
                         <span>分鐘</span>
