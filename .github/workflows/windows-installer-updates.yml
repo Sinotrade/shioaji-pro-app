@@ -39,6 +39,7 @@ jobs:
           - 5b-msi-then-exe-silent
           - 5c-msi-then-exe-updater-flags
           - 5d-msi-then-exe-wizard-standard-user
+          - 5g-msi-then-exe-updater-flags-standard-user
           - 5e-msi-removed-then-exe-all-users
           - 5f-msi-removed-then-exe-per-user
     steps:

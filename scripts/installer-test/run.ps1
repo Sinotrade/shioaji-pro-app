@@ -30,6 +30,7 @@ if ($std) {
   $pw = ConvertTo-SecureString (('Aa1!' + -join (1..24 | ForEach-Object { $chars[[Security.Cryptography.RandomNumberGenerator]::GetInt32($chars.Length)] }))) -AsPlainText -Force
   New-LocalUser sjtest -Password $pw | Out-Null
   Add-LocalGroupMember -SID 'S-1-5-32-545' -Member sjtest -ErrorAction SilentlyContinue
+  # -UseNewEnvironment below: otherwise this user inherits the admin's USERPROFILE and has no LocalAppData
   $cred = [pscredential]::new("$env:COMPUTERNAME\sjtest", $pw)
 }
 
@@ -74,15 +75,17 @@ function Invoke-Step($name, $file, $argline, [switch]$AsStd, $limit = 300) {
   Say "[$name] $(if ($AsStd) {'standard user'} else {'admin'}): $(Split-Path $file -Leaf) $argline"
   $a = @{ FilePath = $file; PassThru = $true; WorkingDirectory = $T }
   if ($argline) { $a.ArgumentList = $argline }
-  if ($AsStd) { $a.Credential = $cred; $a.LoadUserProfile = $true }
+  if ($AsStd) { $a.Credential = $cred; $a.LoadUserProfile = $true; $a.UseNewEnvironment = $true }
   $p = Start-Process @a; $null = $p.Handle
-  $seen = ''; $n = 0; $end = (Get-Date).AddSeconds($limit)
+  $seen = ''; $n = 0; $last = Get-Date; $end = (Get-Date).AddSeconds($limit)
   while (-not $p.HasExited -and (Get-Date) -lt $end) {
     Start-Sleep -Milliseconds 700
     foreach ($w in [Dlg]::All()) {
+      if ($w.Title -notlike 'Shioaji Pro*' -and $w.Title -ne 'Windows Installer') { continue }
       $sig = "$($w.Title) :: $($w.Body) :: [$($w.Names -join '] [')]"
-      if ($sig -eq $seen) { continue }
-      $seen = $sig; $n++
+      if ($sig -eq $seen -and ((Get-Date) - $last).TotalSeconds -lt 8) { continue }
+      if ($sig -ne $seen) { $n++ }
+      $seen = $sig; $last = Get-Date
       if ($n -le 40) { Say "  window: $sig"; if ($n -le 12) { Shot "$name-$n" } }
       $hit = $press | Where-Object { $w.Names -contains $_ } | Select-Object -First 1
       if ($hit) { Say "  press: $hit"; [Dlg]::Click($w.Hs[$w.Names.IndexOf($hit)]) }
@@ -95,7 +98,7 @@ function Get-Snap($name) {
   & $ps -NoProfile -ExecutionPolicy Bypass -File "$T\snapshot.ps1" -Out "$O\$name-admin.json"
   $r = @(Get-Content "$O\$name-admin.json" -Raw | ConvertFrom-Json)
   if ($std) {
-    Start-Process $ps "-NoProfile -ExecutionPolicy Bypass -File $T\snapshot.ps1 -Out $O\$name-std.json" -Credential $cred -LoadUserProfile -WorkingDirectory $T -Wait
+    Start-Process $ps "-NoProfile -ExecutionPolicy Bypass -File $T\snapshot.ps1 -Out $O\$name-std.json" -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory $T -Wait
     $r += Get-Content "$O\$name-std.json" -Raw | ConvertFrom-Json
   }
   $u = $r[-1]  # the person who uses the App
@@ -106,7 +109,7 @@ function Get-Snap($name) {
     settings = @($u.settings); user = $u.user; admin = $u.admin }
   Say "== $name (user $($m.user), admin $($m.admin)): $($m.apps.Count) entries, $($m.exes.Count) copies"
   $m.apps | ForEach-Object { Say "  entry $($_.version) $($_.hive)\$($_.key) location=$($_.location) AllUsers=$($_.allUsers) CurrentUser=$($_.currentUser) uninstall=$($_.uninstall)" }
-  $m.exes | ForEach-Object { Say "  copy  $($_.version) $($_.path) bundle=$($_.bundle)" }
+  $m.exes | ForEach-Object { Say "  copy  $($_.version) $($_.path) bundle=$($_.bundle) sha=$($_.sha)" }
   $m.links | ForEach-Object { Say "  link  $($_.link) -> $($_.target) ($($_.version))" }
   $m
 }
@@ -114,14 +117,14 @@ function Stop-App($when) {
   $found = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*\Shioaji Pro\*' })
   foreach ($p in $found) {
     $v = (Get-Item $p.ExecutablePath).VersionInfo.ProductVersion
-    $who = (Invoke-CimMethod $p GetOwner -ErrorAction SilentlyContinue).User
+    $who = (Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue).User
     Say "  running $when`: $($p.ExecutablePath) $v owner=$who"
   }
   foreach ($p in $found) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
   Start-Sleep 3
 }
 function Add-Marker {
-  if ($std) { Start-Process $ps "-NoProfile -ExecutionPolicy Bypass -File $T\marker.ps1" -Credential $cred -LoadUserProfile -WorkingDirectory $T -Wait }
+  if ($std) { Start-Process $ps "-NoProfile -ExecutionPolicy Bypass -File $T\marker.ps1" -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory $T -Wait }
   else { & $ps -NoProfile -ExecutionPolicy Bypass -File "$T\marker.ps1" }
 }
 
@@ -157,6 +160,7 @@ switch -Wildcard ($Scenario) {
   '5a*' { $rc = Invoke-Step update (Get-Asset $to exe) '' }
   '5b*' { $rc = Invoke-Step update (Get-Asset $to exe) '/S' }
   '5c*' { $rc = Invoke-Step update (Get-Asset $to exe) $UPD }
+  '5g*' { $rc = Invoke-Step update (Get-Asset $to exe) $UPD -AsStd -limit 180 }
   '5d*' { $rc = Invoke-Step update (Get-Asset $to exe) '' -AsStd -limit 180 }
   '5[ef]*' {
     $code = ($before.apps | Where-Object key -like '{*}').key

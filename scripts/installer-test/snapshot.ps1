@@ -15,8 +15,9 @@ $exes = foreach ($d in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAP
   $files = Get-ChildItem "$d\Shioaji Pro\*.exe" -ErrorAction SilentlyContinue
   foreach ($f in $files | Where-Object { $_.Name -notin $skip }) {
     $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f.FullName))
-    $m = [regex]::Match($text, '__TAURI_BUNDLE_TYPE_VAR_(\w{3})')
-    [ordered]@{ path = $f.FullName; version = $f.VersionInfo.ProductVersion; bundle = $m.Groups[1].Value }
+    # every marker, in file order: the compiled-in names plus the one the bundler patched
+    $m = [regex]::Matches($text, '__TAURI_BUNDLE_TYPE_VAR_(\w{3})') | ForEach-Object { $_.Groups[1].Value }
+    [ordered]@{ path = $f.FullName; version = $f.VersionInfo.ProductVersion; bundle = ($m -join ','); sha = (Get-FileHash $f.FullName).Hash.Substring(0, 12) }
   }
 }
 $sh = New-Object -ComObject WScript.Shell
