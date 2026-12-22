@@ -17,6 +17,7 @@
 // the window's own trigger engine does (see trigger-engine.ts).
 
 import { useSyncExternalStore } from 'react';
+import type { AccountRef } from '../bracket-core';
 import { orderCodeHintsChanged, setOrderCodeHint, setOrderConditionsHint } from '../order-code-hints';
 import { backgroundFills, backgroundFillsIncreased, orderCodeOf, orderConditionsOf } from './background-orders';
 import { ensureContract } from '../contracts-cache';
@@ -568,20 +569,22 @@ async function stopWindowConditionals(detail: string): Promise<void> {
     let why = '';
     try {
         const d = JSON.parse(detail) as { programId: string;
-            account: { accountType: 'F' | 'S'; brokerId: string; accountId: string }; codes: string[] | null };
+            account: { accountType: 'F' | 'S'; brokerId: string; accountId: string }; codes: string[] | null; except?: string[] };
         programId = d.programId;
         const account = { account_type: d.account.accountType, broker_id: d.account.brokerId, account_id: d.account.accountId };
         const { stopConditionalInScope, waitInFlight } = await import('../conditional/runtime');
         const scope = d.codes ? { type: 'code' as const, codes: d.codes, account } : { type: 'account' as const, account };
-        const r = await stopConditionalInScope(scope);
-        const drained = r.failed.length === 0 && await waitInFlight(scope);
+        // products the engine leaves alone (their last close has no result, #585): their orders stay
+        const left = (_: unknown, code: string) => !!d.except?.includes(code);
+        const r = await stopConditionalInScope(scope, undefined, left);
+        const drained = r.failed.length === 0 && await waitInFlight(scope, undefined, left);
         // an order that just went out may have armed new protection: stop again
-        const again = drained ? await stopConditionalInScope(scope) : { stopped: 0, failed: [] as string[] };
+        const again = drained ? await stopConditionalInScope(scope, undefined, left) : { stopped: 0, failed: [] as string[] };
         const failed = [...r.failed, ...again.failed];
         // an exit whose outcome is unknown may still be live at the broker: the user decides first
         const { getExits } = await import('../trigger-engine');
         const { inScope } = await import('../conditional/flatten');
-        if (getExits().some(e => e.status === 'unknown' && !e.acknowledged && inScope(scope, e.account, e.orderCode))) {
+        if (getExits().some(e => e.status === 'unknown' && !e.acknowledged && inScope(scope, e.account, e.orderCode) && !left(e.account, e.orderCode))) {
             failed.push('本視窗有觸價單送出結果不明，請先核對');
         }
         ok = drained && failed.length === 0;
@@ -598,16 +601,27 @@ async function stopWindowConditionals(detail: string): Promise<void> {
  * engine's is running; true when held (or there is no engine to share with). */
 let sharedHold = false; // the engine granted it (else: no engine was running)
 let holdLost = false;
+/** A product of an account whose last close has no result (#585). */
+export interface PausedClose { account: AccountRef; code: string }
+let pausedCloses: PausedClose[] = [];
+/** The products this hold does not cover: 全平並取消 must leave them alone
+ * (the engine has a close of them whose result is not known). */
+export const flattenPausedCloses = (): readonly PausedClose[] => pausedCloses;
+type EngineClose = { account: { accountType: 'F' | 'S'; brokerId: string; accountId: string }; code: string };
 export async function beginWindowFlatten(): Promise<boolean> {
     sharedHold = false;
     holdLost = false;
+    pausedCloses = [];
     if (!isTauri) return true;
-    let granted: boolean;
+    let r: boolean | { granted: boolean; paused: EngineClose[] };
     try {
-        granted = await invoke<boolean>('execution_flatten_begin');
+        r = await invoke<typeof r>('execution_flatten_begin', { pausable: true });
     } catch {
         return true; // the engine is not running: it runs none
     }
+    const granted = typeof r === 'object' ? r.granted : r;
+    if (typeof r === 'object') pausedCloses = r.paused.map(({ account: a, code }) =>
+        ({ account: { account_type: a.accountType, broker_id: a.brokerId, account_id: a.accountId }, code }));
     sharedHold = granted;
     return granted;
 }
@@ -637,12 +651,15 @@ export async function stillHoldingFlatten(): Promise<boolean> {
     return renewHold();
 }
 
-export async function endWindowFlatten(): Promise<void> {
+/** `unknown`: closes this run does not know the result of — a 收盤前平倉
+ * of the engine waiting behind it must not close them again. */
+export async function endWindowFlatten(unknown: readonly PausedClose[] = []): Promise<void> {
     if (renewTimer) { clearInterval(renewTimer); renewTimer = null; }
     const held = sharedHold && !holdLost;
     sharedHold = false;
     if (!isTauri || !held) return;
-    await invoke<void>('execution_flatten_end').catch(() => undefined);
+    await invoke<void>('execution_flatten_end', { unknown: unknown.map(({ account: a, code }): EngineClose =>
+        ({ account: { accountType: a.account_type, brokerId: a.broker_id, accountId: a.account_id }, code })) }).catch(() => undefined);
 }
 
 // ---- risk settings for opening entries (#226) ----

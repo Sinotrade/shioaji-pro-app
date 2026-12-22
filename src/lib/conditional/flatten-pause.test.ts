@@ -1,0 +1,120 @@
+// src/lib/conditional/flatten-pause.test.ts — #585: a product whose last close
+// has no result is left alone by 全平並取消; the other products are not held up.
+// Broker I/O is mocked: no order is sent.
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { TriggerOrder } from '../trigger-engine';
+import type { FlattenHooks, FlattenResult, FlattenScope } from './flatten';
+
+const F = { account_type: 'F' as const, broker_id: 'b', account_id: 'a' };
+const G = { ...F, account_id: 'z' };
+const done: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
+const m = vi.hoisted(() => ({
+    handler: null as unknown as (t: unknown, begin: () => number | null) => Promise<void>,
+    triggers: [] as unknown[], exits: [] as unknown[], programs: [] as unknown[], brackets: [] as unknown[],
+    paused: [] as unknown[],
+    remove: vi.fn(async (_id: string) => undefined),
+    group: vi.fn(async (_ids: string[], _op: string) => undefined),
+    dismiss: vi.fn(async (_id: string) => undefined),
+    end: vi.fn(async (_unknown?: unknown) => undefined),
+    execute: vi.fn(),
+    notify: vi.fn(),
+}));
+vi.mock('../trigger-engine', () => ({ getDisplayTriggers: () => m.triggers, removeTriggerStrict: m.remove, setTriggerGroup: m.group,
+    getExits: () => m.exits, onTimedFlatten: (h: typeof m.handler) => { m.handler = h; } }));
+vi.mock('../bracket', () => ({ getBrackets: () => m.brackets, dismissBracket: m.dismiss }));
+vi.mock('../execution/background', () => ({ getBackgroundPrograms: () => m.programs, beginWindowFlatten: async () => true, endWindowFlatten: m.end,
+    flattenPausedCloses: () => m.paused, keepWindowFlatten: () => undefined, stillHoldingFlatten: async () => true }));
+vi.mock('../protection-env', () => ({ currentProtectionEnv: () => 'e' }));
+vi.mock('../trade', () => ({ notify: m.notify }));
+vi.mock('./flatten', async orig => ({ ...(await orig<typeof import('./flatten')>()), executeFlatten: m.execute }));
+vi.mock('./settings', () => ({ getConditionalSettings: () => ({}) }));
+
+const { startConditionalRuntime, runFlatten, stopConditionalInScope, waitInFlight } = await import('./runtime');
+startConditionalRuntime();
+const NOW = Date.UTC(2026, 9, 7, 5, 40);
+const stop = (over: Partial<TriggerOrder> = {}): TriggerOrder => ({ id: 's', code: 'TXFR1', orderCode: 'TXFJ6', condition: 'below', price: 1,
+    action: 'Sell', quantity: 1, kind: 'stop', env: 'e', account: F, ...over });
+const timed = (scope: 'code' | 'account', at = NOW) => stop({ id: 't', time: { kind: 'flatten', at, scope } });
+const hooks = (call: number) => m.execute.mock.calls[call]![1] as FlattenHooks;
+const TXF = { account: F, code: 'TXFJ6' };
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW + 1000);
+    for (const f of [m.remove, m.group, m.dismiss, m.end, m.execute, m.notify]) f.mockReset();
+    m.triggers = []; m.exits = []; m.programs = []; m.brackets = []; m.paused = [];
+    m.execute.mockResolvedValue(done);
+});
+afterEach(() => vi.useRealTimers());
+
+it.each(['manual', 'timed'])('%s 此帳戶: only the paused product of that account is left alone, and it is named', async how => {
+    m.paused = [TXF];
+    if (how === 'manual') await runFlatten({ type: 'account', account: F });
+    else await m.handler(timed('account'), () => NOW + 300_000);
+    expect(m.execute.mock.calls[0]![0]).toEqual({ type: 'account', account: F });
+    const left = hooks(0).unsettled!;
+    expect([left(F, 'TXFJ6'), left(F, 'MXFJ6'), left(G, 'TXFJ6')]).toEqual([true, false, false]);
+    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'warn', title: '全平並取消未完成', body: expect.stringContaining('TXFJ6：前一張平倉的結果不明') });
+});
+
+it('named once when the run already said so, and not when out of scope', async () => {
+    m.paused = [TXF, { account: G, code: 'MXFJ6' }];
+    m.execute.mockResolvedValue({ ...done, notSent: ['TXFJ6：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉'] });
+    const r = await runFlatten({ type: 'account', account: F });
+    expect(r.notSent).toHaveLength(1);
+});
+
+it('its own 此商品: nothing runs — a manual one is refused, a 收盤前平倉 waits without a word; the hold is given back', async () => {
+    m.paused = [TXF];
+    await expect(runFlatten({ type: 'code', codes: ['TXFR1', 'TXFJ6'], account: F })).rejects.toThrow('前一張平倉的結果不明');
+    const begin = vi.fn(() => NOW + 300_000);
+    await m.handler(timed('code'), begin);
+    expect(begin).not.toHaveBeenCalled();
+    expect(m.execute).not.toHaveBeenCalled();
+    expect(m.notify).not.toHaveBeenCalled();
+    expect(m.end).toHaveBeenCalledTimes(2);
+    // another product, or the same one of another account, runs
+    await runFlatten({ type: 'code', codes: ['MXFJ6'], account: F });
+    await runFlatten({ type: 'code', codes: ['TXFJ6'], account: G });
+    expect(m.execute).toHaveBeenCalledTimes(2);
+});
+
+it('its conditional orders stay, those of the other products are stopped', async () => {
+    m.triggers = [stop(), stop({ id: 'watches', orderCode: 'MXFJ6' }), stop({ id: 'other', code: 'MXFJ6', orderCode: 'MXFJ6' }), stop({ id: 'z', account: G }),
+        stop({ id: 'g1', group: 'g' }), stop({ id: 'g2', group: 'g' })];
+    const bracket = (id: string, code: string) => ({ id, account: F, orderCode: code, quoteCode: code, phase: 'active', status: 'active', legs: [] });
+    m.brackets = [bracket('b1', 'TXFJ6')];
+    const left = (a: { account_id: string }, code: string) => a.account_id === 'a' && code === 'TXFJ6';
+    await stopConditionalInScope({ type: 'all' }, undefined, left);
+    // one that only watches TXF but orders MXF could reverse what is closed: stopped
+    expect(m.remove.mock.calls.map(c => c[0])).toEqual(['watches', 'other', 'z']);
+    expect(m.group).not.toHaveBeenCalled();
+    expect(m.dismiss).not.toHaveBeenCalled();
+});
+
+it('an order of it still leaving holds up nothing else', async () => {
+    const left = (_: unknown, code: string) => code === 'TXFJ6';
+    m.exits = [{ status: 'sending', account: F, orderCode: 'TXFJ6' }];
+    m.programs = [{ binding: { account: { accountType: 'F', brokerId: 'b', accountId: 'a' }, contract: { orderCode: 'TXFJ6', quoteCode: 'TXFR1' } },
+        levels: [{ orders: [{ status: 'pendingSubmit' }] }] }];
+    expect(await waitInFlight({ type: 'all' }, 0, left)).toBe(true);
+    expect(await waitInFlight({ type: 'all' }, 0)).toBe(false);
+});
+
+it('what this run left unknown is handed over with the hold', async () => {
+    m.execute.mockResolvedValue({ ...done, notSent: ['x'], unsettled: [TXF] });
+    await runFlatten({ type: 'all' });
+    expect(m.end).toHaveBeenCalledWith([TXF]);
+});
+
+it('a 收盤前平倉 set just after a close of unknown result does not close it again; a later one may', async () => {
+    m.execute.mockResolvedValueOnce({ ...done, notSent: ['x'], unsettled: [TXF] });
+    await runFlatten({ type: 'all' });
+    for (const [after, left] of [[20_000, true], [60_000, false]] as const) {
+        m.execute.mockClear();
+        const at = NOW + 1000 + after;
+        vi.setSystemTime(at);
+        await m.handler(timed('account', at), () => at + 300_000);
+        expect((m.execute.mock.calls[0] as [FlattenScope, FlattenHooks])[1].unsettled!(F, 'TXFJ6')).toBe(left);
+    }
+});
