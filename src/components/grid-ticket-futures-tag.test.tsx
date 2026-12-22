@@ -158,7 +158,7 @@ it('two own orders with zeros for a sequence number, of which the list returns o
 
 const ordno = (t: Trade, no: string): Trade => ({ ...t, order: { ...t.order, ordno: no } });
 const owned = (...rows: Trade[]) => [...matchGridOrders(rows).owned.keys()];
-const rec = (id: string, o: { seqno?: string; ordno?: string }) => recordGridOwner(account as Account, id, 'grid:p1', { code: 'TMFA7', action: 'Buy', ...o });
+const rec = (id: string, o: { seqno?: string; ordno?: string }) => (localStorage.setItem('sj-pro-grid-owners', '{}'), recordGridOwner)(account as Account, id, 'grid:p1', { code: 'TMFA7', action: 'Buy', ...o });
 
 it('zeros are no number: the shared id is ours only with our book number', () => {
     const t = ordno(row('64e88605', 90, '', '000000'), 'n0001');
@@ -199,6 +199,44 @@ it('the same numbers on another day, account, product or side are another order'
     // a reservation sent the day before, by its order time
     const reserved = { ...t, status: { ...t.status, order_ts: Date.parse('2026-12-23T09:30:02+08:00') / 1000 } };
     expect(owned(reserved)).toEqual([reserved]);
+});
+
+it('a reservation whose order time changed on release: not touched, but reported as not found', () => {
+    rec('f1', { seqno: 's-f1', ordno: 'v0001' });
+    vi.setSystemTime(new Date('2026-12-24T08:50:00+08:00'));
+    const t = ordno(row('f1', 99, ''), 'v0001');
+    const released = { ...t, status: { ...t.status, order_ts: Date.parse('2026-12-24T08:30:01+08:00') / 1000 } };
+    const missing = (...rows: Trade[]) => matchGridOrders(rows).missing(account as Account, 'grid:p1', contract).length;
+    expect(owned(released)).toEqual([]);
+    expect(missing(released)).toBe(1);
+    expect(missing()).toBe(0);
+    expect(missing({ ...released, status: { ...released.status, status: 'Cancelled' } })).toBe(0);
+});
+
+it('two own orders with the same id on one day keep a record each', () => {
+    rec('f1', { seqno: '123456', ordno: 'v0001' });
+    recordGridOwner(account as Account, 'f1', 'grid:p1', { code: 'TMFA7', action: 'Buy', seqno: '123456', ordno: 'v0002' });
+    const a = ordno(row('f1', 99, '', '123456'), 'v0001'), b = ordno(row('f1', 98, '', '123456'), 'v0002');
+    expect(owned(a, b)).toEqual([a, b]);
+    expect(matchGridOrders([b]).missing(account as Account, 'grid:p1', contract)).toHaveLength(1);
+});
+
+it('storage that cannot be written: the panel still knows its own orders', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('quota'); } });
+    await open();
+    await press('動態跟隨現價');
+    await run(60);
+    expect(prices()).toEqual(LADDER);
+    await press('全撤');
+    expect(m.cancelMany.mock.calls[0]?.[0]).toEqual(['f1', 'f2', 'f3', 'f4', 'f5']);
+});
+
+it('a stock order sent long before the open is expected all day', () => {
+    vi.setSystemTime(new Date('2026-12-23T07:50:00+08:00'));
+    const stock = { ...account, account_type: 'S' } as unknown as Account;
+    recordGridOwner(stock, 's1', 'grid:p1', { code: '2330', action: 'Buy' });
+    vi.setSystemTime(new Date('2026-12-23T10:00:00+08:00'));
+    expect(matchGridOrders([]).missing(stock, 'grid:p1', { code: '2330' })).toHaveLength(1);
 });
 
 it('a ladder laid just before the open is still expected in the list after it', async () => {

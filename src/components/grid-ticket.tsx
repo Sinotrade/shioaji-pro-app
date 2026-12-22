@@ -7,7 +7,7 @@
 
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { captureServerMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
@@ -170,13 +170,13 @@ export function GridTicket({
     const sent = useRef<OwnerStore>({});
     // 結果不確定、沒有編號可以認的檔位：可能已成立。跟隨停一次讓使用者核對，
     // 之後那一檔不再送；全撤一直提醒
-    type Unsure = { code: string; side: Action; price: string; at: number; told: boolean };
+    type Unsure = { code: string; side: Action; price: string; at: number; told: boolean; sim?: boolean };
     const [unsure, setUnsure] = useState<readonly Unsure[]>([]);
     const unsureRef = useRef(unsure);
     const setUnsureAll = (next: readonly Unsure[]) => { unsureRef.current = next; setUnsure(next); };
     const markUnsure = (code: string, side: Action, price: number, told: boolean) =>
-        setUnsureAll([...unsureRef.current, { code, side, price: keyOf(price), at: Date.now(), told }]);
-    const unsureNow = (code: string) => unsureRef.current.filter(u => u.code === code && u.at >= sessionStart() - 20 * 60_000);
+        setUnsureAll([...unsureRef.current, { code, side, price: keyOf(price), at: Date.now(), told, sim: knownServerInfo()?.simulation }]);
+    const unsureNow = (code: string) => unsureRef.current.filter(u => u.code === code && (u.sim ?? knownServerInfo()?.simulation) === knownServerInfo()?.simulation && u.at >= sessionStart() - 20 * 60_000);
     // 手動鋪單整批送出期間，跟隨不能同時補同一檔
     const laying = useRef(false);
 
@@ -203,7 +203,7 @@ export function GridTicket({
     const [sends, setSends] = useState(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const matched = useMemo(() => matchGridOrders(trades, sent.current), [trades, sends]);
-    useEffect(() => noteGridOrderNumbers(matched.owned), [matched]);
+    useEffect(() => noteGridOrderNumbers(matched.owned, sent.current), [matched]);
     const gridOrdersOf = (rows: Trade[], owned: typeof matched.owned) => rows.filter(
         (t) =>
             mayBeWorking(t) && !unconfirmedOver(t) &&

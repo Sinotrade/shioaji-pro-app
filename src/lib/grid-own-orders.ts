@@ -11,6 +11,7 @@
 import { knownServerInfo } from './server-info-store';
 import { sessionStart } from './limit-state';
 import { getAliasFor } from './stream';
+import { mayBeWorking } from './order-refusal';
 import { hasBookNo } from './shared-order';
 import { taipeiParts } from './conditional/session';
 import type { Account } from './types/portfolio';
@@ -30,9 +31,9 @@ interface OwnerEntry {
     target?: string; // 連續月對應的實際合約
     sim?: boolean;
 }
-/** account key → order id（共用 id 的再加 `#n`）→ entry */
+/** account key → order id（同一個 id 又用到時再加 `#n`）→ entry */
 export type OwnerStore = Record<string, Record<string, OwnerEntry>>;
-export type OwnedOrder = OwnerEntry & { key: string; id: string };
+export type OwnedOrder = OwnerEntry & { key: string; id: string; unclear?: boolean };
 type AccountRef = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
 type Product = { code: string; target_code?: string | null };
 
@@ -68,10 +69,10 @@ export function recordGridOwner(account: AccountRef, orderId: string, owner: str
     const sim = knownServerInfo()?.simulation;
     const accountKey = accountKeyOf(account);
     const entry: OwnerEntry = { owner, at: Date.now(), ...order, ...(typeof sim === 'boolean' ? { sim } : {}) };
-    // 序號全是 0 的委託 id 都相同，各記一筆
+    // 序號全是 0 或盤中重編時，不同委託的 id 會相同：各記一筆
     const known = { ...readOwners()[accountKey], ...sent?.[accountKey] };
     let key = orderId;
-    if (zeros(order?.seqno)) for (let n = 1; known[key]; n += 1) key = `${orderId}#${n}`;
+    for (let n = 1; known[key]; n += 1) key = `${orderId}#${n}`;
     writeOwners({ [accountKey]: { [key]: entry } });
     if (sent) sent[accountKey] = { ...sent[accountKey], [key]: entry };
 }
@@ -99,12 +100,17 @@ function orderDay(ms: number): number {
 }
 const RESERVED_LAG_MS = 5 * 60_000;
 
-function isOrderOf(e: OwnedOrder, t: Trade): boolean {
+/** 'unclear'：編號都符合，但送單的日子不同，也對不上委託時間。可能是放單後時間變了的
+ * 預約單，也可能是重複的編號：不動它，但要當作有單沒認出來 */
+function isOrderOf(e: OwnedOrder, t: Trade): boolean | 'unclear' {
+    if (!sameNumbers(e, t)) return false;
+    if (orderDay(e.at) === orderDay(Date.now()) || Math.abs((t.status.order_ts ?? 0) * 1000 - e.at) < RESERVED_LAG_MS) return true;
+    return mayBeWorking(t) && 'unclear';
+}
+function sameNumbers(e: OwnedOrder, t: Trade): boolean {
     if (e.action && t.order.action !== e.action) return false;
     const { code, target_code } = t.contract;
     if (e.code && ![e.code, e.target].some(c => c && (c === code || c === target_code)) && getAliasFor(code) !== e.code) return false;
-    // 前一天送的只剩預約單還會在：委託時間要對得上，不然是編號重複的別筆
-    if (orderDay(e.at) !== orderDay(Date.now()) && !(Math.abs((t.status.order_ts ?? 0) * 1000 - e.at) < RESERVED_LAG_MS)) return false;
     const seqno = agree(e.seqno, t.order.seqno);
     const ordno = agree(bookNo(e.ordno, e.id), bookNo(t.order.ordno, t.order.id));
     if (ordno === false || seqno === false) return false;
@@ -134,34 +140,44 @@ export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {})
     for (const account of new Set([...Object.keys(stored), ...Object.keys(sent)])) {
         const pairs: [OwnedOrder, Trade][] = [];
         const none: OwnedOrder[] = [];
-        for (const [key, entry] of Object.entries({ ...sent[account], ...stored[account] })) {
+        const entries = { ...stored[account] };
+        for (const [key, mine] of Object.entries(sent[account] ?? {})) {
+            const other = entries[key];
+            if (!other || other.at < mine.at || (other.at === mine.at && !hasBookNo(other.ordno))) entries[key] = mine;
+        }
+        for (const [key, entry] of Object.entries(entries)) {
             if (!entry || typeof entry.owner !== 'string') continue;
             // 模擬與正式的委託互不相干
             if (entry.sim !== undefined && sim !== undefined && entry.sim !== sim) continue;
             const e: OwnedOrder = { ...entry, key, id: key.split('#')[0]! };
-            const found = new Set([`i${e.id}`, ...(hasBookNo(e.ordno) ? [`o${e.ordno!.slice(0, 5)}`] : [])]
+            const alike = new Set([`i${e.id}`, ...(hasBookNo(e.ordno) ? [`o${e.ordno!.slice(0, 5)}`] : [])]
                 .flatMap(k => rows.get(`${account}|${k}`) ?? []).filter(t => isOrderOf(e, t)));
-            const [row] = found;
-            if (row && found.size === 1) pairs.push([e, row]); else none.push(e);
+            const [row] = alike;
+            e.unclear = [...alike].some(t => isOrderOf(e, t) === 'unclear');
+            if (row && alike.size === 1 && !e.unclear) pairs.push([e, row]); else none.push(e);
         }
         const claims = new Map<Trade, number>();
         for (const [, row] of pairs) claims.set(row, (claims.get(row) ?? 0) + 1);
         for (const [e, row] of pairs) if (claims.get(row) === 1) owned.set(row, e); else none.push(e);
         lost.set(account, none);
     }
-    // 委託列表只有這個時段的委託，更早的不在列表上是正常的。開盤前就收單，提早 20 分鐘算
+    // 期貨的列表只看這個時段（開盤前就收單，提早 20 分鐘算），證券看當天；更早的不在列表上是正常的
     const since = sessionStart() - 20 * 60_000;
+    const expected = (e: OwnedOrder, stock: boolean) => e.unclear || (stock ? orderDay(e.at) === orderDay(Date.now()) : e.at >= since);
     return { owned, missing: (account, owner, product) =>
-        (lost.get(accountKeyOf(account)) ?? []).filter(e => e.owner === owner && e.at >= since && !!e.code
+        (lost.get(accountKeyOf(account)) ?? []).filter(e => e.owner === owner && expected(e, account.account_type === 'S') && !!e.code
             && [e.code, e.target].some(c => !!c && (c === product.code || c === product.target_code))) };
 }
 
 /** 送單的回應多半還沒有書號：列表有了就補記 */
-export function noteGridOrderNumbers(owned: ReadonlyMap<Trade, OwnedOrder>): void {
+export function noteGridOrderNumbers(owned: ReadonlyMap<Trade, OwnedOrder>, sent: OwnerStore = {}): void {
     const change: OwnerStore = {};
-    for (const [t, { key, id, ...entry }] of owned) {
+    for (const [t, { key, id, unclear: _, ...entry }] of owned) {
         if (!entry.code || hasBookNo(entry.ordno) || !hasBookNo(bookNo(t.order.ordno, t.order.id))) continue;
-        (change[accountKeyOf(accountOf(t))] ??= {})[key] = { ...entry, ordno: t.order.ordno };
+        const account = accountKeyOf(accountOf(t));
+        const noted = { ...entry, ordno: t.order.ordno };
+        (change[account] ??= {})[key] = noted;
+        if (sent[account]?.[key]) sent[account][key] = noted;
     }
     if (Object.keys(change).length) writeOwners(change);
 }
