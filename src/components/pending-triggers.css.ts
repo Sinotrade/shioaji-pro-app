@@ -139,12 +139,13 @@ export const factPast = style([factValue, { color: vars.color.danger }]);
 export const factUnpast = style([factValue, { color: vars.color.warning }]);
 export const factMuted = style([factValue, { color: vars.color.mutedForeground }]);
 
-export const message = style({ fontSize: '0.72rem', lineHeight: 1.5, color: vars.color.warning });
+export const note = style({ display: 'grid', fontSize: '0.72rem', lineHeight: 1.5, color: vars.color.warning });
 
+// 送出 on its own line, the other two side by side: no wording moves another button
 export const actions = style({
-    display: 'flex',
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
     gap: vars.space.sm,
-    flexWrap: 'wrap',
     marginTop: '2px',
 });
 
@@ -168,3 +169,5 @@ export const primary = style([button, {
     background: tint('danger', 0.12),
     ':hover': { borderColor: vars.color.danger, background: tint('danger', 0.22) },
 }]);
+
+export const send = style([primary, { gridColumn: '1 / -1' }]);

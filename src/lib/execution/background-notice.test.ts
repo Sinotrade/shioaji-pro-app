@@ -103,8 +103,11 @@ it('the engine\'s English details are never shown', async () => {
     expect(body('fired', 'entry @38528', 'bkt-1')).toBe('TXFJ6 觸價 @38,528');
     expect(body('fired', 'stop @101.55', 'bkt-1')).toBe('TXFJ6 停損 @101.55');
     expect(body('fired', 'take x2 after the other exit ended', 'bkt-1')).toBe('TXFJ6 停利：另一邊的出場結束後送出');
-    expect(body('needsConfirm', 'entry restart @38528')).toBe('觸價 @38,528');
-    expect(body('needsConfirm', 'stop unknownNotSent @38528')).toBe('停損 @38,528');
+    expect(body('needsConfirm', 'entry restart @38528', 'bkt-1')).toBe('TXFJ6 觸價 @38,528：App 關閉或重新載入期間已穿價');
+    expect(body('needsConfirm', 'stop disconnect @38528')).toBe('停損 @38,528：行情中斷期間已穿價');
+    expect(body('needsConfirm', 'stop unknownNotSent @38528')).toBe('停損 @38,528：已確認前一次沒有送出');
+    expect(body('needsConfirm', 'stop unknownNotSent', 'bkt-1')).toBe('TXFJ6 停損：已確認前一次沒有送出');
+    expect(body('needsConfirm', 'stop someFutureReason @38528')).toBe('停損 @38,528');
     expect(body('expired', 'timeMissed')).toBe('');
     expect(body('notSent', 'notSent')).toBe('');
     expect(body('unknown', 'unknown')).toBe('');
