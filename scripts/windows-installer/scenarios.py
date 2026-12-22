@@ -588,11 +588,12 @@ def msi_restart():
         pending = read_hklm(r"SYSTEM\CurrentControlSet\Control\Session Manager", "PendingFileRenameOperations") or []
         doomed = [x for x in pending if PF.lower() in x.lower()]
         say(f"  to be deleted at the restart: {[x for x in pending if x and '~nsu' not in x]}")
-        check("3010" in removal, "Windows Installer asked for a restart")
+        # 3010 only when the old file has to stay; one that can be moved gives 0.
         if running:
-            check(result == 0 and Path(PF, APP).exists(), "restart needed is not a failure")
+            check(result == 0 and Path(PF, APP).exists(), "installs although a program from the folder still runs")
             check(not [x for x in doomed if x.lower().endswith(".exe")], "the restart deletes none of the new programs")
         else:
+            check("3010" in removal, "Windows Installer asked for a restart")
             check(result not in (0, None), "stops when the restart would delete the new file")
         holder.terminate()
         holder.wait()
