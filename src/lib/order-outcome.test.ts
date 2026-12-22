@@ -158,6 +158,17 @@ describe('orderErrorNotice / reportOrderError (#249)', () => {
         expect(notify).toHaveBeenCalledTimes(2);
     });
 
+    it('reads only the account the order was sent from, once per account', async () => {
+        const F = { account_type: 'F', broker_id: 'B', account_id: '1' };
+        const S = { ...F, account_type: 'S' };
+        const unknown = (sentFrom: object) => Object.assign(new Error('x'), { mutationOutcomeUnknown: true, sentFrom });
+        for (const from of [F, F]) reportOrderError('下單', unknown(from), vi.fn());
+        await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+        reportOrderError('下單', unknown(S), vi.fn());
+        await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+        expect(refresh.mock.calls).toEqual([[F], [S]]);
+    });
+
     it('timeout (runWithTimeout) counts as unknown; not-sent and rejected keep their wording and never reconcile', async () => {
         const timedOut = Object.assign(new Error('連線忙碌，委託送出結果未確認'), { mutationOutcomeUnknown: true, requestTimedOut: true });
         expect(orderErrorNotice('下單', timedOut).title).toBe('下單結果不確定');

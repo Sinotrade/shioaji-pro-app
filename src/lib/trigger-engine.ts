@@ -775,7 +775,9 @@ function isExitRow(trade: Trade, rec: ExitRecord): boolean {
 
 async function reconcileExit(rec: ExitRecord, readLimitMs?: number) {
     if (!rec.orderId || currentProtectionEnv() !== rec.env) return false;
-    const rows = await refreshProtectionTrades(rec.env, rec.account, readLimitMs);
+    return settleExit(rec, await refreshProtectionTrades(rec.env, rec.account, readLimitMs));
+}
+function settleExit(rec: ExitRecord, rows: Trade[]) {
     if (currentProtectionEnv() !== rec.env) return false;
     const matches = rows.filter(t => t.order.id === rec.orderId);
     const trade = matches[0];
@@ -2730,13 +2732,15 @@ function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unkno
     notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${protects(t) ? `${unknownExitText(roleWord(t))}；系統不會自動重送（${message}）` : `${message} — 請至委託／持倉手動對帳；系統不會自動重送`}${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     if (protects(t)) void sendExitProblemSystemNotification(t.code, roleWord(t), 'unknown');
-    reconcileAfterUnknownOutcome();
     if (orderId) for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
-    if (orderId || sent) lookUpUnknown(rec.id); // otherwise the user settles it: 我已核對
+    if (orderId || sent) lookUpUnknown(rec.id);
+    else reconcileAfterUnknownOutcome(rec.account); // the user settles it: 我已核對
 }
 
 /** Look an unknown send up until it is settled: by its order id, else by what
- * was sent. Its reports settle it too, and the user can at any time. */
+ * was sent. Its reports settle it too, and the user can at any time. No look
+ * right away: the order may not be listed yet, and the server holds the next
+ * stop while it reads. The first look also updates the order list. */
 export const UNKNOWN_LOOKUP_MS = [2000, 5000, 15_000, 60_000];
 function lookUpUnknown(id: string, n = 0) {
     const wait = UNKNOWN_LOOKUP_MS[n];
@@ -2744,6 +2748,7 @@ function lookUpUnknown(id: string, n = 0) {
     setTimeout(() => {
         const rec = exits.find(e => e.id === id);
         if (!rec || !executing || !(isUnsettled(rec) || rec.status === 'working')) return;
+        if (n === 0) reconcileAfterUnknownOutcome(rec.account); // the same read
         void (rec.orderId ? reconcileExit(rec) : findSent(rec)).catch(() => false).then(done => { if (!done) lookUpUnknown(id, n + 1); });
     }, wait);
 }
@@ -2774,7 +2779,7 @@ async function findSent({ id, env, account }: ExitRecord): Promise<boolean> {
     closeSend(rec.sent);
     updateExit(id, x => ({ ...x, orderId }));
     for (const report of recentReportsFor(envBase(env), orderId)) applyExitReport(report, envBase(env));
-    return reconcileExit(exits.find(e => e.id === id)!);
+    return settleExit(exits.find(e => e.id === id)!, rows);
 }
 
 /** A new order was reported: it may be an unknown send, answered late. Wait
@@ -2834,7 +2839,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
         exitSent(t, rec, trade, lastPrice, op);
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        if (notStarted(e)) notSentExit(t, rec, message);
+        if (notStarted(e)) notSentExit(t, rec, message, !opens);
         else exitUnknown(t, rec, message, e);
     }
 }

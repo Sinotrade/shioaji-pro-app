@@ -7,6 +7,7 @@ import { getAccountState, refreshAccounts, subscribeAccounts, useAccounts } from
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { getApiBase } from './runtime';
 import { currentProtectionEnv } from './protection-env';
+import { refreshProtectionTrades } from './bracket-reports';
 import { subscribeTradeReports } from './boot';
 import { serverReadsReady, subscribeServerIdentity } from './server-identity';
 import { retainQuote } from './quote-ownership';
@@ -401,6 +402,7 @@ channel?.addEventListener('message', e => {
         publish();
     } else if (!isMirror && e.data?.kind === 'request') publish();
     else if (!isMirror && e.data?.kind === 'release' && e.data.trade?.order?.id) releaseUnconfirmedOrder(e.data.trade);
+    else if (!isMirror && e.data?.kind === 'refresh' && e.data.account) void reconcileOrdersOnce(e.data.account);
     else if (!isMirror && e.data?.kind === 'refresh' && queryScopes.includes(e.data.scope)) void refreshTradingState(e.data.scope);
 });
 // Normal close/reload should revoke the mirror's trading lease immediately.
@@ -1234,16 +1236,52 @@ async function recoveryRefresh(scopes: TradingQueryScope[]): Promise<void> {
 
 /** One orders reconciliation that really reads orders (#249: after an unknown
  *  order outcome). Wait out any active batch and the orders cooldown before
- *  issuing the authoritative read.
+ *  issuing the authoritative read. `account`: only the orders of the account
+ *  the order was sent from (the server sends nothing while it reads).
  *  Never sends or resends anything. */
-export async function reconcileOrdersOnce(): Promise<void> {
-    if (isMirror) { channel?.postMessage({ kind: 'refresh', scope: 'orders' }); return; }
+export async function reconcileOrdersOnce(account?: AccountId): Promise<void> {
+    if (isMirror) { channel?.postMessage({ kind: 'refresh', scope: 'orders', account }); return; }
     for (let i = 0; i < 20; i += 1) {
         if (inFlight) { await inFlight.catch(() => {}); continue; }
+        // before the first full read there is nothing to add one account to
+        if (account && ordersBaseline) return readOrdersOf(account);
         const wait = nextRefreshAt.orders - Date.now();
         if (wait > 0) { await new Promise(resolve => setTimeout(resolve, wait + 10)); continue; }
         return refreshTradingState('orders');
     }
+}
+
+type AccountId = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
+/** The authoritative orders of one account. It says nothing about the others,
+ *  so it clears no 待對帳 reason and leaves the 更新時間 alone. */
+function readOrdersOf(ref: AccountId): Promise<void> {
+    const account = tradableAccounts().find(a => accountKey(a) === accountKey(ref as Account));
+    if (!account || !serverReadsReady()) return Promise.resolve();
+    const type = account.account_type as 'S' | 'F';
+    const run = (async () => {
+        if (resyncInFlight) await resyncInFlight;
+        const problems: Problem[] = [];
+        queryEvents = [];
+        queryOverflow = false;
+        try {
+            // a conditional order looking for the same send shares this read
+            const trades = await refreshProtectionTrades(currentProtectionEnv() ?? getApiBase(), { account_type: type, broker_id: account.broker_id, account_id: account.account_id });
+            const awaiting = ordersAwaitedByDeals(account);
+            if (mergeOrders(account, trades, tradableAccounts(), problems)) {
+                for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+            }
+        } catch (e) {
+            problems.push(['query-failed', isNoTradePermissionError(e)
+                ? `${type} ${noAccountPermissionText('委託')}，保留上次資料` : `${type} 委託查詢失敗，保留上次資料`]);
+        } finally { queryEvents = null; }
+        for (const [reason, message] of problems) raise('orders', reason, message);
+        publish();
+    })().finally(() => { inFlight = null; });
+    inFlight = run;
+    // a refresh asked for meanwhile waits for this one, then reads by itself
+    inFlightScopes = new Set();
+    inFlightResult = run;
+    return run;
 }
 
 // ---- Shioaji 1.7.6 trade cache health (event-driven, including parked-report grace) ----

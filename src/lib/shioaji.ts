@@ -1038,7 +1038,12 @@ export function sendOrderMutation<T>(
         assertAccountCurrent();
         opts?.beforeDispatch?.();
     };
-    return apiPost<T>(path, body, { ...opts, beforeDispatch });
+    return apiPost<T>(path, body, { ...opts, beforeDispatch }).catch((e: unknown) => { throw withSentFrom(e, account); });
+}
+/** An error says which account it was sent from: after an unknown result only
+ * that one is read again. */
+function withSentFrom(e: unknown, account: Account | undefined): unknown {
+    return account && e && typeof e === 'object' ? Object.assign(e, { sentFrom: account }) : e;
 }
 
 // R1/R2 continuous-month aliases are data-only — orders must target the
@@ -1088,7 +1093,7 @@ const sentOrder = (code: string, { action, price, quantity, price_type, custom_f
  * later report or 更新委託 corrects the same row. */
 const answeredTrade = (account: Account | undefined) => (trade: Trade): Trade => {
     if (isResultUnknown(trade, true) && trade.order?.id) observeTradeResponse(withUnknownResult(trade, true), account);
-    return ensureAccepted(trade);
+    try { return ensureAccepted(trade); } catch (e) { throw withSentFrom(e, account); }
 };
 
 // `account` routes the order to an explicit account (split orders / 分倉);

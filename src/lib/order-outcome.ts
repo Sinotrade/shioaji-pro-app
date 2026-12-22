@@ -19,6 +19,7 @@
 // 任何結果都不會自動重送；結果不確定時只自動「更新委託」一次做對帳。
 
 import type { AppNotice } from './trade';
+import type { Account } from './types/portfolio';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, NO_TRADE_PERMISSION_TEXT } from './trade-permission';
 
 export type OrderErrorKind = 'unknown' | 'not-sent' | 'rejected';
@@ -107,19 +108,24 @@ export function orderErrorNotice(label: string, e: unknown, guidance = OUTCOME_U
     return { kind: 'err', outcome, title: `${label}失敗`, body: detail };
 }
 
-let reconcileQueued = false;
+type SentFrom = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
+const reconcileQueued = new Set<string>();
+/** The account an order request went out for (shioaji.ts puts it on its errors). */
+const sentFrom = (e: unknown): SentFrom | undefined => (e as { sentFrom?: SentFrom } | null)?.sentFrom;
 
 /**
  * 結果不確定後自動更新委託一次（update_status 對帳）。同一時間多個入口
- * 一起回報時只排一次；不重送任何委託。
+ * 一起回報時只排一次；不重送任何委託。只讀送單的那個帳戶：伺服器更新委託時
+ * 不能送單，期貨、證券接著讀會讓下一張停損等兩次。
  */
-export function reconcileAfterUnknownOutcome(): void {
-    if (reconcileQueued) return;
-    reconcileQueued = true;
+export function reconcileAfterUnknownOutcome(account?: SentFrom | null): void {
+    const key = account ? `${account.account_type}|${account.broker_id}|${account.account_id}` : '';
+    if (reconcileQueued.has(key) || reconcileQueued.has('')) return;
+    reconcileQueued.add(key);
     void import('./trading-state')
-        .then(({ reconcileOrdersOnce }) => reconcileOrdersOnce())
+        .then(({ reconcileOrdersOnce }) => reconcileOrdersOnce(account ?? undefined))
         .catch(() => { /* 對帳失敗由委託分頁的待對帳狀態呈現 */ })
-        .finally(() => { reconcileQueued = false; });
+        .finally(() => { reconcileQueued.delete(key); });
 }
 
 /** 通知＋（結果不確定時）自動對帳一次。回傳分類，讓呼叫端決定是否停止後續批次。 */
@@ -131,6 +137,6 @@ export function reportOrderError(
 ): OrderErrorKind {
     const { outcome, ...notice } = orderErrorNotice(label, e, guidance);
     notify(notice);
-    if (outcome === 'unknown') reconcileAfterUnknownOutcome();
+    if (outcome === 'unknown') reconcileAfterUnknownOutcome(sentFrom(e));
     return outcome;
 }
