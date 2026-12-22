@@ -151,7 +151,6 @@
     'mac-arm': /aarch64\.dmg$/,
     'mac-intel': /x64\.dmg$/,
     'win-exe': /x64-setup\.exe$/i,
-    'win-msi': /x64.*\.msi$/i,
     'linux-image': /amd64\.AppImage$/,
     'linux-deb': /amd64\.deb$/,
     'linux-rpm': /x86_64\.rpm$/,
@@ -170,7 +169,7 @@
         link.href = url.href;
         resolved++;
       });
-      document.getElementById('download-status').textContent = resolved === 7
+      document.getElementById('download-status').textContent = resolved === 6
         ? `下載 ${release.tag_name} 安裝檔 · 安裝後可透過 App 自動更新。`
         : `最新版本 ${release.tag_name}；尚未提供的安裝檔請至 GitHub 版本頁查看。`;
     })

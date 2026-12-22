@@ -106,3 +106,15 @@ it('the locked price field names the selected price type', async () => {
     await act(async () => { btn('MKT').props.onClick(); });
     expect(locked()).toEqual(['MKT']);
 });
+
+// 盤中零股 08:30～09:00 的試撮不是成交：成交與五檔都不帶價
+it.each([
+    ['trial tick and trial book', { tick: { close: '99', simtrade: true }, bidask: { bid_price: ['96'], ask_price: ['98'], simtrade: true } }, ''],
+    ['last real trade of the day during a trial', { tick: { date: '2026/12/22', close: '99', simtrade: true }, lastTrade: { date: '2026/12/22', close: '95', simtrade: false } }, '95'],
+    ['real book after a trial tick', { tick: { close: '99', simtrade: true }, bidask: { bid_price: ['96'], ask_price: ['98'], simtrade: false } }, '97'],
+])('trial matches never fill the price: %s', async (_l, odd, expected) => {
+    m.odd = odd;
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    await act(async () => { btn('盤中零股').props.onClick(); });
+    expect(priceInput().props.value).toBe(expected);
+});

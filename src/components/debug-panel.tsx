@@ -6,6 +6,7 @@ import { usePoll } from '../hooks/use-poll';
 import { useStreamStatus } from '../hooks/use-stream';
 import { getApiBase } from '../lib/runtime';
 import { fetchHealth, fetchInfo } from '../lib/shioaji';
+import { useServerInfo } from '../lib/server-info-store';
 import {
     getLastHeartbeat,
     getStreamWatchdog,
@@ -63,10 +64,13 @@ export function DebugPanel() {
         useCallback(() => fetchHealth().catch(() => null), []),
         15000,
     );
-    const { data: info } = usePoll(
+    // refreshes the shared store; the row shows the store, so a mode change
+    // is not hidden until the next poll
+    usePoll(
         useCallback(() => fetchInfo().catch(() => null), []),
         60000,
     );
+    const info = useServerInfo();
 
     const tier = useTier();
     const hb = getLastHeartbeat();

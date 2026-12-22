@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
@@ -124,6 +124,7 @@ import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
+import { realTrade } from '../lib/trial-frame';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -164,9 +165,7 @@ import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
-import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_WAITING_NOTICE, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import {
     addChartExit,
     addTrigger,
@@ -772,7 +771,7 @@ export function CandleChart({
     const loadMoreRef = useRef<(() => void) | null>(null);
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 觸價警示與委託線只有台股（美股委託走下單／閃電面板與委託分頁）
-    // 時間條件（指定時間送單、收盤前平倉）沒有觸發價，圖上不畫線、不列標籤
+    // 時間條件（指定時間送單、收盤前平倉、括號單的時間出場）沒有觸發價，圖上不畫線、不列標籤
     const triggers = useTriggers().filter((t) => !isUs && t.code === contract.code && !t.time);
     // 停損停利二擇一：同組的另一邊（圖上標 OCO）
     const pairedOf = (t: (typeof triggers)[number]) =>
@@ -854,7 +853,7 @@ export function CandleChart({
         { oddLot: true },
     );
     const oddLastRef = useRef<number | null>(null);
-    oddLastRef.current = oddChartQuote?.tick && Number(oddChartQuote.tick.close) > 0 ? Number(oddChartQuote.tick.close) : null;
+    oddLastRef.current = Number(realTrade(oddChartQuote)?.close) || null; // 試撮不算成交
 
     // legend readout — crosshair position when hovering, latest bar otherwise
     const fmtLegendVal = (v: number, precision?: number) =>
@@ -2372,7 +2371,7 @@ export function CandleChart({
                     .then(() => {
                         notify({
                             kind: 'ok',
-                            title: '✏️ 改價已送出',
+                            title: '改價已送出',
                             body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
                         });
                         onOrdersChangedRef.current?.();
@@ -2384,7 +2383,7 @@ export function CandleChart({
                             if (dragging?.line === d.line) dragging.originalPrice = orig;
                             else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
                         }
-                        reportOrderError('改價', err, notify);
+                        reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
                         onOrdersChangedRef.current?.();
                     });
             };
@@ -2487,7 +2486,7 @@ export function CandleChart({
                 title:
                     (t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`) +
+                        : `${t.role === 'entry' ? '觸價' : t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`) +
                     (contract.region === 'US' || contract.security_type === 'IND' || roundToTick(contract, t.price) === t.price ? '' : ` ${t.price}`),
             }),
         );
@@ -3089,7 +3088,7 @@ export function CandleChart({
                                         className={styles.orderCancel}
                                         title='刪單'
                                         onClick={() =>
-                                            cancelOrder(t.order.id)
+                                            cancelOrder(t.order.id, { waitForUpdate: { onWaiting: () => notify(CANCEL_WAITING_NOTICE) } })
                                                 .then((trade) => {
                                                     // Cancelled, filled first, or a working-looking
                                                     // broker status whose cancel covers everything.
@@ -3102,14 +3101,7 @@ export function CandleChart({
                                                     onOrdersChangedRef.current?.();
                                                 })
                                                 .catch((e) =>
-                                                    notify(isNoTradePermissionError(e) ? noTradePermissionNotice('刪單') : {
-                                                        kind: 'err',
-                                                        title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
-                                                        body:
-                                                            e instanceof Error
-                                                                ? e.message
-                                                                : String(e),
-                                                    }),
+                                                    notify(cancelErrorNotice(e)),
                                                 )
                                         }
                                     >

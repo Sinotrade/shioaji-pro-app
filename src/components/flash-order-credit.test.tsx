@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // 閃電下單整股面板的信用條件：現股／融資／融券＋現股當沖先賣。記在面板上
 // （跟單位一樣），換股票保留；零股停用並說明、期貨不顯示；融券只能賣、

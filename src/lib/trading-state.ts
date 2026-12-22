@@ -293,13 +293,42 @@ const confirmedModes = new Map<string, boolean>();
 /** Which server and mode each account's position rows were read from. `confirmed` is false
  * when the mode was unknown during the read; `simulation` is then the next mode confirmed. */
 const positionRowsFrom = new Map<string, { base: string; simulation?: boolean; confirmed: boolean }>();
-function confirmMode() {
+/** The same for each account's order rows: set by a full (authoritative) orders read. */
+const orderRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
+/** True when this server is now confirmed in the other mode than before. */
+function confirmMode(): boolean {
     const mode = knownServerInfo()?.simulation;
-    if (typeof mode !== 'boolean') return;
+    if (typeof mode !== 'boolean') return false;
     const base = getApiBase();
+    const switched = confirmedModes.has(base) && confirmedModes.get(base) !== mode;
     confirmedModes.set(base, mode);
     // Rows read while the mode was unknown can belong to this mode, never to a later one
-    for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
+    for (const from of [...positionRowsFrom.values(), ...orderRowsFrom.values()]) if (from.base === base) from.simulation ??= mode;
+    return switched;
+}
+/** simulation ↔ production on the same server: holdings, orders and funds of the
+ * other mode must not stay on screen (or count as today's P&L) until the new
+ * read ends. The tabs go back to not read yet; the mode change itself asks
+ * for that read. A reconnect in the same mode never gets here. */
+function dropOtherModeAccounts() {
+    // reports, baselines and issues of the old mode go first
+    ensurePositionEnvironment();
+    const gone = new Set([...positionRowsFrom].filter(([, from]) => from.base === getApiBase()
+        && from.simulation !== confirmedModes.get(from.base)).map(([key]) => key));
+    // reports may have added rows without a read: only an account read in this mode keeps its orders
+    const ordersKept = new Set([...orderRowsFrom].filter(([, from]) => from.base === getApiBase()
+        && from.simulation === confirmedModes.get(from.base)).map(([key]) => key));
+    // the authoritative orders read this App continued from was the other mode's
+    ordersBaseline = false; baselineLostMark = readMark();
+    state = { ...state,
+        trades: state.trades.filter(t => t.account && ordersKept.has(accountKey(t.account))),
+        positions: state.positions.filter(p => p.account && !gone.has(accountKey(p.account))),
+        positionStatusByAccount: Object.fromEntries(Object.entries(state.positionStatusByAccount ?? {}).filter(([key]) => !gone.has(key))),
+        funds: undefined, balance: undefined, margin: undefined, balanceAccount: undefined, marginAccount: undefined };
+    syncQuery('positions', { updatedAt: null, failure: null });
+    syncQuery('orders', { updatedAt: null, failure: null });
+    syncQuery('account', { updatedAt: null, failure: null });
+    publish();
 }
 confirmMode();
 // This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
@@ -307,13 +336,14 @@ let ordersModeRelearned = false;
 const stopOrdersMode = subscribeServerInfo(() => {
     const version = getServerModeVersion();
     const known = typeof knownServerInfo()?.simulation === 'boolean';
-    confirmMode();
+    const switched = confirmMode();
     const invalidated = version !== ordersModeVersion || !known;
     ordersModeVersion = version;
     // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
     // Unknown → known only re-learns the mode: reads the main window completed meanwhile stay valid, or a late local /info
     // would leave the chart pending forever.
     if (invalidated) invalidateOrdersSnapshot(ordersModeKnown);
+    if (switched && !isMirror) dropOtherModeAccounts();
     if (known && !ordersModeKnown) {
         ordersModeRelearned = true;
         queueMicrotask(() => { ordersModeRelearned = false; });
@@ -381,6 +411,8 @@ let resyncInFlight: Promise<void> | null = null;
 const snapshotEnds = new Map<string, number>();
 const snapshotStarts = new Map<string, number>();
 const changedSnapshotBooks = new Map<string, Set<string>>();
+/** Deals the position rows count. */
+const countedDeals = new WeakSet<OrderEventReport>();
 const seenFills = new Set<string>();
 const SEEN_FILL_LIMIT = 10000;
 const POSITION_ISSUE_LIMIT = 500;
@@ -644,6 +676,9 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         const previous = state.positions.filter(p => p.account && accountKey(p.account) === key);
         const books = new Set([...previous, ...rows].map(p => snapshotBookKey(p.code, bookCondition(p))));
         const changed = new Set<string>();
+        // applied to the rows this snapshot replaces while it was being read: it may not count them
+        const replaced = [...recentPositionDeals].filter(([k, d]) => countedDeals.has(d) && (recentPositionDealVersions.get(k) ?? 0) > dealStart
+            && dealAccount(d) && accountKey(dealAccount(d)!) === key).map(([, d]) => d);
         if (positionBaselines.has(key)) for (const book of books) {
             const quantity = (ps: AccountedPosition[], direction: string) => ps.filter(p => snapshotBookKey(p.code, bookCondition(p)) === book && p.direction === direction)
                 .reduce((sum, p) => sum + p.quantity, 0);
@@ -651,7 +686,9 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
             const sell = quantity(rows, 'Sell') - quantity(previous, 'Sell');
             if (buy > 0 || sell < 0) changed.add(`${book}:Buy`);
             if (sell > 0 || buy < 0) changed.add(`${book}:Sell`);
+            countDeals(key, book, Math.max(0, buy) + Math.max(0, -sell), Math.max(0, sell) + Math.max(0, -buy));
         }
+        for (const d of replaced) countedDeals.delete(d);
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
@@ -666,6 +703,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
             const settle = unclaimed.has(parkedKey) && positionMetaPending.has(parkedKey) && awaitsShortFlag(report);
             if ((positionMetaPending.has(parkedKey) || parkedAtStart.has(parkedKey)) && !settle) continue;
             if (settle) retired.add(parkedKey);
+            if ((recentPositionDealVersions.get(parkedKey) ?? 0) <= dealStart) countedDeals.add(report);
             const id = fillIdentity(report);
             if (id) rememberFill(id);
             const eventId = fillEventIdentity(report);
@@ -715,6 +753,25 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     }
 }
 const recentPositionDeals = new Map<string, OrderEventReport>();
+/** A snapshot changed a futures book by `bought` / `sold` contracts: that is
+ * the oldest deals the rows did not count. With deals of both sides open the
+ * change does not tell which. */
+function countDeals(owner: string, book: string, bought: number, sold: number) {
+    if (!bought === !sold) return;
+    const open = [...new Map([...recentPositionDeals, ...pendingDeals])].filter(([, d]) => {
+        const account = d.kind === 'deal' && d.market === 'futures' && !countedDeals.has(d) ? dealAccount(d) : undefined;
+        return account && accountKey(account) === owner && !reportBody(d)?.subaccount
+            && snapshotBookKey(String(reportBody(d)?.full_code || d.code), '') === book;
+    }).sort((a, b) => (dealSeenAt.get(a[1]) ?? 0) - (dealSeenAt.get(b[1]) ?? 0)).map(([, d]) => d as Extract<OrderEventReport, { kind: 'deal' }>);
+    const side = bought ? 'Buy' : 'Sell';
+    if (open.some(d => d.action !== side)) return;
+    let left = bought || sold;
+    for (const d of open) {
+        if (d.quantity > left) return;
+        left -= d.quantity;
+        countedDeals.add(d);
+    }
+}
 /** A cash sell whose fill only lacks the request-only 當沖先賣 flag. */
 function awaitsShortFlag(report: OrderEventReport): boolean {
     const fill = positionFill(report, getAccountState().accounts, state.trades);
@@ -830,6 +887,7 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const applied = !queryOverflow && !replayFailed;
     if (applied) {
         state = { ...state, trades: merged };
+        if (mode === 'replace') orderRowsFrom.set(accountKey(account), { base: getApiBase(), simulation: knownServerInfo()?.simulation });
         if (account.account_type === 'F') for (const t of incoming) {
             const id = orderRowId(t);
             const gap = t.status.cancel_quantity - (local.get(id) ?? 0);
@@ -1337,8 +1395,11 @@ function confirmMutation(report: OrderEventReport) {
 let started = false;
 let hasConnected = false;
 let downSinceLive = false;
+/** When each deal report first arrived. */
+const dealSeenAt = new WeakMap<OrderEventReport, number>();
 function park(report: OrderEventReport, set: Set<string>) {
     const key = reportKey(report);
+    if (!dealSeenAt.has(report)) dealSeenAt.set(report, Date.now());
     if (!pendingDeals.has(key) && pendingDeals.size >= 500) {
         const oldest = pendingDeals.keys().next().value!;
         pendingDeals.delete(oldest); pendingDealVersions.delete(oldest);
@@ -1361,6 +1422,45 @@ function releasePositionMeta(key: string) {
         resolve('positions', ['metadata-missing'], undefined, MSG.positionContractMeta);
     }
     if (!orderMetaPending.has(key) && !pendingDeals.has(key)) pendingDealVersions.delete(key);
+}
+export interface RecentFuturesDeal {
+    tradeId: string;
+    code: string;
+    action: string | undefined;
+    quantity: number;
+    /** when it arrived (ms) */
+    at: number;
+    /** Whether the position rows count it. `missing`: it waits for the data of
+     * its order or contract (資料暫缺), or for the next read. `maybe`: it
+     * arrived before the last snapshot was complete. */
+    rows: 'counted' | 'missing' | 'maybe';
+}
+/** Futures deals of an account that arrived in the last `withinMs`, or that
+ * the position rows may still not count. */
+export function recentFuturesDeals(account: { broker_id: string; account_id: string; account_type: string }, withinMs: number): RecentFuturesDeal[] {
+    const owner = accountKey(account);
+    const boundary = new Set(state.positionIssues.filter(i => i.reason === 'snapshot-boundary').map(i => i.reportKey));
+    const cutoff = snapshotStarts.get(owner);
+    const list: RecentFuturesDeal[] = [];
+    for (const [key, deal] of new Map([...recentPositionDeals, ...pendingDeals])) {
+        if (deal.kind !== 'deal' || deal.market !== 'futures') continue;
+        const waits = positionMetaPending.has(key);
+        const at = dealSeenAt.get(deal) ?? 0;
+        if (!waits && !boundary.has(key) && Date.now() - at >= withinMs) continue;
+        const body = reportBody(deal);
+        const of = dealAccount(deal);
+        if (!of || accountKey(of) !== owner || body?.subaccount) continue;
+        const code = String(body?.full_code || deal.code);
+        const received = pendingDealVersions.get(key);
+        const open = boundary.has(key);
+        // a deal that came after the snapshot was complete is not in it, also
+        // when that snapshot changed the book because of an earlier deal
+        const read = !(at / 1000 > (snapshotEnds.get(owner) ?? Infinity)) && (open || cutoff === undefined || received === undefined || received <= cutoff
+            || !!changedSnapshotBooks.get(owner)?.has(`${snapshotBookKey(code, '')}:${deal.action}`));
+        list.push({ tradeId: deal.tradeId, code, action: deal.action, quantity: deal.quantity, at,
+            rows: countedDeals.has(deal) || (!open && !waits) ? 'counted' : read ? 'maybe' : 'missing' });
+    }
+    return list;
 }
 /** `replayed`: the deal comes from pendingDeals (parked for a missing order row
  *  or contract), so it reached us before the read that built the row it now
@@ -1466,6 +1566,7 @@ function applyDeal(report: OrderEventReport, replayed = false) {
         rememberFill(fill.key);
         if (eventKey) rememberFill(eventKey);
         state = { ...state, positions: next };
+        countedDeals.add(report);
         const book = positionJournals.get(accountKey(fill.account))?.book(snapshotBookKey(fill.code, fill.condition));
         clearPositionProblems(fill.account, fill.code, fill.condition, ['unknown-fill'], { has: reportKey => !!book?.hasReport(reportKey) });
         const split = next.find(p => 'costUncertain' in p && p.costUncertain && p.code === fill.code
@@ -1727,6 +1828,7 @@ function start() {
                     recentPositionDeals.delete(oldest); recentPositionDealVersions.delete(oldest);
                 }
                 recentPositionDeals.set(reportKey(report), report);
+                dealSeenAt.set(report, Date.now());
                 recentPositionDealVersions.set(reportKey(report), version);
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);

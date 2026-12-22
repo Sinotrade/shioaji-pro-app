@@ -3,6 +3,7 @@
 // is sent; the engine gets the tiers and rules (it prices them from the
 // actual fill) and either the window's accepted entry or a 觸價 entry it fires.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const m = vi.hoisted(() => ({ place: vi.fn(), register: vi.fn(), add: vi.fn(), create: vi.fn(), owner: 'background' as unknown,
     notify: vi.fn(), risk: { enabled: false, maxDailyLoss: 0 } }));
@@ -113,5 +114,18 @@ describe('panel bracket in the background', () => {
         expect(buy).toEqual({ error: expect.stringContaining('股票帳戶的當日損益') });
         expect(m.place).not.toHaveBeenCalled();
         expect(m.create).not.toHaveBeenCalled();
+    });
+
+    it('時間出場 is refused for every kind of entry, before anything is sent or handed over', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Date.UTC(2026, 9, 8, 2, 0)); // Thu 10:00 Taipei
+        const until = Date.now() + 60_000;
+        for (const entry of [{ type: 'MKT' }, { type: 'LMT', price: 20000 },
+            { type: 'touch', condition: 'above', price: 20100, send: { type: 'MKT' }, validity: { type: 'today', until } }]) {
+            expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', plan: { ...plan, timeExit: { afterMin: 30 } },
+                refPrice: 20000, entry: entry as never })).toEqual({ error: expect.stringContaining('背景持續執行還不支援時間出場') });
+        }
+        for (const f of [m.place, m.create, m.add, m.register]) expect(f).not.toHaveBeenCalled();
+        vi.useRealTimers();
     });
 });

@@ -2,10 +2,10 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/worki
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
-import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
+import { classifyOrderError, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -236,17 +236,26 @@ export function OrderEditor({
             req.then(() => {
                 notify({
                     kind: 'info',
-                    title: field === 'qty' ? '✏️ 改量已送出' : '✏️ 改價已送出',
+                    title: field === 'qty' ? '改量已送出' : '改價已送出',
                     body: `${trade.contract.code} → ${n}；等待回報確認，請手動更新委託核對`,
                 });
                 onChanged();
-            }).catch((err) =>
-                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : {
+            }).catch((err) => {
+                if (classifyOrderError(err) === 'unknown') {
+                    reportOrderError(field === 'qty' ? '改量' : '改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                    return;
+                }
+                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {
+                    // 送出前就擋下（價格超出漲跌停、不在跳動點…）：確定沒送出，不寫「結果未知」
+                    kind: 'err',
+                    title: field === 'qty' ? '未送出減量' : '未送出改價',
+                    body: err instanceof Error ? err.message : String(err),
+                } : {
                     kind: 'err',
                     title: field === 'qty' ? '改量失敗或結果未知' : '改價失敗或結果未知',
                     body: `${err instanceof Error ? err.message : String(err)}；請手動更新委託確認，勿自動重送`,
-                }),
-            );
+                });
+            });
         }
         setEditing(false);
     };
@@ -481,14 +490,11 @@ export function OrdersPane({
         setCancelling(id);
         try {
             noteOrderTraceEntry([id], 'orders tab');
-            const trade = await cancelOrder(id);
+            const trade = await cancelOrder(id, { waitForUpdate: { onWaiting: () => notify(CANCEL_WAITING_NOTICE) } });
             notify({ title: '刪單結果', ...cancellationSummary([{ status: 'fulfilled', value: trade }]) });
             onChanged();
         } catch (error) {
-            notify(isCancelUnconfirmed(error)
-                ? { title: '刪單未確認', kind: 'err', body: error.message }
-                : isNoTradePermissionError(error) ? noTradePermissionNotice('刪單')
-                : { title: '刪單失敗或結果未知', kind: 'err', body: `${error instanceof Error ? error.message : String(error)}；請手動更新委託確認，勿自動重送` });
+            notify(cancelErrorNotice(error));
         } finally {
             setCancelling(null);
         }
@@ -501,7 +507,8 @@ export function OrdersPane({
         setBusy({ done: 0, total: targets.length });
         const results = await cancelEligible(targets, ids => {
             noteOrderTraceEntry(ids, 'orders tab');
-            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b));
+            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b),
+                undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE));
         });
         setBusy(null);
         setSelected(new Set());

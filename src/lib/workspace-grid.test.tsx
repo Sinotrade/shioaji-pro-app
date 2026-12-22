@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeGridLayout, sameGridGeometry, storeGridLayout } from './workspace-grid';
 import * as gridGeometry from './workspace-grid';
 import { gridDensity } from './workspace-grid';
-import { toRenderGeom, type Workspace } from './workspace';
+import { standardWorkspace, toRenderGeom, type Workspace } from './workspace';
 import { useWorkspaceGrid } from '../hooks/use-workspace-grid';
 import appSource from '../App.tsx?raw';
 import ts from 'typescript';
@@ -421,6 +421,58 @@ describe('grid geometry boundaries', () => {
         const changed = storeGridLayout(current, [...rendered, { i: 'new', x: 0, y: 8, w: 1, h: 1 }], density)!;
         expect(changed[0]).toBe(current[0]);
         expect(changed[1]?.w).toBe(12 / density);
+    });
+});
+
+describe('自動滿版（fillHeight）', () => {
+    const { fillRowHeight } = gridGeometry;
+    const used = (layout: LayoutItem[], h: number) => { const rows = Math.max(...layout.map(l => l.y + l.h)); return rows * (fillRowHeight(layout, h) + 6) + 6; };
+
+    it('列高剛好讓版面排滿，不超出（差不到 1px）；量不到高度就是固定列高', () => {
+        for (const h of [678, 858, 1008, 1398]) {
+            const layout = standardWorkspace(gridGeometry.gridViewportRows(h)).layout;
+            expect(used(layout, h), String(h)).toBeLessThanOrEqual(h);
+            expect(h - used(layout, h), String(h)).toBeLessThan(1);
+        }
+        expect(fillRowHeight(initial, undefined)).toBe(gridGeometry.GRID_ROW_HEIGHT);
+        expect(fillRowHeight([], 900)).toBe(gridGeometry.GRID_ROW_HEIGHT);
+    });
+
+    it('視窗太矮時面板不再縮，改成捲動', () => {
+        const layout = standardWorkspace(27).layout;
+        expect(used(layout, 400)).toBeGreaterThan(400);
+        expect(fillRowHeight(layout, 300)).toBe(fillRowHeight(layout, 400));
+    });
+
+    it('沒有 minH 的舊版面項目用面板種類的最小高度', () => {
+        const { blocks, layout } = standardWorkspace(27);
+        const old = layout.map(({ minH: _minH, ...item }) => item);
+        expect(fillRowHeight(old, 400, blocks)).toBe(fillRowHeight(layout, 400, blocks));
+        expect(fillRowHeight(old, 400)).toBeLessThan(fillRowHeight(layout, 400));
+    });
+
+    it('只改顯示列高：不寫回版面；沒開的版面列高不變；拖拉中列高不跳', async () => {
+        const seen: { rowHeight?: number; start?: () => void; stop?: () => void; writes: number } = { writes: 0 };
+        function Probe({ fill, height }: { fill?: boolean; height: number }) {
+            const workspace = useRef<Workspace>({ blocks: initial.map(l => ({ id: l.i, type: 'watchlist', pin: null })), layout: initial });
+            const current = fill ? { ...workspace.current, fillHeight: true } : workspace.current;
+            const grid = useWorkspaceGrid({ workspace: current, workspaceRef: workspace, width: 1910, height, updateWorkspace: () => { seen.writes++; } });
+            seen.rowHeight = grid.rowHeight;
+            seen.start = () => grid.gridProps.onDragStart(grid.renderLayout, null, grid.renderLayout[0]!);
+            seen.stop = () => grid.gridProps.onDragStop(grid.renderLayout, null, grid.renderLayout[0]!);
+            return null;
+        }
+        await act(async () => { view = create(createElement(Probe, { height: 900 })); });
+        expect(seen.rowHeight).toBe(gridGeometry.GRID_ROW_HEIGHT);
+        await act(async () => view!.update(createElement(Probe, { fill: true, height: 900 })));
+        const at900 = seen.rowHeight!;
+        expect(at900).toBeGreaterThan(gridGeometry.GRID_ROW_HEIGHT);
+        await act(async () => seen.start!());
+        await act(async () => view!.update(createElement(Probe, { fill: true, height: 700 })));
+        expect(seen.rowHeight).toBe(at900);
+        await act(async () => seen.stop!());
+        expect(seen.rowHeight).toBeLessThan(at900);
+        expect(seen.writes).toBe(0);
     });
 });
 
