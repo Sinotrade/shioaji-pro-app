@@ -257,7 +257,10 @@ Function SjInit
     ReadRegStr $SjAllDir HKCU "${MANUPRODUCTKEY}" "InstallDir"
     StrCpy $0 $SjAllDir 1 -1
     ${IfThen} $0 == "\" ${|} StrCpy $SjAllDir $SjAllDir -1 ${|}
-    ${IfThen} $SjAllDir == "" ${|} StrCpy $SjAllDir $SjStdAll ${|}
+    ; Only a hint, any program of this account can write it.
+    ${IfNot} ${FileExists} "$SjAllDir\${MAINBINARYNAME}.exe"
+      StrCpy $SjAllDir $SjStdAll
+    ${EndIf}
     StrCpy $SjAllVersion $SjMsiVersion
   ${EndIf}
 
@@ -710,14 +713,76 @@ FunctionEnd
   Call SjPrepareFolder
 !macroend
 
+; $0 = 1 when Windows will delete or replace a file below $INSTDIR at the next
+; restart. A new file of the same name would go with it.
+Function SjRestartPending
+  !insertmacro SjTrace "SjRestartPending"
+  StrCpy $0 0
+  ; HKLM, KEY_QUERY_VALUE | KEY_WOW64_64KEY
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "SYSTEM\CurrentControlSet\Control\Session Manager", i 0, i 0x101, *p .r1) i .r2'
+  ${IfThen} $2 <> 0 ${|} Return ${|}
+  StrCpy $3 0
+  System::Call 'advapi32::RegQueryValueExW(p r1, w "PendingFileRenameOperations", p 0, p 0, p 0, *i r3r3) i .r2'
+  ${If} $2 = 0
+  ${AndIf} $3 > 2
+    IntOp $4 $3 + 4 ; always ends with zeros
+    System::Alloc $4
+    Pop $5
+    System::Call 'advapi32::RegQueryValueExW(p r1, w "PendingFileRenameOperations", p 0, p 0, p r5, *i r3r3) i .r2'
+    ${If} $2 = 0
+      StrCpy $6 $5
+      IntOp $4 $5 + $3
+      ${DoWhile} $6 < $4
+        ; Entries look like \??\C:\x, *1\??\C:\x or !\??\C:\x.
+        System::Call 'kernel32::lstrlenW(p r6) i .r7'
+        System::Call 'kernel32::lstrcpynW(w .r8, p r6, i ${NSIS_MAX_STRLEN})'
+        StrCpy $9 0
+        ${DoWhile} $9 < 5
+          StrCpy $2 $8 4 $9
+          ${If} $2 == "\??\"
+            IntOp $9 $9 + 4
+            StrLen $2 "$INSTDIR\"
+            StrCpy $2 $8 $2 $9
+            ${If} $2 == "$INSTDIR\"
+              ; A folder on the list is only removed when it is empty.
+              StrCpy $2 $8 "" $9
+              ${IfNot} ${FileExists} "$2\*.*"
+                StrCpy $0 1
+              ${EndIf}
+            ${EndIf}
+            ${ExitDo}
+          ${EndIf}
+          IntOp $9 $9 + 1
+        ${Loop}
+        IntOp $7 $7 + 1
+        IntOp $7 $7 * 2
+        IntOp $6 $6 + $7
+      ${Loop}
+    ${EndIf}
+    System::Free $5
+  ${EndIf}
+  System::Call 'advapi32::RegCloseKey(p r1)'
+  !insertmacro SjTrace "SjRestartPending end $0"
+FunctionEnd
+
 Function SjPrepareFolder
   !insertmacro SjTrace "SjPrepareFolder"
+  ; Also when an earlier attempt stopped for this and nobody restarted.
+  Call SjRestartPending
+  ${IfThen} $0 = 1 ${|} Abort "$(sjRestartFirst)" ${|}
+
   ; A new place for all accounts must be safe. An existing install stays where
   ; it is, and Program Files is protected by Windows.
+  ; Another administrator's copy cannot read where the .msi is and only has /D.
+  StrCpy $1 0
+  ${If} $SjMsiCode != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $1 1
+  ${EndIf}
   ${If} $SjScope == "AllUsers"
   ${AndIf} $INSTDIR != $SjStdAll
   ${AndIf} $INSTDIR != $SjAllDir
-  ${AndIf} $SjMsiCode == ""
+  ${AndIf} $1 = 0
     Call SjMakeShared
     ${IfThen} $0 <> 1 ${|} Abort "$(sjSharedFolder)" ${|}
   ${EndIf}
@@ -769,15 +834,18 @@ Function SjPrepareFolder
     !insertmacro SjTrace "msiexec $0"
     ${If} $0 = 3010 ; removed, Windows wants a restart to clean up
     ${OrIf} $0 = 1641
-      ; A program file that is still here is on the list of files to delete at
-      ; the restart, and a new file of the same name would go with it.
-      ${If} ${FileExists} "$INSTDIR\*.exe"
-        Abort "$(sjMsiFailed)"
+      ; A file that is still here may be on the list of files to delete then.
+      StrCpy $1 0
+      ${If} ${FileExists} "$INSTDIR\*.*"
+        ${GetSize} "$INSTDIR" "/G=1" $0 $1 $2
       ${EndIf}
+      ${IfThen} $1 <> 0 ${|} Abort "$(sjRestartFirst)" ${|}
     ${ElseIf} $0 <> 0
     ${AndIf} $0 <> 1605 ; already gone
       Abort "$(sjMsiFailed)"
     ${EndIf}
+    Call SjRestartPending
+    ${IfThen} $0 = 1 ${|} Abort "$(sjRestartFirst)" ${|}
     ${If} $INSTDIR != $SjStdAll
       Call SjMakeShared ; as before when that is not possible here
     ${EndIf}
