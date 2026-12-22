@@ -70,6 +70,7 @@ export function mayBeWorking(t: { order: { id?: string | null; ordno?: string | 
  * find the order by: if it stands, it is listed later under a new id. */
 export interface SentOrder {
     id?: string; // of the send, set by rememberSent
+    orderId?: string; // the unknown answer named one
     at: number; // ms, before the request left
     code: string;
     action: string;
@@ -101,9 +102,13 @@ import.meta.hot?.dispose(() => channel?.close());
 
 const CONTENT = ['code', 'action', 'price', 'quantity', 'price_type', 'order_lot', 'order_cond', 'custom_field'] as const;
 /** Such sends with the same content, this one included: with two, one listed
- * order could be either. */
-export function openSendsLike(s: SentOrder): number {
-    for (const [id, x] of openSends) if (Date.now() - x.at > OPEN_MS) openSends.delete(id);
+ * order could be either. `rows`: listed now, a send whose own order they settle
+ * is not open any more. */
+export function openSendsLike(s: SentOrder, rows: readonly ListedOrder[] = []): number {
+    for (const [id, x] of openSends) {
+        if (Date.now() - x.at > OPEN_MS) openSends.delete(id);
+        else if (x.orderId && rows.some(r => r.order.id === x.orderId && !isResultUnknown(r, true))) closeSend(x);
+    }
     return [...openSends.values()].filter(x => CONTENT.every(k => (x[k] ?? '') === (s[k] ?? ''))).length;
 }
 /** The order of this send was found, or the user settled it. */
@@ -121,7 +126,11 @@ export async function rememberSent<T>(order: SentOrder, send: Promise<T>): Promi
         return answer;
     } catch (e) {
         if (!e || typeof e !== 'object' || (e as { mutationNotStarted?: boolean }).mutationNotStarted) closeSend(sent);
-        else Object.assign(e, { sentOrder: sent });
+        else {
+            const orderId = unknownOrderId(e);
+            if (orderId) setOpen(id, Object.assign(sent, { orderId }), true);
+            Object.assign(e, { sentOrder: sent });
+        }
         throw e;
     }
 }

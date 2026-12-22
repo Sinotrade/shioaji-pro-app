@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
@@ -163,7 +163,6 @@ import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { cancellationSummary } from '../lib/trade-mutations';
 import {
@@ -3078,7 +3077,7 @@ export function CandleChart({
                                                 .catch((e) =>
                                                     notify(isNoTradePermissionError(e) ? noTradePermissionNotice('刪單') : {
                                                         kind: 'err',
-                                                        title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
+                                                        title: classifyOrderError(e) === 'unknown' ? '刪單未確認' : '刪單失敗',
                                                         body:
                                                             e instanceof Error
                                                                 ? e.message

@@ -9,8 +9,8 @@
 // 帶閘道錯誤碼。兩種都要認：
 //   - 結果不確定：409、408、`OrderOutcomeUnknown`（error_code 或訊息）、502／504／其他 5xx、
 //     送單逾時（api.ts runWithTimeout 標的 mutationOutcomeUnknown）
-//     （503 沒有 `NotConnected` 也算：可能是送出後、收到回覆前斷線）
-//   - 未送出：送出前就擋下（mutationNotStarted）、`NotConnected`
+//     送出後才出錯的 400（SENT_400：`502: ...`、讀不出 2xx 回應）
+//   - 未送出：送出前就擋下（mutationNotStarted）、503、401 `Token is expired`、`NotConnected`
 //   - 其他（券商拒單、4xx 參數錯誤）：下單失敗
 //
 // 任何結果都不會自動重送；結果不確定時只自動「更新委託」一次做對帳。
@@ -23,6 +23,10 @@ export type OrderErrorKind = 'unknown' | 'not-sent' | 'rejected';
 export const OUTCOME_UNKNOWN_CODE = 'OrderOutcomeUnknown';
 export const NOT_CONNECTED_CODE = 'NotConnected';
 
+/** The sidecar answers 400 for these too, but the request had reached the server:
+ * a 502 on the way back, or an answer it could not read. */
+const SENT_400 = /^502:|decode 2xx body|response body/;
+
 /** 下單類 HTTP 回應錯誤要標記哪一種；非下單錯誤回 null（照原樣處理）。 */
 export function classifyHttpOrderError(
     status: number,
@@ -31,7 +35,9 @@ export function classifyHttpOrderError(
 ): 'unknown' | 'not-sent' | null {
     if (errorCode === OUTCOME_UNKNOWN_CODE || message.includes(OUTCOME_UNKNOWN_CODE)) return 'unknown';
     if (errorCode === NOT_CONNECTED_CODE || message.includes(NOT_CONNECTED_CODE)) return 'not-sent';
-    if (status === 409 || status === 408) return 'unknown';
+    if (status === 409 || status === 408 || (status === 400 && SENT_400.test(message))) return 'unknown';
+    // 401 Token is expired: checked before anything is sent
+    if (status === 503 || (status === 401 && message.includes('Token is expired'))) return 'not-sent';
     if (status >= 500) return 'unknown';
     return null;
 }
@@ -41,6 +47,7 @@ const flag = (e: unknown, key: string) =>
 
 /** 一個下單錯誤屬於哪一種。送出前確定沒送出的（mutationNotStarted）優先。 */
 export function classifyOrderError(e: unknown): OrderErrorKind {
+    if (flag(e, 'orderRefused')) return 'rejected';
     if (flag(e, 'mutationNotStarted')) return 'not-sent';
     if (flag(e, 'mutationOutcomeUnknown') || flag(e, 'orderOutcomeUnknown')) return 'unknown';
     const message = e instanceof Error ? e.message : String(e ?? '');

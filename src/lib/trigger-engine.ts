@@ -54,7 +54,7 @@ import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose } from './conditional/session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
-import { closeSend, openSendsLike, ordersLike, sentOrderOf, unknownOrderId, type SentOrder } from './order-refusal';
+import { closeSend, isResultUnknown, openSendsLike, ordersLike, sentOrderOf, unknownOrderId, type SentOrder } from './order-refusal';
 import { onTradeResponse } from './trade-observations';
 import type { OrderEventReport } from './order-report';
 import {
@@ -687,6 +687,7 @@ async function reconcileExit(rec: ExitRecord) {
     if (!trade || matches.length !== 1) return false;
     if (!isExitRow(trade, rec)) return false;
     if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return false;
+    if (tooEarly(rec, trade)) return false;
     applyExitTrade(trade, { account: rec.account });
     const current = exits.find(e => e.id === rec.id);
     if (!current || current.fillConflict) return false;
@@ -1998,7 +1999,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unknown) {
     const orderId = unknownOrderId(e);
     const sent = sentOrderOf(e);
-    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : sent ? { sent } : {}) }));
+    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
     notify({ kind: 'err', title: '觸價單結果未知',
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送` });
     reconcileAfterUnknownOutcome();
@@ -2018,6 +2019,10 @@ function lookUpUnknown(id: string, n = 0) {
         void (rec.orderId ? reconcileExit(rec) : findSent(rec)).catch(() => false).then(done => { if (!done) lookUpUnknown(id, n + 1); });
     }, wait);
 }
+/** An unknown send listed as Failed without a reason or a number: the list may
+ * not have caught up. It is a refusal only at the last lookup. */
+const tooEarly = (rec: ExitRecord, trade: Trade) => isUnsettled(rec) && trade.status.status === 'Failed' && isResultUnknown(trade, true)
+    && Date.now() - rec.at < UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) - 1000;
 const isUnsettled = (e: ExitRecord) => e.status === 'unknown' && !e.acknowledged;
 
 /** Order ids this app got as the answer of a send: never someone else's. */
@@ -2028,7 +2033,7 @@ const answered = new Set<string>();
 async function findSent({ id, env, account }: ExitRecord): Promise<boolean> {
     const rows = await refreshProtectionTrades(env, account);
     const rec = exits.find(e => e.id === id);
-    if (!rec?.sent || rec.orderId || !isUnsettled(rec) || currentProtectionEnv() !== env || openSendsLike(rec.sent) !== 1) return false;
+    if (!rec?.sent || rec.orderId || !isUnsettled(rec) || currentProtectionEnv() !== env || openSendsLike(rec.sent, rows) !== 1) return false;
     const found = ordersLike(rec.sent, rows).filter(t => isExitRow(t, rec) && !answered.has(t.order.id) && !exits.some(e => e.orderId === t.order.id));
     const orderId = found[0]?.order.id;
     if (!orderId || found.length !== 1) return false;
@@ -2261,7 +2266,7 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
     for (const rec of exits.slice()) {
         if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
         if (opts.account && (rec.env !== currentProtectionEnv() || accountRefKey(opts.account) !== accountRefKey(rec.account))) continue;
-        if (!isExitRow(trade, rec)) continue;
+        if (!isExitRow(trade, rec) || tooEarly(rec, trade)) continue;
         updateExit(rec.id, e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());

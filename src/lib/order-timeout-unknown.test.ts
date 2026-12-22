@@ -149,6 +149,11 @@ it('a send is open until its answer, and after an unknown one until it is settle
     expect(openSendsLike(probe)).toBe(before + 1);
     closeSend(sent);
     expect(openSendsLike(probe)).toBe(before);
+    answers(answer({}, 'T9'));
+    await failure(SENDS.stock());
+    const listed = (status: string, msg = '') => [{ order: { ...probe, id: 'T9' }, status: { status, status_code: '99', msg } }];
+    expect(openSendsLike(probe, listed('Failed'))).toBe(before + 1);
+    expect(openSendsLike(probe, listed('Submitted'))).toBe(before);
 });
 
 it('a stock send without an id is found by its content', async () => {

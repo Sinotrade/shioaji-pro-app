@@ -239,11 +239,10 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             observeUsTrade(trade, orderAccount);
             notify({ kind: 'ok', title: `⚡ 美股限價${side}`, body: `${contract.code} ${order.quantity} 股 @ ${order.price} USD（DAY）` });
         } catch (e) {
-            if (classifyOrderError(e) === 'unknown') {
-                // 委託可能已成立：不說失敗，更新委託一次
-                notify(orderErrorNotice(`⚡ 美股委託 ${contract.code} `, e));
-                void refreshUsAccount(orderAccount).catch(() => undefined);
-            } else notify({ kind: 'err', title: `⚡ 美股委託失敗 ${contract.code}`, body: usErrorText(e) });
+            const unknown = classifyOrderError(e) === 'unknown';
+            // 委託可能已成立：不說失敗，更新委託一次
+            notify({ kind: 'err', title: `⚡ 美股委託${unknown ? '結果不確定' : '失敗'} ${contract.code}`, body: unknown ? orderErrorNotice('', e).body : usErrorText(e) });
+            if (unknown) void refreshUsAccount(orderAccount).catch(() => undefined);
         }
     };
 
@@ -264,7 +263,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                         : { kind: 'info', title: '⚡ 美股刪單', body: `${contract.code} @ ${fmtUsPrice(price)}：已送出刪單，結果待確認，請到委託分頁核對` });
             } catch (e) {
                 const body = e instanceof UsCancelTooEarlyError ? e.message : usErrorText(e);
-                notify({ kind: 'err', title: '⚡ 美股刪單失敗', body: `${contract.code} @ ${fmtUsPrice(price)}：${body}` });
+                notify({ kind: 'err', title: `⚡ 美股刪單${classifyOrderError(e) === 'unknown' ? '結果不確定' : '失敗'}`, body: `${contract.code} @ ${fmtUsPrice(price)}：${body}` });
             }
         }
     }, [working, contract.code]);

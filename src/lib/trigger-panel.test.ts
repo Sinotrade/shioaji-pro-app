@@ -533,6 +533,19 @@ describe('the server gave no answer in time: the order may stand', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
+    it('listed as Failed without a reason: a refusal only at the last lookup', async () => {
+        await pair('late');
+        const bare = row('Failed');
+        list({ ...bare, status: { ...bare.status, status_code: '99', msg: '' } });
+        const waits = engine.UNKNOWN_LOOKUP_MS;
+        await vi.advanceTimersByTimeAsync(waits.slice(0, -1).reduce((a, b) => a + b, 0) + 100);
+        expect(engine.getExits()[0]!.status).toBe('unknown');
+        expect(only().ocoLock).toBeTruthy();
+        await vi.advanceTimersByTimeAsync(waits.at(-1)! + 5_000);
+        expect(only().ocoLock).toBeUndefined();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('settled as refused by the list: the other side watches again', async () => {
         await pair('late');
         list(row('Failed'));

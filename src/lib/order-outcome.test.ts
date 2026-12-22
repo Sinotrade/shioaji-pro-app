@@ -38,8 +38,13 @@ describe('classifyHttpOrderError (#249)', () => {
         [502, undefined, 'bad gateway', 'unknown'],
         [500, undefined, 'internal', 'unknown'],
         [503, 'NotConnected', 'not connected', 'not-sent'],
-        [503, undefined, 'unavailable', 'unknown'], // the connection may have been lost after the send
-        [503, 'Unavailable', 'Unavailable: maintenance', 'unknown'],
+        [503, undefined, 'unavailable', 'not-sent'],
+        [401, undefined, 'Token is expired', 'not-sent'],
+        [401, undefined, 'unauthorized', null],
+        [400, undefined, '502: <html>bad gateway</html>', 'unknown'],
+        [400, undefined, 'decode 2xx body: expected value', 'unknown'],
+        [400, undefined, 'error decoding response body', 'unknown'],
+        [400, undefined, 'price 502: out of range', null],
         [500, undefined, 'NotConnected: gateway', 'not-sent'], // SDK 1.7.7
         [400, undefined, 'price out of range', null],
         [422, undefined, 'bad params', null],
@@ -54,20 +59,26 @@ describe('apiPost order errors (#249)', () => {
         { name: 'SDK 1.7.7 400 with code in message', res: () => json(400, { code: 400, message: 'OrderOutcomeUnknown: no ack in 5s' }), kind: 'unknown' },
         { name: 'SDK 504', res: () => json(504, { code: 504, message: 'gateway timeout' }), kind: 'unknown' },
         { name: 'SDK 503 NotConnected', res: () => json(503, { code: 503, message: 'not connected', details: { error_code: 'NotConnected' } }), kind: 'not-sent' },
-        { name: '503 maintenance', res: () => json(503, { code: 503, message: 'system maintenance' }), kind: 'unknown' },
+        { name: '503 maintenance', res: () => json(503, { code: 503, message: 'system maintenance' }), kind: 'not-sent' },
+        { name: '500, sent then disconnected or never connected', res: () => json(500, { code: 500, message: 'unavailable: error sending request' }), kind: 'unknown' },
+        { name: '400 around a 502', res: () => json(400, { code: 400, message: '502: bad gateway' }), kind: 'unknown' },
         { name: 'SDK 1.7.7 500 NotConnected', res: () => json(500, { code: 500, message: 'NotConnected: gateway' }), kind: 'not-sent' },
         { name: 'broker rejection 400', res: () => json(400, { code: 400, message: 'price out of range' }), kind: 'rejected' },
     ] as const;
-    it.each(cases)('$name → $kind', async ({ res, kind }) => {
+    const paths = ['place_order', 'place_comboorder', 'update_price', 'update_qty', 'cancel_order', 'cancel_comboorder'];
+    it.each(paths.flatMap(path => cases.map(c => ({ ...c, path }))))('$path: $name → $kind', async ({ res, kind, path }) => {
         vi.stubGlobal('fetch', vi.fn(async () => res()));
-        const error = await failure(apiPost('/api/v1/order/place_order', {}));
+        const error = await failure(apiPost(`/api/v1/order/${path}`, {}));
         expect(classifyOrderError(error)).toBe(kind);
         if (kind === 'unknown') {
             expect(agentSeesNotSent(error)).toBe(false);
             expect(error.message).toContain('委託結果不確定');
         }
         if (kind === 'not-sent') expect(error.mutationNotStarted).toBe(true);
-        if (kind === 'rejected') expect(error.status).toBe(400);
+        if (kind === 'rejected') {
+            expect(error.status).toBe(400);
+            expect(!!error.mutationNotStarted).toBe(path.startsWith('place_')); // no order stands
+        }
     });
 
     it('classifies combo orders the same way, and leaves non-order paths alone', async () => {
