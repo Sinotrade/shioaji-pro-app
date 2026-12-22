@@ -1789,8 +1789,10 @@ const UNSETTLED: readonly string[] = ['metadata-missing', 'snapshot-boundary', '
  * confirmed because of a deal of the last seconds: what is shown, plus deals
  * that may have opened more, less the ones not shown yet that closed some for
  * certain. `unsure`: a deal may have closed some of it, its order report or
- * the reply to an exit being sent tells. Null: no such moment, unknown. */
-function closableAtMost(account: AccountRef, orderCode: string, action: Action): { quantity: number; unsure: boolean } | null {
+ * the reply to an exit being sent tells. `least`: what is left if the rows
+ * do not count the closes a snapshot was read around. Null: no such moment,
+ * unknown. */
+function closableAtMost(account: AccountRef, orderCode: string, action: Action): { quantity: number; least: number; unsure: boolean } | null {
     const q = getTradingState().queries?.positions;
     if (account.account_type !== 'F' || !q || q.updatedAt === null || !q.needsReconcile
         || !q.reasons?.length || !q.reasons.every(reason => UNSETTLED.includes(reason))) return null;
@@ -1798,16 +1800,19 @@ function closableAtMost(account: AccountRef, orderCode: string, action: Action):
     if (!deals.length || deals.some(d => Date.now() - d.at >= UNSETTLED_MS)) return null;
     // a report may name the product only: it can be this contract
     const opened = deals.filter(d => d.rows !== 'counted' && d.action !== action && orderCode.startsWith(d.code)).reduce((s, d) => s + d.quantity, 0);
-    const closing = deals.filter(d => d.rows === 'missing' && d.action === action && d.code === orderCode).map(d => ({ ...d,
+    const sameSide = deals.filter(d => d.rows !== 'counted' && d.action === action && d.code === orderCode).map(d => ({ ...d,
         order: recentReportsFor(getApiBase(), d.tradeId).flatMap(r => r.kind === 'order' && r.ocType && r.action === action
             && reportAccountMatches(r, account) !== false ? [r] : [])[0] }));
+    const closing = sameSide.filter(d => d.rows === 'missing');
+    const around = sameSide.filter(d => d.rows === 'maybe' && d.order?.ocType !== 'New').reduce((s, d) => s + d.quantity, 0);
     const closes = closing.filter(d => d.order?.ocType === 'Cover' || d.order?.ocType === 'Auto');
     // the deal of an exit whose request has no reply yet: its lots are reserved already
     const sending = exits.filter(e => e.status === 'sending' && e.market === 'futures' && e.orderCode === orderCode && e.action === action
         && accountRefKey(e.account) === accountRefKey(account));
     const unsure = closing.some(d => !d.order) || closes.some(d => sending.some(e => d.at >= (sentAt.get(e.id) ?? 0)
         && d.order?.quantity === e.quantity));
-    return { quantity: Math.max(0, shownPosition(account, orderCode, action) + opened - closes.reduce((s, d) => s + d.quantity, 0)), unsure };
+    const quantity = Math.max(0, shownPosition(account, orderCode, action) + opened - closes.reduce((s, d) => s + d.quantity, 0));
+    return { quantity, least: Math.max(0, quantity - around), unsure };
 }
 
 /** A stop / take that finds nothing left by that count, or is unsure of it,
@@ -1819,7 +1824,9 @@ function waitsForPosition(t: TriggerOrder, lastPrice: number): boolean {
     if (!(t.closeOnly || isCoverExit(t)) || t.bracketId || t.kind === 'alert' || t.time) return false;
     const until = flatWaits.get(t.id);
     const most = closablePosition(t.account!, t.orderCode!, t.action) === null ? closableAtMost(t.account!, t.orderCode!, t.action) : undefined;
-    if (most === undefined || (most === null && until === undefined) || (most && most.quantity > 0 && !most.unsure)) {
+    // a snapshot read around a close may not count it: fewer than would go out may be left
+    const unsure = most && (most.unsure || most.least < Math.min(t.quantity, most.quantity));
+    if (most === undefined || (most === null && until === undefined) || (most && most.quantity > 0 && !unsure)) {
         flatWaits.delete(t.id);
         return false;
     }
@@ -1830,7 +1837,7 @@ function waitsForPosition(t: TriggerOrder, lastPrice: number): boolean {
     }
     if (most && Date.now() < until) return true;
     flatWaits.delete(t.id);
-    if (most && most.quantity > 0) return false; // the lower count is certain to be there
+    if (most && most.quantity > 0) return false; // still unsure: goes out without taking the unsure closes off
     holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.unsettled }], lastPrice);
     return true;
 }

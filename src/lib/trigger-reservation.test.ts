@@ -1231,7 +1231,6 @@ describe('a futures stop right after a manual close whose deal still waits for i
     it('a deal that did not close the holding for certain does not reduce it', async () => {
         const cases: [string, unknown[], string?][] = [
             ['New', [parked()], 'New'], // opened a short beside it
-            ['read around it: may be shown already', [parked({ rows: 'maybe' })], 'Cover'],
             ['shown already', [parked({ rows: 'counted' })], 'Cover'],
             ['another month', [parked({ code: 'TMFA7' })], 'Cover'],
             ['product only', [parked({ code: 'TMF' })], 'Cover'],
@@ -1308,13 +1307,40 @@ describe('a futures stop right after a manual close whose deal still waits for i
             hold(1);
             unsettled([parked({ rows: 'maybe' })], reasons);
             await tick('TMFR1', 22900);
+            expect(sent(), String(reasons)).toEqual([]); // the snapshot may not count the close
+            await wait(2000);
             expect(sent(), String(reasons)).toEqual([1]);
         }
         await start();
         hold(1);
         unsettled([parked({ rows: 'maybe' }), parked({ rows: 'maybe', action: 'Buy' })], ['snapshot-boundary']);
         await tick('TMFR1', 22900);
+        await wait(2000);
         expect(sent()).toEqual([2]);
+    });
+
+    it('a snapshot read around a close: waits only when fewer than would go out may be left', async () => {
+        await start('chart', 1);
+        hold(3);
+        await byHand('Cover');
+        unsettled([parked({ rows: 'maybe' })]);
+        await tick('TMFR1', 22900); // 2 or 3 left, 1 wanted
+        expect(sent()).toEqual([1]);
+        await start();
+        await byHand('New');
+        unsettled([parked({ rows: 'maybe' })]);
+        await tick('TMFR1', 22900); // closed nothing
+        expect(sent()).toEqual([2]);
+        await start();
+        hold(1);
+        await byHand('Cover');
+        unsettled([parked({ rows: 'maybe' }), parked({ rows: 'maybe' })]);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([]);
+        settled(0);
+        await tick('TMFR1', 22890);
+        expect(sent()).toEqual([]);
+        expect(armed()).toEqual([]);
     });
 
     it('the deal comes before its order report: waits for the report, at most 2 s', async () => {

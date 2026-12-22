@@ -1373,7 +1373,8 @@ export interface RecentFuturesDeal {
     /** when it arrived (ms) */
     at: number;
     /** Whether the position rows count it. `missing`: it waits for the data of
-     * its order or contract (資料暫缺). `maybe`: a snapshot was read around it. */
+     * its order or contract (資料暫缺), or for the next read. `maybe`: it
+     * arrived before the last snapshot was complete. */
     rows: 'counted' | 'missing' | 'maybe';
 }
 /** Futures deals of an account that arrived in the last `withinMs`, or that
@@ -1393,10 +1394,13 @@ export function recentFuturesDeals(account: { broker_id: string; account_id: str
         if (!of || accountKey(of) !== owner || body?.subaccount) continue;
         const code = String(body?.full_code || deal.code);
         const received = pendingDealVersions.get(key);
-        const read = cutoff === undefined || received === undefined || received <= cutoff
-            || !!changedSnapshotBooks.get(owner)?.has(`${snapshotBookKey(code, '')}:${deal.action}`);
+        const open = boundary.has(key);
+        // a deal that came after the snapshot was complete is not in it, also
+        // when that snapshot changed the book because of an earlier deal
+        const read = !(at / 1000 > (snapshotEnds.get(owner) ?? Infinity)) && (open || cutoff === undefined || received === undefined || received <= cutoff
+            || !!changedSnapshotBooks.get(owner)?.has(`${snapshotBookKey(code, '')}:${deal.action}`));
         list.push({ tradeId: deal.tradeId, code, action: deal.action, quantity: deal.quantity, at,
-            rows: boundary.has(key) || (waits && read) ? 'maybe' : waits ? 'missing' : 'counted' });
+            rows: !open && !waits ? 'counted' : read ? 'maybe' : 'missing' });
     }
     return list;
 }

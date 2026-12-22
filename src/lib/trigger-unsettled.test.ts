@@ -49,25 +49,25 @@ const emit = (state: string, body: object) => act(async () => {
 });
 const ids = { seqno: 'hand', ordno: 'hand' };
 /** As a simulation reports it: the contract without full_code. */
-const orderReport = (quantity: number) => emit('FuturesOrder', { event_id: `v1:FO:S:R:${++seq}`, operation: { op_type: 'New', op_code: '00', op_msg: '' },
-    order: { id: 'hand', ...ids, account: F1, action: 'Sell', price: 0, quantity, order_type: 'IOC', price_type: 'MKT', oc_type: 'Cover' },
+const orderReport = (quantity: number, id = 'hand', action = 'Sell', oc = 'Cover', full = '') => emit('FuturesOrder', { event_id: `v1:FO:S:R:${++seq}`, operation: { op_type: 'New', op_code: '00', op_msg: '' },
+    order: { id, seqno: id, ordno: id, account: F1, action, price: 0, quantity, order_type: 'IOC', price_type: 'MKT', oc_type: oc },
     status: { exchange_ts: Date.now() / 1000, order_quantity: quantity, cancel_quantity: 0, modified_price: 0 },
-    contract: { code: 'TMFL6', full_code: '', security_type: 'FUT', exchange: 'TAIFEX' } });
+    contract: { code: full ? 'TMF' : 'TMFL6', full_code: full, security_type: 'FUT', exchange: 'TAIFEX' } });
 const orderReply = (quantity: number) => act(async () => {
     m.response!({ account: F1, trade: { contract: { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' },
         order: { id: 'hand', ...ids, account: F1, action: 'Sell', price: 0, quantity, order_type: 'IOC', price_type: 'MKT', octype: 'Cover' },
         status: { status: 'PendingSubmit', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] } } });
     await vi.advanceTimersByTimeAsync(0);
 });
-const deal = (quantity: number) => emit('FuturesDeal', { event_id: `v1:FD:S:R:${++seq}`, trade_id: 'hand', ...ids, exchange_seq: `f${seq}`,
-    broker_id: F1.broker_id, account_id: F1.account_id, action: 'Sell', code: 'TMFL6', full_code: '', price: 22950, quantity, ts: Date.now() / 1000 });
+const deal = (quantity: number, id = 'hand', action = 'Sell', full = '') => emit('FuturesDeal', { event_id: `v1:FD:S:R:${++seq}`, trade_id: id, seqno: id, ordno: id, exchange_seq: `f${seq}`,
+    broker_id: F1.broker_id, account_id: F1.account_id, action, code: full ? 'TMF' : 'TMFL6', full_code: full, price: 22950, quantity, ts: Date.now() / 1000 });
 const tick = (close: number) => act(async () => { m.tick.forEach(cb => cb({ code: 'TMFR1', close })); await vi.advanceTimersByTimeAsync(0); });
 const rows = (quantity: number) => quantity ? [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity, price: 23000, last_price: 23000, pnl: 0 }] : [];
 const reasons = () => store.getTradingState().queries.positions.reasons;
 const sent = () => m.place.mock.calls.map(c => c[3]);
 const pending = () => engine.getTriggers().map(t => !!t.pending);
 
-beforeEach(async () => {
+async function boot() {
     vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(start);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('BroadcastChannel', undefined); vi.stubGlobal('location', { search: '' });
     const kept = new Map<string, string>();
@@ -91,8 +91,10 @@ beforeEach(async () => {
     expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
     await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' }, TMF as never);
     await tick(23000);
-}, 60_000);
-afterEach(async () => { await act(async () => { root?.unmount(); }); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+}
+beforeEach(() => boot(), 60_000);
+const close = async () => { await act(async () => { root?.unmount(); }); root = undefined; vi.clearAllTimers(); };
+afterEach(async () => { await close(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('a futures stop in the second after a manual close', () => {
     it('the deal still waits for its order: only what is left', async () => {
@@ -110,6 +112,7 @@ describe('a futures stop in the second after a manual close', () => {
         await orderReply(1);
         expect(reasons()).toContain('snapshot-boundary');
         await tick(22900);
+        await wait(1000); // until the second read confirms it
         expect(sent()).toEqual([1]);
     });
 
@@ -138,5 +141,53 @@ describe('a futures stop in the second after a manual close', () => {
         for (let i = 0; i < 10; i++) { await tick(22890); await wait(1000); }
         expect(sent()).toEqual([]);
         expect(engine.getTriggers().length === 0 || pending().every(Boolean)).toBe(true);
+    });
+
+    // the position answers `ms` after each query, with what is held when it was asked
+    const slowRead = (held: () => number, ms: number) => m.positions.mockImplementation(async (type: string) => {
+        const answer = type === 'F' ? rows(held()) : [];
+        await new Promise(done => setTimeout(done, ms));
+        return answer;
+    });
+
+    it('one closed and shown, the last one closed and touched right after: nothing goes out', async () => {
+        for (const reports of [true, false]) for (const after of [0, 60, 200]) {
+            await close();
+            await boot();
+            const label = `reports=${reports} after=${after}`;
+            let held = 2;
+            slowRead(() => held, 400);
+            if (reports) await orderReport(1, 'a');
+            await deal(1, 'a');
+            held = 1;
+            for (let i = 0; i < 8; i++) await wait(100);
+            expect(store.getTradingState().positions[0]!.quantity, label).toBe(1);
+            if (reports) await orderReport(1, 'b');
+            await deal(1, 'b');
+            await wait(after);
+            await tick(22900);
+            expect(sent(), label).toEqual([]);
+            held = 0;
+            for (let i = 0; i < 12; i++) { await wait(250); await tick(22890); }
+            expect(sent(), label).toEqual([]);
+        }
+    });
+
+    it('the last one closed while the position is being read: waits for the position', async () => {
+        let held = 2;
+        slowRead(() => held, 400);
+        await orderReport(1, 'a');
+        await deal(1, 'a');
+        held = 1;
+        await wait(300); // the read has started
+        await orderReport(1, 'b');
+        await deal(1, 'b');
+        held = 0;
+        await wait(400);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(1);
+        await tick(22900);
+        expect(sent()).toEqual([]);
+        for (let i = 0; i < 12; i++) { await wait(250); await tick(22890); }
+        expect(sent()).toEqual([]);
     });
 });
