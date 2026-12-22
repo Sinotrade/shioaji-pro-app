@@ -1,6 +1,6 @@
 // src/lib/conditional/session.test.ts — trading-session clock (#226).
 import { describe, expect, it } from 'vitest';
-import { dateEnd, dayEnd, fmtUntil, inSession, sessionEnd, taipeiInstant, tradingDayKey } from './session';
+import { dateEnd, dayEnd, flattenClose, fmtUntil, inSession, sessionEnd, taipeiInstant, tradingDayKey } from './session';
 
 const tpe = (y: number, mo: number, d: number, h: number, mi = 0) => taipeiInstant(y, mo, d, h, mi);
 
@@ -44,6 +44,16 @@ describe('session clock', () => {
         expect(inSession(tpe(2026, 10, 10, 3), 'futures')).toBe(true); // Friday night session
         expect(inSession(tpe(2026, 10, 12, 3), 'futures')).toBe(false); // no Sunday night session
         expect(inSession(tpe(2026, 10, 8, 13, 30), 'stock')).toBe(false);
+    });
+
+    it('flattenClose: the close a 收盤前平倉 is meant for (#571)', () => {
+        const night = tpe(2026, 10, 9, 5);
+        expect(flattenClose(tpe(2026, 10, 8, 13, 40), 'futures')).toBe(tpe(2026, 10, 8, 13, 45));
+        expect(flattenClose(tpe(2026, 10, 8, 13, 45), 'futures')).toBe(night);
+        expect(flattenClose(tpe(2026, 10, 9, 4, 55), 'futures')).toBe(night);
+        expect(flattenClose(tpe(2026, 10, 8, 13, 20), 'stock')).toBe(tpe(2026, 10, 8, 13, 30));
+        expect(flattenClose(tpe(2026, 10, 8, 13, 20), 'futures', '2026/10/08')).toBe(tpe(2026, 10, 8, 13, 30));
+        expect(flattenClose(tpe(2026, 10, 8, 13, 20), 'futures', '2026-10-21')).toBe(tpe(2026, 10, 8, 13, 45));
     });
 
     it('fmtUntil: time today, date otherwise', () => {

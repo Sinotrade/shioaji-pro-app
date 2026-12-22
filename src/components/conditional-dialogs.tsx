@@ -209,6 +209,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
+                merged.gone = (merged.gone ?? 0) + (r.gone ?? 0);
                 merged.ordersMayBePartial ||= r.ordersMayBePartial;
             }
             setResult(merged);
@@ -244,7 +245,8 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 <div className={styles.summary} role='status'>
                     <Info size={13} aria-hidden style={{ flex: 'none', marginTop: 4 }} />
                     <span>
-                        {reveal(flattenSummary(result))}
+                        {/* 未平倉的部位只在下面那行寫一次 */}
+                        {reveal(flattenSummary({ ...result, remaining: [] }))}
                         {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
                     </span>
                 </div>
