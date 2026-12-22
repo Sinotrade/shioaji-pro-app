@@ -43,6 +43,68 @@ describe('session shared query', () => {
         expect(value).toMatchObject({ data: 'previous', updatedAt, loading: false, error: expect.stringContaining('已丟棄回應') });
     });
 
+    describe('mode learned while the first query is running (page start)', () => {
+        const account = (account_id: string): Account => ({ account_type: 'S', broker_id: 'fixture', account_id, signed: true, username: '', person_id: '' });
+        const info = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
+        /** first read waits, later reads answer at once */
+        const start = async (props: Partial<Parameters<typeof Probe>[0]> = {}) => {
+            api.accounts = [account('a')];
+            const first = deferred(); const seen: Snapshot[] = [];
+            const fetcher = vi.fn<() => Promise<string>>().mockResolvedValue('reread').mockReturnValueOnce(first.promise);
+            await mount({ fetcher, scope: 'start', accounts: api.accounts, receive: v => { seen.push(v); }, ...props });
+            return { first, fetcher, seen, last: () => seen.at(-1)! };
+        };
+
+        it.each([true, false])('drops the early answer and reads again without an error (simulation %s)', async simulation => {
+            const q = await start();
+            info(simulation);
+            await act(async () => { q.first.resolve('early'); });
+            expect(q.last()).toMatchObject({ data: 'reread', error: null, loading: false });
+            expect(q.fetcher).toHaveBeenCalledTimes(2);
+            expect(q.seen.some(v => v.error !== null || v.data === 'early')).toBe(false);
+        });
+        it('also reads again when the mode was forgotten once more (stream connecting) and is still unknown', async () => {
+            const q = await start();
+            forgetServerInfo(api.base);
+            await act(async () => { q.first.resolve('early'); });
+            expect(q.last()).toMatchObject({ data: 'reread', error: null });
+        });
+        it('covers fetchers that guard the mode themselves', async () => {
+            const q = await start({ accounts: undefined });
+            info(true);
+            await act(async () => { q.first.reject(new Error('查詢期間伺服器模式已變更，已丟棄回應；請重新更新')); });
+            expect(q.last()).toMatchObject({ data: 'reread', error: null });
+        });
+        it('a real switch during the second read still discards the answer', async () => {
+            const q = await start(); const second = deferred();
+            q.fetcher.mockReturnValueOnce(second.promise);
+            info(true);
+            await act(async () => { q.first.resolve('early'); });
+            expect(q.last().loading).toBe(true);
+            info(false);
+            await act(async () => { second.resolve('simulation'); });
+            expect(q.last()).toMatchObject({ error: expect.stringContaining('已丟棄回應'), loading: false });
+            expect(q.last().data).toBeUndefined();
+            expect(q.fetcher).toHaveBeenCalledTimes(2);
+        });
+        it('another server is never read into this scope', async () => {
+            const q = await start();
+            api.base = 'http://another-server';
+            info(true);
+            await act(async () => { q.first.resolve('early'); });
+            // the discarded read, then the new server's own scope; nothing more
+            expect(q.fetcher).toHaveBeenCalledTimes(2);
+        });
+        it('a broker failure is reported, not repeated', async () => {
+            const q = await start();
+            info(true);
+            await act(async () => { q.first.reject(new Error('500 broker')); });
+            expect(q.last()).toMatchObject({ error: '500 broker', loading: false });
+            expect(q.last().data).toBeUndefined();
+            expect(q.fetcher).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('loads once with no idle polling, and reuses its snapshot after remount', async () => {
         const fetcher = vi.fn(async () => 'snapshot'); let value!: Snapshot;
         const root = await mount({ fetcher, scope: 'same', receive: v => { value = v; } });
