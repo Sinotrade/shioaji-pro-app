@@ -22,6 +22,7 @@ import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
 import { Dialog, useLastPrice } from './conditional-ui';
+import { icon } from './controls.css';
 import * as styles from './conditional-panel.css';
 
 export type CondFormType = 'trigger' | 'oco' | 'bracket' | 'time';
@@ -110,7 +111,7 @@ function TargetRows({ target }: { target: Target }) {
         <>
             {target.us && !target.contract && (
                 <div className={styles.formRow} data-testid='cond-us-note'>
-                    <Info size={14} aria-hidden />{US_TEXT}，請輸入台股或期權代碼
+                    <Info aria-hidden className={icon.sm} />{US_TEXT}，請輸入台股或期權代碼
                 </div>
             )}
             <div className={styles.formRow}>
