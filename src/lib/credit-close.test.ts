@@ -65,5 +65,28 @@ describe('creditCloseProblem', () => {
         expect(margin(1, state([row('MarginTrading', 1000, 'Buy', { yd_quantity: 0 })]))).toContain('融券賣出沖銷');
         expect(short(1, s(NaN))).toBe(CREDIT_CLOSE_TEXT.unknown);
     });
+    it('昨餘 can be negative: its size counts', () => {
+        expect(short(2, state([row('ShortSelling', 2000, 'Sell', { yd_quantity: -2000 })]))).toBeNull();
+        expect(short(2, state([row('ShortSelling', 2000, 'Sell', { yd_quantity: -1000 })]))).toContain('融資買進沖銷');
+    });
+    it('closed part today, and new lots the same day', () => {
+        const fill = (action: string, lots: number) => ({ ...order(action, lots, 'ShortSelling'), status: { status: 'Filled', deal_quantity: lots, cancel_quantity: 0, order_ts: Date.now() / 1000 } });
+        const s = (quantity: number, yd: number, ...trades: unknown[]) => state([row('ShortSelling', quantity, 'Sell', { yd_quantity: yd })], { trades });
+        const lots = (st: State) => creditCloseLots({ account: S, code: '2330', cond: 'ShortSelling' }, st);
+        // 3 left from yesterday, 1 closed today
+        expect(lots(s(2000, 3000, fill('Buy', 1)))).toBe(2);
+        expect(lots(s(2000, 2000, fill('Buy', 1)))).toBe(1);
+        expect(short(2, s(2000, 2000, fill('Buy', 1)))).toContain('無法確認');
+        expect(short(2, s(2000, 2000, fill('Buy', 1)))).not.toContain('今天融券賣出的部分');
+        // … and 2 sold short today: yesterday’s 2 at most
+        expect(lots(s(4000, 3000, fill('Buy', 1), fill('Sell', 2)))).toBe(2);
+        expect(lots(s(4000, 2000, fill('Buy', 1), fill('Sell', 2)))).toBe(1);
+        expect(short(3, s(4000, 3000, fill('Buy', 1), fill('Sell', 2)))).toContain('融資買進沖銷');
+        // the new lots not in the order list: 昨餘 alone still holds them back
+        expect(lots(s(4000, 3000, fill('Buy', 1)))).toBe(2);
+        // a close still working is taken off as well
+        expect(lots(s(2000, 3000, fill('Buy', 1), order('Buy', 1, 'ShortSelling')))).toBe(1);
+        expect(lots(s(1000, 0, fill('Sell', 1)))).toBe(0);
+    });
     it('whole lots only', () => { expect(short(0, state([row('ShortSelling', 999, 'Sell')]))).toContain('整張'); });
 });

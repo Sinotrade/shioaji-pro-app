@@ -206,10 +206,21 @@ describe.each([LONG, SHORT])('%s: the same holding is not closed twice', (cond, 
         await placeStockExitByShares(STK, action, 3000, S, { creditCond: cond, onCreditPlan: plan });
         expect(sent()[0]).toMatchObject({ quantity: 2, order_cond: cond });
         expect(m.confirm.mock.calls[0]![0].note).toContain('今天新增的 1000 股不送');
-        expect(plan).toHaveBeenCalledWith({ lots: 2, today: 1000, odd: 0 });
+        expect(plan).toHaveBeenCalledWith({ lots: 2, today: 1000, unsure: 0, odd: 0 });
         resetManualExitHolds(); s.positions[0]!.yd_quantity = 0;
         await expect(close(3000)).rejects.toThrow(`今天${name}`);
         expect(sent()).toHaveLength(1);
+    });
+    it('part closed today: 昨餘 staying or falling, never more than what is surely left from yesterday', async () => {
+        const s = held(cond, 2000) as S0; m.state = s; s.trades = [listed('x', 'Filled', 1)];
+        s.positions[0]!.yd_quantity = 3000; await close();           // 3 held yesterday, stays 3
+        expect(sent()[0]).toMatchObject({ quantity: 2 });
+        resetManualExitHolds(); s.positions[0]!.yd_quantity = 2000;  // fell to 2, or 2 yesterday + 1 new: cannot tell
+        const plan = vi.fn();
+        await placeStockExitByShares(STK, action, 2000, S, { creditCond: cond, onCreditPlan: plan });
+        expect(sent()[1]).toMatchObject({ quantity: 1 });
+        expect(plan).toHaveBeenCalledWith({ lots: 1, today: 0, unsure: 1000, odd: 0 });
+        expect(m.confirm.mock.calls[1]![0].note).toContain('無法確認是否為昨日留下');
     });
     it('another window: its lock and its unsettled closes count', async () => {
         m.state = held(cond, 2000);

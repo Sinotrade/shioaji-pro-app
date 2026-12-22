@@ -508,7 +508,7 @@ export async function placeStockExitByShares(
         credit ? lots : shares,
         credit ? 'Common' : 'IntradayOdd',
         credit
-            ? `${credit === 'ShortSelling' ? '融券回補' : '融資平倉'}${plan?.today ? `・今天新增的 ${plan.today} 股不送` : ''}${plan?.odd ? `・不足一張的 ${plan.odd} 股不送` : ''}`
+            ? `${credit === 'ShortSelling' ? '融券回補' : '融資平倉'}${plan?.today ? `・今天新增的 ${plan.today} 股不送` : ''}${plan?.unsure ? `・今天已平過一部分，其餘 ${plan.unsure} 股無法確認是否為昨日留下，不送` : ''}${plan?.odd ? `・不足一張的 ${plan.odd} 股不送` : ''}`
             : lots > 0 && odd > 0
               ? `拆為 ${lots} 張市價＋${odd} 股盤中零股限價`
               : undefined,

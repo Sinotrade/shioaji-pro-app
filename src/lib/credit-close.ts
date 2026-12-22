@@ -41,6 +41,7 @@ export const CREDIT_CLOSE_TEXT = {
     mode: '伺服器模式（模擬／正式）尚未確認，暫不能了結融資、融券部位，請稍後再試',
     unknown: '持倉尚未確認或待對帳，無法確認融資、融券持倉；請先更新持倉',
     orders: '委託清單尚未確認或待對帳，無法確認是否已有平倉委託；請先更新委託',
+    unsure: '今天已平過一部分，無法確認其餘是不是昨日留下的，請更新持倉後再試',
     busy: '同一個信用部位已有平倉委託正在送出，請等待結果；未送出',
     noLock: '此環境不支援跨視窗委託互斥（Web Locks），不能送出融資、融券平倉',
 } as const;
@@ -67,6 +68,8 @@ export interface CreditCloseRoom {
     heldShares: number;
     /** 其中昨日留下、今天可以用同一信用條件了結的股數 */
     closableShares: number;
+    /** 今天已平過一部分，扣掉後無法確認是不是昨日留下的股數（不算在可了結） */
+    unsureShares: number;
     /** 已被佔用的股數：在場上同方向、同條件（或條件不明）的委託，加上已送出、
      * 委託清單或持倉還沒反映的平倉 */
     workingShares: number;
@@ -169,31 +172,35 @@ function heldBack(key: string, held: number, trades: readonly AccountedTrade[], 
 export function creditCloseRoom(o: Book, state: TradingState, nowMs = Date.now()): CreditCloseRoom {
     const a = o.account;
     const ordersKnown = confirmed(state.queries?.orders);
-    if (!a || a.account_type !== 'S' || !o.code) return { known: false, ordersKnown, heldShares: 0, closableShares: 0, workingShares: 0 };
+    if (!a || a.account_type !== 'S' || !o.code) return { known: false, ordersKnown, heldShares: 0, closableShares: 0, unsureShares: 0, workingShares: 0 };
     const rows = state.positions.filter(p => p.account && same(p.account, a) && p.code === o.code
         && 'cond' in p && p.cond === o.cond);
     const action = creditCloseAction(o.cond);
     const side: Action = action === 'Sell' ? 'Buy' : 'Sell';
-    const yesterday = (p: object) => ('yd_quantity' in p ? p.yd_quantity as number : NaN);
+    // quantity 是絕對值，昨餘不是（融券可能是負的）
+    const yesterday = (p: object) => ('yd_quantity' in p ? Math.abs(p.yd_quantity as number) : NaN);
     const known = confirmed(state.queries?.positions)
         && !(state.positionIssues ?? []).some(i => i.code === o.code && (!i.account || same(i.account, a)) && (i.condition === undefined || i.condition === o.cond))
         && rows.every(p => !p.reconcileReason && p.direction === side && Number.isSafeInteger(p.quantity) && p.quantity > 0
-            && Number.isSafeInteger(yesterday(p)) && yesterday(p) >= 0);
-    if (!known || !ordersKnown) return { known, ordersKnown, heldShares: 0, closableShares: 0, workingShares: 0 };
+            && Number.isSafeInteger(yesterday(p)));
+    if (!known || !ordersKnown) return { known, ordersKnown, heldShares: 0, closableShares: 0, unsureShares: 0, workingShares: 0 };
     const orders = state.trades.filter(t => (t.account ? same(t.account, a) : same(t.order.account, a))
         && (t.contract.target_code || t.contract.code) === o.code && !isOddLot(t.order.order_lot)
         // 條件不明的委託也算（寧可少算可平量）
         && (!t.order.order_cond || t.order.order_cond === o.cond));
     const heldShares = rows.reduce((s, p) => s + p.quantity, 0);
-    // 昨餘可能是開盤前的數字（不隨今天的平倉減少），所以再扣掉今天新增的成交
+    // 昨餘會不會隨今天的平倉減少沒有確認過：取「昨餘−今天已平的成交」與
+    // 「持倉−今天新增的成交」較小的。寧可少平，差額列為無法確認
     const since = stockDayStart(nowMs);
-    const openedToday = orders.filter(t => t.order.action === side && !((t.status.order_ts ?? 0) > 0 && t.status.order_ts! < since))
+    const filledToday = (way: Action) => orders.filter(t => t.order.action === way && !((t.status.order_ts ?? 0) > 0 && t.status.order_ts! < since))
         .reduce((s, t) => s + (t.status.deal_quantity || 0) * SHARES_PER_LOT, 0);
-    const closableShares = Math.max(0, Math.min(heldShares - openedToday, rows.reduce((s, p) => s + Math.min(p.quantity, yesterday(p)), 0)));
+    const leftOver = rows.reduce((s, p) => s + yesterday(p), 0);
+    const notNew = Math.max(0, Math.min(heldShares - filledToday(side), leftOver));
+    const closableShares = Math.max(0, Math.min(notNew, leftOver - filledToday(action)));
     const pending = heldBack(bookKey(o), heldShares, state.trades, state);
     const workingShares = pending.shares + orders.filter(t => t.order.action === action && !pending.ids.has(t.order.id))
         .reduce((s, t) => s + remainingWorkingOrderQuantity(t) * SHARES_PER_LOT, 0);
-    return { known, ordersKnown, heldShares, closableShares, workingShares };
+    return { known, ordersKnown, heldShares, closableShares, unsureShares: notNew - closableShares, workingShares };
 }
 
 /** 這本信用帳現在還能了結的整張數（未確認回 null） */
@@ -207,14 +214,18 @@ export interface CreditClosePlan {
     lots: number;
     /** 今天新增、不能這樣平的股數 */
     today: number;
+    /** 今天已平過一部分，無法確認是不是昨日留下的股數 */
+    unsure: number;
     /** 不足一張、不送的股數 */
     odd: number;
 }
 /** 「平」這一列要送多少：昨日留下的整張。已在途的委託不會讓張數自動變少（照樣擋下） */
 export function creditClosePlan(o: Book, shares: number, state: TradingState): CreditClosePlan {
     const r = creditCloseRoom(o, state);
-    const today = r.known && r.ordersKnown ? Math.min(shares, r.heldShares - r.closableShares) : 0;
-    return { lots: Math.floor((shares - today) / SHARES_PER_LOT), today, odd: (shares - today) % SHARES_PER_LOT };
+    const today = Math.min(shares, r.heldShares - r.closableShares - r.unsureShares);
+    const unsure = Math.min(shares - today, r.unsureShares);
+    const rest = shares - today - unsure;
+    return { lots: Math.floor(rest / SHARES_PER_LOT), today, unsure, odd: rest % SHARES_PER_LOT };
 }
 
 /** 不能了結的白話原因；可以送回 null。送出前（確認之後）要再問一次。 */
@@ -228,12 +239,15 @@ export function creditCloseProblem(o: CreditCloseShape, state: TradingState,
     if (!r.ordersKnown) return CREDIT_CLOSE_TEXT.orders;
     const verb = o.cond === 'ShortSelling' ? '回補' : '平倉';
     if (r.heldShares <= 0) return `這個帳戶沒有 ${o.code} 的${name}持倉，不能以${name}${o.cond === 'ShortSelling' ? '買進' : '賣出'}${verb}`;
-    const sameDay = r.closableShares < r.heldShares ? `；${creditSameDayText(o.cond)}` : '';
+    const sameDay = (r.closableShares + r.unsureShares < r.heldShares ? `；${creditSameDayText(o.cond)}` : '')
+        + (r.unsureShares > 0 ? `；${CREDIT_CLOSE_TEXT.unsure}` : '');
+    const taken = `${o.code} ${name}持倉已有同方向委託在場上或剛送出，扣掉後數量超過可${verb}的張數；請先核對委託與持倉，勿重複送出`;
+    if (r.workingShares > 0 && r.closableShares < SHARES_PER_LOT && r.unsureShares > 0) return taken;
     if (!Number.isSafeInteger(o.lots) || o.lots <= 0) return `${name}部位只能以整張平倉${sameDay}`;
     const room = Math.max(0, Math.floor((r.closableShares - r.workingShares) / SHARES_PER_LOT));
     if (o.lots <= room) return null;
     if (o.lots * SHARES_PER_LOT > r.closableShares) return `${o.code} 的數量超過${name}持倉今天可${verb}的整張數${sameDay || '，請減少數量'}`;
-    return `${o.code} ${name}持倉已有同方向委託在場上或剛送出，扣掉後數量超過可${verb}的張數；請先核對委託與持倉，勿重複送出`;
+    return taken;
 }
 
 const refused = (message: string) => Object.assign(new Error(message), { mutationNotStarted: true as const, tradingGateRejected: true as const });

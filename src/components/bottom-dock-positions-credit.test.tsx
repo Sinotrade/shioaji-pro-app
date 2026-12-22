@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AccountedPosition } from '../lib/types/portfolio';
-const m = vi.hoisted(() => ({ place: vi.fn(), stock: vi.fn(), notify: vi.fn(), plan: null as { lots: number; today: number; odd: number } | null }));
+const m = vi.hoisted(() => ({ place: vi.fn(), stock: vi.fn(), notify: vi.fn(), plan: null as { lots: number; today: number; unsure: number; odd: number } | null }));
 vi.mock('../lib/trade', () => ({ placeQuickOrder: m.place, placeStockExitByShares: m.stock, notify: m.notify }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: 'STK' }) }));
@@ -19,7 +19,7 @@ afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlob
 async function mount(...positions: AccountedPosition[]) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
-    m.stock.mockImplementation(async (_c, _a, shares: number, _acc, o) => { o.onCreditPlan?.(m.plan ?? { lots: Math.floor(shares / 1000), today: 0, odd: shares % 1000 }); return []; });
+    m.stock.mockImplementation(async (_c, _a, shares: number, _acc, o) => { o.onCreditPlan?.(m.plan ?? { lots: Math.floor(shares / 1000), today: 0, unsure: 0, odd: shares % 1000 }); return []; });
     await act(async () => { view = create(createElement(PositionsPane, { positions, initialStatus: 'ready', mode: 'merged', market: 'all', scopeKey: '', fallback: { stock: null, futures: null }, onChanged: vi.fn(), onSelectCode: vi.fn() })); });
     await act(async () => { view!.root.findAllByType(ArmLockButton)[0]!.props.onToggle(); });
 }
@@ -41,7 +41,7 @@ it('says when the part under one lot was not sent', async () => {
     expect(last().body).toContain('未送出');
 });
 it('says why today’s part was not sent', async () => {
-    m.plan = { lots: 1, today: 1000, odd: 0 };
+    m.plan = { lots: 1, today: 1000, unsure: 0, odd: 0 };
     await mount(row('ShortSelling', 'Sell', 2000)); await click('平'); m.plan = null;
     expect(last()).toMatchObject({ kind: 'warn', body: expect.stringMatching(/今天新增的 1000 股未送出.*融資買進沖銷/) });
 });

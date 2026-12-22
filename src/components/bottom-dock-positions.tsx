@@ -9,7 +9,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
-import { creditCloseAction, CREDIT_NAME, creditSameDayText, type CreditCloseCond, type CreditClosePlan } from '../lib/credit-close';
+import { creditCloseAction, CREDIT_CLOSE_TEXT, CREDIT_NAME, creditSameDayText, type CreditCloseCond, type CreditClosePlan } from '../lib/credit-close';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -89,6 +89,7 @@ function creditRowOf(p: AccountedPosition): CreditCloseCond | null {
 /** 信用部位沒有送出的部分與原因 */
 const unsentText = (plan: CreditClosePlan, cond: CreditCloseCond) => [
     ...(plan.today ? [`；今天新增的 ${secretMoney(`${plan.today} 股`)}未送出（${creditSameDayText(cond)}）`] : []),
+    ...(plan.unsure ? [`；${secretMoney(`${plan.unsure} 股`)}未送出（${CREDIT_CLOSE_TEXT.unsure}）`] : []),
     ...(plan.odd ? [`；不足一張的 ${secretMoney(`${plan.odd} 股`)}未送出（融資、融券只能以整張平倉）`] : []),
 ].join('');
 const creditCloseName = (cond: CreditCloseCond) => (cond === 'ShortSelling' ? '融券回補' : '融資賣出');
