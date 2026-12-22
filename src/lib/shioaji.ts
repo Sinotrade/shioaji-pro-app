@@ -15,7 +15,7 @@ import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellat
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
-import { beginServerInfoRequest, captureServerMode, observeServerInfo } from './server-info-store';
+import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
@@ -1296,10 +1296,13 @@ export function cancelVerifiedOrder(
  *  cancels share one authoritative confirmation read (refresh:true) instead of
  *  one per order. Used by every batch path (flash 全刪, 鋪單全撤, 全部刪單,
  *  batch cancel). Single cancels use cancelOrder. All of these are pressed by
- *  the user, so each waits for a price/quantity change still in flight. */
-export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void): Promise<PromiseSettledResult<Trade>[]> {
+ *  the user, so each waits for a price/quantity change still in flight;
+ *  onWaiting runs once for the whole batch, when the first of them waits. */
+export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void, onWaiting?: () => void): Promise<PromiseSettledResult<Trade>[]> {
     const batch = createCancelBatch(tradeIds.length);
-    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate: {} }).finally(() => onSettled?.())));
+    let told = false;
+    const waitForUpdate = { onWaiting: () => { if (!told) { told = true; onWaiting?.(); } } };
+    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate }).finally(() => onSettled?.())));
 }
 
 function observeCancel(
@@ -1400,6 +1403,10 @@ async function checkReprice(tradeId: string, price: number): Promise<() => void>
 }
 
 export async function updateOrderPrice(tradeId: string, price: number) {
+    const sameServerMode = captureServerMode();
+    if (typeof knownServerInfo()?.simulation !== 'boolean') {
+        await (await import('./server-mode-ready')).ensureServerMode(sameServerMode, { notDone: '改價沒有送出' });
+    }
     const stillValid = await checkReprice(tradeId, price);
     return tracedMutation('update_price', tradeId, async trace => {
         stillValid();
@@ -1412,7 +1419,9 @@ export async function updateOrderPrice(tradeId: string, price: number) {
         return sendOrderMutation<Trade>('/api/v1/order/update_price', {
         trade_id: target.tradeId,
         price,
-    }, target.account, { onResponse: traceResponse(trace) }); });
+    }, target.account, { onResponse: traceResponse(trace), beforeDispatch: () => {
+        if (!sameServerMode()) throw Object.assign(new Error('伺服器或模式已變更，未送出改價'), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+    } }); });
 }
 
 export function updateOrderQty(tradeId: string, quantity: number) {
@@ -1903,6 +1912,7 @@ export function placeComboOrder(
     order: ComboOrderReq,
     // explicit account captured by the caller; omitted = current selection
     account?: Account,
+    opts?: { beforeDispatch?: () => void },
 ) {
     const acc = account ?? accountFor('F');
     return sendOrderMutation<ComboTrade>('/api/v1/order/place_comboorder', {
@@ -1911,7 +1921,7 @@ export function placeComboOrder(
             ...(combo.combo_type ? { combo_type: combo.combo_type } : {}),
         },
         order: { ...order, account: acc },
-    }, acc).then(ensureAccepted);
+    }, acc, opts).then(ensureAccepted);
 }
 
 export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno'>) {

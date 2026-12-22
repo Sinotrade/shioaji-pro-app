@@ -23,6 +23,8 @@ let modeVersion = 0;
 let observations = 0;
 // base → request sequence of the latest successful /info applied there
 const freshest = new Map<string, number>();
+// base → 最後一次確認的模式；模式變成未知時留著，送單前用來判斷「有沒有變」
+const lastConfirmed = new Map<string, boolean>();
 let activeBase: string | undefined;
 let channel: BroadcastChannel | null = null;
 
@@ -87,6 +89,7 @@ export function observeServerInfo(request: ServerInfoRequest, info: ServerInfo |
     applied.set(base, request.sequence);
     if (info) { observations += 1; freshest.set(base, request.sequence); }
     else freshest.delete(base);
+    if (typeof info?.simulation === 'boolean') lastConfirmed.set(base, info.simulation);
     if (info) infos.set(base, info);
     else infos.delete(base);
     for (const listener of listeners) listener();
@@ -127,6 +130,8 @@ export function subscribeServerInfo(listener: () => void) {
 function currentServerInfo() { return infos.get(syncBase()); }
 /** Last /info observed for the current API base, without a new request. */
 export const knownServerInfo = currentServerInfo;
+/** 這個位址最後一次確認的模式（目前未知也留著）；從來沒確認過是 undefined */
+export function lastConfirmedMode(): boolean | undefined { return lastConfirmed.get(syncBase()); }
 
 /** Changes of mode or server invalidate in-flight accounting responses,
  * including a switch away and back while a request is waiting. */
@@ -138,8 +143,8 @@ export const SERVER_MODE_CHANGED_MESSAGE = '確認期間伺服器或模式已變
  * - 換了 API 位址 → 不同。
  * - 開始時已知模式 → 代次必須沒變（中間任何模式變化或資訊被清掉，例如
  *   模擬→正式→模擬、同位址重啟後恢復同一模式，都永久失效）。
- * - 開始時模式未知 → 代次沒變，或只多了一次「第一次得知是模擬」才算相同
- *   （確認視窗自己第一次取得 /info 不會誤擋模擬單；變成正式一律不送）。
+ * - 開始時模式未知 → 代次沒變，或只多了一次「得知模式」且和這個位址最後一次
+ *   確認的相同才算相同；從來沒確認過的，只有得知是模擬才算（變成正式一律不送）。
  */
 export interface ServerModeGuard {
     (): boolean;
@@ -160,12 +165,13 @@ export function captureServerMode(): ServerModeGuard {
     const base = syncBase();
     let simulation = infos.get(base)?.simulation;
     let version = modeVersion;
+    const last = lastConfirmed.get(base);
     const same = (() => {
         const now = syncBase();
         if (now !== base) return false;
         const current = infos.get(now)?.simulation;
         if (typeof simulation === 'boolean') return modeVersion === version && current === simulation;
-        return modeVersion === version || (modeVersion === version + 1 && current === true);
+        return modeVersion === version || (modeVersion === version + 1 && typeof current === 'boolean' && current === (last ?? true));
     }) as ServerModeGuard;
     same.rebaseIfUnknown = () => {
         // 只在同一個位址上改以目前的模式為準；換了位址永遠不算同一個
