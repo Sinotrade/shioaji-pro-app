@@ -225,6 +225,32 @@ describe('stops of a stock matched by periodic call auction', () => {
         expect(engine.getTriggers().find(x => x.id === stopLeg!.id)).toMatchObject({ price: 60 });
         expect(engine.getTriggers().find(x => x.id === stopLeg!.id)!.send).toBeUndefined();
     });
+    it('a leg left alone in such a 二擇一 can be changed to 觸價後限價: nothing waits for it', async () => {
+        await boot();
+        const [stopLeg, takeLeg] = (await engine.addTriggerGroup(oco('fill'), P as never))!;
+        m.cached = P;
+        await engine.removeTrigger(takeLeg!.id);
+        await engine.modifyTrigger(stopLeg!.id, { send: { type: 'LMT', ticks: 0 } });
+        expect(engine.getTriggers()).toMatchObject([{ id: stopLeg!.id, send: { type: 'LMT', ticks: 0 } }]);
+    });
+    it('a chart exit pairing with a 觸價後限價 one is made, and says the other side waits while the limit rests', async () => {
+        m.cached = P;
+        m.positions = [{ code: '00646', direction: 'Buy', quantity: 3000, cond: 'Cash', account: ACCT }]; m.positionsAt = Date.now();
+        await boot();
+        const exit = (kind: 'stop' | 'take', price: number) => engine.addChartExit({ code: '00646', condition: kind === 'stop' ? 'below' : 'above', price,
+            action: 'Sell', quantity: 3, kind }, P as never);
+        const stopLeg = await exit('stop', 61);
+        await engine.modifyTrigger(stopLeg!.id, { send: { type: 'LMT', ticks: 0 } });
+        m.notify.mockClear();
+        expect(await exit('take', 65)).toBeTruthy();
+        expect(engine.getTriggers().map(x => x.ocoMode)).toEqual(['fill', 'fill']);
+        expect(bodies().join()).toContain('成交或取消前，另一邊先不盯價');
+        // both at market style: nothing to say
+        await engine.modifyTrigger(stopLeg!.id, { send: { type: 'MKT' } });
+        m.notify.mockClear();
+        await exit('take', 64);
+        expect(bodies().join()).not.toContain('另一邊先不盯價');
+    });
     it('its lots stay reserved: another stop does not sell them again', async () => {
         m.ensure.mockResolvedValue(P);
         m.positions = [{ code: '00646', direction: 'Buy', quantity: 3000, cond: 'Cash', account: ACCT }]; m.positionsAt = Date.now();

@@ -1158,7 +1158,7 @@ function handleCommand(cmd: Command): unknown {
             ? withHistory({ ...x, group, ocoMode: 'fill' as const }, `與${other} ${t.price} 配成二擇一`) : x), paired];
         commit();
         notify({ kind: 'info', title: old ? `${exitWord(t)}已取代，仍與另一邊二擇一` : '停損停利已配成二擇一',
-            body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量` });
+            body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量${restingPairNote(getCachedContract(t.code), [t, partner])}` });
         return paired;
     }
     if (cmd.op === 'remove') {
@@ -1440,12 +1440,18 @@ async function addBackgroundChartExitNow(prepared: NewTrigger, contract: Contrac
         return null;
     }
     const made = backgroundRows().filter(r => r.background.programId === program.id);
-    if (old) notify({ kind: 'info', title: partner ? `${word}已取代，仍與另一邊二擇一（背景執行）` : `${word}已取代（背景執行）`, body: `${old.price} → ${describe(t)}` });
+    if (old) notify({ kind: 'info', title: partner ? `${word}已取代，仍與另一邊二擇一（背景執行）` : `${word}已取代（背景執行）`, body: `${old.price} → ${describe(t)}${partner ? restingPairNote(contract, [t, partner]) : ''}` });
     else if (partner) notify({ kind: 'info', title: '停損停利已配成二擇一（背景執行）',
-        body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量` });
+        body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量${restingPairNote(contract, [t, partner])}` });
     else notify({ kind: 'info', title: `${kindLabel(t)}（背景執行）`, body: describe(t) });
     return made.find(r => r.kind === t.kind) ?? { ...t, id: backgroundRowId(program.id, t.id) };
 }
+
+/** A chart pair is never refused for a 觸價後限價 side; it is said that the
+ * other side waits while that limit rests (分盤集合競價). */
+const restingPairNote = (contract: Parameters<typeof restingOcoProblem>[0], legs: readonly Pick<TriggerOrder, 'send' | 'orderLot'>[]): string =>
+    legs.some(l => restingOcoProblem(contract, { ...l, ocoMode: 'fill' }))
+        ? '。這檔採分盤集合競價，觸價後限價的那一邊送出後會掛著；成交或取消前，另一邊先不盯價' : '';
 
 /** The contract's tick table for the engine (bands loaded if needed). */
 async function backgroundTickTable(contract: ContractBase) {
@@ -1561,8 +1567,11 @@ export async function setTriggerPaused(id: string, paused: boolean): Promise<voi
  * twice, and never left unarmed by a half-done edit. */
 export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<void> {
     // changed to 觸價後限價 now: as a new one (one saved so keeps it)
-    const now = isBackgroundId(id) ? backgroundRow(id) : getTriggers().find(t => t.id === id);
-    if (now && patch.send && now.send?.type !== 'LMT') {
+    const list = isBackgroundId(id) ? backgroundRows() : getTriggers();
+    const now = list.find(t => t.id === id);
+    // (a leg left alone has no other side that would wait)
+    const paired = now?.group && list.some(t => t.id !== id && t.group === now.group && t.env === now.env && t.ocoMode === now.ocoMode);
+    if (now && paired && patch.send && now.send?.type !== 'LMT') {
         const problem = restingOcoProblem(getCachedContract(now.code), { ...now, send: patch.send });
         if (problem) throw new Error(problem);
     }
