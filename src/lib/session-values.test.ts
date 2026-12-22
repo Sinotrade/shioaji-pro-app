@@ -1,7 +1,7 @@
 // #659 選擇權夜盤的參考價、漲跌停不是這個時段的：各面板共用的判斷
 import { expect, it } from 'vitest';
 import {
-    beyondWidenedLimits, limitsCurrent, limitStateOf, nextSessionChange, nextSessionValuesChange, optionTypoAgainst,
+    beyondWidenedLimits, lastOpen, nextOpen, limitsCurrent, limitStateOf, nextSessionChange, nextSessionValuesChange, optionTypoAgainst,
     sessionLimits, sessionReference, sessionStart, sessionValuesKnown, windowValues,
 } from './limit-state';
 import type { ContractInfo } from './types/contract';
@@ -103,4 +103,21 @@ it('a typo is far from every live price known: last trade, bid and ask of this s
 it('valid day limits, and other products, are not compared with the live price', () => {
     expect(optionTypoAgainst(TXO, 9000, tick(20, '09:59:00'), at('2026-12-22T10:00'))).toBeNull();
     expect(optionTypoAgainst(TXF, 9000, tick(20), NIGHT)).toBeNull();
+});
+
+const GOLD = { security_type: 'FUT', underlying_kind: 'C', category: 'TGF' } as const;
+const STOCK_FUTURE = { security_type: 'FUT', underlying_kind: 'S', underlying_code: '2330' } as const;
+it.each([
+    ['台指期', TXF, '2026-12-22T14:00', '2026-12-22T08:45', '2026-12-22T15:00'],
+    ['台指期', TXF, '2026-12-23T02:00', '2026-12-22T15:00', '2026-12-23T08:45'],
+    ['個股期', STOCK_FUTURE, '2026-12-22T20:00', '2026-12-22T08:45', '2026-12-23T08:45'], // 晚上仍是日盤的價
+    ['股票', STOCK, '2026-12-23T08:59', '2026-12-22T09:00', '2026-12-23T09:00'],
+    ['股票', STOCK, '2026-12-20T12:00', '2026-12-18T09:00', '2026-12-21T09:00'], // 週日
+    ['選擇權', TXO, '2026-12-21T08:00', '2026-12-18T15:00', '2026-12-21T08:45'], // 週一早上
+    ['黃金', GOLD, '2026-12-22T15:05', '2026-12-22T08:45', '2026-12-22T17:25'], // 日盤到 16:15，15:00 沒有開盤
+    ['黃金', GOLD, '2026-12-22T17:30', '2026-12-22T17:25', '2026-12-23T08:45'],
+    ['東證', { security_type: 'FUT', underlying_kind: 'I', root: 'TJF' }, '2026-12-22T08:10', '2026-12-22T08:00', '2026-12-22T17:25'],
+] as const)('%s: last and next open (%#)', (_, contract, now, last, next) => {
+    expect(lastOpen(contract, at(now))).toBe(at(last));
+    expect(nextOpen(contract, at(now))).toBe(at(next));
 });
