@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 // 五檔點價開的閃電視窗：價格梯對準點的價、停止跟隨；同價再點（新的 seq）也重新對準；
 // 零股也對準（單位不換）；別檔的價不動；只移動價格梯，不送單也不通知
 import { createElement } from 'react';

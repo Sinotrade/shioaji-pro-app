@@ -269,7 +269,7 @@ export function QuoteBoard({
     // 全盤的開高低（使用者指定）：K 線是全盤時，有夜盤的期貨、選擇權開盤價用交易日第一筆（前一個交易日 15:00 夜盤開盤），
     // 最高、最低也含夜盤；K 線切到僅日盤時照日盤。只有日盤時段（含 08:30 試撮、收盤後）的報價要補夜盤，
     // 夜盤時段的即時成交本來就從 15:00 算起。
-    // shortcut: 日盤到 16:15 的匯率、黃金、原油期權（K 線也沒有僅日盤可選）照日盤，要補再依商品時段框夜盤
+    // shortcut: 日盤到 16:15 的匯率、黃金等期權（K 線也沒有僅日盤可選）照日盤，要補再依商品時段框夜盤
     const quoteAt = tick ? (tick.date && tick.time ? `${tick.date} ${tick.time}` : undefined) : snapshot?.datetime;
     const quoteT = quoteAt ? wallClockToUtc(quoteAt) : undefined;
     const sessionWin =

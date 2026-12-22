@@ -89,7 +89,7 @@ function sameMarket(a: ContractBase, b: ContractBase) {
 // the closing-auction print at 13:30:00.x would be labelled 13:31, a bar that never exists.
 // Same rule as intraday-session (isDaySessionLabel): prints within CLOSE_GRACE after the close
 // belong to the session's last bar. Anything later (after-hours lots) stays unmatched.
-// Futures/options whose day session runs to 16:15 (FX, gold, oil) close at 16:15 and 05:00 instead.
+// Futures/options whose day session runs to 16:15 (FX, gold, TOPIX) close at 16:15 and 05:00 instead.
 function closeLabel(contract: ContractBase, label: number) {
     const secType = contract.security_type;
     if (!secType) return label;
