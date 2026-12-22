@@ -1106,7 +1106,7 @@ export function ServerManager({
                                 尚未設定 API 金鑰 — 請開啟設定完成初始化
                             </span>
                         )}
-                        {lastOutput && diagnoseOutput(lastOutput) && (
+                        {lastOutput && diagnoseOutput(lastOutput) && !(status?.running && LOGIN_LIMITED_RE.test(lastOutput)) && (
                             <span
                                 className={styles.emptyHint}
                                 style={{

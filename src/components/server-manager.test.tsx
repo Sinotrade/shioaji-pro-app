@@ -99,7 +99,10 @@ describe('credential profiles in server settings', () => {
             expect(text()).not.toContain('秒後');
             expect(text()).not.toContain('請等 60 秒');
             expect(text()).toContain('現在可以再試。伺服器目前沒有運行');
-            expect(button('啟動').props.disabled).toBe(false);
+            // 從別的視窗啟動了：不再說沒有運行
+            mocks.status.mockResolvedValue({ running: true, healthy: true, simulation: true, scheme: 'http', port: 12345 });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(text()).not.toContain('伺服器目前沒有運行');
             expect(mocks.start).toHaveBeenCalledTimes(1);
         } finally { vi.useRealTimers(); }
     });
