@@ -39,7 +39,7 @@ function typedKey(code: string, type: SecurityType | undefined) {
 }
 
 /** 只憑代碼查權證時拿不到詳細資料（要先知道標的）：名稱是代碼，參考價、漲跌停、日期都是空的 */
-const bareWarrant = (c: ContractInfo) => c.security_type === 'WRT' && !c.update_date && !c.reference && !c.limit_up;
+const bareWarrant = (c: ContractInfo) => c.security_type === 'WRT' && (!c.name || c.name === c.code) && !c.update_date && !c.reference && !c.limit_up;
 
 /** 查到的權證沒有詳細資料、但之前已經從權證搜尋拿到過：留著名稱、標的等資料，只更新識別欄位。
  * 參考價與漲跌停每天不同：不是今天的就清掉（當成不知道），不能拿昨天的來限制今天的價格 */
