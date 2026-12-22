@@ -1,5 +1,7 @@
 // 美股逐筆操作（刪單／減量／兩步改價）
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -200,4 +202,14 @@ it('keys US rows by account and order, never by the bare code', () => {
     expect(fmtUsPnl('12.3456')).toBe('+12.35');
     expect(fmtUsPnl('-3')).toBe('-3.00');
     expect(fmtUsPnl(null)).toBe('—');
+});
+
+it('the mode cannot be confirmed: the original order is not cancelled either', async () => {
+    vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
+    await mount();
+    await openReprice('170.5');
+    await act(async () => { await btn(/確認刪除原委託/)!.props.onClick(); });
+    expect(m.cancel).not.toHaveBeenCalled();
+    expect(m.place).not.toHaveBeenCalled();
+    expect(all()).toContain('還無法確認伺服器是模擬還是正式環境');
 });
