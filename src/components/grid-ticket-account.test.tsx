@@ -202,7 +202,7 @@ it.each(['全撤', '動態跟隨現價'])('#563 鋪單%s 不刪共用 id，說�
     t.order.seqno = '000000';
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [t], panelId: 'p1' })); });
     await act(async () => { btn('解鎖鋪單').props.onClick(); });
-    await act(async () => { btn(action).props.onClick(); });
+    await act(async () => { learn(true); btn(action).props.onClick(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(m.cancel).not.toHaveBeenCalled();
     expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('原下單通路') }));
