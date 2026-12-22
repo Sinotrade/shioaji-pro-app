@@ -47,6 +47,7 @@ import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warr
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
@@ -388,6 +389,7 @@ function TwOrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
+            await ensureServerMode(sameServerMode, { dialog: true });
             const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot,
                 () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
             if (blocked) throw new Error(blocked);
@@ -724,6 +726,7 @@ function TwOrderTicket({
             if (!splitValid || allocation.length === 0) {
                 throw new Error('分倉設定無效');
             }
+            await ensureServerMode(sameServerMode, { dialog: true });
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
                 if (problem) throw new Error(problem);

@@ -709,3 +709,37 @@ describe('partial H failure and the rows other code derives from the last full r
         expect(rows()).toEqual([]);
     });
 });
+
+describe('order rows when the server comes back in the other mode', () => {
+    const observe = (simulation?: boolean) => observeServerInfo(beginServerInfoRequest(), simulation === undefined ? undefined : { simulation } as ServerInfo);
+    const ids = () => us.getUsTradingState().trades.map(t => t.order.id);
+    beforeEach(async () => {
+        m.accounts = [H];
+        m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
+        m.positions.mockResolvedValue([]);
+        m.apiGet.mockResolvedValue({ paths: {} });
+        observe(true);
+        us.startUsTradingState();
+        m.trades.mockResolvedValue([row({}, { id: 'old' })]);
+        await us.refreshUsAccount(H);
+        expect(ids()).toEqual(['old']);
+    });
+    afterEach(() => { observe(undefined); });
+    it('clears them the moment the other mode is known, never on a same-mode reconnect', () => {
+        observe(undefined);
+        observe(true);
+        expect(ids()).toEqual(['old']);
+        observe(undefined);
+        observe(false);
+        expect(us.getUsTradingState()).toMatchObject({ trades: [], updatedAt: null });
+    });
+    it('an answer of the old mode that comes late is not used', async () => {
+        let answer!: (rows: unknown[]) => void;
+        m.trades.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+        const late = us.refreshUsAccount(H);
+        observe(false);
+        answer([row({}, { id: 'old' })]);
+        await late;
+        expect(ids()).toEqual([]);
+    });
+});

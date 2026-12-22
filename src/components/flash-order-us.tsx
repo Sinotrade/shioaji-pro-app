@@ -19,6 +19,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -206,6 +207,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
         const orderAccount = account;
         const side = action === 'Buy' ? '買' : '賣';
         try {
+            await ensureServerMode(sameServerMode, { dialog: true });
             const locked = checkUsOrderAllowed();
             if (locked) throw new Error(locked);
             const draft = { action, quantity: qty, priceType: 'LMT' as const, timeInForce: 'DAY' as const, price };

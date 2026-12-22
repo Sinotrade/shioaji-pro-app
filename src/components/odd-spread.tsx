@@ -60,7 +60,8 @@ import {
 import { requestOrderConfirm, accountConfirmLabel } from '../lib/order-confirm';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { getApiBase } from '../lib/runtime';
-import { useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, useServerInfo } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { getRiskSettings } from '../lib/risk';
 import { notify, placeQuickOrder } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
@@ -307,12 +308,16 @@ export function OddSpreadView({
         const captured = account;
         const isAccountCurrent = () => accountMatches(latest.current.account, captured);
         // 整批固定在點擊當下的環境：每一筆送出前最後一刻都再確認，不同就不送
-        const env0 = currentEnv();
-        if (env0.simulation === undefined) {
-            notify({ kind: 'err', title: '點價未送出', body: '伺服器環境（模擬／正式）尚未確認，請稍後再試' });
+        const serverMode = captureServerMode();
+        try {
+            await ensureServerMode(serverMode, { dialog: true });
+        } catch (e) {
+            notify({ kind: 'err', title: '點價未送出', body: e instanceof Error ? e.message : String(e) });
             inflight.current.delete(key);
             return;
         }
+        const env0 = currentEnv();
+        if (env0.simulation === undefined) { inflight.current.delete(key); return; }
         const pinned = { base: env0.base, simulation: env0.simulation };
         const beforeSend = () => { if (!envMatches(pinned)) throw new Error('伺服器或模擬／正式環境已切換，未送出'); };
         const sent: string[] = [];
@@ -323,7 +328,7 @@ export function OddSpreadView({
         try {
             if (market === 'round') {
                 lockId = addClickLock(contract.code, captured, `${contract.code} ${side} ${total} @ ${fmtPrice(price)} 送出中（若中斷請核對委託）`);
-                await placeQuickOrder(contract, action, price, lots, { account: captured, isAccountCurrent, beforeSend });
+                await placeQuickOrder(contract, action, price, lots, { account: captured, isAccountCurrent, beforeSend, serverMode });
             } else {
                 slices = sliceOddOrders([{ price, shares: effOdd }]);
                 if (slices.length > 1 && getRiskSettings().confirmManualOrders) {
@@ -331,7 +336,7 @@ export function OddSpreadView({
                         code: contract.code, name: contract.name, action, price, quantity: effOdd, unit: '股',
                         accountLabel: accountConfirmLabel(captured),
                         note: `盤中零股・限價 ROD；每筆上限 ${ODD_LOT_MAX_SHARES} 股，拆為 ${slices.length} 筆`,
-                    });
+                    }, { serverMode });
                     if (!ok) return;
                 }
                 lockId = addClickLock(contract.code, captured, `${contract.code} ${side} ${total} @ ${fmtPrice(price)} 送出中（${slices.length} 筆；若中斷請核對委託）`);
@@ -341,6 +346,7 @@ export function OddSpreadView({
                         orderLot: 'IntradayOdd',
                         isAccountCurrent,
                         beforeSend,
+                        serverMode,
                         source: slices.length > 1 ? 'auto' : 'manual',
                     });
                     sent.push(`${int(s.quantity)} 股`);

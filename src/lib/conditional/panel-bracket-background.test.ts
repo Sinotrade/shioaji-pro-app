@@ -3,6 +3,7 @@
 // is sent; the engine gets the tiers and rules (it prices them from the
 // actual fill) and either the window's accepted entry or a 觸價 entry it fires.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const m = vi.hoisted(() => ({ place: vi.fn(), register: vi.fn(), add: vi.fn(), create: vi.fn(), owner: 'background' as unknown,
     notify: vi.fn(), risk: { enabled: false, maxDailyLoss: 0 } }));

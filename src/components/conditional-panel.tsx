@@ -59,6 +59,8 @@ import { useBracketPolicy } from '../lib/conditional/bracket-policy';
 import { flattenSummary, pauseAll, pauseAllEligible, runFlatten } from '../lib/conditional/runtime';
 import { dismissFlattenLeftover } from '../lib/conditional/flatten-leftovers';
 import { currentProtectionEnv } from '../lib/protection-env';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { pauseAllButton } from '../lib/conditional/pause-all';
 import { useBackgroundPrograms, useBackgroundSetting } from '../lib/execution/background';
 import { bracketViews } from '../lib/execution/bracket-contract';
@@ -275,6 +277,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
         confirm.arm(null);
         const o = src.leftover.order;
         void run(async () => {
+            await ensureServerMode(captureServerMode(), { notDone: '沒有再平倉' });
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));

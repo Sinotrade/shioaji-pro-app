@@ -293,6 +293,8 @@ const confirmedModes = new Map<string, boolean>();
 /** Which server and mode each account's position rows were read from. `confirmed` is false
  * when the mode was unknown during the read; `simulation` is then the next mode confirmed. */
 const positionRowsFrom = new Map<string, { base: string; simulation?: boolean; confirmed: boolean }>();
+/** The same for each account's order rows: set by a full (authoritative) orders read. */
+const orderRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
 /** True when this server is now confirmed in the other mode than before. */
 function confirmMode(): boolean {
     const mode = knownServerInfo()?.simulation;
@@ -301,10 +303,10 @@ function confirmMode(): boolean {
     const switched = confirmedModes.has(base) && confirmedModes.get(base) !== mode;
     confirmedModes.set(base, mode);
     // Rows read while the mode was unknown can belong to this mode, never to a later one
-    for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
+    for (const from of [...positionRowsFrom.values(), ...orderRowsFrom.values()]) if (from.base === base) from.simulation ??= mode;
     return switched;
 }
-/** simulation ↔ production on the same server: holdings and funds of the
+/** simulation ↔ production on the same server: holdings, orders and funds of the
  * other mode must not stay on screen (or count as today's P&L) until the new
  * read ends. The tabs go back to not read yet; the mode change itself asks
  * for that read. A reconnect in the same mode never gets here. */
@@ -313,11 +315,18 @@ function dropOtherModeAccounts() {
     ensurePositionEnvironment();
     const gone = new Set([...positionRowsFrom].filter(([, from]) => from.base === getApiBase()
         && from.simulation !== confirmedModes.get(from.base)).map(([key]) => key));
+    // reports may have added rows without a read: only an account read in this mode keeps its orders
+    const ordersKept = new Set([...orderRowsFrom].filter(([, from]) => from.base === getApiBase()
+        && from.simulation === confirmedModes.get(from.base)).map(([key]) => key));
+    // the authoritative orders read this App continued from was the other mode's
+    ordersBaseline = false; baselineLostMark = readMark();
     state = { ...state,
+        trades: state.trades.filter(t => t.account && ordersKept.has(accountKey(t.account))),
         positions: state.positions.filter(p => p.account && !gone.has(accountKey(p.account))),
         positionStatusByAccount: Object.fromEntries(Object.entries(state.positionStatusByAccount ?? {}).filter(([key]) => !gone.has(key))),
         funds: undefined, balance: undefined, margin: undefined, balanceAccount: undefined, marginAccount: undefined };
     syncQuery('positions', { updatedAt: null, failure: null });
+    syncQuery('orders', { updatedAt: null, failure: null });
     syncQuery('account', { updatedAt: null, failure: null });
     publish();
 }
@@ -851,6 +860,7 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const applied = !queryOverflow && !replayFailed;
     if (applied) {
         state = { ...state, trades: merged };
+        if (mode === 'replace') orderRowsFrom.set(accountKey(account), { base: getApiBase(), simulation: knownServerInfo()?.simulation });
         if (account.account_type === 'F') for (const t of incoming) {
             const id = orderRowId(t);
             const gap = t.status.cancel_quantity - (local.get(id) ?? 0);

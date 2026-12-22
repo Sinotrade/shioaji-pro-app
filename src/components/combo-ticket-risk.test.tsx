@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // issue #150 — combo manual send and the 到價監控 auto-send go through the
 // same shared risk checks (Kill Switch / per-order cap / daily loss cap) as

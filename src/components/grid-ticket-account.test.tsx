@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // issue #139 — grid lay-out and dynamic-follow use the account captured
 // before confirmation / when follow starts, never a later selection

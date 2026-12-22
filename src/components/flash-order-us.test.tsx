@@ -1,6 +1,7 @@
 // 美股閃電：FlashOrder 遇到美股合約改畫美股梯形。參考價置中、第一筆成交後改以成交價置中；
 // 點價＝H 帳戶整股 LMT DAY（不帶台股欄位）；Kill Switch 擋單；點自己的委託＝刪單。
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';

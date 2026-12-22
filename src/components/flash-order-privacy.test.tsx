@@ -1,5 +1,6 @@
 // 隱私模式＋遮金額：閃電下單的帳戶選單不露完整帳號，持倉列不露數量、成本、損益
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';

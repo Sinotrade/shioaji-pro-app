@@ -7,6 +7,7 @@
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { canTrade } from '../lib/account-tradable';
 
 import { RefreshCw, Zap } from 'lucide-react';
@@ -293,7 +294,11 @@ export function GridTicket({
         // 從確認到送完都鎖住單位切換
         setBusy(true);
         try {
+            // 只有手動鋪單；動態跟隨的補單是自動的，不經過這裡
+            await ensureServerMode(serverMode, { notDone: '這批沒有送出', dialog: true });
             await sendBatch(prices, gridAccount, batch);
+        } catch (e) {
+            notify({ kind: 'err', title: '鋪單未送出', body: e instanceof Error ? e.message : String(e) });
         } finally {
             setBusy(false);
         }

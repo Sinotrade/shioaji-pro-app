@@ -1,5 +1,6 @@
 // #204 下單面板零股：盤中／盤後零股只限價 ROD、僅現股；數量以股計並送出正確 order_lot
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';

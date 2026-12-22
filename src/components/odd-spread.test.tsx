@@ -1,4 +1,5 @@
 import { reconcileOrdersOnce } from '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // 整零價差面板：設計稿數字、按鈕啟用規則、確認後重新驗證、點價拆單、執行狀態列
 import { createElement } from 'react';

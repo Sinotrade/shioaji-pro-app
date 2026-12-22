@@ -45,6 +45,8 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { assertTradingLive, notify } from '../lib/trade';
 import { captureSelectedAccount, usableCapturedAccount } from '../lib/order-account';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
@@ -613,7 +615,9 @@ export function ComboTicket() {
         }
         setBusy(true);
         try {
+            const sameServerMode = captureServerMode();
             assertTradingLive();
+            await ensureServerMode(sameServerMode);
             // 帳戶在送出這一刻固定並明確傳入（#139）
             const comboAccount = captureSelectedAccount('F');
             if (!comboAccount) throw new Error('缺少有效的期貨下單帳戶');
@@ -624,7 +628,9 @@ export function ComboTicket() {
                 price_type: 'LMT',
                 order_type: orderType,
                 octype: 'Auto',
-            }, comboAccount);
+            }, comboAccount, { beforeDispatch: () => {
+                if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+            } });
             notify({
                 kind: 'ok',
                 title: '🧩 組合單已送出',

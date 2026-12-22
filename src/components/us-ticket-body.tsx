@@ -19,6 +19,7 @@ import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -130,6 +131,7 @@ export function UsTicketBody({
         const sameServerMode = captureServerMode();
         const orderAccount = account;
         try {
+            await ensureServerMode(sameServerMode, { dialog: true });
             const blocked = checkUsOrderAllowed();
             if (blocked) throw new Error(blocked);
             if (problem) throw new Error(problem);
