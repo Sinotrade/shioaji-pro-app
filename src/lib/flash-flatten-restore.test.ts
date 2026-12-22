@@ -86,16 +86,37 @@ describe('restoreAfterUnfilledClose', () => {
         expect(r.restore).not.toHaveBeenCalled();
     });
 
-    it('the position cannot be read, the environment changed, or no price of this product: nothing, flagged unprotected', async () => {
+    it('the position cannot be read, or the environment changed: nothing, flagged unprotected', async () => {
         const unreadable = run({ held: [] });
         expect(await unreadable.done).toBe('unknown');
         expect(unreadable.restore).not.toHaveBeenCalled();
         const env = run({ env: false });
         expect(await env.done).toBe('failed');
         expect(env.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('模擬／正式模式已切換') }));
-        const price = run({ last: null });
-        expect(await price.done).toBe('failed');
-        expect(price.restore).not.toHaveBeenCalled();
+    });
+
+    it('no trade of this session yet (#677): everything is put back, judged on the next trade', async () => {
+        const r = run({ last: null });
+        expect(await r.done).toBe('restored');
+        expect(r.restore).toHaveBeenCalledWith({ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 });
+        expect(r.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 平倉未成交，已恢復停損停利', body: expect.stringContaining('目前沒有這個時段的成交價可比對') }));
+        // and when that is refused: clearly unprotected
+        const refused = run({ last: null, restore: async () => false });
+        expect(await refused.done).toBe('failed');
+        expect(refused.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 平倉未成交，停損停利未恢復（未受保護）' }));
+    });
+
+    it('a price that cannot be read (error, no answer) never costs the protection (#677)', async () => {
+        vi.useFakeTimers();
+        for (const last of [() => Promise.reject(new Error('x')), () => new Promise<number>(() => undefined)]) {
+            const restore = vi.fn(async () => true);
+            const p = restoreAfterUnfilledClose(2, [snap], 'TXFR1', '口', { readClose: async () => ({ final: true, filled: 0 }), readHeld: async () => 2,
+                last, envOk: () => true, restore, notify: vi.fn(), sleep: noSleep });
+            await vi.advanceTimersByTimeAsync(6_000);
+            expect(await p).toBe('restored');
+            expect(restore).toHaveBeenCalledTimes(1);
+        }
+        vi.useRealTimers();
     });
 
     it('a read that never answers counts as unreadable (the flow ends, flagged unprotected)', async () => {
