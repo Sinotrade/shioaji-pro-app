@@ -274,6 +274,23 @@ it('after a reload, follow only cancels orders this panel owns; ownerless and ot
     expect(gridOwnerOf(h.account as Account, 'placed-1')).toBe('grid:p1');
 });
 
+it.each(['unconfirmed', 'refused before sending'])('#654 follow adds no level while its own cancel is %s; it goes on once the order is gone', async how => {
+    for (const id of ['mine90', 'mine99']) recordGridOwner(h.account as Account, id, 'grid:p1');
+    const mine99 = gridTrade(99, 'mine99', 'Common');
+    m.cancel.mockRejectedValue(Object.assign(new Error('未確認'), how === 'unconfirmed' ? { code: 'CANCEL_UNCONFIRMED' } : { mutationNotStarted: true }));
+    await act(async () => { view = create(createElement(GridTicket, { panelId: 'p1', contract, trades: [gridTrade(90, 'mine90', 'Common'), mine99] })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(m.stock).not.toHaveBeenCalled();
+    // never resent when it may have reached the broker; a refusal here is tried again
+    if (how === 'unconfirmed') expect(m.cancel).toHaveBeenCalledOnce();
+    else expect(m.cancel.mock.calls.length).toBeGreaterThan(1);
+    await act(async () => { view.update(createElement(GridTicket, { panelId: 'p1', contract, trades: [mine99] })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(m.stock.mock.calls.map(c => c[1].price)).toEqual([98, 97, 96, 95]);
+});
+
 it('全撤 uses the account selected at click time and cancels nothing without an account', async () => {
     await act(async () => { view = create(createElement(GridTicket, { panelId: 'p1', contract, trades: [] })); });
     await act(async () => { btn('解鎖鋪單').props.onClick(); });
