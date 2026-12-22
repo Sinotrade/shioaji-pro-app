@@ -1,14 +1,15 @@
 # Builds the .exe installer around the files of a published release, so the
 # installer can be tested without the closed-source desktop layer, secrets or
 # signing keys. Runs on a throw-away GitHub runner only.
-#   -Version  version the installer shows; default: that of the release
+#   -Version  version of the test build; default: the next one, so that the
+#             tests update from what people have now
 #   -Out      where the installer goes
 param([Parameter(Mandatory)][string]$Out, [string]$Version = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $tag = (gh release view -R Sinotrade/shioaji-pro-app --json tagName --jq .tagName)
 $published = $tag.TrimStart('v')
-if (-not $Version) { $Version = $published }
+if (-not $Version) { $v = [version]$published; $Version = "$($v.Major).$($v.Minor).$($v.Build + 1)" }
 
 # ---- payload: unpack the published installer (7-Zip reads NSIS archives) ----
 $work = Join-Path $env:RUNNER_TEMP 'installer-payload'
@@ -68,6 +69,15 @@ if ($plugins) { Copy-Item "$work/files/plugins" $t -Recurse -Force }
   }
 } | ConvertTo-Json -Depth 8 | Set-Content "$t/tauri.conf.json"
 Copy-Item "$work/files/shioaji-pro-app.exe" "$t/target/release/shioaji-pro-app.exe" -Force
+# The version Windows shows for the App. Same length, so nothing else moves.
+if ($Version.Length -ne $published.Length) { throw "cannot write $Version over $published" }
+$exe = "$t/target/release/shioaji-pro-app.exe"
+$text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($exe))
+$from = [Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($published))
+$to = [Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($Version))
+[IO.File]::WriteAllBytes($exe, [Text.Encoding]::Latin1.GetBytes($text.Replace($from, $to)))
+$shown = (Get-Item $exe).VersionInfo.ProductVersion
+if ($shown -ne $Version) { throw "the App shows version $shown instead of $Version" }
 foreach ($n in 'shioaji', 'mkcert') {
   Copy-Item "$work/files/$n.exe" "$t/binaries/$n-x86_64-pc-windows-msvc.exe" -Force
   Copy-Item "$work/files/$n.exe" "$t/target/release/$n.exe" -Force
@@ -82,7 +92,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $built = "$t/target/release/bundle/nsis/Shioaji Pro_${Version}_x64-setup.exe"
 Copy-Item $built "$Out/Shioaji.Pro_${Version}_x64-setup.exe" -Force
 Copy-Item "$t/target/release/nsis/x64/installer.nsi" $Out -Force
-"published=$published" | Add-Content $env:GITHUB_OUTPUT
+"published=$Version" | Add-Content $env:GITHUB_OUTPUT
 
 # ---- same installer without the undocumented dark button theme (fallback look) ----
 $nsis = "$env:LOCALAPPDATA/tauri/NSIS/makensis.exe"
@@ -92,5 +102,4 @@ try {
   if ($LASTEXITCODE) { throw "makensis failed: $LASTEXITCODE" }
   Move-Item nsis-output.exe "$Out/no-dark-theme-setup.exe" -Force
 } finally { Pop-Location }
-$old = gh release list -R Sinotrade/shioaji-pro-app --exclude-drafts --exclude-pre-releases --limit 2 --json tagName --jq '.[1].tagName'
-"old=$($old.TrimStart('v'))" | Add-Content $env:GITHUB_OUTPUT
+"old=$published" | Add-Content $env:GITHUB_OUTPUT
