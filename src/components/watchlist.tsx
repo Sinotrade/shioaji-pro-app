@@ -14,6 +14,7 @@ import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 import { ConfirmDialog, Dialog, Menu, TooltipProvider } from '../ui';
 import { ROOT_PX, vars } from '../theme.css';
 import { PanelChrome } from './panel-chrome';
+import { failedLookups } from '../lib/watchlist-expired';
 import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
 import { HoldingsAccounts, HoldingsStatus, holdingsChoice, serverListLabel } from './watchlist-holdings';
 import { Tool, ViewMenu } from './watchlist-view';
@@ -794,6 +795,12 @@ export function Watchlist({
                         {!readOnly && !fetching && loadError && (
                             <AsyncStatus phase='error' text='自選清單讀取或同步失敗。'
                                 action={<button className={controls.button()} type="button" disabled={loading} onClick={onRetryLoad}>重試</button>}
+                                className={styles.loadingHint} />
+                        )}
+                        {/* 只影響這幾檔：清單照樣能編輯。重新讀取時保留畫面上的列 */}
+                        {!readOnly && !fetching && !loadError && items.some(i => failedLookups.has(i.contract)) && (
+                            <AsyncStatus phase='error' text='部分商品資料讀取失敗。'
+                                action={<button className={controls.button()} type="button" disabled={loading} onClick={() => void (onReload ?? onRetryLoad)()}>重試</button>}
                                 className={styles.loadingHint} />
                         )}
                         {!readOnly && !fetching && !loadError && items.length === 0 && (activeListId ? (
