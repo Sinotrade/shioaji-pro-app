@@ -156,6 +156,9 @@ describe('NewConditionalDialog', () => {
     });
 
     it('an option at night: a trigger with a limit far from every live price is a typo, said before it is created (#659)', async () => {
+    });
+
+    it('an option at night: a price far from every live price is pointed out next to the field, never refused (#659)', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(new Date('2026-12-22T21:00:00+08:00'));
         const quote = m.quote;
@@ -163,12 +166,18 @@ describe('NewConditionalDialog', () => {
         m.quote = { tick: { close: '10', ...when }, bidask: { bid_price: ['118'], ask_price: ['122'], ...when } };
         try {
             const r = render({ ...TXF, code: 'TXO38000A7', security_type: 'OPT', reference: 500, limit_up: 4300, limit_down: 0.1, update_date: '2026-12-22' });
-            await click(r, '限價');
-            await type(r, '觸發價', '1300');
-            expect(text(r.root)).toContain('觸發價 1,300 離現價 122 太遠');
-            expect(button(r, '建立').props.disabled).toBe(true);
+            const warned = () => r.root.findAll(n => n.type === 'div' && n.props['data-testid'] === 'cond-far-price').map(text);
             await type(r, '觸發價', '130'); // 離很久以前的成交很遠，但就在買賣價旁邊
+            expect(warned()).toEqual([]);
+            await type(r, '觸發價', '1300');
+            expect(warned()).toEqual(['觸發價 1,300 離現價 122 很遠，請確認有沒有打錯']);
             expect(button(r, '建立').props.disabled).toBe(false);
+            await click(r, '建立');
+            expect(m.add.mock.calls[0]![0]).toMatchObject({ price: 1300 });
+            await click(r, '二擇一');
+            await type(r, '上方價', '1300');
+            await type(r, '下方價', '5');
+            expect(warned()).toEqual(['上方價 1,300 離現價 122 很遠，請確認有沒有打錯']);
         } finally { m.quote = quote; vi.useRealTimers(); }
     });
 
