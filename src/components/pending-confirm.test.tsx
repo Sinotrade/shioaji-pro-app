@@ -57,6 +57,8 @@ const buttons = (r: ReactTestRenderer) => r.root.findAllByType('button');
 const button = (r: ReactTestRenderer, label: string) => buttons(r).find(b => text(b).includes(label))!;
 const radios = (r: ReactTestRenderer) => r.root.findAll(n => n.type === 'input' && n.props.type === 'radio');
 const click = async (b: ReactTestInstance) => { await act(async () => { b.props.onClick(); }); };
+/** A deliberate second press: past the 0.5 s that ignores a double-click. */
+const pause = () => { const at = Date.now() + 600; vi.spyOn(Date, 'now').mockReturnValue(at); };
 const choose = (r: ReactTestRenderer, i: number) => act(() => { radios(r)[i]!.props.onChange({ target: { checked: true } }); });
 const show = (items: PendingConfirmItem[], over: Partial<PendingConfirmSnapshot> = {}) => {
     m.state = { snapshot: mockPendingConfirmSnapshot({ items, ...over }), error: null, subscriptionError: null, loading: false, generation: 1 };
@@ -71,7 +73,7 @@ beforeEach(() => {
     show([mockPendingConfirmItem({ id: 'a', env: SIM })]);
     for (const f of [m.resolve, m.refresh, m.focus, m.openOrders]) { f.mockReset(); f.mockResolvedValue(undefined); }
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.spyOn(Date, 'now').mockRestore(); vi.unstubAllGlobals(); });
 
 it('renders nothing when nothing needs confirmation', () => {
     show([]);
@@ -250,6 +252,7 @@ it('opening the rearm reads this account\'s positions; nothing is prefilled or c
     expect(all).toContain('不會立即送單');
     expect(all).toContain('重新啟用為單次觸價');
     expect(qtyInput(r).props.value).toBe('2');
+    pause();
     await click(button(r, '確認重新啟用'));
     expect(m.resolve).toHaveBeenCalledWith(expect.objectContaining({ id: 'x' }), 'rearmInNewSession', { quantity: 2 });
     expect(buttons(r).some(b => text(b).includes('知道了'))).toBe(true);
@@ -262,6 +265,7 @@ it('more than the closable position is refused; the suggestion stays visible', a
     await click(button(r, '在新盤別重新啟用'));
     act(() => { qtyInput(r).props.onChange({ target: { value: '3' } }); });
     expect(text(r.root)).toContain('建議 2 口，目前輸入 3 口');
+    pause();
     await click(button(r, '確認重新啟用'));
     expect(m.resolve).not.toHaveBeenCalled();
     expect(text(r.root)).toContain('不能超過');
@@ -276,6 +280,7 @@ it('a failed position read: 無法確認持倉, the user types the quantity', as
     expect(qtyInput(r).props.value).toBe('');
     expect(button(r, '確認重新啟用').props.disabled).toBe(true);
     act(() => { qtyInput(r).props.onChange({ target: { value: '1' } }); });
+    pause();
     await click(button(r, '確認重新啟用'));
     expect(m.resolve).toHaveBeenCalledWith(expect.anything(), 'rearmInNewSession', { quantity: 1 });
 });
@@ -313,6 +318,7 @@ it('我已自行處理 is offered on every card of a v3 engine and records only 
     expect(handled(r)[0]!.props['aria-label']).toBe('刪除這張條件單，不送任何委託、不動持倉');
     await click(handled(r)[1]!);
     expect(text(r.root)).toContain('停止追蹤這張括號單');
+    pause();
     await click(button(r, '確認我已自行處理'));
     expect(m.resolve).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }), 'handledByUser');
     show([mockPendingConfirmItem({ id: 'a', env: SIM })], { version: 2 });

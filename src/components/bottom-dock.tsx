@@ -64,6 +64,7 @@ import * as c from './controls.css';
 import * as panel from './panel.css';
 import { Segmented, Tabs } from '../ui';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
+import { useLastingQuery } from '../hooks/use-lasting-query';
 
 type TabKey = 'positions' | 'orders' | 'account';
 
@@ -91,13 +92,13 @@ export function BottomDock({
     const [showAllOrders, setShowAllOrders] = useState(0);
     const [accountRefresh, setAccountRefresh] = useState<AccountRefreshControls | null>(null);
     const [usAccountStatus, setUsAccountStatus] = useState<UsAccountQueryStatus | null>(null);
-    const queryStatus = portfolio.queries[tab];
-    const positionsQuery = portfolio.queries.positions;
+    const positionsQuery = useLastingQuery(portfolio.queries.positions);
     const positionsStatus = queryDisplayState(positionsQuery);
     // 持倉只因券商暫時性／未開放失敗、沒有其他待對帳原因時，空表顯示灰字而非紅字
     const positionsFailure = positionsQuery.failure && positionsQuery.reasons.every(r => r === 'query-failed')
         ? positionsQuery.failure : null;
-    const ordersQuery = portfolio.queries.orders;
+    const ordersQuery = useLastingQuery(portfolio.queries.orders);
+    const queryStatus = { positions: positionsQuery, orders: ordersQuery, account: portfolio.queries.account }[tab];
     const ordersStatus = queryDisplayState(ordersQuery);
     // 操作通知已呈現改刪單結果；不在委託表重複常駐通用提示。
     const queryError = tab === 'orders'

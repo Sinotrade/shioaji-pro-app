@@ -173,6 +173,8 @@ it.each(['買整 → 賣零', '買零 → 賣整'])('未達成本（%s）：第�
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(text(executeButton(direction))).toContain('再按一次確認 · 虧損');
     expect(executeButton(direction).props.className).not.toBe(warningClass);
+    await act(async () => { executeButton(direction).props.onClick(); }); // a double-click never sends
+    expect(mocks.start).not.toHaveBeenCalled();
     await act(async () => { vi.advanceTimersByTime(4999); executeButton(direction).props.onClick(); });
     expect(mocks.start).toHaveBeenCalledTimes(1);
     expect(mocks.start.mock.calls[0]![0].plan.direction).toBe(direction === '買整 → 賣零' ? 'buyRoundSellOdd' : 'buyOddSellRound');
@@ -279,7 +281,9 @@ it('虧損第二次確認後仍依設定跳委託確認，期間價差改變則�
     mocks.confirm.mockImplementationOnce(() => new Promise(resolve => { approve = resolve; }));
     await render({ feed: lossFeed });
     await act(async () => { executeButton().props.onClick(); });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600);
     await act(async () => { executeButton().props.onClick(); });
+    now.mockRestore();
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
     expect(mocks.start).not.toHaveBeenCalled();
     await rerender({ feed: { ...lossFeed, odd: { ...lossFeed.odd, bids: [{ price: 1075, vol: 5000 }] } } });
