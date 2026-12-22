@@ -654,6 +654,8 @@ describe('IntradayChart TW trades batched by the quote store (#557)', () => {
 
     it('trades only touch memory: draws and React follow the store notification, not the number of trades', async () => {
         await open();
+        // 載入時排的圖例更新（rAF＝setTimeout 0）先跑完，才不會把下面那次更新併掉
+        await act(async () => { await new Promise((res) => setTimeout(res, 0)); });
         const raf = vi.fn();
         vi.stubGlobal('requestAnimationFrame', raf);
         act(() => receive(Array.from({ length: 200 }, (_, i): Trade => [D, `10:00:10.${String(i).padStart(6, '0')}`, 22500 + (i % 9), { volume: 1, total_volume: 1001 + i, price_chg: i % 9 }])));
