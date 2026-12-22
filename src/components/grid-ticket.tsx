@@ -37,10 +37,10 @@ import { getAliasFor } from '../lib/stream';
 import { isFuturesContract, notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import {
-    ACTIVE_ORDER_STATUSES,
     type Action,
     type Trade,
 } from '../lib/types/order';
+import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
@@ -208,7 +208,7 @@ export function GridTicket({
         () =>
             trades.filter(
                 (t) =>
-                    ACTIVE_ORDER_STATUSES.has(t.status.status) &&
+                    remainingWorkingOrderQuantity(t) > 0 &&
                     t.order.custom_field === GRID_TAG &&
                     (t.contract.code === contract.code ||
                         getAliasFor(t.contract.code) === contract.code),
@@ -465,7 +465,7 @@ export function GridTicket({
                 const owners = readOwners();
                 const same = tradesRef.current.filter(
                     (t) =>
-                        ACTIVE_ORDER_STATUSES.has(t.status.status) &&
+                        remainingWorkingOrderQuantity(t) > 0 &&
                         t.order.custom_field === GRID_TAG &&
                         t.order.action === cycle.side &&
                         isOddLot(t.order.order_lot) === followOdd &&

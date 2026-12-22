@@ -16,7 +16,7 @@ import { orderErrorNotice } from './order-outcome';
 import { orderStatusWithNumber } from './order-status-label';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from './working-order-quantity';
 import { sellableShares } from './odd-spread';
-import { flashWorkingOrders } from './flash-order-totals';
+import { accountCoverRoom, flashOrderTotals, flashWorkingOrders } from './flash-order-totals';
 
 const RESERVED = '委託處理中, 請於交易時間確認委託狀態!';
 const REFUSED = '價格超過漲跌幅範圍';
@@ -49,6 +49,8 @@ it('a refusal that looks like a reservation is not reported as sent: the reason 
     expect(notice.outcome).toBe('unknown');
     expect(notice.title).toBe('下單結果不確定');
     expect(notice.body).toContain(REFUSED);
+    // 之後同一筆的拒單回報，靠這個編號結束觸價單的等待
+    expect(error).toMatchObject({ orderId: 'a1' });
     expect(m.seen).toHaveBeenCalledOnce();
 });
 
@@ -111,4 +113,21 @@ it('a row the user checked keeps nothing; the mark never touches any other order
     expect(remainingWorkingOrderQuantity(released(row(REFUSED)))).toBe(0);
     expect(remainingWorkingOrderQuantity(released(row(RESERVED)))).toBe(100);
     expect(remainingWorkingOrderQuantity(released(row('', { status: { status: 'Submitted', status_code: '00' } })))).toBe(100);
+});
+
+it('a released buy is not 未成交 any more, is no target of 買全刪, and gives its 當沖回補 room back', () => {
+    const now = at('2026-12-22T10:00:00');
+    const ts = now / 1000 - 600;
+    const deal = { seq: 'd1', price: 30, quantity: 2, ts };
+    const short = row('', { order: { id: 's', ordno: 'X0001', quantity: 2, order_lot: 'Common', order_cond: 'Cash', daytrade_short: true },
+        status: { status: 'Filled', status_code: '00', order_ts: ts, deal_quantity: 2, deals: [deal] } });
+    const buy = (released: boolean) => ({ ...row(REFUSED, { order: { action: 'Buy', quantity: 2, order_lot: 'Common', order_cond: 'Cash' }, status: { order_ts: ts } }), released });
+    const rows = (released: boolean) => [short, buy(released)].map(t => ({ ...t, account: m.accounts[0] })) as never;
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+        const room = (released: boolean) => accountCoverRoom(rows(released), m.accounts[0]!, '2890', false, now);
+        const working = (released: boolean) => flashOrderTotals(rows(released), () => true, true, 0).buy.working;
+        expect([room(false), working(false), flashWorkingOrders(rows(false), () => true, 0).buy.length]).toEqual([0, 2, 1]);
+        expect([room(true), working(true), flashWorkingOrders(rows(true), () => true, 0).buy.length]).toEqual([2, 0, 0]);
+    } finally { vi.useRealTimers(); }
 });

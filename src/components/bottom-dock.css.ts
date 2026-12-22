@@ -189,6 +189,13 @@ export const cancelBtn = style({
     },
 });
 
+/** 不是刪單：中性色，和刪單隔開 */
+export const releaseBtn = style([cancelBtn, {
+    marginLeft: '20px',
+    color: vars.color.foreground,
+    ':hover': { borderColor: vars.color.borderBright, background: vars.color.muted },
+}]);
+
 export const qtyInline = style({
     width: '3.4rem',
     fontFamily: vars.font.mono,

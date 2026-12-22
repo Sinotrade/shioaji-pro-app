@@ -273,6 +273,33 @@ export function OrderEditor({
     );
 }
 
+const RELEASE_CONFIRM_MS = 4_000;
+const RELEASE_GUARD_MS = 400;
+/** 結果未確認的委託：使用者到券商核對後放開它佔的股數。按兩次才生效（連點不算），
+ * 和刪單隔開，避免按錯。 */
+export function ReleaseOrderButton({ trade }: { trade: Trade }) {
+    const [armedAt, setArmedAt] = useState(0);
+    useEffect(() => {
+        if (!armedAt) return;
+        const timer = setTimeout(() => setArmedAt(0), RELEASE_CONFIRM_MS);
+        return () => clearTimeout(timer);
+    }, [armedAt]);
+    const sell = trade.order.action === 'Sell';
+    return (
+        <button
+            className={styles.releaseBtn}
+            title={`更新委託後仍沒有結果（${trade.status.msg}）。到券商確認這筆沒有成立後再按；只改這裡的計算，不會送出或刪除委託`}
+            onClick={(e) => {
+                e.stopPropagation();
+                if (!armedAt) setArmedAt(Date.now());
+                else if (Date.now() - armedAt >= RELEASE_GUARD_MS) { setArmedAt(0); releaseUnconfirmedOrder(trade); }
+            }}
+        >
+            {armedAt ? (sell ? '再按一次釋放' : '再按一次確認') : sell ? '我已核對，釋放股數' : '我已核對，不再計入'}
+        </button>
+    );
+}
+
 // compact order-detail chip: 價別/效期 + 倉別(futures) / 單位(stocks)
 function orderDetail(t: Trade): string {
     const parts: string[] = [];
@@ -637,21 +664,7 @@ export function OrdersPane({
                 >
                     {cancelling === t.order.id ? '…' : 'CANCEL'}
                 </button>
-                {canReleaseOrder(t) && (
-                    <>
-                        {' '}
-                        <button
-                            className={styles.cancelBtn}
-                            title={`更新委託後仍沒有結果（${t.status.msg}）。到券商確認這筆沒有成立後再按；只改這裡的計算，不會送出或刪除委託`}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                releaseUnconfirmedOrder(t);
-                            }}
-                        >
-                            {t.order.action === 'Sell' ? '我已核對，釋放股數' : '我已核對，不再計入'}
-                        </button>
-                    </>
-                )}
+                {canReleaseOrder(t) && <ReleaseOrderButton trade={t} />}
             </>
         );
     };

@@ -1070,7 +1070,7 @@ function ensureAccepted<
 // 委託列已先記下，回報或更新委託會決定它的狀態。
 function ensureStockOutcome(trade: Trade): Trade {
     if (unbookedKind(trade) === 'unconfirmed') {
-        throw Object.assign(new Error(trade.status.msg.trim()), { mutationOutcomeUnknown: true as const });
+        throw Object.assign(new Error(trade.status.msg.trim()), { mutationOutcomeUnknown: true as const, orderId: trade.order.id });
     }
     return trade;
 }
