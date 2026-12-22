@@ -68,10 +68,10 @@ describe('怎麼拆', () => {
 
 describe('數量旁的那一行', () => {
     const line = (quantity: number, now: number, price_type: 'MKT' | 'LMT' = 'MKT') => splitLine(TXF, { price_type, quantity, entry: true }, { now });
-    it('says how it is split, or that it would be refused', () => {
-        expect(line(12, NIGHT)).toEqual({ text: '盤後市價每筆最多 5 口，將拆成 3 筆', tone: 'info' });
+    it('says how it is split, or that it will not be sent', () => {
+        expect(line(12, NIGHT)).toEqual({ text: '每筆最多 5 口，將拆成 3 筆', tone: 'info' });
         setAutoSplit(false);
-        expect(line(12, NIGHT)).toEqual({ text: '盤後市價每筆最多 5 口，這筆會被退', tone: 'warn' });
+        expect(line(12, NIGHT)).toEqual({ text: '每筆最多 5 口，不會送出', tone: 'warn' });
     });
     it('puts the time first when nothing is taken now', () => {
         expect(line(12, tpe('2026-12-22', '14:00'))).toEqual({ text: '夜盤 14:50 起可下單', tone: 'warn' });

@@ -107,12 +107,14 @@ export function splitLine(c: ContractBase, o: SplitOrder, opts: { auto?: boolean
     if (gap?.blocks) return { text: gap.text, tone: 'warn' };
     const limit = limitText(c, o.price_type, now);
     if (o.quantity > partLimit(c, o.price_type, now)) {
+        // 超過時省略時段：最窄的下單面板也要看得到後半句
+        const over = `每筆最多 ${partLimit(c, o.price_type, now)} 口`;
         const how = splitParts(c, o, { ...opts, now });
-        if ('parts' in how) return { text: `${limit}，將拆成 ${how.parts.length} 筆`, tone: 'info' };
+        if ('parts' in how) return { text: `${over}，將拆成 ${how.parts.length} 筆`, tone: 'info' };
         const auto = opts.auto ?? getAutoSplit();
         const rest = o.order_type === 'FOK' ? 'FOK 不能拆單' : reservationTime(c, now) ? '預約單請分幾張送'
-            : auto ? `一次最多拆 ${MAX_ENTRY_PARTS} 筆` : '這筆會被退';
-        return { text: `${limit}，${rest}`, tone: 'warn' };
+            : auto ? `一次最多拆 ${MAX_ENTRY_PARTS} 筆` : '不會送出';
+        return { text: `${over}，${rest}`, tone: 'warn' };
     }
     if (gap) return { text: gap.text, tone: 'info' };
     return partLimit(c, o.price_type, now) >= LOT_BOUND.futures ? null : { text: limit, tone: 'muted' };
