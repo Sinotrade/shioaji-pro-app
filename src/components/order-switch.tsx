@@ -43,14 +43,16 @@ export function useOrderSwitch(view: OrderView, onChange: (next: OrderView) => v
         };
     }, []);
     const confirming = useSyncExternalStore(subscribeOrderConfirm, confirmOpen, confirmOpen);
-    // 換了的那一次 render 就算進行中，不等 effect
-    const [settled, setSettled] = useState(view);
-    const settling = settled !== view;
+    // 換了的那一次 render 就算進行中，不等 effect；每換一次重新計時（快速換過去又換回來也算兩次）
+    const [turn, setTurn] = useState({ view, count: 0 });
+    if (turn.view !== view) setTurn({ view, count: turn.count + 1 });
+    const [settled, setSettled] = useState(0);
+    const settling = settled !== turn.count;
     useEffect(() => {
         if (!settling) return;
-        const timer = setTimeout(() => setSettled(view), ORDER_SWITCH_SETTLE_MS);
+        const timer = setTimeout(() => setSettled(turn.count), ORDER_SWITCH_SETTLE_MS);
         return () => clearTimeout(timer);
-    }, [settling, view]);
+    }, [settling, turn.count]);
     const change = (next: OrderView) => {
         // 送單可能在這次 render 之後才開始：以當下的登記為準
         if (next === view || holds.current > 0 || confirmOpen()) return;

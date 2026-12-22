@@ -1771,9 +1771,10 @@ function FlashOrderTw({
         // one 平倉 of this account + product at a time (also across windows),
         // held until its unfilled-close check has finished
         // keyed by the tradable contract (TXFR1 → TXFJ6): an alias panel and a direct one share it
+        // 從點下去就不能切換（等鎖的期間也算）：鎖拿到後才卸載會先取消停損停利、平倉卻被擋下
+        const release = hold();
         const ran = await withFlattenLock(`${account.account_type}:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`, async () => {
             let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
-            const release = hold();
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
             const restoreFor = () => (stop && !stock ? stop.restore : []);
             const watch = (readClose: () => Promise<{ final: boolean; filled: number } | null>) => {
@@ -1848,8 +1849,8 @@ function FlashOrderTw({
                 } else if (stop && stop.restore.length) {
                     notify({ kind: 'err', title: '⚡ 停損停利已取消（未受保護）', body: `${contract.code}：平倉結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
                 }
-            } finally { release(); }
-        });
+            }
+        }).finally(release);
         try {
             if (!ran) notify({ kind: 'err', title: '⚡ 平倉未送出', body: '這個商品前一次平倉的結果還在確認中（可能在其他視窗），請稍候再試' });
         } finally { inflightRef.current.delete(key); }

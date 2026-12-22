@@ -338,7 +338,7 @@ function TwOrderTicket({
     }, [liveClose, intradayOdd]);
 
     // price picked from chart hover/click or depth ladder (same symbol only)
-    const picked = usePickedPrice(contract.code);
+    const picked = usePickedPrice(contract.code, { sinceMount: true });
     useEffect(() => {
         if (picked) {
             priceTouched.current = true;

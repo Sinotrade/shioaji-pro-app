@@ -45,7 +45,7 @@ export function useWorkspaceGrid({ workspace, workspaceRef, width, height, updat
     );
     // 拖曳／縮放期間固定列高：底部變動不會讓整個版面跟著伸縮
     const rowHeight = activeFrame?.rowHeight
-        ?? (workspace.fillHeight === true && !projected ? fillRowHeight(normalizedGridLayout, height) : GRID_ROW_HEIGHT);
+        ?? (workspace.fillHeight === true && !projected ? fillRowHeight(normalizedGridLayout, height, workspace.blocks) : GRID_ROW_HEIGHT);
     const persistGridLayout = useCallback((next: Layout, coordinateDensity: number) => {
         // Preserve panel writes made in the same commit, not the render's older workspace.
         const current = workspaceRef.current;

@@ -444,6 +444,13 @@ describe('自動滿版（fillHeight）', () => {
         expect(fillRowHeight(layout, 300)).toBe(fillRowHeight(layout, 400));
     });
 
+    it('沒有 minH 的舊版面項目用面板種類的最小高度', () => {
+        const { blocks, layout } = standardWorkspace(27);
+        const old = layout.map(({ minH: _minH, ...item }) => item);
+        expect(fillRowHeight(old, 400, blocks)).toBe(fillRowHeight(layout, 400, blocks));
+        expect(fillRowHeight(old, 400)).toBeLessThan(fillRowHeight(layout, 400));
+    });
+
     it('只改顯示列高：不寫回版面；沒開的版面列高不變；拖拉中列高不跳', async () => {
         const seen: { rowHeight?: number; start?: () => void; stop?: () => void; writes: number } = { writes: 0 };
         function Probe({ fill, height }: { fill?: boolean; height: number }) {

@@ -37,7 +37,6 @@ vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: 
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
-vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
 vi.mock('../lib/quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('../lib/stream', async (original) => ({ ...(await original<object>()), getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
@@ -45,6 +44,7 @@ vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) 
 import { FlashOrder } from './flash-order';
 import { ORDER_SWITCH_SETTLE_MS, OrderSwitchBar, OrderSwitchBody, useOrderSwitch, type OrderView } from './order-switch';
 import { OrderTicket, type TicketDraftRef } from './order-ticket';
+import { setPickedPrice } from '../lib/price-sync';
 
 const stk = { code: '2317', name: '示範', security_type: 'STK', exchange: 'TSE', reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes' } as unknown as ContractInfo;
 const other = { ...stk, code: '2330' } as ContractInfo;
@@ -135,6 +135,58 @@ it('the panel content takes no click or key right after a switch, and does again
     expect(body().props.inert).toBe(false);
     // 切換鈕在內容外面：焦點留在切換鈕，不會被移到下單鈕
     expect(body().findAll(n => n === tab('一般'))).toHaveLength(0);
+});
+
+it('switching there and back quickly keeps the block for the full time after the last switch', async () => {
+    await mount();
+    await go('一般');
+    await act(async () => { vi.advanceTimersByTime(ORDER_SWITCH_SETTLE_MS - 100); });
+    await go('閃電');
+    expect(body().props.inert).toBe(true);
+    await act(async () => { vi.advanceTimersByTime(ORDER_SWITCH_SETTLE_MS - 1); });
+    expect(body().props.inert).toBe(true);
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(body().props.inert).toBe(false);
+});
+
+it('the ticket does not take a price clicked before it was shown, and takes one clicked afterwards', async () => {
+    setPickedPrice('2317', 93);
+    await mount();
+    await go('一般');
+    expect(qty()).toContain('100');
+    expect(qty()).not.toContain('93');
+    await act(async () => { setPickedPrice('2317', 95); });
+    expect(qty()).toContain('95');
+});
+
+it('平倉 holds the switch from the click, while it still waits for the cross-window lock', async () => {
+    let grant!: () => void;
+    vi.stubGlobal('navigator', { locks: { request: (_n: string, _o: unknown, fn: (lock: object | null) => Promise<void>) =>
+        new Promise<void>((resolve, reject) => { grant = () => { fn({}).then(resolve, reject); }; }) } });
+    await mount();
+    await click(button('啟用閃電下單'));
+    await act(async () => { button('平倉').props.onClick({}); });
+    expect(m.stop).not.toHaveBeenCalled();
+    expect(tab('一般').props.disabled).toBe(true);
+    await go('一般');
+    expect(tab('閃電').props['aria-pressed']).toBe(true);
+    await act(async () => { grant(); await vi.advanceTimersByTimeAsync(0); });
+    expect(m.stop).toHaveBeenCalledTimes(1);
+    expect(m.exit.mock.calls.length + m.quick.mock.calls.length).toBe(1);
+    expect(tab('一般').props.disabled).toBe(false);
+});
+
+it.each([
+    ['another window holds the lock', async () => { vi.stubGlobal('navigator', { locks: { request: async (_n: string, _o: unknown, fn: (lock: object | null) => Promise<void>) => fn(null) } }); }],
+    ['停損停利 cannot be ended', async () => { m.stop.mockResolvedValue({ stopped: 0, blocked: ['出場單處理中'], failed: [], restore: [] }); }],
+    ['the close is refused', async () => { m.exit.mockRejectedValue(new Error('refused')); m.quick.mockRejectedValue(new Error('refused')); }],
+])('平倉 releases the switch when %s', async (_name, setup) => {
+    await setup();
+    await mount();
+    await click(button('啟用閃電下單'));
+    await act(async () => { button('平倉').props.onClick({}); await vi.advanceTimersByTimeAsync(0); });
+    expect(m.notify).toHaveBeenCalled();
+    expect(tab('一般').props.disabled).toBe(false);
 });
 
 it('cannot switch while an order confirmation is open', async () => {

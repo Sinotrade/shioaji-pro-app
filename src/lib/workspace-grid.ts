@@ -17,11 +17,14 @@ export function gridViewportRows(height: number | undefined): number | null {
  * 只供顯示，layout 的列數不變。
  */
 const FILL_MIN_RATIO = 0.85;
-export function fillRowHeight(layout: Layout, height: number | undefined): number {
+export function fillRowHeight(layout: Layout, height: number | undefined, blocks: Workspace['blocks'] = []): number {
     const rows = bottom(layout);
     if (!height || rows === 0) return GRID_ROW_HEIGHT;
     const base = GRID_ROW_HEIGHT + GRID_GAP;
-    const min = Math.max(...layout.map(item => Math.min(base, (base * FILL_MIN_RATIO * (item.minH ?? 1)) / item.h)));
+    const typeOf = new Map(blocks.map(block => [block.id, block.type]));
+    // 舊版面的項目可能沒有 minH：用面板種類的最小高度
+    const minH = (item: LayoutItem) => item.minH ?? BLOCK_META[typeOf.get(item.i)!]?.defaultSize.minH ?? 1;
+    const min = Math.max(...layout.map(item => Math.min(base, (base * FILL_MIN_RATIO * minH(item)) / item.h)));
     return Math.max(min, (height - GRID_GAP) / rows - 0.001) - GRID_GAP;
 }
 
