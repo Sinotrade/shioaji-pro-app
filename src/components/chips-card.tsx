@@ -4,7 +4,8 @@ import { RefreshButton } from './refresh-button';
 
 import { useCallback } from 'react';
 import { useQuery } from '../hooks/use-query';
-import { apiGet, apiPost } from '../lib/api';
+import { apiPost } from '../lib/api';
+import { loadPunishList } from '../lib/punish-list';
 import type { ContractInfo } from '../lib/types/contract';
 import type { CreditEnquire } from '../lib/credit-eligibility';
 import { fmtInt } from '../lib/utils/format';
@@ -39,10 +40,9 @@ export async function fetchChips(contract: ContractInfo): Promise<ChipsData> {
         apiPost<ShortSource[]>('/api/v1/data/short_stock_sources', {
             contracts: [key],
         }),
-        apiGet<{ code: string[] }>('/api/v1/data/regulatory_punish'),
+        loadPunishList(),
     ]);
-    // 處置清單格式不對（沒有 code 陣列）當成查詢失敗，不讓整張卡丟例外
-    const punishCodes = punish.status === 'fulfilled' && Array.isArray(punish.value?.code) ? punish.value.code : null;
+    const punishCodes = punish.status === 'fulfilled' ? punish.value : null;
     return {
         errors: [credit.status === 'rejected' ? '融資券查詢失敗' : '', short.status === 'rejected' ? '券源查詢失敗' : '', punishCodes === null ? '處置查詢失敗' : ''].filter(Boolean),
         credit:

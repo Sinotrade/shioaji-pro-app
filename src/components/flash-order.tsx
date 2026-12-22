@@ -71,6 +71,7 @@ import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { contractMarket, hasMarketLevel, isWarrantContract } from '../lib/contract-market';
 import { MARKET_ROW_NO_DATA, marketRowTitle } from '../lib/market-order-text';
+import { usePunishList } from '../lib/punish-list';
 import { WARRANT_FLASH_TEXT, warrantExitBySharesProblem, warrantMarketOrderBlock, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import { flashAccountLabels, flashSymbolLabel } from '../lib/flash-display';
 import { flashQtyMemoryText, flashQtySlot, rememberedFlashQty, sanitizeFlashQtySetting, validFlashQty, withRememberedFlashQty, type FlashQtySetting } from '../lib/flash-qty-memory';
@@ -537,6 +538,7 @@ function FlashOrderTw({
     const market: FlashMarket = contractMarket(contract.security_type) === 'S' ? 'S' : 'F';
     // 權證：只有整張現股（不得零股、不適用信用），外國標的不收市價（docs/qa/warrant-rules.md）
     const warrant = isWarrantContract(contract);
+    usePunishList(); // 處置中的權證不收市價
     const warrantMarketBlock = warrantMarketOrderBlock(contract);
     // 外國標的權證不能自動停損停利（出場是市價單）；國內標的權證照現股整張附加
     const warrantProtectBlock = warrantProtectProblem(contract);

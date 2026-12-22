@@ -5,10 +5,12 @@
 import { inStockClosingAuction } from './conditional/flatten-text';
 import { taipeiParts } from './conditional/session';
 import { hasNoDailyLimits, isPlaceholderPrice, matchIntervalMin, NO_LIMIT_TEXT } from './no-limit';
+import { isWarrantContract } from './contract-market';
 import { fetchSnapshots } from './shioaji';
 import { getLiveQuote } from './stream';
 import type { ContractBase, ContractInfo } from './types/contract';
 import { tickSizeFor } from './utils/ticksize';
+import { warrantMarketOrderBlock } from './warrant-rules';
 
 export type PricedContract = ContractBase & Partial<Pick<ContractInfo, 'reference' | 'limit_up' | 'limit_down'>>;
 
@@ -107,10 +109,19 @@ export const SNAPSHOT_WAIT_MS = 1000;
  * Throws (nothing was sent) without any price. */
 export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' | 'Sell',
     last?: number | null, trigger?: number | null): Promise<NoLimitPrice> {
-    if (!hasNoDailyLimits(contract) && matchIntervalMin(contract) !== null) {
-        const limit = num(action === 'Sell' ? contract.limit_down : contract.limit_up);
-        if (!limit || limit < 0) throw Object.assign(new Error('這檔採分盤集合競價、不收市價單，又查不到今天的漲跌停價，未送出；請自行以限價處理'), { mutationNotStarted: true as const });
-        return { price: limit, from: 'limit' };
+    const periodic = !hasNoDailyLimits(contract) && matchIntervalMin(contract) !== null;
+    const notSent = (text: string) => Object.assign(new Error(text), { mutationNotStarted: true as const });
+    const noLimits = '這檔採分盤集合競價、不收市價單，又查不到今天的漲跌停價，未送出；請自行以限價處理';
+    if (periodic) {
+        // a foreign-underlying warrant has no limits to send at (權證規則)
+        const foreign = warrantMarketOrderBlock(contract);
+        if (foreign) throw notSent(foreign);
+        const limit = Number(contract.limit_up) >= 99_000 ? null : num(action === 'Sell' ? contract.limit_down : contract.limit_up);
+        if (limit && limit > 0) return { price: limit, from: 'limit' };
+        // a warrant looked up by its code states no limits, nor its underlying
+        // (whose list has them), and one of foreign assets has placeholders:
+        // priced by the quotes below, not left unsent
+        if (!isWarrantContract(contract)) throw notSent(noLimits);
     }
     const known = inCallAuction(contract.code) ? null : liveQuote(contract.code);
     let snap: Awaited<ReturnType<typeof fetchSnapshots>>[number] | null = null;
@@ -133,7 +144,7 @@ export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' |
         // a trade of another day is older than today's reference
         last: (traded ? close : null) ?? num(last), reference: reference ?? close,
     });
-    if (!price) throw Object.assign(new Error(NO_LIMIT_TEXT.noPrice), { mutationNotStarted: true as const });
+    if (!price) throw notSent(periodic ? noLimits : NO_LIMIT_TEXT.noPrice);
     return price;
 }
 

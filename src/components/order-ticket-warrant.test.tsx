@@ -23,6 +23,9 @@ vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' } }), useTradingLive: () => true }));
 vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
 vi.mock('../lib/allocation', () => ({ allocateByRatio: (t: number, w: number[]) => w.map(() => t), loadAllocPresets: () => [], saveAllocPreset: () => [], deleteAllocPreset: () => [] }));
+const api = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('../lib/api', async orig => ({ ...await orig<object>(), apiGet: api.get }));
+import { loadPunishList, resetPunishListForTest } from '../lib/punish-list';
 import { OrderTicket } from './order-ticket';
 
 // 權證下單面板（docs/qa/warrant-rules.md）：沒有零股、沒有信用；外國標的不收市價
@@ -106,6 +109,18 @@ it('分盤集合競價的股票：市價、IOC、FOK 停用並寫原因', async 
     for (const label of ['MKT', 'IOC', 'FOK']) expect(btn(label)!.props.disabled).toBe(true);
     expect(btn('ROD')!.props.disabled).toBe(false);
     expect(text(view.root.findAll(n => n.props['data-testid'] === 'ticket-warrant-market')[0]!)).toContain('約每 5 分鐘');
+});
+
+it('處置中的權證：名單讀到時（沒有報價在跳也會）市價、IOC、FOK 停用並寫原因；名單沒讀到前照舊', async () => {
+    resetPunishListForTest();
+    api.get.mockResolvedValue({ code: [wrt.code], start_date: ['2000-01-01'], end_date: ['2999-12-31'], interval: ['2分鐘'] });
+    await mount(wrt);
+    expect(btn('MKT')!.props.disabled).toBe(false);
+    await act(async () => { await loadPunishList(); });
+    for (const label of ['MKT', 'IOC', 'FOK']) expect(btn(label)!.props.disabled).toBe(true);
+    expect(btn('ROD')!.props.disabled).toBe(false);
+    expect(text(view.root.findAll(n => n.props['data-testid'] === 'ticket-warrant-market')[0]!)).toContain('約每 2 分鐘');
+    resetPunishListForTest();
 });
 
 it('括號單：國內標的權證可開（出場市價有漲跌幅）；外國標的停用並寫原因', async () => {

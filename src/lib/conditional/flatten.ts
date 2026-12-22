@@ -23,6 +23,7 @@ import { onOrderEvent } from '../stream';
 import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades, fetchWarrants, resolveContract } from '../shioaji';
+import { isWarrantContract } from '../contract-market';
 import { hasNoDailyLimits, matchIntervalMin } from '../no-limit';
 import { type NoLimitPrice, noLimitOrderType, readNoLimitPrice } from '../no-limit-price';
 import { todaysContract } from '../todays-contract';
@@ -568,7 +569,10 @@ async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', l
         : today(contract) || hasNoDailyLimits(contract) ? contract : null;
     if (c && hasNoDailyLimits(c)) return readNoLimitPrice(c, action, last).then(p => p.price, () => null);
     // a warrant without limits takes no market order either: left to the user (權證規則)
-    return c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;
+    const limit = c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;
+    // a 處置 warrant whose limits are not known: priced by its quotes
+    return limit ?? (isWarrantContract(contract) && matchIntervalMin(contract) !== null
+        ? readNoLimitPrice(contract, action, last).then(p => p.price, () => null) : null);
 }
 
 /** `last`: the last price in the position row just read (0: not known). */
