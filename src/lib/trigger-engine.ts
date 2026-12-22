@@ -57,7 +57,7 @@ import { reportBody } from './portfolio-projection';
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
-import { flattenClose, sameSession, sessionOver } from './conditional/session';
+import { flattenClose, lastDayTo1330, sameSession, sessionOver } from './conditional/session';
 import { hasNightSession, supportsSessionSplit } from './intraday-session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
@@ -602,10 +602,10 @@ function dueFlatten(t: TriggerOrder, env: string | null, now: number) {
         const market = t.account?.account_type === 'S' ? 'stock' : 'futures';
         const added = wait = { at, since: now, closeAt: flattenClose(at, market), told: false };
         flattenWaits.set(t.id, added);
-        // one product on its last trading day closes at 13:30
+        // one product on its last trading day may close at 13:30
         if (market === 'futures' && t.time!.kind === 'flatten' && t.time!.scope === 'code') {
             void ensureContract(t.orderCode ?? t.code).then(c => {
-                added.closeAt = flattenClose(at, market, (c as { last_trading_date?: string }).last_trading_date);
+                added.closeAt = flattenClose(at, market, lastDayTo1330(c));
             }).catch(() => undefined);
         }
     }
