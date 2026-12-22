@@ -49,7 +49,7 @@ def run(who, command, seconds=240):
 
 
 def marker(who):
-    said = who.ps(f"& '{T}\\marker.ps1' *>&1", "marker")
+    said = who.ps(f"& '{T}\\marker.ps1' *>&1", "setmarker")
     if said:
         say(f"marker: {said[:400]}")
 
@@ -144,11 +144,8 @@ def pages(lang, percent):
     w.click(L["login"])
     w.click(L["open"])
     w.front()
-    u.SetFocus(w.button(1))
-    u.PostMessageW(w.h, 0x28, w.button(1), 1)  # WM_NEXTDLGCTL
-    time.sleep(0.3)
     press(ENTER)
-    say("Enter pressed on Install")
+    say("Enter pressed with the focus on a check box")
     if check(wait_for("progress page", lambda: next((x for x in setups() if x.has(L["working"]) and not x.has(L["me"])), None), 20, 0.05), "progress page"):
         for i in range(3):
             try:
@@ -188,8 +185,8 @@ def pages(lang, percent):
     w = window(L["running"])
     w.shot(f"{n}-09-app-running")
     w.front()
-    u.PostMessageW(w.h, 0x28, w.button(1), 1)
     press(ENTER)  # Retry is the default button
+    time.sleep(0.5)
     check(w.has(L["still"]) and bool(apps()), "Retry with the App open stays and explains")
     w.shot(f"{n}-10-app-still-running")
     w.click(L["close_app"])
@@ -291,7 +288,7 @@ def wizard_all():
     check(w.pid == p.pid, "finish page is back in the first copy")
     w.shot("zh-100-12-all-users-finish")
     w.press_button(w.button(1))
-    check(p.wait(20) == 0, "exit code 0")
+    check(p.wait(20) == 0, f"exit code 0 (found {p.code()})")
     app_opened(who)
     stop_apps()
     s = snapshot(who)
@@ -365,13 +362,12 @@ def from_msi():
     kept(s)
     run(who, f'"{PF}\\uninstall.exe" /S')
     gone(who, "after msi")
-    say("-- silent, but Windows Installer is busy and cannot remove the .msi copy")
+    say("-- silent, but Windows refuses to remove the .msi copy")
     run(Me(), msi)
-    k.CreateMutexW.restype = W.HANDLE  # noqa: F405
-    busy = k.CreateMutexW(None, True, "Global\\_MSIExecute")
+    policy = "'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer'"
+    ps(f"New-Item -Force {policy} | Out-Null; Set-ItemProperty {policy} DisableMSI 2")
     code = run(Me(), f"{NEW} /S")
-    k.ReleaseMutex(W.HANDLE(busy))  # noqa: F405
-    k.CloseHandle(W.HANDLE(busy))  # noqa: F405
+    ps(f"Remove-ItemProperty {policy} DisableMSI")
     check(code not in (0, None), f"stops with an error (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, as administrator")

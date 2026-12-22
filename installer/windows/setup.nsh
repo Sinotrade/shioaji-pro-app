@@ -981,7 +981,26 @@ Function SjNewPage
   nsDialogs::Create 1018
   Pop $SjPage
   !insertmacro SjColor $SjPage ${SJ_FG} ${SJ_PAGE}
-  !insertmacro SjTrace "SjNewPage end"
+  ; With the focus in a page control, Enter and Esc go to the page, which has no
+  ; OK and Cancel of its own. Two hidden buttons with those ids pass them on.
+  ${NSD_CreateButton} 0 0 0 0 ""
+  Pop $0
+  ShowWindow $0 ${SW_HIDE}
+  System::Call 'user32::SetWindowLongW(p r0, i -12, i 1)'
+  ${NSD_OnClick} $0 SjOnEnter
+  ${NSD_CreateButton} 0 0 0 0 ""
+  Pop $0
+  ShowWindow $0 ${SW_HIDE}
+  System::Call 'user32::SetWindowLongW(p r0, i -12, i 2)'
+  ${NSD_OnClick} $0 SjOnEsc
+FunctionEnd
+Function SjOnEnter
+  Pop $0
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
+FunctionEnd
+Function SjOnEsc
+  Pop $0
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 2, p 0)'
 FunctionEnd
 
 ; ------------------------------------------------- page 1: options / update ---
@@ -1415,7 +1434,7 @@ Function SjOnCloseApp
   Pop $0
   Call SjCloseApp
   ${If} $SjAppPid = 0
-    SendMessage $HWNDPARENT 0x408 1 0 ; next page
+    System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)' ; go on
   ${Else}
     SendMessage $SjBody ${WM_SETTEXT} 0 "STR:$(sjCannotClose)"
   ${EndIf}
@@ -1494,7 +1513,7 @@ FunctionEnd
 
 ; ----------------------------------------------------------- page 4: finish ---
 
-Page custom SjFinishPage SjFinishLeave
+; Declared in installer.nsi, after the install page.
 Function SjFinishPage
   !insertmacro SjTrace "SjFinishPage"
   ${If} $PassiveMode = 1
