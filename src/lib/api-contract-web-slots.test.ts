@@ -28,9 +28,10 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 const pause = (ms: number) => new Promise(done => { setTimeout(done, ms); });
 
-it('typing searches while the server loads leaves a connection for an order', async () => {
+it('typing searches while the server loads leaves a connection for an order, next to three streams', async () => {
     const { searchProducts } = await import('./product-search');
     const { apiPost } = await import('./api');
+    for (const stream of ['tw', 'us-tick', 'us-bidask']) void fetch(`${BASE}/api/v1/stream/${stream}`);
     for (const q of ['2', '23', '233', '2330', '2330 ', '233', '23']) {
         const typed = new AbortController();
         void searchProducts(q, 8, { includeWarrants: true, signal: typed.signal }).catch(() => undefined);
@@ -38,27 +39,65 @@ it('typing searches while the server loads leaves a connection for an order', as
         typed.abort();
         await pause(5);
     }
-    expect(live.length).toBeLessThanOrEqual(3);
+    expect(live).toHaveLength(5);
     expect(queued).toHaveLength(0);
     await expect(apiPost('/api/v1/order/place_order', {})).resolves.toEqual([]);
     expect(new Set(sent).size).toBe(sent.length); // no URL twice
 });
 
-it('the fourth read waits unsent: given up it never leaves, else it follows the first answer', async () => {
+const url = (code: string) => `/api/v1/data/contracts/${code}?region=TW`;
+
+it('the third read waits unsent: given up it never leaves, else it follows the first answer', async () => {
     const { apiGet } = await import('./api');
-    const url = (code: string) => `/api/v1/data/contracts/${code}?region=TW`;
-    const reads = ['1', '2', '3'].map(code => apiGet(url(code)));
+    const reads = ['1', '2'].map(code => apiGet(url(code)));
     const typed = new AbortController();
-    const dropped = apiGet(url('4'), { signal: typed.signal });
-    const last = apiGet(url('5'));
+    const dropped = apiGet(url('3'), { signal: typed.signal });
+    const last = apiGet(url('4'));
     await pause(5);
-    expect(sent).toEqual(['1', '2', '3'].map(url));
+    expect(sent).toEqual(['1', '2'].map(url));
     typed.abort();
     await expect(dropped).rejects.toMatchObject({ name: 'AbortError' });
     finish.get(url('1'))!();
     await pause(5);
-    expect(sent.at(-1)).toBe(url('5'));
-    expect(sent).toHaveLength(4);
-    for (const code of ['2', '3', '5']) finish.get(url(code))!();
+    expect(sent).toEqual(['1', '2', '4'].map(url));
+    for (const code of ['2', '4']) finish.get(url(code))!();
     await Promise.all([...reads, last]);
+});
+
+it('a read that cannot be sent ends after 8 s; one without an answer is closed after 60 s and frees its connection', async () => {
+    vi.useFakeTimers();
+    try {
+        const { apiGet } = await import('./api');
+        const ended: string[] = [];
+        const read = (code: string) => void apiGet(url(code)).catch(e => { ended.push(`${code}: ${(e as Error).message}`); });
+        read('1'); read('2'); read('3');
+        await vi.advanceTimersByTimeAsync(7_900);
+        expect(ended).toEqual([]);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(ended).toHaveLength(1);
+        expect(ended[0]).toMatch(/^3: .*沒有送出/);
+        await vi.advanceTimersByTimeAsync(51_000);
+        expect(live).toHaveLength(2); // never closed earlier
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(ended.slice(1)).toEqual([expect.stringMatching(/^1: .*逾時/), expect.stringMatching(/^2: .*逾時/)]);
+        expect(live).toHaveLength(0);
+        read('3');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent).toEqual(['1', '2', '3'].map(url));
+    } finally { vi.useRealTimers(); }
+});
+
+it('asking again after 9 s sends a new request instead of joining the hung one', async () => {
+    vi.useFakeTimers();
+    try {
+        const { apiGet } = await import('./api');
+        void apiGet(url('1')).catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(8_900);
+        void apiGet(url('1')).catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(sent).toHaveLength(1);
+        void apiGet(url('1')).catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
 });
