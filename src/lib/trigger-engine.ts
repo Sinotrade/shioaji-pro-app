@@ -2484,8 +2484,11 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
         // only: a stop in a fast market must still go out
         if (beyondWidenedLimits(contract, price, Date.now())) return `限價 ${price} 離參考價太遠，未送出`;
     } else if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
-    // a 'fill' OCO takes off what filled: the order must end (IOC), not rest
-    return { price, orderType: t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD' };
+    // a 'fill' OCO takes off what filled: the order must end (IOC), not rest —
+    // except 分盤集合競價, which takes ROD only: the other side waits for it
+    if (!t.group || t.ocoMode !== 'fill') return { price, orderType: 'ROD' };
+    const every = matchIntervalMin(contract);
+    return every === null ? { price, orderType: 'IOC' } : { price, orderType: 'ROD', every };
 }
 /** The limit of a plan without one (no daily limits), read now. */
 async function pricedPlan(op: OrderPlan, t: TriggerOrder, contract: ContractBase, lastPrice: number | undefined): Promise<OrderPlan | string> {
@@ -2598,7 +2601,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         }
     }
     if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
-        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）${op?.every ? `；${nextMatchText(op.every)}` : ''}` });
+        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）${op?.every ? `；${nextMatchText(op.every)}${t.group && t.ocoMode === 'fill' ? '。成交或取消前，另一邊先不盯價' : ''}` : ''}` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {

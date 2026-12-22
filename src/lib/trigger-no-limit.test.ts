@@ -191,6 +191,19 @@ describe('stops of a stock matched by periodic call auction', () => {
         expect(m.notify).not.toHaveBeenCalled();
         expect(m.place).toHaveBeenCalledTimes(1);
     });
+    it("觸價後限價 in a 'fill' OCO: ROD (an IOC would be refused with the stop used up); the other side waits, and that is said", async () => {
+        m.ensure.mockResolvedValue(P);
+        await boot();
+        const leg = { code: '00646', action: 'Sell' as const, quantity: 3, group: 'g1', ocoMode: 'fill' as const, send: { type: 'LMT' as const, ticks: 0 } };
+        await engine.addTrigger({ ...leg, condition: 'below', price: 61, kind: 'stop' }, P as never);
+        await engine.addTrigger({ ...leg, condition: 'above', price: 65, kind: 'take' }, P as never);
+        await tick(60.5);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        const [, , price, qty, opts] = m.place.mock.calls[0]!;
+        expect([price, qty, opts.orderType]).toEqual([61, 3, 'ROD']);
+        expect(bodies().join()).toContain('成交或取消前，另一邊先不盯價');
+        expect(engine.getExits()[0]).toMatchObject({ status: 'working' });
+    });
     it('its lots stay reserved: another stop does not sell them again', async () => {
         m.ensure.mockResolvedValue(P);
         m.positions = [{ code: '00646', direction: 'Buy', quantity: 3000, cond: 'Cash', account: ACCT }]; m.positionsAt = Date.now();

@@ -56,6 +56,8 @@ export function sendOutcomeText(t: Pick<TriggerOrder, 'orderLot'> & Partial<Pick
     if (every !== null) return `這檔採分盤集合競價，會以漲跌停價的限價 ROD 送出，${nextMatchText(every)}`;
     if (marketless(t) && !isOddLot(t.orderLot)) return `這檔沒有漲跌幅限制，會以穿過對手價的限價送出；${NO_LIMIT_TEXT.rest}`;
     if (!isOddLot(t.orderLot) && t.send?.type === 'LMT') {
+        const rests = t.code ? matchIntervalMin(getCachedContract(t.code)) : null;
+        if (rests !== null) return `會以限價 ROD 送出，${nextMatchText(rests)}${t.group && t.ocoMode === 'fill' ? '；成交或取消前，另一邊先不盯價' : ''}`;
         return t.group && t.ocoMode === 'fill' ? '會以限價 IOC 送出，未成交的部分會取消' : '會以限價送出，未成交的部分會留在委託中';
     }
     if (!isOddLot(t.orderLot) && t.send?.type === 'MKP') return '會以範圍市價送出，可能只成交一部分';
