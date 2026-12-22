@@ -4,7 +4,7 @@ const refresh = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('./trading-state', () => ({ reconcileOrdersOnce: refresh }));
 
 import { apiPost } from './api';
-import { classifyHttpOrderError, classifyOrderError, orderErrorNotice, reportOrderError } from './order-outcome';
+import { classifyHttpOrderError, classifyOrderError, orderErrorNotice, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from './order-outcome';
 
 afterEach(() => { vi.unstubAllGlobals(); refresh.mockClear(); });
 
@@ -41,15 +41,21 @@ describe('classifyHttpOrderError (#249)', () => {
         [503, undefined, 'unavailable', 'not-sent'],
         [401, undefined, 'Token is expired', 'not-sent'],
         [401, undefined, 'unauthorized', null],
-        [400, undefined, '502: <html>bad gateway</html>', 'unknown'],
-        [400, undefined, 'decode 2xx body: expected value', 'unknown'],
-        [400, undefined, 'error decoding response body', 'unknown'],
         [400, undefined, 'price 502: out of range', null],
         [500, undefined, 'NotConnected: gateway', 'not-sent'], // SDK 1.7.7
         [400, undefined, 'price out of range', null],
         [422, undefined, 'bad params', null],
     ] as const)('%i %s %s → %s', (status, code, message, expected) => {
         expect(classifyHttpOrderError(status, code, message)).toBe(expected);
+    });
+});
+
+describe('a 400 around an error of the order gateway', () => {
+    it.each(['502: <html>bad gateway</html>', '502 Bad Gateway: x', '500 Internal Server Error: x', '408: x', 'Decode: x', 'Protocol: x', 'InvalidResponse: x', 'Order: x', 'Query: x', 'Encoding: x', 'Internal: x', 'UpstreamError: x', 'decode 2xx body: expected value', 'error decoding response body', ''])('%j: the order may stand', message => {
+        expect(classifyHttpOrderError(400, undefined, message)).toBe('unknown');
+    });
+    it.each(['EntryReject: 額度不足', '422: bad params', '價格超出漲跌停', 'Account not signed: x'])('%j is a refusal', message => {
+        expect(classifyHttpOrderError(400, undefined, message)).toBeNull();
     });
 });
 
@@ -61,6 +67,7 @@ describe('apiPost order errors (#249)', () => {
         { name: 'SDK 503 NotConnected', res: () => json(503, { code: 503, message: 'not connected', details: { error_code: 'NotConnected' } }), kind: 'not-sent' },
         { name: '503 maintenance', res: () => json(503, { code: 503, message: 'system maintenance' }), kind: 'not-sent' },
         { name: '500, sent then disconnected or never connected', res: () => json(500, { code: 500, message: 'unavailable: error sending request' }), kind: 'unknown' },
+        { name: '400 without a reason', res: () => json(400, { code: 400, message: '', details: { a: 1 } }), kind: 'unknown' },
         { name: '400 around a 502', res: () => json(400, { code: 400, message: '502: bad gateway' }), kind: 'unknown' },
         { name: 'SDK 1.7.7 500 NotConnected', res: () => json(500, { code: 500, message: 'NotConnected: gateway' }), kind: 'not-sent' },
         { name: 'broker rejection 400', res: () => json(400, { code: 400, message: 'price out of range' }), kind: 'rejected' },
@@ -134,6 +141,10 @@ describe('orderErrorNotice / reportOrderError (#249)', () => {
     it('timeout (runWithTimeout) counts as unknown; not-sent and rejected keep their wording and never reconcile', async () => {
         const timedOut = Object.assign(new Error('連線忙碌，委託送出結果未確認'), { mutationOutcomeUnknown: true, requestTimedOut: true });
         expect(orderErrorNotice('下單', timedOut).title).toBe('下單結果不確定');
+        const reprice = orderErrorNotice('改價', timedOut, UPDATE_UNKNOWN_GUIDANCE);
+        expect(reprice.title).toBe('改價結果不確定');
+        expect(reprice.body).toContain('要刪單可以直接刪');
+        expect(reprice.body).not.toContain('重新下單');
         const notify = vi.fn();
         reportOrderError('下單', Object.assign(new Error('503 not connected'), { status: 503, mutationNotStarted: true }), notify);
         reportOrderError('下單', Object.assign(new Error('400 price out of range'), { status: 400 }), notify);

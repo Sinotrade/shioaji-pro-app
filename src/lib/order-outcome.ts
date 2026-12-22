@@ -9,7 +9,7 @@
 // 帶閘道錯誤碼。兩種都要認：
 //   - 結果不確定：409、408、`OrderOutcomeUnknown`（error_code 或訊息）、502／504／其他 5xx、
 //     送單逾時（api.ts runWithTimeout 標的 mutationOutcomeUnknown）
-//     送出後才出錯的 400（SENT_400：`502: ...`、讀不出 2xx 回應）
+//     沒有原因、或原因是閘道錯誤的 400（見 refused400）
 //   - 未送出：送出前就擋下（mutationNotStarted）、503、401 `Token is expired`、`NotConnected`
 //   - 其他（券商拒單、4xx 參數錯誤）：下單失敗
 //
@@ -23,9 +23,16 @@ export type OrderErrorKind = 'unknown' | 'not-sent' | 'rejected';
 export const OUTCOME_UNKNOWN_CODE = 'OrderOutcomeUnknown';
 export const NOT_CONNECTED_CODE = 'NotConnected';
 
-/** The sidecar answers 400 for these too, but the request had reached the server:
- * a 502 on the way back, or an answer it could not read. */
-const SENT_400 = /^502:|decode 2xx body|response body/;
+/** The sidecar wraps the order gateway's errors in a 400 as `code: message`, also
+ * the ones from after the send. A refusal is a reason to read, or one of these
+ * codes; without a reason, or with any other code, the order may stand. Same
+ * rule as the background engine. */
+const REFUSAL_CODES: ReadonlySet<string> = new Set(['EntryReject', '400', '403', '422']);
+function refused400(message: string): boolean {
+    if (!message || /^(408|5\d\d)\b|decode 2xx body|response body/.test(message)) return false;
+    const code = /^(\w+):/.exec(message)?.[1];
+    return code === undefined || REFUSAL_CODES.has(code);
+}
 
 /** 下單類 HTTP 回應錯誤要標記哪一種；非下單錯誤回 null（照原樣處理）。 */
 export function classifyHttpOrderError(
@@ -35,7 +42,7 @@ export function classifyHttpOrderError(
 ): 'unknown' | 'not-sent' | null {
     if (errorCode === OUTCOME_UNKNOWN_CODE || message.includes(OUTCOME_UNKNOWN_CODE)) return 'unknown';
     if (errorCode === NOT_CONNECTED_CODE || message.includes(NOT_CONNECTED_CODE)) return 'not-sent';
-    if (status === 409 || status === 408 || (status === 400 && SENT_400.test(message))) return 'unknown';
+    if (status === 409 || status === 408 || (status === 400 && !refused400(message.trim()))) return 'unknown';
     // 401 Token is expired: checked before anything is sent
     if (status === 503 || (status === 401 && message.includes('Token is expired'))) return 'not-sent';
     if (status >= 500) return 'unknown';
@@ -59,17 +66,21 @@ export function classifyOrderError(e: unknown): OrderErrorKind {
 export const OUTCOME_UNKNOWN_GUIDANCE =
     '委託可能已經成立。請等待委託回報，或到「委託」分頁確認；確認前請勿重新下單。系統會自動更新委託一次。';
 
+/** 改價／改量用：原委託還在，重點是核對改了沒有 */
+export const UPDATE_UNKNOWN_GUIDANCE =
+    '修改可能已經生效。請等待委託回報，或到「委託」分頁確認；確認前請勿再改一次，要刪單可以直接刪。系統會自動更新委託一次。';
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * 下單錯誤的通知內容。`label` 是入口名稱（例：「⚡ 閃電下單」「圖表下單」），
  * 結果不確定的標題一律是「{label}結果不確定」，不會出現「失敗」。
  */
-export function orderErrorNotice(label: string, e: unknown): AppNotice & { outcome: OrderErrorKind } {
+export function orderErrorNotice(label: string, e: unknown, guidance = OUTCOME_UNKNOWN_GUIDANCE): AppNotice & { outcome: OrderErrorKind } {
     const outcome = classifyOrderError(e);
     const detail = errorText(e);
     if (outcome === 'unknown') {
-        return { kind: 'err', outcome, title: `${label}結果不確定`, body: `${OUTCOME_UNKNOWN_GUIDANCE}（${detail}）` };
+        return { kind: 'err', outcome, title: `${label}結果不確定`, body: `${guidance}（${detail}）` };
     }
     if (outcome === 'not-sent') {
         // 送出前檢查（例如確認後重查融資券）被 403 擋下：同樣說明沒有交易權限與處理方式
@@ -102,8 +113,9 @@ export function reportOrderError(
     label: string,
     e: unknown,
     notify: (n: AppNotice) => void,
+    guidance?: string,
 ): OrderErrorKind {
-    const { outcome, ...notice } = orderErrorNotice(label, e);
+    const { outcome, ...notice } = orderErrorNotice(label, e, guidance);
     notify(notice);
     if (outcome === 'unknown') reconcileAfterUnknownOutcome();
     return outcome;

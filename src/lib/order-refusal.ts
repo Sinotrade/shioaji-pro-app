@@ -3,6 +3,7 @@
 // result, like our own HTTP timeout, never a refusal: nothing is sent again,
 // and the order's reports or the order list settle it.
 
+import { unbookedKind } from './order-status-label';
 import { ACTIVE_ORDER_STATUSES } from './types/order';
 
 interface Answer { status?: string | null; status_code?: string | number | null; msg?: string | null }
@@ -107,7 +108,7 @@ const CONTENT = ['code', 'action', 'price', 'quantity', 'price_type', 'order_lot
 export function openSendsLike(s: SentOrder, rows: readonly ListedOrder[] = []): number {
     for (const [id, x] of openSends) {
         if (Date.now() - x.at > OPEN_MS) openSends.delete(id);
-        else if (x.orderId && rows.some(r => r.order.id === x.orderId && !isResultUnknown(r, true))) closeSend(x);
+        else if (x.orderId && rows.some(r => r.order.id === x.orderId && !isResultUnknown(r, true) && unbookedKind(r) !== 'unconfirmed')) closeSend(x);
     }
     return [...openSends.values()].filter(x => CONTENT.every(k => (x[k] ?? '') === (s[k] ?? ''))).length;
 }

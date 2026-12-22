@@ -2,7 +2,8 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Trade } from '../lib/types/order';
-const mocks = vi.hoisted(() => ({ qty: vi.fn(async () => ({})), notify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ qty: vi.fn(async () => ({})), notify: vi.fn(), reconcile: vi.fn(async () => undefined) }));
+vi.mock('../lib/trading-state', () => ({ reconcileOrdersOnce: mocks.reconcile }));
 vi.mock('../lib/shioaji', () => ({ updateOrderQty: mocks.qty, updateOrderPrice: vi.fn(), cancelOrder: vi.fn() }));
 // 委託表併入美股列：美股操作模組在 import 時碰 window，測試裡換成空殼
 vi.mock('./bottom-dock-us', () => ({ usAccountGroupKey: () => '', UsOrderActions: () => null, usOrderPriceText: () => '', usOrderRowKey: () => '', usStatusBucket: () => 'dead', UsTag: () => null }));
@@ -50,6 +51,12 @@ it('送出前擋下的改價寫「未送出改價」與原因，不寫結果未�
     vi.mocked(updateOrderPrice).mockRejectedValueOnce(Object.assign(new Error('委託價 3,800,038,010 超出漲跌停（34,000～42,000），未送出改價'), { mutationNotStarted: true }));
     await reprice('3800038010');
     expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'err', title: '未送出改價', body: '委託價 3,800,038,010 超出漲跌停（34,000～42,000），未送出改價' });
+});
+it('改價沒有回覆：寫結果不確定，不寫失敗，說明可以直接刪單', async () => {
+    vi.mocked(updateOrderPrice).mockRejectedValueOnce(Object.assign(new Error('改單結果未確認'), { mutationOutcomeUnknown: true }));
+    await reprice('38001');
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'err', title: '改價結果不確定', body: expect.stringContaining('要刪單可以直接刪') });
+    await vi.waitFor(() => expect(mocks.reconcile).toHaveBeenCalledTimes(1));
 });
 it('改價送出的通知標題不帶 emoji（圖示由通知元件顯示）', async () => {
     vi.mocked(updateOrderPrice).mockResolvedValueOnce({} as Trade);
