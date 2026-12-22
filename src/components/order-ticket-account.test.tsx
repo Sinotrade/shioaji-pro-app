@@ -124,7 +124,8 @@ it('split orders stop after the mode changes to production mid-batch', async () 
     expect(feedback()).toContain('1/2');
 });
 
-it('split orders: one account above the exchange limit stops the whole batch before the confirmation', async () => {
+it('split orders, automatic split off: one account above the exchange limit stops the whole batch before the confirmation', async () => {
+    vi.stubGlobal('localStorage', { getItem: (k: string) => k === 'sj-pro-order-auto-split' ? '0' : null, setItem: () => undefined, removeItem: () => undefined });
     await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
     const button = (label: string) => view.root.findAllByType('button').find(b => text(b).includes(label))!;
     await act(async () => { button('多帳戶分倉').props.onClick(); });
@@ -136,6 +137,8 @@ it('split orders: one account above the exchange limit stops the whole batch bef
     expect(m.confirm).not.toHaveBeenCalled();
     expect(m.future).not.toHaveBeenCalled();
     expect(feedback()).toContain('499 口');
+    vi.unstubAllGlobals();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 });
 
 it.each(['confirmation', 'first order', 'dispatch', 'unmount', 'switch back'])(

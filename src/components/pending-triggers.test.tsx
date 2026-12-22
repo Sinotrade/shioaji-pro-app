@@ -179,7 +179,7 @@ it('a quick second press on another button is ignored too: 立即送出 then 取
     expect(text(button(r, '取消這筆'))).toBe('取消這筆'); // not armed
     expect(m.resolve).not.toHaveBeenCalled();
     await click(button(r, '再按一次確認'));
-    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [] });
 });
 
 it('a decided row leaving the list: a quick press on the row that takes its place is ignored', async () => {

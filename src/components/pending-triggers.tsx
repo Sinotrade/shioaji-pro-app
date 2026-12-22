@@ -166,8 +166,8 @@ function Row({ trigger, listed, price, envNow, sending }: {
             <span className={styles.hint}>
                 {[acct, trigger.env ? `${protectionEnvLabel(trigger.env)}環境` : '環境未知'].filter(Boolean).join(' · ')}
             </span>
-            {plan === undefined && !sending && <span className={styles.message}>部位確認中，稍候再送出</span>}
-            {plan && !sending && <span className={styles.message} data-testid='pending-split-plan'>送出時會拆單：{maskMoney(planText(plan), privMoney)}</span>}
+            {plan === undefined && !sending && <span className={styles.note}>部位確認中，稍候再送出</span>}
+            {plan && !sending && <span className={styles.note} data-testid='pending-split-plan'>送出時會拆單：{maskMoney(planText(plan), privMoney)}</span>}
             <div className={styles.actions}>
                 <button
                     className={styles.send}

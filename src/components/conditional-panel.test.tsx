@@ -234,7 +234,7 @@ describe('ConditionalPanel', () => {
         await act(async () => { button(r, '仍要送出').props.onClick(); });
         expect(m.resolve).not.toHaveBeenCalled();
         await click(button(r, '仍要送出'));
-        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true });
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true, parts: [] });
     });
 
     it('the pencil opens the edit form and history; saving sends a modify', async () => {
