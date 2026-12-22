@@ -23,7 +23,7 @@ type AccountIdentity = { account_type: string; broker_id: string; account_id: st
 
 export interface TradeLike {
     account?: AccountIdentity;
-    contract: { code: string; security_type?: string };
+    contract: { code: string; security_type?: string | null };
     order: {
         id: string;
         action: string;
