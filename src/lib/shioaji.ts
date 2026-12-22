@@ -1,4 +1,4 @@
-import { isSharedOrder, SharedOrderError } from './shared-order';
+import { bookNo, isSharedOrder, otherBookNo, SharedOrderError } from './shared-order';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getApiBase, isTauri } from './runtime';
@@ -1116,7 +1116,7 @@ export function placeStockOrder(
         stock_order: { ...order, account: selected },
     }, selected, opts).then(answeredTrade(selected)).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
-        noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+        noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order && bookNo(trade.order) }, order);
         return ensureStockOutcome(observeTradeResponse(trade, selected));
     })).finally(requestDone);
 }
@@ -1202,7 +1202,7 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
     traceSet(trace, { reconcile: { ran: false } });
     if (hasOrdersBaseline()) return { base, tradeId, trade, account: account!, tradingState };
     const seqno = trade.order.seqno?.trim();
-    const ordno = trade.order.ordno?.trim();
+    const ordno = bookNo(trade.order);
     if (!seqno && !ordno) refuse('伺服器委託基準未建立且委託缺少序號，請先手動更新委託；未送出改刪單');
     // The read only has to find trade_ids on the current sidecar instance, so
     // any authoritative read of this account started after the baseline was
@@ -1222,7 +1222,7 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
         if (candidates.some(t => isSharedOrder({ order: t.order, account: account! }))) throw new SharedOrderError();
         const found = candidates[0];
         if (candidates.length !== 1 || !found
-            || (seqno && found.order.seqno && found.order.seqno !== seqno) || (ordno && found.order.ordno && found.order.ordno !== ordno)
+            || (seqno && found.order.seqno && found.order.seqno !== seqno) || otherBookNo(found.order, ordno)
             || found.order.action !== trade.order.action || code(found) !== code(trade)
             || remainingWorkingOrderQuantity(found) <= 0 || !found.order.id) return null;
         return found;

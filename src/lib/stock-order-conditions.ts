@@ -17,6 +17,7 @@
 // 視窗寫的紀錄），storage 事件時丟掉快取。只保留股票的今日（台北時間當日
 // 00:00 起），讀與寫時都修剪，常駐視窗跨日也不會用到昨天的紀錄。
 import { useSyncExternalStore } from 'react';
+import { hasBookNo } from './shared-order';
 import { taipeiInstant, taipeiParts } from './conditional/session';
 import type { Account } from './types/portfolio';
 
@@ -89,7 +90,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 export function noteStockOrderConditions(account: Account | undefined, ref: BrokerOrderRef, order: { order_cond?: string; daytrade_short?: boolean }, nowMs = Date.now()) {
     if (!ref.seqno) return;
     const since = stockDayStart(nowMs);
-    const entry: Entry = { cond: order.order_cond ?? 'Cash', daytradeShort: order.daytrade_short === true, at: nowMs / 1000, ...(ref.ordno ? { ordno: ref.ordno } : {}) };
+    const entry: Entry = { cond: order.order_cond ?? 'Cash', daytradeShort: order.daytrade_short === true, at: nowMs / 1000, ...(hasBookNo(ref.ordno) ? { ordno: ref.ordno } : {}) };
     const key = keyOf(account, ref.seqno);
     // merge-on-write：以 storage 現況（其他視窗剛寫的）為底，加上這個視窗的與這一筆
     const stored = readStorage(since);
@@ -103,7 +104,8 @@ export function stockOrderConditions(account: AccountRef, ref: BrokerOrderRef, n
     if (!ref.seqno) return undefined;
     const e = current(stockDayStart(nowMs))[keyOf(account, ref.seqno)];
     if (!e) return undefined;
-    if (e.ordno && ref.ordno && e.ordno !== ref.ordno) return undefined;
+    // 00000 是還沒有書號（預約單），不是另一筆
+    if (hasBookNo(e.ordno) && hasBookNo(ref.ordno) && e.ordno !== ref.ordno) return undefined;
     return { cond: e.cond, daytradeShort: e.daytradeShort };
 }
 

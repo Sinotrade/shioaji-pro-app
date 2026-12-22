@@ -303,6 +303,18 @@ describe('mutation without an authoritative baseline on this sidecar', () => {
         expect(m.post.mock.calls.filter(c => c[0] === '/api/v1/order/cancel_order')).toHaveLength(1);
         expect(m.post.mock.calls[m.post.mock.calls.findIndex(c => c[0] === '/api/v1/order/cancel_order')]![1].trade_id).toBe('new-id');
     });
+    it('a reserved order (00000) is found by its seqno, not by the 00000 other orders have too', async () => {
+        m.baseline = false;
+        m.rows = [{ ...row(), order: { ...row().order, ordno: '00000' } }];
+        const others = [restarted('x', { seqno: 'seq-2', ordno: '00000' }), restarted('y', { seqno: 'seq-3', ordno: '00000' })];
+        for (const ordno of ['00000', 'ord']) {
+            m.base = `fixture-${Math.random()}`;
+            m.post.mockClear();
+            m.post.mockImplementation(async (p: string) => p === '/api/v1/order/trades' ? [...others, restarted('new-id', { ordno })] : row());
+            await updateOrderQty('fixture', 1);
+            expect(m.post.mock.calls.at(-1)![1].trade_id).toBe('new-id');
+        }
+    });
     it('keeps the local identity checks before any query', async () => {
         m.baseline = false; m.accounts = [{ ...account, signed: false }];
         await expect(cancelOrder('fixture')).rejects.toMatchObject({ mutationNotStarted: true });

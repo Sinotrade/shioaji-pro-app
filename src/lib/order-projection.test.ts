@@ -74,6 +74,16 @@ describe('#561 ordinary and simulation reports', () => {
         expect(JSON.stringify(message)).not.toMatch(/120|0 口/);
         expect(describeOrderVoice(reject)).toContain('交易所退單');
     });
+    it.each(['00000', '00', '', 'trade-1'])('an ordno of %j is not given yet: the real one is no other order', none => {
+        const rows = project([], order(future, 'New', { ordno: none }));
+        expect(positionFill(deal(future), [future], rows)?.quantity).toBe(1);
+        expect(project(rows, reject)[0]!.status.status).toBe('Cancelled');
+        expect(project(project(rows, reject), order(future, 'Cancel', {}, { cancel_quantity: 3 }))[0]!.status.cancel_quantity).toBe(3);
+        // once known, another one is refused
+        const known = project([], accepted);
+        expect(positionFill(deal(future, { ordno: 'ord-2' }), [future], known)).toBeNull();
+        expect(project(known, { ...reject, ordno: 'ord-2' })).toBeNull();
+    });
     it('ends on Reject, keeps fills including late ones, and counts only the matching Cancel', () => {
         const rows = project([], accepted);
         const closed = project(rows, reject);

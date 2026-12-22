@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import { hasBookNo, isDealOf, isSharedOrder } from './shared-order';
+import { bookNo, hasBookNo, isDealOf, isSharedOrder, otherBookNo } from './shared-order';
 import { isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
 import { isRefusalReport } from './order-refusal';
 import { reportBody } from './portfolio-projection';
@@ -61,7 +61,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     let cancelled = old?.status.cancel_quantity ?? 0;
     if (old && isExchangeReturn(report)) {
         // Reject ends the order but states no order terms or cancelled lots.
-        if (old.order.action !== report.action || (old.order.ordno && report.ordno && old.order.ordno !== report.ordno)) return null;
+        if (old.order.action !== report.action || otherBookNo(old.order, report.ordno)) return null;
         if (old.status.status === 'Filled') return rows;
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status,
             status: 'Cancelled', msg: ['交易所退單', report.opMsg].filter(Boolean).join(' ') } });
@@ -71,7 +71,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (old?.status.status === 'Cancelled') {
         // The accompanying Cancel may arrive second. Only accept the exact balance once.
         if (report.market !== 'futures' || report.opType !== 'Cancel' || report.opCode !== '00' || deals + cancelled === quantity) return rows;
-        if ((old.order.ordno && old.order.ordno !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
+        if ((bookNo(old.order) && bookNo(old.order) !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: cancelled + report.cancelQuantity } });
     }
     if (report.opType === 'UpdateQty') {

@@ -329,6 +329,12 @@ describe('#569 flatten settlement', () => {
         expect(m.listeners.size).toBe(0);
     });
 
+    it.each(['', '00000', 'g'])('follows the fill of an order listed with the ordno %j', async ordno => {
+        m.trades.mockResolvedValue([{ ...row(), order: { ...row().order, ordno } }]);
+        m.cancel.mockImplementation(async () => { fill(); return unknown; });
+        expect(await executeFlatten(scope, hooks)).toMatchObject({ gone: 1, cancelFailed: [], sent: [{ quantity: 2 }] });
+    });
+
     it('a real cancel beside a ghost, then a late fill at dispatch re-sizes only the unsent Cover', async () => {
         m.trades.mockResolvedValue([row(), working('real', 'TXFJ6', F)]);
         m.cancel.mockImplementation(async ([id]) => {

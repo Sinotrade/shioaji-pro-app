@@ -15,6 +15,7 @@ import type { ContractBase } from './types/contract';
 import { stockDayStart, stockOrderConditions, type StockOrderConditions } from './stock-order-conditions';
 import { tradingDayStart } from './futures-fifo';
 import { isOddLot } from './odd-lot';
+import { bookNo } from './shared-order';
 
 export interface SideTotals {
     /** 有效委託量＝原始委託 − 已刪（減量）；送單失敗的不算 */
@@ -104,7 +105,7 @@ export function flashWorkingOrders(trades: readonly Trade[], matches: (t: Trade)
 
 type ConditionsOf = (t: Trade) => StockOrderConditions | undefined;
 /** 信用條件：委託列（HTTP／回報投影）優先；現沖先賣旗標只有本 App 送單時記下的 */
-const recordedConditions: ConditionsOf = t => stockOrderConditions((t as AccountedTrade).account ?? t.order.account, { seqno: t.order.seqno, ordno: t.order.ordno });
+const recordedConditions: ConditionsOf = t => stockOrderConditions((t as AccountedTrade).account ?? t.order.account, { seqno: t.order.seqno, ordno: bookNo(t.order) });
 
 /**
  * @param matches 這個面板的委託（商品、單位）

@@ -40,6 +40,16 @@ it('a different ordno on the same seqno is another order: unknown', () => {
     expect(stockOrderConditions(acct, { seqno: 'S1', ordno: 'Y999' }, now)).toBeUndefined();
 });
 
+it('a reserved order (00000) keeps its conditions once it has its real ordno', () => {
+    const now = tpe(10, 10);
+    noteStockOrderConditions(acct, { seqno: 'S1', ordno: '00000' }, { daytrade_short: true }, now);
+    expect(stockOrderConditions(acct, { seqno: 'S1', ordno: 'X001' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
+    // written by an earlier version
+    store[KEY] = JSON.stringify({ 'BR:A1:S2': { cond: 'Cash', daytradeShort: true, at: now / 1000, ordno: '00000' } });
+    resetStockOrderConditionsForTest();
+    expect(stockOrderConditions(acct, { seqno: 'S2', ordno: 'X002' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
+});
+
 it('does not record an order without a broker seqno', () => {
     noteStockOrderConditions(acct, { seqno: '' }, { daytrade_short: true }, tpe(10, 10));
     expect(store[KEY]).toBeUndefined();
