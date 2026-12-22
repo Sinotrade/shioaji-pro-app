@@ -1,0 +1,59 @@
+name: windows-installer-updates
+
+# Installs published Windows release files on throw-away runners and records
+# what an update leaves behind (Apps list, folders, shortcuts, settings).
+# Reads public release assets only: no secrets, no login, never writes to a release.
+# A workflow_dispatch file only appears after it is on the default branch, so
+# this one starts from a push to its own branch.
+on:
+  push:
+    branches: [test/windows-installer-updates]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: windows-installer-updates
+  cancel-in-progress: true
+
+jobs:
+  scenario:
+    name: ${{ matrix.id }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        id:
+          - 1a-exe-per-user-admin-account
+          - 1b-exe-per-user-standard-user
+          - 2a-exe-all-users-updated-by-admin
+          - 2b-exe-all-users-updated-by-standard-user
+          - 3a-exe-0.1.40-admin-account
+          - 3b-exe-0.1.40-standard-user
+          - 4a-msi-updated-by-admin
+          - 4b-msi-updated-by-standard-user
+          - 5a-msi-then-exe-wizard
+          - 5b-msi-then-exe-silent
+          - 5c-msi-then-exe-updater-flags
+          - 5d-msi-then-exe-wizard-standard-user
+          - 5e-msi-removed-then-exe-all-users
+          - 5f-msi-removed-then-exe-per-user
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run scenario
+        shell: pwsh
+        env:
+          SCENARIO: ${{ matrix.id }}
+        run: ./scripts/installer-test/run.ps1 -Scenario $env:SCENARIO
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.id }}
+          path: C:\t\out
+          if-no-files-found: warn
