@@ -116,7 +116,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-it('shows a retryable partial list without replacing unresolved server contracts', async () => {
+it('keeps a member that failed to load in its place, and retry restores it', async () => {
     mocks.fetchLists.mockResolvedValue([
         { id: 'first', name: '我的自選', contracts: ['A', 'B', 'C'].map((code) => ({ code, security_type: 'STK' })) },
     ]);
@@ -125,9 +125,8 @@ it('shows a retryable partial list without replacing unresolved server contracts
         return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
     });
     await act(async () => { root = create(createElement(Probe)); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
-    expect(state.items.map((item) => item.contract.code)).toEqual(['A', 'B']);
-    await act(async () => { state.reorderSymbol('A', 'B'); });
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(state.items.map((item) => [item.contract.code, isExpiredMember(item.contract)])).toEqual([['A', false], ['B', false], ['C', true]]);
     expect(mocks.sync).not.toHaveBeenCalled();
 
     mocks.info.mockImplementation(async (code: string) => ({
@@ -776,8 +775,8 @@ it('shows an available product when the first watchlist contract fails', async (
     });
 
     await act(async () => { root = create(createElement(Probe)); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
-    expect(state.items.map((item) => item.contract.code)).toEqual(['B']);
+    expect(state).toMatchObject({ loading: false, loadError: false });
+    expect(state.items.map((item) => [item.contract.code, isExpiredMember(item.contract)])).toEqual([['A', true], ['B', false]]);
     expect(mocks.sync).not.toHaveBeenCalled();
 });
 
@@ -830,29 +829,27 @@ function partlyLoadedServer() {
 it('adding to a partly loaded list never shrinks it to the new rows or replaces the server list', async () => {
     const server = partlyLoadedServer();
     await act(async () => { root = create(createElement(Probe)); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
     await act(async () => { await state.addSymbol('D'); });
     await act(async () => { await state.addSymbol('E'); });
     expect(state.serverLists[0]?.contracts.map(({ code }) => code)).toEqual(['A', 'B', 'C', 'D', 'E']);
 
     await act(async () => { state.setActiveList('second'); });
     await act(async () => { state.setActiveList('first'); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
-    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B', 'D', 'E']);
+    expect(server.codes).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B', 'C', 'D', 'E']);
 });
 
-it('a reorder after adding to a partly loaded list never replaces the server list', async () => {
+it('a reorder after adding to a partly loaded list keeps the member that failed to load', async () => {
     const server = partlyLoadedServer();
     await act(async () => { root = create(createElement(Probe)); });
     await act(async () => { await state.addSymbol('D'); });
     await act(async () => { await state.addSymbol('E'); });
     await act(async () => { state.setActiveList('second'); });
     await act(async () => { state.setActiveList('first'); });
-    // The pre-save check read may fail; the save must still not happen.
+    // Even without the pre-save check read, the saved list is complete.
     mocks.fetchLists.mockRejectedValueOnce(new Error('GET failed'));
     await act(async () => { state.reorderSymbol('E', 'D'); });
-    expect(mocks.sync).not.toHaveBeenCalled();
-    expect(server.codes).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(server.codes).toEqual(['A', 'B', 'C', 'E', 'D']);
 });
 
 it('a double add to a partly loaded list posts once and shows one row', async () => {
@@ -861,10 +858,10 @@ it('a double add to a partly loaded list posts once and shows one row', async ()
     await act(async () => { await Promise.all([state.addSymbol('D'), state.addSymbol('D')]); });
     expect(mocks.add).toHaveBeenCalledTimes(1);
     expect(server.codes).toEqual(['A', 'B', 'C', 'D']);
-    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B', 'D']);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B', 'C', 'D']);
 });
 
-it('removing from a partly loaded list keeps the other rows and the retry state', async () => {
+it('removing from a partly loaded list keeps the other rows', async () => {
     const server = partlyLoadedServer();
     await act(async () => { root = create(createElement(Probe)); });
     await act(async () => { await state.removeSymbol('A'); });
@@ -873,8 +870,7 @@ it('removing from a partly loaded list keeps the other rows and the retry state'
 
     await act(async () => { state.setActiveList('second'); });
     await act(async () => { state.setActiveList('first'); });
-    expect(state).toMatchObject({ loading: false, loadError: true });
-    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B']);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B', 'C']);
 });
 
 it('renaming a partly loaded list does not invent an empty local copy', async () => {

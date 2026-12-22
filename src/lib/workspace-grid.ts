@@ -3,6 +3,13 @@ import { bottom, cloneLayoutItem, correctBounds, verticalCompactor } from 'react
 import { BLOCK_META, GRID_LEGACY_COLS, GRID_LEGACY_SCALE, toRenderGeom, type Workspace } from './workspace';
 
 export const NARROW_GRID_WIDTH = 640;
+export const GRID_ROW_HEIGHT = 30;
+export const GRID_GAP = 6;
+
+/** 高度 height 的格線區放得下幾列（容器上下 padding 與列距都是 GRID_GAP）；量不到時回傳 null */
+export function gridViewportRows(height: number | undefined): number | null {
+    return height ? Math.max(1, Math.floor((height - GRID_GAP) / (GRID_ROW_HEIGHT + GRID_GAP))) : null;
+}
 
 export function gridDensity(width: number): number {
     return width < 1800 ? 1 : width < 2800 ? 2 : width < 3900 ? 3 : 4;
