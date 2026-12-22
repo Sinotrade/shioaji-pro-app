@@ -10,6 +10,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
+import { once, watchHeld } from '../lib/held-watch';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -286,7 +287,10 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    // 確認視窗開著、或批次排隊時停損可能已經成交：送出前持倉要和按下時一樣
+    const watchRow = (p: AccountedPosition) => p.account
+        ? watchHeld(p.account, [p.code], p.direction === 'Buy' ? 'Sell' : 'Buy', () => latestPositions?.() ?? rowsRef.current) : () => undefined;
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', unchanged = watchRow(p)) => {
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -302,6 +306,8 @@ export function PositionsPane({
         const contract = await ensureContract(p.code);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
+        const firstUnchanged = once(unchanged);
+        const beforeSend = () => { blockIfReconciling(p); firstUnchanged(); };
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         // 語音播報的語意：反手與「股票平倉」在回報裡看不出來
         //（反手用 ocType=Auto，與一般新倉相同；股票沒有 oc_type 欄位），
@@ -313,13 +319,13 @@ export function PositionsPane({
             // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
             await placeStockExitByShares(contract, exit, p.quantity, account, {
-                beforeSend: () => blockIfReconciling(p),
+                beforeSend,
                 voiceLabel: voiceLabel ?? undefined,
             });
         } else {
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
-                () => blockIfReconciling(p),
+                beforeSend,
             );
             try {
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
@@ -373,9 +379,10 @@ export function PositionsPane({
         let ok = 0;
         let notSent = 0;
         let firstErr = '';
-        for (const p of targets) {
+        const watches = targets.map(watchRow);
+        for (const [i, p] of targets.entries()) {
             try {
-                await closeOne(p, 'close');
+                await closeOne(p, 'close', watches[i]);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;

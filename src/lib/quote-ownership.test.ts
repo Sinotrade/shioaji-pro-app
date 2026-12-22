@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), unsubscribe: vi.fn(), status: 'live', changed: undefined as (() => void) | undefined, owner: false, ownerChanged: undefined as (() => void) | undefined }));
 vi.mock('./runtime', () => ({ getApiBase: () => 'test-api' }));
 vi.mock('./shioaji', () => ({ subscribeQuote: mocks.subscribe, unsubscribeQuote: mocks.unsubscribe }));
-vi.mock('./stream', () => ({ getStreamStatus: () => mocks.status, subscribeStatusStore: (fn: () => void) => { mocks.changed = fn; return () => {}; }, isStreamOwner: () => mocks.owner, subscribeStreamOwner: (fn: () => void) => { mocks.ownerChanged = fn; return () => {}; } }));
+vi.mock('./stream', () => ({ getStreamStatus: () => mocks.status, subscribeStatusStore: (fn: () => void) => { mocks.changed = fn; return () => {}; }, isStreamOwner: () => mocks.owner, setQuoteWanted: () => undefined, subscribeStreamOwner: (fn: () => void) => { mocks.ownerChanged = fn; return () => {}; } }));
 const contract = { code: '2330', security_type: 'STK' as const, exchange: 'TSE' as const, target_code: null };
 
 describe('quote ownership shared consumers', () => {

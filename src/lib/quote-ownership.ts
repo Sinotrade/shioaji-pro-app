@@ -1,6 +1,6 @@
 import { getApiBase } from './runtime';
 import { subscribeQuote, unsubscribeQuote } from './shioaji';
-import { getStreamStatus, isStreamOwner, subscribeStatusStore, subscribeStreamOwner } from './stream';
+import { getStreamStatus, isStreamOwner, setQuoteWanted, subscribeStatusStore, subscribeStreamOwner } from './stream';
 import type { ContractBase } from './types/contract';
 import type { QuoteTypeName } from './types/market';
 
@@ -242,6 +242,7 @@ export function retainQuote(contract: ContractBase, type: QuoteTypeName, options
     const key = keyOf(desired);
     const old = local.get(key);
     local.set(key, { desired, refs: (old?.refs ?? 0) + 1 });
+    if (mirror && !old && !desired.odd) setQuoteWanted(contract.code, type, true);
     sync();
     let released = false;
     return () => {
@@ -249,7 +250,10 @@ export function retainQuote(contract: ContractBase, type: QuoteTypeName, options
         released = true;
         const current = local.get(key);
         if (current && current.refs > 1) current.refs--;
-        else local.delete(key);
+        else {
+            local.delete(key);
+            if (mirror && !desired.odd) setQuoteWanted(contract.code, type, false);
+        }
         sync();
     };
 }
