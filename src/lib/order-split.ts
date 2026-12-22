@@ -117,7 +117,42 @@ export function partsText(parts: readonly number[]): string {
     return `${parts[0]}×${same}${same < parts.length ? `＋${last}` : ''}`;
 }
 
-export const splitConfirmNote = (parts: readonly number[]) => `超過每筆上限，拆成 ${parts.length} 筆（${partsText(parts)}），每筆成交價可能不同`;
+/** 依送出順序寫出每一筆：「5 口、3 口」；超過 3 筆時相同的合併：「5 口 × 6 筆、2 口 × 1 筆」 */
+export function partsList(parts: readonly number[]): string {
+    if (parts.length <= 3) return parts.map(p => `${p} 口`).join('、');
+    const groups: [number, number][] = [];
+    for (const p of parts) {
+        const g = groups.at(-1);
+        if (g?.[0] === p) g[1]++; else groups.push([p, 1]);
+    }
+    return groups.map(([p, n]) => `${p} 口 × ${n} 筆`).join('、');
+}
+
+/** 送出前給使用者看的內容。`steps` 的口數就是之後照著送的那一份，不另外算。 */
+export interface SendPlan {
+    steps: readonly { label: string; parts: readonly number[] }[];
+    /** 單別：市價、範圍市價、限價 */
+    type: string;
+    note?: string;
+}
+/** 「平倉賣出」「開倉買進」；自動倉別只寫買賣 */
+export const stepLabel = (action: Action, octype?: string) =>
+    `${octype === 'Cover' ? '平倉' : octype === 'New' ? '開倉' : ''}${action === 'Buy' ? '買進' : '賣出'}`;
+export const priceTypeText = (t: FuturesPriceType, order_type?: OrderType) => t === 'LMT' && order_type ? `${KIND.LMT} ${order_type}` : KIND[t];
+export function planSummary(plan: SendPlan): string {
+    const n = plan.steps.reduce((s, x) => s + x.parts.length, 0);
+    return `共 ${n} 筆（${plan.type}），依序送出；各筆成交價可能不同${plan.note ? `。${plan.note}` : ''}`;
+}
+/** 同樣的內容寫成一段（沒有確認視窗的地方） */
+export const planText = (plan: SendPlan) => `${plan.steps.map(s => `${s.label} ${partsList(s.parts)}`).join('，再')}，${planSummary(plan)}`;
+export const REVERSE_NOTE = '平倉沒有全部完成就不會開倉';
+export const PLAN_CHANGED = '已換盤或口數改變，拆單的筆數和剛才顯示的不同，沒有送出，請重新確認';
+
+/** 平倉要拆成幾筆時，按鈕旁的那一行（沒有開下單確認時用）；不必拆回 null */
+export function closeSplitLine(c: ContractBase, quantity: number): string | null {
+    const how = splitParts(c, { price_type: 'MKT', order_type: 'IOC', quantity, entry: false });
+    return 'parts' in how && how.parts.length > 1 ? `平倉市價拆 ${how.parts.length} 筆：${partsList(how.parts)}，成交價可能不同` : null;
+}
 
 /** 數量旁的那一行：時段優先，再來是口數。 */
 export function splitLine(c: ContractBase, o: SplitOrder, opts: { auto?: boolean; now?: number } = {}): { text: string; tone: 'muted' | 'info' | 'warn' } | null {
@@ -130,7 +165,7 @@ export function splitLine(c: ContractBase, o: SplitOrder, opts: { auto?: boolean
         // 超過時省略時段：最窄的下單面板也要看得到後半句
         const over = `每筆最多 ${partLimit(c, o.price_type, now)} 口`;
         const how = splitParts(c, o, { ...opts, now });
-        if ('parts' in how) return { text: `${over}，將拆成 ${how.parts.length} 筆`, tone: 'info' };
+        if ('parts' in how) return { text: `${KIND[o.price_type]}拆 ${how.parts.length} 筆：${partsList(how.parts)}，成交價可能不同`, tone: 'info' };
         const auto = opts.auto ?? getAutoSplit();
         const rest = o.order_type === 'FOK' ? 'FOK 不能拆單' : reservationTime(c, now) ? '預約單請分幾張送'
             : auto ? `一次最多拆 ${MAX_ENTRY_PARTS} 筆` : '不會送出';

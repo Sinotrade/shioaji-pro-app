@@ -57,7 +57,7 @@ it('總口數與價別照原樣交出去，允許拆單；全部送出就說拆�
     await market(12);
     expect(mocks.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', null, 12]);
     expect(mocks.place.mock.calls[0]![4]).toMatchObject({ futuresPriceType: 'MKT', split: { quiet: true } });
-    expect(plain(text(row()[0]!))).toContain('將拆成 3 筆');
+    expect(plain(text(row()[0]!))).toContain('市價拆 3 筆：5 口、5 口、2 口');
     expect(said()).toContain('拆成 3 筆，都已送出');
 });
 
@@ -83,5 +83,12 @@ it('範圍市價照它自己的上限（100 口），不是市價的上限', asy
     mocks.place.mockResolvedValue(outcome({}));
     await market(150, { orderType: 'ROD', octype: 'Auto', futuresPriceType: 'MKP' });
     expect(mocks.place.mock.calls[0]![4]).toMatchObject({ futuresPriceType: 'MKP' });
-    expect(plain(text(row()[0]!))).toContain('每筆最多 100 口，將拆成 2 筆');
+    expect(plain(text(row()[0]!))).toContain('範圍市價拆 2 筆：100 口、');
+});
+
+it('沒有開下單確認：持有的口數平倉要拆單時，先寫在按鈕上方', async () => {
+    const held = [{ code: 'TXFR1', account: accounts[0], id: 1, direction: 'Buy', quantity: 8, price: 100, last_price: 100, pnl: 0 }];
+    await act(async () => { r = create(createElement(FlashOrder, { contract: { ...fut, target_code: 'TXFA7' }, trades: [], positions: held } as never)); });
+    await flush();
+    expect(plain(text(row()[0]!))).toContain('平倉市價拆 2 筆：5 口、3 口，成交價可能不同');
 });

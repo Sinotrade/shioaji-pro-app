@@ -16,7 +16,7 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
-import { sendParts, splitConfirmNote, splitParts, splitStoppedText, stopSplits, type SplitOutcome } from './order-split';
+import { PLAN_CHANGED, priceTypeText, sendParts, stepLabel, splitParts, splitStoppedText, stopSplits, type SendPlan, type SplitOutcome } from './order-split';
 import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { lotLimitProblem } from './taifex-order-limit';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
@@ -150,6 +150,7 @@ async function confirmManualOrder(
     livePriceCode?: string,
     credit?: string,
     serverMode?: ServerModeGuard,
+    plan?: SendPlan,
 ): Promise<boolean> {
     if (!getRiskSettings().confirmManualOrders) return false;
     const approved = await requestOrderConfirm({
@@ -164,6 +165,7 @@ async function confirmManualOrder(
         note,
         livePriceCode,
         ...(credit ? { credit } : {}),
+        ...(plan ? { plan } : {}),
     }, serverMode ? { serverMode } : undefined);
     if (!approved) throw new OrderConfirmCancelled();
     return true;
@@ -205,6 +207,8 @@ export async function placeQuickOrder(
         // `force`：使用者對這一筆選了「拆單送出」，不看開關
         split?: {
             force?: boolean;
+            // 使用者看過的各筆口數：送出當下算出來的不同就不送
+            parts?: readonly number[];
             // 會增加部位（有筆數上限）；缺省看倉別：平倉以外都算
             entry?: boolean;
             // 保護性出場：持倉畫面可能落後，不因此停止（平倉超過由券商端擋下）
@@ -271,6 +275,7 @@ export async function placeQuickOrder(
         const how = splitParts(contract, { ...lotOrder, order_type: price === null ? 'IOC' : (opts.orderType ?? 'ROD'),
             entry: opts.split.entry ?? opts.ocType !== 'Cover' }, opts.split.force ? { auto: true } : {});
         if ('problem' in how) throw mutationNotStartedError(how.problem);
+        if (opts.split.parts && String(opts.split.parts) !== String(how.parts)) throw mutationNotStartedError(PLAN_CHANGED);
         return how.parts;
     };
     let parts = [quantity];
@@ -340,12 +345,14 @@ export async function placeQuickOrder(
                 octype: opts?.ocType,
                 credit: credit ? CREDIT_NOTE[credit] : undefined,
                 oddLotLabel: odd ? lotLabel(opts?.orderLot) : undefined,
-            }), parts.length > 1 ? splitConfirmNote(parts) : undefined, opts?.confirmNote].filter(Boolean).join('・') || undefined,
+            }), opts?.confirmNote].filter(Boolean).join('・') || undefined,
             capturedAccount,
             opts?.confirmLivePriceCode,
             credit,
             // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
             sameServerMode,
+            parts.length > 1 ? { steps: [{ label: stepLabel(action, opts?.ocType), parts }],
+                type: priceTypeText(lotOrder.price_type, price === null ? undefined : (opts?.orderType ?? 'ROD')) } : undefined,
         );
     }
     assertTradingLive();

@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
     dismiss: vi.fn(),
     focus: vi.fn(),
     priv: false,
+    plan: null as object | null,
     contracts: {} as Record<string, { name: string; delivery_month?: string }>,
 }));
 
@@ -24,6 +25,7 @@ vi.mock('../lib/trigger-engine', () => ({
     usePendingPrices: () => m.prices,
     useSendingTriggers: () => m.sending,
     resolvePendingTrigger: m.resolve,
+    pendingSendPlan: () => m.plan,
     requestPendingPrices: m.request,
     isPendingUnpast: (t: TriggerOrder, price: number) => t.condition === 'below' ? price > t.price : price < t.price,
     priceKeyOf: (t: TriggerOrder) => (t.kind !== 'alert' && t.orderLot === 'IntradayOdd' ? `${t.code}#odd` : t.code),
@@ -98,7 +100,7 @@ it('send needs two clicks; the armed label follows the latest price', async () =
     act(() => { r.update(createElement(PendingTriggers)); });
     expect(text(button(r, '再按一次'))).toContain('目前 47,850'); // still armed
     await click(button(r, '再按一次'));
-    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [] });
 });
 
 it('cancel needs two clicks; keep is a single click', async () => {
@@ -187,7 +189,7 @@ it('price back on the non-trigger side: 目前已未穿價 and one extra confirm
     expect(m.resolve).not.toHaveBeenCalled();
     expect(text(button(r, '目前已未穿價：再按一次'))).toContain('目前 48,100');
     await click(button(r, '目前已未穿價：再按一次'));
-    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true });
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true, parts: [] });
 });
 
 it('shows the specific reason of each pending trigger', () => {
@@ -248,4 +250,17 @@ it('whole-lot / futures exits keep the market-order wording', () => {
     const r = render();
     expect(text(r.root)).toContain('立刻以市價成交');
     expect(String(button(r, '立即送出').props.title)).toContain('市價單');
+});
+
+it('要拆單的待確認：先列出每一筆，送出時帶著同一份', async () => {
+    m.triggers = [stop({ quantity: 12 })];
+    m.prices = { TXFR1: 47900 };
+    m.plan = { steps: [{ label: '賣出', parts: [5, 5, 2] }], type: '市價' };
+    try {
+        const r = render();
+        expect(text(r.root)).toContain('送出時會拆單：賣出 5 口、5 口、2 口，共 3 筆（市價）');
+        await click(button(r, '立即送出'));
+        await click(button(r, '再按一次確認'));
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [5, 5, 2] });
+    } finally { m.plan = null; }
 });

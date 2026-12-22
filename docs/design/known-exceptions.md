@@ -45,6 +45,7 @@
 | 閃電下單（`flash-order.tsx`）的「平倉」 | UX-TRADE-10 | 閃電啟用時按一下就取消這個面板的停損停利並送出平倉單，面板自己沒有第二下確認；「手動下單確認」開啟時才會跳確認視窗 | 既有行為，維持原樣；要改成兩段式先問維護者 |
 | `conditional-dialogs.tsx`「全平並取消」結果畫面的「再平倉剩餘部位」 | UX-TRADE-10 | 按一下就重新查詢委託與持倉，並送出剩餘部位的平倉 | 既有行為，維持原樣；要改成兩段式先問維護者 |
 | 「自動拆單」設定（`src/lib/order-split.ts` 的 `getAutoSplit`；下單面板與閃電下單的 `order-split-row.tsx`） | UX-TRADE-10 | 開啟時一張超過期交所每筆口數上限的委託會拆成幾筆送出，預設開啟（規則是預設關閉） | 不改總口數、價別、價格，前一筆被接受才送下一筆；停損與平倉也需要它才送得出去。維護者 2026-12-22 核准 |
+| 超過口數上限的反手（`src/lib/reverse-split.ts`） | UX-TRADE-3 | 先用 `requestOrderConfirm` 確認一次整張單，之後平倉、開倉兩段用 `source: 'auto'` 送出，不再各問一次 | 確認視窗依序列出實際會送的每一筆（與送出的是同一份），並寫明平倉沒有全部完成就不會開倉；關閉下單確認也一律先問。維護者 2026-12-22 核准 |
 | `src/lib/custom-indicators.ts` 的 `compute` | UX-PERF-1 | 圖表上的自訂指標在主執行緒同步計算（`runCustom`），沒有量過是否超過 50ms | 量過單次執行時間再處理 |
 | `sector-heatmap.tsx` 側欄排行的 2 處 `motion.button layout`（清單在 `src/design-rules.test.ts` 的 `LAYOUT_ALLOWED`） | UX-PERF-1 | 沒有 `layoutDependency`，每次重繪都重新量版面；跟著行情重排時也播動畫 | 補上 `layoutDependency` 時把清單數字改小 |
 | 既有樣式檔的位移動畫（例：`hud-header.css.ts` 的 `switchTrack` 圓點與 `progressGlider`） | UI-KIT-1 動態 | 減少動態效果時照樣位移（`src/ui` 的 `Switch` 用自己的樣式，圓點不滑） | 逐面板套用時處理；自動檢查只看框架的樣式檔 |

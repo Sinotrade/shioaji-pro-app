@@ -29,7 +29,8 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { acknowledgeBracketExit, dismissBracket, modifyBracket, reconcileBracket } from '../lib/bracket';
 import { ensureContract, getCachedContract, useContract } from '../lib/contracts-cache';
-import { mayNeedSplit } from '../lib/order-split';
+import { mayNeedSplit, planText } from '../lib/order-split';
+import { secretMoney } from '../lib/privacy';
 import { isMainWindow } from '../lib/main-window-commands';
 import {
     markBackgroundHandled,
@@ -48,6 +49,7 @@ import {
     removeTrigger,
     requestPendingPrices,
     setTriggerGroup,
+    pendingSendPlan,
     resolvePendingTrigger,
     setTriggerPaused,
     type HistoryEntry,
@@ -255,9 +257,12 @@ function RowActions({ row, expanded, onToggle, compact }: {
             else for (const t of triggers) await removeTrigger(t.id);
         });
     };
-    const pendingId = src.type === 'trigger' && src.trigger.pending ? src.trigger.id
-        : src.type === 'bracket' ? src.legs.find(l => l.pending)?.id
-            : src.type === 'oco' ? src.triggers.find(l => l.pending)?.id : undefined;
+    const pendingRow = src.type === 'trigger' && src.trigger.pending ? src.trigger
+        : src.type === 'bracket' ? src.legs.find(l => l.pending)
+            : src.type === 'oco' ? src.triggers.find(l => l.pending) : undefined;
+    const pendingId = pendingRow?.id;
+    // 按「送出」時列出來的各筆口數，送出時帶回去核對
+    const shownParts = useRef<readonly number[]>([]);
     const bg = src.type === 'bgBracket' ? src.view : null;
     const send = (allowUnpast = false) => {
         if (bg) {
@@ -270,12 +275,16 @@ function RowActions({ row, expanded, onToggle, compact }: {
         if (!pendingId) return;
         if (confirm.step !== 'send' && !allowUnpast) {
             confirm.arm('send');
+            // 拆成幾筆時先列出來，再按一次才送
+            const plan = pendingRow ? pendingSendPlan(pendingRow) : null;
+            shownParts.current = plan ? plan.steps[0]!.parts : [];
+            if (plan) setMessage({ tone: 'muted', text: `送出時會拆單：${secretMoney(planText(plan))}` });
             void requestPendingPrices().catch(() => undefined);
             return;
         }
         if (!allowUnpast && !confirm.settled()) return;
         confirm.arm(null);
-        void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast }));
+        void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast, parts: shownParts.current }));
     };
     const retry = () => {
         if (src.type !== 'leftover') return;

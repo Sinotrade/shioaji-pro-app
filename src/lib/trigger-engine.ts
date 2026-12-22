@@ -137,7 +137,7 @@ import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { entryLimitNotice, exitLimitNotice, stillOpenText, type LimitContract } from './taifex-order-limit';
-import { BACKGROUND_NO_SPLIT, conditionProblem, getAutoSplit, mayNeedSplit, partsText, splitParts, splitStoppedText, STAYS_IN_WINDOW, type SplitOrder, type SplitOutcome } from './order-split';
+import { BACKGROUND_NO_SPLIT, conditionProblem, getAutoSplit, mayNeedSplit, partsText, PLAN_CHANGED, priceTypeText, splitParts, splitStoppedText, STAYS_IN_WINDOW, stepLabel, type SendPlan, type SplitOrder, type SplitOutcome } from './order-split';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
@@ -408,7 +408,7 @@ type Command =
     | { op: 'add'; trigger: NewTrigger }
     | { op: 'remove'; id: string }
     | { op: 'ack-exit'; id: string }
-    | { op: 'resolve-pending'; id: string; choice: PendingChoice; allowUnpast?: boolean }
+    | { op: 'resolve-pending'; id: string; choice: PendingChoice; allowUnpast?: boolean; parts?: readonly number[] }
     | { op: 'publish-prices' }
     | { op: 'pause'; id: string }
     | { op: 'resume'; id: string }
@@ -1189,7 +1189,7 @@ function handleCommand(cmd: Command): unknown {
         if (rec) { emitExit(rec); settleOco(rec); recheckWaits(); }
         return true;
     }
-    if (cmd.op === 'resolve-pending') return resolvePending(cmd.id, cmd.choice, cmd.allowUnpast);
+    if (cmd.op === 'resolve-pending') return resolvePending(cmd.id, cmd.choice, cmd.allowUnpast, cmd.parts);
     if (cmd.op === 'publish-prices') { publishPrices(); return true; }
     throw new Error('未知指令');
 }
@@ -1701,13 +1701,13 @@ export function acknowledgeExit(id: string): Promise<unknown> {
  * re-checking stream, environment, account and that a tick arrived since the
  * last (re)connect. `cancel` removes it (bracket protection is removed from
  * its bracket status instead). `keep` re-arms it for a fresh crossing only. */
-export function resolvePendingTrigger(id: string, choice: PendingChoice, opts: { allowUnpast?: boolean } = {}): Promise<unknown> {
+export function resolvePendingTrigger(id: string, choice: PendingChoice, opts: { allowUnpast?: boolean; parts?: readonly number[] } = {}): Promise<unknown> {
     if (isBackgroundId(id)) {
         const row = backgroundRow(id);
         if (!row) return Promise.reject(new Error('找不到這張觸價單'));
         return resolveBackgroundTrigger(row.background.programId, row.background.levelId, choice, !!opts.allowUnpast);
     }
-    return bus.send({ op: 'resolve-pending', id, choice, allowUnpast: opts.allowUnpast });
+    return bus.send({ op: 'resolve-pending', id, choice, allowUnpast: opts.allowUnpast, parts: opts.parts });
 }
 
 /** Price is back on the non-trigger side: 送出 needs an extra confirmation. */
@@ -2701,6 +2701,19 @@ function overLotLimit(t: Pick<TriggerOrder, 'role' | 'bracketPlan'>, contract: C
     return how.parts.length > 1 && t.bracketPlan ? `超過期交所每筆口數上限（要拆成 ${how.parts.length} 筆），附停損停利的進場單還不能拆單，沒有送出` : null;
 }
 
+/** 待確認這張按「送出」會拆成幾筆：畫面先列出來，送出時把 `parts` 帶回來核對。不必拆回 null。 */
+export function pendingSendPlan(t: TriggerOrder): SendPlan | null {
+    if (!t.pending || t.bracketPlan || isBackgroundId(t.id) || t.account?.account_type !== 'F') return null;
+    const contract = getCachedContract(t.code);
+    const op = contract && orderPlanFor(t, contract);
+    if (!contract || !op || typeof op === 'string') return null;
+    const order = splitOrderOf(t, op, planFor(t, true).quantity);
+    const how = splitParts(contract, order, heldForSplit(t) ? { auto: true } : {});
+    if (!('parts' in how) || how.parts.length < 2) return null;
+    return { steps: [{ label: stepLabel(t.action, t.role === 'entry' ? 'New' : t.octype), parts: how.parts }],
+        type: priceTypeText(order.price_type, order.price_type === 'LMT' ? order.order_type : undefined) };
+}
+
 /** 自動拆單關閉、這張停損停利觸發時超過上限：不送、部位保留，列為待確認由使用者決定。
  * 開倉用途與時間出場沒有待確認，照舊不送並說明。 */
 function holdForSplit(t: TriggerOrder, lastPrice: number): boolean {
@@ -2982,16 +2995,16 @@ const userSending = new Set<string>();
  * fires: meanwhile it stays 待確認 and its OCO siblings stay armed. The
  * firing (OCO, reservation) happens synchronously right before sending, and
  * only if the trigger is still 待確認 then. */
-async function userSend(id: string, allowUnpast: boolean) {
+async function userSend(id: string, allowUnpast: boolean, shown?: readonly number[]) {
     try {
-        await sendPending(id, allowUnpast);
+        await sendPending(id, allowUnpast, shown);
     } finally {
         userSending.delete(id);
         publishPrices();
     }
 }
 
-async function sendPending(id: string, allowUnpast: boolean) {
+async function sendPending(id: string, allowUnpast: boolean, shown?: readonly number[]) {
     const first = triggers.find(x => x.id === id);
     if (!first?.pending) return;
     const refused = (reason: string) => {
@@ -3013,6 +3026,10 @@ async function sendPending(id: string, allowUnpast: boolean) {
     const force = heldForSplit(first);
     const over = overLotLimit(first, ctx.contract, op, planned.quantity, force);
     if (over) { refused(over); return; }
+    // 按下「送出」前列給使用者看的各筆，和現在要送的必須相同
+    const how = splitParts(ctx.contract, splitOrderOf(first, op, planned.quantity), force ? { auto: true } : {});
+    const parts = 'parts' in how ? how.parts : [];
+    if (shown && (shown.length > 1 || parts.length > 1) && String(shown) !== String(parts)) { refused(PLAN_CHANGED); return; }
     // A manual trigger may be an entry: it is a user order (risk checks,
     // manual confirm). Bracket exits stay protective.
     const userOrder = !first.bracketId;
@@ -3032,7 +3049,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
             confirmLivePriceCode: userOrder ? priceKeyOf(first) : undefined,
             ...(names ? { confirmNote: `另一張出場委託還沒有結束（${names}），若它之後成交，可能平掉超過持倉的數量` } : {}),
-            ...(first.bracketPlan ? {} : { split: { force, entry: first.role === 'entry', unchecked: !!first.bracketId, ...splitHooks(() => box.fired?.rec, op) } }),
+            ...(first.bracketPlan ? {} : { split: { force, parts, entry: first.role === 'entry', unchecked: !!first.bracketId, ...splitHooks(() => box.fired?.rec, op) } }),
             beforeSend: part => {
                 if (part > 0) return; // 拆單的後面幾筆：第一筆已經觸發
                 const cur = triggers.find(x => x.id === id);
@@ -3446,7 +3463,7 @@ function markRestore(reason: RestoreReason, env?: string) {
     }
 }
 
-function resolvePending(id: string, choice: PendingChoice, allowUnpast = false): unknown {
+function resolvePending(id: string, choice: PendingChoice, allowUnpast = false, shown?: readonly number[]): unknown {
     const t = triggers.find(x => x.id === id);
     if (!t?.pending) throw new Error('此觸價單已不在待確認狀態');
     if (choice === 'keep') {
@@ -3476,7 +3493,7 @@ function resolvePending(id: string, choice: PendingChoice, allowUnpast = false):
     if (userSending.has(id)) throw new Error('送出處理中');
     userSending.add(id);
     publishPrices(); // mirrors show 送出處理中
-    void userSend(id, allowUnpast); // OCO siblings, reservation and unknown-outcome rules apply as usual
+    void userSend(id, allowUnpast, shown); // OCO siblings, reservation and unknown-outcome rules apply as usual
     return true;
 }
 

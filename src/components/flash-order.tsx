@@ -80,6 +80,7 @@ import * as styles from './flash-order.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
+import { useRiskSettings } from '../lib/risk';
 import { mayNeedSplit, splitParts, splitStoppedText, STAYS_IN_WINDOW, stopSplits, type SplitOutcome } from '../lib/order-split';
 import { OrderSplitRow } from './order-split-row';
 import { stillOpenText } from '../lib/taifex-order-limit';
@@ -565,6 +566,7 @@ function FlashOrderTw({
     const accountRef = useRef(activeAccount);
     accountRef.current = activeAccount;
     const privMoney = usePrivacyMoney();
+    const confirmOn = useRiskSettings().confirmManualOrders;
     // 單位與數量的起始值來自「設為預設」（依股票／期貨）
     // 預設在面板建立時就對股票與期貨「兩種」類別各取一份快照（#204）：之後
     // 別的面板按「設為預設」不會改到這個面板（包括它之後才切到的類別），
@@ -1856,7 +1858,7 @@ function FlashOrderTw({
                     await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
                 } else {
                     const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account),
-                        split: { entry: false, quiet: true }, beforeSend: (part = 0) => { if (part === 0) beforeSend(); }, serverMode });
+                        split: { entry: false, quiet: true, ...(how && 'parts' in how ? { parts: how.parts } : {}) }, beforeSend: (part = 0) => { if (part === 0) beforeSend(); }, serverMode });
                     split = trade?.split;
                     closeIds = (split?.trades ?? [trade]).flatMap(t => t?.order?.id ? [t.order.id] : []);
                 }
@@ -2183,7 +2185,8 @@ function FlashOrderTw({
                     )}
                 </button>
             </div>
-            {market === 'F' && <OrderSplitRow inPanel contract={contract} order={{ price_type: panelOrder.futuresPriceType, order_type: 'IOC', quantity: qty, entry: panelOrder.octype !== 'Cover' }} />}
+            {market === 'F' && <OrderSplitRow inPanel contract={contract} order={{ price_type: panelOrder.futuresPriceType, order_type: 'IOC', quantity: qty, entry: panelOrder.octype !== 'Cover' }}
+                closeLots={!confirmOn && pos?.safeExit ? Math.abs(pos.net) : 0} />}
             <div className={styles.actionBar}>
                 <button
                     className={`${styles.mktBtn.buy} ${armedView && !odd && !warrantMarketBlock && !buyBlock ? '' : styles.disabledCell} ${warrantMarketBlock ? styles.ruleLocked : ''}`}

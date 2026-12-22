@@ -58,7 +58,7 @@ const listeners = new Set<() => void>();
 // cross-window sync — popouts share localStorage but not module state;
 // without this, toggling the kill switch or the Esc-Esc hotkey in one
 // window never reaches already-open popout windows.
-window.addEventListener('storage', (e) => {
+globalThis.window?.addEventListener?.('storage', (e) => {
     if (e.key === STORAGE_KEY) {
         settings = load();
         emit();

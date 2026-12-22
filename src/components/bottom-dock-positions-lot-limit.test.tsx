@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({ place: vi.fn(), stock: vi.fn(), notify: vi.fn(
 vi.mock('../lib/trade', () => ({ placeQuickOrder: mocks.place, placeStockExitByShares: mocks.stock, notify: mocks.notify }));
 vi.mock('../lib/reverse-split', () => ({ reverseInParts: mocks.reverse }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
-vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: 'FUT', underlying_kind: 'I', root: code }) }));
+vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: 'FUT', underlying_kind: 'I', root: code }),
+    useContract: (code: string) => ({ code, name: code, security_type: 'FUT', underlying_kind: 'I', root: code }), getCachedContract: () => undefined }));
 vi.mock('../lib/server-info-store', () => ({ captureServerMode: () => () => true, useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }), subscribeServerInfo: () => () => undefined }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: 1400 }) }));
 import { PositionsPane } from './bottom-dock-positions';
@@ -80,4 +81,20 @@ it('自動拆單開啟：反手的 2 倍口數超過上限，改走先平倉再�
     expect(mocks.place).not.toHaveBeenCalled();
     expect(mocks.reverse.mock.calls[0]![1]).toEqual({ direction: 'Buy', quantity: 6 });
     expect(mocks.reverse.mock.calls[0]![3]).toEqual({ close: [5, 1], open: [5, 1] });
+});
+
+it('沒有開下單確認：持倉列先寫出會拆成哪幾筆，送出時帶著同一份', async () => {
+    at('2026-12-22T21:00:00+08:00');
+    mocks.place.mockResolvedValue({ order: { id: 'c1' }, status: { status: 'PendingSubmit' } });
+    await mount({ ...position, quantity: 8 });
+    const note = view!.root.findAll(n => n.type === 'span' && n.props['data-testid'] === 'close-split-note');
+    expect(note.map(n => n.children.join(''))).toEqual(['平倉市價拆 2 筆：5 口、3 口，成交價可能不同']);
+    await click('平');
+    expect(mocks.place.mock.calls[0]![4]).toMatchObject({ split: { parts: [5, 3] } });
+});
+
+it('上限以內的持倉列不寫', async () => {
+    at('2026-12-22T21:00:00+08:00');
+    await mount({ ...position, quantity: 5 });
+    expect(view!.root.findAll(n => n.props['data-testid'] === 'close-split-note')).toHaveLength(0);
 });

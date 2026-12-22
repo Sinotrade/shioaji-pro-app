@@ -50,7 +50,7 @@ import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
-import { getAutoSplit, mayNeedSplit, sendParts, splitConfirmNote, splitParts, splitStoppedText, STAYS_IN_WINDOW } from '../lib/order-split';
+import { getAutoSplit, mayNeedSplit, PLAN_CHANGED, partsList, priceTypeText, sendParts, stepLabel, splitParts, splitStoppedText, STAYS_IN_WINDOW } from '../lib/order-split';
 import { exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
 import { OrderSplitRow } from './order-split-row';
 import type { AccountRef } from '../lib/bracket-core';
@@ -414,6 +414,7 @@ function TwOrderTicket({
         if ('problem' in how) throw new Error(how.problem);
         return how.parts;
     };
+    const planType = isFutures ? priceTypeText(priceType as FuturesPriceType, orderType) : '';
     /** 依序送出各筆。`check`：每一筆送出前（傳第幾筆）的檢查；風控逐筆再看一次。 */
     const sendInParts = (account: Account, parts: readonly number[], p: number, check: (part: number) => void) => sendParts(
         { contract, account: account as AccountRef, action, parts },
@@ -535,7 +536,8 @@ function TwOrderTicket({
                             ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
                             : ''
                     }${!isFutures && daytradeShort && action === 'Sell' ? '・現股當沖' : ''}${
-                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : bracketStays ? `・${STAYS_IN_WINDOW}` : ''}${parts.length > 1 ? `・${splitConfirmNote(parts)}` : ''}`,
+                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : bracketStays ? `・${STAYS_IN_WINDOW}` : ''}`,
+                    ...(parts.length > 1 ? { plan: { steps: [{ label: stepLabel(action, octype), parts }], type: planType } } : {}),
                     accountLabel: accountConfirmLabel(orderAccount),
                 }, { serverMode: sameServerMode });
                 if (!approved) throw new Error(CONFIRM_CANCELLED);
@@ -550,7 +552,7 @@ function TwOrderTicket({
             }
             // #478 after the confirmation, against the account it goes out with:
             // positions and orders may have moved while it was open
-            if (String(planParts(qty, bracketOn)) !== String(parts)) throw new Error('確認期間已換盤，拆單的筆數不同，請重新確認');
+            if (String(planParts(qty, bracketOn)) !== String(parts)) throw new Error(PLAN_CHANGED);
             const blockedNow = checkOrderAllowed(qty, isFutures ? undefined : orderLot, () => ticketExit(orderAccount, qty, bracketOn));
             if (blockedNow) throw new Error(blockedNow);
             // when the entry really leaves — after the confirmation and every
@@ -770,6 +772,12 @@ function TwOrderTicket({
         splitValid = splitTotal >= 1;
     }
 
+    // 這一戶要拆成幾筆：直接寫在該戶的口數後面
+    const previewParts = (q: number): string => {
+        if (!isFutures) return '';
+        const how = splitParts(contract, { price_type: priceType as FuturesPriceType, order_type: orderType, quantity: q, entry: octype !== 'Cover' });
+        return 'parts' in how && how.parts.length > 1 ? `（${planType}拆 ${how.parts.length} 筆：${partsList(how.parts)}，成交價可能不同）` : '';
+    };
     const openSplit = () => {
         setSplitOpen((open) => {
             if (!open && routable.every((a) => !ratios[acctKey(a)])) {
@@ -827,7 +835,9 @@ function TwOrderTicket({
             if (priceType === 'LMT' && (!Number.isFinite(p) || p <= 0)) {
                 throw new Error('限價單需要有效價格');
             }
-            const inParts = allocation.filter(e => planParts(e.qty, false).length > 1).length;
+            // 每戶各筆的口數：確認視窗列出的就是下面照著送的
+            const accountParts = allocation.map(e => planParts(e.qty, false));
+            const anySplit = accountParts.some(x => x.length > 1);
             // 分倉整批確認一次（逐戶迴圈內不再問）
             if (getRiskSettings().confirmManualOrders) {
                 const approved = await requestOrderConfirm({
@@ -837,8 +847,8 @@ function TwOrderTicket({
                     price: priceType === 'LMT' ? p : null,
                     quantity: splitTotal,
                     unit: qtyUnit,
-                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}${
-                        inParts ? `・其中 ${inParts} 戶超過每筆上限，會各拆成幾筆` : ''}`,
+                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}`,
+                    ...(anySplit ? { plan: { steps: allocation.map((e, i) => ({ label: `${accountConfirmLabel(e.account)} ${stepLabel(action, octype)}`, parts: accountParts[i]! })), type: planType } } : {}),
                     accountLabel: `分倉 ${allocation.length} 戶：${allocation
                         .map((e) => `${accountConfirmLabel(e.account)}×${e.qty}`)
                         .join('、')}`,
@@ -854,12 +864,13 @@ function TwOrderTicket({
             if (allocation.some((e) => !isAccountAvailable(e.account))) {
                 throw new Error(ACCOUNT_CHANGED_MESSAGE);
             }
+            if (String(allocation.map(e => planParts(e.qty, false))) !== String(accountParts)) throw new Error(PLAN_CHANGED);
             const ok: string[] = [];
             const fail: string[] = [];
             const unknown: string[] = [];
             let denied = false; // 有帳戶被 403（金鑰沒有交易權限）擋下
             // 逐戶送出（sequential — deterministic order, per-order risk）
-            for (const { account, qty: q } of allocation) {
+            for (const [index, { account, qty: q }] of allocation.entries()) {
                 // 送出期間才開隱私也要遮：帳號標記成渲染時重遮（#268）
                 const label = `${account.broker_id}-${secretAccount(account.account_id)}`;
                 if (!isContextCurrent()) {
@@ -882,8 +893,10 @@ function TwOrderTicket({
                         if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
                         risk.check();
                     } };
-                    const parts = planParts(q, false);
+                    const parts = accountParts[index]!;
                     if (parts.length > 1) {
+                        // 前幾戶送出期間換盤：這一戶的筆數不同就不送
+                        if (String(planParts(q, false)) !== String(parts)) throw Object.assign(new Error(PLAN_CHANGED), { mutationNotStarted: true });
                         const outcome = await sendInParts(account, parts, p, i => {
                             if (i === 0) beforeDispatch();
                             if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
@@ -1675,7 +1688,7 @@ function TwOrderTicket({
                                             </span>
                                             <span>
                                                 {e.qty}
-                                                {qtyUnit}
+                                                {qtyUnit}{previewParts(e.qty)}
                                             </span>
                                         </span>
                                     ))}

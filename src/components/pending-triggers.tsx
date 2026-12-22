@@ -8,6 +8,7 @@ import { triggerCreditText } from '../lib/trigger-credit';
 import { useEffect, useRef, useState } from 'react';
 import { dismissBracket } from '../lib/bracket';
 import { exitHoldText, heldForSplit } from '../lib/bracket-core';
+import { planText } from '../lib/order-split';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import {
     actionLabel,
@@ -19,7 +20,7 @@ import {
     sendButtonTitle,
     sendOutcomeText,
 } from '../lib/pending-trigger-view';
-import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
 import { useServerInfo } from '../lib/server-info-store';
@@ -28,6 +29,7 @@ import {
     priceKeyOf,
     RESTORE_REASON_TEXT,
     requestPendingPrices,
+    pendingSendPlan,
     resolvePendingTrigger,
     usePendingPrices,
     useSendingTriggers,
@@ -61,6 +63,7 @@ function Row({ trigger, price, envNow, sending }: {
     sending: boolean; // the main window is still processing a 送出 (e.g. its confirm dialog)
 }) {
     const priv = usePrivacyMode();
+    const privMoney = usePrivacyMoney();
     const reveal = useRevealText();
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
@@ -99,8 +102,10 @@ function Row({ trigger, price, envNow, sending }: {
             setConfirm(null);
         }
     };
+    // 送出要拆成幾筆：和按鈕一起顯示，送出時照這份核對
+    const plan = here ? pendingSendPlan(trigger) : null;
     const resolve = (choice: PendingChoice, allowUnpast = false) =>
-        void run(() => resolvePendingTrigger(trigger.id, choice, { allowUnpast }));
+        void run(() => resolvePendingTrigger(trigger.id, choice, { allowUnpast, ...(choice === 'send' ? { parts: plan?.steps[0]!.parts ?? [] } : {}) }));
     const contract = useContract(trigger.code);
     useEffect(() => { void ensureContract(trigger.code).catch(() => undefined); }, [trigger.code]);
     const name = contractLabel(trigger.code, contract);
@@ -156,6 +161,7 @@ function Row({ trigger, price, envNow, sending }: {
             {unpast && (
                 <span className={styles.message}>目前已未穿價：價格已經回到觸發價另一側。現在送出仍{sendOutcomeText(trigger)}，需要多確認一次。</span>
             )}
+            {plan && !sending && <span className={styles.message} data-testid='pending-split-plan'>送出時會拆單：{maskMoney(planText(plan), privMoney)}</span>}
             {sending && <span className={styles.message}>送出處理中…（若開啟下單確認，請在主視窗確認）</span>}
             {message && <span className={styles.message}>{reveal(message)}</span>}
             <div className={styles.actions}>

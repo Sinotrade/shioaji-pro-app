@@ -109,6 +109,20 @@ export const note = style({
     color: vars.color.mutedForeground,
 });
 
+// 拆單：依序列出每一筆（帳戶多時在這裡捲動，按鈕不會被推出畫面）
+export const plan = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.xs,
+    maxHeight: '40vh',
+    overflowY: 'auto',
+    padding: vars.space.sm,
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.sm,
+});
+export const planParts = style([detailValue, { textAlign: 'right' }]);
+export const planNote = style({ fontSize: vars.fontSize[2], color: vars.color.foreground });
+
 export const footer = style({
     display: 'flex',
     gap: '8px',

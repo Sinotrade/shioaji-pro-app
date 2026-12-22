@@ -164,7 +164,15 @@ it('自動拆單關閉：不送、部位保留、馬上通知；使用者按「�
     expect(t.pending).toBeTruthy();
     expect(plain(t.history?.at(-1)?.text)).toContain('自動拆單已關閉（12 口要拆成 5＋5＋2）');
     expect(said()).toContain('待確認');
-    await engine.resolvePendingTrigger(t.id, 'send');
+    // 畫面列出來的就是要送的；不一樣就不送
+    const plan = engine.pendingSendPlan(t)!;
+    expect(plan).toMatchObject({ steps: [{ parts: [5, 5, 2] }], type: '市價' });
+    await engine.resolvePendingTrigger(t.id, 'send', { parts: [10, 2] });
+    await flush();
+    expect(m.place).not.toHaveBeenCalled();
+    expect(said()).toContain('拆單的筆數和剛才顯示的不同');
+    expect(engine.getTriggers()[0]!.pending).toBeTruthy();
+    await engine.resolvePendingTrigger(t.id, 'send', { parts: plan.steps[0]!.parts });
     await flush();
     expect(lots()).toEqual([5, 5, 2]);
     expect(engine.getExits()[0]).toMatchObject({ quantity: 12, parts: [{ quantity: 5 }, { quantity: 5 }, { quantity: 2 }] });

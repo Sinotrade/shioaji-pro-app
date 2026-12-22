@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./stream', () => ({ getQuote: () => undefined, onAnyTick: () => () => undefined }));
 
-import { getAutoSplit, getSplitRecords, partsText, reservationTime, sendParts, setAutoSplit, splitInterrupted, splitLine, splitParts, splitStoppedText, stopSplits } from './order-split';
+import { getAutoSplit, getSplitRecords, partsList, partsText, planText, REVERSE_NOTE, reservationTime, sendParts, setAutoSplit, splitInterrupted, splitLine, splitParts, splitStoppedText, stopSplits } from './order-split';
 import type { ContractBase } from './types/contract';
 import type { Trade } from './types/order';
 
@@ -62,6 +62,9 @@ describe('怎麼拆', () => {
             .toEqual([false, false, false, false]);
     });
     it('writes the parts shortly', () => {
+        expect([partsList([5, 3]), partsList([5, 5, 5, 5, 5, 5, 2]), partsList([5, 5, 5, 5])]).toEqual(['5 口、3 口', '5 口 × 6 筆、2 口 × 1 筆', '5 口 × 4 筆']);
+        expect(planText({ steps: [{ label: '平倉賣出', parts: [5, 3] }, { label: '開倉賣出', parts: [5, 3] }], type: '市價', note: REVERSE_NOTE }))
+            .toBe('平倉賣出 5 口、3 口，再開倉賣出 5 口、3 口，共 4 筆（市價），依序送出；各筆成交價可能不同。平倉沒有全部完成就不會開倉');
         expect([partsText([5, 5, 2]), partsText([5, 5, 5, 5, 5, 2]), partsText([5, 5, 5, 5, 5])]).toEqual(['5＋5＋2', '5×5＋2', '5×5']);
     });
 });
@@ -69,7 +72,7 @@ describe('怎麼拆', () => {
 describe('數量旁的那一行', () => {
     const line = (quantity: number, now: number, price_type: 'MKT' | 'LMT' = 'MKT') => splitLine(TXF, { price_type, quantity, entry: true }, { now });
     it('says how it is split, or that it will not be sent', () => {
-        expect(line(12, NIGHT)).toEqual({ text: '每筆最多 5 口，將拆成 3 筆', tone: 'info' });
+        expect(line(12, NIGHT)).toEqual({ text: '市價拆 3 筆：5 口、5 口、2 口，成交價可能不同', tone: 'info' });
         setAutoSplit(false);
         expect(line(12, NIGHT)).toEqual({ text: '每筆最多 5 口，不會送出', tone: 'warn' });
     });

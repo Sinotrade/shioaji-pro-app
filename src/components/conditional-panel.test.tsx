@@ -35,7 +35,7 @@ vi.mock('../lib/conditional/use-conditional', async () => {
 vi.mock('../lib/trigger-engine', () => ({
     setTriggerPaused: m.pause,
     removeTrigger: m.remove,
-    resolvePendingTrigger: m.resolve,
+    pendingSendPlan: () => null, resolvePendingTrigger: m.resolve,
     modifyTrigger: m.modify,
     setTriggerGroup: m.group,
     modifyTriggerGroup: m.modify,
@@ -178,7 +178,7 @@ describe('ConditionalPanel', () => {
         await click(button(r, '現在送出'));
         expect(m.resolve).not.toHaveBeenCalled();
         await click(button(r, '確認送出'));
-        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [] });
         // 保留盯價: the secondary action, in the primary slot's menu
         await click(byLabel(r, '其他動作')[0]!);
         await click(button(r, '保留盯價'));
@@ -229,7 +229,7 @@ describe('ConditionalPanel', () => {
         const r = render();
         await click(button(r, '現在送出'));
         await click(button(r, '確認送出'));
-        expect(m.resolve).toHaveBeenCalledWith('d', 'send', { allowUnpast: false });
+        expect(m.resolve).toHaveBeenCalledWith('d', 'send', { allowUnpast: false, parts: [] });
     });
 
     it('header: 設定 and 全平並取消 open their dialogs; 全部暫停 pauses (entries by default)', async () => {

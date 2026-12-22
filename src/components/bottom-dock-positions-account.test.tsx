@@ -67,7 +67,7 @@ async function click(label: string) {
 it('closes the row owner with Cover even when another account is selected', async () => {
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
     await mount(position); await click('平');
-    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 3, { account: owner, ocType: 'Cover', beforeSend: expect.any(Function), serverMode: expect.any(Function), split: { entry: false, quiet: true } }]);
+    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 3, { account: owner, ocType: 'Cover', beforeSend: expect.any(Function), serverMode: expect.any(Function), split: { entry: false, quiet: true, parts: [3] } }]);
 });
 it('labels and blocks flattening only a position that needs reconciliation', async () => {
     await mount({ ...position, reconcileReason: '成交無法安全投影' });
@@ -91,7 +91,7 @@ it.each([true, false, undefined])('allows unsigned position exits only when simu
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
     await mount({ ...position, account: unsigned }); await click('平');
     if (simulation === true) {
-        expect(mocks.place.mock.calls[0]![4]).toEqual({ account: unsigned, ocType: 'Cover', beforeSend: expect.any(Function), serverMode: expect.any(Function), split: { entry: false, quiet: true } });
+        expect(mocks.place.mock.calls[0]![4]).toEqual({ account: unsigned, ocType: 'Cover', beforeSend: expect.any(Function), serverMode: expect.any(Function), split: { entry: false, quiet: true, parts: [3] } });
         expect(unsigned.signed).toBe(false);
     } else expect(mocks.place).not.toHaveBeenCalled();
 });

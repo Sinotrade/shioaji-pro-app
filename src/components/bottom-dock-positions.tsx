@@ -10,8 +10,11 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
-import { ensureContract } from '../lib/contracts-cache';
+import { ensureContract, useContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { CloseSplitNote } from './order-split-row';
+import { useRiskSettings } from '../lib/risk';
+import { MARKET_LIMIT } from '../lib/taifex-order-limit';
 import { reversePlan, splitParts, splitStoppedText } from '../lib/order-split';
 import { stillOpenText } from '../lib/taifex-order-limit';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -149,6 +152,7 @@ export function PositionsPane({
     const yesterdayNotice = yesterdayQuantityNotice(useServerInfo());
     const priv = usePrivacyMode();
     const privMoney = usePrivacyMoney();
+    const confirmOn = useRiskSettings().confirmManualOrders;
     const [armed, setArmed] = useState(false);
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
     // 庫存列展開的逐筆明細（list_position_detail）：台股、美股同一種互動
@@ -346,7 +350,7 @@ export function PositionsPane({
                 }
                 const placed: PlacedOrder | undefined = await placeQuickOrder(contract, exit, null, qty,
                     { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: (part = 0) => { if (part === 0) voice.beforeSend(); }, serverMode,
-                        ...(mode2 === 'close' ? { split: { entry: false, quiet: true } } : {}) });
+                        ...(mode2 === 'close' ? { split: { entry: false, quiet: true, parts: how.parts } } : {}) });
                 const stopped = placed?.split && splitStoppedText(placed.split, secretMoney);
                 if (stopped) throw new Error(stopped);
             } catch (e) {
@@ -739,6 +743,9 @@ export function PositionsPane({
                                     >
                                         反
                                     </button>
+                                    {!confirmOn && p.account?.account_type === 'F' && p.quantity > MARKET_LIMIT.night && (
+                                        <CloseSplitNote code={p.code} quantity={p.quantity} />
+                                    )}
                                 </td>
                             )}
                         </tr>

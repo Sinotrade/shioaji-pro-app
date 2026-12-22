@@ -14,6 +14,7 @@ vi.mock('../hooks/use-esc-close', () => ({ useEscClose: () => undefined }));
 vi.mock('../lib/trigger-engine', () => ({ usePendingPrices: () => m.prices }));
 vi.mock('../lib/order-confirm', () => ({
     getPendingOrderConfirm: () => m.request,
+    privacyAccountLabel: (label: string) => label,
     subscribeOrderConfirm: () => () => undefined,
     resolveOrderConfirm: m.resolve,
 }));
@@ -46,6 +47,26 @@ it('updates the latest trigger price inside manual confirmation and blocks confi
         expect(JSON.stringify(rendered.toJSON())).not.toContain('47,900');
     } finally {
         if (rendered) await act(async () => rendered.unmount());
+        vi.unstubAllGlobals();
+        Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    }
+});
+
+it('拆單：依序列出實際會送的每一筆、總筆數、單別與成交價說明', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.stubGlobal('document', { body: {} });
+    const before = m.request;
+    let rendered!: ReactTestRenderer;
+    m.request = { code: 'TXFR1', action: 'Sell', price: null, quantity: 16, unit: '口', simulation: true,
+        plan: { steps: [{ label: '平倉賣出', parts: [5, 3] }, { label: '開倉賣出', parts: [5, 3] }], type: '市價', note: '平倉沒有全部完成就不會開倉' } } as never;
+    try {
+        await act(async () => { rendered = create(<OrderConfirmHost />); });
+        const text = (n: { children: unknown[] }): string => n.children.map(c => typeof c === 'string' ? c : text(c as never)).join('');
+        expect(text(rendered.root.findByProps({ 'data-testid': 'order-confirm-plan' })))
+            .toBe('1. 平倉賣出5 口、3 口2. 開倉賣出5 口、3 口共 4 筆（市價），依序送出；各筆成交價可能不同。平倉沒有全部完成就不會開倉');
+    } finally {
+        if (rendered) await act(async () => rendered.unmount());
+        m.request = before;
         vi.unstubAllGlobals();
         Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
     }

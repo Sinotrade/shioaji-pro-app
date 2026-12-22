@@ -6,12 +6,11 @@
 
 import { flashReadHeld } from './flash-conditional';
 import { requestOrderConfirm, accountConfirmLabel } from './order-confirm';
-import { partsText, reversePlan, splitStoppedText, type ReversePlan } from './order-split';
+import { PLAN_CHANGED, REVERSE_NOTE, reversePlan, splitStoppedText, stepLabel, type ReversePlan, type SendPlan } from './order-split';
 import { trackSplit } from './order-split-stop';
 import { secretMoney } from './privacy';
 import { checkOrderAllowed } from './risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
-import { taifexSession } from './taifex-order-limit';
 import { OrderConfirmCancelled, placeQuickOrder } from './trade';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
@@ -21,11 +20,9 @@ const POLL_MS = 1_000;
 
 const refuse = (message: string) => Object.assign(new Error(message), { mutationNotStarted: true as const });
 
-/** 確認視窗的說明。 */
-export function reverseNote(contract: ContractBase, quantity: number, open: 'Buy' | 'Sell', plan: ReversePlan): string {
-    const session = taifexSession(contract).session === 'night' ? '盤後' : '日盤';
-    return `先平 ${quantity} 口，再${open === 'Buy' ? '買進' : '賣出'} ${quantity} 口，${session}會拆成 ${plan.close.length + plan.open.length} 筆市價（${partsText(plan.close)}、${partsText(plan.open)}）。中途被退會停下，可能只平倉或只反手一部分`;
-}
+/** 送出前給使用者看的內容；各筆就是之後照著送的 `plan`。 */
+export const reverseSendPlan = (open: 'Buy' | 'Sell', plan: ReversePlan): SendPlan => ({
+    steps: [{ label: stepLabel(open, 'Cover'), parts: plan.close }, { label: stepLabel(open, 'New'), parts: plan.open }], type: '市價', note: REVERSE_NOTE });
 
 const heldText = (net: number) => net === 0 ? '目前沒有部位' : `目前${net > 0 ? '多單' : '空單'} ${secretMoney(`${Math.abs(net)} 口`)}`;
 
@@ -39,11 +36,11 @@ export async function reverseInParts(contract: ContractBase, p: { direction: 'Bu
     const blocked = checkOrderAllowed(quantity * 2);
     if (blocked) throw refuse(blocked);
     const approved = await requestOrderConfirm({ code: contract.code, name: (contract as { name?: string }).name, action, price: null, quantity: quantity * 2, unit: '口',
-        accountLabel: accountConfirmLabel(account), note: reverseNote(contract, quantity, action, plan) }, { serverMode });
+        accountLabel: accountConfirmLabel(account), plan: reverseSendPlan(action, plan) }, { serverMode });
     if (!approved) throw new OrderConfirmCancelled();
     if (!serverMode()) throw refuse(SERVER_MODE_CHANGED_MESSAGE);
     const now = reversePlan(contract, quantity);
-    if (!now || String(now.close) !== String(plan.close) || String(now.open) !== String(plan.open)) throw refuse('確認期間已換盤，拆單的筆數不同，請重新確認');
+    if (!now || String(now.close) !== String(plan.close) || String(now.open) !== String(plan.open)) throw refuse(PLAN_CHANGED);
 
     const codes = [...new Set([contract.code, contract.target_code].filter((x): x is string => !!x))];
     const read = () => flashReadHeld(account, codes, false).catch(() => null);
@@ -54,7 +51,7 @@ export async function reverseInParts(contract: ContractBase, p: { direction: 'Bu
     };
     // source 'auto'：上面已經確認過整筆，不再逐段問；風控照樣檢查
     const send = (ocType: 'Cover' | 'Auto') => placeQuickOrder(contract, action, null, quantity, { account, serverMode, source: 'auto', ocType,
-        split: { entry: ocType === 'Auto', quiet: true }, beforeSend: (part = 0) => { if (part === 0 && ocType === 'Cover') opts.beforeSend?.(); } });
+        split: { entry: ocType === 'Auto', quiet: true, parts: ocType === 'Cover' ? plan.close : plan.open }, beforeSend: (part = 0) => { if (part === 0 && ocType === 'Cover') opts.beforeSend?.(); } });
 
     // 刪單、全平並取消在等待期間按下：開倉也不送
     let cancelled: string | null = null;

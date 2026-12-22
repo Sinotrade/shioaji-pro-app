@@ -43,7 +43,7 @@ it('splits a market order of 12 lots at night: asked once, sent 5, 5, 2 one afte
     expect(lots()).toEqual([5, 5, 2]);
     expect(seen).toEqual([0, 1, 2]);
     expect(m.confirm).toHaveBeenCalledOnce();
-    expect(m.confirm.mock.calls[0]![0]).toMatchObject({ quantity: 12, note: expect.stringContaining('拆成 3 筆（5＋5＋2）') });
+    expect(m.confirm.mock.calls[0]![0]).toMatchObject({ quantity: 12, plan: { steps: [{ label: '買進', parts: [5, 5, 2] }], type: '市價' } });
     expect(r.split).toMatchObject({ parts: 3, sent: 12, unsent: 0 });
     expect(getSplitRecords().at(-1)).toMatchObject({ state: 'done', sent: 12, orderIds: ['o1', 'o2', 'o3'] });
 });
@@ -53,6 +53,13 @@ it('refuses the whole order where the caller cannot follow several orders, and w
     await expect(placeQuickOrder(fut, 'Buy', null, 12, { account })).rejects.toMatchObject({ mutationNotStarted: true });
     localStorage.setItem('sj-pro-order-auto-split', '0');
     await expect(placeQuickOrder(fut, 'Buy', null, 12, { account, split: {} })).rejects.toThrow('自動拆單');
+    expect(m.confirm).not.toHaveBeenCalled();
+    expect(m.future).not.toHaveBeenCalled();
+});
+
+it('does not send parts other than those shown before the call', async () => {
+    at(DAY);
+    await expect(placeQuickOrder(fut, 'Sell', null, 12, { account, split: { parts: [5, 5, 2] } })).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('拆單的筆數和剛才顯示的不同') });
     expect(m.confirm).not.toHaveBeenCalled();
     expect(m.future).not.toHaveBeenCalled();
 });

@@ -82,10 +82,10 @@ const buy = async () => { for (let i = 0; i < 2; i++) await act(async () => { aw
 
 it('夜盤市價 12 口：送出前先寫明，確認一次，依序送 5、5、2', async () => {
     await mount(12);
-    expect(row()).toContain('每筆最多 5 口，將拆成 3 筆');
+    expect(row()).toContain('市價拆 3 筆：5 口、5 口、2 口，成交價可能不同');
     await buy();
     expect(m.confirm).toHaveBeenCalledOnce();
-    expect(m.confirm.mock.calls[0]![0].note).toContain('5＋5＋2');
+    expect(m.confirm.mock.calls[0]![0].plan).toMatchObject({ steps: [{ parts: [5, 5, 2] }], type: '市價' });
     expect(lots()).toEqual([['A', 5], ['A', 5], ['A', 2]]);
     for (const c of m.future.mock.calls) expect(c[1]).toMatchObject({ price_type: 'MKT', order_type: 'IOC' });
     expect(feedback()).toContain('已送出 12 口，拆成 3 筆');
@@ -95,7 +95,7 @@ it('上限以內：一筆送出，不提拆單', async () => {
     await mount(5);
     await buy();
     expect(lots()).toEqual([['A', 5]]);
-    expect(m.confirm.mock.calls[0]![0].note).not.toContain('拆成');
+    expect(m.confirm.mock.calls[0]![0]).not.toHaveProperty('plan');
 });
 
 it('關閉自動拆單：不送、不問', async () => {
@@ -124,6 +124,9 @@ it('分倉：每戶各自拆單；一戶結果不明就全部停下', async () =
     };
     await split();
     expect(lots()).toEqual([['A', 5], ['A', 1], ['B', 5], ['B', 1]]);
+    // 確認一次，每戶各筆都列出來
+    expect(m.confirm).toHaveBeenCalledOnce();
+    expect(m.confirm.mock.calls[0]![0].plan.steps.map((s: { parts: number[] }) => s.parts)).toEqual([[5, 1], [5, 1]]);
     await act(async () => view.unmount());
     m.future.mockClear();
     results = [null, Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true })];

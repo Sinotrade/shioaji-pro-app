@@ -4,9 +4,10 @@
 
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { getCachedContract } from '../lib/contracts-cache';
-import { dismissSplitRecord, mayNeedSplit, setAutoSplit, splitInterrupted, splitLine, splitRecordText, unsentOf, useAutoSplit, useSplitRecords,
+import { getCachedContract, useContract } from '../lib/contracts-cache';
+import { closeSplitLine, dismissSplitRecord, mayNeedSplit, setAutoSplit, splitInterrupted, splitLine, splitRecordText, unsentOf, useAutoSplit, useSplitRecords,
     type SplitOrder } from '../lib/order-split';
+import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { notify } from '../lib/trade';
 import type { ContractBase } from '../lib/types/contract';
 import { Switch } from '../ui';
@@ -29,9 +30,14 @@ async function toggle(on: boolean) {
         body: `有 ${n} 張停損停利的口數可能超過每筆上限。觸發時若超過就不會自動送出，部位會留著，並列為待確認讓你決定` });
 }
 
-export function OrderSplitRow({ contract, order, inPanel }: { contract: ContractBase; order: SplitOrder; inPanel?: boolean }) {
+export function OrderSplitRow({ contract, order, inPanel, closeLots = 0 }: {
+    contract: ContractBase; order: SplitOrder; inPanel?: boolean;
+    /** 這個面板的「平倉」不會先問時：持有的口數，要拆單就一起寫出來 */
+    closeLots?: number;
+}) {
     const auto = useAutoSplit();
     const records = useSplitRecords();
+    const privMoney = usePrivacyMoney();
     const [, tick] = useState(0);
     useEffect(() => {
         const id = setInterval(() => tick(n => n + 1), TICK_MS);
@@ -41,9 +47,13 @@ export function OrderSplitRow({ contract, order, inPanel }: { contract: Contract
     const last = records.filter(r => r.code === code).at(-1);
     const unfinished = last && (last.state === 'stopped' || splitInterrupted(last)) && (unsentOf(last) > 0 || last.unknown > 0) ? last : null;
     const line = unfinished ? { text: splitRecordText(unfinished), tone: 'warn' as const } : splitLine(contract, order, { auto });
+    const close = closeLots > 0 && !unfinished ? closeSplitLine(contract, closeLots) : null;
     return (
         <div className={`${styles.row} ${inPanel ? styles.inPanel : ''}`} data-testid='order-split-row'>
-            <span className={styles.line[line?.tone ?? 'muted']} title={line?.text} role='status'>{line?.text}</span>
+            <span className={styles.lines} title={[line?.text, privMoney ? null : close].filter(Boolean).join('\n')} role='status'>
+                {(line || !close) && <span className={`${styles.line[line?.tone ?? 'muted']} ${close ? styles.single : ''}`}>{line?.text}</span>}
+                {close && <span className={`${styles.line.info} ${line ? styles.single : ''}`}>{maskMoney(close, privMoney)}</span>}
+            </span>
             {unfinished && (
                 <button type='button' className={styles.dismiss} aria-label='知道了，收起這則拆單紀錄' title='知道了' onClick={() => dismissSplitRecord(unfinished.id)}>
                     <X className={icon.sm} aria-hidden />
@@ -56,4 +66,13 @@ export function OrderSplitRow({ contract, order, inPanel }: { contract: Contract
             </label>
         </div>
     );
+}
+
+/** 持倉列「平」旁邊：沒有開下單確認時，先寫出會拆成哪幾筆。 */
+export function CloseSplitNote({ code, quantity }: { code: string; quantity: number }) {
+    useAutoSplit();
+    const contract = useContract(code);
+    const privMoney = usePrivacyMoney();
+    const text = contract && closeSplitLine(contract, quantity);
+    return text ? <span className={styles.beside} data-testid='close-split-note'>{maskMoney(text, privMoney)}</span> : null;
 }
