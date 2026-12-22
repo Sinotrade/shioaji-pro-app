@@ -769,6 +769,17 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             expect(r.skipped.join().includes('無法確認')).toBe(reads.length === 1);
         });
 
+        it('a slow second listing does not make the fill old', async () => {
+            const at = Date.now(), row = partly(500);
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+            try {
+                m.trades.mockResolvedValueOnce([row]).mockImplementation(async () => { clock.mockReturnValue(at + 10_000); return [row]; });
+                positions(5000);
+                await run();
+                expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            } finally { clock.mockRestore(); }
+        });
+
         it('the order is over already: the same', async () => {
             m.trades.mockImplementation(async () => [lots(3, { status: 'Filled', deal_quantity: 3, deals: [{ seq: '1', quantity: 3, ts: Date.now() / 1000 }] })]);
             positions(5000);
@@ -786,14 +797,14 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         });
     });
 
-    it('a fill between the listing and the first position read is not subtracted twice', async () => {
-        const old = { seq: '1', quantity: 3, ts: Date.now() / 1000 - 60 };
+    it.each([[[2000], []], [[5000], [['Sell', 2, 'Common']]], [[5000, 5000, 5000, 2000], [['Sell', 2, 'Common']]]])('a fill between the listing and the position read, positions %s: counted once, never sold on a guess', async (reads, closes) => {
+        const old = { seq: '1', quantity: 3, ts: Date.now() / 1000 - 60 }; // its own time is not trusted
         m.trades.mockResolvedValueOnce([lots(5)]).mockImplementation(async () => [lots(5, { status: 'PartFilled', deal_quantity: 3, deals: [old] })]);
         answered(lots(5, { status: 'Cancelled', deal_quantity: 3, cancel_quantity: 2 }));
-        positions(2000);
+        positions(...reads);
         const r = await run();
-        expect(placed()).toEqual([['Sell', 2, 'Common']]);
-        expect([...r.skipped, ...r.notSent]).toEqual([]);
+        expect(placed()).toEqual(closes);
+        expect(r.skipped.join().includes('請核對持倉後再平倉')).toBe(reads.length === 1);
     });
 
     it('a fill reported only after the cancel was answered still counts', async () => {

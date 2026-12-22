@@ -355,15 +355,19 @@ const cashShares = ({ order }: Trade, lots: number) => (order.order_cond ?? 'Cas
 
 const detailedLots = (t: Trade) => (t.status.deals ?? []).reduce((a, d) => a + d.quantity, 0);
 
-/** Shares per product filled so recently that the positions may not show them;
- * a fill counted without its detail is one of them. */
-function recentFills(trades: Trade[], scope: FlattenScope, account: Account, now: number): Map<string, number> {
+const dealtLots = (t: Trade) => Math.max(t.status.deal_quantity || 0, detailedLots(t));
+
+/** Shares per product filled so recently that the positions read at `now` may
+ * not show them; so are a fill counted without its detail and one not in the
+ * `first` listing yet. */
+function recentFills(trades: Trade[], first: Trade[], scope: FlattenScope, account: Account, now: number): Map<string, number> {
     const recent = new Map<string, number>();
+    const known = new Map(first.map(t => [t.order.id, dealtLots(t)]));
     for (const t of trades) {
         const code = t.contract.target_code || t.contract.code;
         if (!inScope(scope, account as AccountRef, code)) continue;
-        const lots = (t.status.deals ?? []).reduce((a, d) => a + (d.ts > 0 && now - d.ts * 1000 < RECENT_FILL_MS ? d.quantity : 0), 0)
-            + Math.max(0, (t.status.deal_quantity || 0) - detailedLots(t));
+        const young = (t.status.deals ?? []).reduce((a, d) => a + (d.ts > 0 && now - d.ts * 1000 < RECENT_FILL_MS ? d.quantity : 0), 0);
+        const lots = Math.max(young + dealtLots(t) - detailedLots(t), dealtLots(t) - (known.get(t.order.id) ?? 0));
         const shares = cashShares(t, lots);
         if (shares) recent.set(code, (recent.get(code) ?? 0) + shares);
     }
@@ -371,7 +375,7 @@ function recentFills(trades: Trade[], scope: FlattenScope, account: Account, now
 }
 
 const sameFills = (a: Trade[], b: Trade[]) => {
-    const lots = (rows: Trade[]) => JSON.stringify(rows.map(t => [t.order.id, Math.max(t.status.deal_quantity || 0, detailedLots(t))]).filter(r => r[1]).sort());
+    const lots = (rows: Trade[]) => JSON.stringify(rows.map(t => [t.order.id, dealtLots(t)]).filter(r => r[1]).sort());
     return lots(a) === lots(b);
 };
 
@@ -456,9 +460,12 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         // stock: what fills from here on is counted against the shares held now, a
         // later read may not show it yet. Listed again after that read: a fill in
         // between would be in both.
-        if (type === 'S' && (workingInScope(owned, scope).length || recentFills(owned, scope, account, Date.now()).size)) {
+        if (type === 'S' && (workingInScope(owned, scope).length || recentFills(owned, owned, scope, account, Date.now()).size)) {
+            const first = owned;
+            let asked = Date.now();
             held.set(account, null);
             for (let i = 0; i < 3; i++) {
+                asked = Date.now();
                 const shares = await readWithin(query.read(type, account, a => fetchPositions(type, a, BASELINE_TIMEOUT_MS)), BASELINE_TIMEOUT_MS)
                     .then(rows => heldShares(planFlatten(rows.map(r => ({ ...r, account })), scope)), () => null);
                 const again = shares && await list().catch(() => null);
@@ -467,7 +474,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 owned = withAccount(again);
                 if (same) { held.set(account, shares); break; }
             }
-            for (const [code, n] of recentFills(owned, scope, account, Date.now()))
+            for (const [code, n] of recentFills(owned, first, scope, account, asked))
                 watch.stock.push({ key: `S:${account.broker_id}:${account.account_id}:${code}`, shares: () => n });
         }
         if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
