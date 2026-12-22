@@ -15,7 +15,7 @@ import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellat
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
-import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
+import { beginServerInfoRequest, captureServerMode, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
@@ -1347,6 +1347,16 @@ function observeCancel(
 
 export function updateOrderPrice(tradeId: string, price: number) {
     return tracedMutation('update_price', tradeId, async trace => {
+        // 先檢查價格，再做委託歸屬檢查；查商品要等，等待期間換了伺服器或模式就不送
+        const base = getApiBase();
+        const sameServerMode = captureServerMode();
+        const named = (await loadTradingState()).getTradingState().trades.find(t => t.order.id === tradeId);
+        if (named && !isOddLot(named.order.order_lot)) {
+            const problem = await (await import('./reprice-check')).repriceProblem(named, price);
+            if (problem) throw Object.assign(new Error(problem), { mutationNotStarted: true });
+            if (base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
+            if (!sameServerMode()) throw Object.assign(new Error('伺服器或模式已變更，未送出改價'), { mutationNotStarted: true });
+        }
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_price');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });

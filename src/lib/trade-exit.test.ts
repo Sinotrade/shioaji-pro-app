@@ -130,7 +130,7 @@ it('reports failed account queries even when no cancel requests could be made', 
     try {
         await cancelAllOrders();
         expect(m.cancel).not.toHaveBeenCalled();
-        expect(operationNotice(notice, '🚨 全部刪單')).toMatchObject({
+        expect(operationNotice(notice, '全部刪單')).toMatchObject({
             kind: 'err', body: expect.stringContaining('帳戶委託查詢失敗'),
         });
     } finally { off(); }
