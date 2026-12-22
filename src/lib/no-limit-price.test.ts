@@ -12,6 +12,7 @@ import { marketableTick, noLimitOrderType, noLimitPrice, noQuoteText, readNoLimi
 
 const ETF = { code: '00646', security_type: 'STK', exchange: 'TSE', limit_up: 99999.95, limit_down: 0.01, reference: 60 } as unknown as ContractBase & { reference: number };
 const at = (hms: string) => vi.setSystemTime(new Date(`2026-10-08T${hms}+08:00`));
+const live = (time: string, over: Record<string, unknown> = {}) => ({ date: '2026/10/08', time, simtrade: false, ...over });
 const snap = (over: Record<string, unknown> = {}) => [{ code: '00646', datetime: '2026-10-08 10:00:00', buy_price: 60.1, sell_price: 60.2, close: 60.15, ...over }];
 
 beforeEach(() => { vi.useFakeTimers(); at('10:00:05'); m.quote = undefined; m.snapshots.mockReset().mockResolvedValue(snap()); });
@@ -60,14 +61,38 @@ describe('reading it', () => {
         expect(await readNoLimitPrice(ETF, 'Sell', 55)).toEqual({ price: 58.25, from: 'opposite' });
         expect(m.snapshots).toHaveBeenCalledOnce();
     });
-    // `datetime` is the last trade; the best bid and ask are current. Thin ETFs trade once in days.
-    it.each([
-        ['from another day', '2026-09-27T13:01:23.936847'],
-        ['minutes old', '2026-10-08T09:10:00'],
-        ['without a time', undefined],
-    ])('the current best bid counts when the last trade is %s', async (_n, datetime) => {
-        m.snapshots.mockResolvedValue(snap({ datetime, close: 50 }));
+    // `datetime` is the last trade; the best bid and ask have no time, are kept
+    // overnight and in a halt, and are trial quotes from 08:30.
+    it('its best bid counts only with a trade of today', async () => {
+        m.snapshots.mockResolvedValue(snap({ datetime: '2026-10-08T09:10:00', close: 50 }));
         expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 58.25, from: 'opposite' });
+        for (const datetime of ['2026-09-27T13:01:23.936847', undefined]) {
+            m.snapshots.mockResolvedValue(snap({ datetime, close: 50 }));
+            expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 54, from: 'reference' });
+        }
+        m.snapshots.mockResolvedValue(snap({ close: 50 }));
+        at('13:24:52'); // the closing auction is about to begin
+        expect((await readNoLimitPrice(ETF, 'Sell')).from).toBe('last');
+    });
+    it('the live best bid comes first, with a trade today or not', async () => {
+        m.quote = { bidask: live('09:59:59', { bid_price: ['62'], ask_price: ['62.1'] }) };
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 60.1, from: 'opposite' });
+        expect(await readNoLimitPrice(ETF, 'Buy')).toEqual({ price: 64, from: 'opposite' });
+        m.snapshots.mockRejectedValue(new Error('offline'));
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 60.1, from: 'opposite' });
+        for (const bidask of [live('08:59:50', { bid_price: ['62'] }), { ...live('10:00:00', { bid_price: ['62'] }), date: '2026/10/07' }]) {
+            m.quote = { bidask }; // before the opening, another day
+            expect((await readNoLimitPrice(ETF, 'Sell')).from).toBe('reference');
+        }
+    });
+    it('a stop: its trigger price without a quote, and never above what that price gives', async () => {
+        m.quote = { bidask: live('09:30:00', { bid_price: ['60'], ask_price: ['60.1'] }) };
+        expect(await readNoLimitPrice(ETF, 'Sell', null, 55)).toEqual({ price: 53.35, from: 'opposite' });
+        expect(await readNoLimitPrice(ETF, 'Buy', null, 65)).toEqual({ price: 66.95, from: 'opposite' });
+        expect(await readNoLimitPrice(ETF, 'Sell', null, 62)).toEqual({ price: 58.2, from: 'opposite' });
+        m.quote = undefined;
+        m.snapshots.mockResolvedValue(snap({ buy_price: 0, close: 58 }));
+        expect(await readNoLimitPrice(ETF, 'Sell', 57, 55)).toEqual({ price: 49.5, from: 'trigger' });
     });
     it('nobody bids: today\'s trade, else the reference; never a trade of another day before them', async () => {
         m.snapshots.mockResolvedValue(snap({ buy_price: 0, close: 50 }));
@@ -77,7 +102,7 @@ describe('reading it', () => {
         expect(await readNoLimitPrice({ ...ETF, reference: 0 }, 'Sell')).toEqual({ price: 45, from: 'reference' });
     });
     it('quotes of trial matching are not used', async () => {
-        m.quote = { bidask: { simtrade: true } };
+        m.quote = { bidask: live('10:00:01', { simtrade: true, bid_price: ['60'] }) };
         expect((await readNoLimitPrice(ETF, 'Sell')).from).toBe('last');
         m.quote = undefined;
         at('13:26:00');
@@ -101,8 +126,22 @@ describe('reading it', () => {
         expect(noLimitOrderType(ETF)).toBe('ROD');
         at('09:00:00');
         expect(noLimitOrderType(ETF)).toBe('IOC');
-        m.quote = { tick: { simtrade: true } };
+        at('10:00:00');
+        m.quote = { tick: live('09:59:59', { simtrade: true }) };
         expect(noLimitOrderType(ETF)).toBe('ROD');
+    });
+    it('of the last trade and the last best prices the newer one tells of a halt', async () => {
+        const trial = live('08:59:55', { simtrade: true });
+        // nobody has traded this thin ETF since the opening
+        m.quote = { tick: trial, bidask: live('09:59:59', { bid_price: ['60'] }) };
+        expect(noLimitOrderType(ETF)).toBe('IOC');
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 58.2, from: 'opposite' });
+        m.quote = { tick: trial };
+        expect(noLimitOrderType(ETF)).toBe('IOC');
+        m.quote = { tick: live('09:40:00'), bidask: live('09:50:00', { simtrade: true }) };
+        expect(noLimitOrderType(ETF)).toBe('ROD');
+        m.quote = { tick: live('09:55:00'), bidask: live('09:50:00', { simtrade: true, bid_price: ['60'] }) };
+        expect(noLimitOrderType(ETF)).toBe('IOC');
     });
     it('IOC in continuous trading, ROD into the closing auction; asks when nobody quoted', () => {
         expect(noLimitOrderType(ETF)).toBe('IOC');
@@ -110,6 +149,7 @@ describe('reading it', () => {
         expect(noLimitOrderType(ETF)).toBe('ROD');
         expect(noQuoteText({ price: 1, from: 'opposite' })).toBeUndefined();
         expect(noQuoteText({ price: 1, from: 'last' })).toContain('沒有買賣報價');
+        expect(noQuoteText({ price: 1, from: 'trigger' })).toContain('觸發價');
     });
 });
 

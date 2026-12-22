@@ -106,6 +106,8 @@ describe('stops of a stock without daily limits', () => {
         expect(call()).toEqual({ action: 'Sell', price: 58.2, qty: 3, orderType: 'IOC', source: 'auto' });
         expect(bodies().join()).toContain('限價 58.2 賣');
         expect(bodies().join()).not.toMatch(/→ 市價/);
+        // the best prices were watched from the moment it was armed
+        expect(m.retain).toHaveBeenCalledWith(expect.objectContaining({ code: '00646' }), 'BidAsk');
     });
     it('零股: the same limit, never 0.01', async () => {
         await boot();

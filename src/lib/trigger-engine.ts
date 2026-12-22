@@ -2359,7 +2359,8 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
 /** The limit of a plan without one (no daily limits), read now. */
 async function pricedPlan(op: OrderPlan, t: TriggerOrder, contract: ContractBase, lastPrice: number | undefined): Promise<OrderPlan | string> {
     try {
-        const p = await readNoLimitPrice(contract, t.action, lastPrice);
+        // (a time condition is fired by the clock, not by a price)
+        const p = t.time ? await readNoLimitPrice(contract, t.action, lastPrice) : await readNoLimitPrice(contract, t.action, undefined, lastPrice);
         if (currentProtectionEnv() !== t.env) return '伺服器或模擬／正式模式已切換';
         const every = isOddLot(t.orderLot) ? null : matchIntervalMin(contract);
         return { ...op, price: p.price, orderType: isOddLot(t.orderLot) ? 'ROD' : noLimitOrderType(contract), confirmReason: noQuoteText(p),
@@ -3038,6 +3039,11 @@ function syncQuotes() {
             if (quoteHolds.get(key) !== hold) return;
             hold.release = feed === 'odd' ? retainQuote(contract, 'Tick', { oddLot: true })
                 : feed === 'bid' || feed === 'ask' ? retainQuote(contract, 'BidAsk') : retainQuote(contract, 'Tick');
+            // its exit is priced by the best bid / ask (no-limit-price.ts): there before it fires
+            if (hasNoDailyLimits(contract) && feed !== 'bid' && feed !== 'ask') {
+                const [own, book] = [hold.release, retainQuote(contract, 'BidAsk')];
+                hold.release = () => { own?.(); book?.(); };
+            }
             retryDelay = 5000;
             if (feedMissing.delete(code)) publishFeed();
         }).catch(() => {

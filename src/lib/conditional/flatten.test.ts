@@ -268,10 +268,11 @@ describe('executeFlatten', () => {
         m.snapshots = [{ code: '2330', datetime: '2026-10-08 10:00:00', buy_price: 970, sell_price: 975, close: 972 }];
         expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 940, 1]]);
         m.place.mockClear();
-        // no trade today: the best bid is the current one all the same
+        // no trade today: the snapshot cannot tell of which day its best bid is
         m.snapshots = [{ code: '2330', datetime: '2026-10-07 13:30:00', buy_price: 970, sell_price: 975, close: 972 }];
-        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 940, 1]]);
+        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 882, 1]]);
         // the contract cannot be read again and the App's copy is old: the quote is enough
+        m.snapshots = [{ code: '2330', datetime: '2026-10-08 10:00:00', buy_price: 970, sell_price: 975, close: 972 }];
         m.place.mockClear();
         m.fresh = null; m.cached = { ...NO_BAND, update_date: '2026/10/07' };
         expect((await sell('2026-10-08T02:00:00Z', 1500)).prices).toEqual([['Sell', 940, 1], ['Sell', 940, 500]]);
