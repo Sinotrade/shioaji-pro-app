@@ -20,7 +20,7 @@ const m = vi.hoisted(() => {
     });
     vi.stubGlobal('window', { addEventListener: () => undefined, removeEventListener: () => undefined });
     return {
-        working: [] as unknown[], place: vi.fn(),
+        working: [] as unknown[], place: vi.fn(), info: vi.fn(),
         notify: vi.fn(),
         quotes: {} as Record<string, unknown>,
         account: { account_type: 'F', broker_id: 'BR', account_id: 'A', signed: true, person_id: '', username: '' },
@@ -46,14 +46,20 @@ vi.mock('../lib/shioaji', () => ({
     fetchComboSnapshot: vi.fn(),
     fetchComboTrades: vi.fn(),
     placeComboOrder: m.place,
+    fetchInfo: m.info,
 }));
+vi.mock('../lib/stream', () => ({ getStreamStatus: () => 'live' }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 vi.mock('./combo-strategy', () => ({ OptionStrategyBuilder: () => null }));
 vi.mock('./refresh-button', () => ({ RefreshButton: () => null }));
 
 import { reportDailyPnl, setRiskSettings } from '../lib/risk';
+import { getApiBase } from '../lib/runtime';
+import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
 import { ComboTicket } from './combo-ticket';
+
+const learn = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
 
 // 價格價差 Call：canonical 腳序 [高履約, 低履約]
 const opt = (code: string, strike: number) => ({
@@ -106,6 +112,8 @@ beforeEach(() => {
     setRiskSettings({ enabled: false, maxQty: 0, maxDailyLoss: 0, locked: false });
     reportDailyPnl(0);
     setLegQuotes(50, 52, 100, 102); // 合成 買 48／賣 52
+    learn(true);
+    m.info.mockRejectedValue(new Error('down'));
     m.place.mockResolvedValue({ order: { id: 'c1', seqno: '001' }, status: { status: 'Submitted' } });
 });
 afterEach(async () => { await act(async () => view?.unmount()); });
@@ -168,6 +176,52 @@ describe('到價監控 auto-send', () => {
         expect(m.place).not.toHaveBeenCalled();
         expect(operationNotice(m.notify, '到價監控未啟動')).toMatchObject({ kind: 'err', title: '到價監控未啟動', body: expect.stringMatching(reason) });
         expect(btn('啟動監控')).toBeDefined();
+    });
+});
+
+describe('到價監控 while the server mode is unknown', () => {
+    const lose = async () => { await act(async () => { forgetServerInfo(getApiBase()); }); };
+    const touch = async () => { setLegQuotes(62, 64, 100, 102); await rerender(); }; // ask 跌到 40
+
+    it.each([true, false])('sends nothing and uses no attempt; goes on once /info confirms the same mode (simulation=%s)', async simulation => {
+        learn(simulation);
+        await render();
+        await startWatch(40);
+        await lose();
+        expect(text(btn('監控暫停中'))).toContain('監控暫停中 0/3');
+        expect(text(view.root)).toContain('到價也不送單');
+        await touch();
+        expect(m.info).toHaveBeenCalledTimes(1);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.notify).not.toHaveBeenCalled();
+        await act(async () => { learn(simulation); });
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(text(btn('監控中'))).toContain('監控中 1/3');
+    });
+
+    it('stops when the other mode comes back', async () => {
+        await render();
+        await startWatch(40);
+        await lose();
+        await touch();
+        await act(async () => { learn(false); });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '🎯 到價監控停止')).toMatchObject({ kind: 'err', body: expect.stringContaining('模式已變更') });
+        expect(btn('啟動監控')).toBeDefined();
+    });
+
+    it('a send refused because the mode was lost just before it uses no attempt', async () => {
+        m.place.mockImplementationOnce(async (_c: unknown, _o: unknown, _a: unknown, opts: { beforeDispatch: () => void }) => {
+            forgetServerInfo(getApiBase());
+            opts.beforeDispatch();
+        });
+        await render();
+        await startWatch(40);
+        await touch();
+        expect(text(btn('監控暫停中'))).toContain('監控暫停中 0/3');
+        expect(m.notify).not.toHaveBeenCalled();
+        await act(async () => { learn(true); });
+        expect(m.place).toHaveBeenCalledTimes(2);
     });
 });
 

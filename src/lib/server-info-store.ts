@@ -130,6 +130,8 @@ export function subscribeServerInfo(listener: () => void) {
 function currentServerInfo() { return infos.get(syncBase()); }
 /** Last /info observed for the current API base, without a new request. */
 export const knownServerInfo = currentServerInfo;
+/** 這個位址最後一次確認的模式（目前未知也留著）；從來沒確認過是 undefined */
+export function lastConfirmedMode(): boolean | undefined { return lastConfirmed.get(syncBase()); }
 
 /** Changes of mode or server invalidate in-flight accounting responses,
  * including a switch away and back while a request is waiting. */
