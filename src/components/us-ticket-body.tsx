@@ -15,6 +15,7 @@ import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
@@ -89,6 +90,7 @@ export function UsTicketBody({
     const [qty, setQty] = useState('1');
     const [armed, setArmed] = useState(false);
     const [busy, setBusy] = useState(false);
+    useOrderPanelBusy(busy);
     const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
     useEffect(() => {
