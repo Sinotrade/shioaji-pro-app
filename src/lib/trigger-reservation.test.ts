@@ -672,7 +672,7 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
 
     it('the stream was silent when the first exit ends: 待確認, not sent at the old price', async () => {
         await waiting();
-        await wait(60 * 60_000);
+        vi.setSystemTime(Date.now() + 60 * 60_000); // asleep: no timer ran
         await operation('Cancel', 5);
         expect(sent()).toEqual([5]);
         expect(pending()).toEqual([true]);
@@ -683,7 +683,7 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
 
     it('silent, but the first exit filled in full: ends quietly', async () => {
         await waiting();
-        await wait(60 * 60_000);
+        vi.setSystemTime(Date.now() + 60 * 60_000); // asleep: no timer ran
         hold(0);
         await deal(5);
         expect(sent()).toEqual([5]);
@@ -780,8 +780,8 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
     });
 
     it('a product whose day session runs to 16:15 is not closed at 13:45', async () => {
-        for (const [kind, last, end, goes] of [['C', '13:44:50', '13:46:00', true], ['C', '14:00:00', '14:01:00', true],
-            ['C', '16:14:30', '16:15:30', false], ['I', '13:44:50', '13:46:00', false]] as const) {
+        for (const [kind, last, end, goes] of [['C', '13:44:50', '13:45:10', true], ['C', '14:00:00', '14:00:20', true],
+            ['C', '16:14:50', '16:15:10', false], ['I', '13:44:50', '13:45:10', false]] as const) {
             const label = `${kind} ${last} ${end}`;
             m.cached = { ...TMF, underlying_kind: kind };
             vi.setSystemTime(new Date(`2026-12-22T${last}+08:00`));
@@ -867,5 +867,165 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
     it('the notice says that cancelling the other order sends this one', async () => {
         await waiting();
         expect(body()).toContain('自己刪單');
+    });
+
+    /** The first exit's 減量 report: `quantity` lots taken off. */
+    const reduce = (quantity: number, of: number) => emit(edit(fNew!, { order: { id: 'exit-1', quantity: of, account: F1, action: 'Sell' },
+        contract: { code: 'TMF', full_code: 'TMFL6' }, operation: { op_type: 'UpdateQty', op_code: '00', op_msg: '' },
+        status: { cancel_quantity: quantity }, event_id: `v1:FO:S:R:${++seq}` }));
+    const last = (title: string) => m.notify.mock.calls.map(([n]) => n as { title: string; body: string }).filter(n => n.title.includes(title)).at(-1)?.body ?? '';
+
+    it('the first exit stays working without an end: 待確認 within 30 s, and the user can send', async () => {
+        for (const how of ['not listed', 'listed as working', 'never answers'] as const) {
+            await waiting();
+            m.refreshed.mockReset();
+            if (how === 'never answers') m.refreshed.mockReturnValue(new Promise(() => undefined));
+            else m.refreshed.mockResolvedValue(how === 'not listed' ? [] : [row('Submitted', 0, 0)]);
+            await wait(30_000);
+            expect(sent(), how).toEqual([5]);
+            expect(pending(), how).toEqual([true]);
+            expect(last('待確認'), how).toContain('一直沒有結束');
+            expect(last('待確認'), how).toContain('停損賣 5 口');
+            await watch(5);
+            expect(sent(), how).toEqual([5]); // never by itself
+            await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
+            await wait(0);
+            expect(sent(), how).toEqual([5, 5]);
+            expect(m.place.mock.calls[1]![4].confirmNote, how).toContain('還沒有結束');
+        }
+    });
+
+    it('the first request never answers, or its result is unknown: 待確認 within 30 s, and the user can send', async () => {
+        for (const how of ['sending', 'unknown'] as const) {
+            m.place.mockReset();
+            m.place.mockImplementationOnce(() => how === 'sending' ? new Promise(() => undefined) : Promise.reject(new Error('timeout')));
+            m.place.mockImplementation(async () => ({ order: { id: `exit-${++orders}` }, status: { status: 'PendingSubmit' } }));
+            await waiting();
+            await wait(30_000);
+            expect(pending(), how).toEqual([true]);
+            expect(last('待確認'), how).toContain(how === 'sending' ? '還沒有回應' : '送出結果不明');
+            await watch(5);
+            expect(sent(), how).toEqual([5]);
+            await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
+            await wait(0);
+            expect(sent(), how).toEqual([5, 5]);
+        }
+    });
+
+    it('missed its end report: the read-back finds it and the rest goes out', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        m.refreshed.mockResolvedValue([row('Cancelled', 3, 2)]);
+        await wait(3000);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('after a reload the 待確認 stop can be sent although the first result is unknown', async () => {
+        m.place.mockReset();
+        m.place.mockImplementationOnce(() => new Promise(() => undefined));
+        m.place.mockImplementation(async () => ({ order: { id: `exit-${++orders}` }, status: { status: 'PendingSubmit' } }));
+        await waiting();
+        await boot(true);
+        hold(5);
+        await tick('TMFR1', 22790);
+        expect(pending()).toEqual([true]);
+        await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
+        await wait(0);
+        expect(sent()).toEqual([5, 5]);
+    });
+
+    it('a 待確認 send right after another exit went out is refused, and says why', async () => {
+        await firstFired();
+        const [b] = armed();
+        await engine.setTriggerPaused(b!.id, true);
+        await tick('TMFR1', 22790);
+        await engine.setTriggerPaused(b!.id, false);
+        await tick('TMFR1', 22790);
+        expect(pending()).toEqual([true]);
+        await engine.resolvePendingTrigger(b!.id, 'send');
+        await wait(0);
+        expect(sent()).toEqual([5]);
+        expect(last('未送出')).toContain('剛送出');
+        expect(pending()).toEqual([true]);
+    });
+
+    it('an exit of an earlier session never reserves lots, also when its end was never reported', async () => {
+        for (const [next, over] of [['2026-12-23T10:00:00', true], ['2026-12-22T15:00:10', true], ['2026-12-22T13:44:00', false]] as const) {
+            vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00'));
+            m.place.mockClear();
+            await firstFired();
+            m.trades = [];
+            vi.setSystemTime(new Date(`${next}+08:00`));
+            await boot(true);
+            hold(5);
+            await tick('TMFR1', 23000);
+            await tick('TMFR1', 22800);
+            expect(sent(), next).toEqual(over ? [5, 5] : [5]);
+        }
+    });
+
+    it('減量 and a deal for the rest end the exit, in either order; the rest goes out at once', async () => {
+        for (const order of [['reduce', 'deal'], ['deal', 'reduce']]) {
+            await waiting();
+            for (const step of order) {
+                if (step === 'reduce') await reduce(2, 5);
+                else { hold(2); await deal(3); }
+            }
+            expect(engine.getExits()[0], order.join(' ')).toMatchObject({ status: 'incomplete', filled: 3 });
+            expect(sent(), order.join(' ')).toEqual([5, 2]);
+        }
+    });
+
+    it('減量 and a deal, reports missed: found by the read-back, and in the order view after a reload', async () => {
+        await waiting();
+        hold(2);
+        m.updatedAt = 2;
+        m.refreshed.mockResolvedValue([row('Filled', 3, 2)]);
+        await wait(3000);
+        expect(sent()).toEqual([5, 2]);
+
+        await waiting();
+        await boot(true);
+        m.trades = [row('Filled', 3, 2)];
+        hold(5); // bought again since
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 22800);
+        expect(sent()).toEqual([5, 5]);
+    });
+
+    it('part of the lots goes out: the user is told what is left without a stop, and why', async () => {
+        await start2(2);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([1, 1]);
+        expect(last('只送出部分')).toMatch(/TMFR1 設定 2 口，只送出 1 口；其餘 1 口沒有送出.*停損賣 1 口.*沒有停損保護/);
+
+        await start2(1, false);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([1]);
+        expect(last('只送出部分')).toMatch(/TMFR1 設定 2 口，只送出 1 口.*目前只確認還有 1 口可平.*沒有停損保護/);
+    });
+    /** A plain 1-lot stop (when `first`) and a 2-lot chart stop at one price. */
+    async function start2(held: number, first = true) {
+        m.place.mockClear();
+        m.notify.mockClear();
+        orders = 0;
+        await boot();
+        hold(2);
+        const stop = { code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' } as const;
+        if (first) await engine.addTrigger({ ...stop, quantity: 1 }, TMF as never);
+        await engine.addChartExit(stop, TMF as never);
+        hold(held);
+        await tick('TMFR1', 23000);
+    }
+
+    it('the wait notice names the order it waits for', async () => {
+        m.trades = [];
+        await firstFired();
+        const r = row('Submitted', 0, 0);
+        m.trades = [{ ...r, order: { ...r.order, ordno: 'yA123' } }];
+        m.notify.mockClear();
+        await tick('TMFR1', 22800);
+        expect(last(WAITING)).toContain('停損賣 5 口，委託書號 yA123');
     });
 });

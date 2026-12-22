@@ -394,6 +394,7 @@ export const EXIT_WAIT_TEXT = '可平倉數量已被其他出場委託保留，�
 
 /** Why a stop that waited is held as 待確認 instead of sent. */
 export const EXIT_HOLD_TEXT = {
+    working: '前一張出場委託一直沒有結束',
     fills: '前一張出場委託的成交數量無法確認',
     position: '前一張出場委託結束後，剩餘部位無法確認',
     silent: '前一張出場委託結束時行情已中斷',
@@ -558,4 +559,11 @@ export function applyExitOrderReport<E extends BracketExit>(exit: E, report: Ord
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
     return { ...exit, [cancelled]: qty, status: 'incomplete', at: now,
         detail: report.failed ? (report.opMsg || '出場委託失敗') : `出場委託已結束，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
+}
+
+/** A working exit whose lots are all filled or taken off by 減量 has ended:
+ * no Cancel report follows. `reduced`: lots its 減量 reports took off. */
+export function endReducedExit<E extends BracketExit>(exit: E, reduced: number, now: number): E {
+    if (exit.status !== 'working' || !(reduced > 0) || exit.filled + reduced !== exit.quantity) return exit;
+    return { ...exit, [cancelled]: reduced, status: 'incomplete', at: now, detail: `出場委託已結束，成交 ${exit.filled}、減量 ${reduced}` };
 }
