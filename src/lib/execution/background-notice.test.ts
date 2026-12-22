@@ -151,7 +151,7 @@ it('an exit whose report has an unknown code: told at once and once more, on the
     const first = fire('unconfirmed', '沒見過的文字');
     expect(first).toMatchObject({ kind: 'err', title: '背景括號單出場委託結果未確認（不會自動重送）' });
     expect(first.body).toContain('TXFR1 這筆出場單可能沒有送出，部位可能沒有保護，請立刻核對委託');
-    expect(first.body).toContain('（沒見過的文字）。系統正在查詢委託清單，仍無法確認時會再通知一次');
+    expect(first.body).toContain('。券商回覆：沒見過的文字。系統正在查詢委託清單，仍無法確認時會再通知一次');
     const again = fire('stillUnconfirmed', '');
     expect(again).toMatchObject({ kind: 'err', title: '背景括號單出場委託結果查詢後仍未確認（不會自動重送）' });
     expect(again.body).toContain('委託清單也無法確認，系統不會再通知');

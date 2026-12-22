@@ -732,7 +732,8 @@ function showNotice(n: Notice, reread = false): void {
     if (risky && !owner && n.programId && !reread) { void settled().finally(() => showNotice(n, true)); return; }
     const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];
     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
-    const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
+    const text = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
+    const body = looking && text ? `券商回覆：${text}` : text;
     if (!title) return;
     if (n.code === 'flatten.failed' || n.code === 'flatten.done') {
         notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
@@ -742,7 +743,7 @@ function showNotice(n: Notice, reread = false): void {
     const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
     if (exit && owner && risky) {
         const quote = owner.binding.contract.quoteCode;
-        const why = (notFound ? `。${NOT_LISTED}` : body ? `（${body.replace(/^背景執行：/, '')}）` : '') + (looking ? `。${looking}` : '');
+        const why = (notFound ? `。${NOT_LISTED}` : body ? (looking ? `。${body}` : `（${body.replace(/^背景執行：/, '')}）`) : '') + (looking ? `。${looking}` : '');
         notify({ kind: 'err', title, body: `${quote} ${code !== 'notSent' ? unknownExitText('出場單') : '部位可能沒有保護，請立刻處理'}${why}` });
         if (!notFound) void sendExitProblemSystemNotification(quote, '出場單', code === 'notSent' ? 'not-sent' : 'unknown');
         return;
