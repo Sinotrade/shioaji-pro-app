@@ -169,6 +169,40 @@ it('a double-click never passes the two-step confirmation (送出, 取消, 移�
     expect(m.dismiss).toHaveBeenCalledWith('plan-1');
 });
 
+it('a quick second press on another button is ignored too: 立即送出 then 取消／保留 never cancels or keeps', async () => {
+    const r = render();
+    await click(button(r, '立即送出'));
+    await click(button(r, '取消這筆'), true);
+    await click(button(r, '保留'), true);
+    expect(text(button(r, '取消這筆'))).toBe('取消這筆'); // not armed
+    expect(m.resolve).not.toHaveBeenCalled();
+    await click(button(r, '再按一次確認'));
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+});
+
+it('a decided row leaving the list: a quick press on the row that takes its place is ignored', async () => {
+    m.triggers = [stop(), stop({ id: 'tg-2' })];
+    const r = render();
+    vi.advanceTimersByTime(1000);
+    m.triggers = [stop({ id: 'tg-2' })];
+    act(() => { r.update(createElement(PendingTriggers)); });
+    await click(button(r, '保留'), true);
+    expect(m.resolve).not.toHaveBeenCalled();
+    await click(button(r, '保留'));
+    expect(m.resolve).toHaveBeenCalledWith('tg-2', 'keep', { allowUnpast: false });
+});
+
+it('every button keeps the size of its longest wording in every state', async () => {
+    const r = render();
+    const sizes = () => buttons(r).map(b => b.findAll(n => typeof n.type === 'string' && n.props['data-size'] !== undefined).map(n => n.props['data-size']));
+    const before = sizes();
+    expect(before.filter(s => s.length > 1)).toHaveLength(2); // 送出 and 取消
+    await click(button(r, '立即送出'));
+    expect(sizes()).toEqual(before);
+    await click(button(r, '取消這筆'));
+    expect(sizes()).toEqual(before);
+});
+
 it('an armed confirmation times out after 10 s', async () => {
     const r = render();
     await click(button(r, '送出'));
