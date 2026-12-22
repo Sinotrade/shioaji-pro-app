@@ -109,6 +109,8 @@ import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
+import { hasNoDailyLimits } from './no-limit';
+import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
@@ -250,6 +252,7 @@ export interface ExitRecord extends BracketExit {
     reserveKey: string;
     requested: number;
     acknowledged?: boolean;
+    noLimit?: true; // went at a limit through the market (no-limit-price.ts)
 }
 
 export type NewTrigger = Omit<TriggerOrder, 'id'>;
@@ -1981,15 +1984,22 @@ export interface OrderPlan {
     price: number | null;
     futuresPriceType?: 'MKP';
     orderType?: 'ROD' | 'IOC';
+    /** A stock without daily limits: no market order (nor limit prices for
+     * 零股) — priced right before sending, see pricedPlan. */
+    noLimit?: true;
+    /** Why a manual send must be confirmed at this price. */
+    confirmReason?: string;
 }
 export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'price' | 'send' | 'ocoMode' | 'group'>,
     contract: ContractBase & { limit_up?: number; limit_down?: number }): OrderPlan | string {
+    const noLimit = hasNoDailyLimits(contract);
     if (isOddLot(t.orderLot)) {
+        if (noLimit) return { price: null, noLimit };
         const p = oddLotMarketablePrice(contract, t.action);
         return p === null || p === undefined ? ODD_PRICE_MISSING : { price: p };
     }
     const send = t.send ?? { type: 'MKT' as const };
-    if (send.type === 'MKT') return { price: null };
+    if (send.type === 'MKT') return noLimit ? { price: null, noLimit } : { price: null };
     if (send.type === 'MKP') {
         if (contract.security_type !== 'FUT' && contract.security_type !== 'OPT') return '範圍市價只適用期貨選擇權，未送出';
         return { price: null, futuresPriceType: 'MKP' };
@@ -2009,6 +2019,16 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
     // a 'fill' OCO takes off what filled: the order must end (IOC), not rest
     return { price, orderType: t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD' };
 }
+/** The limit of a plan without one (no daily limits), read now. */
+async function pricedPlan(op: OrderPlan, t: TriggerOrder, contract: ContractBase, lastPrice: number | undefined): Promise<OrderPlan | string> {
+    try {
+        const p = await readNoLimitPrice(contract, t.action, lastPrice);
+        if (currentProtectionEnv() !== t.env) return '伺服器或模擬／正式模式已切換';
+        return { ...op, price: p.price, orderType: isOddLot(t.orderLot) ? 'ROD' : noLimitOrderType(), confirmReason: noQuoteText(p) };
+    } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+    }
+}
 const ODD_PRICE_MISSING = '零股需要有效漲跌停價作為限價，未送出';
 
 function fire(t: TriggerOrder, lastPrice: number) {
@@ -2016,7 +2036,16 @@ function fire(t: TriggerOrder, lastPrice: number) {
     if (r) void dispatch(t, r.rec, lastPrice);
 }
 
+/** Priced through the market instead of at market, it can end with a rest:
+ * nothing chases it, so the user is told (a bracket tells by itself). */
+function noteNoLimitRest(before: ExitRecord | undefined, e: ExitRecord) {
+    if (!e.noLimit || e.bracketId || e.status !== 'incomplete' || before?.status === 'incomplete') return;
+    const rest = Math.max(0, e.quantity - e.filled);
+    if (rest) notify({ kind: 'err', title: '出場單沒有全部成交', body: `${e.orderCode} 剩餘 ${secretMoney(`${rest} ${stockQtyUnit(e.orderLot)}`)}沒有成交，已不受這張單保護；系統不會自動重送，請核對後自行處理` });
+}
+
 function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
+    const before = exits.find(e => e.id === id);
     let changed: ExitRecord | undefined;
     exits = exits.map(e => {
         if (e.id !== id) return e;
@@ -2028,6 +2057,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
         noteUnshown(changed);
         commit();
         emitExit(changed);
+        noteNoLimitRest(before, changed);
         settleOco(changed);
     }
     return changed;
@@ -2063,7 +2093,8 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
     updateExit(rec.id, e => ({ ...e, status: e.filled >= e.quantity ? 'filled' : 'working', orderId, at: Date.now(),
         // odd-lot exits are ROD limits at the price limit: the rest keeps
         // working until filled or cancelled (reports / 對帳), no IOC settle
-        ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以漲跌停價限價 ROD 送出，依成交回報更新` } : {}) }));
+        ...(op?.noLimit ? { noLimit: true as const } : {}),
+        ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以${op?.noLimit ? `限價 ${op.price}` : '漲跌停價限價'} ROD 送出，依成交回報更新` } : {}) }));
     for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     // a resting 觸價後限價 (ROD) settles by its reports / 對帳, not the IOC check
     if (!odd && !resting) scheduleIocCheck(rec.id);
@@ -2073,7 +2104,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         }
     }
     if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}觸發`,
-        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
+        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
@@ -2095,7 +2126,8 @@ const notStarted = (e: unknown) => !!(e as { mutationNotStarted?: boolean })?.mu
 async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     const ctx = await sendContext(t, rec.env);
     if (typeof ctx === 'string') { notSentExit(t, rec, ctx); return; }
-    const op = orderPlanFor(t, ctx.contract);
+    let op = orderPlanFor(t, ctx.contract);
+    if (typeof op !== 'string' && op.noLimit) op = await pricedPlan(op, t, ctx.contract, lastPrice);
     if (typeof op === 'string') { notSentExit(t, rec, op); return; }
     // the condition may have lapsed while the contract was being checked
     if (t.validity && Date.now() >= t.validity.until) { notSentExit(t, rec, '有效期已過，未送出'); return; }
@@ -2161,7 +2193,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
     if (typeof ctx === 'string') { refused(ctx); return; }
     const planned = planFor(first);
     if (planned.quantity <= 0) { refused(planned.detail ?? '沒有可送出的數量'); return; }
-    const op = orderPlanFor(first, ctx.contract);
+    let op = orderPlanFor(first, ctx.contract);
+    if (typeof op !== 'string' && op.noLimit) op = await pricedPlan(op, first, ctx.contract, lastPrices.get(priceKeyOf(first)));
     if (typeof op === 'string') { refused(op); return; }
     // A manual trigger may be an entry: it is a user order (risk checks,
     // manual confirm). Bracket exits stay protective.
@@ -2181,6 +2214,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
             ...(op.futuresPriceType ? { futuresPriceType: op.futuresPriceType } : {}),
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
             confirmLivePriceCode: userOrder ? priceKeyOf(first) : undefined,
+            ...(op.confirmReason ? { confirmReason: op.confirmReason } : {}),
             beforeSend: () => {
                 const cur = triggers.find(x => x.id === id);
                 if (!cur?.pending) throw new Error('已不在待確認（OCO 另一邊可能已觸發或已被處理），未送出');

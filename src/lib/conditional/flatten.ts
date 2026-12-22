@@ -23,9 +23,10 @@ import { onOrderEvent } from '../stream';
 import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades, fetchWarrants, resolveContract } from '../shioaji';
+import { hasNoDailyLimits } from '../no-limit';
+import { type NoLimitPrice, readNoLimitPrice } from '../no-limit-price';
 import { oddLotMarketablePrice } from '../odd-lot';
 import type { ContractInfo } from '../types/contract';
-import { roundToTick } from '../utils/ticksize';
 import { taipeiParts } from './session';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
 import { placeQuickOrder } from '../trade';
@@ -160,6 +161,9 @@ export interface FlattenPreviewData {
     trades: Trade[];
     /** accounts whose query failed (their part falls back to nothing) */
     failed: string[];
+    /** stocks without daily limits: the limit each close would go at now
+     * (null: no price), by `code:action` */
+    noLimit?: Record<string, NoLimitPrice | null>;
 }
 
 /** The 全平並取消 preview's data, read fresh from the broker for every
@@ -178,6 +182,13 @@ export async function loadFlattenPreview(scope: FlattenScope): Promise<FlattenPr
             ]);
             out.positions.push(...rows.map(r => ({ ...r, account })));
             out.trades.push(...trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } })));
+            // how each is closed depends on the product (no daily limits: never at market)
+            if (type === 'S') await Promise.allSettled(rows.map(async r => {
+                const contract = await bounded(ensureContract(r.code));
+                if (!hasNoDailyLimits(contract)) return;
+                const action = r.direction === 'Buy' ? 'Sell' : 'Buy';
+                (out.noLimit ??= {})[`${r.code}:${action}`] = await readNoLimitPrice(contract, action, r.last_price).catch(() => null);
+            }));
         } catch (e) {
             out.failed.push(`${label}帳戶查詢失敗：${e instanceof Error ? e.message : String(e)}`);
         }
@@ -533,13 +544,6 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
 
 const lastPriceOf = (rows: readonly { code: string; last_price?: number }[], code: string) => Number(rows.find(r => r.code === code)?.last_price) || 0;
 
-/** No daily limits (foreign-asset ETFs, new listings): listed as 99999.95 or
- * 99995 / 0.01, placeholders and not prices to send. The exchange takes no
- * market order of these at any time (營業細則 58-8, docs/qa/warrant-rules.md). */
-const noDailyLimits = (c: { limit_up?: number; limit_down?: number }) => Number(c.limit_up) >= 99_000 && Number(c.limit_down) <= 0.01;
-/** How far through the last price such a product is closed. */
-const NO_LIMIT_THROUGH = 0.1;
-
 /** The limit that closes a stock like a market order: today's price limit
  * (sell 跌停, buy 漲停). Read now: the App's copy of a contract may be
  * yesterday's (the Mac slept through the day's update), whose limit the
@@ -559,11 +563,9 @@ async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', l
     const fresh = await bounded(lookup()).catch(() => null);
     // not read: the App's copy, when it is today's
     const c = fresh && oddLotMarketablePrice(fresh, action) !== null ? fresh : today(contract) ? contract : null;
-    if (!c || !noDailyLimits(c)) return c && oddLotMarketablePrice(c, action);
-    if (warrant) return null; // no limits, no market order: left to the user (權證規則)
-    const base = last > 0 ? last : Number(c.reference);
-    const p = base > 0 ? roundToTick(contract, base * (action === 'Sell' ? 1 - NO_LIMIT_THROUGH : 1 + NO_LIMIT_THROUGH)) : 0;
-    return Number.isFinite(p) && p > 0 ? p : null;
+    if (c && hasNoDailyLimits(c)) return readNoLimitPrice(c, action, last).then(p => p.price, () => null);
+    // a warrant without limits takes no market order either: left to the user (權證規則)
+    return c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;
 }
 
 /** `last`: the last price in the position row just read (0: not known). */
@@ -592,10 +594,10 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // no market order in the closing call auction (a limit at the price limit
     // takes part in the 13:30 match instead), nor without daily limits
     const auction = inStockClosingAuction();
-    const unlimited = contract.security_type !== 'WRT' && noDailyLimits(contract);
+    const unlimited = hasNoDailyLimits(contract);
     const lotPrice = lots > 0 && (auction || unlimited) ? await price() : null;
     if (lots > 0 && lotPrice === null && (unlimited || inStockClosingAuction(Date.now(), 0)))
-        throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到成交價，未送出' : '收盤集合競價不收市價單，又查不到今天的漲跌停價，未送出'), { mutationNotStarted: true });
+        throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到報價、成交價或參考價，未送出' : '收盤集合競價不收市價單，又查不到今天的漲跌停價，未送出'), { mutationNotStarted: true });
     if (lots > 0) await placeQuickOrder(contract, o.action, lotPrice, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend,
         // like a market order it does not rest, except into the auction
         ...(lotPrice === null ? {} : { orderType: inStockClosingAuction() ? 'ROD' as const : 'IOC' as const }) });

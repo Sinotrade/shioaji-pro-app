@@ -15,6 +15,8 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
+import { hasNoDailyLimits } from './no-limit';
+import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
 import {
@@ -143,8 +145,9 @@ async function confirmManualOrder(
     livePriceCode?: string,
     credit?: string,
     serverMode?: ServerModeGuard,
+    force = false,
 ): Promise<boolean> {
-    if (!getRiskSettings().confirmManualOrders) return false;
+    if (!force && !getRiskSettings().confirmManualOrders) return false;
     const approved = await requestOrderConfirm({
         code: contract.code,
         name: (contract as Partial<ContractInfo>).name,
@@ -207,6 +210,8 @@ export async function placeQuickOrder(
         futuresPriceType?: 'MKT' | 'MKP';
         // 確認視窗多顯示一句（例如閃電下單附自動停損停利，#216）
         confirmNote?: string;
+        // 一定要使用者確認這筆的價格（手動路徑；不看「下單前確認」設定），並寫出原因
+        confirmReason?: string;
     },
 ): Promise<Trade> {
     const startedBase = getApiBase();
@@ -226,6 +231,15 @@ export async function placeQuickOrder(
     const odd = !isFuturesContract(contract) && isOddLot(opts?.orderLot);
     // 零股沒有市價單（#204）；需要立即成交的呼叫端自行帶漲跌停限價
     if (odd && price === null) throw mutationNotStartedError(ODD_LOT_TEXT.priceType);
+    let orderType = opts?.orderType;
+    let confirmReason = opts?.confirmReason;
+    // 沒有漲跌幅限制的股票不收市價單：改送穿過對手價的限價（no-limit-price.ts）
+    if (price === null && hasNoDailyLimits(contract)) {
+        const limit = await readNoLimitPrice(contract, action);
+        price = limit.price;
+        orderType = noLimitOrderType();
+        confirmReason ??= noQuoteText(limit);
+    }
     // 信用條件（閃電，整股）：照下單面板現行規則在確認前就檢查，送單時
     // placeStockOrder 會再檢查一次 — 任何路徑都不會把不支援的組合送出
     const orderCond = opts?.orderCond && opts.orderCond !== 'Cash' ? opts.orderCond : undefined;
@@ -236,7 +250,7 @@ export async function placeQuickOrder(
         if (orderCond || opts?.daytradeShort) throw mutationNotStartedError('信用條件（融資、融券、當沖先賣）只適用股票');
         const problem = futuresOrderProblem({
             price_type: price === null ? futuresPriceType : 'LMT',
-            order_type: price === null ? 'IOC' : (opts?.orderType ?? 'ROD'),
+            order_type: price === null ? 'IOC' : (orderType ?? 'ROD'),
             octype: opts?.ocType ?? 'Auto',
         });
         if (problem) throw mutationNotStartedError(problem);
@@ -250,7 +264,7 @@ export async function placeQuickOrder(
         }) ?? stockOrderProblem({
             quantity,
             price_type: price === null ? 'MKT' : 'LMT',
-            order_type: price === null ? 'IOC' : (opts?.orderType ?? 'ROD'),
+            order_type: price === null ? 'IOC' : (orderType ?? 'ROD'),
             order_lot: opts?.orderLot ?? 'Common',
             order_cond: orderCond,
             daytrade_short: daytradeShort,
@@ -292,16 +306,17 @@ export async function placeQuickOrder(
                 market: price === null,
                 futures: isFuturesContract(contract),
                 priceType: futuresPriceType,
-                orderType: opts?.orderType,
+                orderType: orderType,
                 octype: opts?.ocType,
                 credit: credit ? CREDIT_NOTE[credit] : undefined,
                 oddLotLabel: odd ? lotLabel(opts?.orderLot) : undefined,
-            }), opts?.confirmNote].filter(Boolean).join('・') || undefined,
+            }), opts?.confirmNote, confirmReason].filter(Boolean).join('・') || undefined,
             capturedAccount,
             opts?.confirmLivePriceCode,
             credit,
             // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
             sameServerMode,
+            !!confirmReason,
         );
     }
     assertTradingLive();
@@ -359,7 +374,7 @@ export async function placeQuickOrder(
             ? { agentCallId: opts.agentCallId, agentAuto: opts.agentAuto }
             : undefined,
         opts?.ocType,
-        opts?.orderType,
+        orderType,
         opts?.customField,
         opts?.onResponse,
         beforeDispatch,
@@ -422,7 +437,7 @@ async function sendOrder(
 // the price limit (盤中零股 only accepts LMT — the limit price acts as a
 // marketable order)
 export async function placeStockExitByShares(
-    contract: ContractBase & { limit_up?: number; limit_down?: number },
+    contract: ContractBase & { limit_up?: number; limit_down?: number; reference?: number },
     action: Action,
     shares: number,
     account?: Account,
@@ -449,7 +464,9 @@ export async function placeStockExitByShares(
     const odd = shares % 1000;
     const warrantProblem = warrantExitBySharesProblem(contract, shares);
     if (warrantProblem) throw mutationNotStartedError(`${warrantProblem}，尚未送出任何分單`);
-    const limitPrice = action === 'Sell' ? contract.limit_down : contract.limit_up;
+    // 沒有漲跌幅限制：整張與零股都送同一個限價（漲跌停欄位是 99999.95／0.01，不是價格）
+    const noLimit = hasNoDailyLimits(contract) ? await readNoLimitPrice(contract, action) : null;
+    const limitPrice = noLimit ? noLimit.price : action === 'Sell' ? contract.limit_down : contract.limit_up;
     if (odd && (!Number.isFinite(limitPrice) || !limitPrice || limitPrice <= 0)) throw mutationNotStartedError('零股需要有效漲跌停價，尚未送出任何分單');
     // #478 under the daily-loss limit the whole share count must be closable
     // before either leg goes out (never the 整股 leg alone)
@@ -466,16 +483,17 @@ export async function placeStockExitByShares(
     await confirmManualOrder(
         contract,
         action,
-        null,
+        noLimit ? noLimit.price : null,
         shares,
         'IntradayOdd',
-        lots > 0 && odd > 0
-            ? `拆為 ${lots} 張市價＋${odd} 股盤中零股限價`
-            : undefined,
+        [lots > 0 && odd > 0
+            ? `拆為 ${lots} 張${noLimit ? '限價' : '市價'}＋${odd} 股盤中零股限價`
+            : undefined, noLimit ? noQuoteText(noLimit) : undefined].filter(Boolean).join('・') || undefined,
         capturedAccount,
         undefined,
         undefined,
         serverMode,
+        !!noLimit && noLimit.from !== 'opposite',
     );
     assertTradingLive();
     if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
@@ -497,7 +515,8 @@ export async function placeStockExitByShares(
         const voice = voiceLeg();
         try {
             out.push(
-                await placeQuickOrder(contract, action, null, lots, {
+                await placeQuickOrder(contract, action, noLimit ? noLimit.price : null, lots, {
+                    ...(noLimit ? { orderType: noLimitOrderType() } : {}),
                     source: 'auto',
                     account: capturedAccount,
                     isAccountCurrent: opts?.isAccountCurrent,

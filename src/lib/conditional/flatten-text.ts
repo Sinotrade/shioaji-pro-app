@@ -1,5 +1,6 @@
 // src/lib/conditional/flatten-text.ts — 全平並取消 quantity wording (#226), pure.
 
+import { NO_LIMIT_TEXT } from '../no-limit';
 import { taipeiParts } from './session';
 
 /** The stock closing call auction (13:25–13:30, matched once at 13:30): the
@@ -22,9 +23,11 @@ export function quantityText(market: 'stock' | 'futures', quantity: number): str
 }
 
 /** How a close goes out: futures 範圍市價; stocks 整股市價、零股限價 (`auction`:
- * in the closing call auction whole lots go as a limit too). */
-export function closeHowText(market: 'stock' | 'futures', quantity: number, auction = false): string {
+ * in the closing call auction whole lots go as a limit too; `noLimit`: a stock
+ * without daily limits, never at market). */
+export function closeHowText(market: 'stock' | 'futures', quantity: number, auction = false, noLimit = false): string {
     if (market === 'futures') return '範圍市價';
+    if (noLimit) return NO_LIMIT_TEXT.style;
     if (auction && quantity >= 1000) return '限價（漲跌停價），13:30 收盤撮合';
     const lots = Math.floor(quantity / 1000);
     const odd = quantity % 1000;

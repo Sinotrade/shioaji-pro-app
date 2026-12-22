@@ -4,6 +4,8 @@
 
 import { Info, OctagonX, Settings2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { hasNoDailyLimits } from '../lib/no-limit';
+import { noQuoteText } from '../lib/no-limit-price';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
@@ -28,6 +30,14 @@ import { BackgroundExecutionSetting } from './background-execution-setting';
 import { Seg } from './conditional-form';
 import { Dialog } from './conditional-ui';
 import * as styles from './conditional-panel.css';
+
+/** 沒有漲跌幅限制的股票：現在平倉會用的限價；沒有對手價時寫明依什麼算的（按確認前就看得到）。 */
+function noLimitCloseText(data: Partial<FlattenPreviewData>, o: { code: string; action: string }): string {
+    const p = data.noLimit?.[`${o.code}:${o.action}`];
+    if (p === undefined) return '';
+    if (p === null) return '，查不到任何價格，不會送出';
+    return `，現在約 ${p.price}${p.from === 'opposite' ? '' : `（${noQuoteText(p)}）`}`;
+}
 
 function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
     return (
@@ -265,7 +275,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, inStockClosingAuction())}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, inStockClosingAuction(), hasNoDailyLimits(getCachedContract(o.code)))}{noLimitCloseText(source, o)}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
                         {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}

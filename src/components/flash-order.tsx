@@ -1,3 +1,4 @@
+import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -1352,7 +1353,7 @@ function FlashOrderTw({
                     notify({
                         kind: 'ok',
                         title: `⚡ ${action === 'Buy' ? '買進' : '賣出'}已送出・附停損停利`,
-                        body: `${capturedContract.code} ${q} @ ${price === null ? '市價' : fmtPrice(price)}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
+                        body: `${capturedContract.code} ${q} @ ${price !== null ? fmtPrice(price) : hasNoDailyLimits(capturedContract) ? NO_LIMIT_TEXT.style : '市價'}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
                     });
                 } else if (!result.error.startsWith('進場單已送出')) {
                     // nothing was sent (the entry-out case was already notified)
@@ -1392,7 +1393,8 @@ function FlashOrderTw({
                 kind: 'ok',
                 title: `⚡ ${oddLot ? '零股' : ''}${label ?? ''}${action === 'Buy' ? '買進' : '賣出'}已送出`,
                 body: `${capturedContract.code} ${q}${oddLot ? ' 股' : ''} @ ${
-                    price === null ? '市價' : fmtPrice(price)
+                    price !== null ? fmtPrice(price) : !hasNoDailyLimits(capturedContract) ? '市價'
+                        : `限價${trade.order?.price ? ` ${fmtPrice(trade.order.price)}` : ''}（這檔不收市價；${NO_LIMIT_TEXT.rest}）`
                 }${conditions ? ` · ${conditions}` : ''}（${orderStatusWithNumber(trade)}）${
                     prot.protect.on ? ' · 減倉，未附加停損停利' : ''}`,
             });
@@ -2143,7 +2145,7 @@ function FlashOrderTw({
                             ? '目前沒有持倉'
                             : pos.safeExit
                                 ? market === 'S'
-                                    ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（整張市價、零股以漲跌停價限價）`
+                                    ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（${hasNoDailyLimits(contract) ? '整張與零股都是限價，這檔不收市價' : '整張市價、零股以漲跌停價限價'}）`
                                     : `市價平倉 ${maskMoney(String(Math.abs(pos.net)), privMoney)}`
                                 : '持倉方向或交易條件不明，請使用持倉面板確認'}
                     disabled={!pos || !!paused || !pos.safeExit || !armedView || !activeAccount}
