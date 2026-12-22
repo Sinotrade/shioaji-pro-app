@@ -637,7 +637,7 @@ function ConditionText({ text, width }: { text: string; width: number }) {
 
 type Column = 'name' | 'kind' | 'side' | 'condition' | 'price' | 'status' | 'validity' | 'account' | 'ops';
 /** px; 商品 holds a futures name with its month, 條件 a word with its price */
-const COLUMN_PX = { name: 140, kind: 68, side: 92, condition: 150, price: 118, status: 92, validity: 80, account: 92 };
+const COLUMN_PX = { name: 140, kind: 68, side: 92, condition: 150, price: 118, status: 92, validity: 80, account: 100 };
 
 /** 操作 is as wide as the widest row's buttons (RowActions: one text button, then icons) */
 function opsWidth(rows: readonly CondRow[]): number {
@@ -650,7 +650,8 @@ function opsWidth(rows: readonly CondRow[]): number {
 }
 
 /** The columns that fit and their widths. 帳戶, 有效期, 現價 and then 類型 give way
- * first; spare room goes to 商品 and 帳戶, the rest to 條件 (no width of its own). */
+ * first; spare room goes to a second price in 條件, then to 商品 and 帳戶. 條件
+ * has no width of its own: it gets what remains. */
 function columnsFor(width: number, ops: number | null): { show: Set<Column>; px: Partial<Record<Column, number>> } {
     const show = new Set<Column>(['name', 'side', 'condition', 'status']);
     let used = COLUMN_PX.name + COLUMN_PX.side + COLUMN_PX.condition + COLUMN_PX.status + (ops ?? 0);
@@ -660,10 +661,11 @@ function columnsFor(width: number, ops: number | null): { show: Set<Column>; px:
         used += COLUMN_PX[c];
         show.add(c);
     }
-    const spare = Math.max(0, width - used);
+    // 50px: 停損 and 停利 with their prices on one line
+    const spare = Math.max(0, width - used - 50);
     return { show, px: { ...COLUMN_PX, condition: undefined, ops: ops ?? undefined,
         name: COLUMN_PX.name + Math.min(60, Math.round(spare * 0.7)),
-        account: COLUMN_PX.account + (show.has('account') ? Math.min(34, Math.round(spare * 0.3)) : 0) } };
+        account: COLUMN_PX.account + (show.has('account') ? Math.min(26, Math.round(spare * 0.3)) : 0) } };
 }
 
 function TableRow({ row, columns, width, expanded, onToggle }: { row: CondRow; columns: Set<Column>; width: number; expanded: boolean; onToggle: () => void }) {
