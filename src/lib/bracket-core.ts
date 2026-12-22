@@ -389,6 +389,9 @@ export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
     return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
 }
 
+/** History line of a stop / take that waits for another exit of its position. */
+export const EXIT_WAIT_TEXT = '可平倉數量已被其他出場委託保留，等它結束後依剩餘部位送出';
+
 /** Lots the exit's Cancel report said were returned (that operation only). */
 export function exitCancelled(e: BracketExit) {
     return e[cancelled] ?? 0;
