@@ -8,6 +8,7 @@ on:
     paths:
       - 'installer/windows/**'
       - 'scripts/windows-installer/**'
+      - 'scripts/installer-test/**'
       - '.github/workflows/windows-installer.yml'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
@@ -64,17 +65,12 @@ jobs:
           - { name: pages-en, os: windows-latest, scenarios: pages-en-100 pages-en-150 }
           - { name: updates, os: windows-latest, scenarios: update-me update-0.1.40 update-all-refused two-copies silent }
           - { name: all-users, os: windows-latest, scenarios: update-all-admin wizard-all from-msi looks }
+          - { name: folders, os: windows-latest, scenarios: folders close-refused silent-all-users msi-restart }
           - { name: windows-10-generation, os: windows-2022, scenarios: pages-zh-100 looks }
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # snapshot.ps1 / marker.ps1 of the published-release tests, until that branch is merged
-      - name: Fetch the shared snapshot scripts
-        if: hashFiles('scripts/installer-test/snapshot.ps1') == ''
-        run: |
-          git fetch -q --depth 1 https://github.com/${{ github.repository }}.git test/windows-installer-updates
-          git checkout FETCH_HEAD -- scripts/installer-test
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
@@ -128,7 +124,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: test/windows-installer-updates
       - uses: actions/download-artifact@v4
         with:
           name: test-installer
@@ -141,8 +136,7 @@ jobs:
         run: |
           # our installer has the name of the newest release, so the script does not download that one
           Get-Item "C:\t\Shioaji.Pro_${env:NEW_VERSION}_x64-setup.exe"
-          # our button for an existing install; and nobody is here to answer the administrator prompt
-          (Get-Content scripts/installer-test/run.ps1 -Raw).Replace("`$press = 'Next >',", "`$press = 'Next >', 'Update',") | Set-Content scripts/installer-test/run.ps1
+          # nobody is here to answer the administrator prompt
           Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System ConsentPromptBehaviorUser 0
           ./scripts/installer-test/run.ps1 -Scenario $env:SCENARIO
           $code = $LASTEXITCODE

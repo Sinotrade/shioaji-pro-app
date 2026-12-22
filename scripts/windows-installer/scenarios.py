@@ -436,7 +436,150 @@ def looks():
     high_contrast(False)
 
 
+# ---- all users in an own folder: nobody else may change the App -------------
+def try_to_change(who, folder, parent=None):
+    """What a program of an ordinary account could try. Returns what worked."""
+    out = who.ps(f"""
+$d = '{folder}'; $ErrorActionPreference = 'Stop'
+try {{ Set-Content "$d\\planted.dll" x; 'new file' }} catch {{}}
+try {{ [IO.File]::Open("$d\\{APP}", 'Open', 'Write').Close(); 'write App' }} catch {{}}
+try {{ Rename-Item "$d\\uninstall.exe" gone.exe; 'rename uninstaller' }} catch {{}}
+try {{ Rename-Item $d moved; 'move folder' }} catch {{}}
+{f"try {{ Rename-Item '{parent}' sjmoved; 'move parent' }} catch {{}}" if parent else ''}
+if (Test-Path "$d\\{APP}") {{ 'can read' }}
+""", "attack")
+    say(f"  ordinary account could: {out.split()}")
+    return [x.strip() for x in out.splitlines() if x.strip() != "can read"], "can read" in out
+
+
+def folders():
+    who = User("sjtest", admin=False)
+    marker(who)
+    write_policy("ConsentPromptBehaviorUser", 0)
+    who.ps(r"New-Item -ItemType Directory C:\sjopen, 'C:\sjempty\Shioaji Pro', 'C:\sjfull' | Out-Null; Set-Content C:\sjfull\version.dll x; cmd /c mklink /J C:\sjlink C:\sjopen", "mkdirs")
+    say("-- the options page")
+    for lang, L, lcid in (("zh", ZH, 1028), ("en", EN, 1033)):
+        p = who.start(f"{NEW} /SJLANG={lcid}")
+        w = window(L["me"])
+        w.click(L["all"])
+        text_ = "其他帳號可以更改" if lang == "zh" else "Other accounts can change"
+        for folder, ok in ((r"C:\sjopen\Shioaji Pro", False), (r"C:\sjfull", False), (r"C:\sjlink\Shioaji Pro", False),
+                           (r"C:\sjnew\..\sjopen\Shioaji Pro", False), (r"C:\Users\Public\Shioaji Pro", False),
+                           (r"C:\sjnew\apps\Shioaji Pro", True), (r"C:\Shioaji Pro", True), (PF, True)):
+            w.set_text(w.edit(), folder)
+            check(w.has(text_) != ok and bool(u.IsWindowEnabled(w.button(1))) == ok, f"{folder} is {'accepted' if ok else 'refused'}")
+            if folder == r"C:\sjopen\Shioaji Pro":
+                w.shot(f"{lang}-100-20-shared-folder-error")
+        press(ESC)
+        p.wait(10)
+    check(not Path(r"C:\sjnew").exists(), "checking does not create the folder")
+
+    for folder in (r"C:\sjopen\Shioaji Pro", r"C:\sjfull", r"C:\sjlink\Shioaji Pro"):
+        check(run(Me(), f"{NEW} /S /AllUsers /D={folder}") not in (0, None), "silent: open folder stops with an error")
+        check(not Path(folder, APP).exists(), "nothing was installed there")
+    check(not snapshot(who)["apps"], "no entry was left")
+
+    say("-- new folders get their own permissions")
+    folder = r"C:\sjnew\apps\Shioaji Pro"
+    check(run(Me(), f"{NEW} /S /AllUsers /D={folder}") == 0, "installed in a new folder")
+    say(ps(f"icacls 'C:\\sjnew'; icacls '{folder}'; icacls '{folder}\\{APP}'; (Get-Acl '{folder}').Owner"))
+    worked, readable = try_to_change(who, folder, r"C:\sjnew")
+    check(not worked and readable, "an ordinary account can run but not change it")
+    check(run(Me(), f"{NEW} /S") == 0, "update in place")
+    check(try_to_change(who, folder, r"C:\sjnew") == ([], True), "still protected after an update")
+    who.start(f'"{folder}\\{APP}"')
+    app_opened(who)
+    stop_apps()
+    run(Me(), f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
+    check(not Path(folder).exists(), "own folder was removed")
+
+    say("-- an empty folder that an ordinary account made")
+    folder = r"C:\sjempty"
+    who.ps(r"Remove-Item 'C:\sjempty\Shioaji Pro'", "rm")
+    check(run(Me(), f"{NEW} /S /AllUsers /D={folder}") == 0, "installed")
+    check(try_to_change(who, folder) == ([], True), "protected")
+    run(Me(), f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
+    ps(r"Remove-Item -Recurse -Force C:\sjnew, C:\sjopen, C:\sjfull, C:\sjempty -ErrorAction SilentlyContinue; cmd /c rmdir C:\sjlink; exit 0")
+
+
+def close_refused():
+    """All users, App open, 'close it for me', but nobody approves."""
+    L = ZH
+    who = User("sjtest", admin=False)
+    marker(who)
+    write_policy("ConsentPromptBehaviorUser", 0)
+    run(Me(), f"{release_file(OLD_VERSION)} /S /AllUsers")
+    stop_apps()
+    say("-- App started through another path")
+    ps(f"cmd /c mklink /J C:\\sjlink '{PF}'")
+    who.start(rf'"C:\sjlink\{APP}"')
+    before = wait_for("App", apps, 30)
+    time.sleep(5)
+    say(f"  running as {before[0]['path']}")
+    p = who.start(f"{NEW} /SJLANG=1028")
+    w = window(L["now"])
+    w.click(L["update"])
+    w = window(L["running"])
+    w.click(L["close_app"])
+    time.sleep(4)
+    w = window(L["running"])
+    check(p.code() is None and w and w.has(L["running"]), "refused: the page stays")
+    check([x["pid"] for x in apps()] == [x["pid"] for x in before], "refused: the App was never closed")
+    w.shot("zh-100-21-close-refused")
+    press(ESC)
+    p.wait(10)
+    stop_apps()
+    ps("cmd /c rmdir C:\\sjlink")
+    expect_one(snapshot(who), OLD_VERSION, "all", PF)
+
+
+def silent_all_users():
+    """/S /AllUsers by an administrator who has a copy of his own."""
+    me = Me()
+    check(run(me, f"{NEW} /S /CurrentUser") == 0, "own copy")
+    check(run(me, f"{NEW} /S /AllUsers") == 0, "/S /AllUsers")
+    check(Path(PF, APP).exists(), "installed for all users")
+    check(read_hklm(rf"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}", "DisplayVersion") == NEW_VERSION, "entry for all users")
+    run(me, f'"{os.environ["LOCALAPPDATA"]}\\Programs\\{PRODUCT}\\uninstall.exe" /S')
+    time.sleep(5)
+    check(Path(PF, APP).exists(), "removing the own copy leaves the other")
+
+
+def msi_restart():
+    """Windows Installer wants a restart because a program holds an old file."""
+    trace = Path(os.environ["TEMP"], "sj-trace.txt")
+    for share, name in ((5, "can be moved away"), (1, "cannot be moved")):
+        say(f"-- a file in use that {name}")
+        run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
+        code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
+                f"print(k.CreateFileW(r'{PF}\\mkcert.exe',0x80000000,{share},None,3,0,None),flush=True);time.sleep(120)")
+        holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        say(f"  handle {holder.stdout.readline().strip()}")
+        trace.unlink(missing_ok=True)
+        result = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
+        lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
+        removal = next((x for x in lines if x.startswith("msiexec")), "msiexec not run")
+        say(f"  {removal}, holder still running: {holder.poll() is None}")
+        pending = read_hklm(r"SYSTEM\CurrentControlSet\Control\Session Manager", "PendingFileRenameOperations") or []
+        doomed = [x for x in pending if PF.lower() in x.lower()]
+        say(f"  to be deleted at the restart: {[x for x in pending if x][:8]}")
+        check("3010" in removal, "Windows Installer asked for a restart")
+        if share == 5:
+            check(result == 0 and Path(PF, APP).exists(), "restart needed is not a failure")
+            check(not [x for x in doomed if x.lower().endswith(".exe")], "the restart deletes none of the new programs")
+        else:
+            check(result not in (0, None), "stops when the restart would delete the new file")
+        holder.terminate()
+        holder.wait()
+        if share == 5:
+            run(Me(), f'"{PF}\\uninstall.exe" /S')
+            time.sleep(6)
+
+
 SCENARIOS = {
+    "folders": folders, "close-refused": close_refused, "silent-all-users": silent_all_users, "msi-restart": msi_restart,
     "pages-zh-100": lambda: pages("zh", 100), "pages-en-100": lambda: pages("en", 100),
     "pages-zh-150": lambda: pages("zh", 150), "pages-en-150": lambda: pages("en", 150),
     "update-me": update_me, "update-0.1.40": lambda: update_me("0.1.40"),

@@ -43,6 +43,8 @@ LangString sjUacNote ${LANG_ENGLISH} "Windows will ask for administrator approva
 LangString sjUacNote ${LANG_TRADCHINESE} "按下後，Windows 會要求系統管理員同意"
 LangString sjNotWritable ${LANG_ENGLISH} "Can't write to this folder. Change it, or choose All users."
 LangString sjNotWritable ${LANG_TRADCHINESE} "無法寫入這個資料夾。請換位置，或改選「所有人」。"
+LangString sjSharedFolder ${LANG_ENGLISH} "Other accounts can change files here. Choose another folder."
+LangString sjSharedFolder ${LANG_TRADCHINESE} "其他帳號可以更改這裡的檔案。請用預設位置或換資料夾。"
 LangString sjBadPath ${LANG_ENGLISH} "Enter a full folder path, such as C:\Apps\${PRODUCTNAME}"
 LangString sjBadPath ${LANG_TRADCHINESE} "請輸入完整的資料夾路徑，例如 C:\Apps\${PRODUCTNAME}"
 LangString sjNoDrive ${LANG_ENGLISH} "This drive or network location was not found"

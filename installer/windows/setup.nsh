@@ -27,6 +27,12 @@ Var SjOpen
 Var SjDone        ; 1 = the administrator copy already installed everything
 Var SjError
 Var SjAppPid
+Var SjClose       ; 1 = the person agreed to have the App closed
+Var SjAclPath
+Var SjAclDir
+Var SjAclMask
+Var SjAclInherit
+Var SjAclState
 
 Var SjPage
 Var SjDpi
@@ -92,6 +98,10 @@ Var SjBar
   ${GetOptions} $CMDLINE "/SJELEV" $0
   ${IfNot} ${Errors}
     StrCpy $SjElevated 1
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/SJCLOSE" $0
+  ${IfNot} ${Errors}
+    StrCpy $SjClose 1
   ${EndIf}
 !macroend
 
@@ -230,6 +240,13 @@ Function SjInit
   ; ---- existing installs
   !insertmacro SjReadInstall HKCU $SjUserDir $SjUserVersion
   ${IfThen} $SjElevated = 1 ${|} StrCpy $SjUserDir "" ${|} ; may be another account
+  ${If} ${Silent}
+    ; Asked for by name: a per-user copy of this account does not change that.
+    ${GetOptions} $CMDLINE "/AllUsers" $0
+    ${IfNot} ${Errors}
+      StrCpy $SjUserDir ""
+    ${EndIf}
+  ${EndIf}
   !insertmacro SjReadInstall HKLM $SjAllDir $SjAllVersion
   Call SjFindMsi
   ${If} $SjAllDir == ""
@@ -365,6 +382,7 @@ Function SjElevate
   ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|}
   ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|}
   ${IfThen} $NoShortcutMode = 1 ${|} StrCpy $R1 "$R1 /NS" ${|}
+  ${IfThen} $SjClose = 1 ${|} StrCpy $R1 "$R1 /SJCLOSE" ${|}
   StrCpy $R1 "$R1 /D=$INSTDIR" ; must stay last, without quotes
 
   ; SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI
@@ -385,6 +403,54 @@ FunctionEnd
 
 ; ------------------------------------------------------------- running App ---
 
+; in $7 = file, out $8 = its identity (volume and file number) or ""
+Function SjFileId
+  StrCpy $8 ""
+  System::Call 'kernel32::CreateFileW(w r7, i 0, i 7, p 0, i 3, i 0, p 0) p .r9'
+  ${If} $9 P<> -1
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    System::Alloc 52
+    Pop $3
+    System::Call 'kernel32::GetFileInformationByHandle(p r9, p r3) i .r0'
+    ${If} $0 <> 0
+      System::Call '*$3(i, i, i, i, i, i, i, i .r0, i, i, i, i .r1, i .r2)'
+      StrCpy $8 "$0:$1:$2"
+    ${EndIf}
+    System::Free $3
+    System::Call 'kernel32::CloseHandle(p r9)'
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  ${EndIf}
+FunctionEnd
+
+; in $7 = program file of a process, out $8 = 1 when it is the App in $INSTDIR.
+; Compares the file itself: a junction or a mapped drive gives it another path.
+Function SjIsOurApp
+  ${If} $7 == "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $8 1
+    Return
+  ${EndIf}
+  Call SjFileId
+  ${If} $8 == ""
+    StrCpy $8 0
+    Return
+  ${EndIf}
+  Push $8
+  StrCpy $7 "$INSTDIR\${MAINBINARYNAME}.exe"
+  Call SjFileId
+  Pop $7
+  ${If} $7 == $8
+    StrCpy $8 1
+  ${Else}
+    StrCpy $8 0
+  ${EndIf}
+FunctionEnd
+
 ; $SjAppPid = a running App whose file is in $INSTDIR, or 0. Upstream compares
 ; the file name only, which also matches another copy somewhere else.
 Function SjFindApp
@@ -402,7 +468,8 @@ Function SjFindApp
       ${If} $6 P<> 0
         System::Call 'kernel32::QueryFullProcessImageNameW(p r6, i 0, w .r7, *i 1024)'
         System::Call 'kernel32::CloseHandle(p r6)'
-        ${If} $7 == "$INSTDIR\${MAINBINARYNAME}.exe"
+        Call SjIsOurApp
+        ${If} $8 = 1
           StrCpy $SjAppPid $4
           ${ExitDo}
         ${EndIf}
@@ -427,7 +494,8 @@ Function SjCloseApp
     System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i $SjAppPid) p .r6'
     ${If} $6 P<> 0
       System::Call 'kernel32::QueryFullProcessImageNameW(p r6, i 0, w .r7, *i 1024)'
-      ${If} $7 == "$INSTDIR\${MAINBINARYNAME}.exe"
+      Call SjIsOurApp
+      ${If} $8 = 1
         System::Call 'kernel32::TerminateProcess(p r6, i 0)'
         System::Call 'kernel32::WaitForSingleObject(p r6, i 5000)'
       ${EndIf}
@@ -438,6 +506,201 @@ Function SjCloseApp
   !insertmacro SjTrace "SjCloseApp end"
 FunctionEnd
 
+; ------------------------------------------------- folder for all accounts ---
+; The App in this folder is started for every account, and its uninstaller runs
+; as administrator, so no ordinary account may be able to change it.
+
+; in $3 = SID, out $4 = 1 for Windows itself and administrators
+Function SjTrustedSid
+  StrCpy $4 ""
+  System::Call 'advapi32::ConvertSidToStringSidW(p r3, *w .r4)'
+  ${If} $4 == "S-1-5-18"        ; SYSTEM
+  ${OrIf} $4 == "S-1-5-32-544"  ; Administrators
+  ${OrIf} $4 == "S-1-3-0"       ; creator / owner: the owner is checked by itself
+  ${OrIf} $4 == "S-1-3-4"
+  ${OrIf} $4 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" ; TrustedInstaller
+    StrCpy $4 1
+  ${Else}
+    StrCpy $4 0
+  ${EndIf}
+FunctionEnd
+
+; Out: $0 = 1 when only trusted accounts have a right of $SjAclMask on $SjAclDir,
+; 0 when others have, 2 when Windows does not tell. $SjAclInherit = 1 also counts
+; what new files in the folder would get.
+Function SjAclOk
+  StrCpy $0 2
+  System::Call 'kernel32::GetFileAttributesW(w "$SjAclDir") i .r1'
+  ${IfThen} $1 = -1 ${|} Return ${|}
+  IntOp $1 $1 & 0x400
+  ${If} $1 <> 0 ; a link: its target may be anywhere
+    StrCpy $0 0
+    Return
+  ${EndIf}
+  ; SE_FILE_OBJECT, OWNER | DACL
+  System::Call 'advapi32::GetNamedSecurityInfoW(w "$SjAclDir", i 1, i 5, *p .r3, p 0, *p .r2, p 0, *p .r1) i .r5'
+  ${IfThen} $5 <> 0 ${|} Return ${|}
+  StrCpy $0 0
+  Call SjTrustedSid
+  ${If} $4 = 1
+  ${AndIf} $2 P<> 0 ; no list at all: everybody may do everything
+    System::Call '*$2(&i1, &i1, &i2, &i2 .r6)'
+    StrCpy $0 1
+    StrCpy $5 0
+    ${DoWhile} $5 < $6
+      System::Call 'advapi32::GetAce(p r2, i r5, *p .r7) i .r8'
+      ${If} $8 = 0
+        StrCpy $0 0
+        ${ExitDo}
+      ${EndIf}
+      System::Call '*$7(&i1 .r8, &i1 .r9, &i2, i .r3)'
+      IntOp $3 $3 & $SjAclMask
+      IntOp $9 $9 & 8 ; only for new files in it
+      ${If} $8 <> 1 ; 1 = denies
+      ${AndIf} $3 <> 0
+        ${If} $9 = 0
+        ${OrIf} $SjAclInherit = 1
+          IntOp $3 $7 + 8
+          Call SjTrustedSid
+          ${If} $4 <> 1
+            StrCpy $0 0
+            ${ExitDo}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      IntOp $5 $5 + 1
+    ${Loop}
+  ${EndIf}
+  System::Call 'kernel32::LocalFree(p r1)'
+FunctionEnd
+
+; Any change: write, delete, permissions, owner, all / write (generic).
+!define SJ_ACL_CHANGE 0x500D0156
+; Enough to move a parent folder away and put another one in its place.
+!define SJ_ACL_REPLACE 0x100D0040
+!define SJ_ACL_ROOT 0x100C0040 ; a drive itself cannot be moved
+
+; Can $SjAclPath be used for all accounts? Out: $SjAclState
+;   0 no   1 yes, create it with own permissions   2 yes, as it is
+;   3 yes, but it is empty and open: make it again   4 cannot be read
+Function SjCheckShared
+  !insertmacro SjTrace "SjCheckShared"
+  StrCpy $SjAclState 0
+  ${Do}
+    StrCpy $0 $SjAclPath 1 -1
+    ${IfThen} $0 != "\" ${|} ${ExitDo} ${|}
+    StrCpy $SjAclPath $SjAclPath -1
+  ${Loop}
+  System::Call 'kernel32::GetFullPathNameW(w "$SjAclPath", i ${NSIS_MAX_STRLEN}, w .r0, p 0)'
+  ${IfThen} $0 != $SjAclPath ${|} Return ${|} ; "..", trailing dots and the like
+  StrCpy $0 $SjAclPath 2 1
+  ${IfThen} $0 != ":\" ${|} Return ${|}
+  StrCpy $0 $SjAclPath 3
+  System::Call 'kernel32::GetDriveTypeW(w r0) i .r1'
+  ${IfThen} $1 <> 3 ${|} Return ${|} ; built-in drives only
+
+  ; (FileExists says no for a drive such as C:\)
+  StrCpy $SjAclDir $SjAclPath
+  System::Call 'kernel32::GetFileAttributesW(w "$SjAclDir") i .r1'
+  ${If} $1 <> -1
+    StrCpy $SjAclMask ${SJ_ACL_CHANGE}
+    StrCpy $SjAclInherit 1
+    Call SjAclOk
+    ${If} $0 = 1
+      StrCpy $SjAclState 2
+    ${ElseIf} $0 = 2
+      StrCpy $SjAclState 4
+      Return
+    ${Else}
+      ; Files may have been put there on purpose, with their own permissions.
+      ${DirState} "$SjAclDir" $0
+      ${IfThen} $0 <> 0 ${|} Return ${|}
+      StrCpy $SjAclState 3
+    ${EndIf}
+  ${EndIf}
+
+  ${Do}
+    ${GetParent} "$SjAclDir" $SjAclDir
+    ${If} $SjAclDir == ""
+      StrCpy $SjAclState 0
+      Return
+    ${EndIf}
+    StrLen $0 $SjAclDir
+    ${IfThen} $0 = 2 ${|} StrCpy $SjAclDir "$SjAclDir\" ${|}
+    System::Call 'kernel32::GetFileAttributesW(w "$SjAclDir") i .r1'
+    ${If} $1 <> -1
+      ${If} $SjAclState = 0 ; nearest folder that exists
+        StrCpy $SjAclMask ${SJ_ACL_CHANGE}
+        StrCpy $SjAclInherit 1
+        Call SjAclOk
+        StrCpy $SjAclState 1
+        ${IfThen} $0 = 1 ${|} StrCpy $SjAclState 2 ${|} ; new folders get good permissions
+      ${EndIf}
+      StrLen $1 $SjAclDir
+      StrCpy $SjAclMask ${SJ_ACL_REPLACE}
+      ${IfThen} $1 = 3 ${|} StrCpy $SjAclMask ${SJ_ACL_ROOT} ${|}
+      StrCpy $SjAclInherit 0
+      Call SjAclOk
+      ${If} $0 = 0
+        StrCpy $SjAclState 0
+        Return
+      ${ElseIf} $0 = 2
+        StrCpy $SjAclState 4
+        Return
+      ${EndIf}
+    ${EndIf}
+    StrLen $1 $SjAclDir
+  ${LoopUntil} $1 = 3
+  !insertmacro SjTrace "SjCheckShared end $SjAclState"
+FunctionEnd
+
+; Creates $INSTDIR so that administrators change it and everybody runs it. The
+; permissions are part of creating it, there is no moment without them.
+; Out: $0 = 1 done and checked.
+Function SjMakeShared
+  !insertmacro SjTrace "SjMakeShared"
+  StrCpy $SjAclPath $INSTDIR
+  Call SjCheckShared
+  ${If} $SjAclState = 2
+    StrCpy $0 1
+    Return
+  ${EndIf}
+  ${If} $SjAclState <> 1
+  ${AndIf} $SjAclState <> 3
+    StrCpy $0 0
+    Return
+  ${EndIf}
+  ${IfThen} $SjAclState = 3 ${|} RMDir "$SjAclPath" ${|}
+
+  ; first missing folder; those below it inherit
+  StrCpy $R1 $SjAclPath
+  ${Do}
+    ${GetParent} "$R1" $0
+    StrLen $1 $0
+    ${IfThen} $1 <= 2 ${|} ${ExitDo} ${|}
+    ${IfThen} ${FileExists} "$0" ${|} ${ExitDo} ${|}
+    StrCpy $R1 $0
+  ${Loop}
+  System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", i 1, *p .r2, p 0) i .r0'
+  ${IfThen} $0 = 0 ${|} Return ${|}
+  System::Call '*(i 12, p r2, i 0) p .r3'
+  ; Fails when somebody else has just made the same folder.
+  System::Call 'kernel32::CreateDirectoryW(w R1, p r3) i .r0'
+  System::Free $3
+  System::Call 'kernel32::LocalFree(p r2)'
+  ${IfThen} $0 = 0 ${|} Return ${|}
+  CreateDirectory "$SjAclPath"
+  Call SjCheckShared
+  StrCpy $0 1
+  ${If} $SjAclState <> 2
+  ${OrIfNot} ${FileExists} "$SjAclPath"
+    RMDir "$SjAclPath"
+    RMDir "$R1"
+    StrCpy $0 0
+  ${EndIf}
+  !insertmacro SjTrace "SjMakeShared end $0"
+FunctionEnd
+
 ; First step of the install section: nothing may hold files in $INSTDIR, and an
 ; .msi copy that this install replaces is removed first.
 !macro SJPRO_SECTION_BEGIN
@@ -446,6 +709,16 @@ FunctionEnd
 
 Function SjPrepareFolder
   !insertmacro SjTrace "SjPrepareFolder"
+  ; A new place for all accounts must be safe. An existing install stays where
+  ; it is, and Program Files is protected by Windows.
+  ${If} $SjScope == "AllUsers"
+  ${AndIf} $INSTDIR != $SjStdAll
+  ${AndIf} $INSTDIR != $SjAllDir
+  ${AndIf} $SjMsiCode == ""
+    Call SjMakeShared
+    ${IfThen} $0 <> 1 ${|} Abort "$(sjSharedFolder)" ${|}
+  ${EndIf}
+
   Call SjFindApp
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
@@ -458,6 +731,7 @@ Function SjPrepareFolder
       Call SjFindApp
     ${Loop}
   ${ElseIf} $SjAppPid <> 0
+  ${AndIf} $SjClose <> 1
     ; Opened again after the "still running" page.
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(sjRunningAsk)" IDOK +2
       Abort "$(sjRunningTitle)"
@@ -476,9 +750,20 @@ Function SjPrepareFolder
     !endif
     DetailPrint "$(sjRemovingMsi)"
     ExecWait '"$SYSDIR\msiexec.exe" /x $SjMsiCode /qn /norestart REBOOT=ReallySuppress' $0
-    ${If} $0 <> 0
+    !insertmacro SjTrace "msiexec $0"
+    ${If} $0 = 3010 ; removed, Windows wants a restart to clean up
+    ${OrIf} $0 = 1641
+      ; A program file that is still here is on the list of files to delete at
+      ; the restart, and a new file of the same name would go with it.
+      ${If} ${FileExists} "$INSTDIR\*.exe"
+        Abort "$(sjMsiFailed)"
+      ${EndIf}
+    ${ElseIf} $0 <> 0
     ${AndIf} $0 <> 1605 ; already gone
       Abort "$(sjMsiFailed)"
+    ${EndIf}
+    ${If} $INSTDIR != $SjStdAll
+      Call SjMakeShared ; as before when that is not possible here
     ${EndIf}
   ${EndIf}
   !insertmacro SjTrace "SjPrepareFolder end"
@@ -1190,6 +1475,7 @@ Function SjInstallAsAdmin
   StrCpy $0 0
   ${If} $SjScope != "AllUsers"
   ${OrIf} $MultiUser.Privileges == "Admin"
+  ${OrIf} $SjDone = 1
     Return
   ${EndIf}
   Call SjElevate
@@ -1368,6 +1654,19 @@ Function SjValidate
   ${EndIf}
 
   ${If} $SjError == ""
+  ${AndIf} $SjScope == "AllUsers"
+    ; ---- for all accounts: could others change the App there?
+    StrCpy $SjAclPath $R0
+    ${If} $R0 != $SjStdAll
+      Call SjCheckShared
+      ${If} $SjAclState = 0
+        StrCpy $SjError "$(sjSharedFolder)"
+      ${EndIf}
+      ; 4: the administrator copy can read it and decides
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $SjError == ""
     ; ---- free space
     IntOp $R5 ${ESTIMATEDSIZE} + 1023
     IntOp $R5 $R5 / 1024 ; MB needed
@@ -1455,7 +1754,25 @@ FunctionEnd
 Function SjOnCloseApp
   !insertmacro SjTrace "SjOnCloseApp"
   Pop $0
-  Call SjCloseApp
+  ${If} $SjScope == "AllUsers"
+  ${AndIf} $MultiUser.Privileges != "Admin"
+    ; The administrator copy closes the App. When Windows' question is refused
+    ; the App has not been touched and this page stays.
+    StrCpy $SjClose 1
+    Call SjInstallAsAdmin
+    StrCpy $SjClose 0
+    ${If} $SjDone <> 1
+      Call SjFindApp
+      ${If} $SjAppPid = 0 ; closed, but the install failed
+      ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+        Call RunMainBinary
+      ${EndIf}
+      Return
+    ${EndIf}
+    StrCpy $SjAppPid 0
+  ${Else}
+    Call SjCloseApp
+  ${EndIf}
   ${If} $SjAppPid = 0
     System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)' ; go on
   ${Else}
@@ -1466,6 +1783,7 @@ FunctionEnd
 
 Function SjRunningLeave
   !insertmacro SjTrace "SjRunningLeave"
+  ${IfThen} $SjDone = 1 ${|} Return ${|}
   Call SjFindApp
   ${If} $SjAppPid <> 0
     ; Closing the window only hides the App in the notification area.
