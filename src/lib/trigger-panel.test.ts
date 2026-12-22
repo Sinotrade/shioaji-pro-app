@@ -656,6 +656,23 @@ describe('orderPlanFor (#226)', () => {
         await boot();
         expect(engine.orderPlanFor(lmt(price, action), UNF as never)).toEqual(expect.stringContaining('未送出'));
     });
+    /** 第一階段 5%：布蘭特原油到期月份最後一個盤後時段放寬到 4.3 倍 */
+    const BRF = { code: 'BRFA7', security_type: 'FUT', exchange: 'TAIFEX', tick: 0.5, reference: 2000, limit_up: 2100, limit_down: 1900, update_date: '2026-12-22' };
+    /** ETF 期貨 5／10／15%：第一階段的價格取整後，15% 會略超過 3 倍 */
+    const ETF = { code: 'ETFA7', security_type: 'FUT', exchange: 'TAIFEX', tick: 0.01, reference: 41.37, limit_up: 43.43, limit_down: 39.31, update_date: '2026-12-22' };
+    it.each([
+        ['4.3x down', BRF, 1570, 'Sell'], ['4.3x up', BRF, 2430, 'Buy'],
+        ['last tick of a rounded third stage, up', ETF, 47.57, 'Buy'], ['and down', ETF, 35.17, 'Sell'],
+    ] as const)('futures: the widest legal limits are sent (%s)', async (_n, c, price, action) => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(price, action), c as never)).toEqual({ price, orderType: 'ROD' });
+    });
+    it.each([[BRF, 157, 'Sell'], [BRF, 200, 'Sell'], [BRF, 24300, 'Buy'], [ETF, 4.13, 'Sell'], [ETF, 413.7, 'Buy']] as const)('futures: a missing or extra digit is refused (%#)', async (c, price, action) => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(price, action), c as never)).toEqual(expect.stringContaining('未送出'));
+    });
     it.each(['2026-12-21', '', undefined])('futures: limits not of today (%s) are not used', async update_date => {
         vi.setSystemTime(TEN);
         await boot();
