@@ -20,7 +20,7 @@ export const cell = style({
     ':focus-visible': { outline: `1px solid ${vars.color.accent}` },
 });
 // 自選清單的焦點在面板外框（data-panel-focus），外觀要一樣。圖表本體點了就有焦點，不畫外框
-globalStyle(`${cell} > [data-panel-focus]:focus-visible`, { outline: `1px solid ${vars.color.accent}`, borderRadius: vars.radius.md });
+globalStyle(`${cell} [data-panel-focus]:focus-visible`, { outline: `1px solid ${vars.color.accent}`, borderRadius: vars.radius.md });
 
 globalStyle(`${cell} > *`, {
     flex: 1,
