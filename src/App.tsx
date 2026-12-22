@@ -59,6 +59,7 @@ import { PnlPanel } from './components/pnl-panel';
 import { QuoteBoard } from './components/quote-board';
 import { ReplayPanel } from './components/replay-panel';
 import { ScannerPanel } from './components/scanner-panel';
+import { EtfPremiumPanel } from './components/etf-premium';
 import { SectorHeatmap } from './components/sector-heatmap';
 import { StockFuturesPanel } from './components/stock-futures-panel';
 import { TickTape, UsTickDetailToggle } from './components/tick-tape';
@@ -591,6 +592,8 @@ function BlockBody({
             );
         case 'signals':
             return <MarketSignalPanel onPick={onSelectCode} />;
+        case 'etfprem':
+            return <EtfPremiumPanel onPick={onSelectCode} />;
         case 'backtest': {
             const BtPanel = backtestModule?.Panel;
             return (

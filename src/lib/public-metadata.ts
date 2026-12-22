@@ -1,7 +1,7 @@
 import { isTauri } from './runtime';
-import { ETF_SOURCE_ROUTES, EQUITY_SOURCE_ROUTES, type PublicMetadataRoute } from './public-metadata-routes';
+import { ETF_PREMIUM_ROUTE, ETF_SOURCE_ROUTES, EQUITY_SOURCE_ROUTES, type PublicMetadataRoute } from './public-metadata-routes';
 
-const ROUTES = new Set<string>([...Object.values(ETF_SOURCE_ROUTES), ...Object.values(EQUITY_SOURCE_ROUTES)]);
+const ROUTES = new Set<string>([...Object.values(ETF_SOURCE_ROUTES), ...Object.values(EQUITY_SOURCE_ROUTES), ETF_PREMIUM_ROUTE]);
 const DEADLINE_MS = 5000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i;
@@ -23,7 +23,7 @@ function missingRoute(response: Response): boolean {
     return response.ok && !JSON_TYPE.test(response.headers.get('content-type') ?? '');
 }
 
-/** Public name metadata only. Native transport stays gated until its cookie policy is verified. */
+/** Public name metadata plus the TWSE MIS ETF NAV snapshot. Native transport stays gated until its cookie policy is verified. */
 export function fetchPublicJson(route: PublicMetadataRoute, options: { signal?: AbortSignal } = {}): Promise<unknown> {
     if (!ROUTES.has(route)) return Promise.reject(new Error('Public metadata route is not allowed'));
     if (isTauri) return Promise.reject(new Error('Native public metadata transport is not enabled'));
