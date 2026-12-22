@@ -1,6 +1,6 @@
 // src/lib/conditional/session.test.ts — trading-session clock (#226).
 import { describe, expect, it } from 'vitest';
-import { dateEnd, dayEnd, flattenClose, fmtUntil, inSession, marketOrderBlock, sessionEnd, taipeiInstant, tradingDayKey } from './session';
+import { dateEnd, dayEnd, flattenClose, flattenLastDay, fmtUntil, inSession, lastDayTo1330, marketOrderBlock, sessionEnd, taipeiInstant, tradingDayKey } from './session';
 
 const tpe = (y: number, mo: number, d: number, h: number, mi = 0) => taipeiInstant(y, mo, d, h, mi);
 
@@ -54,6 +54,24 @@ describe('session clock', () => {
         expect(flattenClose(tpe(2026, 10, 8, 13, 20), 'stock')).toBe(tpe(2026, 10, 8, 13, 30));
         expect(flattenClose(tpe(2026, 10, 8, 13, 20), 'futures', '2026/10/08')).toBe(tpe(2026, 10, 8, 13, 30));
         expect(flattenClose(tpe(2026, 10, 8, 13, 20), 'futures', '2026-10-21')).toBe(tpe(2026, 10, 8, 13, 45));
+    });
+
+    it('lastDayTo1330: only what TAIFEX closes at 13:30 on its last day', () => {
+        const last = (code: string, underlying_kind?: string) => lastDayTo1330({ code, underlying_kind, last_trading_date: '2026/10/21' });
+        for (const code of ['TXFJ6', 'MX4J6', 'TMFJ6', 'SOFJ6', 'TXO30600J6', 'TX430600J6', 'TEO02000J6']) expect(last(code, 'I')).toBe('2026-10-21');
+        expect(last('CDFJ6', 'S')).toBe('2026-10-21');
+        for (const [code, kind] of [['UDFJ6', 'I'], ['SPFJ6', 'I'], ['F1FJ6', 'I'], ['TJFJ6', 'I'], ['XEFJ6', 'E'], ['GDFJ6', 'C'], ['TGFJ6', 'C'], ['BRFJ6', 'C'], ['CDFJ6', undefined]] as const) {
+            expect(last(code, kind)).toBeUndefined();
+        }
+        expect(lastDayTo1330({ code: 'TXFJ6' })).toBeUndefined();
+        expect(lastDayTo1330(null)).toBeUndefined();
+    });
+
+    it('flattenLastDay: a product without underlying_kind counts as closing at 13:30, unless it is known not to', () => {
+        const last = (code: string, underlying_kind?: string) => flattenLastDay({ code, underlying_kind, last_trading_date: '2026/10/21' });
+        for (const [code, kind] of [['CDFJ6', undefined], ['QQQJ6', ''], ['CDFJ6', 'S'], ['TXFJ6', 'I']] as const) expect(last(code, kind)).toBe('2026-10-21');
+        for (const [code, kind] of [['UDFJ6', undefined], ['F1FJ6', undefined], ['TGO02000J6', undefined], ['QQFJ6', 'I']] as const) expect(last(code, kind)).toBeUndefined();
+        expect(flattenLastDay({ code: 'CDFJ6' })).toBeUndefined();
     });
 
     it('fmtUntil: time today, date otherwise', () => {

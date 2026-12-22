@@ -1138,6 +1138,7 @@ describe('finished background 觸價單、二擇一、指定時間送單 show un
         ['an engine code is left out', slot('notSent', { detail: 'notSent' }), '已觸發 · 委託未送出', 'disabled'],
         ['partly filled', slot('ended', { filled: 1 }), '已觸發 · 部分成交 1/2，其餘已結束', 'done'],
         ['never filled', slot('ended', { detail: 'sessionEnded' }), '已觸發 · 委託未成交，已結束', 'done'],
+        ['refused by the broker without a reason', slot('ended', { detail: 'failed' }), '已觸發 · 委託被拒絕', 'done'],
         ['outcome unknown', slot('unknown'), '已觸發 · 委託結果不明，請核對委託', 'unknown'],
         ['unknown, checked by the user', slot('ended', { acknowledged: true }), '已觸發 · 委託結果不明，已人工核對', 'disabled'],
     ])('%s: never shown as a plain success', async (_n, order, text, phase) => {

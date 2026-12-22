@@ -50,6 +50,7 @@ import { OrderConfirmHost } from './components/order-confirm-dialog';
 import { UsRepriceHost } from './components/bottom-dock-us';
 import { primeOrderConfirmSimulation } from './lib/order-confirm';
 import { OrderTicket, type TicketDraftRef } from './components/order-ticket';
+import { SwitchedTicket } from './components/switched-ticket';
 import { PanelChrome } from './components/panel-chrome';
 import { useFuturesTitleTag } from './lib/futures-title';
 import { PanelErrorBoundary } from './components/panel-error-boundary';
@@ -148,9 +149,6 @@ import {
 } from './lib/workspace';
 import { isLinkGroup, LINK_GROUPS, normalizeFlashLink, type FlashLink, type LinkGroupId } from './lib/flash-link';
 import { OrderSwitchBar, OrderSwitchBody, useOrderSwitch } from './components/order-switch';
-import { flashSymbolLabel } from './lib/flash-display';
-import * as orderSwitchStyles from './components/order-switch.css';
-import * as flashStyles from './components/flash-order.css';
 import { FlashLinkHost } from './components/flash-link-host';
 import { SettingsInfoRow } from './components/chart-order-popover';
 import { mainFlashSelection } from './lib/order-account';
@@ -747,31 +745,6 @@ interface BlockViewProps {
     refreshTrading: () => void;
     /** bumps whenever a whole workspace is applied (layout / preset / reset / agent) */
     workspaceGen: number;
-}
-
-// 閃電面板切到「一般」：上面寫實際下單的商品（對應個股期時和來源不同），表單下面高度夠就放五檔
-function SwitchedTicket({ contract, onPlaced, draft }: {
-    contract: ContractInfo;
-    onPlaced: () => void;
-    draft: TicketDraftRef;
-}) {
-    const label = flashSymbolLabel(contract);
-    return (
-        <>
-            <div className={flashStyles.symbolRow} title={label.title} data-testid='switched-ticket-symbol'>
-                <span className={flashStyles.symbolName}>{label.name}</span>
-                <span className={flashStyles.symbolMeta}>{contract.code}</span>
-            </div>
-            <div className={orderSwitchStyles.ticket}>
-                <OrderTicket contract={contract} onPlaced={onPlaced} draft={draft} />
-            </div>
-            {contract.region !== 'US' && (
-                <div className={orderSwitchStyles.rest}>
-                    <div className={orderSwitchStyles.depth}><DepthLadder contract={contract} code={contract.code} /></div>
-                </div>
-            )}
-        </>
-    );
 }
 
 function BlockView(props: BlockViewProps) {

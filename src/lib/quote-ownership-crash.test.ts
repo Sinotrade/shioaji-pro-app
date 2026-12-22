@@ -41,7 +41,7 @@ async function open(search = '', { withLocks = true } = {}) {
     const win = current = new Win(search);
     windows.push(win);
     vi.resetModules();
-    vi.doMock('./stream', () => ({ getStreamStatus: () => 'live', subscribeStatusStore: () => () => {},
+    vi.doMock('./stream', () => ({ getStreamStatus: () => 'live', setQuoteWanted: () => {}, subscribeStatusStore: () => () => {},
         isStreamOwner: () => win.owner, subscribeStreamOwner: (fn: () => void) => { win.ownerChanged = fn; return () => {}; } }));
     vi.stubGlobal('location', { search });
     vi.stubGlobal('window', { addEventListener: (name: string, fn: () => void) => { win.handlers[name] = fn; } });

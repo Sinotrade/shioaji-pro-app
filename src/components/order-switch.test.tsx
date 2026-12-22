@@ -48,6 +48,7 @@ import { FlashOrder } from './flash-order';
 import { ORDER_SWITCH_SETTLE_MS, OrderSwitchBar, OrderSwitchBody, useOrderSwitch, type OrderView } from './order-switch';
 import { OrderTicket, type TicketDraftRef } from './order-ticket';
 import { provideTradingSnapshot } from '../lib/trading-snapshot';
+import { requestOrderConfirm } from '../lib/order-confirm';
 import { setPickedPrice } from '../lib/price-sync';
 
 const stk = { code: '2317', name: '示範', security_type: 'STK', exchange: 'TSE', reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes' } as unknown as ContractInfo;
@@ -203,7 +204,7 @@ it('cannot switch while an order confirmation is open', async () => {
     expect(tab('一般').props.disabled).toBe(false);
 });
 
-it('cannot switch while 平倉 is stopping protections and sending; can once the close is out', async () => {
+it('cannot switch while 平倉 is stopping protections and sending; can once a stock close is out', async () => {
     const stop = deferred<{ stopped: number; blocked: string[]; failed: string[]; restore: never[] }>();
     m.stop.mockReturnValue(stop.promise);
     await mount();
@@ -311,4 +312,26 @@ it('平倉：確認視窗開著時停損成交，不再送出平倉，並說明�
     expect(m.stop).toHaveBeenCalled();
     expect(m.exit).not.toHaveBeenCalled();
     expect(m.notify.mock.calls.map(c => (c[0] as { title: string; body: string }).body).join()).toContain('按下之後持倉或同方向的委託有變動');
+});
+
+it('a failed ticket order is also said in a notice, so it is not lost with the ticket; a cancelled confirmation is not', async () => {
+    m.stock.mockRejectedValue(new Error('委託價格超過漲停'));
+    await mount({ start: 'ticket' });
+    await click(button('買進下單'));
+    await click(button('確認買進'));
+    expect(text(view.root)).toContain('委託價格超過漲停');
+    expect(m.notify).toHaveBeenCalledTimes(1);
+    expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: '下單失敗', body: expect.stringContaining('委託價格超過漲停') }));
+    await go('閃電');
+    expect(text(view.root)).not.toContain('委託價格超過漲停');
+
+    m.notify.mockClear(); m.stock.mockClear();
+    m.confirmOn = true;
+    vi.mocked(requestOrderConfirm).mockResolvedValueOnce(false);
+    await go('一般');
+    await click(button('買進下單'));
+    await click(button('確認買進'));
+    expect(text(view.root)).toContain('已取消下單');
+    expect(m.stock).not.toHaveBeenCalled();
+    expect(m.notify).not.toHaveBeenCalled();
 });
