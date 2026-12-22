@@ -343,6 +343,8 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
             status: res.status,
             ...(errorCode ? { errorCode } : {}),
             ...(outcome === 'not-sent' ? { mutationNotStarted: true as const, orderNotConnected: true as const } : {}),
+            // a new order refused: like a Failed answer, no order stands
+            ...(!outcome && res.status === 400 && path?.includes('/order/place_') ? { mutationNotStarted: true as const, orderRefused: true as const } : {}),
         },
     );
 }
@@ -359,10 +361,7 @@ async function finishProxied<T>(proxied: { status: number; body: string; headers
 }
 
 // Order-sending paths whose HTTP errors are classified (#249).
-const ORDER_OUTCOME_PATHS = new Set([
-    '/api/v1/order/place_order',
-    '/api/v1/order/place_comboorder',
-]);
+const ORDER_OUTCOME_PATHS = new Set([...AGENT_HARNESS_MUTATIONS].filter(path => !path.includes('/reserve_')));
 
 // 2xx 但 body 讀不完／解析失敗：委託可能已成立 → 結果不確定
 async function parseDispatchedBody<T>(res: Response, path: string): Promise<T> {
