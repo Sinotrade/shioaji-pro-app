@@ -1137,7 +1137,9 @@ export function placeFuturesOrder(
     const problem = futuresOrderProblem(order);
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
-    return rememberSent(sentOrder(orderableKey(contract).code, order), sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    // Production lists futures and options without custom_field: a tag cannot
+    // tell a 鋪單 order from a 觸價單 order with the same content.
+    return rememberSent(sentOrder(orderableKey(contract).code, { ...order, custom_field: undefined }), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
     }, selected, opts).then(answeredTrade(selected)).then(trade => observeTradeResponse(trade, selected)));
