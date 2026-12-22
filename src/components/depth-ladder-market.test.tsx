@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { marketRowTitle } from '../lib/market-order-text';
 import type { ContractBase } from '../lib/types/contract';
 
-const m = vi.hoisted(() => ({ book: null as unknown, picked: [] as [string, number][] }));
-vi.mock('../hooks/use-display-book', () => ({ useOddLotBook: () => undefined, useDisplayBook: () => ({ book: m.book }) }));
+const m = vi.hoisted(() => ({ book: null as unknown, odd: undefined as unknown, picked: [] as [string, number][] }));
+vi.mock('../hooks/use-display-book', () => ({ useOddLotBook: () => m.odd, useDisplayBook: () => ({ book: m.book }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../lib/price-sync', () => ({ setPickedPrice: (code: string, price: number) => { m.picked.push([code, price]); } }));
 
@@ -22,7 +22,7 @@ const total = (label: 'Σ買' | 'Σ賣') => view!.root.findAll(n => n.type === '
 /** 量的寫法都在 DOM 裡（容器查詢只在瀏覽器生效）：FitVol 取第一個（完整）寫法 */
 const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c.replace(' ', ' ') : c.type === FitVol ? shown(c.children[0] as ReactTestInstance).replace(/…$/, '') : shown(c))).join('');
 
-beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); m.book = null; m.picked = []; });
+beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); m.book = null; m.odd = undefined; m.picked = []; });
 afterEach(() => { act(() => view?.unmount()); view = undefined; vi.unstubAllGlobals(); });
 
 describe('DepthLadder 市價委託（台股）', () => {
@@ -83,4 +83,16 @@ describe('DepthLadder 市價委託（台股）', () => {
         act(() => { tracks()[0]!.props.onClick(); });
         expect(m.picked).toEqual([['2316', 100]]);
     });
+});
+
+it('零股五檔是試撮時標「試撮」，真行情不標；整股的試撮不影響零股', () => {
+    const odd = { source: 'stream', time: '2026-12-22 08:45:05', bids: [{ price: 120, vol: 300 }], asks: [{ price: 121, vol: 200 }] };
+    m.book = { ...odd, simtrade: true };
+    m.odd = { ...odd, simtrade: true };
+    act(() => { view = create(createElement(DepthLadder, { code: '2330', contract: { ...stk, code: '2330' }, oddLot: true })); });
+    expect(text()).toContain('"試撮"');
+    act(() => view!.unmount());
+    m.odd = odd;
+    act(() => { view = create(createElement(DepthLadder, { code: '2330', contract: { ...stk, code: '2330' }, oddLot: true })); });
+    expect(text()).not.toContain('試撮');
 });

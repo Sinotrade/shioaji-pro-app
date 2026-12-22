@@ -13,6 +13,7 @@ const F2 = acct('F', 'fixture-account-F2');
 const S1 = acct('S', 'fixture-account-S');
 
 const m = vi.hoisted(() => ({
+    lastDay: {} as { code?: string; last_trading_date?: string; underlying_kind?: string },
     status: 'live' as string,
     order: null as ((r: OrderEventReport) => void) | null,
     tick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
@@ -52,7 +53,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null,
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => ({ ...TXF_C, tick: 1 }) }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => ({ ...TXF_C, tick: 1, ...m.lastDay }) }));
 const TXF_C = vi.hoisted(() => ({ code: 'TXFR1', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX' }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
@@ -190,6 +191,19 @@ describe('panel brackets (#226)', () => {
         // tier 2 (移動停損, no take): stop from the average fill 48,155
         expect(legsOf(t1!.id)).toEqual([['stop', 48115, 1]]);
         expect(bracket.getBrackets().find(p => p.id === t0!.id)!.base).toBe(48150); // frozen
+    });
+
+    it('a stop whose contract data does not come within 8 s is not sent, and says so', async () => {
+        const [t0] = await tiered();
+        await emit(edit(fDeal1!, { price: 48150 }));
+        expect(legsOf(t0!.id)).toHaveLength(2);
+        m.ensure.mockImplementation(() => new Promise(() => undefined));
+        await tick(48100);
+        await vi.advanceTimersByTimeAsync(7_900);
+        expect(engine.getExits().some(e => e.status === 'not-sent')).toBe(false);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(engine.getExits().find(e => e.status === 'not-sent')?.detail).toContain('商品資料取得失敗');
     });
 
     it('a partial fill never protects more than what filled (one lot, two tiers)', async () => {
@@ -754,6 +768,42 @@ describe('panel brackets — 時間出場', () => {
         expect(legsOf(t0!.id)).toEqual(LEGS);
         expect(notices('括號單時間出場沒有執行')).toHaveLength(1);
         expect(planOf(t0!.id).edits?.at(-1)?.text).toContain('停損停利照常保護');
+    });
+
+    describe('on the last trading day after 13:30', () => {
+        const DAY = { last_trading_date: '2026-09-10', underlying_kind: 'I' };
+        afterEach(() => { m.lastDay = {}; });
+        // 13:40 and 21:00 Taipei
+        for (const at of [Date.UTC(2026, 8, 10, 5, 40), Date.UTC(2026, 8, 10, 13, 0)]) {
+            const hm = new Date(at + 8 * 3600_000).toISOString().slice(11, 16);
+            const fill = async () => {
+                vi.setSystemTime(at - 60_000);
+                const plan = { ...ONE_TIER, timeExit: { at } };
+                const [t0] = await tiered(plan);
+                await emit(edit(fDeal1!, { price: 48150, ts: at / 1000 - 60 }));
+                return t0!;
+            };
+            it(`a US index future trades on: the ${hm} time exit is accepted, armed and sent`, async () => {
+                m.lastDay = { ...DAY, code: 'UDFJ6' };
+                const { timeExitProblem } = await import('./conditional/bracket-rules');
+                const contract = { ...TXF_C, ...m.lastDay } as never;
+                expect(timeExitProblem({ contract, plan: { timeExit: { at } }, entry: { type: 'LMT' } }, at - 60_000)).toBeNull();
+                const t0 = await fill();
+                expect(triggersOf(t0.id).some(t => t.time)).toBe(true);
+                await pass(62_000);
+                expect(m.place).toHaveBeenCalledTimes(1);
+            });
+            it(`TX is over: the ${hm} time exit is refused, stop / take stay`, async () => {
+                m.lastDay = { ...DAY, code: 'TXFJ6' };
+                const { timeExitProblem } = await import('./conditional/bracket-rules');
+                const contract = { ...TXF_C, ...m.lastDay } as never;
+                expect(timeExitProblem({ contract, plan: { timeExit: { at } }, entry: { type: 'LMT' } }, at - 60_000)).toContain('不能送出市價單');
+                const t0 = await fill();
+                await pass(62_000);
+                expect(m.place).not.toHaveBeenCalled();
+                expect(legsOf(t0.id)).toEqual(LEGS);
+            });
+        }
     });
 
     it('missed (App closed at the time): the history says it was not sent', async () => {

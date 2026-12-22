@@ -11,6 +11,8 @@ import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantit
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
 import { remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { isSharedOrder, SHARED_ORDER_REASON, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { setConditionalSettings, useConditionalSettings } from '../lib/conditional/settings';
 import { useBracketPolicy } from '../lib/conditional/bracket-policy';
@@ -186,8 +188,10 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         if (conditionalDemoActive()) { setError('示範資料：不會執行全平並取消'); return; }
         setBusy(true);
         setError(null);
-        runEnv.current = currentProtectionEnv();
-        void runFlatten(scope).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        void ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' }).then(() => {
+            runEnv.current = currentProtectionEnv();
+            return runFlatten(scope);
+        }).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
     };
     const scopeOptions = [
         { id: 'code' as const, label: contract ? (contract.target_code || contract.code) : '此商品', disabled: !contract },

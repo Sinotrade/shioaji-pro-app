@@ -207,6 +207,23 @@ export const prodBadge = style({
     whiteSpace: 'nowrap',
 });
 
+// 還不知道是模擬還是正式：中性外框，不用任何一邊的顏色
+export const unknownModeBadge = style({
+    fontFamily: vars.font.display,
+    fontSize: '0.64rem',
+    fontWeight: 600,
+    letterSpacing: '0.06em',
+    color: vars.color.mutedForeground,
+    border: `1px dashed ${vars.color.mutedForeground}`,
+    borderRadius: vars.radius.sm,
+    padding: '0 10px',
+    height: '25px',
+    boxSizing: 'border-box',
+    display: 'inline-flex',
+    alignItems: 'center',
+    whiteSpace: 'nowrap',
+});
+
 export const settingsWrap = style({
     position: 'relative',
     // block 容器包 inline-flex 按鈕會產生 line box — wrapper 高度吃到

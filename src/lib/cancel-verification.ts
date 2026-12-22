@@ -247,6 +247,9 @@ export async function readWithin<T>(read: Promise<T>, ms: number | undefined): P
     try { return await Promise.race([read, late]); } finally { globalThis.clearTimeout(timer); }
 }
 
+/** An order that needs contract data waits this long for it, then it is "not sent". */
+export const ORDER_CONTRACT_WAIT_MS = 8_000;
+
 /** Call only after the cancel request itself resolved. */
 export async function verifyCancellation(
     before: Trade,

@@ -2,6 +2,7 @@
 // 換股票各自維持；單位跟版面（workspace block）或彈出視窗一起存。下單面板、
 // 鋪單、K 線圖仍依股票記憶（#232），不在這裡。
 import { createElement, useLayoutEffect } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));

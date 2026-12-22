@@ -1,6 +1,7 @@
 // #572 下單面板送出後的狀態列跟著委託列更新，用字和委託列相同；改價通知寫未成交量。
 // 走真的 trading-state：送單回應與委託／成交回報都從入口送進去。
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { describeOrderReport, normalizeOrderEvent, type OrderEventReport } from '../lib/order-report';
