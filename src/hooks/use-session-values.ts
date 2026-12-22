@@ -18,11 +18,11 @@ export function useSessionValues(contract: Pick<ContractInfo, 'security_type' | 
 
 /** 這個商品最近一次開盤；開盤時自動重算，不必等報價 */
 export function useLastOpen(contract: Parameters<typeof lastOpen>[0]): number {
-    const [, rerender] = useReducer((n: number) => n + 1, 0);
+    const [tick, rerender] = useReducer((n: number) => n + 1, 0);
     const next = nextOpen(contract);
     useEffect(() => {
         const timer = setTimeout(rerender, Math.max(1, next - Date.now()));
         return () => clearTimeout(timer);
-    }, [next]);
+    }, [next, tick]);
     return lastOpen(contract);
 }

@@ -10,7 +10,7 @@ const TXF = { code: 'TXFJ6', name: '臺股期貨', security_type: 'FUT', exchang
 
 const S = { ...F, account_type: 'S', account_id: '1234567' };
 const STK = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', tick: 5, target_code: null };
-const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown, quote: { tick: { close: 48212 } } as unknown }));
+const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), snapshots: vi.fn(async (): Promise<unknown[]> => []), contract: null as unknown, state: null as unknown, quote: { tick: { close: 48212 } } as unknown }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.add, addTriggerGroup: m.group }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (c: string | null) => c ? (m.contract ?? TXF) : undefined, ensureContract: async () => m.contract ?? TXF }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: F, selectedStock: S }) }));
@@ -18,11 +18,13 @@ vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => true, usePrivacyMoney: () => false, maskMoney: (t: string) => t,
     maskAccountId: (id: string) => `•••••${id.slice(-2)}` }));
 vi.mock('../lib/stream', () => ({ getQuote: () => m.quote, subscribeQuoteStore: () => () => undefined }));
+vi.mock('../lib/shioaji', async orig => ({ ...(await orig<typeof import('../lib/shioaji')>()), fetchSnapshots: m.snapshots }));
 vi.mock('../hooks/use-esc-close', () => ({ useEscClose: () => undefined }));
 // #403 the positions / orders a panel order is classified against (entry or exit)
 vi.mock('../lib/trading-state', () => ({ getTradingState: () => m.state }));
 vi.mock('../lib/conditional/panel-bracket', () => ({ placePanelBracket: m.bracket, derivedPriceProblem: () => null }));
 
+const { beginServerInfoRequest, observeServerInfo } = await import('../lib/server-info-store');
 const { NewConditionalDialog } = await import('./conditional-form');
 const { WARRANT_FLASH_TEXT } = await import('../lib/warrant-rules');
 await import('../lib/conditional/exit-intent');
@@ -231,6 +233,59 @@ describe('NewConditionalDialog', () => {
         expect(req).toMatchObject({ action: 'Buy', entry: { type: 'LMT', price: 48150 }, refPrice: 48150, plan: {
             stopTicks: 40, tiers: [{ quantity: 1, takeTicks: 30 }, { quantity: 1, takeTicks: 80 }, { quantity: 1, takeTicks: null }],
             trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 5 }, breakeven: { afterTier: 1, offsetTicks: 0 } } });
+    });
+
+    // #677 觸價進場的方向：不用上一個時段的價，也不自己猜
+    describe('括號單觸價進場', () => {
+        const quote = m.quote;
+        beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-22T15:05:00+08:00')); });
+        afterEach(() => { m.quote = quote; m.snapshots.mockReset().mockResolvedValue([]); vi.useRealTimers(); });
+        const old = { tick: { close: '48000', date: '2026-12-22', time: '13:44:00' } };
+        const make = async () => {
+            const r = render();
+            await click(r, '括號單');
+            await click(r, '觸價');
+            await type(r, '進場觸發價', '48150');
+            await type(r, '停損檔數', '40');
+            await type(r, '第 1 層停利檔數', '30');
+            await click(r, '建立');
+            return r;
+        };
+        it('舊的即時價加新的快照：用快照', async () => {
+            m.quote = old;
+            m.snapshots.mockResolvedValue([{ code: 'TXFJ6', datetime: '2026-12-22T15:04:00', close: 48300 }]);
+            await make();
+            expect(m.bracket.mock.calls[0]![0].entry).toMatchObject({ type: 'touch', price: 48150, condition: 'below' });
+        });
+        it('已經開盤、還沒有成交：說明原因，不建立', async () => {
+            m.snapshots.mockResolvedValue([{ code: 'TXFJ6', datetime: '2026-12-22T13:44:59', close: 48000 }]);
+            m.quote = { ...old, bidask: { date: '2026-12-22', time: '15:04:00', bid_price: ['48299'], ask_price: ['48300'] } };
+            const r = await make();
+            expect(m.bracket).not.toHaveBeenCalled();
+            expect(text(r.root)).toContain('這個時段還沒有成交價');
+        });
+        it.each([['切換模擬／正式', '模式已切換'], ['改了價格', '改了內容'], ['關閉表單', null], ['什麼都沒改', undefined]])('等現價的時候%s', async (what, said) => {
+            m.quote = old;
+            const setMode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as never);
+            setMode(true);
+            let answer!: (v: unknown[]) => void;
+            m.snapshots.mockReturnValue(new Promise(r => { answer = r; }));
+            const r = await make();
+            expect(m.bracket).not.toHaveBeenCalled();
+            if (what === '切換模擬／正式') await act(async () => setMode(false));
+            if (what === '改了價格') await type(r, '進場觸發價', '48250');
+            if (what === '關閉表單') act(() => r.unmount());
+            await act(async () => { answer([{ code: 'TXFJ6', datetime: '2026-12-22T15:04:00', close: 48300 }]); await new Promise(res => setTimeout(res, 0)); });
+            expect(m.bracket).toHaveBeenCalledTimes(what === '什麼都沒改' ? 1 : 0);
+            if (said) expect(text(r.root)).toContain(said);
+            // 送出前再比對的也是按下當時的模式
+            if (what === '什麼都沒改') {
+                const guard = m.bracket.mock.calls[0]![0].order.serverMode;
+                expect(guard()).toBe(true);
+                setMode(false);
+                expect(guard()).toBe(false);
+            }
+        });
     });
 
     it('括號單移動停損：保留「每 N 檔移動」，另可選「每跳動點」（stepTicks 1）；賣出寫距最低', async () => {
