@@ -171,3 +171,21 @@ it('#569 says the position is unprotected only when that is so', async () => {
     expect(flattenSummary({ ...base, stopped: 1, stopFailed: true, notSent: ['x'] })).toContain('部分停損停利已停止');
     expect(flattenSummary({ ...base, stopFailed: true, notSent: ['x'] })).not.toContain('停損停利');
 });
+
+it('全部帳戶: the conditional orders of an account that cannot be closed stay', async () => {
+    m.triggers = [t({ id: 'a' }), t({ id: 'b', account: { ...F, account_id: 'z' } }),
+        t({ id: 'g1', group: 'g', account: { ...F, account_id: 'z' } }), t({ id: 'g2', group: 'g', account: { ...F, account_id: 'z' } })];
+    m.group.mockClear();
+    const r = await stopConditionalInScope({ type: 'all' }, a => a.account_id !== 'z');
+    expect(m.remove.mock.calls.map(c => c[0])).toEqual(['a']);
+    expect(m.group).not.toHaveBeenCalled();
+    expect(r).toEqual({ stopped: 1, failed: [] });
+});
+
+it('an account that cannot trade is named in the notice, without claiming its stops are gone', async () => {
+    const { flattenSummary } = await import('./runtime');
+    const text = flattenSummary({ stopped: 0, cancelled: 0, cancelFailed: [], notSent: [], skipped: [], sent: [], remaining: [], noTrade: ['證券帳戶 X 不能交易'] });
+    expect(text).toContain('可交易的帳戶沒有需要平倉的部位');
+    expect(text).toContain('需要你處理：證券帳戶 X 不能交易');
+    expect(text).not.toContain('停損停利');
+});

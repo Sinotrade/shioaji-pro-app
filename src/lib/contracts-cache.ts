@@ -24,7 +24,9 @@ function prefetchBands(c: ContractInfo) {
 const cache = new Map<string, ContractInfo>();
 // Preserve code-only consumers while typed lookups can retain colliding codes.
 const typedCache = new Map<string, ContractInfo>();
-const pending = new Map<string, Promise<ContractInfo>>();
+const pending = new Map<string, { task: Promise<ContractInfo>; since: number }>();
+/** A lookup unanswered for this long is not joined any more: the next caller sends a new one. */
+const PENDING_JOIN_MS = 9_000;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -132,7 +134,7 @@ export async function ensureContract(
     }
     const pendingKey = typedKey(code, type);
     const inflight = pending.get(pendingKey);
-    if (inflight) return inflight;
+    if (inflight && Date.now() - inflight.since < PENDING_JOIN_MS) return inflight.task;
 
     const task = isUsKey(code) ? (async () => {
         // 美股：商品資訊（名稱、前一日參考價、交易所），不打 region=TW 查詢
@@ -155,11 +157,12 @@ export async function ensureContract(
         emit();
         return contract;
     })();
-    pending.set(pendingKey, task);
+    const entry = { task, since: Date.now() };
+    pending.set(pendingKey, entry);
     try {
         return await task;
     } finally {
-        pending.delete(pendingKey);
+        if (pending.get(pendingKey) === entry) pending.delete(pendingKey);
     }
 }
 

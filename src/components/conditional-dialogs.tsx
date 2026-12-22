@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
-import { closeHowText, loadFlattenPreview, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
+import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
 import { remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
@@ -162,8 +162,11 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     }, [armed]);
     const preview = useMemo(() => {
         if (!scope) return null;
+        const unable = demo ? [] : noTradeAccounts(scope);
         const conditional = rows.filter(r => ['trigger', 'oco', 'bracket', 'bgBracket'].includes(r.source.type))
-            .filter(r => [r.code, r.orderCode].some(c => inScope(scope, r.account, c)));
+            .filter(r => [r.code, r.orderCode].some(c => inScope(scope, r.account, c))
+                // the conditional orders of an account that cannot trade stay (同 executeFlatten)
+                && !unable.some(a => a.account_type === r.account?.account_type && a.broker_id === r.account.broker_id && a.account_id === r.account.account_id));
         const byKind = new Map<string, number>();
         for (const r of conditional) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + 1);
         const listed = workingInScope(source.trades, scope);
@@ -173,7 +176,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         // 有刪不掉的委託，該帳戶的該商品不平倉（同 executeFlatten）
         const closes = plan.orders.filter(o => !kept.some(t => (t.contract.target_code || t.contract.code) === o.code
             && t.order.account?.account_id === o.account.account_id));
-        return { conditional, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
+        return { conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
     }, [scope, rows, source.trades, source.positions]);
     const go = () => {
         if (!scope) return;
@@ -265,6 +268,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                             <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
+                        {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}
                         {preview.partial && <><br /><span className={styles.tone.warn}>{SHARED_ORDERS_PARTIAL}</span></>}
                     </span>
                 </div>
