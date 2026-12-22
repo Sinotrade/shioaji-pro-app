@@ -424,6 +424,17 @@ describe('Sparkline', () => {
             expect(asked()[0]).toEqual(['2027-01-20', '2027-01-20']);
         });
 
+        it('休市當天掛上後才到的快照價不是成交，仍記得休市', async () => {
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+            mocks.usKbars.mockImplementation(async (_c: unknown, start: string, end: string) => start === end ? [] : bars([10, 11], '2027-02-12T15:59:00'));
+            const c = us('LATESNAP');
+            await remount(c, '2027-02-15T10:00:00-05:00');
+            act(() => renderer!.update(el({ contract: c, last: 11 })));
+            await minute();
+            await remount(c, '2027-02-15T10:20:00-05:00');
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+        });
+
         it('剛開盤還沒有 K 棒不當成休市', async () => {
             mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
             mocks.usKbars.mockImplementation(async (_c: unknown, start: string, end: string) => start === end ? [] : bars([10, 11], '2027-01-20T15:59:00'));

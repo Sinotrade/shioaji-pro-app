@@ -184,7 +184,7 @@ export function Sparkline({
             if (isUs(contract)) {
                 const win = sessionWindowFor('US', now);
                 if (now <= win.start || now > win.end + CLOSE_GRACE) return;
-                usTradedDay = usSessionDay();
+                if (traded) usTradedDay = usSessionDay();
             }
             // 掛著過了一夜或週末：新的交易日重新畫，不接在上一個交易日後面
             const gap = end.current > 0 && now - end.current > NEW_SESSION_GAP;
