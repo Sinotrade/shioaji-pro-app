@@ -31,6 +31,8 @@ const m = vi.hoisted(() => ({
     skipInvalidate: false,
     updatePrice: vi.fn(),
     dragEvents: false,
+    historyFails: false,
+    recover: null as ((revision: number) => void) | null,
     drawingGeometry: false,
     dragHost: null as EventTarget | null,
     hostNode: null as { style: { cursor?: string } } | null,
@@ -66,7 +68,11 @@ vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null, o?: { od
     const close = o?.oddLot ? m.oddClose : m.roundClose;
     return close === null ? undefined : { tick: { code, date: '2026/09/30', time: '11:00:00', close, volume: 1 }, seq: 1, lastDir: 0, flashSeq: 0 };
 } }));
-vi.mock('../lib/chart-history', () => ({ fetchChartHistory: async () => ({ candles: [], exhausted: true }), nextChartHistoryRevision: () => 1 }));
+vi.mock('../lib/chart-history', () => ({ fetchChartHistory: async () => {
+    if (m.historyFails) throw new Error('500 NotReady, SessionNotEstablished');
+    return { candles: [], exhausted: true };
+}, nextChartHistoryRevision: () => 1 }));
+vi.mock('../lib/chart-history-recovery', () => ({ reloadAfterRecovery: (_e: unknown, _q: unknown, reload: (revision: number) => void) => { m.recover = reload; return () => {}; } }));
 vi.mock('lightweight-charts', async () => {
     const h = await import('./chart-session.test-harness');
     const base = h.lwMock();
@@ -191,6 +197,7 @@ beforeEach(() => {
     m.textHit = null;
     m.skipDisarm = false;
     m.skipInvalidate = false;
+    m.historyFails = false; m.recover = null;
     m.dragEvents = false; m.drawingGeometry = false; m.dragHost = null; m.hostNode = null; m.lines.length = 0;
     m.paneRect = { left: 0, top: 0, right: 800, bottom: 400 };
     m.updatePrice.mockReset().mockResolvedValue(undefined);
@@ -956,6 +963,30 @@ describe('chart order settings button', () => {
         expect(drag.line.options().price).toBe(100);
         await drag.release();
         expect(m.updatePrice).not.toHaveBeenCalled();
+    });
+
+    // 恢復後重抓會重設價格軸與時間軸，游標下的價位會變
+    it('#398 連線恢復後自動重抓歷史時，拖曳中的委託線作廢並還原原價，放開不改價', async () => {
+        m.historyFails = true;
+        const drag = await orderDrag();
+        await drag.start();
+        m.historyFails = false;
+        await act(async () => { m.recover!(7); });
+        expect(drag.line.options().price).toBe(100);
+        await drag.release();
+        expect(m.updatePrice).not.toHaveBeenCalled();
+    });
+    it('#398 連線恢復後自動重抓歷史時，已武裝的點價失效，點圖不下單', async () => {
+        m.historyFails = true;
+        await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        expect(modeHint()).toBeDefined();
+        m.historyFails = false;
+        await act(async () => { m.recover!(7); });
+        expect(modeHint()).toBeUndefined();
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 92 } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
     });
 
     it('取消回呼遺漏時，放開仍核對畫圖序號並還原原價', async () => {

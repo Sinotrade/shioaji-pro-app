@@ -24,7 +24,7 @@
 - 上游目前沒有 position snapshot watermark。本機到達序號消除跨時鐘比較，但不能證明 broker accounting 已包含查詢前收到的成交，也不能判定查詢後才送達的回報是否已含於快照。後者若快照較本地投影出現同方向增加／反方向減少，先保留快照與待對帳、合併一次查詢；初次基準、淨變動互抵、僅成本變動或超出 bounded ledger 的延遲重送仍無法可靠識別，可能重複計入或漏計。本機增量是估算，不能當作無漏報或可交易保證。精確邊界需求追蹤 [Shioaji #232](https://github.com/Sinotrade/Shioaji/issues/232)；cache-only Trade HTTP API 不是本次前提（1.7.6 起的使用邊界見 [ADR 0003](0003-trade-report-identity-and-cache-health.md)）。
 - 其他報表用依 scope 共用的 session query，首次與手動查詢；資料範圍變更另取快照，純顯示/篩選變更只在本機重算。
 - 行情列表先快照再用 SSE Tick/BidAsk/Quote；一般行情訂閱按消費者保留/釋放，由主視窗統一對 sidecar 操作。合約 metadata lookup 不再永久訂閱。既有保護單所依賴的已啟動 Tick 保留至其移除，保護單執行不在本 ADR 更動範圍。
-- 歷史圖表只有 fetchKbars 內有限的 transient retry，4xx 停止；外層不得無限重試錯誤或空歷史。顯示重建共用成功/失敗的 history promise，手動更新或交易時段/日期切換才取得新 revision。
+- 歷史圖表只有 fetchKbars 內有限的 transient retry，4xx 停止；外層不得無限重試錯誤或空歷史。顯示重建共用成功/失敗的 history promise，手動更新或交易時段/日期切換才取得新 revision。#398 修訂：因券商連線尚未接上（SessionNotEstablished／NotReady）而失敗的 K 線與走勢歷史，由本機 `/health` 確認恢復後，仍在畫面上的圖各重抓一次；同一份歷史共用一次查詢並錯開送出，重抓又失敗則等下一次斷線恢復，其他原因的失敗照舊手動更新。
 
 ## 保留與限制
 
