@@ -46,8 +46,9 @@ export function limitsCurrent(c: Partial<Pick<ContractInfo, 'security_type' | 'u
 }
 
 /** 期貨選擇權的漲跌停盤中會放寬（例如 7／13／20%、8／12／16%），商品資訊只有第一階段：
- * 離參考價超過第一階段幅度的這個倍數，才確定不是合法價格 */
-const WIDEST_STAGES = 3;
+ * 離參考價超過第一階段幅度的這個倍數，才確定不是合法價格。一般最寬 3 倍，匯率期貨最後交易日前
+ * 到 4 倍，布蘭特原油到期月份最後一個盤後時段到 4.3 倍；第一階段價格又有取整，所以留到 4.5 */
+const WIDEST_STAGES = 4.5;
 
 /** 期貨選擇權的價格放寬後也不可能合法（多半是打錯）。漲跌停、參考價缺席或不是當天的：不知道，回 false */
 export function beyondWidenedLimits(
