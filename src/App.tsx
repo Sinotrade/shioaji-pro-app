@@ -1,7 +1,7 @@
 // src/App.tsx — Shioaji Pro trading terminal
 // Dynamic panel blocks on a draggable grid, with named layout profiles.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { watchUsTradingState } from './lib/us/us-trading-state';
 import { usBlockRoute } from './lib/us-block-route';
 import GridLayout, {
@@ -11,6 +11,7 @@ import GridLayout, {
 import 'react-grid-layout/css/styles.css';
 import { bottom } from 'react-grid-layout/core';
 import { useWorkspaceGrid } from './hooks/use-workspace-grid';
+import { GRID_GAP, GRID_ROW_HEIGHT, gridViewportRows } from './lib/workspace-grid';
 import * as styles from './App.css';
 import { BottomDock } from './components/bottom-dock';
 import { AsyncStatus, type AsyncPhase } from './components/async-status';
@@ -111,10 +112,10 @@ import { ensureAccounts } from './lib/account-store';
 import type { ContractInfo, SecurityType } from './lib/types/contract';
 import {
     BLOCK_META,
-    DEFAULT_WORKSPACE,
     GRID_LEGACY_SCALE,
     LAYOUT_PRESETS,
     loadProfiles,
+    loadSavedWorkspace,
     loadWorkspace,
     newBlockId,
     saveProfiles,
@@ -142,6 +143,8 @@ import {
     withGroupCode,
     withLinkMode,
     type LinkMode,
+    STANDARD_PRESET_NAME,
+    standardWorkspace,
 } from './lib/workspace';
 import { isLinkGroup, LINK_GROUPS, normalizeFlashLink, type FlashLink, type LinkGroupId } from './lib/flash-link';
 import { FlashLinkHost } from './components/flash-link-host';
@@ -1104,6 +1107,8 @@ function MainApp() {
     const selectedKey = selected ? contractLinkKey(selected) : null;
     const cachedSelected = useContract(selectedKey);
     const [workspace, setWorkspace] = useState<Workspace>(() => initializeIndicatorPanels(loadWorkspace()));
+    // 第一次啟動（沒有已存版面）：量到視窗高度後把預設版面排滿一次；已存的版面一律不動
+    const [firstLayout] = useState(() => loadSavedWorkspace() === null);
     const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
     // 較新版本存的版面降版讀到：未知面板已在讀入時略過（資料仍保留），提示一次
     useEffect(() => {
@@ -1321,6 +1326,19 @@ function MainApp() {
         setWorkspaceGen(next);
         updateWorkspace(w);
     }, [updateWorkspace]);
+
+    const viewportRows = useCallback(
+        () => gridViewportRows(containerRef.current?.clientHeight),
+        [containerRef],
+    );
+    const firstLayoutPending = useRef(firstLayout);
+    useLayoutEffect(() => {
+        if (!mounted || !firstLayoutPending.current) return;
+        const rows = viewportRows();
+        if (rows === null) return;
+        firstLayoutPending.current = false;
+        replaceWorkspace(standardWorkspace(rows));
+    }, [mounted, viewportRows, replaceWorkspace]);
 
     const indicatorService = useMemo(() => new IndicatorInstanceService({
         getWorkspace: () => workspaceRef.current,
@@ -1631,8 +1649,15 @@ function MainApp() {
     );
 
     const resetWorkspace = useCallback(() => {
-        replaceWorkspace(structuredClone(DEFAULT_WORKSPACE));
-    }, [replaceWorkspace]);
+        replaceWorkspace(standardWorkspace(viewportRows()));
+    }, [replaceWorkspace, viewportRows]);
+
+    // 內建版面；標準看盤套用當下排滿視窗，其他照原本的列數
+    const presetWorkspace = useCallback((name: string) => {
+        if (name === STANDARD_PRESET_NAME) return standardWorkspace(viewportRows());
+        const preset = LAYOUT_PRESETS.find((p) => p.name === name);
+        return preset && structuredClone(preset.workspace);
+    }, [viewportRows]);
 
     // Agent 套用版面規格（#331）的復原步驟：只在記憶體，一次套用＝一步。
     // 頁首「復原版面」與 Agent 的 undo_workspace_change 共用同一份紀錄與
@@ -1657,9 +1682,9 @@ function MainApp() {
 
     const loadPreset = useCallback(
         (name: string) => {
-            const preset = LAYOUT_PRESETS.find((p) => p.name === name);
+            const preset = presetWorkspace(name);
             if (preset) {
-                replaceWorkspace(structuredClone(preset.workspace));
+                replaceWorkspace(preset);
                 trackActivity('套版面', name);
                 notify({
                     kind: 'info',
@@ -1668,7 +1693,7 @@ function MainApp() {
                 });
             }
         },
-        [replaceWorkspace],
+        [replaceWorkspace, presetWorkspace],
     );
 
     // ---- profiles ----
@@ -1724,9 +1749,7 @@ function MainApp() {
                 getSelectedContract: () => selectedRef.current,
                 getPresetNames: () =>
                     LAYOUT_PRESETS.map((preset) => preset.name),
-                getPreset: (name) =>
-                    LAYOUT_PRESETS.find((preset) => preset.name === name)
-                        ?.workspace,
+                getPreset: presetWorkspace,
                 // 美股用 US:CODE（例 US:AAPL）；台股照舊裸代碼
                 resolveContract: async (code) => {
                     const existing = itemsRef.current.find(
@@ -1742,11 +1765,7 @@ function MainApp() {
                 createPanelId: newBlockId,
                 workspaceHistory,
                 getGridDensity: () => densityRef.current,
-                getViewportRows: () => {
-                    // rowHeight 30 + margin 6, containerPadding 6
-                    const height = containerRef.current?.clientHeight ?? 0;
-                    return height > 0 ? Math.max(1, Math.floor((height - 6) / 36)) : null;
-                },
+                getViewportRows: viewportRows,
                 onWorkspaceSpecChange: ({ kind, entry }) => {
                     trackActivity(
                         kind === 'applied' ? 'Agent 套版面' : '復原版面',
@@ -1762,7 +1781,7 @@ function MainApp() {
                     });
                 },
         }, { readOnly: !agentHarnessEnabled });
-    }, [agentHarnessEnabled, replaceWorkspace, workspaceHistory, containerRef]);
+    }, [agentHarnessEnabled, replaceWorkspace, workspaceHistory, viewportRows, presetWorkspace]);
 
     const deleteProfile = useCallback(
         (name: string) => {
@@ -1902,9 +1921,9 @@ function MainApp() {
                         width={renderWidth}
                         gridConfig={{
                             cols: renderCols,
-                            rowHeight: 30,
-                            margin: [6, 6],
-                            containerPadding: [6, 6],
+                            rowHeight: GRID_ROW_HEIGHT,
+                            margin: [GRID_GAP, GRID_GAP],
+                            containerPadding: [GRID_GAP, GRID_GAP],
                         }}
                         {...gridProps}
                     >
