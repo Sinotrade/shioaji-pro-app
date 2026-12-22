@@ -733,7 +733,7 @@ export function startBackgroundExecution(): void {
                         || n.code.startsWith('bracket.') || n.code === 'protectedAgain';
                     const title = bracket ? (BRACKET_NOTICE_TEXT[n.code] ?? BRACKET_FIRED_TEXT[n.code]) : NOTICE_TEXT[n.code];
                     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
-                    const body = noticeBody(n.code, n.detail, byFlatten) ?? '';
+                    const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
                     if (!title) continue;
                     if (n.code === 'flatten.failed' || n.code === 'flatten.done') {
                         notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
