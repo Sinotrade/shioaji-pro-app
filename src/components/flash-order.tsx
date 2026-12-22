@@ -94,6 +94,7 @@ const ROW_H = 22; // must match row height in flash-order.css.ts
 const EDGE = 2; // auto-recenter when last price gets this close to the edge
 
 const keyOf = (p: number) => p.toFixed(2);
+const flattenKey = (a: Account) => `flatten:${a.account_type}:${a.broker_id}:${a.account_id}`;
 // 梯子上漲停價上面／跌停價下面的「市價」列（市價委託量）。
 // rows 裡用正負無限大佔位（不是價格）：拖曳、置中、現價位置都要跳過它
 const MKT_UP = Number.POSITIVE_INFINITY;
@@ -1448,6 +1449,7 @@ function FlashOrderTw({
         const key = `trigger:${oddLot ? 'odd:' : ''}${action}:${keyOf(price)}`;
         if (inflightRef.current.has(key)) return;
         inflightRef.current.add(key);
+        const release = hold();
         force();
         try {
             const prot = protectRef.current;
@@ -1494,10 +1496,11 @@ function FlashOrderTw({
                 validity,
             }, capturedContract, capturedAccount);
         } finally {
+            release();
             inflightRef.current.delete(key);
             force();
         }
-    }, []);
+    }, [hold]);
 
     const onCell = useCallback(
         (action: Action, price: number, trigger: boolean) => void (trigger ? placeTriggerAt(action, price) : send(action, price)),
@@ -1511,16 +1514,15 @@ function FlashOrderTw({
             notify({ kind: 'info', title: '⚡ 觸價單', body: g.marks[0]?.title.split('\n')[0] ?? '請到條件單面板處理' });
             return;
         }
-        for (const m of editable) {
-            try {
-                await flashRemoveTrigger(m.id);
-            } catch (e) {
-                notify({ kind: 'err', title: '⚡ 觸價單刪除未確認', body: e instanceof Error ? e.message : String(e) });
-                return;
-            }
-        }
+        const release = hold();
+        try {
+            for (const m of editable) await flashRemoveTrigger(m.id);
+        } catch (e) {
+            notify({ kind: 'err', title: '⚡ 觸價單刪除未確認', body: e instanceof Error ? e.message : String(e) });
+            return;
+        } finally { release(); }
         notify({ kind: 'info', title: '⚡ 已刪除觸價單', body: `${contractRef.current.code} @ ${fmtPrice(g.price)}・${markQty(editable)}` });
-    }, []);
+    }, [hold]);
 
     const moveMarks = useCallback(async (g: MarkGroup, price: number) => {
         // 百分比換算的停損停利：不能改價（先說這個，不要叫人去啟用閃電下單）
@@ -1537,16 +1539,15 @@ function FlashOrderTw({
             if (problem) { notify({ kind: 'err', title: '⚡ 觸價單未改價', body: problem }); return; }
         }
         if (Math.abs(price - g.price) < 1e-9) return;
-        for (const m of g.marks) {
-            try {
-                await flashModifyTrigger(m.id, { price });
-            } catch (e) {
-                notify({ kind: 'err', title: '⚡ 觸價單改價未完成', body: e instanceof Error ? e.message : String(e) });
-                return;
-            }
-        }
+        const release = hold();
+        try {
+            for (const m of g.marks) await flashModifyTrigger(m.id, { price });
+        } catch (e) {
+            notify({ kind: 'err', title: '⚡ 觸價單改價未完成', body: e instanceof Error ? e.message : String(e) });
+            return;
+        } finally { release(); }
         notify({ kind: 'ok', title: '⚡ 觸價單已改價', body: `${contractRef.current.code} ${fmtPrice(g.price)} → ${fmtPrice(price)}` });
-    }, []);
+    }, [hold]);
 
     const [drag, setDrag] = useState<{ group: MarkGroup; over: number | null } | null>(null);
     // the click that ends a drag (or an Esc-cancelled drag) of THIS marker is not a delete
@@ -1742,13 +1743,14 @@ function FlashOrderTw({
     const flatten = useCallback(async () => {
         const account = accountRef.current;
         if (!pos?.safeExit || !armedRef.current || !account) return;
-        const key = `flatten:${account.account_type}:${account.broker_id}:${account.account_id}`;
+        const key = flattenKey(account);
         if (inflightRef.current.has(key)) return;
         inflightRef.current.add(key);
+        force();
         const contract = contractRef.current;
         const isContextCurrent = captureContext();
         if (expiredNow() || pausedRef.current) {
-            inflightRef.current.delete(key);
+            inflightRef.current.delete(key); force();
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: CONTRACT_EXPIRED });
             return;
         }
@@ -1763,7 +1765,7 @@ function FlashOrderTw({
         // 權證（外國標的不收市價、沒有零股）：先確認能平倉，不能就不動停損停利
         const exitProblem = stock ? warrantExitBySharesProblem(contract, Math.abs(pos.net)) : null;
         if (exitProblem) {
-            inflightRef.current.delete(key);
+            inflightRef.current.delete(key); force();
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${exitProblem}；停損停利維持不變` });
             return;
         }
@@ -1832,10 +1834,11 @@ function FlashOrderTw({
                 notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${how.note ? `${how.note}；` : ''}${protectedText}請以委託與成交回報確認結果${
                     restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
                 onOrdersChangedRef.current?.();
-                // 平倉單已送出；之後的核對與恢復停損停利不靠面板，切換不影響
-                release();
-                if (stock) await stockWatch();
-                else if (restoreFor().length) {
+                // 股票不會恢復停損停利，送出後只剩核對，可以切換；期貨等停損停利恢復（或確定不用恢復）才放開
+                if (stock) {
+                    release();
+                    await stockWatch();
+                } else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
                     await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
                 } else if (how.note) {
@@ -1843,7 +1846,7 @@ function FlashOrderTw({
                     await watchRangeExit({ account, orderId: closeId ?? undefined, code: contract.code, held: Math.abs(net), sent: Math.abs(net) }, notify);
                 }
             } catch (error) {
-                release();
+                if (stock) release();
                 // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
                 const denied = isNoTradePermissionError(error);
                 const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
@@ -1866,13 +1869,15 @@ function FlashOrderTw({
         }).finally(release);
         try {
             if (!ran) notify({ kind: 'err', title: '⚡ 平倉未送出', body: '這個商品前一次平倉的結果還在確認中（可能在其他視窗），請稍候再試' });
-        } finally { inflightRef.current.delete(key); }
+        } finally { inflightRef.current.delete(key); force(); }
     }, [pos, stillPanelAccount, captureContext, hold]);
 
     // ---- render ----
 
     // 畫面也用同一次 render 算出的啟用狀態：換商品／單位／連動的那一刻就顯示鎖定
     const armedView = armedRef.current;
+    // 平倉處理中（含等停損停利恢復）：平倉鈕停用，不是按了沒反應
+    const flattening = !!activeAccount && inflightRef.current.has(flattenKey(activeAccount));
 
     const lastKey = last !== null ? keyOf(roundToTick(contract, last)) : '';
     const lastIdx =
@@ -2162,9 +2167,11 @@ function FlashOrderTw({
                 <div className={styles.actionSecondary} data-testid='flash-action-secondary'>
                 {/* #376 平倉一直占位：有沒有持倉，全刪都在同一個位置，不會按錯 */}
                 <button
-                    className={`${styles.flatBtn} ${pos && !paused && armedView ? '' : styles.disabledCell}`}
+                    className={`${styles.flatBtn} ${pos && !paused && armedView && !flattening ? '' : styles.disabledCell}`}
                     title={paused
                         ? paused
+                        : flattening
+                            ? '平倉處理中，完成後才能再按'
                         : !pos
                             ? '目前沒有持倉'
                             : pos.safeExit
@@ -2172,7 +2179,7 @@ function FlashOrderTw({
                                     ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（整張市價、零股以漲跌停價限價）`
                                     : `市價平倉 ${maskMoney(String(Math.abs(pos.net)), privMoney)}`
                                 : '持倉方向或交易條件不明，請使用持倉面板確認'}
-                    disabled={!pos || !!paused || !pos.safeExit || !armedView || !activeAccount}
+                    disabled={!pos || !!paused || !pos.safeExit || !armedView || !activeAccount || flattening}
                     onClick={() => void flatten()}
                 >
                     平倉

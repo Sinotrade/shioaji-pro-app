@@ -209,3 +209,14 @@ it('switching the side while the confirmation is open never sends the old order'
     await act(async () => { approve(true); await pending; });
     expect(sent).toBe(0);
 });
+
+it('tells the panel which unit it shows, before the first paint and on every change', async () => {
+    const lots: string[] = [];
+    const onLotChange = (lot: string) => { lots.push(lot); };
+    const render = (c = contract) => createElement(OrderTicket, { contract: c, onPlaced: vi.fn(), onLotChange });
+    await act(async () => { view = create(render()); });
+    await act(async () => { btn('盤中零股').props.onClick(); });
+    await act(async () => { btn('盤後零股').props.onClick(); });
+    await act(async () => { view.update(render({ ...contract, security_type: 'FUT' } as ContractInfo)); });
+    expect(lots).toEqual(['Common', 'IntradayOdd', 'Odd', 'Common']);
+});
