@@ -33,6 +33,7 @@ import { ConditionalPanel, OPEN_CONDITIONAL_PANEL_EVENT } from './components/con
 import { PendingConfirmPanel } from './components/pending-confirm';
 import { FeatureGate } from './components/feature-gate';
 import { FlashOrder } from './components/flash-order';
+import { FlashProductPicker } from './components/flash-product-picker';
 import { GridTicket } from './components/grid-ticket';
 import { OddSpread } from './components/odd-spread';
 import { hasLiveSpreadExecution } from './lib/odd-spread-service';
@@ -99,7 +100,8 @@ import {
     broadcastSelectCode,
     onBroadcastSelectCode,
 } from './lib/option-pick';
-import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus } from './lib/flash-focus';
+import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus, type FlashFocus } from './lib/flash-focus';
+import { popoutUrlWithCode } from './lib/flash-pick';
 import { reportDailyPnl } from './lib/risk';
 import {
     fetchSnapshots,
@@ -867,9 +869,18 @@ const POPOUT_WINDOW_ID = popoutQuery.get('win') || null;
 // 五檔點價新開的閃電視窗：網址帶點的價（price），價格梯對準它
 const POPOUT_FOCUS = flashFocusFromUrl(POPOUT_CODE, popoutQuery.get('price'));
 
+// 彈出視窗換了商品：網址的 code 跟著換，重新整理還是這一檔
+function rememberPopoutCode(key: string) {
+    try {
+        window.history.replaceState(window.history.state, '', popoutUrlWithCode(window.location.href, key));
+    } catch {
+        // 網址換不了只影響重新整理後的商品，這次照常切換
+    }
+}
+
 function PopoutView({
     type,
-    code,
+    code: initialCode,
 }: {
     type: BlockType;
     code: string | null;
@@ -877,11 +888,15 @@ function PopoutView({
     // Some panels (notably the tick tape) subscribe to raw events without
     // useQuote; every popout must join the shared stream on its own.
     useEffect(ensureStream, []);
+    // 閃電下單的彈出視窗不跟主視窗連動，在視窗裡用「換商品」自己換（components/flash-product-picker.tsx）
+    const [code, setCode] = useState(initialCode);
     const contract = useContract(code);
     const popoutNameInBody = type === 'flash' || type === 'oddspread';
     const popoutTags = useFuturesTitleTag(contract, { month: !popoutNameInBody });
+    // 查不到的商品（例：網址裡的合約已到期）：記下來，閃電下單的「換商品」才知道要改放標題列
+    const [missingCode, setMissingCode] = useState<string | null>(null);
     useEffect(() => {
-        if (code) ensureContract(code).catch(() => undefined);
+        if (code) ensureContract(code).catch(() => setMissingCode(code));
     }, [code]);
     const trading = useTradingState();
     // Tiles have no HUD header to fetch /info before the first confirmation.
@@ -903,6 +918,25 @@ function PopoutView({
     const [flashOrder, setFlashOrder] = useState(() => loadPopoutFlashOrder(POPOUT_WINDOW_ID));
     // 五檔點價：已開的視窗由 flash-focus 通知移價，新開的用網址的價
     const flashFocus = useFlashFocus(type === 'flash' ? POPOUT_WINDOW_ID : null) ?? POPOUT_FOCUS;
+    // 用「換商品」換過之後，換之前收到的點價（含網址帶的價）不再套用：換回原商品時不會又跳回舊的價
+    const [spentFocus, setSpentFocus] = useState<FlashFocus | undefined>(undefined);
+    const flashFocusRef = useRef(flashFocus);
+    flashFocusRef.current = flashFocus;
+    const switchCode = useCallback((key: string) => {
+        setSpentFocus(flashFocusRef.current);
+        setCode(key);
+        rememberPopoutCode(key);
+    }, []);
+    const liveFocus = flashFocus === spentFocus ? undefined : flashFocus;
+    // 換過商品的五檔視窗：主視窗再點原商品的五檔價時，換回那一檔再對準（面板重建，點價下單維持解除）
+    const liveFocusCode = liveFocus?.code;
+    useEffect(() => {
+        if (type !== 'flash' || !liveFocusCode || liveFocusCode === code) return;
+        setCode(liveFocusCode);
+        rememberPopoutCode(liveFocusCode);
+        // 只在收到新的點價時檢查；換商品本身不觸發
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [liveFocus]);
     // K 線的全盤／僅日盤放在這裡，報價欄的開高低才能跟著切（只在這個視窗內，不寫回面板）
     const [chartSession, setChartSession] = useState(popoutChartSession);
     const [holdingForm, setHoldingForm] = useState(popoutSession.holdingForm);
@@ -915,6 +949,9 @@ function PopoutView({
     }, [type]);
     const meta = BLOCK_META[type];
     const quickOrderMessage = quickOrderBlockMessage(contract?.security_type, type);
+    // 閃電下單的「換商品」平常放在面板的商品列；面板沒畫出來（商品載入失敗、這類商品不能用閃電）時改放標題列，才換得走
+    const flashPicker = type === 'flash' ? <FlashProductPicker currentKey={code} onPick={switchCode} /> : null;
+    let flashPickerInBody = false;
 
     let body: React.ReactNode = <BlockPlaceholder />;
     // 美股：和主視窗 BlockBody 同一套分流與「美股暫不支援」防護
@@ -996,10 +1033,14 @@ function PopoutView({
                 body = <TickTape contract={contract} />;
                 break;
             case 'flash':
+                flashPickerInBody = true;
                 body = (
                     <LiveFlashOrder
+                        // 換商品＝整個閃電面板重建：點價下單、確認中的那筆、輸入中的數量一起清掉
+                        key={code ?? ''}
                         contract={contract}
-                        focusedPrice={flashFocus}
+                        symbolExtra={flashPicker}
+                        focusedPrice={liveFocus}
                         focusWin={POPOUT_WINDOW_ID}
                         trades={tradesState.data ?? []}
                         positions={popoutPositionsState.data ?? []}
@@ -1033,7 +1074,7 @@ function PopoutView({
                             setFlashOrder(order);
                             savePopoutFlashOrder(POPOUT_WINDOW_ID, order);
                         }}
-                        settingsRows={<SettingsInfoRow label='連動' text='彈出視窗固定此商品，不支援群組' />}
+                        settingsRows={<SettingsInfoRow label='連動' text='彈出視窗不跟主視窗連動，用商品列的「換商品」切換；不支援群組' />}
                     />
                 );
                 break;
@@ -1084,7 +1125,10 @@ function PopoutView({
                     symbolCode={contract?.code}
                     symbolName={popoutNameInBody ? undefined : contract?.name}
                     symbolTags={popoutTags}
-                    actions={type === 'tape' && contract?.region === 'US' ? <UsTickDetailToggle /> : undefined}
+                    actions={type === 'tape' && contract?.region === 'US'
+                        ? <UsTickDetailToggle />
+                        // 商品還在載入時兩處都不放，免得按鈕在標題列出現又跳回商品列
+                        : flashPicker && !flashPickerInBody && (contract || !code || missingCode === code) ? flashPicker : undefined}
                 />
                 <PanelErrorBoundary label={meta.label}>
                     {body}
