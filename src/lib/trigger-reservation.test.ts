@@ -1029,3 +1029,169 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         expect(last(WAITING)).toContain('停損賣 5 口，委託書號 yA123');
     });
 });
+
+describe('a futures stop placed as 平倉 (flash panel): closes only what is held, like a chart stop', () => {
+    const base = { code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' } as const;
+    const flash = (over: Record<string, unknown> = {}) => engine.addTrigger({ ...base, ...over } as never, TMF as never);
+    const chart = (over: Record<string, unknown> = {}) => engine.addChartExit({ ...base, ...over } as never, TMF as never);
+    const start = async (held: number) => { m.place.mockClear(); m.notify.mockClear(); orders = 0; await boot(); hold(held); };
+    const go = async () => { await tick('TMFR1', 23000); await tick('TMFR1', 22900); };
+    const titles = () => m.notify.mock.calls.map(([n]) => n.title as string);
+    /** The order of exit-1 as the order list shows it. */
+    const orderRow = (quantity: number, over: Record<string, unknown> = {}) => ({ ...row('Submitted', 0, 0), order: { ...row('Submitted', 0, 0).order, quantity, ...over } });
+
+    it('a chart stop and a flash stop on the same tick never sell more than is held', async () => {
+        await start(2);
+        await chart({ quantity: 1 });
+        await flash();
+        await go();
+        expect(sent()).toEqual([1, 1]);
+
+        await start(2);
+        await flash();
+        await flash();
+        await go();
+        expect(sent()).toEqual([2]);
+        expect(armed()).toHaveLength(1); // waits for the first one
+    });
+
+    it('the rest goes out when the first one ends short', async () => {
+        await start(5);
+        await flash({ quantity: 5 });
+        await flash({ quantity: 5 });
+        await go();
+        hold(2);
+        await deal(3);
+        await operation('Cancel', 2);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('a legitimate stop fires at the touch, in full', async () => {
+        const cases: [string, number, () => void, Record<string, unknown>?][] = [
+            ['held exactly', 2, () => undefined],
+            ['held more', 5, () => undefined],
+            ['cost estimated', 2, () => { m.dirty = true; m.reasons = ['cost-estimate']; }],
+            ['position to reconcile', 0, () => { m.dirty = true; m.reasons = ['snapshot-boundary']; }],
+            ['position never read', 0, () => { m.updatedAt = null as never; }],
+            ['a take', 2, () => undefined, { kind: 'take', condition: 'above', price: 22900 }],
+        ];
+        for (const [name, held, state, over] of cases) {
+            m.dirty = false; m.reasons = []; m.updatedAt = 1;
+            await start(held);
+            await flash(over);
+            state();
+            await tick('TMFR1', over ? 22800 : 23000);
+            await tick('TMFR1', 22900);
+            expect(sent(), name).toEqual([2]);
+            expect(m.place.mock.calls[0]![4], name).toMatchObject({ ocType: 'Cover', bypassRisk: true });
+        }
+    });
+
+    it('two stops at two prices each fire in full; neither replaces nor pairs with a chart stop', async () => {
+        await start(3);
+        await flash({ quantity: 1 });
+        await flash({ quantity: 1, price: 22800 });
+        await chart({ quantity: 1, price: 22700 });
+        await chart({ quantity: 1, price: 23100, kind: 'take', condition: 'above' });
+        expect(armed()).toHaveLength(4);
+        expect(armed().filter(t => t.group)).toHaveLength(2);
+        await go();
+        hold(2);
+        await deal(1);
+        await tick('TMFR1', 22800);
+        expect(sent()).toEqual([1, 1]);
+    });
+
+    it('an exit resting as a limit order does not hold the stop back', async () => {
+        await start(2);
+        await flash({ kind: 'take', condition: 'above', price: 23100, send: { type: 'LMT', ticks: 0 } });
+        await flash();
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100);
+        expect(sent()).toEqual([2]);
+        m.trades = [orderRow(2, { price_type: 'LMT', order_type: 'ROD' })];
+        await go();
+        expect(sent()).toEqual([2, 2]);
+    });
+
+    it('nothing held: not sent, and said', async () => {
+        await start(2);
+        await flash();
+        hold(0);
+        await go();
+        expect(sent()).toEqual([]);
+        expect(titles()).toContain('停損未送出');
+    });
+
+    it('自動 and 新倉 orders and entries keep their size', async () => {
+        for (const over of [{ octype: undefined }, { octype: 'New', role: 'entry' }, { octype: 'Auto', role: 'entry' }, { role: 'entry' }]) {
+            await start(1);
+            await flash(over);
+            await go();
+            expect(sent(), JSON.stringify(over)).toEqual([2]);
+        }
+    });
+
+    it('a flash stock stop is unchanged', async () => {
+        m.place.mockClear();
+        await stockFired('plain', 3000);
+        await tick('2330', 980);
+        expect(sent()).toEqual([2, 2]);
+    });
+
+    const pending = () => armed().map(t => !!t.pending);
+    const bodies = () => m.notify.mock.calls.map(([n]) => (n as { body: string }).body).join('\n');
+    /** Minutes of ticks beyond the stop, with the timers running. */
+    const run = async (minutes: number) => { for (let i = 0; i < minutes * 4; i++) { await wait(15_000); await tick('TMFR1', 22890); } };
+
+    it('the first exit never ends, never answers or is unknown: 待確認, nothing by itself, then the user can send', async () => {
+        for (const how of ['working', 'sending', 'unknown', 'sending, reloaded'] as const) {
+            await start(2);
+            if (how === 'unknown') m.place.mockImplementationOnce(async () => { throw new Error('timeout'); });
+            else if (how !== 'working') m.place.mockImplementationOnce(() => new Promise(() => undefined));
+            await flash();
+            await flash();
+            await go();
+            if (how === 'sending, reloaded') { await boot(true); hold(2); await tick('TMFR1', 22890); }
+            await run(1);
+            expect(pending(), how).toEqual([true]);
+            await run(10);
+            expect(sent(), how).toEqual([2]);
+            await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
+            await wait(0);
+            expect(sent(), how).toEqual([2, 2]);
+            expect(m.place.mock.calls[1]![4].confirmNote, how).toContain('還沒有結束');
+        }
+    });
+
+    it("yesterday's resting limit take without an end report does not hold back a new stop", async () => {
+        await start(2);
+        await flash({ kind: 'take', condition: 'above', price: 23100, send: { type: 'LMT', ticks: 0 } });
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 23100);
+        expect(sent()).toEqual([2]);
+        vi.setSystemTime(new Date('2026-12-23T10:00:00+08:00'));
+        m.trades = [];
+        await boot(true);
+        hold(2);
+        await flash();
+        await go();
+        expect(sent()).toEqual([2, 2]);
+    });
+
+    it('fewer lots sent than set: says how many are left without a stop', async () => {
+        await start(2);
+        await flash({ quantity: 1 });
+        await flash();
+        await go();
+        expect(sent()).toEqual([1, 1]);
+        expect(bodies()).toMatch(/TMFR1 設定 2 口，只送出 1 口；其餘 1 口沒有送出.*停損賣 1 口/);
+
+        await start(1);
+        m.notify.mockClear();
+        await flash();
+        await go();
+        expect(sent()).toEqual([1]);
+        expect(bodies()).toMatch(/TMFR1 設定 2 口，只送出 1 口.*目前只確認還有 1 口可平/);
+    });
+});

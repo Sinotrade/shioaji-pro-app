@@ -1728,6 +1728,20 @@ function isLongDay(orderCode: string, code = orderCode): boolean {
 const holdsLots = (e: ExitRecord) => !isResolved(e)
     && !sessionOver(e.at, Date.now(), e.market, e.market === 'futures' && isLongDay(e.orderCode));
 
+/** A futures exit placed as 平倉 (a flash panel stop / take, or one put back
+ * after an unfilled 平倉): a Cover never opens a position, so it is sized
+ * like a chart exit. Not `closeOnly`: that also makes it the chart's stop
+ * (replaced by, and paired with, the chart's next one). */
+const isCoverExit = (t: Partial<Pick<TriggerOrder, 'account' | 'octype' | 'role' | 'bracketId' | 'closeOnly' | 'time' | 'kind'>>) =>
+    t.account?.account_type === 'F' && t.octype === 'Cover' && t.role !== 'entry' && !t.bracketId && !t.closeOnly && !t.time && t.kind !== 'alert';
+
+/** An exit resting in the book as a limit order (觸價後限價): it may never
+ * fill, so it does not hold back a 平倉 stop. */
+function restsAsLimit(e: ExitRecord): boolean {
+    const row = e.status === 'working' && e.orderId ? getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e)) : undefined;
+    return row?.order.price_type === 'LMT' && row.order.order_type === 'ROD';
+}
+
 export function reservedQuantity(key: string): number {
     return exits.filter(e => e.reserveKey === key && holdsLots(e))
         .reduce((s, e) => s + Math.max(0, e.quantity - e.filled), 0);
@@ -1883,7 +1897,11 @@ export const WAIT_READ_MS = 10_000;
 /** Ended exits whose fills are all counted: refused, or a final listing row. */
 const countedExits = new Set<string>();
 
-const reservingExits = (key: string) => exits.filter(e => e.reserveKey === key && holdsLots(e) && e.quantity > e.filled);
+/** The unresolved exits whose lots `t` cannot use. */
+function reservingExits(t: TriggerOrder): ExitRecord[] {
+    const key = reserveKeyFor(t);
+    return exits.filter(e => e.reserveKey === key && holdsLots(e) && e.quantity > e.filled && !(isCoverExit(t) && restsAsLimit(e)));
+}
 
 function fillsCertain(id: string): boolean {
     const e = exits.find(x => x.id === id);
@@ -1914,7 +1932,7 @@ function waitedLimit(t: TriggerOrder, waited: ReadonlySet<string>): { quantity: 
     const updatedAt = positionsUpdatedAt();
     const list = exits.filter(e => waited.has(e.id));
     const unreported = list.reduce((s, e) => s + Math.max(0, knownFilled(e) - dealtOf(e)) * exitUnit(e), 0);
-    const reserved = reservingExits(key).reduce((s, e) => s + (e.quantity - e.filled) * exitUnit(e), 0);
+    const reserved = reservingExits(t).reduce((s, e) => s + (e.quantity - e.filled) * exitUnit(e), 0);
     const added = reserved > 0 ? null : opened.get(key)?.quantity ?? 0;
     let expected = Number.POSITIVE_INFINITY;
     for (const e of list) {
@@ -1936,7 +1954,7 @@ const uncertainExits = (wait: { exits: ReadonlySet<string> }) => [...wait.exits]
 /** What keeps a waiting trigger from being sized although nothing it waits
  * for is working any more (or null). */
 function waitProblem(t: TriggerOrder, wait: { exits: ReadonlySet<string> }): string | null {
-    const working = reservingExits(reserveKeyFor(t)).length > 0;
+    const working = reservingExits(t).length > 0;
     if (!working && !isCover(t) && closablePosition(t.account!, t.orderCode!, t.action) === 0) return null; // nothing held
     if (uncertainExits(wait).length) return EXIT_HOLD_TEXT.fills;
     if (working) return null;
@@ -1967,7 +1985,7 @@ function exitName(e: ExitRecord): string {
  * report that ended them may have been missed (or came before a reload). */
 function settleFromView(t: TriggerOrder) {
     if (!t.account || !t.orderCode || t.kind === 'alert') return;
-    for (const e of reservingExits(reserveKeyFor(t))) {
+    for (const e of reservingExits(t)) {
         const row = e.orderId ? getTradingState().trades?.find(x => x.order.id === e.orderId && isExitRow(x, e)) : undefined;
         if (!row || !FINAL.includes(row.status.status)) continue;
         const counted = fillsFromTrade(row).reduce((x, fill) => applyExitFill(x, fill, e.at), e);
@@ -1979,8 +1997,8 @@ function settleFromView(t: TriggerOrder) {
 /** Take care of a touched trigger whose lots other exits reserve. False: it
  * is not one, fire it as usual. `fromReport`: no tick, the last price is used. */
 function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): boolean {
-    if (!(t.bracketId || t.closeOnly) || t.kind === 'alert' || t.time) return false;
-    const reserving = reservingExits(reserveKeyFor(t));
+    if (!(t.bracketId || t.closeOnly || isCoverExit(t)) || t.kind === 'alert' || t.time) return false;
+    const reserving = reservingExits(t);
     const wait = exitWaits.get(t.id);
     const free = planFor(t).quantity;
     if (!wait) {
@@ -2036,7 +2054,7 @@ function scheduleWaitCheck() {
     const waiting = () => triggers.flatMap(t => {
         const wait = exitWaits.get(t.id);
         if (!wait || waitOver(wait)) return [];
-        const working = reservingExits(reserveKeyFor(t));
+        const working = reservingExits(t);
         return working.length || waitProblem(t, wait) ? [{ wait, ids: [...working.map(e => e.id), ...uncertainExits(wait)] }] : [];
     });
     const left = (list: ReturnType<typeof waiting>) => Math.max(0, Math.min(...list.map(w => w.wait.since + WAIT_LIMIT_MS - Date.now())));
@@ -2081,16 +2099,17 @@ function recheckWaits() {
 
 /** Decide the exit quantity for a firing trigger.
  * - manual triggers keep their own sizing (they may be entries); a chart
- *   stop / take (closeOnly) is sized like a bracket exit;
+ *   stop / take (closeOnly) or a futures 平倉 one (isCoverExit) is sized
+ *   by what is held;
  * - futures bracket exits are Cover orders: the broker rejects closing more
  *   than the open position, and a lagging position snapshot must not block
  *   a stop — so they are never reduced here, only annotated;
  * - stock bracket exits are Cash sells that could otherwise open a day-trade
  *   short: capped by the confirmed Cash position minus reserved exits, and
  *   refused while the position is unknown and another exit is unresolved. */
-export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'closeOnly' | 'account' | 'orderLot'>, reserved: number,
+export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'closeOnly' | 'account' | 'orderLot'> & Partial<Pick<TriggerOrder, 'octype' | 'role' | 'time' | 'kind'>>, reserved: number,
     closable: number | null): { quantity: number; detail?: string } {
-    if (!t.bracketId && !t.closeOnly) return { quantity: t.quantity };
+    if (!t.bracketId && !t.closeOnly && !isCoverExit(t)) return { quantity: t.quantity };
     if (t.account?.account_type === 'F' && !t.bracketId && closable !== null) {
         // a chart stop / take closes only what is held now (a Cover beyond
         // the open position would be rejected as a whole)
@@ -2149,7 +2168,7 @@ function reserve(t: TriggerOrder, lastPrice: number, limit = Number.POSITIVE_INF
     const orderCode = t.orderCode!;
     const reserveKey = reserveKeyFor(t);
     const planned = planFor(t, user);
-    const others = reservingExits(reserveKey);
+    const others = reservingExits(t);
     const plan = { ...planned, quantity: Math.min(planned.quantity, limit) };
     const rec: ExitRecord = {
         id: `ex-${t.id}`, triggerId: t.id, bracketId: t.bracketId, env, account,
@@ -2224,7 +2243,7 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
 }
 
 /** Exits that went out so recently that their result may still come. */
-const freshExits = (t: TriggerOrder) => reservingExits(reserveKeyFor(t)).filter(e => Date.now() - (sentAt.get(e.id) ?? 0) < WAIT_LIMIT_MS);
+const freshExits = (t: TriggerOrder) => reservingExits(t).filter(e => Date.now() - (sentAt.get(e.id) ?? 0) < WAIT_LIMIT_MS);
 
 /** `user`: the user sends a 待確認 trigger. Exits that had their time to end
  * no longer hold it back (the confirmation names them); what is held does. */
@@ -2233,9 +2252,9 @@ function planFor(t: TriggerOrder, user = false) {
     // capped by what is still to cover from the order reports
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t, user);
     const reserveKey = reserveKeyFor(t);
-    const position = t.bracketId || t.closeOnly ? closablePosition(t.account!, t.orderCode!, t.action) : null;
+    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action) : null;
     const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
-    if (t.account?.account_type !== 'S') return planExitQuantity(t, user ? 0 : reservedQuantity(reserveKey), closable);
+    if (t.account?.account_type !== 'S') return planExitQuantity(t, user ? 0 : isCoverExit(t) ? reservingExits(t).reduce((s, e) => s + e.quantity - e.filled, 0) : reservedQuantity(reserveKey), closable);
     // Stocks: holdings and reservations are compared in shares, then expressed
     // in this exit's unit (whole lots for 整股, shares for 零股).
     const resShares = user ? 0 : reservedShares(reserveKey);
@@ -2452,8 +2471,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
     const ctx = await sendContext(first, first.env!);
     if (typeof ctx === 'string') { refused(ctx); return; }
     settleFromView(first);
-    const capped = !!(first.bracketId || first.closeOnly);
-    const names = capped ? reservingExits(reserveKeyFor(first)).map(exitName).join('、') : '';
+    const capped = !!(first.bracketId || first.closeOnly) || isCoverExit(first);
+    const names = capped ? reservingExits(first).map(exitName).join('、') : '';
     if (capped && freshExits(first).length) { refused(`另一張出場委託剛送出，還在等結果（${names}）；請稍後再送出`); return; }
     const planned = planFor(first, true);
     if (planned.quantity <= 0) { refused(`${planned.detail ?? '沒有可送出的數量'}${names ? `；另一張出場委託還沒有結束（${names}），請先到委託核對或刪單` : ''}`); return; }
@@ -2697,7 +2716,7 @@ export function evaluateFeed(code: string, price: number, feed: Feed) {
         if (!past) {
             // away from its price with nothing left to wait for: the next touch is a first one
             const waited = exitWaits.get(t.id);
-            if (waited && !reservingExits(reserveKeyFor(t)).length && !uncertainExits(waited).length) exitWaits.delete(t.id);
+            if (waited && !reservingExits(t).length && !uncertainExits(waited).length) exitWaits.delete(t.id);
             if (!exitWaits.has(t.id) && t.history?.at(-1)?.text === EXIT_WAIT_TEXT) {
                 t = withHistory(t, '不需再等其他出場委託，繼續盯價', 'ok');
                 triggers = triggers.map(x => x.id === t.id ? t : x);
