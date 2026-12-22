@@ -563,7 +563,9 @@ async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', l
     };
     const fresh = await bounded(lookup()).catch(() => null);
     // not read: the App's copy, when it is today's
-    const c = fresh && oddLotMarketablePrice(fresh, action) !== null ? fresh : today(contract) ? contract : null;
+    const c = fresh && oddLotMarketablePrice(fresh, action) !== null ? fresh
+        // without daily limits it is priced by a quote read now, not by the copy
+        : today(contract) || hasNoDailyLimits(contract) ? contract : null;
     if (c && hasNoDailyLimits(c)) return readNoLimitPrice(c, action, last).then(p => p.price, () => null);
     // a warrant without limits takes no market order either: left to the user (權證規則)
     return c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;

@@ -26,7 +26,7 @@ export const NO_LIMIT_TEXT = {
     ticket: '這檔沒有漲跌幅限制，不能下市價，請用限價',
     /** instead of 市價 in a label */
     style: '限價（無漲跌幅，不收市價）',
-    rest: '沒成交的部分會取消，請核對委託與持倉',
+    rest: '沒成交的部分不會自動重送，請核對委託與持倉',
 } as const;
 
 export const isPlaceholderPrice = (p: number) => p >= 99_000 || p <= 0.01;

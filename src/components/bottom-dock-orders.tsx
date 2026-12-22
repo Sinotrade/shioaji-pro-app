@@ -6,6 +6,7 @@ import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
+import { classifyOrderError } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -236,12 +237,17 @@ export function OrderEditor({
             req.then(() => {
                 notify({
                     kind: 'info',
-                    title: field === 'qty' ? '✏️ 改量已送出' : '✏️ 改價已送出',
+                    title: field === 'qty' ? '改量已送出' : '改價已送出',
                     body: `${trade.contract.code} → ${n}；等待回報確認，請手動更新委託核對`,
                 });
                 onChanged();
             }).catch((err) =>
-                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : {
+                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {
+                    // 送出前就擋下（價格超出漲跌停、不在跳動點…）：確定沒送出，不寫「結果未知」
+                    kind: 'err',
+                    title: field === 'qty' ? '未送出減量' : '未送出改價',
+                    body: err instanceof Error ? err.message : String(err),
+                } : {
                     kind: 'err',
                     title: field === 'qty' ? '改量失敗或結果未知' : '改價失敗或結果未知',
                     body: `${err instanceof Error ? err.message : String(err)}；請手動更新委託確認，勿自動重送`,

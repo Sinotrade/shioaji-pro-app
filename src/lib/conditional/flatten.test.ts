@@ -259,7 +259,8 @@ describe('executeFlatten', () => {
     it('it entered periodic matching overnight: the App\'s copy of yesterday is not trusted', async () => {
         m.cached = { limit_up: 990, limit_down: 810, update_date: '2026-10-07' };
         m.fresh = { limit_up: 1100, limit_down: 900, update_date: '2026-10-08', disposition_match_interval_min: 5 };
-        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 900, 1]]);
+        // (a minute no other test read this stock in: a read is shared for 5 seconds)
+        expect((await sell('2026-10-08T02:10:00Z', 1000)).prices).toEqual([['Sell', 900, 1]]);
     });
 
     it('an ETF without daily limits: 3% through the best opposite price of a snapshot read now', async () => {
@@ -267,8 +268,13 @@ describe('executeFlatten', () => {
         m.snapshots = [{ code: '2330', datetime: '2026-10-08 10:00:00', buy_price: 970, sell_price: 975, close: 972 }];
         expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 940, 1]]);
         m.place.mockClear();
+        // no trade today: the best bid is the current one all the same
         m.snapshots = [{ code: '2330', datetime: '2026-10-07 13:30:00', buy_price: 970, sell_price: 975, close: 972 }];
-        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 882, 1]]); // yesterday's quote
+        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 940, 1]]);
+        // the contract cannot be read again and the App's copy is old: the quote is enough
+        m.place.mockClear();
+        m.fresh = null; m.cached = { ...NO_BAND, update_date: '2026/10/07' };
+        expect((await sell('2026-10-08T02:00:00Z', 1500)).prices).toEqual([['Sell', 940, 1], ['Sell', 940, 500]]);
     });
 
     it('an ETF without daily limits takes no market order at any time: a limit IOC in continuous trading, ROD into the auction', async () => {

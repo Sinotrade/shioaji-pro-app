@@ -134,6 +134,27 @@ export function inSession(ms: number, market: SessionMarket): boolean {
     return m < NIGHT_CLOSE && p.dow !== 0 && p.dow !== 1;
 }
 
+const LONG_DAY_CLOSE_FUT = 16 * 60 + 15;
+
+/** sessionEnd, for a futures product whose day session runs to 16:15 (`longDay`). */
+function longSessionEnd(ms: number, market: SessionMarket, longDay: boolean): { end: number; inLongDay: boolean } {
+    const p = taipeiParts(ms);
+    const inLongDay = longDay && market === 'futures' && p.dow !== 0 && p.dow !== 6 && minutes(p) >= DAY_OPEN_FUT && minutes(p) < LONG_DAY_CLOSE_FUT;
+    return { inLongDay, end: inLongDay ? at(taipeiInstant(p.y, p.mo, p.d, 0, 0), LONG_DAY_CLOSE_FUT) : sessionEnd(ms, market) };
+}
+
+/** Whether `now` is in session and `ms` is a time of that same session.
+ * `longDay`: a futures product whose day session runs to 16:15. */
+export function sameSession(ms: number, now: number, market: SessionMarket, longDay = false): boolean {
+    const cur = longSessionEnd(now, market, longDay);
+    return (cur.inLongDay || inSession(now, market)) && longSessionEnd(ms, market, longDay).end === cur.end;
+}
+
+/** Whether the session `ms` belongs to (between sessions: the next one) has ended. */
+export function sessionOver(ms: number, now: number, market: SessionMarket, longDay = false): boolean {
+    return now >= longSessionEnd(ms, market, longDay).end;
+}
+
 /** `13:45`, or `10/03 13:45` when not on the trading day of `now`. */
 export function fmtUntil(until: number, now = Date.now()): string {
     const p = taipeiParts(until);

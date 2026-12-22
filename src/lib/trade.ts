@@ -27,6 +27,7 @@ import {
     placeStockOrder,
 } from './shioaji';
 import { getStreamStatus } from './stream';
+import { secretMoney } from './privacy';
 import { getTradingMirrorFresh } from './trading-mirror-lease';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
 import type { ContractBase, ContractInfo } from './types/contract';
@@ -446,6 +447,29 @@ async function sendOrder(
 // market Common order (張); the odd remainder as an IntradayOdd LIMIT at
 // the price limit (盤中零股 only accepts LMT — the limit price acts as a
 // marketable order)
+// Closes that rest and were just sent, until the order list shows them:
+// order id → shares, by account, stock and side.
+const closesSent = new Map<string, Map<string, number>>();
+const CLOSE_LISTED_MS = 60_000;
+
+/** A close of a stock without market orders can rest (until the next match):
+ * a second 平倉 for the whole holding would sell it twice. */
+async function closeWaiting(contract: ContractBase, action: Action, account: Account): Promise<string | null> {
+    const code = contract.target_code || contract.code;
+    const { workingShares } = await import('./conditional/exit-intent');
+    const n = workingShares(account, code, action, closesSent.get(closeKey(account, code, action)));
+    return n > 0 ? `已有 ${secretMoney(`${n} 股`)}的${action === 'Buy' ? '買進' : '賣出'}委託還沒成交，再平倉會重複；請等它成交，或先到委託刪單` : null;
+}
+const closeKey = (a: Account, code: string, action: Action) => `${a.broker_id}|${a.account_id}|${code}|${action}`;
+function noteCloseSent(contract: ContractBase, action: Action, account: Account, trade: Trade, shares: number) {
+    const id = trade.order?.id;
+    if (!id) return;
+    const key = closeKey(account, contract.target_code || contract.code, action);
+    const sent = closesSent.get(key) ?? new Map<string, number>();
+    closesSent.set(key, sent.set(id, shares));
+    setTimeout(() => { sent.delete(id); }, CLOSE_LISTED_MS);
+}
+
 export async function placeStockExitByShares(
     contract: ContractBase & { limit_up?: number; limit_down?: number; reference?: number },
     action: Action,
@@ -454,6 +478,8 @@ export async function placeStockExitByShares(
     opts?: {
         isAccountCurrent?: () => boolean;
         beforeSend?: () => void;
+        /** 價格算好、使用者確認過、確定要送時，在第一筆委託之前跑一次（例：先取消停損停利）；丟錯就不送 */
+        beforeOrders?: () => Promise<void>;
         /**
          * 語音播報的語意（例：'平倉'）。整張＋零股會拆成**兩筆委託**，
          * 每一筆都要有自己的標記 —— 只標一次的話第二筆回報沒有語意
@@ -489,6 +515,8 @@ export async function placeStockExitByShares(
         return checkOrderAllowed(shares, 'IntradayOdd', () => manualExitCheck({ account: capturedAccount,
             orderCode: contract.target_code || contract.code, action, quantity: shares, orderLot: 'IntradayOdd' }));
     };
+    const waiting = noLimit ? await closeWaiting(contract, action, capturedAccount) : null;
+    if (waiting) throw mutationNotStartedError(`${waiting}。這次沒有送出`);
     const before = await wholeExitBlocked();
     if (before) throw mutationNotStartedError(`${before}；尚未送出任何分單`);
     // 拆單前先做一次合併的手動確認（整張市價＋零股限價兩腳只問一次，
@@ -508,12 +536,21 @@ export async function placeStockExitByShares(
         serverMode,
         !!noLimit && !!noQuoteText(noLimit),
     );
-    assertTradingLive();
-    if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
-    if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
-    if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
-    const after = await wholeExitBlocked();
-    if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
+    const stillAllowed = async () => {
+        assertTradingLive();
+        if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
+        if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+        if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
+        const other = noLimit ? await closeWaiting(contract, action, capturedAccount) : null;
+        if (other) throw mutationNotStartedError(`${other}。這次沒有送出`);
+        const after = await wholeExitBlocked();
+        if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
+    };
+    await stillAllowed();
+    if (opts?.beforeOrders) {
+        await opts.beforeOrders();
+        await stillAllowed();
+    }
     const out: Trade[] = [];
     // 每一腳各自標記：兩筆委託、兩組回報，語意要跟著各自的單。
     // 標記在該腳確認、風控都過了、真正送出前才登記（見 voiceIntentSend）。
@@ -526,10 +563,11 @@ export async function placeStockExitByShares(
         );
     if (lots > 0) {
         const voice = voiceLeg();
+        const orderType = noLimit ? noLimitOrderType(contract) : undefined;
         try {
             out.push(
                 await placeQuickOrder(contract, action, noLimit ? noLimit.price : null, lots, {
-                    ...(noLimit ? { orderType: noLimitOrderType(contract) } : {}),
+                    ...(orderType ? { orderType } : {}),
                     source: 'auto',
                     account: capturedAccount,
                     isAccountCurrent: opts?.isAccountCurrent,
@@ -537,6 +575,7 @@ export async function placeStockExitByShares(
                     serverMode,
                 }),
             );
+            if (orderType === 'ROD') noteCloseSent(contract, action, capturedAccount, out[0]!, lots * 1000);
         } catch (e) {
             voice.settle(e);
             throw e;
@@ -563,6 +602,7 @@ export async function placeStockExitByShares(
                     serverMode,
                 }),
             );
+            if (noLimit) noteCloseSent(contract, action, capturedAccount, out.at(-1)!, odd);
         } catch (e) {
             voice.settle(e);
             // 整張那一腳已送出：這筆不能報成「沒有送出」
@@ -618,7 +658,7 @@ export async function cancelAllOrders(): Promise<number> {
     const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
     notify({
         kind: failedAccounts ? 'err' : summary.kind,
-        title: '🚨 全部刪單',
+        title: '全部刪單',
         body: `${summary.body}${failedAccounts ? ` ${failedAccounts} 個帳戶委託查詢失敗，該範圍未執行刪單。` : ''}`,
     });
     return ok;

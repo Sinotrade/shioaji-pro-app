@@ -16,21 +16,34 @@ export function isTodays(date: string): boolean {
     return date.replaceAll('/', '-') === `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
 }
 
+/** Reads by code. One order asks more than once (the engine, then the order
+ * helper): it waits once, and a read that did not help is not repeated at
+ * once. An answer after the wait still updates the App's copy. */
+const reads = new Map<string, { until: number; again: number; read: Promise<ContractInfo | null> }>();
+const RETRY_MS = 5000;
+
+function readContract(code: string): { until: number; read: Promise<ContractInfo | null> } {
+    const now = Date.now();
+    const known = reads.get(code);
+    if (known && now < known.again) return known;
+    const read = Promise.resolve().then(() => resolveContract(code, 'STK')).then(fresh => {
+        if (!fresh || fresh.code !== code || !fresh.update_date) return null;
+        try { primeContract(fresh); } catch { /* the copy in the App stays as it is */ }
+        return fresh;
+    }).catch(() => null);
+    const entry = { until: now + CONTRACT_WAIT_MS, again: now + RETRY_MS, read };
+    reads.set(code, entry);
+    return entry;
+}
+
 export async function todaysContract<T extends ContractBase>(contract: T): Promise<T> {
     const date = (contract as Partial<ContractInfo>).update_date;
     if (contract.security_type !== 'STK' || contract.region === 'US' || !date || isTodays(date)) return contract;
+    const { until, read } = readContract(contract.code);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        const fresh = await Promise.race([
-            resolveContract(contract.code, 'STK'),
-            new Promise<null>(done => { timer = setTimeout(() => done(null), CONTRACT_WAIT_MS); }),
-        ]);
-        if (!fresh || fresh.code !== contract.code || !fresh.update_date) return contract;
-        try { primeContract(fresh); } catch { /* the copy in the App stays as it is */ }
-        return { ...contract, ...fresh };
-    } catch {
-        return contract;
-    } finally {
-        clearTimeout(timer);
-    }
+    const fresh = await Promise.race([
+        read,
+        new Promise<null>(done => { timer = setTimeout(() => done(null), Math.max(0, until - Date.now())); }),
+    ]).finally(() => clearTimeout(timer));
+    return fresh ? { ...contract, ...fresh } : contract;
 }

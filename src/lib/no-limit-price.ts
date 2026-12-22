@@ -3,7 +3,7 @@
 // buttons, 收盤前平倉. With daily limits (periodic call auction): the limit. The background engine uses the same rule.
 
 import { inStockClosingAuction } from './conditional/flatten-text';
-import { taipeiInstant, taipeiParts } from './conditional/session';
+import { taipeiParts } from './conditional/session';
 import { hasNoDailyLimits, isPlaceholderPrice, matchIntervalMin, NO_LIMIT_TEXT } from './no-limit';
 import { fetchSnapshots } from './shioaji';
 import { getQuote } from './stream';
@@ -41,9 +41,10 @@ export function noLimitPrice(contract: ContractBase, action: 'Buy' | 'Sell',
     return price > 0 ? { price, from } : null;
 }
 
-/** Quotes that are not firm orders: call auctions (before 09:00, from 13:25)
- * and a halt in between, which only the live quote tells. */
-function trialMatching(code: string): boolean {
+/** Matched by call auction now: before 09:00, from 13:25, and a halt in
+ * between, which only the live quote tells. Its quotes are not firm orders,
+ * and it takes no IOC. */
+function inCallAuction(code: string): boolean {
     const p = taipeiParts(Date.now());
     const minute = p.h * 60 + p.mi;
     if (minute < 9 * 60 || minute >= 13 * 60 + 25) return true;
@@ -55,14 +56,13 @@ function trialMatching(code: string): boolean {
     }
 }
 
-/** A snapshot carries the time of its data; its quotes count this long. */
-export const SNAPSHOT_FRESH_MS = 5 * 60_000;
-function isRecent(datetime: unknown): boolean {
-    const m = /^(\d{4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(datetime ?? ''));
-    if (!m) return false;
-    const [y, mo, d, h, mi, s] = m.slice(1).map(Number) as [number, number, number, number, number, number];
-    const age = Date.now() - (taipeiInstant(y, mo, d, h, mi) + s * 1000);
-    return Math.abs(age) <= SNAPSHOT_FRESH_MS;
+/** The snapshot's `datetime` is the time of the last trade; its best bid and
+ * ask are the current ones, whatever that time (checked on thin ETFs whose
+ * last trade was weeks old). So the date only says whether `close` is today's. */
+function tradedToday(datetime: unknown): boolean {
+    const m = /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(String(datetime ?? ''));
+    const p = taipeiParts(Date.now());
+    return !!m && Number(m[1]) === p.y && Number(m[2]) === p.mo && Number(m[3]) === p.d;
 }
 
 /** A stop does not wait longer for the quote. */
@@ -83,19 +83,23 @@ export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' |
         Promise.resolve().then(() => fetchSnapshots([contract])).then(rows => rows.find(r => r.code === contract.code) ?? null),
         new Promise<null>(done => { timer = setTimeout(() => done(null), SNAPSHOT_WAIT_MS); }),
     ]).catch(() => null).finally(() => clearTimeout(timer));
-    const firm = snap && isRecent(snap.datetime) && !trialMatching(contract.code) ? snap : null;
+    const firm = snap && !inCallAuction(contract.code) ? snap : null;
+    const reference = num(contract.reference);
+    const close = num(snap?.close);
     const price = noLimitPrice(contract, action, {
         bid: num(firm?.buy_price), ask: num(firm?.sell_price),
-        last: num(firm?.close) ?? num(last) ?? num(snap?.close), reference: num(contract.reference),
+        // a trade of another day is older than today's reference
+        last: (tradedToday(snap?.datetime) ? close : null) ?? num(last), reference: reference ?? close,
     });
     if (!price) throw Object.assign(new Error(NO_LIMIT_TEXT.noPrice), { mutationNotStarted: true as const });
     return price;
 }
 
-/** Like a market order it does not rest, except where only a call auction
- * matches it: into the close, and all day for a stock matched periodically. */
-export const noLimitOrderType = (contract?: ContractBase): 'ROD' | 'IOC' =>
-    inStockClosingAuction() || matchIntervalMin(contract) !== null ? 'ROD' : 'IOC';
+/** Like a market order it does not rest, except where a call auction matches
+ * it (which takes no IOC): before the opening, into the close, in a halt, and
+ * all day for a stock matched periodically. */
+export const noLimitOrderType = (contract: ContractBase): 'ROD' | 'IOC' =>
+    inStockClosingAuction() || inCallAuction(contract.code) || matchIntervalMin(contract) !== null ? 'ROD' : 'IOC';
 
 /** A manual order priced without a quote on the other side: why it is asked. */
 export const noQuoteText = (p: NoLimitPrice): string | undefined => p.from === 'opposite' || p.from === 'limit' ? undefined

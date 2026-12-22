@@ -109,6 +109,15 @@ function workingSide(state: TradingState, a: AccountKey, code: string, action: A
         .reduce((s, t) => s + remainingWorkingOrderQuantity(t) * each(t), 0);
 }
 
+/** Shares that working orders of `action` already take of this stock. An
+ * order just sent and not in the list yet (`sent`: id → shares) counts too. */
+export function workingShares(account: AccountKey, code: string, action: Action, sent: ReadonlyMap<string, number> = new Map(),
+    state: TradingState = getTradingState()): number {
+    const listed = new Set(state.trades.map(t => t.order.id));
+    return workingSide(state, account, code, action, t => (isOddLot(t.order.order_lot) ? 1 : SHARES_PER_LOT))
+        + [...sent].reduce((s, [id, shares]) => s + (listed.has(id) ? 0 : shares), 0);
+}
+
 // ---- closes admitted but not yet in the position view ----
 //
 // A close admitted under the daily-loss limit keeps its quantity until the
