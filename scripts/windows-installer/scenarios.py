@@ -575,11 +575,7 @@ def msi_restart():
         if running:  # started but not going on: Windows can move the file, not delete it
             holder = subprocess.Popen([f"{PF}\\mkcert.exe"], creationflags=4)
         else:
-            code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
-                    f"print(k.CreateFileW(r'{PF}\\mkcert.exe',0x80000000,1,None,3,0,None),flush=True);time.sleep(120)")
-            holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
-                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
-            say(f"  handle {holder.stdout.readline().strip()}")
+            holder = lock(f"{PF}\\mkcert.exe")
         trace.unlink(missing_ok=True)
         result = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
         lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
@@ -600,6 +596,95 @@ def msi_restart():
         if running:
             run(Me(), f'"{PF}\\uninstall.exe" /S')
             time.sleep(6)
+
+    say("-- again without a restart")
+    check(run(Me(), f"{NEW} /S") not in (0, None), "still stops")
+    check(not Path(PF, APP).exists(), "nothing was installed")
+
+    say("-- a list of our own: what stops the setup and what does not")
+    before = pending_list()
+    shutil.rmtree(PF, ignore_errors=True)
+    Path(PF, "plugins").mkdir(parents=True)
+    prefix = "\\??\\"
+    for entries, ok, name in (
+            ([prefix + rf"{PF}\plugins\old.dll", ""], False, "a file in a subfolder to delete"),
+            ([prefix + r"C:\x.tmp", "", prefix + r"C:\y.tmp", "!" + prefix + rf"{PF}\mkcert.exe"], False, "a file to replace, last on the list"),
+            ([prefix + rf"{PF}\plugins", "", prefix + rf"{PF} 2\a.dll", "", prefix + r"C:\Config.Msi\a.rbf", ""], True, "a folder, a similar name and other programs"),
+            ([], True, "no list")):
+        pending_list(entries)
+        code = run(Me(), f"{NEW} /S")
+        check((code == 0) == ok and Path(PF, APP).exists() == ok, f"{name}: {'installs' if ok else 'stops'} (exit {code})")
+        if ok:
+            run(Me(), f'"{PF}\\uninstall.exe" /S')
+            time.sleep(6)
+            shutil.rmtree(PF, ignore_errors=True)
+    pending_list([x for i in range(0, len(before) - 1, 2) for x in before[i:i + 2] if PF.lower() not in "".join(before[i:i + 2]).lower()])
+
+    say("-- any file that is left counts, not only programs")
+    run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
+    others = [x for x in Path(PF).rglob("*") if x.is_file() and x.suffix.lower() != ".exe"]
+    say(f"  other files of the .msi: {[str(x) for x in others]}")
+    if others:
+        holder = lock(others[0])
+        check(run(Me(), f"{NEW} /S") not in (0, None), f"stops while {others[0].name} is locked")
+        check(not Path(PF, APP).exists(), "nothing was installed")
+        holder.terminate()
+        holder.wait()
+    pending_list([])
+    clean_up()
+    msi_folder()
+
+
+def lock(file):
+    """Another program that has the file open and lets nobody delete or move it."""
+    code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
+            f"print(k.CreateFileW(r'{file}',0x80000000,1,None,3,0,None),flush=True);time.sleep(120)")
+    holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+    say(f"  handle {holder.stdout.readline().strip()}")
+    return holder
+
+
+def pending_list(new=None):
+    """Files that Windows deletes or renames at the next restart; new = replace the list."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager", 0, winreg.KEY_ALL_ACCESS) as key:
+        if new is None:
+            try:
+                return winreg.QueryValueEx(key, "PendingFileRenameOperations")[0]
+            except FileNotFoundError:
+                return []
+        try:
+            winreg.DeleteValue(key, "PendingFileRenameOperations")
+        except FileNotFoundError:
+            pass
+        if new:  # winreg cannot write the empty strings of a deletion
+            import ctypes
+            data = ("\0".join(new) + "\0\0").encode("utf-16-le")
+            check(ctypes.windll.advapi32.RegSetValueExW(ctypes.c_void_p(int(key)), "PendingFileRenameOperations", 0, 7, data, len(data)) == 0, "list written")
+
+
+def msi_folder():
+    """The folder that the .msi noted is only used when the App is there."""
+    msi = f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart'
+    own = r"C:\sjmsi\Shioaji Pro"
+    say("-- a wrong note")
+    run(Me(), msi)
+    Path(r"C:\sjwrong").mkdir(exist_ok=True)
+    note = rf"'HKCU:\SOFTWARE\sinotrade\{PRODUCT}'"
+    check(ps(f"(Get-ItemProperty {note}).InstallDir").rstrip("\\") == PF, "the .msi noted its folder")
+    ps(rf"Set-ItemProperty {note} InstallDir 'C:\sjwrong'")
+    check(run(Me(), f"{NEW} /S") == 0, "installed")
+    check(Path(PF, APP).exists() and not os.listdir(r"C:\sjwrong"), "in Program Files, not in the noted folder")
+    run(Me(), f'"{PF}\\uninstall.exe" /S')
+    time.sleep(6)
+    say("-- an .msi copy in an own folder stays there")
+    run(Me(), f'{msi} INSTALLDIR="{own}"')
+    check(Path(own, APP).exists(), "the .msi uses the own folder")
+    check(run(Me(), f"{NEW} /S") == 0, "installed")
+    check(Path(own, APP).exists() and not Path(PF, APP).exists(), "same folder as before")
+    run(Me(), f'"{own}\\uninstall.exe" /S')
+    time.sleep(6)
 
 
 SCENARIOS = {
