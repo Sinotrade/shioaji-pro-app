@@ -629,7 +629,7 @@ describe('panel brackets — 時間出場', () => {
         expect(triggersOf(id).every(t => !!t.ocoLock)).toBe(true);
         await tick(48000);
         expect(m.place).toHaveBeenCalledTimes(1);
-        expect(notices('觸價單結果未知')[0]!.body).toContain('停損停利先暫停');
+        expect(notices('時間出場結果未知')[0]!.body).toContain('停損停利先暫停');
         await bracket.acknowledgeBracketExit(id);
         await flush();
         expect(triggersOf(id)).toEqual([]);
