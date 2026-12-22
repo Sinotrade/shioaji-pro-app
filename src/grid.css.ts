@@ -15,6 +15,8 @@ export const cell = style({
     display: 'flex',
     flexDirection: 'column',
     minHeight: 0,
+    // 用快捷鍵切過來時才會拿到焦點（lib/shortcuts/panels.ts）
+    ':focus-visible': { outline: `1px solid ${vars.color.accent}`, outlineOffset: '-1px' },
 });
 
 globalStyle(`${cell} > *`, {

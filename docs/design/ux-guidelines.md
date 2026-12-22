@@ -132,8 +132,12 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | Ctrl／⌘＋/ ＊ | 開、關快捷鍵一覽 | 任何視窗，打字時也可以 |
 | Ctrl／⌘＋, ＊ | 開設定 | 主視窗，打字時也可以 |
 | 未設定 ＊ | 開版面庫 | 主視窗，打字時也可以 |
+| Ctrl／⌘＋1–6 ＊ | 切到自選清單、K 線圖、下單面板、閃電下單、持倉、委託；有好幾個時再按一次換下一個。帳務、五檔、成交明細、條件單管理、AI Agent 預設未設定 | 主視窗，打字時也可以 |
+| Ctrl／⌘＋Shift＋[、] ＊ | 目前面板的上一個、下一個分頁 | 主視窗，打字時也可以 |
+| Alt＋1–9 ＊ | 第 1–9 個常用週期 | 焦點在圖表 |
+| Alt＋Shift＋H ＊ | 隱藏／顯示全部畫圖（只影響這張圖） | 焦點在圖表 |
 | Ctrl／⌘＋L | 鎖定／解鎖委託線（所有圖表一起） | 焦點在圖表 |
-| Alt＋T／H／V／P／R／F／N／M | 切換畫圖工具 | 焦點在圖表 |
+| Alt＋T／H／V／P／R／F／N／M ＊（射線、延伸線預設未設定） | 切換畫圖工具 | 焦點在圖表 |
 | Ctrl／⌘＋Z、Ctrl／⌘＋Shift＋Z、Ctrl／⌘＋Y | 畫圖復原、重做 | 焦點在圖表 |
 | Delete／Backspace | 刪除選取的畫圖物件（不會刪委託線） | 焦點在圖表 |
 
@@ -141,13 +145,14 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 
 - 一律不送單。
 - 委託確認、任何對話框、選單或浮層開著時不作用（`src/lib/shortcuts/guards.ts` 的 `layerOpen`）；輸入法組字中、按住重複、正在錄製新按鍵時也不作用。新的對話框不走 `useEscClose` 時要有 `role="dialog"`，沒有的加 `data-blocks-shortcuts`。
+- 切到面板時，焦點放在面板本身，不放在按鈕或輸入框（`src/lib/shortcuts/panels.ts`）：切過去後按 Enter、空白鍵不會送單。
 - 不能設成單獨一個字母或數字（要搭配 Ctrl／⌘ 或 Alt；打字時也可以用的動作只能搭配 Ctrl／⌘ 或用 F 鍵）；作業系統與瀏覽器用掉的鍵不能設。
 
 自選清單選到「庫存」時是唯讀的：焦點在自選清單內的加入（/）、移除（Delete／Backspace）、調整順序（Alt＋↑／↓）都不作用；庫存不寫入伺服器的自選清單，只有使用者按「加到其他清單…」才寫入指定的那一份。
 
 Esc 連按兩下的設定有兩個開關，名稱不同：設定視窗是「雙擊 Esc 全部刪單」（`settings-dialog.tsx`），條件單設定是「Esc 連按兩下取消全部委託」（`conditional-dialogs.tsx`）；兩個都改 `src/lib/risk.ts` 的 `escCancelAll`。
 
-程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-shortcut-keys.ts`（其他有 ＊ 的動作）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。
+程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-shortcut-keys.ts`（其他隨時可用的動作）、`src/hooks/use-panel-shortcuts.ts`（切面板與分頁）、`src/hooks/use-chart-shortcuts.ts`（週期、隱藏畫圖）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。
 
 ---
 

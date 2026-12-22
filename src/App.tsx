@@ -70,6 +70,7 @@ import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
 import { ShortcutHelpHost } from './components/shortcuts/shortcut-help';
+import { usePanelShortcuts } from './hooks/use-panel-shortcuts';
 import { trackFocusedPanel } from './lib/shortcuts/guards';
 import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
@@ -1825,6 +1826,7 @@ function MainApp() {
     });
     // 快捷鍵一覽把目前面板的按鍵排最前面
     useEffect(() => trackFocusedPanel(), []);
+    usePanelShortcuts(locateBlock);
 
     const jumpToCode = useCallback(
         async (key: string, securityType?: SecurityType) => {
