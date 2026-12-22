@@ -9,6 +9,7 @@ import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
 import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
+import { isCloseUnknown, useFlattenLeftovers } from '../lib/conditional/flatten-leftovers';
 import { remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode } from '../lib/server-info-store';
@@ -199,6 +200,11 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         { id: 'all' as const, label: '全部帳戶' },
     ];
     const closes = preview?.closes ?? [];
+    // #661 a close without an answer may stand: 再平倉 leaves it out until it is checked
+    useFlattenLeftovers();
+    const codes = (list: readonly { code: string }[]) => [...new Set(list.map(o => o.code))].join('、');
+    const unchecked = (result?.remaining ?? []).filter(o => isCloseUnknown(o, runEnv.current));
+    const uncheckedCloses = closes.filter(o => isCloseUnknown(o, currentProtectionEnv()));
     const retryRemaining = () => {
         if (!result?.remaining.length) return;
         // only where it ran: another server / mode never gets these closes
@@ -206,12 +212,15 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             setError('伺服器或模擬／正式模式已和全平時不同，未再平倉；請重新開啟全平並取消預覽');
             return;
         }
+        const left = result.remaining.filter(o => isCloseUnknown(o, runEnv.current));
+        const again = result.remaining.filter(o => !left.includes(o));
+        if (!again.length) return;
         setBusy(true);
         setError(null);
         void (async () => {
-            const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
+            const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [...left] };
             // one run per account, only its remaining products (never 全部帳戶)
-            for (const scope of remainingScopes(result.remaining)) {
+            for (const scope of remainingScopes(again)) {
                 const r = await runFlatten(scope);
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
@@ -227,7 +236,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             footer={result ? (
                 <>
                     <span className={styles.grow} />
-                    {result.remaining.length > 0 && (
+                    {result.remaining.length > unchecked.length && (
                         <button type='button' className={styles.button.dangerSolid} disabled={busy} onClick={retryRemaining}
                             title='重新查詢委託與持倉後，平倉剩餘部位'>
                             {busy ? '處理中…' : '再平倉剩餘部位'}
@@ -255,6 +264,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         {/* 未平倉的部位只在下面那行寫一次 */}
                         {reveal(flattenSummary({ ...result, remaining: [] }))}
                         {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
+                        {unchecked.length > 0 && <><br /><b className={styles.tone.warn}>{codes(unchecked)} 前一張平倉結果不明，請先核對委託</b>（在條件單面板按「我已核對」後才能再平倉）</>}
                     </span>
                 </div>
             ) : loading ? (
@@ -271,6 +281,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
                             <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
+                        {uncheckedCloses.length > 0 && <><br /><b className={styles.tone.err}>{codes(uncheckedCloses)} 前一張平倉結果不明，可能已成立，請先核對委託；確認全平會再送一次</b></>}
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
                         {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}
                         {preview.partial && <><br /><span className={styles.tone.warn}>{SHARED_ORDERS_PARTIAL}</span></>}
