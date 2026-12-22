@@ -586,7 +586,7 @@ export async function cancelAllOrders(): Promise<number> {
     const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
     notify({
         kind: failedAccounts ? 'err' : summary.kind,
-        title: '🚨 全部刪單',
+        title: '全部刪單',
         body: `${summary.body}${failedAccounts ? ` ${failedAccounts} 個帳戶委託查詢失敗，該範圍未執行刪單。` : ''}`,
     });
     return ok;

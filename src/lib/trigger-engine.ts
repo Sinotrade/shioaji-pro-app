@@ -53,12 +53,14 @@ import {
     reportCode,
     type AccountRef,
     type BracketExit,
+    type BracketTimeExit,
 } from './bracket-core';
 import { reportBody } from './portfolio-projection';
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
+import { ORDER_CONTRACT_WAIT_MS, readWithin } from './cancel-verification';
 import { ensureContract, getCachedContract } from './contracts-cache';
-import { flattenClose, sameSession, sessionOver } from './conditional/session';
+import { flattenClose, flattenLastDay, lastDayTo1330, sameSession, sessionOver } from './conditional/session';
 import { hasNightSession, supportsSessionSplit } from './intraday-session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
@@ -90,6 +92,8 @@ import {
     backgroundEligible,
     backgroundGroupEligible,
     backgroundRowId,
+    backgroundResultOk,
+    endedConditions,
     isBackgroundId,
     programForNewGroup,
     programForNewTrigger,
@@ -100,7 +104,7 @@ import {
 import type { OrderProgram } from './execution/model';
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest, rememberPctProgram } from './execution/background-bracket';
-import { sameTradingDay } from './conditional/session';
+import { marketOrderBlock, sameTradingDay } from './conditional/session';
 import { trailStep, type TrailRules, type TrailState } from './conditional/trailing';
 import { pctToTicks } from './pct-ticks';
 import { PCT_PRICE_LOCKED } from './flash-trigger';
@@ -114,6 +118,7 @@ import { getTradingState, refreshTradingState } from './trading-state';
 import { unshownFuturesDeals } from './position-ledger';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
+import { beyondWidenedLimits } from './limit-state';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
@@ -152,6 +157,8 @@ export interface BracketEntryPlan {
     breakeven: { afterTier: number; offsetTicks: number } | null;
     /** 停損停利有用百分比，照送單那一刻的價換成檔數：觸價單的觸發價不能改（改了換算就不準） */
     fromPct?: boolean;
+    /** 時間出場 (a time, or N minutes after the first fill): what is still held then leaves at market */
+    timeExit?: BracketTimeExit | null;
 }
 
 /** #226 send style: 市價, 範圍市價 (futures), or 觸價後限價 at the trigger
@@ -470,12 +477,29 @@ function noteHistory(ids: Set<string>, text: string, tone?: HistoryEntry['tone']
 
 /** Remember a finished manual trigger for 已結束（今日）. Bracket legs are
  * shown with their bracket instead. */
-function recordEnded(t: TriggerOrder, reason: EndedTrigger['reason'], detail?: string) {
+function recordEnded(t: TriggerOrder, reason: EndedTrigger['reason'], detail?: string, at = Date.now()) {
     if (t.bracketId) return;
-    const at = Date.now();
     const text = endedReasonText(t, reason);
     ended = [...ended.filter(e => e.id !== t.id), { id: t.id, trigger: withHistory(t, detail ? `${text}：${detail}` : text,
-        reason === 'fired' ? 'ok' : undefined, at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
+        reason !== 'fired' ? undefined : backgroundResultOk(detail) ? 'ok' : 'warn', at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
+}
+
+/** Conditions the background engine is through with (觸價單、二擇一、指定時間):
+ * remembered here like this window's own, before their program is dropped
+ * from the engine. One whose order still works is updated as it goes. */
+function recordBackgroundEnded() {
+    const now = Date.now();
+    const known = new Map(ended.map(x => [x.id, x]));
+    const fresh = endedConditions(getBackgroundPrograms()).filter(e => {
+        const was = known.get(e.trigger.id);
+        return sameTradingDay(e.at, now) && (!was || was.reason !== e.reason || was.detail !== e.detail);
+    });
+    if (!fresh.length) return;
+    for (const { trigger: t, reason, detail, at } of fresh) {
+        // the time it went off stays while its order is followed
+        recordEnded(withHistory(t, `建立 · ${describe(t)}`, undefined, t.createdAt), reason, detail, known.get(t.id)?.at ?? at);
+    }
+    commit();
 }
 
 function prepareAdd(n: NewTrigger): TriggerOrder {
@@ -563,6 +587,44 @@ export function onTimedFlatten(handler: TimedFlatten): void {
     timedFlatten = handler;
 }
 
+/** The bracket's 時間出場 leg left without an exit (missed, or refused when due). */
+type TimeExitGone = (bracketId: string, why: string) => void;
+let timeExitGone: TimeExitGone | null = null;
+export function onTimeExitGone(handler: TimeExitGone): void {
+    timeExitGone = handler;
+}
+
+function timeExitBlock(t: Pick<TriggerOrder, 'account' | 'code'>, now = Date.now()): string | null {
+    return marketOrderBlock(now, t.account?.account_type === 'S' ? 'stock' : 'futures',
+        lastDayTo1330(getCachedContract(t.code)));
+}
+
+/** A 時間出場 still open this long after its last news (a market IOC ends
+ * within moments): the reports or the cached reads were missed. */
+export const TIME_EXIT_SETTLE_MS = 10_000;
+/** A read without an answer for this long counts as failed: the stop / take
+ * on hold would wait for it for good. */
+export const TIME_EXIT_READ_MS = 15_000;
+const timeExitReads = new Map<string, { tries: number; next: number }>(); // next: Infinity while reading
+/** Its stop / take are on hold meanwhile, so it is read back from the broker
+ * until it is settled (also after a reconnect or a reload), like
+ * reconcileOcoExit; not known after three reads → the user is told. */
+function settleTimeExits(env: string, now: number) {
+    const open = exits.filter(rec => rec.timed && rec.status === 'working' && rec.env === env && triggers.some(t => t.ocoLock === rec.id));
+    for (const id of timeExitReads.keys()) if (!open.some(rec => rec.id === id)) timeExitReads.delete(id);
+    for (const rec of open) {
+        const read = timeExitReads.get(rec.id) ?? { tries: 0, next: rec.at + TIME_EXIT_SETTLE_MS };
+        if (now < read.next) continue;
+        const tries = read.tries + 1;
+        timeExitReads.set(rec.id, { tries, next: Infinity });
+        void reconcileExit(rec, TIME_EXIT_READ_MS).catch(() => false).then(() => {
+            if (exits.find(e => e.id === rec.id)?.status !== 'working') return;
+            timeExitReads.set(rec.id, { tries, next: Date.now() + OCO_RECHECK_MS });
+            if (tries === 3) timeExitUnresolved(rec.id);
+        });
+    }
+}
+
 /** 收盤前平倉 that are due and wait for another 全平並取消 (#571): still on the
  * list, so they can be cancelled. In memory only — after a reload they lapse. */
 const flattenWaits = new Map<string, { at: number; since: number; closeAt: number; told: boolean }>();
@@ -587,10 +649,10 @@ function dueFlatten(t: TriggerOrder, env: string | null, now: number) {
         const market = t.account?.account_type === 'S' ? 'stock' : 'futures';
         const added = wait = { at, since: now, closeAt: flattenClose(at, market), told: false };
         flattenWaits.set(t.id, added);
-        // one product on its last trading day closes at 13:30
+        // one product on its last trading day may close at 13:30
         if (market === 'futures' && t.time!.kind === 'flatten' && t.time!.scope === 'code') {
             void ensureContract(t.orderCode ?? t.code).then(c => {
-                added.closeAt = flattenClose(at, market, (c as { last_trading_date?: string }).last_trading_date);
+                added.closeAt = flattenClose(at, market, flattenLastDay(c));
             }).catch(() => undefined);
         }
     }
@@ -645,13 +707,26 @@ function checkTimed(now = Date.now()) {
             triggers = triggers.filter(x => x.id !== t.id);
             recordEnded(t, 'expired', '時間已過（App 當時沒有執行或連線中斷），沒有送出');
             commit();
-            notify({ kind: 'err', title: '時間條件單沒有執行', body: `${describe(t)}：時間已過，沒有送出` });
+            notify({ kind: 'err', title: t.bracketId ? '括號單時間出場沒有執行' : '時間條件單沒有執行',
+                body: `${describe(t)}：時間已過，沒有送出${t.bracketId ? '；停損停利照常保護，請自行決定是否出場' : ''}` });
+            if (t.bracketId) timeExitGone?.(t.bracketId, '時間出場沒有送出：時間到時 App 沒有執行或連線中斷；停損停利照常保護');
             continue;
         }
         if (t.time.kind === 'flatten') { dueFlatten(t, env, now); continue; }
         if (t.env !== env) continue; // waits (within the grace) for the stream / environment
+        // 時間出場: checked again when due — a market order the exchange would
+        // refuse never goes out; the stop / take stay
+        const block = t.bracketId ? timeExitBlock(t, now) : null;
+        if (block) {
+            triggers = triggers.filter(x => x.id !== t.id);
+            commit();
+            notify({ kind: 'err', title: '括號單時間出場沒有執行', body: `${describe(t)}：${block}，沒有送出；停損停利照常保護，請自行決定是否出場` });
+            timeExitGone?.(t.bracketId!, `時間出場沒有送出：${block}；停損停利照常保護`);
+            continue;
+        }
         fire(t, lastPrices.get(priceKeyOf(t)) ?? 0);
     }
+    if (env) settleTimeExits(env, now);
     tryFlatten();
 }
 
@@ -681,6 +756,7 @@ async function reconcileOcoExit(id: string, attempt = 1) {
         ocoReading.delete(id);
         if (attempt === 3 && noteHistory(new Set(triggers.filter(t => t.ocoLock === id).map(t => t.id)),
             '無法確認另一邊實際成交多少，仍暫停；請到委託核對後取消或保留', 'warn')) commit();
+        if (attempt === 3 && rec.timed) timeExitUnresolved(id);
         ocoReading.add(id);
         setTimeout(() => void reconcileOcoExit(id, attempt + 1), OCO_RECHECK_MS);
     }
@@ -693,9 +769,9 @@ function isExitRow(trade: Trade, rec: ExitRecord): boolean {
         && (!code || code === rec.orderCode) && (!action || action === rec.action);
 }
 
-async function reconcileExit(rec: ExitRecord) {
+async function reconcileExit(rec: ExitRecord, readLimitMs?: number) {
     if (!rec.orderId || currentProtectionEnv() !== rec.env) return false;
-    const rows = await refreshProtectionTrades(rec.env, rec.account);
+    const rows = await refreshProtectionTrades(rec.env, rec.account, readLimitMs);
     if (currentProtectionEnv() !== rec.env) return false;
     const matches = rows.filter(t => t.order.id === rec.orderId);
     const trade = matches[0];
@@ -722,11 +798,25 @@ function settleOco(rec: ExitRecord) {
         final = false;
     }
     let changed = false;
+    let released: TriggerOrder | null = null;
     triggers = triggers.flatMap(t => {
         if (t.ocoLock === rec.id) {
             if (!final) return [t];
             changed = true;
             const rem = t.quantity - rec.filled;
+            if (t.bracketId) {
+                // 時間出場: the stop / take leave only once the exit closed
+                // everything (or the user settled an unknown one); otherwise
+                // they watch the rest at once — also when already crossed.
+                // Later fills of that exit reach them through the bracket.
+                if (rem <= 0 || userDecided) {
+                    if (t.group) processedGroups[groupKey(t.env, t.group)] = Date.now();
+                    return [];
+                }
+                released = t;
+                return [withHistory({ ...t, quantity: rem, ocoLock: undefined },
+                    rec.filled > 0 ? `時間出場只成交 ${rec.filled}，剩 ${rem} 恢復盯價` : '時間出場沒有成交，恢復盯價', 'warn')];
+            }
             if (rem <= 0) { recordEnded(t, 'oco', `另一邊成交 ${rec.filled}`); return []; }
             if (t.cross) t = { ...t, awaitingRecross: true };
             else restoreCheck.set(t.id, 'resume');
@@ -742,7 +832,27 @@ function settleOco(rec: ExitRecord) {
         }
         return [t];
     });
+    if (released) exits = exits.map(e => e.id === rec.id ? { ...e, released: true } : e);
     if (changed) commit();
+    if (released) {
+        const r: TriggerOrder = released;
+        const left = r.quantity - rec.filled;
+        notify({ kind: 'err', title: rec.filled > 0 ? '時間出場沒有全部成交' : '時間出場沒有成交',
+            body: `${r.code} ${rec.detail ? `${rec.detail}；` : ''}停損停利恢復盯價，保護 ${secretMoney(`${left}`)}；不會再送時間出場，請自行決定是否出場` });
+        emitExit(exits.find(e => e.id === rec.id) ?? { ...rec, released: true });
+        // the price may have crossed while they were on hold
+        const latest = lastPrices.get(priceKeyOf(r));
+        if (latest !== undefined) evaluateFeed(r.code, latest, feedOf(r));
+    }
+}
+
+/** A 時間出場 whose result is still not known: its stop / take stay on hold
+ * (watching again could close twice), so the user is told. */
+function timeExitUnresolved(id: string) {
+    const rec = exits.find(e => e.id === id);
+    const leg = triggers.find(t => t.ocoLock === id);
+    if (!rec || !leg) return;
+    notify({ kind: 'err', title: '時間出場結果待確認', body: `${leg.code} 還不能確認出場單成交多少，停損停利先暫停；請按「對帳」或到委託核對` });
 }
 
 /** What the panel may change on a manual trigger (#226). */
@@ -916,8 +1026,10 @@ function newId() {
     return `tg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** 停損 / 停利, or 觸價單 for an entry (#226). */
-export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role'>): string {
+/** 停損 / 停利, or 觸價單 for an entry (#226); a 時間條件 by its own name
+ * (its `kind` says nothing: no price is watched). */
+export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role' | 'time'> & Partial<Pick<TriggerOrder, 'bracketId'>>): string {
+    if (t.time) return t.bracketId ? '時間出場' : t.time.kind === 'flatten' ? '收盤前平倉' : '指定時間送單';
     return t.role === 'entry' ? '觸價單' : t.kind === 'stop' ? '停損' : '停利';
 }
 
@@ -1549,8 +1661,11 @@ export function getExits(): ExitRecord[] {
 
 const NO_ENDED: EndedTrigger[] = [];
 /** Today's finished manual triggers (newest last). */
+export function getEndedTriggers(): EndedTrigger[] {
+    return snapshot.ended ?? NO_ENDED;
+}
 export function useEndedTriggers(): EndedTrigger[] {
-    return useSyncExternalStore(subscribe, () => snapshot.ended ?? NO_ENDED);
+    return useSyncExternalStore(subscribe, getEndedTriggers);
 }
 
 function subscribe(l: () => void) {
@@ -1655,6 +1770,8 @@ export interface BracketArm {
     edited?: boolean;
     /** #226 移動停損 for the stop leg (state kept across resizes). */
     trail?: TrailState;
+    /** 時間出場: at this time (ms), whatever is still held leaves the way the stop does (same OCO group) */
+    timeAt?: number;
 }
 
 /** Create or resize the OCO pair of a bracket. Returns false when the group
@@ -1691,6 +1808,15 @@ export function armBracketGroup(arm: BracketArm): boolean {
     } else if (arm.restore || restoreWindowOpen()) {
         const reason: RestoreReason = arm.restore ? lastRestoreReason : startRestore ? 'restart' : 'disconnect';
         for (const t of added) restoreCheck.set(t.id, reason);
+    }
+    // 時間出場: a third leg of the group that never watches a price; at its
+    // time it goes out like the stop (market) and the OCO removes stop / take.
+    // Until that exit has closed everything they stay (on hold), so a refused
+    // one never leaves the position without them ('fill').
+    // Already past: not armed (never sent late) — stop / take still protect.
+    if (arm.timeAt !== undefined && arm.timeAt > Date.now()) {
+        added.push({ ...base, id: newId(), kind: 'stop', price: 0,
+            condition: arm.entryAction === 'Buy' ? 'below' : 'above', time: { kind: 'send', at: arm.timeAt }, ocoMode: 'fill' });
     }
     triggers = [...triggers, ...added];
     commit();
@@ -2347,6 +2473,7 @@ function reserve(t: TriggerOrder, lastPrice: number, limit = Number.POSITIVE_INF
         market: account.account_type === 'S' ? 'stock' : 'futures', orderCode, action: t.action,
         reserveKey, requested: t.quantity, kind: t.kind, quantity: plan.quantity,
         ...(isOddLot(t.orderLot) ? { orderLot: t.orderLot } : {}),
+        ...(t.time && t.bracketId ? { timed: true, ...(plan.quantity > 0 ? {} : { released: true }) } : {}),
         status: plan.quantity > 0 ? 'sending' : 'not-sent', filled: 0, fills: {}, detail: plan.detail, at: Date.now(),
     };
     const closable = closablePosition(account, orderCode, t.action);
@@ -2501,7 +2628,11 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
     if (!Number.isFinite(price) || price <= 0) return '限價計算結果無效，未送出';
     const up = Number(contract.limit_up);
     const down = Number(contract.limit_down);
-    if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
+    if (contract.security_type === 'FUT' || contract.security_type === 'OPT') {
+        // their limits widen intraday and the contract states the first stage
+        // only: a stop in a fast market must still go out
+        if (beyondWidenedLimits(contract, price, Date.now())) return `限價 ${price} 離參考價太遠，未送出`;
+    } else if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
     // a 'fill' OCO takes off what filled: the order must end (IOC), not rest
     return { price, orderType: t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD' };
 }
@@ -2537,7 +2668,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
 async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: ContractBase; account: Account } | string> {
     let contract: ContractBase;
     try {
-        contract = await ensureContract(t.code);
+        contract = await readWithin(ensureContract(t.code), ORDER_CONTRACT_WAIT_MS);
     } catch {
         return '商品資料取得失敗';
     }
@@ -2552,8 +2683,10 @@ async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: Co
 }
 
 const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
+    // 時間出場: its stop / take watch again, said in that one notice
+    const resumes = triggers.some(x => x.bracketId && x.ocoLock === rec.id);
     updateExit(rec.id, e => ({ ...e, status: 'not-sent', detail, at: Date.now() }));
-    notify({ kind: 'err', title: '觸價單未送出', body: `${t.code} ${detail}（不會自動重送）` });
+    if (!resumes) notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`, body: `${t.code} ${detail}（不會自動重送）` });
 };
 
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
@@ -2572,14 +2705,14 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
             notify({ kind: 'err', title: '括號單保護未登記', body: `${t.code} 進場單已送出；${e instanceof Error ? e.message : String(e)}。請到委託／持倉確認後自行處理出場` });
         }
     }
-    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}觸發`,
+    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
     updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() }));
-    notify({ kind: 'err', title: '觸價單結果未知',
-        body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送` });
+    notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
+        body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     reconcileAfterUnknownOutcome();
 }
 
@@ -2622,6 +2755,8 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
             beforeSend: () => {
                 if (t.validity && Date.now() >= t.validity.until) throw new Error('有效期已過，未送出');
+                const block = t.time && t.bracketId ? timeExitBlock(t) : null;
+                if (block) throw new Error(`${block}，未送出`);
             },
         });
         exitSent(t, rec, trade, lastPrice, op);
@@ -2848,7 +2983,7 @@ function trailed(t: TriggerOrder, price: number): TriggerOrder | null {
  * applied only when it is in the position's favour. */
 export function tightenBracketStop(env: string, group: string, price: number, why: string): boolean {
     if (!main || !Number.isFinite(price) || price <= 0) return false;
-    const stop = triggers.find(t => t.group === group && t.env === env && t.kind === 'stop' && t.bracketId);
+    const stop = triggers.find(t => t.group === group && t.env === env && t.kind === 'stop' && !t.time && t.bracketId);
     if (!stop) return false;
     const long = stop.condition === 'below';
     if (long ? price <= stop.price : price >= stop.price) return false;
@@ -3270,6 +3405,8 @@ function becomeExecutor() {
     refreshEvaluation();
     void refreshProtectionEnv();
     commit();
+    subscribeBackground(recordBackgroundEnded);
+    recordBackgroundEnded();
     for (const l of executorListeners) l();
 }
 

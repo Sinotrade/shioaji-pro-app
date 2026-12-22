@@ -519,7 +519,7 @@ function OcoEdit({ legs, onDone }: { legs: TriggerOrder[]; onDone: () => void })
 function BracketEdit({ row, onDone }: { row: CondRow; onDone: () => void }) {
     const plan = row.source.type === 'bracket' ? row.source.plan : null;
     // the armed stop may have moved (移動停損／保本): edit from where it is now
-    const curStop = row.source.type === 'bracket' ? (row.source.legs.find(l => l.kind === 'stop')?.price ?? plan?.stopPrice ?? null) : null;
+    const curStop = row.source.type === 'bracket' ? (row.source.legs.find(l => l.kind === 'stop' && !l.time)?.price ?? plan?.stopPrice ?? null) : null;
     const [stop, setStop] = useState(curStop === null ? '' : String(curStop));
     const [take, setTake] = useState(plan?.takePrice === null || !plan ? '' : String(plan.takePrice));
     const { busy, message, run } = useRun();
@@ -835,7 +835,8 @@ export function ConditionalPanel({ contract }: { contract?: ContractInfo | null 
             {creating && <NewConditionalDialog contract={contract ?? null} onClose={() => setCreating(false)} defaults={{ ...FORM_DEFAULTS,
                 send: settings.defaultSend, validity: settings.defaultValidity, ocoMode: settings.ocoMode, quickQty: settings.quickQty }} />}
             {dialog === 'settings' && <ConditionalSettingsDialog onClose={() => setDialog(null)} />}
-            {dialog === 'flatten' && <FlattenDialog contract={contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
+            {/* a US product is no scope here: 全平並取消 only covers Taiwan accounts */}
+            {dialog === 'flatten' && <FlattenDialog contract={contract?.region === 'US' ? null : contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
         </div>
     );
 }

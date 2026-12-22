@@ -7,12 +7,14 @@ import { Info, Plus, Shield, X } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
+import { isUsKey } from '../lib/contract-key';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { addTrigger, addTriggerGroup, type BracketEntryPlan, type TriggerSend, type TriggerValidity } from '../lib/trigger-engine';
-import { bracketPlanProblem } from '../lib/conditional/bracket-rules';
+import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
+import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
-import { dateEnd, dayEnd, fmtNum, fmtUntil, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
+import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { contractLabel } from '../lib/pending-trigger-view';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
@@ -21,10 +23,12 @@ import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
 import { Dialog, useLastPrice } from './conditional-ui';
+import { icon } from './controls.css';
 import * as styles from './conditional-panel.css';
 
 export type CondFormType = 'trigger' | 'oco' | 'bracket' | 'time';
 const QUICK_QTY = [1, 5, 10];
+const US_TEXT = '美股暫不支援條件單';
 
 export function isFuturesLike(c: Pick<ContractInfo, 'security_type'> | null | undefined): boolean {
     return c?.security_type === 'FUT' || c?.security_type === 'OPT';
@@ -40,7 +44,9 @@ const accountKey = (a: Account) => `${a.account_type}:${a.broker_id}:${a.account
 function useTarget(initial: ContractInfo | null) {
     const demo = conditionalDemoActive();
     if (demo) primeConditionalDemo();
-    const first = initial?.code ?? (demo ? 'TXFJ6' : '');
+    // a US product has no conditional orders: start empty, with the note in TargetRows
+    const us = initial?.region === 'US';
+    const first = us ? '' : initial?.code ?? (demo ? 'TXFJ6' : '');
     const [code, setCodeRaw] = useState(first);
     const [resolved, setResolved] = useState<string | null>(first || null);
     const asked = useRef(first);
@@ -61,6 +67,7 @@ function useTarget(initial: ContractInfo | null) {
         asked.current = c;
         setLookupError(null);
         setResolved(null);
+        if (isUsKey(c)) { setLookupError(US_TEXT); return; }
         // only the latest lookup counts
         void ensureContract(c).then(() => { if (asked.current === c) setResolved(c); })
             .catch(() => { if (asked.current === c) setLookupError(`找不到商品 ${c}`); });
@@ -70,7 +77,7 @@ function useTarget(initial: ContractInfo | null) {
     const [lotRaw, setLot] = useState<StockLot>('Common');
     // 權證（WRT 或標成 STK 的權證代號）沒有零股：固定整張
     const lot: StockLot = futures || isWarrantContract(contract) ? 'Common' : lotRaw;
-    return { code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
+    return { us, code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
 }
 
 export type StockLot = 'Common' | 'IntradayOdd';
@@ -103,6 +110,11 @@ function TargetRows({ target }: { target: Target }) {
     const name = target.resolved ? contractLabel(target.resolved, target.contract) : '';
     return (
         <>
+            {target.us && !target.contract && (
+                <div className={styles.formRow} data-testid='cond-us-note'>
+                    <Info aria-hidden className={icon.sm} />{US_TEXT}，請輸入台股或期權代碼
+                </div>
+            )}
             <div className={styles.formRow}>
                 <span className={styles.label}>商品</span>
                 <input className={styles.inputWide} value={target.code} aria-label='商品代碼'
@@ -548,6 +560,11 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
     const [trail, setTrail] = useState<{ activate: string; distance: string; step: string; mode: 'n' | 'tick' }>({ activate: '', distance: '', step: '', mode: 'n' });
     const [beOn, setBeOn] = useState(false);
     const [beOffset, setBeOffset] = useState('0');
+    // 時間出場: 指定時間 (today; for futures after 15:00 an earlier time is tomorrow's night session) or 成交後 N 分鐘
+    const [timeOn, setTimeOn] = useState(false);
+    const [timeMode, setTimeMode] = useState<'at' | 'after'>('at');
+    const [timeAt, setTimeAt] = useState('');
+    const [afterMin, setAfterMin] = useState('');
     const [validity, setValidity] = useState<ValidityState>({ type: defaults.validity, date: '' });
     const { busy, error, submit } = useSubmit();
     const priv = usePrivacyMoney();
@@ -558,11 +575,25 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
     const p = parseNum(price);
     const st = Number(stopTicks);
     const int = (v: string) => (v.trim() === '' ? NaN : Number(v));
+    const nowMs = Date.now();
+    const timeAtMs = (() => {
+        const t = taipeiTimeToday(timeAt, nowMs);
+        return t !== null && t <= nowMs && target.futures && taipeiParts(nowMs).h >= 15 ? taipeiTimeToday(timeAt, nowMs, true) : t;
+    })();
+    const afterN = int(afterMin);
+    const timeExit: BracketTimeExit | null = !timeOn ? null
+        : timeMode === 'at' ? (timeAtMs !== null ? { at: timeAtMs } : null)
+        : Number.isSafeInteger(afterN) ? { afterMin: afterN } : null;
+    const timeProblem = !timeOn ? null
+        : timeMode === 'at'
+            ? (timeAtMs === null ? '請輸入時間出場的時間（例：13:20）' : null)
+            : (!Number.isSafeInteger(afterN) || afterN < 1 || afterN > TIME_EXIT_MAX_MIN ? `時間出場要填成交後 1～${TIME_EXIT_MAX_MIN} 分鐘` : null);
     const plan: BracketEntryPlan = {
         tiers: tiers.map(t => ({ quantity: int(t.qty), takeTicks: t.trail ? null : int(t.ticks) })),
         stopTicks: st,
         trail: trailOn ? { activateTicks: int(trail.activate), distanceTicks: int(trail.distance), stepTicks: trail.mode === 'tick' ? 1 : int(trail.step) } : null,
         breakeven: beOn ? { afterTier: 1, offsetTicks: int(beOffset) } : null,
+        ...(timeExit ? { timeExit } : {}),
     };
     const tierSum = plan.tiers.reduce((s, t) => s + (Number.isFinite(t.quantity) ? t.quantity : 0), 0);
     const validityValue = validityOf(validity, market);
@@ -577,17 +608,23 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         ?? (!target.futures && target.lot !== 'Common' ? '括號單目前只支援整股；零股請用觸價單或二擇一' : null)
         ?? (!Number.isSafeInteger(total) || total <= 0 ? '進場數量必須是正整數' : null)
         ?? (entryType !== 'MKT' ? priceProblem(target, p, entryType === 'LMT' ? '限價' : '觸發價') : last === undefined ? '市價進場需要現價' : null)
+        ?? timeProblem
         ?? bracketPlanProblem(plan)
+        ?? (c ? timeExitProblem({ contract: c, plan, entry: { type: entryType } }, nowMs) : null)
         ?? (c && ref !== null ? derivedPriceProblem({ contract: c, action, plan, refPrice: ref }) : null)
         ?? (tierSum !== total ? `各層數量合計 ${tierSum}，要等於進場 ${total} ${unit}` : null)
         ?? (entryType === 'touch' && typeof validityValue === 'string' ? validityValue : null);
     const setTier = (i: number, patch: Partial<TierRow>) => setTiers(ts => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)));
     const create = () => void submit(async () => {
         if (problem || !c || !target.account || ref === null) return false;
+        const late = timeExitProblem({ contract: c, plan, entry: { type: entryType } });
+        if (late) throw new Error(late);
         const touchCondition: 'below' | 'above' = last !== undefined && p !== null && p < last ? 'below' : 'above';
+        const touchValidity: TriggerValidity = typeof validityValue === 'string' || !validityValue ? { type: 'session', until: sessionEnd(Date.now(), market) } : validityValue;
         const entry: PanelEntry = entryType === 'LMT' ? { type: 'LMT', price: p! } : entryType === 'MKT' ? { type: 'MKT' }
             : { type: 'touch', price: p!, condition: touchCondition, send: { type: target.futures ? 'MKP' : 'MKT' },
-                validity: typeof validityValue === 'string' || !validityValue ? { type: 'session', until: sessionEnd(Date.now(), market) } : validityValue };
+                // 指定時間 時間出場: a 觸價 entry lapses at that time (no entry after the exit time)
+                validity: timeExit && 'at' in timeExit && timeExit.at < touchValidity.until ? { ...touchValidity, until: timeExit.at } : touchValidity };
         const r = await placePanelBracket({ contract: c, account: target.account, action, entry, plan, refPrice: ref });
         if (typeof r === 'object') throw new Error(r.error);
         onClose();
@@ -708,6 +745,22 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                     onChange={e => setBeOffset(e.target.value)} />
                 <span>檔</span>
             </div>
+            <div className={styles.formRow}>
+                <span className={styles.label}>時間出場</span>
+                <Switch on={timeOn} label='時間出場' onChange={setTimeOn} />
+                <Seg label='時間出場方式' value={timeMode} onChange={setTimeMode}
+                    options={[{ id: 'at', label: '指定時間' }, { id: 'after', label: '成交後' }]} />
+                {timeMode === 'at' ? (
+                    <input className={styles.input} type='time' value={timeAt} aria-label='時間出場的時間' disabled={!timeOn}
+                        onChange={e => setTimeAt(e.target.value)} />
+                ) : (
+                    <span className={styles.group}>
+                        <input className={styles.inputNarrow} value={afterMin} inputMode='numeric' aria-label='成交後幾分鐘出場' placeholder='例：30'
+                            disabled={!timeOn} onChange={e => setAfterMin(e.target.value)} />
+                        分鐘
+                    </span>
+                )}
+            </div>
             {entryType === 'touch' && <ValidityControl value={validity} onChange={setValidity} market={market} />}
             {entryType === 'LMT' && <div className={`${styles.formRow} ${styles.muted}`}><span className={styles.label}>有效期</span>限價進場單當盤有效（ROD）；保護到出場或你移除為止</div>}
             <Summary>
@@ -720,6 +773,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                             : `${action === 'Buy' ? '+' : '−'}${Number.isFinite(t.takeTicks) ? t.takeTicks : '?'} 檔停利 ${Number.isFinite(t.quantity) ? t.quantity : '?'} ${unit}${i < plan.tiers.length - 1 ? '、' : '；'}`)}
                         {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（距最${action === 'Buy' ? '高' : '低'} ${trail.distance || '?'} 檔、${trail.mode === 'tick' ? '每跳動點都調整' : `每 ${trail.step || '?'} 檔移動`}，只往有利方向）。` : ''}
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
+                        {timeExit ? `${'at' in timeExit ? `${fmtUntil(timeExit.at)} ` : `成交後 ${timeExit.afterMin} 分鐘`}還沒出場的部分以市價出場，成交後才撤掉停損停利${
+                            entryType === 'LMT' ? '（還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。${'at' in timeExit ? '' : '到時不能送市價單（收盤後、股票 13:25 起）就不會時間出場，會通知你。'}` : ''}
                         {APPROVAL}
                     </>
                 )}
@@ -765,12 +820,13 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
     const { busy, error, submit } = useSubmit();
     const unit = unitOf(target);
     const odd = !target.futures && target.lot === 'IntradayOdd';
-    // expiry day (last trading day): futures close at 13:30, no night session
-    const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date;
+    // last trading day: most futures close at 13:30, the others (US indexes, currencies) do not trade until 05:00 either
+    const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date?.replaceAll('/', '-');
     const today = (() => { const p = taipeiParts(Date.now()); return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; })();
     const expiryDay = !!lastDay && lastDay === today;
+    const dayClose = expiryDay && flattenLastDay(target.contract) ? '13:30' : '13:45';
     const closeAt = target.futures
-        ? (expiryDay ? taipeiTimeToday('13:30') : session === 'day' ? taipeiTimeToday('13:45') : taipeiTimeToday('05:00', Date.now(), true))
+        ? (expiryDay || session === 'day' ? taipeiTimeToday(dayClose) : taipeiTimeToday('05:00', Date.now(), true))
         : taipeiTimeToday('13:30');
     const leadN = Number(lead);
     const at = mode === 'send' ? taipeiTimeToday(time) : closeAt !== null && Number.isSafeInteger(leadN) && leadN >= 1 && leadN <= 60 ? closeAt - leadN * 60_000 : null;
@@ -828,7 +884,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                         {target.futures && !expiryDay ? (
                             <Seg label='盤別' value={session} onChange={setSession}
                                 options={[{ id: 'day', label: '日盤 13:45' }, { id: 'night', label: '夜盤 05:00' }]} />
-                        ) : <span>{expiryDay ? '最後交易日收盤 13:30' : '收盤 13:30'}</span>}
+                        ) : <span>{!expiryDay ? '收盤 13:30' : dayClose === '13:30' ? '最後交易日收盤 13:30' : '日盤 13:45（今天最後交易）'}</span>}
                         <span>提前</span>
                         <input className={styles.inputNarrow} value={lead} inputMode='numeric' aria-label='提前分鐘' onChange={e => setLead(e.target.value)} />
                         <span>分鐘</span>
