@@ -240,6 +240,12 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
     try { return await flatten(scope, hooks, watch); } finally { watch.release.forEach(off => off()); }
 }
 
+const sendCancel = (t: Trade, account: Account, sameServer: ServerModeGuard, onSend?: () => void) =>
+    cancelVerifiedOrder(t, account, { readTimeoutMs: FLATTEN_LISTING_TIMEOUT_MS, beforeSend: () => {
+        if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單');
+        onSend?.();
+    } });
+
 // Observe only this attempt. Never project a 9910 onto the order row.
 async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerModeGuard, unique: boolean, watch: Observation) {
     const { order, contract, status } = t;
@@ -258,8 +264,7 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
     for (const [seq, q] of seen) if (seq && Number.isSafeInteger(q) && q > 0) remaining -= q;
     let off: (() => void) | undefined;
     try {
-        const row = await cancelVerifiedOrder(t, account, { readTimeoutMs: FLATTEN_LISTING_TIMEOUT_MS, beforeSend: () => {
-            if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單');
+        const row = await sendCancel(t, account, sameServer, () => {
             if (!eligible || off) return;
             off = onOrderEvent(r => {
                 const body = reportBody(r);
@@ -282,7 +287,7 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
                     if (remaining === 0) gone = ended = true;
                 }
             });
-        } });
+        });
         if (row.status.deal_quantity > status.deal_quantity) watch.partial = true;
         if (off && row.status.status === 'Filled' && row.status.deal_quantity > 0
             && row.status.deal_quantity + row.status.cancel_quantity === order.quantity) gone = ended = true;
@@ -316,9 +321,7 @@ async function cancelStockForFlatten(t: Trade, account: Account, sameServer: Ser
     });
     let row: Trade | null = null, failure: unknown = null;
     try {
-        row = await cancelVerifiedOrder(t, account, { readTimeoutMs: FLATTEN_LISTING_TIMEOUT_MS, beforeSend: () => {
-            if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單');
-        } });
+        row = await sendCancel(t, account, sameServer);
     } catch (e) {
         const { mutationNotStarted, code } = (e ?? {}) as { mutationNotStarted?: boolean; code?: string };
         if (mutationNotStarted || e instanceof SharedOrderError) throw e;
