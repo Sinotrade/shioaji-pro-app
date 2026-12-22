@@ -14,13 +14,14 @@ import { isQuotaUsedText } from '../lib/quote-quota';
 import type { ContractInfo } from '../lib/types/contract';
 
 const C = { security_type: 'STK', exchange: 'TSE', code: '2330', day_trade: 'Yes' } as ContractInfo;
-const CREDIT = { stock_id: '2330', margin_unit: 10, short_unit: 5, margin_loan_ratio: 60, short_margin_ratio: 90 };
+let CREDIT = { stock_id: '2330', margin_unit: 10, short_unit: 5, margin_loan_ratio: 60, short_margin_ratio: 90 };
 let room: unknown = 100;
 let n = 0;
 
 beforeEach(() => {
     m.base = `http://server-${++n}`; // 每個測試一台新的伺服器：不共用查詢快取與稍早的名單
     room = 100;
+    CREDIT = { ...CREDIT, short_unit: 5, short_margin_ratio: 90 };
     m.quota.mockReset().mockResolvedValue('left');
     m.apiGet.mockReset().mockResolvedValue({ code: ['9999'] });
     m.apiPost.mockReset().mockImplementation(async (path: string) =>
@@ -87,7 +88,7 @@ it('全部查到空的、流量用完：都寫無法確認，只說流量用完'
     m.quota.mockResolvedValue('used');
     await show();
     expect(tiles()).toMatchObject({
-        '處置/警示': '無法確認', '融資成數 / 餘額單位': '無法確認', '融券成數 / 餘額單位': '無法確認', '融券券源（公司剩餘）': '無法確認',
+        '處置': '無法確認', '融資成數 / 餘額單位': '無法確認', '融券成數 / 餘額單位': '無法確認', '融券券源（公司剩餘）': '無法確認',
     });
     expect(isQuotaUsedText(host.querySelector('[role=status]')?.textContent)).toBe(true);
 });
@@ -95,6 +96,26 @@ it('全部查到空的、流量用完：都寫無法確認，只說流量用完'
 it.each([[0, '0（或沒有查到）'], [1200, '1,200'], [null, '無法確認']])('券源 %j 寫「%s」', async (value, text) => {
     room = value;
     await show();
-    expect(tiles()).toMatchObject({ '處置/警示': '正常', '融券券源（公司剩餘）': text });
+    expect(tiles()).toMatchObject({ '處置': '正常', '融券券源（公司剩餘）': text });
     expect(host.textContent).not.toContain('借券');
+});
+
+it('融券成數或單位是 0：說明也可能是沒有查到', async () => {
+    CREDIT = { ...CREDIT, short_unit: 0, short_margin_ratio: 0 };
+    await show();
+    expect(tiles()).toMatchObject({ '融資成數 / 餘額單位': '60% / 10', '融券成數 / 餘額單位': '0% / 0（或沒有查到）' });
+});
+
+it('面板一直開著：過了 08:00 自動重查，不留前一段的「正常」', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-23T07:59:00+08:00'));
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+    await act(async () => { root!.render(<ChipsCard contract={C} />); await vi.advanceTimersByTimeAsync(10); });
+    expect(tiles()['處置']).toBe('正常');
+    m.apiGet.mockResolvedValue({ code: [] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
+    expect(m.apiGet).toHaveBeenCalledTimes(2);
+    expect(tiles()['處置']).toBe('無法確認');
 });

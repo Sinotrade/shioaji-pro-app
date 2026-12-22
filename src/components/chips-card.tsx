@@ -2,7 +2,7 @@ import { RefreshButton } from './refresh-button';
 // src/components/chips-card.tsx — 信用與交易資格卡: margin/short quota, room left
 // for 融券, day-trade eligibility, regulatory punish flag (stocks only)
 
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQuery } from '../hooks/use-query';
 import { apiGet, apiPost } from '../lib/api';
 import type { ContractInfo } from '../lib/types/contract';
@@ -30,11 +30,27 @@ interface ChipsData {
 }
 
 const UNCONFIRMED = '無法確認';
+/** 0 可能是真的 0，也可能是沒有查到：不寫成確定不能融資券 */
+const MAYBE_MISSING = '（或沒有查到）';
+const creditText = (ratio: number, unit: number) => `${ratio}% / ${fmtInt(unit)}${ratio === 0 || unit === 0 ? MAYBE_MISSING : ''}`;
 
 /** 今天稍早讀到的處置名單（只放記憶體）。名單以台北日期為準，08:00 前後各算一份：
  * 電腦時鐘快一點時，午夜讀到的可能還是前一天的。 */
 let lastPunish: { key: string; codes: string[] } | null = null;
 const punishKey = () => `${getApiBase()}|${taipeiDay()}|${new Date().toISOString().slice(0, 10)}`;
+
+/** 跨日或過 08:00 時重新 render，讓開著的面板換鍵重查，不留昨天的「正常」。
+ * 台北 00:00 與 08:00 都在 UTC 8 小時的整數倍上。 */
+function usePunishKey(): string {
+    const [, tick] = useState(0);
+    const key = punishKey();
+    useEffect(() => {
+        const step = 8 * 3600_000;
+        const t = setTimeout(() => tick(n => n + 1), step - Date.now() % step + 1000);
+        return () => clearTimeout(t);
+    });
+    return key;
+}
 
 /** 空的名單不能當成「沒有處置股」：查詢流量用完或後端失敗時，伺服器也回空的名單 */
 async function readPunish(code: string): Promise<{ punished: boolean | null; error: string; kept?: string }> {
@@ -69,7 +85,7 @@ export async function fetchChips(contract: ContractInfo): Promise<ChipsData> {
         ]),
         readPunish(contract.code),
     ]);
-    const creditRow = credit.status === 'fulfilled' ? credit.value?.[0] : undefined;
+    const creditRow = credit.status === 'fulfilled' ? credit.value?.find(r => r?.stock_id === contract.code) : undefined;
     const shortRow = short.status === 'fulfilled' ? short.value?.[0] : undefined;
     const errors = [
         credit.status === 'rejected' ? '融資券查詢失敗' : creditRow ? '' : '沒有查到融資券資料',
@@ -82,9 +98,10 @@ export async function fetchChips(contract: ContractInfo): Promise<ChipsData> {
 }
 
 export function ChipsCard({ contract }: { contract: ContractInfo }) {
+    const slot = usePunishKey();
     const { data, error, loading, refresh } = useQuery<ChipsData>(
         useCallback(() => fetchChips(contract), [contract]),
-        `chips:${contract.code}`, contract.security_type === 'STK',
+        `chips:${contract.code}:${slot}`, contract.security_type === 'STK',
     );
     useReloadAfterQuotaReset(data?.errors.find(isQuotaUsedText), () => void refresh());
 
@@ -103,7 +120,7 @@ export function ChipsCard({ contract }: { contract: ContractInfo }) {
 
     const items: { label: string; value: string; warn?: boolean }[] = [
         {
-            label: '處置/警示',
+            label: '處置',
             value: data.punished === null ? UNCONFIRMED : data.punished ? '⚠ 處置股' : '正常',
             warn: data.punished === true,
         },
@@ -121,11 +138,11 @@ export function ChipsCard({ contract }: { contract: ContractInfo }) {
     items.push(
         {
             label: '融資成數 / 餘額單位',
-            value: data.credit ? `${data.credit.margin_loan_ratio}% / ${fmtInt(data.credit.margin_unit)}` : UNCONFIRMED,
+            value: data.credit ? creditText(data.credit.margin_loan_ratio, data.credit.margin_unit) : UNCONFIRMED,
         },
         {
             label: '融券成數 / 餘額單位',
-            value: data.credit ? `${data.credit.short_margin_ratio}% / ${fmtInt(data.credit.short_unit)}` : UNCONFIRMED,
+            value: data.credit ? creditText(data.credit.short_margin_ratio, data.credit.short_unit) : UNCONFIRMED,
         },
     );
     items.push(
@@ -141,8 +158,7 @@ export function ChipsCard({ contract }: { contract: ContractInfo }) {
     const room = data.shortSource?.short_stock_source;
     items.push({
         label: '融券券源（公司剩餘）',
-        // 0 可能是用完，也可能是沒有查到：不寫成確定不能融券
-        value: typeof room !== 'number' ? UNCONFIRMED : room === 0 ? '0（或沒有查到）' : fmtInt(room),
+        value: typeof room !== 'number' ? UNCONFIRMED : room === 0 ? `0${MAYBE_MISSING}` : fmtInt(room),
     });
 
     return (

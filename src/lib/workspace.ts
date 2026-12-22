@@ -452,7 +452,7 @@ export const BLOCK_META: Record<
     },
     chips: {
         label: '信用與交易資格',
-        description: '處置／警示、當沖資格、融資券成數與餘額、融券券源',
+        description: '處置、當沖資格、融資券成數與餘額、融券券源',
         category: 'account',
         pinnable: true,
         singleton: false,
