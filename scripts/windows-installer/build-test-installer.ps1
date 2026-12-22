@@ -4,11 +4,19 @@
 #   -Version  version of the test build; default: the next one, so that the
 #             tests update from what people have now
 #   -Out      where the installer goes
+# With a tag in release-under-test.txt next to this script, the .exe of that
+# release is tried instead of a test build: the signed file that people get.
 param([Parameter(Mandatory)][string]$Out, [string]$Version = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $tag = (gh release view -R Sinotrade/shioaji-pro-app --json tagName --jq .tagName)
 $published = $tag.TrimStart('v')
+$underTest = "$PSScriptRoot/release-under-test.txt"
+if (Test-Path $underTest) {
+  $old = $published
+  $tag = (Get-Content $underTest -Raw).Trim()
+  $published = $Version = $tag.TrimStart('v')
+}
 if (-not $Version) { $v = [version]$published; $Version = "$($v.Major).$($v.Minor).$($v.Build + 1)" }
 
 # ---- payload: unpack the published installer (7-Zip reads NSIS archives) ----
@@ -91,6 +99,11 @@ try {
 New-Item -ItemType Directory -Force $Out | Out-Null
 $built = "$t/target/release/bundle/nsis/Shioaji Pro_${Version}_x64-setup.exe"
 Copy-Item $built "$Out/Shioaji.Pro_${Version}_x64-setup.exe" -Force
+if (Test-Path $underTest) {
+  Copy-Item (Get-ChildItem "$work/*-setup.exe")[0].FullName "$Out/Shioaji.Pro_${Version}_x64-setup.exe" -Force
+  Write-Host "trying the published file of $tag"
+}
+Get-FileHash "$Out/Shioaji.Pro_${Version}_x64-setup.exe" | Format-List | Out-Host
 Copy-Item "$t/target/release/nsis/x64/installer.nsi" $Out -Force
 "published=$Version" | Add-Content $env:GITHUB_OUTPUT
 
@@ -102,11 +115,12 @@ try {
   if ($LASTEXITCODE) { throw "makensis failed: $LASTEXITCODE" }
   Move-Item nsis-output.exe "$Out/no-dark-theme-setup.exe" -Force
 } finally { Pop-Location }
-"old=$published" | Add-Content $env:GITHUB_OUTPUT
+if (-not $old) { $old = $published }
+"old=$old" | Add-Content $env:GITHUB_OUTPUT
 
 # ---- the way back: the next version with the stock Tauri installer ----
 $conf = Get-Content "$t/tauri.conf.json" -Raw | ConvertFrom-Json
-$v = [version]$Version
+$v = [version]($Version -split '-')[0]
 $conf.version = "$($v.Major).$($v.Minor).$($v.Build + 1)"
 $conf | ConvertTo-Json -Depth 8 | Set-Content "$t/tauri.conf.json"
 Push-Location $root
