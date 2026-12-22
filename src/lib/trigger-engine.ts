@@ -3064,7 +3064,8 @@ async function dispatch(t: TriggerOrder, fired: Reserved, lastPrice: number) {
             ...(op.futuresPriceType ? { futuresPriceType: op.futuresPriceType } : {}),
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
             ...(t.bracketPlan ? {} : { split: { entry: t.role === 'entry', unchecked: !!t.bracketId, ...splitHooks(() => rec, op) } }),
-            beforeSend: () => {
+            beforeSend: part => {
+                if (part > 0) return; // 拆單的後面幾筆：已經觸發，不因有效期或出場時間停在一半
                 if (t.validity && Date.now() >= t.validity.until) throw new Error('有效期已過，未送出');
                 const block = t.time && t.bracketId ? timeExitBlock(t) : null;
                 if (block) throw new Error(`${block}，未送出`);

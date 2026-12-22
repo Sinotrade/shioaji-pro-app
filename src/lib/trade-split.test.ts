@@ -4,13 +4,13 @@ import '../test/server-mode-confirmed';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
-const m = vi.hoisted(() => ({ confirm: vi.fn(), future: vi.fn(), stock: vi.fn(), accounts: [] as Account[] }));
+const m = vi.hoisted(() => ({ confirm: vi.fn(), future: vi.fn(), stock: vi.fn(), live: true, accounts: [] as Account[] }));
 vi.mock('./runtime', () => ({ getApiBase: () => 'fixture' }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedStock: undefined, selectedFutures: m.accounts[0] }) }));
 vi.mock('./activity', () => ({ trackActivity: vi.fn() }));
 vi.mock('./order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => a.account_id }));
 vi.mock('./risk', () => ({ dailyLossLimitReached: () => false, checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: true }) }));
-vi.mock('./stream', () => ({ getStreamStatus: () => 'live', getQuote: () => undefined }));
+vi.mock('./stream', () => ({ getStreamStatus: () => m.live ? 'live' : 'reconnecting', getQuote: () => undefined }));
 vi.mock('./trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: [], positions: [], queries: {} }), subscribeTradingState: () => () => undefined, reconcileOrdersOnce: async () => undefined }));
 vi.mock('./shioaji', () => ({ placeStockOrder: m.stock, placeFuturesOrder: m.future, fetchTrades: vi.fn(), cancelOrders: vi.fn() }));
@@ -28,6 +28,7 @@ beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
     m.accounts = [account];
+    m.live = true;
     m.confirm.mockResolvedValue(true);
     let n = 0;
     m.future.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => { o?.beforeDispatch?.(); return { order: { id: `o${++n}` }, status: { status: 'PendingSubmit' } }; });
@@ -77,6 +78,16 @@ it('nothing more goes out after 刪單, and what was not sent is told', async ()
     const r = await placeQuickOrder(fut, 'Buy', null, 12, { account, split: {} });
     expect(lots()).toEqual([5]);
     expect(r.split).toMatchObject({ sent: 5, unsent: 7, stopped: '已按全部刪單' });
+});
+
+it('the connection is checked before every part: lost after the first, nothing more goes out', async () => {
+    at(NIGHT);
+    let sent = 0;
+    m.future.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, o?: { beforeDispatch?: () => void }) => { o?.beforeDispatch?.(); m.live = false; return { order: { id: `o${++sent}` }, status: { status: 'PendingSubmit' } }; });
+    const r = await placeQuickOrder(fut, 'Buy', null, 12, { account, split: {} });
+    expect(sent).toBe(1);
+    expect(r.split).toMatchObject({ sent: 5, unknown: 0, unsent: 7, stopped: expect.stringContaining('行情非 LIVE') });
+    expect(getSplitRecords().at(-1)).toMatchObject({ state: 'stopped', sent: 5, unknown: 0 });
 });
 
 it('an unknown first part throws as unknown and sends nothing more', async () => {

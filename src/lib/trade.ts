@@ -386,6 +386,8 @@ export async function placeQuickOrder(
         const partShape = { ...exitShape, quantity };
         const exitFn = () => exitMod ? () => (lastExit = exitMod!.manualExitCheck(partShape)) : undefined;
         const beforeDispatch = () => {
+            // 拆單送出期間可能斷線：每一筆都再看一次
+            if (parts.length > 1) assertTradingLive();
             if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
             try {
                 opts?.beforeSend?.(part);

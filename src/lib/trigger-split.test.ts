@@ -145,6 +145,38 @@ it('第二筆被退：停下，不補送，說出已送與沒有送出的口數'
     expect(said()).toMatch(/已送出 5 口、7 口沒有送出.*保證金不足/);
 });
 
+it('第一筆送出後斷線：停下，寫出已送與沒有送出的口數', async () => {
+    await boot();
+    results = [() => { m.status = 'reconnecting'; return accepted(1); }];
+    await addStop({ quantity: 12 });
+    await tick(48300);
+    await tick(47990);
+    expect(engine.getExits()[0]).toMatchObject({ quantity: 5, status: 'working', parts: [{ quantity: 5, orderId: 'exit-1' }] });
+    expect(said()).toMatch(/已送出 5 口、7 口沒有送出.*行情非 LIVE/);
+});
+
+it('已觸發的停損：送到一半有效期到了，其餘照樣送完', async () => {
+    await boot();
+    const until = Date.now() + 60_000;
+    results = [() => { vi.setSystemTime(until + 1); return accepted(1); }, () => accepted(2), () => accepted(3)];
+    expect(await addStop({ quantity: 12, validity: { type: 'today', until } })).toBeTruthy();
+    await tick(48300);
+    await tick(47990);
+    expect(lots()).toEqual([5, 5, 2]);
+    expect(engine.getExits()[0]).toMatchObject({ quantity: 12, status: 'working' });
+});
+
+it('時間出場：送到一半收盤，其餘不因出場時間停下', async () => {
+    at('2026-12-23T04:59:00+08:00');
+    await boot();
+    results = [() => { at('2026-12-23T05:00:01+08:00'); return accepted(1); }, () => accepted(2), () => accepted(3)];
+    expect(engine.armBracketGroup({ group: 'g', bracketId: 'b', env: SIM, account: F1, code: 'TXFR1', orderCode: 'TXFJ6', entryAction: 'Buy',
+        octype: 'Cover', stopPrice: 1, takePrice: null, quantity: 12, timeAt: Date.now() + 50_000 })).toBe(true);
+    await vi.advanceTimersByTimeAsync(52_000);
+    await flush();
+    expect(lots()).toEqual([5, 5, 2]);
+});
+
 it('第二筆結果不明：停下，那一筆的口數仍保留，不會自動重送', async () => {
     await boot();
     results = [() => accepted(1), fail('逾時', 'mutationOutcomeUnknown')];

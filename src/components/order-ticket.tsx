@@ -59,7 +59,7 @@ import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES,
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
 import { contractLinkKey } from '../lib/contract-key';
 import { UsTicketBody } from './us-ticket-body';
-import { notify } from '../lib/trade';
+import { assertTradingLive, notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Account } from '../lib/types/portfolio';
 import type {
@@ -422,7 +422,7 @@ function TwOrderTicket({
         (q, i) => {
             const risk = dispatchRisk(account, q, false);
             return placeFuturesOrder(contract, { action, price: p, quantity: q, price_type: priceType as FuturesPriceType, order_type: orderType, octype },
-                account, { beforeDispatch: () => { check(i); risk.check(); } })
+                account, { beforeDispatch: () => { assertTradingLive(); check(i); risk.check(); } })
                 .then(t => { risk.settle(t?.order?.id); return t; }, (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
         },
         (q, ids) => splitPartProblem({ ...ticketShape(account, q), closing: octype === 'Cover' }, ids),

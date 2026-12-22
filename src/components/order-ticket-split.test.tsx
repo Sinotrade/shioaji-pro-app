@@ -8,7 +8,7 @@ import type { ContractInfo } from '../lib/types/contract';
 const store = new Map<string, string>();
 vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-const m = vi.hoisted(() => ({ confirm: vi.fn(async (_: { note?: string; plan?: { steps: { parts: number[] }[]; type: string } }) => true), future: vi.fn(), state: null as unknown }));
+const m = vi.hoisted(() => ({ confirm: vi.fn(async (_: { note?: string; plan?: { steps: { parts: number[] }[]; type: string } }) => true), future: vi.fn(), live: vi.fn(), state: null as unknown }));
 const h = vi.hoisted(() => ({ accounts: ['A', 'B'].map(id => ({ account_type: 'F', broker_id: 'BR', account_id: `99887766${id}`, signed: true, person_id: '', username: '' })) }));
 vi.mock('../lib/account-store', () => {
     const state = () => ({ accounts: h.accounts, selectedStock: null, selectedFutures: h.accounts[0], loaded: true });
@@ -17,7 +17,7 @@ vi.mock('../lib/account-store', () => {
 vi.mock('../lib/trading-state', async (orig) => ({ ...(await orig<typeof import('../lib/trading-state')>()), getTradingState: () => m.state }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/shioaji', () => ({ isUsContract: () => false, fetchInfo: () => new Promise(() => undefined), placeFuturesOrder: m.future, placeStockOrder: vi.fn() }));
-vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn(), assertTradingLive: m.live }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
@@ -125,6 +125,15 @@ it('第二筆被退：停下，寫出已送與沒有送出的口數', async () =
     await buy();
     expect(m.future).toHaveBeenCalledTimes(2);
     expect(feedback()).toMatch(/已送出 5 口、7 口沒有送出.*保證金不足/);
+});
+
+it('送出期間斷線：停下，寫出已送與沒有送出的口數', async () => {
+    m.live.mockImplementation(() => { if (n > 0) throw Object.assign(new Error('行情非 LIVE'), { mutationNotStarted: true }); });
+    await mount(12);
+    await buy();
+    m.live.mockReset();
+    expect(n).toBe(1); // 券商只收到一筆
+    expect(feedback()).toMatch(/已送出 5 口、7 口沒有送出.*行情非 LIVE/);
 });
 
 it('分倉：每戶各自拆單；一戶結果不明就全部停下', async () => {
