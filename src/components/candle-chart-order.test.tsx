@@ -20,6 +20,7 @@ vi.hoisted(() => {
 const m = vi.hoisted(() => ({
     place: vi.fn(), addTrigger: vi.fn(), addChartExit: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
     trading: null as unknown,
+    triggers: [] as unknown[],
     click: [] as ((p: unknown) => void)[],
     accounts: [] as Account[],
     roundClose: 100 as number | null,
@@ -50,7 +51,8 @@ vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('../lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('../lib/api')>(), apiPost: m.creditPost }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: m.updatePrice }));
-vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, addChartExit: m.addChartExit, removeTrigger: vi.fn(), useTriggers: () => [] }));
+vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, addChartExit: m.addChartExit, removeTrigger: vi.fn(), useTriggers: () => m.triggers }));
+vi.mock('../lib/protection-env', async (orig) => ({ ...await orig<typeof import('../lib/protection-env')>(), currentProtectionEnv: () => 'srv|simulation' }));
 // the positions the chart reads (the shared trading-state is mocked out above)
 vi.mock('../lib/chart-exit', async (importOriginal) => {
     const real = await importOriginal<typeof import('../lib/chart-exit')>();
@@ -178,6 +180,7 @@ beforeEach(() => {
     m.addTrigger.mockReset().mockResolvedValue(null);
     m.addChartExit.mockReset().mockResolvedValue(null);
     m.trading = null;
+    m.triggers = [];
     m.notify.mockReset();
     m.creditPost.mockReset().mockResolvedValue([{ stock_id: '2330', system: 'ALL', update_time: '', margin_unit: 100, short_unit: 50, margin_loan_ratio: 60, short_margin_ratio: 90 }]);
     resetCreditEnquireCache();
@@ -208,6 +211,22 @@ it('#249 a 409 OrderOutcomeUnknown shows 結果不確定 (never 失敗) and is n
     expect(notice.title).toBe('圖表下單結果不確定');
     expect(notice.title + notice.body).not.toContain('失敗');
     expect(notice.body).toContain('請勿重新下單');
+});
+
+it('#226 時間條件沒有觸發價：圖上不畫價格線、不列價格標籤；有觸發價的停損照畫', async () => {
+    const base = { code: 'TXFR1', condition: 'above', action: 'Sell', kind: 'stop', createdAt: 1, env: 'srv|simulation' };
+    m.triggers = [
+        { ...base, id: 'flat', price: 0, quantity: 0, time: { kind: 'flatten', at: Date.now() + 3_600_000, scope: 'code' } },
+        { ...base, id: 'send', price: 0, quantity: 2, role: 'entry', time: { kind: 'send', at: Date.now() + 3_600_000 } },
+        { ...base, id: 'stop', price: 95, quantity: 1, condition: 'below' },
+    ];
+    m.dragEvents = true; // 替身記下畫出的價格線
+    await mount({ contract: fut });
+    const drawn = m.lines.map(l => l.options() as { price: number; title?: string }).filter(l => /^(停損|停利|警示)/.test(l.title ?? ''));
+    expect(drawn.map(l => l.price)).toEqual([95]);
+    const rows = view.root.findAll(n => n.type === 'div' && n.props.className === styles.triggerRow).map(text);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('≤95');
 });
 
 it.each(['symbol', 'switch back', 'unit', 'account', 'unmount'])(

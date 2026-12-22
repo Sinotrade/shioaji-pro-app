@@ -762,6 +762,7 @@ describe('#226 時間條件 in the background (step 4)', () => {
         await engine.addTrigger({ code: 'TXFR1', condition: 'below', price: 0, action: 'Sell', quantity: 0, kind: 'stop',
             time: { kind: 'flatten', at, scope: 'account' } }, TXF as never);
         expect(engine.getTriggers()).toHaveLength(0);
+        expect(m.notify.mock.calls.map(([n]) => (n as { title: string }).title)).toEqual(['指定時間送單已設（背景執行）', '收盤前平倉已設（背景執行）']);
         const [send, flat] = calls('execution_create').map(([, a]) => (a as { program: OrderProgram }).program);
         expect(send).toMatchObject({ opens: true, levels: [{ qty: 2, side: 'Buy', entry: { type: 'time', at, order: { priceType: 'MKP', timeInForce: 'IOC' } } }] });
         expect(flat!.opens).toBeUndefined();
