@@ -1,0 +1,92 @@
+// The server gave up waiting for the broker: HTTP 200, Failed, 74010, no order
+// number. The order may stand, so it is an unknown result, never "not sent".
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Account } from './types/portfolio';
+import type { ContractBase } from './types/contract';
+
+const F1 = { account_type: 'F', broker_id: 'fixture', account_id: 'F1', signed: true, username: '', person_id: '' } as Account;
+const S1 = { ...F1, account_type: 'S', account_id: 'S1' } as Account;
+const H1 = { ...F1, account_type: 'H', account_id: 'H1' } as Account;
+vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: [F1, S1, H1] }), subscribeAccounts: () => () => undefined,
+    accountFor: (type: string) => (type === 'S' ? S1 : F1) }));
+
+import { classifyOrderError } from './order-outcome';
+import { observeServerInfo, beginServerInfoRequest, forgetServerInfo } from './server-info-store';
+import { fetchTrades, placeComboOrder, placeFuturesOrder, placeStockOrder, type ServerInfo } from './shioaji';
+import { onTradeResponse } from './trade-observations';
+import { placeUsOrder, fetchUsTrades } from './us/us-api';
+
+const future = { code: 'TMFR1', target_code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' } as ContractBase;
+const stock = { code: '2890', security_type: 'STK', exchange: 'TSE' } as ContractBase;
+const order = { action: 'Buy' as const, price: 100, quantity: 1, price_type: 'LMT' as const, order_type: 'ROD' as const, octype: 'Auto' as const };
+/** What the server answers; `over` changes the status, `id` the order id. */
+const answer = (over: Record<string, unknown> = {}, id = 'fixture-id') => ({
+    contract: future, order: { ...order, id, seqno: '', ordno: '', account: F1 },
+    status: { id, status: 'Failed', status_code: '74010', msg: '處理中, 請再確認委託狀態', order_quantity: 0, deal_quantity: 0, cancel_quantity: 0, deals: [], ...over },
+});
+const fetchMock = vi.fn();
+const answers = (body: unknown) => fetchMock.mockImplementation(async () => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+const failure = (p: Promise<unknown>) => p.then(() => { throw new Error('expected a rejection'); }, (e: unknown) => e as Error & Record<string, unknown>);
+
+const SENDS = {
+    futures: () => placeFuturesOrder(future, order, F1),
+    stock: () => placeStockOrder(stock, { ...order, order_lot: 'Common' }, S1),
+    combo: () => placeComboOrder({ legs: [] }, order, F1),
+    US: () => placeUsOrder({ code: 'AAPL', exchange: 'NASDAQ' }, { action: 'Buy', price: '1', quantity: 1, price_type: 'LMT', time_in_force: 'DAY' }, H1),
+};
+
+beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('BroadcastChannel', undefined);
+    vi.stubGlobal('navigator', { locks: { request: (_n: string, _o: unknown, run: (lock: object) => unknown) => run({}) } });
+    forgetServerInfo('');
+    observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe.each(Object.entries(SENDS))('%s: Failed without the broker\'s answer', (_name, send) => {
+    it.each([
+        ['74010', { }],
+        ['another code, 請再確認委託狀態', { status_code: '1', msg: '連線逾時,請再確認委託狀態' }],
+        ['忙線中', { status_code: '2', msg: '忙線中, 請稍後再查' }],
+    ])('%s is an unknown result, sent once', async (_case, over) => {
+        answers(answer(over));
+        const e = await failure(send());
+        expect(classifyOrderError(e)).toBe('unknown');
+        expect(e.mutationNotStarted).toBeUndefined();
+        expect(e.orderId).toBe('fixture-id');
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('without an order id it stays unknown', async () => {
+        answers(answer({}, ''));
+        const e = await failure(send());
+        expect(classifyOrderError(e)).toBe('unknown');
+        expect(e.orderId).toBeUndefined();
+    });
+
+    it('any other Failed is still a refusal', async () => {
+        answers(answer({ status_code: '88', msg: '額度不足' }));
+        const e = await failure(send());
+        expect(e.mutationNotStarted).toBe(true);
+        expect(e.message).toBe('額度不足');
+    });
+});
+
+it('the order is listed as 未確認 by its id, only when it has one', async () => {
+    const seen: string[] = [];
+    const off = onTradeResponse(({ trade }) => seen.push(`${trade.order.id}:${trade.status.status}`));
+    for (const id of ['fixture-id', '']) { answers(answer({}, id)); await failure(SENDS.futures()); }
+    answers(answer({ status_code: '88', msg: '額度不足' }));
+    await failure(SENDS.futures());
+    off();
+    expect(seen).toEqual(['fixture-id:Inactive']);
+});
+
+it('the order list: such a row is not final, a refusal is', async () => {
+    answers([answer(), answer({ status_code: '88', msg: '額度不足' }), answer({ status: 'Submitted' })]);
+    const states = (rows: { status: { status: string } }[]) => rows.map(r => r.status.status);
+    expect(states(await fetchTrades('F', F1, { refresh: true }))).toEqual(['Inactive', 'Failed', 'Submitted']);
+    expect(states(await fetchUsTrades(H1))).toEqual(['Inactive', 'Failed', 'Submitted']);
+});

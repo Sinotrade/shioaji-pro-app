@@ -444,6 +444,63 @@ describe('二擇一 (#226)', () => {
     });
 });
 
+describe('the server gave no answer in time: the order may stand', () => {
+    const unknown = (orderId?: string) => m.place.mockRejectedValueOnce(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId }));
+    const list = (...rows: unknown[]) => { (m as unknown as { trades: unknown[] }).trades = rows; };
+    const row = (status: string, dealt = 0, cancelled = 0) => ({ order: { id: 'late', account: null }, status: { status, deal_quantity: dealt, cancel_quantity: cancelled,
+        deals: dealt ? [{ seq: 's1', quantity: dealt, price: 48400, ts: 1 }] : [] } });
+    const pair = async (orderId?: string) => {
+        list();
+        await boot();
+        await engine.addTriggerGroup([
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+        ], TXF as never);
+        await tick(48200);
+        unknown(orderId);
+        await tick(48400);
+    };
+    const looked = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) + 100);
+    afterEach(() => list());
+
+    it('the other side stays paused, nothing is sent again', async () => {
+        await pair();
+        await looked();
+        await tick(47800);
+        await tick(48500);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(only().ocoLock).toBeTruthy();
+        expect(engine.getExits()[0]!.status).toBe('unknown');
+        await engine.acknowledgeExit(engine.getExits()[0]!.id); // 我已核對
+        await flush();
+        expect(engine.getExits()[0]!.acknowledged).toBe(true);
+    });
+
+    it('settled by its id from the order list: filled, the other side ends', async () => {
+        await pair('late');
+        list(row('Inactive'));
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[0]! + 10);
+        expect(engine.getExits()[0]!.status).toBe('unknown');
+        list(row('Submitted'));
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[1]! + 10);
+        expect(engine.getExits()[0]!.status).toBe('working');
+        list(row('Filled', 2));
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[2]! + 10);
+        expect(engine.getExits()[0]!.status).toBe('filled');
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('settled as refused by the list: the other side watches again', async () => {
+        await pair('late');
+        list(row('Failed'));
+        await looked();
+        expect(only().ocoLock).toBeUndefined();
+        expect(only().quantity).toBe(2);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('時間條件 (#226)', () => {
     it('指定時間送單: nothing before the time, one send at the time, never again', async () => {
         await boot();
