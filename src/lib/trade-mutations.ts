@@ -193,7 +193,7 @@ export function cancelErrorNotice(error: unknown): { kind: 'err'; title: string;
     const body = error instanceof Error ? error.message : String(error);
     if (isCancelUnconfirmed(error)) return { kind: 'err', title: '刪單未確認', body };
     if (isNoTradePermissionError(error)) return noTradePermissionNotice('刪單');
-    if (flag(error, 'orderRefused')) return { kind: 'err', title: '刪單被拒', body: body.replace(/^400\s+/, '') };
+    if (flag(error, 'orderRefused')) return { kind: 'err', title: '刪單被拒', body: `${body.replace(/^400\s+/, '')}；請看委託列` };
     if (error instanceof SharedOrderError || flag(error, 'mutationNotStarted')) return { kind: 'err', title: '刪單未送出', body };
     return { kind: 'err', title: '刪單失敗或結果未知', body: `${body}；請手動更新委託確認，勿自動重送` };
 }

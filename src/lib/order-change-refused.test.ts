@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
 
-const m = vi.hoisted(() => ({ rows: [] as unknown[], accounts: [] as unknown[], report: undefined as ((r: unknown) => void) | undefined }));
+const m = vi.hoisted(() => ({ rows: [] as unknown[], reconcile: vi.fn(async () => undefined), accounts: [] as unknown[], report: undefined as ((r: unknown) => void) | undefined }));
 vi.mock('./stream', () => ({ onOrderEvent: (l: (r: unknown) => void) => { m.report = l; return () => undefined; } }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
-vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.rows }), hasOrdersBaseline: () => true, ordersBaselineLostMark: () => 0, cancelCacheTrusted: () => true, locallyCancelled: () => false }));
+vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.rows }), hasOrdersBaseline: () => true, ordersBaselineLostMark: () => 0, cancelCacheTrusted: () => true, locallyCancelled: () => false, reconcileOrdersOnce: m.reconcile }));
 import './order-op-report';
 import { cancelOrder, updateOrderQty, type ServerInfo } from './shioaji';
 import { cancelErrorNotice } from './trade-mutations';
@@ -76,8 +76,10 @@ describe('證券刪單被拒：回報的編號是刪單自己的，書號才是�
             return await done;
         } finally { vi.useRealTimers(); }
     };
-    it('回讀仍在場上：寫被拒與原因', async () => {
-        expect(cancelErrorNotice((await cancel(refusal())).error)).toEqual({ kind: 'err', title: '刪單被拒', body: '該筆委託已無剩餘量，請檢查是否已成交' });
+    it('回讀仍在場上：寫被拒與原因，並更新委託（清掉「結果待確認」）', async () => {
+        m.reconcile.mockClear();
+        expect(cancelErrorNotice((await cancel(refusal())).error)).toEqual({ kind: 'err', title: '刪單被拒', body: '該筆委託已無剩餘量，請檢查是否已成交；請看委託列' });
+        await vi.waitFor(() => expect(m.reconcile).toHaveBeenCalledOnce());
     });
     it('回讀已全部成交：照回讀的結果', async () => {
         const { trade } = await cancel(refusal(), { status: 'Filled', deal_quantity: 3, deals: [{ seq: '1', price: 30, quantity: 3, ts: 1 }] });

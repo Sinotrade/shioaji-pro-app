@@ -42,7 +42,8 @@ const off = onOrderEvent(r => {
 import.meta.hot?.dispose(off);
 
 /** `since`（送出的時間）之後，這筆委託的 `op` 被拒絕的原因；沒收到是 undefined。
- * 回報可能比 HTTP 回應早到，所以往回找，不是送出後才開始聽。 */
+ * 回報可能比 HTTP 回應早到，所以往回找，不是送出後才開始聽。回報沒有請求編號：同一筆
+ * 連送兩次時，前一次晚到的拒絕會算成後一次的；委託列改變時會再更正。 */
 export function refusalSince(row: Trade & { account?: Account }, op: OpType, since: number): string | undefined {
     const found = refusals.find(({ report, at }) => at >= since && report.opType === op && isOperationReportOf(row, report))?.report;
     return found && (found.opMsg.trim() || `代碼 ${found.opCode}`);
