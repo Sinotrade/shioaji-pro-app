@@ -686,6 +686,27 @@ describe('chart order settings button', () => {
         return { drag, id };
     }
 
+    it('#406 隱藏全部畫圖：委託線還在、在方框範圍內也拖得動；方框不接滑鼠；圖上寫明隱藏了幾個', async () => {
+        const { drag } = await withBox();
+        const note = () => view.root.findAll(n => n.type === 'div' && n.props.role === 'status' && text(n).includes('個畫圖'))[0];
+        // 顯示中：方框內按在委託線上歸方框，不改價
+        await pointClick(drag, paneX, 100, 110);
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(note()).toBeUndefined();
+        const lines = m.lines.map(l => l.options());
+        await act(async () => { drawingApi().setAllHidden(true); });
+        expect(text(note()!)).toContain('已隱藏 1 個畫圖');
+        expect(m.lines.map(l => l.options())).toEqual(lines);
+        const down = drag.mouse('mousedown', 92, paneX);
+        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        expect(down.defaultPrevented).toBe(false);
+        expect(drawingApi().selectedIds).toEqual([]);
+        await pointClick(drag, paneX, 100, 110);
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 110);
+        await act(async () => { drawingApi().setAllHidden(false); });
+        expect(note()).toBeUndefined();
+    });
+
     it('點價買時按在方框內，不選取方框，依點的價位送出委託', async () => {
         const { drag, id } = await withBox();
         await act(async () => { button(view.root, '點價買').props.onClick(); });
