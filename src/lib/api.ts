@@ -178,14 +178,6 @@ async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: s
     return fetch(url, init);
 }
 
-/** Without an answer in 3 s the outcome is unknown; what the message calls it. */
-const TIMED_MUTATIONS: Record<string, string | undefined> = {
-    '/api/v1/order/place_order': '委託送出',
-    '/api/v1/order/cancel_order': '委託送出',
-    '/api/v1/order/update_price': '改單',
-    '/api/v1/order/update_qty': '改單',
-};
-
 async function runWithTimeout<T>(
     operation: (signal: AbortSignal) => Promise<T>,
     timeoutMs?: number,
@@ -433,7 +425,9 @@ export async function apiPost<T>(
         }
         return finishProxied<T>(proxied, path, opts?.onResponse);
     }
-    const timedMutation = TIMED_MUTATIONS[path];
+    // Without an answer in 3 s the outcome is unknown; the name is for the message.
+    const timedMutation = path === '/api/v1/order/place_order' || path === '/api/v1/order/cancel_order' ? '委託送出'
+        : /\/order\/update_(?:price|qty)$/.test(path) ? '改單' : undefined;
     return runWithTimeout(async signal => {
         let dispatched = false;
         let res: Response;
