@@ -21,6 +21,7 @@ import { isResultUnknown, unknownOrderId } from '../order-refusal';
 import { cancelUsOrder, placeUsOrder, reduceUsOrderQty, usErrorText } from './us-api';
 import { isUsCancelTooEarly, US_CANCEL_TOO_EARLY_MESSAGE, US_TIME_IN_FORCE_ENABLED, usOrderProblem } from './us-order-rules';
 import { getUsTradingState, observeUsTrade, refreshUsAccount, usRemaining } from './us-trading-state';
+import { lookUpUsSend } from './us-unknown-send';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -227,7 +228,7 @@ export async function placeReplacement(row: AccountedUsTrade, order: UsOrderReq,
         return trade;
     } catch (error) {
         const unknown = (error as { mutationOutcomeUnknown?: boolean } | null)?.mutationOutcomeUnknown === true;
-        if (unknown) void refreshUsAccount(account).catch(() => undefined);
+        if (unknown) void lookUpUsSend(error, account);
         throw Object.assign(new Error(usErrorText(error)), { cause: error, ...(unknown ? { mutationOutcomeUnknown: true as const, orderId: unknownOrderId(error) } : {}) });
     }
 }

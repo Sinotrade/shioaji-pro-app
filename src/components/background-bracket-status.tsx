@@ -159,7 +159,7 @@ function Row({ v, envNow, main }: { v: BracketView; envNow: string | null; main:
                 </div>
             )}
             {v.state === 'unknown' && (
-                <div className={styles.note.err}>出場委託送出結果不明，不會自動重送；請在「委託待確認」核對。</div>
+                <div className={styles.note.err}>{v.exit?.status === 'unknown' ? '出場委託送出結果不明，部位可能沒有保護，請立刻核對' : '委託送出結果不明'}，不會自動重送；請在「委託待確認」處理。</div>
             )}
             {v.held && (
                 <div className={styles.note.warn}>

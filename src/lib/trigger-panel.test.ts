@@ -43,7 +43,7 @@ vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContrac
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: [],
     queries: { positions: { updatedAt: null, needsReconcile: false, error: null } } }) }));
-vi.mock('./shioaji', () => ({ fetchTrades: async () => (m as unknown as { trades?: unknown[] }).trades ?? [] }));
+vi.mock('./shioaji', () => ({ fetchTrades: vi.fn(async () => (m as unknown as { trades?: unknown[] }).trades ?? []) }));
 vi.mock('./protection-env', () => {
     const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
     return {
@@ -523,6 +523,18 @@ describe('the server gave no answer in time: the order may stand', () => {
         expect(engine.getExits()[0]!.status).toBe('filled');
         expect(engine.getTriggers()).toHaveLength(0);
         expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('the list is read once at each look, never right after the send', async () => {
+        const reads = vi.mocked((await import('./shioaji')).fetchTrades);
+        await pairWithoutId();
+        const before = reads.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[0]! - 10);
+        expect(reads.mock.calls.length).toBe(before);
+        list(late('new-id'));
+        await vi.advanceTimersByTimeAsync(20);
+        expect(reads.mock.calls.length).toBe(before + 1);
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'new-id', status: 'filled' });
     });
 
     it('no id in the answer: the one listed order with the same content settles it', async () => {

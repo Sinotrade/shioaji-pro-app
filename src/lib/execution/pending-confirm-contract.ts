@@ -108,6 +108,11 @@ export interface PendingOrderSpec {
 
 export const UNIT_LABEL: Record<PendingOrderSpec['quantityUnit'], string> = { contract: '口', lot: '張', share: '股' };
 
+/** What an unknown send can mean for the position. `leg` null: an entry, or a
+ * stop / take that stands alone. */
+export const pendingRisk = (item: { owner: PendingOwner }) =>
+    item.owner.leg ? '部位可能沒有保護，請立刻核對委託與持倉' : '請立刻核對委託與持倉；若是停損停利，部位可能沒有保護';
+
 export interface PendingConfirmItem {
     id: string; // engine idempotency key; stable for the item's life
     revision: number; // bumps on every change; echoed back on resolve

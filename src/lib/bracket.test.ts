@@ -24,6 +24,7 @@ const m = vi.hoisted(() => ({
     accounts: [] as Account[],
     place: vi.fn(),
     notify: vi.fn(),
+    exitNotify: vi.fn(),
     systemNotify: vi.fn(),
     cached: vi.fn(),
     refreshed: vi.fn(),
@@ -55,7 +56,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null,
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify }));
+vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify, sendExitProblemSystemNotification: m.exitNotify }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
@@ -696,7 +697,9 @@ describe('trigger execution (main window only)', () => {
         await tick(46900);
         expect(m.place).toHaveBeenCalledTimes(1);
         expect(planOf(plan.id).exit?.status).toBe('unknown');
-        expect(m.notify.mock.calls.some(([n]) => n.title === '觸價單結果未知')).toBe(true);
+        const said = m.notify.mock.calls.map(([n]) => n).find(n => n.title === '觸價單結果未知');
+        expect(said.body).toContain('這筆停損可能沒有送出，部位可能沒有保護，請立刻核對委託');
+        expect(m.exitNotify).toHaveBeenCalledWith(expect.any(String), '停損', 'unknown');
         await vi.advanceTimersByTimeAsync(60_000);
         expect(m.place).toHaveBeenCalledTimes(1);
         await bracket.acknowledgeBracketExit(plan.id);
