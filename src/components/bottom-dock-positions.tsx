@@ -9,7 +9,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
-import { creditCloseAction, CREDIT_NAME, type CreditCloseCond } from '../lib/credit-close';
+import { creditCloseAction, CREDIT_NAME, creditSameDayText, type CreditCloseCond, type CreditClosePlan } from '../lib/credit-close';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -86,6 +86,11 @@ function creditRowOf(p: AccountedPosition): CreditCloseCond | null {
     if (!isStockPosition(p) || (p.cond !== 'MarginTrading' && p.cond !== 'ShortSelling')) return null;
     return creditCloseAction(p.cond) !== p.direction ? p.cond : null;
 }
+/** 信用部位沒有送出的部分與原因 */
+const unsentText = (plan: CreditClosePlan, cond: CreditCloseCond) => [
+    ...(plan.today ? [`；今天新增的 ${secretMoney(`${plan.today} 股`)}未送出（${creditSameDayText(cond)}）`] : []),
+    ...(plan.odd ? [`；不足一張的 ${secretMoney(`${plan.odd} 股`)}未送出（融資、融券只能以整張平倉）`] : []),
+].join('');
 const creditCloseName = (cond: CreditCloseCond) => (cond === 'ShortSelling' ? '融券回補' : '融資賣出');
 /** 代碼旁的信用標記：同一檔的現股、融資、融券是不同列，「平」送的條件也不同 */
 const creditTagOf = (p: AccountedPosition) => {
@@ -329,12 +334,14 @@ export function PositionsPane({
         if (isStockPosition(p)) {
             // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
+            let plan: CreditClosePlan | null = null;
             await placeStockExitByShares(contract, exit, p.quantity, account, {
                 beforeSend: () => blockIfReconciling(p),
                 voiceLabel: voiceLabel ?? undefined,
-                ...(creditCond ? { creditCond } : {}),
+                ...(creditCond ? { creditCond, onCreditPlan: (v: CreditClosePlan) => { plan = v; } } : {}),
             });
-            if (creditCond) return { exit, qty: p.quantity - (p.quantity % 1000), creditCond, unsent: p.quantity % 1000 };
+            const sent = plan as CreditClosePlan | null;
+            if (creditCond && sent) return { exit, qty: sent.lots * 1000, creditCond, unsent: unsentText(sent, creditCond) };
         } else {
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
@@ -348,7 +355,7 @@ export function PositionsPane({
                 throw e;
             }
         }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, creditCond: null, unsent: 0 };
+        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, creditCond, unsent: '' };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
@@ -359,13 +366,13 @@ export function PositionsPane({
         try {
             const { exit, qty, creditCond, unsent } = await closeOne(p, mode2);
             notify({
-                // 信用部位只送整張：有剩下的零股要使用者自己處理
+                // 信用部位只送昨日留下的整張：有剩下的要使用者自己處理
                 kind: unsent ? 'warn' : 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
                 // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
                 body: `${p.code} ${creditCond ? `${creditCloseName(creditCond)} 市價` : `市價${exit === 'Buy' ? '買' : '賣'}`} ${secretMoney(
                     isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
-                )}${unsent ? `；不足一張的 ${secretMoney(`${unsent} 股`)}未送出（融資、融券只能以整張平倉）` : ''}`,
+                )}${unsent}`,
             });
             onChanged();
         } catch (e) {
@@ -703,7 +710,7 @@ export function PositionsPane({
                                                 : !armed
                                                   ? '已鎖定 — 點表頭鎖頭解鎖平/反'
                                                   : creditRowOf(p)
-                                                    ? `市價${creditCloseName(creditRowOf(p)!)}此倉位（只送整張）`
+                                                    ? `市價${creditCloseName(creditRowOf(p)!)}此倉位（只送昨日留下的整張）`
                                                     : '市價沖銷此倉位'
                                         }
                                         onClick={(e) => {

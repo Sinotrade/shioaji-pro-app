@@ -37,7 +37,7 @@ const exec = /(買進|賣出)下單|確認(買進|賣出)/;
 const mount = async () => { await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); }); };
 const held = (lots: Record<string, number>, cond = 'ShortSelling') => {
     const q = { updatedAt: 1, needsReconcile: false, error: null, reasons: [] };
-    return { positions: Object.entries(lots).map(([id, n]) => ({ account: h.accounts[id === 'A' ? 0 : 1], code: '2330', cond, direction: cond === 'ShortSelling' ? 'Sell' : 'Buy', quantity: n * 1000, yd_quantity: 0 })),
+    return { positions: Object.entries(lots).map(([id, n]) => ({ account: h.accounts[id === 'A' ? 0 : 1], code: '2330', cond, direction: cond === 'ShortSelling' ? 'Sell' : 'Buy', quantity: n * 1000, yd_quantity: n * 1000 })),
         trades: [], positionIssues: [], queries: { positions: q, orders: q, account: q } };
 };
 const mode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
@@ -53,15 +53,19 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => view?.unmount()); reportDailyPnl(0); });
 
-it('covers the known 融券 holding with the condition and a check that is asked again at dispatch', async () => {
+it('covers the known 融券 holding with the condition and asks placeStockOrder to check that book', async () => {
     m.state = held({ A: 1 });
     await mount(); await click('融券回補'); await click(exec); await click(exec);
     expect(m.stock.mock.calls[0]![1]).toMatchObject({ action: 'Buy', quantity: 1, order_cond: 'ShortSelling', order_lot: 'Common' });
     expect(m.stock.mock.calls[0]![2]).toBe(h.accounts[0]);
     expect(m.confirm.mock.calls[0]![0].note).toContain('融券回補');
-    const { shortCover } = m.stock.mock.calls[0]![3] as { shortCover: () => string | null };
-    expect(shortCover()).toBeNull();
-    m.state = held({}); expect(shortCover()).toContain('沒有');
+    // 送出前一刻的核對與保留數量在 placeStockOrder（trade-credit-close.test）
+    expect(m.stock.mock.calls[0]![3]).toMatchObject({ creditClose: true });
+});
+it('sold short today: locked, with the way to close it today', async () => {
+    const s = held({ A: 1 }); s.positions[0]!.yd_quantity = 0; m.state = s; await mount();
+    expect(btn('融券回補').props.disabled).toBe(true);
+    expect(btn('融券回補').props.title).toContain('當天只能用融資買進沖銷');
 });
 it.each([['none held', held({})], ['only cash held', held({ A: 5 }, 'Cash')], ['held by another account', held({ B: 5 })]])('%s: the choice is locked and says why', async (_n, s) => {
     m.state = s; await mount();

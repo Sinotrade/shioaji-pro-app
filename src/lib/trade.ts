@@ -14,7 +14,7 @@ import { getAccountState } from './account-store';
 import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
-import type { CreditCloseCond } from './credit-close';
+import type { CreditCloseCond, CreditClosePlan } from './credit-close';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
@@ -345,8 +345,6 @@ export async function placeQuickOrder(
             // refused by the caller before sending: nothing was sent
             throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
         }
-        const notHeld = creditClosing?.();
-        if (notHeld) throw mutationNotStartedError(notHeld);
         if (!opts?.bypassRisk) {
             // a repeated call replaces this order's hold, never adds a second
             settleHold?.(null);
@@ -379,7 +377,7 @@ export async function placeQuickOrder(
         opts?.customField,
         opts?.onResponse,
         beforeDispatch,
-        { orderCond, daytradeShort, futuresPriceType, ...(creditClosing ? { creditClosing } : {}) },
+        { orderCond, daytradeShort, futuresPriceType, ...(creditClosing ? { creditClose: true } : {}) },
     );
     return sent.then((trade) => {
         settleHold?.(trade?.order?.id ?? undefined);
@@ -405,7 +403,7 @@ async function sendOrder(
     customField?: string,
     onResponse?: (res: Response) => void,
     beforeDispatch?: () => void,
-    credit?: { orderCond?: StockOrderCond; daytradeShort?: boolean; futuresPriceType?: 'MKT' | 'MKP'; creditClosing?: () => string | null },
+    credit?: { orderCond?: StockOrderCond; daytradeShort?: boolean; futuresPriceType?: 'MKT' | 'MKP'; creditClose?: boolean },
 ): Promise<Trade> {
     if (contract.security_type === 'IND') {
         throw new Error('指數商品僅提供行情，不可下單');
@@ -430,7 +428,7 @@ async function sendOrder(
               ...(credit?.daytradeShort ? { daytrade_short: true } : {}),
               ...(customField ? { custom_field: customField } : {}),
           }, account, { agentInitiated, ...agentContext, ...(onResponse ? { onResponse } : {}), ...(beforeDispatch ? { beforeDispatch } : {}),
-              ...(credit?.creditClosing && action === 'Buy' ? { shortCover: credit.creditClosing } : {}) });
+              ...(credit?.creditClose ? { creditClose: true } : {}) });
     return trade;
 }
 
@@ -455,6 +453,8 @@ export async function placeStockExitByShares(
          */
         voiceLabel?: string;
         creditCond?: CreditCloseCond;
+        /** 信用部位實際要送與不送的數量（送出前告知，通知用） */
+        onCreditPlan?: (plan: CreditClosePlan) => void;
     },
 ): Promise<Trade[]> {
     const capturedAccount = account ?? getAccountState().selectedStock ?? undefined;
@@ -465,12 +465,22 @@ export async function placeStockExitByShares(
     if (!capturedAccount || capturedAccount.account_type !== 'S') throw mutationNotStartedError('缺少股票平倉帳戶');
     if (contractMarket(contract.security_type) !== 'S') throw mutationNotStartedError('股票股數平倉僅支援股票');
     if (!Number.isSafeInteger(shares) || shares <= 0) throw mutationNotStartedError('平倉股數必須是正整數');
-    const lots = Math.floor(shares / 1000);
     const credit = opts?.creditCond;
-    const remainder = shares % 1000;
+    const code = contract.target_code || contract.code;
+    let plan: CreditClosePlan | null = null;
+    if (credit) {
+        if (shares < 1000) throw mutationNotStartedError(`融資、融券只能以整張平倉，這筆只有 ${shares} 股，未送出`);
+        const [{ creditCloseAction, creditClosePlan, creditCloseProblem }, { getTradingState }] = await Promise.all([import('./credit-close'), import('./trading-state')]);
+        // 今天新增的部分不能這樣平：只送昨日留下的整張
+        plan = creditClosePlan({ account: capturedAccount, code, cond: credit }, shares, getTradingState());
+        const problem = creditCloseAction(credit) !== action ? '信用部位的平倉方向與持倉不符，未送出'
+            : creditCloseProblem({ account: capturedAccount, code, cond: credit, lots: plan.lots }, getTradingState());
+        if (problem) throw mutationNotStartedError(problem);
+        opts?.onCreditPlan?.(plan);
+    }
+    const lots = plan ? plan.lots : Math.floor(shares / 1000);
     // 零股只能現股：信用部位不足一張的部分不送（絕不改成現股送出）
-    const odd = credit ? 0 : remainder;
-    if (credit && lots === 0) throw mutationNotStartedError(`融資、融券只能以整張平倉，這筆只有 ${shares} 股，未送出`);
+    const odd = credit ? 0 : shares % 1000;
     const warrantProblem = warrantExitBySharesProblem(contract, shares);
     if (warrantProblem) throw mutationNotStartedError(`${warrantProblem}，尚未送出任何分單`);
     const limitPrice = action === 'Sell' ? contract.limit_down : contract.limit_up;
@@ -481,18 +491,12 @@ export async function placeStockExitByShares(
         if (!dailyLossLimitReached()) return null;
         const { manualExitCheck } = await import('./conditional/exit-intent');
         if (credit) {
-            return checkOrderAllowed(lots, undefined, () => manualExitCheck({ account: capturedAccount, orderCode: contract.target_code || contract.code,
+            return checkOrderAllowed(lots, undefined, () => manualExitCheck({ account: capturedAccount, orderCode: code,
                 action, quantity: lots, orderLot: 'Common', orderCond: credit, creditClose: true }));
         }
         return checkOrderAllowed(shares, 'IntradayOdd', () => manualExitCheck({ account: capturedAccount,
             orderCode: contract.target_code || contract.code, action, quantity: shares, orderLot: 'IntradayOdd' }));
     };
-    if (credit) {
-        const [{ creditCloseAction, creditCloseProblem }, { getTradingState }] = await Promise.all([import('./credit-close'), import('./trading-state')]);
-        const problem = creditCloseAction(credit) !== action ? '信用部位的平倉方向與持倉不符，未送出'
-            : creditCloseProblem({ account: capturedAccount, code: contract.target_code || contract.code, cond: credit, lots }, getTradingState());
-        if (problem) throw mutationNotStartedError(problem);
-    }
     const before = await wholeExitBlocked();
     if (before) throw mutationNotStartedError(`${before}；尚未送出任何分單`);
     // 拆單前先做一次合併的手動確認（整張市價＋零股限價兩腳只問一次，
@@ -504,7 +508,7 @@ export async function placeStockExitByShares(
         credit ? lots : shares,
         credit ? 'Common' : 'IntradayOdd',
         credit
-            ? `${credit === 'ShortSelling' ? '融券回補' : '融資平倉'}${remainder ? `・不足一張的 ${remainder} 股不送` : ''}`
+            ? `${credit === 'ShortSelling' ? '融券回補' : '融資平倉'}${plan?.today ? `・今天新增的 ${plan.today} 股不送` : ''}${plan?.odd ? `・不足一張的 ${plan.odd} 股不送` : ''}`
             : lots > 0 && odd > 0
               ? `拆為 ${lots} 張市價＋${odd} 股盤中零股限價`
               : undefined,

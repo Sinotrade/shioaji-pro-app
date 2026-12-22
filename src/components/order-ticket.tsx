@@ -539,7 +539,7 @@ function TwOrderTicket({
                           orderCond === 'Cash'
                               ? true
                               : undefined,
-                  }, orderAccount, shortCover ? { ...dispatch, shortCover: () => coverProblem(orderAccount, qty) } : dispatch);
+                  }, orderAccount, shortCover ? { ...dispatch, creditClose: true } : dispatch);
             const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
                 (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
@@ -847,7 +847,7 @@ function TwOrderTicket({
                                           : undefined,
                               },
                               account,
-                              shortCover ? { ...dispatch, shortCover: () => coverProblem(account, q) } : dispatch,
+                              shortCover ? { ...dispatch, creditClose: true } : dispatch,
                           );
                     const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
                         (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
