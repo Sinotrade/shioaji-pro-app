@@ -1727,6 +1727,7 @@ Function SjRunningPage
   !insertmacro SjTrace "SjRunningPage"
   ${If} $PassiveMode = 1
   ${OrIf} $SjDone = 1
+  ${OrIf} $SjElevated = 1 ; the copy that started it has asked
     Abort
   ${EndIf}
   Call SjFindApp

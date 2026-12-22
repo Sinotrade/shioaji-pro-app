@@ -464,7 +464,7 @@ def folders():
         w.click(L["all"])
         text_ = "其他帳號可以更改" if lang == "zh" else "Other accounts can change"
         for folder, ok in ((r"C:\sjopen\Shioaji Pro", False), (r"C:\sjfull", False), (r"C:\sjlink\Shioaji Pro", False),
-                           (r"C:\sjnew\..\sjopen\Shioaji Pro", False), (r"C:\Users\Public\Shioaji Pro", False),
+                           (r"C:\sjnew\..\sjopen\Shioaji Pro", False),
                            (r"C:\sjnew\apps\Shioaji Pro", True), (r"C:\Shioaji Pro", True), (PF, True)):
             w.set_text(w.edit(), folder)
             check(w.has(text_) != ok and bool(u.IsWindowEnabled(w.button(1))) == ok, f"{folder} is {'accepted' if ok else 'refused'}")
@@ -493,6 +493,13 @@ def folders():
     run(Me(), f'"{folder}\\uninstall.exe" /S')
     time.sleep(6)
     check(not Path(folder).exists(), "own folder was removed")
+
+    say("-- a parent where everybody may add files but nobody can move the App away")
+    folder = r"C:\Users\Public\Shioaji Pro"
+    check(run(Me(), f"{NEW} /S /AllUsers /D={folder}") == 0, "installed below the public folder")
+    check(try_to_change(who, folder, r"C:\Users\Public") == ([], True), "protected there as well")
+    run(Me(), f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
 
     say("-- an empty folder that an ordinary account made")
     folder = r"C:\sjempty"
@@ -550,12 +557,16 @@ def silent_all_users():
 def msi_restart():
     """Windows Installer wants a restart because a program holds an old file."""
     trace = Path(os.environ["TEMP"], "sj-trace.txt")
+    # Otherwise Windows Installer ends the program that holds the file.
+    policy = "'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer'"
+    ps(f"New-Item -Force {policy} | Out-Null; Set-ItemProperty {policy} DisableAutomaticApplicationShutdown 1")
     for share, name in ((5, "can be moved away"), (1, "cannot be moved")):
         say(f"-- a file in use that {name}")
         run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
         code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
                 f"print(k.CreateFileW(r'{PF}\\mkcert.exe',0x80000000,{share},None,3,0,None),flush=True);time.sleep(120)")
-        holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
         say(f"  handle {holder.stdout.readline().strip()}")
         trace.unlink(missing_ok=True)
         result = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
