@@ -29,6 +29,15 @@ export function layerOpen(): boolean {
     return typeof document !== 'undefined' && !!document.querySelector?.(LAYER);
 }
 
+// 設定視窗不會自己把焦點移走。用按鍵打開時焦點可能還在「確認買進」按鈕上，
+// 再按 Enter 或空白鍵會在視窗後面送單，所以打開前先離開（用滑鼠打開時，點擊本來就會移走焦點）
+export function openAwayFromFocus(open: () => void): () => void {
+    return () => {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        open();
+    };
+}
+
 // ---- 錄製新按鍵時，鍵盤只歸錄製 ----
 
 let holders = 0;

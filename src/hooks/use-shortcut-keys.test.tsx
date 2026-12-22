@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // 用真的 DOM 事件驗證下單安全：對話框開著、組字、錄製時不作用；連按兩下 Esc、B／S 的行為不變
+import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,7 @@ vi.mock('../lib/trade', () => ({ cancelAllOrders: h.cancelAllOrders, notify: h.n
 import { ShortcutHelpHost } from '../components/shortcuts/shortcut-help';
 import { ShortcutSettings } from '../components/shortcuts/shortcut-settings';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
+import { openAwayFromFocus } from '../lib/shortcuts/guards';
 import { __setShortcutPlatformForTests, getShortcutState, resetAllBindings, setBinding } from '../lib/shortcuts/store';
 import { pushEscHandler } from './use-esc-close';
 import { TICKET_ACTION_EVENT, useHotkeys } from './use-hotkeys';
@@ -25,7 +27,7 @@ const side = vi.fn();
 
 function Keys() {
     useHotkeys({ onOpenPalette: palette, onAfterCancelAll: () => {} });
-    useShortcutKeys({ 'settings.open': settings });
+    useShortcutKeys({ 'settings.open': openAwayFromFocus(settings) });
     return null;
 }
 
@@ -92,6 +94,21 @@ describe('對話框開著時不作用', () => {
         expect(settings).not.toHaveBeenCalled();
         expect(palette).not.toHaveBeenCalled();
     });
+});
+
+it('焦點在送單鈕時用按鍵開設定：先離開按鈕，Enter、空白鍵按不到它', async () => {
+    await mount(<><Keys /><button>確認買進</button></>);
+    const submit = host.querySelector('button')!;
+    submit.focus();
+    let focusedWhenOpened: Element | null = submit;
+    settings.mockImplementationOnce(() => { focusedWhenOpened = document.activeElement; });
+    press(comma);
+    expect(settings).toHaveBeenCalledTimes(1);
+    expect(focusedWhenOpened).toBe(document.body);
+    expect(document.activeElement).toBe(document.body);
+    // 頂欄的兩個視窗都要這樣開
+    const header = readFileSync('src/components/hud-header.tsx', 'utf8');
+    for (const id of ['settings.open', 'layouts.open']) expect(header).toContain(`'${id}': openAwayFromFocus(`);
 });
 
 it('組字中、按住重複不作用；輸入框裡 ⌘ 的組合照樣可用', async () => {
