@@ -70,6 +70,8 @@ const base = style({
     selectors: {
         // 有沒有盤前盤後價都一樣高：時段切換時列不能在指標底下移動
         '&[data-mode="list"][data-region="US"]': { minHeight: rem(46) },
+        // 標誌選「大」（36px）時台股、美股列一樣高
+        '&&[data-tall]': { minHeight: rem(48) },
         '&[data-mode="compact"]': { minHeight: vars.controlHeight.md },
         '&[data-mode="expanded"]': { minHeight: rem(50) },
         '&[data-mode="big"]': { minHeight: rem(62) },
@@ -85,12 +87,11 @@ export const row = styleVariants({
     selected: [base, { background: color.accentDim, borderLeftColor: color.accent }],
 });
 export const handle = style({ ...flex, justifyContent: 'flex-end', cursor: 'grab', color: 'inherit' });
-export const logo = style({ ...flex, color: color.mutedForeground, fontSize: fontSize[2] });
-globalStyle(`${logo} > span`, { ...flex, justifyContent: 'center', width: rem(20), height: rem(20), borderRadius: '50%',
-    background: color.muted, color: color.foreground });
-globalStyle(`${base}[data-mode="compact"] ${logo} > span`, { width: rem(16), height: rem(16) });
-globalStyle(`${logo} svg, ${base}[draggable="true"]:hover ${logo} > span`, { display: 'none' });
-globalStyle(`${base}[draggable="true"]:hover ${logo} svg`, { display: 'block', cursor: 'grab' });
+// 右邊 8px 是和名稱的間距；拖曳把手換上來時落在標誌原本的圓心
+export const logo = style({ ...flex, justifyContent: 'center', paddingRight: rem(8), color: color.mutedForeground });
+// 滑到標誌上才換成把手：滑過整份清單時標誌不跟著一個個消失（整列都能拖）
+globalStyle(`${logo} svg, ${base}[draggable="true"] ${logo}:hover > span`, { display: 'none' });
+globalStyle(`${base}[draggable="true"] ${logo}:hover svg`, { display: 'block', cursor: 'grab' });
 export const symbol = style({
     display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden',
     selectors: { [`${base}[data-mode="compact"] &`]: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] } },
@@ -148,8 +149,8 @@ export const limitSolid = styleVariants({
 for (const solid of Object.values(limitSolid)) {
     globalStyle(`${solid} ${secondary}, ${solid} ${details}, ${solid} ${details} b, ${solid} ${logo}, ${solid} ${sparkCell}`, { color: 'inherit' });
     // 實心列上的標誌圓與未勾選的核取方塊：一般的深色底在紅綠底上是一塊黑，改成跟著列的白字（淡底、外框）
-    globalStyle(`${solid} ${logo} > span`, { position: 'relative', background: 'transparent', color: 'inherit' });
-    globalStyle(`${solid} ${logo} > span::before`, {
+    globalStyle(`${solid} ${logo} > span:not([data-image])`, { background: 'transparent', color: 'inherit' });
+    globalStyle(`${solid} ${logo} > span:not([data-image])::before`, {
         content: '""', position: 'absolute', inset: 0, borderRadius: 'inherit', background: 'currentColor', opacity: 0.22,
     });
     globalStyle(`${solid} ${checkbox}:not(:checked)`, { color: 'inherit', background: 'transparent', borderColor: 'currentColor', boxShadow: 'none' });

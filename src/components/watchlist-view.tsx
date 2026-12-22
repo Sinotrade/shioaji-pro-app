@@ -165,6 +165,10 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
             options={[{ value: 'auto', label: '自動' }, { value: 'name', label: '名稱' }, { value: 'code', label: '代碼' }]} />
     </div>;
     const compact = mode === 'compact';
+    const size = <div className={css.setting}>標誌大小
+        <Segmented label="標誌大小" value={config.logoSize} onChange={logoSize => change({ logoSize })}
+            options={[{ value: 'small', label: '小' }, { value: 'standard', label: '標準' }, { value: 'large', label: '大' }]} />
+    </div>;
     return <>
         <Menu label="呈現方式" triggerLabel={`呈現方式：${title}`} tooltip triggerClassName={iconButton()}
             trigger={<Glyph className={icon.sm} aria-hidden />} disabled={!id} align="end"
@@ -194,12 +198,14 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
             {(mode === 'list' || compact) && <>
                 <Toggle label="公司標誌" checked={compact ? config.compactLogo : logo}
                     onChange={value => change(compact ? { compactLogo: value } : { logo: value })} />
+                {!compact && logo && size}
                 <Toggle label="走勢線" checked={compact ? config.compactSpark : config.spark}
                     onChange={value => change(compact ? { compactSpark: value } : { spark: value })} />
                 <div className={css.setting}>加欄順序（成交、漲跌幅固定）</div>
                 <Columns choices={optionalColumns} columns={compact ? config.compactColumns : config.columns}
                     onChange={columns => change(compact ? { compactColumns: columns } : { columns })} />
             </>}
+            {mode === 'big' && <Toggle label="公司標誌" checked={logo} onChange={logo => change({ logo })} />}
             {mode === 'big' && <Toggle label="顯示漲跌金額" checked={config.bigChange} onChange={bigChange => change({ bigChange })} />}
             {mode === 'expanded' && <>
                 <div className={css.setting}>第二行欄位</div>

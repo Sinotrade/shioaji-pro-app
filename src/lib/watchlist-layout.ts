@@ -13,11 +13,15 @@ export const optionalColumns = [...priorities, 'amp'] as const;
 export type Priority = typeof optionalColumns[number];
 export type RowMode = 'list' | 'compact' | 'expanded' | 'big' | 'table' | 'chart' | 'grid';
 export type Primary = 'auto' | 'name' | 'code';
+/** 公司標誌的直徑；big 是大字條列 */
+export const LOGO_PX = { small: 20, standard: 28, large: 36, big: 40 };
+export type LogoChoice = 'small' | 'standard' | 'large';
 export type LayoutOptions = {
     mode: RowMode;
     primary: Primary;
     spark: boolean;
     logo: boolean;
+    logoSize?: LogoChoice;
     columns: readonly Priority[];
     edit?: boolean;
     tableColumns?: Column[];
@@ -127,7 +131,7 @@ export function measureWatchlist(rows: SizingRow[], { mode, primary }: Pick<Layo
 export function watchlistLayout(width: number, metrics: ReturnType<typeof measureWatchlist>, options: LayoutOptions) {
     const { mode, logo, spark, columns, edit } = options;
     const panel = options.panelWidth ?? width;
-    const plain = { fit: undefined, inset: normal.inset, stack: false, code: true, change: true };
+    const plain = { logoSize: 'standard' as keyof typeof LOGO_PX, tall: false, fit: undefined, inset: normal.inset, stack: false, code: true, change: true };
     if (mode === 'chart' || mode === 'grid') {
         const fits = (card: number) => Math.max(1, Math.floor((Math.min(width, panel) - 8) / (card + 8)));
         const maxGrid = fits(118);
@@ -157,7 +161,10 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
         return { count: 1, cols, sizes, symbol, lead, end: 0, line: 0, overflow: Math.max(0, total - width), ...plain };
     }
     const auto = mode === 'list' || mode === 'compact';
-    const lead = edit ? 24 : auto && logo && width >= 300 ? 28 : 0;
+    // 緊湊條列一行 28px，只放得下小的
+    const logoSize: keyof typeof LOGO_PX = mode === 'big' ? 'big' : mode === 'compact' ? 'small' : options.logoSize ?? 'standard';
+    const showLogo = (auto || mode === 'big') && logo && width >= 300;
+    const lead = edit ? 24 : showLogo ? LOGO_PX[logoSize] + 8 : 0;
     const end = edit ? 24 : 0;
     const freeOf = ({ step, widths }: typeof metrics.narrow[number]) =>
         Math.floor(width) - step.inset - lead - end - widths.price - (step.stack ? 0 : widths.pct);
@@ -194,7 +201,9 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
         for (const col of cols) if (col !== 'price') sizes[col] += extra;
         sizes[cols[cols.length - 1]!] += slack % (cols.length - 1);
     }
-    return { count: 1, cols, sizes, symbol, lead, end, line, overflow: Math.max(0, symbol - available),
+    // 編輯時勾選框換掉標誌，列高不跟著變
+    const tall = mode === 'list' && showLogo && logoSize === 'large';
+    return { count: 1, cols, sizes, symbol, lead, end, line, logoSize, tall, overflow: Math.max(0, symbol - available),
         fit: step.fit, inset: step.inset, stack: !!step.stack, code: step.code !== false, change: step.change !== false };
 }
 export type WatchLayout = ReturnType<typeof watchlistLayout>;
