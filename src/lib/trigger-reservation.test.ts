@@ -16,7 +16,7 @@ const m = vi.hoisted(() => ({
     refreshed: vi.fn(),
     dirty: false,
     reasons: [] as string[],
-    parked: [] as unknown[],
+    unshown: null as { missing: unknown[]; maybe: unknown[] } | null,
     updatedAt: 1,
     live: true,
     statusChanged: null as (() => void) | null,
@@ -46,8 +46,9 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accoun
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
-vi.mock('./trading-state', () => ({ recentFuturesDeals: () => m.parked, refreshTradingState: async () => undefined, getTradingState: () => ({ positions: m.positions, trades: m.trades,
+vi.mock('./trading-state', () => ({ refreshTradingState: async () => undefined, getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.updatedAt, needsReconcile: m.dirty, error: null, reasons: m.reasons }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
+vi.mock('./position-ledger', () => ({ unshownFuturesDeals: () => m.unshown }));
 vi.mock('./shioaji', () => ({ fetchTrades: async (_t: string, _a: unknown, o: { refresh: boolean }) => o.refresh ? m.refreshed() : [] }));
 vi.mock('./protection-env', () => {
     const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
@@ -117,7 +118,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // a stop that waited is sent only in session
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.parked = []; m.updatedAt = 1; m.live = true; m.cached = undefined;
+    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.unshown = null; m.updatedAt = 1; m.live = true; m.cached = undefined;
     for (const f of [m.place, m.notify, m.ensure, m.refreshed]) f.mockReset();
     m.refreshed.mockResolvedValue([]);
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
@@ -546,7 +547,7 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         await tick('TMFR1', 22790);
         expect(sent()).toEqual([5]);
         m.dirty = false;
-        m.reasons = []; m.parked = [];
+        m.reasons = []; m.unshown = null;
         m.updatedAt = 2;
         hold(2);
         await tick('TMFR1', 22780);
@@ -913,6 +914,18 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         }
     });
 
+    it('現在送出 works from the moment 待確認 appears', async () => {
+        await waiting();
+        m.refreshed.mockResolvedValue([row('Submitted', 0, 0)]);
+        let s = 0;
+        while (!pending()[0] && s < 30) { await wait(1000); s++; }
+        expect(s).toBeLessThan(29);
+        await tick('TMFR1', 22790);
+        await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
+        await wait(0);
+        expect(sent()).toEqual([5, 5]);
+    });
+
     it('missed its end report: the read-back finds it and the rest goes out', async () => {
         await waiting();
         hold(2);
@@ -947,7 +960,7 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         await engine.resolvePendingTrigger(b!.id, 'send');
         await wait(0);
         expect(sent()).toEqual([5]);
-        expect(last('未送出')).toContain('剛送出');
+        expect(last('未送出')).toMatch(/剛送出，還在等結果（停損賣 5 口.*約 30 秒後再送出/);
         expect(pending()).toEqual([true]);
     });
 
@@ -1077,7 +1090,7 @@ describe('a futures stop placed as 平倉 (flash panel): closes only what is hel
             ['a take', 2, () => undefined, { kind: 'take', condition: 'above', price: 22900 }],
         ];
         for (const [name, held, state, over] of cases) {
-            m.dirty = false; m.reasons = []; m.parked = []; m.updatedAt = 1;
+            m.dirty = false; m.reasons = []; m.unshown = null; m.updatedAt = 1;
             await start(held);
             await flash(over);
             state();
@@ -1199,14 +1212,14 @@ describe('a futures stop placed as 平倉 (flash panel): closes only what is hel
 
 describe('a futures stop right after a manual close whose deal still waits for its order (資料暫缺)', () => {
     const stop = { code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' } as const;
-    const parked = (over: Record<string, unknown> = {}) => ({ tradeId: 'hand', code: 'TMFL6', action: 'Sell', quantity: 1, at: Date.now(), rows: 'missing', ...over });
+    const parked = (over: Record<string, unknown> = {}) => ({ key: 'k', tradeId: 'hand', action: 'Sell', quantity: 1, at: Date.now(), ...over });
     /** The order report of the manual order. */
     const byHand = (ocType: string, action = 'Sell') => emit(edit(fNew!, { order: { id: 'hand', quantity: 1, account: F1, action, oc_type: ocType },
         contract: { code: 'TMFL6', full_code: '' }, event_id: `v1:FO:S:R:${++seq}` }));
     async function start(kind: 'chart' | 'flash' = 'chart', held = 2) {
         m.place.mockClear();
         m.notify.mockClear();
-        m.dirty = false; m.reasons = []; m.parked = [];
+        m.dirty = false; m.reasons = []; m.unshown = null;
         orders = 0;
         await boot();
         hold(2);
@@ -1214,8 +1227,8 @@ describe('a futures stop right after a manual close whose deal still waits for i
         hold(held);
         await tick('TMFR1', 23000);
     }
-    const unsettled = (deals: unknown[], reasons = ['metadata-missing']) => { m.dirty = true; m.reasons = reasons; m.parked = deals; };
-    const settled = (held: number) => { m.dirty = false; m.reasons = []; m.parked = []; hold(held); };
+    const unsettled = (deals: unknown[], reasons = ['metadata-missing'], maybe: unknown[] = []) => { m.dirty = true; m.reasons = reasons; m.unshown = { missing: deals, maybe }; };
+    const settled = (held: number) => { m.dirty = false; m.reasons = []; m.unshown = null; hold(held); };
 
     it('sends only what is left, and says so', async () => {
         for (const kind of ['chart', 'flash'] as const) for (const oc of ['Cover', 'Auto']) {
@@ -1228,20 +1241,12 @@ describe('a futures stop right after a manual close whose deal still waits for i
         }
     });
 
-    it('a deal that did not close the holding for certain does not reduce it', async () => {
-        const cases: [string, unknown[], string?][] = [
-            ['New', [parked()], 'New'], // opened a short beside it
-            ['shown already', [parked({ rows: 'counted' })], 'Cover'],
-            ['another month', [parked({ code: 'TMFA7' })], 'Cover'],
-            ['product only', [parked({ code: 'TMF' })], 'Cover'],
-        ];
-        for (const [name, deals, oc] of cases) {
-            await start();
-            if (oc) await byHand(oc);
-            unsettled(deals);
-            await tick('TMFR1', 22900);
-            expect(sent(), name).toEqual([2]);
-        }
+    it('a 新倉 deal beside the holding does not reduce it', async () => {
+        await start();
+        await byHand('New');
+        unsettled([parked()]);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([2]);
     });
 
     it('lots just bought count, also when the view does not show them', async () => {
@@ -1252,14 +1257,35 @@ describe('a futures stop right after a manual close whose deal still waits for i
         expect(sent()).toEqual([2]);
     });
 
-    it('for a short time only, and not when anything else is uncertain', async () => {
-        for (const [name, age, reasons] of [['old', 5000, ['metadata-missing']], ['gap', 0, ['metadata-missing', 'sequence-gap']]] as const) {
-            await start();
-            await byHand('Cover');
-            unsettled([parked({ at: Date.now() - age })], [...reasons]);
-            await tick('TMFR1', 22900);
-            expect(sent(), name).toEqual([2]);
-        }
+    it('deals may have been missed: as set', async () => {
+        await start();
+        await byHand('Cover');
+        unsettled([parked()], ['metadata-missing', 'sequence-gap']);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([2]);
+    });
+
+    it('an older deal still open does not lift the count for a newer one', async () => {
+        await start('chart', 3);
+        await byHand('Cover');
+        unsettled([parked({ at: Date.now() - 6000 }), parked({ key: 'k2' })], ['metadata-missing', 'query-failed']);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([1]);
+    });
+
+    it('confirmed, but the snapshot is older than the deal: only what is left; nothing left: 待確認', async () => {
+        await start();
+        await byHand('Cover');
+        m.unshown = { missing: [parked()], maybe: [] };
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([1]);
+        await start();
+        await byHand('Cover');
+        m.unshown = { missing: [parked({ quantity: 2 })], maybe: [] };
+        await tick('TMFR1', 22900);
+        await wait(2000);
+        expect(sent()).toEqual([]);
+        expect(armed().map(t => !!t.pending)).toEqual([true]);
     });
 
     it('nothing left by that count: looks again for 2 s, then 待確認; never sent as set', async () => {
@@ -1359,37 +1385,30 @@ describe('a futures stop right after a manual close whose deal still waits for i
         for (const reasons of [['snapshot-boundary'], ['query-failed'], ['metadata-missing', 'query-failed'], ['snapshot-boundary', 'cost-estimate']]) {
             await start();
             hold(1);
-            unsettled([parked({ rows: 'maybe' })], reasons);
+            unsettled([], reasons);
             await tick('TMFR1', 22900);
-            await wait(2000);
-            expect(sent(), String(reasons)).toEqual([]); // the snapshot may not count the close: none is certain
-            expect(armed().map(t => !!t.pending), String(reasons)).toEqual([true]);
-            expect(bodies(), String(reasons)).toContain('還沒算進持倉');
+            expect(sent(), String(reasons)).toEqual([1]);
         }
         await start();
         hold(1);
-        unsettled([parked({ rows: 'maybe' }), parked({ rows: 'maybe', action: 'Buy' })], ['snapshot-boundary']);
+        unsettled([], ['snapshot-boundary'], [parked(), parked({ action: 'Buy' })]);
         await tick('TMFR1', 22900);
         await wait(2000);
-        expect(sent()).toEqual([1]);
+        expect(sent()).toEqual([]); // the lowest count: the buy may be shown, the close not
+        expect(armed().map(t => !!t.pending)).toEqual([true]);
     });
 
     it('a snapshot read around a close: waits only when fewer than would go out may be left', async () => {
         await start('chart', 1);
         hold(3);
         await byHand('Cover');
-        unsettled([parked({ rows: 'maybe' })]);
+        unsettled([], ['metadata-missing'], [parked()]);
         await tick('TMFR1', 22900); // 2 or 3 left, 2 wanted
-        expect(sent()).toEqual([2]);
-        await start();
-        await byHand('New');
-        unsettled([parked({ rows: 'maybe' })]);
-        await tick('TMFR1', 22900); // closed nothing
         expect(sent()).toEqual([2]);
         await start();
         hold(1);
         await byHand('Cover');
-        unsettled([parked({ rows: 'maybe' }), parked({ rows: 'maybe' })]);
+        unsettled([], ['metadata-missing'], [parked()]);
         await tick('TMFR1', 22900);
         expect(sent()).toEqual([]);
         settled(0);
@@ -1467,13 +1486,15 @@ describe('a chart stop behind another exit: told in time', () => {
         await tick('TMFR1', 23000);
     }
 
-    it('a resting limit exit holds every lot: 待確認 at once, names it, and the user can send', async () => {
+    it('a resting limit exit holds every lot: 待確認 once it had 3 s to fill, names it, and the user can send', async () => {
         await start(take);
         await tick('TMFR1', 23100);
         expect(sent()).toEqual([2]);
         const r = row('Submitted', 0, 0);
         m.trades = [{ ...r, order: { ...r.order, quantity: 2, price_type: 'LMT', order_type: 'ROD', ordno: 'yB7' } }];
-        await tick('TMFR1', 22900);
+        await tick('TMFR1', 22900); // just sent: it may be filling
+        expect(armed().map(t => !!t.pending)).toEqual([false]);
+        await wait(3000);
         expect(sent()).toEqual([2]);
         expect(armed().map(t => !!t.pending)).toEqual([true]);
         expect(note('待確認')).toMatch(/掛單中的限價出場單保留（停利賣 2 口，委託書號 yB7）/);
