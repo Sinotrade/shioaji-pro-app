@@ -256,6 +256,17 @@ def update_me(version=None):
         expect_one(snapshot(who), NEW_VERSION, "me", folder)
         run(who, f'"{folder}\\uninstall.exe" /S')
         gone(who, "after update of a running App")
+        say("-- the way back: an update with the stock installer over ours")
+        stock = next(T.glob("stock_*_setup.exe"))
+        run(who, f"{NEW} /S")
+        check(run(who, f'"{stock}" {UPDATE}') == 0, "stock installer exit code 0")
+        app_opened(who)
+        stop_apps()
+        s = snapshot(who)
+        expect_one(s, stock.name.split("_")[1], "me", folder)
+        kept(s)
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        gone(who, "after the stock installer")
 
 
 def update_all_admin():
