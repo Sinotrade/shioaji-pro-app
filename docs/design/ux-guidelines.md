@@ -32,7 +32,7 @@
 
 - 下單函式：[`src/lib/trade.ts`](../../src/lib/trade.ts)（`placeQuickOrder`、`cancelAllOrders`）與 [`src/lib/shioaji.ts`](../../src/lib/shioaji.ts)（`placeStockOrder`、`placeFuturesOrder`、`placeComboOrder`、`cancelOrder`、`updateOrderPrice`、`updateOrderQty` 等）。
 - 閃電下單的點價刪單、「全刪」、合計列的「買全刪／賣全刪」呼叫 `src/lib/shioaji.ts` 的 `cancelOrders`；委託分頁的批次刪單、網格（`grid-ticket.tsx`）、`cancelAllOrders` 也用它。
-- 按刪單時前一筆改價／改量還沒有結果：單筆刪單（委託分頁、圖表）與 `cancelOrders` 等到結果出來再送一次，最多 5 秒（`src/lib/trade-mutations.ts` 的 `CANCEL_WAIT_MS`）；開始等的時候通知「刪單等待中」，批次刪單整批只通知一次。委託已結束、伺服器或模式改變就不送。前一筆是刪單時不等、不重送。自動化的刪單不等，直接回報沒有送出。
+- 按刪單時前一筆改價／改量還沒有結果：單筆刪單（委託分頁、圖表）與 `cancelOrders` 等到結果出來再送一次，最多 5 秒（`src/lib/trade-mutations.ts` 的 `CANCEL_WAIT_MS`）；開始等的時候通知「刪單等待中」，批次刪單整批只通知一次，並提醒不要關閉視窗（關掉就不會送出刪單）。改價／改量和下單、刪單一樣，3 秒沒有回覆就當成結果未確認（`src/lib/api.ts` 的 `TIMED_MUTATIONS`），之後可以直接刪單。委託已結束、伺服器或模式改變就不送。前一筆是刪單時不等、不重送。自動化的刪單不等，直接回報沒有送出。
 - 閃電下單的「平倉」（`src/components/flash-order.tsx` 的 `flatten`）：要先啟用閃電，按一下就執行。先取消這個面板的停損停利（`src/lib/flash-conditional.ts` 的 `flashStopProtections`），有擋下或取消未確認的就不送出平倉；期貨用 `placeQuickOrder` 送市價平倉單，股票用 `placeStockExitByShares`（整張市價、零股以漲跌停價限價，可能拆成兩筆）。美股閃電下單沒有平倉。
 - `placeQuickOrder` 送出前檢查：行情是否 LIVE、主視窗交易狀態是否連線（`assertTradingLive`，任一不成立就擋下）；風控（傳 `bypassRisk` 時不檢查）；
   「手動下單確認」（只在 `source` 是預設的 `manual`、而且設定開啟時）。

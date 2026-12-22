@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
@@ -2382,7 +2382,7 @@ export function CandleChart({
                             if (dragging?.line === d.line) dragging.originalPrice = orig;
                             else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
                         }
-                        reportOrderError('改價', err, notify);
+                        reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
                         onOrdersChangedRef.current?.();
                     });
             };

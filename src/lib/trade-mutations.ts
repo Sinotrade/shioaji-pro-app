@@ -194,5 +194,5 @@ export function cancelErrorNotice(error: unknown): { kind: 'err'; title: string;
     if (error instanceof SharedOrderError || flag(error, 'mutationNotStarted')) return { kind: 'err', title: '刪單未送出', body };
     return { kind: 'err', title: '刪單失敗或結果未知', body: `${body}；請手動更新委託確認，勿自動重送` };
 }
-export const CANCEL_WAITING_NOTICE = { kind: 'info' as const, title: '刪單等待中', body: `這筆委託的改價或改量還沒有結果，收到後就送出刪單（最多等 ${CANCEL_WAIT_MS / 1000} 秒）` };
-export const CANCEL_ALL_WAITING_NOTICE = { ...CANCEL_WAITING_NOTICE, body: `有委託的改價或改量還沒有結果，收到後就送出刪單（最多等 ${CANCEL_WAIT_MS / 1000} 秒），不用等的委託照常刪單` };
+export const CANCEL_WAITING_NOTICE = { kind: 'info' as const, title: '刪單等待中', body: `這筆委託的改價或改量還沒有結果，收到後就送出刪單（最多等 ${CANCEL_WAIT_MS / 1000} 秒），請勿關閉視窗` };
+export const CANCEL_ALL_WAITING_NOTICE = { ...CANCEL_WAITING_NOTICE, body: `有委託的改價或改量還沒有結果，收到後就送出刪單（最多等 ${CANCEL_WAIT_MS / 1000} 秒），請勿關閉視窗；不用等的委託照常刪單` };
