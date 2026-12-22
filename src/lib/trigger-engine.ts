@@ -109,7 +109,7 @@ import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
-import { getTradingState, parkedFuturesDeals } from './trading-state';
+import { getTradingState, recentFuturesDeals } from './trading-state';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
 import { stepPrice } from './utils/ticksize';
@@ -1781,46 +1781,76 @@ function shownPosition(account: AccountRef, orderCode: string, action: Action): 
     return rows.reduce((s, p) => s + p.quantity, 0);
 }
 
-/** Past this, deals that still wait for their order no longer cap a stop. */
-export const PARKED_MS = 5000;
-/** The most contracts a futures close can still find while a deal of the last
- * seconds waits for its order (資料暫缺): what is shown, plus deals that may
- * have opened more, less the ones that closed some for certain. Null: no such
- * short wait, the quantity is unknown. */
-function closableAtMost(account: AccountRef, orderCode: string, action: Action): number | null {
+/** Past this, a deal the position does not clearly count no longer caps a stop. */
+export const UNSETTLED_MS = 5000;
+/** Position reasons that a deal of the last seconds explains. */
+const UNSETTLED: readonly string[] = ['metadata-missing', 'snapshot-boundary', 'query-failed', 'cost-estimate'];
+/** The most contracts a futures close can still find while the position is not
+ * confirmed because of a deal of the last seconds: what is shown, plus deals
+ * that may have opened more, less the ones not shown yet that closed some for
+ * certain. `unsure`: a deal may have closed some of it, its order report or
+ * the reply to an exit being sent tells. Null: no such moment, unknown. */
+function closableAtMost(account: AccountRef, orderCode: string, action: Action): { quantity: number; unsure: boolean } | null {
     const q = getTradingState().queries?.positions;
-    if (account.account_type !== 'F' || !q || q.updatedAt === null || !q.needsReconcile || !q.reasons?.includes('metadata-missing')
-        || !q.reasons.every(reason => reason === 'metadata-missing' || reason === 'cost-estimate')) return null;
-    const deals = parkedFuturesDeals(account);
-    if (!deals.length || deals.some(d => Date.now() - d.at >= PARKED_MS)) return null;
+    if (account.account_type !== 'F' || !q || q.updatedAt === null || !q.needsReconcile
+        || !q.reasons?.length || !q.reasons.every(reason => UNSETTLED.includes(reason))) return null;
+    const deals = recentFuturesDeals(account, UNSETTLED_MS);
+    if (!deals.length || deals.some(d => Date.now() - d.at >= UNSETTLED_MS)) return null;
     // a report may name the product only: it can be this contract
-    const opened = deals.filter(d => d.action !== action && orderCode.startsWith(d.code)).reduce((s, d) => s + d.quantity, 0);
-    const closed = deals.filter(d => d.action === action && d.code === orderCode && !d.counted
-        && recentReportsFor(getApiBase(), d.tradeId).some(r => r.kind === 'order' && (r.ocType === 'Cover' || r.ocType === 'Auto')
-            && r.action === action && reportAccountMatches(r, account) !== false)).reduce((s, d) => s + d.quantity, 0);
-    // it may be the deal of an exit still being sent, whose lots are reserved
+    const opened = deals.filter(d => d.rows !== 'counted' && d.action !== action && orderCode.startsWith(d.code)).reduce((s, d) => s + d.quantity, 0);
+    const closing = deals.filter(d => d.rows === 'missing' && d.action === action && d.code === orderCode).map(d => ({ ...d,
+        order: recentReportsFor(getApiBase(), d.tradeId).flatMap(r => r.kind === 'order' && r.ocType && r.action === action
+            && reportAccountMatches(r, account) !== false ? [r] : [])[0] }));
+    const closes = closing.filter(d => d.order?.ocType === 'Cover' || d.order?.ocType === 'Auto');
+    // the deal of an exit whose request has no reply yet: its lots are reserved already
     const sending = exits.filter(e => e.status === 'sending' && e.market === 'futures' && e.orderCode === orderCode && e.action === action
-        && accountRefKey(e.account) === accountRefKey(account)).reduce((s, e) => s + e.quantity, 0);
-    return Math.max(0, shownPosition(account, orderCode, action) + opened - Math.max(0, closed - sending));
+        && accountRefKey(e.account) === accountRefKey(account));
+    const unsure = closing.some(d => !d.order) || closes.some(d => sending.some(e => d.at >= (sentAt.get(e.id) ?? 0)
+        && d.order?.quantity === e.quantity));
+    return { quantity: Math.max(0, shownPosition(account, orderCode, action) + opened - closes.reduce((s, d) => s + d.quantity, 0)), unsure };
 }
 
-/** A stop / take that finds nothing left by that count waits this long for the
- * position to be confirmed, then goes out as set: it is never dropped on it. */
+/** A stop / take that finds nothing left by that count, or is unsure of it,
+ * waits this long for the position; still nothing or unknown then: 待確認. */
 export const FLAT_WAIT_MS = 2000;
+const FLAT_LOOK_MS = 250;
 const flatWaits = new Map<string, number>();
-function waitsForPosition(t: TriggerOrder): boolean {
+function waitsForPosition(t: TriggerOrder, lastPrice: number): boolean {
+    if (!(t.closeOnly || isCoverExit(t)) || t.bracketId || t.kind === 'alert' || t.time) return false;
     const until = flatWaits.get(t.id);
-    if (!(t.closeOnly || isCoverExit(t)) || t.bracketId || t.kind === 'alert' || t.time
-        || closablePosition(t.account!, t.orderCode!, t.action) !== null || closableAtMost(t.account!, t.orderCode!, t.action) !== 0) return false;
-    if (until !== undefined) return Date.now() < until;
-    flatWaits.set(t.id, Date.now() + FLAT_WAIT_MS);
-    setTimeout(() => {
-        const cur = triggers.find(x => x.id === t.id);
-        const price = cur && lastPrices.get(priceKeyOf(cur));
-        if (cur && price !== undefined && isPast(cur, price)) evaluateFeed(cur.code, price, feedOf(cur));
+    const most = closablePosition(t.account!, t.orderCode!, t.action) === null ? closableAtMost(t.account!, t.orderCode!, t.action) : undefined;
+    if (most === undefined || (most === null && until === undefined) || (most && most.quantity > 0 && !most.unsure)) {
         flatWaits.delete(t.id);
-    }, FLAT_WAIT_MS);
+        return false;
+    }
+    if (until === undefined) {
+        flatWaits.set(t.id, Date.now() + FLAT_WAIT_MS);
+        setTimeout(() => lookAgain(t.id), FLAT_LOOK_MS);
+        return true;
+    }
+    if (most && Date.now() < until) return true;
+    flatWaits.delete(t.id);
+    if (most && most.quantity > 0) return false; // the lower count is certain to be there
+    holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.unsettled }], lastPrice);
     return true;
+}
+/** The position may be confirmed without a new tick. */
+function lookAgain(id: string) {
+    const until = flatWaits.get(id);
+    if (until === undefined) return;
+    const t = triggers.find(x => x.id === id);
+    const price = t && touchedPrice(t);
+    if (t && price !== undefined) fire(t, price);
+    else if (!t || Date.now() >= until) flatWaits.delete(id);
+    if (flatWaits.has(id)) setTimeout(() => lookAgain(id), FLAT_LOOK_MS);
+}
+/** The last price, while it is beyond the trigger's and the trigger may fire on it. */
+function touchedPrice(t: TriggerOrder): number | undefined {
+    const env = currentProtectionEnv();
+    const price = lastPrices.get(priceKeyOf(t));
+    return !evaluating || !env || t.env !== env || price === undefined || !isPast(t, price)
+        || t.pending || t.paused || t.suspended || t.ocoLock || t.awaitingRecross || restoreCheck.has(t.id)
+        || (t.validity && Date.now() >= t.validity.until) ? undefined : price;
 }
 
 // ---- fills the position view does not show yet (#568) ----
@@ -1929,7 +1959,7 @@ function unshownUnder(key: string, closable: number): number {
 
 /** Waiting triggers of this run: the exits each one waited for, since when,
  * and how many reads did not settle it. */
-interface ExitWait { exits: Set<string>; since: number; checks: number }
+interface ExitWait { exits: Set<string>; since: number; checks: number; told?: boolean }
 const exitWaits = new Map<string, ExitWait>();
 /** When each exit went out in this run (none after a reload). */
 const sentAt = new Map<string, number>();
@@ -2043,6 +2073,10 @@ function settleFromView(t: TriggerOrder) {
     }
 }
 
+/** A 觸價後限價 exit in the book may never fill: no use waiting for it. (An
+ * odd-lot exit is always a limit order, priced to fill at the next match.) */
+const blocksForLong = (e: ExitRecord) => restsAsLimit(e) && !isOddLot(e.orderLot);
+
 /** Take care of a touched trigger whose lots other exits reserve. False: it
  * is not one, fire it as usual. `fromReport`: no tick, the last price is used. */
 function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): boolean {
@@ -2053,6 +2087,10 @@ function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): b
     if (!wait) {
         if (free > 0 || !reserving.length) return false;
         if (!isCover(t) && closablePosition(t.account!, t.orderCode!, t.action) === 0) return false;
+        if (reserving.every(blocksForLong)) {
+            holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.resting, orders: reserving.map(exitName).join('、') }], lastPrice);
+            return true;
+        }
         exitWaits.set(t.id, { exits: new Set(reserving.map(e => e.id)), since: Date.now(), checks: 0 });
         triggers = triggers.map(x => x.id === t.id ? withHistory(t, EXIT_WAIT_TEXT, 'warn') : x);
         commit();
@@ -2066,6 +2104,7 @@ function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): b
         wait.exits.add(e.id); // another one went out since: its own time to settle
         wait.since = Date.now();
         wait.checks = 0;
+        wait.told = false;
     }
     const hold = (reason: RestoreReason, text: string) => {
         const open = exits.filter(e => wait.exits.has(e.id) && (reserving.includes(e) || !fillsCertain(e.id)));
@@ -2076,6 +2115,7 @@ function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): b
     const problem = waitProblem(t, wait);
     const quantity = problem || !sizeKnown(t) ? 0 : Math.min(free, waitedLimit(t, wait.exits).quantity);
     if (problem || (quantity <= 0 && reserving.length)) {
+        if (!problem && reserving.every(blocksForLong)) return hold('resume', EXIT_HOLD_TEXT.resting);
         if (waitOver(wait)) return hold('resume', problem ?? EXIT_HOLD_TEXT.working);
         scheduleWaitCheck();
         return true;
@@ -2123,6 +2163,18 @@ function scheduleWaitCheck() {
     }, Math.min(open.some(w => w.wait.checks === 0) ? WAIT_SETTLE_MS : WAIT_RECHECK_MS, left(open)));
 }
 
+/** The time is over but the price is back on the other side: nothing to
+ * decide now, the user is still told that the other exit has no result. */
+function tellWaitOver(t: TriggerOrder, wait: ExitWait) {
+    const price = lastPrices.get(priceKeyOf(t));
+    if (wait.told || !waitOver(wait) || price === undefined || isPast(t, price) || t.pending || t.env !== currentProtectionEnv()) return;
+    const open = exits.filter(e => wait.exits.has(e.id) && (reservingExits(t).includes(e) || !fillsCertain(e.id)));
+    if (!open.length) return;
+    wait.told = true;
+    notify({ kind: 'warn', title: `${roleWord(t)}等待的委託沒有結果`,
+        body: `${t.code} 另一張出場委託一直沒有結果（${open.map(exitName).join('、')}）。價格已回到另一側，這張${roleWord(t)}繼續盯價；若那張委託仍沒有結果，再次觸價時會列為待確認。請到委託核對` });
+}
+
 let waitCheck = false;
 /** Size the waiting triggers again, after every listener of the current
  * report (the position view among them) has taken it. */
@@ -2131,14 +2183,11 @@ function recheckWaits() {
     waitCheck = true;
     queueMicrotask(() => {
         waitCheck = false;
-        const env = currentProtectionEnv();
-        for (const id of [...exitWaits.keys()]) {
+        for (const [id, wait] of [...exitWaits]) {
             const t = triggers.find(x => x.id === id);
             if (!t) { exitWaits.delete(id); continue; }
-            const price = lastPrices.get(priceKeyOf(t));
-            if (!evaluating || !env || t.env !== env || price === undefined || !isPast(t, price)
-                || t.pending || t.paused || t.suspended || t.ocoLock || t.awaitingRecross || restoreCheck.has(id)
-                || (t.validity && Date.now() >= t.validity.until)) continue;
+            const price = touchedPrice(t);
+            if (price === undefined) { tellWaitOver(t, wait); continue; }
             settleFromView(t);
             waitForExits(t, price, true);
         }
@@ -2291,8 +2340,13 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
     return room - others < own;
 }
 
+const atMost = (t: TriggerOrder) => {
+    const quantity = closableAtMost(t.account!, t.orderCode!, t.action)?.quantity ?? null;
+    return t.time && quantity === 0 ? null : quantity; // a timed order cannot wait for the position
+};
+
 /** Exits that went out so recently that their result may still come. */
-const freshExits = (t: TriggerOrder) => reservingExits(t).filter(e => Date.now() - (sentAt.get(e.id) ?? 0) < WAIT_LIMIT_MS);
+const freshExits = (t: TriggerOrder) => reservingExits(t).filter(e => !restsAsLimit(e) && Date.now() - (sentAt.get(e.id) ?? 0) < WAIT_LIMIT_MS);
 
 /** `user`: the user sends a 待確認 trigger. Exits that had their time to end
  * no longer hold it back (the confirmation names them); what is held does. */
@@ -2302,8 +2356,7 @@ function planFor(t: TriggerOrder, user = false) {
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t, user);
     const reserveKey = reserveKeyFor(t);
     const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action)
-        // never 0 by that count alone (see waitsForPosition)
-        ?? (t.bracketId ? null : closableAtMost(t.account!, t.orderCode!, t.action) || null) : null;
+        ?? (t.bracketId ? null : atMost(t)) : null;
     const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
     if (t.account?.account_type !== 'S') return planExitQuantity(t, user ? 0 : isCoverExit(t) ? reservingExits(t).reduce((s, e) => s + e.quantity - e.filled, 0) : reservedQuantity(reserveKey), closable);
     // Stocks: holdings and reservations are compared in shares, then expressed
@@ -2372,7 +2425,7 @@ const ODD_PRICE_MISSING = '零股需要有效漲跌停價作為限價，未送�
 
 function fire(t: TriggerOrder, lastPrice: number) {
     settleFromView(t);
-    if (!exitWaits.has(t.id) && waitsForPosition(t)) return;
+    if (!exitWaits.has(t.id) && waitsForPosition(t, lastPrice)) return;
     if (waitForExits(t, lastPrice)) return;
     const r = reserve(t, lastPrice);
     if (r) void dispatch(t, r.rec, lastPrice);

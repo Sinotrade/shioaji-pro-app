@@ -1,0 +1,142 @@
+// 手動平倉後持倉還沒確認的那一秒，期貨停損的口數（#568）。觸價引擎與持倉畫面都用真的，
+// 只有券商連線是假的：成交 → 持倉查詢完成 → 委託回報 → 觸價 → 第二次查詢。
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { normalizeOrderEvent, type OrderEventReport } from './order-report';
+import type { Account } from './types/portfolio';
+
+const F1: Account = { account_type: 'F', broker_id: 'fixture', account_id: 'a', person_id: '', signed: true, username: '' };
+const TMF = { code: 'TMFR1', target_code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX', multiplier: 10 };
+const m = vi.hoisted(() => ({
+    order: new Set<(r: OrderEventReport) => void>(),
+    tick: new Set<(t: { code: string; close: number }) => void>(),
+    response: null as ((v: unknown) => void) | null,
+    accounts: [] as Account[],
+    positions: vi.fn(), place: vi.fn(), notify: vi.fn(),
+}));
+vi.mock('./account-store', () => {
+    const get = () => ({ accounts: m.accounts, loaded: true, selectedFutures: m.accounts[0] ?? null, selectedStock: null });
+    return { useAccounts: get, getAccountState: get, refreshAccounts: vi.fn(), subscribeAccounts: () => () => undefined };
+});
+vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid', isTauri: false }));
+vi.mock('./boot', () => ({ subscribeTradeReports: async () => undefined }));
+vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: typeof m.response) => { m.response = cb; return () => undefined; } }));
+vi.mock('./contracts-cache', () => ({ ensureContract: async () => TMF, getCachedContract: () => TMF }));
+vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
+vi.mock('./shioaji', () => ({ fetchPositions: m.positions, fetchTrades: async () => [], fetchAccountBalance: async () => ({}), fetchMargin: async () => ({}),
+    fetchTradeCacheHealth: async () => ({ state: 'Healthy', reasons: [] }) }));
+vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
+vi.mock('./stream', () => ({ ensureStream: vi.fn(), getStreamStatus: () => 'live', isStreamOwner: () => false,
+    onOrderEvent: (cb: (r: OrderEventReport) => void) => { m.order.add(cb); return () => m.order.delete(cb); },
+    onAnyTick: (cb: (t: { code: string; close: number }) => void) => { m.tick.add(cb); return () => m.tick.delete(cb); },
+    onOddLotTick: () => () => undefined, onAnyBidAsk: () => () => undefined, onStreamEvent: () => () => undefined, subscribeStatusStore: () => () => undefined }));
+vi.mock('./protection-env', () => ({
+    currentProtectionEnv: () => 'http://sim.invalid|simulation', refreshProtectionEnv: async () => undefined, onProtectionEnvChange: () => () => undefined,
+    envBase: (env: string) => env.slice(0, env.lastIndexOf('|')), reportEnvMatches: () => true, watchProtectionEnv: () => undefined,
+}));
+
+const start = new Date('2026-12-22T10:00:00+08:00').getTime();
+let root: ReactTestRenderer | undefined;
+let store: typeof import('./trading-state');
+let engine: typeof import('./trigger-engine');
+let seq = 0;
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const emit = (state: string, body: object) => act(async () => {
+    const report = normalizeOrderEvent({ state, data: { [state]: body } })!;
+    m.order.forEach(cb => cb(report));
+    await vi.advanceTimersByTimeAsync(0);
+});
+const ids = { seqno: 'hand', ordno: 'hand' };
+/** As a simulation reports it: the contract without full_code. */
+const orderReport = (quantity: number) => emit('FuturesOrder', { event_id: `v1:FO:S:R:${++seq}`, operation: { op_type: 'New', op_code: '00', op_msg: '' },
+    order: { id: 'hand', ...ids, account: F1, action: 'Sell', price: 0, quantity, order_type: 'IOC', price_type: 'MKT', oc_type: 'Cover' },
+    status: { exchange_ts: Date.now() / 1000, order_quantity: quantity, cancel_quantity: 0, modified_price: 0 },
+    contract: { code: 'TMFL6', full_code: '', security_type: 'FUT', exchange: 'TAIFEX' } });
+const orderReply = (quantity: number) => act(async () => {
+    m.response!({ account: F1, trade: { contract: { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' },
+        order: { id: 'hand', ...ids, account: F1, action: 'Sell', price: 0, quantity, order_type: 'IOC', price_type: 'MKT', octype: 'Cover' },
+        status: { status: 'PendingSubmit', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] } } });
+    await vi.advanceTimersByTimeAsync(0);
+});
+const deal = (quantity: number) => emit('FuturesDeal', { event_id: `v1:FD:S:R:${++seq}`, trade_id: 'hand', ...ids, exchange_seq: `f${seq}`,
+    broker_id: F1.broker_id, account_id: F1.account_id, action: 'Sell', code: 'TMFL6', full_code: '', price: 22950, quantity, ts: Date.now() / 1000 });
+const tick = (close: number) => act(async () => { m.tick.forEach(cb => cb({ code: 'TMFR1', close })); await vi.advanceTimersByTimeAsync(0); });
+const rows = (quantity: number) => quantity ? [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity, price: 23000, last_price: 23000, pnl: 0 }] : [];
+const reasons = () => store.getTradingState().queries.positions.reasons;
+const sent = () => m.place.mock.calls.map(c => c[3]);
+const pending = () => engine.getTriggers().map(t => !!t.pending);
+
+beforeEach(async () => {
+    vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(start);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('BroadcastChannel', undefined); vi.stubGlobal('location', { search: '' });
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } });
+    vi.stubGlobal('navigator', { locks: { request: (_n: string, a: unknown, b?: unknown) => {
+        const cb = (typeof a === 'function' ? a : b) as (lock: object | null) => unknown;
+        if (typeof a === 'function' || !(a as { ifAvailable?: boolean }).ifAvailable) return new Promise(() => undefined);
+        const r = cb({}); return Promise.resolve(r instanceof Promise ? undefined : r); } } });
+    m.order.clear(); m.tick.clear(); m.accounts = [F1];
+    m.notify.mockReset();
+    m.place.mockReset().mockImplementation(async () => ({ order: { id: 'stop-1' }, status: { status: 'PendingSubmit' } }));
+    m.positions.mockReset().mockImplementation(async (type: string) => type === 'F' ? rows(2) : []);
+    store = await import('./trading-state');
+    engine = await import('./trigger-engine');
+    function Consumer() { store.useTradingState(); return null; }
+    await act(async () => { root = create(createElement(Consumer)); });
+    engine.startTriggerEngine();
+    await wait(2000);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(store.getTradingState().positions).toEqual([expect.objectContaining({ code: 'TMFL6', quantity: 2 })]);
+    expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+    await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' }, TMF as never);
+    await tick(23000);
+}, 60_000);
+afterEach(async () => { await act(async () => { root?.unmount(); }); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('a futures stop in the second after a manual close', () => {
+    it('the deal still waits for its order: only what is left', async () => {
+        await orderReport(1);
+        await deal(1);
+        await tick(22900);
+        expect(sent()).toEqual([1]);
+    });
+
+    it('the position read finishes before the order data: never more than it shows', async () => {
+        await deal(1);
+        m.positions.mockImplementation(async (type: string) => type === 'F' ? rows(1) : []);
+        await wait(260);
+        await orderReport(1);
+        await orderReply(1);
+        expect(reasons()).toContain('snapshot-boundary');
+        await tick(22900);
+        expect(sent()).toEqual([1]);
+    });
+
+    it('all closed by hand: nothing goes out, and the second read ends the stop', async () => {
+        await deal(2);
+        m.positions.mockImplementation(async (type: string) => type === 'F' ? rows(0) : []);
+        await wait(260);
+        await orderReport(2);
+        await orderReply(2);
+        expect(reasons()).toContain('snapshot-boundary');
+        await tick(22900);
+        expect(sent()).toEqual([]);
+        expect(engine.getTriggers()).toHaveLength(1);
+        await wait(1000); // the second read
+        expect(reasons()).toEqual([]);
+        expect(sent()).toEqual([]);
+        expect(engine.getTriggers()).toEqual([]);
+    });
+
+    it('all closed by hand and the reads fail: 待確認, never a reverse position', async () => {
+        await orderReport(2);
+        await deal(2);
+        m.positions.mockRejectedValue(new Error('offline'));
+        await tick(22900);
+        await wait(5000);
+        for (let i = 0; i < 10; i++) { await tick(22890); await wait(1000); }
+        expect(sent()).toEqual([]);
+        expect(engine.getTriggers().length === 0 || pending().every(Boolean)).toBe(true);
+    });
+});

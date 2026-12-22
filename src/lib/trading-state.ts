@@ -1337,11 +1337,11 @@ function confirmMutation(report: OrderEventReport) {
 let started = false;
 let hasConnected = false;
 let downSinceLive = false;
-/** When each parked report first waited. */
-const parkedAt = new WeakMap<OrderEventReport, number>();
+/** When each deal report first arrived. */
+const dealSeenAt = new WeakMap<OrderEventReport, number>();
 function park(report: OrderEventReport, set: Set<string>) {
     const key = reportKey(report);
-    if (!parkedAt.has(report)) parkedAt.set(report, Date.now());
+    if (!dealSeenAt.has(report)) dealSeenAt.set(report, Date.now());
     if (!pendingDeals.has(key) && pendingDeals.size >= 500) {
         const oldest = pendingDeals.keys().next().value!;
         pendingDeals.delete(oldest); pendingDealVersions.delete(oldest);
@@ -1365,32 +1365,38 @@ function releasePositionMeta(key: string) {
     }
     if (!orderMetaPending.has(key) && !pendingDeals.has(key)) pendingDealVersions.delete(key);
 }
-export interface ParkedFuturesDeal {
+export interface RecentFuturesDeal {
     tradeId: string;
     code: string;
     action: string | undefined;
     quantity: number;
-    /** when it started to wait (ms) */
+    /** when it arrived (ms) */
     at: number;
-    /** a snapshot adopted since may already count it */
-    counted: boolean;
+    /** Whether the position rows count it. `missing`: it waits for the data of
+     * its order or contract (資料暫缺). `maybe`: a snapshot was read around it. */
+    rows: 'counted' | 'missing' | 'maybe';
 }
-/** Futures deals of an account that the position rows do not show yet: they
- * wait for the data of their order or contract (資料暫缺). */
-export function parkedFuturesDeals(account: { broker_id: string; account_id: string; account_type: string }): ParkedFuturesDeal[] {
+/** Futures deals of an account that arrived in the last `withinMs`, or that
+ * the position rows may still not count. */
+export function recentFuturesDeals(account: { broker_id: string; account_id: string; account_type: string }, withinMs: number): RecentFuturesDeal[] {
     const owner = accountKey(account);
-    const list: ParkedFuturesDeal[] = [];
-    for (const [key, deal] of pendingDeals) {
-        if (deal.kind !== 'deal' || deal.market !== 'futures' || !positionMetaPending.has(key)) continue;
+    const boundary = new Set(state.positionIssues.filter(i => i.reason === 'snapshot-boundary').map(i => i.reportKey));
+    const cutoff = snapshotStarts.get(owner);
+    const list: RecentFuturesDeal[] = [];
+    for (const [key, deal] of new Map([...recentPositionDeals, ...pendingDeals])) {
+        if (deal.kind !== 'deal' || deal.market !== 'futures') continue;
+        const waits = positionMetaPending.has(key);
+        const at = dealSeenAt.get(deal) ?? 0;
+        if (!waits && !boundary.has(key) && Date.now() - at >= withinMs) continue;
         const body = reportBody(deal);
         const of = dealAccount(deal);
         if (!of || accountKey(of) !== owner || body?.subaccount) continue;
         const code = String(body?.full_code || deal.code);
-        const cutoff = snapshotStarts.get(owner);
         const received = pendingDealVersions.get(key);
-        list.push({ tradeId: deal.tradeId, code, action: deal.action, quantity: deal.quantity, at: parkedAt.get(deal) ?? 0,
-            counted: cutoff === undefined || received === undefined || received <= cutoff
-                || !!changedSnapshotBooks.get(owner)?.has(`${snapshotBookKey(code, '')}:${deal.action}`) });
+        const read = cutoff === undefined || received === undefined || received <= cutoff
+            || !!changedSnapshotBooks.get(owner)?.has(`${snapshotBookKey(code, '')}:${deal.action}`);
+        list.push({ tradeId: deal.tradeId, code, action: deal.action, quantity: deal.quantity, at,
+            rows: boundary.has(key) || (waits && read) ? 'maybe' : waits ? 'missing' : 'counted' });
     }
     return list;
 }
@@ -1759,6 +1765,7 @@ function start() {
                     recentPositionDeals.delete(oldest); recentPositionDealVersions.delete(oldest);
                 }
                 recentPositionDeals.set(reportKey(report), report);
+                dealSeenAt.set(report, Date.now());
                 recentPositionDealVersions.set(reportKey(report), version);
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);

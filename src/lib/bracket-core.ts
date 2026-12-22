@@ -397,6 +397,8 @@ export const EXIT_HOLD_TEXT = {
     working: '前一張出場委託一直沒有結束',
     fills: '前一張出場委託的成交數量無法確認',
     position: '前一張出場委託結束後，剩餘部位無法確認',
+    unsettled: '剛成交的委託還沒算進持倉，剩餘部位無法確認',
+    resting: '可平倉數量被掛單中的限價出場單保留',
     silent: '前一張出場委託結束時行情已中斷',
     closed: '前一張出場委託結束時已收盤',
 } as const;
