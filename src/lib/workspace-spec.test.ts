@@ -69,18 +69,25 @@ function errorsOf(spec: unknown, ws: Workspace = base()) {
 
 describe('workspaceToSpec', () => {
     it('reads presets on the 24-column grid with defaults omitted', () => {
-        const spec = workspaceToSpec(DEFAULT_WORKSPACE);
+        const spec = workspaceToSpec(LAYOUT_PRESETS.find((p) => p.name === '當沖交易')!.workspace);
         expect(spec.version).toBe(1);
         expect(spec.columns).toBe(24);
         expect(spec.panels[0]).toEqual({
-            id: 'watchlist-0',
-            type: 'watchlist',
+            id: 'chart-dt',
+            type: 'chart',
             x: 0,
             y: 0,
-            w: 4,
-            h: 25,
+            w: 13,
+            h: 15,
             pin: null,
         });
+    });
+
+    it('reads the standard preset losslessly on 288 columns; an explicit 24 still packs without overlap', () => {
+        const xw = (columns?: 24) => Object.fromEntries(workspaceToSpec(DEFAULT_WORKSPACE, columns).panels.map((p) => [p.id, [p.x, p.w]]));
+        expect(workspaceToSpec(DEFAULT_WORKSPACE).columns).toBe(288);
+        expect(xw()).toMatchObject({ 'watchlist-0': [0, 66], 'intraday-0': [66, 61], 'chart-0': [127, 101], 'flash-0': [228, 60] });
+        expect(xw(24)).toMatchObject({ 'watchlist-0': [0, 6], 'intraday-0': [6, 5], 'chart-0': [11, 8], 'flash-0': [19, 5] });
     });
 
     it('falls back to 288 columns when a panel is off the coarse grid', () => {

@@ -666,9 +666,9 @@ describe('標準看盤（預設版面）', () => {
         });
     }
 
-    // [自選, 走勢, K 線, 閃電] 的欄數；1440（密度 1）閃電少於 5 欄時帳號截字、收起觸價欄
-    for (const [width, widths] of [[1428, [5, 5, 9, 5]], [1908, [5.5, 4.5, 9, 5]]] as const) {
-        it(`格線寬 ${width}：自選加寬、閃電 5 欄，每一列剛好排滿`, () => {
+    // [自選, 走勢, K 線, 閃電] 的欄數；1440（密度 1）閃電少於 5 欄時帳號截字、中間少於 5 欄時成交量截字
+    for (const [width, widths] of [[1428, [6, 5, 8, 5]], [1908, [5.5, 5, 8.5, 5]]] as const) {
+        it(`格線寬 ${width}：欄寬與每一列剛好排滿`, () => {
             const density = gridDensity(width);
             const shown = desktopGridLayout(standardWorkspace(25), width, density);
             const at = (type: string) => shown.find((l) => l.i === `${type}-0`)!;
