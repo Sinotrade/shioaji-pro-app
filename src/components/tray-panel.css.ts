@@ -1,7 +1,8 @@
 // src/components/tray-panel.css.ts
 
 import { style, styleVariants } from '@vanilla-extract/css';
-import { vars } from '../theme.css';
+import { ROOT_PX, vars } from '../theme.css';
+import { LOGO_PX } from '../lib/watchlist-layout';
 
 export const wrap = style({
     display: 'flex',
@@ -133,6 +134,11 @@ export const rowSpark = style([
         gridTemplateColumns: '3.3rem 4.6rem minmax(0,1fr) auto auto',
     },
 ]);
+
+// the same rows with a logo in front
+const logoTrack = `${LOGO_PX.small / ROOT_PX}rem`;
+export const rowLogo = style([row, { gridTemplateColumns: `${logoTrack} 3.6rem minmax(0,1fr) auto auto` }]);
+export const rowLogoSpark = style([row, { gridTemplateColumns: `${logoTrack} 3.3rem 4.6rem minmax(0,1fr) auto auto` }]);
 
 export const code = style({
     fontWeight: 600,

@@ -196,7 +196,7 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
             {first}
             <div className={css.help}>自動時，美股先顯示代碼，其他商品先顯示名稱。</div>
             {(mode === 'list' || compact) && <>
-                <Toggle label="公司標誌" checked={compact ? config.compactLogo : logo}
+                <Toggle label="商品標誌" checked={compact ? config.compactLogo : logo}
                     onChange={value => change(compact ? { compactLogo: value } : { logo: value })} />
                 {!compact && logo && size}
                 <Toggle label="走勢線" checked={compact ? config.compactSpark : config.spark}
@@ -205,7 +205,7 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
                 <Columns choices={optionalColumns} columns={compact ? config.compactColumns : config.columns}
                     onChange={columns => change(compact ? { compactColumns: columns } : { columns })} />
             </>}
-            {mode === 'big' && <Toggle label="公司標誌" checked={logo} onChange={logo => change({ logo })} />}
+            {mode === 'big' && <Toggle label="商品標誌" checked={logo} onChange={logo => change({ logo })} />}
             {mode === 'big' && <Toggle label="顯示漲跌金額" checked={config.bigChange} onChange={bigChange => change({ bigChange })} />}
             {mode === 'expanded' && <>
                 <div className={css.setting}>第二行欄位</div>
