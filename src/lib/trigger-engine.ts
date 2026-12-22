@@ -898,7 +898,8 @@ export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role'>): string {
     return t.role === 'entry' ? '觸價單' : t.kind === 'stop' ? '停損' : '停利';
 }
 
-function kindLabel(t: Pick<TriggerOrder, 'kind' | 'role'>) {
+function kindLabel(t: Pick<TriggerOrder, 'kind' | 'role' | 'time'>) {
+    if (t.time) return t.time.kind === 'flatten' ? '收盤前平倉已設' : '指定時間送單已設';
     return t.role === 'entry' ? '觸價單已設' : t.kind === 'stop' ? '停損單已掛' : t.kind === 'take' ? '停利單已掛' : '警示已設';
 }
 
