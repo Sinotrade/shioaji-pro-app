@@ -22,13 +22,13 @@ UPDATE = "/P /R /UPDATE /ARGS"  # tauri-plugin-updater 2.10.1, passive mode
 ZH = {
     "me": "只有我", "all": "所有人", "install": "安裝", "update": "更新", "cancel": "取消", "retry": "重試",
     "desktop": "建立桌面捷徑", "login": "登入 Windows 時啟動", "open": "裝完後開啟", "open_up": "更新後開啟",
-    "default": "用預設位置", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
+    "default": "用預設位置", "change": "變更", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
     "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "bad": "無法寫入", "path": "完整的資料夾",
 }
 EN = {
     "me": "Only me", "all": "All users", "install": "Install", "update": "Update", "cancel": "Cancel", "retry": "Retry",
     "desktop": "Desktop shortcut", "login": "Start when I sign in", "open": "Open when finished", "open_up": "Open when finished",
-    "default": "Use default", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
+    "default": "Use default", "change": "Change", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
     "still": "still open", "working": "ing", "now": "New version", "close": "Close", "bad": "Can't write", "path": "full folder path",
 }
 
@@ -119,6 +119,28 @@ def pages(lang, percent):
     w.front()
     press(TAB, 2)
     w.grab(f"{n}-02-keyboard-focus")
+    order = []
+    for _ in range(8):
+        order.append(w.focus())
+        w.grab(f"{n}-23-focus-{len(order)}")
+        press(TAB)
+    want = [L["me"], "folder", L["change"], L["desktop"], L["login"], L["open"], L["install"], L["cancel"]]
+    check(order == want, f"Tab order {order}")
+    check(w.focus() == L["me"], f"Tab goes round to {w.focus()}")
+    for h, what in ((w.find(L["install"], "Button"), "install"), (w.find(L["cancel"], "Button"), "cancel")):
+        l, t, r_, b = rect(h)
+        u.SetCursorPos((l + r_) // 2, (t + b) // 2)
+        time.sleep(0.6)
+        w.grab(f"{n}-24-{what}-hover")
+        u.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(0.4)
+        w.grab(f"{n}-25-{what}-pressed")
+        u.SetCursorPos(l - 200, t - 200)  # let go outside: no click
+        time.sleep(0.2)
+        u.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(0.4)
+    check(p.code() is None and w.has(L["me"]), "a press that is let go outside does nothing")
+    send(w.h, 0x28, w.find(L["me"], "Button"), 1)  # WM_NEXTDLGCTL
     press(DOWN)
     check(w.checked(L["all"]), "arrow key moves to 'all users'")
     time.sleep(0.4)
@@ -287,7 +309,7 @@ def wizard_all():
     w = window(L["finished"], 120)
     check(w.pid == p.pid, "finish page is back in the first copy")
     w.shot("zh-100-12-all-users-finish")
-    w.press_button(w.button(1))
+    w.click("開啟 Shioaji Pro")
     check(p.wait(20) == 0, f"exit code 0 (found {p.code()})")
     app_opened(who)
     stop_apps()

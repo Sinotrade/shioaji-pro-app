@@ -9,10 +9,16 @@
 | `setup.nsh` | 我們的頁面與流程（範圍、資料夾、關閉 App、系統管理員權限） |
 | `strings.nsh` | 繁體中文與英文文字 |
 | `hooks.nsh` | 接回桌面端自己的 `src-tauri/windows/hooks.nsh` |
-| `art/` | 各顯示比例的圖；`uv run installer/windows/art/build_art.py` 重新產生 |
+| `art/` | 各顯示比例的圖；標誌的原稿是同資料夾的 `.svg`，`uv run installer/windows/art/build_art.py` 重新產生 |
 
 原則：標記以外的內容與 Tauri 原檔完全相同，`scripts/windows-installer-template.test.ts`
 會檢查；要停用原本的步驟時用 `!ifdef SJPRO_UPSTREAM` 包起來，不刪除。
+
+## 外觀
+
+顏色取自 App 的預設深色主題（`src/lib/theme-palette.ts` 的 `STANDARD.dark`），寫在 `setup.nsh` 開頭；主題改了要一起改。
+按鈕、單選與勾選都是 Windows 原生控制項，只有外觀自己畫，鍵盤與螢幕閱讀器照常可用。
+Windows 的高對比模式不套用任何自訂顏色和圖。
 
 ## 「所有人」的安裝資料夾
 

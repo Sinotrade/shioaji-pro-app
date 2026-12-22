@@ -240,6 +240,14 @@ class Window:
     def button(self, id_):
         return u.GetDlgItem(self.h, id_)
 
+    def focus(self):
+        """Text (or class) of the control that has the keyboard focus."""
+        class Info(C.Structure):
+            _fields_ = [("size", W.DWORD), ("flags", W.DWORD), ("active", W.HWND), ("focus", W.HWND), ("rest", W.HWND * 4), ("caret", W.RECT)]
+        i = Info(size=C.sizeof(Info))
+        u.GetGUIThreadInfo(u.GetWindowThreadProcessId(self.h, None), C.byref(i))
+        return "folder" if cls(i.focus) == "Edit" else text(i.focus)
+
     def press_button(self, h):
         """A real mouse click: also proves that nothing covers the control."""
         self.front()
