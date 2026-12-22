@@ -44,6 +44,7 @@ import {
     exitRowFinality,
     fillsFromTrade,
     matchDeal,
+    reportAccountMatches,
     type AccountRef,
     type BracketExit,
 } from './bracket-core';
@@ -53,6 +54,7 @@ import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose } from './conditional/session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
+import { unknownOrderId } from './order-refusal';
 import type { OrderEventReport } from './order-report';
 import {
     currentProtectionEnv,
@@ -111,7 +113,7 @@ import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
-import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
+import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type StockOrderCond, type StockOrderLot, type Trade } from './types/order';
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
 import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
 
@@ -1989,12 +1991,29 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
-function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
-    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() }));
+function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, orderId?: string) {
+    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : {}) }));
     notify({ kind: 'err', title: '觸價單結果未知',
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送` });
     reconcileAfterUnknownOutcome();
+    if (!orderId) return; // the user settles it: 我已核對
+    for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
+    lookUpUnknown(rec.id);
 }
+
+/** An unknown send that came back with an order id: look the order up until it
+ * is settled. Its reports settle it too, and the user can at any time. */
+export const UNKNOWN_LOOKUP_MS = [2000, 5000, 15_000, 60_000];
+function lookUpUnknown(id: string, n = 0) {
+    const wait = UNKNOWN_LOOKUP_MS[n];
+    if (wait === undefined) return;
+    setTimeout(() => {
+        const rec = exits.find(e => e.id === id);
+        if (!rec || !executing || !(isUnsettled(rec) || rec.status === 'working')) return;
+        void reconcileExit(rec).catch(() => false).then(done => { if (!done) lookUpUnknown(id, n + 1); });
+    }, wait);
+}
+const isUnsettled = (e: ExitRecord) => e.status === 'unknown' && !e.acknowledged;
 
 /** #263 placeQuickOrder's credit options of a stored trigger (it re-checks
  * them with the ticket's rules before sending). */
@@ -2041,7 +2060,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (notStarted(e)) notSentExit(t, rec, message);
-        else exitUnknown(t, rec, message);
+        else exitUnknown(t, rec, message, unknownOrderId(e));
     }
 }
 
@@ -2122,7 +2141,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const message = e instanceof Error ? e.message : String(e);
         const f = box.fired;
         if (!f) { refused(message); return; } // nothing fired: still 待確認 (if it was)
-        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message); return; }
+        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message, unknownOrderId(e)); return; }
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price
@@ -2185,7 +2204,11 @@ function applyExitReport(report: OrderEventReport, base: string) {
     for (const rec of exits.slice()) {
         if (rec.orderId !== orderId || !acceptsFills(rec) || !reportEnvMatches(rec.env, base)) continue;
         const changed = updateExit(rec.id, e => {
-            if (report.kind === 'order') return applyExitOrderReport(e, report, e.account, Date.now());
+            if (report.kind === 'order') {
+                if (report.opType === 'New' && !report.failed && isUnsettled(e) && reportAccountMatches(report, e.account) !== false)
+                    e = { ...e, status: 'working', detail: undefined, at: Date.now() };
+                return applyExitOrderReport(e, report, e.account, Date.now());
+            }
             const m = matchDeal(report, orderId, e.account, e.market, e.orderCode, e.action);
             return m.kind === 'fill' ? applyExitFill(e, m.fill, Date.now()) : e;
         });
@@ -2210,7 +2233,9 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());
             const ended = FINAL.includes(trade.status.status)
                 || (opts.settle && trade.status.status === 'PartFilled');
-            if (next.status === 'working' && ended) {
+            // an unknown send is listed: it stands
+            if (isUnsettled(next) && ACTIVE_ORDER_STATUSES.has(trade.status.status)) next = { ...next, status: 'working', detail: undefined, at: Date.now() };
+            if ((next.status === 'working' || isUnsettled(next)) && ended) {
                 next = { ...next, status: 'incomplete', at: Date.now(),
                     detail: `出場委託${orderStatusLabel(trade.status.status, trade.order.ordno)}，剩餘 ${next.quantity - next.filled} 待確認；請按「對帳」確認` };
             }

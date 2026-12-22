@@ -19,6 +19,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -29,7 +30,7 @@ import { placeUsOrder, usErrorText } from '../lib/us/us-api';
 import { cancelUsTrade, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
 import { buildUsOrderReq, usOrderProblem } from '../lib/us/us-order-rules';
 import { usRoundToTick, usStepPrice } from '../lib/us/us-tick';
-import { observeUsTrade, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
+import { observeUsTrade, refreshUsAccount, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
 import * as styles from './flash-order.css';
 import * as us from './flash-order-us.css';
@@ -238,7 +239,11 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             observeUsTrade(trade, orderAccount);
             notify({ kind: 'ok', title: `⚡ 美股限價${side}`, body: `${contract.code} ${order.quantity} 股 @ ${order.price} USD（DAY）` });
         } catch (e) {
-            notify({ kind: 'err', title: `⚡ 美股委託失敗 ${contract.code}`, body: usErrorText(e) });
+            if (classifyOrderError(e) === 'unknown') {
+                // 委託可能已成立：不說失敗，更新委託一次
+                notify(orderErrorNotice(`⚡ 美股委託 ${contract.code} `, e));
+                void refreshUsAccount(orderAccount).catch(() => undefined);
+            } else notify({ kind: 'err', title: `⚡ 美股委託失敗 ${contract.code}`, body: usErrorText(e) });
         }
     };
 

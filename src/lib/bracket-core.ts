@@ -20,6 +20,7 @@
 
 import type { TrailRules } from './conditional/trailing';
 import { isExchangeReturn, type OrderEventReport, type OrderReport } from './order-report';
+import { isOrderRefused, isRefusalReport } from './order-refusal';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -398,7 +399,7 @@ export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, 
     if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market) return p;
     if (reportAccountMatches(report, p.account) === false) return p;
     if (p.entryClosed) return p;
-    if (report.opType === 'New' && report.failed) return closeEntry(p, now);
+    if (isRefusalReport(report)) return closeEntry(p, now);
     if (!endsRemainder(report)) return p;
     const qty = cancellation(report, p.account) ?? p[cancelled];
     if (p.filled + (qty ?? 0) === (p.tier?.entryQuantity ?? p.quantity)) return closeEntry(p, now);
@@ -509,7 +510,7 @@ export function listingRowFinality(row: unknown, refreshedHeld?: number, reporte
     }
     if (status === 'PartFilled' && filled === 0) return 'inconsistent';
     if (status === 'Cancelled') return counted && gone === qty ? 'ended' : 'inconsistent';
-    if (status === 'Failed') return 'ended';
+    if (status === 'Failed') return isOrderRefused(st as { status?: string; status_code?: string; msg?: string }) ? 'ended' : 'working';
     if (counted && gone === qty) return filled === qty ? 'filled' : 'ended';
     return 'working';
 }
@@ -529,7 +530,7 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
     if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
-    const ended = (report.opType === 'New' && report.failed) || endsRemainder(report);
+    const ended = isRefusalReport(report) || endsRemainder(report);
     if (!ended || exit.status === 'filled') return exit;
     const qty = cancellation(report, account) ?? exit[cancelled];
     if (exit.status === 'incomplete' && qty === exit[cancelled]) return exit;

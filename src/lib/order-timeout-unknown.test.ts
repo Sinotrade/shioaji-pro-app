@@ -13,6 +13,8 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: [F1, S1,
 import { classifyOrderError } from './order-outcome';
 import { observeServerInfo, beginServerInfoRequest, forgetServerInfo } from './server-info-store';
 import { fetchTrades, placeComboOrder, placeFuturesOrder, placeStockOrder, type ServerInfo } from './shioaji';
+import { listingRowFinality } from './bracket-core';
+import { isRefusalReport } from './order-refusal';
 import { onTradeResponse } from './trade-observations';
 import { placeUsOrder, fetchUsTrades } from './us/us-api';
 
@@ -49,6 +51,8 @@ describe.each(Object.entries(SENDS))('%s: Failed without the broker\'s answer', 
     it.each([
         ['74010', { }],
         ['another code, 請再確認委託狀態', { status_code: '1', msg: '連線逾時,請再確認委託狀態' }],
+        ...['74014', '30004', '20057', '20058'].map(code => [code, { status_code: code, msg: '委託失敗' }] as const),
+        ['a code without any message', { status_code: '99999', msg: '' }],
         ['忙線中', { status_code: '2', msg: '忙線中, 請稍後再查' }],
     ])('%s is an unknown result, sent once', async (_case, over) => {
         answers(answer(over));
@@ -89,4 +93,14 @@ it('the order list: such a row is not final, a refusal is', async () => {
     const states = (rows: { status: { status: string } }[]) => rows.map(r => r.status.status);
     expect(states(await fetchTrades('F', F1, { refresh: true }))).toEqual(['Inactive', 'Failed', 'Submitted']);
     expect(states(await fetchUsTrades(H1))).toEqual(['Inactive', 'Failed', 'Submitted']);
+});
+
+it('a listed row or a report ends an order only when it is a real refusal', () => {
+    const row = (over: Record<string, unknown> = {}) => answer(over) as unknown as Parameters<typeof listingRowFinality>[0];
+    expect(listingRowFinality(row())).toBe('working');
+    expect(listingRowFinality(row({ status_code: '88', msg: '額度不足' }))).toBe('ended');
+    const report = { kind: 'order', opType: 'New', failed: true, opCode: '88', opMsg: '額度不足' };
+    expect(isRefusalReport(report)).toBe(true);
+    expect(isRefusalReport({ ...report, opMsg: '' })).toBe(true); // the broker's own answer
+    expect(isRefusalReport({ ...report, opCode: '74010', opMsg: '處理中, 請再確認委託狀態' })).toBe(false);
 });

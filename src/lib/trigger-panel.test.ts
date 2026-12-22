@@ -448,7 +448,7 @@ describe('the server gave no answer in time: the order may stand', () => {
     const unknown = (orderId?: string) => m.place.mockRejectedValueOnce(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId }));
     const list = (...rows: unknown[]) => { (m as unknown as { trades: unknown[] }).trades = rows; };
     const row = (status: string, dealt = 0, cancelled = 0) => ({ order: { id: 'late', account: null }, status: { status, deal_quantity: dealt, cancel_quantity: cancelled,
-        deals: dealt ? [{ seq: 's1', quantity: dealt, price: 48400, ts: 1 }] : [] } });
+        ...(status === 'Failed' ? { status_code: '88', msg: '額度不足' } : {}), deals: dealt ? [{ seq: 's1', quantity: dealt, price: 48400, ts: 1 }] : [] } });
     const pair = async (orderId?: string) => {
         list();
         await boot();
