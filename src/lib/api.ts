@@ -72,13 +72,14 @@ const WEBVIEW_INFO_RETRY_MS = 5_000;
 // trades, US best prices): with two contract reads an order finds one free.
 const WEB_CONTRACT_MAX_IN_FLIGHT = 2;
 const NATIVE_CONTRACT_MAX_IN_FLIGHT = 4;
-/** Nobody waits longer than this for a contract read that could not be sent. */
-const CONTRACT_QUEUE_MS = 8_000;
 /** An Info read unanswered for this long lets others use the native transport. */
 const CONTRACT_SLOW_MS = 5_000;
 /** Unanswered for this long it is dead: closing it does no new harm, and its
  * connection is needed. Much shorter, it would stop a load under way. */
 const CONTRACT_DEAD_MS = 60_000;
+/** The longest wait to be sent: past a dead one, so a slow start fails nobody.
+ * An order waits less (ORDER_CONTRACT_WAIT_MS). */
+const CONTRACT_QUEUE_MS = CONTRACT_DEAD_MS + 5_000;
 /** An older read is not shared any more (ensureContract asks again after 9 s). */
 const CONTRACT_SHARE_MS = 9_000;
 const webviewInfoRetryAt = new Map<string, number>();

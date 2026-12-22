@@ -192,6 +192,19 @@ describe('panel brackets (#226)', () => {
         expect(bracket.getBrackets().find(p => p.id === t0!.id)!.base).toBe(48150); // frozen
     });
 
+    it('a stop whose contract data does not come within 8 s is not sent, and says so', async () => {
+        const [t0] = await tiered();
+        await emit(edit(fDeal1!, { price: 48150 }));
+        expect(legsOf(t0!.id)).toHaveLength(2);
+        m.ensure.mockImplementation(() => new Promise(() => undefined));
+        await tick(48100);
+        await vi.advanceTimersByTimeAsync(7_900);
+        expect(engine.getExits().some(e => e.status === 'not-sent')).toBe(false);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(engine.getExits().find(e => e.status === 'not-sent')?.detail).toContain('商品資料取得失敗');
+    });
+
     it('a partial fill never protects more than what filled (one lot, two tiers)', async () => {
         const [t0, t1] = await tiered({ tiers: [{ quantity: 1, takeTicks: 30 }, { quantity: 1, takeTicks: 80 }], trail: null });
         await emit(edit(fDeal1!, { price: 48150 }));

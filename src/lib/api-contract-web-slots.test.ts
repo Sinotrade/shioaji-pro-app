@@ -64,26 +64,36 @@ it('the third read waits unsent: given up it never leaves, else it follows the f
     await Promise.all([...reads, last]);
 });
 
-it('a read that cannot be sent ends after 8 s; one without an answer is closed after 60 s and frees its connection', async () => {
+it('a slow start fails nobody: 12 reads, the first answer after 10 s, all succeed', async () => {
+    vi.useFakeTimers();
+    try {
+        const { apiGet } = await import('./api');
+        const codes = Array.from({ length: 12 }, (_, i) => String(i + 1));
+        const all = Promise.all(codes.map(code => apiGet(url(code))));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sent).toHaveLength(2);
+        for (let i = 0; i < codes.length; i++) {
+            finish.get(sent[i]!)!();
+            await vi.advanceTimersByTimeAsync(10);
+        }
+        await expect(all).resolves.toHaveLength(12);
+    } finally { vi.useRealTimers(); }
+});
+
+it('a read without an answer is closed after 60 s and frees its connection for the next one', async () => {
     vi.useFakeTimers();
     try {
         const { apiGet } = await import('./api');
         const ended: string[] = [];
         const read = (code: string) => void apiGet(url(code)).catch(e => { ended.push(`${code}: ${(e as Error).message}`); });
         read('1'); read('2'); read('3');
-        await vi.advanceTimersByTimeAsync(7_900);
+        await vi.advanceTimersByTimeAsync(59_900);
         expect(ended).toEqual([]);
-        await vi.advanceTimersByTimeAsync(200);
-        expect(ended).toHaveLength(1);
-        expect(ended[0]).toMatch(/^3: .*沒有送出/);
-        await vi.advanceTimersByTimeAsync(51_000);
         expect(live).toHaveLength(2); // never closed earlier
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(ended.slice(1)).toEqual([expect.stringMatching(/^1: .*逾時/), expect.stringMatching(/^2: .*逾時/)]);
-        expect(live).toHaveLength(0);
-        read('3');
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(ended).toEqual([expect.stringMatching(/^1: .*逾時/), expect.stringMatching(/^2: .*逾時/)]);
         expect(sent).toEqual(['1', '2', '3'].map(url));
+        expect(live).toHaveLength(1);
     } finally { vi.useRealTimers(); }
 });
 
