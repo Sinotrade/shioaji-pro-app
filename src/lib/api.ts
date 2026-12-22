@@ -85,6 +85,13 @@ function loopbackContractInfoOrigin(url: string, init?: RequestInit): string | u
     }
 }
 
+// The server loads contract data once for everybody who asks. Closing the
+// request that started a load stops the load without ending it: every later
+// read of that data then waits for an answer that never comes, orders that
+// need the price limits included. So a contract read that was sent is always
+// left to finish; who no longer needs it only stops waiting (apiGet).
+const isContractRead = (url: string) => url.includes('/api/v1/data/contracts');
+
 function abortReason(signal: AbortSignal): unknown {
     return signal.reason ?? new DOMException('aborted', 'AbortError');
 }
@@ -128,6 +135,8 @@ async function withWebviewInfoSlot<T>(origin: string, signal: AbortSignal | unde
 }
 
 async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: string) => void): Promise<Response> {
+    const signal = init?.signal;
+    const sent = init && signal && isContractRead(url) ? { ...init, signal: undefined } : init;
     // #285: an App launch reads nothing until boot has checked the server
     const held = serverReadsHeld();
     if (held) {
@@ -152,7 +161,7 @@ async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: s
                         throw new Error('WebView Info transport unavailable');
                     }
                     try {
-                        const response = await fetch(url, init);
+                        const response = await fetch(url, sent);
                         // fetch() resolves at headers. Buffer the small Info
                         // body before releasing this slot so slow bodies cannot
                         // occupy all browser connections during an SSE reconnect.
@@ -171,11 +180,13 @@ async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: s
             }
         }
         const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
+        if (sent !== init && signal?.aborted) throw abortReason(signal); // not sent yet
         beforeDispatch?.(url);
-        return tauriFetch(url, init);
+        return tauriFetch(url, sent);
     }
+    if (sent !== init && signal?.aborted) throw abortReason(signal);
     beforeDispatch?.(url);
-    return fetch(url, init);
+    return fetch(url, sent);
 }
 
 async function runWithTimeout<T>(
@@ -296,9 +307,23 @@ function markDispatchedOrderError(error: unknown, path: string, dispatched: bool
 }
 
 export async function apiGet<T>(path: string, opts?: { signal?: AbortSignal; headers?: HeadersInit }): Promise<T> {
-    const res = await doFetch(base() + path, opts);
-    if (!res.ok) await throwApiError(res);
-    return res.json() as Promise<T>;
+    const read = async () => {
+        const res = await doFetch(base() + path, opts);
+        if (!res.ok) await throwApiError(res);
+        return res.json() as Promise<T>;
+    };
+    return opts?.signal && isContractRead(path) ? untilAborted(read(), opts.signal) : read();
+}
+
+/** Stop waiting when aborted; what was asked for goes on. */
+function untilAborted<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(abortReason(signal));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([read, aborted]).finally(() => signal.removeEventListener('abort', onAbort));
 }
 
 /** GET whose listed non-2xx statuses still answer with a body the caller reads
