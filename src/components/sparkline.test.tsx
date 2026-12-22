@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../lib/types/contract';
 import { Sparkline } from './sparkline';
 
-const mocks = vi.hoisted(() => ({ kbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn() }));
+const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn() }));
 vi.mock('../lib/history-retry', () => ({ scheduleRetry: mocks.retry }));
 vi.mock('../lib/api', () => ({ apiGet: mocks.usage }));
 vi.mock('../lib/shioaji', () => ({ fetchKbars: mocks.kbars }));
+vi.mock('../lib/us/us-history', () => ({ fetchUsKbars: mocks.usKbars }));
 vi.mock('../lib/theme-store', () => ({ useThemeSettings: () => ({}), themeKey: () => 'dark' }));
 vi.mock('../theme.css', () => ({
     vars: { color: { up: 'var(--up)', down: 'var(--down)', flat: 'var(--flat)', mutedForeground: 'var(--muted)' } },
@@ -64,6 +65,7 @@ describe('Sparkline', () => {
     beforeEach(() => {
         line = null;
         mocks.kbars.mockReset();
+        mocks.usKbars.mockReset();
         mocks.retry.mockClear();
         mocks.usage.mockReset().mockRejectedValue(new Error('503'));
         startVisible = true;
@@ -311,6 +313,109 @@ describe('Sparkline', () => {
         }
         // 10, 11, 12, 13 plus the live 13
         expect(line?.points).toBe(5);
+    });
+
+    describe('美股', () => {
+        const us = (code: string, security_type = 'STK') => ({ code, security_type, region: 'US', exchange: 'NASDAQ' }) as ContractBase;
+        /** 紐約牆鐘的 1 分 K，從 at 起每分鐘一根 */
+        const bars = (closes: number[], at: string) => closes.map((close, i) => ({ time: Date.parse(`${at}Z`) / 1000 + i * 60, close }));
+        const asked = () => mocks.usKbars.mock.calls.map((c) => c.slice(1));
+        const minute = () => act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+        it.each([
+            ['夏令 盤中', '2026-07-01T09:35:00-04:00', '2026-07-01'],
+            ['冬令 開盤前', '2026-12-04T09:25:00-05:00', '2026-12-03'],
+            ['冬令 盤中', '2026-12-04T09:35:00-05:00', '2026-12-04'],
+            ['盤後', '2026-12-04T17:00:00-05:00', '2026-12-04'],
+            ['夜盤', '2026-12-07T22:00:00-05:00', '2026-12-07'],
+            ['週日', '2026-12-06T10:00:00-05:00', '2026-12-04'],
+            ['週一開盤前', '2026-12-07T08:00:00-05:00', '2026-12-04'],
+        ])('%s：只查最近一個已開盤的交易日，不查台股 K 線', async (name, now, day) => {
+            vi.setSystemTime(new Date(now));
+            mocks.usKbars.mockResolvedValue(bars([10, 11, 12], `${day}T09:31:00`));
+            await mount({ contract: us(name) });
+            expect(asked()).toEqual([[day, day]]);
+            expect(mocks.kbars).not.toHaveBeenCalled();
+            expect(line?.points).toBe(3);
+        });
+
+        it('假日當天沒有資料：往回查一次，只畫最近一個交易日（含提早收盤）', async () => {
+            vi.setSystemTime(new Date('2026-12-25T10:00:00-05:00'));
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+            mocks.usKbars.mockResolvedValueOnce([]).mockResolvedValueOnce([
+                ...bars([1, 2, 3], '2026-12-23T15:58:00'), ...bars([10, 11], '2026-12-24T12:59:00')]);
+            await mount({ contract: us('XMAS') });
+            await dwell();
+            expect(asked()).toEqual([['2026-12-25', '2026-12-25'], ['2026-12-22', '2026-12-25']]);
+            expect(line?.points).toBe(2);
+        });
+
+        it('沒有分鐘資料的商品：最多查兩次就留空', async () => {
+            vi.setSystemTime(new Date('2026-12-28T10:00:00-05:00'));
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+            mocks.usKbars.mockResolvedValue([]);
+            await mount({ contract: us('NOBARS', 'IND') });
+            await dwell();
+            await dwell();
+            expect(mocks.usKbars).toHaveBeenCalledTimes(2);
+            expect(mocks.retry).not.toHaveBeenCalled();
+            expect(line).toBeNull();
+        });
+
+        it('已收盤的交易日不再重查；下一個交易日開盤後才查新的', async () => {
+            vi.setSystemTime(new Date('2026-12-04T17:00:00-05:00'));
+            mocks.usKbars.mockResolvedValue(bars([10, 11], '2026-12-04T15:59:00'));
+            const c = us('KEPT');
+            const remount = async (now: string) => {
+                act(() => renderer!.unmount());
+                vi.setSystemTime(new Date(now));
+                await mount({ contract: c });
+            };
+            await mount({ contract: c });
+            await remount('2026-12-06T12:00:00-05:00');
+            await remount('2026-12-07T09:00:00-05:00');
+            expect(mocks.usKbars).toHaveBeenCalledTimes(1);
+            await remount('2026-12-07T09:40:00-05:00');
+            expect(asked()[1]).toEqual(['2026-12-07', '2026-12-07']);
+        });
+
+        it('盤中每分鐘接一點；收盤後價格再變也不接', async () => {
+            vi.setSystemTime(new Date('2026-12-04T15:58:00-05:00'));
+            mocks.usKbars.mockResolvedValue(bars([10, 11], '2026-12-04T15:57:00'));
+            const c = us('LIVE');
+            await mount({ contract: c, last: 11 });
+            act(() => renderer!.update(el({ contract: c, last: 12 })));
+            await minute();
+            expect(line?.points).toBe(4); // 10、11、12＋即時的 12
+            vi.setSystemTime(new Date('2026-12-04T16:10:00-05:00'));
+            act(() => renderer!.update(el({ contract: c, last: 13 })));
+            await minute();
+            expect(line?.points).toBe(4);
+        });
+
+        it('開盤前開著 App：盤前的變動不接，開盤後從新的交易日重新畫', async () => {
+            vi.setSystemTime(new Date('2026-12-04T09:20:00-05:00'));
+            mocks.usKbars.mockResolvedValue(bars([10, 11, 12], '2026-12-03T15:58:00'));
+            const c = us('OPEN');
+            await mount({ contract: c, last: 12 });
+            act(() => renderer!.update(el({ contract: c, last: 12.5 })));
+            await minute();
+            expect(line?.points).toBe(3);
+            vi.setSystemTime(new Date('2026-12-04T09:30:30-05:00'));
+            act(() => renderer!.update(el({ contract: c, last: 20 })));
+            await minute();
+            act(() => renderer!.update(el({ contract: c, last: 21 })));
+            await minute();
+            expect(line?.points).toBe(3); // 20、21＋即時的 21
+            expect(mocks.usKbars).toHaveBeenCalledTimes(1);
+        });
+
+        it('標昨收的列是平盤色，不因最後一根 K 棒和收盤價差幾分而變色', async () => {
+            vi.setSystemTime(new Date('2026-12-04T08:00:00-05:00'));
+            mocks.usKbars.mockResolvedValue(bars([10, 11, 12.02], '2026-12-03T15:58:00'));
+            await mount({ contract: us('PREV'), last: 12, reference: 12 });
+            expect(line).toEqual({ points: 3, color: '--flat' });
+        });
     });
 
     it('draws a flat price in the flat color, not the up color', async () => {

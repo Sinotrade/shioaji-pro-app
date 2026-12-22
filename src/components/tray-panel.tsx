@@ -25,6 +25,7 @@ import { positionKey } from '../lib/position-key';
 import { queryDisplayState } from '../lib/query-display-state';
 import type { ScannerItem } from '../lib/types/market';
 import { fmtUsPrice } from '../lib/us/decimal';
+import { usLineReference } from '../lib/us/us-session-view';
 import {
     fmtInt,
     fmtPct,
@@ -113,14 +114,14 @@ function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
         >
             <span className={styles.code}>{item.contract.code}</span>
             <span className={styles.name}>{item.contract.name}</span>
-            {/* US has no kbars here: keep the grid cell so the price stays in its column */}
-            {spark && (us || expired) && <span />}
-            {spark && !us && !expired && (
+            {/* no line for an expired row: keep the grid cell so the price stays in its column */}
+            {spark && expired && <span />}
+            {spark && !expired && (
                 <Sparkline
                     contract={item.contract}
                     // 試撮價不進走勢圖（可能是漲跌停價，會撐爆刻度），列上照常顯示
                     last={tick?.simtrade ? undefined : close}
-                    reference={ref || undefined}
+                    reference={us ? usLineReference(usMain) : ref || undefined}
                     height={18}
                     stretch
                 />

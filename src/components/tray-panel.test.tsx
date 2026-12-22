@@ -50,9 +50,11 @@ it('reads a US row by its link key and shows the US snapshot price and change', 
     expect(quoted).toContain('US:AAPL');
     expect(quoted).not.toContain('AAPL');
     expect(quoted).toContain('2330');
-    expect(text(row('AAPL'))).toBe('AAPLApple190.50+1.23%');
-    // 小線圖模式是 5 欄：美股不畫線圖但要留空格，價格才不會跑到線圖欄
-    expect(row('AAPL').findAllByType('span')).toHaveLength(5);
+    expect(text(row('AAPL'))).toBe('AAPLAppleSPARK190.50+1.23%');
+    // 小線圖：價格與基準線都取一般盤那一行
+    const line = row('AAPL').findByType(Sparkline).props;
+    expect(line.last).toBe(190.5);
+    expect(line.reference).toBeCloseTo(188.19);
     // 台股列照舊：裸代碼、有小線圖
     expect(text(row('2330'))).toBe('2330台積電SPARK1,010+1.00%');
 });

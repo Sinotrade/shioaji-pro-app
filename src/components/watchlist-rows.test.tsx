@@ -219,6 +219,15 @@ it('試撮價不進走勢圖：列上照常顯示，線圖只收真成交', () =
     expect(rowOf('2317').findByType(Sparkline).props.last).toBe(102);
 });
 
+it('美股列也有走勢圖：價格取一般盤，基準線是列上漲跌所對的參考價；標「昨收」時基準就是昨收', () => {
+    store.set('sj-pro-watchlist-spark', '1');
+    const snap = { tradeDate: '2026-12-18', ts: 1000, close: 102, reference: 100, changePrice: 2, changeRate: 2, session: 'Regular', totalVolume: 1 };
+    const us = (code: string, over: object = {}) => ({ ...item(code, { region: 'US', exchange: 'NASDAQ' }), usSnapshot: { ...snap, code, ...over } }) as any;
+    render([us('AAPL'), us('MSFT', { reference: 102, changePrice: 0, changeRate: 0, session: 'PreMarket', extClose: 105 })]);
+    expect(rowOf('AAPL').findByType(Sparkline).props).toMatchObject({ last: 102, reference: 100 });
+    expect(rowOf('MSFT').findByType(Sparkline).props).toMatchObject({ last: 102, reference: 102 });
+});
+
 it('權證（合約參考價 0）的漲跌幅跟著即時成交算，不停在載入時的快照值', () => {
     tick('03011T', 1.15, 0.15);
     render([item('03011T', { security_type: 'WRT', reference: 0, limit_up: 0, limit_down: 0 }, { close: 1.02, change_price: 0.02, change_rate: 2 })]);
