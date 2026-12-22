@@ -1244,7 +1244,9 @@ export function cancelOrder(
 export function cancelVerifiedOrder(
     row: Trade,
     account: Account,
-    opts?: { beforeSend?: () => void; onResponse?: (res: Response) => void },
+    opts?: { beforeSend?: () => void; onResponse?: (res: Response) => void;
+        /** longest wait for each confirmation read (default: no limit) */
+        readTimeoutMs?: number },
 ): Promise<Trade> {
     if (isSharedOrder({ order: row.order, account })) return Promise.reject(new SharedOrderError());
     const tradeId = row.order.id;
@@ -1278,7 +1280,7 @@ export function cancelVerifiedOrder(
             },
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
-        });
+        }, { readTimeoutMs: opts?.readTimeoutMs });
         query.assertCurrent();
         return markConfirmedCancellation({ ...trade, account });
     });

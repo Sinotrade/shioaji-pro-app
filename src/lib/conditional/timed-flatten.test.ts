@@ -102,3 +102,22 @@ it("after the background engine's it lets the positions settle before it begins"
     await run;
     expect(m.execute).toHaveBeenCalledTimes(1);
 });
+
+it('without an account it says nothing was closed; cancelled meanwhile it says nothing', async () => {
+    await m.handler(timed({ account: undefined }), () => null);
+    expect(m.notify).not.toHaveBeenCalled();
+    await m.handler(timed({ account: undefined }), () => NOW + 300_000);
+    expect(m.execute).not.toHaveBeenCalled();
+    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', title: '收盤前平倉沒有執行', body: expect.stringContaining('沒有刪單也沒有平倉') });
+});
+
+it('account not available: the notice is not 已送出 and does not claim the stops are gone', async () => {
+    vi.setSystemTime(NOW + 60_000);
+    m.execute.mockResolvedValueOnce({ ...done, stopFailed: true, skipped: ['帳戶不存在或不能交易，沒有刪單也沒有平倉'] });
+    await m.handler(timed(), () => NOW + 300_000);
+    const n = m.notify.mock.calls[0]![0] as { kind: string; title: string; body: string };
+    expect(n).toMatchObject({ kind: 'warn', title: '全平並取消未完成' });
+    expect(n.body).toContain('未送出平倉單');
+    expect(n.body).toContain('沒有刪單也沒有平倉');
+    expect(n.body).not.toContain('沒有停損停利');
+});

@@ -213,7 +213,10 @@ export async function pauseAll(pause: boolean): Promise<{ changed: number; faile
 /** Main window: a due 收盤前平倉 time order runs 全平並取消 here. */
 export function startConditionalRuntime(): void {
     onTimedFlatten(async (t, begin) => {
-        if (!t.account) { begin(); return; }
+        if (!t.account) {
+            if (begin() !== null) notify({ kind: 'err', title: '收盤前平倉沒有執行', body: `${t.code}：條件單沒有帳戶，沒有刪單也沒有平倉，請手動處理` });
+            return;
+        }
         const scope: FlattenScope = t.time?.kind === 'flatten' && t.time.scope === 'account'
             ? { type: 'account', account: t.account }
             : { type: 'code', codes: codesOf(t), account: t.account };

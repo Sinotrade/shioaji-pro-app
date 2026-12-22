@@ -1,7 +1,7 @@
 // src/lib/conditional/flatten.test.ts — 全平並取消 (#226): recomputed from
 // fresh positions, closes exactly what is held, never reverses. All broker
 // I/O is mocked: no order is sent.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeOrderEvent, type OrderEventReport } from '../order-report';
 import type { AccountedPosition, Account } from '../types/portfolio';
 
@@ -15,20 +15,23 @@ const m = vi.hoisted(() => ({
     place: vi.fn(),
     order: [] as string[],
     same: true,
+    accounts: null as unknown[] | null,
+    contract: null as Promise<never> | null,
     listeners: new Set<(e: OrderEventReport) => void>(),
     before: vi.fn(),
+    cancelOpts: null as unknown,
 }));
 vi.mock('../stream', () => ({ onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
 vi.mock('../server-info-store', () => ({ captureServerMode: () => () => m.same }));
-vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: [F, S] }) }));
-vi.mock('../account-tradable', () => ({ canTrade: () => true }));
+vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: m.accounts ?? [F, S] }) }));
+vi.mock('../account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
 vi.mock('../account-query', () => ({ createAccountQuery: () => ({ read: (_t: string, a: Account, f: (a: Account) => unknown) => f(a) }) }));
-vi.mock('../contracts-cache', () => ({ ensureContract: async (code: string) => code === '2330'
+vi.mock('../contracts-cache', () => ({ ensureContract: async (code: string) => m.contract ? await m.contract : code === '2330'
     ? { code, security_type: 'STK', limit_up: 1100, limit_down: 900 } : { code, security_type: 'FUT', target_code: code } }));
 vi.mock('../shioaji', () => ({
     fetchTrades: (t: string, a: Account) => { m.order.push(`trades:${a.account_id}`); return m.trades(a); },
     fetchPositions: (t: string, a: Account) => { m.order.push(`positions:${a.account_id}`); return m.positions(a); },
-    cancelVerifiedOrder: (row: { order: { id: string } }, _a: Account, opts: { beforeSend(): void }) => { m.before(); opts.beforeSend(); m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
+    cancelVerifiedOrder: (row: { order: { id: string } }, _a: Account, opts: { beforeSend(): void }) => { m.cancelOpts = opts; m.before(); opts.beforeSend(); m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
 }));
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
 
@@ -42,6 +45,7 @@ const working = (id: string, code: string, account: Account) => ({ contract: { c
 
 beforeEach(() => {
     m.same = true;
+    m.accounts = m.contract = null;
     m.before.mockReset();
     m.order = [];
     for (const f of [m.trades, m.positions, m.cancel, m.place]) f.mockReset();
@@ -456,5 +460,127 @@ describe('#569 flatten settlement', () => {
         expect(r.cancelFailed).toHaveLength(1);
         expect(m.place).not.toHaveBeenCalled();
         expect(m.listeners.size).toBe(0);
+    });
+});
+
+describe('flatten hardening', () => {
+    const stopConditional = vi.fn(async () => ({ stopped: 1, failed: [] as string[] }));
+    const hung = () => new Promise<never>(() => undefined);
+    const stock = { type: 'account' as const, account: { account_type: 'S' as const, broker_id: 'bs', account_id: 's1' } };
+    const held = (quantity = 1) => [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity }];
+    /** the answer, or undefined: it still hangs after `ms` */
+    const within = async (ms: number, run: ReturnType<typeof executeFlatten>) => {
+        let r: Awaited<typeof run> | undefined;
+        void run.then(x => { r = x; });
+        await vi.advanceTimersByTimeAsync(ms);
+        return r;
+    };
+    beforeEach(() => { vi.useFakeTimers(); stopConditional.mockClear(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('an order listing that never answers ends after 10 s: that account is not closed, the others are', async () => {
+        m.trades.mockImplementation((a: Account) => a === F ? hung() : Promise.resolve([]));
+        m.positions.mockImplementation(async (a: Account) => a === F ? held() : [{ id: 1, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }]);
+        const r = await within(10_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        expect(r!.cancelFailed.join()).toContain('期貨帳戶委託查詢失敗：查詢逾時');
+        expect(r!.sent.map(s => s.code)).toEqual(['2330']);
+    });
+
+    it('a position read that never answers ends after 10 s and sends nothing', async () => {
+        m.positions.mockImplementation(hung);
+        const r = await within(20_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        expect(r!.notSent.join()).toContain('期貨帳戶持倉查詢失敗，未平倉：查詢逾時');
+        expect(r!.unsettled).toBeUndefined();
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('a contract lookup that never answers: not sent, and said so (nothing left)', async () => {
+        m.contract = hung();
+        m.positions.mockImplementation(async (a: Account) => a === F ? held() : []);
+        const r = await within(10_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        expect(r!.notSent.join()).toContain('TXFJ6：未送出');
+        expect(r!.unsettled).toBeUndefined();
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('a read-back that never answers after a close was sent: unknown, sent once', async () => {
+        let reads = 0;
+        m.positions.mockImplementation((a: Account) => a !== F ? Promise.resolve([]) : reads++ ? hung() : Promise.resolve(held()));
+        const r = await within(30_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(r!.remaining).toMatchObject([{ code: 'TXFJ6', unconfirmed: true }]);
+        expect(r!.unsettled).toMatchObject([{ code: 'TXFJ6', account: { account_id: 'f1' } }]);
+    });
+
+    it('a cancel verifies with bounded reads', async () => {
+        m.trades.mockImplementation(async (a: Account) => a === F ? [working('w1', 'TXFJ6', F)] : []);
+        m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }]);
+        await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional });
+        expect(m.cancelOpts).toMatchObject({ readTimeoutMs: 10_000 });
+    });
+
+    it.each(['report', 'read-back', 'none', 'another product'])('an ordinary cancel, partial fill seen by %s: waits before the position is read', async how => {
+        const sleep = vi.fn(noWait);
+        m.trades.mockImplementation(async (a: Account) => a === F ? [working('w1', 'TXFJ6', F)] : []);
+        m.cancel.mockImplementation(async () => {
+            if (how === 'report' || how === 'another product') {
+                const body = { ...F, code: how === 'report' ? 'TXFJ6' : 'MXFJ6', trade_id: 'w1', exchange_seq: '9', quantity: 1, action: 'Buy' };
+                m.listeners.forEach(f => f(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: body } })!));
+            }
+            return [{ status: 'fulfilled', value: { status: { status: 'Cancelled', deal_quantity: how === 'read-back' ? 1 : 0 } } }];
+        });
+        m.positions.mockImplementation(async (a: Account) => a === F ? held() : []);
+        await executeFlatten({ type: 'all' }, { sleep, stopConditional });
+        const waited = how === 'report' || how === 'read-back';
+        expect(sleep.mock.calls[0]).toEqual(waited ? [2000] : [1500]);
+        if (waited) expect(sleep.mock.invocationCallOrder[0]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
+    });
+
+    it.each(['missing', 'cannot trade'])('account %s: says nothing was closed, the conditional orders stay', async how => {
+        m.accounts = how === 'missing' ? [F] : [F, { ...S, signed: false }];
+        const r = await executeFlatten(stock, { sleep: noWait, stopConditional });
+        expect(r.skipped.join()).toContain('沒有刪單也沒有平倉');
+        expect(stopConditional).not.toHaveBeenCalled();
+        expect(m.order).toEqual([]);
+    });
+
+    it('account gone while the conditional orders were stopped: says nothing was closed', async () => {
+        const r = await executeFlatten(stock, { sleep: noWait, stopConditional: async () => { m.accounts = [F]; return { stopped: 1, failed: [] }; } });
+        expect(r).toMatchObject({ stopped: 1, sent: [] });
+        expect(r.skipped.join()).toContain('沒有刪單也沒有平倉');
+        expect(m.order).toEqual([]);
+    });
+
+    /** as placeQuickOrder: the last check runs at dispatch, a refusal is "not started" */
+    const dispatch = (sent: number[], before: (q: number) => void) => m.place.mockImplementation(async (_c, _a, _p, q, opts) => {
+        before(q);
+        try { opts.beforeSend?.(); } catch (e) { throw Object.assign(e as Error, { mutationNotStarted: true }); }
+        sent.push(q);
+    });
+
+    it('stocks: the market closed between the whole lots and the odd lot: the odd lot is not sent, the rest is read back', async () => {
+        let closed = false;
+        const sent: number[] = [];
+        dispatch(sent, q => { if (q === 300) closed = true; });
+        let reads = 0;
+        m.positions.mockImplementation(async () => [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ ? 300 : 2300, cond: 'Cash' }]);
+        const r = await executeFlatten(stock, { sleep: noWait, stopConditional, closed: () => closed });
+        expect(sent).toEqual([2]);
+        expect(r.sent).toMatchObject([{ code: '2330', quantity: 2000 }]);
+        expect(r.notSent.join()).toContain('2330 零股：未送出（已過收盤）');
+        expect(r.remaining).toMatchObject([{ code: '2330', quantity: 300 }]);
+        expect(r.unsettled).toBeUndefined();
+    });
+
+    it('stocks: the market closed right before the whole lots: nothing is sent', async () => {
+        let closed = false;
+        const sent: number[] = [];
+        dispatch(sent, () => { closed = true; });
+        m.positions.mockResolvedValue([{ id: 1, code: '2330', direction: 'Buy', quantity: 2300, cond: 'Cash' }]);
+        const r = await executeFlatten(stock, { sleep: noWait, stopConditional, closed: () => closed });
+        expect(sent).toEqual([]);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(r).toMatchObject({ sent: [], remaining: [] });
+        expect(r.notSent.join()).toContain('2330：未送出（已過收盤）');
     });
 });
