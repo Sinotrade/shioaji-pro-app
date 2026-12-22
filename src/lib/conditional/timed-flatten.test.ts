@@ -47,6 +47,7 @@ it('while another one runs here it does not begin and says nothing; a manual 全
     let finish!: (r: FlattenResult) => void;
     m.execute.mockReturnValueOnce(new Promise(r => { finish = r; }));
     const first = runFlatten({ type: 'code', codes: ['MXFJ6'], account: F });
+    await vi.advanceTimersByTimeAsync(0);
     const begin = vi.fn(() => NOW + 300_000);
     await m.handler(timed(), begin);
     expect(begin).not.toHaveBeenCalled();
@@ -137,7 +138,9 @@ it('the mode cannot be confirmed: a manual 全平並取消 touches nothing; the 
     expect(m.remove).not.toHaveBeenCalled();
     expect(m.execute).not.toHaveBeenCalled();
     vi.mocked(ensureServerMode).mockClear();
-    await m.handler(timed(), () => NOW + 300_000);
+    const run = m.handler(timed(), () => NOW + 300_000);
+    await vi.advanceTimersByTimeAsync(4000); // the engine's run in an earlier test may still settle
+    await run;
     expect(m.execute).toHaveBeenCalledTimes(1);
     expect(ensureServerMode).not.toHaveBeenCalled();
 });

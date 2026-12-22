@@ -117,6 +117,7 @@ it('runs afterConfirm after the confirmation and before dispatch; a throw refuse
 it('without a confirmation, a mode learned during the order is not adopted (unknown → production refuses)', async () => {
     m.confirmOn = false;
     const store = await import('./server-info-store');
+    store.observeServerInfo(store.beginServerInfoRequest(), { simulation: true } as never);
     store.forgetServerInfo('fixture');
     // the mode becomes known as production right where a confirmation would have been
     m.onRisk = () => { store.observeServerInfo(store.beginServerInfoRequest(), { simulation: false } as never); };

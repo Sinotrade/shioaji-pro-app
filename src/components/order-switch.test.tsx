@@ -45,6 +45,7 @@ import { FlashOrder } from './flash-order';
 import { ORDER_SWITCH_SETTLE_MS, OrderSwitchBar, OrderSwitchBody, useOrderSwitch, type OrderView } from './order-switch';
 import { OrderTicket, type TicketDraftRef } from './order-ticket';
 import { setPickedPrice } from '../lib/price-sync';
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 
 const stk = { code: '2317', name: '示範', security_type: 'STK', exchange: 'TSE', reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes' } as unknown as ContractInfo;
 const other = { ...stk, code: '2330' } as ContractInfo;
@@ -98,6 +99,8 @@ beforeEach(() => {
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    // 模式已確認（模擬）：未知時按送出會先問 /info
+    observeServerInfo(beginServerInfoRequest(), { simulation: true } as import('../lib/shioaji').ServerInfo);
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); vi.useRealTimers(); });
 

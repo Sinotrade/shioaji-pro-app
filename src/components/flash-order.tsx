@@ -1292,6 +1292,8 @@ function FlashOrderTw({
             // 伺服器模式在點下去的當下（任何等待之前）就固定，送出前比對
             const serverMode = captureServerMode();
             await ensureServerMode(serverMode, { dialog: true });
+            // 等 /info 的那一下若已鎖定，就不送
+            if (!armedRef.current) throw new Error('閃電下單已鎖定，這筆沒有送出');
             // 信用檢查（與 K 線圖共用）：融資買進／融券賣出先看可否融資券（查詢失敗不擋，
             // 由券商端決定）；確認之後再重查；確認視窗跨日或換伺服器、現沖跨日都不送
             const gate = creditOn ? await prepareCreditOrder(capturedContract, action, clickCredit) : null;

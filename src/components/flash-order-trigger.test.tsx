@@ -382,15 +382,17 @@ it('自動停損停利: a 新倉 order is protected even against a position; a r
 
     // 自動 + reduce: the position goes away while the confirmation is open → refused
     const view = await mount({ order: PROTECT, net: 1 });
+    let confirm!: () => void;
     m.place.mockImplementationOnce(async (...a: unknown[]) => {
-        await act(async () => {
-            view.update(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: vi.fn() }));
-        });
+        await new Promise<void>(resolve => { confirm = resolve; });
         (a[4] as { beforeSend: () => void }).beforeSend();
         return { order: { id: 'x' }, status: { status: 'Submitted' } };
     });
     await arm(view);
-    await click(view, 'sell', 101);
+    let sending!: Promise<void>;
+    await act(async () => { sending = cell(view, 'sell', 101).props.onClick({ altKey: false }); });
+    await act(async () => { view.update(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: vi.fn() })); });
+    await act(async () => { confirm(); await sending; });
     expect(operationNotice(m.notify, '⚡ 閃電下單失敗')).toMatchObject({ kind: 'err', body: expect.stringContaining('持倉已變動') });
 });
 
