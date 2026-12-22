@@ -23,12 +23,16 @@ vi.mock('../hooks/use-product-search', () => ({
     }),
 }));
 
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 
 const RENAME = '重新命名清單';
-const CREATE = '建立新清單';
+const CREATE = '新增清單';
 const DELETE = '刪除目前清單';
-const ARMED = '再按一次確認刪除整個清單';
+const ARMED = '確認刪除清單';
+const PICKER = '切換清單，A';
 
 const LISTS = [{ id: 'a', name: 'A', contracts: [] }, { id: 'b', name: 'B', contracts: [] }] as any[];
 const ITEM = {
@@ -49,6 +53,7 @@ afterEach(() => {
     act(() => r?.unmount());
     r = null;
     focused.length = 0;
+    store.clear();
     doc.activeElement = doc.body;
     vi.useRealTimers();
 });
@@ -79,15 +84,15 @@ function render(props: Record<string, unknown> = {}) {
     act(() => {
         r = create(element(props), {
             createNodeMock: (el) => {
-                const title = (el.props as any).title;
-                return title === RENAME || title === CREATE ? { focus: () => focused.push(title), ownerDocument: doc } : null;
+                const title = (el.props as any)['aria-label'];
+                return title === PICKER ? { focus: () => focused.push(title), ownerDocument: doc } : null;
             },
         });
     });
 }
 
-const byTitle = (title: string) => r!.root.find((n) => n.type === 'button' && n.props.title === title);
-const hasTitle = (title: string) => r!.root.findAll((n) => n.type === 'button' && n.props.title === title).length > 0;
+const byTitle = (title: string) => r!.root.find((n) => n.type === 'button' && (n.children.join('') === title || n.props['aria-label'] === title));
+const hasTitle = (title: string) => r!.root.findAll((n) => n.type === 'button' && (n.children.join('') === title || n.props['aria-label'] === title)).length > 0;
 const byText = (text: string) => r!.root.find((n) => n.type === 'button' && n.children.join('') === text);
 const input = (placeholder: string) => r!.root.find((n) => n.type === 'input' && n.props.placeholder === placeholder);
 const hasInput = (placeholder: string) => r!.root.findAll((n) => n.type === 'input' && n.props.placeholder === placeholder).length > 0;
@@ -98,23 +103,21 @@ it('沒有任何清單時：提示建立清單（不叫人去用停用的輸入�
     render({ serverLists: [], activeListId: '' });
     expect(shown()).toContain('還沒有自選清單');
     expect(shown()).not.toContain('在下方輸入代碼加入');
-    expect(byTitle(RENAME).props['aria-disabled']).toBe(true);
-    expect(byTitle(DELETE).props['aria-disabled']).toBe(true);
+    expect(byTitle(RENAME).props.disabled).toBe(true);
+    expect(byTitle(DELETE).props.disabled).toBe(true);
     click(byText('建立清單'));
     expect(hasInput('新清單名稱')).toBe(true);
 });
 
-it('有清單但是空的：維持原本的提示，改名與刪除鈕可用；載入中兩顆都不能按，但焦點留在按鈕上', () => {
+it('有清單但是空的：提示搜尋，改名與刪除可用，載入中兩項都不能按', () => {
     const onDeleteList = vi.fn(async () => {});
     render({ onDeleteList });
-    expect(shown()).toContain('清單是空的 — 在下方輸入代碼加入');
-    expect(byTitle(RENAME).props['aria-disabled']).toBe(false);
-    expect(byTitle(DELETE).props['aria-disabled']).toBe(false);
-    // 按下確認刪除後 hook 立刻變忙：真的 disabled 會把鍵盤焦點丟到 <body>
+    expect(shown()).toContain('清單是空的，按「加入商品」搜尋');
+    expect(byTitle(RENAME).props.disabled).toBe(false);
+    expect(byTitle(DELETE).props.disabled).toBe(false);
     act(() => r!.update(element({ loading: true, onDeleteList })));
     for (const title of [RENAME, DELETE]) {
-        expect(byTitle(title).props.disabled).toBeUndefined();
-        expect(byTitle(title).props['aria-disabled']).toBe(true);
+        expect(byTitle(title).props.disabled).toBe(true);
     }
     click(byTitle(DELETE));
     click(byTitle(DELETE));
@@ -124,36 +127,23 @@ it('有清單但是空的：維持原本的提示，改名與刪除鈕可用；�
     expect(hasInput('清單名稱')).toBe(false);
 });
 
-it('兩段式刪除：前一次留下的計時不會提早解除新亮起的「確認?」', () => {
-    vi.useFakeTimers();
+it('清單刪除對話框可取消，換清單時失效，確認才刪除', () => {
     const onDeleteList = vi.fn(async () => {});
     render({ onDeleteList });
     click(byTitle(DELETE));
     expect(hasTitle(ARMED)).toBe(true);
-    // 1 秒時換清單 → 解除
-    act(() => void vi.advanceTimersByTime(1000));
-    act(() => r!.update(element({ onDeleteList, activeListId: 'b' })));
-    expect(hasTitle(DELETE)).toBe(true);
-    // 2 秒時在新清單上再亮起；第一次的計時原本會在 2.5 秒時把它解除
-    act(() => void vi.advanceTimersByTime(1000));
+    click(byText('取消'));
+    expect(hasTitle(ARMED)).toBe(false);
     click(byTitle(DELETE));
-    act(() => void vi.advanceTimersByTime(600));
-    expect(hasTitle(ARMED)).toBe(true);
+    act(() => r!.update(element({ onDeleteList, activeListId: 'b' })));
+    expect(hasTitle(ARMED)).toBe(false);
+    expect(onDeleteList).not.toHaveBeenCalled();
+    click(byTitle(DELETE));
     click(byTitle(ARMED));
     expect(onDeleteList).toHaveBeenCalledTimes(1);
 });
 
-it('兩段式刪除：沒按第二下，2.5 秒後自動解除', () => {
-    vi.useFakeTimers();
-    render();
-    click(byTitle(DELETE));
-    act(() => void vi.advanceTimersByTime(2400));
-    expect(hasTitle(ARMED)).toBe(true);
-    act(() => void vi.advanceTimersByTime(100));
-    expect(hasTitle(DELETE)).toBe(true);
-});
-
-it('建立清單：按取消離開、放開對外部重新讀取的暫停、清掉草稿、焦點回建立鈕', () => {
+it('建立清單：按取消離開、放開對外部重新讀取的暫停、清掉草稿、焦點回清單選單', () => {
     const onHoldReload = vi.fn();
     render({ onHoldReload });
     click(byTitle(CREATE));
@@ -162,12 +152,12 @@ it('建立清單：按取消離開、放開對外部重新讀取的暫停、清�
     click(byTitle('取消'));
     expect(hasInput('新清單名稱')).toBe(false);
     expect(onHoldReload.mock.calls).toEqual([[true], [false]]);
-    expect(focused).toEqual([CREATE]);
+    expect(focused).toEqual([PICKER]);
     click(byTitle(CREATE));
     expect(input('新清單名稱').props.value).toBe('');
 });
 
-it('建立清單成功：焦點回建立鈕；等待期間使用者已移到別的欄位就不搶', async () => {
+it('建立清單成功：焦點回清單選單；等待期間使用者已移到別的欄位就不搶', async () => {
     let finish!: () => void;
     const onCreateList = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     render({ onCreateList });
@@ -179,21 +169,21 @@ it('建立清單成功：焦點回建立鈕；等待期間使用者已移到別�
     await submit();
     await act(async () => finish());
     expect(hasInput('新清單名稱')).toBe(false);
-    expect(focused).toEqual([CREATE]);
+    expect(focused).toEqual([PICKER]);
 
     await submit();
     doc.activeElement = {};
     await act(async () => finish());
     expect(hasInput('新清單名稱')).toBe(false);
-    expect(focused).toEqual([CREATE]);
+    expect(focused).toEqual([PICKER]);
 });
 
-it('建立清單：Esc 也清掉草稿並把焦點還給建立鈕', () => {
+it('建立清單：Esc 也清掉草稿並把焦點還給清單選單', () => {
     render();
     click(byTitle(CREATE));
     act(() => input('新清單名稱').props.onChange({ target: { value: '草稿' } }));
     act(() => input('新清單名稱').props.onKeyDown({ key: 'Escape' }));
-    expect(focused).toEqual([CREATE]);
+    expect(focused).toEqual([PICKER]);
     click(byTitle(CREATE));
     expect(input('新清單名稱').props.value).toBe('');
 });
@@ -230,16 +220,16 @@ it('改名被拒絕後改成別的名稱再失焦：照舊送出', async () => {
     expect(hasInput('清單名稱')).toBe(false);
 });
 
-it('改名：Enter 成功或 Esc 取消後焦點回改名鈕', async () => {
+it('改名：Enter 成功或 Esc 取消後焦點回清單選單', async () => {
     render();
     click(byTitle(RENAME));
     act(() => input('清單名稱').props.onKeyDown({ key: 'Escape' }));
-    expect(focused).toEqual([RENAME]);
+    expect(focused).toEqual([PICKER]);
     click(byTitle(RENAME));
     act(() => input('清單名稱').props.onChange({ target: { value: 'C' } }));
     await act(async () => input('清單名稱').props.onKeyDown({ key: 'Enter' }));
     expect(hasInput('清單名稱')).toBe(false);
-    expect(focused).toEqual([RENAME, RENAME]);
+    expect(focused).toEqual([PICKER, PICKER]);
 });
 
 it('改名、刪除進行中（structureBusy）不顯示載入提示；重新讀取時照常顯示', () => {
@@ -264,4 +254,102 @@ it('改名、刪除進行中錯誤提示留在原位，但重試鈕停用', () =
     expect(byText('重試').props.disabled).toBe(true);
     act(() => r!.update(element({ loadError: true })));
     expect(byText('重試').props.disabled).toBe(false);
+});
+
+it('Delete 只啟動確認，逾時取消，再次明確確認才移除', () => {
+    vi.useFakeTimers();
+    try {
+        const remove = vi.fn();
+        render({ items: [ITEM], onRemove: remove });
+        const row = r!.root.findByProps({ 'data-code': '2330' });
+        const press = (repeat = false) => act(() => row.props.onKeyDown({ key: 'Delete', repeat, preventDefault: vi.fn() }));
+        press(true);
+        expect(hasTitle('確認移除 1 檔')).toBe(false);
+        press();
+        expect(hasTitle('確認移除 1 檔')).toBe(true);
+        act(() => { vi.advanceTimersByTime(5000); });
+        expect(hasTitle('確認移除 1 檔')).toBe(false);
+        expect(remove).not.toHaveBeenCalled();
+        press();
+        click(byTitle('確認移除 1 檔'));
+        expect(remove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '2330' }));
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it('Esc 只在自選清單裡處理：先取消移除確認、再離開編輯模式；已被別的元件用掉的 Esc 不處理', () => {
+    render({ items: [ITEM, { contract: { ...ITEM.contract, code: '2317' } }] });
+    const frame = () => r!.root.find(n => n.type === 'div' && typeof n.props.onKeyDown === 'function' && n.props.className?.includes('frame'));
+    const esc = (defaultPrevented = false) => {
+        const event = { key: 'Escape', defaultPrevented, nativeEvent: {}, target: null, preventDefault: vi.fn() };
+        act(() => frame().props.onKeyDown(event));
+        return event.preventDefault;
+    };
+    click(byText('編輯清單'));
+    act(() => r!.root.findAllByType('input')[0]!.props.onChange());
+    click(r!.root.find(n => n.type === 'button' && n.props['aria-label'] === '移除'));
+    expect(hasTitle('確認移除 1 檔')).toBe(true);
+    expect(esc(true)).not.toHaveBeenCalled();
+    expect(hasTitle('確認移除 1 檔')).toBe(true);
+    expect(esc()).toHaveBeenCalledOnce();
+    expect(hasTitle('確認移除 1 檔')).toBe(false);
+    expect(shown()).toContain('已選');
+    expect(esc()).toHaveBeenCalledOnce();
+    expect(shown()).not.toContain('已選');
+    // 沒有可關的東西：不吃掉這一下 Esc（照常算進雙擊 Esc 全部刪單）
+    expect(esc()).not.toHaveBeenCalled();
+});
+
+it('Backspace 和 Delete 一樣只啟動移除確認（Mac 鍵盤的刪除鍵）', () => {
+    const remove = vi.fn();
+    render({ items: [ITEM], onRemove: remove });
+    const row = r!.root.findByProps({ 'data-code': '2330' });
+    act(() => row.props.onKeyDown({ key: 'Backspace', preventDefault: vi.fn(), target: undefined, currentTarget: undefined }));
+    expect(hasTitle('確認移除 1 檔')).toBe(true);
+    expect(remove).not.toHaveBeenCalled();
+});
+
+it('編輯清單勾選兩檔，整批置頂與確認移除都依原順序', () => {
+    const top = vi.fn(), remove = vi.fn();
+    render({ items: [ITEM, { contract: { ...ITEM.contract, code: '2317' } }], onToTop: top, onRemoveMany: remove });
+    click(byText('編輯清單'));
+    for (const box of r!.root.findAllByType('input').reverse()) act(() => box.props.onChange());
+    const tool = (label: string) => r!.root.find(n => n.type === 'button' && n.props['aria-label'] === label);
+    click(tool('移到最上'));
+    expect(top).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ code: '2330' }), expect.objectContaining({ code: '2317' })]);
+    click(tool('移除'));
+    expect(remove).not.toHaveBeenCalled();
+    click(byText('確認移除 2 檔'));
+    expect(remove.mock.calls.map(([list]) => list.map((c: { code: string }) => c.code))).toEqual([['2330', '2317']]);
+});
+
+it('呈現選單只提供四種列，切換清單、全部套用和還原各自生效', () => {
+    render({ items: [ITEM] });
+    const mode = () => r!.root.findByProps({ 'data-code': '2330' }).props['data-mode'];
+    expect(mode()).toBe('list');
+    for (const title of ['欄位表', '多筆走勢格', '報價方格', '色塊熱圖']) expect(hasTitle(title)).toBe(false);
+    click(byText('雙行列'));
+    expect(mode()).toBe('expanded');
+    act(() => r!.update(element({ activeListId: 'b', items: [ITEM] })));
+    expect(mode()).toBe('list');
+    click(byText('緊湊條列'));
+    expect(mode()).toBe('compact');
+    click(byText('大字條列'));
+    click(byText('套用到所有清單'));
+    act(() => r!.update(element({ activeListId: 'a', items: [ITEM] })));
+    expect(mode()).toBe('big');
+    click(byText('恢復預設'));
+    expect(mode()).toBe('list');
+});
+
+it('右鍵的圖表與到價通知傳入該列的商品，加入其他清單保留來源', () => {
+    const onChart = vi.fn(), onTransfer = vi.fn();
+    render({ items: [ITEM], onChart, onTransfer });
+    click(byText('開啟 K 線'));
+    click(byText('新增到價通知'));
+    expect(onChart.mock.calls).toEqual([['2330', false], ['2330', true]]);
+    click(byText('加到其他清單…'));
+    click(byText('B'));
+    expect(onTransfer).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ code: '2330' })], 'b', false);
 });

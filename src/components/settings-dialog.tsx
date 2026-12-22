@@ -96,7 +96,8 @@ import * as panel from './panel.css';
 import * as styles from './settings-dialog.css';
 import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
-import { Switch } from '../ui';
+import { Switch, Segmented } from '../ui';
+import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -110,7 +111,7 @@ const CONVENTION_OPTIONS: { key: Convention; label: string }[] = [
 ];
 
 const LIMIT_STYLE_OPTIONS: { key: LimitStyle; label: string; title: string }[] = [
-    { key: 'block', label: '數字區色塊', title: '價格與漲跌兩行包成實心色塊、白字' },
+    { key: 'block', label: '數字區色塊', title: '成交到漲跌幅包成實心色塊、白字' },
     { key: 'tint', label: '淡底＋色條', title: '整列淡淡的漲跌色底，右緣一條實色色條' },
     { key: 'solid', label: '整列實心', title: '整列實心漲跌色、白字' },
     { key: 'none', label: '不標示', title: '到漲跌停不加任何標示' },
@@ -171,6 +172,7 @@ function NumberFormatSetting() {
 function AppearanceSection() {
     const settings = useThemeSettings();
     const limitStyle = useLimitStyle();
+    const { flash } = useWatchPrefs('');
     const toastScale = useToastScale();
     const headerItems = useHeaderItems();
     return (
@@ -232,6 +234,9 @@ function AppearanceSection() {
                     </button>
                 ))}
             </div>
+            <span className={hud.settingLabel}>自選清單閃動</span>
+            <Segmented label="自選清單閃動" value={flash} onChange={value => writeWatchPrefs({ flash: value })}
+                options={[{ value: 'row', label: '整列閃' }, { value: 'price', label: '只閃成交' }, { value: 'none', label: '不閃' }]} />
             <span className={hud.settingLabel}>字級 Font Size</span>
             <div className={hud.settingGroup}>
                 {(

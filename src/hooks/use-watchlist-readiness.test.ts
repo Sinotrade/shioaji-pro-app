@@ -21,6 +21,7 @@ vi.mock('../lib/shioaji', () => ({
     syncWatchlist: mocks.sync,
     createWatchlist: mocks.create,
     renameWatchlist: mocks.rename,
+    deleteWatchlist: async () => undefined,
     addWatchlistContracts: mocks.add,
     removeWatchlistContracts: mocks.remove,
     fetchSnapshots: mocks.snapshots,
@@ -56,6 +57,7 @@ beforeEach(() => {
     vi.stubGlobal('localStorage', {
         getItem: (key: string) => data.get(key) ?? null,
         setItem: (key: string, value: string) => void data.set(key, value),
+        removeItem: (key: string) => void data.delete(key),
     });
     data.clear();
     mocks.contractEvent = null;
@@ -207,6 +209,20 @@ it('keeps a local move visible when a contract event arrives before its sync fin
         await vi.advanceTimersByTimeAsync(300);
     });
     expect(state.items.map((item) => item.contract.code)).toEqual(['B', 'C', 'A']);
+});
+
+it('刪掉最後一份清單後收到商品檔異動，仍是空清單，不顯示載入失敗', async () => {
+    mocks.fetchLists.mockResolvedValue([{ id: 'only', name: '我的自選', contracts: [{ code: 'A', security_type: 'STK' }] }]);
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.fetchLists.mockResolvedValue([]);
+    await act(async () => { await state.deleteCurrentList(); });
+    expect(state).toMatchObject({ activeListId: '', loading: false, loadError: false });
+    vi.useFakeTimers();
+    await act(async () => {
+        mocks.contractEvent?.({ base_changed: false, info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(state).toMatchObject({ loading: false, loadError: false });
 });
 
 it('keeps the saved order visible while a contract-event refresh resolves out of order', async () => {

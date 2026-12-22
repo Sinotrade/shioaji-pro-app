@@ -27,7 +27,12 @@ vi.mock('../hooks/use-product-search', () => ({
 
 import { expiredMembers } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
+import { watchQuote } from './watchlist-quotes';
+import { writeWatchPrefs } from '../lib/watchlist-prefs';
 import * as styles from './watchlist.css';
 
 function item(code: string, over: Record<string, unknown> = {}, snapshot?: Record<string, unknown>) {
@@ -93,7 +98,7 @@ const rowOf = (code: string) => r!.root.find((n) => n.type === 'div' && n.props[
 const codes = () => r!.root.findAll((n) => n.type === 'div' && typeof n.props['data-code'] === 'string').map((n) => n.props['data-code']);
 const text = (node: any): string => node.findAll(() => true)
     .flatMap((n: any) => (n.children ?? []).filter((c: unknown) => typeof c === 'string')).join('|');
-const button = (title: string) => r!.root.find((n) => n.type === 'button' && n.props.title === title);
+const button = (title: string) => r!.root.find((n) => n.type === 'button' && (n.props['aria-label'] === title || n.children.join('') === title));
 const listDiv = () => r!.root.find((n) => n.type === 'div' && n.props.className === styles.list);
 // 在清單上動一下（游標移動、按鍵、焦點移入）後再到下一輪：暫停只認 10 秒內的動作
 const tickWhileActive = (handler: 'onPointerMove' | 'onKeyDown' | 'onFocus') => {
@@ -121,33 +126,34 @@ it('列可用鍵盤選取：Tab 可停、Enter／空白鍵選取，列內按鈕�
     expect(press(' ')).toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(onSelect).toHaveBeenLastCalledWith(first.contract);
-    // 焦點在「從清單移除」上按 Enter：不選取、也不擋掉按鈕自己的動作
-    const remove = row.find((n) => n.type === 'button' && n.props.title === '從清單移除');
-    expect(press('Enter', remove)).not.toHaveBeenCalled();
+    expect(row.findAllByType('button')).toHaveLength(0);
+    expect(press('Enter', {})).not.toHaveBeenCalled();
     expect(press('ArrowDown')).not.toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledTimes(2);
 });
 
 it('調整順序時列不進 Tab 順序、按鍵不選取', () => {
     const { onSelect } = render([item('2330')]);
-    act(() => button('調整順序（拖曳或上下移，存回伺服器）').props.onClick());
+    act(() => button('編輯清單').props.onClick());
     const row = rowOf('2330');
     expect(row.props.tabIndex).toBeUndefined();
     act(() => row.props.onKeyDown({ key: 'Enter', target: row, currentTarget: row, preventDefault: () => undefined }));
     expect(onSelect).not.toHaveBeenCalled();
 });
 
-it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，也不進 Tab 順序，但可以移除', () => {
+it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，可用鍵盤移除', () => {
     const gone = item('TXF202001', { name: '已到期或下市' });
     expiredMembers.add(gone.contract);
     const { onSelect, onRemove } = render([gone, item('2330')]);
     const row = rowOf('TXF202001');
-    expect(row.props.tabIndex).toBeUndefined();
+    expect(row.props.tabIndex).toBe(0);
     act(() => row.props.onClick());
     act(() => row.props.onKeyDown({ key: 'Enter', target: row, currentTarget: row, preventDefault: () => undefined }));
     expect(onSelect).not.toHaveBeenCalled();
-    act(() => row.find((n) => n.type === 'button' && n.props.title === '從清單移除').props.onClick({ stopPropagation: () => undefined }));
-    expect(onRemove).toHaveBeenCalledWith('TXF202001');
+    act(() => row.props.onKeyDown({ key: 'Delete', target: row, currentTarget: row, preventDefault: vi.fn() }));
+    expect(onRemove).not.toHaveBeenCalled();
+    act(() => button('確認移除 1 檔').props.onClick());
+    expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ code: 'TXF202001' }));
     // 一般列照常可選
     act(() => rowOf('2330').props.onClick());
     expect(onSelect).toHaveBeenCalledTimes(1);
@@ -161,7 +167,9 @@ it('已到期或下市的替代列不訂閱報價、不抓走勢圖，但留著�
     expect(quoted).not.toContain('TXF202001');
     expect(quoted).toContain(null);
     expect(text(rowOf('TXF202001'))).not.toContain('SPARK');
-    expect(rowOf('TXF202001').findAll((n) => n.type === 'span' && n.props.className === styles.sparkCell)).toHaveLength(1);
+    const cells = rowOf('TXF202001').findAll((n) => n.type === 'span' && n.props.className === styles.sparkCell);
+    expect(cells).toHaveLength(1);
+    expect(text(cells[0])).toBe(''); // 沒有走勢的列一律留空，不和查不到資料的列混用「—」
     expect(text(rowOf('2330'))).toContain('SPARK');
 });
 
@@ -209,7 +217,7 @@ it('今天還沒成交的快照（收盤 0）當成沒有價格：不顯示 -100
     expect(text(rowOf('B'))).not.toContain('0.00%');
     act(() => button('依漲跌幅排序').props.onClick());
     expect(codes()).toEqual(['A', 'B']);
-    act(() => button('漲幅在前 — 點擊改跌幅在前').props.onClick());
+    act(() => button('漲跌幅，高到低').props.onClick());
     expect(codes()).toEqual(['A', 'B']);
 });
 
@@ -224,6 +232,82 @@ it('台股列只在掛載後的新成交閃爍，方向未定的成交不閃', (
     tick('2330', 98, -2, { lastDir: 0, flashSeq: 5 });
     rerender([item('2330')]);
     expect(overlays('2330')).toHaveLength(0);
+});
+
+it('鎖漲跌停期間的成交不留閃動：打開漲停時只閃新成交的方向，重新開啟閃動設定也不重播舊成交', () => {
+    const at = (close: number, dir: number, flashSeq: number) => {
+        tick('2330', close, close - 100, { lastDir: dir, flashSeq });
+        rerender([item('2330')]);
+    };
+    vi.useFakeTimers();
+    store.set('sj-pro-watchlist-flash', 'price');
+    tick('2330', 109, 9, { lastDir: 1, flashSeq: 1 });
+    render([item('2330')]);
+    at(109.5, 1, 2);
+    expect(overlays('2330')).toHaveLength(1);
+    // 0.5 秒內鎖上漲停又打開：舊的上漲閃動不重播
+    at(110, 1, 3);
+    at(109.5, -1, 4);
+    expect(overlays('2330').map(n => String(n.props.className)).filter(c => c.includes('up'))).toHaveLength(0);
+    vi.advanceTimersByTime(1000);
+    at(109, -1, 5);
+    expect(overlays('2330')).toHaveLength(1);
+    act(() => writeWatchPrefs({ flash: 'none' }));
+    act(() => writeWatchPrefs({ flash: 'price' }));
+    expect(overlays('2330')).toHaveLength(0);
+});
+
+it('漲停時第一檔是市價委託（價格 0）：買進顯示第一個有價格的檔位，沒有就留白', () => {
+    const contract = item('2330');
+    const book = (bid_price: string[], bid_volume: number[]) => watchQuote(contract, {
+        bidask: { bid_price, bid_volume, ask_price: ['0', '0'], ask_volume: [0, 0] },
+    } as any, {} as any).values;
+    expect(book(['0', '134.5', '134'], [1172, 1369, 4])).toMatchObject({ bid: 134.5, ask: undefined });
+    expect(book([], [])).toMatchObject({ bid: undefined });
+    expect(watchQuote(item('2330', {}, { close: 110, change_price: 10, buy_price: 110, sell_price: 0 }), undefined, {} as any).values)
+        .toMatchObject({ bid: 110, ask: undefined });
+});
+
+it('五檔還沒到：開清單的快照之後沒有成交才用它的買賣價，累計量變了就留空', () => {
+    const clock = { today: '2026-12-21' } as any;
+    const row = item('2890', {}, { close: 35, change_price: 0.5, buy_price: 35, sell_price: 35.05, total_volume: 500, datetime: '2026-12-21T09:30:00.123000' });
+    const at = (time: string, total_volume: number, over: object = {}) => ({ tick: { date: '2026/12/21', time, close: '34.6', price_chg: '0.1', volume: 1, total_volume, ...over } }) as any;
+    const book = (quote?: any, of = row) => { const { bid, ask } = watchQuote(of, quote, clock).values; return [bid, ask]; };
+    const kept = [35, 35.05], blank = [undefined, undefined];
+    expect(book()).toEqual(kept);
+    expect(book(at('09:30:00.123', 500))).toEqual(kept); // 同一筆，時間精度不同
+    expect(book(at('09:41:12.000000', 501))).toEqual(blank);
+    expect(book(at('09:41:12.000000', 500, { simtrade: true }))).toEqual(kept);
+    expect(book(at('09:41:12.000000', 500, { volume: 0 }))).toEqual(kept);
+    expect(book(at('09:41:12.000000', 501, { volume: 0 }))).toEqual(blank); // 成交後接零量，舊快照不再出現
+    expect(book(at('09:20:00.000000', 400))).toEqual(kept); // 上次訂閱留下的舊成交
+    expect(book(at('09:00:00.000000', 3, { date: '2026/12/22' }))).toEqual(blank); // 換日後累計量重算
+    expect(book({ ...at('09:41:12.000000', 501), bidask: { bid_price: ['34.55'], bid_volume: [1], ask_price: ['34.6'], ask_volume: [1] } })).toEqual([34.55, 34.6]);
+    const us = { ...item('AAPL', { region: 'US', exchange: 'NASDAQ' }), usSnapshot: { ts: 1000, tradeDate: '2026-12-18', close: 100, buyPrice: 99, sellPrice: 101, totalVolume: 500 } } as any;
+    const ustick = (ts: number, total: number) => at('10:00:00', total, { us: { session: 'Regular', ts, tradeDate: '2026-12-18', regular: '100' } });
+    expect(book(ustick(2000, 500), us)).toEqual([99, 101]);
+    expect(book(ustick(2000, 501), us)).toEqual(blank);
+});
+
+it('開清單前就在的五檔不算即時：先用快照，收到新的一筆才換', () => {
+    const five = (bid: string, ask: string) => ({ bidask: { bid_price: [bid], bid_volume: [1], ask_price: [ask], ask_volume: [1] }, lastDir: 0, flashSeq: 0 });
+    quotes.A = five('91', '92');
+    const a = item('A', {}, { close: 100, change_price: 0, buy_price: 93, sell_price: 94, total_volume: 5, datetime: '2026-12-21T09:30:00' });
+    render([a]);
+    const props = () => { const { item: of, opened } = r!.root.find((n) => n.props.item?.contract?.code === 'A' && 'opened' in n.props).props as any; return watchQuote(of, quotes.A as any, {} as any, opened).values; };
+    expect(props()).toMatchObject({ bid: 93, ask: 94 });
+    quotes.A = five('95', '96');
+    rerender([{ ...a }]);
+    expect(props()).toMatchObject({ bid: 95, ask: 96 });
+    rerender([{ ...a }, item('B')]);
+    expect(props()).toMatchObject({ bid: 95, ask: 96 });
+    // 直接換成另一份也有這一檔的清單：基準跟著重算
+    act(() => r!.update(createElement(Watchlist, { ...(r!.root.props as any), items: [{ ...a }], activeListId: 'v' })));
+    expect(props()).toMatchObject({ bid: 93, ask: 94 });
+    // 離開再回來：這時留著的又是舊的
+    rerender([item('B')]);
+    rerender([a]);
+    expect(props()).toMatchObject({ bid: 93, ask: 94 });
 });
 
 it('指數與小數跳動的期貨價格固定小數位，整數跳動的股票不變', () => {
@@ -247,7 +331,7 @@ it('依漲跌幅排序：同漲跌幅維持自訂順序，沒有價格的列排�
     render([item('C'), item('X', { region: 'US', exchange: 'NASDAQ', currency: 'USD' }), item('A'), item('B'), item('D')]);
     act(() => button('依漲跌幅排序').props.onClick());
     expect(codes()).toEqual(['A', 'B', 'D', 'C', 'X']);
-    act(() => button('漲幅在前 — 點擊改跌幅在前').props.onClick());
+    act(() => button('漲跌幅，高到低').props.onClick());
     expect(codes()).toEqual(['D', 'A', 'B', 'C', 'X']);
 });
 

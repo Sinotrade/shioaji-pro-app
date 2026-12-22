@@ -1,4 +1,4 @@
-// src/ui/index.tsx — 對話框、分頁、編輯器式分頁、選單、開關、滑桿、分段切換、單選、浮出內容、展開收合、選項有色塊的下拉選單、
+// src/ui/index.tsx — 對話框、分頁、編輯器式分頁、選單、右鍵選單、提示框、確認對話框、開關、滑桿、分段切換、單選、浮出內容、展開收合、選項有色塊的下拉選單、
 // 分頁群組分割（TabGroupSplitLayout、TabGroupPanel、RetainedPaneHost 與分割版面樹的函式）
 // 一律從這裡取用（docs/design/README.md〈介面規範〉的 UI-KIT-1）。頁面不直接引用 UI 套件。
 // 選項只有文字的下拉選單用原生 <select>（docs/design/ui-design-system.md〈現在必須用什麼〉）。
@@ -6,7 +6,7 @@
 // @dnd-kit/sortable 10.0.0，實作在 tab-group/，照 Orca 的 tab group 改寫）。
 
 export {
-    Collapsible,
+    Collapsible, ConfirmDialog, ContextMenu, Tooltip, TooltipProvider,
     Dialog,
     DialogTitle,
     EditorTabs,
@@ -41,7 +41,7 @@ export {
     updateSplitRatio,
 } from './tab-group/tab-group-layout-tree';
 export type {
-    EditorTabItem,
+    EditorTabItem, ContextMenuProps, ConfirmDialogProps, TooltipProps, MenuProps,
     MenuActionGroup,
     MenuGroup,
     MenuItem,

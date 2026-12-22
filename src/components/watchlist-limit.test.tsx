@@ -1,4 +1,4 @@
-// 自選清單漲跌停亮燈 — 四種樣式（設定可選）：block 數字區實心色塊（預設）、
+// 自選清單漲跌停亮燈 — 四種樣式（設定可選）：block 數字區實心色塊、
 // tint 整列淡底＋右側色條、solid 整列實心、none 不標示
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -23,6 +23,9 @@ vi.mock('../lib/limit-style-prefs', () => ({
 }));
 
 import { vars } from '../theme.css';
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 import * as styles from './watchlist.css';
 
@@ -124,7 +127,7 @@ function srText(node: any): string {
 }
 
 describe('watchlist 漲跌停亮燈', () => {
-    it('A 預設：漲停時價格與漲跌兩行一起包在數字區實心色塊內', () => {
+    it('A 色塊：漲停時價格與漲跌兩行一起包在數字區實心色塊內', () => {
         tick('2330', 1100, 1000);
         const root = render([{ contract: contract({}) }]);
         const row = rowOf(root, '2330');
@@ -133,8 +136,8 @@ describe('watchlist 漲跌停亮燈', () => {
         expect(hasClass(block, styles.limitBlock.up)).toBe(true);
         // 價格與漲跌（含漲跌幅）都在色塊內 — 不是只包價格
         expect(block.find((n: any) => hasClass(n, styles.price))).toBeTruthy();
-        expect(block.find((n: any) => hasClass(n, styles.change))).toBeTruthy();
-        expect(texts(block)).toBe('1,100|+100.00| |+10.00%');
+        expect(block.findAll((n: any) => hasClass(n, styles.change))).toHaveLength(2);
+        expect(texts(block)).toBe('1,100|+100.00|+10.00%');
         // 代碼／名稱不在色塊內
         expect(texts(block)).not.toMatch(/2330|台積電/);
         // 不顯示小標文字，只給螢幕閱讀器
@@ -142,7 +145,7 @@ describe('watchlist 漲跌停亮燈', () => {
         expect(srText(row).trim()).toBe('漲停');
     });
 
-    it('A 預設：跌停用 limitBlock.down', () => {
+    it('A 色塊：跌停用 limitBlock.down', () => {
         tick('2330', 900, 1000);
         const root = render([{ contract: contract({}) }]);
         const block = rowOf(root, '2330').find((n: any) => hasClass(n, styles.numCell));
@@ -268,11 +271,10 @@ describe('watchlist 漲跌停亮燈', () => {
         const up = styles.limitBlock.up.split(' ');
         const shared = styles.limitBlock.down.split(' ').filter((c) => up.includes(c));
         expect(shared.length).toBe(1);
-        expect(block('2424').props.style).toBeUndefined();
-        expect(block('2059').props.style).toBeUndefined();
+        expect(block('2424').props.style).toEqual(block('2059').props.style);
     });
 
-    it('小線圖模式＋色塊：停板列收起小線圖，數字區跨到小線圖欄', () => {
+    it('小線圖模式＋色塊：停板列保留小線圖，數字區與其他列同寬', () => {
         store.set('sj-pro-watchlist-spark', '1');
         tick('2330', 1100, 1000);
         tick('2317', 105, 100);
@@ -281,8 +283,8 @@ describe('watchlist 漲跌停亮燈', () => {
             { contract: contract({ code: '2317', limit_up: 110, limit_down: 90, reference: 100 }) },
         ]);
         const lit = rowOf(root, '2330');
-        expect(lit.findAll((n: any) => typeof n.type === 'string' && hasClass(n, styles.sparkCell)).length).toBe(0);
-        expect(hasClass(lit.find((n: any) => hasClass(n, styles.numCell)), styles.numCellWide)).toBe(true);
+        expect(lit.findAll((n: any) => typeof n.type === 'string' && hasClass(n, styles.sparkCell)).length).toBe(1);
+
         // 未停板列照常顯示小線圖
         const normal = rowOf(root, '2317');
         expect(normal.findAll((n: any) => typeof n.type === 'string' && hasClass(n, styles.sparkCell)).length).toBe(1);
