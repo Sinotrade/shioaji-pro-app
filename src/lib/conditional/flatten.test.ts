@@ -719,6 +719,16 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         expect(placed()).toEqual([['Sell', 1, 'Common'], ['Sell', 200, 'IntradayOdd']]);
     });
 
+    it.each([[0, [], 200], [1000, [['Sell', 1, 'Common']], 200]])('a resting buy filled but the position never shows it (held %s): said, not silent', async (held, closes, missing) => {
+        const odd = { action: 'Buy', order_lot: 'IntradayOdd' };
+        m.trades.mockResolvedValue([lots(300, {}, odd)]);
+        answered(lots(300, { status: 'Cancelled', deal_quantity: 200, cancel_quantity: 100 }, odd));
+        positions(held);
+        const r = await run();
+        expect(placed()).toEqual(closes);
+        expect(r.notSent.join()).toContain(`剛成交的 ${missing} 股還沒出現在持倉，未平倉`);
+    });
+
     it('still working, or unknown: its product is not closed', async () => {
         for (const reason of [unconfirmed, new Error('非委託時間')]) {
             m.place.mockClear();

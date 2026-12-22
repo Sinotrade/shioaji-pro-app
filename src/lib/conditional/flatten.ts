@@ -492,6 +492,15 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             continue;
         }
         result.skipped.push(...plan.skipped.map(s => `${s.code}：${s.reason}`));
+        // filled meanwhile, but the positions do not show it (yet): never left unsaid
+        const shown = heldShares(plan);
+        for (const [code, n] of expected) {
+            const now = shown.get(code) ?? 0;
+            if (plan.skipped.some(s => s.code === code) || watch.blocked.has(prefix + code)) continue;
+            if (n === null ? !now : now * n >= 0 && Math.abs(n) > Math.abs(now)) result.notSent.push(n === null
+                ? `${code}：刪單時有成交，剩餘股數無法核對；請核對持倉`
+                : `${code}：剛成交的 ${Math.abs(n) - Math.abs(now)} 股還沒出現在持倉，未平倉；請核對持倉`);
+        }
         for (let o of plan.orders) {
             const key = prefix + o.code;
             if (unsettled(account, o.code)) {
