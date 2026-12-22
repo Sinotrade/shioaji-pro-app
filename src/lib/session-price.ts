@@ -19,13 +19,14 @@ export function sessionOpened(quote: Quote, snapshot: Snapshot | undefined, open
     return [timeOf(quote?.tick), timeOf(quote?.bidask), snapshotTime(snapshot)].some(t => t >= opened - LEAD_MS);
 }
 
-/** 這個時段真正的成交價；即時價與快照都不是這個時段的就是 null（不拿上一個時段的價判斷已穿價，#677） */
+/** 這個時段真正的成交價，即時價與快照取較新的。上一個時段的、時間不明的、試撮的都不算，就是 null（#677：
+ * 平倉沒成交時用它判斷停損是否已穿價，舊價不能害部位失去保護） */
 export function sessionTrade(quote: Quote, snapshot: Snapshot | undefined, opened: number): number | null {
     const real = realTrade(quote);
-    if (real && !beforeOpen(real, opened)) return Number(real.close) || null;
-    // 試撮中還沒有成交
     if (quote?.tick && !real && !beforeOpen(quote.tick, opened)) return null;
-    return (snapshot && !(snapshotTime(snapshot) < opened) && snapshot.close) || null;
+    const newest = [{ at: timeOf(real), price: Number(real?.close) }, { at: snapshotTime(snapshot), price: Number(snapshot?.close) }]
+        .filter(x => x.at >= opened && x.price > 0).sort((a, b) => b.at - a.at)[0];
+    return newest?.price ?? null;
 }
 
 /**

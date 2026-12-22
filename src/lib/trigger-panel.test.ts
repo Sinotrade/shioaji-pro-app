@@ -386,6 +386,24 @@ describe('condition kinds (#226)', () => {
     });
 });
 
+// #677 平倉沒有成交時掛回去的停損停利
+it('adding protection while the last known price is already past it sends nothing; the next trade decides', async () => {
+    await boot();
+    await tick(47900);
+    await engine.addTriggerGroup([
+        { code: 'TXFR1', condition: 'below', price: 48000, action: 'Sell', quantity: 1, octype: 'Cover', kind: 'stop', group: 'r', ocoMode: 'trigger' },
+        { code: 'TXFR1', condition: 'above', price: 48500, action: 'Sell', quantity: 1, octype: 'Cover', kind: 'take', group: 'r', ocoMode: 'trigger' },
+    ], TXF as never);
+    await heartbeat();
+    expect(m.place).not.toHaveBeenCalled();
+    expect(engine.getTriggers()).toHaveLength(2);
+    await tick(48300);
+    expect(m.place).not.toHaveBeenCalled();
+    expect(engine.getTriggers()).toHaveLength(2);
+    await tick(48000);
+    expect(m.place).toHaveBeenCalledTimes(1);
+});
+
 describe('二擇一 (#226)', () => {
     const pair = (mode: 'trigger' | 'fill', qty = 3) => engine.addTriggerGroup([
         { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: qty, kind: 'stop', role: 'entry', group: 'g', ocoMode: mode },
