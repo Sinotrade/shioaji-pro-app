@@ -696,7 +696,10 @@ export function useChartDrawings(opts: {
     cancelTextRef.current = cancelText;
 
     const cancelInteractions = useCallback((submitText = false, invalidate = true) => {
-        if (invalidate) invalidateInteraction();
+        // 視窗失去焦點、換週期、重載歷史等都走這裡：武裝序號失效時一併解除交易模式，
+        // 畫面不會停在「點價中」、點下去卻不下單
+        if (invalidate && stateRef.current.tradeArmed) enterDrawingMode();
+        else if (invalidate) invalidateInteraction();
         else onInvalidateInteractionRef.current?.();
         beginOperation();
         cancelDragRef.current?.();
@@ -713,7 +716,7 @@ export function useChartDrawings(opts: {
         const host = hostRef.current;
         if (host && ['grab', 'move', 'pointer', 'crosshair'].includes(host.style.cursor)) host.style.cursor = '';
         pushState();
-    }, [beginOperation, cancelText, clearMeasure, hostRef, pushState, invalidateInteraction]);
+    }, [beginOperation, cancelText, clearMeasure, hostRef, pushState, invalidateInteraction, enterDrawingMode]);
     cancelInteractionsRef.current = cancelInteractions;
 
     // 切換商品時清掉選取、繪製中的物件、量測與復原紀錄 — 殘留的 draft
