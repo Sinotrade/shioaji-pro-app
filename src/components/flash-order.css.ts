@@ -8,12 +8,14 @@ const COLS = '3rem 1fr 4.8rem 1fr 3rem';
 // #216 外側觸買／觸賣欄：觸價 | 委託 | 量 | 價格 | 量 | 委託 | 觸價
 // 寬面板時固定欄先長到上限（與原本相同）；變窄時固定欄先縮，量欄至少 3.5rem（102,529 放得下）
 const COLS7 = 'minmax(1.4rem, 1.9rem) minmax(1.5rem, 2rem) minmax(3.5rem, 1fr) minmax(3.4rem, 3.9rem) minmax(3.5rem, 1fr) minmax(1.5rem, 2rem) minmax(1.4rem, 1.9rem)';
-// 五欄在 ≤ FLASH_COLLAPSE_PX 的欄寬：委託欄、價格欄收窄，量欄保留寬度
+// 收起觸價欄（triggersCollapsed）時五欄的欄寬：委託欄、價格欄收窄，量欄保留寬度
 const COLS5_NARROW = 'minmax(1.2rem, 1.7rem) minmax(2.5rem, 1fr) minmax(2.9rem, 3.4rem) minmax(2.5rem, 1fr) minmax(1.2rem, 1.7rem)';
 
-/** 七欄的最小欄寬（約 259px）放不下的面板寬：收起觸買／觸賣欄，梯子、表頭、合計改五欄（觸價改 Alt＋點）。
- * 點法跟著變，所以由 flash-order.tsx 量面板寬度決定；CSS 用同一個值換五欄的窄欄寬 */
-export const FLASH_COLLAPSE_PX = 262;
+/** 七欄的最小欄寬（16.2rem，跟著字級變寬）放不下的面板寬：收起觸買／觸賣欄，梯子、表頭、合計改五欄
+ * （觸價改 Alt＋點）。點法跟著變，所以由 flash-order.tsx 量面板寬度、依字級換算門檻
+ * （flash-cells 的 triggerCollapseWidth）後在面板加上這個 class；五欄的窄欄寬也只看這個 class，
+ * 版面與點法一定一致（#543：原本是固定 262px，字級大於 1 時七欄放不下仍不收起，右側被裁掉） */
+export const triggersCollapsed = style({});
 
 const flashContainer = createContainer();
 
@@ -24,13 +26,14 @@ const flashContainer = createContainer();
 //            平倉／全刪／停損停利固定在下一列
 //   ≤ 339px  表頭改一個字（觸 單 量 價 量 單 觸，全名在 tooltip）；價格欄不顯示最後一筆的量
 //   ≤ 300px  個股期對照列收掉百分比（1口=N張固定靠右，不換行）
-//   ≤ 262px  收起觸買／觸賣欄改五欄（觸價改 Alt＋點），量欄保留寬度（最小寬的面板內寬約 204px）
+//   七欄放不下（16.2rem＋2px，字級 1.0／1.15／1.3 為 ≤ 262／301／339px）
+//            收起觸買／觸賣欄改五欄（觸價改 Alt＋點），量欄保留寬度（最小寬的面板內寬約 204px）
 // 量欄的數字由 FitVol 依欄寬挑放得下的寫法（完整 → 萬 → …），不切位數；價格一律完整。
 // 其他仍放不下時才截斷，全文在 tooltip。
 const NARROW = `${flashContainer} (max-width: 460px)`;
 const SHORT = `${flashContainer} (max-width: 339px)`;
 const TIGHT = `${flashContainer} (max-width: 300px)`;
-const COLLAPSE = `${flashContainer} (max-width: ${FLASH_COLLAPSE_PX}px)`;
+const COLLAPSE = `${triggersCollapsed} &`;
 
 export const wrap = style({
     display: 'flex',
@@ -403,6 +406,9 @@ export const headRow = style({
     flexShrink: 0,
 });
 
+// 表頭不換行；放不下的字截掉（全文在 title），不擠到隔壁欄（#402）
+globalStyle(`${headRow} > *`, { whiteSpace: 'nowrap', overflow: 'hidden', minWidth: 0 });
+
 // fixed window — no native scrolling; the wheel shifts the anchor in ticks
 export const ladderBody = style({
     flex: 1,
@@ -444,6 +450,8 @@ const cellBase = style({
     alignItems: 'center',
     position: 'relative',
     overflow: 'hidden',
+    // 梯子格子一律不換行（#402：零股「1.3萬」在窄面板折成兩行）
+    whiteSpace: 'nowrap',
 });
 
 export const chipCell = style([
@@ -1185,14 +1193,14 @@ globalStyle(`${cols7} [data-side='sell']`, { paddingLeft: 4 });
 globalStyle(`${cols7} [data-mkt='buy']`, { paddingRight: 4 });
 globalStyle(`${cols7} [data-mkt='sell']`, { paddingLeft: 4 });
 globalStyle(`${cols7} > span, ${cols7} > button`, { whiteSpace: 'nowrap', overflow: 'hidden' });
-/** 五欄（Alt＋點，或面板 ≤ FLASH_COLLAPSE_PX 收起觸價欄）：梯子、市價列、表頭、合計共用 */
+/** 五欄（Alt＋點，或面板太窄收起觸價欄＝triggersCollapsed）：梯子、市價列、表頭、合計共用 */
 export const cols5 = style({
     gridTemplateColumns: COLS,
-    '@container': { [COLLAPSE]: { gridTemplateColumns: COLS5_NARROW } },
+    selectors: { [COLLAPSE]: { gridTemplateColumns: COLS5_NARROW } },
 });
 // 窄欄時量欄內距同七欄的 4px，量多留一位數
-globalStyle(`${cols5} [data-side='buy'], ${cols5} [data-mkt='buy']`, { '@container': { [COLLAPSE]: { paddingRight: 4 } } });
-globalStyle(`${cols5} [data-side='sell'], ${cols5} [data-mkt='sell']`, { '@container': { [COLLAPSE]: { paddingLeft: 4 } } });
+globalStyle(`${triggersCollapsed} ${cols5} [data-side='buy'], ${triggersCollapsed} ${cols5} [data-mkt='buy']`, { paddingRight: 4 });
+globalStyle(`${triggersCollapsed} ${cols5} [data-side='sell'], ${triggersCollapsed} ${cols5} [data-mkt='sell']`, { paddingLeft: 4 });
 // ≤339px 價格欄不顯示最後一筆的量，價格一律完整（美股梯子的價格欄較寬，照舊）
 globalStyle(`${cols7} ${lastVol}, ${cols5} ${lastVol}`, { '@container': { [SHORT]: { display: 'none' } } });
 
@@ -1300,10 +1308,10 @@ globalStyle(`${markCrowded} > *`, { minWidth: 0, padding: '0 2px' });
 // ---- 梯子底部合計列（對齊梯子的欄）----
 // 觸買｜買單＝我的買委託（成交）｜買量＝五檔買量合計｜價格＝現沖先賣回補狀態｜
 // 賣量＝五檔賣量合計｜賣單＝我的賣委託（成交）｜觸賣。欄寬與梯子共用 cols7／cols5
-// （含 ≤262px 的窄欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
+// （含收起觸價欄時的窄欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
 // 五檔量合計由 FitVol 挑放得下的寫法（完整 → 萬 → …），完整數字在 tooltip。
-// 我的委託兩行：委託量在上、(成交量) 小字在下；≤262px 收掉成交量（在 tooltip）。
-// 回補狀態：圖示＋短字（待補 N／補齊／待確認）；≤262px 只留圖示＋待補數量。
+// 我的委託兩行：委託量在上、(成交量) 小字在下；收起觸價欄時收掉成交量（在 tooltip）。
+// 回補狀態：圖示＋短字（待補 N／補齊／待確認）；收起觸價欄時只留圖示＋待補數量。
 export const totGrid = style({
     display: 'grid',
     alignItems: 'stretch',
@@ -1323,13 +1331,13 @@ const totCell = style({ display: 'flex', alignItems: 'center', minWidth: 0, over
 export const totEmpty = totCell;
 export const totVol = styleVariants({
     // 對齊買量／賣量格的文字位置（同 buyCell／sellCell 的內距；七欄時同 cols7 的 4px）
-    bid: [totCell, { justifyContent: 'flex-end', paddingRight: 8, color: vars.color.up }],
-    ask: [totCell, { justifyContent: 'flex-start', paddingLeft: 8, color: vars.color.down }],
+    bid: [totCell, { justifyContent: 'flex-end', paddingRight: 8, paddingLeft: 2, color: vars.color.up }],
+    ask: [totCell, { justifyContent: 'flex-start', paddingLeft: 8, paddingRight: 2, color: vars.color.down }],
 });
 globalStyle(`${cols7} > ${totVol.bid}`, { paddingRight: 4 });
 globalStyle(`${cols7} > ${totVol.ask}`, { paddingLeft: 4 });
-globalStyle(`${cols5} > ${totVol.bid}`, { '@container': { [COLLAPSE]: { paddingRight: 4 } } });
-globalStyle(`${cols5} > ${totVol.ask}`, { '@container': { [COLLAPSE]: { paddingLeft: 4 } } });
+globalStyle(`${triggersCollapsed} ${cols5} > ${totVol.bid}`, { paddingRight: 4 });
+globalStyle(`${triggersCollapsed} ${cols5} > ${totVol.ask}`, { paddingLeft: 4 });
 const totMineBase = style([totCell, {
     flexDirection: 'column',
     justifyContent: 'center',
@@ -1346,7 +1354,7 @@ export const totMineFill = style({
     fontWeight: 500,
     color: vars.color.foreground,
     opacity: 0.8,
-    '@container': { [COLLAPSE]: { display: 'none' } },
+    selectors: { [COLLAPSE]: { display: 'none' } },
 });
 const totCoverBase = style([totCell, {
     justifyContent: 'center',
@@ -1364,7 +1372,7 @@ export const totCover = styleVariants({
 });
 export const totCoverLabel = style({
     fontFamily: vars.font.body,
-    '@container': { [COLLAPSE]: { display: 'none' } },
+    selectors: { [COLLAPSE]: { display: 'none' } },
 });
 
 // 買全刪／賣全刪：合計格本身是按鈕；不改對齊與高度，只加游標與 hover／focus
@@ -1385,3 +1393,94 @@ export const totMineBtn = styleVariants({
     buy: [totMineBtnBase, { selectors: { '&:not([aria-disabled]):hover': { background: vars.color.upDim, boxShadow: `inset 0 0 0 1px ${vars.color.up}` } } }],
     sell: [totMineBtnBase, { selectors: { '&:not([aria-disabled]):hover': { background: vars.color.downDim, boxShadow: `inset 0 0 0 1px ${vars.color.down}` } } }],
 });
+
+// ---- #402 委託格：分段膠囊（設定「委託格」＝分段，且面板夠寬）----
+// 每個價位的我的委託與底部合計列同一種寫法、只有一種排法（左右並排）：外側實心段＝
+// 今日在這個價位的成交（不可點），內側外框段＝未成交（點＝刪這個價位這一邊）。
+// 買在左欄成交段在左、賣在右欄成交段在右。放不下時不縮、不疊：面板寬度 < 330px
+// 整個面板改用精簡顯示（flash-cells.ts 的 splitMinWidth：固定欄＋兩個量欄下限，依字級換算）。
+// 分段時「我的委託」欄 3.5rem（字 0.58rem，兩段合計 8 個字：零股 9999｜9999），
+// 從觸價欄（1.9→1.6rem）與兩個量欄借；量欄最少 VOL_MIN_REM（3.2rem，五位數量），
+// 再窄就改精簡，不會擠到只剩幾 px。
+// 合計列的我的委託格跨到外側的觸價欄（合計列那一格本來就空）：可放 12 個字（99.9萬｜99.9萬）。
+const VOL_SPLIT = 'minmax(3.2rem, 1fr)'; // = flash-cells.ts VOL_MIN_REM
+const COLS7_SPLIT = `1.6rem 3.5rem ${VOL_SPLIT} 3.9rem ${VOL_SPLIT} 3.5rem 1.6rem`;
+// 五欄（Alt＋點）沒有觸價欄：我的委託欄直接 5.1rem，合計列不用跨欄
+const COLS5_SPLIT = `5.1rem ${VOL_SPLIT} 4.8rem ${VOL_SPLIT} 5.1rem`;
+export const colsSplit7 = style({ gridTemplateColumns: COLS7_SPLIT });
+export const colsSplit5 = style({ gridTemplateColumns: COLS5_SPLIT });
+
+export const split = style({
+    display: 'inline-flex',
+    alignItems: 'stretch',
+    height: 15,
+    margin: 0,
+    padding: 0,
+    border: 0,
+    background: 'none',
+    appearance: 'none',
+    fontFamily: vars.font.mono,
+    fontSize: '0.58rem',
+    fontWeight: 700,
+    lineHeight: 1,
+    whiteSpace: 'nowrap',
+    borderRadius: vars.radius.sm,
+    position: 'relative',
+});
+const segBase = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '0 2px',
+    margin: 0,
+    border: '1px solid',
+    font: 'inherit',
+    appearance: 'none',
+    whiteSpace: 'nowrap',
+});
+/** 已成交段：同 fillBadge 配色 */
+export const segFill = styleVariants({
+    buy: [segBase, { color: vars.color.upForeground, background: vars.color.upSolid, borderColor: vars.color.upSolid, cursor: 'default' }],
+    sell: [segBase, { color: vars.color.downForeground, background: vars.color.downSolid, borderColor: vars.color.downSolid, cursor: 'default' }],
+});
+/** 未成交段：同 orderChip 配色與 hover */
+export const segWork = styleVariants({
+    buy: [segBase, { color: vars.color.up, background: vars.color.upDim, borderColor: vars.color.up, minWidth: '1rem' }],
+    sell: [segBase, { color: vars.color.down, background: vars.color.downDim, borderColor: vars.color.down, minWidth: '1rem' }],
+});
+/** 未成交段可刪時是按鈕（只有這段能點；成交段點了不會刪單）：hover 與鍵盤焦點只在這段 */
+export const segButton = style({
+    cursor: 'pointer',
+    selectors: { '&:focus-visible': { outline: `1px solid ${vars.color.accent}`, outlineOffset: 1, zIndex: 1 } },
+});
+/** 單獨一段（只有成交、或只有未成交）四角都圓 */
+export const segAlone = style({ borderRadius: vars.radius.sm, minWidth: '1.2rem' });
+export const segOuterL = style({ borderTopLeftRadius: vars.radius.sm, borderBottomLeftRadius: vars.radius.sm, borderRightWidth: 0 });
+export const segOuterR = style({ borderTopRightRadius: vars.radius.sm, borderBottomRightRadius: vars.radius.sm, borderLeftWidth: 0 });
+export const segInnerL = style({ borderTopLeftRadius: vars.radius.sm, borderBottomLeftRadius: vars.radius.sm });
+export const segInnerR = style({ borderTopRightRadius: vars.radius.sm, borderBottomRightRadius: vars.radius.sm });
+/** 同價位多筆委託：疊一層邊（兩種寫法共用） */
+export const multiOrders = styleVariants({
+    buy: { boxShadow: `2px -2px 0 -1px ${vars.color.panel}, 2px -2px 0 0 ${vars.color.up}` },
+    sell: { boxShadow: `2px -2px 0 -1px ${vars.color.panel}, 2px -2px 0 0 ${vars.color.down}` },
+});
+/** 刪單送出中（兩種寫法共用）：狀態色固定，不隨漲跌配色 */
+export const cancelPending = style({
+    borderStyle: 'dashed',
+    borderColor: vars.color.warning,
+    color: vars.color.warning,
+    background: amberDim,
+    cursor: 'progress',
+});
+globalStyle(`${segButton}${segWork.buy}:not(${cancelPending}):hover`, { color: vars.color.upForeground, background: vars.color.upSolid, borderColor: vars.color.upSolid });
+globalStyle(`${segButton}${segWork.sell}:not(${cancelPending}):hover`, { color: vars.color.downForeground, background: vars.color.downSolid, borderColor: vars.color.downSolid });
+/** 精簡：收起觸價欄、五欄窄欄寬時字小一號、內距收窄，四位數放得進 */
+export const chipFit = style({
+    whiteSpace: 'nowrap',
+    selectors: { [COLLAPSE]: { fontSize: '0.54rem', padding: '2px 1px', minWidth: '1.1rem' } },
+});
+/** 合計列：分段時一行高（同梯子列） */
+export const totGridSplit = style({ height: 22 });
+/** 合計列的我的委託格（七欄時跨到觸價欄）：分段膠囊置中 */
+export const totSplitCell = style([totCell, { justifyContent: 'center' }]);
+export const totSpan2 = style({ gridColumn: 'span 2' });

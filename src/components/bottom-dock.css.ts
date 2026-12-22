@@ -10,40 +10,29 @@ export const dock = style({
     minHeight: 0,
 });
 
+// 分頁列＋篩選那一列（Tabs 的 headerClassName；橫排、換行由 Tabs 給）。控制項都是 sm 高（〈控制項高度〉）
 export const tabBar = style({
-    display: 'flex',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: vars.space.xs,
-    padding: `0 ${vars.space.sm}`,
+    columnGap: vars.space[3],
+    rowGap: vars.space[2],
+    padding: `${vars.space[2]} ${vars.space[3]}`,
     borderBottom: `1px solid ${vars.color.border}`,
     flexShrink: 0,
 });
 
-const tabBase = style({
-    fontFamily: vars.font.display,
-    fontSize: '0.7rem',
-    fontWeight: 500,
-    padding: '7px 14px',
-    cursor: 'pointer',
-    background: 'transparent',
-    border: 'none',
-    borderBottom: '2px solid transparent',
-    color: vars.color.mutedForeground,
-    transition: 'all 0.12s',
-    ':hover': { color: vars.color.foreground },
+// 分頁本身放不下時也換行
+export const tabList = style({ flexWrap: 'wrap', rowGap: vars.space[2] });
+
+// 選中的分頁：強調色外框＋淡底（和 Segmented 選中的外觀一樣，不滑動）。用 aria-selected 提高優先序，蓋過 tab({ on: true }) 的透明外框
+export const tabOn = style({
+    selectors: { '&[aria-selected="true"]': { borderColor: vars.color.accent, background: vars.color.accentDim } },
 });
 
-export const tab = styleVariants({
-    off: [tabBase],
-    on: [
-        tabBase,
-        {
-            color: vars.color.foreground,
-            fontWeight: 600,
-            borderBottomColor: vars.color.accent,
-        },
-    ],
+// 目前分頁的內容：摘要列、查詢錯誤與表格，撐滿剩下的高度
+export const dockPanel = style({
+    flex: 1,
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
 });
 
 export const tabSpacer = style({ flex: 1 });
@@ -77,6 +66,13 @@ export const scopeSelect = style([select, {
 export const tabStatus = style({
     fontSize: vars.fontSize[1],
     whiteSpace: 'nowrap',
+});
+
+// 摘要列尾端的狀態說明（估算方式／美股查詢的問題），靠右、次要文字色
+export const statusHint = style({
+    marginLeft: 'auto',
+    fontSize: vars.fontSize[1],
+    color: vars.color.mutedForeground,
 });
 
 // 查詢錯誤列（分頁上方）
@@ -500,6 +496,31 @@ export const pnlDetailRow = style({
     lineHeight: 1.8,
 });
 
+// 已實現損益：期貨／選擇權的手續費、期交稅、淨損益（#405）
+export const pnlCostLine = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    columnGap: vars.space.md,
+    fontFamily: vars.font.mono,
+    fontSize: '0.64rem',
+    fontVariantNumeric: 'tabular-nums',
+    lineHeight: 1.6,
+    color: vars.color.mutedForeground,
+});
+
+// 逐筆列下方那行：再小一點、和上一列貼近
+export const pnlCostLineRow = style({
+    fontSize: '0.6rem',
+    lineHeight: 1.4,
+    marginTop: '-2px',
+    marginBottom: '2px',
+});
+
+export const pnlCostNet = style({
+    fontWeight: 600,
+});
+
 export const pnlDetailRowClickable = style({
     cursor: 'pointer',
     ':hover': { color: vars.color.accent },
@@ -586,14 +607,7 @@ export const loadingRow = style({
     padding: '4px 0',
 });
 
-// ---- dock 全域控制列（帳戶範圍／合併模式／市場篩選）＋摘要列 ----
-
-export const ctrlGroup = style({
-    display: 'flex',
-    gap: '2px',
-    alignSelf: 'center',
-    marginRight: '6px',
-});
+// ---- 委託分頁的狀態篩選 chips（有效／已成交／已取消，再點一次取消篩選）＋摘要列 ----
 
 const ctrlOptBase = style({
     // 和帳戶範圍選單同高（controlHeight.sm）
@@ -614,7 +628,7 @@ const ctrlOptBase = style({
     transition: 'all 0.12s',
 });
 
-// 兩態/三態切換（合併｜分帳戶、全部｜證券｜期貨）— hud-header opt 語彙
+// hud-header opt 語彙
 export const ctrlOpt = styleVariants({
     off: [ctrlOptBase, { ':hover': { color: vars.color.foreground } }],
     on: [

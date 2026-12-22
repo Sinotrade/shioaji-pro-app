@@ -26,8 +26,10 @@ import { ServerManager } from './server-manager';
 import { WebServerHint } from './server-env-notice';
 import { isTauri } from '../lib/runtime';
 import { ForeignServerChip } from './foreign-server-chip';
-import { externalServerLabel, useServerAttachment } from '../lib/server-adoption';
+import { ServerModeBadge } from './server-mode-badge';
 import { SettingsDialog } from './settings-dialog';
+import { useShortcutKeys } from '../hooks/use-shortcut-keys';
+import { onShortcutSettingsRequest, openAwayFromFocus } from '../lib/shortcuts/guards';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
 import { STREAM_LABEL } from '../lib/connection-indicator';
@@ -184,6 +186,7 @@ function FlashTilesMenu({ flashCodes }: { flashCodes: string[] }) {
 }
 
 export function HudHeader({
+    appearanceRequest = 0,
     accBalance,
     onOpenPanelLibrary,
     onOpenOptAlert,
@@ -195,10 +198,12 @@ export function HudHeader({
     onRenameProfile,
     onResetWorkspace,
     onLoadPreset,
+    onFillHeightChange,
     workspaceUndo = null,
     onUndoWorkspace,
     flashCodes = [],
 }: {
+    appearanceRequest?: number;
     accBalance?: number;
     onOpenPanelLibrary: () => void;
     /** 選擇權提醒的標籤：點了打開（或加上）選擇權提醒面板 */
@@ -212,6 +217,7 @@ export function HudHeader({
     onRenameProfile: (oldName: string, newName: string) => void;
     onResetWorkspace: () => void;
     onLoadPreset: (name: string) => void;
+    onFillHeightChange: (fill: boolean) => void;
     // Agent 套用版面規格後可復原的那一步（#331）；null = 沒有可復原的變更
     workspaceUndo?: { label: string; at: number } | null;
     onUndoWorkspace?: () => void;
@@ -219,19 +225,21 @@ export function HudHeader({
     const streamStatus = useStreamStatus();
     const privMoney = usePrivacyMoney();
     const headerItems = useHeaderItems();
-    const [simulation, setSimulation] = useState<boolean | null>(null);
-    const attachment = useServerAttachment();
-    // #285: a server another program started is labelled as such
-    const external = attachment.kind === 'external' ? attachment : null;
     const [appVer, setAppVer] = useState('');
     const [now, setNow] = useState(() => new Date());
     const [serverMgrOpen, setServerMgrOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    useEffect(() => { if (appearanceRequest) setSettingsOpen(true); }, [appearanceRequest]);
     const [layoutLibOpen, setLayoutLibOpen] = useState(false);
+    useEffect(() => onShortcutSettingsRequest(() => setSettingsOpen(true)), []);
+    useShortcutKeys({
+        'settings.open': openAwayFromFocus(() => setSettingsOpen(true)),
+        'layouts.open': openAwayFromFocus(() => setLayoutLibOpen(true)),
+    });
 
     useEffect(() => {
         let cleanup: (() => void) | undefined;
-        listenTrayEvents(() => setServerMgrOpen(true)).then((un) => {
+        listenTrayEvents(openAwayFromFocus(() => setServerMgrOpen(true))).then((un) => {
             cleanup = un;
         });
         const t = setTimeout(() => checkForUpdates(true), 8000);
@@ -247,14 +255,14 @@ export function HudHeader({
 
     useEffect(() => {
         // retry until the server answers — a one-shot fetch loses the race
-        // against a daemon that is still starting after an app update
+        // against a daemon that is still starting after an app update. The
+        // answer goes to the shared server-info store the badge reads.
         let done = false;
         const load = () =>
             fetchInfo()
-                .then((info) => {
+                .then(() => {
                     done = true;
                     clearInterval(retry);
-                    setSimulation(info.simulation);
                 })
                 .catch(() => undefined);
         const retry = setInterval(() => {
@@ -276,16 +284,7 @@ export function HudHeader({
                 {appVer && <span className={styles.logoSub}>App {appVer}</span>}
             </div>
 
-            {simulation !== null &&
-                (simulation ? (
-                    <span className={styles.simBadge} title={external ? externalServerLabel(external) : undefined}>
-                        模擬環境{external && <span className={styles.externalTag}>· 外部伺服器</span>}
-                    </span>
-                ) : (
-                    <span className={styles.prodBadge} title={external ? externalServerLabel(external) : undefined}>
-                        正式環境{external && <span className={styles.externalTag}>· 外部伺服器</span>}
-                    </span>
-                ))}
+            <ServerModeBadge />
             <ForeignServerChip />
             {!isTauri && <WebServerHint status={streamStatus} />}
 
@@ -359,7 +358,7 @@ export function HudHeader({
             >
                 <Settings size={11} style={{ verticalAlign: '-1px' }} /> 設定
             </button>
-            <SettingsDialog
+            <SettingsDialog key={appearanceRequest}
                 open={settingsOpen}
                 onClose={() => setSettingsOpen(false)}
                 onResetWorkspace={onResetWorkspace}
@@ -375,6 +374,7 @@ export function HudHeader({
                 onDeleteProfile={onDeleteProfile}
                 onRenameProfile={onRenameProfile}
                 onLoadPreset={onLoadPreset}
+                onFillHeightChange={onFillHeightChange}
             />
 
             {headerItems.clock && (

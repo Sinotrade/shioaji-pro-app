@@ -12,6 +12,7 @@
 | 位置 | 規則 | 內容 | 說明 |
 | --- | --- | --- | --- |
 | `src/theme.css.ts`、`src/lib/theme-palette.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
+| `src/components/watchlist.tsx`、`watchlist.css.ts`（自選清單標題列與列高） | UI-KIT-1 設計變數（面板標題列、列高） | 標題列整條是工具列：13px 粗體清單名稱＋檔數，不是 `panelTitle` 的大寫小標題；列高 40／46／28／50／62px，不是 `rowHeight.base`（ui-design-system.md〈列高〉） | 使用者 2026-12-19 核准的自選清單改版（#558）。面板內容崩潰時，`App.tsx` 改由 `PanelErrorBoundary` 的 `chrome` 畫一般標題列，面板照樣能拖曳、關閉 |
 | `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
 | `.tsx` 行內樣式寫死的字級：`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``）；SVG 的 `fontSize` 屬性 | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]`；寫成 px 的不跟字級設定縮放 | px 的清單與次數在 `src/design-rules.test.ts` 的 `PX_FONT_SIZE_ALLOWED`；逐面板套用時處理 |
 | 既有的面板、對話框與工具列 | UI-KIT-1 設計變數（角落對齊） | 角落元件離兩條邊的間距不是 `space[3]` 加 1px，上方和側邊間距不同，同一列的分段切換與按鈕高度、圓角不同；對話框底部的按鈕靠右，沒有用 `actions`。例：`notice-center.css.ts` 的工具列上方 `4px`、側邊 `space.sm` | 逐面板套用時處理；沒有自動檢查 |
@@ -21,6 +22,7 @@
 | 深色錯誤 `danger`（red-400 `#f87171`）和台式「漲」（`#f23645`）同色系 | UI-KIT-1 顏色 | 兩色對比 1.41:1；對齊 Tailwind red 的取捨（main 原本用朱紅避開） | 錯誤一律搭 `CircleX` 圖示或文字說明，不單靠顏色 |
 | 選自訂主題「藍」預設組時，淺色選中的 `accent` 字在 `accentDim` 上 | UI-KIT-1 顏色（對比） | 4.27:1（淡底疊在面板）／3.88:1（疊在凹陷底） | 使用者 2026-12-09 決定沿用：字加粗、靠外框分辨；標準主題（中性強調色）沒有這個問題 |
 | 淺色台式的綠（`down`）當文字 | UI-KIT-1 顏色（對比） | 對 `panel` 4.34:1、對 `panelRaised` 4.08:1；實心賣鈕已用加深的 `downSolid` | 使用者挑的漲跌色，不在這次範圍 |
+| `src/ui/tab-group/tab-group.css.ts` 的分隔線（`TabGroupSplitLayout`） | UI-KIT-1 觸控 | 觸控時抓取區照 Orca 約 8px（線 1px＋往一側 7px），不到 44px | 放大會蓋到兩邊格子的內容與分頁列；照 Orca 維持。使用者 2026-12-18 核准 |
 | `controls.css.ts` 的 `button`；`src/ui` 的 `Switch`、`Tabs`、`RadioGroup`、`Collapsible`、`linkTrigger` | UI-KIT-1 觸控 | 觸控時不到 44×44px：`button` 只加了高度，`size: 'sm'` 的單字按鈕約 34px 寬；`Switch` 是 main 的樣式，30×16px；`Tabs` 的分頁、`RadioGroup` 的選項、`Collapsible` 的展開鈕樣式由呼叫的地方給（`tabClassName`、`itemClassName`、`triggerClassName`），`linkTrigger` 是文字鈕，這幾個都沒有觸控尺寸 | 逐元件補上；沒有自動檢查 |
 | 既有的 `*.css.ts` 與 `.tsx` | UI-KIT-1 元件、設計變數 | 寫死的色碼、字級、圓角（寫死數值的樣式檔列在 `src/design-rules.test.ts` 的 `STYLE_HARDCODED_ALLOWED`），自己寫的按鈕樣式與自己標的元件角色，沒有逐一列出。寫死的圓角除了 22 處膠囊寫成 `'999px'` 或 `999`（標籤改用 `sm`，使用者 2026-12-10 決定），多數是 1–9px 的固定值（例：`'2px'`、`3`）；`apply-guide.css.ts`、`assistant-fab.css.ts` 另有 10、12、14px 與 `'0.9em'` | 逐面板套用時處理；沒有自動檢查 |
 | `.tsx` 裡寫死的色碼 | UI-KIT-1 設計變數 | 9 個檔案：`candle-chart.tsx`、`chain-ui.tsx`、`custom-indicator-editor.tsx`、`feature-gate.tsx`、`intraday-chart.tsx`、`intraday-wall.tsx`、`layout-library.tsx`、`sparkline.tsx`、`watchlist.tsx`。`chain-river.tsx` 用文字比對也會命中，但那是檔案裡自己的函式 `rgb()`、`rgba()`，顏色來自 `vars.color`；`combo-ticket.tsx` 命中的是註解裡的 issue 編號（例：`#139`） | 自動檢查不看 `.tsx` |
@@ -34,6 +36,8 @@
 | `src/hooks/use-poll.ts` 的 `usePoll`（`debug-panel.tsx`、`server-manager.tsx` 使用） | UX-PERF-1 | 視窗隱藏時照樣輪詢 | 逐面板套用時處理 |
 | `watchlist.tsx` 非自訂排序時每 10 秒重新排序的計時器、`debug-panel.tsx` 每秒更新的計時器 | UX-PERF-1 | 視窗隱藏時照樣執行 | 逐面板套用時處理 |
 | `tick-tape.tsx`、`vol-profile.tsx` | UX-PERF-1 | 用 `src/lib/stream.ts` 的 `onAnyTick` 逐筆更新畫面 | 逐面板套用時處理 |
+| `candle-chart.tsx` 的台股即時 K 棒 | UX-PERF-1 | 用 `onAnyTick` 收每一筆成交（#555：行情 store 一批只看得到最後一筆，開盤價與量會漏） | 核准的逐筆用法，條件：逐筆只併進記憶體裡的 K 棒，畫面（`series.update`、K 棒讀值、指標）仍跟著行情 store 每 50ms 的通知一批畫；缺口補抓那一筆例外（120 秒節流）。效能測試在 `candle-chart-live-perf.test.tsx`（commit 次數不隨成交筆數變多）。維護者 2026-12-19 核准 |
+| `intraday-chart.tsx` 的台股即時走勢 | UX-PERF-1 | 用 `onAnyTick` 收每一筆成交（#557：行情 store 一批只看得到最後一筆，每分鐘的開高低與量會漏） | 做法與條件同上一列（K 線）：逐筆只併進記憶體，畫面（`series.update`、參考價、讀值）跟著行情 store 每 50ms 的通知一批畫；測試在 `intraday-chart-session.test.tsx`（畫圖次數不隨成交筆數變多）。維護者 2026-12-22 核准 |
 | 只放圖示、沒有 `aria-label` 的按鈕（清單與數量在 `src/design-rules.test.ts` 的 `ICON_ONLY_ALLOWED`） | UI-KIT-1 輸入與鍵盤 | 只有 `title` 或沒有名稱，螢幕閱讀器與語音控制叫不出來 | 補上 `aria-label` 時把清單數字改小 |
 | 閃電下單合計列（`flash-totals-bar.tsx`）的「買全刪／賣全刪」 | UX-TRADE-10 | 閃電下單啟用時按一下就刪除這個商品、這一邊（買或賣）的委託，沒有第二下確認，不取消停損停利（`flash-order.tsx` 的 `cancelSide`） | 既有行為，維持原樣；要改成兩段式先問維護者 |
 | 閃電下單（`flash-order.tsx`）的「全刪」 | UX-TRADE-10 | 按一下就刪除這個商品的委託，並取消這個面板的停損停利，沒有第二下確認 | 既有行為，維持原樣；要改成兩段式先問維護者 |
@@ -76,8 +80,8 @@
 - 圖表字體：canvas 圖表的座標軸文字寫死 JetBrains Mono，改成共用設定（待做）。介面字體是 Inter 與 JetBrains Mono（`vars.font`），`index.html` 從 Google Fonts 載入這兩款。
 - **設計系統定案（2026-12-10）後要做的元件與設定**（ui-design-system.md 對應章節已寫好規格）：
   - 字級設定加 150%「特大」（`src/lib/theme-store.ts` 的 `FontScale` 目前只有 1／1.15／1.3）；做好之前截圖用開發者工具把 `html` 的 `font-size` 設成 24px。
-  - 設定〈顯示〉加「自選清單閃動」：整列閃（預設）／只閃價格格／不閃；報價表、T 字報價改成只閃最新價那一格；同一列或同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。
-  - `src/ui` 加 `Tooltip`、`Menu`、`ContextMenu`、按鈕兩段式與確認對話框、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。
+  - 報價表、T 字報價改成只閃最新價那一格；同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。「自選清單閃動」設定已做（#558）。
+  - `src/ui` 加按鈕兩段式、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。`Tooltip`、`ContextMenu`、確認對話框（`ConfirmDialog`）已做（#558）。
   - 共用格式函式：已建在 `src/lib/utils/format.ts`，千分位跟著設定「數字千分位」（〈數字格式〉）；剩下逐面板換。
   - 字體：清單加 `'PingFang TC'`、`'Microsoft JhengHei'`；Inter 與 JetBrains Mono 隨 App 打包（不從 Google Fonts 載入）；JetBrains Mono 補載 600；`display` 與 `body` 併成 `sans`。
   - 通知（`event-toasts`）照色彩 v3 換樣式：拿掉色條與彩色外光，只有圖示帶色；標題拿掉 emoji。

@@ -126,7 +126,7 @@ describe.each(kinds)('$kind 商品搜尋', ({ kind }) => {
         await act(async () => { await vi.advanceTimersByTimeAsync(DEBOUNCE); });
         await act(async () => { input(view).props.onKeyDown({ key: 'Enter' }); });
         // The watchlist's add button submits the same way.
-        if (kind === 'watchlist') await act(async () => { await row(view, '+')!.props.onClick(); });
+        if (kind === 'watchlist') await act(async () => { await view.root.find(n => n.type === 'button' && n.props['aria-label'] === '確認加入').props.onClick(); });
         expect(submit).not.toHaveBeenCalled();
         await act(async () => { finishNew([otcIndex]); });
         expect(staleRow(view, warrant.code)).toBeUndefined();

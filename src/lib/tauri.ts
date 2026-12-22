@@ -42,6 +42,7 @@ import {
 import { FAST_START_SCHEDULE, STOP_SCHEDULE, pollDelay, pollUntil, throttled } from './poll-until';
 import { serverHealthReady } from './server-health';
 import { BINARY_PROBLEM_TEXT, classifyServerStart, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
+import { startLoginWait } from './login-wait';
 import { serverIdentityVerified, serverReadsReady, setServerIdentityVerified } from './server-identity';
 import {
     boundPorts,
@@ -890,9 +891,11 @@ export async function serverStart(opts: StartOptions): Promise<StartResult> {
     const res = await startServerOnce(opts);
     if (res.ok) return res;
     const spawned = res.stage !== undefined && res.stage !== 'precheck';
+    const error = classifyServerStart({ output: res.failureOutput ?? res.output, stage: res.stage, port: res.port });
+    if (error.kind === 'login_limited') startLoginWait();
     return {
         ...res,
-        error: classifyServerStart({ output: res.failureOutput ?? res.output, stage: res.stage, port: res.port }),
+        error,
         ...(spawned ? { logPath: await serverLogPath(res.port).catch(() => undefined) } : {}),
     };
 }

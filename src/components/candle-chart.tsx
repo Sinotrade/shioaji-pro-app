@@ -1,7 +1,8 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { reconcileAfterUnknownOutcome, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { reloadAfterRecovery } from '../lib/chart-history-recovery';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
 
@@ -10,9 +11,11 @@ import {
     CandlestickSeries,
     ColorType,
     createChart,
+    CrosshairMode,
     HistogramSeries,
     LineSeries,
     LineStyle,
+    PriceScaleMode,
     type IChartApi,
     type IPriceLine,
     type ISeriesApi,
@@ -42,10 +45,19 @@ import {
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
+    CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
-    isChartInterval,
+    fetchDaysFor,
+    intervalLabel,
+    intervalMinutes,
+    parseChartInterval,
+    useChartBucketAnchor,
+    useChartFavorites,
     type ChartInterval,
-} from '../lib/workspace';
+} from '../lib/chart-interval';
+import { anchoredBarTime, bucketAnchorKind } from '../lib/chart-bucket-anchor';
+import { ChartIntervalPicker } from './chart-interval-picker';
+import { useChartShortcuts } from '../hooks/use-chart-shortcuts';
 import {
     chartHasFocus,
     inOrderLabelArea,
@@ -62,6 +74,7 @@ import {
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
 import { useQuote } from '../hooks/use-stream';
+import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../lib/stream';
 import { useChartFills } from '../hooks/use-chart-fills';
 import { highLowAvoid } from '../lib/chart-fill-marks';
 import {
@@ -76,6 +89,7 @@ import {
     colorWithOpacity,
     DEF_BY_TYPE,
     duplicateInstance,
+    indicatorShownOnTf,
     instanceLabel,
     loadFavorites,
     loadInstances,
@@ -106,8 +120,13 @@ import {
 import { subscribeCustoms } from '../lib/custom-indicators';
 import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
+import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
+import { changeNotAppliedLater, changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
+import { isSharedOrder, orderRowId } from '../lib/shared-order';
+import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
+import { realTrade } from '../lib/trial-frame';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -148,9 +167,7 @@ import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
-import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_WAITING_NOTICE, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import {
     addChartExit,
     addTrigger,
@@ -182,7 +199,7 @@ import { contractMarket, isWarrantContract } from '../lib/contract-market';
 import { WARRANT_FLASH_TEXT, warrantMarketOrderBlock } from '../lib/warrant-rules';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { contractLinkKey } from '../lib/contract-key';
-import { getUsExtendedBars, getUsTickMeta, isUsRegularLabel, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
+import { getUsTickMeta, isUsRegularLabel, isUsRegularTrade, nyWallClockSec, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
 import {
     US_CHART_SESSIONS,
     usChartSessionLabel,
@@ -190,11 +207,12 @@ import {
     usChartSessionTitle,
     usChartSessionValue,
     usKbarSessions,
-    usLiveFallbackSessions,
+    usSessionAcceptsTrade,
     usSessionKind,
 } from '../lib/us/us-chart-session';
 import { createPriceFormatSync } from '../lib/chart-price-format';
-import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
+import { useTickBandsVersion } from '../lib/tick-bands';
+import { emptyCumulativeVolume, emptyPending, liveTradeVolume, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
@@ -203,28 +221,14 @@ const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
 
 // NOTE: the kbars API only serves 1-minute bars, so 1D aggregates a huge
 // payload (a year of TXF ≈ 280k bars / 18MB) — keep the range tight enough
-// to load on slow machines without looking dead
-const TIMEFRAMES: readonly { label: ChartInterval; minutes: number; days: number }[] = [
-    { label: '1m', minutes: 1, days: 3 },
-    { label: '5m', minutes: 5, days: 10 },
-    { label: '15m', minutes: 15, days: 20 },
-    { label: '60m', minutes: 60, days: 60 },
-    { label: '1D', minutes: 1440, days: 240 },
-];
-// 美股：同一組週期（index 與台股一致），只有天數不同 — 週末連假多一天的
-// 1 分 K，日 K 由 1 分 K 聚合、kbars 一次 30 天要分段，抓約半年
-const US_TIMEFRAMES: typeof TIMEFRAMES = [
-    { label: '1m', minutes: 1, days: 4 },
-    { label: '5m', minutes: 5, days: 10 },
-    { label: '15m', minutes: 15, days: 20 },
-    { label: '60m', minutes: 60, days: 60 },
-    { label: '1D', minutes: 1440, days: 120 },
-];
-const DEFAULT_TF_IDX = TIMEFRAMES.findIndex((t) => t.label === DEFAULT_CHART_INTERVAL);
-function timeframeIndex(interval: unknown): number | null {
-    if (!isChartInterval(interval)) return null;
-    const i = TIMEFRAMES.findIndex((t) => t.label === interval);
-    return i >= 0 ? i : null;
+// to load on slow machines without looking dead。週期 id、分鐘數與載入天數見
+// lib/chart-interval（#444：任意 1–240 分 K）
+
+// 指標「在哪些週期顯示」的清單：預設週期＋常用（含自訂）＋目前週期，依分鐘排序
+function indicatorTimeframes(favorites: readonly ChartInterval[], current: ChartInterval): { label: string; minutes: number }[] {
+    const byMinutes = new Map<number, string>();
+    for (const id of [...CHART_INTERVALS, ...favorites, current]) byMinutes.set(intervalMinutes(id), intervalLabel(id));
+    return [...byMinutes].sort((x, y) => x[0] - y[0]).map(([minutes, label]) => ({ label, minutes }));
 }
 
 // 圖表一次只在一種模式：交易模式（頂端工具列武裝）或畫圖／瀏覽模式
@@ -242,6 +246,11 @@ const TRADE_MODES: { key: TradeMode; label: string }[] = [
 
 // keep paging until this floor — one page per fetch, spans widen with tf
 const MAX_HISTORY_DAYS = 1095; // ~3 years
+// #545／#552 每張圖記住各組查歷史時的成交筆數、各組重抓用的 revision 最多這麼多組
+// （同 chart-history 快取的筆數上限）
+const HISTORY_KEY_MEMO_MAX = 100;
+/** 成交來源：台股＝商品（歷史含全盤，僅日盤只是畫法）；美股＝商品|盤別（歷史照盤別查） */
+const tradeStreamKey = (quoteKey: string, us: boolean, usPick: string) => (us ? `${quoteKey}|${usPick}` : quoteKey);
 // 明細「這根 K 棒」：提示框停留這麼久才算查看那根
 const FILL_DWELL_MS = 300;
 
@@ -249,19 +258,10 @@ const FILL_DWELL_MS = 300;
 const REFRESH_HINT = typeof location !== 'undefined' && new URLSearchParams(location.search).has('popout')
     ? '可到主視窗的委託分頁按更新' : '可到委託分頁按更新';
 
-// 依時間合併兩組 K 棒（同一時間以 b 為準）
-function mergeCandlesByTime(a: Candle[], b: Candle[]): Candle[] {
-    if (b.length === 0) return a;
-    const m = new Map<number, Candle>();
-    for (const x of a) m.set(x.time, x);
-    for (const x of b) m.set(x.time, x);
-    return [...m.values()].sort((x, y) => x.time - y.time);
-}
-
 export type { ChartSessionMode };
 
 export function CandleChart({
-    panelId,
+    panelId, startAlert,
     contract,
     trades = [],
     onOrdersChanged,
@@ -275,6 +275,8 @@ export function CandleChart({
     onShowOhlcChange,
     showHighLow: showHighLowProp,
     onShowHighLowChange,
+    logScale: logScaleProp,
+    onLogScaleChange,
     fills: fillsProp,
     onFillsChange,
     fillsReady = false,
@@ -284,6 +286,8 @@ export function CandleChart({
     fillsEnv = null,
 }: {
     panelId?: string;
+    /** 自選清單開啟的單次到價警示，仍由使用者點選價位。 */
+    startAlert?: () => void;
     contract: ContractBase;
     trades?: Trade[];
     onOrdersChanged?: () => void;
@@ -307,6 +311,9 @@ export function CandleChart({
     // 可見範圍最高／最低標記（#240）：存法同 K 棒讀值。缺省 = 顯示
     showHighLow?: boolean;
     onShowHighLowChange?: (show: boolean) => void;
+    // 價格座標用對數（#415）：存法同 K 棒讀值。缺省 = 線性
+    logScale?: boolean;
+    onLogScaleChange?: (log: boolean) => void;
     // 成交標記在這張圖的狀態（on 顯示／hidden 暫時隱藏、圖例列留著／off 已移除、從「指標」加回）：存法同 K 棒讀值。缺省 = on
     fills?: ChartFillsState;
     onFillsChange?: (state: ChartFillsState) => void;
@@ -328,21 +335,30 @@ export function CandleChart({
     const lastBarRef = useRef<Candle | null>(null);
     // 價格軸小數位：每次載入與每筆成交依「目前商品＋價格」決定（美股未滿
     // 1 美元 4 位；換回台股恢復 2 位）
-    const priceFmtRef = useRef(createPriceFormatSync((priceFormat) => candleSeriesRef.current?.applyOptions({ priceFormat })));
+    // K 棒序列的價格格式：台股有跳動點的商品依跳動點顯示（#422：十字線、現價、委託線標籤都是可下單的價位）
+    const priceFmtRef = useRef(createPriceFormatSync((priceFormat) => candleSeriesRef.current?.applyOptions({ priceFormat }), { snapToTick: true }));
+    // 級距表（tick_rule）晚到：重新決定 minMove（formatter 本身每次都查最新級距）
+    const tickBandsVersion = useTickBandsVersion();
+    useEffect(() => {
+        if (tickBandsVersion === 0) return;
+        priceFmtRef.current.reset();
+        priceFmtRef.current.sync(contract, lastBarRef.current?.close ?? lastPriceRef.current);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tickBandsVersion]);
     // 歷史載入中收到的成交（key＝這次載入的 loadKey）：歷史回來後併進
     // 歷史沒涵蓋的部分，空結果或載入失敗時整批補上；暫存滿了改重抓歷史
     const pendingTradesRef = useRef(emptyPending());
-    const [localTfIdx, setLocalTfIdx] = useState(
-        () => timeframeIndex(intervalProp) ?? DEFAULT_TF_IDX,
+    const [localInterval, setLocalInterval] = useState<ChartInterval>(
+        () => parseChartInterval(intervalProp) ?? DEFAULT_CHART_INTERVAL,
     );
-    const tfIdx = onIntervalChange
-        ? (timeframeIndex(intervalProp) ?? DEFAULT_TF_IDX)
-        : localTfIdx;
-    const pickTimeframe = (i: number) => {
-        setLocalTfIdx(i);
-        const label = TIMEFRAMES[i]?.label;
-        if (label) onIntervalChange?.(label);
+    const interval = onIntervalChange
+        ? (parseChartInterval(intervalProp) ?? DEFAULT_CHART_INTERVAL)
+        : localInterval;
+    const pickInterval = (id: ChartInterval) => {
+        setLocalInterval(id);
+        onIntervalChange?.(id);
     };
+    const favoriteIntervals = useChartFavorites();
     // 僅日盤：aggregate 前濾掉夜盤 1 分 K、live 夜盤 tick 不入圖，指標
     // 也就只吃日盤 K 棒。只開給日盤 08:45–13:45 的期/選，其他商品一律全盤
     // 存檔值只認已知值，其餘退回全盤
@@ -353,6 +369,9 @@ export function CandleChart({
     const [localSessionMode, setLocalSessionMode] =
         useState<ChartSessionMode | undefined>(propMode);
     const usContract = contract.region === 'US';
+    // 美股指數（SDK 1.8.1）：K 線只有一般盤，沒有逐筆成交 — 即時 K 棒由 quote_idx 併入（同台股指數），
+    // 不顯示盤別選單
+    const usIndex = usContract && contract.security_type === 'IND';
     // 換商品後沿用的值只取這個商品認得的（台股不認美股盤別、美股不認僅日盤）
     const sessionPick = normalizeChartSessionMode(
         (onSessionModeChange ? propMode : localSessionMode) ?? 'all',
@@ -360,15 +379,17 @@ export function CandleChart({
     );
     const canDayOnly = supportsSessionSplit(contract as SessionContractLike);
     const dayOnly = canDayOnly && sessionPick === 'day';
-    // 美股盤別：歷史帶對應的 sessions（舊 sidecar 不認，延長時段退回只畫 App
-    // 開著時收到的成交）；即時成交依 session 欄位併入
-    const usPick = usChartSessionOf(usContract ? sessionPick : undefined);
+    // 美股盤別：歷史帶對應的 sessions；即時成交依 session 欄位併入（美股指數只有一般盤）
+    const usPick = usChartSessionOf(usContract && !usIndex ? sessionPick : undefined);
     const usExtended = usContract && usPick !== 'regular';
-    // 選了延長時段但 sidecar 沒給延長時段歷史（≤1.8.0b3）：提示只有即時
-    const [usExtLiveOnly, setUsExtLiveOnly] = useState(false);
     const [usSessionMenuOpen, setUsSessionMenuOpen] = useState(false);
-    // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）
-    const sessionKey = dayOnly ? 'day' : usContract ? usPick : 'all';
+    // N 分 K 起算點（全域設定，#421）：從開盤起算時的時段種類（null＝整點對齊）。歷史 aggregate、即時成交、
+    // 成交標記用同一個；只有 2–240 分 K、商品有時段表時才有作用，其他情況切換設定不必重建
+    const anchorPref = bucketAnchorKind(useChartBucketAnchor(), usContract ? usSessionKind(usPick) : sessionKindOf(contract), contract as SessionContractLike);
+    const anchorKind = intervalMinutes(interval) > 1 && intervalMinutes(interval) < 1440 ? anchorPref : null;
+    // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）＋起算點：換切法要整組重建 K 棒
+    //（歷史快取與重抓記號用另外的 historyKey，不分週期與起算點，#552）
+    const sessionKey = `${dayOnly ? 'day' : usContract ? usPick : 'all'}${anchorKind ? '|open' : ''}`;
     const pickSessionMode = (m: ChartSessionMode) => {
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
@@ -386,6 +407,12 @@ export function CandleChart({
         onShowHighLowChange?.(!showHighLow);
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
+    const [localLogScale, setLocalLogScale] = useState(logScaleProp ?? false);
+    const logScale = onLogScaleChange ? logScaleProp === true : localLogScale;
+    const toggleLogScale = () => {
+        setLocalLogScale(!logScale);
+        onLogScaleChange?.(!logScale);
+    };
     const [localFills, setLocalFills] = useState<ChartFillsState>(fillsProp ?? 'on');
     const fills = onFillsChange ? fillsProp ?? 'on' : localFills;
     const showFills = fills === 'on';
@@ -441,7 +468,33 @@ export function CandleChart({
     // 歷史斷層自癒（issue #18）：開盤前抓的歷史可能缺少上游尚未發布的
     // 跨午夜夜盤段，live 進來出現大斷層時補抓一次
     const [historySeq, setHistorySeq] = useState(0);
+    // 連線恢復後重抓（#398）：只換失敗那份歷史的 revision（keyRevisionRef），這裡只負責重跑載入
+    const [recoverySeq, setRecoverySeq] = useState(0);
     const gapReloadAtRef = useRef(0);
+    // #545／#552 切走再切回來：快取的歷史停在當初查的時間點，之後即時畫的 K 棒在重建時丟掉、
+    // 切走期間這組也沒收成交。送出查詢之後這張圖收過這份歷史涵蓋的成交，快取就已過時：
+    // 這份歷史用新的 revision 重抓一次，否則當下 K 棒少掉這段成交（開盤價、量不對；空結果則
+    // 把剛畫的 K 棒清掉）。沒收過成交照舊沿用快取、查詢失敗也照舊沿用（重建不反覆重打，
+    // ADR 0002）；只換這一份的 revision，其他份不跟著重抓。
+    // 「一份歷史」＝同一個查詢：商品|美股盤別|查詢日期範圍（週期不同但天數相同、台股全盤／
+    // 僅日盤都共用同一份；換日就是另一份）；成交依來源（商品|美股盤別）計數，美股一筆成交算進每個收它的盤別
+    const tradeSeqRef = useRef(new Map<string, number>());
+    // 歷史 → 這份目前用的 revision、送出查詢時的成交筆數、查詢失敗
+    const historyMemoRef = useRef(new Map<string, { rev: number; seq: number; failed?: true }>());
+    const keyRevisionRef = useRef(new Map<string, number>());
+    // 台股行情 store 的報價在換週期／盤別時會重播、掛上圖時已有的是之前的報價：
+    // 只算這個商品掛上之後換過的新報價
+    const seenQuoteRef = useRef<{ key: string; quote: unknown }>({ key: '', quote: undefined });
+    const remember = <V,>(m: Map<string, V>, key: string, v: V) => {
+        m.delete(key);
+        m.set(key, v);
+        if (m.size > HISTORY_KEY_MEMO_MAX) m.delete(m.keys().next().value!);
+    };
+    const countTrade = (stream: string) => {
+        const n = tradeSeqRef.current.get(stream);
+        if (n === undefined) remember(tradeSeqRef.current, stream, 1);
+        else tradeSeqRef.current.set(stream, n + 1);
+    };
     // 覆蓋率自癒（issue #18 二報）：live 斷層觸發的那次補抓常常太早
     // （上游還沒發布），live bar 一堆積洞就變「內部洞」再也偵測不到 —
     // 載入後直接驗覆蓋率，有缺口就退避排程重抓直到上游補齊（封頂）
@@ -462,9 +515,7 @@ export function CandleChart({
         ? {
               active: usExtended,
               label: usChartSessionLabel(usPick),
-              title: `時段：${usChartSessionTitle(usPick)}${
-                  usExtended && usExtLiveOnly ? '（這個 SDK 版本沒有延長時段歷史，只畫 App 開著時收到的成交）' : ''
-              } — 點選切換`,
+              title: `時段：${usChartSessionTitle(usPick)} — 點選切換`,
               next: usChartSessionValue(usPick),
           }
         : {
@@ -481,7 +532,11 @@ export function CandleChart({
     const usSessions = usContract ? usKbarSessions(usPick) : undefined;
     const quoteKey = contractLinkKey(contract);
     const quote = useQuote(quoteKey);
-    const tf = (isUs ? US_TIMEFRAMES : TIMEFRAMES)[tfIdx] ?? TIMEFRAMES[DEFAULT_TF_IDX]!;
+    // 同一組 (週期, 台股/美股) 給同一個物件：載入歷史的 effect 依賴它
+    const tf = useMemo(() => {
+        const minutes = intervalMinutes(interval);
+        return { label: intervalLabel(interval), minutes, days: fetchDaysFor(minutes, isUs) };
+    }, [interval, isUs]);
     const themeSettings = useThemeSettings();
     // 只取這個布林：別的風控欄位變動時不必重繪整張圖
     const orderLineLock = useSyncExternalStore(subscribeRiskSettings, () => getRiskSettings().orderLineLock);
@@ -715,14 +770,11 @@ export function CandleChart({
     // raw 1-min candles backing the current view — history pages merge here
     // and re-aggregate so buckets spanning a page seam stay correct
     const rawRef = useRef<Candle[]>([]);
-    // 往前翻頁的界線＝已載入「一般盤歷史」最早一根的時間。不能用 rawRef
-    // 第一根：美股延長時段會併入記憶體裡的延長時段 K 棒，它可能比已載入
-    // 的歷史更早（例如上週五盤前），拿它當界線會把中間的一般盤歷史濾掉
-    const historyBoundaryRef = useRef(Infinity);
     const loadMoreRef = useRef<(() => void) | null>(null);
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 觸價警示與委託線只有台股（美股委託走下單／閃電面板與委託分頁）
-    const triggers = useTriggers().filter((t) => !isUs && t.code === contract.code);
+    // 時間條件（指定時間送單、收盤前平倉、括號單的時間出場）沒有觸發價，圖上不畫線、不列標籤
+    const triggers = useTriggers().filter((t) => !isUs && t.code === contract.code && !t.time);
     // 停損停利二擇一：同組的另一邊（圖上標 OCO）
     const pairedOf = (t: (typeof triggers)[number]) =>
         t.group ? triggers.find((x) => x.id !== t.id && x.group === t.group && x.env === t.env) : undefined;
@@ -740,6 +792,27 @@ export function CandleChart({
     const workingOrdersRef = useRef(workingOrders);
     workingOrdersRef.current = workingOrders;
     const orderLinesRef = useRef(new Map<string, IPriceLine>());
+    // 'all'：連不能改價的線（零股）也算 — 鎖定時「點在線上不下單」要涵蓋圖上每一條委託線
+    // 'draggable'：只找可改價的線；零股委託不能改價（#204）。離游標最近的是不能改價的共用編號
+    // 委託（#563）時當作沒有，不改抓旁邊那條
+    const findOrderLine = (y: number, scope: 'all' | 'draggable') => {
+        const series = candleSeriesRef.current;
+        if (!series) return null;
+        // 兩條線很近時抓離游標最近的那條；距離相同取先出現的，但不能改價的（#563）讓給可以改的
+        let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
+        for (const t of workingOrdersRef.current) {
+            if (scope === 'draggable' && !canUpdateOrderPrice(t.order)) continue;
+            const line = orderLinesRef.current.get(orderRowId(t));
+            if (!line) continue;
+            const coord = series.priceToCoordinate(line.options().price);
+            if (coord !== null && Math.abs(coord - y) <= 6 &&
+                (!best || Math.abs(coord - y) < Math.abs(best.coord - y)
+                    || (Math.abs(coord - y) === Math.abs(best.coord - y) && isSharedOrder(best.trade) && !isSharedOrder(t)))) {
+                best = { trade: t, line, coord };
+            }
+        }
+        return scope === 'draggable' && best && isSharedOrder(best.trade) ? null : best;
+    };
     const onOrdersChangedRef = useRef(onOrdersChanged);
     onOrdersChangedRef.current = onOrdersChanged;
 
@@ -756,6 +829,12 @@ export function CandleChart({
         armedTradeKeyRef.current = tradeKey;
         armedDrawingSequenceRef.current = next === 'observe' ? null : drawingsRef.current?.interactionSequence() ?? null;
         setMode(next);
+    };
+    // 只碰 ref 與 setMode，事件處理器可直接呼叫；同一個事件內的 click 不等 render 就已解除
+    const disarmTrade = () => {
+        modeRef.current = 'observe';
+        armedDrawingSequenceRef.current = null;
+        setMode('observe');
     };
     // 美股圖沒有交易工具：從台股切過來時連警示模式也一併解除
     const disarm = mode !== 'observe' && (isUs || (mode !== 'alert' && armedTradeKeyRef.current !== tradeKey));
@@ -776,7 +855,7 @@ export function CandleChart({
         { oddLot: true },
     );
     const oddLastRef = useRef<number | null>(null);
-    oddLastRef.current = oddChartQuote?.tick && Number(oddChartQuote.tick.close) > 0 ? Number(oddChartQuote.tick.close) : null;
+    oddLastRef.current = Number(realTrade(oddChartQuote)?.close) || null; // 試撮不算成交
 
     // legend readout — crosshair position when hovering, latest bar otherwise
     const fmtLegendVal = (v: number, precision?: number) =>
@@ -886,7 +965,24 @@ export function CandleChart({
             // 尚未 render 或某入口未清模式，也不得進入 placeQuickOrder。
             if (m !== 'observe' && (armedDrawingSequenceRef.current === null ||
                 armedDrawingSequenceRef.current !== drawingsRef.current?.interactionSequence())) return;
-            if (!param.point) return;
+            // 副圖的 y 是該窗格自己的座標，換算成主圖價格會是別的價位：不下單、也不帶價
+            if (!param.point || param.paneIndex) return;
+            if (m !== 'observe') {
+                // 委託線的滑鼠按下由下方拖曳 effect 接手，不會走到這裡；觸控沒有 mousedown，
+                // 或按在線旁、放開時落在線上，都在這裡擋。點在自己的委託線上不新增委託：
+                // 可改價的線解除點價，鎖定或不能改價（零股）的線維持點價，與滑鼠一致
+                if (!getRiskSettings().orderLineLock && findOrderLine(param.point.y, 'draggable')) {
+                    disarmTrade();
+                    return;
+                }
+                if (findOrderLine(param.point.y, 'all')) return;
+                // 觸控可直接觸發圖表點擊，沒有先經過 mousedown。選取文字會同步解除點價。
+                const textId = drawingsRef.current?.editableTextAt(param.point);
+                if (textId) {
+                    drawingsRef.current?.select(textId);
+                    return;
+                }
+            }
             const raw = candles.coordinateToPrice(param.point.y);
             if (raw === null) return;
             const c = contractRef.current;
@@ -994,7 +1090,7 @@ export function CandleChart({
                     );
                 });
             }
-            if (!param.point) return;
+            if (!param.point || param.paneIndex) return; // 副圖的 y 不是主圖價位
             const raw = candles.coordinateToPrice(param.point.y);
             if (raw === null) return;
             const c = contractRef.current;
@@ -1098,6 +1194,17 @@ export function CandleChart({
         [contract],
     );
 
+    // 價格座標模式（#415）：只改主圖右側價格軸；均線等疊在主圖的指標與畫圖都用同一個軸換算，
+    // 成交量（vol）與副圖指標各有自己的軸不受影響。組合商品的價差可能是負的，對數軸畫不出來，一律線性
+    const priceScaleLog = logScale && !isCombo;
+    useEffect(() => {
+        // 一併打開自動縮放：手動拖過價格軸（autoScale 關閉）後切換，會用舊的價格範圍換算，K 棒可能跑出畫面
+        chartRef.current?.priceScale('right').applyOptions({
+            mode: priceScaleLog ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+            autoScale: true,
+        });
+    }, [priceScaleLog]);
+
     // 最高／最低標記：顯示開關、主題配色、價格小數位（與 K 棒讀值一致）
     useEffect(() => {
         highLowRef.current?.setStyle({
@@ -1115,8 +1222,12 @@ export function CandleChart({
     // pulled on demand by the visible-range subscription (loadMoreRef)
     useEffect(() => {
         let cancelled = false;
+        let stopWaiting = () => {};
         const loadKey = `${contractLinkKey(contract)}|${tf.minutes}|${sessionKey}`;
+        const barOfLabel = (label: number) => anchoredBarTime(anchorKind, label, tf.minutes, dayShift);
         loadedKeyRef.current = ''; // freeze tick updates while loading — 期間的成交先暫存
+        unpaintedRef.current = { key: '', bars: [] }; // 還沒畫的是舊 K 棒物件，不能再畫
+        replayDueRef.current = true; // 行情 store 目前那一筆補進這一組（見下方 replay）
         pendingTradesRef.current = emptyPending(loadKey);
         const toRaw = (k: Parameters<typeof kbarsToCandles>[0]) => {
             const raw = kbarsToCandles(k);
@@ -1136,7 +1247,6 @@ export function CandleChart({
             barsRef.current = [];
             rawRef.current = [];
             gapReloadAtRef.current = 0;
-            historyBoundaryRef.current = Infinity;
             setDataVersion((v) => v + 1); // 指標跟著清
         }
         setEmpty(false);
@@ -1152,24 +1262,27 @@ export function CandleChart({
             rawRef.current = [];
             setDataVersion((v) => v + 1);
             lastBarRef.current = null;
-            historyBoundaryRef.current = Infinity;
             priceFmtRef.current.sync(contract, lastPriceRef.current);
             loadedKeyRef.current = loadKey; // live bars may build from here
         };
         // 載入期間暫存的成交：1 分 K 標籤比歷史最後一根新的才補（之前的已在
         // 歷史裡），先在記憶體併成 K 棒，回傳整組讓呼叫端一次畫出。暫存滿過
         //（中間有成交沒記到）→ 排一次歷史重抓，不讓缺的量就這樣掉了
+        // 暫存裡最新的一筆在歷史之後（不在歷史裡）：累計基準就是它，不用重新記
+        let newestPendingPastHistory = false;
         const takePending = (bars: Candle[], coveredLabel: number): Candle | null => {
             const pend = pendingTradesRef.current;
             pendingTradesRef.current = emptyPending();
             if (pend.key !== loadKey) return bars[bars.length - 1] ?? null;
+            const newest = pend.trades[pend.trades.length - 1];
+            newestPendingPastHistory = !!newest && candleMinuteLabel(kind, newest.time) > coveredLabel;
             if (pend.overflow) setHistorySeq(nextChartHistoryRevision());
             return mergePendingTrades(
                 bars,
                 pend.trades,
                 coveredLabel,
                 (t) => candleMinuteLabel(kind, t),
-                (label, t) => (dayOnly && !isDaySessionLabel(kind, label) ? null : candleBarTime(kind, t, tf.minutes)),
+                (label, t) => (dayOnly && !isDaySessionLabel(kind, label) ? null : candleBarTime(kind, t, tf.minutes, anchorKind)),
             );
         };
         // 沒有歷史（空結果／失敗）：載入期間的成交全部補上，有就清掉空狀態
@@ -1225,10 +1338,8 @@ export function CandleChart({
                 .then((k) => {
                     if (cancelled || loadedKeyRef.current !== loadKey) return;
                     oldestDay = from;
-                    const boundary = historyBoundaryRef.current;
-                    // 舊 sidecar 忽略 sessions 只回一般盤：單一延長盤別不收這些 K 棒
-                    const foreign = usExtended && usPick !== 'all' && !k.usExtendedHistory;
-                    const older = foreign ? [] : toRaw(k).filter(
+                    const boundary = rawRef.current[0]?.time ?? Infinity;
+                    const older = toRaw(k).filter(
                         (b) => b.time < boundary,
                     );
                     if (older.length === 0) {
@@ -1236,14 +1347,8 @@ export function CandleChart({
                         return;
                     }
                     dryPages = 0;
-                    historyBoundaryRef.current = older[0]!.time;
-                    // 併入的盤前盤後可能比這頁還早 → 依時間合併，否則直接接在前面
-                    const cur = rawRef.current;
-                    rawRef.current =
-                        cur.length > 0 && older[older.length - 1]!.time >= cur[0]!.time
-                            ? mergeCandlesByTime(older, cur)
-                            : [...older, ...cur];
-                    const bars = aggregate(rawRef.current, tf.minutes, dayShift);
+                    rawRef.current = [...older, ...rawRef.current];
+                    const bars = aggregate(rawRef.current, tf.minutes, dayShift, barOfLabel);
                     // re-attach the live tail built from ticks since load —
                     // raw history doesn't contain those bars
                     const existing = barsRef.current;
@@ -1265,23 +1370,30 @@ export function CandleChart({
                 });
         };
 
-        fetchChartHistory(contract, dateStrOffset(tf.days), dateStrOffset(0), {
-            revision: historySeq,
+        // #545／#552 這份歷史送出查詢之後收過成交：換新的 revision 重抓。之後重建照用這個
+        // revision（沿用這次的結果）；更新歷史／斷層補抓的 revision 較新時用那個。
+        // 送出時就記下成交筆數：查詢還在路上時切回來不重複送，載入期間的成交下次切回來才補抓
+        const stream = tradeStreamKey(contractLinkKey(contract), usContract, usPick);
+        const historyKey = `${stream}|${dateStrOffset(tf.days)}|${dateStrOffset(0)}`;
+        const tradeSeq = tradeSeqRef.current.get(stream) ?? 0;
+        let revision = Math.max(historySeq, keyRevisionRef.current.get(historyKey) ?? 0);
+        const memo = historyMemoRef.current.get(historyKey);
+        if (memo?.rev === revision && !memo.failed && tradeSeq > memo.seq) {
+            revision = nextChartHistoryRevision();
+            remember(keyRevisionRef.current, historyKey, revision);
+        }
+        if (memo?.rev !== revision) remember(historyMemoRef.current, historyKey, { rev: revision, seq: tradeSeq });
+        const [start, end] = [dateStrOffset(tf.days), dateStrOffset(0)];
+        fetchChartHistory(contract, start, end, {
+            revision,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
             usSessions,
         })
             .then((k) => {
                 if (cancelled || !candleSeriesRef.current) return;
-                // 美股延長時段：SDK 1.8.0 起歷史本身就照盤別回（kbars 帶 sessions）。
-                // 舊 sidecar 忽略 sessions、只回一般盤時：全時段接上記憶體裡 App 開著時
-                // 收到的延長時段 1 分 K（分鐘標籤不重疊：一般盤 09:31–16:00），單一延長
-                // 盤別只畫記憶體裡的（一般盤歷史不屬於它）
-                const history = toRaw(k);
-                const liveOnly = usExtended && !k.usExtendedHistory;
-                setUsExtLiveOnly(liveOnly);
-                const regular = liveOnly && usPick !== 'all' ? [] : history;
-                const raw = liveOnly ? mergeCandlesByTime(regular, getUsExtendedBars(quoteKey, usLiveFallbackSessions(usPick))) : regular;
-                const bars = aggregate(raw, tf.minutes, dayShift);
+                // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
+                const raw = toRaw(k);
+                const bars = aggregate(raw, tf.minutes, dayShift, barOfLabel);
                 if (bars.length === 0) {
                     clearSeries();
                     setEmpty(true);
@@ -1290,13 +1402,15 @@ export function CandleChart({
                     return;
                 }
                 rawRef.current = raw;
-                historyBoundaryRef.current = regular[0]?.time ?? Infinity;
                 // 1 分 K 標籤是結束時間：標籤 ≤ 歷史最後一根的成交都已在歷史裡
                 const tail = takePending(bars, raw[raw.length - 1]!.time);
                 priceFmtRef.current.sync(contract, tail?.close ?? null);
                 applyBars(bars);
                 lastBarRef.current = tail;
                 loadedKeyRef.current = loadKey;
+                // 歷史已含到查詢那一刻的量：上一筆在歷史裡時累計量重新記基準，下一筆的差
+                // 不跨過歷史（上一筆是歷史之後的暫存成交就接著算）
+                if (!newestPendingPastHistory) liveCumRef.current = { key: quoteKey, state: emptyCumulativeVolume() };
                 loadMoreRef.current = loadMore;
                 chartRef.current?.timeScale().scrollToRealTime();
                 // a manual price-axis drag disables autoScale and pins the
@@ -1307,9 +1421,16 @@ export function CandleChart({
                     .priceScale()
                     .applyOptions({ autoScale: true });
             })
-            .catch(() => {
+            .catch((error: unknown) => {
+                // 失敗照舊沿用（不因切回來重打），等使用者手動更新；連線還沒接上的，恢復後重抓一次
+                const failed = historyMemoRef.current.get(historyKey);
+                if (failed?.rev === revision) failed.failed = true;
                 if (cancelled) return;
-                // 保留即時作畫；歷史查詢失敗後由使用者手動更新。
+                stopWaiting = reloadAfterRecovery(error, { contract, start, end, revision, usSessions }, (next) => {
+                    remember(keyRevisionRef.current, historyKey, next);
+                    setRecoverySeq(next);
+                });
+                // 保留即時作畫；其他原因的失敗由使用者手動更新。
                 clearSeries();
                 setEmpty(true);
                 setHistoryError(true);
@@ -1321,8 +1442,9 @@ export function CandleChart({
             });
         return () => {
             cancelled = true;
+            stopWaiting();
         };
-    }, [contract, tf, historySeq, dayOnly, usPick]);
+    }, [contract, tf, historySeq, recoverySeq, dayOnly, usPick, anchorKind]);
 
     // Live trade/index quote -> update the current bar. Index products use
     // quote_idx rather than the regular tick stream in Shioaji 1.7.
@@ -1331,54 +1453,41 @@ export function CandleChart({
         const p = Number(liveQuote.close);
         if (Number.isFinite(p)) lastPriceRef.current = p;
     }
-    // 一筆成交併進目前的 K 棒（台股從行情 store、美股從逐筆通知進來）。
+    // 一筆成交併進目前的 K 棒（成交從逐筆通知、指數從行情 store 進來）。
     // 時間、時段與分桶都由 chart-trade 決定（與走勢圖同一套）
-    const applyTradeRef = useRef<(trade: ChartTrade) => void>(() => {});
-    applyTradeRef.current = (trade) => {
-        const { time: tickTime, price, volume } = trade;
-        if (!Number.isFinite(price) || !Number.isFinite(tickTime)) return;
-        const liveKey = `${quoteKey}|${tf.minutes}|${sessionKey}`;
-        // history for this (symbol, timeframe) not in place yet — 暫存，
-        // 載入完成後補（見 takePending）；滿了會標 overflow 並重抓歷史
-        if (loadedKeyRef.current !== liveKey) {
-            const pend = pendingTradesRef.current;
-            if (pend.key === liveKey) pushPending(pend, trade);
-            return;
+    // deferPaint：只併進記憶體裡的 K 棒，畫面等行情 store 下一次通知（50ms 一批）再一起畫
+    // （台股逐筆，UX-PERF-1：逐筆通知不直接更新畫面）；見 paintLiveBars
+    const applyTradeRef = useRef<(trade: ChartTrade, deferPaint?: boolean) => void>(() => {});
+    // 即時量的累計基準（liveTradeVolume）：換商品、載入完歷史、美股成交串流重連時重新記
+    const liveCumRef = useRef({ key: '', state: emptyCumulativeVolume() });
+    const liveCum = (key: string) => {
+        if (liveCumRef.current.key !== key) liveCumRef.current = { key, state: emptyCumulativeVolume() };
+        return liveCumRef.current.state;
+    };
+    // 逐筆熱路徑：三個部分都沒變就用上一次的字串（不每筆組一次）
+    const twCumScopeRef = useRef({ epoch: NaN, date: '', code: '', scope: '' });
+    const twCumScope = (date: string) => {
+        const m = twCumScopeRef.current;
+        const epoch = streamConnectionEpoch();
+        if (epoch !== m.epoch || date !== m.date || targetCodeRef.current !== m.code) {
+            twCumScopeRef.current = { epoch, date, code: targetCodeRef.current, scope: `${epoch}|${date}|${targetCodeRef.current}` };
         }
+        return twCumScopeRef.current.scope;
+    };
+    // 載入歷史（掛上圖、換週期／盤別、重抓）後要把行情 store 目前那一筆補進新的一組
+    const replayDueRef = useRef(false);
+    // 台股逐筆的 scope 要帶實際合約（連續月換約時累計量不能接著相減）
+    const targetCodeRef = useRef('');
+    targetCodeRef.current = contract.target_code ?? '';
+    // 併好、還沒畫的 K 棒（依時間；同一根只留一筆）。載入歷史時清掉（舊的 K 棒物件不能再畫）
+    const unpaintedRef = useRef<{ key: string; bars: { bar: Candle; isNew: boolean; priced: boolean }[] }>({ key: '', bars: [] });
+    const drawLiveBar = (bar: Candle, isNew: boolean, priced: boolean) => {
         const series = candleSeriesRef.current;
         if (!series) return;
-        // 只加量的成交（美股零股等）價格不入圖，也不拿來決定價格精度
-        if (!trade.volumeOnly) priceFmtRef.current.sync(contract, price);
-        const label = candleMinuteLabel(kind, tickTime);
-        // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
-        if (dayOnly && !isDaySessionLabel(kind, label)) return;
-        const bucketSec = tf.minutes * 60;
-        // 分桶見 chart-trade：台股照 main（[m, m+60) → m+60），美股 close-label-
-        // right＋收盤競價歸 16:00
-        const bucket = candleBarTime(kind, tickTime, tf.minutes);
-        const tail = lastBarRef.current;
-        // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
-        // → 排程一次歷史補抓把洞補起來；live 桶照常先畫，補抓完成後
-        // 整段重建。120s 節流避免上游持續缺料時反覆打
-        // 美股延長時段：盤前、盤後、夜盤成交稀疏，隔很久才一筆是常態，不補抓
-        const usExtendedOnly =
-            usExtended && !isUsRegularLabel(label);
-        if (
-            tail &&
-            !usExtendedOnly &&
-            bucket - tail.time > bucketSec * 3 &&
-            Date.now() - gapReloadAtRef.current > 120_000
-        ) {
-            gapReloadAtRef.current = Date.now();
-            setHistorySeq(nextChartHistoryRevision());
-        }
-        // 比尾端舊的桶（亂序或晚到的成交）丟掉：舊 K 棒已含在歷史裡，
-        // 尾端也不能動
-        const merged = mergeTradeIntoBars(barsRef.current, tail, bucket, price, volume, trade.volumeOnly);
-        if (!merged) return;
-        const bar = merged.bar;
-        if (merged.kind === 'new') setDataVersion((v) => v + 1);
-        lastBarRef.current = bar;
+        // 價格精度／跳動點（#422）跟著實際入圖的收盤價：被丟掉的亂序成交、僅日盤濾掉的夜盤
+        // 成交不能改格式；只加量的成交（美股零股等）價格不入圖，也不拿來決定
+        if (priced) priceFmtRef.current.sync(contract, bar.close);
+        if (isNew) setDataVersion((v) => v + 1);
         try {
             series.update({
                 time: bar.time as UTCTimestamp,
@@ -1402,28 +1511,152 @@ export function CandleChart({
         setEmpty(false);
         setHistoryError(false);
     };
+    const paintLiveBars = () => {
+        const pending = unpaintedRef.current;
+        if (!pending.bars.length) return;
+        unpaintedRef.current = { key: '', bars: [] };
+        if (pending.key !== loadedKeyRef.current) return;
+        for (const { bar, isNew, priced } of pending.bars) drawLiveBar(bar, isNew, priced);
+    };
+    const liveKey = `${quoteKey}|${tf.minutes}|${sessionKey}`;
+    applyTradeRef.current = (trade, deferPaint = false) => {
+        const { time: tickTime, price, volume } = trade;
+        if (!Number.isFinite(price) || !Number.isFinite(tickTime)) return;
+        // history for this (symbol, timeframe) not in place yet — 暫存，
+        // 載入完成後補（見 takePending）；滿了會標 overflow 並重抓歷史
+        if (loadedKeyRef.current !== liveKey) {
+            const pend = pendingTradesRef.current;
+            if (pend.key === liveKey) pushPending(pend, trade);
+            return;
+        }
+        const series = candleSeriesRef.current;
+        if (!series) return;
+        const label = candleMinuteLabel(kind, tickTime);
+        // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
+        if (dayOnly && !isDaySessionLabel(kind, label)) return;
+        const bucketSec = tf.minutes * 60;
+        // 分桶見 chart-trade：台股照 main（[m, m+60) → m+60），美股 close-label-
+        // right＋收盤競價歸 16:00
+        const bucket = candleBarTime(kind, tickTime, tf.minutes, anchorKind);
+        const tail = lastBarRef.current;
+        // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
+        // → 排程一次歷史補抓把洞補起來；live 桶照常先畫，補抓完成後
+        // 整段重建。120s 節流避免上游持續缺料時反覆打
+        // 美股延長時段：盤前、盤後、夜盤成交稀疏，隔很久才一筆是常態，不補抓
+        const usExtendedOnly =
+            usExtended && !isUsRegularLabel(label);
+        if (
+            tail &&
+            !usExtendedOnly &&
+            bucket - tail.time > bucketSec * 3 &&
+            Date.now() - gapReloadAtRef.current > 120_000
+        ) {
+            gapReloadAtRef.current = Date.now();
+            setHistorySeq(nextChartHistoryRevision());
+            // 補抓會換掉還沒畫的 K 棒：這一筆照舊馬上畫（120s 節流，不是熱路徑）
+            deferPaint = false;
+        }
+        // 比尾端舊的桶（亂序或晚到的成交）丟掉：舊 K 棒已含在歷史裡，
+        // 尾端也不能動
+        const merged = mergeTradeIntoBars(barsRef.current, tail, bucket, price, volume, trade.volumeOnly);
+        if (!merged) return;
+        const bar = merged.bar;
+        lastBarRef.current = bar;
+        if (!deferPaint) {
+            drawLiveBar(bar, merged.kind === 'new', !trade.volumeOnly);
+            return;
+        }
+        const pending = unpaintedRef.current;
+        if (pending.key !== liveKey) unpaintedRef.current = { key: liveKey, bars: [] };
+        const list = unpaintedRef.current.bars;
+        const last = list[list.length - 1];
+        if (last?.bar === bar) {
+            last.isNew ||= merged.kind === 'new';
+            last.priced ||= !trade.volumeOnly;
+        } else list.push({ bar, isNew: merged.kind === 'new', priced: !trade.volumeOnly });
+    };
     useEffect(() => {
-        // 美股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏），
-        // 改用下方的逐筆通知
-        if (isUs) return;
+        // 台股逐筆併好的 K 棒：行情 store 每 50ms 通知一次，跟著這一批一起畫
+        paintLiveBars();
+        // 載入歷史（掛上圖、換週期／盤別、重抓）的 effect 在這之前跑：store 目前那一筆
+        // 補進新的一組（歷史可能還沒有進行中的這一分）
+        const replay = replayDueRef.current;
+        replayDueRef.current = false;
+        // 美股個股不走這裡：見下方的逐筆通知。美股指數沒有逐筆，和台股指數一樣用
+        // quote_idx（時間是美東牆鐘）
+        if (isUs && !usIndex) return;
+        const seen = seenQuoteRef.current;
+        const fresh = seen.key === quoteKey && seen.quote !== liveQuote;
+        seenQuoteRef.current = { key: quoteKey, quote: liveQuote };
         if (!liveQuote || liveQuote.code !== quoteKey) return;
+        // 台股成交：每一筆由下方的逐筆通知併入（行情 store 只看得到每一批的最後一筆，
+        // 開盤價、量會漏，#555）；這裡只補 store 目前那一筆
+        const isTick = liveQuote === quote?.tick;
+        if (isTick && !replay) return;
         // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
         // Y 軸尺度撐爆（issue #5），一律排除
         if ('simtrade' in liveQuote && liveQuote.simtrade) return;
         const trade = twChartTrade(liveQuote.date, liveQuote.time, Number(liveQuote.close), quote?.tick?.volume ?? 0);
-        if (trade) applyTradeRef.current(trade);
-    }, [liveQuote, quote?.tick?.volume, quoteKey, isUs, tf.minutes, dayOnly]);
+        if (!trade) return;
+        // 成交筆數（#552）：逐筆通知已經算過台股成交；指數在這裡算
+        if (fresh && !isTick) countTrade(tradeStreamKey(quoteKey, isUs, usPick));
+        // 還沒有累計基準（剛掛上圖）：補進來的這一筆就是基準
+        const cum = liveCum(quoteKey);
+        if (isTick && !(cum.total > 0)) liveTradeVolume(cum, quote?.tick?.total_volume, trade.volume, trade.time, twCumScope(liveQuote.date));
+        applyTradeRef.current(trade);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 依賴含載入歷史 effect 的全部依賴：補入要和那次載入在同一輪跑
+    }, [liveQuote, quoteKey, isUs, usIndex, contract, tf, dayOnly, historySeq, recoverySeq, usPick, anchorKind]);
+    // 台股：每筆成交（onAnyTick，已排除試撮與零股）併進記憶體裡的 K 棒，畫面跟著行情
+    // store 的通知一批一起畫。量用累計量前後兩筆的差（liveTradeVolume）：伺服器端落後
+    // 丟掉的成交也算得到；重新連線、換日重新記基準；亂序晚到的不入圖
+    // UX-PERF-1 核准的逐筆用法（維護者 2026-12-19；known-exceptions.md）：逐筆只動記憶體，效能測試見 candle-chart-live-perf.test.tsx
+    useEffect(() => {
+        if (isUs) return;
+        return onAnyTick((tick) => {
+            if (tick.code !== quoteKey) return;
+            const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
+            if (!trade) return;
+            countTrade(tradeStreamKey(quoteKey, false, ''));
+            const volume = liveTradeVolume(liveCum(quoteKey), tick.total_volume, tick.volume, trade.time, twCumScope(tick.date));
+            if (volume === null) return;
+            trade.volume = volume;
+            applyTradeRef.current(trade, true);
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isUs, quoteKey]);
     // 美股：每筆成交（recordUsTick 的通知，帶 session 與單筆量）依 session 欄位
     // 只併選定盤別的成交（一般盤＝一般盤＋收盤競價；與歷史查的 sessions 一致）。
-    // 零股、特殊條件成交只加量（usChartTrade 的 volumeOnly）
+    // 零股、特殊條件成交只加量（usChartTrade 的 volumeOnly）。量用累計量前後兩筆的差：
+    // 預設訂的 Tick 不含零股與特殊條件成交（#555）。每一筆都要記累計（不論畫不畫），
+    // 差只在同一個盤別內算；美股成交串流斷線重連後重新記基準；亂序晚到的不入圖
     useEffect(() => {
-        if (!isUs) return;
-        return subscribeUsSessionTicks(quoteKey, () => {
+        if (!isUs || usIndex) return;
+        const offReset = onUsTickStreamReset(() => { liveCumRef.current = { key: quoteKey, state: emptyCumulativeVolume() }; });
+        const offTicks = subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
-            const trade = meta ? usChartTrade(meta, usPick) : null;
-            if (trade) applyTradeRef.current(trade);
+            if (!meta) return;
+            // 這筆成交算進每個收它的盤別（與 usChartTrade 同一套判斷）。牆鐘只有盤後要看
+            // （收盤競價歸一般盤），其他盤別只看 session 欄位：逐筆熱路徑上不多換算一次牆鐘
+            const wall = meta.session === 'AfterHours' ? nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts) : 0;
+            // 累計量的差只在同一個盤別內算；收盤競價（session 是盤後）算一般盤
+            const scope = meta.session === 'AfterHours' && isUsRegularTrade(meta.session, wall) ? 'Regular' : meta.session;
+            const volume = liveTradeVolume(liveCum(quoteKey), meta.totalVolume, meta.volume, meta.tsUs !== undefined ? meta.tsUs / 1e6 : meta.ts / 1000, scope);
+            if (meta.volume > 0 && Number.isFinite(wall) && Number.isFinite(Number(meta.price))) {
+                for (const s of US_CHART_SESSIONS) if (usSessionAcceptsTrade(s.key, meta.session, wall)) countTrade(tradeStreamKey(quoteKey, true, s.key));
+            }
+            const trade = usChartTrade(meta, usPick);
+            if (!trade || volume === null) return;
+            trade.volume = volume;
+            // 只加量的成交沒有量可加（重複、亂序）就不用動 K 棒
+            if (trade.volumeOnly && !(volume > 0)) return;
+            applyTradeRef.current(trade);
         });
-    }, [isUs, quoteKey, usPick]);
+        return () => {
+            offReset();
+            offTicks();
+        };
+    }, [isUs, usIndex, quoteKey, usPick]);
 
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
     const [customVer, setCustomVer] = useState(0);
@@ -1443,7 +1676,8 @@ export function CandleChart({
 
     // indicator instances → chart series: overlays on the main pane,
     // every oscillator instance in its own sub-pane (lightweight-charts v5)
-    const instancesKey = JSON.stringify(instances);
+    // visibleTf 白名單可到兩百多個分鐘數，只在 instances 換了才重新序列化
+    const instancesKey = useMemo(() => JSON.stringify(instances), [instances]);
     useEffect(() => {
         const chart = chartRef.current;
         if (!chart) return;
@@ -1503,7 +1737,7 @@ export function CandleChart({
             if (!def) continue;
             if (inst.hidden) continue; // 眼睛關閉 — 保留設定不畫線
             // 時框顯示設定（TradingView Visibility on intervals）
-            if (inst.visibleTf && !inst.visibleTf.includes(tf.minutes)) {
+            if (!indicatorShownOnTf(inst, tf.minutes)) {
                 continue;
             }
             const params: Record<string, number> = {};
@@ -1755,6 +1989,15 @@ export function CandleChart({
         } catch {
             // pane API differences must never take the chart down
         }
+        // 對數座標只給主圖（#415）：lightweight-charts 會把主圖 right 軸的設定當成之後新建
+        // pane 的預設，副圖重建後明確設回線性
+        try {
+            for (let i = chart.panes().length - 1; i >= 1; i--) {
+                chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal });
+            }
+        } catch {
+            // pane API differences must never take the chart down
+        }
         paneAssignRef.current = paneAssign;
         // 副圖 legend 跟著自己的 pane 走 — 量出每個 pane 在 host 內的
         // top offset，pane 被拖動改高度時 ResizeObserver 會重新量
@@ -1908,7 +2151,7 @@ export function CandleChart({
     const fillListId = useId();
     const fillView = useChartFills({
         chartRef, seriesRef: candleSeriesRef, trades, contract, account: orderAccountView.active, accounts: fillAccounts,
-        bars: barsRef.current, dataVersion, minutes: tf.minutes, dayOnly, visible: showFills && fillsEnabled,
+        bars: barsRef.current, dataVersion, minutes: tf.minutes, dayOnly, anchorKind, visible: showFills && fillsEnabled,
         ready: fillsReady && drawnKeyRef.current === fillBarsKey, retain: fillsRetain, env: fillsEnv,
         context: fillContext, style: fillStyle, shape: fillShape, priceDecimals: ohlcDecimals, up: fillColors.buy, down: fillColors.sell, labelBg: colors.labelBg,
         // 成交標籤避開最高／最低標記
@@ -1933,7 +2176,7 @@ export function CandleChart({
     // draw working-order price lines (buy=up color / sell=down color)
     const orderKey = JSON.stringify(
         workingOrders.map((t) => [
-            t.order.id,
+            orderRowId(t),
             t.status.modified_price || t.order.price,
             remainingWorkingOrderQuantity(t),
         ]),
@@ -1946,7 +2189,7 @@ export function CandleChart({
             const price = t.status.modified_price || t.order.price;
             const remaining = remainingWorkingOrderQuantity(t);
             lines.set(
-                t.order.id,
+                orderRowId(t),
                 series.createPriceLine({
                     price,
                     color: t.order.action === 'Buy' ? colors.up : colors.down,
@@ -1954,7 +2197,7 @@ export function CandleChart({
                     lineStyle: 0, // solid
                     axisLabelVisible: true,
                     // 非現股的委託標出信用條件（融資買2、現沖賣1）
-                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
+                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || isSharedOrder(t) || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
                 }),
             );
         }
@@ -1970,7 +2213,7 @@ export function CandleChart({
     const drawingArmedRef = useRef(false);
     const drawingsRef = useRef<ChartDrawingsApi | null>(null);
     const cancelOrderDragRef = useRef<() => boolean>(() => false);
-    const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${sessionKey}:${historySeq}`;
+    const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${sessionKey}:${historySeq}:${recoverySeq}`;
     const orderDragContextRef = useRef(orderDragContext);
     orderDragContextRef.current = orderDragContext;
     // 舊委託線被重建前也要還原／解除拖曳；render 後、effect 前的事件由 context 核對阻擋。
@@ -2020,26 +2263,6 @@ export function CandleChart({
         const yOf = (e: MouseEvent) =>
             e.clientY - host.getBoundingClientRect().top;
 
-        // includeFixed：連不能改價的線（零股）也算 — 鎖定時「點在線上不下單」要涵蓋圖上每一條委託線
-        const findNear = (y: number, includeFixed = false) => {
-            const series = candleSeriesRef.current;
-            if (!series) return null;
-            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的
-            let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
-            for (const t of workingOrdersRef.current) {
-                // 零股委託不能改價（#204）：委託線不可拖曳
-                if (!includeFixed && !canUpdateOrderPrice(t.order)) continue;
-                const line = orderLinesRef.current.get(t.order.id);
-                if (!line) continue;
-                const coord = series.priceToCoordinate(line.options().price);
-                if (coord !== null && Math.abs(coord - y) <= 6 &&
-                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
-                    best = { trade: t, line, coord };
-                }
-            }
-            return best;
-        };
-
         // 畫圖的浮動工具列／文字框蓋在委託線上時，那一下屬於它們
         const onOverlay = (e: MouseEvent) =>
             !!(e.target as HTMLElement | null)?.closest?.('[data-drawing-overlay]');
@@ -2047,6 +2270,9 @@ export function CandleChart({
         // 委託線能不能接手這一下（見 orderLineMayTakePointer）。右側把手
         // 區＝價格軸上委託線自己的價格標籤（不含繪圖區）
         const mayTake = (e: MouseEvent) => {
+            // 看不到的委託線，換算出的 y 會落在主圖之外（副圖、時間軸）：那裡抓不到線
+            const pane = chartRef.current?.panes()[0]?.getHTMLElement()?.getBoundingClientRect();
+            if (pane && (e.clientY < pane.top || e.clientY > pane.bottom)) return false;
             const d = drawingsRef.current;
             const rect = host.getBoundingClientRect();
             const axis = chartRef.current?.priceScale('right').width() ?? 60;
@@ -2056,7 +2282,8 @@ export function CandleChart({
                 drawingArmed: drawingArmedRef.current,
                 defaultPrevented: e.defaultPrevented,
                 // 價格軸上沒有畫圖物件（只畫在繪圖區）；線端的命中容差不算
-                drawingHit: onLabel ? null : (d?.drawingAt(e) ?? null),
+                // 點價時畫圖物件不收滑鼠，重疊處由委託線接手
+                drawingHit: onLabel || modeRef.current !== 'observe' ? null : (d?.drawingAt(e) ?? null),
                 drawingBusy: d?.drawingBusy() ?? false,
                 inGrip: onLabel,
             });
@@ -2065,7 +2292,7 @@ export function CandleChart({
         const hover = (e: MouseEvent) => {
             if (dragging || onOverlay(e)) return;
             // 防拖中不找線，下面一併清掉改價游標
-            const near = getRiskSettings().orderLineLock ? null : findNear(yOf(e));
+            const near = getRiskSettings().orderLineLock ? null : findOrderLine(yOf(e), 'draggable');
             // 武裝畫圖工具、或這個位置歸畫圖物件時委託線不接手，游標交給畫圖
             if (!near || !mayTake(e)) {
                 if (host.style.cursor === 'ns-resize') host.style.cursor = '';
@@ -2075,20 +2302,23 @@ export function CandleChart({
         };
 
         const down = (e: MouseEvent) => {
-            if (getRiskSettings().orderLineLock && modeRef.current === 'observe') return;
-            if (e.button !== 0 || onOverlay(e)) return;
-            // 「委託線優先」只在瀏覽模式：武裝畫圖工具時這一下屬於畫圖，
-            // 在委託價附近畫線不能變成改價；別的 handler 已經接手的一下
-            // 也不能同時拖畫圖又送出改價
+            const armed = modeRef.current !== 'observe';
             const locked = getRiskSettings().orderLineLock;
-            const hit = findNear(yOf(e), locked);
-            if (!hit || !mayTake(e)) return;
-            if (locked) {
-                // 已武裝時仍吃掉委託線點擊，避免穿透成新委託。
+            if (locked && !armed) return;
+            if (e.button !== 0 || onOverlay(e)) return;
+            // 武裝畫圖工具時這一下屬於畫圖，在委託價附近畫線不能變成改價；
+            // 別的 handler 已經接手的一下也不能同時拖畫圖又送出改價
+            const hit = locked ? null : findOrderLine(yOf(e), 'draggable');
+            if (!(hit || (armed && findOrderLine(yOf(e), 'all'))) || !mayTake(e)) return;
+            if (!hit) {
+                // 已武裝時，鎖定或不能改價（零股、共用編號）的線仍吃掉點擊，避免穿透成新委託。
                 e.preventDefault();
                 e.stopPropagation();
                 return;
             }
+            // 開始改價就結束這次點價：下面的 prepareOrderDrag 會使武裝序號失效，
+            // 不一起解除的話提示還在、之後點圖卻不會下單
+            if (armed) disarmTrade();
             // 價格軸把手可接手，但不能與未結束的畫圖拖曳／文字／量測共存。
             drawingsRef.current?.prepareOrderDrag();
             e.preventDefault();
@@ -2139,23 +2369,31 @@ export function CandleChart({
                 const orig =
                     d.trade.status.modified_price || d.trade.order.price;
                 if (d.price === orig) return;
+                const change = `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`;
+                // 委託價沒變時 orderKey 不變，畫線 effect 不會重跑。
+                const restoreLine = () => {
+                    if (orderLinesRef.current.get(d.trade.order.id) !== d.line) return;
+                    // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
+                    if (dragging?.line === d.line) dragging.originalPrice = orig;
+                    else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
+                };
+                const sentAt = Date.now();
                 updateOrderPrice(d.trade.order.id, d.price)
                     .then(() => {
-                        notify({
-                            kind: 'ok',
-                            title: '✏️ 改價已送出',
-                            body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
-                        });
+                        notify({ kind: 'info', title: '改價已送出', body: `${change}；等待確認` });
                         onOrdersChangedRef.current?.();
+                        void changeResult(d.trade, { kind: 'price', price: d.price }, sentAt).then(r => {
+                            if (r === 'refused') restoreLine();
+                            if (r !== 'unconfirmed') return;
+                            // 可能只是慢：線先留在新價格，之後的回報或更新委託看出沒改成才拉回
+                            notify(changeUnconfirmedNotice('改價', change));
+                            void changeNotAppliedLater(d.trade, { kind: 'price', price: d.price }, sentAt).then(unchanged => { if (unchanged) restoreLine(); });
+                        });
                     })
                     .catch((err) => {
-                        // 失敗時委託價沒變，orderKey 不變，畫線 effect 不會重跑。
-                        if (orderLinesRef.current.get(d.trade.order.id) === d.line) {
-                            // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
-                            if (dragging?.line === d.line) dragging.originalPrice = orig;
-                            else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
-                        }
-                        reportOrderError('改價', err, notify);
+                        restoreLine();
+                        reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                        if ((err as { orderRefused?: boolean } | null)?.orderRefused) reconcileAfterUnknownOutcome(); // 清掉「改單結果待確認」
                         onOrdersChangedRef.current?.();
                     });
             };
@@ -2186,9 +2424,11 @@ export function CandleChart({
     useEffect(() => {
         barTimesRef.current = barsRef.current.map((b) => b.time);
     }, [dataVersion]);
+    const crosshairFree = useChartCrosshairFree();
     const drawings = useChartDrawings({
         contract,
-        contextKey: `${tf.minutes}:${sessionKey}:${historySeq}`,
+        panelId,
+        contextKey: `${tf.minutes}:${sessionKey}:${historySeq}:${recoverySeq}`,
         hostRef,
         chartRef,
         seriesRef: candleSeriesRef,
@@ -2205,9 +2445,16 @@ export function CandleChart({
         // （零股＝股數）。不知道乘數時不顯示損益
         pnlPerPoint: drawingPnlPerPoint(contract, orderMarket, orderSettings),
         chartBackground: colors.labelBg,
+        // 設定「十字線自由移動」（#422）：開＝游標在哪就在哪（Normal）；預設 Magnet 吸到收盤價
+        crosshairMode: crosshairFree ? CrosshairMode.Normal : CrosshairMode.Magnet,
     });
     drawingArmedRef.current = drawings.tool !== null;
     drawingsRef.current = drawings;
+    useEffect(() => {
+        if (!startAlert) return;
+        if (!isUs) setTradeMode('alert');
+        startAlert();
+    }, [startAlert]);
 
     // 畫圖存不進 localStorage（配額滿）— 畫面上的物件還在，但關掉就沒了。
     // 多張圖同時訂閱，notice 只由第一張拿到的圖發出
@@ -2244,10 +2491,13 @@ export function CandleChart({
                 lineWidth: 1,
                 lineStyle: 2, // dashed
                 axisLabelVisible: true,
+                // 價格軸標籤依跳動點顯示（#422）；觸發價不在跳動點上（警示可以設任意價）時
+                // 標題補上實際觸發價，不讓吸附後的標籤當成觸發價
                 title:
-                    t.kind === 'alert'
+                    (t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`,
+                        : `${t.role === 'entry' ? '觸價' : t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`) +
+                    (contract.region === 'US' || contract.security_type === 'IND' || roundToTick(contract, t.price) === t.price ? '' : ` ${t.price}`),
             }),
         );
         return () => {
@@ -2261,8 +2511,7 @@ export function CandleChart({
         if (!def) return null;
         const idx = instances.findIndex((i) => i.id === inst.id);
         const vals = legendValues[inst.id] ?? [];
-        const offTf =
-            !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
+        const offTf = !indicatorShownOnTf(inst, tf.minutes);
         const dimmed = inst.hidden || offTf;
         const nameColor = outputStyle(inst, def, def.outputs[0]!.key).color;
         return (
@@ -2468,8 +2717,7 @@ export function CandleChart({
     const mainLegendInsts = instances.filter((inst) => {
         const def = DEF_BY_TYPE.get(inst.type);
         if (!def) return false;
-        const offTf =
-            !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
+        const offTf = !indicatorShownOnTf(inst, tf.minutes);
         return (
             def.category === 'overlay' ||
             !!inst.hidden ||
@@ -2494,6 +2742,13 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+    useChartShortcuts(hostRef, `.${styles.wrap}`, {
+        interval: (n) => { const id = favoriteIntervals[n - 1]; if (id) pickInterval(id); },
+        // 和工具列的按鈕一樣：沒有畫圖時不作用
+        hideDrawings: () => { if (drawings.allHidden || drawings.drawings.length) drawings.setAllHidden(!drawings.allHidden); },
+    });
+    // 隱藏全部畫圖中（#406）：圖上寫明，免得以為畫圖不見了。各自隱藏的物件不算在內
+    const hiddenDrawings = drawings.allHidden ? drawings.drawings.filter((d) => !d.hidden).length : 0;
     const fillTip = showFills && fillsEnabled && !fillListOpen && shownMode === 'observe' && !drawings.tool && fillView.hoveredFills.length > 0;
     // 換根或提示框消失時，停留夠久的那根才寫進 lastFillBarRef
     const tipTime = fillTip ? fillView.hoveredFills[0]!.time : null;
@@ -2507,15 +2762,7 @@ export function CandleChart({
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
             onFocusCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}>
             <div className={styles.toolbar}>
-                {TIMEFRAMES.map((t, i) => (
-                    <button
-                        key={t.label}
-                        className={styles.tfBtn[i === tfIdx ? 'active' : 'normal']}
-                        onClick={() => pickTimeframe(i)}
-                    >
-                        {t.label}
-                    </button>
-                ))}
+                <ChartIntervalPicker value={interval} onChange={pickInterval} />
                 {canDayOnly && !isUs && (
                     // 單一切換鈕 — 工具列寬度吃緊，不另開「全盤」鈕與分隔線，
                     // 窄面板才不會提早折行。台股期選：亮＝僅日盤
@@ -2528,7 +2775,7 @@ export function CandleChart({
                         {sessionBtn.label}
                     </button>
                 )}
-                {isUs && (
+                {isUs && !usIndex && (
                     // 美股盤別：同一個位置的一顆鈕，顯示目前盤別，點開選單五選一
                     // （與走勢圖的時段選單同一組選項）。一般盤以外亮起
                     <span className={styles.sessionMenuWrap}>
@@ -2566,18 +2813,6 @@ export function CandleChart({
                         )}
                     </span>
                 )}
-                {usExtended && usExtLiveOnly && (
-                    // SDK 沒回延長時段歷史時才標：明白標出來，不讓人以為圖上就是完整的延長時段；
-                    // 有歷史（usExtendedHistory）就不顯示，同 intraday-chart
-                    <span
-                        className={styles.tfBtn.normal}
-                        style={{ cursor: 'default' }}
-                        data-testid='us-extended-note'
-                        title='SDK 的歷史只有一般盤；盤前、盤後、夜盤只畫 App 開著時收到的成交，之前的不會出現'
-                    >
-                        延長時段僅即時
-                    </span>
-                )}
                 <button
                     className={styles.iconBtn}
                     onClick={resetView}
@@ -2604,13 +2839,26 @@ export function CandleChart({
                 >
                     <ArrowUpDown size={12} />
                 </button>
+                {!isCombo && (
+                    <button
+                        className={styles.tfBtn[logScale ? 'active' : 'normal']}
+                        onClick={toggleLogScale}
+                        title={logScale
+                            ? '價格座標：對數（同樣的漲跌幅同樣高）— 點擊切回線性'
+                            : '價格座標：線性 — 點擊切換對數（同樣的漲跌幅同樣高，適合看長期走勢）'}
+                        aria-label='對數座標'
+                        aria-pressed={logScale}
+                    >
+                        對數
+                    </button>
+                )}
                 {!isUs && (<>
                 <span className={styles.toolbarDivider} />
                 <button
                     type='button'
                     // 放在下單區塊開頭：委託線是下單互動，與點價買／賣同一組。
                     // 鎖定＝按下；未鎖定時只有圖上真的有拖得動的委託線才用強調色提醒
-                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
+                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => !isSharedOrder(t) && canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
                     onClick={() => setRiskSettings({ orderLineLock: !orderLineLock })}
                     title={orderLineLock
                         ? `委託線已鎖定（所有圖表）：按住線只會平移圖表，點價時點在線上不下單 — 點擊或按 ${orderLockShortcut} 解鎖`
@@ -2723,10 +2971,7 @@ export function CandleChart({
                 {settingsInst && (
                     <IndicatorSettingsModal
                         inst={settingsInst}
-                        timeframes={TIMEFRAMES.map((t) => ({
-                            label: t.label,
-                            minutes: t.minutes,
-                        }))}
+                        timeframes={indicatorTimeframes(favoriteIntervals, interval)}
                         onPatch={(patch) =>
                             patchInstance(settingsInst.id, patch)
                         }
@@ -2739,14 +2984,14 @@ export function CandleChart({
             </div>
             <div className={styles.chartRow}>
             <ChartDrawingTools api={drawings} />
-            <div ref={hostRef} className={styles.chartHost}>
+            <div ref={hostRef} className={styles.chartHost} data-panel-focus>
                 {fillTip && <ChartFillDetails
                     fills={fillView.hoveredFills} bar={fillView.hoveredBar} accountId={orderAccountView.active?.account_id} allAccounts={!!fillAccounts}
                     privacy={privacy} up={fillColors.buy} down={fillColors.sell} decimalsFor={ohlcDecimals} tooltip compact={hostWidth > 0 && hostWidth < 380} dateless={hostWidth > 0 && hostWidth < 380 && tf.minutes < 1440}
                 />}
                 {loading && (
                     <div className={styles.emptyMsg}>
-                        <AsyncStatus phase='loading' text={`載入 ${tf.label} K 線…`} className={panel.mono} />
+                        <AsyncStatus phase='loading' text={`載入 ${tf.minutes >= 1440 ? '日' : `${tf.minutes} 分`} K 線…`} className={panel.mono} />
                     </div>
                 )}
                 {empty && !loading && (
@@ -2758,6 +3003,7 @@ export function CandleChart({
                 )}
                 {(showOhlc ||
                     modeHintEl ||
+                    hiddenDrawings > 0 ||
                     workingOrders.length > 0 ||
                     triggers.length > 0 ||
                     instances.length > 0 ||
@@ -2817,6 +3063,18 @@ export function CandleChart({
                             </Popover>
                         )}
                         {modeHintEl}
+                        {/* 只有「恢復顯示」接滑鼠，其餘是文字：底下的圖表與委託線照常操作。按了整條消失，遮罩接住雙擊的第二下，不會點到圖上或刪單 */}
+                        {hiddenDrawings > 0 && (
+                            <div className={styles.hintSlot}>
+                                <div className={styles.drawHint} style={hintMaxWidth} role='status'>
+                                    <EyeOff aria-hidden className={icon.inline} /> 已隱藏 {hiddenDrawings} 個畫圖 ·{' '}
+                                    <button type='button' className={styles.drawHintAction}
+                                        onClick={() => { setClickShield(true); drawings.setAllHidden(false); }}>
+                                        恢復顯示
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                         {mainLegendInsts.map((inst) =>
                             renderLegendRow(inst),
                         )}
@@ -2826,7 +3084,7 @@ export function CandleChart({
                             const remaining = remainingWorkingOrderQuantity(t);
                             return (
                                 <div
-                                    key={t.order.id}
+                                    key={orderRowId(t)}
                                     className={styles.triggerRow}
                                 >
                                     <span
@@ -2841,11 +3099,11 @@ export function CandleChart({
                                         委{t.order.action === 'Buy' ? '買' : '賣'}
                                         {remaining} @{fmtPrice(price)}
                                     </span>
-                                    <button
+                                    {isSharedOrder(t) ? <SharedOrderLock /> : <button
                                         className={styles.orderCancel}
                                         title='刪單'
                                         onClick={() =>
-                                            cancelOrder(t.order.id)
+                                            cancelOrder(t.order.id, { waitForUpdate: { onWaiting: () => notify(CANCEL_WAITING_NOTICE) } })
                                                 .then((trade) => {
                                                     // Cancelled, filled first, or a working-looking
                                                     // broker status whose cancel covers everything.
@@ -2858,19 +3116,12 @@ export function CandleChart({
                                                     onOrdersChangedRef.current?.();
                                                 })
                                                 .catch((e) =>
-                                                    notify(isNoTradePermissionError(e) ? noTradePermissionNotice('刪單') : {
-                                                        kind: 'err',
-                                                        title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
-                                                        body:
-                                                            e instanceof Error
-                                                                ? e.message
-                                                                : String(e),
-                                                    }),
+                                                    notify(cancelErrorNotice(e)),
                                                 )
                                         }
                                     >
                                         CANCEL
-                                    </button>
+                                    </button>}
                                 </div>
                             );
                         })}
@@ -2935,10 +3186,7 @@ export function CandleChart({
                     if (!def || def.category !== 'pane' || inst.hidden) {
                         return null;
                     }
-                    if (
-                        inst.visibleTf &&
-                        !inst.visibleTf.includes(tf.minutes)
-                    ) {
+                    if (!indicatorShownOnTf(inst, tf.minutes)) {
                         return null;
                     }
                     const top = paneTops[inst.id];

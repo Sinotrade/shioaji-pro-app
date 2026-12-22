@@ -26,16 +26,16 @@ afterEach(() => {
 });
 
 describe('limit style prefs', () => {
-    it('預設為 A 整塊數字區實心底（block）', async () => {
+    it('預設為整列實心（solid）', async () => {
         const { mod } = await loadWith(null);
-        expect(mod.getLimitStyle()).toBe('block');
+        expect(mod.getLimitStyle()).toBe('solid');
     });
 
     it('讀回已存的樣式；未知值退回預設', async () => {
-        expect((await loadWith('solid')).mod.getLimitStyle()).toBe('solid');
+        expect((await loadWith('block')).mod.getLimitStyle()).toBe('block');
         expect((await loadWith('tint')).mod.getLimitStyle()).toBe('tint');
         expect((await loadWith('none')).mod.getLimitStyle()).toBe('none');
-        expect((await loadWith('C')).mod.getLimitStyle()).toBe('block');
+        expect((await loadWith('C')).mod.getLimitStyle()).toBe('solid');
     });
 
     it('設定即時通知訂閱者並寫回 localStorage', async () => {
@@ -48,7 +48,7 @@ describe('limit style prefs', () => {
     });
 
     it('其他視窗改設定（storage 事件）時同步', async () => {
-        const { mod, store } = await loadWith(null);
+        const { mod, store } = await loadWith('block');
         const seen: string[] = [];
         mod.subscribeLimitStyle(() => seen.push(mod.getLimitStyle()));
         store.set('sj-pro-watchlist-limit-style', 'solid');

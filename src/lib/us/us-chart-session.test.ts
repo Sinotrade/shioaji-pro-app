@@ -1,6 +1,6 @@
 // 美股圖表的五個盤別（全時段／一般盤／盤前／盤後／夜盤）：框架、session 篩選、
 // 跨午夜夜盤的交易日、舊設定遷移，台股不受影響。
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     normalizeChartSessionMode,
     normalizeIntradaySessionMode,
@@ -23,7 +23,7 @@ import {
     usKbarSessions,
     usSessionKind,
 } from './us-chart-session';
-import { getUsExtendedBars, recordUsTick, resetUsQuotesForTest, usTradeDateOf, type UsTradingSession } from './us-quotes';
+import { usTradeDateOf, type UsTradingSession } from './us-quotes';
 import { usKbarsBody } from './us-history';
 import { usMarketPhase } from './us-session-view';
 
@@ -228,25 +228,6 @@ describe('overnight belongs to the next trading day', () => {
         expect(candleBarTime('US_NIGHT', hm(D6, 22, 0), 1440)).toBe(D7);
         // 台股照舊依日曆日
         expect(aggregate(minutes, 1440).map((b) => b.time)).toEqual([D6, D7]);
-    });
-});
-
-describe('history and live agree', () => {
-    beforeEach(resetUsQuotesForTest);
-
-    it('keeps overnight trades in the live fallback bars, labelled like the history', () => {
-        const D6 = D7 - DAY;
-        const rec = (iso: string, session: UsTradingSession, price: string) => {
-            const ms = etMs(iso);
-            recordUsTick({ key: 'US:QQQ', price, session, ts: ms, tsUs: ms * 1000, volume: 5 });
-        };
-        rec('2026-12-06T21:00:00', 'Overnight', '500');
-        rec('2026-12-07T04:00:05', 'Overnight', '501'); // 夜盤晚到的最後一筆：歸 04:00
-        rec('2026-12-07T04:00:05', 'PreMarket', '502'); // 盤前第一分：04:01
-        rec('2026-12-07T10:00:00', 'Regular', '503'); // 一般盤不在這裡
-        expect(getUsExtendedBars('US:QQQ').map((b) => b.time)).toEqual([hm(D6, 21, 1), hm(D7, 4, 0), hm(D7, 4, 1)]);
-        expect(getUsExtendedBars('US:QQQ', ['Overnight']).map((b) => b.close)).toEqual([500, 501]);
-        expect(getUsExtendedBars('US:QQQ', ['PreMarket']).map((b) => b.close)).toEqual([502]);
     });
 });
 

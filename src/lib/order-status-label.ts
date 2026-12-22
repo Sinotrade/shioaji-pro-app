@@ -17,9 +17,16 @@ const LABELS: Readonly<Record<OrderStatusName, string>> = {
     Inactive: '未確認',
 };
 
-/** 中文委託狀態；未知的新狀態保留原字並標明「狀態」，不猜意思。 */
-export function orderStatusLabel(status: string | null | undefined): string {
+/** 已有真的委託書號（或委託序號）：空白或全 0 不算。 */
+export function hasOrderNo(ordno: string | null | undefined): boolean {
+    return /[^0\s]/.test(ordno ?? '');
+}
+
+/** 中文委託狀態；未知的新狀態保留原字並標明「狀態」，不猜意思。
+ * 預約單已有真的書號就是「已委託」，還沒有書號才是「預約中」。 */
+export function orderStatusLabel(status: string | null | undefined, ordno?: string | null): string {
     if (!status) return '狀態未知';
+    if (status === 'PreSubmitted' && hasOrderNo(ordno)) return LABELS.Submitted;
     return Object.hasOwn(LABELS, status) ? LABELS[status as OrderStatusName] : `狀態 ${status}`;
 }
 
@@ -31,9 +38,9 @@ export function orderNumber(trade: { order?: { seqno?: string | null; id?: strin
 /** 「已委託 #003627」：送單回饋與通知用（沒有編號時只顯示狀態）。 */
 export function orderStatusWithNumber(trade: {
     status?: { status?: string | null } | null;
-    order?: { seqno?: string | null; id?: string | null } | null;
+    order?: { seqno?: string | null; id?: string | null; ordno?: string | null } | null;
 }): string {
     const no = orderNumber(trade);
-    const label = orderStatusLabel(trade.status?.status);
+    const label = orderStatusLabel(trade.status?.status, trade.order?.ordno);
     return no ? `${label} #${no}` : label;
 }

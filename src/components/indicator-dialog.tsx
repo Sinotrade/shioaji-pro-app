@@ -28,11 +28,13 @@ import {
     DEF_BY_TYPE,
     factoryInstance,
     INDICATOR_DEFS,
+    indicatorShownOnTf,
     loadFavorites,
     outputLineStyle,
     outputStyle,
     saveFavorites,
     saveTypeDefault,
+    toggleVisibleTf,
     type IndicatorDef,
     type IndicatorInstance,
     type OutputStyle,
@@ -554,18 +556,9 @@ export function IndicatorSettingsModal({
         });
     };
 
-    const tfList = inst.visibleTf; // undefined = all
-    const tfChecked = (m: number) => !tfList || tfList.includes(m);
-    const toggleTf = (m: number) => {
-        const all = timeframes.map((t) => t.minutes);
-        const cur = tfList ?? all;
-        const next = tfChecked(m)
-            ? cur.filter((x) => x !== m)
-            : [...cur, m];
-        onPatch({
-            visibleTf: next.length >= all.length ? undefined : next,
-        });
-    };
+    // 清單只列預設＋常用＋目前週期；清單外的週期維持原狀（toggleVisibleTf）
+    const tfChecked = (m: number) => indicatorShownOnTf(inst, m);
+    const toggleTf = (m: number) => onPatch({ visibleTf: toggleVisibleTf(inst.visibleTf, m) });
 
     // 同 IndicatorDialog：portal 到 body 逃出面板的 transform 陷阱
     return createPortal(

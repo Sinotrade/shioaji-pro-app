@@ -2,6 +2,7 @@
 // no network, no real or simulated order is sent. Wire payloads come from
 // the de-identified 1.7.6 simulation capture.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import shared from './bracket-finality-scenarios.json';
 import { normalizeOrderEvent, type OrderEventReport } from './order-report';
 import fixture from './fixtures/native-simulation-bracket-reports-1.7.6.json';
 import type { Trade } from './types/order';
@@ -23,6 +24,7 @@ const m = vi.hoisted(() => ({
     accounts: [] as Account[],
     place: vi.fn(),
     notify: vi.fn(),
+    systemNotify: vi.fn(),
     cached: vi.fn(),
     refreshed: vi.fn(),
     health: vi.fn(),
@@ -53,6 +55,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null,
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
+vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
@@ -152,7 +155,7 @@ beforeEach(() => {
     m.status = 'live'; m.accounts = [F1, F2, S1]; m.base = 'http://sim.invalid'; m.search = '';
     m.env = 'http://sim.invalid|simulation'; m.lockGranted = true; m.continuous = true;
     m.positions = { rows: [], updatedAt: null, needsReconcile: false };
-    for (const f of [m.place, m.notify, m.cached, m.refreshed, m.health, m.subscribe, m.ensure, m.cancel, m.healthCheck]) f.mockReset();
+    for (const f of [m.place, m.notify, m.systemNotify, m.cached, m.refreshed, m.health, m.subscribe, m.ensure, m.cancel, m.healthCheck]) f.mockReset();
     m.healthCheck.mockResolvedValue(undefined);
     m.cancel.mockResolvedValue({});
     m.cached.mockResolvedValue([cacheTrade('fixture-f1', F1, []), cacheTrade('fixture-f9', F2, [])]); m.refreshed.mockResolvedValue([]); m.health.mockResolvedValue(healthy);
@@ -386,6 +389,22 @@ describe('trigger execution (main window only)', () => {
         expect(triggersOf(plan.id)).toHaveLength(0);
     });
 
+    it('a price alert fires the in-app notice and hands the OS notifier only symbol, condition, prices and time (#458)', async () => {
+        await boot();
+        await engine.addTrigger({ code: 'TXFR1', condition: 'above', price: 48500, action: 'Buy', quantity: 0, kind: 'alert' });
+        await flush();
+        await tick(48400);
+        expect(m.systemNotify).not.toHaveBeenCalled();
+        await tick(48510);
+        await tick(48520); // fires once
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '到價警示' }));
+        expect(m.systemNotify).toHaveBeenCalledTimes(1);
+        const [arg] = m.systemNotify.mock.calls[0]!;
+        expect(Object.keys(arg).sort()).toEqual(['at', 'code', 'condition', 'lastPrice', 'price']);
+        expect(arg).toMatchObject({ code: 'TXFR1', condition: 'above', price: 48500, lastPrice: 48510 });
+    });
+
     it('same-tick sibling cannot fire even when both conditions match', async () => {
         await boot();
         const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { stopPrice: 48500, takePrice: 48400, action: 'Buy' }));
@@ -476,6 +495,19 @@ describe('trigger execution (main window only)', () => {
     }
     const RESERVE = () => `${m.env}|F:fixture-broker-F:fixture-account-F|TXFJ6|Sell`;
 
+    it('recovers an incomplete bracket exit after restart without another order', async () => {
+        const plan = await armed();
+        await tick(47000);
+        await emit(edit(fNew1!, { order: { id: 'exit-1', account: F1, action: 'Sell' },
+            operation: { op_type: 'Reject', op_code: '00' } }));
+        expect(planOf(plan.id).exit?.status).toBe('incomplete');
+        m.refreshed.mockResolvedValue([exitRow('Filled', [{ seq: 'd1', quantity: 1 }], 1)]);
+        await boot({ keepStore: true });
+        await flush();
+        expect(planOf(plan.id).exit).toMatchObject({ filled: 1, status: 'incomplete' });
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('IOC exit PartFilled: settles only when a second read is unchanged (2 cache-only reads, never resent)', async () => {
         const plan = await armed();
         await tick(47000);
@@ -529,6 +561,16 @@ describe('trigger execution (main window only)', () => {
         await vi.advanceTimersByTimeAsync(engine.IOC_CHECK_MS + engine.IOC_RECHECK_MS + 30_000); await flush();
         expect(m.cached).toHaveBeenCalledTimes(2);
         expect(planOf(plan.id).exit?.status).toBe('working');
+    });
+
+    it('#563 broadcast cancel-entry refuses the shared order even if absent in local trades', async () => {
+        await boot();
+        const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { seqno: '000000' }));
+        await flush();
+        await emit(fDeal1!);
+        await tick(47000);
+        await expect(bracket.cancelRemainingEntry(planOf(plan.id))).rejects.toThrow('其他通路');
+        expect(m.cancel).not.toHaveBeenCalled();
     });
 
     it('entry still working after the exit fired: one cancel on request; unconfirmed → 待確認, never resent', async () => {
@@ -904,4 +946,183 @@ describe('pre-order bracket validation (entry is not sent when invalid)', () => 
         expect(validateBracketRequest({ ...base, isFutures: false, orderCond: 'MarginTrading' })).toMatch('僅支援現股');
         expect(validateBracketRequest({ ...base, isFutures: false, orderLot: 'Common', orderCond: 'Cash' })).toBeNull();
     });
+});
+
+describe('#564 — 20 lots, 12 executed, 8 returned', () => {
+    function listing(id: string, split = false) {
+        const t = cacheTrade(id, F1, split ? [{ seq: 'd5', quantity: 5 }, { seq: 'd7', quantity: 7 }] : [{ seq: 'd12', quantity: 12 }]);
+        t.order.quantity = t.status.order_quantity = 20;
+        t.status.status = 'Filled';
+        t.status.cancel_quantity = 8;
+        return t;
+    }
+
+    /** The refreshed row of the sequence's listing step. */
+    function listed(steps: string[], id: string) {
+        if (steps.includes('ListingShort')) {
+            const t = cacheTrade(id, F1, [{ seq: 'd5', quantity: 5 }]);
+            t.order.quantity = t.status.order_quantity = 20;
+            t.status.status = 'Filled';
+            return t;
+        }
+        const t = listing(id, steps.includes('Deal5'));
+        if (steps.includes('ListingNoCancel')) {
+            t.status.status = 'PartFilled';
+            t.status.cancel_quantity = 0;
+        }
+        return t;
+    }
+
+    function report(step: string, id: string, n: number) {
+        if (step.startsWith('Deal')) {
+            const quantity = Number(step.slice(4));
+            return edit(fDeal1!, { trade_id: id, exchange_seq: 'd' + quantity, quantity,
+                event_id: 'v1:FD:FIXTURESTREAMFD:FIXTURERESET:' + n });
+        }
+        const cancel = step.startsWith('Cancel');
+        return edit(fNew1!, {
+            order: { id, quantity: step === 'Reject' ? 0 : 20, account: F1, action: 'Buy' },
+            operation: { op_type: cancel ? 'Cancel' : step, op_code: '00' },
+            status: { cancel_quantity: step === 'Cancel8' ? 8 : step === 'CancelFraction' ? 8.5 : cancel ? undefined : 0 },
+            event_id: 'v1:FO:FIXTURESTREAMFO:FIXTURERESET:' + n,
+        });
+    }
+
+    async function pair() {
+        await engine.addTriggerGroup([
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+        ], TXF as never);
+        await tick(48200);
+        await tick(48400);
+    }
+
+    it('coalesces a burst and keeps unresolved entries visible', async () => {
+        await boot();
+        const plans = await Promise.all(['fixture-f1', 'other'].map(id => bracket.registerBracket(spec(F1, id, { quantity: 20 }))));
+        await flush();
+        for (const [i, p] of plans.entries()) m.order!(report('CancelMissing', p.orderId, i + 1));
+        await flush();
+        expect(m.refreshed).toHaveBeenCalledTimes(1);
+        for (const p of plans) expect(planOf(p.id)).toMatchObject({ entryClosed: false, entryCancel: 'unconfirmed' });
+    });
+
+    it('OCO ignores a short cache row and waits for a covered refreshed deal_quantity', async () => {
+        await boot();
+        await pair();
+        const id = engine.getExits()[0]!.orderId!;
+        const t = listing(id);
+        t.status.cancel_quantity = 0;
+        engine.applyExitTrade(t, { settle: true });
+        expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+        await emit(report('CancelMissing', id, 1));
+        t.status.deal_quantity = 15;
+        m.refreshed.mockResolvedValue([t]);
+        await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+        expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+        await emit(report('Deal3', id, 2));
+        await vi.advanceTimersByTimeAsync(engine.OCO_RECHECK_MS + 10);
+        expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+        expect(engine.getTriggers()[0]!.quantity).toBe(5);
+    });
+
+    it('another order that repeats the exit id settles nothing and adds no fills', async () => {
+        await boot();
+        await pair();
+        const id = engine.getExits()[0]!.orderId!;
+        await emit(report('CancelMissing', id, 1));
+        for (const change of [(t: Trade) => { t.contract.code = 'MXFJ6'; }, (t: Trade) => { t.order.action = 'Sell'; }]) {
+            const other = listing(id);
+            change(other);
+            m.refreshed.mockResolvedValue([other]);
+            await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + engine.OCO_RECHECK_MS + 10);
+            expect(engine.getExits()[0]!.filled).toBe(0);
+            expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+        }
+    });
+
+    it('a cancel read back as final, or answered after its report, leaves no pending warning', async () => {
+        const fired = async () => {
+            await boot();
+            const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { quantity: 20 }));
+            await flush();
+            await emit(report('Deal5', plan.orderId, 1));
+            await tick(47000);
+            return plan;
+        };
+        // the report comes first, the response then proves every lot
+        let plan = await fired();
+        m.cancel.mockImplementationOnce(async () => {
+            await emit(report('CancelMissing', plan.orderId, 2));
+            const t = listing(plan.orderId, true);
+            t.status.status = 'Cancelled';
+            return t;
+        });
+        await expect(bracket.cancelRemainingEntry(planOf(plan.id))).resolves.toBe('cancelled');
+        expect(planOf(plan.id)).toMatchObject({ entryClosed: true, filled: 12 });
+        expect(planOf(plan.id).issues.filter(i => i.detail.includes('待確認'))).toEqual([]);
+        // the balanced report closes the entry, the response itself proves nothing
+        plan = await fired();
+        m.cancel.mockImplementationOnce(async () => {
+            await emit(report('Deal7', plan.orderId, 2));
+            await emit(report('Cancel8', plan.orderId, 3));
+            return listing(plan.orderId, true); // sw: Filled for partial + cancel
+        });
+        await bracket.cancelRemainingEntry(planOf(plan.id));
+        expect(planOf(plan.id).entryClosed).toBe(true);
+        expect(planOf(plan.id).entryCancel).toBeUndefined();
+    });
+
+    it('PartFilled with working lots never releases OCO', async () => {
+        await boot();
+        await pair();
+        const id = engine.getExits()[0]!.orderId!;
+        await emit(report('CancelMissing', id, 1));
+        const t = listing(id);
+        t.status.status = 'PartFilled';
+        t.status.cancel_quantity = 0;
+        m.refreshed.mockResolvedValue([t]);
+        await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+        expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+    });
+
+    for (const steps of shared.settlement) {
+        it('entry ' + steps.join(' '), async () => {
+            await boot();
+            const plan = await bracket.registerBracket(spec(F1, 'fixture-f1', { quantity: 20 }));
+            await flush();
+            if (steps.some(x => x.startsWith('Listing')) && !steps.includes('Restart')) m.refreshed.mockResolvedValue([listed(steps, plan.orderId)]);
+            for (const [i, step] of steps.entries()) {
+                if (step === 'Restart') {
+                    if (steps.includes('Listing')) m.refreshed.mockResolvedValue([listing(plan.orderId)]);
+                    await boot({ keepStore: true });
+                }
+                else if (!step.startsWith('Listing')) await emit(report(step, plan.orderId, i + 1));
+                if (planOf(plan.id).filled < 12) expect(planOf(plan.id).entryClosed).toBe(false);
+                if (step === 'Reject' && !planOf(plan.id).entryClosed) expect(planOf(plan.id).entryCancel).toBe('unconfirmed');
+            }
+            expect(triggersOf(plan.id).map(t => t.quantity)).toEqual([12, 12]);
+            expect(planOf(plan.id).entryClosed).toBe(true);
+        });
+
+        it('exit ' + steps.join(' '), async () => {
+            await boot();
+            await pair();
+            const id = engine.getExits()[0]!.orderId!;
+            if (steps.includes('ListingShort')) m.refreshed.mockResolvedValue([listed(steps, id)]);
+            for (const [i, step] of steps.entries()) {
+                if (step === 'Restart') await boot({ keepStore: true });
+                else if (step === 'ListingShort') { await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10); await flush(); }
+                else if (!step.startsWith('Listing')) await emit(report(step, id, i + 1));
+                if (step === 'Reject') expect(engine.getExits()[0]!.status).toBe('incomplete');
+                if (engine.getExits()[0]!.filled < 12) expect(engine.getTriggers()[0]!.ocoLock).toBeTruthy();
+            }
+            if (steps.at(-1) !== 'Listing' && steps.at(-1) !== 'ListingNoCancel') expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+            m.refreshed.mockResolvedValue([steps.includes('ListingNoCancel') ? listed(steps, id) : listing(id, steps.includes('Deal5'))]);
+            await vi.advanceTimersByTimeAsync(engine.OCO_SETTLE_MS + 10);
+            expect(engine.getTriggers()[0]).toMatchObject({ quantity: 8 });
+            expect(engine.getTriggers()[0]!.ocoLock).toBeUndefined();
+            expect(m.place).toHaveBeenCalledTimes(1);
+        });
+    }
 });

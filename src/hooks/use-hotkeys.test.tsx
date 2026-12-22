@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TICKET_ACTION_EVENT, useHotkeys } from './use-hotkeys';
 
 vi.mock('../lib/trade', () => ({ cancelAllOrders: vi.fn(async () => {}), notify: vi.fn() }));
-vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({ escCancelAll: false }) }));
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({ escCancelAll: true }) }));
 
 type Listener = (e: KeyboardEvent) => void;
 type Mods = { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean };
@@ -131,4 +131,12 @@ describe('其他快捷鍵不受影響', () => {
         expect(onOpenPalette).toHaveBeenCalledTimes(1);
         expect(actions).toEqual([]);
     });
+});
+
+it('Esc 連按兩次只執行一次共用的全部刪單', async () => {
+    const { cancelAllOrders } = await import('../lib/trade');
+    press('Escape');
+    expect(cancelAllOrders).not.toHaveBeenCalled();
+    press('Escape');
+    expect(cancelAllOrders).toHaveBeenCalledOnce();
 });

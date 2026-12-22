@@ -121,6 +121,15 @@ export const resultName = style({
     },
 });
 
+// 近月／次月的實際月份：寬版在右側 resultMeta 顯示，只有窄版（resultMeta 隱藏時）接在名稱後面（#544）
+export const resultNarrowMonth = style({
+    display: 'none',
+    fontWeight: 400,
+    '@container': {
+        [narrowResults]: { display: 'inline' },
+    },
+});
+
 export const resultDetail = style({
     color: vars.color.foreground,
     fontSize: resultDetailSize,

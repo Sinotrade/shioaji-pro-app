@@ -527,6 +527,7 @@ const NOTICE_TEXT: Record<string, string> = {
     'session.lapsed': '背景觸價單：盤別已結束',
     expired: '背景條件單已到期或時間已過，沒有送出',
     'flatten.started': '收盤前平倉：背景執行開始全平並取消',
+    'flatten.waiting': '收盤前平倉還沒開始',
     'flatten.done': '收盤前平倉：背景執行全平並取消已完成',
     'flatten.failed': '收盤前平倉：背景執行沒有完成，請手動處理',
     'ledger.failed': '背景執行資料無法寫入，已停止',
@@ -543,7 +544,7 @@ const BRACKET_FIRED_TEXT: Record<string, string> = {
 /** The quantities of a reduced send (「2 張」「300 股」) are masked like the
  * main window's (遮金額). */
 function secretQuantities(text: string): string {
-    return text.replace(/\d+ [張股]/g, q => secretMoney(q));
+    return text.replace(/\d+ (?:[張股口]|單位)/g, q => secretMoney(q));
 }
 
 const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
@@ -724,11 +725,16 @@ export function startBackgroundExecution(): void {
                         || n.code.startsWith('bracket.') || n.code === 'protectedAgain';
                     const title = bracket ? (BRACKET_NOTICE_TEXT[n.code] ?? BRACKET_FIRED_TEXT[n.code]) : NOTICE_TEXT[n.code];
                     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
-                    const body = noticeBody(n.code, n.detail, byFlatten) ?? '';
+                    const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
                     if (!title) continue;
+                    if (n.code === 'flatten.failed' || n.code === 'flatten.done') {
+                        notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
+                        continue;
+                    }
                     // #479 a reduced send is a partial protection: a warning; the
                     // title already says 背景, the engine's 「背景執行：」 is dropped
-                    if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
+                    if (n.code === 'flatten.waiting') notify({ kind: 'warn', title, body: body.replace(/^背景執行：/, '') });
+                    else if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
                     else notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body });
                 }
             });

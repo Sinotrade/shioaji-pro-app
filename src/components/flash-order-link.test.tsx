@@ -1,6 +1,7 @@
 // 閃電連動：換標的、換對應商品、換群組（linkKey 變了）同一次 render 解除點價
 // 下單，確認視窗開著時的那筆不送；商品列的種類標籤；價差對照列。
 import { readFileSync } from 'node:fs';
+import '../test/server-mode-confirmed';
 import { resolve } from 'node:path';
 import { createElement, useLayoutEffect } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -247,6 +248,8 @@ it('a cancel still waiting to be dispatched is dropped once the panel pauses (or
     const r = await mount(cdf, { linkKey: 'A|future|near|2330', trades: [trade] });
     await act(async () => { r.root.findAllByType('button').find(b => text(b).startsWith('全刪'))!.props.onClick(); });
     expect(mocks.cancel).toHaveBeenCalledOnce();
+    (mocks.cancel.mock.calls[0]![4] as () => void)();
+    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'info', title: '刪單等待中' }));
     expect(() => guard()).not.toThrow();
     await show(r, cdf, { linkKey: 'A|future|near|2317', trades: [trade], paused: '載入個股期…' });
     expect(() => guard()).toThrow();
@@ -338,9 +341,11 @@ it('never lets the layout wrap on content: rows are grids or no-wrap, labels sta
     expect(css).toContain('const SHORT = `${flashContainer} (max-width: 339px)`');
     expect(css).toContain("globalStyle(`${cols7} ${lastVol}, ${cols5} ${lastVol}`, { '@container': { [SHORT]: { display: 'none' } } });");
     // a panel too narrow for the 7 columns' minimums (the narrowest is ~204px inside) collapses the
-    // 觸價 columns (decided in JS from the same constant) and narrows the 5 columns
-    expect(css).toContain('export const FLASH_COLLAPSE_PX = 262;');
-    expect(css).toContain('const COLLAPSE = `${flashContainer} (max-width: ${FLASH_COLLAPSE_PX}px)`');
+    // 觸價 columns: decided in JS from the width and the font scale (#543), which puts this class on the
+    // panel, so the narrow 5 columns always match the click mode
+    expect(css).toContain('export const triggersCollapsed = style({});');
+    expect(css).toContain('const COLLAPSE = `${triggersCollapsed} &`;');
+    expect(css).not.toContain('FLASH_COLLAPSE_PX');
     expect(block('cols5')).toContain('[COLLAPSE]: { gridTemplateColumns: COLS5_NARROW }');
     expect(block('accountPick')).toContain("[NARROW]: { flex: '1 1 0' }"); // a long account label cannot push the gear down
     const mkt = css.slice(css.indexOf('const mktBase = style('), css.indexOf('export const mktBtn'));

@@ -2,6 +2,7 @@
 import { createElement } from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+vi.mock('../ui', () => import('../ui/test-double'));
 
 const m = vi.hoisted(() => ({ live: true, env: null as string | null, state: null as any, props: null as any }));
 vi.mock('../lib/trading-state', () => ({

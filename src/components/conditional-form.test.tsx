@@ -10,14 +10,14 @@ const TXF = { code: 'TXFJ6', name: '臺股期貨', security_type: 'FUT', exchang
 
 const S = { ...F, account_type: 'S', account_id: '1234567' };
 const STK = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', tick: 5, target_code: null };
-const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown }));
+const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown, quote: { tick: { close: 48212 } } as unknown }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.add, addTriggerGroup: m.group }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (c: string | null) => c ? (m.contract ?? TXF) : undefined, ensureContract: async () => m.contract ?? TXF }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: F, selectedStock: S }) }));
 vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => true, usePrivacyMoney: () => false, maskMoney: (t: string) => t,
     maskAccountId: (id: string) => `•••••${id.slice(-2)}` }));
-vi.mock('../lib/stream', () => ({ getQuote: () => ({ tick: { close: 48212 } }), subscribeQuoteStore: () => () => undefined }));
+vi.mock('../lib/stream', () => ({ getQuote: () => m.quote, subscribeQuoteStore: () => () => undefined }));
 vi.mock('../hooks/use-esc-close', () => ({ useEscClose: () => undefined }));
 // #403 the positions / orders a panel order is classified against (entry or exit)
 vi.mock('../lib/trading-state', () => ({ getTradingState: () => m.state }));
@@ -67,6 +67,32 @@ const dayShort = (qty: number) => ({ account: S, contract: { code: '2330' },
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('NewConditionalDialog', () => {
+    it('opened on a US product: says it is unavailable, creates nothing, and takes a Taiwan code', async () => {
+        const r = render({ ...STK, code: 'AAPL', name: 'Apple', region: 'US', exchange: 'NASDAQ' });
+        const note = () => r.root.findAll(n => n.props['data-testid'] === 'cond-us-note');
+        expect(note().map(text)).toEqual(['美股暫不支援條件單，請輸入台股或期權代碼']);
+        expect(input(r, '商品代碼').props.value).toBe('');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        m.contract = TXF;
+        await type(r, '商品代碼', 'TXFJ6');
+        await act(async () => { input(r, '商品代碼').props.onKeyDown({ key: 'Enter', target: { value: 'TXFJ6' } }); });
+        expect(note()).toHaveLength(0);
+        await type(r, '觸發價', '47900');
+        await click(r, '建立');
+        expect(m.add).toHaveBeenCalledTimes(1);
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ code: 'TXFJ6' });
+    });
+
+    it('a typed US key is refused, not looked up', async () => {
+        const r = render();
+        m.contract = { ...STK, code: 'AAPL', region: 'US' };
+        await type(r, '觸發價', '47900');
+        await type(r, '商品代碼', 'us:aapl');
+        await act(async () => { input(r, '商品代碼').props.onBlur({ target: { value: 'us:aapl' } }); });
+        expect(text(r.root)).toContain('美股暫不支援條件單');
+        expect(button(r, '建立').props.disabled).toBe(true);
+    });
+
     it('觸價單: 下穿, 限價 −2 檔, 本盤 — one entry trigger; the summary reads as a sentence', async () => {
         const r = render();
         await type(r, '觸發價', '47900');
@@ -81,6 +107,75 @@ describe('NewConditionalDialog', () => {
             role: 'entry', cross: true, send: { type: 'LMT', ticks: -2 }, validity: { type: 'session' } });
         expect(req.validity.until).toBeGreaterThan(Date.now());
         expect(opts.account.account_id).toBe('9804567');
+    });
+
+    it('觸價單 限價 before the user types ticks: 2 檔 on the filling side of the trigger, whichever way the side is switched', async () => {
+        const r = render();
+        await type(r, '觸發價', '47900');
+        await click(r, '限價');
+        expect(text(r.root)).toContain('賣出 1 口 限價 47,898');
+        await click(r, '買進');
+        expect(input(r, '限價檔數').props.value).toBe('+2');
+        expect(text(r.root)).toContain('買進 1 口 限價 47,902');
+        await click(r, '賣出');
+        expect(text(r.root)).toContain('賣出 1 口 限價 47,898');
+        await click(r, '買進');
+        await click(r, '建立');
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ action: 'Buy', price: 47900, send: { type: 'LMT', ticks: 2 } });
+    });
+
+    it('觸價單 限價: ticks the user typed stay when the side is switched', async () => {
+        const r = render();
+        await type(r, '觸發價', '47900');
+        await click(r, '限價');
+        await type(r, '限價檔數', '-3');
+        await click(r, '買進');
+        expect(input(r, '限價檔數').props.value).toBe('-3');
+        await click(r, '市價');
+        await click(r, '限價');
+        await click(r, '建立');
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ action: 'Buy', send: { type: 'LMT', ticks: -3 } });
+    });
+
+    it('觸價單 限價 outside today\'s 漲跌停: said at once, the limit price is offered, the typed ticks change only on that click', async () => {
+        const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+        const r = render({ ...STK, reference: 1000, limit_up: 1100, limit_down: 900, update_date: today });
+        const row = () => r.root.findAll(n => n.props['data-testid'] === 'cond-outside-limit');
+        await type(r, '觸發價', '902');
+        await click(r, '限價');
+        await type(r, '限價檔數', '-5');
+        expect(row()).toHaveLength(1);
+        expect(text(row()[0]!)).toContain('限價 897 低於今天跌停 900，今天觸發時不會送出');
+        expect(input(r, '限價檔數').props.value).toBe('-5');
+        expect(button(r, '建立').props.disabled).toBe(false); // a notice, not a refusal
+        await click(r, '改用跌停價 900');
+        expect(input(r, '限價檔數').props.value).toBe('−2');
+        expect(row()).toHaveLength(0);
+        await click(r, '建立');
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ price: 902, send: { type: 'LMT', ticks: -2 } });
+    });
+
+    it('an option at night: a price far from every live price is pointed out next to the field, never refused (#659)', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-22T21:00:00+08:00'));
+        const quote = m.quote;
+        const when = { date: '2026-12-22', time: '20:59:00' };
+        m.quote = { tick: { close: '10', ...when }, bidask: { bid_price: ['118'], ask_price: ['122'], ...when } };
+        try {
+            const r = render({ ...TXF, code: 'TXO38000A7', security_type: 'OPT', reference: 500, limit_up: 4300, limit_down: 0.1, update_date: '2026-12-22' });
+            const warned = () => r.root.findAll(n => n.type === 'div' && n.props['data-testid'] === 'cond-far-price').map(text);
+            await type(r, '觸發價', '130'); // 離很久以前的成交很遠，但就在買賣價旁邊
+            expect(warned()).toEqual([]);
+            await type(r, '觸發價', '1300');
+            expect(warned()).toEqual(['觸發價 1,300 離現價 122 很遠，請確認有沒有打錯']);
+            expect(button(r, '建立').props.disabled).toBe(false);
+            await click(r, '建立');
+            expect(m.add.mock.calls[0]![0]).toMatchObject({ price: 1300 });
+            await click(r, '二擇一');
+            await type(r, '上方價', '1300');
+            await type(r, '下方價', '5');
+            expect(warned()).toEqual(['上方價 1,300 離現價 122 很遠，請確認有沒有打錯']);
+        } finally { m.quote = quote; vi.useRealTimers(); }
     });
 
     it('a price off the tick grid or a bad quantity cannot be created', async () => {
@@ -159,6 +254,45 @@ describe('NewConditionalDialog', () => {
         expect(m.bracket.mock.calls[0]![0]).toMatchObject({ action: 'Sell', plan: { trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 1 } } });
     });
 
+    it('括號單 時間出場: 成交後 N 分鐘 goes out with the plan; the summary says it in one sentence', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
+        const r = render();
+        await click(r, '括號單');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await type(r, '第 1 層停利檔數', '30');
+        await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '時間出場')[0]!.props.onClick(); });
+        expect(text(r.root)).toContain('請輸入時間出場的時間');
+        await click(r, '成交後');
+        await type(r, '成交後幾分鐘出場', '0');
+        expect(text(r.root)).toContain('時間出場要填成交後 1～1440 分鐘');
+        await type(r, '成交後幾分鐘出場', '30');
+        expect(text(r.root)).toContain('成交後 30 分鐘還沒出場的部分以市價出場');
+        expect(text(r.root)).toContain('還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單');
+        await click(r, '建立');
+        expect(m.bracket).toHaveBeenCalledTimes(1);
+        expect(m.bracket.mock.calls[0]![0].plan).toMatchObject({ stopTicks: 40, timeExit: { afterMin: 30 } });
+        vi.useRealTimers();
+    });
+
+    it('括號單 時間出場: a time that takes no market order cannot be created, with the reason', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
+        const r = render();
+        await click(r, '括號單');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await type(r, '第 1 層停利檔數', '30');
+        await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '時間出場')[0]!.props.onClick(); });
+        await type(r, '時間出場的時間', '13:50');
+        expect(text(r.root)).toContain('不在交易時段');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        await type(r, '時間出場的時間', '13:40');
+        expect(button(r, '建立').props.disabled).toBe(false);
+        vi.useRealTimers();
+    });
+
     it('stocks: 整股／盤中零股 like the order ticket; 盤後零股 and 融資券 say why they are not offered (QA 10/12)', async () => {
         const r = render(STK);
         const all = text(r.root);
@@ -210,6 +344,19 @@ describe('NewConditionalDialog', () => {
         const r = render(STK);
         await click(r, '時間');
         expect(text(r.root)).toContain('整股市價、零股限價');
+    });
+
+    it('futures 收盤前平倉 on the last trading day: 13:30 only for what TAIFEX closes then', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-21T02:00:00Z')); // 10:00 台北
+        try {
+            for (const [code, kind, shown] of [['TXFJ6', 'I', '最後交易日收盤 13:30'], ['CDFJ6', 'S', '最後交易日收盤 13:30'], ['UDFJ6', 'I', '日盤 13:45（今天最後交易）']] as const) {
+                const r = render({ ...TXF, code, target_code: undefined, underlying_kind: kind, last_trading_date: '2026-10-21' } as unknown as typeof TXF);
+                await click(r, '時間');
+                expect(text(r.root)).toContain(shown);
+                expect(text(r.root)).not.toContain('夜盤 05:00');
+            }
+        } finally { vi.useRealTimers(); }
     });
 
     it('stocks 指定時間送單: 限價 then 盤中零股 is not blocked by the hidden send style (review)', async () => {

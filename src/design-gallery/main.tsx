@@ -1,5 +1,5 @@
 // src/design-gallery/main.tsx — 元件展示頁（design.html，只在開發時用）。
-// 網址參數：theme=dark|light（預設 dark）、conv=tw|intl（預設 tw）、view=all|order（預設 all）、scale=1|1.15|1.3
+// 網址參數：theme=dark|light（預設 dark）、conv=tw|intl（預設 tw）、view=all|order|titles（預設 all）、scale=1|1.15|1.3
 // 不經過 theme-store，不寫 localStorage；根字級照 theme-store 的算法（16px × 字級設定）
 
 import { StrictMode } from 'react';
@@ -22,7 +22,7 @@ const el = document.getElementById('root');
 if (el) {
     createRoot(el).render(
         <StrictMode>
-            <Gallery view={q.get('view') === 'order' ? 'order' : 'all'} mode={mode} />
+            <Gallery view={q.get('view') === 'order' ? 'order' : q.get('view') === 'titles' ? 'titles' : 'all'} mode={mode} />
         </StrictMode>,
     );
 }

@@ -44,8 +44,8 @@ export async function flashStopProtections(scope: Omit<ProtectionScope, 'env'>):
     if (bg.backgroundSupported() && bg.getBackgroundHealth() === null) return { stopped: 0, blocked: ['背景執行的狀態尚未取得'], failed: [], restore: [] };
     const full: ProtectionScope = { ...scope, env };
     const read = () => protectionTargets(full,
-        getBrackets().map(p => ({ ...p, live: isLive(p),
-            legs: getTriggers().filter(t => t.bracketId === p.id).map(t => ({ kind: t.kind, price: t.price, quantity: t.quantity, action: t.action })) })),
+        getBrackets().map(p => ({ ...p, live: isLive(p), timed: getTriggers().some(t => t.bracketId === p.id && !!t.time),
+            legs: getTriggers().filter(t => t.bracketId === p.id && !t.time).map(t => ({ kind: t.kind, price: t.price, quantity: t.quantity, action: t.action })) })),
         getExits(),
         bracketViews(bg.getBackgroundPrograms()).map(v => ({ ...v, canEnd: v.actions.markHandled,
             exitBusy: !!v.exit && (v.exit.status === 'pendingSubmit' || v.exit.status === 'working') })),

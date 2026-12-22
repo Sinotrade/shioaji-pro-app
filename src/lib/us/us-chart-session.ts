@@ -86,14 +86,9 @@ const KBAR_SESSIONS: Record<Exclude<UsChartSession, 'regular'>, readonly UsHisto
     overnight: ['Overnight'],
 };
 
-/** kbars 要帶的 sessions；一般盤不帶（伺服器預設就是一般盤，舊 sidecar 也一樣） */
+/** kbars 要帶的 sessions；一般盤不帶（伺服器預設就是一般盤） */
 export function usKbarSessions(s: UsChartSession): readonly UsHistorySession[] | undefined {
     return s === 'regular' ? undefined : KBAR_SESSIONS[s];
-}
-
-/** 舊 sidecar 沒給延長時段歷史時，從記憶體補的盤別（一般盤以外） */
-export function usLiveFallbackSessions(s: UsChartSession): readonly UsHistorySession[] {
-    return s === 'regular' ? [] : KBAR_SESSIONS[s].filter((x) => x !== 'Regular');
 }
 
 /**

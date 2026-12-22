@@ -310,3 +310,24 @@ describe('1.7.6 simulation read-back fixture (de-identified, regression only)', 
             .toMatchObject({ source: 'cache', cacheReads: 2, trade: { status: { status: 'Cancelled', cancel_quantity: 1 } } });
     });
 });
+
+it('readTimeoutMs: reads that never answer end as unconfirmed; without it nothing changes', async () => {
+    vi.useFakeTimers();
+    try {
+        const never = () => new Promise<never>(() => undefined);
+        const run = (options: { readTimeoutMs?: number }) => {
+            const d = deps({ cache: never, refresh: never }, { readHealth: never });
+            let error: unknown;
+            verifyCancellation(row(), account, d.value, { windowMs: 0, ...options }).catch(e => { error = e; });
+            return () => error;
+        };
+        const bounded = run({ readTimeoutMs: 10_000 });
+        const open = run({});
+        await vi.advanceTimersByTimeAsync(30_000); // cache, health, refresh
+        expect(bounded()).toBeInstanceOf(CancelUnconfirmedError);
+        expect((bounded() as Error).message).toContain('查詢逾時');
+        expect(open()).toBeUndefined();
+    } finally {
+        vi.useRealTimers();
+    }
+});

@@ -2,7 +2,7 @@
 import { createElement, useState, type ReactElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { created, crosshairHandlers, kbars, T as wall } from './chart-session.test-harness';
+import { created, crosshairHandlers, kbars, T as wall, emitTick } from './chart-session.test-harness';
 
 // 「指標」對話框會 portal 到 body；測試沒有 DOM，就地渲染
 vi.mock('react-dom', () => ({ createPortal: (children: unknown) => children }));
@@ -19,6 +19,7 @@ vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => 
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
 const captured = vi.hoisted(() => ({ groups: [] as any[], history: [] as any[][], style: {} as any, hitKey: undefined as string | undefined, account: null as any, futuresAccount: null as any, accounts: undefined as any[] | undefined }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 // 版面與命中在 chart-fill-marks.test.ts 驗；這裡只擷取交給圖層的組。
 // 命中預設取游標所在 K 棒的第一組，hitKey 模擬直接滑到某一組。
 vi.mock('../lib/chart-fill-marks', async (importOriginal) => ({
@@ -268,7 +269,7 @@ describe('CandleChart 實際成交標記', () => {
         await move(undefined);
         expect(tooltips(r)).toHaveLength(0);
         await move(BAR);
-        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1m')[0]!.props.onClick());
+        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1分')[0]!.props.onClick());
         await flush();
         expect(tooltips(r)).toHaveLength(0);
         expect(captured.groups.map(g => g.time)).toEqual([wall('2026-10-08T09:03:00'), wall('2026-10-08T09:04:00')]);
@@ -455,7 +456,7 @@ describe('CandleChart 實際成交標記', () => {
         expect(captured.groups).toEqual([]); // 歷史只到 09:15，成交的 K 棒（09:20）還不存在
         expect(text(listButton(r))).toBe('明細 0'); // 盤中等待新棒，不算無對應 K 棒
         quote = { tick: { code: '2330', date: '2026-10-08', time: '09:17:40', close: 20020, volume: 3 }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
-        act(() => listeners.forEach((l) => l())); await flush();
+        act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); }); await flush();
         expect(captured.groups.map((g) => g.time)).toEqual([wall('2026-10-08T09:20:00')]);
         expect(filledRows(r)).toHaveLength(0); // 清單沒開
         await act(async () => listButton(r).props.onClick());
@@ -562,7 +563,7 @@ describe('CandleChart 實際成交標記', () => {
         const night = tradeAt(futAccount, 20009, 'night', 'Buy', '2026-10-08T21:30:00'); night.contract = fut;
         const onSessionModeChange = vi.fn(); // 受控模式：sessionMode 由外部決定
         const r = mount({ contract: fut, trades: [day, night], sessionMode: 'day', onSessionModeChange }); await flush();
-        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '1D')[0]!.props.onClick());
+        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '日K')[0]!.props.onClick());
         await flush();
         expect(captured.groups.map((g) => g.price)).toEqual([20003]);
         // 全盤時兩筆都在同一根日 K 上
@@ -705,7 +706,7 @@ describe('CandleChart 實際成交標記', () => {
         expect(captured.groups).toHaveLength(1);
         await act(async () => r.update(chart({ ...props, fillsReady: false })));
         expect(captured.groups).toHaveLength(1);
-        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1m')[0]!.props.onClick());
+        await act(async () => r.root.findAll(n => n.type === 'button' && n.children.join('') === '1分')[0]!.props.onClick());
         await flush();
         expect(captured.groups).toEqual([]);
     });
@@ -729,7 +730,7 @@ describe('CandleChart 實際成交標記', () => {
         // 換週期、新週期的 K 線還沒回來：不拿舊 K 棒分類，數字是「…」
         let resolve!: (v: unknown) => void;
         fetchMock.mockReturnValue(new Promise((ok) => { resolve = ok; }));
-        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '1D')[0]!.props.onClick());
+        await act(async () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '日K')[0]!.props.onClick());
         await flush();
         expect(text(listButton(r))).toBe('明細 …');
         expect(filledRows(r)).toHaveLength(0);
@@ -904,7 +905,7 @@ describe('CandleChart 實際成交標記', () => {
         expect(lists(r)).toHaveLength(1);
     });
     it.each<[string, (r: ReactTestRenderer, props: any) => Promise<void>, (r: ReactTestRenderer, props: any) => Promise<void>]>([
-        ['換週期', (r) => click(r, '1m'), (r) => click(r, '5m')],
+        ['換週期', (r) => click(r, '1分'), (r) => click(r, '5分')],
         ['換帳戶', (r, props) => { captured.account = B; return act(async () => r.update(chart(props))); },
             (r, props) => { captured.account = A; return act(async () => r.update(chart(props))); }],
         ['切全部帳戶', async () => act(() => setChartFillScope('all')), async () => act(() => setChartFillScope('active'))],
@@ -962,7 +963,7 @@ describe('CandleChart 實際成交標記', () => {
             await move(BAR);
             clock.mockReturnValue(start + 200);
             quote = { tick: { code: '2330', date: '2026-10-08', time: '09:15:40', close: 20020, volume: 3 }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
-            act(() => listeners.forEach((l) => l())); await flush();
+            act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); }); await flush();
             expect(tooltips(r)).toHaveLength(1);
             clock.mockReturnValue(start + 350);
             await act(async () => listButton(r).props.onClick());
@@ -975,7 +976,7 @@ describe('CandleChart 實際成交標記', () => {
         await openFocused(r);
         const before = lists(r)[0]!.parent!.props;
         quote = { tick: { code: '2330', date: '2026-10-08', time: '09:15:40', close: 20020, volume: 3 }, seq: Math.random(), lastDir: 0, flashSeq: 0 };
-        act(() => listeners.forEach((l) => l())); await flush();
+        act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); }); await flush();
         const after = lists(r)[0]!.parent!.props;
         expect(Object.keys(after)).toEqual(Object.keys(before));
         for (const key of Object.keys(before)) expect(after[key], key).toBe(before[key]);

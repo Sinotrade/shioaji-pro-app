@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProductSuggestion } from '../lib/product-search';
 import type { QuoteState } from '../lib/stream';
 
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
+
 const mocks = vi.hoisted(() => ({
     search: vi.fn(), prime: vi.fn(), rowRender: vi.fn(),
     quotes: new Map<string, QuoteState>(), quoteListeners: new Map<string, Set<() => void>>(),
@@ -44,12 +48,13 @@ vi.mock('../lib/limit-style-prefs', () => ({ useLimitStyle: () => 'none' }));
 vi.mock('./sparkline', () => ({ Sparkline: () => null }));
 
 import { CommandPalette } from './command-palette';
+import { vars } from '../theme.css';
 import { Watchlist } from './watchlist';
 import * as paletteStyles from './command-palette.css';
 import { invalidateProductCatalog } from '../lib/product-catalog-version';
 import * as watchStyles from './watchlist.css';
 import { ProductBadge } from './product-badge';
-import { optionText, resultDetail, resultMeta } from './search-surface.css';
+import { optionText, resultDetail, resultMeta, resultNarrowMonth } from './search-surface.css';
 import type { ContractInfo } from '../lib/types/contract';
 import {
     activeText, DEBOUNCE, escape, forget, future, hostChildren, input, key, kinds, listbox, optionNodes, render, row,
@@ -75,7 +80,8 @@ async function start(view: ReactTestRenderer, value = '台積電') {
 beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    const prefs = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => prefs.get(k) ?? null, setItem: (k: string, v: string) => prefs.set(k, v) });
     sessions.length = 0;
     mocks.prime.mockReset();
     mocks.rowRender.mockReset();
@@ -593,7 +599,7 @@ it('穩定 callback 保留點選、同 frame 拖放、上下移及拖曳取消�
     const { view, watchProps } = render('watchlist', { watchOverrides: { items: watchItems(3) } });
     act(() => watchRow(view, '1000').props.onClick());
     expect(watchProps.onSelect).toHaveBeenCalledWith(watchProps.items[0]!.contract);
-    const arrange = () => view.root.findAllByType('button').find((node) => String(node.props.title).startsWith('調整順序'))!;
+    const arrange = () => view.root.findAllByType('button').find((node) => node.props.role === 'menuitem' && node.children.join('') === '編輯清單')!;
     act(() => arrange().props.onClick());
     expect(watchRow(view, '1000').props.draggable).toBe(true);
     vi.mocked(watchProps.onSelect).mockClear();
@@ -604,9 +610,9 @@ it('穩定 callback 保留點選、同 frame 拖放、上下移及拖曳取消�
         watchRow(view, '1002').props.onDrop({ preventDefault: vi.fn() });
     });
     expect(watchProps.onSelect).not.toHaveBeenCalled();
-    expect(watchProps.onReorder).toHaveBeenCalledExactlyOnceWith('1000', '1002');
-    act(() => watchRow(view, '1001').findAllByType('button').find((node) => node.props.title === '上移')!.props.onClick({ stopPropagation: vi.fn() }));
-    expect(watchProps.onReorder).toHaveBeenLastCalledWith('1001', '1000');
+    expect(watchProps.onReorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '1000' }), expect.objectContaining({ code: '1002' }));
+    act(() => watchRow(view, '1001').parent!.parent!.findAllByType('button').find((node) => node.children.join('') === '移到最上')!.props.onClick({ stopPropagation: vi.fn() }));
+    expect(watchProps.onReorder).toHaveBeenLastCalledWith(expect.objectContaining({ code: '1001' }), expect.objectContaining({ code: '1000' }));
     vi.mocked(watchProps.onReorder).mockClear();
     act(() => {
         watchRow(view, '1000').props.onDragStart({ dataTransfer: {} });
@@ -622,19 +628,20 @@ it('callback 不凍結新 onReorder，漲跌排序及選取狀態仍隨 props �
     const nextReorder = vi.fn();
     act(() => view.update(createElement(Watchlist, { ...watchProps, selectedCode: '1001', onReorder: nextReorder })));
     expect(watchRow(view, '1001').props.className).not.toBe(watchRow(view, '1000').props.className);
-    act(() => view.root.findAllByType('button').find((node) => node.props.title === '依漲跌幅排序')!.props.onClick());
+    act(() => view.root.findAllByType('button').find((node) => node.props['aria-label'] === '依漲跌幅排序')!.props.onClick());
+    expect(watchRow(view, '1000').props.draggable).toBe(false);
     publishQuote('1001', 105);
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(view.root.findAll((node) => node.type === 'div' && node.props['data-code']).map((node) => node.props['data-code'])).toEqual(['1001', '1000']);
-    act(() => view.root.findAllByType('button').find((node) => String(node.props.title).startsWith('漲幅在前'))!.props.onClick());
-    act(() => view.root.findAllByType('button').find((node) => String(node.props.title).startsWith('跌幅在前'))!.props.onClick());
-    act(() => view.root.findAllByType('button').find((node) => String(node.props.title).startsWith('調整順序'))!.props.onClick());
+    act(() => view.root.findAllByType('button').find((node) => node.props['aria-label'] === '漲跌幅，高到低')!.props.onClick());
+    act(() => view.root.findAllByType('button').find((node) => node.props['aria-label'] === '漲跌幅，低到高')!.props.onClick());
+    act(() => view.root.findAllByType('button').find((node) => node.props.role === 'menuitem' && node.children.join('') === '編輯清單')!.props.onClick());
     act(() => {
         watchRow(view, '1000').props.onDragStart({ dataTransfer: {} });
         watchRow(view, '1001').props.onDragOver({ preventDefault: vi.fn() });
         watchRow(view, '1001').props.onDrop({ preventDefault: vi.fn() });
     });
-    expect(nextReorder).toHaveBeenCalledExactlyOnceWith('1000', '1001');
+    expect(nextReorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: '1000' }), expect.objectContaining({ code: '1001' }));
     expect(watchProps.onReorder).not.toHaveBeenCalled();
 });
 
@@ -642,20 +649,19 @@ it('一般模式不接外部拖放，換清單會退出排序並清除上一清�
     const { view, watchProps } = render('watchlist', { watchOverrides: { items: watchItems(2) } });
     const preventDefault = vi.fn();
     act(() => {
-        watchRow(view, '1000').props.onDragStart({ dataTransfer: {} });
         watchRow(view, '1001').props.onDragOver({ preventDefault });
         watchRow(view, '1001').props.onDrop({ preventDefault });
     });
     expect(preventDefault).not.toHaveBeenCalled();
     expect(watchProps.onReorder).not.toHaveBeenCalled();
-    act(() => view.root.findAllByType('button').find((node) => String(node.props.title).startsWith('調整順序'))!.props.onClick());
+    act(() => view.root.findAllByType('button').find((node) => node.props.role === 'menuitem' && node.children.join('') === '編輯清單')!.props.onClick());
     act(() => {
         watchRow(view, '1000').props.onDragStart({ dataTransfer: {} });
         watchRow(view, '1001').props.onDragOver({ preventDefault });
     });
     act(() => view.update(createElement(Watchlist, { ...watchProps, activeListId: '另一清單' })));
-    expect(watchRow(view, '1000').props.draggable).toBe(false);
-    act(() => view.root.findAllByType('button').find((node) => String(node.props.title).startsWith('調整順序'))!.props.onClick());
+    expect(watchRow(view, '1000').props.draggable).toBe(true);
+    act(() => view.root.findAllByType('button').find((node) => node.props.role === 'menuitem' && node.children.join('') === '編輯清單')!.props.onClick());
     act(() => watchRow(view, '1001').props.onDrop({ preventDefault }));
     expect(watchProps.onReorder).not.toHaveBeenCalled();
 });
@@ -843,8 +849,9 @@ it.each(kinds)(
             const wrapper = rowText(button);
             expect(wrapper.props.className).toBe(optionText);
             const children = rowParts(button);
-            expect(children).toHaveLength(3);
-            expect(children.map(node => node.type)).toEqual(['span', 'span', 'span']);
+            expect(children).toHaveLength(kind === 'watchlist' ? 4 : 3);
+            if (kind === 'watchlist') expect(children[3]!.props.fill).toBe('none');
+            expect(children.slice(0, 3).map(node => node.type)).toEqual(['span', 'span', 'span']);
             // A title on the option itself would be read again as its description.
             expect(button.props.title).toBeUndefined();
             expect(wrapper.props.title).toBe(`${item.name} · ${item.code} · ${item.security_type === 'FUT' ? '期貨 · 近月' : `權證 · ${item.detail}`}`);
@@ -864,6 +871,43 @@ it.each(kinds)(
         }
     },
 );
+
+it.each(kinds)('$kind 近月／次月的實際月份也接在名稱後面（只在窄版顯示、不重複報讀）(#544)', async ({ kind }) => {
+    const { view } = render(kind);
+    const session = await start(view, '微型臺指');
+    const near: ProductSuggestion = {
+        code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', detail: '期貨 · 近月 2027/01',
+        contract: { code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202701' } as ContractInfo,
+    };
+    const dated: ProductSuggestion = {
+        code: 'TMFC7', name: '微型臺指期貨 202703', security_type: 'FUT', exchange: 'TAIFEX', detail: '期貨 · 2027/03',
+        contract: { code: 'TMFC7', name: '微型臺指期貨 202703', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202703' } as ContractInfo,
+    };
+    await act(async () => session.resolve([near, dated]));
+    const name = rowParts(row(view, 'TMFR1')!)[1]!;
+    const month = name.findByProps({ className: resultNarrowMonth });
+    expect(month.props['aria-hidden']).toBe(true);
+    expect(text(month).trim()).toBe('2027/01');
+    expect(text(name)).toBe('微型臺指期貨 近月 2027/01');
+    // 寬版與報讀仍由右側 resultMeta 提供
+    expect(text(rowParts(row(view, 'TMFR1')!)[2]!)).toContain('近月 2027/01');
+    expect(rowParts(row(view, 'TMFC7')!)[1]!.findAllByProps({ className: resultNarrowMonth })).toHaveLength(0);
+});
+
+it.each(kinds)('$kind 直接輸入近月代碼（說明是「直接代碼」）時，月份照常報讀且提示文字有月份 (#544)', async ({ kind }) => {
+    const { view } = render(kind);
+    const session = await start(view, 'TMFR1');
+    const direct: ProductSuggestion = {
+        code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', detail: '直接代碼',
+        contract: { code: 'TMFR1', name: '微型臺指期貨 近月', security_type: 'FUT', exchange: 'TAIFEX', delivery_month: '202701' } as ContractInfo,
+    };
+    await act(async () => session.resolve([direct]));
+    const button = row(view, 'TMFR1')!;
+    const month = rowParts(button)[1]!.findByProps({ className: resultNarrowMonth });
+    expect(month.props['aria-hidden']).toBeUndefined();
+    expect(text(month).trim()).toBe('2027/01');
+    expect(rowText(button).props.title).toBe('微型臺指期貨 近月 · TMFR1 · 期貨 · 直接代碼 · 2027/01');
+});
 
 it('palette 面板命令描述也維持單行結構與完整 title', async () => {
     const { view } = render('palette', { withCommands: true });
@@ -1137,7 +1181,7 @@ describe('自選浮層錨定在輸入列', () => {
         state.anchor.top = 60;
         const session = await start(state.view);
         await act(async () => session.resolve([stock]));
-        expect(state.box()[0]!.props.style).toEqual({ left: 40, right: 1560, top: 95, boxShadow: '0 6px 18px rgba(0, 0, 0, 0.3)', maxHeight: 'min(24rem, 50vh, 769px)' });
+        expect(state.box()[0]!.props.style).toEqual({ left: 40, right: 1560, top: 95, boxShadow: vars.shadow.popover, maxHeight: 'min(24rem, 50vh, 769px)' });
     });
 
     it('Tab 先進到浮層的詳情，浮層內 Esc 收起並回到輸入框', async () => {

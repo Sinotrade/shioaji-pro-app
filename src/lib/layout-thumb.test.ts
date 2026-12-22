@@ -12,7 +12,7 @@ describe('layout thumbnail geometry', () => {
     it('computes logical rows as max(y+h)', () => {
         // 盤中雷達: all columns are h=24 strips → 24 rows
         expect(layoutRows(preset('盤中雷達'))).toBe(24);
-        // 標準看盤: dock ends at y16+h9 = 25
+        // 標準看盤: full-height watchlist → 25 rows
         expect(layoutRows(preset('標準看盤'))).toBe(25);
     });
 

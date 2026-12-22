@@ -3,7 +3,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartDrawingOverlays, ChartDrawingTools, ChartObjectList, DrawingSettingsDialog, isImeKey, parseLevels, placeFloatingToolbar, placeStylePopover, Popover, PriceInput, TextEditor } from './chart-drawing-tools';
 import { escStackDepth } from '../hooks/use-esc-close';
-import { __resetDrawingsForTest, addDrawing, DEFAULT_DRAWING_STYLE, flushDrawingWrites, getDrawings, reloadDrawingsFromStorage, takeDrawingNotices } from '../lib/chart-drawings';
+import { __resetDrawingsForTest, addDrawing, createDrawingWriter, DEFAULT_DRAWING_STYLE, flushDrawingWrites, getDrawings, reloadDrawingsFromStorage, takeDrawingNotices, updateDrawing, withDrawingWriter } from '../lib/chart-drawings';
 import type { ChartDrawingsApi } from '../hooks/use-chart-drawings';
 
 // 瀏覽器裡 blur() 會同步觸發 onBlur — 替身照做，才重現得出「Esc 之後
@@ -107,6 +107,26 @@ describe('設定對話框：規則 R 與欄位 diff', () => {
         await act(async () => text.props.onChange({ target: { value: '繼續編輯 X' } }));
         await act(async () => view.root.findByProps({ 'aria-label': '文字內容' }).props.onBlur());
         expect(api.setText).toHaveBeenCalledWith(d.id, '繼續編輯 X');
+    });
+
+    // #457：圖表以自己的 writer 寫入，persist 內核對遠端改動時不能把自己的寫入當成遠端而關閉視窗
+    it('本圖表透過設定視窗連續改樣式，視窗保持開啟', async () => {
+        const anchors = [{ time: 1000, price: 25000 }, { time: 2000, price: 25100 }];
+        const d = addDrawing('TXF', 'trend', anchors, DEFAULT_DRAWING_STYLE)!;
+        flushDrawingWrites();
+        const writer = createDrawingWriter();
+        const write = (patch: Partial<typeof d.style>) => withDrawingWriter(writer, () => updateDrawing('TXF', d.id, { style: { ...getDrawings('TXF')[0]!.style, ...patch } }));
+        const api = { symbolKey: 'TXF', writer, themeMode: 'dark', onInteraction: vi.fn(), rename: vi.fn(), setText: vi.fn(), setAnchor: vi.fn(), setFib: vi.fn(), applyStyle: vi.fn(write), formatPrice: String } as unknown as ChartDrawingsApi;
+        const onClose = vi.fn();
+        await act(async () => { view = create(createElement(DrawingSettingsDialog, { drawing: d, api, onClose })); });
+        await act(async () => view.root.findByProps({ 'aria-label': '線寬 4' }).props.onClick());
+        await act(async () => view.root.findByProps({ 'aria-label': '線寬 3' }).props.onClick());
+        expect(api.applyStyle).toHaveBeenCalledTimes(2);
+        expect(onClose).not.toHaveBeenCalled();
+        // 同視窗另一張圖改同一物件仍算外部改動，照舊關閉
+        const other = createDrawingWriter();
+        await act(async () => { withDrawingWriter(other, () => updateDrawing('TXF', d.id, { name: '別張圖' })); });
+        expect(onClose).toHaveBeenCalledTimes(1);
     });
 
     it('線寬可選 0.5px（原有 1–4 保留）', async () => {
@@ -423,7 +443,7 @@ describe('工具列提示：按鈕消失或按下後提示跟著消失（不殘�
     it('左側工具列：hover 清除全部 → 點擊 → 提示不存在', async () => {
         const toolsApi = {
             tool: null, drawings: [drawing()], favorites: [], groupLast: {}, magnet: false, allLocked: false,
-            canUndo: false, canRedo: false, objectListOpen: false,
+            canUndo: false, canRedo: false, objectListOpen: false, allHidden: false,
             onInteraction: vi.fn(), focusChart: vi.fn(), clearAll: vi.fn(), setTool: vi.fn(),
         } as unknown as ChartDrawingsApi;
         await act(async () => { view.update(createElement(ChartDrawingTools, { api: toolsApi })); });
@@ -432,6 +452,33 @@ describe('工具列提示：按鈕消失或按下後提示跟著消失（不殘�
         await act(async () => btn('清除全部').props.onClick());
         await act(async () => { view.update(createElement(ChartDrawingTools, { api: { ...toolsApi, drawings: [] } })); });
         expect(tooltips()).toHaveLength(0);
+    });
+
+    it('#406 隱藏全部畫圖：按鈕名稱固定、狀態寫在 aria-pressed；隱藏中不能清除全部，「全部顯示」可用', async () => {
+        const api = (over: Partial<ChartDrawingsApi>) => ({
+            tool: null, drawings: [drawing()], favorites: [], groupLast: {}, magnet: false, allLocked: false,
+            canUndo: false, canRedo: false, objectListOpen: false, allHidden: false, setAllHidden: vi.fn(),
+            onInteraction: vi.fn(), focusChart: vi.fn(), ...over,
+        }) as unknown as ChartDrawingsApi;
+        const show = async (a: ChartDrawingsApi) => act(async () => { view.update(createElement(ChartDrawingTools, { api: a })); });
+        const shown = api({});
+        await show(shown);
+        expect(btn('隱藏全部畫圖').props).toMatchObject({ 'aria-pressed': false, disabled: false });
+        expect(btn('全部顯示').props.disabled).toBe(true);
+        await act(async () => btn('隱藏全部畫圖').props.onClick());
+        expect(shown.setAllHidden).toHaveBeenCalledWith(true);
+        const hiddenApi = api({ allHidden: true });
+        await show(hiddenApi);
+        expect(btn('隱藏全部畫圖').props['aria-pressed']).toBe(true);
+        expect(btn('清除全部').props.disabled).toBe(true);
+        expect(btn('全部顯示').props.disabled).toBe(false);
+        await act(async () => btn('隱藏全部畫圖').props.onClick());
+        expect(hiddenApi.setAllHidden).toHaveBeenCalledWith(false);
+        // 換到沒有畫圖的商品：仍按得回來
+        await show(api({ allHidden: true, drawings: [] }));
+        expect(btn('隱藏全部畫圖').props.disabled).toBe(false);
+        await show(api({ drawings: [] }));
+        expect(btn('隱藏全部畫圖').props.disabled).toBe(true);
     });
 
     it('點任何地方（例如開啟圖表下單設定、指標等彈出面板）→ 殘留提示收掉', async () => {

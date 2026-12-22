@@ -3,6 +3,7 @@ import type { DealReport, OrderEventReport, OrderReport } from '../order-report'
 import {
     describeNoticeVoice,
     describeOrderVoice,
+    isMarketNewOrder,
     stripSpeechSymbols,
 } from './broadcast-events';
 
@@ -153,10 +154,77 @@ describe('委託語音', () => {
         ).toBe('改價買進 2330 1000 張 1950');
     });
 
-    it('減量說出減掉的數量', () => {
+    // 實測 2026-12-10（shioaji 1.8.0，回報 24E3B0）：5 口 → 改量 3 口 → 再改價。
+    // 改價回報的 order.quantity 仍是原始委託量 5，status.order_quantity 才是當下有效量 3
+    // （同筆最終狀態：order.quantity=5、cancel_quantity=2、deal_quantity=0）。
+    // 用 quantity 會念成「改價 5 口」—— 使用者聽到的是已經不存在的數量。
+    it('改價用「當下有效口數」，不是原始委託量（改量後再改價）', () => {
         expect(
-            describeOrderVoice(order({ opType: 'UpdateQty', cancelQuantity: 500 })),
-        ).toBe('減量買進 2330 500 張');
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'TXFL6',
+                    quantity: 5,
+                    orderQuantity: 3,
+                    cancelQuantity: 2,
+                    opType: 'UpdatePrice',
+                    modifiedPrice: 38899,
+                }),
+            ),
+        ).toBe('改價買進 TXFL6 3 口 38899');
+    });
+
+    it('改量說出「改完剩多少」，與改價句一致', () => {
+        // 實測：5 口 → 改量 3 口，
+        // 回報帶 quantity=5、order_quantity=3、cancel_quantity=2。
+        // 念有效口數（3）而不是差額（2），同一筆單才不會出現 5 / 2 / 3 / 3 四種數字。
+        expect(
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'MXFL6',
+                    opType: 'UpdateQty',
+                    quantity: 5,
+                    orderQuantity: 3,
+                    cancelQuantity: 2,
+                }),
+            ),
+        ).toBe('改量買進 MXFL6 3 口');
+    });
+
+    it('正式期貨的回報不含剩餘口數：改量念減掉的口數，改價不念口數', () => {
+        // 正式一般連線 12 口減 4 口：UpdateQty 三個數量都是 4，之後 UpdatePrice 都是原委託 12
+        const tx = { market: 'futures', code: 'TXFL6' } as const;
+        expect(describeOrderVoice(order({ ...tx, opType: 'UpdateQty', quantity: 4, orderQuantity: 4, cancelQuantity: 4 }))).toBe('減量買進 TXFL6 4 口');
+        expect(describeOrderVoice(order({ ...tx, opType: 'UpdatePrice', quantity: 12, orderQuantity: 12, modifiedPrice: 38899 }))).toBe('改價買進 TXFL6 38899');
+    });
+
+    it('改量：事件沒帶 order_quantity 時，不自己算（退回既有中性句）', () => {
+        // 回報的 cancel_quantity 是「這一次減了多少」，不是累計取消量
+        // （order-projection.ts:55-62 記的 Native 1.7.5／1.7.6 行為，成交後的語意未 wire 驗證），
+        // 拿去算 quantity − cancelQuantity 會在第二次減量算錯；成交後的剩餘量需要
+        // deal_quantity，OrderEventReport 沒有這個欄位。所以不確定就不念數字。
+        expect(
+            describeOrderVoice(
+                order({ opType: 'UpdateQty', quantity: 1000, orderQuantity: 0, cancelQuantity: 400 }),
+            ),
+        ).toBe('數量已更新 買進 2330');
+    });
+
+    it('改價：事件沒帶 order_quantity 時，不念口數（只念價格）', () => {
+        // 退回 quantity 會念出「改價 5 口」＝這個修正要消掉的錯誤數字（見上一個測試的說明）
+        expect(
+            describeOrderVoice(
+                order({
+                    market: 'futures',
+                    code: 'TXFL6',
+                    opType: 'UpdatePrice',
+                    quantity: 5,
+                    orderQuantity: 0,
+                    modifiedPrice: 38899,
+                }),
+            ),
+        ).toBe('改價買進 TXFL6 38899');
     });
 
     it('失敗或被拒絕時只說失敗並提醒檢查', () => {
@@ -365,5 +433,34 @@ describe('語音文字去除 emoji 與裝飾符號', () => {
 
     it('去掉符號後不留多餘空白', () => {
         expect(stripSpeechSymbols('⚡   平倉未送出')).toBe('平倉未送出');
+    });
+});
+
+describe('isMarketNewOrder（市價新委託不念委託句）', () => {
+    // 實測依據：市價單送出後成交回報只晚 17ms／313ms，
+    // 委託句不是 18ms 就被換掉，就是念到 316ms 被砍成半句 → 只念成交那一句。
+    it('priceType 是 MKT／MKP → 算市價新委託', () => {
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0 }))).toBe(true);
+        expect(isMarketNewOrder(order({ priceType: 'MKP', price: 0 }))).toBe(true);
+    });
+
+    it('舊 server 只給 price=0 → 仍算市價（與 describeOrderVoice 的判定一致）', () => {
+        expect(isMarketNewOrder(order({ priceType: 'LMT', price: 0 }))).toBe(true);
+    });
+
+    it('限價（price > 0）不算', () => {
+        expect(isMarketNewOrder(order({ priceType: 'LMT', price: 38888 }))).toBe(false);
+    });
+
+    it('失敗／拒絕不算（那是結果，必須念）', () => {
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, failed: true }))).toBe(false);
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'Reject' }))).toBe(false);
+    });
+
+    it('改價／改量／取消不算，成交回報也不算（只問新委託）', () => {
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'UpdatePrice' }))).toBe(false);
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'UpdateQty' }))).toBe(false);
+        expect(isMarketNewOrder(order({ priceType: 'MKT', price: 0, opType: 'Cancel' }))).toBe(false);
+        expect(isMarketNewOrder(deal({ price: 0 }))).toBe(false);
     });
 });

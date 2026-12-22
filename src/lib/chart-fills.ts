@@ -1,6 +1,8 @@
+import { anchoredBarTime } from './chart-bucket-anchor';
 import { scopedFlashRows } from './flash-account';
-import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike } from './intraday-session';
+import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike, type SessionKind } from './intraday-session';
 import { stockQtyUnit } from './odd-lot';
+import { orderRowId } from './shared-order';
 import type { ContractBase } from './types/contract';
 import type { Candle } from './types/market';
 import type { AccountedTrade, Deal } from './types/order';
@@ -38,6 +40,8 @@ export interface ChartFillsInput extends FillScope {
     bars: readonly Candle[];
     minutes: number;
     dayOnly: boolean;
+    /** N 分 K 從開盤起算時的時段種類（chart-bucket-anchor bucketAnchorKind，#421）；缺省＝整點對齊 */
+    anchorKind?: SessionKind | null;
 }
 
 const TAIPEI_OFFSET = 8 * 3600;
@@ -85,7 +89,7 @@ function sameMarket(a: ContractBase, b: ContractBase) {
 // the closing-auction print at 13:30:00.x would be labelled 13:31, a bar that never exists.
 // Same rule as intraday-session (isDaySessionLabel): prints within CLOSE_GRACE after the close
 // belong to the session's last bar. Anything later (after-hours lots) stays unmatched.
-// Futures/options whose day session runs to 16:15 (FX, gold, oil) close at 16:15 and 05:00 instead.
+// Futures/options whose day session runs to 16:15 (FX, gold, TOPIX) close at 16:15 and 05:00 instead.
 function closeLabel(contract: ContractBase, label: number) {
     const secType = contract.security_type;
     if (!secType) return label;
@@ -204,8 +208,7 @@ const sameDeal = (a: Deal | undefined, b: Deal | undefined) =>
     !!a && !!b && a.seq === b.seq && a.ts === b.ts && a.price === b.price && a.quantity === b.quantity;
 
 // 掃 deals[from..] 加進 rows（成交逐筆的時間、識別碼只在第一次看到時算）
-function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes, dayOnly }: ChartFillsInput, orderId: string): void {
-    const bucketSeconds = minutes * 60;
+function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes, dayOnly, anchorKind = null }: ChartFillsInput, orderId: string): void {
     const futures = contract.security_type === 'FUT' || contract.security_type === 'OPT';
     for (let i = entry.scanned; i < deals.length; i += 1) {
         const deal = deals[i]!;
@@ -227,8 +230,9 @@ function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes
         else entry.seqs.add(deal.seq);
         entry.rows.push({
             id, deal, fill: null, placed: false,
-            history: minutes >= 1440 ? Math.floor(label / DAY) * DAY : Math.ceil(label / bucketSeconds) * bucketSeconds,
-            live: minutes >= 1440 ? Math.floor(local / DAY) * DAY : Math.floor(local / bucketSeconds) * bucketSeconds + bucketSeconds,
+            // N 分 K 與 K 棒同一個分桶（整點對齊或從開盤起算，#444、#421）：歷史照 1 分 K 標籤、即時照成交所屬的分鐘
+            history: minutes >= 1440 ? Math.floor(label / DAY) * DAY : anchoredBarTime(anchorKind, label, minutes),
+            live: minutes >= 1440 ? Math.floor(local / DAY) * DAY : anchoredBarTime(anchorKind, Math.floor(local / 60) * 60 + 60, minutes),
             // 股票的盤後定價、盤後零股不會有分 K；期貨、選擇權沒有盤後時段，日 K 當天那根一定會開出來
             waits: futures || minutes >= 1440 || isDaySessionTick(contract.security_type, local),
         });
@@ -267,7 +271,7 @@ function sameList(a: readonly ChartFill[], b: readonly ChartFill[]) {
  * 成交晚於最後一根 K 棒、之後還會開出那根（盤中、期貨、日 K）時當成等待新棒，兩邊都不放，免得即時 K 棒開出前閃一下。
  */
 export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache = createProjectionCache()): { fills: ChartFill[]; unplaced: ChartFill[] } {
-    const { contract, bars, minutes, dayOnly, account, accounts } = input;
+    const { contract, bars, minutes, dayOnly, anchorKind = null, account, accounts } = input;
     if (!Number.isSafeInteger(minutes) || minutes < 1 || bars.length === 0) return { fills: [], unplaced: [] };
     // K 棒陣列會原地加新棒：長度與頭尾變了才重建時間表
     let derived = barTimes.get(bars);
@@ -278,7 +282,7 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
     const { times, last } = derived;
     const session = contract as Partial<SessionContractLike>;
     const owners = accounts ?? (account ? [account] : []);
-    const contextKey = [minutes, dayOnly, contract.security_type, contract.exchange, contract.code, contract.target_code,
+    const contextKey = [minutes, dayOnly, anchorKind ?? 'clock', contract.security_type, contract.exchange, contract.code, contract.target_code,
         session.underlying_kind, session.root, session.category, ...owners.map(o => `${o.account_type}:${o.broker_id}:${o.account_id}`)].join('|');
     const { contexts } = cache;
     const previous = contexts.get(contextKey);
@@ -293,7 +297,7 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
         const action = trade.order.action;
         if (!nonempty(trade.order.id) || (action !== 'Buy' && action !== 'Sell')) continue;
         const ownerKey = `${owner.account_type}:${owner.broker_id}:${owner.account_id}`;
-        const key = `${ownerKey}|${code}|${trade.order.id}`;
+        const key = `${ownerKey}|${code}|${orderRowId(trade)}`;
         const deals = Array.isArray(trade.status.deals) ? trade.status.deals : [];
         const unit = contract.security_type === 'FUT' || contract.security_type === 'OPT' ? '口' : stockQtyUnit(trade.order.order_lot);
         const duplicate = tradesNow.has(key);

@@ -2,9 +2,14 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { created, kbars, T } from './chart-session.test-harness';
+import { created, emitTick, kbars, T, tickTap } from './chart-session.test-harness';
 
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => ({
+    ...(await import('./chart-session.test-harness')).streamMock(await orig<object>()),
+    streamConnectionEpoch: () => epoch,
+}));
+let epoch = 1;
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -49,24 +54,21 @@ const fut = {
 } as any;
 const stk = { ...fut, code: '2330', security_type: 'STK', exchange: 'TSE', reference: 1000, limit_up: 1100, limit_down: 900 };
 
-function pushTick(date: string, time: string, close: number, extra: any = {}) {
-    quote = {
-        tick: {
-            code: 'TXFR1',
-            date,
-            time,
-            close,
-            volume: 1,
-            total_volume: 999999,
-            price_chg: 0,
-            ...extra,
-        },
-        seq: Math.random(),
-        lastDir: 0,
-        flashSeq: 0,
-    };
-    act(() => listeners.forEach((l) => l()));
+type Trade = [date: string, time: string, close: number, extra?: any];
+// 真的 stream：每筆先寫進 store、再逐筆通知（onAnyTick）；store 每 50ms 才通知一次 React
+function receive(trades: Trade[]) {
+    for (const [date, time, close, extra] of trades) {
+        const tick = { code: 'TXFR1', date, time, close, volume: 1, total_volume: 999999, price_chg: 0, ...extra };
+        quote = { tick, seq: Math.random(), lastDir: 0, flashSeq: 0 };
+        emitTick(tick);
+    }
 }
+const notifyStore = () => act(() => listeners.forEach((l) => l()));
+function pushBatch(trades: Trade[]) {
+    act(() => receive(trades));
+    notifyStore();
+}
+const pushTick = (date: string, time: string, close: number, extra: any = {}) => pushBatch([[date, time, close, extra]]);
 
 const flush = async () => {
     for (let i = 0; i < 5; i++) await act(async () => {});
@@ -112,11 +114,13 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     created.length = 0;
     quote = undefined;
+    epoch = 1;
     historyRevision = 0;
     fetchMock.mockReset();
 });
 afterEach(() => {
     for (const m of mounted.splice(0)) act(() => m.unmount());
+    expect(tickTap.size).toBe(0); // 卸載後不留逐筆 listener
     listeners.clear();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -592,5 +596,173 @@ describe('IntradayChart trades buffered during a load', () => {
         expect(price().update.mock.calls.length).toBe(n);
         pushTick('2026-09-25', '08:45:00.200000', 22501);
         expect(price().update.mock.calls.at(-1)![0]).toEqual({ time: T('2026-09-25T08:46:00'), value: 22501 });
+    });
+});
+
+// #557：行情 store 每 50ms 才通知一次、只看得到每批最後一筆；開高低與每分鐘的量要算到每一筆
+describe('IntradayChart TW trades batched by the quote store (#557)', () => {
+    const D = '2026-09-25';
+    const last = (kind: string) => created.filter((c) => c.kind === kind).at(-1)!;
+    const bar = () => last('Bar').update.mock.calls.at(-1)![0];
+    const vol = () => last('Histogram').update.mock.calls.at(-1)![0];
+    const at = (hm: string) => T(`${D}T${hm}:00`);
+    // 歷史到 10:00；每分鐘量 10
+    async function open(contract = fut) {
+        setNow(`${D}T10:00:30`);
+        fetchMock.mockResolvedValue(kbars([[`${D}T08:45:00`, `${D}T10:00:00`, () => 22500]]));
+        const r = mount({ contract });
+        await flush();
+        return r;
+    }
+
+    it('three trades in one batch, the first opening a new minute: open, high, low and volume count all of them', async () => {
+        await open();
+        pushBatch([
+            [D, '10:00:10.100000', 22510, { volume: 2, total_volume: 1002 }],
+            [D, '10:00:10.110000', 22490, { volume: 3, total_volume: 1005 }],
+            [D, '10:00:10.120000', 22505, { volume: 4, total_volume: 1009 }],
+        ]);
+        expect(bar()).toEqual({ time: at('10:01'), open: 22510, high: 22510, low: 22490, close: 22505 });
+        expect(vol()).toMatchObject({ time: at('10:01'), value: 9 });
+    });
+
+    it('a batch across a minute boundary draws both minutes', async () => {
+        await open();
+        pushBatch([
+            [D, '10:00:59.900000', 22510, { volume: 2, total_volume: 1002 }],
+            [D, '10:01:00.100000', 22520, { volume: 3, total_volume: 1005 }],
+            [D, '10:01:00.110000', 22515, { volume: 1, total_volume: 1006 }],
+        ]);
+        expect(last('Bar').update.mock.calls.map((c) => c[0])).toEqual([
+            { time: at('10:01'), open: 22510, high: 22510, low: 22510, close: 22510 },
+            { time: at('10:02'), open: 22520, high: 22520, low: 22515, close: 22515 },
+        ]);
+        expect(last('Histogram').update.mock.calls.map((c) => c[0].value)).toEqual([2, 4]);
+    });
+
+    it('volume comes from total_volume: a dropped trade is counted, a repeated one is not, a late one is ignored', async () => {
+        await open();
+        pushTick(D, '10:00:10.100000', 22510, { volume: 2, total_volume: 1002 });
+        pushTick(D, '10:00:11.100000', 22511, { volume: 1, total_volume: 1008 }); // 中間 5 口沒收到
+        expect(vol().value).toBe(8);
+        pushTick(D, '10:00:11.100000', 22511, { volume: 1, total_volume: 1008 }); // 重複
+        expect(vol().value).toBe(8);
+        pushTick(D, '10:00:10.500000', 22400, { volume: 5, total_volume: 1007 }); // 亂序晚到
+        expect(vol().value).toBe(8);
+        expect(bar()).toMatchObject({ low: 22510, close: 22511 });
+    });
+
+    it('trades only touch memory: draws and React follow the store notification, not the number of trades', async () => {
+        await open();
+        // 載入時排的圖例更新（rAF＝setTimeout 0）先跑完，才不會把下面那次更新併掉
+        await act(async () => { await new Promise((res) => setTimeout(res, 0)); });
+        const raf = vi.fn();
+        vi.stubGlobal('requestAnimationFrame', raf);
+        act(() => receive(Array.from({ length: 200 }, (_, i): Trade => [D, `10:00:10.${String(i).padStart(6, '0')}`, 22500 + (i % 9), { volume: 1, total_volume: 1001 + i, price_chg: i % 9 }])));
+        expect(last('Bar').update).not.toHaveBeenCalled();
+        expect(price().update).not.toHaveBeenCalled();
+        expect(raf).not.toHaveBeenCalled();
+        notifyStore();
+        expect(last('Bar').update).toHaveBeenCalledTimes(1);
+        expect(price().update).toHaveBeenCalledTimes(1);
+        expect(raf).toHaveBeenCalledTimes(1);
+        expect(vol().value).toBe(200);
+    });
+
+    it('history load overlap: trades already in history are not added again', async () => {
+        const r = await open();
+        pushTick(D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 });
+        // 更新歷史：載入中又來兩筆；新歷史含 10:01 那一分
+        setNow(`${D}T10:01:20`);
+        let resolve!: (v: unknown) => void;
+        fetchMock.mockReturnValueOnce(new Promise((res) => (resolve = res)));
+        act(() => r.root.find((n) => n.type === 'button' && n.props['aria-label'] === '更新歷史').props.onClick());
+        await flush();
+        const n = last('Bar').update.mock.calls.length;
+        pushBatch([
+            [D, '10:00:50.000000', 22512, { volume: 3, total_volume: 1005 }],
+            [D, '10:01:05.000000', 22520, { volume: 4, total_volume: 1009 }],
+        ]);
+        expect(last('Bar').update.mock.calls.length).toBe(n);
+        resolve(kbars([[`${D}T08:45:00`, `${D}T10:01:00`, () => 22500]]));
+        await flush();
+        expect(last('Bar').update.mock.calls.slice(n).map((c) => c[0])).toEqual([{ time: at('10:02'), open: 22520, high: 22520, low: 22520, close: 22520 }]);
+        expect(vol()).toMatchObject({ time: at('10:02'), value: 4 });
+        pushTick(D, '10:01:06.000000', 22521, { volume: 1, total_volume: 1010 });
+        expect(vol()).toMatchObject({ time: at('10:02'), value: 5 });
+    });
+
+    it('after a history reload the next trade does not add the volume history already has', async () => {
+        const r = await open();
+        pushTick(D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 });
+        fetchMock.mockResolvedValueOnce(kbars([[`${D}T08:45:00`, `${D}T10:01:00`, () => 22500]]));
+        act(() => r.root.find((n) => n.type === 'button' && n.props['aria-label'] === '更新歷史').props.onClick());
+        await flush();
+        pushTick(D, '10:00:40.000000', 22511, { volume: 1, total_volume: 1050 }); // 漏收的 47 口已在歷史裡
+        expect(vol()).toMatchObject({ time: at('10:01'), value: 11 });
+    });
+
+    it('a simulated match buffered during the reload is not taken as the volume base', async () => {
+        const r = await open();
+        pushTick(D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 });
+        let resolve!: (v: unknown) => void;
+        fetchMock.mockReturnValueOnce(new Promise((res) => (resolve = res)));
+        act(() => r.root.find((n) => n.type === 'button' && n.props['aria-label'] === '更新歷史').props.onClick());
+        await flush();
+        pushTick(D, '10:01:05.000000', 22600, { volume: 1, total_volume: 1002, simtrade: true });
+        resolve(kbars([[`${D}T08:45:00`, `${D}T10:01:00`, () => 22500]]));
+        await flush();
+        pushTick(D, '10:01:08.000000', 22511, { volume: 1, total_volume: 1050 });
+        expect(vol()).toMatchObject({ time: at('10:02'), value: 1 });
+    });
+
+    it('reconnect: the volume missed while disconnected is not put on the next trade', async () => {
+        await open();
+        pushTick(D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 });
+        epoch = 2;
+        pushTick(D, '10:00:20.000000', 22511, { volume: 1, total_volume: 1500 });
+        expect(vol().value).toBe(3);
+        pushTick(D, '10:00:21.000000', 22511, { volume: 1, total_volume: 1504 });
+        expect(vol().value).toBe(7);
+    });
+
+    it('switching symbols: one listener stays, the old symbol is ignored and its total is not carried over', async () => {
+        const r = await open();
+        pushTick(D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 });
+        quote = undefined;
+        const mxf = { ...fut, code: 'MXFR1', target_code: 'MXFJ6' };
+        act(() => r.update(createElement(IntradayChart, { contract: mxf } as any)));
+        await flush();
+        expect(tickTap.size).toBe(1);
+        const n = last('Bar').update.mock.calls.length;
+        act(() => receive([[D, '10:00:11.000000', 22400, { volume: 9, total_volume: 1011 }]]));
+        quote = undefined;
+        notifyStore();
+        expect(last('Bar').update.mock.calls.length).toBe(n);
+        pushTick(D, '10:00:12.000000', 22520, { code: 'MXFR1', volume: 1, total_volume: 5000 });
+        expect(bar()).toEqual({ time: at('10:01'), open: 22520, high: 22520, low: 22520, close: 22520 });
+        expect(vol().value).toBe(1);
+    });
+
+    it('the trade already in the store when the chart mounts is counted once', async () => {
+        setNow(`${D}T10:00:30`);
+        fetchMock.mockResolvedValue(kbars([[`${D}T08:45:00`, `${D}T10:00:00`, () => 22500]]));
+        receive([[D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 }]]);
+        mount({ contract: fut });
+        await flush();
+        expect(vol().value).toBe(2);
+        pushTick(D, '10:00:11.000000', 22511, { volume: 1, total_volume: 1006 });
+        expect(bar()).toMatchObject({ open: 22510, close: 22511 });
+        expect(vol().value).toBe(6);
+    });
+
+    it('simulated matches in the same batch stay off the chart and do not hide the real trades', async () => {
+        await open();
+        pushBatch([
+            [D, '10:00:10.000000', 22510, { volume: 2, total_volume: 1002 }],
+            [D, '10:00:10.010000', 25000, { volume: 50, total_volume: 1002, simtrade: true }],
+        ]);
+        expect(bar()).toEqual({ time: at('10:01'), open: 22510, high: 22510, low: 22510, close: 22510 });
+        expect(vol().value).toBe(2);
     });
 });

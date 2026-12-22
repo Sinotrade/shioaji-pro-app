@@ -16,6 +16,7 @@ import { addIndicatorLineSeries } from './gapped-line';
 import {
     colorWithOpacity,
     DEF_BY_TYPE,
+    indicatorShownOnTf,
     instanceLabel,
     loadInstances,
     outputStyle,
@@ -51,7 +52,7 @@ export function renderIndicatorSeries(
         const def = DEF_BY_TYPE.get(inst.type);
         if (!def) continue;
         if (inst.hidden) continue;
-        if (inst.visibleTf && !inst.visibleTf.includes(tfMinutes)) continue;
+        if (!indicatorShownOnTf(inst, tfMinutes)) continue;
         const params: Record<string, number> = {};
         for (const p of def.params) {
             params[p.key] = inst.params[p.key] ?? p.def;
