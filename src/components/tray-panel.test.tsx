@@ -62,7 +62,7 @@ it('reads a US row by its link key and shows the US snapshot price and change', 
 it('shows — instead of a made-up 0.00% when a US row has no price yet', async () => {
     m.items = [{ contract: usContract }];
     await render();
-    expect(text(row('AAPL'))).toBe('AAPLApple——');
+    expect(text(row('AAPL'))).toBe('AAPLAppleSPARK——');
 });
 
 // 只有主視窗會建立預設清單，托盤又不輪詢：沒有任何列時，每次顯示就重讀一次
