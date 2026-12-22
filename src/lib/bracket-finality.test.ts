@@ -9,10 +9,13 @@ import {
     applyEntryFill,
     applyEntryOrderReport,
     applyEntryTrade,
+    applyExitOrderReport,
     bracketPhase,
     listingRowFinality,
+    matchDeal,
     needsAttention,
     protectionQuantity,
+    tradeMatchesPlan,
     unprotectedQuantity,
     type AccountRef,
     type BracketPlan,
@@ -33,10 +36,11 @@ const reports = (fixture as unknown[]).map(f => normalizeOrderEvent(f)!);
 const raws = fixture as unknown as { state: string; data: Record<string, Record<string, unknown>> }[];
 
 /** The entry's order report (fixture #1) as this operation with this op_code. */
-function orderReport(opType: string, opCode: string) {
+function orderReport(opType: string, opCode: string, cancelQuantity = 0, opMsg = opCode === '00' ? '' : '失敗') {
     const raw = raws[1]!;
     return normalizeOrderEvent({ ...raw, data: { [raw.state]: { ...raw.data[raw.state],
-        operation: { op_type: opType, op_code: opCode, op_msg: opCode === '00' ? '' : '失敗' } } } })!;
+        status: { ...raw.data[raw.state]!.status as object, cancel_quantity: cancelQuantity },
+        operation: { op_type: opType, op_code: opCode, op_msg: opMsg } } } })!;
 }
 const cancelReport = (opCode: string) => orderReport('Cancel', opCode);
 
@@ -65,11 +69,11 @@ describe('shared with the background engine: a 2-lot entry driven by its reports
             let p = plan();
             c.steps.forEach((step, i) => {
                 p = 'op' in step
-                    ? applyEntryOrderReport(p, orderReport(step.op!, step.opCode!), i + 1)
+                    ? applyEntryOrderReport(p, orderReport(step.op!, step.opCode!, (step as { cancelQuantity?: number }).cancelQuantity, (step as { opMsg?: string }).opMsg), i + 1)
                     : applyEntryFill(p, { orderId: 'fixture-f1', key: `fixture-f1:${step.fill}`, quantity: step.quantity! }, i + 1);
             });
             expect({ closed: p.entryClosed, protected: protectionQuantity(p), unprotected: unprotectedQuantity(p) })
-                .toEqual(c.expect);
+                .toMatchObject(c.expect);
         });
     }
 });
@@ -102,6 +106,47 @@ describe('when the entry is over', () => {
         const p = applyEntryTrade(plan(), row('Cancelled', [], 1), 1, 'refreshed'); // one lot unaccounted
         expect(p.entryClosed).toBe(false);
         expect(p.issues.map(i => i.code)).toContain('report-mismatch');
+    });
+
+    it('a Filled row with lots left over: exactly its fills are protected, a late one too, and no false alarm', () => {
+        const short = row('Filled', [{ seq: '000001', quantity: 1 }], 0);
+        const p = applyEntryTrade(plan(), short, 1, 'refreshed');
+        expect([p.filled, p.entryClosed, protectionQuantity(p), unprotectedQuantity(p), p.issues]).toEqual([1, false, 1, 0, []]);
+        const late = applyEntryFill(p, { orderId: 'fixture-f1', key: 'fixture-f1:000002', quantity: 1 }, 2);
+        expect([protectionQuantity(late), unprotectedQuantity(late)]).toEqual([2, 0]);
+        // once the exit went out there is nothing left to extend: the entry is over
+        const exited = { ...plan(), exit: { status: 'filled' as const, kind: 'stop' as const, quantity: 1, filled: 1, fills: {}, at: 1 } };
+        expect(applyEntryTrade(exited, short, 1, 'refreshed').entryClosed).toBe(true);
+        expect(applyEntryTrade(exited, short, 1, 'cache').entryClosed).toBe(false);
+    });
+
+    it('a Reject (quantity 0, the price band\'s limit) leaves the plan\'s quantity and prices alone', () => {
+        const before = applyEntryFill(plan(), { orderId: 'fixture-f1', key: 'fixture-f1:000001', quantity: 1 }, 1);
+        const raw = orderReport('Reject', '00').raw as { state: string; data: Record<string, { order: object }> };
+        const reject = normalizeOrderEvent({ ...raw, data: { [raw.state]: { ...raw.data[raw.state], order: { ...raw.data[raw.state]!.order, quantity: 0, price: 1 } } } })!;
+        expect(applyEntryOrderReport(before, reject, 2)).toBe(before);
+    });
+
+    it('a report of another channel\'s order (seqno 000000) with this id changes neither entry nor exit', () => {
+        const shared = (report: ReturnType<typeof orderReport>) => {
+            const raw = report.raw as { state: string; data: Record<string, Record<string, object>> };
+            const body = raw.data[raw.state]!;
+            return normalizeOrderEvent({ ...raw, data: { [raw.state]: 'order' in body ? { ...body, order: { ...body.order, seqno: '000000', ordno: 'v022j' } }
+                : { ...body, seqno: '000000', ordno: 'v022jT1L' } } })!;
+        };
+        const p = plan(), fill = { orderId: 'fixture-f1', key: 'fixture-f1:000001', quantity: 1 };
+        for (const op of ['Cancel', 'Reject']) {
+            expect(applyEntryOrderReport(p, shared(orderReport(op, '00', 2)), 1)).toBe(p);
+            const exit = { status: 'working' as const, kind: 'stop' as const, quantity: 2, filled: 0, fills: {}, orderId: 'fixture-f1', at: 0 };
+            expect(applyExitOrderReport(exit, shared(orderReport(op, '00', 2)), F, 1)).toBe(exit);
+        }
+        const dealReport = reports[0]!;
+        expect(matchDeal(dealReport, 'fixture-f1', F, 'futures', 'TXFJ6', 'Buy').kind).toBe('fill');
+        expect(matchDeal(shared(dealReport), 'fixture-f1', F, 'futures', 'TXFJ6', 'Buy')).toEqual({ kind: 'unrelated' });
+        const listed = row('Cancelled', [], 2);
+        expect(tradeMatchesPlan(listed, p)).toBe(true);
+        expect(tradeMatchesPlan({ ...listed, order: { ...listed.order, seqno: '000000', ordno: 'v022j' } }, p)).toBe(false);
+        expect(applyEntryFill(p, fill, 1).filled).toBe(1);
     });
 
     it('only an explicitly successful cancel report closes it', () => {

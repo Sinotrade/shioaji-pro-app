@@ -361,9 +361,11 @@ export function projectUsReport(rows: AccountedUsTrade[], report: OrderEventRepo
         const old = rows.find(t => t.order.id === report.id && keyOf(t.account) === keyOf(account));
         // 與台股 projectOrderReport 相同：New 回報比下單回應（或 update_status）早到時，
         // 由回報直接建立委託列；其他操作對不上就重新查詢
+        // 刪改失敗只在操作通知顯示，不能把錯誤碼或訊息寫進原委託。
+        if (report.failed && ['Cancel', 'UpdateQty', 'UpdatePrice'].includes(report.opType)) return rows;
         if (!old) return report.opType === 'New' ? newRowFromReport(rows, report, account) : null;
         if (report.failed) {
-            // 拒單：New 被拒標 Failed；刪改被拒保留原狀態，只記 op_msg 原文
+            // IntlOrder 仍依原規則判讀 New 與 Reject。
             const status = report.opType === 'New' ? { ...old.status, status: 'Failed' as const, msg: report.opMsg, status_code: report.opCode }
                 : { ...old.status, msg: report.opMsg, status_code: report.opCode };
             return rows.map(t => t === old ? { ...t, status } : t);

@@ -19,7 +19,7 @@
 //   become explicit unprotected quantity. Nothing here resends orders.
 
 import type { TrailRules } from './conditional/trailing';
-import type { OrderEventReport } from './order-report';
+import { isSharedSeqno, RELEASE_FAILED, rejectText, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -99,6 +99,9 @@ export interface BracketPlan {
     /** fill identities of those late fills — never part of the cost basis */
     lateKeys?: string[];
     entryClosed: boolean;
+    /** The entry was reserved and not released yet: a refused release is not
+     * its end, it can be released the next trading day. false: released. */
+    entryReserved?: boolean;
     entryCancel?: 'sending' | 'unconfirmed'; // user-requested cancel of the working rest
     exit: BracketExit | null;
     issues: BracketIssue[];
@@ -268,6 +271,8 @@ export type DealMatch =
 export function matchDeal(report: OrderEventReport, orderId: string, account: AccountRef,
     market: BracketPlan['market'], orderCode: string, action: Action): DealMatch {
     if (report.kind !== 'deal' || report.market !== market || report.tradeId !== orderId) return { kind: 'unrelated' };
+    // another channel's order (seqno 000000): its id is no evidence it is this one (#561)
+    if (isSharedSeqno(report.seqno)) return { kind: 'unrelated' };
     const accountOk = reportAccountMatches(report, account);
     if (accountOk === false) return { kind: 'unrelated' }; // same id, other account
     if (accountOk === null) return { kind: 'mismatch', detail: '成交回報缺少帳戶欄位，未計入保護量' };
@@ -295,7 +300,7 @@ export function fillsFromTrade(trade: Trade): FillEvidence[] {
 }
 
 export function tradeMatchesPlan(trade: Trade, p: Pick<BracketPlan, 'account' | 'orderId' | 'orderCode' | 'action'>): boolean {
-    if (trade.order.id !== p.orderId) return false;
+    if (trade.order.id !== p.orderId || isSharedSeqno(trade.order.seqno)) return false;
     const a = trade.order.account;
     if (a && (a.broker_id !== p.account.broker_id || a.account_id !== p.account.account_id)) return false;
     if ((trade.contract.target_code || trade.contract.code) !== p.orderCode) return false;
@@ -362,16 +367,35 @@ export function applyEntryFill(p: BracketPlan, fill: FillEvidence, now: number):
     return next;
 }
 
-/** Entry order report: terminal operations close the entry. */
+/**
+ * Entry order report: a rejected New, or a Cancel that explicitly succeeded
+ * (a report without a code is no evidence, #177), closes the entry.
+ * The refused release of a reserved entry closes nothing (#561).
+ * An ended order (New 120/141, UpdatePrice 120, Reject 00) had been accepted, so fills
+ * may still be on their way: it closes the entry only when the fills seen and the quantity it
+ * cancelled account for the whole order. Otherwise the refreshed listing
+ * read for that report closes it; until then a late fill stays protected
+ * (#561). 111 announces fills without stating them: the deals do.
+ */
 export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, now: number): BracketPlan {
-    if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market) return p;
+    if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market || isSharedSeqno(report.seqno)) return p;
     if (reportAccountMatches(report, p.account) === false) return p;
-    // a Cancel closes it only when it explicitly succeeded (op_code 00): a
-    // report without a code is no evidence (#177)
-    if ((report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && report.opCode === '00')) {
+    const closed = report.opType === 'Cancel' ? report.outcome === 'Ok'
+        : report.outcome === 'Ended' ? p.filled + report.cancelQuantity >= (p.tier?.entryQuantity ?? p.quantity)
+        : report.opType === 'New' && report.failed && !p.entryReserved;
+    if (closed) {
         return p.entryClosed ? p : { ...p, entryClosed: true, entryCancel: undefined, updatedAt: now };
     }
-    return p;
+    if (report.opType !== 'New') return p;
+    return withReserved(p, report.outcome === 'Reserved' || report.outcome === 'ReleaseFailed' ? true
+        : ['Ok', 'Alive', 'Filled'].includes(report.outcome) ? false : undefined, now);
+}
+
+/** `reserved`: what the evidence says of the entry's reservation, undefined
+ * for nothing. A released entry is not reserved again. */
+function withReserved(p: BracketPlan, reserved: boolean | undefined, now: number): BracketPlan {
+    return reserved === undefined || p.entryReserved === reserved || (p.entryReserved === undefined && !reserved && p.entryClosed)
+        || p.entryReserved === false ? p : { ...p, entryReserved: reserved, updatedAt: now };
 }
 
 /**
@@ -388,16 +412,22 @@ export function applyEntryTrade(p: BracketPlan, trade: Trade, now: number, sourc
     if (trade.status.deal_quantity > listed) {
         next = addIssue(next, 'lookup-failed', `委託顯示成交 ${trade.status.deal_quantity}，但成交明細只有 ${listed}；請對帳`, now);
     }
+    next = withReserved(next, trade.status.status === 'PreSubmitted' ? true
+        : ['Submitted', 'PartFilled', 'Filled'].includes(trade.status.status) ? false : undefined, now);
     if (source !== 'refreshed' || next.entryClosed) return next;
+    // refused on release: it can still be released later
+    if (next.entryReserved && trade.status.status === 'Failed') return next;
     const finality = listingRowFinality(trade);
-    if (finality === 'ended' || finality === 'filled') return { ...next, entryClosed: true, updatedAt: now };
+    // short: its fills are in; a lot still to be listed would be protected, so the
+    // entry stays open while that can matter (no exit out yet)
+    if (finality === 'ended' || finality === 'filled' || (finality === 'short' && next.exit)) return { ...next, entryClosed: true, updatedAt: now };
     if (finality === 'inconsistent') {
         next = addIssue(next, 'report-mismatch', '對帳結果的委託數量彼此不一致，未據此判斷委託已結束；請至委託分頁確認', now);
     }
     return next;
 }
 
-export type ListingFinality = 'working' | 'ended' | 'filled' | 'inconsistent';
+export type ListingFinality = 'working' | 'ended' | 'filled' | 'short' | 'inconsistent';
 
 const MAX_SAFE_QUANTITY = Number.MAX_SAFE_INTEGER;
 
@@ -427,6 +457,8 @@ function optionalQuantity(v: unknown): number | undefined | null {
  * (src-tauri execution/sidecar.rs `row_evidence`), pinned by the shared
  * cases in `bracket-finality-scenarios.json`:
  * - Filled: every lot filled (or filled what a reduction left, all counted);
+ *   with lots left over, every count stated: short (New 120/141 ended it,
+ *   #561; or a fill is not listed yet): over, for what it filled;
  * - Cancelled: only with every count stated and accounting for every lot;
  *   Failed: ended;
  * - any status with every lot accounted for: filled / ended;
@@ -464,7 +496,7 @@ export function listingRowFinality(row: unknown): ListingFinality {
     const status = st.status;
     if (status === 'Filled') {
         if (filled === qty || (counted && filled > 0 && gone === qty)) return 'filled';
-        return 'inconsistent';
+        return counted && filled > 0 ? 'short' : 'inconsistent';
     }
     if (status === 'PartFilled' && filled === 0) return 'inconsistent';
     if (status === 'Cancelled') return counted && gone === qty ? 'ended' : 'inconsistent';
@@ -484,13 +516,21 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
         ...(merged.conflict ? { fillConflict: true } : {}) };
 }
 
-/** Exit order report: a failed New or a successful Cancel ends the exit. */
+/** Exit order report: a failed New, an ended order, or a Cancel that did not fail
+ * (and is not just queued), ends the exit. The refused release of a reserved one
+ * leaves it unresolved until a New confirms it. It keeps counting fills and shows what is outstanding. */
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
-    if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
+    if (report.kind !== 'order' || report.id !== exit.orderId || isSharedSeqno(report.seqno)) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
-    const ended = (report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && !report.failed);
+    if (report.outcome === 'ReleaseFailed' && exit.status === 'working') {
+        return { ...exit, status: 'unknown', at: now, detail: `${RELEASE_FAILED}：${report.opMsg || '出場委託尚未送進交易所'}，確認前請勿重送` };
+    }
+    if (exit.status === 'unknown' && report.opType === 'New' && ['Ok', 'Alive', 'Filled'].includes(report.outcome)) {
+        return { ...exit, status: 'working', acknowledged: undefined, detail: undefined, at: now };
+    }
+    const ended = report.opType === 'Cancel' ? !report.failed && report.outcome !== 'InProgress' : report.outcome === 'Ended' || (report.opType === 'New' && report.failed);
     if (!ended || exit.status === 'filled' || exit.status === 'incomplete') return exit;
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
     return { ...exit, status: 'incomplete', at: now,
-        detail: report.failed ? (report.opMsg || '出場委託失敗') : `出場委託已結束，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
+        detail: report.failed ? (report.opMsg || '出場委託失敗') : `${report.opType === 'Reject' ? rejectText(report) : '出場委託已結束'}，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
 }

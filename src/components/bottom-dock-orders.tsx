@@ -2,6 +2,8 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
+import { filledShort, releaseFailed } from '../lib/order-projection';
+import { orderRowId, RELEASE_FAILED } from '../lib/order-report';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
@@ -19,7 +21,7 @@ import {
 } from '../lib/shioaji';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { notify } from '../lib/trade';
-import type { Trade } from '../lib/types/order';
+import type { AccountedTrade, Trade } from '../lib/types/order';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
 import { vars } from '../theme.css';
 import { Orb } from './orb';
@@ -69,11 +71,20 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
     return 'dead';
 }
 
+/** 台股委託列的狀態文字。券商的 Filled 可能還有沒成交的量（剩餘由交易所取消），不寫成全部成交（#561）。 */
+export function twStatusLabel(t: Trade): string {
+    if (ACTIVE_STATUSES.has(t.status.status) && remainingWorkingOrderQuantity(t) === 0) return '無未成交量';
+    if (releaseFailed(t)) return RELEASE_FAILED;
+    return filledShort(t) ? '部分成交，已結束' : orderStatusLabel(t.status.status);
+}
+
 /** 台股委託列的 React key。SDK 1.8.1（!527）起，還沒拿到委託序號就被拒的單
  *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
- *  不讓多筆空序號共用同一個 key。 */
+ *  不讓多筆空序號共用同一個 key。不同帳戶同一天可能有相同序號，key 帶帳戶。 */
 export function twOrderRowKey(t: Trade, index: number): string {
-    return t.order.id || `idless:${index}:${t.contract.code}`;
+    const account = (t as Partial<AccountedTrade>).account;
+    if (!t.order.id) return `idless:${index}:${t.contract.code}`;
+    return account ? `${account.account_type}:${account.broker_id}:${account.account_id}:${orderRowId(t.order)}` : t.order.id;
 }
 
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */
@@ -673,7 +684,7 @@ export function OrdersPane({
                                         styles.statusChip[statusKind(st)]
                                     }
                                 >
-                                    {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                    {twStatusLabel(t)}
                                 </span>
                             </td>
                             {size === 'wide' && (
@@ -811,7 +822,7 @@ export function OrdersPane({
                                 title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
-                                {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                {twStatusLabel(t)}
                             </span>
                         </div>
                         <div className={styles.cardLine}>

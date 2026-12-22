@@ -1,3 +1,4 @@
+import { expectedOutcome, opCodes } from './fixtures/op-code-cases';
 import { describe, expect, it } from 'vitest';
 import {
     applyEntryFill,
@@ -216,4 +217,53 @@ describe('one identity per fill', () => {
         const c = mergeFill(a.fills, a.fillTs, { orderId: 'x', key: 'x:000003', quantity: 2, ts: 11 })!;
         expect(c).toMatchObject({ added: 2, conflict: true });
     });
+});
+
+
+describe('#561 a reserved order refused on release is not over', () => {
+    const says = (i: number, op: string, code: string) => withBody(reports[i]!, { operation: { op_type: op, op_code: code, op_msg: '' } });
+    const listed = (status: string, filled = 0) => ({ contract: { code: 'TXFI6' }, order: { id: 'fixture-f1', quantity: 2 },
+        status: { status, deal_quantity: filled, cancel_quantity: 0, deals: filled ? [{ seq: 'r1', quantity: filled, price: 1, ts: 1 }] : [] } }) as unknown as Trade;
+    it('entry: neither the refusal nor a Failed listing closes it, the release opens it as before', () => {
+        for (const reserved of [feed(plan(), [says(1, 'New', '53')]), applyEntryTrade(plan(), listed('PreSubmitted'), 1, 'cache')]) {
+            let p = feed(reserved, [says(1, 'New', '99')]);
+            expect(p.entryClosed).toBe(false);
+            p = applyEntryTrade(p, listed('Failed'), 2, 'refreshed');
+            expect(p.entryClosed).toBe(false);
+            expect(bracketPhase(p)).toBe('waiting');
+            p = feed(p, [says(1, 'New', '00'), reports[0]!]);
+            expect(protectionQuantity(p)).toBeGreaterThan(0);
+            expect(unprotectedQuantity(p)).toBe(0);
+            // released: a refusal, a late 53 before it or not, ends it again
+            expect(feed(p, [says(1, 'New', '53'), says(1, 'New', '99')]).entryClosed).toBe(true);
+        }
+        expect(applyEntryTrade(plan(), listed('Failed'), 2, 'refreshed').entryClosed).toBe(true);
+    });
+    it('exit: unresolved until the release', () => {
+        const exit: BracketExit = { status: 'working', kind: 'stop', quantity: 2, filled: 0, fills: {}, orderId: 'fixture-f2', at: 0 };
+        const on = (e: BracketExit, code: string, outcome?: string) => applyExitOrderReport(e, { ...says(3, 'New', code), ...(outcome ? { outcome, failed: false } : {}) } as OrderEventReport, F, 3);
+        const refused = on(exit, '99', 'ReleaseFailed');
+        expect(refused).toMatchObject({ status: 'unknown', detail: expect.stringContaining('預約異常，待確認') });
+        expect(on(refused, '00')).toMatchObject({ status: 'working' });
+        expect(on(on(refused, '00'), '99').status).toBe('incomplete');
+    });
+});
+
+describe('#561 entry and exit use the same evidence', () => {
+    for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+        it(`${op} / ${c.code || 'missing'}`, () => {
+            const operation = { op_type: op, op_code: c.code, op_msg: '' };
+            const result = expectedOutcome(c, op, true);
+            const closed = result === 'Ended' || (op === 'New' ? result === 'Failed' : op === 'Cancel' && result === 'Ok');
+            // one of two lots filled, the report cancels the other
+            const entry = feed(plan(), [reports[0]!, withBody(reports[1]!, { operation, status: { cancel_quantity: 1 } })]);
+            expect(entry.entryClosed).toBe(closed);
+            expect(protectionQuantity(entry)).toBe(1);
+            const exit = applyExitOrderReport<BracketExit>({ status: 'working', kind: 'stop', quantity: 2, filled: 0,
+                fills: {}, orderId: 'fixture-f2', at: 0 }, withBody(reports[3]!, { operation }), F, 3);
+            // a code-less cancel still ends an exit, which keeps counting fills
+            expect(exit.status).toBe(closed || (op === 'Cancel' && c.mutation === 'Missing') ? 'incomplete' : 'working');
+            if (result === 'Ended') expect(exit.detail).toContain(op === 'Reject' ? '交易所退單' : '已結束');
+        });
+    }
 });

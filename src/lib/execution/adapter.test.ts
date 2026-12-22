@@ -1,3 +1,5 @@
+import { expectedOutcome, opCodes } from '../fixtures/op-code-cases';
+import { normalizeOrderEvent } from '../order-report';
 import { describe, expect, it } from 'vitest';
 import {
     applyEntryFill,
@@ -146,4 +148,31 @@ describe('bracket adapter', () => {
             { orderId: 'o-entry', key: 'o-entry:s3', quantity: 1 }, 2);
         expect(late.state.programs[0]!.levels[0]!.unprotected).toBe(unprotectedQuantity(webAfter));
     });
+});
+
+
+describe('#561 execution slots and orphans', () => {
+    for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdateQty', 'UpdatePrice'] as const) {
+        it(`${op} / ${c.code || 'missing'} before and after binding`, () => {
+            const report = normalizeOrderEvent({ operation: { op_type: op, op_code: c.code }, order: {} });
+            if (report?.kind !== 'order') throw new Error('fixture');
+            const outcome = expectedOutcome(c, op);
+            // an ended entry waits for the refreshed listing: its fills may still come
+            const ended = op === 'New' ? outcome === 'Failed' : op === 'Cancel' && outcome === 'Ok';
+            for (const early of [true, false]) {
+                const [p] = programsFromTriggers([trigger({})]);
+                const sent = run([live(1), create(2, p!), tick(3, 99)]);
+                const bind: ExecEvent = { type: 'intentResult', ts: 5, ...SRC, key: sent.intents[0]!.key, outcome: 'accepted', orderId: 'o' };
+                // The reference reducer takes classified events. Missing, unclear and queued-change reports stay outside it.
+                const events: ExecEvent[] = ['Missing', 'Unknown'].includes(outcome) || (op !== 'New' && outcome === 'InProgress') ? [] : [{
+                    type: 'order', ts: early ? 4 : 6, ...SRC, orderId: 'o', failed: report.failed,
+                    op: report.outcome === 'Ended' ? 'Ended' : op,
+                }];
+                const r = run(early ? [...events, bind] : [bind, ...events], sent.state);
+                expect(r.intents).toHaveLength(0);
+                expect(r.state.orphanOrders).toHaveLength(0);
+                expect(r.state.programs[0]!.levels[0]!.orders[0]!.status).toBe(ended ? 'ended' : 'working');
+            }
+        });
+    }
 });

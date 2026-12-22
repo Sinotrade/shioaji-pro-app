@@ -103,7 +103,7 @@ export function flashWorkingOrders(trades: readonly Trade[], matches: (t: Trade)
 
 type ConditionsOf = (t: Trade) => StockOrderConditions | undefined;
 /** 信用條件：委託列（HTTP／回報投影）優先；現沖先賣旗標只有本 App 送單時記下的 */
-const recordedConditions: ConditionsOf = t => stockOrderConditions((t as AccountedTrade).account ?? t.order.account, { seqno: t.order.seqno, ordno: t.order.ordno });
+const recordedConditions: ConditionsOf = t => stockOrderConditions((t as AccountedTrade).account ?? t.order.account, { id: t.order.id, seqno: t.order.seqno, ordno: t.order.ordno });
 
 /**
  * @param matches 這個面板的委託（商品、單位）

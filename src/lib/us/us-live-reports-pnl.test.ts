@@ -1,5 +1,6 @@
 // 美股委託隨主動回報（IntlOrder／IntlDeal）即時更新、庫存隨即時成交重算未實現損益。
 // 對照台股：order-projection（New 回報建列、成交累加）與 trading-state（onAnyTick → markPosition）。
+import { opCodes } from '../fixtures/op-code-cases';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
@@ -522,4 +523,15 @@ describe('US P&L price session setting (含盤前盤後／只用一般盤)', () 
         setUsPnlSession('all');
         expect(aapl()).toMatchObject({ market_price: '200', pnl: '208.7043' });
     });
+});
+
+
+it.each(opCodes)('#561 IntlOrder keeps its own code semantics for $code', ({ code }) => {
+    const rows = us.projectUsReport([], order(1, { op_code: code }), H)!;
+    expect(rows[0]!.status.status).toBe(code && code !== '00' ? 'Failed' : 'Submitted');
+    if (code && code !== '00') for (const op_type of ['Cancel', 'UpdateQty', 'UpdatePrice']) {
+        const live = us.projectUsReport([], order(1, {}), H)!;
+        const after = us.projectUsReport(live, order(2, { op_type, op_code: code, op_msg: '操作失敗' }), H)!;
+        expect(after[0]!.status).toEqual(live[0]!.status);
+    }
 });

@@ -20,7 +20,7 @@ import { useSyncExternalStore } from 'react';
 import { createAccountQuery } from './account-query';
 import { reportLedger } from './report-ledger';
 import { cancelOrder, fetchTradeCacheHealth, fetchTrades } from './shioaji';
-import { checkTradeCacheHealth, tradeCacheContinuous } from './trading-state';
+import { checkTradeCacheHealth, setOrderRecoveryHandler, tradeCacheContinuous } from './trading-state';
 import {
     accountRefKey,
     addIssue,
@@ -42,9 +42,10 @@ import {
     allocatedFill,
     averageFillPrice,
 } from './bracket-core';
+import { orderDay } from './order-projection';
 import { onTrackedReport, recentReportsFor, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
-import type { OrderEventReport } from './order-report';
+import { isSharedSeqno, type OrderEventReport } from './order-report';
 import {
     currentProtectionEnv,
     envBase,
@@ -402,6 +403,8 @@ function onReport(report: OrderEventReport, info: TrackedReportInfo, base: strin
 
 function onExit(rec: ExitRecord) {
     if (!rec.bracketId) return;
+    // the exit of an earlier day's order with the same id
+    if (rec.at < (plans.find(p => p.id === rec.bracketId)?.createdAt ?? 0)) return;
     exitIds.set(rec.bracketId, rec.id);
     update(rec.bracketId, p => {
         const next: BracketPlan = { ...p, exit: {
@@ -574,14 +577,21 @@ async function reconcile(id: string): Promise<{ health: TradeCacheHealth['state'
 function register(spec: BracketSpec): BracketPlan {
     if (!spec.env || spec.env !== currentProtectionEnv()) throw new Error('伺服器或模擬／正式模式已切換或未確認，括號單未登記');
     if (!spec.orderId || !spec.account?.broker_id || !spec.account?.account_id) throw new Error('進場單缺少委託或帳戶識別，括號單未登記');
+    if (isSharedSeqno(spec.seqno)) throw new Error('進場單的委託序號無法辨識是哪一筆，括號單未登記');
     if (!Number.isSafeInteger(spec.quantity) || spec.quantity <= 0) throw new Error('進場數量無效');
     if (spec.orderLot && spec.orderLot !== 'Common' && (spec.account.account_type !== 'S' || spec.orderLot !== 'IntradayOdd')) {
         throw new Error('括號單僅支援整股與盤中零股，未登記');
     }
     const id = planId(spec.env, spec.account, spec.orderId) + (spec.tier ? `#t${spec.tier.index}` : '');
-    const existing = plans.find(p => p.id === id);
-    if (existing) return existing; // idempotent
     const now = Date.now();
+    const existing = plans.find(p => p.id === id);
+    if (existing && orderDay(existing.createdAt / 1000) >= orderDay(now / 1000)) return existing; // idempotent
+    if (existing) {
+        // order ids repeat on later days (#561): this is another order
+        if (isLive(existing) && existing.filled > 0) throw new Error('同編號的前一交易日括號單仍在保護部位，這筆未登記');
+        plans = plans.filter(p => p !== existing);
+        exitIds.delete(id);
+    }
     let plan: BracketPlan = {
         ...spec, id, market: spec.account.account_type === 'S' ? 'stock' : 'futures',
         group: `bracket:${spec.orderId}:${now.toString(36)}${spec.tier ? `:t${spec.tier.index}` : ''}`, fills: {}, filled: 0,
@@ -805,6 +815,17 @@ function run() {
         : addIssue(p, 'reload', 'App 重新載入，期間的回報可能未收到', now));
     commit();
     onTrackedReport(onReport);
+    setOrderRecoveryHandler((trade, account) => {
+        const env = currentProtectionEnv();
+        if (!env || !executing || !isExecutor()) return;
+        const now = Date.now();
+        const { account_type } = account;
+        if (account_type !== 'F' && account_type !== 'S') return;
+        for (const p of plansFor({ ...account, account_type }, env)) {
+            if (tradeMatchesPlan(trade, p)) update(p.id, x => applyEntryTrade(x, trade, now, 'refreshed'));
+        }
+        applyExitTrade({ ...trade, order: { ...trade.order, account } }, { env });
+    });
     onEntryPlaced(registerTriggeredEntry);
     reportLedger.onGap(base => onGap(base));
     onExitUpdate(onExit);

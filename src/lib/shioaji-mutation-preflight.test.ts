@@ -237,6 +237,20 @@ it('does not reuse a completed authoritative preflight from an earlier mode gene
 describe('mutation without an authoritative baseline on this sidecar', () => {
     const restarted = (id = 'new-id', patch: Partial<AccountedTrade['order']> = {}, status: Partial<AccountedTrade['status']> = {}) =>
         ({ ...row(), order: { ...row().order, id, ...patch }, status: { ...row().status, id, ...status } });
+    it('never takes another order for it that only shares the seqno (#561)', async () => {
+        m.baseline = false;
+        m.readback = () => [restarted('new-id', { ordno: 'other' })];
+        await expect(updateOrderPrice('fixture', 100)).rejects.toThrow();
+        m.readback = () => [restarted('new-id', { ordno: '' })];
+        await expect(updateOrderPrice('fixture', 100)).rejects.toThrow();
+        expect(m.post.mock.calls.some(c => c[0] === '/api/v1/order/update_price')).toBe(false);
+    });
+    it.each([['order number', restarted('new-id')], ['id', restarted('fixture', { ordno: '' })]])('finds it by its %s among orders on one seqno (#561)', async (_n, own) => {
+        m.baseline = false;
+        m.readback = () => [restarted('second', { ordno: 'other' }), own];
+        await updateOrderPrice('fixture', 100);
+        expect(m.post.mock.calls.find(c => c[0] === '/api/v1/order/update_price')![1]).toMatchObject({ trade_id: own.order.id });
+    });
     it('cancel: one refresh:true preflight, sends the re-resolved id, then confirms it with one refresh:true (no cache reads)', async () => {
         vi.useFakeTimers();
         try {

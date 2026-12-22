@@ -1,5 +1,5 @@
 {
-  "about": "#177 — when is an entry order final in an order listing refreshed this session (update_status)? One rule for the window bracket (src/lib/bracket-core.ts listingRowFinality) and the background engine (src-tauri execution/sidecar.rs row_evidence); both test suites read this file. working = may still fill; filled / ended = final; inconsistent = counts contradict each other, taken as no evidence. reports: a 2-lot entry driven by its order / deal reports in order — a successful Cancel report (op_code 00) comes from the exchange and closes the entry's remaining quantity; a failed or code-less Cancel and an UpdateQty (a reduction) leave it open; a fill after the close is counted but never protected (未受保護). closed = the entry is over; protected = lots the bracket protects; unprotected = lots after the close.",
+  "about": "#177 — when is an entry order final in an order listing refreshed this session (update_status)? One rule for the window bracket (src/lib/bracket-core.ts listingRowFinality) and the background engine (src-tauri execution/sidecar.rs row_evidence); both test suites read this file. working = may still fill; filled / ended = final; short = called Filled with lots left over (the exchange cancelled the rest, New 120/141; or a fill is still to be listed): the order is over and its fills count, but a late fill of an entry is still protected; inconsistent = counts contradict each other, taken as no evidence. reports: a 2-lot entry driven by its order / deal reports in order — a successful Cancel report (op_code 00) comes from the exchange and closes the entry's remaining quantity; a failed or code-less Cancel and an UpdateQty (a reduction) leave it open; a fill after the close is counted but never protected (未受保護). closed = the entry is over; protected = lots the bracket protects; unprotected = lots after the close.",
   "rows": [
     {
       "name": "Inactive (the SDK's placeholder before the broker answered) is still working",
@@ -467,7 +467,7 @@
       "expect": "filled"
     },
     {
-      "name": "Filled while a lot is still open is no evidence",
+      "name": "Filled with one of two lots filled: over, short",
       "row": {
         "order": {
           "quantity": 2
@@ -480,6 +480,108 @@
             {
               "seq": "1",
               "quantity": 1
+            }
+          ]
+        }
+      },
+      "expect": "short"
+    },
+    {
+      "name": "Filled 12 of 20 in two deals, the rest removed by the exchange",
+      "row": {
+        "order": {
+          "quantity": 20
+        },
+        "status": {
+          "status": "Filled",
+          "cancel_quantity": 0,
+          "deal_quantity": 12,
+          "deals": [
+            {
+              "seq": "1",
+              "quantity": 5
+            },
+            {
+              "seq": "2",
+              "quantity": 7
+            }
+          ]
+        }
+      },
+      "expect": "short"
+    },
+    {
+      "name": "Filled 12 of 20 with the 8 removed counted",
+      "row": {
+        "order": {
+          "quantity": 20
+        },
+        "status": {
+          "status": "Filled",
+          "cancel_quantity": 8,
+          "deal_quantity": 12,
+          "deals": [
+            {
+              "seq": "1",
+              "quantity": 12
+            }
+          ]
+        }
+      },
+      "expect": "filled"
+    },
+    {
+      "name": "Submitted with 12 of 20 filled (an older SDK after the same end) is still working",
+      "row": {
+        "order": {
+          "quantity": 20
+        },
+        "status": {
+          "status": "Submitted",
+          "cancel_quantity": 0,
+          "deal_quantity": 12,
+          "deals": [
+            {
+              "seq": "1",
+              "quantity": 12
+            }
+          ]
+        }
+      },
+      "expect": "working"
+    },
+    {
+      "name": "Filled short without its counts is no evidence",
+      "row": {
+        "order": {
+          "quantity": 2
+        },
+        "status": {
+          "status": "Filled",
+          "deals": [
+            {
+              "seq": "1",
+              "quantity": 1
+            }
+          ]
+        }
+      },
+      "expect": "inconsistent"
+    },
+    {
+      "name": "Filled short with a fill not listed is no evidence",
+      "row": {
+        "order": {
+          "quantity": 20
+        },
+        "status": {
+          "status": "Filled",
+          "cancel_quantity": 0,
+          "deal_quantity": 12,
+          "deals": [
+            {
+              "seq": "1",
+              "quantity": 5
             }
           ]
         }
@@ -540,7 +642,67 @@
       "expect": "ended"
     }
   ],
+  "opCodesAbout": "outcome of a Taiwan order report by op_code. New / mutation (Cancel, UpdatePrice, UpdateQty, Reject); futuresNew, UpdatePrice and Reject override them. reads: changes with this code that fail without saying whether the order still lives, so the listing is read once. A Reject other than 00 always reads.",
+  "opCodes": [
+    {"code":"00","New":"Ok","mutation":"Ok","Reject":"Ended"},
+    {"code":"53","New":"Reserved","mutation":"Failed"},
+    {"code":"0","New":"InProgress","mutation":"InProgress","Reject":"Failed"},
+    {"code":"5","New":"InProgress","mutation":"InProgress","Reject":"Failed"},
+    {"code":"6","New":"InProgress","mutation":"InProgress","Reject":"Failed"},
+    {"code":"7","New":"InProgress","mutation":"InProgress","Reject":"Failed"},
+    {"code":"25","New":"InProgress","mutation":"InProgress","Reject":"Failed"},
+    {"code":"110","New":"Alive","mutation":"Failed"},
+    {"code":"111","New":"Filled","mutation":"Failed"},
+    {"code":"120","New":"Ended","mutation":"Failed","UpdatePrice":"Ended","reads":["Cancel","UpdateQty"]},
+    {"code":"141","New":"Ended","mutation":"Failed","reads":["Cancel","UpdateQty","UpdatePrice"]},
+    {"code":"88","New":"Failed","mutation":"Failed"},
+    {"code":"122","New":"Failed","mutation":"Failed"},
+    {"code":"99","New":"Failed","mutation":"Failed"},
+    {"code":"99Q9","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
+    {"code":"99Q1","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
+    {"code":"9910","New":"Unknown","futuresNew":"Failed","mutation":"Failed","reads":["Cancel","UpdatePrice","UpdateQty"]},
+    {"code":"95","New":"Unknown","mutation":"Failed"},
+    {"code":"77","New":"Unknown","mutation":"Failed"},
+    {"code":"05","New":"Unknown","mutation":"Failed"},
+    {"code":"991","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
+    {"code":"99Q99","New":"Unknown","futuresNew":"Failed","mutation":"Failed"},
+    {"code":"199Q","New":"Unknown","mutation":"Failed"},
+    {"code":"","New":"Missing","mutation":"Missing"}
+  ],
   "reports": [
+    {"name":"queued, then accepted","steps":[{"op":"New","opCode":"25"},{"op":"New","opCode":"00"}],"expect":{"closed":false,"protected":0,"unprotected":0}},
+    {"name":"queued, then its deal","steps":[{"op":"New","opCode":"25"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"queued, then rejected","steps":[{"op":"New","opCode":"25"},{"op":"New","opCode":"99"}],"expect":{"closed":true,"protected":0,"unprotected":0}},
+    {"name":"a futures rejection with a four-character code","steps":[{"op":"New","opCode":"99Q9"}],"expect":{"closed":true,"protected":0,"unprotected":0}},
+    {"name":"the exchange cancelled the order on a price change: the fill stays protected","steps":[{"fill":"001","quantity":1},{"op":"UpdatePrice","opCode":"120","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"cancelled on a price change before its fill arrives: the fill is still protected","steps":[{"op":"UpdatePrice","opCode":"120"},{"fill":"001","quantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"cancelled on a price change after one fill, another arrives later: both are protected","steps":[{"fill":"001","quantity":1},{"op":"UpdatePrice","opCode":"120"},{"fill":"002","quantity":1}],"expect":{"protected":2,"unprotected":0}},
+    {"name":"the exchange rejects an accepted order: the fill stays protected","steps":[{"op":"New","opCode":"00"},{"fill":"001","quantity":1},{"op":"Reject","opCode":"00","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"rejected by the exchange before its fill arrives: the fill is still protected","steps":[{"op":"New","opCode":"00"},{"op":"Reject","opCode":"00"},{"fill":"001","quantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"the Reject, then the Cancel of what it removed","steps":[{"op":"New","opCode":"00"},{"fill":"001","quantity":1},{"op":"Reject","opCode":"00"},{"op":"Cancel","opCode":"00","cancelQuantity":1}],"expect":{"closed":true,"protected":1,"unprotected":0}},
+    {"name":"the Cancel first, then the Reject","steps":[{"op":"New","opCode":"00"},{"fill":"001","quantity":1},{"op":"Cancel","opCode":"00","cancelQuantity":1},{"op":"Reject","opCode":"00"}],"expect":{"closed":true,"protected":1,"unprotected":0}},
+    {"name":"a New after the Reject and its Cancel does not open it again","steps":[{"fill":"001","quantity":1},{"op":"Reject","opCode":"00"},{"op":"Cancel","opCode":"00","cancelQuantity":1},{"op":"New","opCode":"00"}],"expect":{"closed":true,"protected":1,"unprotected":0}},
+    {"name":"a reserved futures order announced with 00 stays open","steps":[{"op":"New","opCode":"00","opMsg":"預約完成"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"Cancel / 9910 does not end the order","steps":[{"op":"Cancel","opCode":"9910","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"Cancel / 120 does not end the order","steps":[{"op":"Cancel","opCode":"120","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"UpdateQty / 141 does not end the order","steps":[{"op":"UpdateQty","opCode":"141","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"UpdatePrice / 141 does not end the order","steps":[{"op":"UpdatePrice","opCode":"141","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"reservation then release","steps":[{"op":"New","opCode":"53"},{"op":"New","opCode":"00"}],"expect":{"closed":false,"protected":0,"unprotected":0}},
+    {"name":"a reserved order refused on release is not over: released later, its fill is protected","steps":[{"op":"New","opCode":"53"},{"op":"New","opCode":"99"},{"op":"New","opCode":"00"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"a reserved order refused twice on release stays open","steps":[{"op":"New","opCode":"53"},{"op":"New","opCode":"99"},{"op":"New","opCode":"99"}],"expect":{"closed":false,"protected":0,"unprotected":0}},
+    {"name":"refused after its release: over","steps":[{"op":"New","opCode":"53"},{"op":"New","opCode":"00"},{"op":"New","opCode":"99"}],"expect":{"closed":true,"protected":0,"unprotected":0}},
+    {"name":"refused by the dynamic price band: over","steps":[{"op":"New","opCode":"122"}],"expect":{"closed":true,"protected":0,"unprotected":0}},
+    {"name":"a queued Cancel does not end the order","steps":[{"op":"Cancel","opCode":"5","cancelQuantity":2},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"late reservation","steps":[{"op":"New","opCode":"00"},{"op":"New","opCode":"53"}],"expect":{"closed":false,"protected":0,"unprotected":0}},
+    {"name":"reservation then deal","steps":[{"op":"New","opCode":"53"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"reservation then cancel","steps":[{"op":"New","opCode":"53"},{"op":"Cancel","opCode":"00"}],"expect":{"closed":true,"protected":0,"unprotected":0}},
+    {"name":"failed cancel leaves reservation working","steps":[{"op":"New","opCode":"53"},{"op":"Cancel","opCode":"88"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"filled report before deal","steps":[{"op":"New","opCode":"111"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"unknown before deal","steps":[{"op":"New","opCode":"77"},{"fill":"001","quantity":1}],"expect":{"closed":false,"protected":1,"unprotected":0}},
+    {"name":"ended with protection","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"120","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"other end with protection","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"141","cancelQuantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"ended before its fill arrives: the fill is still protected","steps":[{"op":"New","opCode":"120"},{"fill":"001","quantity":1}],"expect":{"protected":1,"unprotected":0}},
+    {"name":"ended after one fill, another arrives later: both are protected","steps":[{"fill":"001","quantity":1},{"op":"New","opCode":"141"},{"fill":"002","quantity":1}],"expect":{"protected":2,"unprotected":0}},
     {
       "name": "a successful Cancel closes the entry",
       "steps": [

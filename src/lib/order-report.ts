@@ -16,12 +16,56 @@ import { fmtInt, fmtPrice } from './utils/format';
 // 'us'：美股（複委託 H 帳戶）的 IntlOrder／IntlDeal 回報
 export type OrderMarket = 'stock' | 'futures' | 'us';
 
+// Only domestic New uses this table. IntlOrder and all mutation reports
+// retain the operation's own 00/non-00 convention. Missing is not evidence.
+// Ended: the exchange cancelled what was left of an accepted order.
+// ReleaseFailed: a New refused for a reserved order; a later New/00 can still
+// release it, so it is no end (read from the order, not from the report).
+export type OperationOutcome = 'Ok' | 'Reserved' | 'ReleaseFailed' | 'InProgress' | 'Alive' | 'Filled' | 'Ended' | 'Failed' | 'Unknown' | 'Missing';
+
+function classifyOperation(market: OrderMarket, op: string, code: string, msg: string): OperationOutcome {
+    if (!code) return 'Missing';
+    if (code === '00') {
+        // the exchange rejects an order it had accepted (usually after its 00)
+        if (market !== 'us' && op === 'Reject') return 'Ended';
+        // a reserved futures order off VPN: the only outcome read from op_msg
+        if (market === 'futures' && op === 'New' && msg.trim() === '預約完成') return 'Reserved';
+        return 'Ok';
+    }
+    // seen on IOC/FOK left unfilled and on the dynamic price band: the
+    // exchange cancelled the order, not just the price change
+    if (market !== 'us' && op === 'UpdatePrice' && code === '120') return 'Ended';
+    if (market === 'us') return 'Failed';
+    // queued, the order itself or its change: a 00 follows; '0' is not '00'
+    if (op !== 'Reject' && ['0', '5', '6', '7', '25'].includes(code)) return 'InProgress';
+    if (op !== 'New') return 'Failed';
+    if (market === 'futures' && code.startsWith('99')) return 'Failed'; // 99Q9, 9910, …
+    switch (code) {
+        case '53': return 'Reserved';
+        case '110': return 'Alive';
+        case '111': return 'Filled'; // the deals alone supply quantities
+        case '120': case '141': return 'Ended';
+        case '88': case '99': case '122': return 'Failed'; // 122: the dynamic price band refused it
+        default: return 'Unknown';
+    }
+}
+
+/** A failed change whose code can also mean the order is over, or a Reject
+ * without its 00: no evidence either way, so the listing is read. */
+export const mayHaveEnded = (r: OrderReport) => r.market !== 'us' && (r.opType === 'Reject' ? r.outcome !== 'Ended'
+    : r.outcome === 'Failed' && r.opType !== 'New' && ['120', '141', '9910'].includes(r.opCode));
+
+/** Why the exchange rejected an accepted order, for its row and protection. */
+export const rejectText = (r: OrderReport) => `交易所退單${r.opMsg ? `：${r.opMsg}` : ''}`;
+
 export interface OrderReport {
     kind: 'order';
     market: OrderMarket;
     opType: string; // New | Cancel | UpdatePrice | UpdateQty | Reject
     opCode: string; // '00' = success
     opMsg: string;
+    outcome: OperationOutcome;
+    /** Failure of this operation only. False includes unknown and missing. */
     failed: boolean;
     code: string;
     name: string; // contract name（股票才有，期貨為空）
@@ -39,7 +83,14 @@ export interface OrderReport {
     orderQuantity: number; // status.order_quantity
     cancelQuantity: number; // status.cancel_quantity
     modifiedPrice: number; // status.modified_price（改價後的新價）
-    ts?: number; // exchange timestamp, epoch seconds
+    /** Exchange time, epoch seconds. Domestic: the receive time where the
+     * exchange gave none or one still to come (#561). */
+    ts?: number;
+    /** When this window received it, epoch seconds: the day its id belongs to. */
+    receivedAt: number;
+    /** Older than what is known of its order (trading-state): it adds what is
+     * missing, its price is not the order's any more. */
+    stale?: boolean;
     /** Shioaji 1.7.6+ opaque receipt identity (`""` when absent, e.g. history
      *  records or pre-1.7.6 servers). Not Trade.order.id nor exchange_seq. */
     eventId: string;
@@ -67,6 +118,8 @@ export interface DealReport {
     tradeId: string;
     orderLot: string;
     ts?: number;
+    /** See OrderReport. */
+    receivedAt: number;
     /** See OrderReport.eventId. */
     eventId: string;
     /** 美股：原始 decimal 字串 */
@@ -108,20 +161,80 @@ function epochSeconds(v: unknown): number | undefined {
     return n;
 }
 
+/** This computer's clock can be behind the exchange's. */
+const CLOCK_SLACK = 300;
+/** A report can carry no time, or the session a reservation waits for: it is
+ * then known since it arrived (#561). */
+const knownSince = (ts: number | undefined, receivedAt: number) =>
+    ts === undefined || ts > receivedAt + CLOCK_SLACK ? receivedAt : ts;
+
+/** Whether the order a domestic New report names is reserved as far as this
+ * window knows; set by trading-state, which holds the orders. */
+let reservedOrder: ((report: OrderReport) => boolean) | undefined;
+export function setReservedOrderLookup(lookup: typeof reservedOrder) { reservedOrder = lookup; }
+/** A refused New of a reserved order is not final: the same order can be
+ * released the next trading day (seen over a weekend on VPN, #561). */
+export function withReservation(r: OrderEventReport): OrderEventReport {
+    return r.kind === 'order' && r.market !== 'us' && r.opType === 'New' && r.failed && reservedOrder?.(r)
+        ? { ...r, outcome: 'ReleaseFailed', failed: false } : r;
+}
+
+/** The order number（委託書號）of an order: until a reserved order is released
+ * the sidecar repeats the order id there, which is no order number yet (#561). */
+export function realOrdno(id: string, ordno: string | undefined): string {
+    return ordno && ordno !== id ? ordno : '';
+}
+
+/** Futures orders of some other channels all carry seqno 000000, so their ids
+ * repeat within one account and day: only the order number tells them apart (#561). */
+export const isSharedSeqno = (seqno: string | undefined) => !!seqno && /^0+$/.test(seqno);
+
+interface NumberedReport { kind?: string; market?: string; ordno: string }
+/** The order number a report names. A production futures / options deal adds
+ * three characters to the five of its order (v01qs -> v01qsX1O, the SDK's
+ * futures_deal_base); every other report has its order's own number. */
+export const orderNumberOf = (report: NumberedReport) =>
+    report.kind === 'deal' && report.market === 'futures' && report.ordno.length === 8 ? report.ordno.slice(0, 5) : report.ordno;
+/** Whether a report names the order number `ordno`: whole (a paper deal
+ * repeats the number, which may itself have 8 characters) or by its base. */
+export const namesOrderNumber = (report: NumberedReport, ordno: string) => report.ordno === ordno || orderNumberOf(report) === ordno;
+
+/** Whether `seen` (a report or another row) can be about `order`, which has the
+ * same id and account. A number still unknown (a reservation before its
+ * release) matches by the id alone. */
+export function sameOrderNumber(order: { id: string; seqno: string; ordno: string }, seen: NumberedReport & { seqno: string }): boolean {
+    if (!isSharedSeqno(order.seqno) && !isSharedSeqno(seen.seqno)) return true;
+    if (order.seqno && seen.seqno && isSharedSeqno(order.seqno) !== isSharedSeqno(seen.seqno)) return false;
+    const known = realOrdno(order.id, order.ordno);
+    const named = realOrdno(order.id, seen.ordno);
+    return !known || !named || namesOrderNumber({ ...seen, ordno: named }, known);
+}
+
+/** The order's id, with the order number where the id alone names several. */
+export function orderRowId(order: { id: string; seqno: string; ordno: string }): string {
+    const ordno = isSharedSeqno(order.seqno) ? realOrdno(order.id, order.ordno) : '';
+    return ordno ? `${order.id}#${ordno}` : order.id;
+}
+
 function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderReport {
     const op = asRec(body.operation) ?? {};
     const order = asRec(body.order) ?? {};
     const status = asRec(body.status) ?? {};
     const contract = asRec(body.contract) ?? {};
     const opCode = str(op.op_code);
+    const opType = str(op.op_type);
+    const outcome = classifyOperation(market, opType, opCode, str(op.op_msg));
+    const ordno = market === 'us' ? str(order.ordno) : realOrdno(str(order.id), str(order.ordno));
+    const ts = epochSeconds(status.exchange_ts), receivedAt = Date.now() / 1000;
     return {
         kind: 'order',
         market,
-        opType: str(op.op_type),
+        opType,
+        outcome,
         opCode,
         opMsg: str(op.op_msg),
-        failed: !!opCode && opCode !== '00',
-        code: str(contract.code) || str(order.ordno),
+        failed: outcome === 'Failed',
+        code: str(contract.code) || ordno,
         name: str(contract.name),
         action: (str(order.action) || undefined) as Action | undefined,
         price: num(order.price),
@@ -133,11 +246,12 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
         orderLot: str(order.order_lot),
         id: str(order.id),
         seqno: str(order.seqno),
-        ordno: str(order.ordno),
+        ordno,
         orderQuantity: num(status.order_quantity),
         cancelQuantity: num(status.cancel_quantity),
         modifiedPrice: num(status.modified_price),
-        ts: epochSeconds(status.exchange_ts),
+        ts: market === 'us' ? ts : knownSince(ts, receivedAt),
+        receivedAt,
         eventId: str(body.event_id),
         ...(market === 'us' ? {
             timeInForce: str(order.time_in_force),
@@ -151,6 +265,7 @@ function buildOrderReport(market: OrderMarket, body: Rec, raw: unknown): OrderRe
 }
 
 function buildDealReport(market: OrderMarket, body: Rec, raw: unknown): DealReport {
+    const ts = epochSeconds(body.ts), receivedAt = Date.now() / 1000;
     return {
         kind: 'deal',
         market,
@@ -159,10 +274,11 @@ function buildDealReport(market: OrderMarket, body: Rec, raw: unknown): DealRepo
         price: num(body.price),
         quantity: num(body.quantity),
         seqno: str(body.seqno),
-        ordno: str(body.ordno),
+        ordno: market === 'us' ? str(body.ordno) : realOrdno(str(body.trade_id), str(body.ordno)),
         tradeId: str(body.trade_id),
         orderLot: str(body.order_lot),
-        ts: epochSeconds(body.ts),
+        ts: market === 'us' ? ts : ts ?? receivedAt,
+        receivedAt,
         eventId: str(body.event_id),
         ...(market === 'us' ? { priceText: decText(body.price), quantityText: decText(body.quantity) } : {}),
         raw,
@@ -293,6 +409,32 @@ function orderMeta(r: OrderReport): string {
         .join(' ｜ ');
 }
 
+export function failureTitle(r: OrderReport): string {
+    switch (r.opType) {
+        case 'Cancel': return '刪單失敗';
+        case 'UpdatePrice': return '改價失敗';
+        case 'UpdateQty': return '改量失敗';
+        case 'Reject': return r.market === 'us' ? '委託失敗' : '交易所退單';
+        default: return '委託失敗';
+    }
+}
+
+/** A reserved order whose release was refused, for its row and reports. */
+export const RELEASE_FAILED = '預約異常，待確認';
+
+const IN_PROGRESS_TITLE: Record<string, string> = { Cancel: '刪單處理中', UpdatePrice: '改價處理中', UpdateQty: '改量處理中' };
+
+export function reportInfoTitle(r: OrderReport): string | undefined {
+    switch (r.outcome) {
+        case 'Reserved': return '委託預約中';
+        case 'ReleaseFailed': return RELEASE_FAILED;
+        case 'InProgress': return IN_PROGRESS_TITLE[r.opType] ?? '委託處理中';
+        case 'Filled': return '委託已成交';
+        case 'Ended': return '委託已取消';
+        case 'Unknown': return '委託待確認';
+    }
+}
+
 export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.kind === 'deal') {
         const line = [
@@ -325,7 +467,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.failed || r.opType === 'Reject') {
         return {
             kind: 'err',
-            title: `委託失敗 ${r.code}`,
+            title: `${failureTitle(r)} ${r.code}`,
             lines: [
                 {
                     text: [act, symbol, `${qtyText(r.quantity, r.quantityText)} ${unit}`, priceText(r.priceType, r.price, r.priceText)]
@@ -335,12 +477,13 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
                 },
                 // 美股拒單照 op_msg 原文顯示
                 { text: `${r.opMsg || '請檢查委託條件'}（代碼 ${r.opCode}）` },
+                ...(r.opType === 'Reject' && mayHaveEnded(r) ? [{ text: '請到「委託」分頁核對，確認前請勿重送' }] : []),
             ],
         };
     }
 
     let main: string;
-    switch (r.opType) {
+    switch (r.outcome === 'Ended' || (r.outcome === 'InProgress' && r.opType !== 'UpdatePrice') ? 'New' : r.opType) {
         case 'Cancel': {
             const qty = r.cancelQuantity > 0 ? qtyText(r.cancelQuantity, r.cancelQuantityText) : qtyText(r.quantity, r.quantityText);
             main = [act, symbol, `已取消 ${qty} ${unit}`]
@@ -373,10 +516,19 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
                 .join(' ');
     }
 
+    const info = reportInfoTitle(r);
+    const lines: ReportMessage['lines'] = [{ text: main, dir }];
+    if (r.outcome === 'Unknown' || r.outcome === 'ReleaseFailed') {
+        lines.push({ text: `${r.opMsg}（代碼 ${r.opCode}）` }, { text: '請到「委託」分頁核對，確認前請勿重送' });
+    }
+    // a cancel by the exchange says why: not the user's own
+    if (r.market !== 'us' && r.opType === 'Cancel' && r.outcome !== 'InProgress' && r.opMsg) lines.push({ text: r.opMsg });
+    if (r.outcome === 'Ended') lines.push({ text: `未成交的數量已由交易所取消${r.opMsg ? `：${r.opMsg}` : ''}（代碼 ${r.opCode}）` });
     const meta = orderMeta(r);
+    if (meta) lines.push({ text: meta });
     return {
-        kind: 'ok',
-        title: `${OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
-        lines: [{ text: main, dir }, ...(meta ? [{ text: meta }] : [])],
+        kind: info ? 'info' : 'ok',
+        title: info ?? `${OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
+        lines,
     };
 }

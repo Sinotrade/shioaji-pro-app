@@ -41,6 +41,7 @@ import {
     applyExitFill,
     applyExitOrderReport,
     fillsFromTrade,
+    listingRowFinality,
     matchDeal,
     type AccountRef,
     type BracketExit,
@@ -50,7 +51,7 @@ import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
-import type { OrderEventReport } from './order-report';
+import { isSharedSeqno, type OrderEventReport } from './order-report';
 import {
     currentProtectionEnv,
     envBase,
@@ -108,7 +109,7 @@ import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
-import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
+import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
 import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
 
@@ -1764,7 +1765,7 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
     const room = accountCoverRoom(state.trades, t.account, t.orderCode, odd, nowMs) * (odd ? 1 : SHARES_PER_LOT);
     // the cover room already takes off working buys and filled covers: an
     // exit whose order is in the order list is counted there, not again here
-    const listed = new Set(state.trades.map(x => x.order.id));
+    const listed = listedIds(state.trades, t.account!);
     const others = shares(earlier.filter(e => !(e.orderId && listed.has(e.orderId))));
     return room - others < own;
 }
@@ -1784,6 +1785,10 @@ function planFor(t: TriggerOrder) {
         closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot));
 }
 
+/** Order ids in this account's order list (another account can repeat one). */
+const listedIds = (trades: readonly AccountedTrade[], a: AccountRef) => new Set(trades
+    .filter(x => x.account && accountRefKey(x.account as AccountRef) === accountRefKey(a)).map(x => x.order.id));
+
 /** A chart 回補 when it fires: today's 當沖先賣 still to cover (the order
  * reports; working and filled covers already taken off) less the
  * unresolved exits of the same side whose orders are not listed yet. */
@@ -1794,7 +1799,7 @@ function chartCoverPlan(t: TriggerOrder): { quantity: number; detail?: string } 
     const odd = isOddLot(t.orderLot);
     const unit = odd ? 1 : SHARES_PER_LOT;
     const key = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
-    const listed = new Set(state.trades.map(x => x.order.id));
+    const listed = listedIds(state.trades, t.account!);
     const others = exits.filter(e => e.reserveKey === key && !isResolved(e) && !(e.orderId && listed.has(e.orderId)))
         .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
     const free = Math.floor(Math.max(0, accountCoverRoom(state.trades, t.account!, t.orderCode!, odd) * unit - others) / unit);
@@ -2110,16 +2115,18 @@ function applyExitReport(report: OrderEventReport, base: string) {
 /** Apply a Trade row (explicit refresh:true, or the bounded IOC cache check)
  * to an exit order. Fills always apply, also after the exit ended. With
  * `settle`, a PartFilled IOC row ends the exit too (caller proved it stable). */
-export function applyExitTrade(trade: Trade, opts: { settle?: boolean } = {}) {
+export function applyExitTrade(trade: Trade, opts: { settle?: boolean; env?: string } = {}) {
     if (!main) return;
     for (const rec of exits.slice()) {
-        if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
+        if (rec.orderId !== trade.order.id || !acceptsFills(rec) || isSharedSeqno(trade.order.seqno)) continue;
+        if (opts.env && (opts.env !== rec.env || trade.order.account?.account_type !== rec.account.account_type
+            || (trade.contract.target_code || trade.contract.code) !== rec.orderCode || trade.order.action !== rec.action)) continue;
         const a = trade.order.account;
         if (a && (a.broker_id !== rec.account.broker_id || a.account_id !== rec.account.account_id)) continue;
         updateExit(rec.id, e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());
-            const ended = ['Cancelled', 'Failed'].includes(trade.status.status)
+            const ended = ['Cancelled', 'Failed'].includes(trade.status.status) || listingRowFinality(trade) === 'short'
                 || (opts.settle && trade.status.status === 'PartFilled');
             if (next.status === 'working' && ended) {
                 next = { ...next, status: 'incomplete', at: Date.now(),

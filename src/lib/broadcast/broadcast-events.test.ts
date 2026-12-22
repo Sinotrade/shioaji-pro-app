@@ -19,6 +19,7 @@ function deal(over: Partial<DealReport> = {}): DealReport {
         ordno: 'A1',
         tradeId: 'T1',
         orderLot: 'Common',
+        receivedAt: 0,
         eventId: 'e1',
         raw: {},
         ...over,
@@ -32,6 +33,7 @@ function order(over: Partial<OrderReport> = {}): OrderReport {
         opType: 'New',
         opCode: '00',
         opMsg: '',
+        outcome: 'Ok',
         failed: false,
         code: '2330',
         name: '台積電',
@@ -46,6 +48,7 @@ function order(over: Partial<OrderReport> = {}): OrderReport {
         id: 'o1',
         seqno: '1',
         ordno: 'A1',
+        receivedAt: 0,
         orderQuantity: 1000,
         cancelQuantity: 0,
         modifiedPrice: 0,
@@ -225,7 +228,7 @@ describe('委託語音', () => {
             '委託失敗 2330 買進，請檢查',
         );
         expect(describeOrderVoice(order({ opType: 'Reject' }))).toBe(
-            '委託失敗 2330 買進，請檢查',
+            '交易所退單 2330 買進，請檢查',
         );
     });
 });

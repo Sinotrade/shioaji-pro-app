@@ -173,3 +173,21 @@ it('records a placed stock order day-trade short flag by its broker seqno / ordn
     expect(stockOrderConditions(m.accounts[0], { seqno: 'S9', ordno: 'O9' })).toEqual({ cond: 'Cash', daytradeShort: true });
     expect(stockOrderConditions(m.accounts[0], { seqno: 'S9', ordno: 'other' })).toBeUndefined();
 });
+
+// #561: 預約單放單前 sidecar 把委託 id 填在 ordno，不是委託書號
+it('a reserved order is recorded without its placeholder order number, so the released number still matches', async () => {
+    const { stockOrderConditions, resetStockOrderConditionsForTest } = await import('./stock-order-conditions');
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    resetStockOrderConditionsForTest();
+    m.accounts[0]!.account_type = 'S';
+    const reserved = { ...m.trades[0], order: { ...m.trades[0]!.order, id: 'R1', seqno: 'S9', ordno: 'R1' } };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(reserved)));
+    const placed = await placeStockOrder({ ...contract, security_type: 'STK', day_trade: 'Yes' } as ContractBase,
+        { action: 'Sell', price: 100, quantity: 1, price_type: 'LMT', order_type: 'ROD', order_lot: 'Common', daytrade_short: true }, m.accounts[0]);
+    expect(placed.order).toMatchObject({ id: 'R1', ordno: '' });
+    expect(stockOrderConditions(m.accounts[0], { id: 'R1', seqno: 'S9', ordno: 'O9' })).toEqual({ cond: 'Cash', daytradeShort: true });
+    m.accounts[0]!.account_type = 'F';
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([reserved, { ...reserved, order: { ...reserved.order, ordno: 'O9' } }])));
+    const { fetchTrades } = await import('./shioaji');
+    expect((await fetchTrades('F', m.accounts[0])).map(t => t.order.ordno)).toEqual(['', 'O9']);
+});

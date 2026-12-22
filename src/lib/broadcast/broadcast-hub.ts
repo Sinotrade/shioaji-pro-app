@@ -13,7 +13,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { getCachedContract, ensureContract } from '../contracts-cache';
-import type { OrderEventReport } from '../order-report';
+import { orderNumberOf, type OrderEventReport } from '../order-report';
 import { retainQuote } from '../quote-ownership';
 import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
@@ -453,11 +453,15 @@ function reportAccount(ev: OrderEventReport): IntentAccount | null {
  * 委託書號只在「同一帳戶、同一交易日」內唯一：兩個帳戶（含跨市場的股票／期貨／美股）
  * 撞號是可能的（審查發現），所以用「市場 + 帳戶 + 書號」當 key。
  */
-function ordnoKey(ev: OrderEventReport): string {
-    if (!ev.ordno) return '';
+function ordnoKey(ev: OrderEventReport, ordno = ev.ordno): string {
+    if (!ordno) return '';
     const acct = reportAccount(ev);
-    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ev.ordno}`;
+    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ordno}`;
 }
+
+/** 回查委託的備忘：整串書號優先，其次是正式環境期貨成交去掉後綴的委託書號（#561） */
+const recallByOrdno = (map: Map<string, string>, ev: OrderEventReport) =>
+    ev.ordno ? map.get(ordnoKey(ev)) ?? map.get(ordnoKey(ev, orderNumberOf(ev))) : undefined;
 
 /**
  * 急件去重用的事件識別：同一筆回報重複處理才算重複。
@@ -489,7 +493,7 @@ function resolveOcType(ev: OrderEventReport): string | undefined {
         rememberByOrdno(ocTypeByOrdno, ordnoKey(ev), ev.ocType);
         return ev.ocType;
     }
-    return ocTypeByOrdno.get(ordnoKey(ev));
+    return recallByOrdno(ocTypeByOrdno, ev);
 }
 
 /**
@@ -555,7 +559,7 @@ function resolveSpeakCodeText(ev: OrderEventReport): string {
     if (ev.market !== 'stock') return ev.code;
     const raw =
         (ev.kind === 'order' ? ev.name?.trim() : '') ||
-        nameByOrdno.get(ordnoKey(ev)) ||
+        recallByOrdno(nameByOrdno, ev) ||
         getCachedContract(ev.code)?.name?.trim() ||
         '';
     const spoken = raw ? toSpeakName(raw) : '';
@@ -575,7 +579,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     //     都不是這筆單，不能把標記搶走（否則舊單成交會被念成反手）。
     const ocType = resolveOcType(ev);
     let label: string | undefined;
-    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed) {
+    if (ev.kind === 'order' && ev.opType === 'New' && !ev.failed && !['Unknown', 'Ended', 'InProgress', 'ReleaseFailed'].includes(ev.outcome)) {
         const full = reportFullCode(ev);
         const aliases = [getAliasFor(ev.code), full, full ? getAliasFor(full) : undefined]
             .filter((c): c is string => !!c);
@@ -584,7 +588,7 @@ function onOrderEventReport(ev: OrderEventReport) {
         if (label) rememberByOrdno(labelByOrdno, ordnoKey(ev), label);
     } else if (ev.kind === 'deal') {
         // 成交回報沒有 oc_type 也沒有標記，只能靠同一個 ordno 回查
-        label = labelByOrdno.get(ordnoKey(ev));
+        label = recallByOrdno(labelByOrdno, ev);
     }
     if (!settings.enabled || !settings.dealEnabled) return;
     const text = stripSpeechSymbols(
@@ -615,7 +619,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     markReportSpoken(ev.code, fullCode);
     // 取消屬於「下單交易」：這一句已經講了「取消…」，同一次操作的「刪單結果」
     // 通知就不必再念（見 takeSpokenCancelEcho）。失敗的取消不記 —— 那時念的是
-    // 「委託失敗…」，不是取消成功。
+    // 「刪單失敗…」，不代表原委託已刪除。
     // 正式環境期貨回報 code 可能只有根代碼（QEF），通知寫完整代碼（QEFI6）→ 兩個都記
     if (ev.kind === 'order' && ev.opType === 'Cancel' && !ev.failed)
         markCancelReportSpoken(ev.code, fullCode);

@@ -302,7 +302,7 @@ describe('PR #411 review', () => {
         await recovery();
         // HTTP response arrives: the app records the request flags and replays
         const { noteStockOrderConditions } = await import('./stock-order-conditions');
-        noteStockOrderConditions(mocks.account, { seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
+        noteStockOrderConditions(mocks.account, { id: 'short', seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
         const trade = store.getTradingState().trades.find(t => t.order.id === 'short')!;
         await act(async () => { mocks.response!({ trade, account: mocks.account }); vi.advanceTimersByTime(50); });
         requestDone();
@@ -326,7 +326,7 @@ describe('PR #411 review', () => {
         await emit(stockFill({ action: 'Sell' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(260); });
         const { noteStockOrderConditions } = await import('./stock-order-conditions');
-        noteStockOrderConditions(mocks.account, { seqno: 'new', ordno: 'new' }, { order_cond: 'Cash', daytrade_short: true });
+        noteStockOrderConditions(mocks.account, { id: 'new', seqno: 'new', ordno: 'new' }, { order_cond: 'Cash', daytrade_short: true });
         await act(async () => { mocks.response!({ trade: store.getTradingState().trades[0]!, account: mocks.account }); });
         await act(async () => { pending.resolve([baseline()]); });
         expect(store.getTradingState().positions.some(p => p.reconcileReason)).toBe(true);
@@ -348,7 +348,7 @@ describe('PR #411 review', () => {
         await act(async () => { await store.refreshTradingState('positions'); });
         expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
         const { noteStockOrderConditions } = await import('./stock-order-conditions');
-        noteStockOrderConditions(mocks.account, { seqno: 'new', ordno: 'new' }, { order_cond: 'Cash', daytrade_short: true });
+        noteStockOrderConditions(mocks.account, { id: 'new', seqno: 'new', ordno: 'new' }, { order_cond: 'Cash', daytrade_short: true });
         await act(async () => { mocks.response!({ trade: store.getTradingState().trades[0]!, account: mocks.account }); });
         requestDone();
         expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
@@ -494,7 +494,7 @@ describe('PR #411 QA 12/03 background-sent cash sell', () => {
         await act(async () => { await store.refreshTradingState('positions'); });
         expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
         // the response arrives: flags recorded, the parked fill replays
-        noteStockOrderConditions(mocks.account, { seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
+        noteStockOrderConditions(mocks.account, { id: 'short', seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
         await act(async () => { mocks.response!({ trade: store.getTradingState().trades.find(t => t.order.id === 'short')!, account: mocks.account }); });
         done();
         mocks.positions.mockResolvedValueOnce([baseline(), { ...baseline(), id: 2, direction: 'Sell' }]);

@@ -1,6 +1,9 @@
+import { expectedOutcome, opCodes } from './fixtures/op-code-cases';
+import { describeOrderVoice, isMarketNewOrder } from './broadcast/broadcast-events';
+import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import nativeMutations from './fixtures/native-simulation-mutations-1.7.5.json';
 import { describe, expect, it } from 'vitest';
-import { normalizeOrderEvent, type OrderEventReport } from './order-report';
+import { describeOrderReport, normalizeOrderEvent, type OrderEventReport } from './order-report';
 import { projectOrderReport, projectTradeDeal } from './order-projection';
 import type { AccountedTrade } from './types/order';
 import type { Account } from './types/portfolio';
@@ -90,7 +93,7 @@ it('keeps the original Trade quantity through native price and quantity updates'
     const raw = nativeMutations[0]!.data.FuturesOrder!;
     const known = { ...baseline, contract: { ...baseline.contract, code: raw.contract.code },
         order: { ...baseline.order, id: raw.order.id, quantity: 2 },
-        status: { ...baseline.status, order_quantity: 2 } };
+        status: { ...baseline.status, order_ts: newEvent!.ts, order_quantity: 2 } };
     let rows = projectOrderReport([known], newEvent!, [account])!;
     rows = projectOrderReport(rows, priceEvent!, [account])!;
     expect(rows[0]!.status).toMatchObject({status:'Submitted', modified_price:44990, order_quantity:2});
@@ -121,7 +124,7 @@ it('replays native reductions, final cancel and New/Cover fills without duplicat
                 const baseline = projectOrderReport([], order(account), [account])![0]!;
                 rows.push({...baseline, contract:{...baseline.contract,code:body.contract.code},
                     order:{...baseline.order,id:report.id,quantity:report.quantity},
-                    status:{...baseline.status,order_quantity:report.quantity}});
+                    status:{...baseline.status,order_ts:report.ts,order_quantity:report.quantity}});
             }
             rows = projectOrderReport(rows, report, [account])!;
             expect(rows).not.toBeNull();
@@ -315,5 +318,384 @@ describe('stock order conditions on projected rows', () => {
         const next = projectTradeDeal(rows, deal(stock, { order_cond: 'MarginTrading' }), true)![0]!;
         expect(next.status.deal_quantity).toBe(1);
         expect(next.order.order_cond).toBe('MarginTrading');
+    });
+});
+
+
+describe('#561 Taiwan operation outcomes', () => {
+    for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+        it(`${op} / ${c.code || 'missing'}: notification, voice and row`, () => {
+            const report = order(stock, op, {}, { cancel_quantity: 3, order_quantity: 0 }, {}, c.code);
+            const result = expectedOutcome(c, op);
+            expect(report).toMatchObject({ outcome: result, failed: result === 'Failed' });
+            const failed = result === 'Failed' || op === 'Reject';
+            const message = describeOrderReport(report);
+            const voice = describeOrderVoice(report);
+            const label = op === 'Reject' ? (result === 'Ended' ? '交易所退單' : undefined) : ({ Reserved: '委託預約中', Filled: '委託已成交', InProgress: ({ Cancel: '刪單處理中', UpdatePrice: '改價處理中', UpdateQty: '改量處理中' } as Record<string, string>)[op] ?? '委託處理中', Ended: '委託已取消', Unknown: '委託待確認' } as Record<string, string>)[result];
+            if (op === 'Reject') expect(message.title).not.toMatch(/成功/);
+            expect(message.kind).toBe(failed ? 'err' : label ? 'info' : 'ok');
+            if (label) {
+                if (op === 'Reject') expect(JSON.stringify(message)).toContain((report.kind === 'order' && report.opMsg) || '代碼');
+                expect(message.title).toContain(label);
+                if (result === 'InProgress') expect(voice).toBeNull(); // the 00 that follows is spoken
+                else expect(voice).toContain(label);
+                expect(isMarketNewOrder({ ...report, price: 0 })).toBe(false);
+            }
+            if (result === 'InProgress') expect(JSON.stringify(message)).not.toMatch(/待確認|請核對|勿重送|成功/);
+            if (result === 'Unknown') {
+                expect(JSON.stringify(message)).toContain(c.code);
+                expect(JSON.stringify(message)).toContain('Rejected');
+                expect(message.title).not.toMatch(/成功|失敗/);
+            }
+            const base = projectOrderReport([], order(stock, 'New', {}, {}, {}, '53'), [stock])!;
+            const rows = projectOrderReport(op === 'New' ? [] : base, report, [stock])!;
+            if (op === 'New') {
+                expect(rows[0]!.status).toMatchObject({ deal_quantity: 0, status:
+                    ({ Reserved: 'PreSubmitted', Failed: 'Failed', Ended: 'Cancelled', Unknown: 'PendingSubmit', InProgress: 'PendingSubmit' } as Record<string, string>)[result] ?? 'Submitted' });
+            } else if (result === 'Failed' && op !== 'Reject') {
+                expect(rows).toBe(base);
+                const action = { Cancel: '刪單', UpdatePrice: '改價', UpdateQty: '改量' }[op];
+                expect(message.title).toContain(action + '失敗');
+                expect(voice).toContain(action + '失敗');
+            } else if (op === 'Reject' && result !== 'Ended') {
+                expect(rows).toBe(base);
+            } else if (result === 'Ended') {
+                expect(message.title).not.toContain('改價');
+                expect(JSON.stringify(message)).not.toContain('改價');
+                expect(rows[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3, deal_quantity: 0 });
+            }
+        });
+    }
+
+    it.each([stock, future])('reservation, release, fills and cancellation for $account_type', account => {
+        const apply = (rows: AccountedTrade[], code: string, op = 'New') =>
+            projectOrderReport(rows, order(account, op, {}, { cancel_quantity: op === 'Cancel' ? 3 : 0 }, {}, code), [account])!;
+        const reserved = apply([], '53');
+        expect(remainingWorkingOrderQuantity(reserved[0]!)).toBe(3);
+        expect(reserved[0]!.status.status).toBe('PreSubmitted');
+        const released = apply(reserved, '00');
+        expect(released).toHaveLength(1);
+        expect(released[0]!.status.status).toBe('Submitted');
+        const partial = projectTradeDeal(reserved, deal(account))!;
+        expect(partial[0]!.status.status).toBe('PartFilled');
+        const filled = projectTradeDeal(apply(reserved, '111'), deal(account, { quantity: 3 }))!;
+        expect(filled[0]!.status.status).toBe('Filled');
+        const cancelled = apply(reserved, '00', 'Cancel');
+        expect(cancelled[0]!.status.status).toBe('Cancelled');
+        expect(apply(reserved, '88', 'Cancel')).toBe(reserved);
+        for (const rows of [released, partial, filled, cancelled]) expect(apply(rows, '53')).toBe(rows);
+        expect(projectOrderReport(reserved, order(account, 'New', { id: 'other' }), [account])).toHaveLength(2);
+    });
+});
+
+describe('#561 queued orders and orders the exchange cancels on a price change', () => {
+    const on = (rows: AccountedTrade[], code: string, op = 'New', status: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}, account = stock) =>
+        projectOrderReport(rows, order(account, op, overrides, status, {}, code), [account]);
+
+    it('25 shows 送出中 until its 00, and says nothing about an order known better', () => {
+        const queued = on([], '25')!;
+        expect(queued[0]!.status.status).toBe('PendingSubmit');
+        expect(remainingWorkingOrderQuantity(queued[0]!)).toBe(3);
+        expect(on(queued, '00')![0]!.status).toMatchObject({ status: 'Submitted', status_code: '00' });
+        expect(on(queued, '99')![0]!.status.status).toBe('Failed');
+        const filled = projectTradeDeal(queued, deal(stock))!;
+        expect(filled[0]!.status).toMatchObject({ status: 'PartFilled', status_code: '', msg: '' });
+        for (const rows of [on([], '00')!, on([], '53')!, filled, on([], '120')!]) expect(on(rows, '25')).toBe(rows);
+    });
+
+    it('any 99… rejects a futures New only', () => {
+        for (const code of ['99Q9', '99Q1', '9910', '991', '99Q99']) {
+            expect(order(future, 'New', {}, {}, {}, code)).toMatchObject({ outcome: 'Failed', failed: true });
+            expect(order(stock, 'New', {}, {}, {}, code)).toMatchObject({ outcome: 'Unknown', failed: false });
+            expect(on([], code, 'New', {}, {}, future)![0]!.status.status).toBe('Failed');
+        }
+        // VPN: the plain code decides, the text never does
+        const raw = order(future, 'New', {}, {}, {}, '00').raw as { data: { FuturesOrder: { operation: object } } };
+        raw.data.FuturesOrder.operation = { op_type: 'New', op_code: '25', op_msg: '99Q9' };
+        expect(normalizeOrderEvent(raw)).toMatchObject({ outcome: 'InProgress' });
+    });
+
+    it('UpdatePrice/120 ends the row at its old price; quantities only when they add up', () => {
+        const working = projectTradeDeal(on([], '00')!, deal(stock))!;
+        const exact = on(working, '120', 'UpdatePrice', { cancel_quantity: 2, modified_price: 101 }, { price: 101 })!;
+        expect(exact[0]).toMatchObject({ order: { price: 100 }, status: { status: 'Cancelled', cancel_quantity: 2, deal_quantity: 1, modified_price: 0 } });
+        // a fill is missing: no count is guessed, and the late fill still joins
+        const short = on(working, '120', 'UpdatePrice', { cancel_quantity: 1 })!;
+        expect(short[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 0, deal_quantity: 1 });
+        expect(remainingWorkingOrderQuantity(short[0]!)).toBe(0);
+        expect(projectTradeDeal(short, deal(stock, { exchange_seq: 'fill-2' }))![0]!.status).toMatchObject({ status: 'Cancelled', deal_quantity: 2 });
+        // after a reduction the report may count either way: left to the listing
+        const reduced = on(on([], '00')!, '00', 'UpdateQty', { order_quantity: 2, cancel_quantity: 1 })!;
+        for (const cancel_quantity of [2, 3]) {
+            const row = on(reduced, '120', 'UpdatePrice', { cancel_quantity }, { quantity: 2 })![0]!;
+            expect(row.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 1 });
+        }
+        // a reserved order too, and a finished one is left alone
+        expect(on(on([], '53')!, '120', 'UpdatePrice', { cancel_quantity: 3 })![0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3 });
+        const filled = projectTradeDeal(on([], '00')!, deal(stock, { quantity: 3 }))!;
+        expect(on(filled, '120', 'UpdatePrice', { cancel_quantity: 3 })).toBe(filled);
+    });
+
+    it.each(['120', '141'])('a Cancel or UpdateQty with %s leaves the row working', code => {
+        const working = on([], '00')!;
+        for (const op of ['Cancel', 'UpdateQty']) expect(on(working, code, op, { cancel_quantity: 3, order_quantity: 0 })).toBe(working);
+    });
+});
+
+describe('#561 exchange rejections, system cancels and reserved futures orders', () => {
+    const with_ = (account: Account, op: string, code: string, msg: string, status: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) => {
+        const raw = order(account, op, overrides, status, {}, code).raw as { data: Record<string, { operation: object }> };
+        Object.values(raw.data)[0]!.operation = { op_type: op, op_code: code, op_msg: msg };
+        return normalizeOrderEvent(raw)!;
+    };
+    const project = (rows: AccountedTrade[], report: ReturnType<typeof with_>, account = future) => projectOrderReport(rows, report, [account]);
+
+    it('Reject/00 ends an accepted order, keeps its fills and reads as 交易所退單', () => {
+        const working = projectTradeDeal(project([], with_(future, 'New', '00', ''))!, deal(future))!;
+        const reject = with_(future, 'Reject', '00', '超過動態價格穩定標準-退單價', { cancel_quantity: 2 });
+        expect(reject).toMatchObject({ outcome: 'Ended', failed: false });
+        const ended = project(working, reject)!;
+        expect(ended[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 2, deal_quantity: 1, msg: '交易所退單：超過動態價格穩定標準-退單價' });
+        expect(remainingWorkingOrderQuantity(ended[0]!)).toBe(0);
+        const message = describeOrderReport(reject);
+        expect(message.kind).toBe('err');
+        expect(message.title).toContain('交易所退單');
+        expect(JSON.stringify(message.lines)).toContain('超過動態價格穩定標準-退單價');
+        expect(describeOrderVoice(reject)).toContain('交易所退單');
+        // an order already shown as failed stays failed
+        const refused = project([], with_(future, 'New', '99', ''))!;
+        expect(project(refused, reject)).toBe(refused);
+        // without the count nothing is guessed; a late fill still joins
+        const unsure = project(working, with_(future, 'Reject', '00', ''))!;
+        expect(unsure[0]!.status).toMatchObject({ status: 'Cancelled', cancel_quantity: 0 });
+        expect(projectTradeDeal(unsure, deal(future, { exchange_seq: 'fill-2' }))![0]!.status).toMatchObject({ status: 'Cancelled', deal_quantity: 2 });
+    });
+
+    it('a Cancel shows the exchange text, so a system cancel does not read as the user\'s own', () => {
+        const cancel = with_(future, 'Cancel', '00', '超過動態價格穩定標準', { cancel_quantity: 3 });
+        expect(describeOrderReport(cancel).title).toContain('委託已取消');
+        expect(JSON.stringify(describeOrderReport(cancel).lines)).toContain('超過動態價格穩定標準');
+        expect(describeOrderReport(with_(future, 'Cancel', '00', '', { cancel_quantity: 3 })).lines).toHaveLength(2);
+        expect(project(project([], with_(future, 'New', '00', ''))!, cancel)![0]!.status).toMatchObject({ status: 'Cancelled', msg: '超過動態價格穩定標準' });
+    });
+
+    it('預約完成 on a futures New/00 is 預約中 until something settles it', () => {
+        const reserved = with_(future, 'New', '00', ' 預約完成 ');
+        expect(reserved).toMatchObject({ outcome: 'Reserved', ordno: 'ord-1' });
+        expect(describeOrderReport(reserved).title).toContain('委託預約中');
+        const rows = project([], reserved)!;
+        expect(rows[0]).toMatchObject({ order: { ordno: 'ord-1' }, status: { status: 'PreSubmitted' } });
+        expect(remainingWorkingOrderQuantity(rows[0]!)).toBe(3);
+        // changing it releases nothing, although it already has its number
+        const cheaper = project(rows, with_(future, 'UpdatePrice', '00', '', { modified_price: 99 }))!;
+        expect(cheaper[0]!.status).toMatchObject({ status: 'PreSubmitted', modified_price: 99 });
+        const released = project(rows, with_(future, 'New', '00', ''))!;
+        const filled = projectTradeDeal(rows, deal(future))!;
+        const cancelled = project(rows, with_(future, 'Cancel', '00', '', { cancel_quantity: 3 }))!;
+        expect([released, filled, cancelled].map(r => r[0]!.status.status)).toEqual(['Submitted', 'PartFilled', 'Cancelled']);
+        for (const settled of [released, filled, cancelled]) expect(project(settled, reserved)).toBe(settled);
+        // only that exact text, on a futures New/00
+        for (const [account, op, code, msg] of [[stock, 'New', '00', '預約完成'], [future, 'New', '00', '預約完成。'], [future, 'New', '00', '預約'],
+            [future, 'UpdatePrice', '00', '預約完成']] as const) expect(with_(account, op, code, msg)).toMatchObject({ outcome: 'Ok' });
+        expect(with_(future, 'New', '99', '預約完成')).toMatchObject({ outcome: 'Failed' });
+    });
+});
+
+describe('#561 reserved orders and reused order ids', () => {
+    const DAY = 86400;
+    const at = (exchange_ts: number) => ({ exchange_ts });
+    /** The same report, received `days` later: the day its id belongs to. */
+    const days = <R extends OrderEventReport>(n: number, r: R): R => ({ ...r, receivedAt: r.receivedAt + n * DAY });
+    const unreleased = { ordno: 'trade-1' }; // the sidecar repeats the order id until the release
+
+    it('never shows the placeholder of an unreleased order as its 委託書號', () => {
+        const reserved = order(stock, 'New', unreleased, {}, {}, '53');
+        expect(JSON.stringify(describeOrderReport(reserved).lines)).not.toContain('委託書號');
+        const rows = projectOrderReport([], reserved, [stock])!;
+        expect(rows[0]!.order.ordno).toBe('');
+        expect(projectOrderReport(rows, order(), [stock])![0]!.order.ordno).toBe('ord-1');
+        expect(describeOrderReport(order()).lines.some(l => l.text.includes('委託書號 ord-1'))).toBe(true);
+    });
+
+    it.each(['UpdatePrice', 'UpdateQty'])('a successful %s leaves an unreleased order 預約中', op => {
+        const rows = projectOrderReport([], order(stock, 'New', unreleased, {}, {}, '53'), [stock])!;
+        const status = op === 'UpdateQty' ? { order_quantity: 2, cancel_quantity: 1 } : { modified_price: 99 };
+        const changed = projectOrderReport(rows, order(stock, op, unreleased, status), [stock])!;
+        expect(changed[0]!.status).toMatchObject({ status: 'PreSubmitted', status_code: '53', cancel_quantity: op === 'UpdateQty' ? 1 : 0 });
+        expect(remainingWorkingOrderQuantity(changed[0]!)).toBe(op === 'UpdateQty' ? 2 : 3);
+        // the release then carries what is left of it
+        const released = projectOrderReport(changed, days(1, order(stock, 'New', { quantity: op === 'UpdateQty' ? 2 : 3 }, at(1789200000 + DAY))), [stock])!;
+        expect(released).toHaveLength(1);
+        expect(released[0]!.status.status).toBe('Submitted');
+        expect(remainingWorkingOrderQuantity(released[0]!)).toBe(op === 'UpdateQty' ? 2 : 3);
+    });
+
+    it('a reservation released on a later day stays the one row and belongs to the new day', () => {
+        const rows = projectOrderReport([], order(stock, 'New', unreleased, {}, {}, '53'), [stock])!;
+        const released = projectOrderReport(rows, days(3, order(stock, 'New', {}, at(1789200000 + 3 * DAY))), [stock])!;
+        expect(released).toHaveLength(1);
+        expect(released[0]!.status).toMatchObject({ status: 'Submitted', order_ts: 1789200000 + 3 * DAY });
+        // a repeat of the release is still this order
+        const filled = projectTradeDeal(released, deal(stock, { ts: 1789200000 + 3 * DAY + 5 }))!;
+        expect(projectOrderReport(filled, days(3, order(stock, 'New', {}, at(1789200000 + 3 * DAY))), [stock])![0]!.status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+    });
+
+    it('the refused release of a reserved order is not final: the next day can release it', () => {
+        const rows = projectOrderReport([], order(stock, 'New', unreleased, {}, {}, '53'), [stock])!;
+        const refused = projectOrderReport(rows, days(2, order(stock, 'New', {}, at(1789200000 + 2 * DAY), {}, '99')), [stock])!;
+        expect(refused).toHaveLength(1);
+        expect(refused[0]!.status.status).not.toBe('Failed');
+        expect(refused[0]!.status.msg).toContain('預約異常，待確認');
+        expect(refused[0]!.status.msg).toContain('代碼 99');
+        expect(remainingWorkingOrderQuantity(refused[0]!)).toBe(3); // its cancel stays possible
+        const release = (r: AccountedTrade[]) => projectOrderReport(r, days(3, order(stock, 'New', { ordno: 'new-1' }, at(1789200000 + 3 * DAY))), [stock])!;
+        expect(release(refused)).toHaveLength(1);
+        expect(release(refused)[0]).toMatchObject({ order: { ordno: 'new-1' }, status: { status: 'Submitted', deal_quantity: 0 } });
+        // update_status called it Failed in between, the same day or before
+        for (const seenAt of [undefined, refused[0]!.seenAt, refused[0]!.seenAt! + DAY]) {
+            const read = [{ ...refused[0]!, seenAt, status: { ...refused[0]!.status, status: 'Failed' as const, status_code: '99' } }];
+            expect(release(read)).toHaveLength(1);
+            expect(release(read)[0]!.status.status).toBe('Submitted');
+        }
+        // an order that was not reserved is refused for good, and so is another
+        // order of a later day with the id
+        expect(projectOrderReport([], order(stock, 'New', {}, {}, {}, '99'), [stock])![0]!.status.status).toBe('Failed');
+        expect(projectOrderReport(projectOrderReport([], order(), [stock])!, order(stock, 'New', {}, {}, {}, '99'), [stock])![0]!.status.status).toBe('Failed');
+        expect(projectOrderReport(rows, days(1, order(stock, 'New', { price: 55 }, at(1789200000 + DAY), {}, '99')), [stock])![0]!.status.status).toBe('Failed');
+    });
+
+    it('the day of a report is the one it arrived on, whatever time it states', () => {
+        for (const exchange_ts of [0, undefined, 1789200000 + 9 * DAY]) {
+            const done = projectOrderReport(projectOrderReport([], order(stock, 'New', {}, { exchange_ts }), [stock])!, order(stock, 'Cancel', {}, { exchange_ts, cancel_quantity: 3 }), [stock])!;
+            expect(done[0]!.status.status).toBe('Cancelled');
+            expect(projectOrderReport(done, order(stock, 'New', {}, { exchange_ts }), [stock])![0]!.status.status).toBe('Cancelled');
+            expect(projectOrderReport(done, days(1, order(stock, 'New', {}, { exchange_ts })), [stock])![0]!.status.status).toBe('Submitted');
+        }
+    });
+
+    it('a read row without any time does not hide another order with its id', () => {
+        const [row] = projectOrderReport([], order(), [stock])!;
+        const read = { ...row!, seenAt: undefined, status: { ...row!.status, status: 'Cancelled' as const, cancel_quantity: 3, order_ts: 0 } };
+        expect(projectOrderReport([read], order(stock, 'New', { price: 55 }), [stock])![0]!.status.status).toBe('Submitted');
+        expect(projectOrderReport([read], order(), [stock])![0]!.status.status).toBe('Cancelled');
+    });
+
+    it.each(['Cancelled', 'Filled', 'PartFilled', 'Submitted', 'Failed'] as const)('an earlier day\'s %s row neither hides nor joins a new order with its id', status => {
+        const [old] = projectOrderReport([], order(), [stock])!;
+        const deals = status === 'Filled' ? 3 : status === 'PartFilled' ? 1 : 0;
+        const yesterday = { ...old!, status: { ...old!.status, status, deal_quantity: deals, cancel_quantity: status === 'Cancelled' ? 3 : 0,
+            deals: deals ? [{ seq: 'y', price: 1, quantity: deals, ts: 1789200100 }] : [] } };
+        for (const code of ['00', '53', '77']) {
+            const rows = projectOrderReport([yesterday], days(1, order(stock, 'New', { price: 55, quantity: 2 }, at(1789200000 + DAY), { code: '2317' }, code)), [stock])!;
+            expect(rows).toHaveLength(1);
+            expect(rows[0]!.status).toMatchObject({ deal_quantity: 0, cancel_quantity: 0, deals: [], order_ts: 1789200000 + DAY });
+            expect(remainingWorkingOrderQuantity(rows[0]!)).toBe(2);
+            expect(rows[0]!.contract.code).toBe('2317');
+        }
+        // the same day, 06:40 Taipei to 06:40, is still the same order
+        if (status === 'Cancelled' || status === 'Filled') expect(projectOrderReport([yesterday], order(stock, 'New', {}, at(1789200000 + 3600)), [stock])![0]).toBe(yesterday);
+    });
+
+    it('a row read in milliseconds is dated like one in seconds', () => {
+        const [old] = projectOrderReport([], order(), [stock])!;
+        const done = { ...old!, seenAt: undefined, status: { ...old!.status, status: 'Cancelled' as const, cancel_quantity: 3, order_ts: 1789200000000 } };
+        const received = (receivedAt: number) => ({ ...order(stock, 'New', {}, at(receivedAt)), receivedAt });
+        expect(projectOrderReport([done], received(1789200060), [stock])![0]).toBe(done);
+        expect(projectOrderReport([done], received(1789200000 + DAY), [stock])![0]!.status.status).toBe('Submitted');
+    });
+});
+
+describe('#561 facts from production reports', () => {
+    const raw_ = (op: string, code: string, o: Record<string, unknown> = {}, s: Record<string, unknown> = {}, msg = '') => {
+        const raw = order(future, op, { quantity: 20, ...o }, s, {}, code).raw as { data: Record<string, { operation: object }> };
+        Object.values(raw.data)[0]!.operation = { op_type: op, op_code: code, op_msg: msg };
+        return normalizeOrderEvent(raw)!;
+    };
+    const put = (rows: AccountedTrade[], ...reports: OrderEventReport[]) => reports.reduce((now, r) =>
+        (r.kind === 'deal' ? projectTradeDeal(now, r) : projectOrderReport(now, r, [future])) ?? now, rows);
+    const fill = (quantity: number, o: Record<string, unknown> = {}) => deal(future, { quantity, ...o });
+    const reject = raw_('Reject', '00', { quantity: 0, price: 120 }, { order_quantity: 0 }, '超過動態價格穩定標準-退單價');
+    const removed = raw_('Cancel', '00', { quantity: 8 }, { order_quantity: 8, cancel_quantity: 8 });
+
+    it.each([['Reject, Cancel', [reject, removed]], ['Cancel, Reject', [removed, reject]], ['each twice', [reject, reject, removed, removed, reject]]] as const)(
+        '20 lots, 12 filled, 8 removed: %s', (_name, after) => {
+            const ended = put([], raw_('New', '00'), fill(12), ...after);
+            expect(ended).toHaveLength(1);
+            expect(ended[0]).toMatchObject({ order: { quantity: 20, price: 100 }, status: { status: 'Cancelled', deal_quantity: 12, cancel_quantity: 8 } });
+            expect(put(ended, raw_('New', '00'))).toBe(ended); // a late New revives nothing
+        });
+
+    it('a Reject alone leaves the removed quantity open and the order over', () => {
+        const ended = put([], raw_('New', '00'), fill(12), reject);
+        expect(ended[0]).toMatchObject({ order: { quantity: 20, price: 100 }, status: { status: 'Cancelled', deal_quantity: 12, cancel_quantity: 0 } });
+        expect(remainingWorkingOrderQuantity(ended[0]!)).toBe(0);
+    });
+
+    it('a reservation dated in the future is kept under the day it arrived', () => {
+        const now = Date.now() / 1000;
+        const reserved = raw_('New', '00', {}, { exchange_ts: now + 86400 }, '預約完成');
+        expect(reserved.ts).toBeLessThanOrEqual(Date.now() / 1000);
+        const rows = put([], reserved);
+        // the same order's release, deal or cancel, whatever the times
+        expect(put(rows, raw_('New', '00', {}, { exchange_ts: now + 86400 }))[0]!.status.status).toBe('Submitted');
+        expect(put(rows, fill(12, { ts: now + 86400 }))[0]!.status).toMatchObject({ status: 'PartFilled', deal_quantity: 12 });
+        expect(put(rows, raw_('Cancel', '00', {}, { exchange_ts: now - 60, cancel_quantity: 20 }))[0]!.status.status).toBe('Cancelled');
+        // another order of the next day that got the same id
+        const other = raw_('New', '00', { quantity: 3, price: 90, ordno: 'ord-9' }, { exchange_ts: now + 86400 });
+        const next = put(rows, { ...other, receivedAt: now + 86400 });
+        expect(next).toHaveLength(1);
+        expect(next[0]).toMatchObject({ order: { ordno: 'ord-9', quantity: 3, price: 90 }, status: { status: 'Submitted' } });
+    });
+
+    describe('orders of another channel: seqno 000000, one id', () => {
+        const of = (ordno: string, o: Record<string, unknown> = {}) => ({ seqno: '000000', ordno, ...o });
+        const two = put([], raw_('New', '00', of('v01qs')), raw_('New', '00', of('v022j', { quantity: 5, price: 90 })));
+        const by = (rows: AccountedTrade[], ordno: string) => rows.find(t => t.order.ordno === ordno)!;
+
+        it('stay two rows, and each report reaches its own', () => {
+            expect(two.map(t => t.order.ordno)).toEqual(['v01qs', 'v022j']);
+            const [first, second] = [by(two, 'v01qs'), by(two, 'v022j')];
+            for (const r of [raw_('Cancel', '00', of('v022j', { quantity: 5 }), { cancel_quantity: 5 }), raw_('Reject', '00', of('v022j', { quantity: 0 }))]) {
+                const rows = put(two, r);
+                expect(by(rows, 'v01qs')).toBe(first);
+                expect(by(rows, 'v022j').status.status).toBe('Cancelled');
+            }
+            // a production deal adds three characters to the order number
+            const filled = put(two, fill(5, of('v022jT1L')));
+            expect(by(filled, 'v01qs')).toBe(first);
+            expect(by(filled, 'v022j').status).toMatchObject({ status: 'Filled', deal_quantity: 5 });
+            expect(by(put(two, fill(5, of('v01qsX1O'))), 'v022j')).toBe(second);
+        });
+
+        it('what names neither of them changes nothing', () => {
+            expect(projectTradeDeal(two, fill(5, of('')))).toBeNull();
+            expect(projectTradeDeal(two, fill(5, of('v0999X1O')))).toBeNull();
+            for (const op of ['Cancel', 'Reject']) expect(projectOrderReport(two, raw_(op, '00', of('v0999'), { cancel_quantity: 5 }), [future])).toBeNull();
+            const one = put([], raw_('New', '00', of('v01qs')));
+            expect(projectOrderReport(one, raw_('Cancel', '00', of('v022j'), { cancel_quantity: 20 }), [future])).toBeNull();
+            expect(projectTradeDeal(one, fill(5, of('v022jT1L')))).toBeNull();
+        });
+
+        it('a reservation without its number yet keeps its release, not another order', () => {
+            const reserved = put([], raw_('New', '53', of('trade-1')));
+            const released = put(reserved, raw_('New', '00', of('v01qs')));
+            expect(released).toHaveLength(1);
+            expect(released[0]).toMatchObject({ order: { ordno: 'v01qs' }, status: { status: 'Submitted' } });
+            expect(put(reserved, raw_('New', '00', of('v022j', { quantity: 5, price: 90 })))).toHaveLength(2);
+        });
+
+        it('an order with its own seqno is none of them', () => {
+            const mine = put([], raw_('New', '00'));
+            expect(projectOrderReport(mine, raw_('Cancel', '00', of(''), { cancel_quantity: 20 }), [future])).toBeNull();
+        });
+    });
+
+    it('a short Filled row is over; its late deal and its Cancel complete the counts', () => {
+        const [row] = put([], raw_('New', '00'), fill(12));
+        const short = [{ ...row!, status: { ...row!.status, status: 'Filled' as const } }];
+        expect(remainingWorkingOrderQuantity(short[0]!)).toBe(0);
+        expect(put(short, fill(4, { exchange_seq: 'late' }))[0]!.status).toMatchObject({ status: 'Filled', deal_quantity: 16 });
+        expect(put(short, removed)[0]!.status).toMatchObject({ status: 'Filled', deal_quantity: 12, cancel_quantity: 8 });
+        expect(put(short, raw_('New', '00'))).toBe(short);
     });
 });

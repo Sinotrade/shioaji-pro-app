@@ -600,10 +600,12 @@ function applyOrder(ctx: Ctx, p: OrderProgram, lv: Level, slot: OrderSlot, e: Or
         }
         if (slot.cancel) { slot.cancel.status = 'confirmed'; slot.cancel.outstanding = []; }
     }
-    const ended = (e.op === 'New' && e.failed) || (e.op === 'Cancel' && !e.failed);
+    // not a rejection: fills may still follow, so the refreshed listing ends an entry (#561)
+    if (e.op === 'Ended' && slot.role === 'entry') return;
+    const ended = e.op === 'Ended' || (e.op === 'New' && e.failed) || (e.op === 'Cancel' && !e.failed);
     if (!ended || !isActive(slot)) return;
     slot.status = slot.filled >= slot.qty ? 'filled' : 'ended';
-    if (slot.status === 'ended') slot.detail = e.detail ?? (e.failed ? 'failed' : 'cancelled');
+    if (slot.status === 'ended') slot.detail = e.detail ?? (e.op === 'Ended' ? '委託已結束' : e.failed ? 'failed' : 'cancelled');
 }
 
 function onOrder(ctx: Ctx, e: OrderEvent) {

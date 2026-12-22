@@ -11,8 +11,10 @@ import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
 import {
     normalizeOrderEvent,
     type OrderEventReport,
+    withReservation,
 } from './order-report';
-import { reportLedger, usReportLedger } from './report-ledger';
+import { reportBody } from './portfolio-projection';
+import { createRepeatFilter, reportLedger, usReportLedger } from './report-ledger';
 import { markStage } from './startup-timing';
 import { isChildWindow } from './window-role';
 import { forgetServerInfo, knownServerInfo } from './server-info-store';
@@ -1097,16 +1099,19 @@ function dispatchWire(wire: StreamWire) {
     if (namedListeners.has(name)) namedListeners.get(name)?.forEach(listener => listener(raw));
 }
 
+const repeatedReport = createRepeatFilter();
 function handleOrderEvent(raw: string) {
-    const report = normalizeOrderEvent(JSON.parse(raw));
-    if (!report) return;
+    const normalized = normalizeOrderEvent(JSON.parse(raw));
+    if (!normalized) return;
+    const report = withReservation(normalized);
+    const from = { base: getApiBase(), simulation: knownServerInfo()?.simulation };
     // 美股回報另用一本 ledger：它的跳號只讓美股委託重新對帳，不標記台股
     const admitted = (report.market === 'us' ? usReportLedger : reportLedger).admit(
-        { base: getApiBase(), simulation: knownServerInfo()?.simulation },
+        from,
         report.eventId,
         report.kind,
     );
-    if (admitted.duplicate) return;
+    if (admitted.duplicate || repeatedReport(from, report, reportBody(report) ?? {})) return;
     orderEventListeners.forEach((l) => l(report));
 }
 

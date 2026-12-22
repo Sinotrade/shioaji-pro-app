@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeOrderEvent } from './order-report';
 import { applyPositionFill, markPosition, positionFill, type PositionFill } from './portfolio-projection';
 import type { Account, AccountedPosition } from './types/portfolio';
+import type { AccountedTrade } from './types/order';
 
 const account: Account = { account_type: 'S', broker_id: 'test', account_id: 'a', person_id: '', signed: true, username: '' };
 const base: AccountedPosition = { id: 1, code: '2330', direction: 'Buy', quantity: 1000, price: 100, last_price: 110, pnl: 9900, yd_quantity: 1000, cond: 'Cash', account };
@@ -49,6 +50,23 @@ describe('position projection', () => {
         expect(parse({ ...raw, account_id: 'b' }, [{ ...account, account_id: 'b' }])?.daytradeShort).toBeUndefined();
         expect(parse({ ...raw, subaccount: 'child' })).toBeNull();
         resetStockOrderConditionsForTest();
+    });
+    it('#561 a production futures deal (order number + 3 characters) is a fill of its order; another number, or a stock deal, is not', () => {
+        const parse = (type: 'F' | 'S', order: string, deal: string) => {
+            const owner: Account = { ...account, account_type: type };
+            const code = type === 'F' ? 'TXFI6' : '2330';
+            const row = { account: owner, contract: { code, security_type: type === 'F' ? 'FUT' : 'STK' },
+                order: { id: 'o1', seqno: '006406', ordno: order, action: 'Buy', octype: 'New' }, status: {} } as unknown as AccountedTrade;
+            const body = { trade_id: 'o1', seqno: '006406', ordno: deal, exchange_seq: 'x1', broker_id: 'test', account_id: 'a', code,
+                ...(type === 'F' ? { full_code: code } : { order_lot: 'Common', order_cond: 'Cash' }), action: 'Buy', price: 100, quantity: 1, ts: fill.ts };
+            const state = type === 'F' ? 'FuturesDeal' : 'StockDeal';
+            return positionFill(normalizeOrderEvent({ state, data: { [state]: body } })!, [owner], [row]);
+        };
+        expect(parse('F', 'v01qs', 'v01qsX1O')).toMatchObject({ code: 'TXFI6', quantity: 1, openClose: 'New' });
+        expect(parse('F', 'v01qsX1O', 'v01qsX1O')).toMatchObject({ openClose: 'New' }); // paper repeats a whole 8-character number
+        expect(parse('F', 'v01qs', 'v022jX1O')).toBeNull();
+        expect(parse('S', 'v01qs', 'v01qs')).toMatchObject({ quantity: 1000 });
+        expect(parse('S', 'v01qs', 'v01qsX1O')).toBeNull();
     });
     it('marks current value without discarding broker baseline adjustments', () => {
         expect(markPosition(base, 112, 1)).toMatchObject({ last_price: 112, pnl: 11900 });

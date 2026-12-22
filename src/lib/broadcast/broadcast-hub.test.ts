@@ -5,6 +5,8 @@
 // 「移除播報商品後仍然持續播報」這個 bug 藏身的地方。
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectedOutcome, opCodes } from '../fixtures/op-code-cases';
+import { normalizeOrderEvent } from '../order-report';
 import type { ContractInfo } from '../types/contract';
 
 const mocks = vi.hoisted(() => ({
@@ -546,6 +548,27 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         settings.setBroadcastSettings({ enabled: false });
         await flush();
+    });
+
+    it('#561 語音中樞依操作播報，預約與待確認不套用市價靜音', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        for (const c of opCodes) for (const op of ['New', 'Cancel', 'UpdatePrice', 'UpdateQty', 'Reject']) {
+            mocks.speak.mockClear();
+            const r = normalizeOrderEvent({ operation: { op_type: op, op_code: c.code },
+                order: { id: 'test', quantity: 1, price: 0, price_type: 'MKT' }, contract: { code: '2330' } });
+            for (const cb of mocks.orderListeners) cb(r);
+            await flush();
+            const text = mocks.speak.mock.calls.map(call => call[0]).join('');
+            const result = expectedOutcome(c, op);
+            if (result === 'InProgress' || (op === 'New' && ['Ok', 'Alive', 'Missing'].includes(result))) expect(text).toBe('');
+            else {
+                expect(text).not.toBe('');
+                expect(text.includes('失敗')).toBe(op !== 'Reject' && result === 'Failed');
+                expect(text.includes('交易所退單')).toBe(op === 'Reject');
+            }
+        }
+        settings.setBroadcastSettings({ enabled: false });
     });
 
     /** 取消回報（兩次實測的實際內容：原始量 5、取消 1 口） */
@@ -1618,6 +1641,43 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         expect(texts).toContain('反手委託 買進 MXFL9 2 口 39999');
         expect(texts).toContain('買進 MXFL9 2 口 40800');
         expect(texts).toContain('反手買進 MXFL9 2 口 40800');
+        settings.setBroadcastSettings({ enabled: false });
+        await flush();
+    });
+
+    it('#561 正式環境期貨成交的書號多 3 碼（v01qs → v01qsX1O）：平倉與標記照樣對到委託；股票要整串相同', async () => {
+        const settings = await import('./broadcast-settings');
+        const intent = await import('./broadcast-intent');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        mocks.speak.mockClear();
+        intent.clearIntents();
+        const acct = { broker_id: 'F002000', account_id: '1111111' };
+        const order = (market: string, code: string, ordno: string, ocType: string) => ({
+            kind: 'order', market, opType: 'New', opCode: '00', failed: false, code, action: 'Sell', price: 39999,
+            quantity: 1, ordno, ocType, cancelQuantity: 0, modifiedPrice: 0, eventId: '', raw: { order: { ordno, account: acct } },
+        });
+        const deal = (market: string, code: string, ordno: string, seq: string) => ({
+            kind: 'deal', market, code, action: 'Sell', price: 40800, quantity: 1, ordno, eventId: '', raw: { ...acct, ordno, exchange_seq: seq },
+        });
+        const say = async (ev: object) => {
+            mocks.speak.mockClear();
+            for (const cb of mocks.orderListeners) cb(ev);
+            await flush();
+            return mocks.speak.mock.calls.map((c) => String(c[0])).join();
+        };
+        await say(order('futures', 'TMFL9', 'v01qs', 'Cover'));
+        expect(await say(deal('futures', 'TMFL9', 'v01qsX1O', 'p1'))).toBe('平倉賣出 TMFL9 1 口 40800');
+        // 同一筆委託的下一筆成交（後綴不同）也要念
+        expect(await say(deal('futures', 'TMFL9', 'v01qsX1P', 'p2'))).toBe('平倉賣出 TMFL9 1 口 40800');
+        intent.tagNextReport({ code: 'TMFL9', label: '反手', account: acct });
+        await say(order('futures', 'TMFL9', 'v01qt', 'Auto'));
+        expect(await say(deal('futures', 'TMFL9', 'v01qtX1O', 'p3'))).toBe('反手賣出 TMFL9 1 口 40800');
+        // 模擬環境整串 8 碼相同
+        await say(order('futures', 'TMFL9', 'ABCDE123', 'Cover'));
+        expect(await say(deal('futures', 'TMFL9', 'ABCDE123', 'p4'))).toBe('平倉賣出 TMFL9 1 口 40800');
+        intent.tagNextReport({ code: '9999', label: '反手', account: acct });
+        await say(order('stock', '9999', 'w01qs', ''));
+        expect(await say(deal('stock', '9999', 'w01qsX1O', 'p5'))).not.toContain('反手');
         settings.setBroadcastSettings({ enabled: false });
         await flush();
     });

@@ -15,6 +15,8 @@
 // - Historical records and pre-1.7.6 servers carry "" → no dedup/sequence.
 //   Unsupported formats keep the raw report and skip sequence inference.
 
+import type { OrderEventReport } from './order-report';
+
 export type ReportKind = 'order' | 'deal';
 
 export interface ParsedEventId {
@@ -160,6 +162,35 @@ export function createReportLedger(limits: { maxIds?: number; maxGapsPerStream?:
 }
 
 export type ReportLedger = ReturnType<typeof createReportLedger>;
+
+/** The host sends the same report twice, mostly within 10 ms and with another
+ * `event_id` or none (#561): same means the same in everything else. */
+const REPEAT_MS = 500;
+
+/** True for a report already seen. A change (UpdatePrice / UpdateQty) or a
+ * refused Cancel can be made again, so two are one only when they also carry
+ * the same exchange time; of the others a copy may be stamped anew. Two fills
+ * of one size and price are two: without an exchange_seq none is a copy. */
+export function createRepeatFilter(limit = 2000) {
+    const seen = new Map<string, number>();
+    return (target: ReportEnvironment, report: OrderEventReport, body: Record<string, unknown>, now = Date.now()): boolean => {
+        if (report.market === 'us' || (report.kind === 'deal' && !body.exchange_seq)) return false;
+        const status = body.status as Record<string, unknown> | undefined;
+        const ts = Number(report.kind === 'deal' ? body.ts : status?.exchange_ts);
+        const stamped = Number.isFinite(ts) && ts > 0;
+        const again = report.kind === 'order' && (report.opType.startsWith('Update') || (report.opType === 'Cancel' && report.outcome !== 'Ok'));
+        const id = (omit: string[]) => JSON.stringify([target.base, target.simulation, report.market, report.kind, body],
+            (key, value: unknown) => omit.includes(key) ? undefined : value);
+        const exact = id(['event_id']), loose = id(['event_id', 'ts', 'exchange_ts']);
+        const at = again && stamped ? undefined : seen.get(loose);
+        const repeat = (stamped && seen.has(exact)) || (at !== undefined && now - at < REPEAT_MS);
+        if (!repeat) {
+            for (const key of [exact, loose]) { seen.delete(key); seen.set(key, now); }
+            while (seen.size > limit) seen.delete(seen.keys().next().value!);
+        }
+        return repeat;
+    };
+}
 
 /** One ledger per WebView: SSE fan-out (stream.ts) admits every report. */
 export const reportLedger = createReportLedger();

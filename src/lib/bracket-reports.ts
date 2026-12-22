@@ -36,7 +36,9 @@ function remember(base: string, report: OrderEventReport, now: number) {
     const id = orderIdOf(report);
     if (!id) return;
     const key = `${base}\u0000${id}`;
-    const entry = recent.get(key) ?? { at: now, reports: [] };
+    const known = recent.get(key);
+    // an id can name another order on a later day: start over once expired
+    const entry = known && now - known.at <= RECENT_MS ? known : { at: now, reports: [] };
     entry.at = now;
     if (entry.reports.length < 200) entry.reports.push(report);
     recent.delete(key);

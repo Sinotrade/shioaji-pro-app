@@ -15,7 +15,7 @@ import { fetchAccountBalance, fetchMargin, fetchPositions, fetchTradeCacheHealth
 import { ensureStream, getStreamStatus, isStreamOwner, onAnyTick, onOrderEvent, subscribeStatusStore } from './stream';
 import { markPosition, positionFill, reportBody, type PositionFill } from './portfolio-projection';
 import { PositionJournal } from './position-replay';
-import { projectOrderReport, projectTradeDeal } from './order-projection';
+import { filledShort, fromEarlierDay, isReserved, orderDay, projectOrderReport, projectTradeDeal, refusesReserved, releaseFailed } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { stockOrderRequestPending } from './stock-order-conditions';
@@ -24,7 +24,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
-import type { OrderEventReport } from './order-report';
+import { isSharedSeqno, mayHaveEnded, orderNumberOf, orderRowId, sameOrderNumber, setReservedOrderLookup, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
 import { markStage } from './startup-timing';
@@ -356,6 +356,8 @@ let queuedRefresh: Promise<void> | null = null;
 let resyncInFlight: Promise<void> | null = null;
 const snapshotEnds = new Map<string, number>();
 const snapshotStarts = new Map<string, number>();
+/** Accounts whose snapshot is the first: nothing tells which fills it has. */
+const firstSnapshots = new Set<string>();
 const changedSnapshotBooks = new Map<string, Set<string>>();
 const seenFills = new Set<string>();
 const SEEN_FILL_LIMIT = 10000;
@@ -370,12 +372,24 @@ const accountDealVersions = new Map<string, number>();
 let positionDealSequence = 0;
 const positionReads = new Set<string>();
 const queuedPositionReads = new Map<string, Account>();
-let positionReadTimer: ReturnType<typeof setTimeout> | null = null;
+let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+const queuedOrderReads = new Map<string, { account: Account; ids: Map<string, string> }>();
+let applyToProtection: ((trade: Trade, account: Account) => void) | undefined;
+
+/** Only the executor owns bracket state. Share the scoped read with it. */
+export function setOrderRecoveryHandler(handler: typeof applyToProtection) {
+    applyToProtection = handler;
+}
 const pendingDeals = new Map<string, OrderEventReport>();
 const pendingDealVersions = new Map<string, number>();
 const pendingContracts = new Map<string, number>();
-const orderTimes = new Map<string, number>();
+/** Latest exchange time known of an order, and of its price, on the day its
+ * reports arrived: an older report adds only what is missing. */
+const orderTimes = new Map<string, { day: number; at: number; priced: number }>();
 const pendingOrders = new Map<string, OrderEventReport>();
+/** Orders the exchange ended before this window had their row (a Reject can
+ * come before the New): the row starts as ended (#561). */
+const earlyEnds = new Map<string, OrderReport>();
 // Reports parked because the order (orders tab) or order/contract metadata
 // (positions tab) was missing. Replaying all of them clears only that reason.
 const orderMetaPending = new Set<string>();
@@ -386,7 +400,7 @@ const pendingReportKeys = new Set<string>();
 // or count one whose report is still on its way: every deal onto such a row, live or
 // replayed, uses the floor rule (projectTradeDeal). A later read of the order replaces it.
 const responseGaps = new Set<string>();
-const orderKey = (account: Account, id: string) => `${accountKey(account)}:${id}`;
+const orderKey = (account: Parameters<typeof accountKey>[0], id: string) => `${accountKey(account)}:${id}`;
 let queryEvents: OrderEventReport[] | null = null;
 let queryOverflow = false;
 let connectionEpoch = 0;
@@ -411,10 +425,11 @@ function ensurePositionEnvironment() {
     positionModeVersion = version;
     for (const issue of state.positionIssues) resolve('positions', [issue.reason], undefined, issue.cause);
     state = { ...state, positionIssues: [] };
-    snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
+    snapshotEnds.clear(); snapshotStarts.clear(); firstSnapshots.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
-    positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
+    positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear(); queuedOrderReads.clear();
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear();
+    earlyEnds.clear();
     ++positionDealSequence;
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
@@ -472,7 +487,7 @@ function positionProblem(report: OrderEventReport, reason: ReconcileReason, mess
     // A futures deal may name only the product (TXF): use the contract of its
     // known order in this account, which is the code the position row has.
     const known = report.kind === 'deal' && report.market === 'futures' && !body?.full_code && account ? state.trades.find(t => t.order.id === report.tradeId
-        && t.account && accountKey(t.account) === accountKey(account)) : undefined;
+        && t.account && accountKey(t.account) === accountKey(account) && sameOrderNumber(t.order, report)) : undefined;
     const code = String(body?.full_code || known?.contract.target_code || known?.contract.code || report.code || '?');
     const condition = report.market === 'stock' && typeof body?.order_cond === 'string' ? body.order_cond : undefined;
     const subaccount = typeof body?.subaccount === 'string' ? body.subaccount : undefined;
@@ -503,31 +518,217 @@ function positionProblem(report: OrderEventReport, reason: ReconcileReason, mess
  * Unrepresented accounts cannot be recovered with parent/account queries. */
 function queuePositionRead(account: Account) {
     if (!positionReads.has(accountKey(account))) queuedPositionReads.set(accountKey(account), account);
-    if (!queuedPositionReads.size || positionReadTimer) return;
-    positionReadTimer = setTimeout(() => {
-        positionReadTimer = null;
+    scheduleRecovery();
+}
+
+function queueOrderRead(report: OrderReport, key: string) {
+    const body = reportBody(report);
+    const order = body?.order as { account?: Account; subaccount?: unknown } | undefined;
+    const account = tradableAccounts().find(a => a.account_type === (report.market === 'stock' ? 'S' : 'F')
+        && a.account_id === order?.account?.account_id && a.broker_id === order?.account?.broker_id);
+    const cause = `report:${key}`;
+    // A missing row, failed read or new event during the read leaves the
+    // order visibly unsettled. Only an authoritative read can clear it.
+    raise('orders', 'snapshot-boundary', '委託狀態待核對，請更新委託，確認前請勿重送', cause);
+    if (!account || !report.id || order?.subaccount || body?.subaccount) return;
+    queueOrderId(account, orderRowId(report), cause);
+}
+
+/** `orderKey` of a report's order: one id can belong to two accounts. */
+const reportOrderKey = (report: OrderReport, id = report.id) => {
+    const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
+    return `${report.market === 'stock' ? 'S' : 'F'}:${ref?.broker_id}:${ref?.account_id}:${id}`;
+};
+const orderReportKey = (report: OrderReport) => {
+    const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
+    return `${report.market}:${ref?.broker_id}:${ref?.account_id}:${orderRowId(report)}`;
+};
+
+/** The times known of the order a report names: none from another day, its id
+ * is another order's then. */
+function timesOf(key: string, report: OrderReport) {
+    const day = orderDay(report.receivedAt), known = orderTimes.get(key);
+    return known?.day === day ? known : { day, at: 0, priced: 0 };
+}
+
+/** The report's time becomes the order's: not that of a reservation (it can
+ * name the session it waits for), nor of a state a 00 from another clock follows. */
+function noteOrderTime(key: string, report: OrderReport) {
+    if (!report.ts || ['Reserved', 'ReleaseFailed', 'Unknown', 'InProgress'].includes(report.outcome)) return;
+    const { day, at, priced } = timesOf(key, report);
+    orderTimes.set(key, { day, at: Math.max(report.ts, at), priced: report.opType === 'UpdatePrice' ? Math.max(report.ts, priced) : priced });
+}
+
+/** A New, or its response, that arrived at `at` made this order's row: end it
+ * when its end came first, unless that was an earlier day's order. */
+function applyEarlyEnd(key: string, at: number) {
+    const end = earlyEnds.get(key);
+    if (!end || !earlyEnds.delete(key) || orderDay(end.receivedAt) !== orderDay(at)) return;
+    const trades = projectOrderReport(state.trades, end, getAccountState().accounts);
+    if (trades) state = { ...state, trades };
+}
+
+setReservedOrderLookup(report => {
+    const parked = pendingOrders.get(orderReportKey(report));
+    return refusesReserved(state.trades, report) || (parked?.kind === 'order' && parked.outcome === 'Reserved');
+});
+
+/** Queues the read of an order a report leaves unclear, once per order, day
+ * and outcome (a failed change: per report, it can be tried again). False:
+ * this report was handled before. */
+function readOrderOnce(report: OrderReport, key: string): boolean {
+    const receipt = `order:${key}:${report.outcome}:${report.failed || report.outcome === 'ReleaseFailed' ? report.ts : orderDay(report.receivedAt)}`;
+    if (recoveryReports.has(receipt)) return false;
+    if (recoveryReports.size >= 10000) recoveryReports.delete(recoveryReports.values().next().value!);
+    recoveryReports.add(receipt);
+    queueOrderRead(report, key);
+    return true;
+}
+
+/** `id`: the order's `orderRowId`. */
+function queueOrderId(account: Account, id: string, cause: string) {
+    const group = queuedOrderReads.get(accountKey(account)) ?? { account, ids: new Map<string, string>() };
+    group.ids.set(id, cause);
+    queuedOrderReads.set(accountKey(account), group);
+    scheduleRecovery();
+}
+
+const unlistedCause = (account: Account, id: string) => `unlisted:${orderKey(account, id)}`;
+
+/** A read can date a reserved order with the session it waits for: keep the
+ * time it is known since, the day its id belongs to (#561). Nor does it know
+ * that a release was refused while it still calls the order reserved. */
+function datedRow(t: AccountedTrade): AccountedTrade {
+    const at = t.status.order_ts ?? 0, now = Date.now() / 1000;
+    const held = state.trades.find(h => h.order.id === t.order.id && h.account && accountKey(h.account) === accountKey(t.account!) && sameOrderNumber(h.order, t.order));
+    const row = held?.seenAt ? { ...t, seenAt: held.seenAt } : t;
+    if (!isReserved(t)) return row;
+    return { ...row, status: { ...t.status,
+        ...((at > 1e11 ? at / 1000 : at) > now ? { order_ts: held?.status.order_ts ?? now } : {}),
+        ...(held && releaseFailed(held) ? { status: 'PendingSubmit' as const, status_code: '53', msg: held.status.msg } : {}) } };
+}
+
+/** A successful update_status leaves out a reserved order: it may have been
+ * released, cancelled or rejected. Assume none, keep it as possibly working
+ * and ask the user, until a report or a later read settles it. */
+function markUnlistedReserved(t: AccountedTrade): AccountedTrade {
+    raise('orders', 'snapshot-boundary', '預約委託不在查詢結果，狀態待確認；請核對委託，確認前請勿重送', unlistedCause(t.account!, orderRowId(t.order)));
+    return { ...t, status: { ...t.status, status: 'PendingSubmit', status_code: '53', msg: releaseFailed(t) ? t.status.msg : '預約委託不在查詢結果，請核對委託' } };
+}
+
+/** A release missed while the stream was down is in no cache: read the
+ * accounts that still show a reserved order once, through the same queue. */
+function queueReservedReads() {
+    if (getStreamStatus() !== 'live' || !serverReadsReady()) return;
+    const accounts = new Map(tradableAccounts().map(a => [accountKey(a), a]));
+    for (const t of state.trades) {
+        const account = t.account && accounts.get(accountKey(t.account));
+        if (account && t.order.id && isReserved(t)) queueOrderId(account, orderRowId(t.order), unlistedCause(account, orderRowId(t.order)));
+    }
+}
+
+async function recoverOrders(account: Account, ids: Map<string, string>, query: ReturnType<typeof createAccountQuery>) {
+    const type = account.account_type as 'S' | 'F';
+    const held = () => new Map(state.trades.filter(t => t.account && accountKey(t.account) === accountKey(account))
+        .map(t => [orderRowId(t.order), t]));
+    const before = held();
+    const clock = reasonClock;
+    const trades = await query.read(type, account, a => fetchTrades(type, a, { refresh: true }));
+    const current = held();
+    // The queued id a row answers. One without its order number answers for none
+    // where that id names several orders (seqno 000000): the user decides.
+    const wanted = (t: Trade) => {
+        const { id } = t.order, own = orderRowId(t.order);
+        if (ids.has(own) && own !== id) return own;
+        return ids.has(id) && !(isSharedSeqno(t.order.seqno) && trades.filter(x => x.order.id === id).length > 1) ? id : undefined;
+    };
+    const settled: Trade[] = [];
+    const selected = trades.filter(t => {
+        const { account: ref } = t.order;
+        const key = wanted(t);
+        if (!key || (ref && (ref.account_id !== account.account_id || ref.broker_id !== account.broker_id))) return false;
+        const own = orderRowId(t.order);
+        const old = before.get(own) ?? before.get(key);
+        if (old !== (current.get(own) ?? current.get(key))) return false;
+        if (!old) return true;
+        // Called Filled with lots left over: the same end, and what the
+        // reports said it lost is not in the row.
+        if (old.status.status === 'Cancelled' && filledShort(t) && t.status.deal_quantity === old.status.deal_quantity
+            && t.status.cancel_quantity < old.status.cancel_quantity) { settled.push(t); return false; }
+        // update_status can still be behind the reports. Do not lose a
+        // partial fill, undo a reduction or reopen a terminal order.
+        if (t.status.deal_quantity < old.status.deal_quantity || t.status.cancel_quantity < old.status.cancel_quantity) return false;
+        if (old.status.status === 'Filled') return t.status.status === 'Filled' || (filledShort(old) && t.status.status === 'Cancelled');
+        if (old.status.status === 'Cancelled') return ['Cancelled', 'Filled', 'Failed'].includes(t.status.status);
+        return true;
+    });
+    const unlisted = new Set([...ids.keys()].filter(id => !trades.some(t => wanted(t) === id))
+        .map(id => current.get(id)).filter(t => t && isReserved(t) && before.get(orderRowId(t.order)) === t));
+    if (unlisted.size) state = { ...state, trades: state.trades.map(t => unlisted.has(t) ? markUnlistedReserved(t) : t) };
+    // Never replace the entire book with a scoped response. A missing id
+    // is not an order outcome. Leave newer stream evidence untouched.
+    if (selected.length && !mergeOrders(account, selected, [account], [], 'upsert')) return;
+    for (const t of [...selected, ...settled]) {
+        const id = t.order.id;
+        if (t.status.deal_quantity > (t.status.deals ?? []).reduce((n, d) => n + d.quantity, 0)) {
+            if (responseGaps.size >= 1000) responseGaps.delete(responseGaps.values().next().value!);
+            responseGaps.add(orderKey(account, orderRowId(t.order)));
+        }
+        releasePendingDeals(orderKey(account, id));
+        resolve('orders', ['snapshot-boundary'], clock, ids.get(wanted(t)!)!);
+        applyToProtection?.(t, account);
+    }
+}
+
+/** Each unclear order is read once; this bounds a run of them (e.g. a batch
+ * rejected with an unlisted code) to one update_status per account and 5 s.
+ * Orders that become unclear meanwhile share the next read. */
+const ORDER_RECOVERY_MIN_MS = 5000;
+const lastOrderRecovery = new Map<string, number>();
+const orderRecoveryWait = (key: string) => Math.min(ORDER_RECOVERY_MIN_MS,
+    (lastOrderRecovery.get(key) ?? -Infinity) + ORDER_RECOVERY_MIN_MS - Date.now());
+let recoveryAt = 0;
+
+function scheduleRecovery() {
+    if (!queuedPositionReads.size && !queuedOrderReads.size) return;
+    const delay = queuedPositionReads.size ? 250 : Math.max(250, Math.min(...[...queuedOrderReads.keys()].map(orderRecoveryWait)));
+    if (recoveryTimer) {
+        if (recoveryAt <= Date.now() + delay) return;
+        clearTimeout(recoveryTimer);
+    }
+    recoveryAt = Date.now() + delay;
+    recoveryTimer = setTimeout(() => {
+        recoveryTimer = null;
+        ensurePositionEnvironment();
         if (inFlight || resyncInFlight) {
             // Join the active batch; wait to spend accounting quota until it ends.
-            void (inFlight ?? resyncInFlight)!.finally(() => {
-                const pending = [...queuedPositionReads.values()];
-                for (const a of pending) queuePositionRead(a);
-            });
+            void (inFlight ?? resyncInFlight)!.finally(scheduleRecovery);
             return;
         }
-        const accounts = [...queuedPositionReads.values()];
+        const positions = [...queuedPositionReads.values()];
+        const due = [...queuedOrderReads].filter(([key]) => orderRecoveryWait(key) <= 0);
+        const orders = due.map(([, group]) => group);
         queuedPositionReads.clear();
+        for (const [key] of due) { queuedOrderReads.delete(key); lastOrderRecovery.set(key, Date.now()); }
+        scheduleRecovery(); // accounts still waiting for their next read
+        if (!positions.length && !orders.length) return;
         const query = createAccountQuery();
-        const run = mapLimit(accounts, ACCOUNT_READ_CONCURRENCY, async a => {
-            try { await readPositionsSnapshot(a, query, false); }
-            catch { raise('positions', 'query-failed', `${a.account_type} 持倉查詢失敗，保留上次資料`); }
-        }).then(() => { prepareQuotes(); publish(); });
+        const run = mapLimit([...positions, ...orders], ACCOUNT_READ_CONCURRENCY, async item => {
+            if ('ids' in item) {
+                try { await recoverOrders(item.account, item.ids, query); }
+                catch { raise('orders', 'query-failed', '委託查詢失敗，請手動核對，勿重送'); }
+                return;
+            }
+            try { await readPositionsSnapshot(item, query, false); }
+            catch { raise('positions', 'query-failed', `${item.account_type} 持倉查詢失敗，保留上次資料`); }
+        }).then(() => { if (positions.length) prepareQuotes(); publish(); });
         inFlight = run.finally(() => { inFlight = null; });
         // A recovery only adopts snapshots; it never runs a manual refresh's
         // finalization (query timestamp, shared/unknown-account reasons), so a
         // manual request of any scope waits for it and then runs on its own.
         inFlightScopes = new Set();
         inFlightResult = inFlight;
-    }, 250);
+    }, delay);
 }
 
 /** position_unit has no watermark. Always adopt the broker snapshot; a
@@ -569,6 +770,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
             if (sell > 0 || buy < 0) changed.add(`${book}:Sell`);
         }
         changedSnapshotBooks.set(key, changed);
+        if (positionBaselines.has(key)) firstSnapshots.delete(key); else firstSnapshots.add(key);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
         // Only classified reports may be retired by an authoritative read.
@@ -697,10 +899,14 @@ function idlessKey(t: Trade): string {
         t.status.order_ts ?? null, t.status.status_code ?? null, t.status.msg ?? null]);
 }
 
+/** Server and mode of each account's last applied authoritative orders read. */
+const ordersReadEnv = new Map<string, string | null>();
+
 /** Merge one account's HTTP rows and replay reports received meanwhile.
  *  Returns whether the merge was applied; false keeps the previous view
  *  (a replay could not connect, or too many reports raced the read).
- *  `replace` (authoritative update_status) rebuilds the account's rows;
+ *  `replace` (authoritative update_status) rebuilds the account's rows, but
+ *  keeps a reserved order it does not list as 待確認 (#561);
  *  `upsert` (cache-only) only adds/updates rows and never deletes a local
  *  order — a restarted sidecar's cache can simply lack it. */
 function mergeOrders(account: Account, trades: Trade[], accounts: Account[], problems: Problem[], mode: 'replace' | 'upsert' = 'replace') {
@@ -708,25 +914,39 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const incoming = trades
         .filter(t => !t.order.account || (t.order.account.account_id === account.account_id && t.order.account.broker_id === account.broker_id))
         // A row without a deals array (cache) must not put undefined into state.
-        .map(t => ({ ...t, account, status: { ...t.status, deals: Array.isArray(t.status.deals) ? t.status.deals : [] } }));
+        .map(t => datedRow({ ...t, account, status: { ...t.status, deals: Array.isArray(t.status.deals) ? t.status.deals : [] } }));
     let merged: AccountedTrade[];
-    if (mode === 'replace') merged = [...state.trades.filter(t => !matches(t.account)), ...incoming];
+    const listed = (t: Trade) => incoming.some(i => i.order.id === t.order.id && sameOrderNumber(t.order, i.order));
+    // only rows of this same server and mode: ids and accounts repeat in another
+    const unlisted = new Set(mode === 'replace' && ordersReadEnv.get(accountKey(account)) === currentProtectionEnv()
+        ? state.trades.filter(t => matches(t.account) && isReserved(t) && !listed(t)) : []);
+    if (mode === 'replace') merged = [...state.trades.filter(t => !matches(t.account) || unlisted.has(t)), ...incoming];
     else {
         // SDK 1.8.1 (!527): placements rejected before an order id was
         // assigned all come back with an empty id, one trade each. Match
         // those by content instead (one-to-one, in place, so the list stays
         // chronological); unmatched local ones are kept like any other order.
         const identified = incoming.filter(t => t.order.id);
-        const byId = new Map(identified.map(t => [t.order.id, t]));
+        // two reservations of seqno 000000 without their numbers look the same: neither is replaced
+        const twins = (t: Trade) => isSharedSeqno(t.order.seqno) && identified.some(i => i !== t && orderRowId(i.order) === orderRowId(t.order));
+        const byId = new Map(identified.filter(t => !twins(t)).map(t => [orderRowId(t.order), t]));
+        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => orderRowId(t.order)));
+        // a reservation listed for the first time under its order number, when only one can be it
+        const numbered = (t: AccountedTrade) => {
+            const may = isSharedSeqno(t.order.seqno) && orderRowId(t.order) === t.order.id
+                ? identified.filter(i => i.order.id === t.order.id && !known.has(orderRowId(i.order)) && !twins(i)) : [];
+            if (may.length !== 1) return undefined;
+            known.add(orderRowId(may[0]!.order));
+            return may[0];
+        };
         const idless = new Map<string, AccountedTrade[]>();
         for (const t of incoming) if (!t.order.id) idless.set(idlessKey(t), [...idless.get(idlessKey(t)) ?? [], t]);
         merged = state.trades.map(t => {
             if (!matches(t.account)) return t;
-            if (t.order.id) { const fresh = byId.get(t.order.id); return fresh ? keepHeldDeals(fresh, t) : t; }
+            if (t.order.id) { const fresh = byId.get(orderRowId(t.order)) ?? numbered(t); return fresh ? keepHeldDeals(fresh, t) : t; }
             return idless.get(idlessKey(t))?.shift() ?? t;
         });
-        const known = new Set(state.trades.filter(t => matches(t.account) && t.order.id).map(t => t.order.id));
-        merged.push(...identified.filter(t => !known.has(t.order.id)), ...[...idless.values()].flat());
+        merged.push(...identified.filter(t => !known.has(orderRowId(t.order))), ...[...idless.values()].flat());
     }
     let replayFailed = false;
     for (const report of queryEvents ?? []) {
@@ -736,13 +956,17 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
         else replayFailed = true;
     }
     if (replayFailed) problems.push(['projection-failed', '委託更新期間有無法銜接的回報，保留本地資料待確認']);
-    const applied = !queryOverflow && !replayFailed;
+    const applied = !(queryEvents && queryOverflow) && !replayFailed;
     if (applied) {
+        if (mode === 'replace') ordersReadEnv.set(accountKey(account), currentProtectionEnv());
+        // one a report named during the read is as that report left it
+        const named = new Set((queryEvents ?? []).flatMap(r => r.kind === 'order' && r.opType === 'New' ? [reportOrderKey(r, orderRowId(r))] : []));
+        merged = merged.map(t => unlisted.has(t) && !named.has(orderKey(account, orderRowId(t.order))) ? markUnlistedReserved(t) : t);
         state = { ...state, trades: merged };
         // A read that lists every fill it counts ends the response's gap; one that still
         // omits details may count a fill whose report is on its way, so the floor stays.
         for (const t of merged) if (t.order.id && matches(t.account)
-            && t.status.deal_quantity <= (t.status.deals ?? []).reduce((n, d) => n + d.quantity, 0)) responseGaps.delete(orderKey(account, t.order.id));
+            && t.status.deal_quantity <= (t.status.deals ?? []).reduce((n, d) => n + d.quantity, 0)) responseGaps.delete(orderKey(account, orderRowId(t.order)));
     }
     return applied;
 }
@@ -902,7 +1126,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
                         // #489: the read supplied an order its parked fills waited for (its
                         // place_order reply was lost). Replay them as a late reply would.
-                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(orderKey(account, id));
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1170,7 +1394,7 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         // not continue our baseline (e.g. an external sidecar restart): keep
         // the order, stop trusting the cache and ask for reconciliation.
         const missing = accounts.some((account, i) => saved.some(t => t.account && accountKey(t.account) === accountKey(account)
-            && remainingWorkingOrderQuantity(t) > 0 && !rows[i]!.some(r => r.order.id === t.order.id)));
+            && remainingWorkingOrderQuantity(t) > 0 && !rows[i]!.some(r => r.order.id === t.order.id && sameOrderNumber(t.order, r.order))));
         if (missing) {
             ordersBaseline = false; baselineLostMark = readMark();
             raise('orders', 'projection-failed', '伺服器委託快取缺少本地有效委託，已保留；請手動對帳');
@@ -1186,7 +1410,8 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
         }
         resolve('orders', CACHE_RESYNC_RESOLVES, before.clockBefore);
         for (const [key, deal] of [...pendingDeals]) {
-            if (deal.kind === 'deal' && state.trades.some(t => t.order.id === deal.tradeId)) { pendingDeals.delete(key); applyDeal(deal, true); }
+            const owner = dealAccount(deal);
+            if (deal.kind === 'deal' && owner && orderInView(deal.tradeId, owner)) { pendingDeals.delete(key); applyDeal(deal, true); }
         }
     } catch {
         // A failed cache read keeps existing reasons; the user can reconcile.
@@ -1194,31 +1419,35 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
 }
 
 // Price/quantity changes whose HTTP reply settled without confirming them.
-// A successful report for the same order id arriving afterwards that carries
+// A successful report for the same order (account and id) arriving afterwards that carries
 // exactly the requested price / reduction confirms that one mutation.
 const awaitingConfirmation = new Map<string, MutationIntent>();
-// Recently applied order reports per order id (with their event sequence), so
+// Recently applied order reports per order (with their event sequence), so
 // a report that beat the HTTP reply can still confirm the settled mutation.
 const recentOrderReports = new Map<string, { report: OrderEventReport; sequence: number }[]>();
 function rememberOrderReport(report: OrderEventReport) {
     if (report.kind !== 'order') return;
-    const list = recentOrderReports.get(report.id) ?? [];
+    const key = reportOrderKey(report);
+    const list = recentOrderReports.get(key) ?? [];
     list.push({ report, sequence: eventSequence });
     if (list.length > 5) list.shift();
-    recentOrderReports.delete(report.id);
-    recentOrderReports.set(report.id, list);
+    recentOrderReports.delete(key);
+    recentOrderReports.set(key, list);
     if (recentOrderReports.size > 500) recentOrderReports.delete(recentOrderReports.keys().next().value!);
 }
 function confirmMutation(report: OrderEventReport) {
-    if (report.kind !== 'order' || report.failed) return;
-    const intent = awaitingConfirmation.get(report.id);
+    // where one id names several orders, whose change it was cannot be told
+    if (report.kind !== 'order' || report.failed || isSharedSeqno(report.seqno)) return;
+    const key = reportOrderKey(report);
+    const intent = awaitingConfirmation.get(key);
     if (!intent) return;
-    const matches = intent.kind === 'price'
+    // an order that is over has no change left to confirm
+    const matches = report.outcome === 'Ended' || (intent.kind === 'price'
         ? report.opType === 'UpdatePrice' && (report.modifiedPrice || report.price) === intent.price
-        : report.opType === 'UpdateQty' && report.cancelQuantity === intent.quantity;
+        : report.opType === 'UpdateQty' && report.cancelQuantity === intent.quantity);
     if (!matches) return;
-    awaitingConfirmation.delete(report.id);
-    resolve('orders', ['mutation-outcome'], undefined, `mutation:${report.id}`);
+    awaitingConfirmation.delete(key);
+    resolve('orders', ['mutation-outcome'], undefined, `mutation:${key}`);
 }
 
 let started = false;
@@ -1268,10 +1497,10 @@ function applyDeal(report: OrderEventReport, replayed = false) {
         return;
     }
     const knownOrder = state.trades.some(t => t.order.id === report.tradeId && t.account && account
-        && accountKey(t.account) === accountKey(account));
+        && accountKey(t.account) === accountKey(account) && sameOrderNumber(t.order, report));
     const fill = positionFill(report, getAccountState().accounts, state.trades);
     // responseGaps is empty on the common path: skip building the key for every fill.
-    const floor = replayed || (responseGaps.size > 0 && !!report.tradeId && responseGaps.has(orderKey(account, report.tradeId)));
+    const floor = replayed || (responseGaps.size > 0 && !!report.tradeId && responseGaps.has(orderKey(account, dealRowId(report))));
     const trades = projectTradeDeal(state.trades, report, floor);
     if (trades) {
         state = { ...state, trades };
@@ -1295,7 +1524,10 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     }
     const cutoff = fill ? snapshotStarts.get(accountKey(fill.account)) : undefined;
     const received = pendingDealVersions.get(key) ?? recentPositionDealVersions.get(key);
-    const afterSnapshot = cutoff !== undefined && received !== undefined && received > cutoff;
+    // A report can come minutes after its fill: one filled before the first
+    // snapshot, though received after it, may be in there (then read once).
+    const inFirst = !!fill && firstSnapshots.has(accountKey(fill.account)) && fill.ts + 5 < (snapshotEnds.get(accountKey(fill.account)) ?? 0);
+    const afterSnapshot = cutoff !== undefined && received !== undefined && received > cutoff && !inFirst;
     const changedBook = fill && changedSnapshotBooks.get(accountKey(fill.account))?.has(`${snapshotBookKey(fill.code, fill.condition)}:${fill.action}`);
     const c = fill && getCachedContract(fill.code);
     if (fill?.account.account_type === 'F' && !c) {
@@ -1391,11 +1623,14 @@ function ordersAwaitedByDeals(account: Account): Set<string> {
     }
     return ids;
 }
-/** Replay fills parked for this order (`replayed`: projectTradeDeal's floor rule,
+/** `orderRowId` of the order a deal is of. */
+const dealRowId = (deal: DealReport) => orderRowId({ id: deal.tradeId, seqno: deal.seqno, ordno: orderNumberOf(deal) });
+/** Replay fills parked for this order, an `orderKey` (`replayed`: projectTradeDeal's floor rule,
  *  so a row that already counts a fill only gains its detail). */
-function releasePendingDeals(tradeId: string) {
+function releasePendingDeals(order: string) {
     for (const [key, deal] of [...pendingDeals]) {
-        if (deal.kind === 'deal' && deal.tradeId === tradeId) { pendingDeals.delete(key); applyDeal(deal, true); }
+        const owner = dealAccount(deal);
+        if (deal.kind === 'deal' && owner && orderKey(owner, deal.tradeId) === order) { pendingDeals.delete(key); applyDeal(deal, true); }
     }
 }
 /** A cancellation that cancelOrder read back from the order's own account
@@ -1423,9 +1658,10 @@ function applyConfirmedCancellation(trade: AccountedTrade): boolean {
     state = { ...state, trades: state.trades.map(t => t === current ? { ...current, status } : t) };
     // The order is terminal and read back: an earlier unconfirmed change or
     // cancel of this same order no longer needs reconciling.
-    awaitingConfirmation.delete(trade.order.id);
+    const key = orderKey(ref, trade.order.id);
+    awaitingConfirmation.delete(key);
     takeMutationIntent(trade.order.id); // a leftover (e.g. broadcast from a popout) intent is moot now
-    resolve('orders', ['mutation-outcome'], undefined, `mutation:${trade.order.id}`);
+    resolve('orders', ['mutation-outcome'], undefined, `mutation:${key}`);
     return true;
 }
 /** Start the shared trading store outside React (idempotent; the hook's
@@ -1492,16 +1728,18 @@ function start() {
             state = { ...state, trades: state.trades.map(t => t === old ? { ...trade, account: old.account } : t) };
         } else {
             // One cause per order: a later matching report clears only this one.
-            raise('orders', 'mutation-outcome', '刪單／改單結果待確認；請手動更新委託，不要自動重送', `mutation:${event.tradeId}`);
+            const owner = account ?? old?.account;
+            const key = owner ? orderKey(owner, event.tradeId) : event.tradeId;
+            raise('orders', 'mutation-outcome', '刪單／改單結果待確認；請手動更新委託，不要自動重送', `mutation:${key}`);
             const intent = takeMutationIntent(event.tradeId);
             if (intent && event.trade) {
                 if (awaitingConfirmation.size >= 500) awaitingConfirmation.delete(awaitingConfirmation.keys().next().value!);
-                awaitingConfirmation.set(event.tradeId, intent);
+                awaitingConfirmation.set(key, intent);
                 // The confirming report may have arrived before the reply.
-                if (baseline) for (const { report, sequence } of recentOrderReports.get(event.tradeId) ?? []) {
+                if (baseline) for (const { report, sequence } of recentOrderReports.get(key) ?? []) {
                     if (sequence > baseline.sequence) confirmMutation(report);
                 }
-            } else awaitingConfirmation.delete(event.tradeId);
+            } else awaitingConfirmation.delete(key);
         }
         if (queryEvents) queryOverflow = true;
         schedulePublish();
@@ -1511,7 +1749,11 @@ function start() {
         const account = getAccountState().accounts.find(a => canTrade(a) && a.account_type === ref?.account_type
             && a.account_id === ref?.account_id && a.broker_id === ref?.broker_id);
         if (!account) return;
-        const old = state.trades.find(t => t.order.id === trade.order.id && t.account && accountKey(t.account) === accountKey(account));
+        const found = state.trades.find(t => t.order.id === trade.order.id && t.account && accountKey(t.account) === accountKey(account));
+        // ids repeat on later days: an earlier day's row is another order
+        const reused = found && fromEarlierDay(found, Date.now() / 1000);
+        const old = reused ? undefined : found;
+        if (reused) responseGaps.delete(orderKey(account, trade.order.id));
         // A response may arrive after newer reports. Keep their quantities,
         // prices/status and only enrich metadata missing from the event schema.
         if (old) {
@@ -1520,7 +1762,7 @@ function start() {
                 price_type: t.order.price_type || trade.order.price_type,
                 order_type: t.order.order_type || trade.order.order_type } }) };
         } else {
-            state = { ...state, trades: [...state.trades, { ...trade, account }] };
+            state = { ...state, trades: [...state.trades.filter(t => t !== found), datedRow({ ...trade, account })] };
             const listed = (Array.isArray(trade.status.deals) ? trade.status.deals : []).reduce((n, d) => n + d.quantity, 0);
             if (trade.order.id && trade.status.deal_quantity > listed) {
                 if (responseGaps.size >= 1000) responseGaps.delete(responseGaps.values().next().value!);
@@ -1533,7 +1775,7 @@ function start() {
         const pendingOrder = pendingOrders.get(pendingKey);
         if (pendingOrder && pendingOrder.kind === 'order' && !old
             && ['PendingSubmit', 'PreSubmitted'].includes(trade.status.status)
-            && (!pendingOrder.ts || pendingOrder.ts >= (orderTimes.get(pendingKey) ?? 0))) {
+            && (!pendingOrder.ts || pendingOrder.ts >= timesOf(pendingKey, pendingOrder).at)) {
             const body = reportBody(pendingOrder);
             const eventContract = body?.contract as { code?: string; full_code?: string } | undefined;
             const canonical = trade.contract.target_code || trade.contract.code;
@@ -1541,16 +1783,17 @@ function start() {
                 const projected = projectOrderReport(state.trades, pendingOrder, getAccountState().accounts);
                 if (projected) {
                     state = { ...state, trades: projected };
-                    if (pendingOrder.ts) orderTimes.set(pendingKey, pendingOrder.ts);
+                    noteOrderTime(pendingKey, pendingOrder);
                     pendingOrders.delete(pendingKey);
                     if (pendingReportKeys.delete(pendingKey) && pendingReportKeys.size === 0) resolve('orders', ['pending-report'], undefined, MSG.pendingReport);
                 }
             }
         }
+        if (!old) applyEarlyEnd(pendingKey, Date.now() / 1000);
         // Do not allow an in-flight snapshot to overwrite a response that was
         // received afterwards; the user can explicitly reconcile once settled.
         if (queryEvents) queryOverflow = true;
-        releasePendingDeals(trade.order.id);
+        releasePendingDeals(orderKey(account, trade.order.id));
         schedulePublish();
     });
     // a background-engine New report parked before the engine's snapshot
@@ -1565,10 +1808,11 @@ function start() {
             const projected = projectOrderReport(state.trades, pending, getAccountState().accounts, code);
             if (!projected) continue;
             state = { ...state, trades: projected };
-            if (pending.ts) orderTimes.set(key, pending.ts);
+            noteOrderTime(key, pending);
+            applyEarlyEnd(key, pending.receivedAt);
             pendingOrders.delete(key);
             if (pendingReportKeys.delete(key) && pendingReportKeys.size === 0) resolve('orders', ['pending-report'], undefined, MSG.pendingReport);
-            releasePendingDeals(pending.id);
+            releasePendingDeals(reportOrderKey(pending));
             changed = true;
         }
         // a cash sell parked for its 當沖先賣 flag: the engine may now name
@@ -1583,10 +1827,26 @@ function start() {
         }
         if (changed) schedulePublish();
     });
-    const stopOrders = onOrderEvent(report => {
+    const stopOrders = onOrderEvent(event => {
+        let report = event;
         // 美股（H）回報由 us-trading-state 處理，不影響台股的快照邊界與對帳原因
         if (report.market === 'us') return;
         ensurePositionEnvironment();
+        if (report.kind === 'order') {
+            noteOrderReport(report);
+            // Failed mutations neither confirm an intent nor advance the
+            // original order's clock, even with incomplete callback fields.
+            const unclear = mayHaveEnded(report);
+            if (unclear || (report.failed && ['Cancel', 'UpdatePrice', 'UpdateQty'].includes(report.opType))) {
+                if (unclear) {
+                    readOrderOnce(report, orderReportKey(report));
+                    schedulePublish();
+                }
+                return;
+            }
+            // Queued: its result follows, nothing is confirmed or refused yet.
+            if (report.outcome === 'InProgress' && report.opType !== 'New') return;
+        }
         eventSequence++;
         if (queryEvents && queryEvents.length >= 1000) queryOverflow = true;
         // A nonempty ID outside the supported v1 format cannot show gaps; keep
@@ -1617,21 +1877,51 @@ function start() {
         }
         else {
             const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } })?.account;
-            const key = `${report.market}:${ref?.broker_id}:${ref?.account_id}:${report.id}`;
-            noteOrderReport(report); // debug trace only (VITE_DEBUG_ORDER_TRACE=1)
-            if (report.ts && report.ts < (orderTimes.get(key) ?? 0)) return;
-            if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);
+            const key = orderReportKey(report);
+            // An order's end holds whatever it is stamped with, within its day:
+            // a Reject, its Cancel and the New can arrive in any order.
+            // Any other late one (they can trail by hours) adds what it alone
+            // says: a reduction, the latest price, a release.
+            const last = timesOf(key, report);
+            const older = !!report.ts && report.ts < last.at;
+            const refused = report.outcome === 'ReleaseFailed' || refusesReserved(state.trades, report);
+            if (older && report.opType === 'UpdatePrice' && report.outcome === 'Ok') {
+                // a newer price is known: this one confirms its own change only
+                if (report.ts! < last.priced) { rememberOrderReport(report); confirmMutation(report); schedulePublish(); return; }
+            } else if (older) report = { ...report, stale: true };
+            const recover = report.outcome === 'Unknown' || report.outcome === 'Ended' || refused
+                // refused before something that shows it working: which holds is read
+                || (older && report.failed);
+            if (recover && !readOrderOnce(report, key)) return;
+            if (older && report.failed && !refused) { schedulePublish(); return; }
             const trades = projectOrderReport(state.trades, report, getAccountState().accounts, orderCodeHint(report.id, ref));
+            if (trades === state.trades && (report.outcome === 'Reserved' || report.outcome === 'InProgress')) return;
+            if (queryEvents && queryEvents.length < 1000 && (!recover || trades)) queryEvents.push(report);
             if (trades) {
+                const released = report.opType === 'New' && !recover && state.trades.some(t => isReserved(t) && !trades.includes(t));
                 state = { ...state, trades };
-                if (report.ts) orderTimes.set(key, report.ts);
-                releasePendingDeals(report.id);
+                noteOrderTime(key, report);
+                if (report.opType === 'New') applyEarlyEnd(key, report.receivedAt);
+                if (ref && report.outcome !== 'Reserved' && !refused) resolve('orders', ['snapshot-boundary'], undefined, `unlisted:${reportOrderKey(report, orderRowId(report))}`);
+                // what a refused release left open is settled by the release
+                if (released && report.outcome !== 'Reserved') resolve('orders', ['snapshot-boundary'], undefined, `report:${key}`);
+                releasePendingDeals(reportOrderKey(report));
                 rememberOrderReport(report);
                 confirmMutation(report);
+            } else if (recover) {
+                if (report.outcome === 'Ended') {
+                    if (earlyEnds.size >= 500) earlyEnds.delete(earlyEnds.keys().next().value!);
+                    earlyEnds.set(key, report);
+                }
             } else {
-                const known = state.trades.some(t => t.order.id === report.id);
+                const parked = report;
+                const known = state.trades.some(t => t.account && orderKey(t.account, t.order.id) === reportOrderKey(parked) && sameOrderNumber(t.order, parked) && !fromEarlierDay(t, parked.receivedAt));
                 const previous = pendingOrders.get(key);
-                if (report.opType === 'New' && (!previous?.ts || (report.ts ?? 0) >= previous.ts)) {
+                // a late 53 or 25 says nothing new about an order already released
+                const early = (r: OrderEventReport) => r.kind === 'order' && (r.outcome === 'Reserved' || r.outcome === 'InProgress');
+                const sameDay = previous?.kind === 'order' && orderDay(previous.receivedAt) === orderDay(report.receivedAt);
+                const late = early(report) && sameDay && !!previous && !early(previous);
+                if (report.opType === 'New' && !late && (!previous?.ts || !sameDay || (report.ts ?? 0) >= previous.ts || early(previous))) {
                     if (pendingOrders.size >= 500 && !pendingOrders.has(key)) pendingOrders.delete(pendingOrders.keys().next().value!);
                     pendingOrders.set(key, report);
                 }
@@ -1719,7 +2009,7 @@ function start() {
         else if (live && downSinceLive) {
             downSinceLive = false;
             lastTicks.clear(); // a restarted stream may resume after a gap
-            void checkTradeCacheHealth('reconnect');
+            void checkTradeCacheHealth('reconnect').finally(queueReservedReads);
         } else if (!live && hasConnected) {
             connectionEpoch++;
             downSinceLive = true;
@@ -1737,7 +2027,7 @@ function start() {
         stopMutations(); stopPaperReport(); stopResponses(); stopOrders(); stopHints(); stopGaps(); gapTimers.forEach(clearTimeout); if (parkedTimer) clearTimeout(parkedTimer); onParked = () => {}; stopTicks(); lastTicks.clear(); stopStatus(); stopIdentity(); channel?.close();
         positionQuotes.forEach(entry => entry.release?.());
         if (publishTimer) clearTimeout(publishTimer);
-        if (positionReadTimer) clearTimeout(positionReadTimer);
+        if (recoveryTimer) clearTimeout(recoveryTimer);
         clearInterval(stateHeartbeat);
         invalidateTradingMirror();
     });
