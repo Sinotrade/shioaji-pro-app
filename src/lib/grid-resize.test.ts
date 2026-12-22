@@ -2,8 +2,8 @@ import type { LayoutItem } from 'react-grid-layout';
 import { cloneLayout, verticalCompactor } from 'react-grid-layout/core';
 import { describe, expect, it } from 'vitest';
 import { resizeCompactor, resizePushingRight } from './grid-resize';
-import { desktopGridLayout, normalizeGridLayout } from './workspace-grid';
-import { LAYOUT_PRESETS, standardWorkspace, type Workspace } from './workspace';
+import { desktopGridLayout, gridDensity, normalizeGridLayout, storeGridLayout } from './workspace-grid';
+import { LAYOUT_PRESETS, standardWorkspace, toRenderGeom, type Workspace } from './workspace';
 
 const cell = (i: string, x: number, y: number, w: number, h: number, minW = 1): LayoutItem => ({ i, x, y, w, h, minW });
 const geometry = (layout: readonly LayoutItem[]) => Object.fromEntries(layout.map(({ i, x, y, w, h }) => [i, [x, y, w, h]]));
@@ -12,6 +12,8 @@ const byId = (layout: readonly LayoutItem[], id: string) => layout.find(item => 
 const vertical = (layout: readonly LayoutItem[], cols: number) => verticalCompactor.compact(cloneLayout(layout), cols);
 const overlaps = (layout: readonly LayoutItem[]) => layout.some((a, index) => layout.slice(index + 1).some(b =>
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h));
+/** 存檔直接換算成畫面座標，不經過壓實 */
+const storeRender = (workspace: Workspace, density: number) => workspace.layout.map(item => ({ ...item, ...toRenderGeom(item, density) }));
 const rendered = (workspace: Workspace, width = 1920, density = 2) =>
     normalizeGridLayout(desktopGridLayout(workspace, width, density), workspace.blocks.map(block => block.id), 24 * density);
 
@@ -142,5 +144,67 @@ describe('resizePushingRight', () => {
         const start = [cell('a', 0, 0, 4, 4), cell('b', 4, 0, 4, 4)];
         const layout = [{ ...start[0]!, w: 6 }, cell('new', 4, 0, 4, 4)];
         expect(geometry(resizeCompactor(start, 'a').compact(layout, 12))).toEqual(geometry(vertical(layout, 12)));
+    });
+});
+
+describe('不同寬度的視窗之間來回', () => {
+    const drawn = (workspace: Workspace, width: number) => rendered(workspace, width, gridDensity(width));
+    /** 在 width 寬的視窗把面板 id 拉寬 by 格後存檔 */
+    const resizeAt = (workspace: Workspace, width: number, id: string, by: number): Workspace => {
+        const density = gridDensity(width);
+        const start = drawn(workspace, width);
+        const { w, h } = byId(start, id);
+        return { ...workspace, layout: storeGridLayout(workspace.layout, resizePushingRight(start, id, w + by, h, 24 * density), density) ?? workspace.layout };
+    };
+    const rowsOf = (layout: readonly LayoutItem[]) => Object.fromEntries(layout.map(({ i, y }) => [i, y]));
+
+    it('1920 排好 → 1280 拉寬 → 回到 1920：沒動的鄰居不往下掉', () => {
+        // x = 90 是 1920 的格線（6 單位），不在 1280 的格線（12 單位）上，所以 1280 畫在 96
+        const workspace: Workspace = {
+            blocks: ['a', 'b', 'c'].map(id => ({ id, type: 'watchlist', pin: null })),
+            layout: [cell('a', 0, 0, 36, 8), cell('b', 36, 0, 48, 8), cell('c', 90, 0, 60, 8)],
+        };
+        expect(drawn(workspace, 1920).every(item => item.y === 0)).toBe(true);
+        const saved = resizeAt(workspace, 1280, 'a', 1);
+        // b 被推到右緣 96，碰到沒動的 c；c 存的是 90
+        expect(byId(saved.layout, 'c')).toBe(byId(workspace.layout, 'c'));
+        expect(byId(saved.layout, 'b')).toMatchObject({ x: 48, w: 42 });
+        expect(overlaps(saved.layout)).toBe(false);
+        expect(rowsOf(drawn(saved, 1920))).toEqual({ a: 0, b: 0, c: 0 });
+    });
+
+    it('隨機版面：任何寬度拉寬後存檔都不重疊，原寬度畫面不變，換到其他寬度沒有面板往下掉', () => {
+        let seed = 20261222;
+        const int = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor(seed / 2 ** 32 * n); };
+        const widths = [1280, 1920, 2900, 4000];
+        let adjusted = 0;
+        for (let round = 0; round < 400; round++) {
+            // 在任意 1/288 欄切出不重疊的版面，再壓實
+            const layout: LayoutItem[] = [];
+            for (let row = 0, y = 0; row < 1 + int(3); row++, y += 8) {
+                for (let x = int(20); x < 250;) {
+                    const w = Math.min(288 - x, 24 + int(60));
+                    layout.push(cell(`p${layout.length}`, x, y, w, 2 + int(7), 24));
+                    x += w + (int(2) ? 0 : int(20));
+                }
+            }
+            const blocks = layout.map(({ i }) => ({ id: i, type: 'watchlist' as const, pin: null }));
+            let workspace: Workspace = { blocks, layout: vertical(layout, 288).map(({ i, x, y, w, h }) => cell(i, x, y, w, h, 24)) };
+            for (let step = 0; step < 4; step++) {
+                const width = widths[int(widths.length)]!;
+                const density = gridDensity(width);
+                // App 換寬度時也會先把目前畫面存回去
+                workspace = { ...workspace, layout: storeGridLayout(workspace.layout, drawn(workspace, width), density) ?? workspace.layout };
+                const target = drawn(workspace, width)[int(blocks.length)]!;
+                const room = 24 * density - target.x - target.w;
+                const before = workspace;
+                workspace = resizeAt(workspace, width, target.i, 1 + int(Math.max(1, Math.min(room, 4 * density))) - (room ? 0 : 1));
+                expect(overlaps(workspace.layout)).toBe(false);
+                expect(geometry(drawn(workspace, width))).toEqual(geometry(storeRender(workspace, density)));
+                for (const other of widths) for (const item of drawn(workspace, other)) expect(item.y).toBeLessThanOrEqual(byId(workspace.layout, item.i).y);
+                if (workspace.layout.some(item => (item.x + item.w) % (12 / density) && item !== byId(before.layout, item.i))) adjusted++;
+            }
+        }
+        expect(adjusted).toBeGreaterThan(20); // 真的有走到讓邊的情況
     });
 });
