@@ -175,6 +175,20 @@ export async function reduceUsTrade(row: AccountedUsTrade, reduceBy: number): Pr
     }
 }
 
+/** 減量送出後回讀：已取消股數增加了，或委託已結束。200 不代表券商接受。 */
+export async function usReductionConfirmed(before: AccountedUsTrade, reduceBy: number, delayMs = 1000): Promise<boolean> {
+    const env = captureServerMode();
+    const target = decAdd(qty(before.status.cancel_quantity), String(reduceBy)) ?? '0';
+    for (let i = 0; i < 3; i++) {
+        await sleep(delayMs);
+        if (!env()) return false;
+        try { await refreshUsAccount(currentAccount(before)); } catch { continue; }
+        const now = findRow(before);
+        if (now && (decCompare(qty(now.status.cancel_quantity), target) >= 0 || !decIsPositive(usRemaining(now)))) return true;
+    }
+    return false;
+}
+
 /** 改價第二步要重下的委託（依第一步實際取消的股數） */
 export function replacementOrder(row: AccountedUsTrade, cancelledShares: string, newPrice: string): UsOrderReq | string {
     const qty = decToInt(cancelledShares);

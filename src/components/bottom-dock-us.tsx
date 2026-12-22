@@ -15,7 +15,7 @@ import { captureServerMode, subscribeServerInfo, type ServerModeGuard } from '..
 import { ensureServerMode } from '../lib/server-mode-ready';
 import type { AccountedUsTrade, UsOrderReq } from '../lib/types/us';
 import { decAdd, decIsPositive, decToInt, fmtDec, fmtUsPrice } from '../lib/us/decimal';
-import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancelResult, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
+import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancelResult, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError, usReductionConfirmed } from '../lib/us/us-order-actions';
 import { getUsTradingState, subscribeUsTradingState, usAccounts, usRemaining, type UsTradingState } from '../lib/us/us-trading-state';
 import * as styles from './bottom-dock-us.css';
 import * as dock from './bottom-dock.css';
@@ -121,9 +121,13 @@ export function UsOrderActions({ t }: { t: AccountedUsTrade }) {
         setBusy(true);
         try {
             await reduceUsTrade(t, n);
-            setMsg({ kind: 'ok', text: `減量 ${n} 股已送出` });
+            const sent = { kind: 'ok' as const, text: `減量 ${n} 股已送出，等待確認` };
+            setMsg(sent);
             setReducing(false);
             setReduceQty('');
+            // 不擋其他操作；之後有新訊息就不蓋掉
+            void usReductionConfirmed(t, n).then(ok => setMsg(now => now !== sent ? now
+                : ok ? { kind: 'ok', text: `已減量 ${n} 股` } : { kind: 'err', text: `未確認減量 ${n} 股，請看委託列` }));
         } catch (e) {
             setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
         } finally { setBusy(false); }

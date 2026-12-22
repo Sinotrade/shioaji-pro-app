@@ -121,6 +121,7 @@ import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
 import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
+import { changeNotAppliedLater, changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
@@ -2367,22 +2368,29 @@ export function CandleChart({
                 const orig =
                     d.trade.status.modified_price || d.trade.order.price;
                 if (d.price === orig) return;
+                const change = `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`;
+                // 委託價沒變時 orderKey 不變，畫線 effect 不會重跑。
+                const restoreLine = () => {
+                    if (orderLinesRef.current.get(d.trade.order.id) !== d.line) return;
+                    // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
+                    if (dragging?.line === d.line) dragging.originalPrice = orig;
+                    else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
+                };
+                const sentAt = Date.now();
                 updateOrderPrice(d.trade.order.id, d.price)
                     .then(() => {
-                        notify({
-                            kind: 'ok',
-                            title: '改價已送出',
-                            body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
-                        });
+                        notify({ kind: 'info', title: '改價已送出', body: `${change}；等待確認` });
                         onOrdersChangedRef.current?.();
+                        void changeResult(d.trade, { kind: 'price', price: d.price }, sentAt).then(r => {
+                            if (r === 'refused') restoreLine();
+                            if (r !== 'unconfirmed') return;
+                            // 可能只是慢：線先留在新價格，之後的回報或更新委託看出沒改成才拉回
+                            notify(changeUnconfirmedNotice('改價', change));
+                            void changeNotAppliedLater(d.trade, { kind: 'price', price: d.price }, sentAt).then(unchanged => { if (unchanged) restoreLine(); });
+                        });
                     })
                     .catch((err) => {
-                        // 失敗時委託價沒變，orderKey 不變，畫線 effect 不會重跑。
-                        if (orderLinesRef.current.get(d.trade.order.id) === d.line) {
-                            // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
-                            if (dragging?.line === d.line) dragging.originalPrice = orig;
-                            else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
-                        }
+                        restoreLine();
                         reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
                         onOrdersChangedRef.current?.();
                     });

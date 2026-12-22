@@ -11,7 +11,7 @@ import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot'
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
 import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type CancelWait } from './trade-mutations';
-import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
+import { createCancelBatch, isCancelUnconfirmed, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
@@ -1264,6 +1264,7 @@ export function cancelVerifiedOrder(
         if (!tradeId) refuse('缺少委託編號，未送出刪單');
         const type = account.account_type as 'S' | 'F';
         const query = createAccountQuery();
+        const sentAt = Date.now();
         await sendOrderMutation<Trade>('/api/v1/order/cancel_order', { trade_id: tradeId }, account, {
             onResponse: traceResponse(trace, opts?.onResponse),
             beforeDispatch: () => {
@@ -1286,7 +1287,7 @@ export function cancelVerifiedOrder(
             },
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh, ...(opts?.readTimeoutMs ? { waitWarrants: false } : {}) })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
-        }, { readTimeoutMs: opts?.readTimeoutMs });
+        }, { readTimeoutMs: opts?.readTimeoutMs }).catch(cancelRefused({ ...row, account }, sentAt));
         query.assertCurrent();
         return markConfirmedCancellation({ ...trade, account });
     });
@@ -1305,6 +1306,13 @@ export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeS
     return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate }).finally(() => onSettled?.())));
 }
 
+/** 回讀沒有確認取消：收過這次刪單被拒絕的回報，就說被拒絕與原因，不說未確認。 */
+const cancelRefused = (row: Trade & { account: Account }, sentAt: number) => async (error: unknown): Promise<never> => {
+    const reason = isCancelUnconfirmed(error)
+        ? await import('./order-op-report').then(({ refusalSince }) => refusalSince(row, 'Cancel', sentAt)).catch(() => undefined) : undefined;
+    throw reason === undefined ? error : Object.assign(new Error(reason), { orderRefused: true as const, cause: error });
+};
+
 function observeCancel(
     tradeId: string,
     opts: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; onResponse?: (res: Response) => void },
@@ -1319,6 +1327,7 @@ function observeCancel(
         const { account } = target;
         const { cancelCacheTrusted, locallyCancelled } = target.tradingState;
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
+        const sentAt = Date.now();
         await sendOrderMutation<Trade>(
             '/api/v1/order/cancel_order',
             { trade_id: target.tradeId },
@@ -1349,7 +1358,7 @@ function observeCancel(
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
             batch,
-        });
+        }).catch(cancelRefused({ ...target.trade, account }, sentAt));
         query.assertCurrent();
         // A trade_id re-resolved after a sidecar restart is the same order the
         // caller named; report it under the caller's id so the App's row and

@@ -6,7 +6,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
-const m = vi.hoisted(() => ({ cancel: vi.fn(), place: vi.fn(), reduce: vi.fn(), state: {} as Record<string, unknown>,
+const m = vi.hoisted(() => ({ cancel: vi.fn(), place: vi.fn(), reduce: vi.fn(), reduced: vi.fn(async (): Promise<boolean> => true), state: {} as Record<string, unknown>,
     accounts: [] as unknown[], accountListeners: new Set<() => void>() }));
 vi.mock('../lib/account-store', () => ({
     useAccounts: () => ({ accounts: [H] }),
@@ -17,7 +17,7 @@ vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => false, usePrivacyMoney: () => false, maskAccountId: (id: string) => id, maskMoney: (t: string) => t }));
 vi.mock('../lib/us/us-order-actions', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-order-actions')>('../lib/us/us-order-actions');
-    return { ...real, cancelUsTrade: m.cancel, placeReplacement: m.place, reduceUsTrade: m.reduce };
+    return { ...real, cancelUsTrade: m.cancel, placeReplacement: m.place, reduceUsTrade: m.reduce, usReductionConfirmed: m.reduced };
 });
 vi.mock('../lib/us/us-trading-state', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-trading-state')>('../lib/us/us-trading-state');
@@ -70,13 +70,17 @@ it('shows the friendly -2054 message on cancel', async () => {
 
 it('reduces by whole shares through the US reduce action', async () => {
     m.reduce.mockResolvedValue({});
+    let reduced!: (ok: boolean) => void;
+    m.reduced.mockImplementationOnce(() => new Promise<boolean>(r => { reduced = r; }));
     await mount();
     await act(async () => { btn(/^減量$/)!.props.onClick(); });
     const input = view.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '減少股數')[0]!;
     await act(async () => { input.props.onChange({ target: { value: '3' } }); });
     await act(async () => { await btn(/確認減量/)!.props.onClick(); });
     expect(m.reduce).toHaveBeenCalledWith(trade, 3);
-    expect(all()).toContain('減量 3 股已送出');
+    expect(all()).toContain('減量 3 股已送出，等待確認');
+    await act(async () => reduced(false));
+    expect(all()).toContain('未確認減量 3 股，請看委託列');
 });
 
 it('changes price in two confirmed steps and shows both results', async () => {

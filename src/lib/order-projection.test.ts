@@ -86,7 +86,7 @@ describe('#561 ordinary and simulation reports', () => {
             expect(result[0]!.status.deals).toHaveLength(1);
         }
     });
-    it.each([['Cancel', '刪單失敗'], ['UpdatePrice', '改價失敗'], ['UpdateQty', '減量失敗']])('names the failed %s', (op, title) => {
+    it.each([['Cancel', '刪單被拒'], ['UpdatePrice', '改價被拒'], ['UpdateQty', '減量被拒']])('names the failed %s', (op, title) => {
         for (const code of ['9910', '88']) {
             const failed = order(future, op, {}, {}, {}, code);
             expect.soft(describeOrderReport(failed).title).toBe(`${title} TXF`);
