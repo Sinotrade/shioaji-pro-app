@@ -83,7 +83,9 @@ export async function fetchChips(contract: ContractInfo): Promise<ChipsData> {
         ]),
         readPunish(contract.code),
     ]);
-    const creditRow = credit.status === 'fulfilled' ? credit.value?.find(r => r?.stock_id === contract.code) : undefined;
+    // 一檔可能有好幾列（各地區）：只用總計那一列（system＝ALL），不加總；沒有就是無法確認
+    const creditRow = credit.status === 'fulfilled'
+        ? credit.value?.find(r => r?.stock_id === contract.code && r.system === 'ALL') : undefined;
     const shortRow = short.status === 'fulfilled' ? short.value?.[0] : undefined;
     const errors = [
         credit.status === 'rejected' ? '融資券查詢失敗' : creditRow ? '' : '沒有查到融資券資料',

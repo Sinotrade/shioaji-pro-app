@@ -14,7 +14,7 @@ import { isQuotaUsedText } from '../lib/quote-quota';
 import type { ContractInfo } from '../lib/types/contract';
 
 const C = { security_type: 'STK', exchange: 'TSE', code: '2330', day_trade: 'Yes' } as ContractInfo;
-let CREDIT = { stock_id: '2330', margin_unit: 10, short_unit: 5, margin_loan_ratio: 60, short_margin_ratio: 90 };
+let CREDIT = { stock_id: '2330', system: 'ALL', margin_unit: 10, short_unit: 5, margin_loan_ratio: 60, short_margin_ratio: 90 };
 let room: unknown = 100;
 let n = 0;
 
@@ -104,6 +104,18 @@ it('融券成數或單位是 0：說明也可能是沒有查到', async () => {
     CREDIT = { ...CREDIT, short_unit: 0, short_margin_ratio: 0 };
     await show();
     expect(tiles()).toMatchObject({ '融資成數 / 餘額單位': '60% / 10', '融券成數 / 餘額單位': '0% / 0（或沒有查到）' });
+});
+
+it('融資券有好幾列：只用總計（ALL），不用第一列也不加總；沒有總計就無法確認', async () => {
+    const regions = [{ ...CREDIT, system: '北區', margin_unit: 3 }, { ...CREDIT, system: '南區', margin_unit: 4 }];
+    let rows = [...regions, CREDIT];
+    m.apiPost.mockImplementation(async (path: string) =>
+        path.endsWith('credit_enquire') ? rows : [{ code: '2330', short_stock_source: 100 }]);
+    expect((await fetchChips(C)).credit?.margin_unit).toBe(10);
+    rows = regions;
+    const data = await fetchChips(C);
+    expect(data.credit).toBeUndefined();
+    expect(data.errors).toEqual(['沒有查到融資券資料']);
 });
 
 it('面板一直開著：電腦睡過一晚、過了 08:00 自動重查，不留昨天的「正常」', async () => {
