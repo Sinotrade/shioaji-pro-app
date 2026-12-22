@@ -501,6 +501,7 @@ export function GridTicket({
                     ),
                 );
                 let ops = 0;
+                let refused = false;
                 for (const t of mine) {
                     if (ops >= MAX_OPS_PER_CYCLE || changed()) break;
                     if (!canTrade(followAccount) || !usableCapturedAccount(followAccount)) { stop('跟隨啟動時的帳戶已不可用'); return; }
@@ -515,12 +516,12 @@ export function GridTicket({
                             if (isNoTradePermissionError(error)) return true;
                             // A refusal before sending may be retried next
                             // cycle; anything else may have reached the broker.
-                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) return false;
+                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) { refused = true; return false; }
                             unresolvedCancels.current.add(t.order.id);
                             notify({
                                 kind: 'err',
                                 title: '鋪單跟隨：刪單未確認',
-                                body: `${t.contract.code} @${fmtPrice(t.status.modified_price || t.order.price)}：${error instanceof Error ? error.message : String(error)}。此筆不再自動處理，請手動更新委託核對`,
+                                body: `${t.contract.code} @${fmtPrice(t.status.modified_price || t.order.price)}：${error instanceof Error ? error.message : String(error)}。此筆不再自動處理，確認前不補新的檔位；請手動更新委託核對`,
                             });
                             return false;
                         });
@@ -531,7 +532,10 @@ export function GridTicket({
                 for (const [k, ts] of recentPlace.current) {
                     if (now - ts > RECENT_MS) recentPlace.current.delete(k);
                 }
-                for (const k of desired) {
+                // one of ours may still work outside the range: another level
+                // now would be one order too many (#654)
+                const held = refused || mine.some(t => unresolvedCancels.current.has(t.order.id));
+                for (const k of held ? [] : desired) {
                     if (ops >= MAX_OPS_PER_CYCLE || changed()) break;
                     if (!canTrade(followAccount) || !usableCapturedAccount(followAccount)) { stop('跟隨啟動時的帳戶已不可用'); return; }
                     // skip levels visible in trades OR placed moments ago
