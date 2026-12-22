@@ -242,6 +242,20 @@ def update_me(version=None):
     check(s["run_user"] == "keep-me", "start at sign-in is unchanged")
     run(who, f'"{folder}\\uninstall.exe" /S')
     gone(who, "after update")
+    if version == OLD_VERSION:
+        say("-- updater arguments while the App is still running")
+        run(who, f"{release_file(version)} /S")
+        who.start(f'"{folder}\\{APP}"')
+        old = {p["pid"] for p in wait_for("old App", apps, 30) or []}
+        time.sleep(8)
+        check(bool(old), "the old App runs")
+        check(run(who, f"{NEW} {UPDATE}") == 0, "updater exit code 0")
+        found = app_opened(who)
+        check(found and not old & {p["pid"] for p in found}, "it is a new process")
+        stop_apps()
+        expect_one(snapshot(who), NEW_VERSION, "me", folder)
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        gone(who, "after update of a running App")
 
 
 def update_all_admin():
@@ -361,6 +375,56 @@ def silent():
     expect_one(snapshot(who), NEW_VERSION, "all", PF)
     run(Me(), f'"{PF}\\uninstall.exe" /S')
     gone(who, "administrator")
+    uninstall_box(who)
+
+
+def uninstall_box(who):
+    """The pages of the uninstaller, and what its check box really deletes."""
+    home = rf"C:\Users\{who.name}"
+    data = [Path(rf"{home}\AppData\{x}\com.sinotrade.shioaji-pro\installer-test-marker.txt") for x in ("Roaming", "Local")]
+    agent = Path(rf"{home}\.shioaji-pro\keep.txt")
+    who.ps(f"New-Item -ItemType Directory -Force '{agent.parent}' | Out-Null; Set-Content '{agent}' keep", "agent")
+
+    def with_box():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and u.GetWindowLongW(h, -16) & 0xF in (2, 3):
+                    return w, h
+    for tick in (False, True):
+        state = "on" if tick else "off"
+        say(f"-- uninstall with the box {state}")
+        marker(who)
+        run(who, f"{NEW} /S")
+        who.start(f'"{me_dir(who)}\\uninstall.exe"')
+        found = wait_for("uninstaller", with_box, 30)
+        if not check(bool(found), "the uninstaller asks"):
+            dump()
+            return
+        w, box = found
+        check(send(box, 0xF0) == 0, f"the box {text(box)!r} is off at first")
+        if tick:
+            w.press_button(box)
+            check(send(box, 0xF0) == 1, "the box can be ticked")
+        w.shot(f"uninstall-1-box-{state}")
+        go = next((h for h in w.controls() if cls(h) == "Button" and text(h).replace("&", "").split("(")[0] in ("Uninstall", "Remove", "解除安裝", "移除")), None)
+        if not check(bool(go), f"button to go on, texts {w.texts()}"):
+            return
+        w.press_button(go)
+        for i in range(2):
+            if setups():
+                setups()[0].grab(f"uninstall-2-progress-{state}-{i}")
+            time.sleep(1)
+        wait_for("App gone", lambda: not Path(me_dir(who), APP).exists(), 40)
+        time.sleep(3)
+        for w in setups():
+            w.shot(f"uninstall-3-end-{state}")
+            press(ESC)
+        time.sleep(3)
+        check(not setups(), "the uninstaller has ended")
+        s = snapshot(who)
+        check(not s["apps"] and not s["exes"] and not s["links"], "entry, files and shortcuts are gone")
+        check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
+        check(agent.exists(), ".shioaji-pro is kept")
 
 
 # ---- an .msi install is replaced ------------------------------------------
@@ -451,6 +515,25 @@ def looks():
     setups()[0].front()
     press(ESC)
     p.wait(10)
+    say("-- the other display scales")
+    run(who, f"{release_file(OLD_VERSION)} /S")
+    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080)), (200, (2560, 1440))):
+        set_resolution(*size)
+        if not check(set_scale(percent), f"display scale is {percent}%"):
+            continue
+        p = who.start(f"{NEW} /SJLANG=1028")
+        window(ZH["now"]).shot(f"zh-{percent}-08-update")
+        press(ESC)
+        p.wait(10)
+        p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
+        w = window(ZH["me"])
+        w.shot(f"zh-{percent}-01-options")
+        w.set_text(w.edit(), "x")
+        w.shot(f"zh-{percent}-04-error")
+        press(ESC)
+        p.wait(10)
+    set_scale(100)
+    set_resolution(1024, 768)
     high_contrast(True)
     me = Me()
     for lang, L in (("zh", ZH), ("en", EN)):
@@ -464,6 +547,16 @@ def looks():
         w.shot(f"{lang}-100-18-high-contrast-error")
         press(ESC)
         p.wait(10)
+    run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser")
+    p = me.start(f"{NEW} /SJLANG=1028")
+    w = window(ZH["now"])
+    w.shot("zh-100-29-high-contrast-update")
+    w.click(ZH["open_up"])
+    w.click(ZH["update"])
+    if check(window("更新完成", 60), "updates in high contrast"):
+        setups()[-1].shot("zh-100-30-high-contrast-finish")
+    press(ESC)
+    p.wait(10)
     high_contrast(False)
 
 
@@ -666,6 +759,7 @@ def msi_restart():
         holder.wait()
         clean_up()
     update_pending()
+    locked_file()
     pending_list([])
     clean_up()
     msi_folder()
@@ -726,6 +820,49 @@ def update_pending():
     wait_for("App opened", apps, 20)
     stop_apps()
     pending_list([])
+    run(me, f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
+
+
+def locked_file():
+    """A file of the App that another program has open: stop, or free it and go on."""
+    say("-- in-app update: a file is locked")
+    me = Me()
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    check(run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser") == 0, "old version")
+
+    def question():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and text(h).replace("&", "") == "Retry":
+                    return w
+    for give_up in (True, False):
+        holder = lock(rf"{folder}\mkcert.exe")
+        p = me.start(f"{NEW} /SJLANG=1028 {UPDATE}")
+        w = wait_for("question", question, 40)
+        if not check(bool(w), "Windows' question about the file"):
+            dump()
+            holder.terminate()
+            return
+        w.shot(f"zh-100-{'26-file-locked' if give_up else '28-file-locked-again'}")
+        if give_up:
+            w.press_button(next(h for h in w.controls() if text(h).replace("&", "") == "Abort"))
+            time.sleep(1)
+            x = window("安裝沒有完成", 10)
+            if check(bool(x), "the window says that it did not finish"):
+                x.shot("zh-100-27-failed")
+            press(ESC)
+            check(p.wait(15) not in (0, None), "can be closed, ends with an error")
+            holder.terminate()
+            holder.wait()
+        else:
+            holder.terminate()
+            holder.wait()
+            w.press_button(next(h for h in w.controls() if text(h).replace("&", "") == "Retry"))
+            check(p.wait(60) == 0, "goes on after 'retry'")
+    wait_for("App opened", apps, 20)
+    stop_apps()
+    check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
     run(me, f'"{folder}\\uninstall.exe" /S')
     time.sleep(6)
 
