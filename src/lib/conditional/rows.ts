@@ -494,7 +494,8 @@ function exitAttentionRow(e: ExitRecord, trigger: TriggerOrder | null): CondRow 
         side: { text: sideText(e.action, e.quantity, unit), dir: e.action },
         condition: trigger ? conditionText(trigger) : '觸價送出',
         level: null,
-        status: { text: trigger?.role === 'entry' ? '送出結果不明，請到委託與持倉核對（不會自動重送）' : EXIT_UNKNOWN_STATUS, tone: 'err' },
+        status: { text: !trigger ? '送出結果不明，請立刻核對委託與持倉；若是停損停利，部位可能沒有保護（不會自動重送）'
+            : trigger.role === 'entry' || (trigger.time && !trigger.bracketId) ? '送出結果不明，請到委託與持倉核對（不會自動重送）' : EXIT_UNKNOWN_STATUS, tone: 'err' },
         validity: '—',
         account: e.account,
         env: e.env,
