@@ -20,6 +20,7 @@ import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, 
 import { getApiBase } from '../lib/runtime';
 import { captureServerMode } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
+import { futuresGapProblem } from '../lib/futures-gap';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
@@ -83,6 +84,7 @@ import * as styles from './flash-order.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
+import { exitLimitProblem } from '../lib/taifex-order-limit';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
 import { BookLockLabel, TrialBadge } from './book-lock-label';
@@ -98,7 +100,9 @@ const ROW_H = 22; // must match row height in flash-order.css.ts
 const EDGE = 2; // auto-recenter when last price gets this close to the edge
 
 const keyOf = (p: number) => p.toFixed(2);
-const flattenKey = (a: Account) => `flatten:${a.account_type}:${a.broker_id}:${a.account_id}`;
+// 帳戶＋實際交易的合約（同 withFlattenLock：TXFR1 與 TXFJ6 是同一個）：A 的平倉還在核對時，換到 B 仍能平倉
+const flattenScope = (a: Account, c: { code: string; target_code?: string | null }) => `${a.account_type}:${a.broker_id}:${a.account_id}:${c.target_code || c.code}`;
+const flattenKey = (a: Account, c: { code: string; target_code?: string | null }) => `flatten:${flattenScope(a, c)}`;
 // 梯子上漲停價上面／跌停價下面的「市價」列（市價委託量）。
 // rows 裡用正負無限大佔位（不是價格）：拖曳、置中、現價位置都要跳過它
 const MKT_UP = Number.POSITIVE_INFINITY;
@@ -1762,11 +1766,11 @@ function FlashOrderTw({
     const flatten = useCallback(async () => {
         const account = accountRef.current;
         if (!pos?.safeExit || !armedRef.current || !account) return;
-        const key = flattenKey(account);
+        const contract = contractRef.current;
+        const key = flattenKey(account, contract);
         if (inflightRef.current.has(key)) return;
         inflightRef.current.add(key);
         force();
-        const contract = contractRef.current;
         const isContextCurrent = captureContext();
         if (expiredNow() || pausedRef.current) {
             inflightRef.current.delete(key); force();
@@ -1789,6 +1793,20 @@ function FlashOrderTw({
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${exitProblem}；停損停利維持不變` });
             return;
         }
+        const gap = futuresGapProblem(contract);
+        if (gap) {
+            inflightRef.current.delete(key);
+            force();
+            notify({ kind: 'err', title: '平倉未送出', body: `${gap}；停損停利維持不變` });
+            return;
+        }
+        // 期交所市價單口數上限：送不出去就不動停損停利
+        const over = stock ? null : exitLimitProblem(contract, { price_type: 'MKT', quantity: Math.abs(pos.net) });
+        if (over) {
+            inflightRef.current.delete(key); force();
+            notify({ kind: 'err', title: '平倉未送出', body: `${over}；停損停利維持不變` });
+            return;
+        }
         const unit = stock ? '張' : '口';
         const codes = [contract.code, contract.target_code].filter((x): x is string => !!x);
         const net = pos.net;
@@ -1797,7 +1815,7 @@ function FlashOrderTw({
         // keyed by the tradable contract (TXFR1 → TXFJ6): an alias panel and a direct one share it
         // 從點下去就不能切換（等鎖的期間也算）：鎖拿到後才卸載會先取消停損停利、平倉卻被擋下
         const release = hold();
-        const ran = await withFlattenLock(`${account.account_type}:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`, async () => {
+        const ran = await withFlattenLock(flattenScope(account, contract), async () => {
             let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
             const restoreFor = () => (stop && !stock ? stop.restore : []);
@@ -1888,7 +1906,7 @@ function FlashOrderTw({
     // 畫面也用同一次 render 算出的啟用狀態：換商品／單位／連動的那一刻就顯示鎖定
     const armedView = armedRef.current;
     // 平倉處理中（含等停損停利恢復）：平倉鈕停用，不是按了沒反應
-    const flattening = !!activeAccount && inflightRef.current.has(flattenKey(activeAccount));
+    const flattening = !!activeAccount && inflightRef.current.has(flattenKey(activeAccount, contract));
 
     const lastKey = last !== null ? keyOf(roundToTick(contract, last)) : '';
     const lastIdx =

@@ -55,3 +55,25 @@ export function orderConditionsOf(list: readonly OrderProgram[], tradeId: string
     }
     return found.size === 1 ? [...found.values()][0]! : null;
 }
+
+/** 期貨／選擇權的市價出場（市價或範圍市價 IOC）在 `after` 已結束但沒有全部成交，而 `before`（同一張單已在清單）還沒有：
+ * 部位還在，視窗要馬上說還有幾口。沒送出的由引擎自己的 `notSent` 通知，盤別結束的由 `session.lapsed`。 */
+export function exitsLeftOpen(before: readonly OrderProgram[], after: readonly OrderProgram[]): { code: string; filled: number; left: number; range: boolean }[] {
+    const known = new Set(before.map(p => p.id));
+    const told = new Set<string>();
+    for (const p of before) for (const lv of p.levels) for (const o of lv.orders) {
+        if (o.status === 'ended') told.add(`${p.id}/${o.key}`);
+    }
+    const out: ReturnType<typeof exitsLeftOpen> = [];
+    for (const p of after) {
+        if (p.kind === 'flatten' || !known.has(p.id) || p.binding.contract.market !== 'futures') continue; // 收盤前平倉有自己的結果
+        for (const lv of p.levels) for (const o of lv.orders) {
+            if (o.status !== 'ended' || o.filled >= o.qty || o.detail === 'sessionEnded' || told.has(`${p.id}/${o.key}`)) continue;
+            const closing = o.role === 'exit' || (p.kind === 'trigger' && !p.opens);
+            const spec = o.role === 'exit' ? lv.exit?.order : 'order' in lv.entry ? lv.entry.order : undefined;
+            if (!closing || (spec?.priceType !== 'MKT' && spec?.priceType !== 'MKP')) continue;
+            out.push({ code: p.binding.contract.orderCode, filled: o.filled, left: o.qty - o.filled, range: spec.priceType === 'MKP' });
+        }
+    }
+    return out;
+}

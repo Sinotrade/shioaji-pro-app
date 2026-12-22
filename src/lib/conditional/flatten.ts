@@ -4,8 +4,11 @@
 // 2. cancel the working orders (authoritative order listing) and wait for
 //    each to be confirmed cancelled or (single futures/options) gone;
 // 3. read the positions again (fills that happened meanwhile count) and close
-//    exactly what is held: futures with 範圍市價 + 平倉 (Cover), stocks (現股
+//    exactly what is held: futures with 範圍市價 (before the open: 市價, the
+//    exchange takes no range orders then) + 平倉 (Cover), stocks (現股
 //    only) with market lots and a limit-price odd remainder.
+// Before all of that, outside trading hours: a product that cannot be closed now
+// is left as it is (its conditional orders and working orders stay) and named.
 // It never opens a position: every order closes a position that was just
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -25,7 +28,11 @@ import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
 import { placeQuickOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
+import type { ContractBase } from '../types/contract';
 import type { Trade } from '../types/order';
+import { exchangeNow } from '../exchange-clock';
+import { futuresGapProblem } from '../futures-gap';
+import { flattenPrice, taifexSession } from '../taifex-order-limit';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 
 export { closeHowText, quantityText } from './flatten-text';
@@ -108,8 +115,8 @@ export function ordersMayBePartial(trades: readonly Trade[], scope: FlattenScope
 
 export interface FlattenHooks {
     /** step 1: stop the conditional orders in scope; returns how many. Those of
-     * an account `canClose` refuses stay: its positions are not closed either */
-    stopConditional(canClose: (account: AccountRef) => boolean): Promise<{ stopped: number; failed: string[] }>;
+     * an account or product `canClose` refuses stay: its positions are not closed either */
+    stopConditional(canClose: (account: AccountRef, codes?: readonly string[]) => boolean): Promise<{ stopped: number; failed: string[] }>;
     /** wait until no conditional order in scope is still sending; false: still sending */
     waitInFlight?(): Promise<boolean>;
     /** tests: the wait before each read-back */
@@ -139,6 +146,8 @@ export interface FlattenResult {
     skipped: string[];
     /** accounts in scope that cannot trade: nothing of theirs was touched (their conditional orders stay) */
     noTrade?: string[];
+    /** products that cannot be closed now, and why: nothing of theirs was touched (conditional and working orders stay) */
+    untouched?: string[];
     /** Read back after sending: what is still held of a product a close was
      * sent for (an IOC market order may fill only partly). */
     remaining: RemainingOrder[];
@@ -222,6 +231,54 @@ type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>
 
 /** Filled since its position was read. A report without the full code names the product by its root. */
 const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
+
+/** How a futures close would leave now, or why it cannot (交易所不收單的時段、每筆口數上限). */
+export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow(), slackMs?: number): ReturnType<typeof flattenPrice> {
+    const problem = futuresGapProblem(contract, { slackMs }, now);
+    return problem ? { problem } : flattenPrice(contract, quantity, now);
+}
+
+/** Longest wait for the position read before anything is touched. */
+const CHECK_TIMEOUT_MS = 3_000;
+const KEPT = '條件單與委託保留，沒有刪單也沒有平倉';
+
+/** Is every futures / options product in scope in continuous trading now? */
+function allTrading(scope: FlattenScope, now: number): boolean {
+    if (scope.type === 'code') {
+        return scope.codes.map(code => ({ ...getCachedContract(code), code }))
+            .every(c => c.security_type === 'STK' || c.security_type === 'WRT'
+                || taifexSession({ ...c, security_type: c.security_type ?? 'FUT' }, now).trading);
+    }
+    // the day session of every product: 08:45–13:45 on a weekday
+    return taifexSession({ code: 'TXF', security_type: 'FUT' }, now).trading && taifexSession({ code: 'DVF', security_type: 'FUT' }, now).trading;
+}
+
+/** Before anything is touched, outside trading hours: the futures positions in
+ * scope that cannot be closed now (`<broker>:<account>:<code>` → why). */
+async function cannotClose(accounts: readonly Account[], scope: FlattenScope): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const now = exchangeNow();
+    if (allTrading(scope, now)) return out;
+    const query = createAccountQuery();
+    await Promise.all(accounts.filter(a => a.account_type === 'F').map(async account => {
+        const prefix = `${account.broker_id}:${account.account_id}:`;
+        try {
+            const raw = await readWithin(query.read('F', account, current => fetchPositions('F', current)), CHECK_TIMEOUT_MS);
+            for (const o of planFlatten(raw.map(r => ({ ...r, account })), scope).orders) {
+                const contract = await readWithin(ensureContract(o.code), CHECK_TIMEOUT_MS);
+                // no slack: nothing is stopped yet, so a "no" a few seconds too long costs nothing.
+                // sendClose keeps it: by then the stops are gone and the close must get its chance
+                const how = futuresCloseNow(contract, o.quantity, now, 0);
+                if ('problem' in how) out.set(prefix + o.code, `${o.code}：${how.problem}；${KEPT}`);
+            }
+        } catch (e) {
+            // some products trade: go on, the positions are read again before the close
+            if (taifexSession({ code: 'TXF', security_type: 'FUT' }, now).trading) return;
+            out.set(prefix + '*', `${accountName(account)}：持倉查詢失敗（${e instanceof Error ? e.message : String(e)}），${KEPT}`);
+        }
+    }));
+    return out;
+}
 
 /** The watch outlives cancel verification, through the last close dispatch. */
 export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): Promise<FlattenResult> {
@@ -317,8 +374,13 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         if (kept.size) result.noTrade = [...kept.values()].map(a => `${accountName(a)} 不能交易，條件單保留，沒有刪單也沒有平倉`);
     };
     nameKept();
-    const canClose = (a: AccountRef) => {
-        if (has(usable, a)) return true;
+    const held = await cannotClose(usable, scope);
+    if (held.size) result.untouched = [...held.values()];
+    const isHeld = (a: Pick<AccountRef, 'account_type' | 'broker_id' | 'account_id'>, codes: readonly string[]) => a.account_type === 'F'
+        && ['*', ...codes].some(c => held.has(`${a.broker_id}:${a.account_id}:${c}`));
+    if (halted()) return result;
+    const canClose = (a: AccountRef, codes: readonly string[] = []) => {
+        if (has(usable, a)) return !isHeld(a, codes);
         kept.set(`${a.account_type}:${a.broker_id}:${a.account_id}`, a);
         nameKept();
         return false;
@@ -365,7 +427,8 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         }
         const owned = trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } }));
         if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
-        const working = workingInScope(owned, scope).filter(t => !unsettled(account, t.contract.target_code || t.contract.code));
+        const working = workingInScope(owned, scope).filter(t => !unsettled(account, t.contract.target_code || t.contract.code)
+            && !isHeld(account as AccountRef, [t.contract.target_code || t.contract.code, t.contract.code]));
         if (!working.length) continue;
         if (halted()) return result;
         if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
@@ -420,6 +483,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         result.skipped.push(...plan.skipped.map(s => `${s.code}：${s.reason}`));
         for (let o of plan.orders) {
             const key = prefix + o.code;
+            if (isHeld(account as AccountRef, [o.code])) continue;
             if (unsettled(account, o.code)) {
                 result.notSent.push(`${o.code}：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉`);
                 continue;
@@ -533,10 +597,12 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         beforeSend();
         if (!['FUT', 'OPT'].includes(contract.security_type ?? '') || (contract.target_code || contract.code) !== o.code)
             throw Object.assign(new Error('平倉商品不符'), { mutationNotStarted: true });
-        // 範圍市價 + 平倉: the broker refuses closing more than is open
+        const how = futuresCloseNow(contract, o.quantity);
+        if ('problem' in how) throw Object.assign(new Error(how.problem), { mutationNotStarted: true });
+        // 平倉: the broker refuses closing more than is open
         await placeQuickOrder(contract, o.action, null, o.quantity, {
             source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
-            futuresPriceType: 'MKP',
+            futuresPriceType: how.futuresPriceType,
         });
         return;
     }

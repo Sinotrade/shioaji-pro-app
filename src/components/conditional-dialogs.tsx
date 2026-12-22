@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
-import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
+import { closeHowText, futuresCloseNow, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
 import { isCloseUnknown, useFlattenLeftovers } from '../lib/conditional/flatten-leftovers';
 import { remainingScopes } from '../lib/conditional/flatten-text';
@@ -177,10 +177,17 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         const working = listed.filter(t => !isSharedOrder(t));
         const kept = listed.filter(isSharedOrder);
         const plan = planFlatten(source.positions, scope);
+        // 現在送不出去的商品：條件單與委託都保留（同 executeFlatten 的事先檢查）
+        const price = (o: { code: string; quantity: number; market: string }) => {
+            const c = o.market === 'futures' ? getCachedContract(o.code) : undefined;
+            return c ? futuresCloseNow(c, o.quantity) : { futuresPriceType: 'MKP' as const };
+        };
+        const unsendable = plan.orders.flatMap(o => { const how = price(o); return 'problem' in how ? [{ ...o, problem: how.problem }] : []; });
+        const preOpen = (o: { code: string; quantity: number; market: string }) => { const how = price(o); return 'futuresPriceType' in how && how.futuresPriceType === 'MKT'; };
         // 有刪不掉的委託，該帳戶的該商品不平倉（同 executeFlatten）
         const closes = plan.orders.filter(o => !kept.some(t => (t.contract.target_code || t.contract.code) === o.code
-            && t.order.account?.account_id === o.account.account_id));
-        return { conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
+            && t.order.account?.account_id === o.account.account_id) && !unsendable.some(u => u.code === o.code && u.account.account_id === o.account.account_id));
+        return { unsendable, preOpen, conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
     }, [scope, rows, source.trades, source.positions]);
     const go = () => {
         if (!scope) return;
@@ -219,11 +226,12 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         setBusy(true);
         setError(null);
         void (async () => {
-            const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [...left] };
+            const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [...left], untouched: [] };
             // one run per account, only its remaining products (never 全部帳戶)
             for (const scope of remainingScopes(again)) {
                 const r = await runFlatten(scope);
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
+                merged.untouched!.push(...r.untouched ?? []);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
                 merged.gone = (merged.gone ?? 0) + (r.gone ?? 0);
@@ -280,10 +288,11 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, preview.preOpen(o))}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {uncheckedCloses.length > 0 && <><br /><b className={styles.tone.err}>{codes(uncheckedCloses)} 前一張平倉結果不明，可能已成立，請先核對委託；確認全平會再送一次</b></>}
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
+                        {preview.unsendable.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.unsendable.map(u => `${u.code}（${u.problem}）`).join('、')}</span></>}
                         {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}
                         {preview.partial && <><br /><span className={styles.tone.warn}>{SHARED_ORDERS_PARTIAL}</span></>}
                     </span>

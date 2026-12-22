@@ -82,6 +82,28 @@ it('renders nothing when nothing needs confirmation', () => {
     expect(render().toJSON()).toBeNull();
 });
 
+it('names a range market order 範圍市價, not 市價', () => {
+    const item = mockPendingConfirmItem({ id: 'a', env: SIM });
+    show([{ ...item, order: { ...item.order, priceType: 'MKP' } }]);
+    expect(text(render().root)).toContain('範圍市價 · IOC');
+});
+
+it('an unreadable row is shown beside the others, with a way to the order list', async () => {
+    show([mockPendingConfirmItem({ id: 'a', env: SIM })], { unreadable: [{ id: 'x', code: 'MXFK6' }, { id: null, code: null }] });
+    const r = render();
+    expect(text(r.root)).toContain('待確認 1 筆 · 無法顯示 2 筆');
+    expect(text(r.root)).toContain('MXFK6無法顯示，請在委託頁確認');
+    expect(radios(r).length).toBeGreaterThan(0);
+});
+
+it('only an unreadable row: the panel and the popout badge still show', () => {
+    show([], { unreadable: [{ id: 'x', code: 'MXFK6' }] });
+    const all = text(render().root);
+    expect(all).toContain('委託待確認');
+    expect(all).toContain('無法顯示，請在委託頁確認');
+    expect(text(render({ compact: true }).root)).toContain('委託待確認 1 筆');
+});
+
 it('shows what was sent: product, side, quantity, price, time, owner', () => {
     show([mockPendingConfirmItem({
         id: 'a', env: SIM,

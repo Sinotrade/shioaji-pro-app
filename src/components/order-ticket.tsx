@@ -34,6 +34,7 @@ import {
     useAccounts,
 } from '../lib/account-store';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { futuresGapProblem } from '../lib/futures-gap';
 import {
     ACCOUNT_CHANGED_MESSAGE,
     ORDER_INPUT_CHANGED_MESSAGE,
@@ -50,6 +51,7 @@ import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
+import { exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
 import { contractLinkKey } from '../lib/contract-key';
@@ -422,7 +424,9 @@ function TwOrderTicket({
                 () => ticketExit(pressed, qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
+                const problem = futuresGapProblem(contract, { rangeMarket: priceType === 'MKP' })
+                    ?? futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
+                    ?? lotLimitProblem(contract, { price_type: priceType as 'LMT' | 'MKT' | 'MKP', quantity: qty });
                 if (problem) throw new Error(problem);
             }
             if (!isFutures) {
@@ -495,7 +499,7 @@ function TwOrderTicket({
                     price: priceType === 'LMT' ? p : null,
                     quantity: qty,
                     unit: orderQtyUnit(isFutures, orderLot),
-                    note: `${orderType}${!isFutures && orderLot !== 'Common' ? `・${lotLabel(orderLot)}` : ''}${
+                    note: `${priceType === 'MKP' ? '範圍市價 ' : ''}${orderType}${!isFutures && orderLot !== 'Common' ? `・${lotLabel(orderLot)}` : ''}${
                         !isFutures && orderCond !== 'Cash'
                             ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
                             : ''
@@ -571,6 +575,8 @@ function TwOrderTicket({
                 text: '',
                 placed: { trade, account: orderAccount },
             });
+            const exitNotice = bracketOn && isFutures ? exitLimitNotice(contract, qty) : null;
+            if (exitNotice) notify({ kind: 'info', title: '停損停利的口數上限', body: `${contract.code}：${exitNotice}` });
             if (bracketOn && entryAccount && bracketEnv && bracketOwner === 'background') {
                 const seq = trade.order.seqno || trade.order.id.slice(0, 8);
                 const request = bracketRequestFor({
@@ -758,7 +764,10 @@ function TwOrderTicket({
             await ensureServerMode(sameServerMode, { dialog: true });
             assertInputUnchanged(isContextCurrent);
             if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
+                const problem = futuresGapProblem(contract, { rangeMarket: priceType === 'MKP' })
+                    ?? futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
+                    // 每一戶是一張單：有一戶超過口數上限，整批都不送
+                    ?? lotLimitProblem(contract, { price_type: priceType as 'LMT' | 'MKT' | 'MKP', quantity: Math.max(...allocation.map(e => e.qty)) });
                 if (problem) throw new Error(problem);
             }
             if (!isFutures) {

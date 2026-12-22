@@ -16,6 +16,7 @@ import { useTickBandsVersion } from '../lib/tick-bands';
 import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
+import { futuresGap } from '../lib/futures-gap';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { optionTypoAgainst } from '../lib/limit-state';
 import { contractLabel } from '../lib/pending-trigger-view';
@@ -23,6 +24,7 @@ import { getQuote } from '../lib/stream';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
+import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
 import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
@@ -405,6 +407,16 @@ function warrantSendProblem(target: Target, send: TriggerSend | string): string 
     return warrantTriggerProblem(target.contract, { ...lotFields(target), send });
 }
 
+/** 期交所每筆口數上限：這裡建立的期權條件單都是進場用途，市價超過上限會被退。 */
+function lotLimitOf(target: Target, quantity: number, send: TriggerSend | string, validity: TriggerValidity | string | null, atMs?: number): string | null {
+    if (!target.futures || !target.contract || typeof send === 'string') return null;
+    return conditionLimitProblem(target.contract, { entry: true, quantity, market: send.type === 'MKT',
+        ...(validity && typeof validity !== 'string' ? { untilMs: validity.until } : {}), ...(atMs !== undefined ? { atMs } : {}) });
+}
+/** 摘要裡先說夜盤上限（市價、6 口以上才有） */
+const lotNoteOf = (target: Target, quantity: number, send: TriggerSend | string) =>
+    target.contract && typeof send !== 'string' && send.type === 'MKT' ? entryLimitNotice(target.contract, quantity) : null;
+
 /** 外國標的權證：市價選項停用的原因 */
 const marketBlockOf = (target: Target) =>
     isWarrantContract(target.contract) && isForeignUnderlyingWarrant(target.contract?.code) ? WARRANT_FLASH_TEXT.foreignTriggerMenu : null;
@@ -440,7 +452,9 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
     const crossed = !cross && p !== null && last !== undefined && (condition === 'below' ? last <= p : last >= p);
     const problem = commonProblem(target) ?? priceProblem(target, p, '觸發價', odd ? 'MKT' : send.type)
         ?? (!Number.isSafeInteger(q) || q <= 0 ? '數量必須是正整數' : null) ?? lotProblem(target, [q])
-        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof validityValue === 'string' ? validityValue : null);
+        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof validityValue === 'string' ? validityValue : null)
+        ?? lotLimitOf(target, q, sendValue, validityValue);
+    const lotNote = lotNoteOf(target, q, sendValue);
     const create = () => void submit(async () => {
         if (problem || !target.contract || !target.account || p === null || typeof sendValue === 'string' || typeof validityValue === 'string') return false;
         const made = await addTrigger({ code: target.contract.code, condition, price: p, action, quantity: q, kind: kindFor(condition, action),
@@ -486,6 +500,7 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
                         {typeof sendValue !== 'string' && sendValue.type === 'LMT' ? '（觸價後限價，未成交會留在委託中）' : ''}。
                         {validityValue && typeof validityValue !== 'string' ? `${fmtUntil(validityValue.until)} 前有效。` : ''}
                         {cross ? '價格要先在另一側、再穿過才算。' : ''}
+                        {lotNote ? `${lotNote}。` : ''}
                         {APPROVAL}
                         {crossed && <span className={styles.tone.err}> 目前價已在觸發價這一側，建立後下一筆成交就會觸發。</span>}
                     </>
@@ -517,7 +532,9 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
     const problem = commonProblem(target) ?? priceProblem(target, pu, '上方價', odd ? 'MKT' : send.type) ?? priceProblem(target, pd, '下方價', odd ? 'MKT' : send.type)
         ?? (pu !== null && pd !== null && pu <= pd ? '上方價必須高於下方價' : null)
         ?? (![qu, qd].every(n => Number.isSafeInteger(n) && n > 0) ? '數量必須是正整數' : null) ?? lotProblem(target, [qu, qd])
-        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof validityValue === 'string' ? validityValue : null);
+        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof validityValue === 'string' ? validityValue : null)
+        ?? lotLimitOf(target, Math.max(qu, qd), sendValue, validityValue);
+    const lotNote = lotNoteOf(target, Math.max(qu, qd), sendValue);
     const outside = last !== undefined && pu !== null && pd !== null && (last >= pu || last <= pd);
     const unit = unitOf(target);
     const create = () => void submit(async () => {
@@ -571,6 +588,7 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
                         {mode === 'trigger' ? '任一邊觸發，另一邊立刻刪除。' : odd
                             ? '任一邊成交多少，另一邊就扣掉多少股；零股以漲跌停價限價（ROD）送出，這筆委託結束前另一邊暫停盯價。'
                             : `任一邊成交多少，另一邊就扣掉多少${unit === '張' ? '張' : '口數'}，其餘繼續盯價（限價以 IOC 送出）。`}
+                        {lotNote ? `${lotNote}。` : ''}
                         {APPROVAL}
                         {outside && <span className={styles.tone.err}> 目前價不在兩個價格之間，建立後下一筆成交就會觸發一邊。</span>}
                     </>
@@ -650,6 +668,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         breakeven: beOn ? { afterTier: 1, offsetTicks: int(beOffset) } : null,
         ...(timeExit ? { timeExit } : {}),
     };
+    // 停損停利以市價出場：每一層是一張單
+    const exitNote = target.contract ? exitLimitNotice(target.contract, Math.max(...plan.tiers.map(t => t.quantity))) : null;
     const tierSum = plan.tiers.reduce((s, t) => s + (Number.isFinite(t.quantity) ? t.quantity : 0), 0);
     const validityValue = validityOf(validity, market);
     const ref = entryType === 'MKT' ? last ?? null : p;
@@ -664,6 +684,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         ?? (!Number.isSafeInteger(total) || total <= 0 ? '進場數量必須是正整數' : null)
         ?? (entryType !== 'MKT' ? priceProblem(target, p, entryType === 'LMT' ? '限價' : '觸發價') : last === undefined ? '市價進場需要現價' : null)
         ?? timeProblem
+        ?? (target.futures && c ? entryType === 'touch' ? conditionLimitProblem(c, { entry: true, quantity: total, market: false })
+            : lotLimitProblem(c, { price_type: entryType, quantity: total }) : null)
         ?? bracketPlanProblem(plan)
         ?? (c ? timeExitProblem({ contract: c, plan, entry: { type: entryType } }, nowMs) : null)
         ?? (c && ref !== null ? derivedPriceProblem({ contract: c, action, plan, refPrice: ref }) : null)
@@ -831,6 +853,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
                         {timeExit ? `${'at' in timeExit ? `${fmtUntil(timeExit.at)} ` : `成交後 ${timeExit.afterMin} 分鐘`}還沒出場的部分以市價出場，成交後才撤掉停損停利${
                             entryType === 'LMT' ? '（還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。${'at' in timeExit ? '' : '到時不能送市價單（收盤後、股票 13:25 起）就不會時間出場，會通知你。'}` : ''}
+                        {exitNote ? `${exitNote}。` : ''}
                         {APPROVAL}
                     </>
                 )}
@@ -889,16 +912,19 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
     const q = Number(qty);
     const sendValue = odd ? { type: 'MKT' as const } : sendOf(send.type === 'MKP' && !target.futures ? { ...send, type: 'MKT' } : send);
     const code = target.contract?.target_code || target.contract?.code || '';
+    const gapAt = at === null || !target.contract ? null : futuresGap(target.contract, at, 0, send.type === 'MKP');
     const problem = commonProblem(target)
         // 時間條件一律市價（指定時間送單沒有觸發價可當限價、收盤前平倉是市價）
         ?? (marketBlockOf(target) ? '外國標的權證不能用時間條件（送出與收盤前平倉都是市價單），請改用觸價單或二擇一的觸價後限價' : null)
         ?? (mode === 'send' && at === null ? '請輸入時間（例：13:30）' : null)
         ?? (mode === 'flatten' && at === null ? '提前分鐘數須為 1～60' : null)
         ?? (at !== null && at <= Date.now() ? '時間已過；只能設定今天還沒到的時間' : null)
+        ?? (mode === 'send' && at !== null && gapAt ? `這個時間不收單，${gapAt}；請改別的時間` : null)
         ?? (mode === 'send' && (!Number.isSafeInteger(q) || q <= 0) ? '數量必須是正整數' : null)
         ?? (mode === 'send' ? lotProblem(target, [q]) : null)
         ?? (mode === 'send' && !odd && send.type === 'LMT' ? '指定時間送單沒有觸發價，請選市價或範圍市價' : null)
-        ?? (typeof sendValue === 'string' ? sendValue : null);
+        ?? (typeof sendValue === 'string' ? sendValue : null)
+        ?? (mode === 'send' && at !== null ? lotLimitOf(target, q, sendValue, null, at) : null);
     const create = () => void submit(async () => {
         if (problem || !target.contract || !target.account || at === null || typeof sendValue === 'string') return false;
         const made = await addTrigger({

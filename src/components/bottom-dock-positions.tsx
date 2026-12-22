@@ -12,6 +12,7 @@ import { contractMarket } from '../lib/contract-market';
 import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { exitLimitProblem } from '../lib/taifex-order-limit';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
 import {
     notify,
@@ -308,6 +309,7 @@ export function PositionsPane({
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
+        const qty = mode2 === 'reverse' ? p.quantity * 2 : p.quantity;
         // 語音播報的語意：反手與「股票平倉」在回報裡看不出來
         //（反手用 ocType=Auto，與一般新倉相同；股票沒有 oc_type 欄位），
         // 由下單處標記，播報層才會念「反手委託 買進 …」「平倉賣出 …」。
@@ -323,19 +325,22 @@ export function PositionsPane({
                 serverMode,
             });
         } else {
+            // 期交所市價單口數上限：反手以送出的總口數算；超過就在確認之前擋下
+            const over = exitLimitProblem(contract, { price_type: 'MKT', quantity: qty, held: p.quantity });
+            if (over) throw Object.assign(new Error(over), { mutationNotStarted: true });
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
                 () => blockIfReconciling(p),
             );
             try {
-                await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
+                await placeQuickOrder(contract, exit, null, qty,
                     { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
             } catch (e) {
                 voice.settle(e);
                 throw e;
             }
         }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
+        return { exit, qty };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by

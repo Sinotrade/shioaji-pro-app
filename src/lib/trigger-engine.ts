@@ -107,6 +107,8 @@ import type { OrderProgram } from './execution/model';
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest, rememberPctProgram } from './execution/background-bracket';
 import { marketOrderBlock, sameTradingDay } from './conditional/session';
+import { exchangeNow, quoteTimeMs, type QuoteTime } from './exchange-clock';
+import { CLOCK_SLACK_MS, futuresGap, FuturesGapError, triggerHeld } from './futures-gap';
 import { trailStep, type TrailRules, type TrailState } from './conditional/trailing';
 import { pctToTicks } from './pct-ticks';
 import { PCT_PRICE_LOCKED } from './flash-trigger';
@@ -124,6 +126,7 @@ import { beyondWidenedLimits } from './limit-state';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
+import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, exitLimitProblem, lotLimitProblem, type LimitContract } from './taifex-order-limit';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
@@ -268,6 +271,8 @@ export interface ExitRecord extends BracketExit {
     reserveKey: string;
     requested: number;
     acknowledged?: boolean;
+    /** Never sent, and its stop / take watch again (told to listeners only) */
+    undone?: true;
     /** What was sent, while the answer had no order id. */
     sent?: SentOrder;
 }
@@ -551,10 +556,12 @@ export function storedCreditProblem(t: Pick<TriggerOrder, 'code' | 'orderCode' |
 }
 
 /** #226 options a market / product cannot take, refused when created. */
-export function triggerOptionsProblem(t: Pick<TriggerOrder, 'send' | 'source' | 'validity' | 'orderLot' | 'account' | 'kind'> & { time?: TimeSpec }, now = Date.now()): string | null {
+export function triggerOptionsProblem(t: Pick<TriggerOrder, 'send' | 'source' | 'validity' | 'orderLot' | 'account' | 'kind'> & { time?: TimeSpec; code?: string; orderCode?: string }, now = Date.now()): string | null {
     if (t.validity && (!Number.isFinite(t.validity.until) || t.validity.until <= now)) return '有效期已過，未建立';
     if (t.time && (!Number.isFinite(t.time.at) || t.time.at <= now)) return '指定時間已過，未建立';
     if (t.kind === 'alert') return null;
+    const gap = timedGap(t);
+    if (gap) return `這個時間不收單，${gap}；請改別的時間`;
     const odd = isOddLot(t.orderLot);
     if (odd && t.source === 'opposite') return '零股觸價單只支援成交價';
     if (odd && t.send && t.send.type !== 'MKT') return '零股以漲跌停價限價送出，不能另選送出方式';
@@ -694,6 +701,12 @@ function tryFlatten() {
     });
 }
 
+/** 指定時間 inside the hours no order is taken: the reason. By the time that
+ * was set, not the clock now (no allowance for a clock that is off). */
+function timedGap(t: { time?: TimeSpec; code?: string; orderCode?: string; account?: TriggerOrder['account']; send?: TriggerSend }): string | null {
+    return t.time && t.time.kind !== 'flatten' && t.code ? futuresGap(gapContract(t), t.time.at, 0, t.send?.type === 'MKP') : null;
+}
+
 /** Fire every time order that is due; lapse the ones missed. */
 function checkTimed(now = Date.now()) {
     if (!executing) return;
@@ -705,9 +718,12 @@ function checkTimed(now = Date.now()) {
     for (const t of triggers.slice()) {
         if (!t.time || t.paused || t.suspended || t.time.at > now) continue;
         if (!triggers.some(x => x.id === t.id)) continue;
+        // a PC clock that is ahead: 14:50 is not yet 14:50 at the exchange
+        const exchange = t.time.kind === 'flatten' ? now : Math.min(now, exchangeNow());
+        if (exchange < t.time.at && t.env === env && futuresGap(gapContract(t), exchange)) continue;
         // missed: past the grace, or due before this window took over (the
         // App was closed / reloaded at the time) — never sent late
-        if (!flattenWaits.has(t.id) && (now - t.time.at > TIME_GRACE_MS || t.time.at < executorSince)) {
+        if (!flattenWaits.has(t.id) && (exchange - t.time.at > TIME_GRACE_MS || t.time.at < executorSince)) {
             triggers = triggers.filter(x => x.id !== t.id);
             recordEnded(t, 'expired', '時間已過（App 當時沒有執行或連線中斷），沒有送出');
             commit();
@@ -721,6 +737,14 @@ function checkTimed(now = Date.now()) {
         // 時間出場: checked again when due — a market order the exchange would
         // refuse never goes out; the stop / take stay
         const block = t.bracketId ? timeExitBlock(t, now) : null;
+        const gap = block ? null : timedGap(t);
+        if (gap) {
+            triggers = triggers.filter(x => x.id !== t.id);
+            recordEnded(t, 'expired', `這個時間不收單，沒有送出；${gap}`);
+            commit();
+            notify({ kind: 'err', title: '時間條件單沒有執行', body: `${describe(t)}：這筆沒有送出，${gap}` });
+            continue;
+        }
         if (block) {
             triggers = triggers.filter(x => x.id !== t.id);
             commit();
@@ -900,7 +924,8 @@ function applyModify(id: string, patch: TriggerPatch): TriggerOrder {
         else delete next.validity;
         changes.push(patch.validity ? '修改有效期' : '有效期改為直到取消');
     }
-    const optionProblem = triggerOptionsProblem(next) ?? storedWarrantProblem(next);
+    const optionProblem = triggerOptionsProblem(next) ?? storedWarrantProblem(next)
+        ?? (patch.quantity !== undefined || patch.send !== undefined ? lotProblemOf(next, getCachedContract(next.code)) : null);
     if (optionProblem) throw new Error(optionProblem.replace('，未建立', ''));
     if (!changes.length) return t;
     // A new price may already be crossed: like a restore, the first tick
@@ -1167,6 +1192,22 @@ function handleCommand(cmd: Command): unknown {
     throw new Error('未知指令');
 }
 
+/** 期交所每筆口數上限：建立／修改時就知道一定會被退的條件單。收盤前平倉的口數到時才決定，不在此列。 */
+function lotProblemOf(t: Pick<TriggerOrder, 'kind' | 'role' | 'quantity' | 'send' | 'validity' | 'time'>, contract: LimitContract | undefined): string | null {
+    if (!contract || t.kind === 'alert' || t.time?.kind === 'flatten') return null;
+    return conditionLimitProblem(contract, { entry: t.role === 'entry', quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT',
+        ...(t.validity ? { untilMs: t.validity.until } : {}), ...(t.time ? { atMs: t.time.at } : {}) });
+}
+
+/** 建立市價條件單時先說口數上限會怎麼處理（不擋）。 */
+function noticeLotLimit(legs: readonly NewTrigger[], contract: ContractBase | undefined) {
+    if (!contract) return;
+    const texts = legs.filter(t => t.kind !== 'alert' && t.time?.kind !== 'flatten' && (t.send?.type ?? 'MKT') === 'MKT')
+        .map(t => (t.role === 'entry' ? entryLimitNotice : exitLimitNotice)(contract, t.quantity));
+    const text = texts.find(x => x !== null);
+    if (text) notify({ kind: 'info', title: '條件單口數上限', body: `${contract.code}：${text}` });
+}
+
 /** Capture the fixed execution context for a manual stop/take trigger. */
 /** `account`: a panel's own account (chart order settings, #204) instead of
  * the app-wide selection — it must still be a tradable account of the market. */
@@ -1180,6 +1221,8 @@ function withContext(t: NewTrigger, contract?: ContractBase, account?: Account):
     // 權證：整張、外國標的觸價後只能限價、限價的觸發價在權證升降單位上
     const warrant = warrantTriggerProblem(contract, { orderLot: t.orderLot, send: t.send, ...(t.time ? {} : { price: t.price }) });
     if (warrant) return warrant;
+    const lots = lotProblemOf(t, contract);
+    if (lots) return `${lots}，觸價單未建立`;
     const s = getAccountState();
     const selected = account
         ? s.accounts.find(a => canTrade(a) && a.account_type === account.account_type
@@ -1202,6 +1245,7 @@ export async function addTrigger(t: NewTrigger, contract?: ContractBase, opts?: 
         notify({ kind: 'err', title: '觸價單未建立', body: prepared });
         return null;
     }
+    noticeLotLimit([prepared], contract);
     // #201: with 「背景持續執行」 on, a new futures / options stop or take
     // runs in the background engine and never enters this engine (one owner)
     if (backgroundSupported() && backgroundEligible(prepared, contract)) {
@@ -1235,6 +1279,7 @@ export async function addTriggerGroup(legs: NewTrigger[], contract: ContractBase
         const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : newId();
         prepared.push({ ...p, requestId });
     }
+    noticeLotLimit(prepared, contract);
     // #226: with 「背景持續執行」 on, both legs run as one background program (one owner)
     if (backgroundSupported() && backgroundGroupEligible(prepared, contract)) {
         const owner = await backgroundOwnerForNew();
@@ -1331,6 +1376,7 @@ export async function addChartExit(t: NewTrigger, contract: ContractBase, opts?:
         notify({ kind: 'err', title: '觸價單未建立', body: prepared });
         return null;
     }
+    noticeLotLimit([prepared], contract);
     const position = prepared as TriggerOrder;
     const inWindow = snapshot.triggers.some(x => sameChartPosition(x, position));
     const inBackground = backgroundRows().some(x => sameChartPosition(x, position));
@@ -1566,7 +1612,7 @@ export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<vo
     if (patch.price !== undefined && (!Number.isFinite(patch.price) || patch.price <= 0)) throw new Error('觸發價必須是正數');
     if (patch.price !== undefined && patch.price !== row.price && row.bracketPlan?.fromPct) throw new Error(PCT_PRICE_LOCKED);
     if (patch.quantity !== undefined && (!Number.isSafeInteger(patch.quantity) || patch.quantity <= 0)) throw new Error('數量必須是正整數');
-    const problem = triggerOptionsProblem(next)
+    const problem = triggerOptionsProblem(next) ?? lotProblemOf(next, contract)
         ?? (next.kind === 'alert' ? null : warrantTriggerProblem(contract, { orderLot: next.orderLot, send: next.send, ...(next.time ? {} : { price: next.price }) }));
     if (problem) throw new Error(problem.replace('，未建立', ''));
     // never armed already crossed: refused here (a crossing one waits for a
@@ -2045,6 +2091,15 @@ function lookAgain(id: string, wait: { until: number; price: number }) {
         holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.touched }], wait.price);
         return;
     }
+    // the session closed meanwhile: the first price of the next one decides. No
+    // slack: this wait is over long before the slack is
+    const c = gapContract(t);
+    if (c && triggerHeld(c, exchangeNow(), 0)) {
+        flatWaits.delete(id);
+        triggers = triggers.map(x => x.id === id ? withHistory(x, '已收盤，沒有送出，繼續盯價', 'warn') : x);
+        commit();
+        return;
+    }
     fire(t, wait.price);
     if (flatWaits.get(id) === wait) setTimeout(() => lookAgain(id, wait), FLAT_LOOK_MS);
 }
@@ -2338,7 +2393,7 @@ function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): b
     if (stale) return hold(stale.reason, stale.text);
     exitWaits.delete(t.id);
     const r = reserve(t, lastPrice, quantity);
-    if (r) void dispatch(t, r.rec, lastPrice);
+    if (r) void dispatch(t, r, lastPrice);
     return true;
 }
 
@@ -2442,11 +2497,13 @@ export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' 
 
 // ---- firing ----
 
+interface Reserved { rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null }
+
 /** The synchronous part of firing: OCO siblings removed, group recorded,
  * exit reserved and shown. Nothing interleaves between the OCO check and the
  * reservation. Returns the exit to send, or null when nothing is sent.
  * `limit`: at most this many (a trigger that waited for other exits). */
-function reserve(t: TriggerOrder, lastPrice: number, limit = Number.POSITIVE_INFINITY, user = false): { rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null } | null {
+function reserve(t: TriggerOrder, lastPrice: number, limit = Number.POSITIVE_INFINITY, user = false): Reserved | null {
     const gk = t.group ? groupKey(t.env, t.group) : null;
     if (gk && processedGroups[gk]) {
         triggers = triggers.filter(x => !(x.group === t.group && x.env === t.env));
@@ -2611,6 +2668,11 @@ export interface OrderPlan {
     futuresPriceType?: 'MKP';
     orderType?: 'ROD' | 'IOC';
 }
+/** 送出當下的盤別下超過期交所上限：整張不送。平倉用途寫明部位還在、還有幾口。 */
+function overLotLimit(t: Pick<TriggerOrder, 'role'>, contract: ContractBase, op: OrderPlan, quantity: number): string | null {
+    const price_type = op.futuresPriceType ?? (op.price === null ? 'MKT' as const : 'LMT' as const);
+    return (t.role === 'entry' ? lotLimitProblem : exitLimitProblem)(contract, { price_type, quantity });
+}
 export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'price' | 'send' | 'ocoMode' | 'group'>,
     contract: ContractBase & { limit_up?: number; limit_down?: number }): OrderPlan | string {
     if (isOddLot(t.orderLot)) {
@@ -2644,12 +2706,29 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
 }
 const ODD_PRICE_MISSING = '零股需要有效漲跌停價作為限價，未送出';
 
+/** Its contract, for the hours its orders are taken in. */
+const gapContract = (t: Partial<Pick<TriggerOrder, 'account' | 'code' | 'orderCode'>>) => t.account?.account_type !== 'F' ? null
+    : getCachedContract(t.orderCode ?? t.code!) ?? getCachedContract(t.code!) ?? { security_type: 'FUT' as const, code: t.orderCode ?? t.code };
+
+/** After the day close no order is taken until the night session: a trigger
+ * touched by a late price would be used up by an order the broker refuses.
+ * It stays armed and the first price of the next session decides. */
+const heldByGap = (t: TriggerOrder, quote?: QuoteTime) => {
+    if (t.kind === 'alert' || t.time) return false;
+    const c = gapContract(t);
+    if (!c) return false;
+    // the time on the price itself decides, not the PC clock; and while an
+    // order would be refused now, nothing fires on a price that came late
+    const at = quoteTimeMs(quote);
+    return (at === null ? triggerHeld(c) : triggerHeld(c, at, 0)) || !!futuresGap(c);
+};
+
 function fire(t: TriggerOrder, lastPrice: number) {
     settleFromView(t);
     if (!exitWaits.has(t.id) && waitsForPosition(t, lastPrice)) return;
     if (waitForExits(t, lastPrice)) return;
     const r = reserve(t, lastPrice);
-    if (r) void dispatch(t, r.rec, lastPrice);
+    if (r) void dispatch(t, r, lastPrice);
 }
 
 function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
@@ -2786,13 +2865,37 @@ const creditOpts = (t: TriggerOrder) => ({
     ...(t.daytradeShort ? { daytradeShort: true } : {}),
 });
 
+/** Fired, but nothing was sent: the trigger and the OCO siblings it removed
+ * watch again as if it had not fired. */
+function putBack(t: TriggerOrder, { rec, siblings, gk }: Reserved) {
+    exits = exits.filter(x => x.id !== rec.id);
+    sizedOn.delete(rec.id);
+    sentAt.delete(rec.id);
+    if (gk) delete processedGroups[gk];
+    // a 'fill' OCO sibling locked on this (never sent) order watches again
+    triggers = triggers.map(x => {
+        if (x.ocoLock !== rec.id) return x;
+        // the user had 送出 open for a while: a price past by now asks first
+        if (t.pending && !x.cross) restoreCheck.set(x.id, 'resume');
+        return { ...x, ocoLock: undefined, ...(x.cross ? { awaitingRecross: true } : {}) };
+    });
+    const back = [t, ...siblings].filter(x => !triggers.some(y => y.id === x.id));
+    triggers = [...triggers, ...back];
+    ended = ended.filter(e => !back.some(x => x.id === e.id));
+    commit();
+    if (t.bracketId) emitExit({ ...rec, undone: true });
+}
+
 const notStarted = (e: unknown) => !!(e as { mutationNotStarted?: boolean })?.mutationNotStarted;
 
-async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
+async function dispatch(t: TriggerOrder, fired: Reserved, lastPrice: number) {
+    const { rec } = fired;
     const ctx = await sendContext(t, rec.env);
     if (typeof ctx === 'string') { notSentExit(t, rec, ctx); return; }
     const op = orderPlanFor(t, ctx.contract);
     if (typeof op === 'string') { notSentExit(t, rec, op); return; }
+    const over = overLotLimit(t, ctx.contract, op, rec.quantity);
+    if (over) { notSentExit(t, rec, over); return; }
     // the condition may have lapsed while the contract was being checked
     if (t.validity && Date.now() >= t.validity.until) { notSentExit(t, rec, '有效期已過，未送出'); return; }
     // #403 a stock exit with nothing left to reduce would open a position:
@@ -2825,7 +2928,11 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
         exitSent(t, rec, trade, lastPrice, op);
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        if (notStarted(e)) notSentExit(t, rec, message);
+        // the day session closed between the price and the send: not used up
+        if (e instanceof FuturesGapError && !t.time) {
+            putBack(withHistory(t, '已收盤，沒有送出，繼續盯價', 'warn'), fired);
+            notify({ kind: 'warn', title: `${roleWord(t)}繼續盯價`, body: `${t.code} ${message}。開盤後第一筆行情再判斷` });
+        } else if (notStarted(e)) notSentExit(t, rec, message);
         else exitUnknown(t, rec, message, e);
     }
 }
@@ -2855,6 +2962,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const still = triggers.some(x => x.id === id && x.pending);
         notify({ kind: 'err', title: still ? '觸價單未送出（仍待確認）' : '觸價單未送出', body: `${first.code} ${reason}` });
     };
+    const gap = futuresGap(gapContract(first), exchangeNow(), CLOCK_SLACK_MS, first.send?.type === 'MKP');
+    if (gap) { refused(gap); return; }
     const ctx = await sendContext(first, first.env!);
     if (typeof ctx === 'string') { refused(ctx); return; }
     settleFromView(first);
@@ -2867,10 +2976,12 @@ async function sendPending(id: string, allowUnpast: boolean) {
     if (planned.quantity <= 0) { refused(`${planned.detail ?? '沒有可送出的數量'}${unsettled ? '；持倉畫面還沒算進剛才的成交，請先更新持倉再送出' : ''}${names ? `；另一張出場委託還沒有結束（${names}），請先到委託核對或刪單` : ''}`); return; }
     const op = orderPlanFor(first, ctx.contract);
     if (typeof op === 'string') { refused(op); return; }
+    const over = overLotLimit(first, ctx.contract, op, planned.quantity);
+    if (over) { refused(over); return; }
     // A manual trigger may be an entry: it is a user order (risk checks,
     // manual confirm). Bracket exits stay protective.
     const userOrder = !first.bracketId;
-    const box: { fired: { t: TriggerOrder; rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null; price: number } | null } = { fired: null };
+    const box: { fired: (Reserved & { t: TriggerOrder; price: number }) | null } = { fired: null };
     try {
         const trade = await placeQuickOrder(ctx.contract, first.action, op.price, planned.quantity, {
             bypassRisk: !userOrder,
@@ -2920,17 +3031,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price
-        exits = exits.filter(x => x.id !== f.rec.id);
-        if (f.gk) delete processedGroups[f.gk];
-        // a 'fill' OCO sibling locked on this (never sent) order watches again
-        triggers = triggers.map(x => {
-            if (x.ocoLock !== f.rec.id) return x;
-            if (!x.cross) restoreCheck.set(x.id, 'resume');
-            return { ...x, ocoLock: undefined, ...(x.cross ? { awaitingRecross: true } : {}) };
-        });
-        const back = [{ ...f.t, pending: first.pending }, ...f.siblings].filter(x => !triggers.some(y => y.id === x.id));
-        triggers = [...triggers, ...back];
-        commit();
+        putBack({ ...f.t, pending: first.pending }, f);
         notify({ kind: 'err', title: '觸價單未送出（仍待確認）', body: `${f.t.code} ${message}` });
         const latest = lastPrices.get(priceKeyOf(f.t));
         if (latest !== undefined) evaluateFeed(f.t.code, latest, feedOf(f.t));
@@ -3076,12 +3177,13 @@ const isPast = (t: Pick<TriggerOrder, 'condition' | 'price'>, price: number) =>
 
 /** `oddLot`: a 盤中零股 trade — evaluates only odd-lot triggers of `code`;
  * a regular-lot trade evaluates everything else (#204). */
-export function evaluateTick(code: string, price: number, oddLot = false) {
-    evaluateFeed(code, price, oddLot ? 'odd' : 'trade');
+export function evaluateTick(code: string, price: number, oddLot = false, quote?: QuoteTime) {
+    evaluateFeed(code, price, oddLot ? 'odd' : 'trade', quote);
 }
 
-/** #226: one price of one feed (trade, odd-lot trade, best bid / ask). */
-export function evaluateFeed(code: string, price: number, feed: Feed) {
+/** #226: one price of one feed (trade, odd-lot trade, best bid / ask).
+ * `quote`: what it came with, for its exchange time. */
+export function evaluateFeed(code: string, price: number, feed: Feed, quote?: QuoteTime) {
     if (!main || !executing || !Number.isFinite(price) || price <= 0) return;
     expireDue();
     const key = feedKey(code, feed);
@@ -3095,6 +3197,7 @@ export function evaluateFeed(code: string, price: number, feed: Feed) {
     for (let t of triggers.slice()) {
         if (t.code !== code || feedOf(t) !== feed || t.suspended || t.pending || t.paused || t.ocoLock || t.time) continue;
         if (t.kind !== 'alert' && t.env !== env) continue;
+        if (heldByGap(t, quote)) continue;
         const past = isPast(t, price);
         if (t.awaitingRecross) {
             // kept after 待確認: seeing the non-trigger side arms it again
@@ -3428,11 +3531,11 @@ function becomeExecutor() {
     }
     onAnyTick(tick => {
         noteActivity();
-        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close));
+        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close), false, tick);
     });
     onOddLotTick(tick => {
         noteActivity();
-        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close), true);
+        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close), true, tick);
     });
     // #226 對手價 triggers: best bid / ask (a missing or zero side is skipped)
     onAnyBidAsk(ba => {
@@ -3442,8 +3545,8 @@ function becomeExecutor() {
         if (!triggers.some(t => t.code === ba.code && (feedOf(t) === 'bid' || feedOf(t) === 'ask'))) return;
         const bid = Number(ba.bid_price?.[0]);
         const ask = Number(ba.ask_price?.[0]);
-        if (bid > 0) evaluateFeed(ba.code, bid, 'bid');
-        if (ask > 0) evaluateFeed(ba.code, ask, 'ask');
+        if (bid > 0) evaluateFeed(ba.code, bid, 'bid', ba);
+        if (ask > 0) evaluateFeed(ba.code, ask, 'ask', ba);
     });
     setInterval(() => { if (expireDue()) commit(); }, EXPIRY_CHECK_MS);
     setInterval(() => checkTimed(), TIME_CHECK_MS);

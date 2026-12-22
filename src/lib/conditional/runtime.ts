@@ -24,8 +24,8 @@ import { getConditionalSettings } from './settings';
 const codesOf = (t: Pick<TriggerOrder, 'code' | 'orderCode'>) => [t.code, t.orderCode].filter((c): c is string => !!c);
 
 /** Step 1 of 全平並取消: stop every conditional order in scope (those of an
- * account `canClose` refuses stay: nothing of it will be closed). */
-export async function stopConditionalInScope(scope: FlattenScope, canClose: (account: AccountRef) => boolean = () => true): Promise<{ stopped: number; failed: string[] }> {
+ * account or product `canClose` refuses stay: nothing of it will be closed). */
+export async function stopConditionalInScope(scope: FlattenScope, canClose: (account: AccountRef, codes?: readonly string[]) => boolean = () => true): Promise<{ stopped: number; failed: string[] }> {
     let stopped = 0;
     const failed: string[] = [];
     const tryDo = async (what: string, fn: () => Promise<unknown>) => {
@@ -36,7 +36,7 @@ export async function stopConditionalInScope(scope: FlattenScope, canClose: (acc
     for (const t of getDisplayTriggers()) {
         // a due 收盤前平倉 waits for its turn: it still runs after this one (#571)
         if (t.time?.kind === 'flatten' && !t.paused && t.time.at <= now) continue;
-        if (t.bracketId || !codesOf(t).some(c => inScope(scope, t.account, c)) || (t.account && !canClose(t.account))) continue;
+        if (t.bracketId || !codesOf(t).some(c => inScope(scope, t.account, c)) || (t.account && !canClose(t.account, codesOf(t)))) continue;
         // 二擇一: both legs in one step, so neither can fire in between
         if (t.group) { groups.set(`${t.env}|${t.group}`, [...(groups.get(`${t.env}|${t.group}`) ?? []), t.id]); continue; }
         await tryDo(`${t.code} 觸價單`, () => removeTriggerStrict(t.id));
@@ -45,14 +45,14 @@ export async function stopConditionalInScope(scope: FlattenScope, canClose: (acc
         try { await setTriggerGroup(ids, 'remove'); stopped += ids.length; } catch (e) { failed.push(`二擇一：${e instanceof Error ? e.message : String(e)}`); }
     }
     for (const p of getBrackets()) {
-        if (p.dismissed || !isLive(p) || !(inScope(scope, p.account, p.orderCode) || inScope(scope, p.account, p.quoteCode)) || (p.account && !canClose(p.account))) continue;
+        if (p.dismissed || !isLive(p) || !(inScope(scope, p.account, p.orderCode) || inScope(scope, p.account, p.quoteCode)) || (p.account && !canClose(p.account, [p.orderCode, p.quoteCode]))) continue;
         await tryDo(`${p.quoteCode} 括號單`, () => dismissBracket(p.id));
     }
     for (const v of bracketViews(getBackgroundPrograms())) {
         const account = { account_type: v.account.accountType, broker_id: v.account.brokerId, account_id: v.account.accountId };
         if (!(inScope(scope, account, v.orderCode) || inScope(scope, account, v.quoteCode))) continue;
         const ended = v.state === 'done' || v.state === 'handled' || v.state === 'rearmed';
-        if (ended || !canClose(account)) continue;
+        if (ended || !canClose(account, [v.orderCode, v.quoteCode])) continue;
         // still tracking but cannot be ended now (an order is leaving): not stopped
         if (!v.actions.markHandled) { failed.push(`${v.quoteCode} 括號單正在送單，暫時無法停止`); continue; }
         await tryDo(`${v.quoteCode} 括號單`, () => markBackgroundHandled(v.programId, v.levelId));
@@ -66,10 +66,10 @@ export function flattenSummary(r: FlattenResult): string {
         `刪除委託 ${r.cancelled} 筆`,
         ...r.gone ? [`另有 ${r.gone} 筆已不在市場上（可能已成交或已取消）`] : [],
         // 平倉量／剩餘量＝持倉數量：遮金額時不露，畫面渲染時可重遮（#268）
-        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : r.notSent.length ? '未確認平倉' : r.cancelFailed.length || r.skipped.length ? '未送出平倉單' : r.noTrade?.length ? '可交易的帳戶沒有需要平倉的部位' : '沒有需要平倉的部位',
+        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : r.notSent.length ? '未確認平倉' : r.cancelFailed.length || r.skipped.length || r.untouched?.length ? '未送出平倉單' : r.noTrade?.length ? '可交易的帳戶沒有需要平倉的部位' : '沒有需要平倉的部位',
     ];
     const problems = [
-        ...remainingText(r),
+        ...remainingText(r), ...r.untouched ?? [],
         ...r.cancelFailed, ...r.notSent, ...r.skipped, ...r.noTrade ?? [],
         ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
     // every conditional order in scope was stopped first (also by an earlier run): nothing protects what is left
@@ -177,7 +177,7 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
     if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env, ended, r.unsettled);
     // the 委託／持倉 panels show what the broker has now (QA 10/12: stale rows after a flatten)
     if (r.sent.length || r.cancelled || r.gone) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
-    const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial || !!r.noTrade?.length;
+    const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial || !!r.noTrade?.length || !!r.untouched?.length;
     notify({ kind: bad ? 'warn' : 'ok', title: bad ? '全平並取消未完成' : '全平並取消已送出', body: flattenSummary(r) });
     return r;
 }

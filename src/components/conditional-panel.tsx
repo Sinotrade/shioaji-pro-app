@@ -283,7 +283,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
             if (isCloseUnknown(o, src.leftover.env)) throw new Error('前一張平倉結果不明，請先核對委託；未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
-            if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
+            if (r.remaining.length || r.notSent.length || r.cancelFailed.length || r.untouched?.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
     };
     // 操作欄：主要文字鈕｜其他動作｜編輯｜暫停／繼續｜刪除，靠右排（欄寬見 opsWidth）

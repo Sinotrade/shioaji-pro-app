@@ -51,23 +51,47 @@ describe('pending confirm contract', () => {
     it.each([
         ['wrong version', { version: 4, runId: 'r', sequence: 1, uncleanShutdown: false, items: [] }],
         ['missing items', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false }],
-        ['unknown state', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ state: 'retry' })] }],
-        ['bad quantity', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ order: { ...wireItem().order, quantity: 0 } })] }],
-        ['LMT without price', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ order: { ...wireItem().order, priceType: 'LMT', price: null } })] }],
-        ['LMT with zero price', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ order: { ...wireItem().order, priceType: 'LMT', price: 0 } })] }],
-        ['MKT carrying a price', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ order: { ...wireItem().order, price: 17850 } })] }],
-        ['unknown quantity unit', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ order: { ...wireItem().order, quantityUnit: 'board' } })] }],
         ['missing runId', { version: 1, sequence: 1, uncleanShutdown: false, items: [] }],
         ['negative sequence', { version: 1, runId: 'r', sequence: -1, uncleanShutdown: false, items: [] }],
-        ['impossible trading day', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ session: { tradingDay: '2026-99-99', period: 'day' } })] }],
-        ['unrenderable time', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ submittedAt: 1e100 })] }],
-        ['bad action', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ order: { ...wireItem().order, action: 'buy' } })] }],
-        ['bad session', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ session: { tradingDay: '10/08', period: 'day' } })] }],
-        ['expired without time', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem({ state: 'expired', expiredAt: null })] }],
-        ['duplicate id', { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [wireItem(), wireItem()] }],
         ['not an object', null],
-    ])('rejects %s (fail closed, never silently drops an item)', (_name, raw) => {
+    ])('rejects %s', (_name, raw) => {
         expect(() => parsePendingConfirmSnapshot(raw)).toThrow();
+    });
+
+    const order = (over: Record<string, unknown>) => wireItem({ order: { ...wireItem().order, ...over } });
+    it.each<[string, unknown, string | null]>([
+        ['unknown state', wireItem({ state: 'retry' }), 'TXFK6'],
+        ['bad quantity', order({ quantity: 0 }), 'TXFK6'],
+        ['LMT without price', order({ priceType: 'LMT', price: null }), 'TXFK6'],
+        ['LMT with zero price', order({ priceType: 'LMT', price: 0 }), 'TXFK6'],
+        ['MKT carrying a price', order({ price: 17850 }), 'TXFK6'],
+        ['MKP carrying a price', order({ priceType: 'MKP', price: 17850 }), 'TXFK6'],
+        ['unknown price type', order({ priceType: 'XYZ' }), 'TXFK6'],
+        ['unknown quantity unit', order({ quantityUnit: 'board' }), 'TXFK6'],
+        ['bad action', order({ action: 'buy' }), 'TXFK6'],
+        ['impossible trading day', wireItem({ session: { tradingDay: '2026-99-99', period: 'day' } }), 'TXFK6'],
+        ['bad session', wireItem({ session: { tradingDay: '10/08', period: 'day' } }), 'TXFK6'],
+        ['unrenderable time', wireItem({ submittedAt: 1e100 }), 'TXFK6'],
+        ['expired without time', wireItem({ state: 'expired', expiredAt: null }), 'TXFK6'],
+        ['no order', wireItem({ order: null }), null],
+        ['not an object', 'x', null],
+    ])('a row with %s never hides the others: it is listed as unreadable', (_name, bad, code) => {
+        const snap = parsePendingConfirmSnapshot({ version: 3, runId: 'r', sequence: 1, uncleanShutdown: false, items: [bad, wireItem({ id: 'ok' })] });
+        expect(snap.items.map(i => i.id)).toEqual(['ok']);
+        expect(snap.unreadable).toMatchObject([{ code }]);
+    });
+
+    it('rows sharing an id cannot be decided: both are unreadable, the others stay', () => {
+        const snap = parsePendingConfirmSnapshot({ version: 3, runId: 'r', sequence: 1, uncleanShutdown: false,
+            items: [wireItem(), wireItem(), wireItem({ id: 'ok' })] });
+        expect(snap.items.map(i => i.id)).toEqual(['ok']);
+        expect(snap.unreadable).toHaveLength(2);
+    });
+
+    it('reads a range market order (MKP), which carries no price', () => {
+        const snap = parsePendingConfirmSnapshot({ version: 3, runId: 'r', sequence: 1, uncleanShutdown: false, items: [order({ priceType: 'MKP' })] });
+        expect(snap.items[0]!.order).toMatchObject({ priceType: 'MKP', price: null });
+        expect(snap.unreadable).toEqual([]);
     });
 
     it('only lets each state take its own resolutions', () => {
@@ -106,8 +130,8 @@ describe('contract v2: rearm in the new session', () => {
         expect(v1.version).toBe(1);
         expect(v1.items[0]!.order.triggerCondition).toBeNull();
         expect(() => parsePendingConfirmSnapshot({ version: 4, runId: 'r', sequence: 1, uncleanShutdown: false, items: [] })).toThrow();
-        expect(() => parsePendingConfirmSnapshot({ version: 2, runId: 'r', sequence: 1, uncleanShutdown: false,
-            items: [wireItem({ order: { ...wireItem().order, triggerCondition: 'sideways' } })] })).toThrow();
+        expect(parsePendingConfirmSnapshot({ version: 2, runId: 'r', sequence: 1, uncleanShutdown: false,
+            items: [wireItem({ order: { ...wireItem().order, triggerCondition: 'sideways' } })] })).toMatchObject({ items: [], unreadable: [{ code: 'TXFK6' }] });
     });
 
     it('only an expired item can be rearmed, and new refusals are understood', () => {

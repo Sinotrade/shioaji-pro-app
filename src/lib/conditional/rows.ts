@@ -21,7 +21,7 @@ import {
 } from '../bracket-core';
 import { BRACKET_NOTICE_TEXT, BRACKET_STATE_TEXT, type BracketView } from '../execution/bracket-contract';
 import { backgroundResultOk, BG_ORDER_TEXT, backgroundRowId, isBackgroundId } from '../execution/background-view';
-import type { PendingConfirmItem } from '../execution/pending-confirm-contract';
+import { marketName, type PendingConfirmItem } from '../execution/pending-confirm-contract';
 import type { OrderProgram } from '../execution/model';
 import { isOddLot } from '../odd-lot';
 import { secretMoney } from '../privacy';
@@ -542,7 +542,7 @@ function pendingConfirmRow(item: PendingConfirmItem): CondRow {
     const o = item.order;
     const cond = o.triggerPrice !== null
         ? `${o.triggerCondition === 'above' ? '≥' : o.triggerCondition === 'below' ? '≤' : '觸價'} ${fmtNum(o.triggerPrice)}`
-        : o.priceType === 'LMT' && o.price !== null ? `限價 ${fmtNum(o.price)}` : '市價';
+        : o.priceType === 'LMT' && o.price !== null ? `限價 ${fmtNum(o.price)}` : marketName(o.priceType) ?? '市價';
     return {
         id: `confirm:${item.id}`,
         kind: item.owner.kind === 'bracket' ? 'bracket' : 'trigger',
