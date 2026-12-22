@@ -47,8 +47,11 @@ beforeEach(() => {
     for (const f of [m.rearm, m.handled, m.resolve, m.remove, m.positions]) f.mockReset();
     m.programs = [program({})];
     m.privMoney = false;
+    vi.useFakeTimers({ toFake: ['Date'] });
 });
-afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); vi.useRealTimers(); });
+/** A deliberate press: a moment after the last change. */
+const later = () => vi.setSystemTime(Date.now() + 600);
 
 it('reminds that protection did not carry over and rearms capped by the closable position', async () => {
     m.positions.mockResolvedValue(held(1));
@@ -82,7 +85,9 @@ it('never rearms without a known closable position', async () => {
 it('我已自行處理 asks once and only ends the tracking', async () => {
     await render();
     await act(async () => { button(/我已自行處理/)!.props.onClick(); });
+    await act(async () => { await button(/確認我已自行處理/)!.props.onClick(); });
     expect(m.handled).not.toHaveBeenCalled();
+    later();
     await act(async () => { await button(/確認我已自行處理/)!.props.onClick(); });
     expect(m.handled).toHaveBeenCalledWith('bkt-1', 'L1');
 });
@@ -92,8 +97,13 @@ it('a leg already past waits for the user: send asks twice, keep watches again',
     await render();
     await act(async () => { button(/送出平倉單/)!.props.onClick(); });
     expect(m.resolve).not.toHaveBeenCalled();
+    await act(async () => { await button(/再按一次/)!.props.onClick(); }); // a double-click never sends
+    await act(async () => { await button(/繼續盯價/)!.props.onClick(); });
+    expect(m.resolve).not.toHaveBeenCalled();
+    later();
     await act(async () => { await button(/再按一次/)!.props.onClick(); });
     expect(m.resolve).toHaveBeenCalledWith('bkt-1', 'L1', 'send');
+    later();
     await act(async () => { await button(/繼續盯價/)!.props.onClick(); });
     expect(m.resolve).toHaveBeenCalledWith('bkt-1', 'L1', 'keep');
 });
