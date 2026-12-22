@@ -18,7 +18,7 @@ import { depthTotalTitle, marketRowTitle } from '../lib/market-order-text';
 import { setPickedPrice } from '../lib/price-sync';
 import { fmtUsChange, fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { fmtPrice } from '../lib/utils/format';
-import { BookLockLabel } from './book-lock-label';
+import { BookLockLabel, TrialBadge } from './book-lock-label';
 import * as lockStyles from './book-lock-label.css';
 import { FitVol } from './fit-vol';
 import * as panel from './panel.css';
@@ -177,9 +177,9 @@ export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPr
                 />
             </div>
             {/* 放在最底：標示出現或消失時，上面五列與點價位置不動 */}
-            {lock && (
+            {(lock || (oddLot && book?.simtrade)) && (
                 <div className={lockStyles.depthRow}>
-                    <BookLockLabel lock={lock} />
+                    {lock ? <BookLockLabel lock={lock} /> : <TrialBadge />}
                 </div>
             )}
         </div>

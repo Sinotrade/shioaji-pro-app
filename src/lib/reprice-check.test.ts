@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../test/server-mode-confirmed';
+import { ensureServerMode } from './server-mode-ready';
 import type { Account } from './types/portfolio';
 import type { ContractInfo } from './types/contract';
 import type { Trade } from './types/order';
@@ -10,7 +12,8 @@ vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure }));
 import { cancelOrder, updateOrderPrice } from './shioaji';
 import { REPRICE_CHECK_MS } from './reprice-check';
-import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
+import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from './server-info-store';
+import { getApiBase } from './runtime';
 import { clearTickBands, setTickBands } from './tick-bands';
 
 const NOW = Date.UTC(2026, 11, 22, 2, 0); // 12/22（二）10:00 台北
@@ -202,4 +205,17 @@ it('查商品期間模擬／正式模式改變就不送', async () => {
     m.ensure.mockImplementation(async () => { mode(false); return TXF; });
     await expect(updateOrderPrice('id', 38000)).rejects.toMatchObject({ mutationNotStarted: true });
     expect(sent()).toEqual([]);
+});
+
+it('模式無法確認就不送改價；刪單不問模式', async () => {
+    forgetServerInfo(getApiBase());
+    setup(TXF);
+    vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
+    await expect(updateOrderPrice('id', 38000)).rejects.toMatchObject({ mutationNotStarted: true });
+    expect(m.post).not.toHaveBeenCalled();
+    vi.mocked(ensureServerMode).mockClear();
+    void cancelOrder('id').catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ensureServerMode).not.toHaveBeenCalled();
+    expect(m.post.mock.calls.map(c => c[0])).toContain('/api/v1/order/cancel_order');
 });
