@@ -2,7 +2,9 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
-vi.mock('../ui', () => import('../ui/test-double'));
+vi.mock('../hooks/use-esc-close', () => ({ useEscClose: () => undefined }));
+vi.mock('../lib/stream', () => ({ getQuote: () => undefined, subscribeQuoteStore: () => () => undefined }));
+vi.mock('../lib/conditional/demo', () => ({ conditionalDemoActive: () => false, DEMO_PRICES: {} }));
 vi.mock('../lib/trigger-engine', () => ({ getDisplayTriggers: () => [] }));
 vi.mock('../lib/bracket', () => ({ getBrackets: () => [] }));
 vi.mock('../lib/execution/background', () => ({ getBackgroundPrograms: () => [] }));
