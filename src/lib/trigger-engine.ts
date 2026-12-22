@@ -103,6 +103,7 @@ import type { OrderProgram } from './execution/model';
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest, rememberPctProgram } from './execution/background-bracket';
 import { marketOrderBlock, sameTradingDay } from './conditional/session';
+import { CLOCK_SLACK_MS, futuresGap, triggerHeld } from './futures-gap';
 import { trailStep, type TrailRules, type TrailState } from './conditional/trailing';
 import { pctToTicks } from './pct-ticks';
 import { PCT_PRICE_LOCKED } from './flash-trigger';
@@ -542,10 +543,12 @@ export function storedCreditProblem(t: Pick<TriggerOrder, 'code' | 'orderCode' |
 }
 
 /** #226 options a market / product cannot take, refused when created. */
-export function triggerOptionsProblem(t: Pick<TriggerOrder, 'send' | 'source' | 'validity' | 'orderLot' | 'account' | 'kind'> & { time?: TimeSpec }, now = Date.now()): string | null {
+export function triggerOptionsProblem(t: Pick<TriggerOrder, 'send' | 'source' | 'validity' | 'orderLot' | 'account' | 'kind'> & { time?: TimeSpec; code?: string; orderCode?: string }, now = Date.now()): string | null {
     if (t.validity && (!Number.isFinite(t.validity.until) || t.validity.until <= now)) return '有效期已過，未建立';
     if (t.time && (!Number.isFinite(t.time.at) || t.time.at <= now)) return '指定時間已過，未建立';
     if (t.kind === 'alert') return null;
+    const gap = timedGap(t);
+    if (gap) return `這個時間不收單，${gap}；請改別的時間`;
     const odd = isOddLot(t.orderLot);
     if (odd && t.source === 'opposite') return '零股觸價單只支援成交價';
     if (odd && t.send && t.send.type !== 'MKT') return '零股以漲跌停價限價送出，不能另選送出方式';
@@ -685,6 +688,12 @@ function tryFlatten() {
     });
 }
 
+/** 指定時間 inside the hours no order is taken: the reason. By the time that
+ * was set, not the clock now (no allowance for a clock that is off). */
+function timedGap(t: { time?: TimeSpec; code?: string; orderCode?: string; account?: TriggerOrder['account']; send?: TriggerSend }): string | null {
+    return t.time && t.time.kind !== 'flatten' && t.code ? futuresGap(gapContract(t), t.time.at, 0, t.send?.type === 'MKP') : null;
+}
+
 /** Fire every time order that is due; lapse the ones missed. */
 function checkTimed(now = Date.now()) {
     if (!executing) return;
@@ -712,6 +721,14 @@ function checkTimed(now = Date.now()) {
         // 時間出場: checked again when due — a market order the exchange would
         // refuse never goes out; the stop / take stay
         const block = t.bracketId ? timeExitBlock(t, now) : null;
+        const gap = block ? null : timedGap(t);
+        if (gap) {
+            triggers = triggers.filter(x => x.id !== t.id);
+            recordEnded(t, 'expired', `這個時間不收單，沒有送出；${gap}`);
+            commit();
+            notify({ kind: 'err', title: '時間條件單沒有執行', body: `${describe(t)}：這筆沒有送出，${gap}` });
+            continue;
+        }
         if (block) {
             triggers = triggers.filter(x => x.id !== t.id);
             commit();
@@ -2449,6 +2466,19 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
 }
 const ODD_PRICE_MISSING = '零股需要有效漲跌停價作為限價，未送出';
 
+/** Its contract, for the hours its orders are taken in. */
+const gapContract = (t: Partial<Pick<TriggerOrder, 'account' | 'code' | 'orderCode'>>) => t.account?.account_type !== 'F' ? null
+    : getCachedContract(t.orderCode ?? t.code!) ?? getCachedContract(t.code!) ?? { security_type: 'FUT' as const, code: t.orderCode ?? t.code };
+
+/** After the day close no order is taken until the night session: a trigger
+ * touched by a late price would be used up by an order the broker refuses.
+ * It stays armed and the first price of the next session decides. */
+const heldByGap = (t: TriggerOrder) => {
+    if (t.kind === 'alert' || t.time) return false;
+    const c = gapContract(t);
+    return !!c && triggerHeld(c);
+};
+
 function fire(t: TriggerOrder, lastPrice: number) {
     settleFromView(t);
     if (waitForExits(t, lastPrice)) return;
@@ -2602,6 +2632,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const still = triggers.some(x => x.id === id && x.pending);
         notify({ kind: 'err', title: still ? '觸價單未送出（仍待確認）' : '觸價單未送出', body: `${first.code} ${reason}` });
     };
+    const gap = futuresGap(gapContract(first), Date.now(), CLOCK_SLACK_MS, first.send?.type === 'MKP');
+    if (gap) { refused(gap); return; }
     const ctx = await sendContext(first, first.env!);
     if (typeof ctx === 'string') { refused(ctx); return; }
     settleFromView(first);
@@ -2833,6 +2865,7 @@ export function evaluateFeed(code: string, price: number, feed: Feed) {
     for (let t of triggers.slice()) {
         if (t.code !== code || feedOf(t) !== feed || t.suspended || t.pending || t.paused || t.ocoLock || t.time) continue;
         if (t.kind !== 'alert' && t.env !== env) continue;
+        if (heldByGap(t)) continue;
         const past = isPast(t, price);
         if (t.awaitingRecross) {
             // kept after 待確認: seeing the non-trigger side arms it again

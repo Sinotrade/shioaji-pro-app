@@ -30,7 +30,7 @@ vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModify
 vi.mock('../lib/flash-flatten-restore', async orig => ({ ...(await orig<typeof import('../lib/flash-flatten-restore')>()), restoreAfterUnfilledClose: m.watch }));
 vi.mock('../lib/shioaji', () => ({ cancelOrders: m.cancel }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
-vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
+vi.mock('../lib/stream', () => ({ getQuote: () => undefined, getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
 vi.mock('../ui', () => import('../ui/test-double'));
@@ -696,6 +696,22 @@ it('the preview uses the same entry / exit classification as placing (QA 10/13)'
     expect(m.bracket).not.toHaveBeenCalled();
 });
 
+
+it('平倉 while no order is taken after the day close: the protection is not touched', async () => {
+    m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [], env: 'e' });
+    const r = await mount({ order: PROTECT, net: 2 });
+    await arm(r);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        vi.setSystemTime(Date.UTC(2026, 11, 22, 6, 0)); // Tuesday 14:00 Taipei
+        m.stop.mockClear();
+        m.place.mockClear();
+        await act(async () => { await button(r, '平倉')!.props.onClick(); });
+    } finally { vi.useRealTimers(); }
+    expect(m.stop).not.toHaveBeenCalled();
+    expect(m.place).not.toHaveBeenCalled();
+    expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 平倉未送出', body: expect.stringContaining('夜盤 14:50 起可下單；停損停利維持不變') }));
+});
 
 it('a close refused right away (nothing went out) after the protection was ended: it is put back at once', async () => {
     m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });

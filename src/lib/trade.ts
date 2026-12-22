@@ -24,6 +24,7 @@ import {
     placeStockOrder,
 } from './shioaji';
 import { getStreamStatus } from './stream';
+import { futuresGapProblem } from './futures-gap';
 import { getTradingMirrorFresh } from './trading-mirror-lease';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
 import { ensureServerMode } from './server-mode-ready';
@@ -215,6 +216,8 @@ export async function placeQuickOrder(
     const sameServerMode = opts?.serverMode ?? captureServerMode();
     const capturedAccount = opts?.account ?? (isFuturesContract(contract) ? getAccountState().selectedFutures : getAccountState().selectedStock) ?? undefined;
     assertTradingLive();
+    const gap = futuresGapProblem(contract, { rangeMarket: price === null && opts?.futuresPriceType === 'MKP' });
+    if (gap) throw mutationNotStartedError(gap);
     if ((opts?.source ?? 'manual') === 'manual') await ensureServerMode(sameServerMode, { dialog: opts?.ocType !== 'Cover' });
     if (contract.security_type === 'IND') {
         throw mutationNotStartedError('指數商品僅提供行情，不可下單');

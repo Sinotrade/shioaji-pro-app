@@ -10,6 +10,7 @@ import { noteMutationIntent } from './mutation-intent';
 import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
+import { futuresGapProblem } from './futures-gap';
 import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type CancelWait } from './trade-mutations';
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
@@ -1094,6 +1095,12 @@ export function placeStockOrder(
     }).finally(requestDone);
 }
 
+/** 日盤收盤後不收單的時段：不送出（確認視窗開著時也可能跨過收盤，送出前再查一次） */
+function assertOutsideGap(contracts: readonly ContractBase[], rangeMarket = false) {
+    const problem = contracts.map(c => futuresGapProblem(c, { rangeMarket })).find(Boolean);
+    if (problem) throw Object.assign(new Error(problem), { mutationNotStarted: true as const });
+}
+
 export function placeFuturesOrder(
     contract: ContractBase,
     order: FuturesOrderReq,
@@ -1108,7 +1115,7 @@ export function placeFuturesOrder(
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
+    }, selected, { ...opts, beforeDispatch: () => { opts?.beforeDispatch?.(); assertOutsideGap([contract], order.price_type === 'MKP'); } }).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
 }
 
 /** Preflight for cancel/update. Shioaji 1.7.6 fixed Sinotrade/Shioaji#235
@@ -1918,7 +1925,7 @@ export function placeComboOrder(
             ...(combo.combo_type ? { combo_type: combo.combo_type } : {}),
         },
         order: { ...order, account: acc },
-    }, acc, opts).then(ensureAccepted);
+    }, acc, { ...opts, beforeDispatch: () => { opts?.beforeDispatch?.(); assertOutsideGap(combo.legs as ContractBase[]); } }).then(ensureAccepted);
 }
 
 export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno'>) {

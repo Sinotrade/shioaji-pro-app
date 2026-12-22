@@ -656,3 +656,50 @@ describe('停損＋停利＋移動停損都勾：一筆進場只會出場一次'
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('收盤到夜盤開盤之間不收單', () => {
+    const at = (h: number, mi: number) => vi.setSystemTime(Date.UTC(2026, 11, 22, h - 8, mi));
+
+    /** the stream stays connected */
+    const until = async (h: number, mi: number) => {
+        const end = Date.UTC(2026, 11, 22, h - 8, mi);
+        while (Date.now() < end) { await vi.advanceTimersByTimeAsync(Math.min(20_000, end - Date.now())); await heartbeat(); }
+    };
+
+    it('a price past the stop at 13:46 does not fire or use it up; the first price from 15:00 does', async () => {
+        at(13, 40);
+        await boot();
+        await addStop();
+        await tick(48300);
+        await until(13, 46);
+        await tick(47900);
+        await until(14, 55);
+        await tick(47900);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(only().pending).toBeUndefined();
+        await until(15, 0);
+        await tick(47850);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(engine.getTriggers()).toHaveLength(0);
+    });
+
+    it('a stop waiting for confirmation is not sent then and stays', async () => {
+        at(13, 40);
+        await restoredStop();
+        await tick(47900);
+        at(14, 0);
+        await engine.resolvePendingTrigger(only().id, 'send');
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(only().pending).toBeTruthy();
+        expect(m.notify.mock.calls.map(([n]) => (n as { body: string }).body).join()).toContain('夜盤 14:50 起可下單');
+    });
+
+    it('指定時間 in those hours is refused when set', async () => {
+        at(13, 40);
+        await boot();
+        const said = await addStop({ time: { kind: 'send', at: Date.UTC(2026, 11, 22, 6, 0) } }).catch((e: Error) => e);
+        expect(JSON.stringify([said, String(said), m.notify.mock.calls])).toContain('這個時間不收單');
+        expect(engine.getTriggers()).toHaveLength(0);
+    });
+});
