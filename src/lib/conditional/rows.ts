@@ -7,7 +7,7 @@
 // checks. The UI never shows which engine runs a row.
 
 import { triggerCreditText } from '../trigger-credit';
-import { EXIT_WAIT_TEXT } from '../bracket-core';
+import { exitHoldText, EXIT_WAIT_TEXT } from '../bracket-core';
 import {
     bracketPhase,
     isLive,
@@ -181,7 +181,7 @@ export const PENDING_SHORT: Record<RestoreReason, string> = {
 };
 
 function triggerStatus(t: TriggerOrder, s: Sources): { text: string; tone: Tone } {
-    if (t.pending) return { text: `${PENDING_SHORT[t.pending.reason ?? 'restart']}，未自動送出`, tone: 'err' };
+    if (t.pending) return { text: `${exitHoldText(t.history) ?? PENDING_SHORT[t.pending.reason ?? 'restart']}，未自動送出`, tone: 'err' };
     if (t.suspended) return { text: `已停用：${t.suspended}`, tone: 'err' };
     if (t.paused) return { text: '已暫停', tone: 'warn' };
     if (t.kind !== 'alert' && t.env !== s.envNow) {
