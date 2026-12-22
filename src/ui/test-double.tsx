@@ -66,9 +66,9 @@ export const Slider = ({ value, label, onChange, min, max, step = 1, disabled, v
         onChange: (e: { target: { value: string } }) => onChange(Number(e.target.value)),
     });
 
-export const Segmented = <T extends string | number>({ value, onChange, options, label }: SegmentedProps<T>) =>
+export const Segmented = <T extends string | number>({ value, onChange, options, label, disabled }: SegmentedProps<T>) =>
     h('div', { 'aria-label': label },
-        options.map((o) => h('button', { key: String(o.value), 'aria-pressed': o.value === value, onClick: () => { if (o.value !== value) onChange(o.value); } }, o.label)));
+        options.map((o) => h('button', { key: String(o.value), disabled, 'aria-pressed': o.value === value, onClick: () => { if (o.value !== value) onChange(o.value); } }, o.label)));
 
 export const RadioGroup = ({ value, onChange, label, items }: RadioGroupProps) =>
     h('div', { role: 'radiogroup', 'aria-label': label },

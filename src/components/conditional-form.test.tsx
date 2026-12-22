@@ -159,6 +159,45 @@ describe('NewConditionalDialog', () => {
         expect(m.bracket.mock.calls[0]![0]).toMatchObject({ action: 'Sell', plan: { trail: { activateTicks: 20, distanceTicks: 15, stepTicks: 1 } } });
     });
 
+    it('括號單 時間出場: 成交後 N 分鐘 goes out with the plan; the summary says it in one sentence', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
+        const r = render();
+        await click(r, '括號單');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await type(r, '第 1 層停利檔數', '30');
+        await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '時間出場')[0]!.props.onClick(); });
+        expect(text(r.root)).toContain('請輸入時間出場的時間');
+        await click(r, '成交後');
+        await type(r, '成交後幾分鐘出場', '0');
+        expect(text(r.root)).toContain('時間出場要填成交後 1～1440 分鐘');
+        await type(r, '成交後幾分鐘出場', '30');
+        expect(text(r.root)).toContain('成交後 30 分鐘還沒出場的部分以市價出場');
+        expect(text(r.root)).toContain('還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單');
+        await click(r, '建立');
+        expect(m.bracket).toHaveBeenCalledTimes(1);
+        expect(m.bracket.mock.calls[0]![0].plan).toMatchObject({ stopTicks: 40, timeExit: { afterMin: 30 } });
+        vi.useRealTimers();
+    });
+
+    it('括號單 時間出場: a time that takes no market order cannot be created, with the reason', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
+        const r = render();
+        await click(r, '括號單');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await type(r, '第 1 層停利檔數', '30');
+        await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '時間出場')[0]!.props.onClick(); });
+        await type(r, '時間出場的時間', '13:50');
+        expect(text(r.root)).toContain('不在交易時段');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        await type(r, '時間出場的時間', '13:40');
+        expect(button(r, '建立').props.disabled).toBe(false);
+        vi.useRealTimers();
+    });
+
     it('stocks: 整股／盤中零股 like the order ticket; 盤後零股 and 融資券 say why they are not offered (QA 10/12)', async () => {
         const r = render(STK);
         const all = text(r.root);

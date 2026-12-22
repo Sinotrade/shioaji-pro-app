@@ -157,3 +157,12 @@ describe('withFlattenLock', () => {
         expect(await withFlattenLock('k', async () => undefined)).toBe(true);
     });
 });
+
+it('a bracket with 時間出場: the restored stop / take do not include it, and it is said', async () => {
+    const notify = vi.fn();
+    const out = await restoreAfterUnfilledClose(2, [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2, timed: true }], 'TXFR1', '口', {
+        readClose: async () => ({ final: true, filled: 0 }), readHeld: async () => 2, last: () => 100, envOk: () => true, restore: async () => true,
+        notify, sleep: async () => undefined });
+    expect(out).toBe('restored');
+    expect(notify.mock.calls[0]![0].body).toContain('不含移動停損與時間出場');
+});
