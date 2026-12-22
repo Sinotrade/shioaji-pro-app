@@ -41,7 +41,7 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accoun
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null,
     selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => ({ code: '00646', security_type: 'STK', limit_up: 99999.95, limit_down: 0.01 }) }));
 vi.mock('./quote-ownership', () => ({ retainQuote: (...args: unknown[]) => { m.retain(...args); return () => undefined; } }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.positionsAt, needsReconcile: false, error: null },
