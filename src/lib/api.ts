@@ -218,6 +218,7 @@ async function runWithTimeout<T>(
 // (e.g. the Agent idempotency classifier) must not treat it as not sent.
 async function throwApiError(res: Response, path?: string): Promise<never> {
     let detail = '';
+    let reason = ''; // what the server said, without our additions
     let errorCode: string | undefined;
     try {
         const data = (await res.json()) as {
@@ -227,6 +228,7 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
         detail =
             data.message ??
             (typeof data.details === 'string' ? data.details : '');
+        reason = detail.trim();
         if (data.details && typeof data.details !== 'string') {
             const code = (data.details as { error_code?: unknown }).error_code;
             if (typeof code === 'string') errorCode = code;
@@ -237,7 +239,7 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
     }
     const text = (detail || res.statusText).trim();
     const outcome = path && ORDER_OUTCOME_PATHS.has(path)
-        ? classifyHttpOrderError(res.status, errorCode, text)
+        ? classifyHttpOrderError(res.status, errorCode, reason ? text : '')
         : null;
     if (outcome === 'unknown') {
         throw Object.assign(

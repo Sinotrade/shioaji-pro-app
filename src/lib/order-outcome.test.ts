@@ -41,15 +41,21 @@ describe('classifyHttpOrderError (#249)', () => {
         [503, undefined, 'unavailable', 'not-sent'],
         [401, undefined, 'Token is expired', 'not-sent'],
         [401, undefined, 'unauthorized', null],
-        [400, undefined, '502: <html>bad gateway</html>', 'unknown'],
-        [400, undefined, 'decode 2xx body: expected value', 'unknown'],
-        [400, undefined, 'error decoding response body', 'unknown'],
         [400, undefined, 'price 502: out of range', null],
         [500, undefined, 'NotConnected: gateway', 'not-sent'], // SDK 1.7.7
         [400, undefined, 'price out of range', null],
         [422, undefined, 'bad params', null],
     ] as const)('%i %s %s → %s', (status, code, message, expected) => {
         expect(classifyHttpOrderError(status, code, message)).toBe(expected);
+    });
+});
+
+describe('a 400 around an error of the order gateway', () => {
+    it.each(['502: <html>bad gateway</html>', '502 Bad Gateway: x', '500 Internal Server Error: x', '408: x', 'Decode: x', 'Protocol: x', 'InvalidResponse: x', 'Order: x', 'Query: x', 'Encoding: x', 'Internal: x', 'UpstreamError: x', 'decode 2xx body: expected value', 'error decoding response body', ''])('%j: the order may stand', message => {
+        expect(classifyHttpOrderError(400, undefined, message)).toBe('unknown');
+    });
+    it.each(['EntryReject: 額度不足', '422: bad params', '價格超出漲跌停', 'Account not signed: x'])('%j is a refusal', message => {
+        expect(classifyHttpOrderError(400, undefined, message)).toBeNull();
     });
 });
 
@@ -61,6 +67,7 @@ describe('apiPost order errors (#249)', () => {
         { name: 'SDK 503 NotConnected', res: () => json(503, { code: 503, message: 'not connected', details: { error_code: 'NotConnected' } }), kind: 'not-sent' },
         { name: '503 maintenance', res: () => json(503, { code: 503, message: 'system maintenance' }), kind: 'not-sent' },
         { name: '500, sent then disconnected or never connected', res: () => json(500, { code: 500, message: 'unavailable: error sending request' }), kind: 'unknown' },
+        { name: '400 without a reason', res: () => json(400, { code: 400, message: '', details: { a: 1 } }), kind: 'unknown' },
         { name: '400 around a 502', res: () => json(400, { code: 400, message: '502: bad gateway' }), kind: 'unknown' },
         { name: 'SDK 1.7.7 500 NotConnected', res: () => json(500, { code: 500, message: 'NotConnected: gateway' }), kind: 'not-sent' },
         { name: 'broker rejection 400', res: () => json(400, { code: 400, message: 'price out of range' }), kind: 'rejected' },
