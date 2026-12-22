@@ -53,7 +53,7 @@ import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { isSharedOrder, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
@@ -1648,7 +1648,7 @@ function FlashOrderTw({
         cancelTimers.current.add(timer);
         let results: PromiseSettledResult<Trade>[];
         try {
-            results = await cancelEligible(targets, eligible => cancelOrders(eligible, undefined, cancelGuard()));
+            results = await cancelEligible(targets, eligible => cancelOrders(eligible, undefined, cancelGuard(), undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
         } catch (e) {
             release(ids);
             throw e;
@@ -1689,7 +1689,7 @@ function FlashOrderTw({
             return;
         }
         noteOrderTraceEntry(targets.map((t) => t.order.id), 'flash 全刪');
-        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
+        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
         const summary = cancellationSummary(results, mine.some(isSharedOrder));
         notify({
             kind: summary.kind,
@@ -1721,7 +1721,7 @@ function FlashOrderTw({
                 return;
             }
             noteOrderTraceEntry(targets.map((t) => t.order.id), side === 'buy' ? 'flash 買全刪' : 'flash 賣全刪');
-            const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
+            const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
             const summary = cancellationSummary(results, mine.some(isSharedOrder));
             notify({ kind: summary.kind, title, body: `${code}：${summary.body}` });
             onOrdersChangedRef.current?.();

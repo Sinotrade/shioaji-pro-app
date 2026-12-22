@@ -2,7 +2,7 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/worki
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
-import { CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { classifyOrderError } from '../lib/order-outcome';
@@ -503,7 +503,8 @@ export function OrdersPane({
         setBusy({ done: 0, total: targets.length });
         const results = await cancelEligible(targets, ids => {
             noteOrderTraceEntry(ids, 'orders tab');
-            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b));
+            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b),
+                undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE));
         });
         setBusy(null);
         setSelected(new Set());
