@@ -339,8 +339,11 @@ describe('平倉：權證先確認能平倉，才取消停損停利', () => {
     it('模式無法確認：平倉不送，停損停利不動', async () => {
         const r = await mount(wrt, held(wrt, 2000));
         await arm(r);
+        vi.mocked(ensureServerMode).mockClear();
         vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
         await act(async () => { await button(r, '平倉').props.onClick(); });
+        // 數量來自按下時那個模式的持倉：有開確認視窗也要比對
+        expect(vi.mocked(ensureServerMode).mock.calls[0]![1]?.dialog).toBeFalsy();
         expect(mocks.stop).not.toHaveBeenCalled();
         expect(mocks.stockExit).not.toHaveBeenCalled();
         expect(mocks.place).not.toHaveBeenCalled();

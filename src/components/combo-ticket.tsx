@@ -49,7 +49,7 @@ import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-in
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
-import { captureSelectedAccount, usableCapturedAccount } from '../lib/order-account';
+import { captureSelectedAccount, ORDER_INPUT_CHANGED_MESSAGE, pressedAccount, usableCapturedAccount } from '../lib/order-account';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
@@ -634,6 +634,10 @@ export function ComboTicket() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey, effectiveType]);
 
+    // 使用者選的內容（自動帶入的淨價不算）：等 /info 期間改了就不送
+    const inputKey = [legKey, effectiveType, action, qty, orderType, priceTouched ? price : ''].join('|');
+    const inputKeyRef = useRef(inputKey);
+    inputKeyRef.current = inputKey;
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -662,9 +666,11 @@ export function ComboTicket() {
         try {
             const sameServerMode = captureServerMode();
             assertTradingLive();
+            // 帳戶在按下這一刻固定並明確傳入（#139）
+            const comboAccountOf = pressedAccount('F');
             await ensureServerMode(sameServerMode);
-            // 帳戶在送出這一刻固定並明確傳入（#139）
-            const comboAccount = captureSelectedAccount('F');
+            const comboAccount = comboAccountOf();
+            if (inputKeyRef.current !== inputKey) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
             if (!comboAccount) throw new Error('缺少有效的期貨下單帳戶');
             const trade = await placeComboOrder(buildOrderCombo(), {
                 action,

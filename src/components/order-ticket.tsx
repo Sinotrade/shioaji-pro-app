@@ -36,7 +36,8 @@ import {
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import {
     ACCOUNT_CHANGED_MESSAGE,
-    captureSelectedAccount,
+    ORDER_INPUT_CHANGED_MESSAGE,
+    pressedAccount,
     isAccountAvailable,
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
@@ -377,6 +378,14 @@ function TwOrderTicket({
     const notStartedOf = (e: unknown) => (e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null)?.mutationNotStarted
         || (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected ? null : undefined;
 
+    // 使用者填的內容（自動帶入的現價不算）：等 /info 期間改了就不送，不管會不會跳確認
+    const inputKey = [action, qty, priceType, orderType, octype, orderCond, daytradeShort, bracketOn, stopPrice, takePrice, priceTouched.current ? price : ''].join('|');
+    const inputKeyRef = useRef(inputKey);
+    inputKeyRef.current = inputKey;
+    const assertInputUnchanged = (isContextCurrent: () => boolean) => {
+        if (inputKeyRef.current !== inputKey || !isContextCurrent()) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
+    };
+
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -389,9 +398,12 @@ function TwOrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
+            const accountOf = pressedAccount(isFutures ? 'F' : 'S');
             await ensureServerMode(sameServerMode, { dialog: true });
+            const pressed = accountOf();
+            assertInputUnchanged(isContextCurrent);
             const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot,
-                () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
+                () => ticketExit(pressed, qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
@@ -437,7 +449,7 @@ function TwOrderTicket({
                     octype,
                 });
                 if (invalid) throw new Error(invalid);
-                entryAccount = captureSelectedAccount(isFutures ? 'F' : 'S');
+                entryAccount = pressed;
                 if (!entryAccount) {
                     throw new Error('括號單需要有效的下單帳戶');
                 }
@@ -455,7 +467,7 @@ function TwOrderTicket({
             // 送單帳戶在確認前固定（#139）：確認視窗開著時，本視窗其他面板
             // 仍可改選帳戶 — 送出時不再重新解析，改為比對後中止
             const orderAccount =
-                entryAccount ?? captureSelectedAccount(isFutures ? 'F' : 'S');
+                entryAccount ?? pressed;
             if (!orderAccount) {
                 throw new Error('缺少有效的下單帳戶，請重新選擇帳戶');
             }
@@ -727,6 +739,7 @@ function TwOrderTicket({
                 throw new Error('分倉設定無效');
             }
             await ensureServerMode(sameServerMode, { dialog: true });
+            assertInputUnchanged(isContextCurrent);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
                 if (problem) throw new Error(problem);

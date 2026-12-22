@@ -20,6 +20,7 @@ import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, 
 import { getApiBase } from '../lib/runtime';
 import { captureServerMode } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
+import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
 import { useFlashLadder } from '../hooks/use-flash-ladder';
@@ -1291,7 +1292,10 @@ function FlashOrderTw({
         try {
             // 伺服器模式在點下去的當下（任何等待之前）就固定，送出前比對
             const serverMode = captureServerMode();
+            const prot = protectRef.current;
             await ensureServerMode(serverMode, { dialog: true });
+            // 等待期間改了數量、帳戶或商品：不送
+            if (Math.max(1, qtyRef.current) !== q || !isContextCurrent() || !accountMatches(accountRef.current, capturedAccount)) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
             // 等 /info 的那一下若已鎖定，就不送
             if (!armedRef.current) throw new Error('閃電下單已鎖定，這筆沒有送出');
             // 信用檢查（與 K 線圖共用）：融資買進／融券賣出先看可否融資券（查詢失敗不擋，
@@ -1312,7 +1316,6 @@ function FlashOrderTw({
                 if (!accountMatches(accountRef.current, capturedAccount)) throw new Error('帳戶已變更，已停止後續下單');
             };
             // #216 自動停損停利：進場（開倉或加碼）附括號單；減倉照送不附；反手不送
-            const prot = protectRef.current;
             // a 新倉 order always opens (a separate position): it gets protection
             const effectNow = () => protectEffect(positionEffect(heldRef.current.held, action, q), futures ? 'F' : 'S', clickOrder.octype);
             const effect = effectNow();
@@ -1801,7 +1804,7 @@ function FlashOrderTw({
                 // #216 停損停利 first: ended before the close goes out, so no exit can
                 // fire on top of it; an exit that is out or unknown blocks the close
                 // (the server mode before that: a close that cannot go out never costs the protections)
-                await ensureServerMode(serverMode, { notDone: '平倉沒有送出，停損停利維持不變', dialog: true });
+                await ensureServerMode(serverMode, { notDone: '平倉沒有送出，停損停利維持不變' });
                 stop = await flashStopProtections(protectionScopeOf(account, true));
                 if (stop.blocked.length || stop.failed.length) {
                     notify({ kind: 'err', title: '⚡ 平倉未送出', body: stop.blocked.length

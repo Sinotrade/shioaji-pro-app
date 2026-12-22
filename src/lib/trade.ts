@@ -215,7 +215,7 @@ export async function placeQuickOrder(
     const sameServerMode = opts?.serverMode ?? captureServerMode();
     const capturedAccount = opts?.account ?? (isFuturesContract(contract) ? getAccountState().selectedFutures : getAccountState().selectedStock) ?? undefined;
     assertTradingLive();
-    if ((opts?.source ?? 'manual') === 'manual') await ensureServerMode(sameServerMode, { dialog: true });
+    if ((opts?.source ?? 'manual') === 'manual') await ensureServerMode(sameServerMode, { dialog: opts?.ocType !== 'Cover' });
     if (contract.security_type === 'IND') {
         throw mutationNotStartedError('指數商品僅提供行情，不可下單');
     }
@@ -446,7 +446,7 @@ export async function placeStockExitByShares(
     // 一次確認、兩腳送出：整批用同一個伺服器模式閘門，任一腳之前變了就不送
     const serverMode = opts?.serverMode ?? captureServerMode();
     assertTradingLive();
-    await ensureServerMode(serverMode, { dialog: true });
+    await ensureServerMode(serverMode);
     if (!capturedAccount || capturedAccount.account_type !== 'S') throw mutationNotStartedError('缺少股票平倉帳戶');
     if (contractMarket(contract.security_type) !== 'S') throw mutationNotStartedError('股票股數平倉僅支援股票');
     if (!Number.isSafeInteger(shares) || shares <= 0) throw mutationNotStartedError('平倉股數必須是正整數');

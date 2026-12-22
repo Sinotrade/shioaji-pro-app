@@ -31,8 +31,8 @@ vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: m.working, loadi
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code ? m.quotes[code] : undefined), useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
 vi.mock('../hooks/use-hotkeys', () => ({ TICKET_ACTION_EVENT: 'sj-ticket-action' }));
-vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ selectedFutures: m.account }), getAccountState: () => ({ accounts: [m.account] }) }));
-vi.mock('../lib/order-account', () => ({ captureSelectedAccount: () => m.account, usableCapturedAccount: (a: unknown) => a }));
+vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ selectedFutures: m.account }), getAccountState: () => ({ accounts: [m.account], selectedFutures: m.account }) }));
+vi.mock('../lib/order-account', async (orig) => ({ ...(await orig<typeof import('../lib/order-account')>()), captureSelectedAccount: () => m.account, usableCapturedAccount: (a: unknown) => a }));
 vi.mock('../lib/combo-pick', () => ({ useComboPick: () => null }));
 vi.mock('../lib/option-pick', () => ({ useOptionLegPick: () => null }));
 vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
@@ -55,6 +55,7 @@ vi.mock('./combo-strategy', () => ({ OptionStrategyBuilder: () => null }));
 vi.mock('./refresh-button', () => ({ RefreshButton: () => null }));
 
 import { reportDailyPnl, setRiskSettings } from '../lib/risk';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { getApiBase } from '../lib/runtime';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
 import { ComboTicket } from './combo-ticket';
@@ -138,6 +139,16 @@ describe('manual combo send', () => {
         expect(m.place).not.toHaveBeenCalled();
         expect(operationNotice(m.notify, '風控阻擋')).toMatchObject({ kind: 'err', title: '風控阻擋', body: expect.stringMatching(reason) });
     });
+});
+
+it('manual combo: an account switched while the mode is being asked sends nothing', async () => {
+    const pressed = m.account;
+    await render();
+    vi.mocked(ensureServerMode).mockImplementationOnce(async () => { m.account = { ...pressed, account_id: 'B' }; });
+    await sendManual();
+    m.account = pressed;
+    expect(m.place).not.toHaveBeenCalled();
+    expect(m.notify.mock.calls.some(c => String(c[0].body).includes('帳戶已變更'))).toBe(true);
 });
 
 describe('到價監控 auto-send', () => {

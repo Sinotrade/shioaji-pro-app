@@ -287,9 +287,10 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
-        const serverMode = captureServerMode();
-        await ensureServerMode(serverMode, { dialog: true });
+    // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
+    // 批次平倉整批用按下時的同一個 serverMode
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+        await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -377,9 +378,10 @@ export function PositionsPane({
         let ok = 0;
         let notSent = 0;
         let firstErr = '';
+        const serverMode = captureServerMode();
         for (const p of targets) {
             try {
-                await closeOne(p, 'close');
+                await closeOne(p, 'close', serverMode);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;

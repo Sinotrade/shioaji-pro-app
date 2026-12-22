@@ -93,6 +93,25 @@ describe('a manual order pressed while the mode is unknown', () => {
         await placeStockExitByShares(contract, 'Sell', 1200, account);
         expect(m.stock).toHaveBeenCalledTimes(2);
     });
+    // 平倉的數量來自按下時那個模式的持倉：有開確認視窗也不能帶到另一個模式
+    it('a close is refused in the other mode even with the order confirmation on', async () => {
+        m.confirms = true;
+        reconnecting(true);
+        m.info.mockResolvedValue({ simulation: false });
+        await expect(buy({ ocType: 'Cover' })).rejects.toMatchObject({ mutationNotStarted: true });
+        reconnecting(true);
+        await expect(placeStockExitByShares(contract, 'Sell', 1200, account)).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.confirm).not.toHaveBeenCalled();
+        expect(m.stock).not.toHaveBeenCalled();
+    });
+    it('a guard taken before the switch is refused also when the new mode is already known', async () => {
+        reconnecting(true);
+        known(true);
+        const same = captureServerMode();
+        known(false);
+        await expect(ensureServerMode(same)).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.info).not.toHaveBeenCalled();
+    });
     it('with the order confirmation on, the dialog is what shows a newly learned mode', async () => {
         m.confirms = true;
         reconnecting(true);
