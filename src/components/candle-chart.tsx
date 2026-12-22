@@ -3,7 +3,9 @@ import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome'
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
-import { EmptyAnswerError, emptyUnconfirmed, nextQuotaReset, quotaMessage, QUOTA_CHECK_TTL_MS } from '../lib/quote-quota';
+import { checkQuoteQuota, EmptyAnswerError, emptyUnconfirmed, nextQuotaReset, quotaMessage, QUOTA_CHECK_TTL_MS, QUOTA_USED_TEXT } from '../lib/quote-quota';
+import { PARTIAL_HISTORY_TEXT, RETRY_DELAYS_MS, scheduleRetry, sessionHistoryMissing } from '../lib/history-retry';
+import { getApiBase } from '../lib/runtime';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
 
@@ -34,6 +36,7 @@ import {
     Crosshair,
     Eye,
     EyeOff,
+    TriangleAlert,
     Lock,
     LockOpen,
     Maximize2,
@@ -183,6 +186,8 @@ import {
     aggregate,
     dateStrOffset,
     kbarsToCandles,
+    nowWallClockUtc,
+    wallClockToUtc,
 } from '../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { createOhlcStore } from '../lib/ohlc-legend';
@@ -470,6 +475,12 @@ export function CandleChart({
     const [historySeq, setHistorySeq] = useState(0);
     // 連線恢復後重抓（#398）：只換失敗那份歷史的 revision（keyRevisionRef），這裡只負責重跑載入
     const [recoverySeq, setRecoverySeq] = useState(0);
+    // 部分歷史沒有查到（#650）：圖上的說明；載入後等第一筆行情比對有沒有缺；已重查幾次；
+    // 等重查或等重置時不另外補抓斷層
+    const [historyNotice, setHistoryNotice] = useState<string | null>(null);
+    const [historyWatch, setHistoryWatch] = useState<{ last: number; settle: (missing: boolean) => void } | null>(null);
+    const historyTriesRef = useRef(new Map<string, number>());
+    const historyHoldRef = useRef(false);
     const gapReloadAtRef = useRef(0);
     // #545／#552 切走再切回來：快取的歷史停在當初查的時間點，之後即時畫的 K 棒在重建時丟掉、
     // 切走期間這組也沒收成交。送出查詢之後這張圖收過這份歷史涵蓋的成交，快取就已過時：
@@ -1247,6 +1258,7 @@ export function CandleChart({
             barsRef.current = [];
             rawRef.current = [];
             gapReloadAtRef.current = 0;
+            setHistoryNotice(null);
             setDataVersion((v) => v + 1); // 指標跟著清
         }
         setEmpty(false);
@@ -1390,6 +1402,59 @@ export function CandleChart({
         }
         if (memo?.rev !== revision) remember(historyMemoRef.current, historyKey, { rev: revision, seq: tradeSeq });
         const [start, end] = [dateStrOffset(tf.days), dateStrOffset(0)];
+        // 這一組已經有畫：留著（含即時畫的），接上載入期間的成交
+        const keepDrawn = () => {
+            const bars = barsRef.current;
+            const raw = rawRef.current;
+            // 重抓時補進來的「行情 store 目前那一筆」早就畫過，不重複加量
+            const pend = pendingTradesRef.current;
+            pend.trades = pend.trades.filter((t) => t !== replayedTradeRef.current);
+            const tail = takePending(bars, raw[raw.length - 1]?.time ?? -Infinity);
+            applyBars(bars);
+            lastBarRef.current = tail;
+            loadedKeyRef.current = loadKey;
+            if (pagedDaysRef.current.key === loadKey) oldestDay = pagedDaysRef.current.days;
+            loadMoreRef.current = loadMore;
+        };
+        // 部分歷史沒有查到（#650）：流量用完就等 08:00 重置；否則最多再查三次（見 history-retry），
+        // 都沒查到就請使用者更新。離開這一組（換商品、關閉、手動更新）時由 cleanup 取消
+        const reload = (next: number) => {
+            remember(keyRevisionRef.current, historyKey, next);
+            setRecoverySeq(next);
+        };
+        const waitForReset = () => {
+            if (cancelled) return;
+            historyHoldRef.current = true;
+            setHistoryNotice(QUOTA_USED_TEXT);
+            stopWaiting();
+            stopWaiting = reloadAfterRecovery(new EmptyAnswerError('used'), { contract, start, end, revision }, reload);
+        };
+        const settle = (missing: boolean) => {
+            if (cancelled) return;
+            const tries = historyTriesRef.current.get(historyKey) ?? 0;
+            if (!missing) {
+                historyTriesRef.current.delete(historyKey);
+                setHistoryNotice(null);
+                return;
+            }
+            historyHoldRef.current = true;
+            void checkQuoteQuota().then((quota) => {
+                if (cancelled) return;
+                if (quota === 'used') waitForReset();
+                else if (tries >= RETRY_DELAYS_MS.length) {
+                    historyHoldRef.current = false;
+                    setHistoryNotice(PARTIAL_HISTORY_TEXT);
+                } else {
+                    stopWaiting();
+                    stopWaiting = scheduleRetry(`chart|${JSON.stringify([getApiBase(), contract, start, end])}`, tries, (next) => {
+                        remember(historyTriesRef.current, historyKey, tries + 1);
+                        reload(next);
+                    }, waitForReset);
+                }
+            });
+        };
+        setHistoryWatch(null);
+        historyHoldRef.current = false;
         fetchChartHistory(contract, start, end, {
             revision,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
@@ -1400,6 +1465,25 @@ export function CandleChart({
                 // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
                 const raw = toRaw(k);
                 const bars = aggregate(raw, tf.minutes, dayShift, barOfLabel);
+                if (!usContract) {
+                    const newest = k.datetime[k.datetime.length - 1];
+                    const last = newest ? wallClockToUtc(newest) : -Infinity;
+                    setHistoryWatch({ last, settle });
+                    // 平日還沒有今天的：流量用完的話，收盤後沒有成交可以比對也要說明
+                    const now = nowWallClockUtc();
+                    const weekday = new Date(now * 1000).getUTCDay();
+                    if (last >= now - (now % 86400)) setHistoryNotice(null);
+                    else if (newest && weekday > 0 && weekday < 6) {
+                        void checkQuoteQuota().then((quota) => {
+                            if (quota === 'used' && !historyHoldRef.current) waitForReset();
+                        });
+                    }
+                    // 自動重查還是沒有更新的：不蓋掉這段期間即時畫的
+                    if ((historyTriesRef.current.get(historyKey) ?? 0) > 0 && barsRef.current.length && last <= (rawRef.current[rawRef.current.length - 1]?.time ?? -Infinity)) {
+                        keepDrawn();
+                        return;
+                    }
+                }
                 if (bars.length === 0) {
                     clearSeries();
                     setEmpty(true);
@@ -1439,19 +1523,13 @@ export function CandleChart({
                 });
                 // 流量用完、更新拿到空的結果，這一組已經有畫：留著（含即時畫的），接上載入期間的成交（#650）
                 const quota = quotaMessage(error);
-                if (quota && barsRef.current.length) {
-                    const bars = barsRef.current;
-                    const raw = rawRef.current;
-                    // 重抓時補進來的「行情 store 目前那一筆」早就畫過，不重複加量
-                    const pend = pendingTradesRef.current;
-                    pend.trades = pend.trades.filter((t) => t !== replayedTradeRef.current);
-                    const tail = takePending(bars, raw[raw.length - 1]?.time ?? -Infinity);
-                    applyBars(bars);
-                    lastBarRef.current = tail;
-                    loadedKeyRef.current = loadKey;
-                    if (pagedDaysRef.current.key === loadKey) oldestDay = pagedDaysRef.current.days;
-                    loadMoreRef.current = loadMore;
-                    notify({ kind: 'err', title: 'K 線歷史沒有更新，保留原本的資料', body: quota });
+                const retried = (historyTriesRef.current.get(historyKey) ?? 0) > 0;
+                if (emptyUnconfirmed(error) && !usContract) setHistoryWatch({ last: -Infinity, settle });
+                if ((quota || retried) && barsRef.current.length) {
+                    keepDrawn();
+                    // 自動重查的結果寫在圖上就好，不每次跳通知；重查時出錯也不清掉已有的圖
+                    if (retried) setHistoryNotice(quota ?? PARTIAL_HISTORY_TEXT);
+                    else notify({ kind: 'err', title: 'K 線歷史沒有更新，保留原本的資料', body: quota! });
                     return;
                 }
                 // 保留即時作畫；其他原因的失敗由使用者手動更新。
@@ -1459,6 +1537,7 @@ export function CandleChart({
                 setEmpty(true);
                 setHistoryError(true);
                 setHistoryQuota(quota);
+                setHistoryNotice(quota); // 之後收到即時成交、空狀態清掉了，圖上仍有說明
                 // 失敗也照畫即時：載入期間的成交全部補上（有成交就會清掉空狀態）
                 drawPendingOnly();
             })
@@ -1576,6 +1655,7 @@ export function CandleChart({
         if (
             tail &&
             !usExtendedOnly &&
+            !historyHoldRef.current &&
             bucket - tail.time > bucketSec * 3 &&
             Date.now() - gapReloadAtRef.current > 120_000
         ) {
@@ -1636,6 +1716,15 @@ export function CandleChart({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     // 依賴含載入歷史 effect 的全部依賴：補入要和那次載入在同一輪跑
     }, [liveQuote, quoteKey, isUs, usIndex, contract, tf, dayOnly, historySeq, recoverySeq, usPick, anchorKind]);
+    // 載入後的第一筆行情：它那一盤已經有成交，歷史卻一根都沒有，就是沒查到（#650）
+    useEffect(() => {
+        if (!historyWatch || !liveQuote || liveQuote.code !== quoteKey || ('simtrade' in liveQuote && liveQuote.simtrade)) return;
+        const tick = quote?.tick;
+        const time = wallClockToUtc(`${liveQuote.date}T${liveQuote.time}`);
+        if (!Number.isFinite(time)) return;
+        setHistoryWatch(null);
+        historyWatch.settle(sessionHistoryMissing(kind, historyWatch.last, { time, volume: tick?.volume, total: tick?.total_volume }));
+    }, [liveQuote, historyWatch, kind, quoteKey, quote?.tick]);
     // 台股：每筆成交（onAnyTick，已排除試撮與零股）併進記憶體裡的 K 棒，畫面跟著行情
     // store 的通知一批一起畫。量用累計量前後兩筆的差（liveTradeVolume）：伺服器端落後
     // 丟掉的成交也算得到；重新連線、換日重新記基準；亂序晚到的不入圖
@@ -3019,6 +3108,7 @@ export function CandleChart({
                 )}
                 {(showOhlc ||
                     modeHintEl ||
+                    historyNotice ||
                     hiddenDrawings > 0 ||
                     workingOrders.length > 0 ||
                     triggers.length > 0 ||
@@ -3079,6 +3169,13 @@ export function CandleChart({
                             </Popover>
                         )}
                         {modeHintEl}
+                        {historyNotice && !empty && (
+                            <div className={styles.hintSlot}>
+                                <div className={styles.drawHint} style={hintMaxWidth} role='status'>
+                                    <TriangleAlert aria-hidden className={icon.inline} /> {historyNotice}
+                                </div>
+                            </div>
+                        )}
                         {/* 只有「恢復顯示」接滑鼠，其餘是文字：底下的圖表與委託線照常操作。按了整條消失，遮罩接住雙擊的第二下，不會點到圖上或刪單 */}
                         {hiddenDrawings > 0 && (
                             <div className={styles.hintSlot}>

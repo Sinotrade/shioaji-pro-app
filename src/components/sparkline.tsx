@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
+import { scheduleRetry } from '../lib/history-retry';
 import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
@@ -25,12 +26,11 @@ const NEW_SESSION_GAP = 6 * 3600;
 type Session = { closes: number[]; end: number };
 const cache = new Map<string, { at: number; session: Promise<Session> }>();
 
-async function fetchLatestSession(contract: ContractBase): Promise<Session> {
+async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Promise<Session> {
     // 從前一個平日到明天：涵蓋週末、週一開盤前與期貨夜盤
     const weekday = new Date(nowWallClockUtc() * 1000).getUTCDay();
-    let k = await fetchKbars(contract, dateStrOffset(weekday === 0 ? 2 : weekday === 1 ? 3 : 1), dateStrOffset(-1));
-    // 連假才多查這一次
-    if (!k.datetime.length) k = await fetchKbars(contract, dateStrOffset(LOOK_BACK_DAYS), dateStrOffset(-1));
+    const days = lookBack ? LOOK_BACK_DAYS : weekday === 0 ? 2 : weekday === 1 ? 3 : 1;
+    const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
     // keep only the latest session day; 停在午夜後的夜盤從前一天 15:00 算起
@@ -45,11 +45,11 @@ async function fetchLatestSession(contract: ContractBase): Promise<Session> {
 const sourceOf = (contract: ContractBase) =>
     JSON.stringify([getApiBase(), contract.region, contract.security_type, contract.code, contract.target_code]);
 
-function loadSession(contract: ContractBase): Promise<Session> {
-    const key = sourceOf(contract);
+function loadSession(contract: ContractBase, lookBack: boolean): Promise<Session> {
+    const key = `${sourceOf(contract)}|${lookBack}`;
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CACHE_TTL) return hit.session;
-    const session = fetchLatestSession(contract).catch(() => ({ closes: [], end: 0 }));
+    const session = fetchLatestSession(contract, lookBack).catch(() => ({ closes: [], end: 0 }));
     cache.set(key, { at: Date.now(), session });
     return session;
 }
@@ -122,22 +122,31 @@ export function Sparkline({
 
     // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，08:00 重置後再查一次（#650）
     const [retrySeq, setRetrySeq] = useState(0);
+    // 查到空的可能是連假，也可能是查詢太密集：不馬上往回多查，過一下再查一次就好
+    const lookBack = useRef(false);
     const stopReset = useRef(() => {});
-    useEffect(() => () => stopReset.current(), [contract]);
+    useEffect(() => () => { stopReset.current(); lookBack.current = false; }, [contract]);
     useEffect(() => {
         if (!visible || asked.current === contract) return;
         return queueVisibleLoad(async () => {
             asked.current = contract;
-            const { closes, end: loaded } = await loadSession(contract);
+            const { closes, end: loaded } = await loadSession(contract, lookBack.current);
             // 沒有資料時留著已經接上的成交
             if (asked.current !== contract) return;
             if (!closes.length) {
-                if (contract.region === 'US' || await checkQuoteQuota() !== 'used' || asked.current !== contract) return;
-                stopReset.current();
-                stopReset.current = onQuotaReset(() => {
+                if (contract.region === 'US') return;
+                const quota = await checkQuoteQuota();
+                if (asked.current !== contract) return;
+                const again = () => {
                     asked.current = null;
                     setRetrySeq((n) => n + 1);
-                });
+                };
+                const afterReset = () => { stopReset.current = onQuotaReset(again); };
+                stopReset.current();
+                if (quota === 'used') afterReset();
+                else if (!lookBack.current) {
+                    stopReset.current = scheduleRetry(`spark|${sourceOf(contract)}`, 0, () => { lookBack.current = true; again(); }, afterReset);
+                }
                 return;
             }
             end.current = loaded;
