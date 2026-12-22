@@ -22,6 +22,9 @@ API Key 教學裡標 class="tu-tbd" 的段落是還沒查證的說明（API Key 
 首屏與面板截圖由 scripts/capture-landing-v2-shots.py 對模擬環境拍攝（隱私模式、
 測試自選清單、擋掉所有下單與修改自選的請求）。
 
+首屏是標準看盤加 AI Agent 面板。換圖時要一起改：landing-v2.css 的 `.hx-crop`、`.hx-agent`、`.hx-legend`
+位置，以及 index.html 的 `.hx-ma` 均線座標（照新圖的 K 線重算）。圖上不能出現模型或 Agent 產品名稱。
+
 ## 每次發版後更新 landing
 
 發版（GitHub Release 發布）後開一張 docs 分支的 PR，合併到 main 才會上線。
