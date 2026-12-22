@@ -9,7 +9,7 @@ vi.mock('./runtime', async original => ({ ...await original<object>(), getApiBas
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }), hasOrdersBaseline: () => true, cancelCacheTrusted: () => true, locallyCancelled: () => false }));
 import { cancelOrder, cancelOrders, updateOrderQty } from './shioaji';
-import { cancelErrorNotice } from './trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelErrorNotice } from './trade-mutations';
 import { SharedOrderError } from './shared-order';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 
@@ -181,4 +181,20 @@ it('通知標題：確定沒送出的不說成結果未知', () => {
     expect(cancelErrorNotice(new SharedOrderError()).title).toBe('刪單未送出');
     expect(cancelErrorNotice(Object.assign(new Error('x'), { code: 'CANCEL_UNCONFIRMED', mutationOutcomeUnknown: true })).title).toBe('刪單未確認');
     expect(cancelErrorNotice(new Error('timeout'))).toMatchObject({ title: '刪單失敗或結果未知', body: expect.stringContaining('勿自動重送') });
+});
+it('改單結果不明之後按刪單：不用等，馬上送出', async () => {
+    const update = updateOrderQty('id', 1).catch((e: unknown) => e);
+    await flush();
+    answerUpdate.reject(Object.assign(new Error('改單結果未確認'), { mutationOutcomeUnknown: true }));
+    await update;
+    const onWaiting = vi.fn();
+    const cancel = cancelOrder('id', { waitForUpdate: { onWaiting } });
+    await flush();
+    expect(sent()).toEqual([UPDATE, CANCEL]);
+    expect(onWaiting).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await cancel;
+});
+it('等待中的通知提醒不要關閉視窗（關了就不會送出刪單）', () => {
+    for (const notice of [CANCEL_WAITING_NOTICE, CANCEL_ALL_WAITING_NOTICE]) expect(notice.body).toContain('請勿關閉視窗');
 });
