@@ -224,6 +224,38 @@ it('price back on the non-trigger side: 目前已未穿價 and one extra confirm
     expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true });
 });
 
+it('the price crossing back moves nothing and swallows no press: an armed 送出 takes the next one at once', async () => {
+    const r = render();
+    await click(button(r, '送出'));
+    vi.advanceTimersByTime(500);
+    const shape = () => {
+        const row = button(r, '保留').parent!.parent!;
+        const at = row.children.indexOf(button(r, '保留').parent!);
+        return { above: at, below: row.children.length - at, note: row.findAll(n => n.props['data-testid'] === 'pending-note')
+            .flatMap(n => n.findAll(x => typeof x.type === 'string' && x.props['data-size'] !== undefined).map(x => x.props['data-size'])) };
+    };
+    const before = shape();
+    expect(before.note.length).toBeGreaterThan(0); // its space is kept while it is empty
+    m.prices = { TXFR1: 48100 };
+    act(() => { r.update(createElement(PendingTriggers)); });
+    expect(text(r.root)).toContain('目前已未穿價');
+    expect(shape()).toEqual(before);
+    await click(button(r, '再按一次'), true); // right after the price crossed
+    expect(text(button(r, '目前已未穿價：再按一次'))).toContain('目前 48,100');
+    expect(m.resolve).not.toHaveBeenCalled();
+});
+
+it('a row that just appeared ignores presses for 0.5 s', async () => {
+    const r = render();
+    vi.advanceTimersByTime(1000);
+    m.triggers = [stop({ id: 'tg-0' }), stop()];
+    act(() => { r.update(createElement(PendingTriggers)); });
+    await click(button(r, '保留'), true);
+    expect(m.resolve).not.toHaveBeenCalled();
+    await click(button(r, '保留'));
+    expect(m.resolve).toHaveBeenCalledWith('tg-0', 'keep', { allowUnpast: false });
+});
+
 it('shows the specific reason of each pending trigger', () => {
     m.triggers = [stop({ pending: { price: 47900, at: Date.now(), reason: 'disconnect' } })];
     expect(text(render().root)).toContain('R-disconnect');

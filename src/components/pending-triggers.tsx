@@ -52,6 +52,8 @@ function detectedAt(at: number): string {
         : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${time}`;
 }
 
+const SENDING_TEXT = '送出處理中…（若開啟下單確認，請在主視窗確認）';
+
 function Row({ trigger, listed, price, envNow, sending }: {
     trigger: TriggerOrder;
     listed: string; // the rows now shown: one leaving moves the others
@@ -69,7 +71,8 @@ function Row({ trigger, listed, price, envNow, sending }: {
     // the tick feed belongs to the current environment only
     const shown = here ? price : undefined;
     const unpast = shown !== undefined && isPendingUnpast(trigger, shown);
-    const settled = usePressGuard([listed, confirm, busy, sending, unpast, shown === undefined, message].join('|'));
+    // not the price: it moves no button, and a press must count while it crosses
+    const settled = usePressGuard([listed, confirm, busy, sending, message].join('|'), true);
     // no current price (stream down, environment changed): disarm 送出
     useEffect(() => {
         if (shown === undefined) setConfirm(c => c === 'send' || c === 'send-unpast' ? null : c);
@@ -109,6 +112,12 @@ function Row({ trigger, listed, price, envNow, sending }: {
     };
     const cancelLabels = trigger.bracketId ? { plain: '移除括號單', armed: '再按一次：移除括號單保護' }
         : { plain: '取消這筆', armed: '再按一次：取消這筆' };
+    const unpastText = `目前已未穿價：現在送出仍${sendOutcomeText(trigger)}，需要多確認一次。`;
+    const note = message ? reveal(message)
+        : sending ? SENDING_TEXT
+            : !envNow ? '伺服器模式尚未確認，暫時不能送出'
+                : !here ? '這筆不屬於目前的伺服器環境，切回該環境才能送出'
+                    : unpast ? unpastText : '';
     const distance = shown === undefined ? null : distanceLabel(trigger, shown);
     const acct = trigger.account
         ? `${trigger.account.account_type === 'F' ? '期貨' : '證券'}帳戶 ${maskAccountId(trigger.account.account_id, priv)}`
@@ -150,16 +159,6 @@ function Row({ trigger, listed, price, envNow, sending }: {
             <span className={styles.hint}>
                 {[acct, trigger.env ? `${protectionEnvLabel(trigger.env)}環境` : '環境未知'].filter(Boolean).join(' · ')}
             </span>
-            {!here && (
-                <span className={styles.message}>
-                    {envNow ? '這筆不屬於目前的伺服器環境，切回該環境才能送出' : '伺服器模式尚未確認，暫時不能送出'}
-                </span>
-            )}
-            {unpast && (
-                <span className={styles.message}>目前已未穿價：價格已經回到觸發價另一側。現在送出仍{sendOutcomeText(trigger)}，需要多確認一次。</span>
-            )}
-            {sending && <span className={styles.message}>送出處理中…（若開啟下單確認，請在主視窗確認）</span>}
-            {message && <span className={styles.message}>{reveal(message)}</span>}
             <div className={styles.actions}>
                 <button
                     className={styles.send}
@@ -201,6 +200,11 @@ function Row({ trigger, listed, price, envNow, sending }: {
                 >
                     <StableLabel all={Object.values(cancelLabels)} label={confirm === 'cancel' ? cancelLabels.armed : cancelLabels.plain} />
                 </button>
+            </div>
+            {/* keeps its space while empty: the panel hangs from the bottom of
+              * the window, so a line coming or going would move the buttons */}
+            <div data-testid='pending-note'>
+                <StableLabel className={styles.note} label={note} all={[unpastText, SENDING_TEXT]} />
             </div>
         </div>
     );
