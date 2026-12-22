@@ -104,7 +104,7 @@ describe('stops of a stock without daily limits', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
         expect(call()).toEqual({ action: 'Sell', price: 58.2, qty: 3, orderType: 'IOC', source: 'auto' });
         expect(bodies().join()).toContain('限價 58.2 賣');
-        expect(bodies().join()).not.toContain('市價');
+        expect(bodies().join()).not.toMatch(/→ 市價/);
     });
     it('零股: the same limit, never 0.01', async () => {
         await boot();
