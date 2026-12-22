@@ -505,7 +505,9 @@ function leftoverRow(l: FlattenLeftover): CondRow {
         side: { text: `${o.action === 'Sell' ? '多單' : '空單'} ${qty}`, dir: o.action === 'Sell' ? 'Buy' : 'Sell' },
         condition: '全平並取消',
         level: null,
-        status: o.unconfirmed
+        status: l.unknown
+            ? { text: '前一張平倉結果不明，請先核對委託', tone: 'err' }
+            : o.unconfirmed
             ? { text: '平倉結果未能確認，請到持倉核對', tone: 'err' }
             : { text: `仍有 ${qty} 未平倉（可能無對手單或漲跌停）`, tone: 'err' },
         validity: '—',
@@ -513,7 +515,8 @@ function leftoverRow(l: FlattenLeftover): CondRow {
         env: l.env,
         attention: true,
         paused: false,
-        actions: { ...NO_ACTIONS, retry: true, acknowledge: true },
+        // #661 the first close may stand: checked first, never closed again from here
+        actions: { ...NO_ACTIONS, retry: !l.unknown, acknowledge: true },
         source: { type: 'leftover', leftover: l },
         history: [{ at: l.at, text: `全平並取消送出後回查持倉：${o.unconfirmed ? '查詢失敗' : `仍有 ${qty}`}`, tone: 'err' }],
         createdAt: l.at,

@@ -57,7 +57,7 @@ import { useConditionalView, useStreamStatus, type ConditionalView } from '../li
 import { useConditionalSettings } from '../lib/conditional/settings';
 import { useBracketPolicy } from '../lib/conditional/bracket-policy';
 import { flattenSummary, pauseAll, pauseAllEligible, runFlatten } from '../lib/conditional/runtime';
-import { dismissFlattenLeftover } from '../lib/conditional/flatten-leftovers';
+import { dismissFlattenLeftover, isCloseUnknown } from '../lib/conditional/flatten-leftovers';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { pauseAllButton } from '../lib/conditional/pause-all';
 import { useBackgroundPrograms, useBackgroundSetting } from '../lib/execution/background';
@@ -276,6 +276,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
         const o = src.leftover.order;
         void run(async () => {
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
+            if (isCloseUnknown(o, src.leftover.env)) throw new Error('前一張平倉結果不明，請先核對委託；未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
