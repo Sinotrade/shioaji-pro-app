@@ -7,6 +7,7 @@
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { futuresGapProblem } from '../lib/futures-gap';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
@@ -153,6 +154,7 @@ export function GridTicket({
     const [follow, setFollow] = useState(false);
     // 跟隨中但伺服器模式未知：暫停，確認後自己繼續
     const [followPaused, setFollowPaused] = useState(false);
+    const [followGap, setFollowGap] = useState(false); // 收盤後不收單的時段
     const [busy, setBusy] = useState(false);
     const unitLabelId = useId();
     // account pinned by the running 動態跟隨 loop (display only)
@@ -298,6 +300,11 @@ export function GridTicket({
         const blocked = checkOrderAllowed(batch.qtyPer * levels, batch.odd ? 'IntradayOdd' : undefined);
         if (blocked) {
             notify({ kind: 'err', title: '風控阻擋', body: blocked });
+            return;
+        }
+        const gap = futuresGapProblem(contract);
+        if (gap) {
+            notify({ kind: 'err', title: '鋪單未送出', body: gap });
             return;
         }
         const prices = desiredPrices(last);
@@ -465,6 +472,10 @@ export function GridTicket({
             if (!active || sessionOver()) return;
             if (mode.state() !== 'same') { mode.ask(); return; }
             if (cycleBusy.current) return;
+            // 收盤後不收單：不撤也不補，開始收單後自己繼續
+            const gap = futuresGapProblem(followContract);
+            setFollowGap(gap !== null);
+            if (gap) return;
             const base = lastRef.current;
             if (base === null) return;
             // 每個週期固定單位／數量／方向（#204）；進行中若使用者改了單位或
@@ -760,12 +771,17 @@ export function GridTicket({
                 {follow ? (
                     <>
                         <RefreshCw size={10} style={{ verticalAlign: '-1px' }} />{' '}
-                        {followPaused ? '動態跟隨暫停中' : '動態跟隨中（每 2.5s 校正）'}
+                        {followPaused || followGap ? '動態跟隨暫停中' : '動態跟隨中（每 2.5s 校正）'}
                     </>
                 ) : (
                     '動態跟隨現價'
                 )}
             </button>
+            {follow && !followPaused && followGap && (
+                <span className={styles.costRow} role='status'>
+                    已收盤，現在不收單，先不撤也不補；開始收單後會自動繼續
+                </span>
+            )}
             {follow && followPaused && (
                 <span className={styles.costRow} role='status'>
                     <span className={panel.statusText.err}>

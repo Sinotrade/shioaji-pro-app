@@ -20,6 +20,7 @@ import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, 
 import { getApiBase } from '../lib/runtime';
 import { captureServerMode } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
+import { futuresGapProblem } from '../lib/futures-gap';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
@@ -1790,6 +1791,13 @@ function FlashOrderTw({
         if (exitProblem) {
             inflightRef.current.delete(key); force();
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${exitProblem}；停損停利維持不變` });
+            return;
+        }
+        const gap = futuresGapProblem(contract);
+        if (gap) {
+            inflightRef.current.delete(key);
+            force();
+            notify({ kind: 'err', title: '平倉未送出', body: `${gap}；停損停利維持不變` });
             return;
         }
         // 期交所市價單口數上限：送不出去就不動停損停利

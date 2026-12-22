@@ -87,3 +87,10 @@ it('條件單：市價進場依有效期內的盤別判斷，平倉用途只提�
     expect([exitLimitNotice(TXF, 5), entryLimitNotice(TXF, 5)]).toEqual([null, null]);
     expect(exitLimitNotice(TXF, 6)).toContain('不會送出');
 });
+
+it('收盤後還不收單時，6～10 口不當成超過夜盤上限（不收單另有說明）', () => {
+    const at8 = (time: string) => lotLimitProblem(TXF, { price_type: 'MKT', quantity: 8 }, at(time));
+    expect(at8('2026-12-22T13:45')).toBeNull();
+    expect(at8('2026-12-22T14:49')).toBeNull();
+    expect(at8('2026-12-22T14:50')).toContain('夜盤');
+});

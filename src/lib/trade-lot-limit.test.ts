@@ -1,5 +1,6 @@
 // 期交所每筆委託口數上限（市價單：日盤 10 口、夜盤 5 口；限價與範圍市價 100／200／499）：
 // placeQuickOrder 在確認視窗之前就檢查，確認期間換盤也不送。券商 I/O 全部是假的，沒有送出委託。
+import '../test/server-mode-confirmed';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';

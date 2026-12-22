@@ -34,6 +34,7 @@ import {
     useAccounts,
 } from '../lib/account-store';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { futuresGapProblem } from '../lib/futures-gap';
 import {
     ACCOUNT_CHANGED_MESSAGE,
     ORDER_INPUT_CHANGED_MESSAGE,
@@ -423,7 +424,8 @@ function TwOrderTicket({
                 () => ticketExit(pressed, qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
+                const problem = futuresGapProblem(contract, { rangeMarket: priceType === 'MKP' })
+                    ?? futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
                     ?? lotLimitProblem(contract, { price_type: priceType as 'LMT' | 'MKT' | 'MKP', quantity: qty });
                 if (problem) throw new Error(problem);
             }
@@ -762,7 +764,7 @@ function TwOrderTicket({
             await ensureServerMode(sameServerMode, { dialog: true });
             assertInputUnchanged(isContextCurrent);
             if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
+                const problem = futuresGapProblem(contract, { rangeMarket: priceType === 'MKP' }) ?? futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
                 if (problem) throw new Error(problem);
             }
             if (!isFutures) {
