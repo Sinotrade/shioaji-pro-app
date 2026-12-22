@@ -24,7 +24,7 @@ import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades, fetchWarrants, resolveContract } from '../shioaji';
 import { hasNoDailyLimits } from '../no-limit';
-import { type NoLimitPrice, readNoLimitPrice } from '../no-limit-price';
+import { type NoLimitPrice, noLimitOrderType, readNoLimitPrice } from '../no-limit-price';
 import { oddLotMarketablePrice } from '../odd-lot';
 import type { ContractInfo } from '../types/contract';
 import { taipeiParts } from './session';
@@ -562,7 +562,9 @@ async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', l
     };
     const fresh = await bounded(lookup()).catch(() => null);
     // not read: the App's copy, when it is today's
-    const c = fresh && oddLotMarketablePrice(fresh, action) !== null ? fresh : today(contract) ? contract : null;
+    const c = fresh && oddLotMarketablePrice(fresh, action) !== null ? fresh
+        // without daily limits it is priced by a quote read now, not by the copy
+        : today(contract) || hasNoDailyLimits(contract) ? contract : null;
     if (c && hasNoDailyLimits(c)) return readNoLimitPrice(c, action, last).then(p => p.price, () => null);
     // a warrant without limits takes no market order either: left to the user (權證規則)
     return c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;
@@ -600,7 +602,7 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到報價、成交價或參考價，未送出' : '收盤集合競價不收市價單，又查不到今天的漲跌停價，未送出'), { mutationNotStarted: true });
     if (lots > 0) await placeQuickOrder(contract, o.action, lotPrice, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend,
         // like a market order it does not rest, except into the auction
-        ...(lotPrice === null ? {} : { orderType: inStockClosingAuction() ? 'ROD' as const : 'IOC' as const }) });
+        ...(lotPrice === null ? {} : { orderType: unlimited ? noLimitOrderType(contract.code) : inStockClosingAuction() ? 'ROD' as const : 'IOC' as const }) });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};

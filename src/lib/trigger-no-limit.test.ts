@@ -25,13 +25,14 @@ const m = vi.hoisted(() => ({
     ensure: vi.fn(),
     retain: vi.fn(),
     snapshots: vi.fn(),
+    report: null as ((r: unknown) => void) | null,
 }));
 
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
 vi.mock('./stream', () => ({
     getStreamStatus: () => 'live',
     subscribeStatusStore: () => () => undefined,
-    onOrderEvent: () => () => undefined,
+    onOrderEvent: (cb: (r: unknown) => void) => { m.report = cb; return () => undefined; },
     onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
     onOddLotTick: (cb: typeof m.tick) => { m.oddTick = cb; return () => undefined; },
     onAnyBidAsk: (cb: (b: unknown) => void) => { (m as Record<string, unknown>).bidask = cb; return () => undefined; },
@@ -127,6 +128,34 @@ describe('stops of a stock without daily limits', () => {
         expect(m.place).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1000);
         expect(call()).toMatchObject({ price: 54, orderType: 'IOC' });
+    });
+    const cancelReport = (cancelled: number) => m.report!({ eventId: 'c1', ts: 1, kind: 'order', market: 'stock', id: 'exit-1', opType: 'Cancel', opCode: '00',
+        failed: false, code: '00646', action: 'Sell', quantity: 3, cancelQuantity: cancelled,
+        raw: { data: { StockOrder: { order: { id: 'exit-1', account: ACCT }, contract: { code: '00646' }, status: { cancel_quantity: cancelled } } } } });
+    it('the Cancel report comes before the deals: only what did not fill is told', async () => {
+        await boot();
+        await stop();
+        await tick(60.5);
+        cancelReport(1);
+        await flush();
+        expect(bodies().join()).not.toContain('沒有成交');
+        m.report!({ eventId: 'd1', kind: 'deal', market: 'stock', tradeId: 'exit-1', code: '00646', action: 'Sell', quantity: 2, price: 60, ts: 1,
+            raw: { data: { StockDeal: { ...ACCT, code: '00646', exchange_seq: 'd1' } } } });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const told = bodies().filter(b => b.includes('沒有全部成交'));
+        expect(told).toHaveLength(1);
+        expect(told[0]).toContain('剩餘 1 張沒有成交');
+    });
+    it('the deals never arrive: no number, check first', async () => {
+        await boot();
+        await stop();
+        await tick(60.5);
+        cancelReport(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        const told = bodies().filter(b => b.includes('沒有全部成交'));
+        expect(told).toHaveLength(1);
+        expect(told[0]).toContain('成交數量還無法確認');
+        expect(told[0]).not.toMatch(/剩餘 \d/);
     });
     it('what an IOC leaves unfilled is told, and not sent again', async () => {
         await boot();

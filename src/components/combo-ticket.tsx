@@ -641,7 +641,7 @@ export function ComboTicket() {
     const doCancel = async (t: ComboTrade) => {
         try {
             await cancelComboOrder(t.order);
-            notify({ kind: 'ok', title: '🗑 組合刪單已送出', body: t.order.id });
+            notify({ kind: 'ok', title: '組合刪單已送出', body: t.order.id });
         } catch (e) {
             notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
                 kind: 'err',

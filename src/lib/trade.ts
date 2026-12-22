@@ -237,7 +237,7 @@ export async function placeQuickOrder(
     if (price === null && hasNoDailyLimits(contract)) {
         const limit = await readNoLimitPrice(contract, action);
         price = limit.price;
-        orderType = noLimitOrderType();
+        orderType = noLimitOrderType(contract.code);
         confirmReason ??= noQuoteText(limit);
     }
     // 信用條件（閃電，整股）：照下單面板現行規則在確認前就檢查，送單時
@@ -444,6 +444,8 @@ export async function placeStockExitByShares(
     opts?: {
         isAccountCurrent?: () => boolean;
         beforeSend?: () => void;
+        /** 價格算好、使用者確認過、確定要送時，在第一筆委託之前跑一次（例：先取消停損停利）；丟錯就不送 */
+        beforeOrders?: () => Promise<void>;
         /**
          * 語音播報的語意（例：'平倉'）。整張＋零股會拆成**兩筆委託**，
          * 每一筆都要有自己的標記 —— 只標一次的話第二筆回報沒有語意
@@ -495,12 +497,19 @@ export async function placeStockExitByShares(
         serverMode,
         !!noLimit && noLimit.from !== 'opposite',
     );
-    assertTradingLive();
-    if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
-    if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
-    if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
-    const after = await wholeExitBlocked();
-    if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
+    const stillAllowed = async () => {
+        assertTradingLive();
+        if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
+        if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+        if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
+        const after = await wholeExitBlocked();
+        if (after) throw mutationNotStartedError(`${after}；尚未送出任何分單`);
+    };
+    await stillAllowed();
+    if (opts?.beforeOrders) {
+        await opts.beforeOrders();
+        await stillAllowed();
+    }
     const out: Trade[] = [];
     // 每一腳各自標記：兩筆委託、兩組回報，語意要跟著各自的單。
     // 標記在該腳確認、風控都過了、真正送出前才登記（見 voiceIntentSend）。
@@ -516,7 +525,7 @@ export async function placeStockExitByShares(
         try {
             out.push(
                 await placeQuickOrder(contract, action, noLimit ? noLimit.price : null, lots, {
-                    ...(noLimit ? { orderType: noLimitOrderType() } : {}),
+                    ...(noLimit ? { orderType: noLimitOrderType(contract.code) } : {}),
                     source: 'auto',
                     account: capturedAccount,
                     isAccountCurrent: opts?.isAccountCurrent,
@@ -605,7 +614,7 @@ export async function cancelAllOrders(): Promise<number> {
     const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
     notify({
         kind: failedAccounts ? 'err' : summary.kind,
-        title: '🚨 全部刪單',
+        title: '全部刪單',
         body: `${summary.body}${failedAccounts ? ` ${failedAccounts} 個帳戶委託查詢失敗，該範圍未執行刪單。` : ''}`,
     });
     return ok;

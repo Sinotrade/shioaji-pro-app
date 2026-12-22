@@ -524,6 +524,9 @@ const NOTICE_TEXT: Record<string, string> = {
     // 「可賣出現股僅 X 張…其餘 Y 張未保護」, as the main window says)
     sentLess: '背景觸價單已減量送出：可賣出現股不足',
     unknown: '背景觸價單送出結果不明（不會自動重送）',
+    // no market order is taken for the stock (no-limit.ts)
+    'sent.limit': '背景出場單改以限價送出',
+    'sent.rest': '背景出場單沒有全部成交',
     'session.lapsed': '背景觸價單：盤別已結束',
     expired: '背景條件單已到期或時間已過，沒有送出',
     'flatten.started': '收盤前平倉：背景執行開始全平並取消',
@@ -547,7 +550,7 @@ function secretQuantities(text: string): string {
     return text.replace(/\d+ (?:[張股口]|單位)/g, q => secretMoney(q));
 }
 
-const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
+const INFO_NOTICES = new Set(['fired', 'sent.limit', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
 
 let pendingInstalled = false;
 function onFirstStatus() {

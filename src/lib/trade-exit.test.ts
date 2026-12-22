@@ -130,7 +130,7 @@ it('reports failed account queries even when no cancel requests could be made', 
     try {
         await cancelAllOrders();
         expect(m.cancel).not.toHaveBeenCalled();
-        expect(operationNotice(notice, '🚨 全部刪單')).toMatchObject({
+        expect(operationNotice(notice, '全部刪單')).toMatchObject({
             kind: 'err', body: expect.stringContaining('帳戶委託查詢失敗'),
         });
     } finally { off(); }
@@ -372,6 +372,22 @@ describe('沒有漲跌幅限制的 ETF：不收市價單，平倉與市價鍵改
         await expect(placeStockExitByShares(etf, 'Sell', 1000, account)).rejects.toThrow();
         expect(m.confirm).toHaveBeenCalledOnce();
         expect(asked()).toContain('沒有買賣報價');
+        expect(m.stock).not.toHaveBeenCalled();
+    });
+    it('先算價、先確認，確定要送才跑 beforeOrders（取消停損停利）', async () => {
+        const order: string[] = [];
+        const beforeOrders = vi.fn(async () => { order.push('stops'); });
+        m.confirm.mockResolvedValue(false);
+        await expect(placeStockExitByShares(etf, 'Sell', 1000, account, { beforeOrders })).rejects.toBeTruthy();
+        m.snapshots.mockRejectedValue(new Error('offline'));
+        await expect(placeStockExitByShares({ ...etf, reference: 0 }, 'Sell', 1000, account, { beforeOrders })).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(beforeOrders).not.toHaveBeenCalled();
+        m.confirm.mockImplementation(async () => { order.push('confirm'); return true; });
+        m.stock.mockImplementation(async () => { order.push('order'); return {}; });
+        await placeStockExitByShares(etf, 'Sell', 1000, account, { beforeOrders });
+        expect(order).toEqual(['confirm', 'stops', 'order']);
+        m.stock.mockClear();
+        await expect(placeStockExitByShares(etf, 'Sell', 1000, account, { beforeOrders: async () => { throw new Error('blocked'); } })).rejects.toThrow('blocked');
         expect(m.stock).not.toHaveBeenCalled();
     });
     it('完全沒有價格：不送並說明', async () => {

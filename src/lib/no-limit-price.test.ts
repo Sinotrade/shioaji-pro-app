@@ -60,13 +60,21 @@ describe('reading it', () => {
         expect(await readNoLimitPrice(ETF, 'Sell', 55)).toEqual({ price: 58.25, from: 'opposite' });
         expect(m.snapshots).toHaveBeenCalledOnce();
     });
+    // `datetime` is the last trade; the best bid and ask are current. Thin ETFs trade once in days.
     it.each([
-        ['from another day', { datetime: '2026-10-07 13:30:00' }],
-        ['minutes old', { datetime: '2026-10-08 09:50:00' }],
-        ['without a time', { datetime: undefined }],
-    ])('a snapshot %s has no opposite price', async (_n, over) => {
-        m.snapshots.mockResolvedValue(snap(over));
-        expect(await readNoLimitPrice(ETF, 'Sell', 60)).toEqual({ price: 54, from: 'last' });
+        ['from another day', '2026-09-27T13:01:23.936847'],
+        ['minutes old', '2026-10-08T09:10:00'],
+        ['without a time', undefined],
+    ])('the current best bid counts when the last trade is %s', async (_n, datetime) => {
+        m.snapshots.mockResolvedValue(snap({ datetime, close: 50 }));
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 58.25, from: 'opposite' });
+    });
+    it('nobody bids: today\'s trade, else the reference; never a trade of another day before them', async () => {
+        m.snapshots.mockResolvedValue(snap({ buy_price: 0, close: 50 }));
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 45, from: 'last' });
+        m.snapshots.mockResolvedValue(snap({ buy_price: 0, close: 50, datetime: '2026-10-07 13:30:00' }));
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 54, from: 'reference' });
+        expect(await readNoLimitPrice({ ...ETF, reference: 0 }, 'Sell')).toEqual({ price: 45, from: 'reference' });
     });
     it('quotes of trial matching are not used', async () => {
         m.quote = { bidask: { simtrade: true } };
@@ -88,10 +96,18 @@ describe('reading it', () => {
         await expect(readNoLimitPrice({ ...ETF, reference: 0 }, 'Sell')).rejects.toMatchObject({ mutationNotStarted: true });
         expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 54, from: 'reference' });
     });
+    it('every call auction takes a limit ROD only: before the opening and in a halt too', () => {
+        at('08:45:00');
+        expect(noLimitOrderType('00646')).toBe('ROD');
+        at('09:00:00');
+        expect(noLimitOrderType('00646')).toBe('IOC');
+        m.quote = { tick: { simtrade: true } };
+        expect(noLimitOrderType('00646')).toBe('ROD');
+    });
     it('IOC in continuous trading, ROD into the closing auction; asks when nobody quoted', () => {
-        expect(noLimitOrderType()).toBe('IOC');
+        expect(noLimitOrderType('00646')).toBe('IOC');
         at('13:24:55');
-        expect(noLimitOrderType()).toBe('ROD');
+        expect(noLimitOrderType('00646')).toBe('ROD');
         expect(noQuoteText({ price: 1, from: 'opposite' })).toBeUndefined();
         expect(noQuoteText({ price: 1, from: 'last' })).toContain('沒有買賣報價');
     });
