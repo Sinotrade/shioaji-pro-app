@@ -85,7 +85,7 @@ function emit() {
     listeners.forEach((l) => l());
 }
 
-// 彈出視窗與 Agent 核可視窗：設定在主視窗改，同源 storage 事件同步其他視窗
+// 彈出視窗：設定在主視窗改，同源 storage 事件同步其他視窗
 try {
     window.addEventListener('storage', (e) => {
         if (e.key !== KEY && e.key !== null) return;

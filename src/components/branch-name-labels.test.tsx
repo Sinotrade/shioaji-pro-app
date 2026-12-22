@@ -15,7 +15,6 @@ vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) 
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: 1400 }) }));
 
 import { setBranchNames } from '../lib/broker-branch';
-import { stripComments } from '../lib/strip-comments';
 import type { WatchlistHoldings } from '../lib/watchlist-holdings';
 import { OrdersPane } from './bottom-dock-orders';
 import { PositionsPane } from './bottom-dock-positions';
@@ -68,11 +67,15 @@ it('自選清單的庫存帳號選單', async () => {
     await expectLabelFollowsSetting(createElement(HoldingsAccounts, { holdings }), '期貨 永豐期貨-7654321', '期貨 F002000-7654321');
 });
 
+// 載入測試檔時就讀好，機器忙時不會撞到單一測試的 5 秒上限
+const SRC = resolve(__dirname, '..');
+const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).map(p => p.replaceAll('\\', '/'))
+    .filter(p => /\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p))
+    .map(p => [p, readFileSync(resolve(SRC, p), 'utf8')] as const);
+
 it('畫面上的帳號前面不直接寫分公司代號（要用 brokerLabel）', () => {
-    const src = resolve(__dirname, '..');
-    const RAW = /broker(?:_id|Id)\}-\s*\$?\{\s*(?:maskAccountId|secretAccount|masked)/;
-    const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).map(p => p.replaceAll('\\', '/'))
-        .filter(p => /\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p));
+    // 後面接完整的 account_id 是識別用的 key，不是畫面文字
+    const RAW = /broker(?:_id|Id)\}-\s*\$?\{\s*(?![\w.?!]*account_?[iI]d\s*\})/;
     // 伺服器檢查的結果會貼給客服對帳，維持代號
-    expect(files.filter(p => RAW.test(stripComments(readFileSync(resolve(src, p), 'utf8'))))).toEqual(['components/server-manager.tsx']);
+    expect(sources.filter(([, s]) => RAW.test(s)).map(([p]) => p)).toEqual(['components/server-manager.tsx']);
 });

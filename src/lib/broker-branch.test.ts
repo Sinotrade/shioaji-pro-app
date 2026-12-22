@@ -1,4 +1,6 @@
 // 帳號前的分公司代號：預設顯示分公司中文名稱，設定可改回代號；其他視窗靠 storage 事件同步
+import { createElement } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Handler = (e: Partial<StorageEvent>) => void;
@@ -48,20 +50,38 @@ describe('分公司名稱設定', () => {
         }
     });
 
-    it('切換時存檔並通知訂閱者；其他視窗改了靠 storage 事件同步', async () => {
+    it('localStorage 讀不到時當開，切換仍在這個視窗有效', async () => {
+        vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
         const prefs = await import('./broker-branch');
+        expect(prefs.getBranchNames()).toBe(true);
         prefs.setBranchNames(false);
-        expect(store.get('sj-pro-branch-names')).toBe('0');
         expect(prefs.getBranchNames()).toBe(false);
+    });
+
+    it('已開著的畫面跟著換：本視窗切換會存檔，其他視窗改了靠 storage 事件同步', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const prefs = await import('./broker-branch');
+        const Label = () => prefs.brokerLabel('9A92', prefs.useBranchNames());
+        let view!: ReactTestRenderer;
+        await act(async () => { view = create(createElement(Label)); });
+        expect(view.toJSON()).toBe('萬盛');
+
+        await act(async () => { prefs.setBranchNames(false); });
+        expect(view.toJSON()).toBe('9A92');
+        expect(store.get('sj-pro-branch-names')).toBe('0');
 
         store.set('sj-pro-branch-names', '1');
-        fire('sj-pro-branch-names');
-        expect(prefs.getBranchNames()).toBe(true);
+        await act(async () => { fire('other-key'); });
+        expect(view.toJSON()).toBe('9A92');
+        await act(async () => { fire('sj-pro-branch-names'); });
+        expect(view.toJSON()).toBe('萬盛');
+
         store.set('sj-pro-branch-names', '0');
-        fire('other-key');
-        expect(prefs.getBranchNames()).toBe(true);
+        await act(async () => { fire('sj-pro-branch-names'); });
+        expect(view.toJSON()).toBe('9A92');
         store.clear();
-        fire(null);
-        expect(prefs.getBranchNames()).toBe(true);
+        await act(async () => { fire(null); }); // 其他視窗 localStorage.clear()
+        expect(view.toJSON()).toBe('萬盛');
+        await act(async () => { view.unmount(); });
     });
 });
