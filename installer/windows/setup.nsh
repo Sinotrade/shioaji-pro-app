@@ -36,6 +36,8 @@ Var SjAclState
 
 Var SjPage
 Var SjDpi
+Var SjWide        ; inner size of the window in pixels
+Var SjHigh
 Var SjArt
 Var SjContrast    ; 1 = Windows high-contrast mode, keep every system colour
 Var SjFont
@@ -906,6 +908,13 @@ Function SjMap
   IntOp $4 $4 / 10
 FunctionEnd
 
+; The scale is read once, at the start. Without this, Windows gives every control
+; its own font and size when the window moves to a screen with another scale, and
+; the buttons can end up outside. Now the page keeps the size it has.
+!macro SjKeepScale HWND
+  System::Call 'user32::SetDialogDpiChangeBehavior(p ${HWND}, i 1, i 1)' ; DDC_DISABLE_ALL, Windows 10 1703+
+!macroend
+
 ; $0: pixels at 100% in, pixels at this display scale out.
 Function SjScale
   IntOp $0 $0 * $SjDpi
@@ -1362,6 +1371,7 @@ Function SjGuiInit
   System::Free $9
   IntOp $SjContrast $0 & 1
 
+  !insertmacro SjKeepScale $HWNDPARENT
   StrCpy $SjDpi 0
   System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r0' ; Windows 10 1607+
   ${If} $0 > 0
@@ -1461,7 +1471,53 @@ Function SjGuiInit
   Call SjDarkButton
   StrCpy $SjPage $HWNDPARENT
   Call SjRow
+  System::Call '*(i, i, i, i) p .r9'
+  System::Call 'user32::GetClientRect(p $HWNDPARENT, p r9)'
+  System::Call '*$9(i, i, i .r7, i .r8)'
+  System::Free $9
+  StrCpy $SjWide $7
+  StrCpy $SjHigh $8
   !insertmacro SjTrace "SjGuiInit end"
+FunctionEnd
+
+; Timer of our pages. On a screen with another scale the title bar gets another
+; height, which would hide a part of the buttons: keep the inner size.
+Function SjKeepSize
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $7
+  Push $8
+  Push $9
+  System::Call 'user32::IsIconic(p $HWNDPARENT) i .r0'
+  ${If} $0 = 0
+    System::Call '*(i, i, i, i) p .r9'
+    System::Call 'user32::GetClientRect(p $HWNDPARENT, p r9)'
+    System::Call '*$9(i, i, i .r7, i .r8)'
+    ${If} $7 <> $SjWide
+    ${OrIf} $8 <> $SjHigh
+      System::Call 'user32::GetWindowRect(p $HWNDPARENT, p r9)'
+      System::Call '*$9(i .r1, i .r2, i .r3, i .r4)'
+      IntOp $3 $3 - $1
+      IntOp $3 $3 + $SjWide
+      IntOp $3 $3 - $7
+      IntOp $4 $4 - $2
+      IntOp $4 $4 + $SjHigh
+      IntOp $4 $4 - $8
+      System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i 0, i 0, i r3, i r4, i 0x16)' ; same place and order
+    ${EndIf}
+    System::Free $9
+  ${EndIf}
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 FunctionEnd
 
 ; Line above the buttons, on $SjPage.
@@ -1654,6 +1710,7 @@ Function SjNewPage
   !insertmacro SjTrace "SjNewPage"
   nsDialogs::Create 1018
   Pop $SjPage
+  !insertmacro SjKeepScale $SjPage
   !insertmacro SjColor $SjPage ${SJ_FG} ${SJ_PAGE}
   ; Up to the bottom of the window, for our own buttons.
   System::Call '*(i, i, i, i) p .r9'
@@ -1674,6 +1731,7 @@ Function SjNewPage
   ShowWindow $0 ${SW_HIDE}
   System::Call 'user32::SetWindowLongW(p r0, i -12, i 2)'
   ${NSD_OnClick} $0 SjOnEsc
+  ${NSD_CreateTimer} SjKeepSize 300
 FunctionEnd
 Function SjOnEnter
   Pop $0
@@ -2229,6 +2287,7 @@ FunctionEnd
 Function SjProgressShow
   !insertmacro SjTrace "SjProgressShow"
   FindWindow $SjPage "#32770" "" $HWNDPARENT
+  !insertmacro SjKeepScale $SjPage
   GetDlgItem $SjStatus $SjPage 1006
   GetDlgItem $SjBar $SjPage 1004
   !insertmacro SjMove $SjPage 0 0 3310 1930

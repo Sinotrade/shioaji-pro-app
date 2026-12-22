@@ -104,10 +104,12 @@ class User:
 class Me:
     """The runner's own account: always a full administrator."""
     name = "runner"
+    kept: list[subprocess.Popen] = []  # Popen closes the handle when it goes away
 
     def start(self, command):
         p = subprocess.Popen(command, cwd=T)
-        return Proc(W.HANDLE(int(p._handle)), p.pid) if not setattr(self, "_keep", p) else None
+        Me.kept.append(p)
+        return Proc(W.HANDLE(int(p._handle)), p.pid)
 
     def ps(self, script, name=""):
         return ps(script)
