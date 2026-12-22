@@ -133,7 +133,8 @@ import {
 } from '../lib/price-band';
 import { addIndicatorLineSeries } from '../lib/gapped-line';
 import { notify, placeQuickOrder } from '../lib/trade';
-import { captureServerMode } from '../lib/server-info-store';
+import { SIM_CREDIT_HINT } from '../lib/credit-close';
+import { captureServerMode, useServerInfo } from '../lib/server-info-store';
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCheck } from '../lib/credit-eligibility';
 import { creditLabel } from '../lib/odd-lot';
 import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
@@ -630,12 +631,15 @@ export function CandleChart({
     const exitBlocked = orderMarket ? chartExitBlocked(orderSettings, orderMarket) : null;
     const creditTagText = chartCreditTag(orderEff.credit);
     // 設定面板信用列下的一句話（同閃電的提示）
-    const creditStatusNote: { text: string; bad: boolean } | undefined = !creditApplies || !creditTagText ? undefined
+    const simulated = useServerInfo()?.simulation === true;
+    const creditNote: { text: string; bad: boolean } | undefined = !creditApplies || !creditTagText ? undefined
         : creditSides.creditBlocked || creditSides.dayTradeBlocked ? { text: (creditSides.creditBlocked ?? creditSides.dayTradeBlocked)!, bad: true }
             : creditCheck === 'unknown' ? { text: '無法確認可否融資券（不擋單，由券商端決定）', bad: false }
                 : creditCheck === 'loading' ? { text: '確認可否融資券中…', bad: false }
                     : creditSides.sellOnly ? { text: `${creditTagText}：只能點價賣（${creditTagText}賣出）；點價買停用`, bad: false }
                         : undefined;
+    // 模擬環境不分信用別：選了融資／融券時補一句
+    const creditStatusNote = simulated && creditCond ? { text: [creditNote?.text, SIM_CREDIT_HINT].filter(Boolean).join(' · '), bad: creditNote?.bad ?? false } : creditNote;
     // 送單時的固定規則（融券不能買、不可當沖）；可否融資券在點擊時重新查詢
     const creditRuleRef = useRef(creditSides.rule);
     creditRuleRef.current = creditSides.rule;

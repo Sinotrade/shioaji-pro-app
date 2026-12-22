@@ -5,7 +5,7 @@ import { canTrade } from '../lib/account-tradable';
 import { classifyOrderError, orderErrorNotice, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from '../lib/trade-permission';
 import { Check, ChevronDown, Lock } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
@@ -27,7 +27,7 @@ import { ConditionalBracketCards } from './conditional-panel';
 import { backgroundOwnerForNew, createBackgroundBracket } from '../lib/execution/background';
 import { backgroundBracketEligible, bracketRequestFor } from '../lib/execution/background-bracket';
 import { usePickedPrice } from '../lib/price-sync';
-import { maskAccountId, maskName, secretAccount, usePrivacyMode } from '../lib/privacy';
+import { maskAccountId, maskMoney, maskName, secretAccount, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import {
     selectAccount,
@@ -42,11 +42,12 @@ import {
 } from '../lib/order-account';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
+import { creditCloseLots, creditCloseProblem, SIM_CREDIT_HINT } from '../lib/credit-close';
 import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
@@ -304,16 +305,21 @@ function TwOrderTicket({
         return () => window.removeEventListener(TICKET_ACTION_EVENT, onAction);
     }, []);
 
-    // 融券/借券類條件為賣出限定 — 切回買進時歸位
+    // 融券／借券在買賣兩邊意思不同（賣＝新的融券，買＝回補）— 換邊時一律歸位，
+    // 不會把融券賣出變成回補，也不會把回補變成新的融券
     useEffect(() => {
-        if (
-            action === 'Buy' &&
-            orderCond !== 'Cash' &&
-            orderCond !== 'MarginTrading'
-        ) {
-            setOrderCond('Cash');
-        }
-    }, [action, orderCond]);
+        setOrderCond((c) => (c === 'Cash' || c === 'MarginTrading' ? c : 'Cash'));
+    }, [action]);
+
+    // #263 融券回補（買進＋融券）：只了結這個帳戶已知的融券持倉
+    const tradableCode = contract.target_code || contract.code;
+    const shortCover = !isFutures && action === 'Buy' && orderCond === 'ShortSelling';
+    const coverProblem = (account: Account | null | undefined, lots: number) =>
+        creditCloseProblem({ account, code: tradableCode, cond: 'ShortSelling', lots }, getTradingState());
+    const assertCover = (account: Account, lots: number) => {
+        const problem = shortCover ? coverProblem(account, lots) : null;
+        if (problem) throw new Error(problem);
+    };
 
     // autofill price from live quote until user edits it
     const liveClose = lastClose;
@@ -347,7 +353,7 @@ function TwOrderTicket({
     // daily-loss limit lets a close through. A bracket entry stays an entry.
     const ticketShape = (account: Account | null | undefined, q: number) => ({
         account, orderCode: contract.target_code || contract.code, action, quantity: q,
-        ...(isFutures ? { octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort && orderCond === 'Cash' }),
+        ...(isFutures ? { octype } : { orderLot, orderCond, ...(shortCover ? { creditClose: true } : {}), daytradeShort: action === 'Sell' && daytradeShort && orderCond === 'Cash' }),
     });
     const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck(ticketShape(account, q));
     // #478 checked once more right before the request leaves; a close let
@@ -393,8 +399,12 @@ function TwOrderTicket({
             }
             if (!isFutures) {
                 const problem = warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
-                    ?? stockOrderProblem({ quantity: qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
+                    ?? stockOrderProblem({ quantity: qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade, short_cover: shortCover });
                 if (problem) throw new Error(problem);
+                if (shortCover) {
+                    const account = captureSelectedAccount('S');
+                    if (account) assertCover(account, qty);
+                }
             }
             const p = priceType === 'LMT' ? Number(price) : 0;
             if (priceType === 'LMT' && (!Number.isFinite(p) || p <= 0)) {
@@ -463,7 +473,7 @@ function TwOrderTicket({
                     unit: orderQtyUnit(isFutures, orderLot),
                     note: `${orderType}${!isFutures && orderLot !== 'Common' ? `・${lotLabel(orderLot)}` : ''}${
                         !isFutures && orderCond !== 'Cash'
-                            ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
+                            ? `・${orderCond === 'MarginTrading' ? '融資' : shortCover ? '融券回補' : '融券'}`
                             : ''
                     }${!isFutures && daytradeShort && action === 'Sell' ? '・現股當沖' : ''}${
                         bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : ''}`,
@@ -529,7 +539,7 @@ function TwOrderTicket({
                           orderCond === 'Cash'
                               ? true
                               : undefined,
-                  }, orderAccount, dispatch);
+                  }, orderAccount, shortCover ? { ...dispatch, creditClose: true } : dispatch);
             const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
                 (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
@@ -637,11 +647,20 @@ function TwOrderTicket({
         setArmed(false);
         setSplitArmed(false);
     }, [activeAccountKey]);
+    // 原因與張數都是字串／數字：持倉跟著報價跳動時不會重畫
+    const coverable = !isFutures && !warrant && action === 'Buy' && orderLot === 'Common';
+    const coverBlocked = useSyncExternalStore(subscribeTradingState, () => coverable ? coverProblem(activeAccount, 1) : null);
+    const coverLots = useSyncExternalStore(subscribeTradingState, () => coverable && shortCover
+        ? creditCloseLots({ account: activeAccount, code: tradableCode, cond: 'ShortSelling' }, getTradingState()) : null);
+    const privMoney = usePrivacyMoney();
+    const simulated = useServerInfo()?.simulation === true;
     const acctTag = isFutures ? '[期]' : '[證]';
     // 同市場的可交易帳戶可分倉；模擬模式允許未簽署帳戶。
     const routable = accounts.filter(
         (a) => canTrade(a) && a.account_type === (isFutures ? 'F' : 'S'),
     );
+    // 選定帳戶沒有可回補的融券就鎖住（附原因）；已選著的不鎖，送出時說明原因
+    const coverLocked = (cond: StockOrderCond) => (action === 'Buy' && cond === 'ShortSelling' && orderCond !== cond ? coverBlocked : null);
     const multi = routable.length >= 2;
     const production = simulation === false;
 
@@ -725,8 +744,12 @@ function TwOrderTicket({
             if (!isFutures) {
                 for (const e of allocation) {
                     const problem = warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
-                        ?? stockOrderProblem({ quantity: e.qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
+                        ?? stockOrderProblem({ quantity: e.qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade, short_cover: shortCover });
                     if (problem) throw new Error(problem);
+                    if (shortCover) {
+                        const short = coverProblem(e.account, e.qty);
+                        if (short) throw new Error(`${e.account.broker_id}-${secretAccount(e.account.account_id)}：${short}；整批未送出`);
+                    }
                 }
             }
             const p = priceType === 'LMT' ? Number(price) : 0;
@@ -742,7 +765,7 @@ function TwOrderTicket({
                     price: priceType === 'LMT' ? p : null,
                     quantity: splitTotal,
                     unit: qtyUnit,
-                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}`,
+                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}${shortCover ? '・融券回補' : ''}`,
                     accountLabel: `分倉 ${allocation.length} 戶：${allocation
                         .map((e) => `${accountConfirmLabel(e.account)}×${e.qty}`)
                         .join('、')}`,
@@ -824,7 +847,7 @@ function TwOrderTicket({
                                           : undefined,
                               },
                               account,
-                              dispatch,
+                              shortCover ? { ...dispatch, creditClose: true } : dispatch,
                           );
                     const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
                         (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
@@ -1211,7 +1234,7 @@ function TwOrderTicket({
                                 [
                                     { value: 'Cash', label: '現股' },
                                     { value: 'MarginTrading', label: '融資' },
-                                    { value: 'ShortSelling', label: '融券' },
+                                    { value: 'ShortSelling', label: action === 'Buy' ? '融券回補' : '融券' },
                                     { value: 'SBLShort', label: '借券' },
                                     {
                                         value: 'SBLShortPriceExempt',
@@ -1226,25 +1249,24 @@ function TwOrderTicket({
                                     (item) =>
                                         action === 'Sell' ||
                                         item.value === 'Cash' ||
-                                        item.value === 'MarginTrading',
+                                        item.value === 'MarginTrading' ||
+                                        item.value === 'ShortSelling',
                                 )
                                 .map((item) => (
                                     <button
                                         key={item.value}
-                                        className={
-                                            styles.seg[
-                                                orderCond === item.value
-                                                    ? 'on'
-                                                    : 'off'
-                                            ]
-                                        }
+                                        className={`${styles.seg[orderCond === item.value ? 'on' : 'off']} ${coverLocked(item.value) ? styles.segRuleLocked : ''}`}
+                                        disabled={!!coverLocked(item.value)}
                                         title={
-                                            item.value === 'SBLShort'
+                                            coverLocked(item.value) ??
+                                            (action === 'Buy' && item.value === 'ShortSelling'
+                                                ? '以融券買進了結這個帳戶的融券持倉（只限整張、不超過持倉）'
+                                                : item.value === 'SBLShort'
                                                 ? '一般借券賣出（委託類別5）'
                                                 : item.value ===
                                                     'SBLShortPriceExempt'
                                                   ? '價格豁免借券賣出（委託類別6，特殊金融商品適用）'
-                                                  : undefined
+                                                  : undefined)
                                         }
                                         onClick={() => {
                                             setOrderCond(item.value);
@@ -1259,6 +1281,15 @@ function TwOrderTicket({
                                 ))}
                         </div>
                     </div>
+                )}
+                {shortCover && !splitOpen && (
+                    <span className={styles.costRow} data-testid='ticket-cover-note'>
+                        {coverProblem(activeAccount, qty)
+                            ?? `融券回補：了結這個帳戶的融券持倉，可回補 ${maskMoney(`${coverLots ?? 0} 張`, privMoney)}`}
+                    </span>
+                )}
+                {!isFutures && simulated && (orderCond === 'MarginTrading' || orderCond === 'ShortSelling') && (
+                    <span className={styles.costRow} data-testid='ticket-sim-credit'>{SIM_CREDIT_HINT}</span>
                 )}
 
                 {!isFutures &&

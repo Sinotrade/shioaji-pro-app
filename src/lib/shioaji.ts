@@ -19,6 +19,7 @@ import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
+import { creditCloseCond, holdCreditClose, sendCreditClose } from './credit-close';
 import { accountFor, getAccountState } from './account-store';
 import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
 import {
@@ -1069,7 +1070,10 @@ export function placeStockOrder(
     contract: ContractBase,
     order: StockOrderReq,
     account?: Account,
-    opts?: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; beforeDispatch?: () => void; onResponse?: (res: Response) => void },
+    opts?: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; beforeDispatch?: () => void; onResponse?: (res: Response) => void;
+        /** #263 了結信用部位（融資賣出／融券買進）：核對那本信用帳並保留數量，見
+         * credit-close 的 sendCreditClose。沒有帶就一律擋下融券買進 */
+        creditClose?: boolean },
 ) {
     // 美股不走這條路（grid／括號單／觸價／背景引擎／Agent 都經過這裡）：
     // 這裡的 order_lot／order_cond／custom_field 美股都會被拒
@@ -1077,20 +1081,41 @@ export function placeStockOrder(
     // 零股不支援的組合（融資券／當沖／市價／IOC／超過 999 股）與整股信用規則
     // （融券買進、不可當沖的當沖先賣）一律在送出前擋下（#204）
     // 權證：沒有零股、只能現股、外國標的不收市價（docs/qa/warrant-rules.md）
+    const { creditClose, ...sendOpts } = opts ?? {};
+    const closing = order.order_lot === undefined || order.order_lot === 'Common' ? creditCloseCond(order.action, order.order_cond) : null;
     const problem = warrantOrderProblem(contract, order)
-        ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade });
+        ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade, short_cover: creditClose === true && closing === 'ShortSelling' })
+        ?? (creditClose && !closing ? '信用部位只能以整股、相反方向與原信用條件平倉，未送出' : null);
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('S');
     // 回應前先到的現股賣出成交可能是當沖先賣：送單期間持倉等這個回應補旗標
-    const requestDone = beginStockOrderRequest(selected);
-    return sendOrderMutation<Trade>('/api/v1/order/place_order', {
-        contract: contractKey(contract),
-        stock_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => {
-        // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
-        noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
-        return observeTradeResponse(trade, selected);
-    }).finally(requestDone);
+    const send = (beforeDispatch = sendOpts.beforeDispatch) => {
+        const requestDone = beginStockOrderRequest(selected);
+        return sendOrderMutation<Trade>('/api/v1/order/place_order', {
+            contract: contractKey(contract),
+            stock_order: { ...order, account: selected },
+        }, selected, beforeDispatch ? { ...sendOpts, beforeDispatch } : opts && sendOpts).then(ensureAccepted).then(trade => {
+            // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
+            noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+            return observeTradeResponse(trade, selected);
+        }).finally(requestDone);
+    };
+    if (!closing) return send();
+    const shape = { account: selected, code: contract.target_code || contract.code, cond: closing, lots: order.quantity };
+    if (creditClose) return loadTradingState().then(({ getTradingState }) =>
+        sendCreditClose(shape, getTradingState, gate => send(() => gate(sendOpts.beforeDispatch))));
+    // 手動選的融資賣出：照舊送出，只讓「平」知道這些張數已經送出
+    let settle: ReturnType<typeof holdCreditClose> | null = null;
+    return send(() => {
+        settle?.(null);
+        settle = null;
+        sendOpts.beforeDispatch?.();
+        settle = holdCreditClose(shape);
+    }).then(trade => { settle?.(trade.order?.id); return trade; }, (e: unknown) => {
+        const x = e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null;
+        settle?.(x?.mutationNotStarted || x?.tradingGateRejected ? null : undefined);
+        throw e;
+    });
 }
 
 export function placeFuturesOrder(

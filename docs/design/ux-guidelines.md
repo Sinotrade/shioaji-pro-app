@@ -33,6 +33,10 @@
 - 下單函式：[`src/lib/trade.ts`](../../src/lib/trade.ts)（`placeQuickOrder`、`cancelAllOrders`）與 [`src/lib/shioaji.ts`](../../src/lib/shioaji.ts)（`placeStockOrder`、`placeFuturesOrder`、`placeComboOrder`、`cancelOrder`、`updateOrderPrice`、`updateOrderQty` 等）。
 - 閃電下單的點價刪單、「全刪」、合計列的「買全刪／賣全刪」呼叫 `src/lib/shioaji.ts` 的 `cancelOrders`；委託分頁的批次刪單、網格（`grid-ticket.tsx`）、`cancelAllOrders` 也用它。
 - 閃電下單的「平倉」（`src/components/flash-order.tsx` 的 `flatten`）：要先啟用閃電，按一下就執行。先取消這個面板的停損停利（`src/lib/flash-conditional.ts` 的 `flashStopProtections`），有擋下或取消未確認的就不送出平倉；期貨用 `placeQuickOrder` 送市價平倉單，股票用 `placeStockExitByShares`（整張市價、零股以漲跌停價限價，可能拆成兩筆）。美股閃電下單沒有平倉。
+- 融資、融券持倉（#263）：持倉面板每列的「平」以該列的信用條件平倉（融資賣出、融券買進回補；`placeStockExitByShares` 帶 `creditCond`），只送昨日留下的整張；今天新增的（當天要用資券相抵沖銷）與不足一張的部分不送並說明。
+  「買進＋融券」只有兩個入口會送：上述的「平」與下單面板的「融券回補」，都要這個帳戶有已確認的融券持倉且數量不超過（`src/lib/credit-close.ts` 的 `creditCloseProblem`，由 `placeStockOrder` 的 `creditClose` 在送出前一刻再查）；
+  持倉或委託清單未確認時不送；送出後保留數量直到持倉反映，同一本帳跨視窗一次只送一筆，不會重複平倉。
+  其他路徑由 `placeStockOrder` 擋下。反手、批次平倉、閃電「平倉」、「全平並取消」、「收盤前平倉」、觸價單與括號單不處理信用持倉。模擬環境不分信用別，不能回補。
 - `placeQuickOrder` 送出前檢查：行情是否 LIVE、主視窗交易狀態是否連線（`assertTradingLive`，任一不成立就擋下）；風控（傳 `bypassRisk` 時不檢查）；
   「手動下單確認」（只在 `source` 是預設的 `manual`、而且設定開啟時）。
   權證另外檢查 `src/lib/warrant-rules.ts` 的 `warrantOrderProblem`（`placeQuickOrder` 與 `placeStockOrder` 都會呼叫）。

@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
+import { creditCloseAction, CREDIT_CLOSE_TEXT, CREDIT_NAME, creditSameDayText, type CreditCloseCond, type CreditClosePlan } from '../lib/credit-close';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -79,6 +80,24 @@ type SortMode = 'default' | 'value' | 'pnl' | 'code';
 function sortValue(p: AccountedPosition): number {
     return Math.abs(p.last_price * p.quantity);
 }
+
+/** 股票列的信用部位（#263）：融資多單或融券空單；其他（現股、條件不明、方向不符）回 null */
+function creditRowOf(p: AccountedPosition): CreditCloseCond | null {
+    if (!isStockPosition(p) || (p.cond !== 'MarginTrading' && p.cond !== 'ShortSelling')) return null;
+    return creditCloseAction(p.cond) !== p.direction ? p.cond : null;
+}
+/** 信用部位沒有送出的部分與原因 */
+const unsentText = (plan: CreditClosePlan, cond: CreditCloseCond) => [
+    ...(plan.today ? [`；今天新增的 ${secretMoney(`${plan.today} 股`)}未送出（${creditSameDayText(cond)}）`] : []),
+    ...(plan.unsure ? [`；${secretMoney(`${plan.unsure} 股`)}未送出（${CREDIT_CLOSE_TEXT.unsure}）`] : []),
+    ...(plan.odd ? [`；不足一張的 ${secretMoney(`${plan.odd} 股`)}未送出（融資、融券只能以整張平倉）`] : []),
+].join('');
+const creditCloseName = (cond: CreditCloseCond) => (cond === 'ShortSelling' ? '融券回補' : '融資賣出');
+/** 代碼旁的信用標記：同一檔的現股、融資、融券是不同列，「平」送的條件也不同 */
+const creditTagOf = (p: AccountedPosition) => {
+    const cond = isStockPosition(p) ? p.cond : undefined;
+    return cond === 'MarginTrading' || cond === 'ShortSelling' ? <small> {CREDIT_NAME[cond]}</small> : null;
+};
 
 function retPctOf(p: AccountedPosition): number {
     const sign = p.direction === 'Buy' ? 1 : -1;
@@ -285,7 +304,7 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', batch = false) => {
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -295,7 +314,12 @@ export function PositionsPane({
         if (!Number.isInteger(p.quantity) || p.quantity <= 0 || !['Buy', 'Sell'].includes(p.direction)) {
             throw new Error('持倉數量或方向不明，未送出委託');
         }
-        if (isStockPosition(p) && (mode2 === 'reverse' || !('cond' in p) || p.cond !== 'Cash')) {
+        // 信用部位（#263）：只有逐列按「平」會送，條件沿用這一列；反手與批次平倉照舊不送
+        const creditCond = mode2 === 'close' ? creditRowOf(p) : null;
+        if (creditCond && batch) {
+            throw Object.assign(new Error(`${CREDIT_NAME[creditCond]}持倉不在批次平倉範圍，請逐列按「平」；未送出委託`), { mutationNotStarted: true });
+        }
+        if (isStockPosition(p) && !creditCond && (mode2 === 'reverse' || !('cond' in p) || p.cond !== 'Cash')) {
             throw new Error('股票反手或信用持倉請分開確認交易條件，未送出委託');
         }
         const contract = await ensureContract(p.code);
@@ -311,10 +335,14 @@ export function PositionsPane({
         if (isStockPosition(p)) {
             // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
+            let plan: CreditClosePlan | null = null;
             await placeStockExitByShares(contract, exit, p.quantity, account, {
                 beforeSend: () => blockIfReconciling(p),
                 voiceLabel: voiceLabel ?? undefined,
+                ...(creditCond ? { creditCond, onCreditPlan: (v: CreditClosePlan) => { plan = v; } } : {}),
             });
+            const sent = plan as CreditClosePlan | null;
+            if (creditCond && sent) return { exit, qty: sent.lots * 1000, creditCond, unsent: unsentText(sent, creditCond) };
         } else {
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
@@ -328,7 +356,7 @@ export function PositionsPane({
                 throw e;
             }
         }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
+        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, creditCond, unsent: '' };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
@@ -337,14 +365,15 @@ export function PositionsPane({
         if (busyCode || busy) return;
         setBusyCode(p.code);
         try {
-            const { exit, qty } = await closeOne(p, mode2);
+            const { exit, qty, creditCond, unsent } = await closeOne(p, mode2);
             notify({
-                kind: 'ok',
+                // 信用部位只送昨日留下的整張：有剩下的要使用者自己處理
+                kind: unsent ? 'warn' : 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
                 // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
-                body: `${p.code} 市價${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
+                body: `${p.code} ${creditCond ? `${creditCloseName(creditCond)} 市價` : `市價${exit === 'Buy' ? '買' : '賣'}`} ${secretMoney(
                     isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
-                )}`,
+                )}${unsent}`,
             });
             onChanged();
         } catch (e) {
@@ -374,7 +403,7 @@ export function PositionsPane({
         let firstErr = '';
         for (const p of targets) {
             try {
-                await closeOne(p, 'close');
+                await closeOne(p, 'close', true);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;
@@ -590,7 +619,7 @@ export function PositionsPane({
                             <td className={styles.td}>
                                 <span className={styles.codeWithToggle}>
                                     {detail && <DetailToggle open={open} what='庫存明細' onToggle={() => toggleDetail(rowKey)} />}
-                                    <span className={styles.codeWithToggleCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
+                                    <span className={styles.codeWithToggleCode}>{p.code}{creditTagOf(p)}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
                                 </span>
                             </td>
                             {sz === 'wide' && (
@@ -681,7 +710,9 @@ export function PositionsPane({
                                                 ? '行情或交易狀態未連線，暫停下單'
                                                 : !armed
                                                   ? '已鎖定 — 點表頭鎖頭解鎖平/反'
-                                                  : '市價沖銷此倉位'
+                                                  : creditRowOf(p)
+                                                    ? `市價${creditCloseName(creditRowOf(p)!)}此倉位（只送昨日留下的整張）`
+                                                    : '市價沖銷此倉位'
                                         }
                                         onClick={(e) => {
                                             e.stopPropagation();
@@ -753,7 +784,7 @@ export function PositionsPane({
                             <span onClick={(e) => e.stopPropagation()}>
                                 {selectionCell(p)}
                             </span>
-                            <span className={styles.cardCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
+                            <span className={styles.cardCode}>{p.code}{creditTagOf(p)}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
                             <span className={styles.cardName}>
                                 {names[p.code] ?? ''}
                             </span>

@@ -13,6 +13,7 @@
 import { positionEffect, triggerIntent } from '../flash-trigger';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 import { accountCoverRoom } from '../flash-order-totals';
+import { creditCloseCond, creditCloseRoom, resetCreditCloseHolds } from '../credit-close';
 import { isOddLot, SHARES_PER_LOT } from '../odd-lot';
 import { getTradingState, type TradingState } from '../trading-state';
 import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot } from '../types/order';
@@ -93,6 +94,9 @@ export interface ManualExitCheck {
 export interface ManualOrderShape extends PanelOrderShape {
     /** futures: the position effect it goes out with (缺省 自動) */
     octype?: FuturesOCType;
+    /** #263 了結信用部位（持倉「平」、下單面板「融券回補」）：依那本信用帳的
+     * 持倉判斷是不是平倉。沒帶時融資／融券委託照舊算新倉 */
+    creditClose?: boolean;
 }
 
 type AccountKey = { account_type: string; broker_id: string; account_id: string };
@@ -143,7 +147,8 @@ function liveHolds(state: TradingState, a: AccountKey, code: string, action: Act
  * `undefined` when the outcome is unknown (kept for a while). */
 export function holdManualExit(o: ManualOrderShape, state: TradingState = getTradingState(), nowMs = Date.now()): (orderId: string | null | undefined) => void {
     const a = o.account;
-    if (!a || !o.orderCode || !(o.quantity > 0)) return () => undefined;
+    // a credit close is held where it is sent, limit or not (sendCreditClose)
+    if (!a || !o.orderCode || !(o.quantity > 0) || o.creditClose) return () => undefined;
     const units = a.account_type === 'S' && !isOddLot(o.orderLot) ? o.quantity * SHARES_PER_LOT : o.quantity;
     const h: ExitHold = { id: ++holdSeq, key: holdKey(a, o.orderCode, o.action), units, held: signedHeld(state, a, o.orderCode),
         orderId: null, sent: false, until: nowMs + HOLD_PENDING_MS };
@@ -155,7 +160,7 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
 }
 
 /** Test hook: forget every hold. */
-export function resetManualExitHolds() { holds = []; }
+export function resetManualExitHolds() { holds = []; resetCreditCloseHolds(); }
 
 /**
  * #478 Whether a manual order (下單面板, 閃電下單, 平倉／反手, Agent…) only
@@ -165,7 +170,8 @@ export function resetManualExitHolds() { holds = []; }
  * and less what working orders of the same side already take:
  * - futures: 自動 or 平倉, opposite the net position, within it;
  * - a 現股 sell within the plain 現股 shares held;
- * - a 現股 buy within today's 當沖先賣 still to cover (`accountCoverRoom`).
+ * - a 現股 buy within today's 當沖先賣 still to cover (`accountCoverRoom`);
+ * - a credit close (`creditClose`, #263) within that credit book.
  * More than that is an entry as a whole (never reduced to fit); unknown
  * positions or orders are an entry.
  */
@@ -196,6 +202,16 @@ export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTr
             return { role: 'exit', room, unit };
         }
         return entry('over', { room, working: Math.min(working, Math.abs(net)) });
+    }
+    const creditCond = o.creditClose && !odd && !o.daytradeShort ? creditCloseCond(o.action, o.orderCond) : null;
+    if (creditCond) {
+        // #263 only that credit book counts, less what already closes it
+        const r = creditCloseRoom({ account: a, code, cond: creditCond }, state, nowMs);
+        if (!r.known || !r.ordersKnown) return entry('unknown');
+        if (r.heldShares <= 0) return entry('none', { room: 0 });
+        const room = Math.max(0, Math.floor((r.closableShares - r.workingShares) / SHARES_PER_LOT));
+        return o.quantity <= room ? { role: 'exit', room, unit }
+            : entry('over', { room, working: Math.ceil(Math.min(r.workingShares, r.heldShares) / SHARES_PER_LOT) });
     }
     const credit = { orderCond: o.orderCond, daytradeShort: o.daytradeShort };
     if ((o.orderCond && o.orderCond !== 'Cash') || o.daytradeShort) return entry('credit');

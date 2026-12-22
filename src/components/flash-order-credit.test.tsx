@@ -583,3 +583,15 @@ it('a flatten rejected with 403 explains the missing trade permission, not "mayb
     expect(operationNotice(mocks.notify, '⚡ 平倉失敗：此金鑰沒有交易權限')).toMatchObject({ kind: 'err', body: expect.stringContaining('API 管理頁') });
     expect(mocks.notify.mock.calls.flat().map(x => JSON.stringify(x)).join()).not.toMatch(/未完整確認|Forbidden/);
 });
+
+it('#263 模擬環境選融資／融券：提示不分信用別；正式環境沒有', async () => {
+    const { beginServerInfoRequest, forgetServerInfo, observeServerInfo } = await import('../lib/server-info-store');
+    const { SIM_CREDIT_HINT } = await import('../lib/credit-close');
+    const mode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
+    mode(true);
+    const r = await mount(stk, owned({ cond: 'MarginTrading', daytradeShort: false }).extra());
+    expect(text(banner(r)!)).toContain(SIM_CREDIT_HINT);
+    await act(async () => mode(false));
+    expect(text(banner(r)!)).not.toContain(SIM_CREDIT_HINT);
+    forgetServerInfo(mocks.base);
+});
