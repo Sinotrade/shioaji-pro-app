@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
     bgOn: false as boolean | null,
     flatten: vi.fn(async (_scope: unknown) => ({ remaining: [], notSent: [], cancelFailed: [] })),
     views: [] as unknown[],
+    plan: null as object | null | undefined,
 }));
 
 vi.mock('../lib/conditional/use-conditional', async () => {
@@ -35,7 +36,7 @@ vi.mock('../lib/conditional/use-conditional', async () => {
 vi.mock('../lib/trigger-engine', () => ({
     setTriggerPaused: m.pause,
     removeTrigger: m.remove,
-    pendingSendPlan: () => null, resolvePendingTrigger: m.resolve,
+    pendingSendPlan: () => m.plan, resolvePendingTrigger: m.resolve,
     modifyTrigger: m.modify,
     setTriggerGroup: m.group,
     modifyTriggerGroup: m.modify,
@@ -170,6 +171,23 @@ describe('ConditionalPanel', () => {
         expect(byLabel(r, '暫停')).toHaveLength(0);
         await click(byLabel(r, '恢復')[0]!);
         expect(m.pause).toHaveBeenCalledWith('tg-1', false);
+    });
+
+    it('要拆單的待確認：主視窗算好才列出來；還不知道就不送，再按一次重新詢問', async () => {
+        m.sources = sources({ triggers: [trig({ quantity: 8, pending: { price: 47800, at: 1, reason: 'restart' } })] });
+        const r = render();
+        m.plan = undefined;
+        await click(button(r, '現在送出'));
+        await click(button(r, '確認送出'));
+        expect(m.resolve).not.toHaveBeenCalled();
+        expect(text(r.root)).toContain('部位確認中');
+        m.plan = { steps: [{ label: '平倉賣出', parts: [5, 1] }], type: '市價' };
+        try {
+            await click(button(r, '現在送出'));
+            expect(text(r.root).replace(/[\u2060-\u2064]/g, '')).toContain('平倉賣出 5 口、1 口，共 2 筆');
+            await click(button(r, '確認送出'));
+            expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [5, 1] });
+        } finally { m.plan = null; }
     });
 
     it('a 待確認 trigger: 現在送出 needs a confirm click; 保留盯價 keeps it', async () => {

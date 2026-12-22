@@ -84,6 +84,7 @@ export const NARROW_PX = 640;
 /** Clicks this soon after a button changed meaning are ignored. */
 const CONFIRM_GUARD_MS = 400;
 const CONFIRM_TIMEOUT_MS = 10_000;
+const PLAN_UNKNOWN = '部位確認中，還不知道會拆成幾筆，沒有送出；請稍候再按一次';
 
 // ---- small hooks ----
 
@@ -262,7 +263,9 @@ function RowActions({ row, expanded, onToggle, compact }: {
             : src.type === 'oco' ? src.triggers.find(l => l.pending) : undefined;
     const pendingId = pendingRow?.id;
     // 按「送出」時列出來的各筆口數，送出時帶回去核對
-    const shownParts = useRef<readonly number[]>([]);
+    // 還沒有內容（null）就不送
+    const shownParts = useRef<readonly number[] | null>([]);
+    const planAsk = useRef(0);
     const bg = src.type === 'bgBracket' ? src.view : null;
     const send = (allowUnpast = false) => {
         if (bg) {
@@ -276,15 +279,24 @@ function RowActions({ row, expanded, onToggle, compact }: {
         if (confirm.step !== 'send' && !allowUnpast) {
             confirm.arm('send');
             // 拆成幾筆時先列出來，再按一次才送
-            const plan = pendingRow ? pendingSendPlan(pendingRow) : null;
-            shownParts.current = plan ? plan.steps[0]!.parts : [];
-            if (plan) setMessage({ tone: 'muted', text: `送出時會拆單：${secretMoney(planText(plan))}` });
-            void requestPendingPrices().catch(() => undefined);
+            // 內容由主視窗算（只有它讀持倉）：先請它重算，收到才列出來
+            const ask = ++planAsk.current;
+            shownParts.current = null;
+            setMessage(null);
+            void requestPendingPrices().then(() => {
+                if (ask !== planAsk.current) return;
+                const plan = pendingRow ? pendingSendPlan(pendingRow) : null;
+                if (plan === undefined) { setMessage({ tone: 'err', text: PLAN_UNKNOWN }); return; }
+                shownParts.current = plan ? plan.steps[0]!.parts : [];
+                if (plan) setMessage({ tone: 'muted', text: `送出時會拆單：${secretMoney(planText(plan))}` });
+            }).catch(() => { if (ask === planAsk.current) setMessage({ tone: 'err', text: PLAN_UNKNOWN }); });
             return;
         }
         if (!allowUnpast && !confirm.settled()) return;
+        const parts = shownParts.current;
+        if (!parts) { confirm.arm(null); setMessage({ tone: 'err', text: PLAN_UNKNOWN }); return; }
         confirm.arm(null);
-        void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast, parts: shownParts.current }));
+        void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast, parts }));
     };
     const retry = () => {
         if (src.type !== 'leftover') return;

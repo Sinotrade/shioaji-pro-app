@@ -29,9 +29,9 @@ import {
     priceKeyOf,
     RESTORE_REASON_TEXT,
     requestPendingPrices,
-    pendingSendPlan,
     resolvePendingTrigger,
     usePendingPrices,
+    usePendingSendPlan,
     useSendingTriggers,
     useTriggers,
     type PendingChoice,
@@ -103,7 +103,8 @@ function Row({ trigger, price, envNow, sending }: {
         }
     };
     // 送出要拆成幾筆：和按鈕一起顯示，送出時照這份核對
-    const plan = here ? pendingSendPlan(trigger) : null;
+    const sendPlan = usePendingSendPlan(trigger);
+    const plan = here ? sendPlan : null;
     const resolve = (choice: PendingChoice, allowUnpast = false) =>
         void run(() => resolvePendingTrigger(trigger.id, choice, { allowUnpast, ...(choice === 'send' ? { parts: plan?.steps[0]!.parts ?? [] } : {}) }));
     const contract = useContract(trigger.code);
@@ -161,13 +162,14 @@ function Row({ trigger, price, envNow, sending }: {
             {unpast && (
                 <span className={styles.message}>目前已未穿價：價格已經回到觸發價另一側。現在送出仍{sendOutcomeText(trigger)}，需要多確認一次。</span>
             )}
+            {plan === undefined && !sending && <span className={styles.message}>部位確認中，稍候再送出</span>}
             {plan && !sending && <span className={styles.message} data-testid='pending-split-plan'>送出時會拆單：{maskMoney(planText(plan), privMoney)}</span>}
             {sending && <span className={styles.message}>送出處理中…（若開啟下單確認，請在主視窗確認）</span>}
             {message && <span className={styles.message}>{reveal(message)}</span>}
             <div className={styles.actions}>
                 <button
                     className={styles.primary}
-                    disabled={busy || sending || shown === undefined}
+                    disabled={busy || sending || shown === undefined || plan === undefined}
                     title={heldForSplit(trigger) ? '照原本的口數與價別，拆成幾筆依序送出（只有這一次，不會打開自動拆單）' : sendButtonTitle(trigger)}
                     onClick={() => {
                         if (confirm !== 'send' && confirm !== 'send-unpast') {

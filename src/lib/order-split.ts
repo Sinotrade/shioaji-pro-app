@@ -8,7 +8,7 @@
 //   沒有送的之後不會自動送出。
 // 這裡不送單：`send` 由呼叫端提供。
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AccountRef } from './bracket-core';
 import { sameTradingDay, taipeiParts } from './conditional/session';
 import { getApiBase } from './runtime';
@@ -154,6 +154,24 @@ export function closeSplitLine(c: ContractBase, quantity: number): string | null
     return 'parts' in how && how.parts.length > 1 ? `平倉市價拆 ${how.parts.length} 筆：${partsList(how.parts)}，成交價可能不同` : null;
 }
 
+/** 換盤、開始收單都在整分（或前後 5 秒）：對齊交易所時間每 5 秒重算一次，正好落在交界上。 */
+const TICK_MS = 5_000;
+export function useSessionClock(): void {
+    const [, tick] = useState(0);
+    useEffect(() => {
+        let id: ReturnType<typeof setTimeout>;
+        const next = () => { id = setTimeout(() => { tick(n => n + 1); next(); }, TICK_MS - exchangeNow() % TICK_MS); };
+        next();
+        return () => clearTimeout(id);
+    }, []);
+}
+
+/** 畫面上寫的各筆口數；不能送時是空的。送出時帶回去核對，和要送的不同就不送。 */
+export const shownParts = (c: ContractBase, o: SplitOrder, auto?: boolean): number[] => {
+    const how = splitParts(c, o, { auto });
+    return 'parts' in how ? how.parts : [];
+};
+
 /** 數量旁的那一行：時段優先，再來是口數。 */
 export function splitLine(c: ContractBase, o: SplitOrder, opts: { auto?: boolean; now?: number } = {}): { text: string; tone: 'muted' | 'info' | 'warn' } | null {
     if (!isTaifex(c)) return null;
@@ -259,6 +277,10 @@ export function splitRecordText(r: SplitRecord): string {
     return `拆單${cut ? '期間 App 關閉' : '中途停止'}：${r.action === 'Buy' ? '買' : '賣'} ${r.total} 口，已送 ${r.sent} 口${
         r.unknown ? `、${r.unknown} 口結果不明` : ''}、${unsentOf(r)} 口${cut ? '沒有確認送出' : '沒有送出'}，不會自動補送`;
 }
+
+/** 放在下一筆要送的內容旁邊：只寫送了幾口，全文在提示與通知 */
+export const splitRecordShort = (r: SplitRecord) =>
+    `上次只送 ${r.sent}／${r.total} 口${r.unknown ? `，${r.unknown} 口不明` : ''}，不會補送`;
 
 export const useSplitRecords = () => useSyncExternalStore(subscribe, getSplitRecords);
 

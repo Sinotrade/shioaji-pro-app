@@ -52,7 +52,7 @@ import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { getAutoSplit, mayNeedSplit, PLAN_CHANGED, partsList, priceTypeText, sendParts, stepLabel, splitParts, splitStoppedText, STAYS_IN_WINDOW } from '../lib/order-split';
 import { exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
-import { OrderSplitRow } from './order-split-row';
+import { OrderSplitRow, type ShownParts } from './order-split-row';
 import type { AccountRef } from '../lib/bracket-core';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
@@ -437,6 +437,7 @@ function TwOrderTicket({
         if (inputKeyRef.current !== inputKey || !isContextCurrent()) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
     };
 
+    const shownRef = useRef<ShownParts>({});
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -445,6 +446,7 @@ function TwOrderTicket({
         }
         setArmed(false);
         setBusy(true);
+        const shown = shownRef.current.order;
         const isContextCurrent = captureContext();
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
@@ -461,6 +463,8 @@ function TwOrderTicket({
                 if (problem) throw new Error(problem);
             }
             const parts = planParts(qty, bracketOn);
+            // 沒有下單確認時，數量下方寫的就是使用者看到的內容：不同就不送
+            if (isFutures && !bracketOn && shown && !getRiskSettings().confirmManualOrders && String(shown) !== String(parts)) throw new Error(PLAN_CHANGED);
             if (!isFutures) {
                 const problem = warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
                     ?? stockOrderProblem({ quantity: qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
@@ -1199,7 +1203,7 @@ function TwOrderTicket({
                         +
                     </button>
                 </div>
-                {isFutures && <OrderSplitRow contract={contract} order={{ price_type: priceType as FuturesPriceType, order_type: orderType, quantity: qty, entry: octype !== 'Cover' }} />}
+                {isFutures && <OrderSplitRow shown={shownRef} contract={contract} order={{ price_type: priceType as FuturesPriceType, order_type: orderType, quantity: qty, entry: octype !== 'Cover' }} />}
 
                 <div className={styles.fieldRow}>
                     <span className={styles.fieldLabel}>價別</span>

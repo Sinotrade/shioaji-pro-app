@@ -92,3 +92,35 @@ it('沒有開下單確認：持有的口數平倉要拆單時，先寫在按鈕�
     await flush();
     expect(plain(text(row()[0]!))).toContain('平倉市價拆 2 筆：5 口、3 口，成交價可能不同');
 });
+
+it('上一次拆單中途停止：紀錄之外，下一筆與平倉的各筆都還在', async () => {
+    mocks.store.set('sj-pro-order-splits', JSON.stringify([{ id: 's', env: '', account: accounts[0], code: 'TXFA7', action: 'Buy', total: 12, sent: 5, unknown: 0, orderIds: ['a'], state: 'stopped', at: Date.now() }]));
+    const held = [{ code: 'TXFR1', account: accounts[0], id: 1, direction: 'Buy', quantity: 8, price: 100, last_price: 100, pnl: 0 }];
+    await act(async () => { r = create(createElement(FlashOrder, { contract: { ...fut, target_code: 'TXFA7' }, trades: [], positions: held } as never)); });
+    await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.inputMode === 'numeric')[0]!.props.onChange({ target: { value: '7' } }); });
+    const said = plain(text(row()[0]!));
+    expect(said).toContain('上次只送 5／12 口，不會補送');
+    expect(said).toContain('市價拆 2 筆：5 口、2 口');
+    expect(said).toContain('平倉市價拆 2 筆：5 口、3 口');
+});
+
+it('口數超過限價上限：點價送的限價另外寫；送出時帶著畫面寫的各筆', async () => {
+    mocks.place.mockResolvedValue(outcome({}));
+    vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00'));
+    await market(120);
+    expect(plain(text(row()[0]!))).toContain('市價拆 12 筆');
+    expect(plain(text(row()[0]!))).toContain('點價：限價拆 2 筆：100 口、20 口');
+    expect(mocks.place.mock.calls[0]![4].split.parts).toEqual(Array(12).fill(10));
+    await act(async () => { r.root.findAll(n => n.type === 'div' && n.props['data-side'] === 'buy')[0]!.props.onClick({}); });
+    await flush();
+    expect(mocks.place.mock.calls[1]![4].split.parts).toEqual([100, 20]);
+});
+
+it('到了開始收單的時間就重算，不等下一個 5 秒', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-22T08:29:58+08:00') });
+    await act(async () => { r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [] } as never)); });
+    await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.inputMode === 'numeric')[0]!.props.onChange({ target: { value: '25' } }); });
+    expect(plain(text(row()[0]!))).toContain('預約單請分幾張送');
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    expect(plain(text(row()[0]!))).toContain('市價拆 3 筆：10 口、10 口、5 口');
+});

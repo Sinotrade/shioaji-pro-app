@@ -362,6 +362,8 @@ interface Snapshot {
     feedMissing: string[];
     executing: boolean;
     prices?: Record<string, number>; // latest tick of codes with a 待確認 trigger
+    /** 待確認 triggers that 送出 would split. Only the executor reads positions, so mirrors show this. */
+    plans?: Record<string, SendPlan>;
     sending?: string[]; // 待確認 triggers whose 送出 is in progress (e.g. confirm dialog open)
 }
 let executing = false; // this window holds the executor lock
@@ -442,6 +444,7 @@ const bus = createCommandBus<Command, Snapshot>({
             feedMissing: same(state.feedMissing, snapshot.feedMissing),
             prices: same(state.prices, snapshot.prices),
             sending: same(state.sending, snapshot.sending),
+            plans: same(state.plans, snapshot.plans),
         };
         listeners.forEach(l => l());
     },
@@ -471,7 +474,7 @@ function commit() {
     writeJson(EXITS_KEY, exits);
     ended = ended.filter(e => sameTradingDay(e.at, now)).slice(-ENDED_LIMIT);
     writeJson(ENDED_KEY, ended);
-    snapshot = { triggers, exits, ended, feedMissing: [...feedMissing], executing, prices: pendingPrices(), sending: [...userSending] };
+    snapshot = { triggers, exits, ended, feedMissing: [...feedMissing], executing, prices: pendingPrices(), sending: [...userSending], plans: pendingPlans() };
     syncQuotes();
     listeners.forEach(l => l());
     bus.publish();
@@ -1779,6 +1782,12 @@ export function useSendingTriggers(): string[] {
     return useSyncExternalStore(subscribe, () => snapshot.sending ?? NO_SENDING);
 }
 
+/** 同 [`pendingSendPlan`]，主視窗送來新的內容時會更新畫面。 */
+export function usePendingSendPlan(t: TriggerOrder): SendPlan | null | undefined {
+    useSyncExternalStore(subscribe, () => snapshot.plans);
+    return pendingSendPlan(t);
+}
+
 const NO_PRICES: Record<string, number> = {};
 /** Latest tick price of every code that has a 待確認 trigger. */
 let pricesCache: { ts: unknown; bg: unknown; rows: unknown; all: Record<string, number> } = { ts: null, bg: null, rows: null, all: NO_PRICES };
@@ -2701,9 +2710,11 @@ function overLotLimit(t: Pick<TriggerOrder, 'role' | 'bracketPlan'>, contract: C
     return how.parts.length > 1 && t.bracketPlan ? `超過期交所每筆口數上限（要拆成 ${how.parts.length} 筆），附停損停利的進場單還不能拆單，沒有送出` : null;
 }
 
-/** 待確認這張按「送出」會拆成幾筆：畫面先列出來，送出時把 `parts` 帶回來核對。不必拆回 null。 */
-export function pendingSendPlan(t: TriggerOrder): SendPlan | null {
+/** 待確認這張按「送出」會拆成幾筆：畫面先列出來，送出時把 `parts` 帶回來核對。不必拆回 null。
+ * 其他視窗沒有主視窗的持倉紀錄，自己算會不同：用主視窗算好的；還沒收到回 undefined。 */
+export function pendingSendPlan(t: TriggerOrder): SendPlan | null | undefined {
     if (!t.pending || t.bracketPlan || isBackgroundId(t.id) || t.account?.account_type !== 'F') return null;
+    if (!executing) return snapshot.plans && (snapshot.plans[t.id] ?? null);
     const contract = getCachedContract(t.code);
     const op = contract && orderPlanFor(t, contract);
     if (!contract || !op || typeof op === 'string') return null;
@@ -3404,9 +3415,18 @@ function pendingPrices(): Record<string, number> {
     return out;
 }
 
+function pendingPlans(): Record<string, SendPlan> {
+    const out: Record<string, SendPlan> = {};
+    for (const t of triggers) {
+        const plan = pendingSendPlan(t);
+        if (plan) out[t.id] = plan;
+    }
+    return out;
+}
+
 function publishPrices() {
     if (!executing) return;
-    snapshot = { ...snapshot, prices: pendingPrices(), sending: [...userSending] };
+    snapshot = { ...snapshot, prices: pendingPrices(), sending: [...userSending], plans: pendingPlans() };
     listeners.forEach(l => l());
     bus.publish();
 }

@@ -164,6 +164,7 @@ import { accountMatches, resolveFlashAccount } from '../lib/flash-account';
 import { flashAccountLabels } from '../lib/flash-display';
 import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
+import { LimitSplitNote, type ShownParts } from './order-split-row';
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
 import { CANCEL_WAITING_NOTICE, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
@@ -662,11 +663,13 @@ export function CandleChart({
     orderAccountRef.current = orderAccountView;
     // 點價買賣（一次性）：條件取點下去當下的設定；信用檢查、確認後重查、送出前
     // 檢查都沿用閃電的共用函式（credit-eligibility／placeQuickOrder）
+    const shownPartsRef = useRef<ShownParts>({});
     const sendPointOrder = async (
         c: ContractBase, action: 'Buy' | 'Sell', price: number, settings: ChartOrderSettings, market: ChartOrderMarket,
         account: Account, isAccountCurrent: () => boolean,
     ) => {
         const isContextCurrent = captureContext();
+        const shown = shownPartsRef.current.limit; // 點下去當時提示裡寫的各筆口數
         const qty = settings.qty;
         const odd = market === 'S' && settings.lot === 'IntradayOdd';
         const eff = chartEffective(settings, market);
@@ -683,7 +686,7 @@ export function CandleChart({
             const trade = await placeQuickOrder(c, action, price, qty, {
                 ...chartPlaceOptions(settings, market), account, isAccountCurrent, serverMode,
                 ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
-                split: { quiet: true },
+                split: { quiet: true, ...(market === 'F' && shown ? { parts: shown } : {}) },
                 beforeSend: part => {
                     if (part > 0) return; // 拆單的後面幾筆：同一張單，換商品看圖不影響
                     if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
@@ -2730,6 +2733,10 @@ export function CandleChart({
         <div className={styles.hintSlot}>
             <div className={styles.modeHint} style={hintMaxWidth}>
                 交易模式 · {chartModeHint(shownMode, orderSettings, orderMarket ?? 'S')}
+                {orderMarket === 'F' && (shownMode === 'buy' || shownMode === 'sell') && (
+                    <LimitSplitNote className={styles.modeHintNote} contract={contract} shown={shownPartsRef}
+                        order={{ price_type: 'LMT', order_type: orderEff.orderType, quantity: orderSettings.qty, entry: orderEff.octype !== 'Cover' }} />
+                )}
                 {/* 鎖定時點在委託線上會被吃掉不下單，先講清楚免得挪一下就在旁邊價位下單 */}
                 {orderLineLock && <span className={styles.modeHintNote}>委託線鎖定中：點在線上不下單</span>}
             </div>

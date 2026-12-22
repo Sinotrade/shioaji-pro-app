@@ -16,7 +16,7 @@ const m = vi.hoisted(() => ({
     dismiss: vi.fn(),
     focus: vi.fn(),
     priv: false,
-    plan: null as object | null,
+    plan: null as object | null | undefined,
     contracts: {} as Record<string, { name: string; delivery_month?: string }>,
 }));
 
@@ -25,7 +25,7 @@ vi.mock('../lib/trigger-engine', () => ({
     usePendingPrices: () => m.prices,
     useSendingTriggers: () => m.sending,
     resolvePendingTrigger: m.resolve,
-    pendingSendPlan: () => m.plan,
+    usePendingSendPlan: () => m.plan,
     requestPendingPrices: m.request,
     isPendingUnpast: (t: TriggerOrder, price: number) => t.condition === 'below' ? price > t.price : price < t.price,
     priceKeyOf: (t: TriggerOrder) => (t.kind !== 'alert' && t.orderLot === 'IntradayOdd' ? `${t.code}#odd` : t.code),
@@ -262,5 +262,16 @@ it('要拆單的待確認：先列出每一筆，送出時帶著同一份', asyn
         await click(button(r, '立即送出'));
         await click(button(r, '再按一次確認'));
         expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [5, 5, 2] });
+    } finally { m.plan = null; }
+});
+
+it('還不知道會拆成幾筆（其他視窗等主視窗）：說部位確認中，不能送出', async () => {
+    m.triggers = [stop({ quantity: 12 })];
+    m.prices = { TXFR1: 47900 };
+    m.plan = undefined;
+    try {
+        const r = render();
+        expect(text(r.root)).toContain('部位確認中');
+        expect(button(r, '立即送出').props.disabled).toBe(true);
     } finally { m.plan = null; }
 });

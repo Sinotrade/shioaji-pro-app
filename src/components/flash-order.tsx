@@ -81,8 +81,8 @@ import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { useRiskSettings } from '../lib/risk';
-import { mayNeedSplit, splitParts, splitStoppedText, STAYS_IN_WINDOW, stopSplits, type SplitOutcome } from '../lib/order-split';
-import { OrderSplitRow } from './order-split-row';
+import { mayNeedSplit, PLAN_CHANGED, splitParts, splitStoppedText, STAYS_IN_WINDOW, stopSplits, type SplitOutcome } from '../lib/order-split';
+import { OrderSplitRow, type ShownParts } from './order-split-row';
 import { stillOpenText } from '../lib/taifex-order-limit';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
@@ -1265,6 +1265,7 @@ function FlashOrderTw({
     // re-checked after the (optional) confirmation dialog
     const stillPanelAccount = useCallback((captured: Account) => () => accountMatches(accountRef.current, captured), []);
 
+    const shownRef = useRef<ShownParts>({});
     const send = useCallback(async (action: Action, price: number | null) => {
         const capturedAccount = accountRef.current;
         if (!armedRef.current || !capturedAccount) return;
@@ -1272,6 +1273,8 @@ function FlashOrderTw({
         const capturedContract = contractRef.current;
         const isContextCurrent = captureContext();
         const q = Math.max(1, qtyRef.current);
+        // 點下去當時畫面寫的各筆口數
+        const shown = price === null ? shownRef.current.order : shownRef.current.limit;
         if (expiredNow()) {
             notify({ kind: 'err', title: '⚡ 閃電下單未送出', body: CONTRACT_EXPIRED });
             return;
@@ -1399,7 +1402,7 @@ function FlashOrderTw({
                     // 確認之後重新查可否融資券（不用快取）：確認期間變成 0 就不送；
                     // 查詢失敗照樣不擋（由券商端決定）
                     ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
-                    split: { quiet: true },
+                    split: { quiet: true, ...(futures && shown ? { parts: shown } : {}) },
                     // 拆單的後面幾筆是同一張單；持倉已因前一筆改變，不再重新判斷進場／減倉
                     beforeSend: (part = 0) => { if (part === 0) guarded(); },
                     ...(oddLot ? { orderLot: 'IntradayOdd' as const } : {}),
@@ -1809,6 +1812,13 @@ function FlashOrderTw({
             notify({ kind: 'err', title: '平倉未送出', body: `${over}；停損停利維持不變` });
             return;
         }
+        // 沒有下單確認時，按鈕上方寫的就是使用者看到的內容：不同就不送
+        const shownClose = shownRef.current.close;
+        if (how && 'parts' in how && shownClose && String(shownClose) !== String(how.parts)) {
+            inflightRef.current.delete(key); force();
+            notify({ kind: 'err', title: '平倉未送出', body: `${PLAN_CHANGED}；停損停利維持不變` });
+            return;
+        }
         const unit = stock ? '張' : '口';
         const codes = [contract.code, contract.target_code].filter((x): x is string => !!x);
         const net = pos.net;
@@ -2186,6 +2196,7 @@ function FlashOrderTw({
                 </button>
             </div>
             {market === 'F' && <OrderSplitRow inPanel contract={contract} order={{ price_type: panelOrder.futuresPriceType, order_type: 'IOC', quantity: qty, entry: panelOrder.octype !== 'Cover' }}
+                limitType={panelOrder.orderType} shown={shownRef}
                 closeLots={!confirmOn && pos?.safeExit ? Math.abs(pos.net) : 0} />}
             <div className={styles.actionBar}>
                 <button

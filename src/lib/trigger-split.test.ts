@@ -260,3 +260,30 @@ describe('拆單的下一筆送出前看前一筆', () => {
         expect(splitPartProblem(order as never, ['a'], state(status))).toBeNull();
     });
 });
+
+it('其他視窗不自己算會拆成幾筆：用主視窗送來的內容；還沒收到就說不知道', async () => {
+    const sent: { kind: string; state?: Record<string, unknown> }[] = [];
+    let deliver: ((e: { data: unknown }) => void) | undefined;
+    vi.stubGlobal('BroadcastChannel', class {
+        constructor(readonly name: string) {}
+        postMessage(d: never) { if (this.name.startsWith('sj-triggers')) sent.push(structuredClone(d)); }
+        addEventListener(_t: string, l: typeof deliver) { if (this.name.startsWith('sj-triggers')) deliver = l; }
+        removeEventListener() {}
+        close() {}
+    });
+    await fire({}, '0'); // 主視窗：待確認，內容跟著狀態送出去
+    const state = sent.filter(d => d.kind === 'state').at(-1)!.state!;
+    const id = engine.getTriggers()[0]!.id;
+    expect(state.plans).toMatchObject({ [id]: { steps: [{ parts: [5, 5, 2] }] } });
+
+    m.lockGranted = false;
+    await boot({ keepStore: true });
+    const { plans: _none, ...old } = state;
+    deliver!({ data: { kind: 'state', state: old } });
+    expect(engine.pendingSendPlan(engine.getTriggers()[0]!)).toBeUndefined();
+    // 主視窗知道只剩 6 口可平：照它的，不照這裡自己算的 5、5、2
+    deliver!({ data: { kind: 'state', state: { ...state, plans: { [id]: { steps: [{ label: '賣出', parts: [5, 1] }], type: '市價' } } } } });
+    expect(engine.pendingSendPlan(engine.getTriggers()[0]!)?.steps[0]!.parts).toEqual([5, 1]);
+    deliver!({ data: { kind: 'state', state: { ...state, plans: {} } } });
+    expect(engine.pendingSendPlan(engine.getTriggers()[0]!)).toBeNull();
+});

@@ -98,6 +98,18 @@ it('上限以內：一筆送出，不提拆單', async () => {
     expect(m.confirm.mock.calls[0]![0]).not.toHaveProperty('plan');
 });
 
+it('沒有下單確認：按下去時已換盤、和畫面寫的筆數不同，就不送', async () => {
+    setRiskSettings({ enabled: false, maxDailyLoss: 0, confirmManualOrders: false });
+    vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00'));
+    await mount(25);
+    await act(async () => { await button('買進下單').props.onClick(); });
+    expect(row()).toContain('市價拆 3 筆：10 口、10 口、5 口');
+    vi.setSystemTime(new Date('2026-12-22T21:00:00+08:00'));
+    await act(async () => { await button('確認買進').props.onClick(); });
+    expect(m.future).not.toHaveBeenCalled();
+    expect(feedback()).toContain('拆單的筆數和剛才顯示的不同');
+});
+
 it('關閉自動拆單：不送、不問', async () => {
     store.set('sj-pro-order-auto-split', '0');
     await mount(12);
