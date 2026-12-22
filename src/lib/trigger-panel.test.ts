@@ -533,6 +533,70 @@ describe('the server gave no answer in time: the order may stand', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
+    const ENDED = {
+        cancelled: { status: 'Cancelled', deal_quantity: 0, cancel_quantity: 2, deals: [] },
+        'refused with a reason': { status: 'Failed', status_code: '88', msg: '額度不足', deal_quantity: 0, deals: [] },
+        'cancelled after a part was filled': { status: 'Cancelled', deal_quantity: 1, cancel_quantity: 1, deals: [{ seq: 's1', quantity: 1, price: 48400, ts: 1 }] },
+    };
+    const ended = (id: string, how: keyof typeof ENDED, ts?: number) => { const o = late(id, {}, ts); return { ...o, status: { ...o.status, ...ENDED[how] } }; };
+    const beforeLast = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.slice(0, -1).reduce((a, b) => a + b, 0) + 100);
+    const toLast = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.at(-1)! + 5_000);
+    const stillUnknown = async () => {
+        await tick(47800);
+        await tick(48500);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'unknown' });
+        expect(engine.getExits()[0]!.orderId).toBeUndefined();
+        expect(only().ocoLock).toBeTruthy();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    };
+    const reportNew = async () => {
+        (await import('./bracket-reports')).ingestReport({ kind: 'order', market: 'F', id: 'by-hand', opType: 'New', failed: false, action: 'Buy', quantity: 2, eventId: '' } as never);
+        await vi.advanceTimersByTimeAsync(engine.LATE_ORDER_MS + 10);
+    };
+
+    it.each(Object.keys(ENDED) as (keyof typeof ENDED)[])('no id and the only order like it was %s: taken only at the last lookup', async how => {
+        await pairWithoutId();
+        list(ended('new-id', how));
+        await beforeLast();
+        await stillUnknown();
+        await reportNew(); // a report is no last lookup
+        await stillUnknown();
+        await toLast();
+        expect(engine.getExits()[0]!.orderId).toBe('new-id');
+        expect(only().ocoLock).toBeUndefined();
+        expect(only().quantity).toBe(how.includes('part') ? 1 : 2);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(Object.keys(ENDED) as (keyof typeof ENDED)[])('no id, one order like it %s and this one standing: two matches, never guessed', async how => {
+        await pairWithoutId();
+        list(ended('by-hand', how));
+        await beforeLast();
+        list(ended('by-hand', how), late('new-id'));
+        await toLast();
+        await stillUnknown();
+    });
+
+    it.each([['filled', 'long after the answer', 40], ['filled', 'without a time', null], ['cancelled', 'long after the answer', 40], ['cancelled', 'without a time', null]] as const)(
+        'no id and the only order like it was %s, placed %s: not taken, by a look or by its report', async (how, _when, after) => {
+            await pairWithoutId();
+            const o = how === 'filled' ? late('by-hand') : ended('by-hand', how);
+            list({ ...o, status: { ...o.status, order_ts: after === null ? undefined : Date.now() / 1000 + after } });
+            await looked();
+            await stillUnknown();
+            await reportNew();
+            await stillUnknown();
+        });
+
+    it('no id: a report after the last lookup of an order in time is taken', async () => {
+        await pairWithoutId();
+        const o = late('by-hand', {}, Date.now() / 1000 + 5);
+        await looked();
+        list(o);
+        await reportNew();
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'by-hand', status: 'filled' });
+    });
+
     it('listed as Failed without a reason: a refusal only at the last lookup', async () => {
         await pair('late');
         const bare = row('Failed');
