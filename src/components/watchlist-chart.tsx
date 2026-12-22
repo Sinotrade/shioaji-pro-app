@@ -123,7 +123,7 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
             setQuota(why);
             setHistory(result);
         };
-        return queueVisibleLoad(load);
+        return queueVisibleLoad(load, latest.current.contract.region);
     }, [request, retries, target, visible]);
 
     useEffect(() => {
