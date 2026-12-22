@@ -468,7 +468,7 @@ describe('chart order settings button', () => {
         expect(drag.line.options().price).toBe(100);
         expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 105);
         expect(m.notify).toHaveBeenCalledOnce();
-        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '改價結果不確定' }));
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '改價結果不確定', body: expect.stringContaining('要刪單可以直接刪') }));
     });
 
     it('委託線改價等待中再拖同一條線，失敗不搶游標且取消回到原價', async () => {

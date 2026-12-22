@@ -3,6 +3,7 @@
 // futures bracket goes to the background engine with the entry's trade id;
 // a refusal sends no entry at all.
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../lib/types/contract';

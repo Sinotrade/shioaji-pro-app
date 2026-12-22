@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
@@ -130,7 +131,7 @@ it('reports failed account queries even when no cancel requests could be made', 
     try {
         await cancelAllOrders();
         expect(m.cancel).not.toHaveBeenCalled();
-        expect(operationNotice(notice, '🚨 全部刪單')).toMatchObject({
+        expect(operationNotice(notice, '全部刪單')).toMatchObject({
             kind: 'err', body: expect.stringContaining('帳戶委託查詢失敗'),
         });
     } finally { off(); }

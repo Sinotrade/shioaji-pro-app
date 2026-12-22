@@ -1,5 +1,6 @@
 // 梯子底部合計列：對齊欄位、整股（張）含回補狀態、零股（股）、期貨（口，無回補）、遮金額、設定開關、窄面板退讓的結構
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));

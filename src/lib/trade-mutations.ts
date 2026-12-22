@@ -1,8 +1,8 @@
 import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON, SHARED_ORDERS_PARTIAL } from './shared-order';
 import { getApiBase } from './runtime';
 import type { Trade } from './types/order';
-import { brokerStatusNote, cancelledByQuantity } from './cancel-verification';
-import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
+import { brokerStatusNote, cancelledByQuantity, isCancelUnconfirmed } from './cancel-verification';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, noTradePermissionNotice } from './trade-permission';
 
 export type MutationOutcome = 'confirmed' | 'filled' | 'pending' | 'unknown';
 /** A resolved HTTP request alone is not a broker cancellation acknowledgement.
@@ -121,16 +121,78 @@ export function onTradeMutation(listener: (event: MutationObservation) => void) 
 }
 import.meta.hot?.dispose(() => channel?.close());
 
-/** Exclusive per-order dispatch, never queue a second mutation. */
-export async function observeTradeMutation(tradeId: string, request: () => Promise<Trade>): Promise<Trade> {
+/** 刪單等前一筆改價／改量的結果，最多這麼久 */
+export const CANCEL_WAIT_MS = 5_000;
+export interface CancelWait {
+    /** 開始等待時呼叫一次（給畫面通知） */
+    onWaiting?: () => void;
+    /** 等到之後、送出之前執行；丟錯就不送（委託已結束、伺服器或模式已變更） */
+    stillValid?: () => void;
+}
+export interface MutationKind {
+    cancel: boolean;
+    /** App 使用者按的刪單：前一筆改價／改量還沒結果時等它，不是直接拒絕 */
+    wait?: CancelWait;
+}
+const BUSY = Symbol('busy');
+
+/** Exclusive per-order dispatch, never queue a second mutation — except one
+ * cancel with `wait`, behind a price/quantity change. Every cancel first takes
+ * a lock of its own, so what holds the order lock then is never a cancel:
+ * a cancel is neither queued behind another one nor sent twice. */
+export async function observeTradeMutation(tradeId: string, request: () => Promise<Trade>, kind: MutationKind = { cancel: false }): Promise<Trade> {
     if (typeof navigator === 'undefined' || !navigator.locks) {
         throw notStarted('此環境不支援跨視窗委託互斥（Web Locks），未送出刪單／改單；請使用支援的桌面環境');
     }
+    const { locks } = navigator;
     const base = getApiBase();
-    return await navigator.locks.request(
-        `sj-trade-mutation:${base}:${tradeId}`, { ifAvailable: true }, lock => {
-            if (!lock) throw notStarted('此委託已有刪單／改單送出，請等待結果再確認');
-            if (base !== getApiBase()) throw notStarted('伺服器已切換，未送出刪單／改單');
-            return dispatchTradeMutation(tradeId, request);
-        });
+    const name = `sj-trade-mutation:${base}:${tradeId}`;
+    const dispatch = () => {
+        if (base !== getApiBase()) throw notStarted('伺服器已切換，未送出刪單／改單');
+        return dispatchTradeMutation(tradeId, request);
+    };
+    const now = () => locks.request(name, { ifAvailable: true }, async (lock): Promise<Trade | typeof BUSY> => lock ? dispatch() : BUSY);
+    if (!kind.cancel) {
+        const done = await now();
+        if (done === BUSY) throw notStarted('此委託已有刪單／改單送出，請等待結果再確認');
+        return done;
+    }
+    return await locks.request(`sj-trade-cancel:${base}:${tradeId}`, { ifAvailable: true }, async (lock): Promise<Trade> => {
+        if (!lock) throw notStarted('此委託已有刪單送出或等待送出，這次沒有再送；請等待結果');
+        const done = await now();
+        if (done !== BUSY) return done;
+        if (!kind.wait) throw notStarted('此委託已有改價或改量還在等結果，刪單沒有送出；請等結果出來再刪');
+        return afterUpdate(name, kind.wait, dispatch);
+    });
 }
+
+async function afterUpdate(name: string, wait: CancelWait, dispatch: () => Promise<Trade>): Promise<Trade> {
+    const giveUp = new AbortController();
+    const timer = setTimeout(() => giveUp.abort(), CANCEL_WAIT_MS);
+    let granted = false;
+    try {
+        try { wait.onWaiting?.(); } catch { /* a notice cannot stop the cancel */ }
+        return await navigator.locks.request(name, { signal: giveUp.signal }, async () => {
+            granted = true;
+            clearTimeout(timer);
+            wait.stillValid?.();
+            return dispatch();
+        });
+    } catch (error) {
+        if (granted) throw error;
+        throw notStarted(`前一筆改價或改量 ${CANCEL_WAIT_MS / 1000} 秒內沒有回覆，刪單沒有送出、之後也不會自動送；請更新委託確認後再刪`);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** 單筆刪單沒有完成的通知：確定沒送出的不說成結果未知 */
+export function cancelErrorNotice(error: unknown): { kind: 'err'; title: string; body: string } {
+    const body = error instanceof Error ? error.message : String(error);
+    if (isCancelUnconfirmed(error)) return { kind: 'err', title: '刪單未確認', body };
+    if (isNoTradePermissionError(error)) return noTradePermissionNotice('刪單');
+    if (error instanceof SharedOrderError || flag(error, 'mutationNotStarted')) return { kind: 'err', title: '刪單未送出', body };
+    return { kind: 'err', title: '刪單失敗或結果未知', body: `${body}；請手動更新委託確認，勿自動重送` };
+}
+export const CANCEL_WAITING_NOTICE = { kind: 'info' as const, title: '刪單等待中', body: `這筆委託的改價或改量還沒有結果，收到後就送出刪單（最多等 ${CANCEL_WAIT_MS / 1000} 秒），請勿關閉視窗` };
+export const CANCEL_ALL_WAITING_NOTICE = { ...CANCEL_WAITING_NOTICE, body: `有委託的改價或改量還沒有結果，收到後就送出刪單（最多等 ${CANCEL_WAIT_MS / 1000} 秒），請勿關閉視窗；不用等的委託照常刪單` };

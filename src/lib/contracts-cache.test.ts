@@ -207,3 +207,20 @@ describe('商品快取型別隔離', () => {
         expect(mocks.resolve.mock.calls).toEqual([['SHARED', 'STK'], ['SHARED', 'IND']]);
     });
 });
+
+it('a lookup that hangs is joined for a while, then a retry sends a new one', async () => {
+    vi.useFakeTimers();
+    try {
+        const api = await import('./contracts-cache');
+        mocks.resolve.mockReturnValueOnce(new Promise(() => undefined)).mockResolvedValueOnce(contract('2330', 'STK'));
+        void api.ensureContract('2330');
+        await vi.advanceTimersByTimeAsync(5_000);
+        void api.ensureContract('2330');
+        expect(mocks.resolve).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await api.ensureContract('2330')).code).toBe('2330');
+        expect(mocks.resolve).toHaveBeenCalledTimes(2);
+    } finally {
+        vi.useRealTimers();
+    }
+});
