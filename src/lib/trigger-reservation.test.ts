@@ -1290,6 +1290,60 @@ describe('a futures stop right after a manual close whose deal still waits for i
         expect(sent()).toEqual([2]);
     });
 
+    it('one tick at the stop, then back: goes out when the wait ends, wherever the price is', async () => {
+        const touch = async () => { await start(); unsettled([parked()]); await tick('TMFR1', 22900); await tick('TMFR1', 23000); expect(sent()).toEqual([]); };
+        await touch(); // never settled: what is certainly left
+        await wait(2000);
+        expect(sent()).toEqual([1]);
+        await touch(); // settled soon
+        settled(2);
+        await wait(50);
+        expect(sent()).toEqual([2]);
+        await touch(); // nothing held
+        settled(0);
+        await wait(50);
+        expect(sent()).toEqual([]);
+        expect(armed()).toEqual([]);
+        expect(bodies()).toContain('沒有可平倉的部位');
+        await start(); // nothing certain
+        unsettled([parked({ quantity: 2 })]);
+        await tick('TMFR1', 22900);
+        await tick('TMFR1', 23000);
+        await wait(2000);
+        expect(sent()).toEqual([]);
+        expect(armed().map(t => !!t.pending)).toEqual([true]);
+    });
+
+    it('a reload during the wait: 待確認, also when the price is back', async () => {
+        for (const price of [23000, 22890]) {
+            await start();
+            unsettled([parked()]);
+            await tick('TMFR1', 22900);
+            await boot(true);
+            settled(2);
+            await tick('TMFR1', price);
+            await wait(3000);
+            expect(sent(), String(price)).toEqual([]);
+            expect(armed().map(t => !!t.pending), String(price)).toEqual([true]);
+            expect(bodies(), String(price)).toContain('已觸價');
+        }
+    });
+
+    it('paused during the wait: not sent, and the next touch is a first one', async () => {
+        await start();
+        unsettled([parked()]);
+        await tick('TMFR1', 22900);
+        await engine.setTriggerPaused(armed()[0]!.id, true);
+        await wait(3000);
+        expect(sent()).toEqual([]);
+        settled(2);
+        await engine.setTriggerPaused(armed()[0]!.id, false);
+        await tick('TMFR1', 23000);
+        expect(armed().map(t => !!t.pending)).toEqual([false]);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([2]);
+    });
+
     it('the reason changes to an unknown one during the wait: 待確認', async () => {
         await start();
         await byHand('Cover');
@@ -1307,16 +1361,17 @@ describe('a futures stop right after a manual close whose deal still waits for i
             hold(1);
             unsettled([parked({ rows: 'maybe' })], reasons);
             await tick('TMFR1', 22900);
-            expect(sent(), String(reasons)).toEqual([]); // the snapshot may not count the close
             await wait(2000);
-            expect(sent(), String(reasons)).toEqual([1]);
+            expect(sent(), String(reasons)).toEqual([]); // the snapshot may not count the close: none is certain
+            expect(armed().map(t => !!t.pending), String(reasons)).toEqual([true]);
+            expect(bodies(), String(reasons)).toContain('還沒算進持倉');
         }
         await start();
         hold(1);
         unsettled([parked({ rows: 'maybe' }), parked({ rows: 'maybe', action: 'Buy' })], ['snapshot-boundary']);
         await tick('TMFR1', 22900);
         await wait(2000);
-        expect(sent()).toEqual([2]);
+        expect(sent()).toEqual([1]);
     });
 
     it('a snapshot read around a close: waits only when fewer than would go out may be left', async () => {
@@ -1351,11 +1406,11 @@ describe('a futures stop right after a manual close whose deal still waits for i
         await byHand('Cover');
         await wait(250);
         expect(sent()).toEqual([1]);
-        await start(); // no report at all: what is shown
+        await start(); // no report at all: what is certainly left
         unsettled([parked()]);
         await tick('TMFR1', 22900);
         await wait(2000);
-        expect(sent()).toEqual([2]);
+        expect(sent()).toEqual([1]);
     });
 
     it('a deal while an exit is still being sent: its own or a manual one, neither counted twice nor missed', async () => {

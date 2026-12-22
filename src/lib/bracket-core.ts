@@ -392,12 +392,16 @@ export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
 /** History line of a stop / take that waits for another exit of its position. */
 export const EXIT_WAIT_TEXT = '可平倉數量已被其他出場委託保留，等它結束後依剩餘部位送出';
 
+/** History line of a stop that was touched and waits for the position. */
+export const POSITION_WAIT_TEXT = '已觸價，剛有成交，等持倉更新後送出';
+
 /** Why a stop that waited is held as 待確認 instead of sent. */
 export const EXIT_HOLD_TEXT = {
     working: '前一張出場委託一直沒有結束',
     fills: '前一張出場委託的成交數量無法確認',
     position: '前一張出場委託結束後，剩餘部位無法確認',
     unsettled: '剛成交的委託還沒算進持倉，剩餘部位無法確認',
+    touched: '已觸價，等持倉更新時程式重新啟動或行情中斷',
     resting: '可平倉數量被掛單中的限價出場單保留',
     silent: '前一張出場委託結束時行情已中斷',
     closed: '前一張出場委託結束時已收盤',

@@ -111,8 +111,7 @@ describe('a futures stop in the second after a manual close', () => {
         await orderReport(1);
         await orderReply(1);
         expect(reasons()).toContain('snapshot-boundary');
-        await tick(22900);
-        await wait(1000); // until the second read confirms it
+        await tick(22900); // the read shows one fewer: that is this close, no wait
         expect(sent()).toEqual([1]);
     });
 
@@ -189,5 +188,63 @@ describe('a futures stop in the second after a manual close', () => {
         expect(sent()).toEqual([]);
         for (let i = 0; i < 12; i++) { await wait(250); await tick(22890); }
         expect(sent()).toEqual([]);
+    });
+
+    it('the last one closed during a read and no read answers in time: 待確認, never the old count', async () => {
+        let held = 2;
+        slowRead(() => held, 400);
+        await orderReport(1, 'a');
+        await deal(1, 'a');
+        held = 1;
+        await wait(300);
+        await orderReport(1, 'b');
+        await deal(1, 'b');
+        held = 0;
+        slowRead(() => held, 10_000);
+        await wait(400);
+        for (let i = 0; i < 12; i++) { await tick(22900); await wait(250); }
+        expect(sent()).toEqual([]);
+        expect(pending()).toEqual([true]);
+    });
+
+    it('one closed, no order report and the reads fail: only the lot that is certainly left', async () => {
+        m.positions.mockRejectedValue(new Error('offline'));
+        await deal(1);
+        for (let i = 0; i < 10; i++) { await tick(22900); await wait(250); }
+        expect(sent()).toEqual([1]);
+    });
+
+    it('one closed without its order report, touched for one tick: goes out at the first read that shows it', async () => {
+        for (const after of [60, 250, 700]) {
+            await close();
+            await boot();
+            await wait(1600);
+            const from = Date.now(); // the broker shows the close 0.3 s later, a read takes 0.1 s
+            slowRead(() => Date.now() - from < 300 ? 2 : 1, 100);
+            await deal(1);
+            await wait(after);
+            await tick(22900);
+            await tick(23000);
+            let ms = 0;
+            while (!sent().length && ms < 3000) { await wait(50); ms += 50; }
+            expect(sent(), String(after)).toEqual([1]);
+            expect(ms, String(after)).toBeLessThanOrEqual(700);
+        }
+    });
+
+    it('a close already applied, then replaced by a read that does not count it: never the old count', async () => {
+        await wait(1600);
+        await orderReport(1);
+        await orderReply(1);
+        slowRead(() => 2, 400);
+        await act(async () => { void store.refreshTradingState('positions'); await vi.advanceTimersByTimeAsync(100); });
+        await deal(1);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(1);
+        slowRead(() => 1, 400);
+        await wait(310);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2);
+        await tick(22900);
+        for (let i = 0; i < 12; i++) await wait(250);
+        expect(sent()).toEqual([1]);
     });
 });

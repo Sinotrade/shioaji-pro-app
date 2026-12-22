@@ -45,6 +45,7 @@ import {
     exitCancelled,
     EXIT_HOLD_TEXT,
     EXIT_WAIT_TEXT,
+    POSITION_WAIT_TEXT,
     exitRowFinality,
     fillsFromTrade,
     matchDeal,
@@ -756,6 +757,7 @@ function applyModify(id: string, patch: TriggerPatch): TriggerOrder {
     if (t.bracketId) throw new Error('括號單的停損停利請在括號單列修改');
     if (t.pending) throw new Error('待確認中的觸價單請先處理（送出、保留或取消）');
     exitWaits.delete(id); // edited: the next touch is a first one
+    flatWaits.delete(id);
     const next: TriggerOrder = { ...t };
     const changes: string[] = [];
     if (patch.price !== undefined) {
@@ -1785,14 +1787,14 @@ function shownPosition(account: AccountRef, orderCode: string, action: Action): 
 export const UNSETTLED_MS = 5000;
 /** Position reasons that a deal of the last seconds explains. */
 const UNSETTLED: readonly string[] = ['metadata-missing', 'snapshot-boundary', 'query-failed', 'cost-estimate'];
-/** The most contracts a futures close can still find while the position is not
- * confirmed because of a deal of the last seconds: what is shown, plus deals
- * that may have opened more, less the ones not shown yet that closed some for
- * certain. `unsure`: a deal may have closed some of it, its order report or
- * the reply to an exit being sent tells. `least`: what is left if the rows
- * do not count the closes a snapshot was read around. Null: no such moment,
- * unknown. */
-function closableAtMost(account: AccountRef, orderCode: string, action: Action): { quantity: number; least: number; unsure: boolean } | null {
+/** The contracts a futures close still finds while the position is not
+ * confirmed because of a deal of the last seconds. `most`: what is shown, plus
+ * deals that may have opened more, less the ones not shown yet that closed
+ * some for certain. `quantity`, what may go out: also less the closes that
+ * are not certain (no order report yet, or a snapshot was read around them).
+ * `unsure`: an order report or the reply to an exit being sent may tell more.
+ * `at`: the last of these deals. Null: no such moment, unknown. */
+function closableAtMost(account: AccountRef, orderCode: string, action: Action): { quantity: number; most: number; unsure: boolean; at: number } | null {
     const q = getTradingState().queries?.positions;
     if (account.account_type !== 'F' || !q || q.updatedAt === null || !q.needsReconcile
         || !q.reasons?.length || !q.reasons.every(reason => UNSETTLED.includes(reason))) return null;
@@ -1811,47 +1813,64 @@ function closableAtMost(account: AccountRef, orderCode: string, action: Action):
         && accountRefKey(e.account) === accountRefKey(account));
     const unsure = closing.some(d => !d.order) || closes.some(d => sending.some(e => d.at >= (sentAt.get(e.id) ?? 0)
         && d.order?.quantity === e.quantity));
-    const quantity = Math.max(0, shownPosition(account, orderCode, action) + opened - closes.reduce((s, d) => s + d.quantity, 0));
-    return { quantity, least: Math.max(0, quantity - around), unsure };
+    const most = Math.max(0, shownPosition(account, orderCode, action) + opened - closes.reduce((s, d) => s + d.quantity, 0));
+    const unreported = closing.filter(d => !d.order).reduce((s, d) => s + d.quantity, 0);
+    return { quantity: Math.max(0, most - around - unreported), most, unsure, at: Math.max(...deals.map(d => d.at)) };
 }
 
 /** A stop / take that finds nothing left by that count, or is unsure of it,
- * waits this long for the position; still nothing or unknown then: 待確認. */
+ * waits this long for the position; still nothing or unknown then: 待確認.
+ * The touch is kept: it goes out then wherever the price is, as it would have
+ * without the wait. */
 export const FLAT_WAIT_MS = 2000;
-const FLAT_LOOK_MS = 250;
-const flatWaits = new Map<string, number>();
+const FLAT_LOOK_MS = 50;
+/** The broker still answers the old position for up to about this long after a deal. */
+const DEAL_SHOWN_MS = 500;
+const flatWaits = new Map<string, { until: number; price: number }>();
 function waitsForPosition(t: TriggerOrder, lastPrice: number): boolean {
     if (!(t.closeOnly || isCoverExit(t)) || t.bracketId || t.kind === 'alert' || t.time) return false;
-    const until = flatWaits.get(t.id);
-    const most = closablePosition(t.account!, t.orderCode!, t.action) === null ? closableAtMost(t.account!, t.orderCode!, t.action) : undefined;
-    // a snapshot read around a close may not count it: fewer than would go out may be left
-    const unsure = most && (most.unsure || most.least < Math.min(t.quantity, most.quantity));
-    if (most === undefined || (most === null && until === undefined) || (most && most.quantity > 0 && !unsure)) {
+    const wait = flatWaits.get(t.id);
+    const left = closablePosition(t.account!, t.orderCode!, t.action) === null ? closableAtMost(t.account!, t.orderCode!, t.action) : undefined;
+    // fewer than wanted are certain, more may be left: the position will tell
+    const unsure = left && (left.unsure || left.quantity < Math.min(t.quantity, left.most));
+    if (left === undefined || (left === null && !wait) || (left && left.quantity > 0 && !unsure)) {
         flatWaits.delete(t.id);
         return false;
     }
-    if (until === undefined) {
-        flatWaits.set(t.id, Date.now() + FLAT_WAIT_MS);
-        setTimeout(() => lookAgain(t.id), FLAT_LOOK_MS);
-        // a deal that came during a read may get no other read by itself
-        setTimeout(() => { if (flatWaits.has(t.id)) void refreshTradingState('positions').catch(() => undefined); }, FLAT_WAIT_MS / 2);
+    if (!wait) {
+        const started = { until: Date.now() + FLAT_WAIT_MS, price: lastPrice };
+        flatWaits.set(t.id, started);
+        // kept over a reload: the history says that it was touched
+        triggers = triggers.map(x => x.id === t.id ? withHistory(x, POSITION_WAIT_TEXT, 'warn') : x);
+        commit();
+        setTimeout(() => lookAgain(t.id, started), FLAT_LOOK_MS);
+        // joins a read under way, and asks again when that did not tell
+        const ask = () => {
+            if (flatWaits.get(t.id) !== started) return;
+            void refreshTradingState('positions').catch(() => undefined).then(() => setTimeout(ask, 250));
+        };
+        setTimeout(ask, Math.max(0, left!.at + DEAL_SHOWN_MS - Date.now()));
         return true;
     }
-    if (most && Date.now() < until) return true;
+    if (left && Date.now() < wait.until) return true;
     flatWaits.delete(t.id);
-    if (most && most.quantity > 0) return false; // still unsure: goes out without taking the unsure closes off
+    if (left && left.quantity > 0) return false; // still unsure: only what is certainly left goes out
     holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.unsettled }], lastPrice);
     return true;
 }
 /** The position may be confirmed without a new tick. */
-function lookAgain(id: string) {
-    const until = flatWaits.get(id);
-    if (until === undefined) return;
+function lookAgain(id: string, wait: { until: number; price: number }) {
+    if (flatWaits.get(id) !== wait) return;
     const t = triggers.find(x => x.id === id);
-    const price = t && touchedPrice(t);
-    if (t && price !== undefined) fire(t, price);
-    else if (!t || Date.now() >= until) flatWaits.delete(id);
-    if (flatWaits.has(id)) setTimeout(() => lookAgain(id), FLAT_LOOK_MS);
+    if (!executing || !t || t.pending || t.paused || t.suspended || t.ocoLock || t.awaitingRecross) { flatWaits.delete(id); return; }
+    if (!evaluating || t.env !== currentProtectionEnv() || restoreCheck.has(id)) {
+        flatWaits.delete(id);
+        restoreCheck.delete(id);
+        holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.touched }], wait.price);
+        return;
+    }
+    fire(t, wait.price);
+    if (flatWaits.get(id) === wait) setTimeout(() => lookAgain(id, wait), FLAT_LOOK_MS);
 }
 /** The last price, while it is beyond the trigger's and the trigger may fire on it. */
 function touchedPrice(t: TriggerOrder): number | undefined {
@@ -2350,8 +2369,9 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
 }
 
 const atMost = (t: TriggerOrder) => {
-    const quantity = closableAtMost(t.account!, t.orderCode!, t.action)?.quantity ?? null;
-    return t.time && quantity === 0 ? null : quantity; // a timed order cannot wait for the position
+    const left = closableAtMost(t.account!, t.orderCode!, t.action);
+    if (t.time) return left?.most || null; // a timed order cannot wait for the position
+    return left ? left.quantity : null;
 };
 
 /** Exits that went out so recently that their result may still come. */
@@ -2823,6 +2843,13 @@ export function evaluateFeed(code: string, price: number, feed: Feed) {
             continue;
         }
         const reason = restoreCheck.get(t.id);
+        // touched before the reload or gap, while it waited for the position
+        if (reason && t.history?.at(-1)?.text === POSITION_WAIT_TEXT) {
+            restoreCheck.delete(t.id);
+            flatWaits.delete(t.id);
+            holdPending([{ t, reason, text: EXIT_HOLD_TEXT.touched }], past ? price : t.price);
+            continue;
+        }
         if (reason && restoreCheck.delete(t.id) && past && t.kind !== 'alert') {
             held.push({ t, reason });
             continue;
