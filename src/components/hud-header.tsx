@@ -27,6 +27,8 @@ import { isTauri } from '../lib/runtime';
 import { ForeignServerChip } from './foreign-server-chip';
 import { externalServerLabel, useServerAttachment } from '../lib/server-adoption';
 import { SettingsDialog } from './settings-dialog';
+import { useShortcutKeys } from '../hooks/use-shortcut-keys';
+import { onShortcutSettingsRequest } from '../lib/shortcuts/guards';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
 import { STREAM_LABEL } from '../lib/connection-indicator';
@@ -227,6 +229,11 @@ export function HudHeader({
     const [settingsOpen, setSettingsOpen] = useState(false);
     useEffect(() => { if (appearanceRequest) setSettingsOpen(true); }, [appearanceRequest]);
     const [layoutLibOpen, setLayoutLibOpen] = useState(false);
+    useEffect(() => onShortcutSettingsRequest(() => setSettingsOpen(true)), []);
+    useShortcutKeys({
+        'settings.open': () => setSettingsOpen(true),
+        'layouts.open': () => setLayoutLibOpen(true),
+    });
 
     useEffect(() => {
         let cleanup: (() => void) | undefined;
