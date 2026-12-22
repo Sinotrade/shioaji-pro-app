@@ -121,6 +121,9 @@ export function Tabs<T extends string>(p: TabsProps<T>) {
     );
 }
 
+// 改名中分頁最寬多少（ui.css.ts 的 editorTabRoom）
+const roomVar = css.editorTabRoom.slice('var('.length, -1);
+
 // EditorTabs 一個分頁的外框（分頁按鈕＋關閉鈕）。在 TabGroupSplitLayout 裡（有 groupId）時是 dnd-kit 的 sortable：
 // 分頁不位移，只有拖曳小卡跟著指標、插入位置畫一條線（照 Orca 的 SortableTab）。dnd-kit 的 attributes（role、tabIndex、
 // aria-roledescription）不加在外框上：分頁本身是 Base UI 的 tab，外框加了會多一個 Tab 鍵停點、角色也不對
@@ -273,30 +276,35 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
     const menuClosing = useRef(false);
     const startRename = (v: T, fromMenu = false) => {
         const item = items.find((i) => i.value === v);
-        if (fromMenu && item && onRename) menuClosing.current = true;
+        menuClosing.current = fromMenu && item !== undefined && onRename !== undefined;
         if (item) rename.start(v, item.label, wrapRefs.current.get(v)?.getBoundingClientRect().width ?? 0);
     };
 
     // 選中的分頁（含狀態與關閉鈕）捲進分頁列看得到的地方：換頁時、分頁列變窄時（例：拖動分割線）；改名中是改名的分頁。
     // 只捲分頁列本身，不用 scrollIntoView（它會連外層的頁面一起捲）
     const revealed = renaming?.value ?? value;
+    const editingTab = renaming !== null;
     useEffect(() => {
         const list = listRef.current;
         if (revealed == null || !list) return;
         const reveal = () => {
             const el = wrapRefs.current.get(revealed);
             if (!el) return;
+            if (editingTab && el.offsetWidth > list.clientWidth) el.style.setProperty(roomVar, `${list.clientWidth}px`);
             const a = list.getBoundingClientRect();
             const b = el.getBoundingClientRect();
             if (b.left < a.left) list.scrollLeft -= a.left - b.left;
             else if (b.right > a.right) list.scrollLeft += Math.min(b.right - a.right, b.left - a.left);
         };
         reveal();
-        if (typeof ResizeObserver === 'undefined') return;
-        const ro = new ResizeObserver(reveal);
-        ro.observe(list);
-        return () => ro.disconnect();
-    }, [revealed]);
+        const frame = wrapRefs.current.get(revealed);
+        const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal);
+        ro?.observe(list);
+        return () => {
+            ro?.disconnect();
+            if (editingTab) frame?.style.removeProperty(roomVar);
+        };
+    }, [revealed, editingTab]);
 
     useEffect(() => {
         const gone = closing.current;
