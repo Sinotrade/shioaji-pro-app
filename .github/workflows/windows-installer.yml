@@ -1,0 +1,47 @@
+# Builds the Windows .exe installer around public release files and tries it on
+# throw-away runners. No secrets, no signing keys, no write access: the result
+# is an unsigned test build and never goes to a release.
+name: windows-installer
+
+on:
+  pull_request:
+    paths:
+      - 'installer/windows/**'
+      - 'scripts/windows-installer/**'
+      - '.github/workflows/windows-installer.yml'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build the test installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/windows-installer/build-test-installer.ps1 -Out "$env:RUNNER_TEMP/installer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-installer
+          path: ${{ runner.temp }}/installer
+          retention-days: 5

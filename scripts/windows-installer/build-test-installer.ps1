@@ -1,0 +1,65 @@
+# Builds the .exe installer around the files of a published release, so the
+# installer can be tested without the closed-source desktop layer, secrets or
+# signing keys. Runs on a throw-away GitHub runner only.
+#   -Version  version the installer shows; default: that of the release
+#   -Out      where the installer goes
+param([Parameter(Mandatory)][string]$Out, [string]$Version = '')
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+$tag = (gh release view -R Sinotrade/shioaji-pro-app --json tagName --jq .tagName)
+$published = $tag.TrimStart('v')
+if (-not $Version) { $Version = $published }
+
+# ---- payload: unpack the published installer (7-Zip reads NSIS archives) ----
+$work = Join-Path $env:RUNNER_TEMP 'installer-payload'
+if (-not (Test-Path "$work/files")) {
+  New-Item -ItemType Directory -Force $work | Out-Null
+  gh release download $tag -R Sinotrade/shioaji-pro-app -p '*_x64-setup.exe' -D $work --clobber
+  7z x -y "-o$work/files" (Get-ChildItem "$work/*-setup.exe")[0].FullName | Out-Null
+}
+Get-ChildItem "$work/files" -Recurse -File | Where-Object FullName -notlike '*PLUGINSDIR*' |
+  Select-Object -First 20 | ForEach-Object { Write-Host $_.FullName.Substring($work.Length) $_.Length }
+
+# ---- a project just big enough for `tauri bundle` (no compiling) ----
+$t = "$root/src-tauri"
+New-Item -ItemType Directory -Force "$t/src", "$t/binaries", "$t/icons", "$t/windows", "$t/target/release" | Out-Null
+@'
+[package]
+name = "shioaji-pro-app"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+tauri = "2"
+'@ | Set-Content "$t/Cargo.toml"
+'fn main() {}' | Set-Content "$t/src/main.rs"
+Copy-Item "$root/public/favicon.ico" "$t/icons/icon.ico"
+# The real hooks.nsh is private; its own test is in desktop-agent-build.yml.
+"!macro NSIS_HOOK_PREINSTALL`n  DetailPrint `"test hook`"`n!macroend" | Set-Content "$t/windows/hooks.nsh"
+$plugins = Test-Path "$work/files/plugins"
+if ($plugins) { Copy-Item "$work/files/plugins" $t -Recurse -Force }
+@{
+  productName = 'Shioaji Pro'; version = $Version; identifier = 'com.sinotrade.shioaji-pro'
+  build = @{ frontendDist = '../dist' }
+  bundle = @{
+    active = $true; targets = @('nsis'); icon = @('icons/icon.ico')
+    externalBin = @('binaries/shioaji', 'binaries/mkcert')
+    resources = $(if ($plugins) { @{ 'plugins/' = 'plugins/' } } else { @{} })
+    windows = @{ nsis = @{ installMode = 'both'; installerHooks = './windows/hooks.nsh' } }
+  }
+} | ConvertTo-Json -Depth 8 | Set-Content "$t/tauri.conf.json"
+Copy-Item "$work/files/shioaji-pro-app.exe" "$t/target/release/shioaji-pro-app.exe" -Force
+foreach ($n in 'shioaji', 'mkcert') {
+  Copy-Item "$work/files/$n.exe" "$t/binaries/$n-x86_64-pc-windows-msvc.exe" -Force
+  Copy-Item "$work/files/$n.exe" "$t/target/release/$n.exe" -Force
+}
+
+Push-Location $root
+try {
+  node_modules/.bin/tauri bundle --bundles nsis --no-sign --verbose --config installer/windows/tauri.conf.json
+  if ($LASTEXITCODE) { throw "tauri bundle failed: $LASTEXITCODE" }
+} finally { Pop-Location }
+New-Item -ItemType Directory -Force $Out | Out-Null
+$built = "$t/target/release/bundle/nsis/Shioaji Pro_${Version}_x64-setup.exe"
+Copy-Item $built "$Out/Shioaji.Pro_${Version}_x64-setup.exe" -Force
+Copy-Item "$t/target/release/nsis/x64/installer.nsi" $Out -Force
+"published=$published" | Add-Content $env:GITHUB_OUTPUT
