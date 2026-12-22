@@ -114,6 +114,11 @@ export interface FlattenHooks {
     /** right before each cancel / close: this run still holds 全平並取消
      * (shared with the background engine); false stops it, nothing more is sent */
     stillOwned?(): Promise<boolean>;
+    /** 收盤前平倉: the market closed; nothing more is sent (#571) */
+    closed?(): boolean;
+    /** 收盤前平倉 that waited: the run before it does not know whether its close
+     * of this product went out — its orders are not cancelled, nothing is closed */
+    unsettled?(account: AccountRef, code: string): boolean;
 }
 
 export interface FlattenResult {
@@ -126,6 +131,8 @@ export interface FlattenResult {
     cancelFailed: string[];
     sent: { code: string; action: 'Buy' | 'Sell'; quantity: number; market: 'stock' | 'futures'; account: AccountRef }[];
     notSent: string[];
+    /** closes that may have gone out: the answer is not known */
+    unsettled?: { account: AccountRef; code: string }[];
     skipped: string[];
     /** Read back after sending: what is still held of a product a close was
      * sent for (an IOC market order may fill only partly). */
@@ -262,10 +269,12 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
     const result: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
     // bound to the server / mode it started on: any switch stops it before the next request
     const sameServer = captureServerMode();
-    const switched = () => {
-        result.notSent.push('伺服器或模擬／正式模式已切換，已停止（未再刪單或平倉）');
-        return result;
+    const halted = () => {
+        if (sameServer() && !hooks.closed?.()) return false;
+        result.notSent.push(sameServer() ? '已過收盤，已停止（未再刪單或平倉）' : '伺服器或模擬／正式模式已切換，已停止（未再刪單或平倉）');
+        return true;
     };
+    const unsettled = (account: Account, code: string) => !!hooks.unsettled?.(account as AccountRef, code);
     const stop = await hooks.stopConditional();
     result.stopped = stop.stopped;
     if (stop.failed.length) {
@@ -288,7 +297,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             return result;
         }
     }
-    if (!sameServer()) return switched();
+    if (halted()) return result;
     const accounts = accountsFor(scope);
     const query = createAccountQuery();
     // 2. cancel working orders, per account, and wait for each answer
@@ -305,9 +314,9 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         }
         const owned = trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } }));
         if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
-        const working = workingInScope(owned, scope);
+        const working = workingInScope(owned, scope).filter(t => !unsettled(account, t.contract.target_code || t.contract.code));
         if (!working.length) continue;
-        if (!sameServer()) return switched();
+        if (halted()) return result;
         if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
         // each cancel targets the row just read (verified, not resolved by id from older state)
         const counts = new Map<string, number>();
@@ -336,7 +345,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         await (hooks.sleep ?? sleep)(2000);
         if (!watch.late.size && !watch.fills.size) break;
     }
-    if (!sameServer()) return switched();
+    if (halted()) return result;
     const sentFor: { account: Account; order: FlattenOrder }[] = [];
     for (const account of accounts) {
         const type = account.account_type as 'S' | 'F';
@@ -355,6 +364,10 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         result.skipped.push(...plan.skipped.map(s => `${s.code}：${s.reason}`));
         for (let o of plan.orders) {
             const key = prefix + o.code;
+            if (unsettled(account, o.code)) {
+                result.notSent.push(`${o.code}：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉`);
+                continue;
+            }
             if (blocked.has(key)) {
                 result.notSent.push(`${o.code}：刪單未確認，未平倉；請核對委託後再試`);
                 continue;
@@ -363,6 +376,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             try {
                 let stale = false;
                 const guard = () => {
+                    if (hooks.closed?.()) throw Object.assign(new Error('已過收盤'), { mutationNotStarted: true });
                     if (blocked.has(key)) throw Object.assign(new Error('刪單回報有變動，未平倉'), { mutationNotStarted: true });
                     stale = filled(watch, key);
                     if (stale) throw Object.assign(new Error('持倉又有成交，請核對持倉'), { mutationNotStarted: true });
@@ -392,7 +406,10 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 const partial = (e as { partialSent?: number })?.partialSent;
                 if (partial) result.sent.push({ code: o.code, action: o.action, quantity: partial, market: o.market, account: o.account });
                 // anything that may have gone out is read back too
-                if (!notStarted) sentFor.push({ account, order: o });
+                if (!notStarted) {
+                    sentFor.push({ account, order: o });
+                    (result.unsettled ??= []).push({ account: o.account, code: o.code });
+                }
                 result.notSent.push(`${o.code}：${notStarted ? '未送出' : '結果不明，請核對委託，勿直接重送'}（${e instanceof Error ? e.message : String(e)}）`);
             }
         }

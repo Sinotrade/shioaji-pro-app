@@ -92,6 +92,36 @@ describe('executeFlatten', () => {
         expect(r).toMatchObject({ stopped: 2, cancelled: 1, sent: [{ code: 'TXFJ6', action: 'Sell', quantity: 3 }] });
     });
 
+    it('#571 the market closed on the way: nothing more is cancelled or closed', async () => {
+        m.trades.mockImplementation(async (a: Account) => a === F ? [working('w1', 'TXFJ6', F)] : []);
+        m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }]);
+        m.positions.mockResolvedValue([{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 1 }]);
+        const scope = { type: 'code' as const, codes: ['TXFJ6'], account: null };
+        const none = await executeFlatten(scope, { sleep: noWait, stopConditional, closed: () => true });
+        expect(m.order.some(o => o.startsWith('cancel') || o.startsWith('place'))).toBe(false);
+        expect(none.notSent.join()).toContain('已過收盤');
+        // closed while the positions were read
+        const r = await executeFlatten(scope, { sleep: noWait, stopConditional, closed: () => m.order.includes('positions:f1') });
+        expect(m.order).toContain('cancel:w1');
+        expect(m.place).not.toHaveBeenCalled();
+        expect(r.notSent.join()).toContain('已過收盤');
+    });
+
+    it('#571 a product whose last close has an unknown outcome is left alone; the others are closed', async () => {
+        m.trades.mockImplementation(async (a: Account) => a === F ? [working('w1', 'TXFJ6', F), working('w2', 'MXFJ6', F)] : []);
+        m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }]);
+        m.positions.mockImplementation(async (a: Account) => a === F ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 1 },
+            { id: 2, code: 'MXFJ6', direction: 'Buy', quantity: 1 }] : []);
+        m.place.mockRejectedValueOnce(new Error('timeout'));
+        const first = await executeFlatten({ type: 'code', codes: ['TXFJ6'], account: null }, { sleep: noWait, stopConditional });
+        expect(first.unsettled).toMatchObject([{ code: 'TXFJ6', account: { account_id: 'f1' } }]);
+        m.order = [];
+        const r = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional,
+            unsettled: (a, code) => first.unsettled!.some(u => u.code === code && u.account.account_id === a.account_id) });
+        expect(m.order.filter(o => o.startsWith('cancel') || o.startsWith('place'))).toEqual(['cancel:w2', 'place:MXFJ6']);
+        expect(r.notSent.join()).toContain('前一張平倉的委託結果不明');
+    });
+
     it('the hold shared with the background engine lost: nothing more is cancelled or closed', async () => {
         m.trades.mockImplementation(async (a: Account) => a === F ? [working('w1', 'TXFJ6', F)] : []);
         m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }]);

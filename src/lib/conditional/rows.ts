@@ -224,7 +224,9 @@ function triggerRow(t: TriggerOrder, s: Sources): CondRow {
             side: t.time.kind === 'flatten' ? { text: '平掉剩餘部位', dir: null } : triggerSide(t),
             condition: timeCondition(t),
             level: null,
-            status: st.tone === 'ok' ? { text: '等待時間到', tone: 'ok' } : st,
+            status: st.tone !== 'ok' ? st
+                // due: a 收盤前平倉 waits for another one to finish (#571)
+                : t.time.kind === 'flatten' && s.now - t.time.at > 2000 ? { text: '等另一個平倉完成', tone: 'warn' } : { text: '等待時間到', tone: 'ok' },
             validity: `今日 ${fmtUntil(t.time.at, s.now)}`,
             account: t.account ?? null,
             env: t.env ?? null,

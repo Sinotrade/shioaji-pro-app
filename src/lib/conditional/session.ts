@@ -102,6 +102,19 @@ export function dayEnd(ms: number, market: SessionMarket): number {
     return close > ms ? close : closeOfDay(tradingDayKey(close + 2 * 3600_000), 'futures');
 }
 
+/** 收盤前平倉 set for `at`: the close it is meant for (stocks 13:30; futures
+ * 13:45 and 05:00). `lastDay`: a futures / options contract's last trading
+ * day, over at 13:30. Nothing is sent from then on (#571). */
+export function flattenClose(when: number, market: SessionMarket, lastDay?: string): number {
+    const p = taipeiParts(when);
+    const today = taipeiInstant(p.y, p.mo, p.d, 0, 0);
+    const m = minutes(p);
+    if (market === 'stock') return at(m < STOCK_CLOSE ? today : today + DAY_MS, STOCK_CLOSE);
+    if (m < NIGHT_CLOSE) return at(today, NIGHT_CLOSE);
+    if (m >= DAY_CLOSE_FUT) return at(today + DAY_MS, NIGHT_CLOSE);
+    return at(today, m < STOCK_CLOSE && lastDay?.replaceAll('/', '-') === dateKey(when) ? STOCK_CLOSE : DAY_CLOSE_FUT);
+}
+
 /** 指定日: close of that calendar day (YYYY-MM-DD). */
 export function dateEnd(date: string, market: SessionMarket): number | null {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);

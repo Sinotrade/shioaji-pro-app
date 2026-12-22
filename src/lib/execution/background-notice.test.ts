@@ -74,6 +74,12 @@ it('#479 a reduced send (sentLess) tells the user what went out, quantities mask
     expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'warn', title: '背景觸價單已減量送出：可賣出現股不足', body: '' });
 });
 
+it('#571 a timed flatten that still waits is a warning', async () => {
+    await started();
+    m.handlers['execution://notice']!({ payload: [{ code: 'flatten.waiting', detail: '背景執行：TXFJ6 還沒開始' }] });
+    expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'warn', title: '收盤前平倉還沒開始', body: 'TXFJ6 還沒開始' });
+});
+
 it('#569 incomplete timed flatten warns and keeps the explanation', async () => {
     await started();
     const detail = 'TXFJ6 未平倉，剩餘部位沒有停損停利';

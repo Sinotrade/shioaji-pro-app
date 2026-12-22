@@ -527,6 +527,7 @@ const NOTICE_TEXT: Record<string, string> = {
     'session.lapsed': '背景觸價單：盤別已結束',
     expired: '背景條件單已到期或時間已過，沒有送出',
     'flatten.started': '收盤前平倉：背景執行開始全平並取消',
+    'flatten.waiting': '收盤前平倉還沒開始',
     'flatten.done': '收盤前平倉：背景執行全平並取消已完成',
     'flatten.failed': '收盤前平倉：背景執行沒有完成，請手動處理',
     'ledger.failed': '背景執行資料無法寫入，已停止',
@@ -732,7 +733,8 @@ export function startBackgroundExecution(): void {
                     }
                     // #479 a reduced send is a partial protection: a warning; the
                     // title already says 背景, the engine's 「背景執行：」 is dropped
-                    if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
+                    if (n.code === 'flatten.waiting') notify({ kind: 'warn', title, body: body.replace(/^背景執行：/, '') });
+                    else if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
                     else notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body });
                 }
             });
