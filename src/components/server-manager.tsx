@@ -33,6 +33,7 @@ import { diagnoseOutput, errorLines, validateDesktopSettings, validateProfileSet
 import { describeServerEnvNotice, type ServerSwitchTarget } from '../lib/server-env-notice';
 import { serverStartErrorCopy } from '../lib/server-start-error';
 import { clearStoredSpawnKeyHash } from '../lib/spawn-keys';
+import { contractRefreshDiagnostics } from '../lib/contract-refresh-log';
 import { orderTraceDiagnostics } from '../lib/order-trace';
 import {
     STALE_RUN_MS,
@@ -395,6 +396,7 @@ export function ServerManager({
             lastOutput ? `--- log ---\n${lastOutput}` : '',
             timingDiagnostics(),
             orderTraceDiagnostics(),
+            contractRefreshDiagnostics(),
             agentRuntimeDiagnostics(),
         ].filter(Boolean);
         try {

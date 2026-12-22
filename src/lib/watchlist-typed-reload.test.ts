@@ -17,7 +17,7 @@ vi.mock('./shioaji', async (original) => ({
     fetchSnapshots: async () => [],
 }));
 vi.mock('./contracts-cache', () => ({
-    ensureContract: mocks.resolve, primeContract: mocks.prime, refreshCachedContracts: vi.fn(),
+    ensureContract: mocks.resolve, primeContract: mocks.prime, keepWarrantDetails: (c: unknown) => c,
 }));
 vi.mock('./stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn() }));
 vi.mock('./trade', () => ({ notify: vi.fn() }));

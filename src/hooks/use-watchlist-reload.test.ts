@@ -33,7 +33,7 @@ vi.mock('../lib/shioaji', () => ({
 vi.mock('../lib/contracts-cache', () => ({
     ensureContract: mocks.resolve,
     primeContract: mocks.prime,
-    refreshCachedContracts: vi.fn(),
+    keepWarrantDetails: (c: unknown) => c,
 }));
 vi.mock('../lib/stream', () => ({
     onContractEvent: () => () => undefined,
