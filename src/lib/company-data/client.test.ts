@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BASE, createFakeHost, type FakeHost } from './__fixtures__/server';
 import {
@@ -5,6 +6,7 @@ import {
     MANIFEST_TTL_MS,
     companyDataErrorText,
     createCompanyDataClient,
+    LOGO_BASE_URL,
     normalizeCompanyCode,
 } from './client';
 import { MANIFEST_STORE_KEY, createMemoryStore, planPrune, type CompanyDataStore } from './store';
@@ -249,6 +251,39 @@ describe('normalizeCompanyCode', () => {
 
     it.each(['us.NVDA', 'TXFR1x', '', 'tw.', null])('rejects %s', (input) => {
         expect(normalizeCompanyCode(input)).toBeNull();
+    });
+});
+
+describe('logo indexes', () => {
+    const text = JSON.stringify([{ code: '2330', png: 'a'.repeat(64) }]);
+    const sha256 = createHash('sha256').update(text).digest('hex');
+    const list = (key: string, path: string) => {
+        host.manifest.files[key] = { path, sha256, schema_version: '1.0.0', as_of: '2026-12-19' };
+        host.publish();
+    };
+    it('reads the index from the logo repository and still verifies its sha256', async () => {
+        list('tw/logos', `${LOGO_BASE_URL}tw/index.json`);
+        const urls: string[] = [];
+        let body = text;
+        const c = createCompanyDataClient({ baseUrl: BASE, store, now: () => clock, fetch: (async (input, init) => {
+            urls.push(String(input));
+            return String(input).startsWith(LOGO_BASE_URL) ? new Response(body) : host.fetch(input, init);
+        }) as typeof fetch });
+        expect((await c.getDataset('tw/logos')).data[0]!.code).toBe('2330');
+        expect(urls[urls.length - 1]).toBe(`${LOGO_BASE_URL}tw/index.json?v=${sha256}`);
+        body = '[]';
+        list('us/logos', `${LOGO_BASE_URL}us/index.json`);
+        clock += MANIFEST_TTL_MS;
+        expect((await errorOf(c.getDataset('us/logos'))).code).toBe('integrity');
+    });
+    it.each([
+        ['tw/logos', 'https://example.com/tw/index.json'],
+        ['tw/logos', `${LOGO_BASE_URL}us/index.json`],
+        ['tw/themes', `${LOGO_BASE_URL}tw/index.json`],
+    ] as const)('refuses %s at %s', async (key, path) => {
+        list(key, path);
+        expect((await errorOf(client().getDataset(key))).code).toBe('invalid_data');
+        expect(fileRequests()).toEqual([]);
     });
 });
 

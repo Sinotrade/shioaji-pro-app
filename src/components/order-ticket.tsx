@@ -982,7 +982,7 @@ function TwOrderTicket({
                     </button>
                     <input
                         className={styles.numInput}
-                        value={priceType === 'LMT' ? price : 'MKT'}
+                        value={priceType === 'LMT' ? price : priceType}
                         disabled={priceType !== 'LMT'}
                         onChange={(e) => {
                             priceTouched.current = true;
