@@ -22,6 +22,7 @@ import { backgroundFills, backgroundFillsIncreased, orderCodeOf, orderConditions
 import { ensureContract } from '../contracts-cache';
 import { isMainWindow } from '../main-window-commands';
 import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
+import { hasNoDailyLimits } from '../no-limit';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
 import { notify } from '../trade';
@@ -504,7 +505,11 @@ function syncQuotes() {
         const hold: { release?: () => void } = {};
         quoteHolds.set(key, hold);
         void ensureContract(code).then(contract => {
-            if (quoteHolds.get(key) === hold) hold.release = pinQuote(contract, type, odd ? { oddLot: true } : undefined);
+            if (quoteHolds.get(key) !== hold) return;
+            const own = pinQuote(contract, type, odd ? { oddLot: true } : undefined);
+            // its exits are priced by the best bid / ask: closing a panel must not end that feed
+            const book = type !== 'BidAsk' && hasNoDailyLimits(contract) ? pinQuote(contract, 'BidAsk') : undefined;
+            hold.release = () => { own(); book?.(); };
         }).catch(() => { if (quoteHolds.get(key) === hold) quoteHolds.delete(key); });
     }
 }
