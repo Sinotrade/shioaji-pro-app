@@ -7,14 +7,18 @@
 // 列的 key 一律帶 `us:` 前綴與帳戶，不和台股裸代碼／委託 id 撞名。
 
 import { ArrowRight, CheckCircle2, Circle, Loader2, XCircle } from 'lucide-react';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
+import { useEscClose } from '../hooks/use-esc-close';
 import { getAccountState, subscribeAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { orderNumber, orderStatusLabel } from '../lib/order-status-label';
 import { captureServerMode, subscribeServerInfo, type ServerModeGuard } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import type { AccountedUsTrade, UsOrderReq } from '../lib/types/us';
 import { decAdd, decIsPositive, decToInt, fmtDec, fmtUsPrice } from '../lib/us/decimal';
-import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancelResult, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
+import { classifyOrderError } from '../lib/order-outcome';
+import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancelResult, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError, usReductionConfirmed } from '../lib/us/us-order-actions';
 import { getUsTradingState, subscribeUsTradingState, usAccounts, usRemaining, type UsTradingState } from '../lib/us/us-trading-state';
 import * as styles from './bottom-dock-us.css';
 import * as dock from './bottom-dock.css';
@@ -120,11 +124,20 @@ export function UsOrderActions({ t }: { t: AccountedUsTrade }) {
         setBusy(true);
         try {
             await reduceUsTrade(t, n);
-            setMsg({ kind: 'ok', text: `減量 ${n} 股已送出` });
+            const sent = { kind: 'ok' as const, text: `減量 ${n} 股已送出，等待確認` };
+            setMsg(sent);
             setReducing(false);
             setReduceQty('');
+            // 不擋其他操作；之後有新訊息就不蓋掉
+            void usReductionConfirmed(t, n).then(ok => setMsg(now => now !== sent ? now
+                : ok ? { kind: 'ok', text: `已減量 ${n} 股` } : { kind: 'err', text: `未確認減量 ${n} 股，請看委託列` }));
         } catch (e) {
-            setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+            const text = e instanceof Error ? e.message : String(e);
+            if (classifyOrderError(e) === 'unknown') {
+                setReducing(false);
+                setReduceQty('');
+                setMsg({ kind: 'err', text: `減量結果不確定，可能已減少 ${n} 股；請先更新委託再決定是否重送（${text}）` });
+            } else setMsg({ kind: 'err', text });
         } finally { setBusy(false); }
     };
 
@@ -245,17 +258,18 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
     const problem = priceChangeProblem(row, price);
     const started = step1.state !== 'pending';
 
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !running) onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [running, onClose]);
+    // 走 modal stack：這一下 Esc 算用掉了（處理中也是），不會湊成 Esc-Esc 全部刪單
+    useEscClose(() => { if (!running) onClose(); });
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, true);
 
     const runCancel = async () => {
         if (problem) return;
         setRunning(true);
         setStep1(s => ({ ...s, state: 'running' }));
         try {
+            // 改價會先刪單：先確認模式，免得刪了卻不能重下
+            await ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有改價' });
             const r = await cancelUsTrade(row);
             if (!r.confirmed) {
                 setStep1({ state: 'err', text: '刪單已送出但尚未確認，為避免重複下單不會重下；請稍後按更新查看' });
@@ -285,13 +299,19 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
             setStep2({ state: 'ok', text: `新委託已送出：${orderStatusLabel(t.status?.status)} #${orderNumber(t)}，${next.order.quantity} 股 @ ${fmtUsPrice(next.order.price)}` });
             setNext(null);
         } catch (e) {
+            if (classifyOrderError(e) === 'unknown') {
+                // 新委託可能已成立：不能再按一次重送
+                setNext(null);
+                setStep2({ state: 'err', text: `新委託結果不確定，請到委託分頁核對，確認前請勿重新下單（${e instanceof Error ? e.message : String(e)}）` });
+                return;
+            }
             // 拒單照原文顯示
             setStep2({ state: 'err', text: `新委託失敗：${e instanceof Error ? e.message : String(e)}（原委託已刪除）` });
         } finally { setRunning(false); }
     };
 
     return (
-        <div className={styles.backdrop} role='dialog' aria-modal='true' aria-label='美股改價'>
+        <div ref={dialogRef} tabIndex={-1} className={styles.backdrop} role='dialog' aria-modal='true' aria-label='美股改價'>
             <div className={styles.dialog}>
                 <div className={styles.dialogTitle}>改價 {row.contract.code}（刪單後重下）</div>
                 <div className={styles.notice}>
@@ -315,7 +335,7 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
                 <StepLine n={1} step={step1} />
                 <StepLine n={2} step={step2} />
                 <div className={styles.dialogActions}>
-                    <button className={styles.smallBtn} disabled={running} onClick={onClose}>{step2.state === 'ok' || step1.state === 'err' || step2.state === 'err' ? '關閉' : '取消'}</button>
+                    <button className={styles.smallBtn} autoFocus disabled={running} onClick={onClose}>{step2.state === 'ok' || step1.state === 'err' || step2.state === 'err' ? '關閉' : '取消'}</button>
                     {!started && <button className={styles.smallBtn} disabled={running || !!problem} onClick={() => void runCancel()}>確認刪除原委託</button>}
                     {next && step2.state === 'pending' && <button className={styles.smallBtn} disabled={running} onClick={() => void runPlace()}>送出新委託</button>}
                 </div>

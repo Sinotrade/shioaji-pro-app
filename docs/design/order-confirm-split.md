@@ -37,5 +37,13 @@
 `approval.html` 是獨立 Vite entry，不載入主 App bundle。重新載入核可
 頁會拒絕待處理請求；不存在沿用舊頁面授權的路徑。
 
+核可頁在 `vite.config.ts` 的 `approval` environment 單獨打包成一顆 JS，
+不和主 App 共用 chunk（#515：共用的 vendor／agent chunk 互相循環
+import，正式版核可頁初始化失敗而全白）；`scripts/approval-bundle-isolation.test.ts`
+檢查這件事。`public/approval-boot-guard.js` 先於頁面執行：頁面載入失敗、
+渲染崩潰或 8 秒內沒掛載時，顯示原因並立即拒絕待核可請求（只拒絕、不核准），
+3 秒後重新載入頁面讓下一筆恢復，連續失敗最多重載 3 次。目前 Rust 端把這種
+拒絕記成使用者拒絕；要讓 Agent 分辨「核可頁故障」需另加 native 結果類型。
+
 原生 CLI grant/exchange 仍拒絕正式環境。本版不提供 raw shell/CLI 的
 正式 Auto，也不讓 provider 取得 broker signing secret 或可重用 token。

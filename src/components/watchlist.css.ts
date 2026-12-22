@@ -1,529 +1,307 @@
-// src/components/watchlist.css.ts
-
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
-import { vars } from '../theme.css';
-import { tint } from '../ui/tint';
+import { ROOT_PX, vars } from '../theme.css';
+import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
+import { checkbox } from './controls.css';
 import {
     resultActive, resultCodeWeight, resultDetailSize, resultTextSize, searchResults, searchSurface,
 } from './search-surface.css';
 
-export const list = style({
-    display: 'flex',
-    flexDirection: 'column',
+const rem = (value: number) => `${value / ROOT_PX}rem`;
+const { color, space, fontSize } = vars;
+const border = `1px solid ${color.border}`;
+const mono = { fontFamily: vars.font.mono, fontVariantNumeric: 'tabular-nums' };
+const flex = { display: 'flex', alignItems: 'center' };
+export const frame = style({ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 });
+export const toolbar = style({
+    ...flex, minWidth: 0, flex: 1, flexWrap: 'wrap', gap: space[2], textTransform: 'none', letterSpacing: 0,
 });
-
-const rowBase = style({
-    position: 'relative',
-    display: 'grid',
-    gridTemplateColumns: '1fr auto',
-    gridTemplateRows: 'auto auto',
-    columnGap: vars.space.sm,
-    padding: `6px ${vars.space.md}`,
-    cursor: 'pointer',
-    borderBottom: `1px solid ${vars.color.border}`,
-    borderLeft: '2px solid transparent',
-    transition: 'background 0.12s, border-color 0.12s',
-    ':hover': {
-        background: vars.color.muted,
-    },
-    // 往內縮：清單的捲動容器會裁掉畫在列外的外框
-    ':focus-visible': {
-        outline: `2px solid ${vars.color.accent}`,
-        outlineOffset: '-2px',
-    },
+export const picker = style({
+    selectors: { '&&': { minWidth: 0, flex: '0 1 auto', marginRight: 'auto', maxWidth: `max(3rem, calc(100% - ${rem(84)}))`, justifyContent: 'flex-start', padding: 0, gap: space[2], fontSize: fontSize[3], fontWeight: 600 } },
 });
+// 特大字下不要讓檔數吃掉清單名稱。最窄時整個選擇器獨佔一行。
+globalStyle(`${toolbar} ${picker}`, {
+    '@container': { '(max-width: 10.5rem)': { flexBasis: '100%', maxWidth: '100%' } },
+});
+export const name = style({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+export const count = style({ ...mono, fontSize: fontSize[2], flex: 1, textAlign: 'left', whiteSpace: 'nowrap', color: color.mutedForeground });
+export const setting = style({ ...flex, justifyContent: 'space-between', flexWrap: 'wrap', gap: space[3], minHeight: vars.controlHeight.lg,
+    '@media': { [TOUCH]: { minHeight: '44px' } } });
+export const checkLabel = style({ ...flex, gap: space[3], cursor: 'pointer',
+    '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px' } } });
+export const thumbnail = style({
+    display: 'flex', flexDirection: 'column', justifyContent: 'space-evenly', width: rem(48), height: rem(32),
+    padding: space[2], gap: space[1], borderRadius: vars.radius.sm, background: color.muted,
+    boxShadow: `inset 0 0 0 1px ${color.borderBright}`, fontSize: fontSize[1],
+});
+globalStyle(`${thumbnail} > span`, { ...flex, flex: 1, minHeight: 0, gap: space[1] });
+globalStyle(`${thumbnail} i`, { width: '24%', height: '60%', background: color.mutedForeground });
+globalStyle(`${thumbnail} i:first-child`, { flex: 1, background: color.foreground });
+globalStyle(`${thumbnail} i:last-child`, { background: color.up });
+globalStyle(`${thumbnail} span:nth-child(even) i:last-child`, { background: color.down });
+globalStyle(`${thumbnail}[data-mode="expanded"] > span`, { borderBottom: `1px solid ${color.mutedForeground}` });
 
+export const list = style({ height: '100%', overflow: 'auto', fontFamily: vars.font.body, fontSize: fontSize[3] });
+export const track = style({ minWidth: '100%' });
+const rowInset = { paddingLeft: space[4], paddingRight: `calc(${space[4]} + ${space[1]})` };
+// 窄面板的排法（data-fit，watchlist-layout.ts 選）：dense 縮字級，tight 再縮左右內距，stack／small 把漲跌幅疊到成交下面
+const tightInset = { '[data-fit="tight"] > &, &[data-fit="tight"]': { paddingLeft: space[2], paddingRight: space[2] } };
+export const grid = style({ ...rowInset, display: 'grid', alignItems: 'center', minWidth: 0, selectors: tightInset });
+export const header = style([grid, {
+    position: 'sticky', top: 0, zIndex: 2, background: color.panelRaised, borderBottom: border,
+    borderLeft: `${space[1]} solid transparent`,
+}]);
+export const symbolHead = style({ ...flex });
+export const stackHead = style({ ...flex, justifyContent: 'flex-end', gap: space[3] });
+export const heading = style({
+    selectors: {
+        '&&': { ...flex, justifyContent: 'flex-end', padding: 0, gap: 0, color: color.mutedForeground },
+        '&&[aria-pressed="true"]': { fontWeight: 600, color: color.foreground },
+    },
+    '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px' } },
+});
+export const section = style({ ...flex, ...rowInset, minHeight: vars.rowHeight.base, fontSize: fontSize[2],
+    background: color.panelRaised, fontWeight: 600 });
+const base = style({
+    position: 'relative', cursor: 'pointer', display: 'flex', flexDirection: 'column', justifyContent: 'center',
+    borderLeft: `${space[1]} solid transparent`, borderBottom: border, minHeight: rem(40),
+    boxSizing: 'border-box', userSelect: 'none', whiteSpace: 'nowrap', lineHeight: 1.25,
+    ':hover': { background: color.muted },
+    ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: -2 },
+    selectors: {
+        // 有沒有盤前盤後價都一樣高：時段切換時列不能在指標底下移動
+        '&[data-mode="list"][data-region="US"]': { minHeight: rem(46) },
+        // 標誌選「大」（36px）時台股、美股列一樣高
+        '&&[data-tall]': { minHeight: rem(48) },
+        '&[data-mode="compact"]': { minHeight: vars.controlHeight.md },
+        '&[data-mode="expanded"]': { minHeight: rem(50) },
+        '&[data-mode="big"]': { minHeight: rem(62) },
+    },
+    '@media': { [TOUCH]: { selectors: { '&&[data-mode]': { minHeight: '44px' } } } },
+});
+// 空位仍在目標列的命中區內，往上拖時指標不會被新空位擠到列外。
+globalStyle(`${base}[data-drop="before"]::before, ${base}[data-drop="after"]::after`, {
+    content: '""', height: rem(40), background: color.panel, borderBlock: `1px solid ${color.info}`,
+});
 export const row = styleVariants({
-    normal: [rowBase],
-    selected: [
-        rowBase,
-        {
-            background: vars.color.accentDim,
-            borderLeftColor: vars.color.accent,
-        },
-    ],
+    normal: [base, {}],
+    selected: [base, { background: color.accentDim, borderLeftColor: color.accent }],
 });
-
-export const code = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.8rem',
-    fontWeight: 600,
-    color: vars.color.foreground,
+export const handle = style({ ...flex, justifyContent: 'flex-end', cursor: 'grab', color: 'inherit' });
+// 右邊 8px 是和名稱的間距；拖曳把手換上來時落在標誌原本的圓心
+export const logo = style({ ...flex, position: 'relative', justifyContent: 'center', paddingRight: rem(8), color: color.mutedForeground });
+// 滑到標誌上才換成把手：滑過整份清單時標誌不跟著一個個消失（整列都能拖）
+// 標誌只隱藏、不移除：格子大小不變，指標停在標誌邊緣也不會來回閃
+globalStyle(`${logo} svg`, { display: 'none', position: 'absolute', inset: `0 ${rem(8)} 0 0`, margin: 'auto' });
+globalStyle(`${base}[draggable="true"] ${logo}:hover > span`, { visibility: 'hidden' });
+globalStyle(`${base}[draggable="true"] ${logo}:hover svg`, { display: 'block', cursor: 'grab' });
+export const symbol = style({
+    display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden',
+    selectors: { [`${base}[data-mode="compact"] &`]: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] } },
 });
-
-export const name = style({
-    fontSize: '0.68rem',
-    color: vars.color.mutedForeground,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
+export const code = style({ ...flex, flexShrink: 0, maxWidth: '100%', gap: space[2] });
+const narrowText = { [`${base}:is([data-fit="dense"], [data-fit="tight"]) &`]: { fontSize: fontSize[2] } };
+const bigSmall = `${base}[data-mode="big"][data-fit="small"] &`;
+export const primary = style({ fontSize: fontSize[3], fontWeight: 600,
+    selectors: { ...narrowText, [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] }, [bigSmall]: { fontSize: fontSize[5] } } });
+export const secondary = style({ color: color.mutedForeground, fontSize: fontSize[2],
+    selectors: { [`${base}[data-mode="big"] &`]: { fontSize: fontSize[3] }, [bigSmall]: { fontSize: fontSize[2] } } });
+// 間距放左邊：長名稱不會貼著走勢線，走勢線照樣貼著成交欄
+export const sparkCell = style({ textAlign: 'center', color: color.mutedForeground, paddingLeft: space[2] });
+export const numCell = style({ display: 'grid', alignItems: 'center', minHeight: vars.rowHeight.base });
+// 多一行盤前盤後價的列：買賣、量等單行欄位和成交對齊第一行的基線，不置中
+export const quoteCell = style({ selectors: { [`${base}[data-ext] &`]: { alignSelf: 'baseline' } } });
+const number = style({ ...mono, position: 'relative', display: 'flex', flexDirection: 'column', textAlign: 'right',
+    justifyContent: 'center', minWidth: 0, fontSize: fontSize[3] });
+export const price = style([number, { fontWeight: 700, selectors: {
+    ...narrowText, [`${base}[data-mode="big"] &`]: { fontSize: fontSize[7] }, [bigSmall]: { fontSize: fontSize[5] },
+} }]);
+export const change = style([number, { selectors: {
+    ...narrowText, [`${base}[data-fit="stack"] &`]: { fontSize: fontSize[2] },
+    [`${base}[data-mode="big"] &`]: { fontSize: fontSize[6], fontWeight: 600 },
+    // 大字的第二行：漲跌在左、漲跌幅靠右，各列的漲跌幅對齊
+    [`${base}[data-mode="big"][data-fit] &`]: { flexDirection: 'row-reverse', justifyContent: 'flex-start', gap: space[3], fontSize: fontSize[3] },
+    [bigSmall]: { fontSize: fontSize[2] },
+} }]);
+export const small = style({ ...flex, ...mono, justifyContent: 'flex-end', fontSize: fontSize[2], gap: space[1], fontWeight: 400 });
+globalStyle(`${base}[data-mode="big"][data-fit] ${change} ${small}`, { fontSize: 'inherit' });
+// 查不到商品資料的列：標籤靠右，對齊其他列的報價
+export const unavailable = style({ ...flex, justifyContent: 'flex-end', minHeight: vars.rowHeight.base });
+export const closed = style({ color: color.mutedForeground });
+export const details = style({
+    ...rowInset, ...flex, marginTop: space[1], flexWrap: 'wrap', gap: space[5], fontSize: fontSize[2],
+    color: color.mutedForeground, height: rem(18), lineHeight: 1.45, overflow: 'hidden',
+    selectors: tightInset,
 });
-// 選中的列底是 accentDim：次要文字在上面不到 4.5:1（深 4.19、淺 4.39），名稱改用主要文字色
-globalStyle(`${row.selected} ${name}`, { color: vars.color.foreground });
+globalStyle(`${details} > span`, { flexShrink: 0, maxWidth: '100%' });
+globalStyle(`${details} b`, { ...mono, fontWeight: 400 });
+globalStyle(`${details} b:not([class])`, { color: color.foreground });
 
-// 試搓揭示標記 — 價格是試撮值時掛在價格前，開盤自動消失
-export const simBadge = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.56rem',
-    fontWeight: 600,
-    padding: '0 3px',
-    marginRight: 3,
-    borderRadius: vars.radius.sm,
-    color: vars.color.warning,
-    border: `1px solid ${tint('warning', 0.45)}`,
-    whiteSpace: 'nowrap',
-});
-
-// 停牌標記：代碼後的小字（美股市場徽章已移除，規格 1.6.2）
-const codeTag = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.56rem',
-    fontWeight: 600,
-    padding: '0 3px',
-    marginLeft: 4,
-    borderRadius: vars.radius.sm,
-    color: vars.color.mutedForeground,
-    border: `1px solid ${vars.color.border}`,
-    whiteSpace: 'nowrap',
-    verticalAlign: 'middle',
-});
-
-// 美股尚無即時價：顯示前一日參考價（較淡，與即時價區分）
-export const usReference = style({
-    color: vars.color.mutedForeground,
-    fontWeight: 500,
-    fontSize: '0.74rem',
-});
-
-// 美股盤前／盤後副行：第三列跨全寬、靠右。美股列一律保留這一列（沒有延長時段
-// 價時是空白），盤前盤後出現、清掉時列高不變；台股列沒有這一列
-export const usExt = style({
-    gridColumn: '1 / -1',
-    gridRow: 3,
-    display: 'flex',
-    justifyContent: 'flex-end',
-    alignItems: 'baseline',
-    gap: 5,
-    height: 14,
-    lineHeight: '14px',
-    overflow: 'hidden',
-    whiteSpace: 'nowrap',
-    fontFamily: vars.font.mono,
-    fontSize: '0.62rem',
-    fontVariantNumeric: 'tabular-nums',
-    opacity: 0.85,
-});
-
-// 主行是前一日收盤、當天漲跌沒有意義：漲跌格改標「昨收」
-export const usPrevClose = style({ color: vars.color.mutedForeground });
-
-// 盤後已結束（20:00–04:00 ET、週末）：保留最後的盤後價、整行轉灰
-export const usExtClosed = style({
-    color: vars.color.mutedForeground,
-    opacity: 0.7,
-});
-
-// 時段圖示（日出／日落／月亮）：淡色，不跟漲跌顏色
-export const usExtIcon = style({ color: vars.color.mutedForeground, alignSelf: 'center' });
-
-export const usExtPrice = style({ fontWeight: 600 });
-
-// 右側數字區（價格＋漲跌兩行）— 最後一欄、跨兩列；代碼／名稱固定第一欄
-export const numCell = style({
-    gridColumn: '-2 / -1',
-    gridRow: '1 / span 2',
-    alignSelf: 'center',
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    minWidth: 0,
-});
-
-export const firstCol = style({ gridColumn: 1 });
-
-// 小線圖模式的停板色塊列：數字區跨小線圖欄＋數字欄，靠右
-export const numCellWide = style({
-    gridColumn: '2 / -1',
-    justifySelf: 'end',
-});
-
-export const price = style({
-    whiteSpace: 'nowrap',
-    fontFamily: vars.font.mono,
-    fontSize: '0.82rem',
-    fontWeight: 600,
-    textAlign: 'right',
-    fontVariantNumeric: 'tabular-nums',
-});
-
-// 漲跌停亮燈（設定可選四種，見 lib/limit-style-prefs）。顏色一律取
-// 主題的漲跌 token，國際配色（綠漲紅跌）自動反轉
-export const limitTone = {
-    up: vars.color.up,
-    down: vars.color.down,
-} as const;
-
-// 只給輔助科技讀的「漲停／跌停」（畫面上只用底色表示）
-export const srOnly = style({
-    position: 'absolute',
-    width: 1,
-    height: 1,
-    padding: 0,
-    margin: -1,
-    overflow: 'hidden',
-    clip: 'rect(0 0 0 0)',
-    whiteSpace: 'nowrap',
-    border: 0,
-});
-
-export const change = style({
-    whiteSpace: 'nowrap',
-    fontFamily: vars.font.mono,
-    fontSize: '0.68rem',
-    textAlign: 'right',
-    fontVariantNumeric: 'tabular-nums',
-});
-
-// flash plays on a keyed overlay so the row itself never remounts
-// (remounting dropped hover state and thrashed the DOM on every deal)
-const flashOverlayBase = style({
-    position: 'absolute',
-    inset: 0,
-    pointerEvents: 'none',
-});
-
-export const flashOverlay = styleVariants({
-    up: [flashOverlayBase, { animation: 'flash-up 0.5s ease-out' }],
-    down: [flashOverlayBase, { animation: 'flash-down 0.5s ease-out' }],
-});
-
-export const dropTarget = style({
-    boxShadow: `inset 0 2px 0 ${vars.color.accent}`,
-});
-
-// 排序模式：左 grip 把手、右 上移/下移 直欄 — 都以絕對定位掛在 row 上，
-// 靠加大的左右 padding 讓出空間，spark 欄版面不動
-export const rowArrange = style({
-    paddingLeft: '24px',
-    // 上移／下移鈕 20px 寬、距右 4px — 再留 6px 間距
-    paddingRight: '30px',
-    cursor: 'grab',
-});
-
-export const gripHandle = style({
-    position: 'absolute',
-    left: '4px',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    display: 'flex',
-    alignItems: 'center',
-    color: vars.color.mutedForeground,
-    pointerEvents: 'none',
-});
-
-export const moveCol = style({
-    position: 'absolute',
-    right: '4px',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '2px',
-});
-
-export const moveBtn = style({
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '20px',
-    height: '15px',
-    padding: 0,
-    cursor: 'pointer',
-    background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    color: vars.color.mutedForeground,
-    ':hover': {
-        color: vars.color.foreground,
-        borderColor: vars.color.borderBright,
-    },
-    ':disabled': { opacity: 0.35, cursor: 'default' },
-});
-
-// sparkline mode: third middle column between code/name and price/change
-export const rowSparkCols = style({
-    gridTemplateColumns: 'minmax(0, 1fr) minmax(48px, 1.1fr) auto',
-});
-
-
-
-export const sparkCell = style({
-    gridColumn: 2,
-    gridRow: '1 / span 2',
-    alignSelf: 'center',
-    display: 'flex',
-    alignItems: 'center',
-    minWidth: 0,
-    padding: '0 4px',
-});
-
-export const listPicker = style({
-    display: 'flex',
-    alignItems: 'center',
-    gap: vars.space.xs,
-    padding: `4px ${vars.space.sm}`,
-    borderBottom: `1px solid ${vars.color.border}`,
-    flexShrink: 0,
-});
-
-export const listSelect = style({
-    flex: 1,
-    minWidth: 0,
-    fontFamily: vars.font.body,
-    fontSize: '0.72rem',
-    fontWeight: 500,
-    color: vars.color.foreground,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    padding: '3px 6px',
-    outline: 'none',
-    ':focus': { borderColor: vars.color.accent },
-});
-
-export const listBtn = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.72rem',
-    width: '24px',
-    height: '24px',
-    cursor: 'pointer',
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    color: vars.color.mutedForeground,
-    flexShrink: 0,
-    ':hover': { color: vars.color.foreground, borderColor: vars.color.borderBright },
-    ':disabled': { opacity: 0.45, cursor: 'not-allowed' },
-    selectors: { '&[aria-disabled="true"]': { opacity: 0.45, cursor: 'not-allowed' } },
-});
-
-// 重新讀取 (#340) reuses RefreshButton; doubled selector so the compact
-// toolbar look wins over the shared button's 28px ghost style.
-export const reloadBtn = style({
-    selectors: {
-        '&&': {
-            width: '24px',
-            height: '24px',
-            marginLeft: 0,
-            background: vars.color.inset,
-            border: `1px solid ${vars.color.border}`,
-            borderRadius: vars.radius.sm,
-            color: vars.color.mutedForeground,
-        },
-        '&&:hover:not(:disabled)': {
-            color: vars.color.foreground,
-            borderColor: vars.color.borderBright,
-            background: vars.color.inset,
-        },
-    },
-});
-
-export const listBtnOn = style({
-    color: vars.color.accent,
-    borderColor: vars.color.accent,
-    background: vars.color.accentDim,
-});
-
-export const listBtnDanger = style({
-    color: vars.color.dangerSolidForeground,
-    background: vars.color.dangerSolid,
-    borderColor: vars.color.dangerSolid,
-    fontSize: '0.6rem',
-});
-
-export const rowRemove = style({
-    position: 'absolute',
-    right: '4px',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    width: '18px',
-    height: '18px',
-    fontSize: '0.62rem',
-    lineHeight: 1,
-    cursor: 'pointer',
-    background: vars.color.panelRaised,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    color: vars.color.mutedForeground,
-    opacity: 0,
-    transition: 'opacity 0.12s',
-    selectors: {
-        // 鍵盤焦點在這顆鈕或它的列上時也要看得到（不用 :focus-within，滑鼠點過的列不留著）
-        [`${rowBase}:hover &, ${rowBase}:focus-visible &, &:focus-visible`]: { opacity: 1 },
-        '&:hover': { color: vars.color.danger, borderColor: vars.color.danger },
-    },
-});
-
-export const loadingHint = style({
-    padding: vars.space.md,
-    textAlign: 'center',
-    fontSize: '0.7rem',
-    color: vars.color.mutedForeground,
-});
-
-export const addRow = style({
-    position: 'relative',
-    display: 'flex',
-    gap: vars.space.xs,
-    padding: vars.space.sm,
-    borderTop: `1px solid ${vars.color.border}`,
-    flexShrink: 0,
-});
-
-// Name-search suggestions float above the add input. The popup is portaled to the
-// body and placed by useAnchoredPopup; the margins keep the add row's inset.
-export const suggestBox = style({
-    ...searchSurface,
-    ...searchResults,
-    position: 'fixed',
-    boxSizing: 'border-box',
-    marginLeft: vars.space.sm,
-    marginRight: vars.space.sm,
-    zIndex: 30,
-    border: `1px solid ${vars.color.borderBright}`,
-    borderRadius: vars.radius.sm,
-    boxShadow: vars.shadow.popover,
-    maxHeight: 'min(24rem, 50vh)',
-    overflowX: 'hidden',
-    overflowY: 'auto',
-    overscrollBehavior: 'contain',
-});
-
-export const suggestRow = style({
-    padding: `4px ${vars.space.sm}`,
-    fontSize: '0.7rem',
-    vars: { [resultTextSize]: '0.7rem', [resultCodeWeight]: '600', [resultDetailSize]: '0.6rem' },
-    selectors: { [`&:hover:not(${resultActive})`]: { background: vars.color.muted } },
-});
-
-export const addInput = style({
-    flex: 1,
-    minWidth: 0,
-    fontFamily: vars.font.mono,
-    fontSize: '0.76rem',
-    color: vars.color.foreground,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    padding: '4px 8px',
-    outline: 'none',
-    ':focus': {
-        borderColor: vars.color.accent,
-    },
-    '::placeholder': {
-        color: vars.color.mutedForeground,
-    },
-});
-
-// ---- 漲跌停亮燈樣式 ----
-// 實心底用主題的 upSolid／downSolid（已加深到白字 ≥ 4.5:1），淡底用不透明的 upBg／downBg；
-// 淡底滑過＝面板上疊兩成漲跌色（舊版 WKWebView 沒有 color-mix()，用 linear-gradient 疊色）
-const tintHover = (tone: 'up' | 'down') => `linear-gradient(${tint(tone, 0.2)}, ${tint(tone, 0.2)}), ${vars.color.panel}`;
-
-// 高對比（forced-colors）會把底色換成系統色，亮燈只剩外框看得出來
-const limitForced = {
-    '@media': {
-        '(forced-colors: active)': { outline: '2px solid CanvasText', outlineOffset: '-2px' },
-    },
-};
-
-// A｜整塊數字區實心底：價格＋漲跌兩行包成圓角色塊（主題的 upSolid／downSolid）、
-// 白字；固定寬度讓每列等寬、右緣切齊，負 margin 往列邊界外推但留少許空間
-const limitBlockBase = style({
-    ...limitForced,
-    boxSizing: 'border-box',
-    // 約容得下 16 字元的漲跌行（-1,175.00 -9.97%）；更長時才撐寬
-    minWidth: 'calc(7rem + 16px)',
-    margin: '-3px -8px -3px 0',
-    padding: '3px 8px',
-    borderRadius: vars.radius.md,
-});
+export const limitTone = { up: color.up, down: color.down };
+const block = style({ borderRadius: vars.radius.sm, paddingRight: space[2], marginRight: `calc(-1 * ${space[2]})` });
 export const limitBlock = styleVariants({
-    up: [limitBlockBase, { background: vars.color.upSolid }],
-    down: [limitBlockBase, { background: vars.color.downSolid }],
-});
-globalStyle(`${limitBlock.up} span`, { color: vars.color.upForeground });
-globalStyle(`${limitBlock.down} span`, { color: vars.color.downForeground });
-// 排序模式左右各讓出把手與上移／下移鈕的空間 — 色塊不外推、內距收窄，
-// 改用較小但仍一致的固定寬度（約 16 字元漲跌行＋內距），每列仍等寬
-globalStyle(`${rowArrange} ${limitBlockBase}`, {
-    marginRight: 0,
-    padding: '3px 6px',
-    minWidth: 'calc(6.5rem + 12px)',
-});
-
-// B｜整列淡底＋右緣 4px 實色色條，字維持漲跌色
-const limitTintBase = style({
-    ...limitForced,
-    '::after': {
-        content: '""',
-        position: 'absolute',
-        top: 0,
-        right: 0,
-        bottom: 0,
-        width: 4,
-        pointerEvents: 'none',
-    },
+    up: [block, { background: color.upSolid, color: color.upForeground }],
+    down: [block, { background: color.downSolid, color: color.downForeground }],
 });
 export const limitTint = styleVariants({
-    up: [
-        limitTintBase,
-        {
-            background: vars.color.upBg,
-            ':hover': { background: tintHover('up') },
-            selectors: { '&::after': { background: limitTone.up } },
-        },
-    ],
-    down: [
-        limitTintBase,
-        {
-            background: vars.color.downBg,
-            ':hover': { background: tintHover('down') },
-            selectors: { '&::after': { background: limitTone.down } },
-        },
-    ],
-});
-
-// D｜整列實心（主題的 upSolid／downSolid）、白字，名稱略淡
-const limitSolidBase = style({
-    ...limitForced,
-    borderBottomColor: vars.color.border,
+    up: { background: color.upBg, boxShadow: `inset calc(-1 * ${space[2]}) 0 ${color.up}` },
+    down: { background: color.downBg, boxShadow: `inset calc(-1 * ${space[2]}) 0 ${color.down}` },
 });
 export const limitSolid = styleVariants({
-    up: [
-        limitSolidBase,
-        {
-            background: vars.color.upSolid,
-            ':hover': { background: vars.color.upSolidHover },
-        },
-    ],
-    down: [
-        limitSolidBase,
-        {
-            background: vars.color.downSolid,
-            ':hover': { background: vars.color.downSolidHover },
-        },
-    ],
+    up: { background: color.upSolid, color: color.upForeground, selectors: { '&&:hover': { background: color.upSolidHover } } },
+    down: { background: color.downSolid, color: color.downForeground, selectors: { '&&:hover': { background: color.downSolidHover } } },
 });
-globalStyle(`${limitSolid.up} span`, { color: vars.color.upForeground });
-globalStyle(`${limitSolid.down} span`, { color: vars.color.downForeground });
-// 名稱和代碼同色、不加透明度：實心底只保證不透明的白字 ≥ 4.5（upSolid／downSolid）；
-// 選擇器要和選中列的名稱規則同權重、寫在後面才蓋得過
-globalStyle(`${limitSolid.up} ${name}`, { color: vars.color.upForeground });
-globalStyle(`${limitSolid.down} ${name}`, { color: vars.color.downForeground });
+for (const solid of Object.values(limitSolid)) {
+    globalStyle(`${solid} ${secondary}, ${solid} ${details}, ${solid} ${details} b, ${solid} ${logo}, ${solid} ${sparkCell}`, { color: 'inherit' });
+    // 實心列上的標誌圓與未勾選的核取方塊：一般的深色底在紅綠底上是一塊黑，改成跟著列的白字（淡底、外框）
+    globalStyle(`${solid} ${logo} > span:not([data-image])`, { background: 'transparent', color: 'inherit' });
+    globalStyle(`${solid} ${logo} > span:not([data-image])::before`, {
+        content: '""', position: 'absolute', inset: 0, borderRadius: 'inherit', background: 'currentColor', opacity: 0.22,
+    });
+    globalStyle(`${solid} ${checkbox}:not(:checked)`, { color: 'inherit', background: 'transparent', borderColor: 'currentColor', boxShadow: 'none' });
+}
+export const srOnly = style({ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' });
+const overlay = style({ position: 'absolute', inset: 0, pointerEvents: 'none' });
+export const flashOverlay = styleVariants({
+    up: [overlay, { animation: 'flash-up 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
+    down: [overlay, { animation: 'flash-down 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
+});
+export const loadingHint = style({ position: 'sticky', left: 0, boxSizing: 'border-box', width: 'calc(100% - var(--overflow, 0px))', padding: space[4], textAlign: 'center', fontSize: fontSize[2], color: color.mutedForeground });
+export const addRow = style({ ...flex, gap: space[2], padding: space[3], borderBottom: border });
+export const confirmBar = style([addRow, { flexWrap: 'wrap', justifyContent: 'flex-end', fontSize: fontSize[2] }]);
+export const addInput = style({ flex: 1, minWidth: 0 });
+export const suggestBox = style({
+    ...searchSurface, ...searchResults, position: 'fixed', boxSizing: 'border-box', marginLeft: space[3], marginRight: space[3],
+    zIndex: vars.z.popover, border: `1px solid ${color.borderBright}`, borderRadius: vars.radius.sm,
+    boxShadow: vars.shadow.popover, maxHeight: 'min(24rem, 50vh)', overflowX: 'hidden', overflowY: 'auto', overscrollBehavior: 'contain',
+});
+export const suggestRow = style({
+    padding: `${space[2]} ${space[3]}`, fontSize: fontSize[3],
+    vars: { [resultTextSize]: fontSize[3], [resultCodeWeight]: '600', [resultDetailSize]: fontSize[2] },
+    selectors: { [`&:hover:not(${resultActive})`]: { background: color.muted } },
+});
 
-export const usHalt = style([codeTag, {
-    color: vars.color.danger,
-    borderColor: vars.color.danger,
-}]);
+// 同一個捲動容器固定表頭和左欄。分離邊框，避免捲動時 WebKit 把框線留在原位。
+export const table = style({
+    selectors: { '&&': { borderCollapse: 'separate', borderSpacing: 0, tableLayout: 'fixed', width: '100%' } },
+});
+export const tableRow = style({
+    cursor: 'pointer', userSelect: 'none',
+    ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: -2 },
+    selectors: {
+        '&[data-drop="before"]': { boxShadow: `inset 0 2px ${color.info}` },
+        '&[data-drop="after"]': { boxShadow: `inset 0 -2px ${color.info}` },
+    },
+});
+export const pinned = style({ position: 'sticky', left: 0, zIndex: 1, background: color.panel, borderRight: border });
+export const identity = style({ ...flex, gap: space[2], minWidth: 0 });
+globalStyle(`${table} thead th`, { position: 'sticky', top: 0, zIndex: 2, background: color.panelRaised });
+globalStyle(`${table} thead ${pinned}`, { zIndex: 3 });
+globalStyle(`${table} th:not(:first-child)`, { textAlign: 'right' });
+globalStyle(`${table} th:not(:first-child) ${heading}`, { marginLeft: 'auto' });
+globalStyle(`${table} ${section}`, { position: 'sticky', left: 0, width: 'max-content' });
+globalStyle(`${tableRow} td`, {
+    height: vars.controlHeight.md, fontSize: fontSize[3],
+    '@media': { [TOUCH]: { height: '44px' } },
+});
+globalStyle(`${tableRow} td[data-col]`, { position: 'relative' });
+globalStyle(`${tableRow} td[data-col="price"]`, { fontWeight: 700 });
+globalStyle(`${tableRow}:hover ${pinned}`, { background: color.muted });
+globalStyle(`${tableRow}[aria-selected=true] ${pinned}`, { background: color.panel, boxShadow: `inset 0 0 0 100vmax ${color.accentDim}` });
+globalStyle(`${tableRow}:focus-visible ${pinned}`, { outline: `2px solid ${color.accent}`, outlineOffset: -2 });
+globalStyle(`${tableRow} td:is([data-col="qty"], [data-col="vol"], [data-col="time"])`, { fontSize: fontSize[2], color: color.mutedForeground });
+// 色塊畫在文字後面，上下留 2px，相鄰三格連成一塊；列的分隔線照樣看得到
+const tableLimit = style({ selectors: {
+    '&::before': { content: '""', position: 'absolute', inset: `${space[1]} 0`, background: 'var(--limit)' },
+    '&[data-edge~="start"]::before': { borderTopLeftRadius: vars.radius.sm, borderBottomLeftRadius: vars.radius.sm },
+    '&[data-edge~="end"]::before': { borderTopRightRadius: vars.radius.sm, borderBottomRightRadius: vars.radius.sm },
+} });
+globalStyle(`${tableLimit} > span`, { position: 'relative' });
+export const tableBlock = styleVariants({
+    up: [tableLimit, { color: color.upForeground, vars: { '--limit': color.upSolid } }],
+    down: [tableLimit, { color: color.downForeground, vars: { '--limit': color.downSolid } }],
+});
+// 往右捲以後，商品欄右緣多一道陰影分層（捲動時直接標在容器上，不重畫清單）
+globalStyle(`${list}[data-scrolled] ${pinned}::after`, {
+    content: '""', position: 'absolute', insetBlock: 0, left: '100%', width: space[3], pointerEvents: 'none',
+    background: `linear-gradient(to right, ${color.mutedForeground}, transparent)`, opacity: 0.25,
+});
+
+// 查不到商品資料的列點了不會連動，游標不像可以點
+globalStyle(`${base}[data-unavailable], ${tableRow}[data-unavailable]`, { cursor: 'default' });
+export const cards = style({ display: 'grid', padding: space[4], gap: space[4], alignContent: 'start' });
+globalStyle(`${cards} > ${section}`, { gridColumn: '1 / -1' });
+export const card = style({
+    position: 'relative', display: 'grid', minWidth: 0, minHeight: rem(96), alignItems: 'center',
+    background: color.panelRaised, border, borderRadius: vars.radius.md, cursor: 'pointer',
+    padding: space[4], userSelect: 'none', lineHeight: 1.2,
+    ':hover': { background: color.muted, borderColor: color.borderBright },
+    ':focus-visible': { outline: `2px solid ${color.accent}`, outlineOffset: 1 },
+    selectors: {
+        // 上下 8、左 10、右 6px；左欄放得下漲跌停那一行（標籤＋漲跌＋漲跌幅），窄卡片才換行
+        '&[data-mode="chart"]': {
+            gridTemplateColumns: `minmax(0, min(${rem(148)}, 61%)) minmax(0, 1fr)`, columnGap: space[2],
+            paddingLeft: `calc(${space[4]} + ${space[1]})`, paddingRight: space[3],
+        },
+        '&[data-unavailable]': { cursor: 'default' },
+        '&[aria-current], &[data-checked]': { borderColor: color.accent, background: color.accentDim },
+        '&[data-drop="before"]': { boxShadow: `inset ${space[2]} 0 ${color.info}` },
+        '&[data-drop="after"]': { boxShadow: `inset calc(-1 * ${space[2]}) 0 ${color.info}` },
+    },
+});
+export const cardQuote = style({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space[1], minWidth: 0 });
+globalStyle(`${identity} ${symbol}, ${card} ${symbol}`, { flexDirection: 'row', gap: space[3], alignItems: 'baseline' });
+// 試撮、停牌不能被裁掉：卡片放不下就換行，表格一列只有一行，先縮名稱再縮代碼（滑過有全名）
+globalStyle(`${card} ${symbol}[data-status]`, { flexWrap: 'wrap' });
+globalStyle(`${symbol}[data-status] > ${code}`, { maxWidth: `calc(100% - ${space[3]})` });
+globalStyle(`${symbol}[data-status] > ${code} > :last-child`, { flexShrink: 0 });
+globalStyle(`${card}[data-mode="grid"] ${symbol}`, { justifyContent: 'space-between' });
+export const editCard = style({ ...flex, justifyContent: 'space-between' });
+export const cardPrice = style({ ...mono, fontWeight: 700, position: 'relative', fontSize: fontSize[7],
+    overflowWrap: 'anywhere', selectors: {
+        [`${card}[data-mode="chart"] &`]: { fontSize: fontSize[8] },
+        '&&[data-long]': { fontSize: fontSize[6] },
+        '&&[data-extra]': { fontSize: fontSize[5] },
+    } });
+export const cardChange = style({ ...flex, ...mono, columnGap: space[4], fontSize: fontSize[3], flexWrap: 'wrap',
+    selectors: { [`${card}[data-mode="grid"] &`]: { justifyContent: 'space-between', columnGap: space[2], fontSize: fontSize[2] } } });
+globalStyle(`${cardChange}[data-lit]`, { fontSize: fontSize[2], columnGap: space[3] });
+export const cardVolume = style({ ...flex, ...mono, columnGap: space[4], flexWrap: 'wrap', fontSize: fontSize[2], color: color.mutedForeground });
+export const volumeLabel = style({ fontFamily: vars.font.body, whiteSpace: 'pre' });
+export const limitWord = style({ selectors: { '&&': { color: 'inherit', borderColor: 'currentColor', padding: `0 ${space[2]}`, fontFamily: vars.font.body } } });
+export const chart = style({
+    display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0, height: rem(80),
+    color: color.mutedForeground, fontSize: fontSize[2], containerType: 'inline-size',
+});
+export const plot = style({ display: 'block', width: '100%', height: 0, flex: 1 });
+export const axis = style({ ...mono, position: 'relative', height: '1.3em', fontSize: fontSize[2] });
+globalStyle(`${axis} span`, { position: 'absolute', whiteSpace: 'nowrap' });
+for (const dir of ['up', 'down'] as const) {
+    const solid = limitSolid[dir];
+    const bg = dir === 'up' ? color.upSolid : color.downSolid;
+    const hover = dir === 'up' ? color.upSolidHover : color.downSolidHover;
+    const tint = dir === 'up' ? color.upBg : color.downBg;
+    globalStyle(`${card}${solid}, ${tableRow}${solid}, ${tableRow}${solid} ${pinned}`, { background: bg });
+    globalStyle(`${card}${solid}:hover, ${tableRow}${solid}:hover, ${tableRow}${solid}:hover ${pinned}`, { background: hover });
+    globalStyle(`${solid} ${chart}, ${solid} ${cardVolume}, ${tableRow}${solid} td[data-col]`, { color: 'inherit' });
+    globalStyle(`${card}${limitTint[dir]}`, { background: tint });
+    globalStyle(`${card}${limitTint[dir]}:not([data-drop])`, { boxShadow: 'none' });
+    globalStyle(`${tableRow}${limitTint[dir]}`, { background: tint });
+    globalStyle(`${tableRow}${limitTint[dir]} ${pinned}`, { background: color.panel, boxShadow: `inset 0 0 0 100vmax ${tint}` });
+}
+
+globalStyle(`${tableRow}[aria-selected=true] ${pinned}::before`, {
+    content: '""', position: 'absolute', insetBlock: 0, left: 0, width: space[1], background: color.accent,
+});
+export const settingsBox = style({ background: color.panel, border, borderRadius: vars.radius.md, padding: space[3] });
+export const group = style({ display: 'grid', gap: space[2], paddingBlock: space[3], overflowWrap: 'anywhere' });
+// 這裡的單選圓點疊在凹陷底上，共用的 input 外框（＝border）深色只剩 1.2:1，未選的看不出來
+export const groupDot = style({ selectors: { '&&:not([data-checked])': { borderColor: color.mutedForeground } } });
+// 點名稱也切換，不必點到小小的開關
+export const columnName = style({ ...flex, flex: 1, alignSelf: 'stretch', minWidth: 0, cursor: 'pointer' });
+export const chips = style({ ...flex, flexWrap: 'wrap', gap: space[2] });
+export const help = style({ color: color.mutedForeground, fontSize: fontSize[2], marginBottom: space[3] });
+export const footer = style({ ...flex, flexWrap: 'wrap', gap: space[3], width: '100%' });
+globalStyle(`${footer} > button`, { marginLeft: 'auto' });
+globalStyle(`${thumbnail}[data-mode="chart"] span i:not(:first-child)`, { display: 'none' });
+globalStyle(`${thumbnail}[data-mode="chart"] svg`, { flex: 2 });
+globalStyle(`${thumbnail}[data-mode="grid"] span i:last-child, ${thumbnail}[data-mode="grid"] i`, { flex: 1, height: '100%', border: `1px solid ${color.mutedForeground}`, background: 'transparent' });

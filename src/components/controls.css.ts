@@ -146,6 +146,11 @@ export const tab = recipe({
         '@media': { [TOUCH]: { minHeight: '44px' } },
     },
     variants: {
+        // 預設 md（28px）；工具列、面板標題列裡的分頁列用 sm（24px，〈控制項高度〉）。觸控時一樣至少 44px
+        size: {
+            sm: { minHeight: vars.controlHeight.sm, padding: `0 ${vars.space[4]}`, fontSize: vars.fontSize[2], '@media': { [TOUCH]: { minHeight: '44px' } } },
+            md: {},
+        },
         on: {
             // 外框與淡底由 tabIndicator 畫
             true: { color: vars.color.accent, fontWeight: 600, borderColor: 'transparent' },
@@ -155,7 +160,7 @@ export const tab = recipe({
             },
         },
     },
-    defaultVariants: { on: false },
+    defaultVariants: { on: false, size: 'md' },
 });
 
 // 選中那一頁底下的選取塊：和那一頁一樣大（位置與長度由 src/ui 的 tabIndicator 給）

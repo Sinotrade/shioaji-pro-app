@@ -6,6 +6,8 @@ import type { ContractBase } from './types/contract';
 const m = vi.hoisted(() => ({ accounts: [] as Account[], trades: [] as Trade[], baseline: vi.fn() }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }), hasOrdersBaseline: m.baseline, cancelCacheTrusted: vi.fn(), locallyCancelled: vi.fn() }));
+// 改價前的價格檢查另有測試（reprice-check.test.ts）；這裡查不到商品，不檢查也不多發請求
+vi.mock('./contracts-cache', () => ({ ensureContract: async () => { throw new Error('unknown'); } }));
 import { cancelComboOrder, cancelOrder, cancelVerifiedOrder, placeComboOrder, placeFuturesOrder, placeStockOrder, updateOrderPrice, updateOrderQty, type ServerInfo } from './shioaji';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from './server-info-store';
 
@@ -69,7 +71,7 @@ it.each([false, undefined])('all placement paths reject unsigned accounts in mod
     await expect(placeStockOrder(contract, { ...order, order_lot: 'Common' }, m.accounts[0])).rejects.toMatchObject({ mutationNotStarted: true });
     m.accounts[0]!.account_type = 'F';
     await expect(placeComboOrder({ legs: [] }, order, m.accounts[0])).rejects.toMatchObject({ mutationNotStarted: true });
-    await expect(cancelComboOrder('id')).rejects.toMatchObject({ mutationNotStarted: true });
+    await expect(cancelComboOrder({ id: 'id', seqno: '123456' })).rejects.toMatchObject({ mutationNotStarted: true });
     expect(fetchMock).not.toHaveBeenCalled();
 });
 
@@ -172,4 +174,30 @@ it('records a placed stock order day-trade short flag by its broker seqno / ordn
         { action: 'Sell', price: 100, quantity: 1, price_type: 'LMT', order_type: 'ROD', order_lot: 'Common', daytrade_short: true }, m.accounts[0]);
     expect(stockOrderConditions(m.accounts[0], { seqno: 'S9', ordno: 'O9' })).toEqual({ cond: 'Cash', daytradeShort: true });
     expect(stockOrderConditions(m.accounts[0], { seqno: 'S9', ordno: 'other' })).toBeUndefined();
+});
+
+const reason = '其他通路的委託無法在此刪改，請到原下單通路操作';
+it.each([
+    ['刪單', () => cancelOrder('id')],
+    ['Agent', () => cancelOrder('id', { agentInitiated: true, agentAuto: true, agentCallId: 'test' })],
+    ['改價', () => updateOrderPrice('id', 123)],
+    ['減量', () => updateOrderQty('id', 1)],
+    ['平倉前刪單', () => cancelVerifiedOrder(m.trades[0]!, m.accounts[0]!)],
+    ['組合刪單', () => cancelComboOrder({ id: 'id', seqno: '000000' })],
+] as const)('#563 %s：單筆及同 id 多筆都在 HTTP 前拒絕', async (_, call) => {
+    const first = m.trades[0]!;
+    first.order.seqno = '000000';
+    first.contract = { ...contract, security_type: 'OPT' };
+    m.baseline.mockReturnValue(false);
+    for (const ordno of ['v0001', 'v0002']) {
+        if (ordno === 'v0002') m.trades.push({ ...first, order: { ...first.order, ordno } });
+        await expect(call()).rejects.toMatchObject({ message: reason, mutationNotStarted: true });
+        expect(fetchMock).not.toHaveBeenCalled();
+    }
+});
+
+it.each([undefined, '', '00000', '000000 ', '0000000'])('期貨序號 %s 不阻擋改價', async seqno => {
+    Object.assign(m.trades[0]!.order, { seqno });
+    await updateOrderPrice('id', 123);
+    expect(fetchMock).toHaveBeenCalledOnce();
 });

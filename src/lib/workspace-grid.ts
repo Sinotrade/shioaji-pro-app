@@ -3,6 +3,30 @@ import { bottom, cloneLayoutItem, correctBounds, verticalCompactor } from 'react
 import { BLOCK_META, GRID_LEGACY_COLS, GRID_LEGACY_SCALE, toRenderGeom, type Workspace } from './workspace';
 
 export const NARROW_GRID_WIDTH = 640;
+export const GRID_ROW_HEIGHT = 30;
+export const GRID_GAP = 6;
+
+/** 高度 height 的格線區放得下幾列（容器上下 padding 與列距都是 GRID_GAP）；量不到時回傳 null */
+export function gridViewportRows(height: number | undefined): number | null {
+    return height ? Math.max(1, Math.floor((height - GRID_GAP) / (GRID_ROW_HEIGHT + GRID_GAP))) : null;
+}
+
+/**
+ * 自動滿版的列高：讓整個版面剛好等於 height。面板最多縮到最小高度的 85%
+ * （minH × 36 × 0.85；五檔在這個高度仍完整），放不下時停在那個列高，照常捲動。
+ * 只供顯示，layout 的列數不變。
+ */
+const FILL_MIN_RATIO = 0.85;
+export function fillRowHeight(layout: Layout, height: number | undefined, blocks: Workspace['blocks'] = []): number {
+    const rows = bottom(layout);
+    if (!height || rows === 0) return GRID_ROW_HEIGHT;
+    const base = GRID_ROW_HEIGHT + GRID_GAP;
+    const typeOf = new Map(blocks.map(block => [block.id, block.type]));
+    // 舊版面的項目可能沒有 minH：用面板種類的最小高度
+    const minH = (item: LayoutItem) => item.minH ?? BLOCK_META[typeOf.get(item.i)!]?.defaultSize.minH ?? 1;
+    const min = Math.max(...layout.map(item => Math.min(base, (base * FILL_MIN_RATIO * minH(item)) / item.h)));
+    return Math.max(min, (height - GRID_GAP) / rows - 0.001) - GRID_GAP;
+}
 
 export function gridDensity(width: number): number {
     return width < 1800 ? 1 : width < 2800 ? 2 : width < 3900 ? 3 : 4;

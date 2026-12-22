@@ -5,10 +5,12 @@
 import './lib/polyfills';
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { TooltipProvider } from './ui';
 import { AppGate } from './app-gate';
 import { AppErrorBoundary } from './components/app-error-boundary';
 import './index.css';
 import { startAnalytics } from './lib/analytics';
+import { startContractRefresh } from './lib/contract-refresh';
 import { bootstrap } from './lib/boot';
 import { initTheme } from './lib/theme-store';
 import { startBracketRuntime } from './lib/bracket';
@@ -19,6 +21,8 @@ import { startConditionalRuntime } from './lib/conditional/runtime';
 
 initTheme();
 startAnalytics();
+// 每個視窗（含彈出視窗）各自跟著商品異動重讀自己用到的商品
+startContractRefresh();
 // both are no-ops outside the main window (#102: main-only execution)
 startTriggerEngine();
 startBracketRuntime();
@@ -56,7 +60,7 @@ rootHost.__shioajiRoot = root;
 root.render(
     <StrictMode>
         <AppErrorBoundary>
-            <AppGate />
+            <TooltipProvider><AppGate /></TooltipProvider>
         </AppErrorBoundary>
     </StrictMode>,
 );

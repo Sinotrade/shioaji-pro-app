@@ -239,7 +239,7 @@
       el.style.setProperty('--ax', s[0] + 'vw'); el.style.setProperty('--ay', s[1] + 'vh');
       el.style.setProperty('--az', s[2] + 'px'); el.style.setProperty('--ar', s[3] + 'deg');
     });
-    A = { el: asm, ps: ps, tag: asm.querySelector('.asm-stage'), top: 0, h: 1, decoded: false };
+    A = { el: asm, ps: ps, tag: asm.querySelector('.asm-tag'), top: 0, h: 1, decoded: false };
   }
   function asmTarget() { return A ? clamp((scrollY + vh * 0.25 - A.top) / Math.max(1, A.h - vh * 0.6), 0, 1) : 0; }
   function asmWrite(p) {

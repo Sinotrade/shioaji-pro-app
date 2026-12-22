@@ -1,4 +1,4 @@
-// src/lib/us/us-order-rules.ts — 美股（closed beta）下單規則
+// src/lib/us/us-order-rules.ts — 美股下單規則
 //
 // 規格（美股 PM，11/18）：
 // - 只用 H 帳戶、只能整股；price_type LMT／MKT。
@@ -39,8 +39,8 @@ export function usPriceTypeAllowed(action: Action, tif: UsTimeInForce, priceType
     return usPriceTypeBlockReason(action, tif, priceType) === null;
 }
 
-/** 美股下單面板的 Beta 提示 */
-export const US_BETA_NOTICE = '美股 Beta：只能整股；買進只能限價，市價只能賣出；ATC 只能限價；改價會先刪單再重下。';
+/** 美股下單面板的下單規則提示 */
+export const US_ORDER_NOTICE = '美股下單：只能整股；買進只能限價，市價只能賣出；ATC 只能限價；改價會先刪單再重下。';
 
 export interface UsOrderDraft {
     action: Action;

@@ -7,7 +7,7 @@ const realFetch = globalThis.fetch;
 if (typeof realFetch === 'function') {
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        if (url.startsWith('https://sinotrade.github.io/shioaji-data/')) {
+        if (/^https:\/\/sinotrade\.github\.io\/shioaji-data(-logos)?\//.test(url)) {
             return Promise.reject(new TypeError('shioaji-data is offline in tests'));
         }
         return realFetch(input, init);

@@ -185,7 +185,8 @@ globalStyle(`${table} td`, {
     verticalAlign: 'middle',
 });
 
-export const thRight = style({ textAlign: 'right' });
+export const thRight = style({});
+globalStyle(`${table} th${thRight}`, { textAlign: 'right' });
 
 export const section = style({});
 globalStyle(`${section} td`, {
@@ -524,27 +525,18 @@ export const numCell = style({ textAlign: 'right', fontFamily: vars.font.mono, f
 export const numText = style({ fontFamily: vars.font.mono, fontVariantNumeric: 'tabular-nums' });
 export const statusFull = style({ padding: '0 0 8px', lineHeight: 1.5, whiteSpace: 'normal', overflowWrap: 'anywhere' });
 
-// column widths (colgroup)
-export const cName = style({ width: '118px' });
-export const cKind = style({ width: '68px' });
-export const cSide = style({ width: '92px' });
-export const cPrice = style({ width: '118px' });
-export const cStatus = style({ width: '92px' });
-export const cValidity = style({ width: '80px' });
-export const cAccount = style({ width: '92px' });
-export const cOps = style({ width: '196px' });
+/** text with the 背景／視窗 tag after it: only the text is cut */
+export const withTag = style({ display: 'flex', alignItems: 'center', minWidth: 0 });
+globalStyle(`${withTag} > :first-child`, { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
+/** 條件: parts that do not fit wrap to a second line, which is hidden */
+export const condition = style({ position: 'relative', display: 'block' });
+export const conditionParts = style({ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', height: '1.5em', lineHeight: '1.5em', overflow: 'hidden' });
+globalStyle(`${conditionParts} > span`, { flex: 'none' });
+/** in the cell's own padding, so it moves nothing */
+export const conditionMore = style({ position: 'absolute', right: '-9px', top: 0, lineHeight: '1.5em', color: vars.color.mutedForeground });
 
-// 操作: fixed slots — primary text button | edit | pause/resume | delete
+// 操作: packed to the right — primary text button | edit | pause/resume | delete
 export const actionsWrap = style({ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' });
-export const opsGrid = style({
-    display: 'grid',
-    gridTemplateColumns: '72px 24px 24px 24px 24px',
-    gap: '4px',
-    alignItems: 'center',
-    justifyItems: 'end',
-});
-export const opsPrimary = style({ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', width: '100%' });
-export const opsSlot = style({ display: 'inline-flex', width: '24px', height: '24px', alignItems: 'center', justifyContent: 'center' });
 const opButtonBase = style({
     height: '24px',
     minWidth: '70px',
@@ -563,7 +555,7 @@ export const opButton = styleVariants({
     primary: [opButtonBase, { background: vars.color.accent, borderColor: vars.color.accent, color: vars.color.accentForeground, fontWeight: 600, selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover, borderColor: vars.color.accentHover } } }],
     danger: [opButtonBase, { borderColor: vars.color.danger, color: vars.color.danger, fontWeight: 600 }],
 });
-const opsNoteBase = style({ fontSize: '0.64rem', maxWidth: '212px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+const opsNoteBase = style({ fontSize: '0.64rem', maxWidth: '212px', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'right' });
 export const opsNote = styleVariants({
     ok: [opsNoteBase, { color: vars.color.foreground }],
     err: [opsNoteBase, { color: vars.color.danger }],
@@ -590,8 +582,8 @@ export const group = style({ display: 'inline-flex', alignItems: 'center', gap: 
 
 // ---- column priority (TXF QA 2026-10-12: at ~800px the 操作 column
 // scrolled out of view) ----
-// 操作 stays pinned to the right edge; 帳戶, 有效期 and 現價／距離 give way
-// first as the panel narrows (cards take over below 640px).
+// 操作 stays pinned to the right edge; which columns give way as the panel
+// narrows is decided in conditional-panel.tsx (cards take over below 640px).
 
 export const opsCell = style({});
 globalStyle(`${table} ${opsCell}`, {
@@ -608,20 +600,11 @@ globalStyle(`${rowAlert} td${opsCell}`, {
 });
 globalStyle(`${rowSelected} td${opsCell}`, { background: vars.color.inset });
 
-export const colAccount = style({
-    '@container': { 'condpanel (max-width: 959px)': { display: 'none' } },
-});
-export const colValidity = style({
-    '@container': { 'condpanel (max-width: 859px)': { display: 'none' } },
-});
-export const colPrice = style({
-    '@container': { 'condpanel (max-width: 739px)': { display: 'none' } },
-});
-
 // ---- runner tag (shown while 背景持續執行 is on) ----
 const runnerBase = style({
     display: 'inline-flex',
     alignItems: 'center',
+    flex: 'none',
     marginLeft: '4px',
     verticalAlign: 'middle',
     cursor: 'help',

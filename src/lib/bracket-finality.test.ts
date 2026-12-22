@@ -1,5 +1,5 @@
 // #177 — the window (TS) bracket uses the background engine's rule for when
-// an entry order is over: a successful cancel report, or a final row in a
+// an entry order is over: an accounted cancel report, or a final row in a
 // listing refreshed now (update_status). Fills after that are anomalies:
 // shown 未受保護, never protected. Inactive is still working.
 import { describe, expect, it } from 'vitest';
@@ -33,9 +33,10 @@ const reports = (fixture as unknown[]).map(f => normalizeOrderEvent(f)!);
 const raws = fixture as unknown as { state: string; data: Record<string, Record<string, unknown>> }[];
 
 /** The entry's order report (fixture #1) as this operation with this op_code. */
-function orderReport(opType: string, opCode: string) {
+function orderReport(opType: string, opCode: string, cancelled = 2) {
     const raw = raws[1]!;
     return normalizeOrderEvent({ ...raw, data: { [raw.state]: { ...raw.data[raw.state],
+        status: { cancel_quantity: opType === 'Cancel' ? cancelled : 0 },
         operation: { op_type: opType, op_code: opCode, op_msg: opCode === '00' ? '' : '失敗' } } } })!;
 }
 const cancelReport = (opCode: string) => orderReport('Cancel', opCode);
@@ -65,7 +66,7 @@ describe('shared with the background engine: a 2-lot entry driven by its reports
             let p = plan();
             c.steps.forEach((step, i) => {
                 p = 'op' in step
-                    ? applyEntryOrderReport(p, orderReport(step.op!, step.opCode!), i + 1)
+                    ? applyEntryOrderReport(p, orderReport(step.op!, step.opCode!, 2 - p.filled), i + 1)
                     : applyEntryFill(p, { orderId: 'fixture-f1', key: `fixture-f1:${step.fill}`, quantity: step.quantity! }, i + 1);
             });
             expect({ closed: p.entryClosed, protected: protectionQuantity(p), unprotected: unprotectedQuantity(p) })
@@ -138,7 +139,7 @@ describe('a fill after the entry is over', () => {
 
     it('found later by a listing: still an anomaly, protection unchanged', () => {
         let p = applyEntryTrade(plan(), row('PartFilled', [{ seq: '000001', quantity: 1 }], 0), 1, 'cache');
-        p = applyEntryOrderReport(p, cancelOk, 2);
+        p = applyEntryOrderReport(p, orderReport('Cancel', '00', 1), 2);
         expect(protectionQuantity(p)).toBe(1);
         p = applyEntryTrade(p, row('Filled', [{ seq: '000001', quantity: 1 }, { seq: '000002', quantity: 1 }], 0), 3, 'refreshed');
         expect(protectionQuantity(p)).toBe(1); // never grows after the close
@@ -148,7 +149,7 @@ describe('a fill after the entry is over', () => {
 
     it('a late fill never prices the protection', () => {
         let p = applyEntryFill(plan(), { orderId: 'fixture-f1', key: 'fixture-f1:000001', quantity: 1 }, 1); // no price
-        p = applyEntryOrderReport(p, cancelOk, 2);
+        p = applyEntryOrderReport(p, orderReport('Cancel', '00', 1), 2);
         p = applyEntryFill(p, { orderId: 'fixture-f1', key: 'fixture-f1:000002', quantity: 1, price: 120 }, 3);
         expect(averageFillPrice(p)).toBeNull();
     });

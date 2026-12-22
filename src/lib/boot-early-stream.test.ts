@@ -497,3 +497,98 @@ describe('early stream at bootstrap', () => {
         vi.mocked(tauri.ownsServer).mockResolvedValue(true);
     });
 });
+
+// #506 — a sidecar older than the App expects used to restart forever:
+// boot saw a wrong version, restarted the same old binary, reloaded once it
+// was healthy and saw the wrong version again. Restart once, then stop and
+// say which version is needed; other unhealthy causes restart a bounded number of times.
+describe('bounded auto-restart at boot (#506)', () => {
+    const session = new Map<string, string>();
+    beforeEach(() => {
+        session.clear();
+    });
+    const stubSession = () => vi.stubGlobal('sessionStorage', {
+        getItem: (k: string) => session.get(k) ?? null,
+        setItem: (k: string, v: string) => void session.set(k, v),
+        removeItem: (k: string) => void session.delete(k),
+    });
+    // lastStage 'reload': the real post-start reload marker (the early stream path)
+    const bootWith = async (status: Record<string, unknown>, own = true) => {
+        m.navType = 'reload';
+        await boot('reload', async () => {
+            stubSession();
+            const tauri = await import('./tauri');
+            vi.mocked(tauri.loadDesktopSettings).mockResolvedValueOnce({
+                autoStart: true, configured: true, credentialRevision: 'revision', production: false,
+            } as Awaited<ReturnType<typeof tauri.loadDesktopSettings>>);
+            // the boot probe sees the status; the watchdog after it then idles
+            // (a pending probe), so nothing runs past the test's teardown
+            vi.mocked(tauri.serverStatus).mockReset()
+                .mockResolvedValueOnce(status as never)
+                .mockReturnValue(new Promise(() => undefined));
+            vi.mocked(tauri.serverStart).mockReset().mockResolvedValue({
+                ok: true, output: '', port: 21322, attached: false, portChanged: false,
+            });
+            vi.mocked(tauri.reloadWhenHealthy).mockResolvedValue(true);
+            vi.mocked(tauri.ownsServer).mockResolvedValue(own);
+        });
+        return { tauri: await import('./tauri'), trade: await import('./trade') };
+    };
+    const oldServer = { running: true, healthy: true, port: 21322, simulation: true, version: '0.0.1', scheme: 'http' };
+    const titles = (trade: typeof import('./trade')) => vi.mocked(trade.notify).mock.calls.map(([n]) => n.title);
+
+    it('restarts an old-version server once, then stops and names the needed version', async () => {
+        let { tauri, trade } = await bootWith(oldServer);
+        await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        expect(titles(trade).some(t => t.includes('自動重啟'))).toBe(true);
+        // the post-start reload lands on the same old binary
+        vi.mocked(trade.notify).mockClear();
+        ({ tauri, trade } = await bootWith(oldServer));
+        await vi.waitFor(() => expect(trade.notify).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'err', title: '伺服器版本不符，已停止自動重啟',
+            body: expect.stringContaining(`v${EXPECTED_SERVER_VERSION}`),
+        })), { timeout: 5000 });
+        expect(vi.mocked(trade.notify).mock.calls.find(([n]) => n.kind === 'err')![0].body).toContain('v0.0.1');
+        expect(tauri.serverStart).not.toHaveBeenCalled();
+        expect(titles(trade).some(t => t.includes('自動重啟…'))).toBe(false);
+        expect(window.location.reload).not.toHaveBeenCalled();
+        // the page stays without trusting the old server: no ordering, no reads
+        const identity = await import('./server-identity');
+        expect(identity.serverIdentityVerified()).toBe(false);
+        expect(identity.serverReadsReady()).toBe(false);
+    });
+
+    it('counts starts beside another program\'s server too, without judging its version', async () => {
+        const foreignOld = { ...oldServer, port: 21329 };
+        for (let i = 1; i <= 3; i++) {
+            const { tauri } = await bootWith(foreignOld, false);
+            await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        }
+        const { tauri, trade } = await bootWith(foreignOld, false);
+        await vi.waitFor(() => expect(trade.notify).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'err', title: '伺服器多次自動重啟仍異常，已停止自動重啟' })), { timeout: 5000 });
+        expect(tauri.serverStart).not.toHaveBeenCalled();
+        vi.mocked(tauri.ownsServer).mockResolvedValue(true);
+    });
+
+    it('stops restarting a server that stays unhealthy after three restarts', async () => {
+        const wrongMode = { ...oldServer, version: EXPECTED_SERVER_VERSION, simulation: false };
+        for (let i = 1; i <= 3; i++) {
+            const { tauri } = await bootWith(wrongMode);
+            await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        }
+        const { tauri, trade } = await bootWith(wrongMode);
+        await vi.waitFor(() => expect(trade.notify).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'err', title: '伺服器多次自動重啟仍異常，已停止自動重啟' })), { timeout: 5000 });
+        expect(tauri.serverStart).not.toHaveBeenCalled();
+    });
+
+    it('a healthy adoption resets the count, so a later version change restarts again', async () => {
+        let { tauri } = await bootWith(oldServer);
+        await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        await bootWith({ ...oldServer, version: EXPECTED_SERVER_VERSION });
+        await vi.waitFor(() => expect(m.startTrading).toHaveBeenCalled(), { timeout: 5000 });
+        ({ tauri } = await bootWith(oldServer));
+        await vi.waitFor(() => expect(tauri.serverStart).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    });
+});

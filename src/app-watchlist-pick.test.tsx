@@ -48,7 +48,7 @@ vi.mock('react-grid-layout', async (orig) => ({
 }));
 vi.mock('./lib/trading-state', () => ({
     tradingActionObserved: vi.fn(),
-    useTradingState: () => ({ positions: [], trades: [], queries: { positions: { updatedAt: null } } }),
+    useTradingState: () => ({ positions: [], trades: [], queries: { positions: { updatedAt: null, reasons: [] } } }),
 }));
 vi.mock('./lib/tauri', async (orig) => ({ ...await orig<object>(), isTauri: true }));
 vi.mock('./lib/agent-app-command', async (orig) => ({

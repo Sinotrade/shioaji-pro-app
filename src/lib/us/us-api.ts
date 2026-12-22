@@ -16,6 +16,7 @@
 import { createAccountQuery } from '../account-query';
 import { apiGet, apiPost } from '../api';
 import { sendOrderMutation } from '../shioaji';
+import { isResultUnknown, resultUnknownError, withUnknownResult } from '../order-refusal';
 import { requestUsAccountRefresh } from './us-account-events';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../trade-permission';
 import type { Account } from '../types/portfolio';
@@ -40,6 +41,16 @@ export function fetchUsContractInfo(code: string, opts?: { signal?: AbortSignal 
     return apiGet<UsContractInfo>(`/api/v1/data/contracts/${encodeURIComponent(code.trim().toUpperCase())}/info?region=US`, opts);
 }
 
+/** 美股指數清單（SDK 1.8.1 起，NASDAQ 34 檔） */
+export function fetchUsIndexList(opts?: { signal?: AbortSignal }) {
+    return apiGet<UsContractsResponse>('/api/v1/data/contracts?security_type=IND&region=US', opts);
+}
+
+/** 美股指數商品資訊（dataset US/IND）：代碼可能和個股相同（COMP），一定要帶 security_type=IND */
+export function fetchUsIndexInfo(code: string, opts?: { signal?: AbortSignal }) {
+    return apiGet<UsContractInfo>(`/api/v1/data/contracts/${encodeURIComponent(code.trim().toUpperCase())}/info?region=US&security_type=IND`, opts);
+}
+
 /** 送單用的合約 key：exchange 一定要帶（NASDAQ／NYSE／BATS／TXSE） */
 export function usContractKey(c: { code: string; exchange: string | null }) {
     return { security_type: 'STK', region: 'US', exchange: c.exchange, code: c.code, target_code: null };
@@ -59,6 +70,7 @@ function requireH(account: Account | undefined): Account {
 
 /** 美股委託被拒時 place_order 可能回 200＋Failed：把 msg 原文丟出 */
 function ensureUsAccepted(t: UsTrade): UsTrade {
+    if (isResultUnknown(t, true)) throw resultUnknownError(t);
     if (t?.status?.status === 'Failed') {
         throw Object.assign(new Error(t.status.msg || '委託被拒絕（券商未說明原因）'), { mutationNotStarted: true as const, usRejected: true as const });
     }
@@ -66,11 +78,13 @@ function ensureUsAccepted(t: UsTrade): UsTrade {
 }
 
 export function placeUsOrder(
-    contract: { code: string; exchange: string | null },
+    contract: { code: string; exchange: string | null; security_type?: string | null },
     order: UsOrderReq,
     account: Account,
     opts?: { beforeDispatch?: () => void },
 ): Promise<UsTrade> {
+    // 指數不可下單：usContractKey 寫死 STK，指數合約流到這裡會變成同代碼個股（COMP）的委託
+    if (contract.security_type === 'IND') return Promise.reject(Object.assign(new Error('指數不能下單'), { mutationNotStarted: true as const }));
     let h: Account;
     try { h = requireH(account); } catch (e) { return Promise.reject(e); }
     if (!contract.exchange) return Promise.reject(Object.assign(new Error('缺少美股交易所，未送出'), { mutationNotStarted: true as const }));
@@ -129,7 +143,8 @@ export function hQuery<T>(path: string, account: Account, extra: Record<string, 
 
 /** refresh:true 跑 update_status（權威對帳）；false 只讀 sidecar 快取 */
 export function fetchUsTrades(account: Account, refresh = true): Promise<UsTrade[]> {
-    return hQuery<UsTrade[]>('/api/v1/order/trades', account, { refresh });
+    return hQuery<UsTrade[]>('/api/v1/order/trades', account, { refresh })
+        .then(rows => Array.isArray(rows) ? rows.map(row => withUnknownResult(row)) : rows);
 }
 
 export function fetchUsTradeCacheHealth(account: Account): Promise<TradeCacheHealth> {

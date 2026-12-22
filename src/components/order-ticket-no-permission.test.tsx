@@ -1,6 +1,7 @@
 // 金鑰沒有交易權限（HTTP 403）：下單面板與分倉的面板回饋要說原因與處理方式（同 orderErrorNotice），
 // 不顯示原始的「403 Forbidden」；其他拒單與 App／sidecar 自己的 403 照原文。
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../lib/types/contract';

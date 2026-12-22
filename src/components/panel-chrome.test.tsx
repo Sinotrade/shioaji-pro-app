@@ -90,3 +90,33 @@ it('hides the old name while a new code is being typed into the pin input', () =
     act(() => input.props.onChange({ target: { value: ' nsfj6 ' } }));
     expect(names(r)).toHaveLength(1);
 });
+
+it('futures expiry tag follows the name in the same wrap box (#423)', () => {
+    const r = render({ title: 'K 線', symbolCode: 'TMFR1', symbolName: '微型臺指期貨 近月', symbolTags: ['202612', '12/16 到期'] });
+    const [name] = byClass(r, styles.symbolName.afterCode);
+    const [month, day] = byClass(r, styles.symbolTag.afterName);
+    expect(text(month!)).toBe('202612');
+    expect(text(day!)).toBe('12/16 到期');
+    const [box] = byClass(r, styles.nameBox);
+    // 同一個換行盒、名稱在前、每段各自一項：放不下時從最後一段起換到被裁掉的第二行
+    expect(box!.findAll((n) => n === name || n === month || n === day)).toEqual([name, month, day]);
+    expect(day!.props.title).toBe('K 線 · TMFR1 · 微型臺指期貨 近月 · 202612 · 12/16 到期');
+});
+
+it('flash panels show only the tag after the code; pin draft hides it', () => {
+    const r = render({ title: '閃電下單', symbolCode: 'TXFR1', symbolTags: ['12/16 到期'] });
+    expect(names(r)).toHaveLength(0);
+    expect(byClass(r, styles.symbolTag.afterCode)).toHaveLength(1);
+
+    const p = render({ ...pinnedProps, symbolName: undefined, symbolTags: ['10/21 到期'] });
+    expect(byClass(p, styles.symbolTag.afterLabel)).toHaveLength(1);
+    act(() => p.root.findByType('input').props.onChange({ target: { value: 'txfr' } }));
+    expect(byClass(p, styles.symbolTag.afterLabel)).toHaveLength(0);
+});
+
+it('marks a short code so a narrow linked panel keeps its panel name', () => {
+    const at = (symbolCode: string) => bar(render({ title: '五檔', symbolCode, symbolName: '臺股期貨 近月', pinnable: true, pin: null, onPinChange: () => undefined })).props['data-code'];
+    expect(at('TXFR1')).toBe('short');
+    expect(at('2330')).toBe('short');
+    expect(at('TXO23300A7')).toBeUndefined();
+});

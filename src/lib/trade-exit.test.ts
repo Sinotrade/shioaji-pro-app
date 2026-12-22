@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
@@ -130,7 +131,7 @@ it('reports failed account queries even when no cancel requests could be made', 
     try {
         await cancelAllOrders();
         expect(m.cancel).not.toHaveBeenCalled();
-        expect(operationNotice(notice, '🚨 全部刪單')).toMatchObject({
+        expect(operationNotice(notice, '全部刪單')).toMatchObject({
             kind: 'err', body: expect.stringContaining('帳戶委託查詢失敗'),
         });
     } finally { off(); }
@@ -292,4 +293,42 @@ it('foreign-underlying warrant: one-click market exit refused before confirmatio
     await expect(placeStockExitByShares(foreignWarrant,'Sell',2000,account)).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('請在下單面板以限價平倉') });
     expect(m.confirm).not.toHaveBeenCalled();
     expect(m.stock).not.toHaveBeenCalled();
+});
+
+it('#563 Esc 全刪按查詢帳戶判斷，保留兩筆共用 id 的未刪數，正常單仍去重', async () => {
+    m.accounts = [{ ...account, account_type: 'F' }];
+    const row = (id: string, seqno: string, ordno: string) => ({
+        order: { id, seqno, ordno, quantity: 1 },
+        status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0 },
+    });
+    const normal = row('one', '123456', 'a0001');
+    const shared = row('shared', '000000', 'a0002');
+    m.fetch.mockResolvedValue([normal, normal, shared, shared, row('shared', '000000', 'a0003')]);
+    m.cancel.mockResolvedValue({ status: { status: 'Cancelled' } });
+    const notice = vi.fn();
+    const off = onNotice(notice);
+    try {
+        expect(await cancelAllOrders()).toBe(1);
+        expect(m.cancel).toHaveBeenCalledExactlyOnceWith('one');
+        expect(operationNotice(notice, /全部刪單/)).toMatchObject({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) });
+    } finally { off(); }
+});
+
+it.each([['000000', 'warn'], ['123456', 'ok']])('#563 全刪：帳戶有其他通路的委託（已成交也算）時提醒可能不完整（seqno %s）', async (seqno, kind) => {
+    m.accounts = [{ ...account, account_type: 'F' }];
+    const row = (id: string, no: string, status: string) => ({
+        order: { id, seqno: no, ordno: 'a0001', quantity: 1 },
+        status: { status, deal_quantity: status === 'Filled' ? 1 : 0, cancel_quantity: 0 },
+    });
+    m.fetch.mockResolvedValue([row('one', '123456', 'Submitted'), row('other', seqno, 'Filled')]);
+    m.cancel.mockResolvedValue({ status: { status: 'Cancelled' } });
+    const notice = vi.fn();
+    const off = onNotice(notice);
+    try {
+        expect(await cancelAllOrders()).toBe(1);
+        const n = operationNotice(notice, /全部刪單/);
+        expect(n.kind).toBe(kind);
+        expect(n.body.includes('其他通路的委託可能不完整，請到原下單通路核對')).toBe(kind === 'warn');
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+    } finally { off(); }
 });

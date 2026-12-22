@@ -226,6 +226,8 @@ export type BroadcastTraceKind =
     | 'quote-arrived'
     | 'deal'
     | 'notice'
+    | 'notice-wait'
+    | 'cancel-echo'
     | 'test'
     | 'dropped'
     | 'duplicate'
@@ -859,6 +861,17 @@ export function debugDroppedStale(code?: string) {
     });
 }
 
+/**
+ * 市價新委託不念委託句。
+ *
+ * 寫成 `dropped` 類而不是新增事件類型：既有的 trace 解析腳本
+ * 已經用「dropped <代號> 不念（市價新委託…）」判定「市價跳過」有沒有生效，新增種類會讓
+ * 那份工具靜默漏判。不動任何計數（旁路不得改變被觀測的東西）。
+ */
+export function debugMarketOrderSkipped(code?: string) {
+    pushTrace('dropped', '不念（市價新委託，等成交回報那一句）', code);
+}
+
 export function debugDuplicateSuppressed(code?: string) {
     pushTrace('duplicate', '去重擋下（同商品同句話）', code);
     update((d) => {
@@ -934,6 +947,31 @@ export function debugNoticeEvent(kind?: string, detail?: string, note?: string) 
     update((d) => {
         d.counters.noticeEvents += 1;
     });
+}
+
+/**
+ * 「已送出」確認句等回報的結果。
+ *
+ * 為什麼要記：確認句現在是「先等一個窗再決定念不念」。只留下「收到通知…」
+ * 而沒有後續，分不出「被回報取代」與「漏念」——這一行就是那個分界。
+ * 不動任何計數：通知在收到的當下已經計數，這裡只是決策結果。
+ */
+export function debugNoticeEchoWait(text: string, outcome: string) {
+    pushTrace('notice-wait', `«${text}» ${outcome}`);
+}
+
+/**
+ * 「刪單結果」與取消回報的配對結果（一次取消一句）。
+ *
+ * 為什麼要單獨記一筆：取消的回報句與「刪單結果」通知是**兩個獨立的聲音來源**，
+ * 只留下 `notice … → 不念（同一筆取消的回報剛念過…）` 看不出配對是靠代號、
+ * 靠順序（文案沒有代號），還是根本沒有可配的取消回報。
+ * 這一行就是「為什麼這則通知念／不念」的分界。
+ *
+ * 不動任何計數：通知在收到的當下已經計數，這裡只是決策結果。
+ */
+export function debugCancelEcho(text: string, outcome: string) {
+    pushTrace('cancel-echo', `«${text}» ${outcome}`);
 }
 
 /**

@@ -54,6 +54,7 @@ vi.mock('../lib/shioaji', async (orig) => ({
         },
     ],
     fetchSnapshots: async () => [],
+    fetchHealth: async () => ({ status: 'healthy', session_recovering: false }),
 }));
 vi.mock('../lib/contracts-cache', async (orig) => ({
     ...(await orig<typeof import('../lib/contracts-cache')>()),
@@ -163,6 +164,15 @@ async function nightThenRollover(second: () => Promise<unknown>) {
 }
 
 describe('IntradayWall session rollover / reload', () => {
+    it('history that failed while the session was down is loaded again after it recovers (#398)', async () => {
+        setNow('2026-09-25T20:00:30');
+        fetchMock.mockRejectedValueOnce(new Error('500 NotReady, SessionNotEstablished')).mockResolvedValue(NIGHT);
+        await mount();
+        await flush();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(price().last).toHaveLength(300);
+    });
+
     it('rollover reload rejects (403) → previous session curve cleared, new frame live', async () => {
         await nightThenRollover(() => Promise.reject(new Error('403')));
         await flush();

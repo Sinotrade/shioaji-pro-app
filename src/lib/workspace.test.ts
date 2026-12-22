@@ -15,11 +15,14 @@ import {
     GRID_LEGACY_SCALE,
     LAYOUT_PRESETS,
     loadProfiles,
+    loadSavedWorkspace,
     loadWorkspace,
     resetSavedWorkspace,
     sanitizeWorkspace,
     saveProfiles,
     saveWorkspace,
+    STANDARD_PRESET_NAME,
+    standardWorkspace,
     toStoredWorkspace,
     unsupportedPanelCount,
     unsupportedPanelsNotice,
@@ -31,6 +34,7 @@ import {
     withBlockSessionConfig,
     type Workspace,
 } from './workspace';
+import { gridViewportRows } from './workspace-grid';
 
 describe('grid base upscale', () => {
     it('legacy 24-col workspace scales ×12 losslessly (x/w/minW only)', () => {
@@ -607,5 +611,115 @@ describe('unknown panel types from a newer version', () => {
         expect(JSON.parse(store.get('sj-pro-workspace-v3')!)).toEqual(DEFAULT_WORKSPACE);
         expect(store.get('sj-pro-workspace-v2')).toBe('legacy');
         expect(store.get('sj-pro-profiles-v2')).toBe('[]');
+    });
+});
+
+describe('標準看盤（預設版面）', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const HEADER = 42; // 1440 寬以上的頁首高度
+    const cellOf = (w: Workspace, type: string) => {
+        const id = w.blocks.find((b) => b.type === type)!.id;
+        return w.layout.find((l) => l.i === id)!;
+    };
+
+    it('面板組成：左自選；中左走勢、五檔、明細；中 K 線、持倉；右閃電整欄高', () => {
+        expect(DEFAULT_WORKSPACE.blocks.map((b) => b.type)).toEqual(
+            ['watchlist', 'intraday', 'chart', 'depth', 'tape', 'dock', 'flash'],
+        );
+        expect(LAYOUT_PRESETS.find((p) => p.name === STANDARD_PRESET_NAME)!.workspace).toEqual(DEFAULT_WORKSPACE);
+        expect(standardWorkspace(null)).toEqual(DEFAULT_WORKSPACE);
+        const [flash, intraday, depth, tape] = ['flash', 'intraday', 'depth', 'tape'].map((t) => cellOf(DEFAULT_WORKSPACE, t));
+        expect(flash!.h).toBe(Math.max(...DEFAULT_WORKSPACE.layout.map((l) => l.y + l.h)));
+        expect([depth!.x, tape!.x, depth!.y, tape!.y]).toEqual([intraday!.x, intraday!.x, intraday!.h, intraday!.h + depth!.h]);
+        expect(cellOf(DEFAULT_WORKSPACE, 'chart').w).toBeGreaterThan(cellOf(DEFAULT_WORKSPACE, 'intraday').w);
+    });
+
+    it('格線列數換算：30px 列高、6px 間距與邊距', () => {
+        expect(gridViewportRows(undefined)).toBeNull();
+        expect(gridViewportRows(0)).toBeNull();
+        expect(gridViewportRows(36 * 18 + 6)).toBe(18);
+        expect(gridViewportRows(36 * 18 + 5)).toBe(17);
+    });
+
+    for (const height of [400, 720, 900, 1050, 1440]) {
+        it(`視窗高 ${height}：鋪滿、不重疊、底部對齊、不小於最小高度`, () => {
+            const rows = gridViewportRows(height - HEADER)!;
+            const w = standardWorkspace(rows);
+            const total = Math.max(rows, 16); // 走勢 5＋五檔 7＋明細 4，再矮就捲動
+            const typeOf = new Map(w.blocks.map((b) => [b.id, b.type]));
+            const filled = new Set<string>();
+            let area = 0;
+            for (const l of w.layout) {
+                const min = BLOCK_META[typeOf.get(l.i)!].defaultSize;
+                expect(l.h, l.i).toBeGreaterThanOrEqual(min.minH);
+                expect(l.w, l.i).toBeGreaterThanOrEqual(min.minW * GRID_LEGACY_SCALE);
+                area += l.w * l.h;
+                for (let x = l.x; x < l.x + l.w; x += GRID_LEGACY_SCALE) {
+                    for (let y = l.y; y < l.y + l.h; y++) filled.add(`${x},${y}`);
+                }
+            }
+            // 每一格恰好被蓋一次 = 沒有重疊也沒有空洞，每欄都到同一個底
+            expect(filled.size).toBe(GRID_LEGACY_COLS * total);
+            expect(area).toBe(GRID_COLS * total);
+            expect(Math.max(...w.layout.map((l) => l.y + l.h))).toBe(total);
+        });
+    }
+
+    it('視窗變高時，多的列只給自選、走勢／K 線與閃電', () => {
+        const [a, b] = [standardWorkspace(27), standardWorkspace(38)];
+        const grow = (t: string) => cellOf(b, t).h - cellOf(a, t).h;
+        for (const t of ['watchlist', 'chart', 'flash']) expect(grow(t), t).toBe(11);
+        for (const t of ['dock', 'depth']) expect(grow(t), t).toBe(0);
+        expect(grow('intraday') + grow('tape')).toBe(11);
+        expect(cellOf(b, 'tape').h).toBeLessThanOrEqual(8);
+    });
+
+    it('自動滿版只給標準看盤，其他內建版面照固定列高', () => {
+        expect(standardWorkspace(27).fillHeight).toBe(true);
+        for (const p of LAYOUT_PRESETS) expect(p.workspace.fillHeight, p.name).toBe(p.name === STANDARD_PRESET_NAME ? true : undefined);
+    });
+
+    it('下單方式與自動滿版跟著版面存、讀回不變；沒有這兩個欄位的舊版面不會被加上', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (k: string) => store.get(k) ?? null,
+            setItem: (k: string, v: string) => void store.set(k, v),
+        });
+        const next = standardWorkspace(27);
+        next.blocks = next.blocks.map((b) => (b.type === 'flash' ? { ...b, flashView: 'ticket' as const } : b));
+        saveWorkspace(next);
+        expect(loadSavedWorkspace()).toEqual(next);
+        const old: Workspace = { blocks: next.blocks.map(({ flashView: _view, ...b }) => b), layout: next.layout };
+        const raw = JSON.stringify(old);
+        store.set('sj-pro-workspace-v3', raw);
+        expect(JSON.stringify(loadSavedWorkspace())).toBe(raw);
+        expect(store.get('sj-pro-workspace-v3')).toBe(raw);
+    });
+
+    it('已存的版面原樣讀回，和改版前的預設版面相同的也不換', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (k: string) => store.get(k) ?? null,
+            setItem: (k: string, v: string) => void store.set(k, v),
+        });
+        expect(loadSavedWorkspace()).toBeNull();
+        expect(loadWorkspace()).toEqual(DEFAULT_WORKSPACE);
+        const oldDefault = upscaleLegacyWorkspace({
+            blocks: (['watchlist', 'movers', 'chart', 'dock', 'depth', 'ticket', 'tape'] as const).map((type) => ({ id: `${type}-0`, type, pin: null })),
+            layout: [
+                { i: 'watchlist-0', x: 0, y: 0, w: 4, h: 14, minW: 3, minH: 6 },
+                { i: 'movers-0', x: 0, y: 14, w: 4, h: 11, minW: 3, minH: 5 },
+                { i: 'chart-0', x: 4, y: 0, w: 15, h: 16, minW: 6, minH: 7 },
+                { i: 'dock-0', x: 4, y: 16, w: 15, h: 9, minW: 6, minH: 5 },
+                { i: 'depth-0', x: 19, y: 0, w: 5, h: 8, minW: 4, minH: 7 },
+                { i: 'ticket-0', x: 19, y: 8, w: 5, h: 11, minW: 4, minH: 10 },
+                { i: 'tape-0', x: 19, y: 19, w: 5, h: 6, minW: 3, minH: 4 },
+            ],
+        });
+        saveWorkspace(oldDefault);
+        const raw = store.get('sj-pro-workspace-v3');
+        expect(loadSavedWorkspace()).toEqual(oldDefault);
+        expect(loadWorkspace()).toEqual(oldDefault);
+        expect(store.get('sj-pro-workspace-v3')).toBe(raw);
     });
 });

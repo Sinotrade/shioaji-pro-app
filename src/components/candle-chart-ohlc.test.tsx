@@ -3,7 +3,8 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { created, crosshairHandlers, kbars, T as wall } from './chart-session.test-harness';
+vi.mock('../ui', () => import('../ui/test-double'));
+import { created, crosshairHandlers, kbars, priceScaleOptions, T as wall, emitTick } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -15,6 +16,7 @@ vi.hoisted(() => {
 vi.mock('../lib/trade', () => ({ notify: () => {}, placeQuickOrder: async () => {} }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: async () => {} }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
 
 let quote: any = undefined;
 const listeners = new Set<() => void>();
@@ -168,7 +170,7 @@ describe('CandleChart K 棒讀值（#240）', () => {
         const r = mount({ contract: fut });
         await flush();
         quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close: 20100, volume: 2 }, seq: 1, lastDir: 0, flashSeq: 0 };
-        act(() => listeners.forEach((l) => l()));
+        act(() => { emitTick(quote.tick); listeners.forEach((l) => l()); });
         await flush();
         expect(text(field(r, 'close'))).toBe('收20,100');
         expect(text(field(r, 'high'))).toBe('高20,100');
@@ -235,5 +237,49 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(hl(popout).props['aria-pressed']).toBe(true);
         act(() => hl(popout).props.onClick());
         expect(hl(popout).props['aria-pressed']).toBe(false);
+    });
+
+    it('對數座標（#415）：工具列開關跟面板設定、套到主圖右側價格軸；彈出視窗在元件內切換；組合商品不給', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const btn = (r: ReactTestRenderer) =>
+            r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '對數座標')[0];
+        const lastMode = (pane = 0) => priceScaleOptions.filter((o) => o.id === 'right' && o.pane === pane && 'mode' in o.options).at(-1)?.options;
+        priceScaleOptions.length = 0;
+        let log: boolean | undefined;
+        const onLogScaleChange = (v: boolean) => (log = v);
+        const r = mount({ contract: fut, logScale: false, onLogScaleChange });
+        await flush();
+        expect(btn(r)!.props['aria-pressed']).toBe(false);
+        expect(lastMode()?.mode).toBe(0);
+        act(() => btn(r)!.props.onClick());
+        expect(log).toBe(true);
+        // 受控：父層沒更新前仍是線性
+        expect(lastMode()?.mode).toBe(0);
+        act(() => r.update(createElement(CandleChart, { contract: fut, logScale: true, onLogScaleChange } as any)));
+        expect(btn(r)!.props['aria-pressed']).toBe(true);
+        // 手動拖過價格軸後切換也要重新自動縮放，不然沿用舊範圍
+        expect(lastMode()).toEqual({ mode: 1, autoScale: true });
+        act(() => btn(r)!.props.onClick());
+        expect(log).toBe(false);
+
+        const popout = mount({ contract: fut });
+        await flush();
+        expect(btn(popout)!.props['aria-pressed']).toBe(false);
+        act(() => btn(popout)!.props.onClick());
+        expect(btn(popout)!.props['aria-pressed']).toBe(true);
+        expect(lastMode()?.mode).toBe(1);
+
+        // 一開始就是對數：副圖重建後設回線性，主圖維持對數
+        priceScaleOptions.length = 0;
+        mount({ contract: fut, logScale: true, onLogScaleChange });
+        await flush();
+        expect(lastMode()?.mode).toBe(1);
+        expect(lastMode(1)?.mode).toBe(0);
+
+        const combo = mount({ contract: { ...fut, code: 'TXFL6/TXFA7', combo: { legs: [] } }, logScale: true, onLogScaleChange });
+        await flush();
+        expect(btn(combo)).toBeUndefined();
+        expect(lastMode()?.mode).toBe(0);
     });
 });

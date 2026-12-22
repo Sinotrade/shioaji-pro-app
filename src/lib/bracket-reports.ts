@@ -10,6 +10,11 @@
 // reaches the main window, and flags reports whose event_id cannot be
 // tracked (empty / unsupported, e.g. pre-1.7.6 servers).
 
+import { createAccountQuery } from './account-query';
+import { accountRefKey, type AccountRef } from './bracket-core';
+import { readWithin } from './cancel-verification';
+import { fetchTrades } from './shioaji';
+import type { Trade } from './types/order';
 import type { OrderEventReport } from './order-report';
 import { parseEventId } from './report-ledger';
 import { getApiBase } from './runtime';
@@ -74,3 +79,22 @@ export function onTrackedReport(listener: TrackedListener): () => void {
 }
 
 import.meta.hot?.dispose(() => { stop?.(); stop = null; });
+
+// One authoritative listing for concurrent entry, exit and OCO checks.
+const refreshing = new Map<string, Promise<Trade[]>>();
+/** `limitMs`: how long this caller waits. Others on the same read keep waiting
+ * (a slow answer is still used); the next caller asks anew, so a read that
+ * never answers is not joined again. */
+export function refreshProtectionTrades(env: string, account: AccountRef, limitMs?: number): Promise<Trade[]> {
+    const query = createAccountQuery();
+    const key = [env, query.version, accountRefKey(account)].join('|');
+    const forget = (read: Promise<Trade[]>) => { if (refreshing.get(key) === read) refreshing.delete(key); };
+    const limited = (read: Promise<Trade[]>) => limitMs
+        ? readWithin(read, limitMs).catch((e: unknown) => { forget(read); throw e; }) : read;
+    const running = refreshing.get(key);
+    if (running) return limited(running);
+    const task: Promise<Trade[]> = query.read(account.account_type, account, current =>
+        fetchTrades(account.account_type, current, { refresh: true })).finally(() => forget(task));
+    refreshing.set(key, task);
+    return limited(task);
+}

@@ -4,6 +4,7 @@ import { createProjectionCache, fillDecimals, fillPriceText, missingDeals, price
 import { FillMarksLayer, type FillMarkGroup, type FillMarkShape, type FillMarkStyle, type FillRect } from '../lib/chart-fill-marks';
 import { ensureContract, getCachedContract } from '../lib/contracts-cache';
 import { expiryTime } from '../lib/flash-link';
+import type { SessionKind } from '../lib/intraday-session';
 import type { ContractBase, ContractInfo } from '../lib/types/contract';
 import type { AccountedTrade } from '../lib/types/order';
 import type { Account } from '../lib/types/portfolio';
@@ -104,7 +105,7 @@ function markText(style: FillMarkStyle, group: { action: ChartFill['action']; pr
 }
 
 // 僅呈現既有成交。建立/卸載跟圖表生命週期走，不訂閱行情或查詢帳務。
-export function useChartFills({ chartRef, seriesRef, trades, contract, account, accounts, bars, dataVersion, minutes, dayOnly, visible, ready, retain, env, context, style, shape = 'triangle', priceDecimals, up, down, labelBg, avoid }: {
+export function useChartFills({ chartRef, seriesRef, trades, contract, account, accounts, bars, dataVersion, minutes, dayOnly, anchorKind = null, visible, ready, retain, env, context, style, shape = 'triangle', priceDecimals, up, down, labelBg, avoid }: {
     chartRef: RefObject<IChartApi | null>;
     seriesRef: RefObject<ISeriesApi<'Candlestick'> | null>;
     trades: readonly AccountedTrade[];
@@ -116,6 +117,8 @@ export function useChartFills({ chartRef, seriesRef, trades, contract, account, 
     dataVersion: number;
     minutes: number;
     dayOnly: boolean;
+    /** N 分 K 從開盤起算時的時段種類（#421）；缺省＝整點對齊 */
+    anchorKind?: SessionKind | null;
     visible: boolean;
     ready: boolean;
     /** 待確認時可以保留上次確認的分組；false 立即清空（彈出視窗的主視窗鏡像已失效） */
@@ -163,10 +166,10 @@ export function useChartFills({ chartRef, seriesRef, trades, contract, account, 
     const { fills, unplaced } = useMemo(() => {
         if (!ok || !visible) return NO_FILLS;
         const started = performance.now();
-        const projected = projectChartFills({ trades: fillTrades, contract, account, accounts, rollover, bars, minutes, dayOnly }, projectionCache);
+        const projected = projectChartFills({ trades: fillTrades, contract, account, accounts, rollover, bars, minutes, dayOnly, anchorKind }, projectionCache);
         costRef.current.project = performance.now() - started;
         return projected;
-    }, [ok, visible, fillTrades, contract, account, accounts, rollover, bars, dataVersion, minutes, dayOnly, projectionCache]);
+    }, [ok, visible, fillTrades, contract, account, accounts, rollover, bars, dataVersion, minutes, dayOnly, anchorKind, projectionCache]);
     const { groups, byTime, barGroups, confirmed } = useMemo(() => {
         const started = performance.now();
         // 每價分組（滑過與明細用）：同一彙整鍵的逐筆成交與合計數量
@@ -231,7 +234,7 @@ export function useChartFills({ chartRef, seriesRef, trades, contract, account, 
     // 已知的值，換成另一個已知值才清空，暫時未知時保留：斷線時環境未知，未簽署的模擬帳戶也跟著解析不出來
     // （canTrade 看模擬／正式），所以環境未知時，沒有帳戶或全部帳戶模式的帳戶範圍都當成未知。
     // 環境已知卻沒有帳戶（固定的帳戶不再可交易）是範圍改變，要清空。
-    const chartKey = `${contract.security_type}:${contract.exchange}:${contract.code}:${contract.target_code}|${minutes}|${dayOnly}|${accounts ? 'all' : 'active'}`;
+    const chartKey = `${contract.security_type}:${contract.exchange}:${contract.code}:${contract.target_code}|${minutes}|${dayOnly}|${anchorKind ?? 'clock'}|${accounts ? 'all' : 'active'}`;
     const scopeKnown = env === null && (accounts || !account) ? null : accountScope;
     const keptRef = useRef({ chart: chartKey, env, scope: scopeKnown, groups: NO_GROUPS });
     const kept = keptRef.current;

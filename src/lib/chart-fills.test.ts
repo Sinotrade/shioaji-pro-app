@@ -56,6 +56,20 @@ describe('chartFills', () => {
         ]);
     });
 
+    it('places fills on custom N-minute bars anchored at 00:00 like the candles (#444)', () => {
+        // 7 分 K：標籤 09:01（541 分）→ 那根收盤 09:06；舊的 epoch 對齊會算成 09:02、標記掉到圖外
+        const fills = project([trade()], { minutes: 7, bars: [bar('2026-10-13T09:06:00')] });
+        expect(fills.map((f) => f.time)).toEqual([wall('2026-10-13T09:06:00')]);
+    });
+
+    it('places fills on session-anchored bars when N 分 K 從開盤起算 is on (#421)', () => {
+        // 台指期 60 分 K 從 08:45 起算：09:10 的成交落在 08:45–09:45 那根（標籤 09:45）；整點對齊是 09:00–10:00（標籤 10:00）
+        const rows = [trade([deal('1', '2026-10-13T09:10:00')], { account: futureAccount, contract: future, order: { ...trade().order, account: futureAccount } })];
+        const input = { contract: future, account: futureAccount, minutes: 60 };
+        expect(project(rows, { ...input, bars: [bar('2026-10-13T09:45:00')], anchorKind: 'FUT' }).map((f) => f.time)).toEqual([wall('2026-10-13T09:45:00')]);
+        expect(project(rows, { ...input, bars: [bar('2026-10-13T10:00:00')] }).map((f) => f.time)).toEqual([wall('2026-10-13T10:00:00')]);
+    });
+
     it('isolates account type, broker and full account number and rejects contradictory or unknown owners', () => {
         const mine = trade();
         const owners = [
@@ -688,6 +702,14 @@ describe('projectChartFills 每張委託的快取（盤中每筆回報只重算�
     const bars = [bar('2026-10-13T09:05:00'), bar('2026-10-13T09:10:00')];
     const input = (trades: readonly AccountedTrade[], over: Partial<Parameters<typeof projectChartFills>[0]> = {}) =>
         ({ trades, contract: stock, account, bars, minutes: 5, dayOnly: false, ...over });
+    it('#563 共用 id 的期權委託各自沿用，沒有變動時不重算', () => {
+        const shared = ['a0001', 'a0002'].map((ordno, i) => trade([deal(String(i))], { account: futureAccount,
+            contract: future, order: { ...trade().order, id: '64e88605', seqno: '000000', ordno, account: futureAccount } } as never));
+        const futureInput = input(shared, { contract: future, account: futureAccount });
+        const first = project(futureInput).fills;
+        expect(first).toHaveLength(2);
+        expect(project({ ...futureInput, trades: [...shared] }).fills).toBe(first);
+    });
     it('同一個委託物件、同一情境沿用上次的成交物件；換成新的委託物件（多一筆成交）才重算那一張', () => {
         const a = trade([deal('1')]);
         const b = trade([deal('1', '2026-10-13T09:06:00', { price: 105 })], { order: { ...a.order, id: 'order-2' } });

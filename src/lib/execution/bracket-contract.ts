@@ -46,6 +46,7 @@
 // with `bracketViews`. Event `execution://changed` → re-read;
 // `execution://notice` → BracketNoticeCode notices.
 
+import { fmtNum } from '../utils/format';
 import type { AccountKey, Binding, BracketPolicy, Feed, Level, OrderProgram, OrderSlot, OrderSpec, TickBand, Validity } from './model';
 
 export type { BracketPolicy } from './model';
@@ -184,16 +185,43 @@ export const NOTICE_DETAIL_TEXT: Record<string, string> = {
     rearmed: '已在新盤別重新啟用，由新的括號單接手',
 };
 
+const LEG_WORD: Record<string, string> = { entry: '觸價', stop: '停損', take: '停利', tp: '停利' };
+/** Why a leg already past its price waits for the user (engine code). */
+const HELD_WHY: Record<string, string> = {
+    restart: 'App 關閉或重新載入期間已穿價',
+    disconnect: '行情中斷期間已穿價',
+    env: '不在這個環境期間已穿價',
+    resume: '暫停期間已穿價',
+    unknownNotSent: '已確認前一次沒有送出',
+};
+/** Notices whose detail may be the server's or the broker's own words. */
+const OUTSIDE_TEXT = new Set(['notSent', 'unknown', 'ledger.failed', 'partition.failed']);
+
+/** 「entry @38528」「stop restart @38528」「take x2 after the other exit
+ * ended」 are engine notes: the leg and its price in Chinese. */
+function legNote(detail: string): string | undefined {
+    const at = /^(entry|stop|take|tp)(?: ([A-Za-z]+))?(?: @(\d+(?:\.\d+)?))?$/.exec(detail);
+    const why = at?.[2] ? HELD_WHY[at[2]] : undefined;
+    if (at && (at[3] || why)) {
+        return `${LEG_WORD[at[1]!]}${at[3] ? ` @${fmtNum(Number(at[3]), { max: 4 })}` : ''}${why ? `：${why}` : ''}`;
+    }
+    const after = /^(entry|stop|take|tp) x\d+ after the other exit ended$/.exec(detail);
+    return after ? `${LEG_WORD[after[1]!]}：另一邊的出場結束後送出` : undefined;
+}
+
 /** Body for an execution notice: `handled` / `handledFill` details are
  * engine codes (shown in Chinese, or left out when unknown); an end done by
- * 平倉 (flash panel) says so. */
-export function noticeBody(code: string, detail: string | null | undefined, byFlatten = false): string | undefined {
+ * 平倉 (flash panel) says so. `orderCode`: put before a leg note. */
+export function noticeBody(code: string, detail: string | null | undefined, byFlatten = false, orderCode?: string): string | undefined {
     if (code === 'handled' && byFlatten) return '平倉前先結束這筆的停損停利';
     if (!detail) return undefined;
     const known = NOTICE_DETAIL_TEXT[detail];
     if (known) return known;
-    if ((code === 'handled' || code === 'handledFill') && /^[A-Za-z][\w.:-]*$/.test(detail)) return undefined;
-    return detail;
+    const leg = legNote(detail);
+    if (leg) return orderCode ? `${orderCode} ${leg}` : leg;
+    // a bare code, or an English note of the engine
+    if (/^[A-Za-z][\w.:-]*$/.test(detail)) return undefined;
+    return OUTSIDE_TEXT.has(code) || /[\u4e00-\u9fff]/.test(detail) ? detail : undefined;
 }
 
 /** Where a bracket stands, one value for the UI to key on. */
@@ -319,6 +347,8 @@ export function bracketViews(programs: readonly OrderProgram[]): BracketView[] {
             const exits = lv.orders.filter(o => o.role === 'exit' && o.cycle === lv.cycles);
             const last = exits[exits.length - 1];
             const state = stateOf(p, lv);
+            const entryId = lv.entry.type === 'tier' ? lv.entry.of : lv.id;
+            const settling = p.levels.some(l => l.id === entryId && l.orders.some(o => o.closed && o.status === 'working'));
             const tracking = state !== 'handled' && state !== 'rearmed' && !finished;
             out.push({
                 programId: p.id,
@@ -344,7 +374,7 @@ export function bracketViews(programs: readonly OrderProgram[]): BracketView[] {
                     ? { leg: last.leg, status: last.status, qty: last.qty, filled: last.filled } : null,
                 pendingLeg: lv.phase === 'needsConfirm' && (lv.pending?.leg === 'stop' || lv.pending?.leg === 'take')
                     ? lv.pending.leg : null,
-                attention: ['lapsed', 'unprotected', 'unknown', 'needsConfirm'].includes(state),
+                attention: settling || ['lapsed', 'unprotected', 'unknown', 'needsConfirm'].includes(state),
                 actions: {
                     markHandled: tracking && !leaving(lv),
                     rearm: state === 'lapsed',

@@ -32,6 +32,7 @@
 
 - 下單函式：[`src/lib/trade.ts`](../../src/lib/trade.ts)（`placeQuickOrder`、`cancelAllOrders`）與 [`src/lib/shioaji.ts`](../../src/lib/shioaji.ts)（`placeStockOrder`、`placeFuturesOrder`、`placeComboOrder`、`cancelOrder`、`updateOrderPrice`、`updateOrderQty` 等）。
 - 閃電下單的點價刪單、「全刪」、合計列的「買全刪／賣全刪」呼叫 `src/lib/shioaji.ts` 的 `cancelOrders`；委託分頁的批次刪單、網格（`grid-ticket.tsx`）、`cancelAllOrders` 也用它。
+- 按刪單時前一筆改價／改量還沒有結果：單筆刪單（委託分頁、圖表）與 `cancelOrders` 等到結果出來再送一次，最多 5 秒（`src/lib/trade-mutations.ts` 的 `CANCEL_WAIT_MS`）；開始等的時候通知「刪單等待中」，批次刪單整批只通知一次，並提醒不要關閉視窗（關掉就不會送出刪單）。改價／改量和下單、刪單一樣，3 秒沒有回覆就當成結果未確認（`src/lib/api.ts` 的 `timedMutation`），之後可以直接刪單。委託已結束、伺服器或模式改變就不送。前一筆是刪單時不等、不重送。自動化的刪單不等，直接回報沒有送出。
 - 閃電下單的「平倉」（`src/components/flash-order.tsx` 的 `flatten`）：要先啟用閃電，按一下就執行。先取消這個面板的停損停利（`src/lib/flash-conditional.ts` 的 `flashStopProtections`），有擋下或取消未確認的就不送出平倉；期貨用 `placeQuickOrder` 送市價平倉單，股票用 `placeStockExitByShares`（整張市價、零股以漲跌停價限價，可能拆成兩筆）。美股閃電下單沒有平倉。
 - `placeQuickOrder` 送出前檢查：行情是否 LIVE、主視窗交易狀態是否連線（`assertTradingLive`，任一不成立就擋下）；風控（傳 `bypassRisk` 時不檢查）；
   「手動下單確認」（只在 `source` 是預設的 `manual`、而且設定開啟時）。
@@ -59,7 +60,8 @@
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
   - 網格（`grid-ticket.tsx`）、整零價差（`odd-spread.tsx`）、股票股數平倉（`placeStockExitByShares`）在送出前整批確認一次，之後各筆不再確認。
-  - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行；「再平倉剩餘部位」按一次就送出。
+  - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行，另一個平倉還在執行就排隊，等到收盤仍沒輪到就不送出並警告；「再平倉剩餘部位」按一次就送出。
+- 改量（減量）結果不明後，同一筆委託先不能再改量（`src/lib/qty-change-guard.ts`，台股與美股共用、每個視窗都有效），到收到這筆的減量或刪單回報，或更新委託有結果為止（看到已取消量改變，或查詢在結果不明 5 秒後才開始）；刪單隨時可以。送出的是「要減掉多少」，用舊的剩餘量再算一次會減兩次。
 - 美股（複委託）：送單、刪單、改量在 `src/lib/us/us-api.ts`（`placeUsOrder`、`cancelUsOrder`、`reduceUsOrderQty`），不經過 `placeQuickOrder`；送出前的風控只檢查風控鎖（`src/lib/risk.ts` 的 `checkUsOrderAllowed`）。三個入口：
   - 下單面板（`src/components/us-ticket-body.tsx`）：按鈕要按兩下，第一下變成確認狀態，第二下才送出；「手動下單確認」開啟時，第二下之後再呼叫 `requestOrderConfirm`。
   - 閃電下單（`src/components/flash-order-us.tsx`）：點價送單要先啟用閃電；「手動下單確認」開啟時也呼叫 `requestOrderConfirm`。送出前一刻再檢查商品、帳戶、連動、環境與風控鎖有沒有變。點委託量會刪除這個價位、這一邊的委託，不必先啟用閃電，按一下就執行，沒有確認。
@@ -108,7 +110,14 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | `src/components/flash-order-us.tsx`（解除美股閃電） | 在 `window` 監聽 Esc，沒有呼叫 `preventDefault`；這一下 Esc 已被別的元件用掉（`defaultPrevented`）時不解除 | 寫法和 `flash-order.tsx` 相同（判斷：沒有實測） |
 | `src/components/bottom-dock-us.tsx`（美股改價視窗） | 在 `window` 監聽 Esc，沒有呼叫 `preventDefault`，也不看 `defaultPrevented`；執行中不關 | 寫法和版面庫相同：焦點不在輸入框時，會算成雙擊 Esc 全部刪單的第一下（判斷：沒有實測） |
 | `src/components/assistant-fab.tsx`（首次設定的 AI 助理面板） | 在 `window` 監聽 Esc，沒有呼叫 `preventDefault`，也不看 `defaultPrevented` | 只在首次設定畫面出現，這時主畫面與 `use-hotkeys.ts` 沒有掛上，不會算進雙擊 Esc 全部刪單（判斷：讀程式推得，沒有實測） |
-| `src/components/bottom-dock-orders.tsx`（委託列改價、改量的輸入框）、`src/components/watchlist.tsx`（新增、改名自選清單的輸入框） | 在輸入框的 `onKeyDown` 處理 Esc，沒有呼叫 `preventDefault`；按 Esc 後輸入框移除 | 和 main 相同。判斷：讀程式推得，沒有實測：輸入框在 `use-hotkeys.ts` 判斷 `isTyping` 之前就移除時，會算成雙擊 Esc 全部刪單的第一下 |
+| `src/components/bottom-dock-orders.tsx`（委託列改價、改量的輸入框）、`src/components/watchlist.tsx`（新增、改名自選清單的輸入框；搜尋列、編輯模式、移除確認見表下說明） | 在輸入框的 `onKeyDown` 處理 Esc，沒有呼叫 `preventDefault`；按 Esc 後輸入框移除 | 和 main 相同。判斷：讀程式推得，沒有實測：輸入框在 `use-hotkeys.ts` 判斷 `isTyping` 之前就移除時，會算成雙擊 Esc 全部刪單的第一下 |
+
+自選清單的搜尋列、編輯模式、移除確認（#558）是面板裡常駐的狀態，不是蓋在最上層的視窗：Esc 只在焦點在自選清單裡時處理（`watchlist.tsx` 外框的 `onKeyDown`，順序是移除確認 → 搜尋結果與搜尋列 → 編輯模式；只開著搜尋列、焦點在清單的列上時不收，這下 Esc 照常算進雙擊 Esc），處理了就 `preventDefault`，不算進雙擊 Esc 全部刪單；
+沒有登記 `useEscClose`，因為登記了會讓整個 App 的 Esc 先被它吃掉（雙擊 Esc 全部刪單要多按一下、閃電下單的 Esc 解除與 K 線圖的 Esc 畫圖操作失效）。焦點在別的面板時按 Esc，和沒開這些狀態時相同。
+`src/ui` 的 `Tooltip` 收起時也不吃掉 Esc（ui-design-system.md〈提示框〉）。
+進入或離開編輯模式、關掉移除確認時，原本有焦點的按鈕會卸載；`watchlist.tsx` 把掉到 `<body>` 的焦點補回面板（編輯工具列、原本那一列或搜尋框；確認逾時收起時，使用者已離開面板就不補），下一下 Esc 才不會算成雙擊 Esc 全部刪單的第一下。
+編輯模式或移除確認開著、焦點仍掉到 `<body>` 時（按鈕停用、卸載，或 macOS 的 WKWebView 點按鈕不給焦點），最後一次操作（點選、按鍵、滾輪；程式還原的焦點不算）還在自選清單（含它的選單、對話框）就照樣由面板處理這下 Esc；最後一次操作在別處就不處理，照常解除閃電、算進雙擊 Esc。
+〈Esc 對照驗收〉結果（模擬，開啟雙擊 Esc 全部刪單，headless Chromium）：滑鼠停在自選清單按鈕上、提示框開著，連按兩下 Esc：提示框收起、照常刪單（main 用原生 `title`，結果相同）；搜尋列開著但焦點在別處，連按兩下 Esc：照常刪單、搜尋列不關；焦點在搜尋框按 Esc：搜尋列關閉、焦點回「加入商品」、不跳提示。編輯清單按「移除」後連按兩下 Esc：先取消移除確認、再離開編輯模式，都不跳提示、不刪單。
 
 ---
 
@@ -121,15 +130,31 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | Esc 連按兩下（0.6 秒內） | 台股證券與期貨帳戶的未成交委託全部刪單（不刪美股複委託；第一下先跳提示；設定開啟才有，預設關閉） | 主視窗，焦點不在輸入框時 |
 | B／S | 主視窗的台股下單面板與組合單切成買／賣（美股下單面板不切換；按著 Ctrl、⌘ 或 Alt 時不切換，例：Ctrl／⌘＋S 不會切成賣；按著 Shift 時照樣切換） | 主視窗，焦點不在輸入框時 |
 | Esc | 關掉最上層、取消拖曳、解除點價或閃電；圖表上取消畫圖工具、清除量測、取消選取的畫圖物件 | 依當下開著的東西 |
-| Ctrl／⌘＋K | 開指令面板（找商品、新增面板） | 主視窗 |
+| Ctrl／⌘＋K ＊ | 開指令面板（找商品、新增面板） | 主視窗，打字時也可以 |
+| Ctrl／⌘＋/ ＊ | 開、關快捷鍵一覽 | 任何視窗，打字時也可以 |
+| Ctrl／⌘＋, ＊ | 開設定 | 主視窗，打字時也可以 |
+| 未設定 ＊ | 開版面庫 | 主視窗，打字時也可以 |
+| Ctrl／⌘＋1–6 ＊ | 切到自選清單、K 線圖、下單面板、閃電下單、持倉、委託；有好幾個時再按一次換下一個。帳務、五檔、成交明細、條件單管理、AI Agent 預設未設定 | 主視窗，打字時也可以 |
+| Ctrl／⌘＋Shift＋[、] ＊ | 目前面板的上一個、下一個分頁 | 主視窗，打字時也可以 |
+| Alt＋1–9 ＊ | 第 1–9 個常用週期 | 焦點在圖表 |
+| Alt＋Shift＋H ＊ | 隱藏／顯示全部畫圖（只影響這張圖） | 焦點在圖表 |
 | Ctrl／⌘＋L | 鎖定／解鎖委託線（所有圖表一起） | 焦點在圖表 |
-| Alt＋T／H／V／P／R／F／N／M | 切換畫圖工具 | 焦點在圖表 |
+| Alt＋T／H／V／P／R／F／N／M ＊（射線、延伸線預設未設定） | 切換畫圖工具 | 焦點在圖表 |
 | Ctrl／⌘＋Z、Ctrl／⌘＋Shift＋Z、Ctrl／⌘＋Y | 畫圖復原、重做 | 焦點在圖表 |
 | Delete／Backspace | 刪除選取的畫圖物件（不會刪委託線） | 焦點在圖表 |
 
+有 ＊ 的可以在 設定 → 快捷鍵 改鍵、清除、還原（#406），改過的存在這台電腦的 `sj-pro-shortcuts`。登錄表是 `src/lib/shortcuts/registry.ts`，設定頁、一覽、比對都讀這一份：改了固定鍵也要改這裡，改鍵時的衝突檢查才會對。有 ＊ 的動作：
+
+- 一律不送單。
+- 委託確認、任何對話框、選單或浮層開著時不作用（`src/lib/shortcuts/guards.ts` 的 `layerOpen`）；輸入法組字中、按住重複、正在錄製新按鍵時也不作用。新的對話框不走 `useEscClose` 時要有 `role="dialog"`，沒有的加 `data-blocks-shortcuts`。
+- 切到面板時，焦點放在面板本身，不放在按鈕或輸入框（`src/lib/shortcuts/panels.ts`）：切過去後按 Enter、空白鍵不會送單。
+- 不能設成單獨一個字母或數字（要搭配 Ctrl／⌘ 或 Alt；打字時也可以用的動作只能搭配 Ctrl／⌘ 或用 F 鍵）；作業系統與瀏覽器用掉的鍵不能設。
+
+自選清單選到「庫存」時是唯讀的：焦點在自選清單內的加入（/）、移除（Delete／Backspace）、調整順序（Alt＋↑／↓）都不作用；庫存不寫入伺服器的自選清單，只有使用者按「加到其他清單…」才寫入指定的那一份。
+
 Esc 連按兩下的設定有兩個開關，名稱不同：設定視窗是「雙擊 Esc 全部刪單」（`settings-dialog.tsx`），條件單設定是「Esc 連按兩下取消全部委託」（`conditional-dialogs.tsx`）；兩個都改 `src/lib/risk.ts` 的 `escCancelAll`。
 
-程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。
+程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-shortcut-keys.ts`（其他隨時可用的動作）、`src/hooks/use-panel-shortcuts.ts`（切面板與分頁）、`src/hooks/use-chart-shortcuts.ts`（週期、隱藏畫圖）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。
 
 ---
 

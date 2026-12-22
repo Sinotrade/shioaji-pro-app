@@ -28,6 +28,7 @@ vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
 vi.mock('../lib/shioaji', () => ({ fetchHealth: (...args: unknown[]) => mocks.health(...args), fetchInfo: mocks.info, fetchAccounts: async () => [], fetchCaExpire: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 import { EMPTY_DESKTOP_SETTINGS, type DesktopSettings } from '../lib/desktop-credentials';
+import { startLoginWait } from '../lib/login-wait';
 import { ServerManager } from './server-manager';
 import { ServerSettingsDialog } from './server-settings-dialog';
 import { ServerEnvNotice } from './server-env-notice';
@@ -38,6 +39,7 @@ import { ApplyGuidePanel } from './apply-guide-panel';
 import { requestApplyGuide } from '../lib/apply-guide-reentry';
 import { getStoredSpawnKeyHash, setStoredSpawnKeyHash } from '../lib/spawn-keys';
 import { recordAgentRuntimeFailure } from '../lib/agent-diagnostics';
+import { noteContractRefreshFailure } from '../lib/contract-refresh-log';
 const updateState = { phase: 'idle' };
 const one = { id: 'one', name: '主帳號', environment: 'simulation' as const, caPath: '', hasCA: false, apiKeyMasked: '••••1234', createdAt: '2026-10-20', secretState: 'stored' as const, credentialBackend: 'system' as const, revision: 'one-rev' };
 const two = { ...one, id: 'two', name: '備用帳號', environment: 'production' as const, hasCA: true, hasCaPassword: true, caPath: '/fixture/ca.pfx', revision: 'two-rev' };
@@ -79,6 +81,43 @@ describe('credential profiles in server settings', () => {
         expect(rowText(rows[0]!)).toContain('運行中');
         expect(rowText(rows[1]!)).toContain('即時');
         expect(rowText(rows[1]!)).toContain('LIVE');
+    });
+    it('券商要求等一分鐘：寫明原因，啟動鈕鎖住並倒數，時間到才能再按', async () => {
+        vi.useFakeTimers();
+        try {
+            mocks.status.mockResolvedValue({ running: false });
+            const output = 'Authentication failed: 503 操作異常，請1分鐘後再重新登入';
+            mocks.start.mockImplementationOnce(async () => { startLoginWait(); return { ok: false, output, port: 12345, attached: false, error: { kind: 'login_limited', lastLines: [] } }; });
+            await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); await vi.advanceTimersByTimeAsync(0); });
+            await click('啟動');
+            expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '請稍候再登入', body: expect.stringContaining('請等 60 秒再啟動') }));
+            expect(button('啟動（60 秒後）').props.disabled).toBe(true);
+            expect(text()).toContain('要自己按「啟動」；啟動前條件單不會觸發');
+            vi.setSystemTime(Date.now() - 3600_000); // 電腦時間被往回調
+            await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+            expect(button('啟動（40 秒後）').props.disabled).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(41_000); });
+            expect(text()).not.toContain('秒後');
+            expect(text()).not.toContain('請等 60 秒');
+            expect(text()).toContain('現在可以再試。伺服器目前沒有運行');
+            // 從別的視窗啟動了：不再說沒有運行
+            mocks.status.mockResolvedValue({ running: true, healthy: true, simulation: true, scheme: 'http', port: 12345 });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(text()).not.toContain('伺服器目前沒有運行');
+            expect(mocks.start).toHaveBeenCalledTimes(1);
+        } finally { vi.useRealTimers(); }
+    });
+    it('重啟時登入被拒絕：說明伺服器已經停了，要自己啟動', async () => {
+        vi.useFakeTimers();
+        try {
+            await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); await vi.advanceTimersByTimeAsync(0); });
+            mocks.start.mockImplementationOnce(async () => { startLoginWait(); mocks.status.mockResolvedValue({ running: false }); return { ok: false, output: '操作異常，請1分鐘後再重新登入', port: 12345, attached: false, error: { kind: 'login_limited', lastLines: [] } }; });
+            await click('重啟');
+            expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('伺服器目前沒有運行，要自己按「啟動」') }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+            expect(button('啟動').props.disabled).toBe(false);
+            expect(mocks.start).toHaveBeenCalledTimes(1);
+        } finally { vi.useRealTimers(); }
     });
     it('伺服器狀態未確認但串流有資料：黃點、伺服器那一列是「連線中」，不是紅的「未運行」', async () => {
         mocks.status.mockResolvedValue({ running: false });
@@ -374,6 +413,7 @@ describe('credential profiles in server settings', () => {
     it('includes the Agent runtime exit cause in copied server diagnostics', async () => {
         const copy = vi.fn(async (_text: string) => undefined);
         vi.stubGlobal('navigator', { platform: 'test', clipboard: { writeText: copy } });
+        noteContractRefreshFailure('type=FUT status=500 error=Error');
         recordAgentRuntimeFailure('Claude 連線失敗', 'exit code: 3\nInvalid settings\nAuthorization: Bearer hidden-token');
         await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); });
         await click('複製診斷');
@@ -381,6 +421,7 @@ describe('credential profiles in server settings', () => {
             await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(expect.stringContaining('exit code: 3\nInvalid settings')));
         });
         expect(copy.mock.calls[0]![0]).not.toContain('hidden-token');
+        expect(copy.mock.calls[0]![0]).toMatch(/Contract refresh failures \(last 1\) ---\n\S+Z window=\S+ type=FUT status=500 error=Error/);
     });
     it('opens the in-app apply guide from 伺服器設定 › 帳號 and returns to the account editor for the CA password', async () => {
         mocks.guideOpen.mockResolvedValue('overlay');

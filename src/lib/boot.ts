@@ -1,5 +1,6 @@
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
+import type { Account } from './types/portfolio';
 // src/lib/boot.ts — startup orchestration:
 // 1. Desktop: auto-start the bundled shioaji server when keys are saved.
 // 2. If the app booted while the server was unreachable, watch /health and
@@ -59,9 +60,17 @@ import {
 import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend-ready';
 import { ensureAccounts, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
+import {
+    cancelPaperReportRetries, isPaperReportError, isPaperReportNotConfirmedError, isPaperReportRetrying, isPaperSessionInvalidError,
+    disposePaperReportRetries, markPaperReportDown, markPaperReportUp, paperReportAccountStatus, paperReportDownNotice,
+    paperReportPendingError, paperReportStatus, prunePaperReport, settlePaperReport, startPaperReportRetry,
+    type PaperRetryOutcome,
+} from './paper-report-subscription';
 import { timedAutostart } from './server-actions';
-import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
+import { autoRestartVerdict, clearAutoRestarts, isDevkitShell, noteAutoRestart, TOO_MANY_RESTARTS_NOTICE, versionMismatchNotice } from './boot-auto-restart';
+import { refreshTradingStateForModeChange, reportedOrderRemaining, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
+import { serverStartErrorCopy } from './server-start-error';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
 import { serverReadsReady, setServerIdentityVerified, setServerReadsReady } from './server-identity';
@@ -206,7 +215,7 @@ export function bootstrap() {
         if (ev.kind === 'deal') setTrayStatus('filled');
         else if (ev.failed) setTrayStatus('error');
         else if (ev.opType === 'New') setTrayStatus('order');
-        const d = describeOrderReport(ev);
+        const d = describeOrderReport(ev, reportedOrderRemaining(ev));
         logNotice({
             kind: d.kind === 'err' ? 'err' : 'info',
             title: d.title,
@@ -302,7 +311,16 @@ async function run() {
                 // 200) is never killed. Restart-kill during warmup was a
                 // reload loop: each reload landed inside the next server's
                 // warmup window and killed it again.
+                // #506: automatic restarts of this App's own server are
+                // bounded — a restart that brings back the same wrong
+                // version (an old sidecar binary) or keeps failing used to
+                // loop forever through the post-start reload. Another
+                // program's server is never stopped (ours starts elsewhere),
+                // but those starts count too; its version is not ours to judge.
+                const restartTarget = status?.running && !own ? {} : status ?? {};
+                const restart = matches ? null : autoRestartVerdict(restartTarget, EXPECTED_SERVER_VERSION);
                 if (matches && status?.healthy) {
+                    clearAutoRestarts(); // a usable server ends the restart count
                     if (!(await serverCaReady(status, settings))) {
                         notify({ kind: 'err', title: 'CA 尚未啟用',
                             body: '正式環境 CA 未通過，交易已暫停。請檢查憑證並在伺服器面板手動重啟以套用設定。' });
@@ -339,9 +357,17 @@ async function run() {
                     if (status.scheme) setApiScheme(status.scheme);
                     markStage('attach', 'server still starting');
                     if (await reloadWhenHealthy()) return;
+                } else if (restart?.kind === 'version-stuck') {
+                    // restarted once already and still the wrong version:
+                    // say which one is needed; the watchdog below waits
+                    notify({ kind: 'err', ...versionMismatchNotice(restart.running, restart.expected, await isDevkitShell()) });
+                } else if (restart?.kind === 'too-many') {
+                    notify({ kind: 'err', ...TOO_MANY_RESTARTS_NOTICE });
                 } else {
                     // not running, unhealthy, or wrong mode — serverStart
                     // stops a broken daemon and starts fresh
+                    if (restart) noteAutoRestart(restartTarget, EXPECTED_SERVER_VERSION);
+                    const versionRestart = restart?.kind === 'restart' && restart.reason === 'version';
                     if (status?.running && !own) {
                         notify({
                             kind: 'info',
@@ -351,8 +377,8 @@ async function run() {
                     } else if (status?.running) {
                         notify({
                             kind: 'info',
-                            title: '♻️ 伺服器狀態異常，自動重啟…',
-                            body: `模式：${settings.production ? '⚠ 正式環境' : '模擬環境'}`,
+                            title: `♻️ 伺服器${versionRestart ? '版本不符' : '狀態異常'}，自動重啟…`,
+                            body: `${versionRestart ? `server v${status.version}，需 v${EXPECTED_SERVER_VERSION}；` : ''}模式：${settings.production ? '⚠ 正式環境' : '模擬環境'}`,
                         });
                     } else {
                         notify({
@@ -380,7 +406,7 @@ async function run() {
                         notify({
                             kind: 'err',
                             title: '伺服器自動啟動失敗',
-                            body: res.output.slice(0, 120),
+                            body: res.error?.kind === 'login_limited' ? serverStartErrorCopy(res.error).body : res.output.slice(0, 120),
                         });
                         // The identity-aware watchdog below can recover if
                         // a compatible server appears later. It must never
@@ -424,6 +450,7 @@ async function run() {
                 // production CA not active: ordering stays blocked, reads load as before
                 if (readable && !adopt && status) markReadsReady(status);
                 if (adopt && status) {
+                    clearAutoRestarts();
                     noteAdopted(status, own);
                     releaseServerReads();
                     const portMoved = status.port ? setApiPort(status.port) : false;
@@ -609,16 +636,76 @@ let tradeSubscriptionModeQueued = false;
 // 舊 sidecar 沒有 instance_id、或重連中 /info 尚未取得時，都視為同一個伺服器；
 // 通知時還不知道 instance 的，之後第一次看到的 instance 就當成它（不再通知），
 // 這樣之後重啟換了 instance 仍認得出來。
-let noTradePermissionNotice: { instance?: string } | null = null;
-function shouldNotifyNoTradePermission(): boolean {
+// 模擬環境委託回報未接上（401 PAPER_SESSION_INVALID，或 503 自動重試三次仍失敗，#507）同樣只在
+// 每個 sidecar instance 提示一次；503 重試期間不通知，只在委託／持倉分頁顯示狀態。
+type SubscribeNoticeKind = 'no-trade-permission' | 'paper-report-down';
+const subscribeNotices = new Map<SubscribeNoticeKind, { instance?: string }>();
+function shouldNotifySubscribeFailure(kind: SubscribeNoticeKind): boolean {
     const instance = knownServerInfo()?.instance_id;
-    const last = noTradePermissionNotice;
+    const last = subscribeNotices.get(kind);
     if (last) {
         if (!instance || instance === last.instance) return false;
         if (!last.instance) { last.instance = instance; return false; }
     }
-    noTradePermissionNotice = { instance };
+    subscribeNotices.set(kind, { instance });
     return true;
+}
+/** paper 專屬的處理不用在正式環境（#507）。模式未知時（/info 還沒回來就先訂閱）仍當成可能是模擬：這兩段文字只有 paper 會回 */
+const paperMode = () => knownServerInfo()?.simulation !== false;
+const accountKeyOf = (a: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
+/** 一個訂閱被伺服器接受：重新允許通知。還有模擬帳戶未接上時，不重新允許那一種，
+ *  避免別的帳戶成功後同一個 instance 又跳一次「未接上」 */
+function rearmSubscribeNotices() {
+    subscribeNotices.delete('no-trade-permission');
+    if (paperReportStatus() === null) subscribeNotices.delete('paper-report-down');
+}
+/** 送出時的 sidecar 還在嗎：送出前不知道 instance（舊 sidecar、/info 未回）就不判斷 */
+const sameInstance = (instance: string | undefined) => instance === undefined || knownServerInfo()?.instance_id === instance;
+/** 背景重試放棄時已經通知過的錯誤：同一輪訂閱再丟出來時不重複通知 */
+const notifiedErrors = new WeakSet<object>();
+/** 訂閱失敗的通知：前景訂閱與背景重試共用 */
+function notifySubscribeFailure(error: unknown) {
+    // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
+    if (isNoTradePermissionError(error)) {
+        if (shouldNotifySubscribeFailure('no-trade-permission')) {
+            notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
+        }
+    } else if (paperMode() && (isPaperSessionInvalidError(error) || isPaperReportNotConfirmedError(error))) {
+        // 401 paper 登入失效、或 503 重試用完：回報未接上（#507）
+        if (shouldNotifySubscribeFailure('paper-report-down')) notify(paperReportDownNotice());
+    } else if (paperMode() && isPaperReportError(error)) {
+        // 503 背景重試中：不通知，委託／持倉分頁顯示狀態
+    } else {
+        notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+    }
+}
+/** 一次背景重試（#507）：伺服器停了、換了 instance／模式或這個帳戶不可用就取消，不送出。
+ *  每個帳戶各自驗證，別的帳戶被移除不影響它。 */
+function paperRetryAttempt(account: Account, version: number, instance: string | undefined): (isCancelled: () => boolean) => Promise<PaperRetryOutcome> {
+    const stale = () => {
+        if (!serverReadsReady() || !sameInstance(instance) || !paperMode()) return true;
+        try {
+            const query = createAccountQuery();
+            if (query.version !== version) return true;
+            query.account(account.account_type as 'S' | 'F', account);
+            return false;
+        } catch { return true; }
+    };
+    return async (isCancelled) => {
+        if (stale()) return 'cancelled';
+        try {
+            // 送出前再看一次：已訂閱就不重送（重複訂閱會清掉同 session 其他帳戶的 relay 紀錄，sw#183）
+            const health = await fetchTradeCacheHealth(account.account_type as 'S' | 'F', account).catch(() => null);
+            if (stale() || isCancelled()) return 'cancelled';
+            if (health && !health.reasons.some(r => r.reason === 'NotSubscribed')) { rearmSubscribeNotices(); return 'ok'; }
+            await subscribeTradeEvents(account);
+        } catch (error) {
+            return stale() ? 'cancelled' : { error };
+        }
+        if (stale()) return 'cancelled';
+        rearmSubscribeNotices();
+        return 'ok';
+    };
 }
 export function subscribeTradeReports(): Promise<void> {
     // Install only once subscriptions are actually used (main window).
@@ -630,6 +717,8 @@ export function subscribeTradeReports(): Promise<void> {
             const next = getServerModeVersion();
             if (next === version) return;
             version = next;
+            // 重連、重啟（換 instance）或換模式：舊的回報訂閱重試作廢，下面重新訂閱時再判斷
+            cancelPaperReportRetries();
             if (typeof knownServerInfo()?.simulation !== 'boolean') return;
             void refreshTradingStateForModeChange();
             if (tradeSubscriptionInFlight) tradeSubscriptionModeQueued = true;
@@ -642,11 +731,21 @@ export function subscribeTradeReports(): Promise<void> {
     // not a report problem. Send nothing and say nothing; the trading store
     // subscribes once boot confirms the server.
     if (!serverReadsReady()) return Promise.reject(new Error('伺服器尚未就緒'));
+    // instance 要在送出前記下：回應回來時 sidecar 可能已換掉（#507）
+    const instance = knownServerInfo()?.instance_id;
     const run = (async () => {
         try {
+            const retryFailures: unknown[] = [];
             const accounts = await loadAccountsShared();
             const query = createAccountQuery();
-            for (const account of accounts.filter(a => canTrade(a))) {
+            let sent = false;
+            const tradable = accounts.filter(a => canTrade(a));
+            const keys = tradable.map(accountKeyOf);
+            prunePaperReport(keys);
+            for (const account of tradable) {
+                const key = accountKeyOf(account);
+                // 等健康檢查期間這個帳戶的背景重試可能已結束：那時就不再送出（重複訂閱，sw#183）
+                const wasRetrying = isPaperReportRetrying(key);
                 let subscribed = false;
                 try {
                     const health = await query.read(account.account_type as 'S' | 'F', account,
@@ -658,20 +757,43 @@ export function subscribeTradeReports(): Promise<void> {
                 }
                 query.assertCurrent();
                 const current = query.account(account.account_type as 'S' | 'F', account);
-                if (!subscribed) await subscribeTradeEvents(current);
-            }
-            noTradePermissionNotice = null;
-        } catch (error) {
-            // the server went away meanwhile (stopped or restarting)
-            if (!serverReadsReady()) throw error;
-            // 403：金鑰沒有交易權限，重試不會好；行情與商品檔不受影響
-            if (isNoTradePermissionError(error)) {
-                if (shouldNotifyNoTradePermission()) {
-                    notify({ kind: 'err', title: NO_TRADE_PERMISSION, body: `無法訂閱委託回報，下單、改單、刪單與帳務查詢也會被拒。${NO_TRADE_PERMISSION_GUIDANCE}` });
+                // 已訂閱（例如 sidecar 自己接回來）：之前的重試與未接上狀態作廢（#507）
+                if (subscribed) { settlePaperReport(key); continue; }
+                // 這個帳戶正在自動重試、或剛重試完：不重疊送出，以重試的結果為準
+                if (wasRetrying || isPaperReportRetrying(key)) continue;
+                try {
+                    await subscribeTradeEvents(current);
+                } catch (error) {
+                    if (!serverReadsReady() || !sameInstance(instance)) throw error;
+                    query.assertCurrent();
+                    if (paperMode()) {
+                        if (isPaperReportNotConfirmedError(error)) {
+                            // 503：paper 回報服務沒及時確認，用同一個 token 在背景重試；其他帳戶照常訂閱
+                            startPaperReportRetry(key, paperRetryAttempt(current, query.version, instance ?? knownServerInfo()?.instance_id), e => {
+                                notifySubscribeFailure(e);
+                                if (typeof e === 'object' && e !== null) notifiedErrors.add(e);
+                                retryFailures.push(e);
+                            });
+                            continue;
+                        }
+                        if (isPaperSessionInvalidError(error)) markPaperReportDown(key);
+                    }
+                    throw error;
                 }
-            } else {
-                notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+                sent = true;
+                markPaperReportUp(key);
             }
+            // only a subscribe the server accepted re-arms the notices: a run
+            // where every account was already subscribed proves nothing (#507)
+            if (sent) rearmSubscribeNotices();
+            // 以結束時的狀態為準：等待期間其他帳戶的重試可能已經成功，或已經放棄
+            if (retryFailures.length && !keys.some(key => paperReportAccountStatus(key))) throw retryFailures[0];
+            if (keys.some(key => paperReportAccountStatus(key))) throw paperReportPendingError();
+        } catch (error) {
+            // the server went away or was replaced meanwhile (stopped or restarting):
+            // the outcome belongs to the old sidecar, say nothing (#507)
+            if (!serverReadsReady() || !sameInstance(instance)) throw error;
+            if (!(typeof error === 'object' && error !== null && notifiedErrors.has(error))) notifySubscribeFailure(error);
             throw error;
         }
     })();
@@ -687,4 +809,4 @@ export function subscribeTradeReports(): Promise<void> {
     }).catch(() => undefined);
     return run;
 }
-import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); });
+import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); disposePaperReportRetries(); });

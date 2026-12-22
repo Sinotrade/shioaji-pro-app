@@ -56,6 +56,9 @@ export interface CancelVerificationOptions {
     intervalMs?: number;
     /** Cache-read window measured from the first read. */
     windowMs?: number;
+    /** Longest wait for each read; past it the read counts as failed.
+     *  Omitted: no limit. */
+    readTimeoutMs?: number;
 }
 
 export type CancelConfirmationSource = 'cache' | 'refresh';
@@ -142,7 +145,7 @@ export function cancelledByQuantity(row: Trade, quantity = row?.order?.quantity)
 }
 /** Display detail when the broker status still reads as working. */
 export function brokerStatusNote(row: Trade): string | null {
-    return cancelledByQuantity(row) ? `券商狀態仍為${orderStatusLabel(row.status.status)}，取消量已涵蓋全部` : null;
+    return cancelledByQuantity(row) ? `券商狀態仍為${orderStatusLabel(row.status.status, row.order.ordno)}，取消量已涵蓋全部` : null;
 }
 
 /** Nothing of the order is left working. Same order id and account (checked
@@ -233,6 +236,20 @@ export function createCancelBatch(size: number): { member(): CancelBatchMember }
 const defaultSleep = (ms: number) => new Promise<void>(resolve => { globalThis.setTimeout(resolve, ms); });
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+/** The read's answer, or a failure once `ms` passed without one. For reads
+ *  only: an order that may have been sent is never given up this way. */
+export async function readWithin<T>(read: Promise<T>, ms: number | undefined): Promise<T> {
+    if (!ms) return read;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+        timer = globalThis.setTimeout(() => reject(new Error(`查詢逾時（${ms / 1000} 秒沒有回應）`)), ms);
+    });
+    try { return await Promise.race([read, late]); } finally { globalThis.clearTimeout(timer); }
+}
+
+/** An order that needs contract data waits this long for it, then it is "not sent". */
+export const ORDER_CONTRACT_WAIT_MS = 8_000;
+
 /** Call only after the cancel request itself resolved. */
 export async function verifyCancellation(
     before: Trade,
@@ -290,12 +307,12 @@ export async function verifyCancellation(
     const observe = async (refresh: boolean) => {
         guard();
         try {
-            if (refresh) return record(await sharedAuthoritativeTrades(deps.scope ?? '', account, mark, () => deps.readTrades(true)));
+            if (refresh) return record(await readWithin(sharedAuthoritativeTrades(deps.scope ?? '', account, mark, () => deps.readTrades(true)), options.readTimeoutMs));
             const key = readKey(deps.scope, account, false);
             const joined = cacheInFlight.get(key);
-            return record(await (joined && joined.seq > mark
+            return record(await readWithin(joined && joined.seq > mark
                 ? joined.promise
-                : startRead(key, () => deps.readTrades(false), cacheInFlight, true)));
+                : startRead(key, () => deps.readTrades(false), cacheInFlight, true), options.readTimeoutMs));
         } catch (error) {
             readError = message(error);
             return null;
@@ -332,7 +349,7 @@ export async function verifyCancellation(
     // read follows.
     guard();
     try {
-        const result = await deps.readHealth();
+        const result = await readWithin(deps.readHealth(), options.readTimeoutMs);
         guard();
         health = result;
     } catch {

@@ -35,8 +35,9 @@ PRs that break a rule are not merged unless a maintainer approves an exception (
 | On/off setting | `Switch` (applies immediately); a native checkbox + `checkbox` inside forms | a two-option `Segmented` |
 | A value in a continuous range (speech rate, seconds) | `Slider` from `src/ui`; show the current value next to it | native `<input type="range">` |
 | 3–4 short exclusive options | `Segmented`; `Tabs` when switching whole content | a dropdown |
+| Tabs the user opens and closes (conversations, documents) | `EditorTabs` | `Tabs` with a hand-made close button |
 | 5+ options | native `<select>` + `select` (text only); `src/ui` `Select` (rich items); `RadioGroup` (each with a description) | a long `Segmented` |
-| Actions on a thing (more, right-click) | `Menu`, `ContextMenu` (to be added to `src/ui`) | hand-written `role="menu"` |
+| Actions on a thing (more, right-click) | `Menu` (`ContextMenu` to be added to `src/ui`) | hand-written `role="menu"` |
 | One-line hint on hover | `Tooltip` (to be added); native `title` only for the full text of truncated labels | native `title` for hints |
 | Rich content on hover, click to pin | `HoverPopover` | `Tooltip` |
 | A decision or input before continuing | `Dialog` (widths `sm` 24rem, `md` 28rem default, `lg` 40rem) | a popover |

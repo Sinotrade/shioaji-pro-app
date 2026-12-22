@@ -18,7 +18,8 @@ import { getProductNamesVersion } from './product-names-version';
 import { SearchRequestCache } from './search-request';
 import { getProductCatalogVersion, subscribeProductCatalog } from './product-catalog-version';
 import { loadIndexSuggestions } from './index-catalog';
-import { usLinkKey } from './contract-key';
+import { usIndexLinkKey, usLinkKey } from './contract-key';
+import { cachedUsIndexInfo, loadUsIndexInfo, searchUsIndices, toUsIndexContractInfo, usIndexCatalogStatus } from './us/us-indices';
 import { cachedUsInfo, getUsContractRecord, loadUsInfo, searchUsCodes, usCatalogStatus, usContractName, toUsContractInfo } from './us/us-contracts';
 import { searchUsNames } from './us/us-names';
 
@@ -32,13 +33,15 @@ export interface ProductSuggestion {
     contract?: ContractInfo;
     /** 美股建議為 'US'；省略即台股 */
     region?: 'TW' | 'US';
-    /** 連動 key（contractLinkKey）：美股 `US:AAPL`；省略時即台股裸代碼 */
+    /** 連動 key（contractLinkKey）：美股 `US:AAPL`、美股指數 `US:IND:COMP`；省略時即台股裸代碼 */
     key?: string;
 }
 
-/** 建議的連動 key：美股 `US:CODE`，台股裸代碼 */
-export function suggestionLinkKey(item: Pick<ProductSuggestion, 'code' | 'region' | 'key'>): string {
-    return item.key ?? (item.region === 'US' ? usLinkKey(item.code) : item.code);
+/** 建議的連動 key：美股 `US:CODE`、美股指數 `US:IND:CODE`，台股裸代碼 */
+export function suggestionLinkKey(item: Pick<ProductSuggestion, 'code' | 'region' | 'key'> & { security_type?: ProductSuggestion['security_type'] }): string {
+    if (item.key) return item.key;
+    if (item.region !== 'US') return item.code;
+    return item.security_type === 'IND' ? usIndexLinkKey(item.code) : usLinkKey(item.code);
 }
 
 /** 美股代碼前綴搜尋最多併入的列數 */
@@ -76,6 +79,46 @@ function searchUsHits(rawQuery: string, limit: number) {
     return [...byCode, ...byName].slice(0, limit);
 }
 
+/** 美股指數建議：標「指數」（不可下單），和同代碼個股（COMP）分開列 */
+function usIndexSuggestion(record: { code: string; exchange: string }): ProductSuggestion {
+    const code = record.code.toUpperCase();
+    const contract = toUsIndexContractInfo(code, cachedUsIndexInfo(code), record);
+    return {
+        code,
+        name: contract.name || code,
+        security_type: 'IND',
+        exchange: contract.exchange ?? record.exchange,
+        detail: `美股指數 · ${contract.exchange ?? record.exchange}`,
+        region: 'US',
+        key: usIndexLinkKey(code),
+        contract,
+    };
+}
+
+/**
+ * 美股指數命中（34 檔，清單由 useProductSearch 在搜尋打開時載入）：代碼、英文名稱、
+ * 中文別名都可找；名稱逐筆查（今日快取），最多等 US_NAME_WAIT_MS。
+ */
+export async function searchUsIndexSuggestions(rawQuery: string, limit = US_SUGGESTION_LIMIT, signal?: AbortSignal): Promise<ProductSuggestion[]> {
+    if (usIndexCatalogStatus() !== 'ready') return [];
+    const hits = searchUsIndices(rawQuery, limit);
+    if (!hits.length) return [];
+    const missing = hits.filter(hit => !cachedUsIndexInfo(hit.code));
+    if (missing.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+            Promise.allSettled(missing.map(hit => loadUsIndexInfo(hit.code))),
+            new Promise<void>(resolve => {
+                timer = setTimeout(resolve, US_NAME_WAIT_MS);
+                signal?.addEventListener('abort', () => resolve(), { once: true });
+            }),
+        ]);
+        if (timer) clearTimeout(timer);
+    }
+    if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError');
+    return hits.map(usIndexSuggestion);
+}
+
 /**
  * 美股命中：代碼前綴與名稱（只在美股清單已載入時；清單由 useProductSearch 延後載入）。
  * 可見列的名稱逐筆查商品資訊（限流、今日快取），最多等 US_NAME_WAIT_MS。
@@ -107,9 +150,11 @@ export async function searchUsSuggestions(rawQuery: string, limit = US_SUGGESTIO
 export function mergeUsSuggestions(tw: ProductSuggestion[], us: ProductSuggestion[], rawQuery: string, limit: number): ProductSuggestion[] {
     if (!us.length) return tw.slice(0, limit);
     const q = rawQuery.trim().toUpperCase();
-    const exact = us.find(row => row.code === q);
+    // 同代碼的美股指數與個股（COMP）都排最前：指數在前，個股緊接在後
+    const exact = us.filter(row => row.code === q)
+        .sort((a, b) => (a.security_type === 'IND' ? 0 : 1) - (b.security_type === 'IND' ? 0 : 1));
     const twExact = tw.some(row => row.code.toUpperCase() === q);
-    const lead = exact && !twExact ? [exact] : [];
+    const lead = exact.length && !twExact ? exact : [];
     const rest = us.filter(row => !lead.includes(row));
     const usSlots = Math.min(rest.length, Math.max(limit - lead.length - tw.length, Math.min(3, rest.length)));
     const twSlots = Math.max(0, limit - lead.length - usSlots);
@@ -186,14 +231,16 @@ function stockSuggestion(stock: StockMeta): ProductSuggestion {
 
 const isContinuousFuture = (row: { code: string }) => /R[12]$/.test(row.code);
 
+const isWeeklyFuture = (row: ContractInfo) =>
+    !!row.week_of_month || /(?:^|\s)W\d+(?:\s|$)/.test(normalizeStockSearchText(row.name));
+
 // Explicit priority, independent of root letters or missing month metadata:
-// near: regular → small → micro; then the same sizes in the next month.
+// near: regular → small → micro; then the same sizes in each later month.
 function futureRank(row: ContractInfo, month: number) {
     const name = normalizeStockSearchText(row.name);
     // Weekly mini futures share the same underlying, but must not evict
-    // the six regular/small/micro monthly identities.
-    const weekly = !!row.week_of_month || /(?:^|\s)W\d+(?:\s|$)/.test(name);
-    return (weekly ? 6 : 0) + month * 3 + (name.includes('微型') ? 2 : name.includes('小型') ? 1 : 0);
+    // any monthly delivery identity listed before them.
+    return (isWeeklyFuture(row) ? 1000 : 0) + month * 3 + (name.includes('微型') ? 2 : name.includes('小型') ? 1 : 0);
 }
 
 // One specification (TXF, MXF, TMF, or a stock's regular or small contract)
@@ -212,7 +259,23 @@ function frontMonths(rows: ContractInfo[]): [ContractInfo, number][] {
     return [[nearRow, 0], [nextRow, 1]].filter((pair): pair is [ContractInfo, number] => !!pair[0]);
 }
 
-function orderedFutures(rows: ContractInfo[]) {
+// Every other listed delivery month of the specification after near/next
+// (#420: reach the December contract without typing its code).
+function laterMonths(rows: ContractInfo[], front: [ContractInfo, number][]): ContractInfo[] {
+    const used = new Set<ContractInfo>(front.map(([row]) => row));
+    const covered = new Set(front.map(([row]) => row.target_code).filter(Boolean));
+    // A continuous row without target_code still covers its own month.
+    const months = new Set(front.filter(([row]) => isContinuousFuture(row)).map(([row]) => row.delivery_month).filter(Boolean));
+    return rows.filter(row => !isContinuousFuture(row) && row.delivery_month && !used.has(row) &&
+        !covered.has(row.code) && !months.has(row.delivery_month));
+}
+
+// A narrow query (one monthly specification, or two when futures were asked
+// for) lists every delivery month; a broad one keeps six near/next rows.
+const EXPAND_SPECS = 1;
+const EXPAND_SPECS_WHEN_ASKED = 2;
+
+function orderedFutures(rows: ContractInfo[], wantsFutures: boolean) {
     const specs = new Map<string, ContractInfo[]>();
     for (const row of rows) {
         const key = `${row.exchange}:${row.root || row.code.slice(0, -2)}`;
@@ -220,17 +283,35 @@ function orderedFutures(rows: ContractInfo[]) {
         if (group) group.push(row);
         else specs.set(key, [row]);
     }
+    const monthly = [...specs.values()].filter(group => !group.every(isWeeklyFuture)).length;
+    const expand = monthly > 0 && monthly <= (wantsFutures ? EXPAND_SPECS_WHEN_ASKED : EXPAND_SPECS);
     // Never sort the shared source in place.
-    return [...specs.values()].flatMap(frontMonths)
+    const groups = [...specs.values()].map(group => {
+        const front = frontMonths(group);
+        return { front, later: expand && !group.every(isWeeklyFuture) ? laterMonths(group, front) : [] };
+    });
+    // Later months rank by the actual month shared across specifications.
+    const laterMonthList = [...new Set(groups.flatMap(({ later }) => later.map(row => row.delivery_month!)))].sort();
+    const sorted = groups.flatMap(({ front, later }) => [
+        ...front, ...later.map((row): [ContractInfo, number] => [row, 2 + laterMonthList.indexOf(row.delivery_month!)]),
+    ])
         .map(([row, month]) => ({ row, rank: futureRank(row, month) }))
         .sort((a, b) => a.rank - b.rank ||
             (a.row.delivery_month ?? '').localeCompare(b.row.delivery_month ?? '') ||
-            a.row.code.localeCompare(b.row.code))
-        .slice(0, 6).map(({ row }) => row);
+            a.row.code.localeCompare(b.row.code));
+    return (expand ? sorted : sorted.slice(0, 6)).map(({ row }) => row);
 }
 
-const futureSuggestion = (row: ContractInfo) => asSuggestion(row,
-    row.code.endsWith('R1') ? '期貨 · 近月' : row.code.endsWith('R2') ? '期貨 · 次月' : `期貨 · ${row.delivery_month ?? ''}`);
+/** 202612 → 2026/12; anything else is shown as given. */
+function deliveryMonthLabel(month?: string): string {
+    return month && /^\d{6}$/.test(month) ? `${month.slice(0, 4)}/${month.slice(4)}` : month ?? '';
+}
+
+function futureSuggestion(row: ContractInfo) {
+    const month = deliveryMonthLabel(row.delivery_month);
+    const slot = row.code.endsWith('R1') ? '近月' : row.code.endsWith('R2') ? '次月' : '';
+    return asSuggestion(row, `期貨 · ${[slot, month].filter(Boolean).join(' ')}`);
+}
 
 function matchingRoots(roots: ContractRoot[], lookup: string, raw: string) {
     return roots.filter((root) => normalizeStockSearchText(root.root) === lookup || normalizeStockSearchText(root.name).includes(lookup))
@@ -348,7 +429,7 @@ export function orderResults(anchor: ProductAnchor, parts: ResultParts, limit: n
         // every warrant of the exact stock.
         segments = [
             parts.priority, anchor.futuresFirst ? [] : stocks,
-            parts.futures && orderedFutures(parts.futures).map(futureSuggestion),
+            parts.futures && orderedFutures(parts.futures, anchor.query.wantsFutures).map(futureSuggestion),
             anchor.futuresFirst ? stocks : [], parts.warrants, parts.indices,
         ];
     }
@@ -561,10 +642,15 @@ export async function searchProducts(
             priority, stocks: stockMatches, futures, options: optionRows, warrants, indices: indices.rows,
         }, limit);
         // 美股代碼命中（清單已載入才有）：讀取失敗不影響台股結果
-        const usRows = await searchUsSuggestions(rawQuery, US_SUGGESTION_LIMIT, signal).catch(error => {
+        const [usIndexRows, usStockRows] = await Promise.all([
+            searchUsIndexSuggestions(rawQuery, US_SUGGESTION_LIMIT, signal),
+            searchUsSuggestions(rawQuery, US_SUGGESTION_LIMIT, signal),
+        ].map(p => p.catch(error => {
             if (signal.aborted) throw error;
             return [] as ProductSuggestion[];
-        });
+        })));
+        // 美股指數先（只有 34 檔，命中多半就是要找的）；個股在後
+        const usRows = [...usIndexRows!, ...usStockRows!];
         assertScope();
         const result = mergeUsSuggestions(twResult, usRows, rawQuery, limit);
         // A failed primary futures source must not pass a lone index as complete.

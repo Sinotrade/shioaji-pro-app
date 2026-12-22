@@ -182,3 +182,70 @@ export const execFull = style({ width: '100%' });
 
 // 滑桿那一列：滑桿佔剩下的寬度（Slider 本身寬 100%）
 export const sliderCell = style({ flex: 1, minWidth: 0 });
+
+// EditorTabs／Menu 的展示：模擬一個面板（外框、固定高度），窄的那個看分頁太多時的橫向捲動
+export const editorFrame = style({
+    display: 'flex',
+    flexDirection: 'column',
+    height: '14rem',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    overflow: 'hidden',
+    background: vars.color.panel,
+});
+
+// 分頁群組分割的展示：RetainedPaneHost 疊在格子上，外框要 position: relative
+export const splitDemoFrame = style({
+    position: 'relative',
+    display: 'flex',
+    height: '22rem',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    overflow: 'hidden',
+    background: vars.color.panel,
+});
+
+export const splitDemoBody = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[3],
+    flex: 1,
+    padding: vars.space[5],
+    color: vars.color.foreground,
+    fontSize: vars.fontSize[2],
+    background: vars.color.panel,
+});
+
+export const editorNarrow = style({ width: '18rem', maxWidth: '100%' });
+
+export const editorRoot = style({ flex: 1 });
+
+export const editorPanel = style({
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    gap: vars.space[4],
+    padding: vars.space[5],
+    color: vars.color.mutedForeground,
+    fontSize: vars.fontSize[2],
+});
+
+export const composerRow = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: vars.space[3],
+    padding: vars.space[2],
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    background: vars.color.inset,
+});
+
+// 分頁狀態的圓點：等你回應（warning）、未讀（accent）
+export const dotWarning = style({ width: vars.space[3], height: vars.space[3], borderRadius: '50%', background: vars.color.warning });
+export const dotAccent = style({ width: vars.space[3], height: vars.space[3], borderRadius: '50%', background: vars.color.accent });
+
+export const provClaude = style({ color: vars.color.chart2 });
+export const provCodex = style({ color: vars.color.chart1 });
+export const provAgy = style({ color: vars.color.chart4 });
+
+export const menuStatic = style({ position: 'static', width: '22rem', maxWidth: '100%' });

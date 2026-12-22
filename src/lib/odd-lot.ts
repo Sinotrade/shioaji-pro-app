@@ -10,6 +10,7 @@
 // placeStockOrder 送出前一律再檢查一次（stockOrderProblem），任何路徑
 // 組出不支援的組合都在送出前擋下，並以白話說明原因。
 
+import { isTrialFrame, realTrade } from './trial-frame';
 import type { StockOrderCond, StockOrderLot } from './types/order';
 
 export const ODD_LOT_MAX_SHARES = 999;
@@ -150,15 +151,18 @@ export function clampLotQuantity(v: number, lot: StockOrderLot | string | undefi
 
 /** 零股行情來源的最小形狀（stream QuoteState 相容） */
 export interface OddBaseQuote {
-    tick?: { close: string | number };
-    bidask?: { bid_price: (string | number)[]; ask_price: (string | number)[] };
+    tick?: { close: string | number; simtrade?: boolean; date?: string };
+    lastTrade?: { close: string | number; simtrade?: boolean; date?: string };
+    bidask?: { bid_price: (string | number)[]; ask_price: (string | number)[]; simtrade?: boolean };
 }
 
 /** 盤中零股的參考價只看零股行情（#204）：零股成交價；沒有成交時取零股最佳
  * 買賣中價（依跳動點取整，只有一邊就用那一邊）；都沒有回 null（等待零股
- * 行情）— 絕不退回整股價格。 */
+ * 行情）— 絕不退回整股價格。試撮的成交與五檔都不算。 */
 export function oddLotReferencePrice(oddQuote: OddBaseQuote | undefined, round: (p: number) => number): number | null {
-    if (oddQuote?.tick && Number(oddQuote.tick.close) > 0) return Number(oddQuote.tick.close);
+    const trade = realTrade(oddQuote);
+    if (trade && Number(trade.close) > 0) return Number(trade.close);
+    if (isTrialFrame(oddQuote?.bidask)) return null;
     const bid = Number(oddQuote?.bidask?.bid_price?.[0]);
     const ask = Number(oddQuote?.bidask?.ask_price?.[0]);
     const okBid = Number.isFinite(bid) && bid > 0;

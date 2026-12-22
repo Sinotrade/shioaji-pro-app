@@ -1,7 +1,8 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PRODUCT_BADGES, PRODUCT_BADGE_ALPHA, PRODUCT_SEARCH_ACTIVE, productBadgeType, productDetailText } from '../lib/product-badge-presentation';
+import { narrowMonthLabel, PRODUCT_BADGES, PRODUCT_BADGE_ALPHA, PRODUCT_SEARCH_ACTIVE, productBadgeType, productDetailText } from '../lib/product-badge-presentation';
+import type { ContractInfo } from '../lib/types/contract';
 import { CUSTOM_PRESETS, customTokens } from '../lib/custom-theme';
 import { STANDARD, themeColors } from '../lib/theme-palette';
 import { ProductBadge } from './product-badge';
@@ -102,5 +103,24 @@ describe('純顯示商品標籤', () => {
     it('色卡透明度與選取列配色維持對比度測試所驗的 token', () => {
         expect(PRODUCT_BADGE_ALPHA).toEqual({ fill: 12, edge: 45 });
         expect(PRODUCT_SEARCH_ACTIVE).toEqual({ background: 'accentDim', color: 'foreground', indicator: 'accent' });
+    });
+});
+
+describe('narrowMonthLabel (#544)', () => {
+    const fut = (code: string, name: string, delivery_month?: string, security_type: ContractInfo['security_type'] = 'FUT') =>
+        ({ code, name, contract: { code, name, security_type, delivery_month } as ContractInfo });
+
+    it('shows the actual month of the near and next continuous futures', () => {
+        expect(narrowMonthLabel(fut('TMFR1', '微型臺指期貨 近月', '202701'))).toBe('2027/01');
+        expect(narrowMonthLabel(fut('TMFR2', '微型臺指期貨 次月', '202702'))).toBe('2027/02');
+    });
+
+    it('stays empty for dated months, names that carry the month, other types and missing months', () => {
+        expect(narrowMonthLabel(fut('TMFC7', '微型臺指期貨 202703', '202703'))).toBe('');
+        expect(narrowMonthLabel(fut('TMFR1', '微型臺指期貨 2027/01', '202701'))).toBe('');
+        expect(narrowMonthLabel(fut('TMFR1', '微型臺指期貨 近月'))).toBe('');
+        expect(narrowMonthLabel(fut('TMFR1', '微型臺指期貨 近月', 'W1'))).toBe('');
+        expect(narrowMonthLabel(fut('TXOR1', '臺指選擇權', '202701', 'OPT'))).toBe('');
+        expect(narrowMonthLabel({ code: 'CDFR1', name: '台積電期貨' })).toBe('');
     });
 });

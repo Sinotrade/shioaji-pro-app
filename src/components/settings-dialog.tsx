@@ -6,6 +6,7 @@ import { canTrade } from '../lib/account-tradable';
 import {
     Activity,
     Bot,
+    Keyboard,
     KeyRound,
     LayoutGrid,
     Palette,
@@ -74,9 +75,13 @@ import {
     type LimitStyle,
 } from '../lib/limit-style-prefs';
 import {
+    setChartCrosshairFree,
     setChartHoverPricePick,
+    useChartCrosshairFree,
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
+import { setChartBucketAnchor, useChartBucketAnchor } from '../lib/chart-interval';
+import { BUCKET_ANCHOR_HINT, BUCKET_ANCHOR_LABEL } from './chart-interval-picker';
 import { setDepthClickFlash, useDepthClickFlash } from '../lib/depth-flash-prefs';
 import {
     isAgentHarnessEnabled,
@@ -86,13 +91,18 @@ import { CUSTOM_BASES } from '../lib/custom-theme';
 import { CustomThemeEditor } from './custom-theme-editor';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { ExternalLink } from './external-link';
+import { icon } from './controls.css';
+import { ShortcutSettings } from './shortcuts/shortcut-settings';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
+import { keyboardHeld, onShortcutSettingsRequest } from '../lib/shortcuts/guards';
 import { Orb } from './orb';
 import * as hud from './hud-header.css';
 import * as panel from './panel.css';
 import * as styles from './settings-dialog.css';
 import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
-import { Switch } from '../ui';
+import { Switch, Segmented } from '../ui';
+import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -106,7 +116,7 @@ const CONVENTION_OPTIONS: { key: Convention; label: string }[] = [
 ];
 
 const LIMIT_STYLE_OPTIONS: { key: LimitStyle; label: string; title: string }[] = [
-    { key: 'block', label: '數字區色塊', title: '價格與漲跌兩行包成實心色塊、白字' },
+    { key: 'block', label: '數字區色塊', title: '成交到漲跌幅包成實心色塊、白字' },
     { key: 'tint', label: '淡底＋色條', title: '整列淡淡的漲跌色底，右緣一條實色色條' },
     { key: 'solid', label: '整列實心', title: '整列實心漲跌色、白字' },
     { key: 'none', label: '不標示', title: '到漲跌停不加任何標示' },
@@ -118,6 +128,7 @@ type SettingsTab =
     | 'accounts'
     | 'risk'
     | 'quotes'
+    | 'shortcuts'
     | 'agent'
     | 'layout';
 
@@ -137,6 +148,7 @@ const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { key: 'accounts', label: '帳號', icon: <UserRound size={13} /> },
     { key: 'risk', label: '風控', icon: <ShieldAlert size={13} /> },
     { key: 'quotes', label: '行情', icon: <Activity size={13} /> },
+    { key: 'shortcuts', label: '快捷鍵', icon: <Keyboard className={icon.sm} /> },
     { key: 'agent', label: 'Agent', icon: <Bot size={13} /> },
     { key: 'layout', label: '版面', icon: <LayoutGrid size={13} /> },
 ];
@@ -167,6 +179,7 @@ function NumberFormatSetting() {
 function AppearanceSection() {
     const settings = useThemeSettings();
     const limitStyle = useLimitStyle();
+    const { flash } = useWatchPrefs('');
     const toastScale = useToastScale();
     const headerItems = useHeaderItems();
     return (
@@ -228,6 +241,9 @@ function AppearanceSection() {
                     </button>
                 ))}
             </div>
+            <span className={hud.settingLabel}>自選清單閃動</span>
+            <Segmented label="自選清單閃動" value={flash} onChange={value => writeWatchPrefs({ flash: value })}
+                options={[{ value: 'row', label: '整列閃' }, { value: 'price', label: '只閃成交' }, { value: 'none', label: '不閃' }]} />
             <span className={hud.settingLabel}>字級 Font Size</span>
             <div className={hud.settingGroup}>
                 {(
@@ -521,6 +537,7 @@ export function AccountsSection() {
 function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
+    const crosshairFree = useChartCrosshairFree();
     const depthClickFlash = useDepthClickFlash();
     const usPnlSession = useUsPnlSession();
     const dailyPnl = getDailyPnl();
@@ -634,6 +651,18 @@ function RiskSection() {
             <span className={hud.emptyHint}>
                 {'預設關閉，避免游標掃過圖表時改寫已填好的委託價；關閉時仍可點擊 K 線圖或五檔帶價。'}
             </span>
+            <div className={hud.switchRow}>
+                <span
+                    className={hud.switchLabel}
+                    title='K 線圖十字線的橫線與價格標籤停在游標所在價位，不吸到 K 棒收盤價'
+                >
+                    十字線自由移動
+                </span>
+                <Switch checked={crosshairFree} label='十字線自由移動' onChange={setChartCrosshairFree} />
+            </div>
+            <span className={hud.emptyHint}>
+                {'預設關閉：十字線橫線吸到 K 棒收盤價。開啟後停在游標所在價位，價格標籤依跳動點顯示，就是點下去帶入的價格。'}
+            </span>
             <span className={hud.settingLabel}>五檔點價 Depth Price</span>
             <div className={hud.switchRow}>
                 <span
@@ -711,8 +740,15 @@ function RiskSection() {
 
 export function QuotesSection() {
     const detail = useUsTickDetail();
+    const bucketAnchor = useChartBucketAnchor();
     return (
         <>
+            <span className={hud.settingLabel}>K 線 Candles</span>
+            <div className={hud.switchRow}>
+                <span className={hud.switchLabel}>{BUCKET_ANCHOR_LABEL}</span>
+                <Switch checked={bucketAnchor === 'session'} label={BUCKET_ANCHOR_LABEL} onChange={(on) => setChartBucketAnchor(on ? 'session' : 'clock')} />
+            </div>
+            <span className={hud.emptyHint}>{BUCKET_ANCHOR_HINT}（K 線週期選單的「管理常用週期…」是同一個設定。）</span>
             <span className={hud.settingLabel} id='us-tick-detail-label'>美股成交資料</span>
             <div className={styles.radioList} role='radiogroup' aria-labelledby='us-tick-detail-label'>
                 {US_TICK_DETAIL_OPTIONS.map((o) => (
@@ -863,11 +899,15 @@ export function SettingsDialog({
     const closeRef = useRef(onClose);
     closeRef.current = onClose;
     useEffect(() => onApplyGuideRequest(() => closeRef.current()), []);
+    useEffect(() => onShortcutSettingsRequest(() => setTab('shortcuts')), []);
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, open);
 
     useEffect(() => {
         if (!open) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
+            // 正在錄製新按鍵：這一下 Esc 是取消錄製，不關設定
+            if (e.key === 'Escape' && !keyboardHeld()) {
                 // capture + preventDefault so the global Esc-Esc cancel-all
                 // hotkey ignores the press that closes this dialog
                 e.preventDefault();
@@ -883,7 +923,7 @@ export function SettingsDialog({
     return (
         <>
             <div className={styles.backdrop} onClick={onClose} />
-            <div className={styles.dialog}>
+            <div ref={dialogRef} className={styles.dialog} role='dialog' aria-modal='true' aria-label='設定' tabIndex={-1} data-blocks-shortcuts>
                 <div className={hud.srvDialogTitle}>
                     設定
                     <button
@@ -915,6 +955,7 @@ export function SettingsDialog({
                         {tab === 'accounts' && <AccountsSection />}
                         {tab === 'risk' && <RiskSection />}
                         {tab === 'quotes' && <QuotesSection />}
+                        {tab === 'shortcuts' && <ShortcutSettings />}
                         {tab === 'agent' && <AgentSection />}
                         {tab === 'layout' && (
                             <LayoutSection {...layoutProps} onClose={onClose} />

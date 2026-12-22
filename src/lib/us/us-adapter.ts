@@ -6,7 +6,7 @@
 // 套），display-book 比較「快照 vs 即時一檔」誰新時兩邊才對得上。
 // 美股快照沒有的欄位（均價、單量、金額…）填 0，台股元件本來就把 0 當沒有。
 
-import { usLinkKey } from '../contract-key';
+import { usIndexLinkKey, usLinkKey } from '../contract-key';
 import type { Snapshot } from '../types/market';
 import type { UsSnapshot } from './us-history';
 import { nyDateTime } from './us-quotes';
@@ -14,7 +14,7 @@ import { nyDateTime } from './us-quotes';
 export function usSnapshotToTw(s: UsSnapshot): Snapshot {
     const { date, time } = s.ts ? nyDateTime(s.ts * 1000) : { date: '', time: '' };
     return {
-        code: usLinkKey(s.code),
+        code: s.securityType === 'IND' ? usIndexLinkKey(s.code) : usLinkKey(s.code),
         exchange: s.exchange,
         datetime: date ? `${date}T${time}` : s.tradeDate,
         open: s.open,

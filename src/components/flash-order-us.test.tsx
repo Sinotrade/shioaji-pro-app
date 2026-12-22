@@ -1,6 +1,7 @@
 // 美股閃電：FlashOrder 遇到美股合約改畫美股梯形。參考價置中、第一筆成交後改以成交價置中；
 // 點價＝H 帳戶整股 LMT DAY（不帶台股欄位）；Kill Switch 擋單；點自己的委託＝刪單。
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';
@@ -51,6 +52,7 @@ vi.mock('../lib/us/us-trading-state', async importOriginal => {
     const real = await importOriginal<typeof import('../lib/us/us-trading-state')>();
     return { usIsWorking: real.usIsWorking, usRemaining: real.usRemaining, observeUsTrade: mocks.observe, useUsTradingState: () => ({ trades: mocks.trades }) };
 });
+import { OrderPanelHoldContext, type OrderPanelHold } from '../lib/order-panel-hold';
 import { FlashOrder } from './flash-order';
 import { UsCancelTooEarlyError } from '../lib/us/us-order-actions';
 
@@ -152,7 +154,7 @@ it('clicking a buy cell sends an H-account LMT DAY order at the row price, witho
     await act(async () => { cell('187.52', 'buy').props.onClick(); });
     expect(mocks.place).toHaveBeenCalledTimes(1);
     const [contract, order, account, opts] = mocks.place.mock.calls[0]!;
-    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ' });
+    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ', security_type: 'STK' });
     expect(order).toEqual({ action: 'Buy', price: '187.52', quantity: 1, price_type: 'LMT', time_in_force: 'DAY' });
     for (const k of ['order_lot', 'order_cond', 'daytrade_short', 'custom_field']) expect(order).not.toHaveProperty(k);
     expect(account).toBe(H);
@@ -264,4 +266,29 @@ it('follows the global Intl selection and its picker selects globally, like the 
         await act(async () => { view.update(createElement(FlashOrder, { contract: aapl } as never)); });
         expect(select().props.value).toBe(`${H2.broker_id}-${H2.account_id}`);
     } finally { mocks.selectedIntl = null; }
+});
+
+it('sending and cancelling hold the 一般／閃電 switch until answered', async () => {
+    const holds = { count: 0 };
+    const hold: OrderPanelHold = () => { holds.count += 1; let active = true; return () => { if (active) { active = false; holds.count -= 1; } }; };
+    mocks.trades = [working('w1', 'Buy', '187.48')];
+    await render();
+    await act(async () => { view.update(createElement(OrderPanelHoldContext.Provider, { value: hold }, createElement(FlashOrder, { contract: aapl } as never))); });
+    await vi.waitFor(async () => { await act(async () => { await new Promise(r => setTimeout(r, 0)); }); if (!button('啟用閃電下單')) throw new Error('not yet'); });
+    await arm();
+    let fail!: (e: unknown) => void;
+    mocks.place.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    await act(async () => { cell('187.5', 'buy').props.onClick(); });
+    expect(mocks.place).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { fail(new Error('refused')); });
+    expect(holds.count).toBe(0);
+
+    let cancelled!: (e: unknown) => void;
+    mocks.cancel.mockReturnValue(new Promise((_, reject) => { cancelled = reject; }));
+    await act(async () => { row('187.48').find(n => n.props['data-testid'] === 'flash-us-chip-buy').props.onClick(); });
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { cancelled(new Error('refused')); });
+    expect(holds.count).toBe(0);
 });

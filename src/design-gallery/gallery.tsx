@@ -1,11 +1,39 @@
 // src/design-gallery/gallery.tsx — 元件總覽與「既有下單面板 vs 新元件重組」對照（只在開發頁用，不改既有畫面）
 
-import { Bell, Check, Copy, Download, Lock, Minus, Plus, RefreshCw, Search, Settings, Star, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import {
+    Bell, Check, ChevronDown, Columns2, Copy, Download, Ellipsis, Hand, Lock, Minus, Orbit, Pencil, Plus, RefreshCw, Search, Settings,
+    ShieldAlert, ShieldCheck, Sparkle, SquareTerminal, Star, Trash2,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import * as c from '../components/controls.css';
 import * as ot from '../components/order-ticket.css';
 import * as panel from '../components/panel.css';
-import { Collapsible, Dialog, HoverPopover, RadioGroup, Segmented, Select, Slider, Switch, Tabs } from '../ui';
+import { Orb } from '../components/orb';
+import { PanelChrome } from '../components/panel-chrome';
+import {
+    buildSplitNode,
+    Collapsible,
+    collapseGroupLayout,
+    collectLayoutGroupIds,
+    Dialog,
+    EditorTabs,
+    HoverPopover,
+    Menu,
+    RadioGroup,
+    replaceLeaf,
+    RetainedPaneHost,
+    Segmented,
+    Select,
+    Slider,
+    Switch,
+    TabGroupPanel,
+    TabGroupSplitLayout,
+    Tabs,
+    updateSplitRatio,
+    type EditorTabItem,
+    type TabGroupLayoutNode,
+    type TabSplitDirection,
+} from '../ui';
 import * as ui from '../ui/ui.css';
 import { vars } from '../theme.css';
 import * as g from './gallery.css';
@@ -280,8 +308,343 @@ function Overview({ mode }: { mode: string }) {
                         </tbody>
                     </table>
                 </Card>
+
+                <AgentStationKitCard />
+                <TabGroupSplitCard />
             </div>
         </div>
+    );
+}
+
+// ---- 編輯器式分頁與選單（Agent Station 面板用；外觀照 Agent Station 設計稿 1a、1b） ----
+
+type Conv = 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6';
+type Perm = 'manual' | 'auto' | 'yolo';
+
+const CONVS: Record<Conv, { title: string; prov: 'claude' | 'codex' | 'agy' }> = {
+    c1: { title: '2330 法說會摘要', prov: 'claude' },
+    c2: { title: 'TXF 夜盤策略回測', prov: 'codex' },
+    c3: { title: '半導體族群掃描', prov: 'agy' },
+    c4: { title: '期權部位檢查', prov: 'claude' },
+    c5: { title: '自選清單整理', prov: 'codex' },
+    c6: { title: '除權息行事曆', prov: 'agy' },
+};
+
+function ProvIcon({ prov }: { prov: 'claude' | 'codex' | 'agy' }) {
+    return prov === 'claude' ? <Sparkle className={`${c.icon.sm} ${g.provClaude}`} />
+        : prov === 'codex' ? <SquareTerminal className={`${c.icon.sm} ${g.provCodex}`} />
+            : <Orbit className={`${c.icon.sm} ${g.provAgy}`} />;
+}
+
+const STATUS: Partial<Record<Conv, EditorTabItem<Conv>['status']>> = {
+    c2: { label: '執行中', indicator: <Orb /> },
+    c3: { label: '等你回應', indicator: <span className={g.dotWarning} /> },
+    c4: { label: '未讀', indicator: <span className={g.dotAccent} /> },
+};
+
+const PERM_ICON = { manual: Hand, auto: ShieldCheck, yolo: ShieldAlert } as const;
+const PERM_NAME = { manual: 'Manual', auto: 'Auto', yolo: 'Yolo' } as const;
+
+function PermMenu({ mode, onMode }: { mode: Perm; onMode: (m: Perm) => void }) {
+    const Icon = PERM_ICON[mode];
+    return (
+        <Menu
+            label='權限模式'
+            triggerLabel={`權限：${PERM_NAME[mode]}`}
+            trigger={<><Icon className={c.icon.sm} aria-hidden />{PERM_NAME[mode]}<ChevronDown className={c.icon.sm} aria-hidden /></>}
+            triggerClassName={c.button({ tone: 'ghost', size: 'sm' })}
+            side='top'
+            groups={[{
+                label: '權限模式（下一個回合生效）',
+                value: mode,
+                onChange: onMode,
+                radios: [
+                    { value: 'manual', label: 'Manual（預設）', description: '編輯檔案、執行指令前先問你', icon: <Hand className={c.icon.sm} /> },
+                    { value: 'auto', label: 'Auto', description: 'Agent 自己核准例行動作，有風險的才問你', icon: <ShieldCheck className={c.icon.sm} /> },
+                    { value: 'yolo', label: 'Yolo', description: '尚未確認 Agent 碰不到 Pro 資料夾與交易服務', icon: <ShieldAlert className={c.icon.sm} />, disabled: true },
+                ],
+            }]}
+        />
+    );
+}
+
+function ConvMenu({ onClose }: { onClose: () => void }) {
+    return (
+        <Menu
+            label='分頁'
+            triggerLabel='更多'
+            trigger={<Ellipsis className={c.icon.sm} aria-hidden />}
+            triggerClassName={c.iconButton({ size: 'sm' })}
+            align='end'
+            groups={[
+                { items: [
+                    { key: 'rename', label: '重新命名', icon: <Pencil className={c.icon.sm} />, onSelect: () => undefined },
+                    { key: 'split', label: '移到右邊', icon: <Columns2 className={c.icon.sm} />, shortcut: '⌘\\', onSelect: () => undefined },
+                ] },
+                { items: [
+                    { key: 'close', label: '關閉分頁', shortcut: 'Delete', onSelect: onClose },
+                    { key: 'delete', label: '刪除對話', description: '停止、清本機紀錄、保留資料夾', tone: 'danger', icon: <Trash2 className={c.icon.sm} />, onSelect: () => undefined },
+                ] },
+            ]}
+        />
+    );
+}
+
+function AgentStationTabsDemo({ narrow }: { narrow?: boolean }) {
+    const [open, setOpen] = useState<Conv[]>(narrow ? ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'] : ['c1', 'c2', 'c3', 'c4']);
+    const [active, setActive] = useState<Conv | null>('c1');
+    const [mode, setMode] = useState<Perm>('manual');
+    const close = (v: Conv) => {
+        const i = open.indexOf(v);
+        const next = open.filter((x) => x !== v);
+        setOpen(next);
+        if (active === v) setActive(next[i] ?? next[i - 1] ?? null);
+    };
+    const add = () => {
+        const free = (Object.keys(CONVS) as Conv[]).find((k) => !open.includes(k));
+        if (!free) return;
+        setOpen([...open, free]);
+        setActive(free);
+    };
+    return (
+        <div className={`${g.editorFrame} ${narrow ? g.editorNarrow : ''}`}>
+            <EditorTabs<Conv>
+                label='對話'
+                value={active}
+                onChange={setActive}
+                onClose={close}
+                add={{ label: '新對話', onAdd: add }}
+                actions={active ? <ConvMenu onClose={() => close(active)} /> : undefined}
+                items={open.map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
+                className={g.editorRoot}
+                panelClassName={g.editorPanel}
+            >
+                <span>{active ? `「${CONVS[active].title}」的對話內容` : '沒有開著的對話。按 + 開新對話'}</span>
+                {!narrow && (
+                    <div className={g.composerRow}>
+                        <PermMenu mode={mode} onMode={setMode} />
+                    </div>
+                )}
+            </EditorTabs>
+        </div>
+    );
+}
+
+function AgentStationKitCard() {
+    return (
+        <Card title='編輯器式分頁 EditorTabs／選單 Menu' note='分頁可關閉（滑過或選中時出現關閉鈕；焦點在分頁上按 Delete）、可新增；太多時分頁列橫向捲動。選單打開後方向鍵移動、Enter 選、Esc 只關選單' className={g.full}>
+            <AgentStationTabsDemo />
+            <div className={g.row}>
+                <AgentStationTabsDemo narrow />
+                <div className={`${ui.menuPopup} ${g.menuStatic}`}>
+                    <div className={ui.menuGroupLabel}>權限模式（下一個回合生效）</div>
+                    <div className={ui.menuItem}>
+                        <span className={ui.menuItemIcon}><Hand className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>Manual（預設）</span><span className={ui.menuItemDesc}>編輯檔案、執行指令前先問你</span></span>
+                    </div>
+                    <div className={ui.menuItem} data-checked='' data-highlighted=''>
+                        <span className={ui.menuItemIcon}><ShieldCheck className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>Auto</span><span className={ui.menuItemDesc}>Agent 自己核准例行動作，有風險的才問你</span></span>
+                        <span className={ui.menuItemEnd}><Check className={c.icon.sm} aria-hidden /></span>
+                    </div>
+                    <div className={ui.menuItem} data-disabled=''>
+                        <span className={ui.menuItemIcon}><ShieldAlert className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>Yolo</span><span className={ui.menuItemDesc}>尚未確認 Agent 碰不到 Pro 資料夾與交易服務</span></span>
+                    </div>
+                    <div className={ui.menuSeparator} />
+                    <div className={ui.menuItem} data-tone='danger'>
+                        <span className={ui.menuItemIcon}><Trash2 className={c.icon.sm} aria-hidden /></span>
+                        <span className={ui.menuItemText}><span>刪除對話</span></span>
+                    </div>
+                    <div className={ui.menuFooter}>選單的靜態預覽：選中、滑過、停用、危險動作</div>
+                </div>
+            </div>
+        </Card>
+    );
+}
+
+// ---- 分頁群組分割（照 Orca 的 tab group）：左邊一格、右邊上下兩格；分頁可以排序、拖到別格、拖到邊緣開新的一格 ----
+
+interface SplitDemoState {
+    layout: TabGroupLayoutNode;
+    groups: Record<string, { tabs: Conv[]; active: Conv | null }>;
+    focused: string;
+}
+
+const SPLIT_DEMO_INITIAL: SplitDemoState = {
+    layout: {
+        type: 'split',
+        direction: 'horizontal',
+        ratio: 0.55,
+        first: { type: 'leaf', groupId: 'g1' },
+        second: { type: 'split', direction: 'vertical', first: { type: 'leaf', groupId: 'g2' }, second: { type: 'leaf', groupId: 'g3' } },
+    },
+    groups: { g1: { tabs: ['c1', 'c2'], active: 'c1' }, g2: { tabs: ['c3', 'c4'], active: 'c3' }, g3: { tabs: ['c5'], active: 'c5' } },
+    focused: 'g1',
+};
+
+// 重的內容（對話）：記掛上幾次，分割、收起、搬到別格時應該一直是 1。
+// 以元件實例計（StrictMode 開發時的模擬卸載、重掛沿用同一個實例，不算）
+const splitDemoInstances = new Map<Conv, Set<object>>();
+function SplitDemoConversation({ id }: { id: Conv }) {
+    const [instance] = useState(() => ({}));
+    const [count, setCount] = useState(0);
+    useEffect(() => {
+        const seen = splitDemoInstances.get(id) ?? new Set<object>();
+        seen.add(instance);
+        splitDemoInstances.set(id, seen);
+        setCount(seen.size);
+    }, [id, instance]);
+    return (
+        <div className={g.splitDemoBody}>
+            <span>「{CONVS[id].title}」的對話內容</span>
+            <span className={g.muted}>掛上 {count} 次（分割、收起、搬到別格時不重新掛上）</span>
+        </div>
+    );
+}
+
+function TabGroupSplitDemo() {
+    const [s, setS] = useState(SPLIT_DEMO_INITIAL);
+    const seq = useRef(3);
+    const setActive = (groupId: string, tab: Conv | null) =>
+        setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, active: tab } } }));
+    // 拿掉分頁；拖空的格子收起（焦點照 collapseGroupLayout）
+    const removeTab = (p: SplitDemoState, tab: Conv, nextFocus: string): SplitDemoState => {
+        const from = Object.keys(p.groups).find((id) => p.groups[id]!.tabs.includes(tab))!;
+        const src = p.groups[from]!;
+        const i = src.tabs.indexOf(tab);
+        const tabs = src.tabs.filter((t) => t !== tab);
+        const groups = { ...p.groups, [from]: { tabs, active: src.active === tab ? (tabs[i] ?? tabs[i - 1] ?? null) : src.active } };
+        if (tabs.length > 0 || Object.keys(groups).length === 1) return { ...p, groups, focused: nextFocus };
+        const collapsed = collapseGroupLayout(p.layout, nextFocus, from);
+        delete groups[from];
+        return { layout: collapsed.layout ?? p.layout, groups, focused: collapsed.activeGroupId };
+    };
+    const dropTab = (tab: Conv, target: { groupId: string; index?: number; splitDirection?: TabSplitDirection }) =>
+        setS((p) => {
+            // 目標格已經不在（例：拖曳中被收起）或分頁已經不在：不改
+            if (!p.groups[target.groupId] || !collectLayoutGroupIds(p.layout).has(target.groupId)) return p;
+            if (!Object.values(p.groups).some((grp) => grp.tabs.includes(tab))) return p;
+            let layout = p.layout;
+            let to = target.groupId;
+            const groups = { ...p.groups };
+            if (target.splitDirection) {
+                to = `g${++seq.current}`;
+                const horizontal = target.splitDirection === 'left' || target.splitDirection === 'right';
+                const first = target.splitDirection === 'left' || target.splitDirection === 'up';
+                layout = replaceLeaf(layout, target.groupId, buildSplitNode(target.groupId, to, horizontal ? 'horizontal' : 'vertical', first ? 'first' : 'second'));
+                groups[to] = { tabs: [], active: null };
+            }
+            const removed = removeTab({ ...p, layout, groups }, tab, to);
+            const dest = removed.groups[to]!;
+            const tabs = [...dest.tabs];
+            tabs.splice(target.index ?? tabs.length, 0, tab);
+            return { ...removed, groups: { ...removed.groups, [to]: { tabs, active: tab } } };
+        });
+    const ownerOf = (tab: Conv) => Object.keys(s.groups).find((id) => s.groups[id]!.tabs.includes(tab));
+    // 鍵盤也能做（UI-KIT-1）：每一格的分頁列右邊有自己的「移動分頁」選單，作用在那一格選中的分頁（排序、搬到下一格、
+    // 開新的分割）。拖曳只是捷徑，頁面要給這條路；選單綁在格子上，用 Tab 鍵走到別格時不會換成別格的分頁
+    const leaves = [...collectLayoutGroupIds(s.layout)];
+    const reorder = (groupId: string, delta: -1 | 1) =>
+        setS((p) => {
+            const grp = p.groups[groupId];
+            if (!grp?.active) return p;
+            const tabs = [...grp.tabs];
+            const i = tabs.indexOf(grp.active);
+            const j = i + delta;
+            if (i < 0 || j < 0 || j >= tabs.length) return p;
+            [tabs[i], tabs[j]] = [tabs[j]!, tabs[i]!];
+            return { ...p, groups: { ...p.groups, [groupId]: { ...grp, tabs } } };
+        });
+    const moveMenu = (groupId: string) => {
+        const grp = s.groups[groupId];
+        const activeTab = grp?.active ?? null;
+        const activeIndex = activeTab ? (grp?.tabs.indexOf(activeTab) ?? -1) : -1;
+        const nextGroup = leaves.length > 1 ? leaves[(leaves.indexOf(groupId) + 1) % leaves.length] : undefined;
+        const canSplit = activeTab !== null && (grp?.tabs.length ?? 0) > 1;
+        return (
+            <Menu
+                label='移動分頁'
+                triggerLabel={activeTab ? `移動「${CONVS[activeTab].title}」` : '移動分頁'}
+                trigger={<Columns2 className={c.icon.sm} aria-hidden />}
+                triggerClassName={c.iconButton({ size: 'sm' })}
+                align='end'
+                disabled={activeTab === null}
+                groups={[
+                    {
+                        label: '排序',
+                        items: [
+                            { key: 'left', label: '往前移', disabled: activeIndex <= 0, onSelect: () => reorder(groupId, -1) },
+                            { key: 'right', label: '往後移', disabled: activeIndex < 0 || activeIndex >= (grp?.tabs.length ?? 0) - 1, onSelect: () => reorder(groupId, 1) },
+                        ],
+                    },
+                    {
+                        label: '搬移與分割',
+                        items: [
+                            { key: 'next', label: '搬到下一格', disabled: nextGroup === undefined, onSelect: () => activeTab && nextGroup && dropTab(activeTab, { groupId: nextGroup }) },
+                            { key: 'split-right', label: '往右開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId, splitDirection: 'right' }) },
+                            { key: 'split-down', label: '往下開新的一格', disabled: !canSplit, onSelect: () => activeTab && dropTab(activeTab, { groupId, splitDirection: 'down' }) },
+                        ],
+                    },
+                ]}
+            />
+        );
+    };
+    return (
+        <div className={g.splitDemoFrame}>
+            <TabGroupSplitLayout<string, Conv>
+                layout={s.layout}
+                groups={Object.entries(s.groups).map(([id, grp]) => ({ id, activeTabId: grp.active, tabOrder: grp.tabs }))}
+                focusedGroupId={s.focused}
+                onFocusGroup={(focused) => setS((p) => (p.focused === focused ? p : { ...p, focused }))}
+                onSplitRatioChange={(path, ratio) => setS((p) => ({ ...p, layout: updateSplitRatio(p.layout, path ? path.split('.') : [], ratio) }))}
+                onDropTab={dropTab}
+                onReorderTabs={(groupId, tabs) => setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, tabs } } }))}
+                onPreviewDragActiveTab={({ groupId, tabId, activeGroupId }) =>
+                    setS((p) => ({ ...p, focused: activeGroupId, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, active: tabId } } }))}
+                renderGroup={(groupId) => (
+                    <TabGroupPanel
+                        groupId={groupId}
+                        strip={
+                            <EditorTabs<Conv>
+                                groupId={groupId}
+                                label='對話'
+                                value={s.groups[groupId]?.active ?? null}
+                                onChange={(v) => setActive(groupId, v)}
+                                onClose={(v) => setS((p) => removeTab(p, v, p.focused))}
+                                actions={moveMenu(groupId)}
+                                items={(s.groups[groupId]?.tabs ?? []).map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
+                            />
+                        }
+                    />
+                )}
+            />
+            {(Object.keys(CONVS) as Conv[]).map((v) => {
+                const groupId = ownerOf(v);
+                return (
+                    <RetainedPaneHost<string>
+                        key={v}
+                        groupId={groupId}
+                        isVisible={groupId !== undefined && s.groups[groupId]!.active === v}
+                        onFocusOwningGroup={(focused) => setS((p) => (p.focused === focused ? p : { ...p, focused }))}
+                    >
+                        <SplitDemoConversation id={v} />
+                    </RetainedPaneHost>
+                );
+            })}
+        </div>
+    );
+}
+
+function TabGroupSplitCard() {
+    return (
+        <Card
+            title='分頁群組分割 TabGroupSplitLayout'
+            note='照 Orca 的 tab group。拖分隔線或用方向鍵（Shift 一次 10%、Home／End）調整，範圍 15–85%，拖拉中按 Esc 取消；分頁拖 12px 開始：在分頁列上排序、拖到別格、拖到某一格左右 20% 或內容上下 20% 開新的一格（藍色色塊標出新的一格），拖曳中按 Esc 取消、按鍵不會傳到下單快捷鍵。每一格分頁列右邊的「移動分頁」選單是鍵盤的替代路徑。拖空的格子收起；不是焦點的格子分頁列變暗'
+            className={g.full}
+        >
+            <TabGroupSplitDemo />
+        </Card>
     );
 }
 
@@ -442,6 +805,36 @@ function OrderCompare({ mode }: { mode: string }) {
     );
 }
 
-export function Gallery({ view, mode }: { view: 'all' | 'order'; mode: string }) {
+export function Gallery({ view, mode }: { view: 'all' | 'order' | 'titles'; mode: string }) {
+    if (view === 'titles') return <FuturesTitles />;
     return view === 'order' ? <OrderCompare mode={mode} /> : <Overview mode={mode} />;
+}
+
+// ---- 期貨面板標題的月份／到期標籤（#423）：各面板寬度下的實際 PanelChrome ----
+
+const TITLE_WIDTHS = [420, 320, 265, 200, 135];
+const TITLE_ROWS: { label: string; props: React.ComponentProps<typeof PanelChrome> }[] = [
+    { label: 'K 線（連續月）', props: { title: 'K 線', symbolCode: 'TMFR1', symbolName: '微型臺指期貨 近月', symbolTags: ['202612', '12/16 到期'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '報價（最後交易日）', props: { title: '報價', symbolCode: 'TXFR1', symbolName: '臺股期貨 近月', symbolTags: ['202611', '11/18 今日結算'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '下單（指定月）', props: { title: '下單', symbolCode: 'TXFL6', symbolName: '臺股期貨', symbolTags: ['202612', '12/16 到期'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '閃電下單（只加到期日）', props: { title: '閃電下單', symbolCode: 'TXFR1', symbolTags: ['12/16 到期'], onRemove: () => undefined, onPopout: () => undefined } },
+    { label: '股票（不變）', props: { title: 'K 線', symbolCode: '2330', symbolName: '台積電', onRemove: () => undefined, onPopout: () => undefined } },
+];
+
+function FuturesTitles() {
+    return (
+        <div style={{ padding: 16, display: 'grid', gap: 12 }}>
+            {TITLE_ROWS.map(row => (
+                <div key={row.label} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'flex-start' }}>
+                    <div style={{ width: '100%', fontSize: vars.fontSize[2], color: vars.color.mutedForeground }}>{row.label}</div>
+                    {TITLE_WIDTHS.map(w => (
+                        <div key={w} className={panel.panel} style={{ width: w, flexShrink: 0 }}>
+                            <PanelChrome {...row.props} />
+                            <div style={{ fontSize: vars.fontSize[1], color: vars.color.mutedForeground, padding: '2px 8px' }}>{w}px</div>
+                        </div>
+                    ))}
+                </div>
+            ))}
+        </div>
+    );
 }

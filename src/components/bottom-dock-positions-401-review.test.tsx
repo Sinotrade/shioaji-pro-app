@@ -1,4 +1,5 @@
 import { reconcileOrdersOnce } from '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 import { createElement, type ComponentProps } from 'react';
@@ -9,9 +10,10 @@ const mocks = vi.hoisted(() => ({ place: vi.fn(), stock: vi.fn(), notify: vi.fn(
 vi.mock('../lib/trade', () => ({ placeQuickOrder: mocks.place, placeStockExitByShares: mocks.stock, notify: mocks.notify }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: code === '2330' ? 'STK' : code === '030392' ? 'WRT' : 'FUT' }) }));
-vi.mock('../lib/server-info-store', () => ({ useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }), subscribeServerInfo: () => () => undefined, getServerModeVersion: () => 0 }));
+vi.mock('../lib/server-info-store', () => ({ captureServerMode: () => () => true, useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }), subscribeServerInfo: () => () => undefined, getServerModeVersion: () => 0 }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: 1400 }) }));
 import { PositionsPane } from './bottom-dock-positions';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { ArmLockButton, ConfirmButton } from './bottom-dock-shared';
 const selected: Account = { account_type: 'F', broker_id: 'BR', account_id: 'SELECTED', signed: true, person_id: '', username: '' };
 const owner = { ...selected, account_id: 'OWNER' };
@@ -133,4 +135,12 @@ it('the dispatch guard reads the latest store rows, not props a deferred publish
     // the store marked the book 待對帳; React has not been notified yet
     latest = [{ ...position, reconcileReason: '成交待對帳' }];
     expect(() => beforeSend!()).toThrow('待對帳');
+});
+
+it.each(['平', '反'])('%s compares the mode with the one the position was shown in, also with the order confirmation on', async label => {
+    await mount(position);
+    vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('伺服器目前是正式環境'), { mutationNotStarted: true as const }));
+    await click(label);
+    expect(vi.mocked(ensureServerMode).mock.calls[0]![1]?.dialog).toBeFalsy();
+    expect(mocks.place).not.toHaveBeenCalled();
 });
