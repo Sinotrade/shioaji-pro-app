@@ -200,6 +200,21 @@ it('cannot switch while an order confirmation is open', async () => {
     expect(tab('一般').props.disabled).toBe(false);
 });
 
+it('a close still being checked locks 平倉 of that product only, not of the next one shown', async () => {
+    const sent = deferred<unknown[]>();
+    m.exit.mockReturnValueOnce(sent.promise);
+    await mount();
+    await click(button('啟用閃電下單'));
+    await act(async () => { button('平倉').props.onClick({}); });
+    expect(button('平倉').props.disabled).toBe(true);
+    const next = { contract: other, flash: { trades: [], positions: [{ ...held, code: '2330' }] } };
+    await show(next);
+    const arm = all('啟用閃電下單')[0];
+    if (arm) await click(arm);
+    expect(button('平倉').props.disabled).toBe(false);
+    await act(async () => { sent.resolve([]); });
+});
+
 it('cannot switch while 平倉 is stopping protections and sending; can once a stock close is out', async () => {
     const stop = deferred<{ stopped: number; blocked: string[]; failed: string[]; restore: never[] }>();
     m.stop.mockReturnValue(stop.promise);
