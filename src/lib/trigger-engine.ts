@@ -2585,7 +2585,8 @@ function putBack(t: TriggerOrder, { rec, siblings, gk }: Reserved) {
     // a 'fill' OCO sibling locked on this (never sent) order watches again
     triggers = triggers.map(x => {
         if (x.ocoLock !== rec.id) return x;
-        if (!x.cross) restoreCheck.set(x.id, 'resume');
+        // the user had 送出 open for a while: a price past by now asks first
+        if (t.pending && !x.cross) restoreCheck.set(x.id, 'resume');
         return { ...x, ocoLock: undefined, ...(x.cross ? { awaitingRecross: true } : {}) };
     });
     const back = [t, ...siblings].filter(x => !triggers.some(y => y.id === x.id));
