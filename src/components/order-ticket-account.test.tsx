@@ -163,3 +163,16 @@ it('does not send when the server mode changes while the confirmation is open (s
     expect(m.future).not.toHaveBeenCalled();
     expect(feedback()).toContain('伺服器');
 });
+
+it('the environment beside the account follows the server, not the first answer', async () => {
+    const mode = (simulation: boolean) => act(async () => { observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo); });
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    expect(feedback()).toContain('環境未確認');
+    await mode(true);
+    expect(feedback()).not.toMatch(/環境未確認|正式/);
+    await act(async () => { forgetServerInfo(''); });
+    expect(feedback()).toContain('環境未確認');
+    await mode(false);
+    expect(feedback()).toContain('正式');
+    expect(feedback()).not.toContain('環境未確認');
+});

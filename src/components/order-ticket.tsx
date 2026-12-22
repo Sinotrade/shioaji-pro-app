@@ -46,7 +46,7 @@ import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
@@ -215,7 +215,8 @@ function TwOrderTicket({
     // ---- multi-account: chip + split-order (分倉) state ----
     const [acctMenuOpen, setAcctMenuOpen] = useState(false);
     const chipRef = useRef<HTMLDivElement>(null);
-    const [simulation, setSimulation] = useState<boolean | null>(null);
+    // 跟著共用的伺服器資訊：同一位址換成正式時，帳號旁馬上標「正式」
+    const simulation = useServerInfo()?.simulation;
     const [splitOpen, setSplitOpen] = useState(false);
     const [splitMode, setSplitMode] = useState<'ratio' | 'fixed'>('ratio');
     const [ratios, setRatios] = useState<Record<string, string>>({});
@@ -258,19 +259,9 @@ function TwOrderTicket({
         setAcctMenuOpen(false);
     }, [contract.code, isFutures]);
 
-    // 正式環境判斷：chip 上的 danger 視覺（下錯戶的最後防線）
+    // 正式環境判斷：chip 上的 danger 視覺（下錯戶的最後防線）。這裡只問一次，結果進共用 store
     useEffect(() => {
-        let alive = true;
-        fetchInfo()
-            .then((i) => {
-                if (alive) setSimulation(i.simulation);
-            })
-            .catch(() => {
-                if (alive) setSimulation(null);
-            });
-        return () => {
-            alive = false;
-        };
+        void fetchInfo().catch(() => undefined);
     }, []);
 
     // click outside closes the account menu
@@ -657,6 +648,7 @@ function TwOrderTicket({
     );
     const multi = routable.length >= 2;
     const production = simulation === false;
+    const modeUnknown = typeof simulation !== 'boolean';
 
     // ---- split allocation（比例＝largest remainder；固定＝直接數量）----
     const ratioSum = routable.reduce(
@@ -931,7 +923,7 @@ function TwOrderTicket({
                                     : undefined
                             }
                             title={`下單帳號 ${maskName(activeAccount.username, priv)}${
-                                production ? '（正式環境）' : ''
+                                production ? '（正式環境）' : modeUnknown ? '（環境未確認）' : ''
                             }${multi ? ' — 點擊切換（與帳務查詢同步）' : ''}`}
                         >
                             {acctTag} {activeAccount.broker_id}-
@@ -940,6 +932,9 @@ function TwOrderTicket({
                         </button>
                         {production && (
                             <span className={styles.prodTag}>正式</span>
+                        )}
+                        {modeUnknown && (
+                            <span className={styles.modeUnknownTag} title='還不知道目前連到模擬還是正式環境'>環境未確認</span>
                         )}
                         {acctMenuOpen && (
                             <div className={styles.acctMenu}>

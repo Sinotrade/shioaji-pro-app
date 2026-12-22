@@ -658,6 +658,15 @@ function notePositionsOrigin() {
     positionsOrigin = { base, simulation: knownServerInfo()?.simulation ?? known };
 }
 
+/** 換了伺服器或模式：舊環境的庫存不留到新查詢回來（失敗時也不會被當成上次資料） */
+function dropPositionsFromElsewhere() {
+    positionsOrigin = null;
+    serverPositions = [];
+    publish({ positions: [], positionStatusByAccount: undefined, positionsStatus: 'loading', positionsError: null,
+        positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: null });
+    syncPositionQuotes();
+}
+
 export async function refreshUsPositions(): Promise<void> {
     if (!serverReadsReady()) return;
     const seq = ++positionsSeq;
@@ -671,14 +680,7 @@ export async function refreshUsPositions(): Promise<void> {
     const mode = getServerModeVersion();
     const superseded = () => seq !== positionsSeq;
     const stale = () => base !== getApiBase() || mode !== getServerModeVersion();
-    if (positionsFromElsewhere()) {
-        // 換了伺服器或模式：舊環境的庫存不留到新查詢回來（失敗時也不會被當成上次資料）
-        positionsOrigin = null;
-        serverPositions = [];
-        publish({ positions: [], positionStatusByAccount: undefined, positionsStatus: 'loading', positionsError: null,
-            positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: null });
-        syncPositionQuotes();
-    }
+    if (positionsFromElsewhere()) dropPositionsFromElsewhere();
     publish({ positionsStatus: state.positionsStatus === 'ready' ? 'ready' : 'loading' });
     const capability = await hasUsPortfolioCapability();
     if (superseded()) return;
@@ -1003,6 +1005,8 @@ export function startUsTradingState() {
         const base = getApiBase();
         if (mode === knownMode && base === knownBase) return;
         knownMode = mode; knownBase = base;
+        // 已知模式真的換了：馬上清掉，不等下面的重查（第一次得知模式不算換）
+        if (typeof positionsOrigin?.simulation === 'boolean' && positionsFromElsewhere()) dropPositionsFromElsewhere();
         if (modeTimer) clearTimeout(modeTimer);
         modeTimer = setTimeout(() => {
             modeTimer = null;

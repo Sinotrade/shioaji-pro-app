@@ -293,13 +293,33 @@ const confirmedModes = new Map<string, boolean>();
 /** Which server and mode each account's position rows were read from. `confirmed` is false
  * when the mode was unknown during the read; `simulation` is then the next mode confirmed. */
 const positionRowsFrom = new Map<string, { base: string; simulation?: boolean; confirmed: boolean }>();
-function confirmMode() {
+/** True when this server is now confirmed in the other mode than before. */
+function confirmMode(): boolean {
     const mode = knownServerInfo()?.simulation;
-    if (typeof mode !== 'boolean') return;
+    if (typeof mode !== 'boolean') return false;
     const base = getApiBase();
+    const switched = confirmedModes.has(base) && confirmedModes.get(base) !== mode;
     confirmedModes.set(base, mode);
     // Rows read while the mode was unknown can belong to this mode, never to a later one
     for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
+    return switched;
+}
+/** simulation ↔ production on the same server: holdings and funds of the
+ * other mode must not stay on screen (or count as today's P&L) until the new
+ * read ends. The tabs go back to not read yet; the mode change itself asks
+ * for that read. A reconnect in the same mode never gets here. */
+function dropOtherModeAccounts() {
+    // reports, baselines and issues of the old mode go first
+    ensurePositionEnvironment();
+    const gone = new Set([...positionRowsFrom].filter(([, from]) => from.base === getApiBase()
+        && from.simulation !== confirmedModes.get(from.base)).map(([key]) => key));
+    state = { ...state,
+        positions: state.positions.filter(p => p.account && !gone.has(accountKey(p.account))),
+        positionStatusByAccount: Object.fromEntries(Object.entries(state.positionStatusByAccount ?? {}).filter(([key]) => !gone.has(key))),
+        funds: undefined, balance: undefined, margin: undefined, balanceAccount: undefined, marginAccount: undefined };
+    syncQuery('positions', { updatedAt: null, failure: null });
+    syncQuery('account', { updatedAt: null, failure: null });
+    publish();
 }
 confirmMode();
 // This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
@@ -307,13 +327,14 @@ let ordersModeRelearned = false;
 const stopOrdersMode = subscribeServerInfo(() => {
     const version = getServerModeVersion();
     const known = typeof knownServerInfo()?.simulation === 'boolean';
-    confirmMode();
+    const switched = confirmMode();
     const invalidated = version !== ordersModeVersion || !known;
     ordersModeVersion = version;
     // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
     // Unknown → known only re-learns the mode: reads the main window completed meanwhile stay valid, or a late local /info
     // would leave the chart pending forever.
     if (invalidated) invalidateOrdersSnapshot(ordersModeKnown);
+    if (switched && !isMirror) dropOtherModeAccounts();
     if (known && !ordersModeKnown) {
         ordersModeRelearned = true;
         queueMicrotask(() => { ordersModeRelearned = false; });

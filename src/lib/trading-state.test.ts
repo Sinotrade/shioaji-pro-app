@@ -922,10 +922,12 @@ it.each(['positions', 'orders', 'balance', 'margin'] as const)('discards an unsi
         let run!: Promise<void>;
         await act(async () => { run = store.refreshTradingState(); });
         expect(read).toHaveBeenCalledOnce();
-        const before = store.getTradingState();
         if (change === 'unknown') info.forgetServerInfo('http://fixture.invalid');
         else info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
         if (change === 'roundtrip') info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        // a known switch has already dropped the other mode's rows: the late answer must not touch what is left
+        const before = store.getTradingState();
+        if (change !== 'unknown') expect(before).toMatchObject({ positions: [], funds: undefined });
         pending.resolve(stage === 'positions' ? [{ ...baseline(), quantity: 9999 }]
             : stage === 'orders' ? [{ order: { id: 'stale-mode' }, status: { status: 'Submitted' } }]
             : stage === 'balance' ? { acc_balance: 9999, date: '2026-09-12', errmsg: '' } : { equity: 9999 });
@@ -2896,7 +2898,7 @@ it('rows left from another mode are not this environment’s until the account i
     observe(false);
     mocks.positions.mockRejectedValue(new Error('offline'));
     await act(async () => { await store.refreshTradingStateForModeChange(); });
-    expect(store.getTradingState().positions).toHaveLength(1);
+    expect(store.getTradingState().positions).toEqual([]);
     expect(store.positionRowsCurrent(account)).toBe(false);
     // /info 暫時失敗：已經知道換過模式，不能又當成目前的列
     info.observeServerInfo(info.beginServerInfoRequest(), undefined);
@@ -2954,4 +2956,60 @@ it('a mode confirmed on another server does not hide this server’s rows', asyn
         info.forgetServerInfo(home);
         expect(store.positionRowsCurrent(account)).toBe(true);
     } finally { base.mockRestore(); }
+});
+
+describe('holdings when the server comes back in the other mode', () => {
+    const setup = async () => {
+        const info = await import('./server-info-store');
+        const observe = (simulation: boolean) => act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo); });
+        const forget = () => act(async () => { info.forgetServerInfo('http://fixture.invalid'); });
+        await observe(true);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().positions).toHaveLength(1);
+        expect(store.getTradingState().funds).toHaveLength(1);
+        return { observe, forget };
+    };
+    it.each([false, true])('drops them before the new read ends (mode unknown in between: %s)', async unknownFirst => {
+        const { observe, forget } = await setup();
+        if (unknownFirst) await forget();
+        await observe(false);
+        const cleared = store.getTradingState();
+        expect(cleared.positions).toEqual([]);
+        expect(cleared.funds).toBeUndefined();
+        // not read yet: neither 沒有持倉 nor a confirmed zero for exits and today's P&L
+        expect(cleared.positionStatusByAccount).toEqual({});
+        expect(cleared.queries.positions.updatedAt).toBeNull();
+        expect(cleared.queries.account.updatedAt).toBeNull();
+        mocks.positions.mockResolvedValue([{ ...baseline(), code: '2317' }]);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().positions.map(p => p.code)).toEqual(['2317']);
+        expect(store.getTradingState().queries.positions).toMatchObject({ needsReconcile: false, updatedAt: expect.any(Number) });
+    });
+    it('an empty list of the other mode is not shown as 沒有持倉 either', async () => {
+        const { observe } = await setup();
+        mocks.positions.mockResolvedValue([]);
+        vi.advanceTimersByTime(1600);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        expect(store.getTradingState().queries.positions.updatedAt).not.toBeNull();
+        await observe(false);
+        expect(store.getTradingState().queries.positions.updatedAt).toBeNull();
+    });
+    it('keeps them when the same mode comes back', async () => {
+        const { observe, forget } = await setup();
+        const before = store.getTradingState();
+        await forget();
+        await observe(true);
+        expect(store.getTradingState().positions).toEqual(before.positions);
+        expect(store.getTradingState().funds).toEqual(before.funds);
+        expect(store.getTradingState().queries.positions.updatedAt).toBe(before.queries.positions.updatedAt);
+    });
+    it('rows read before the mode was known again stay: they are already the new server’s', async () => {
+        const { observe, forget } = await setup();
+        await forget();
+        mocks.positions.mockResolvedValue([{ ...baseline(), code: '2317' }]);
+        vi.advanceTimersByTime(1600);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        await observe(false);
+        expect(store.getTradingState().positions.map(p => p.code)).toEqual(['2317']);
+    });
 });

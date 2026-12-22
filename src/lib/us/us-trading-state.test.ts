@@ -532,6 +532,18 @@ describe('partial H failure and the rows other code derives from the last full r
         expect(rows()).toEqual(['0000001:AAPL:1']);
     });
 
+    it('drops them the moment the other mode is known, before the re-read is even sent', async () => {
+        vi.useFakeTimers();
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        us.startUsTradingState();
+        await us.refreshUsPositions();
+        expect(rows().length).toBeGreaterThan(0);
+        observeServerInfo(beginServerInfoRequest(), undefined);
+        expect(rows().length).toBeGreaterThan(0);
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        expect(us.getUsTradingState()).toMatchObject({ positions: [], positionsStatus: 'loading', positionsUpdatedAt: null });
+    });
+
     it('drops rows read before the mode was known once another environment may be behind them', async () => {
         observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
         m.positions.mockRejectedValue(new Error('offline'));
