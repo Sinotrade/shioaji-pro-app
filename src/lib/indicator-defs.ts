@@ -65,6 +65,8 @@ export interface IndicatorDef {
     outputs: OutputDef[];
     // horizontal reference levels drawn in the sub-pane (e.g. RSI 30/70)
     levels?: number[];
+    /** 自訂指標的程式碼：有這一欄的不能呼叫 compute，要經由 CustomFeed 在背景計算。 */
+    customSource?: string;
     compute: (
         bars: Candle[],
         p: Record<string, number>,

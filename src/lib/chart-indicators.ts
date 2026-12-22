@@ -12,6 +12,7 @@ import {
     type SeriesDataItemTypeMap,
     type UTCTimestamp,
 } from 'lightweight-charts';
+import type { CustomFeed } from './custom-compute';
 import { addIndicatorLineSeries } from './gapped-line';
 import {
     colorWithOpacity,
@@ -37,6 +38,8 @@ export function renderIndicatorSeries(
     bars: Candle[],
     tfMinutes: number,
     colors: ChartColors,
+    // 自訂指標在背景計算：算好後 feed 會通知呼叫端重畫；沒給就不畫自訂指標
+    custom?: { feed: CustomFeed; dataKey: string; version: unknown },
 ): IndicatorLegendItem[] {
     const legend: IndicatorLegendItem[] = [];
     if (bars.length === 0) return legend;
@@ -59,7 +62,12 @@ export function renderIndicatorSeries(
         }
         let out: Record<string, IndicatorPoint[]>;
         try {
-            out = def.compute(bars, params);
+            if (def.customSource !== undefined) {
+                if (!custom) continue;
+                out = custom.feed.read(inst.id, def, bars, params, custom.dataKey, custom.version).points;
+            } else {
+                out = def.compute(bars, params);
+            }
         } catch {
             continue; // 壞參數/壞自訂碼不能拖垮圖表
         }

@@ -8,12 +8,13 @@ import path from 'node:path';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { isolatedWorkerPlugin } from '../isolated-worker-plugin';
 
 const root = path.resolve(__dirname, '../..');
 
 export default defineConfig({
     root: __dirname,
-    plugins: [react(), vanillaExtractPlugin()],
+    plugins: [isolatedWorkerPlugin(), react(), vanillaExtractPlugin()],
     resolve: { alias: { '@modules': path.resolve(root, 'src/modules-stub/index.ts') } },
     define: {
         'process.env': {},

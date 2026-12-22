@@ -16,5 +16,5 @@
         "noEmit": true,
         "types": ["node"]
     },
-    "include": ["vite.config.ts", "src/lib/build-version.ts", "scripts/dev-etf-proxy.ts", "src/lib/public-metadata-routes.ts"]
+    "include": ["vite.config.ts", "src/lib/build-version.ts", "scripts/dev-etf-proxy.ts", "scripts/isolated-worker-plugin.ts", "src/lib/public-metadata-routes.ts"]
 }
