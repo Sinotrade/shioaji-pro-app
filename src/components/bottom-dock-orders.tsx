@@ -1,4 +1,4 @@
-import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
+import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
@@ -675,7 +675,7 @@ export function OrdersPane({
                                         styles.statusChip[statusKind(st)]
                                     }
                                 >
-                                    {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st, t.order.ordno)}
+                                    {orderRowStatusLabel(t)}
                                 </span>
                             </td>
                             {size === 'wide' && (
@@ -813,7 +813,7 @@ export function OrdersPane({
                                 title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
-                                {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st, t.order.ordno)}
+                                {orderRowStatusLabel(t)}
                             </span>
                         </div>
                         <div className={styles.cardLine}>
