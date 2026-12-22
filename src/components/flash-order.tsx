@@ -28,7 +28,7 @@ import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, fla
     protectConditionProblem, protectEffect, triggerConditionProblem, triggerIntent, triggerKind, triggerSendOf, triggerSendText, type LadderMark } from '../lib/flash-trigger';
 import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks';
 import type { TriggerValidity } from '../lib/trigger-engine';
-import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
+import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadCloses, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
 import { FlashProtectStrip } from './flash-protect';
 import {
@@ -52,7 +52,7 @@ import { useBookLock } from '../hooks/use-book-lock';
 import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
-import { maskMoney, usePrivacyMoney } from '../lib/privacy';
+import { maskMoney, secretMoney, usePrivacyMoney } from '../lib/privacy';
 import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { isSharedOrder, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { noteOrderTraceEntry } from '../lib/order-trace';
@@ -77,7 +77,9 @@ import * as styles from './flash-order.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
-import { exitLimitProblem } from '../lib/taifex-order-limit';
+import { splitParts, splitStoppedText, stopSplits, type SplitOutcome } from '../lib/order-split';
+import { OrderSplitRow } from './order-split-row';
+import { stillOpenText } from '../lib/taifex-order-limit';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
 import { BookLockLabel } from './book-lock-label';
@@ -1382,7 +1384,9 @@ function FlashOrderTw({
                     // 確認之後重新查可否融資券（不用快取）：確認期間變成 0 就不送；
                     // 查詢失敗照樣不擋（由券商端決定）
                     ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
-                    beforeSend: guarded,
+                    split: { quiet: true },
+                    // 拆單的後面幾筆是同一張單；持倉已因前一筆改變，不再重新判斷進場／減倉
+                    beforeSend: part => { if (part === 0) guarded(); },
                     ...(oddLot ? { orderLot: 'IntradayOdd' as const } : {}),
                     ...(creditOn ? { orderCond: clickCredit.cond, daytradeShort: clickCredit.daytradeShort } : {}),
                     // 委託條件：效期用於限價；期貨另帶倉別與市價鈕的價別
@@ -1390,6 +1394,13 @@ function FlashOrderTw({
                     ...(futures ? { ocType: clickOrder.octype ?? 'Auto', futuresPriceType: clickOrder.priceType } : {}),
                 },
             );
+            const stopped = trade.split && splitStoppedText(trade.split);
+            if (stopped) {
+                notify({ kind: 'err', title: '閃電下單只送出部分', body: `${capturedContract.code} ${stopped}` });
+                if (trade.split!.unknown > 0) reconcileAfterUnknownOutcome();
+                onOrdersChangedRef.current?.();
+                return;
+            }
             const conditions = quickOrderNote({
                 market: price === null,
                 futures,
@@ -1402,7 +1413,7 @@ function FlashOrderTw({
                 title: `⚡ ${oddLot ? '零股' : ''}${label ?? ''}${action === 'Buy' ? '買進' : '賣出'}已送出`,
                 body: `${capturedContract.code} ${q}${oddLot ? ' 股' : ''} @ ${
                     price === null ? '市價' : fmtPrice(price)
-                }${conditions ? ` · ${conditions}` : ''}（${orderStatusWithNumber(trade)}）${
+                }${conditions ? ` · ${conditions}` : ''}（${trade.split ? `拆成 ${trade.split.parts} 筆，都已送出` : orderStatusWithNumber(trade)}）${
                     prot.protect.on ? ' · 減倉，未附加停損停利' : ''}`,
             });
             onOrdersChangedRef.current?.();
@@ -1685,6 +1696,8 @@ function FlashOrderTw({
         const code = contractRef.current.code;
         // the context is fixed at the click: a product switched meanwhile cancels nothing of it
         const guard = cancelGuard();
+        // 拆單還沒送出的各筆先停
+        stopSplits({ account: capturedAccount, codes: [code, contractRef.current.target_code ?? code] }, '已按全刪');
         // #216 全刪 also ends this product's 停損停利 (never while an exit is out)
         const stop = await flashStopProtections(protectionScopeOf(capturedAccount));
         const protectNote = stop.blocked.length
@@ -1725,6 +1738,7 @@ function FlashOrderTw({
             // the context is fixed at the click: a product or account switched meanwhile cancels nothing
             const guard = cancelGuard();
             const c = contractRef.current;
+            stopSplits({ account: capturedAccount, codes: [code, c.target_code ?? code], action: side === 'buy' ? 'Buy' : 'Sell' }, side === 'buy' ? '已按買全刪' : '已按賣全刪');
             const title = side === 'buy' ? '⚡ 買全刪' : '⚡ 賣全刪';
             const mine = tradesRef.current.filter(t => accountMatches((t as Trade & { account?: Account }).account ?? t.order.account, capturedAccount));
             const targets = flashWorkingOrders(mine, totalsScope(c, oddRef.current), flashTotalsSince(contractMarket(c.security_type) === 'S'))[side];
@@ -1771,7 +1785,9 @@ function FlashOrderTw({
             return;
         }
         // 期交所市價單口數上限：送不出去就不動停損停利
-        const over = stock ? null : exitLimitProblem(contract, { price_type: 'MKT', quantity: Math.abs(pos.net) });
+        // 自動拆單開啟時拆成幾筆
+        const how = stock ? null : splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity: Math.abs(pos.net), entry: false });
+        const over = how && 'problem' in how ? `${how.problem}；${stillOpenText(secretMoney(`${Math.abs(pos.net)} 口`))}` : null;
         if (over) {
             inflightRef.current.delete(key); force();
             notify({ kind: 'err', title: '平倉未送出', body: `${over}；停損停利維持不變` });
@@ -1818,12 +1834,25 @@ function FlashOrderTw({
                     }
                     return;
                 }
-                let closeId: string | null = null;
+                let closeIds: string[] = [];
+                let split: SplitOutcome | undefined;
                 if (stock) {
                     await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend });
                 } else {
-                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend });
-                    closeId = trade?.order?.id ?? null;
+                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account),
+                        split: { entry: false, quiet: true }, beforeSend: part => { if (part === 0) beforeSend(); } });
+                    split = trade?.split;
+                    closeIds = (split?.trades ?? [trade]).flatMap(t => t?.order?.id ? [t.order.id] : []);
+                }
+                const stopped = split && splitStoppedText(split, secretMoney);
+                if (split && stopped) {
+                    notify({ kind: 'err', title: '平倉只送出部分', body: `${contract.code} ${stopped}` });
+                    onOrdersChangedRef.current?.();
+                    if (split.unknown > 0) {
+                        reconcileAfterUnknownOutcome();
+                        if (stop.restore.length) notify({ kind: 'err', title: '停損停利已取消（未受保護）', body: `${contract.code}：平倉有一筆結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
+                        return;
+                    }
                 }
                 // quantities in the product's unit (口／張／股), not a count of orders
                 const lots = stop.restore.filter(r => !r.odd).reduce((n, r) => n + r.quantity, 0);
@@ -1831,7 +1860,7 @@ function FlashOrderTw({
                 const protectedText = stock && shares
                     ? `已先取消停損停利（${lots} 張、${shares} 股）；`
                     : lots > 0 ? `已先取消停損停利（${lots} ${unit}）；` : stop.stopped ? '已先取消停損停利；' : '';
-                notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${protectedText}請以委託與成交回報確認結果${
+                if (!stopped) notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${split ? `拆成 ${split.parts} 筆；` : ''}${protectedText}請以委託與成交回報確認結果${
                     restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
                 onOrdersChangedRef.current?.();
                 // 股票不會恢復停損停利，送出後只剩核對，可以切換；期貨等停損停利恢復（或確定不用恢復）才放開
@@ -1840,7 +1869,7 @@ function FlashOrderTw({
                     await stockWatch();
                 } else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
-                    await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
+                    await watch(() => flashReadCloses(account, closeIds));
                 }
             } catch (error) {
                 if (stock) release();
@@ -2138,6 +2167,7 @@ function FlashOrderTw({
                     )}
                 </button>
             </div>
+            {market === 'F' && <OrderSplitRow inPanel contract={contract} order={{ price_type: panelOrder.priceType ?? 'MKT', order_type: 'IOC', quantity: qty, entry: true }} />}
             <div className={styles.actionBar}>
                 <button
                     className={`${styles.mktBtn.buy} ${armedView && !odd && !warrantMarketBlock && !buyBlock ? '' : styles.disabledCell} ${warrantMarketBlock ? styles.ruleLocked : ''}`}

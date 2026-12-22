@@ -30,8 +30,10 @@ import { placeQuickOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { ContractBase } from '../types/contract';
 import type { Trade } from '../types/order';
+import { secretMoney } from '../privacy';
 import { exchangeNow } from '../exchange-clock';
 import { futuresGapProblem } from '../futures-gap';
+import { splitParts, splitRunning, splitStoppedText, stopSplits } from '../order-split';
 import { flattenPrice, taifexSession } from '../taifex-order-limit';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 
@@ -233,9 +235,12 @@ type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>
 const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
 
 /** How a futures close would leave now, or why it cannot (交易所不收單的時段、每筆口數上限). */
-export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow()): ReturnType<typeof flattenPrice> {
+export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow()): { futuresPriceType: 'MKT' | 'MKP'; parts: number[] } | { problem: string } {
     const problem = futuresGapProblem(contract, {}, now);
-    return problem ? { problem } : flattenPrice(contract, quantity, now);
+    if (problem) return { problem };
+    const futuresPriceType = flattenPrice(contract, now);
+    const how = splitParts(contract, { price_type: futuresPriceType, order_type: 'IOC', quantity, entry: false }, { now });
+    return 'problem' in how ? how : { futuresPriceType, parts: how.parts };
 }
 
 /** Longest wait for the position read before anything is touched. */
@@ -383,6 +388,10 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         nameKept();
         return false;
     };
+    // 拆單還沒送出的各筆先停；正在送的那一筆等到有結果，才看得到要刪的委託
+    const splits = usable.map(a => ({ account: a as AccountRef, ...(scope.type === 'code' ? { codes: scope.codes } : {}) }));
+    for (const s of splits) stopSplits(s, '已按全平並取消');
+    for (let i = 0; i < 50 && splits.some(splitRunning); i++) await (hooks.sleep ?? sleep)(200);
     const stop = await hooks.stopConditional(canClose);
     result.stopped = stop.stopped;
     if (stop.failed.length) {
@@ -493,9 +502,11 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
             try {
                 let stale = false;
-                const guard = () => {
+                // 拆單的後面幾筆（part > 0）：前一筆成交是自己的，不算持倉有變動
+                const guard = (part = 0) => {
                     if (hooks.closed?.()) throw Object.assign(new Error('已過收盤'), { mutationNotStarted: true });
                     if (blocked.has(key)) throw Object.assign(new Error('刪單回報有變動，未平倉'), { mutationNotStarted: true });
+                    if (part > 0) return;
                     stale = filled(watch, key);
                     if (stale) throw Object.assign(new Error('持倉又有成交，請核對持倉'), { mutationNotStarted: true });
                 };
@@ -528,7 +539,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 if (!notStarted) {
                     (result.unsettled ??= []).push({ account: o.account, code: o.code });
                 }
-                result.notSent.push(`${o.code}${partial ? ' 零股' : ''}：${notStarted ? '未送出' : '結果不明，請核對委託，勿直接重送'}（${e instanceof Error ? e.message : String(e)}）`);
+                result.notSent.push((e as { splitStopped?: string })?.splitStopped ? `${o.code}：${(e as { splitStopped?: string }).splitStopped}` : `${o.code}${partial ? ' 零股' : ''}：${notStarted ? '未送出' : '結果不明，請核對委託，勿直接重送'}（${e instanceof Error ? e.message : String(e)}）`);
             }
         }
     }
@@ -587,7 +598,7 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
     return { left, unread };
 }
 
-async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void) {
+async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: (part?: number) => void) {
     const contract = await bounded(ensureContract(o.code)).catch(e => {
         throw Object.assign(new Error(`商品資料查詢失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
     }) as Awaited<ReturnType<typeof ensureContract>> & { limit_up?: number; limit_down?: number };
@@ -598,10 +609,13 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         const how = futuresCloseNow(contract, o.quantity);
         if ('problem' in how) throw Object.assign(new Error(how.problem), { mutationNotStarted: true });
         // 平倉: the broker refuses closing more than is open
-        await placeQuickOrder(contract, o.action, null, o.quantity, {
+        const { split } = await placeQuickOrder(contract, o.action, null, o.quantity, {
             source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
-            futuresPriceType: how.futuresPriceType,
+            futuresPriceType: how.futuresPriceType, split: { entry: false, quiet: true },
         });
+        const stopped = split && splitStoppedText(split, secretMoney);
+        if (stopped) throw Object.assign(new Error(stopped), { splitStopped: stopped, partialSent: split.sent,
+            ...(split.unknown ? {} : { mutationNotStarted: true }) });
         return;
     }
     // stocks (現股): whole lots at market, the odd remainder as an

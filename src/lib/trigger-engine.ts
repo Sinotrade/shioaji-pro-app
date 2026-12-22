@@ -40,12 +40,20 @@ import {
     accountRefKey,
     applyExitFill,
     applyExitOrderReport,
+    endExitParts,
     endReducedExit,
+    exitLotsToSend,
+    exitOrderIds,
+    exitOrders,
     exitAccounted,
     exitCancelled,
     EXIT_HOLD_TEXT,
+    heldForSplit,
     EXIT_WAIT_TEXT,
     exitRowFinality,
+    settleExitPart,
+    startExitPart,
+    updateExitOrder,
     fillsFromTrade,
     matchDeal,
     reportAccountMatches,
@@ -111,7 +119,7 @@ import { sendPriceAlertSystemNotification } from './system-notification';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
-import { notify, placeQuickOrder } from './trade';
+import { notify, placeQuickOrder, type PlacedOrder } from './trade';
 import { getTradingState } from './trading-state';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
@@ -119,7 +127,8 @@ import { beyondWidenedLimits } from './limit-state';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
-import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, exitLimitProblem, lotLimitProblem, type LimitContract } from './taifex-order-limit';
+import { entryLimitNotice, exitLimitNotice, stillOpenText, type LimitContract } from './taifex-order-limit';
+import { conditionProblem, getAutoSplit, partsText, splitParts, splitStoppedText, type SplitOrder, type SplitOutcome } from './order-split';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
@@ -300,6 +309,13 @@ function loadTriggers(): TriggerOrder[] {
         .map(t => hasContext(t) || t.suspended ? t : { ...t, suspended: LEGACY_SUSPENDED });
 }
 
+/** 拆單送到一半 App 就關閉：正在送的那一筆結果不明，其餘沒有送、也不會再送。 */
+function cutShort(e: ExitRecord): ExitRecord {
+    const left = exitLotsToSend(e);
+    const x = settleExitPart(e, 'unknown', e.at);
+    return left > 0 || x !== e ? endExitParts(x, e.at, `拆單期間 App 重新載入${left > 0 ? `，${secretMoney(`${left} 口`)}沒有送出，不會自動補送` : '，最後一筆結果未知'}`) : e;
+}
+
 const main = isMainWindow();
 // Shared persisted state is loaded (and written) ONLY by the executing
 // window; every other window/tab is a mirror of its snapshot.
@@ -312,7 +328,7 @@ function loadExecutorState() {
     processedGroups = readJson<Record<string, number>>(GROUPS_KEY, {});
     // An exit still `sending` when the app went away has an unknown outcome.
     exits = readJson<ExitRecord[]>(EXITS_KEY, []).filter(e => e && typeof e.id === 'string')
-        .map(e => e.status === 'sending' ? { ...e, status: 'unknown' as const, detail: '送單期間 App 重新載入，結果未知' } : e);
+        .map(e => e.parts ? cutShort(e) : e.status === 'sending' ? { ...e, status: 'unknown' as const, detail: '送單期間 App 重新載入，結果未知' } : e);
     dealt.clear();
     sizedOn.clear();
     opened.clear();
@@ -766,19 +782,24 @@ function isExitRow(trade: Trade, rec: ExitRecord): boolean {
 }
 
 async function reconcileExit(rec: ExitRecord, readLimitMs?: number) {
-    if (!rec.orderId || currentProtectionEnv() !== rec.env) return false;
+    const orders = exitOrders(rec).filter(e => e.orderId);
+    if (!orders.length || currentProtectionEnv() !== rec.env) return false;
     const rows = await refreshProtectionTrades(rec.env, rec.account, readLimitMs);
     if (currentProtectionEnv() !== rec.env) return false;
-    const matches = rows.filter(t => t.order.id === rec.orderId);
-    const trade = matches[0];
-    if (!trade || matches.length !== 1) return false;
-    if (!isExitRow(trade, rec)) return false;
-    if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return false;
-    applyExitTrade(trade, { account: rec.account });
-    const current = exits.find(e => e.id === rec.id);
-    if (!current || current.fillConflict) return false;
-    const finality = exitRowFinality(current, trade);
-    return finality === 'filled' || finality === 'ended';
+    // every order of the exit has to be final
+    let final = exitLotsToSend(rec) === 0;
+    for (const o of orders) {
+        const matches = rows.filter(t => t.order.id === o.orderId);
+        const trade = matches[0];
+        if (!trade || matches.length !== 1 || !isExitRow(trade, rec)
+            || (trade.order.quantity != null && trade.order.quantity !== o.quantity)) { final = false; continue; }
+        applyExitTrade(trade, { account: rec.account });
+        const now = exits.find(e => e.id === rec.id);
+        const current = now && exitOrders(now).find(e => e.orderId === o.orderId);
+        const finality = current && !current.fillConflict ? exitRowFinality(current, trade) : null;
+        if (finality !== 'filled' && finality !== 'ended') final = false;
+    }
+    return final;
 }
 
 function settleOco(rec: ExitRecord) {
@@ -1158,9 +1179,9 @@ function handleCommand(cmd: Command): unknown {
 }
 
 /** 期交所每筆口數上限：建立／修改時就知道一定會被退的條件單。收盤前平倉的口數到時才決定，不在此列。 */
-function lotProblemOf(t: Pick<TriggerOrder, 'kind' | 'role' | 'quantity' | 'send' | 'validity' | 'time'>, contract: LimitContract | undefined): string | null {
+function lotProblemOf(t: Pick<TriggerOrder, 'bracketPlan' | 'kind' | 'role' | 'quantity' | 'send' | 'validity' | 'time'>, contract: LimitContract | undefined): string | null {
     if (!contract || t.kind === 'alert' || t.time?.kind === 'flatten') return null;
-    return conditionLimitProblem(contract, { entry: t.role === 'entry', quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT',
+    return conditionProblem(contract as ContractBase, { bracket: !!t.bracketPlan, entry: t.role === 'entry', quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT',
         ...(t.validity ? { untilMs: t.validity.until } : {}), ...(t.time ? { atMs: t.time.at } : {}) });
 }
 
@@ -1168,7 +1189,7 @@ function lotProblemOf(t: Pick<TriggerOrder, 'kind' | 'role' | 'quantity' | 'send
 function noticeLotLimit(legs: readonly NewTrigger[], contract: ContractBase | undefined) {
     if (!contract) return;
     const texts = legs.filter(t => t.kind !== 'alert' && t.time?.kind !== 'flatten' && (t.send?.type ?? 'MKT') === 'MKT')
-        .map(t => (t.role === 'entry' ? entryLimitNotice : exitLimitNotice)(contract, t.quantity));
+        .map(t => (t.role === 'entry' ? entryLimitNotice : exitLimitNotice)(contract, t.quantity, getAutoSplit() && !t.bracketPlan));
     const text = texts.find(x => x !== null);
     if (text) notify({ kind: 'info', title: '條件單口數上限', body: `${contract.code}：${text}` });
 }
@@ -1885,7 +1906,10 @@ const isCoverExit = (t: Partial<Pick<TriggerOrder, 'account' | 'octype' | 'role'
 
 /** An exit resting in the book as a limit order (觸價後限價): it may never
  * fill, so it does not hold back a 平倉 stop. */
-function restsAsLimit(e: ExitRecord): boolean {
+function restsAsLimit(rec: ExitRecord): boolean {
+    return exitLotsToSend(rec) === 0 && exitOrders(rec).filter(e => e.status !== 'filled').every(orderRests);
+}
+function orderRests(e: ExitRecord): boolean {
     const row = e.status === 'working' && e.orderId ? getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e)) : undefined;
     return row?.order.price_type === 'LMT' && row.order.order_type === 'ROD';
 }
@@ -1946,7 +1970,8 @@ const exitUnit = (e: ExitRecord) => e.market === 'stock' && !isOddLot(e.orderLot
 const dealtUnder = (key: string) => exits.filter(e => e.reserveKey === key).reduce((s, e) => s + dealtOf(e) * exitUnit(e), 0);
 
 function noteDealt(rec: ExitRecord, report: OrderEventReport) {
-    const m = matchDeal(report, rec.orderId!, rec.account, rec.market, rec.orderCode, rec.action);
+    if (report.kind !== 'deal') return;
+    const m = matchDeal(report, report.tradeId, rec.account, rec.market, rec.orderCode, rec.action);
     if (m.kind !== 'fill') return;
     const seen = dealt.get(rec.id) ?? { keys: new Set<string>(), quantity: 0 };
     if (seen.keys.has(m.fill.key)) return;
@@ -1978,7 +2003,8 @@ function noteOpened(report: OrderEventReport, base: string) {
 /** Lots of an exit that filled for certain: its counted fills, and once it
  * ended whatever was not returned. A Cancel report states that operation
  * only; lots taken off earlier are in the order row and its reports. */
-function knownFilled(e: ExitRecord): number {
+const knownFilled = (rec: ExitRecord) => exitOrders(rec).reduce((s, e) => s + orderKnownFilled(e), 0);
+function orderKnownFilled(e: ExitRecord): number {
     const returned = exitCancelled(e);
     if (e.status !== 'incomplete' || returned <= 0 || e.fillConflict) return e.filled;
     const row = getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e));
@@ -2044,6 +2070,8 @@ const waitOver = (w: ExitWait) => w.checks >= WAIT_CHECKS || Date.now() - w.sinc
 export const WAIT_READ_MS = 10_000;
 /** Ended exits whose fills are all counted: refused, or a final listing row. */
 const countedExits = new Set<string>();
+/** 拆單: counted order by order. */
+const countedKey = (rec: ExitRecord, orderId: string) => rec.parts ? `${rec.id}|${orderId}` : rec.id;
 
 /** The unresolved exits whose lots `t` cannot use. */
 function reservingExits(t: TriggerOrder): ExitRecord[] {
@@ -2054,7 +2082,12 @@ function reservingExits(t: TriggerOrder): ExitRecord[] {
 function fillsCertain(id: string): boolean {
     const e = exits.find(x => x.id === id);
     if (!e || e.status !== 'incomplete') return true;
-    return !e.fillConflict && (countedExits.has(id) || exitAccounted(e)
+    return exitOrders(e).every(orderFillsCertain);
+}
+
+function orderFillsCertain(e: ExitRecord): boolean {
+    if (e.status === 'filled') return true;
+    return !e.fillConflict && (countedExits.has(e.id) || countedExits.has(`${e.id}|${e.orderId}`) || exitAccounted(e)
         || (exitCancelled(e) > 0 && !!getTradingState().trades?.some(t => t.order.id === e.orderId && isExitRow(t, e))));
 }
 
@@ -2124,7 +2157,7 @@ function stalePrice(t: TriggerOrder): { reason: RestoreReason; text: string } | 
 
 /** An exit as the user finds it in the order list. */
 function exitName(e: ExitRecord): string {
-    const ordno = e.orderId ? getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e))?.order.ordno : undefined;
+    const ordno = exitOrderIds(e).flatMap(id => getTradingState().trades?.find(t => t.order.id === id && isExitRow(t, e))?.order.ordno ?? []).join('、');
     return `${e.kind === 'take' ? '停利' : '停損'}${e.action === 'Buy' ? '買' : '賣'} ${e.quantity} ${e.market === 'stock' ? stockQtyUnit(e.orderLot) : '口'}，`
         + (ordno ? `委託書號 ${ordno}` : e.orderId ? '已送出' : e.status === 'unknown' ? '送出結果不明' : '送出中、還沒有回應');
 }
@@ -2133,7 +2166,7 @@ function exitName(e: ExitRecord): string {
  * report that ended them may have been missed (or came before a reload). */
 function settleFromView(t: TriggerOrder) {
     if (!t.account || !t.orderCode || t.kind === 'alert') return;
-    for (const e of reservingExits(t)) {
+    for (const e of reservingExits(t).flatMap(exitOrders)) {
         const row = e.orderId ? getTradingState().trades?.find(x => x.order.id === e.orderId && isExitRow(x, e)) : undefined;
         if (!row || !FINAL.includes(row.status.status)) continue;
         const counted = fillsFromTrade(row).reduce((x, fill) => applyExitFill(x, fill, e.at), e);
@@ -2190,6 +2223,7 @@ function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): b
     const stale = fromReport && quantity > 0 ? stalePrice(t) : null;
     if (stale) return hold(stale.reason, stale.text);
     exitWaits.delete(t.id);
+    if (holdForSplit(t, lastPrice)) return true;
     const r = reserve(t, lastPrice, quantity);
     if (r) void dispatch(t, r.rec, lastPrice);
     return true;
@@ -2439,10 +2473,31 @@ export interface OrderPlan {
     futuresPriceType?: 'MKP';
     orderType?: 'ROD' | 'IOC';
 }
-/** 送出當下的盤別下超過期交所上限：整張不送。平倉用途寫明部位還在、還有幾口。 */
-function overLotLimit(t: Pick<TriggerOrder, 'role'>, contract: ContractBase, op: OrderPlan, quantity: number): string | null {
-    const price_type = op.futuresPriceType ?? (op.price === null ? 'MKT' as const : 'LMT' as const);
-    return (t.role === 'entry' ? lotLimitProblem : exitLimitProblem)(contract, { price_type, quantity });
+/** 這張單對期交所口數上限來說的樣子（自動拆單）。 */
+function splitOrderOf(t: Pick<TriggerOrder, 'role'>, op: OrderPlan, quantity: number): SplitOrder {
+    return { price_type: op.futuresPriceType ?? (op.price === null ? 'MKT' : 'LMT'), order_type: op.price === null ? 'IOC' : (op.orderType ?? 'ROD'),
+        quantity, entry: t.role === 'entry' };
+}
+/** 觸發時送不出去的原因（口數上限、不能拆單）。平倉用途寫明部位還在、還有幾口。
+ * 附停損停利的進場單第一版不拆：保護只跟得住一筆進場委託。 */
+function overLotLimit(t: Pick<TriggerOrder, 'role' | 'bracketPlan'>, contract: ContractBase, op: OrderPlan, quantity: number, force = false): string | null {
+    const how = splitParts(contract, splitOrderOf(t, op, quantity), force ? { auto: true } : {});
+    if ('problem' in how) return t.role === 'entry' ? how.problem : `${how.problem}；${stillOpenText(secretMoney(`${quantity} 口`))}`;
+    return how.parts.length > 1 && t.bracketPlan ? `超過期交所每筆口數上限（要拆成 ${how.parts.length} 筆），附停損停利的進場單還不能拆單，沒有送出` : null;
+}
+
+/** 自動拆單關閉、這張停損停利觸發時超過上限：不送、部位保留，列為待確認由使用者決定。
+ * 開倉用途與時間出場沒有待確認，照舊不送並說明。 */
+function holdForSplit(t: TriggerOrder, lastPrice: number): boolean {
+    if (getAutoSplit() || t.kind === 'alert' || t.role === 'entry' || t.time || t.account?.account_type !== 'F') return false;
+    const contract = getCachedContract(t.code);
+    const op = contract && orderPlanFor(t, contract);
+    if (!contract || !op || typeof op === 'string') return false;
+    const order = splitOrderOf(t, op, planFor(t).quantity);
+    const how = splitParts(contract, order, { auto: true });
+    if (!('parts' in how) || how.parts.length < 2) return false;
+    holdPending([{ t, reason: 'resume', text: `${EXIT_HOLD_TEXT.split}（${secretMoney(`${order.quantity} 口`)}要拆成 ${partsText(how.parts)}）` }], lastPrice);
+    return true;
 }
 export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'price' | 'send' | 'ocoMode' | 'group'>,
     contract: ContractBase & { limit_up?: number; limit_down?: number }): OrderPlan | string {
@@ -2480,6 +2535,7 @@ const ODD_PRICE_MISSING = '零股需要有效漲跌停價作為限價，未送�
 function fire(t: TriggerOrder, lastPrice: number) {
     settleFromView(t);
     if (waitForExits(t, lastPrice)) return;
+    if (holdForSplit(t, lastPrice)) return;
     const r = reserve(t, lastPrice);
     if (r) void dispatch(t, r.rec, lastPrice);
 }
@@ -2523,11 +2579,13 @@ async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: Co
 const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
     // 時間出場: its stop / take watch again, said in that one notice
     const resumes = triggers.some(x => x.bracketId && x.ocoLock === rec.id);
-    updateExit(rec.id, e => ({ ...e, status: 'not-sent', detail, at: Date.now() }));
+    updateExit(rec.id, e => ({ ...e, parts: undefined, status: 'not-sent', detail, at: Date.now() }));
     if (!resumes) notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`, body: `${t.code} ${detail}（不會自動重送）` });
 };
 
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
+    const split = (trade as PlacedOrder).split;
+    if (split) { splitSent(t, rec, split, lastPrice); return; }
     const orderId = trade.order.id;
     const odd = isOddLot(t.orderLot);
     const resting = !odd && op?.price !== null && op?.price !== undefined && op.orderType === 'ROD';
@@ -2537,7 +2595,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以漲跌停價限價 ROD 送出，依成交回報更新` } : {}) }));
     for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     // a resting 觸價後限價 (ROD) settles by its reports / 對帳, not the IOC check
-    if (!odd && !resting) scheduleIocCheck(rec.id);
+    if (!odd && !resting) scheduleIocCheck(rec.id, orderId);
     if (t.bracketPlan) {
         try { entryPlaced?.(t, trade); } catch (e) {
             notify({ kind: 'err', title: '括號單保護未登記', body: `${t.code} 進場單已送出；${e instanceof Error ? e.message : String(e)}。請到委託／持倉確認後自行處理出場` });
@@ -2547,8 +2605,37 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
+/** 拆單的各筆記在同一張出場單上：送出前、被接受後各記一次。 */
+function splitHooks(rec: () => ExitRecord | undefined, op: OrderPlan) {
+    return {
+        onPart: (quantity: number) => { const r = rec(); if (r) updateExit(r.id, e => startExitPart(e, quantity, Date.now())); },
+        onPartSent: (trade: Trade) => {
+            const r = rec();
+            if (!r) return;
+            const orderId = trade.order.id;
+            updateExit(r.id, e => settleExitPart(e, { orderId }, Date.now()));
+            for (const report of recentReportsFor(envBase(r.env), orderId)) applyExitReport(report, envBase(r.env));
+            if (!(op.price !== null && op.orderType === 'ROD')) scheduleIocCheck(r.id, orderId);
+        },
+        quiet: true,
+    };
+}
+
+function splitSent(t: TriggerOrder, rec: ExitRecord, split: SplitOutcome, lastPrice: number) {
+    const why = splitStoppedText(split, secretMoney);
+    updateExit(rec.id, e => endExitParts(settleExitPart(e, split.unknown > 0 ? 'unknown' : 'not-sent', Date.now()), Date.now(), why ?? undefined));
+    if (why) {
+        notify({ kind: 'err', title: `${roleWord(t)}只送出部分`, body: `${t.code} ${why}${t.role === 'entry' ? '' : '。沒有平掉的部位沒有保護，請自行處理'}` });
+        if (split.unknown > 0) reconcileAfterUnknownOutcome();
+        return;
+    }
+    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
+        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}（拆成 ${split.parts} 筆，都已送出）` });
+}
+
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
-    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() }));
+    updateExit(rec.id, x => x.parts ? endExitParts(settleExitPart(x, 'unknown', Date.now()), Date.now(), `送單結果未知：${message}`)
+        : { ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() });
     notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     reconcileAfterUnknownOutcome();
@@ -2593,6 +2680,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
             ...creditOpts(t),
             ...(op.futuresPriceType ? { futuresPriceType: op.futuresPriceType } : {}),
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
+            ...(t.bracketPlan ? {} : { split: { entry: t.role === 'entry', unchecked: !!t.bracketId, ...splitHooks(() => rec, op) } }),
             beforeSend: () => {
                 if (t.validity && Date.now() >= t.validity.until) throw new Error('有效期已過，未送出');
                 const block = t.time && t.bracketId ? timeExitBlock(t) : null;
@@ -2642,7 +2730,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
     if (planned.quantity <= 0) { refused(`${planned.detail ?? '沒有可送出的數量'}${names ? `；另一張出場委託還沒有結束（${names}），請先到委託核對或刪單` : ''}`); return; }
     const op = orderPlanFor(first, ctx.contract);
     if (typeof op === 'string') { refused(op); return; }
-    const over = overLotLimit(first, ctx.contract, op, planned.quantity);
+    const force = heldForSplit(first);
+    const over = overLotLimit(first, ctx.contract, op, planned.quantity, force);
     if (over) { refused(over); return; }
     // A manual trigger may be an entry: it is a user order (risk checks,
     // manual confirm). Bracket exits stay protective.
@@ -2663,7 +2752,9 @@ async function sendPending(id: string, allowUnpast: boolean) {
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
             confirmLivePriceCode: userOrder ? priceKeyOf(first) : undefined,
             ...(names ? { confirmNote: `另一張出場委託還沒有結束（${names}），若它之後成交，可能平掉超過持倉的數量` } : {}),
-            beforeSend: () => {
+            ...(first.bracketPlan ? {} : { split: { force, entry: first.role === 'entry', unchecked: !!first.bracketId, ...splitHooks(() => box.fired?.rec, op) } }),
+            beforeSend: part => {
+                if (part > 0) return; // 拆單的後面幾筆：第一筆已經觸發
                 const cur = triggers.find(x => x.id === id);
                 if (!cur?.pending) throw new Error('已不在待確認（OCO 另一邊可能已觸發或已被處理），未送出');
                 if (currentProtectionEnv() !== cur.env) throw new Error('伺服器或模擬／正式模式已切換，未送出');
@@ -2725,9 +2816,10 @@ export const IOC_RECHECK_MS = 5000;
 // Inactive is not final: the SDK's placeholder before the broker answered (#177)
 const FINAL = ['Cancelled', 'Failed', 'Filled'];
 const rowSignature = (t: Trade) => `${t.status.status}|${t.status.deal_quantity}|${t.status.cancel_quantity}|${t.status.deals?.length ?? 0}`;
-function scheduleIocCheck(id: string, previous?: string) {
+function scheduleIocCheck(id: string, orderId: string, previous?: string) {
     setTimeout(() => {
-        const rec = exits.find(e => e.id === id);
+        const whole = exits.find(e => e.id === id);
+        const rec = whole && exitOrders(whole).find(e => e.orderId === orderId);
         if (!rec || rec.status !== 'working' || !rec.orderId || !executing) return;
         if (currentProtectionEnv() !== rec.env) return;
         const query = createAccountQuery();
@@ -2735,15 +2827,15 @@ function scheduleIocCheck(id: string, previous?: string) {
             query.assertCurrent();
             const trade = rows.find(t => t.order.id === rec.orderId);
             if (!trade) {
-                if (previous === undefined) scheduleIocCheck(id, ''); // second (last) read
+                if (previous === undefined) scheduleIocCheck(id, orderId, ''); // second (last) read
                 return;
             }
             const final = FINAL.includes(trade.status.status);
             const stable = trade.status.status === 'PartFilled' && previous === rowSignature(trade);
             applyExitTrade(trade, { settle: final || stable, account: rec.account });
             if (!final && !stable) {
-                if (previous === undefined) scheduleIocCheck(id, rowSignature(trade));
-                else updateExit(id, e => e.status === 'working'
+                if (previous === undefined) scheduleIocCheck(id, orderId, rowSignature(trade));
+                else updateExit(id, e => e.status === 'working' && exitLotsToSend(e) === 0
                     ? { ...e, detail: '出場剩餘量待確認；請按「對帳」確認實際成交', at: Date.now() } : e);
             }
         }).catch(() => undefined);
@@ -2753,17 +2845,18 @@ function scheduleIocCheck(id: string, previous?: string) {
 function applyExitReport(report: OrderEventReport, base: string) {
     const orderId = report.kind === 'deal' ? report.tradeId : report.id;
     for (const rec of exits.slice()) {
-        if (rec.orderId !== orderId || !reportEnvMatches(rec.env, base)) continue;
+        if (!exitOrderIds(rec).includes(orderId) || !reportEnvMatches(rec.env, base)) continue;
         if (report.kind === 'deal') noteDealt(rec, report);
-        else if (report.opType === 'New' && report.failed) countedExits.add(rec.id);
+        else if (report.opType === 'New' && report.failed) countedExits.add(countedKey(rec, orderId));
         if (!acceptsFills(rec)) continue;
         // lots taken off by 減量, each report stating its own
         const reduced = recentReportsFor(base, orderId).reduce((s, x) => s + (x.kind === 'order' && x.opType === 'UpdateQty' && !x.failed
             && reportAccountMatches(x, rec.account) !== false ? x.cancelQuantity : 0), 0);
         const changed = updateExit(rec.id, e => {
-            if (report.kind === 'order') return endReducedExit(applyExitOrderReport(e, report, e.account, Date.now()), reduced, Date.now());
+            const now = Date.now();
+            if (report.kind === 'order') return updateExitOrder(e, orderId, now, x => endReducedExit(applyExitOrderReport(x, report, e.account, now), reduced, now));
             const m = matchDeal(report, orderId, e.account, e.market, e.orderCode, e.action);
-            return m.kind === 'fill' ? endReducedExit(applyExitFill(e, m.fill, Date.now()), reduced, Date.now()) : e;
+            return m.kind === 'fill' ? updateExitOrder(e, orderId, now, x => endReducedExit(applyExitFill(x, m.fill, now), reduced, now)) : e;
         });
         if (changed?.status === 'incomplete' && report.kind === 'order' && !report.failed
             && !exitAccounted(changed) && !ocoReading.has(rec.id)) {
@@ -2778,14 +2871,14 @@ function applyExitReport(report: OrderEventReport, base: string) {
 export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?: AccountRef } = {}) {
     if (!main) return;
     for (const rec of exits.slice()) {
-        if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
+        if (!exitOrderIds(rec).includes(trade.order.id) || !acceptsFills(rec)) continue;
         if (opts.account && (rec.env !== currentProtectionEnv() || accountRefKey(opts.account) !== accountRefKey(rec.account))) continue;
         if (!isExitRow(trade, rec)) continue;
-        updateExit(rec.id, e => {
+        updateExit(rec.id, whole => updateExitOrder(whole, trade.order.id, Date.now(), e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());
             const finality = exitRowFinality(next, trade);
-            if (finality === 'ended' || finality === 'filled') { countedExits.add(rec.id); recheckWaits(); }
+            if (finality === 'ended' || finality === 'filled') { countedExits.add(countedKey(rec, trade.order.id)); recheckWaits(); }
             const ended = FINAL.includes(trade.status.status)
                 || (opts.settle && trade.status.status === 'PartFilled');
             if (next.status === 'working' && ended) {
@@ -2793,7 +2886,7 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
                     detail: `出場委託${orderStatusLabel(trade.status.status, trade.order.ordno)}，剩餘 ${next.quantity - next.filled} 待確認；請按「對帳」確認` };
             }
             return next;
-        });
+        }));
     }
 }
 

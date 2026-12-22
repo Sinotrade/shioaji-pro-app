@@ -154,6 +154,19 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
     };
 }
 
+/** 拆單：後面那一筆送出前，用本機資料再看一次（不查伺服器）。null：可以送。
+ * 前面任何一筆已經被退就停；平倉時還要持倉足夠這一筆（沒有確認的持倉不擋，由券商端把關）。 */
+export function splitPartProblem(o: ManualOrderShape & { closing: boolean }, sentIds: readonly string[], state: TradingState = getTradingState()): string | null {
+    const a = o.account;
+    const failed = state.trades.find(t => sentIds.includes(t.order.id) && t.status.status === 'Failed' && (t.account ? sameAccount(t.account, a!) : true));
+    if (failed) return `前一筆被退回${failed.status.msg ? `（${failed.status.msg}）` : ''}`;
+    if (!o.closing || !a || !queryKnown(state.queries?.positions)) return null;
+    const direction = o.action === 'Sell' ? 'Buy' : 'Sell';
+    const held = state.positions.filter(p => p.account && sameAccount(p.account, a) && p.code === o.orderCode && p.direction === direction)
+        .reduce((s, p) => s + p.quantity, 0);
+    return held < o.quantity ? '持倉已經少於這一筆的口數' : null;
+}
+
 /** Test hook: forget every hold. */
 export function resetManualExitHolds() { holds = []; }
 

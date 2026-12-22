@@ -41,14 +41,17 @@ import {
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
-import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
+import { holdManualExit, manualExitCheck, splitPartProblem, type ManualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
+import { getAutoSplit, sendParts, splitConfirmNote, splitParts, splitStoppedText } from '../lib/order-split';
 import { exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
+import { OrderSplitRow } from './order-split-row';
+import type { AccountRef } from '../lib/bracket-core';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
 import { contractLinkKey } from '../lib/contract-key';
@@ -59,6 +62,7 @@ import type { Account } from '../lib/types/portfolio';
 import type {
     Action,
     FuturesOCType,
+    FuturesPriceType,
     OrderType,
     StockOrderCond,
     StockOrderLot,
@@ -399,6 +403,30 @@ function TwOrderTicket({
             settle: (orderId: string | null | undefined) => settle?.(orderId),
         };
     };
+    // 自動拆單：這筆期權單要送成幾筆；不能送丟出原因。附停損停利的保護只跟得住一筆進場委託，先不拆
+    const planParts = (q: number, withBracket: boolean): number[] => {
+        if (!isFutures) return [q];
+        const type = priceType as FuturesPriceType;
+        if (withBracket) {
+            const over = lotLimitProblem(contract, { price_type: type, quantity: q });
+            if (over) throw new Error(`${over}。附停損停利的進場單還不能自動拆單`);
+            return [q];
+        }
+        const how = splitParts(contract, { price_type: type, order_type: orderType, quantity: q, entry: octype !== 'Cover' });
+        if ('problem' in how) throw new Error(how.problem);
+        return how.parts;
+    };
+    /** 依序送出各筆。`check`：每一筆送出前（傳第幾筆）的檢查；風控逐筆再看一次。 */
+    const sendInParts = (account: Account, parts: readonly number[], p: number, check: (part: number) => void) => sendParts(
+        { contract, account: account as AccountRef, action, parts },
+        (q, i) => {
+            const risk = dispatchRisk(account, q, false);
+            return placeFuturesOrder(contract, { action, price: p, quantity: q, price_type: priceType as FuturesPriceType, order_type: orderType, octype },
+                account, { beforeDispatch: () => { check(i); risk.check(); } })
+                .then(t => { risk.settle(t?.order?.id); return t; }, (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
+        },
+        (q, ids) => splitPartProblem({ ...ticketShape(account, q), closing: octype === 'Cover' }, ids),
+    );
     const notStartedOf = (e: unknown) => (e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null)?.mutationNotStarted
         || (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected ? null : undefined;
 
@@ -418,10 +446,10 @@ function TwOrderTicket({
                 () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
-                    ?? lotLimitProblem(contract, { price_type: priceType as 'LMT' | 'MKT' | 'MKP', quantity: qty });
+                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
                 if (problem) throw new Error(problem);
             }
+            const parts = planParts(qty, bracketOn);
             if (!isFutures) {
                 const problem = warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
                     ?? stockOrderProblem({ quantity: qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
@@ -497,7 +525,7 @@ function TwOrderTicket({
                             ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
                             : ''
                     }${!isFutures && daytradeShort && action === 'Sell' ? '・現股當沖' : ''}${
-                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : ''}`,
+                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : ''}${parts.length > 1 ? `・${splitConfirmNote(parts)}` : ''}`,
                     accountLabel: accountConfirmLabel(orderAccount),
                 }, { serverMode: sameServerMode });
                 if (!approved) throw new Error(CONFIRM_CANCELLED);
@@ -512,6 +540,7 @@ function TwOrderTicket({
             }
             // #478 after the confirmation, against the account it goes out with:
             // positions and orders may have moved while it was open
+            if (String(planParts(qty, bracketOn)) !== String(parts)) throw new Error('確認期間已換盤，拆單的筆數不同，請重新確認');
             const blockedNow = checkOrderAllowed(qty, isFutures ? undefined : orderLot, () => ticketExit(orderAccount, qty, bracketOn));
             if (blockedNow) throw new Error(blockedNow);
             // when the entry really leaves — after the confirmation and every
@@ -536,6 +565,23 @@ function TwOrderTicket({
                 }
             }
             dispatch.beforeDispatch();
+            if (parts.length > 1) {
+                risk.settle(null); // 整筆的保留換成逐筆保留
+                const outcome = await sendInParts(orderAccount, parts, p, i => {
+                    if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
+                    // 後面幾筆是同一張單：換商品看盤、改選帳戶都不影響
+                    if (i > 0) return;
+                    if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                    if (!isSelectedAccountUnchanged(orderAccount)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                });
+                const stopped = splitStoppedText(outcome);
+                setFeedback(stopped ? { kind: 'err', text: `拆單中途停止：${stopped}` }
+                    : { kind: 'ok', text: `已送出 ${qty} 口，拆成 ${outcome.parts} 筆` });
+                if (stopped) notify({ kind: 'err', title: '拆單中途停止', body: `${contract.code} ${stopped}` });
+                if (outcome.unknown > 0) reconcileAfterUnknownOutcome();
+                onPlaced();
+                return;
+            }
             const placing = isFutures
                 ? placeFuturesOrder(contract, {
                       action,
@@ -568,7 +614,7 @@ function TwOrderTicket({
                 text: '',
                 placed: { trade, account: orderAccount },
             });
-            const exitNotice = bracketOn && isFutures ? exitLimitNotice(contract, qty) : null;
+            const exitNotice = bracketOn && isFutures ? exitLimitNotice(contract, qty, getAutoSplit()) : null;
             if (exitNotice) notify({ kind: 'info', title: '停損停利的口數上限', body: `${contract.code}：${exitNotice}` });
             if (bracketOn && entryAccount && bracketEnv && bracketOwner === 'background') {
                 const seq = trade.order.seqno || trade.order.id.slice(0, 8);
@@ -767,6 +813,7 @@ function TwOrderTicket({
             if (priceType === 'LMT' && (!Number.isFinite(p) || p <= 0)) {
                 throw new Error('限價單需要有效價格');
             }
+            const inParts = allocation.filter(e => planParts(e.qty, false).length > 1).length;
             // 分倉整批確認一次（逐戶迴圈內不再問）
             if (getRiskSettings().confirmManualOrders) {
                 const approved = await requestOrderConfirm({
@@ -776,7 +823,8 @@ function TwOrderTicket({
                     price: priceType === 'LMT' ? p : null,
                     quantity: splitTotal,
                     unit: qtyUnit,
-                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}`,
+                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}${
+                        inParts ? `・其中 ${inParts} 戶超過每筆上限，會各拆成幾筆` : ''}`,
                     accountLabel: `分倉 ${allocation.length} 戶：${allocation
                         .map((e) => `${accountConfirmLabel(e.account)}×${e.qty}`)
                         .join('、')}`,
@@ -820,6 +868,23 @@ function TwOrderTicket({
                         if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
                         risk.check();
                     } };
+                    const parts = planParts(q, false);
+                    if (parts.length > 1) {
+                        const outcome = await sendInParts(account, parts, p, i => {
+                            if (i === 0) beforeDispatch();
+                            if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
+                            if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                        });
+                        const stopped = splitStoppedText(outcome);
+                        if (outcome.unknown > 0) {
+                            unknown.push(`${label}: ${stopped}`);
+                            reconcileAfterUnknownOutcome();
+                            break;
+                        }
+                        if (stopped) fail.push(`${label}: ${stopped}`);
+                        else ok.push(`${label} ${q}${qtyUnit}（拆成 ${outcome.parts} 筆）`);
+                        continue;
+                    }
                     const placing = isFutures
                         ? placeFuturesOrder(
                               contract,
@@ -1104,6 +1169,7 @@ function TwOrderTicket({
                         +
                     </button>
                 </div>
+                {isFutures && <OrderSplitRow contract={contract} order={{ price_type: priceType as FuturesPriceType, order_type: orderType, quantity: qty, entry: octype !== 'Cover' }} />}
 
                 <div className={styles.fieldRow}>
                     <span className={styles.fieldLabel}>價別</span>

@@ -78,6 +78,10 @@ export interface BracketExit {
     /** 時間出場 that ended without closing everything: the stop / take, on
      * hold meanwhile, watch what is left again */
     released?: boolean;
+    /** 自動拆單: the orders this one exit went out as, in the order sent (none:
+     * a single order). `quantity`, `filled` and `status` above are the whole
+     * exit; `orderId` is the first order's. */
+    parts?: BracketExit[];
     at: number;
 }
 
@@ -442,6 +446,7 @@ export const EXIT_HOLD_TEXT = {
     position: '前一張出場委託結束後，剩餘部位無法確認',
     silent: '前一張出場委託結束時行情已中斷',
     closed: '前一張出場委託結束時已收盤',
+    split: '超過期交所每筆口數上限，自動拆單已關閉',
 } as const;
 
 /** The EXIT_HOLD_TEXT a held trigger's last history line states, if any. */
@@ -449,6 +454,9 @@ export function exitHoldText(history: readonly { text: string }[] | undefined): 
     const last = history?.at(-1)?.text;
     return last && Object.values(EXIT_HOLD_TEXT).find(text => last.startsWith(text));
 }
+
+/** 待確認的原因是「自動拆單已關閉」：使用者按下去就是「拆單送出」。 */
+export const heldForSplit = (t: { pending?: unknown; history?: readonly { text: string }[] }) => !!t.pending && exitHoldText(t.history) === EXIT_HOLD_TEXT.split;
 
 /** Lots the exit's Cancel report said were returned (that operation only). */
 export function exitCancelled(e: BracketExit) {
@@ -578,6 +586,74 @@ export function listingRowFinality(row: unknown, refreshedHeld?: number, reporte
     if (status === 'Failed') return 'ended';
     if (counted && gone === qty) return filled === qty ? 'filled' : 'ended';
     return 'working';
+}
+
+// ---- 自動拆單: one exit, several orders ----
+
+/** The ids of the exit's orders. */
+export function exitOrderIds(e: BracketExit): string[] {
+    return (e.parts ?? [e]).flatMap(p => p.orderId ? [p.orderId] : []);
+}
+
+/** The exit seen as its single orders. */
+export function exitOrders<E extends BracketExit>(e: E): E[] {
+    return e.parts ? e.parts.map(p => ({ ...e, [cancelled]: undefined, fillConflict: undefined, fillTs: undefined, orderId: undefined, parts: undefined, ...p })) : [e];
+}
+
+/** Lots of the exit not handed to the broker yet (still to be sent). */
+export const exitLotsToSend = (e: BracketExit) => e.parts ? Math.max(0, e.quantity - e.parts.reduce((s, p) => s + p.quantity, 0)) : 0;
+
+/** An order of the exit is on its way, or still to be sent. */
+export const exitLeaving = (e: BracketExit) => e.status === 'sending' || exitLotsToSend(e) > 0 || !!e.parts?.some(p => p.status === 'sending');
+
+const ENDED_DETAIL = '出場委託已結束';
+/** The whole exit from its orders. Lots still to be sent keep it working, so
+ * they stay reserved and nothing treats it as over. */
+function fromParts<E extends BracketExit>(e: E, parts: BracketExit[], now: number): E {
+    const filled = parts.reduce((s, p) => s + p.filled, 0);
+    const some = (s: ExitStatus) => parts.some(p => p.status === s);
+    const open = exitLotsToSend({ ...e, parts }) > 0 || some('working') || some('sending');
+    const status: ExitStatus = some('unknown') ? 'unknown'
+        : open ? (parts.some(p => p.orderId) ? 'working' : 'sending')
+            : parts.every(p => p.status === 'filled') ? 'filled' : 'incomplete';
+    const returned = parts.map(p => p.status === 'filled' ? 0 : p[cancelled]);
+    const own = e.detail && !e.detail.startsWith(ENDED_DETAIL) ? e.detail : undefined;
+    const left = status === 'incomplete' ? `${ENDED_DETAIL}，剩餘 ${e.quantity - filled} 待確認；請按「對帳」確認` : undefined;
+    return { ...e, parts, filled, status, at: now, orderId: parts[0]?.orderId ?? e.orderId, detail: own ?? left,
+        fills: Object.assign({}, ...parts.map(p => p.fills)) as Record<string, number>,
+        fillTs: Object.assign({}, ...parts.map(p => p.fillTs ?? {})) as Record<string, number>,
+        ...(parts.some(p => p.fillConflict) ? { fillConflict: true } : {}),
+        [cancelled]: !open && returned.every(r => r !== undefined) ? returned.reduce<number>((s, r) => s + r!, 0) : undefined };
+}
+
+/** Change the order `orderId` of the exit (or its only one). */
+export function updateExitOrder<E extends BracketExit>(e: E, orderId: string, now: number, change: <X extends BracketExit>(x: X) => X): E {
+    if (!e.parts) return change(e);
+    const parts = e.parts.map(p => p.orderId === orderId ? change(p) : p);
+    return parts.some((p, i) => p !== e.parts![i]) ? fromParts(e, parts, now) : e;
+}
+
+/** The next order of the exit is about to leave. */
+export function startExitPart<E extends BracketExit>(e: E, quantity: number, now: number): E {
+    return fromParts(e, [...e.parts ?? [], { status: 'sending', kind: e.kind, quantity, filled: 0, fills: {}, at: now }], now);
+}
+
+/** What became of the order that was leaving. `not-sent`: it is not part of
+ * the exit. */
+export function settleExitPart<E extends BracketExit>(e: E, result: { orderId: string } | 'not-sent' | 'unknown', now: number): E {
+    const last = e.parts?.at(-1);
+    if (!last || last.status !== 'sending') return e;
+    const before = e.parts!.slice(0, -1);
+    return fromParts(e, result === 'not-sent' ? before : [...before, result === 'unknown' ? { ...last, status: 'unknown', at: now }
+        : { ...last, status: 'working', orderId: result.orderId, at: now }], now);
+}
+
+/** Nothing more is sent: the exit is what went out, the rest is released. */
+export function endExitParts<E extends BracketExit>(e: E, now: number, detail?: string): E {
+    if (!e.parts) return e;
+    const quantity = e.parts.reduce((s, p) => s + p.quantity, 0);
+    if (quantity === e.quantity && detail === undefined) return e;
+    return fromParts({ ...e, quantity, ...(detail === undefined ? {} : { detail }) }, e.parts, now);
 }
 
 /** Exit fills (from the exit order id). Idempotent by fill identity. */

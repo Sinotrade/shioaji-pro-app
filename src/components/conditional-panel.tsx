@@ -28,7 +28,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { acknowledgeBracketExit, dismissBracket, modifyBracket, reconcileBracket } from '../lib/bracket';
-import { ensureContract, useContract } from '../lib/contracts-cache';
+import { ensureContract, getCachedContract, useContract } from '../lib/contracts-cache';
+import { mayNeedSplit } from '../lib/order-split';
 import { isMainWindow } from '../lib/main-window-commands';
 import {
     markBackgroundHandled,
@@ -191,8 +192,14 @@ function RunnerTag({ row }: { row: CondRow }) {
     const runner = on ? rowRunner(row) : null;
     if (!runner) return null;
     const Icon = runner === 'background' ? Server : AppWindow;
+    const legs = row.source.type === 'trigger' ? [row.source.trigger] : row.source.type === 'oco' ? row.source.triggers : [];
+    const split = runner === 'window' && legs.some(t => {
+        const c = t.account?.account_type === 'F' ? getCachedContract(t.code) : undefined;
+        return !!c && mayNeedSplit(c, { quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT' });
+    });
+    const text = split ? `${RUNNER_TEXT.window}：口數可能超過每筆上限，背景執行還不能拆單` : RUNNER_TEXT[runner];
     return (
-        <span className={styles.runner[runner]} title={RUNNER_TEXT[runner]} aria-label={RUNNER_TEXT[runner]} role='img'>
+        <span className={styles.runner[runner]} title={text} aria-label={text} role='img'>
             <Icon size={11} aria-hidden />
         </span>
     );

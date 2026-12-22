@@ -7,7 +7,7 @@
 import { triggerCreditText } from '../lib/trigger-credit';
 import { useEffect, useRef, useState } from 'react';
 import { dismissBracket } from '../lib/bracket';
-import { exitHoldText } from '../lib/bracket-core';
+import { exitHoldText, heldForSplit } from '../lib/bracket-core';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import {
     actionLabel,
@@ -162,7 +162,7 @@ function Row({ trigger, price, envNow, sending }: {
                 <button
                     className={styles.primary}
                     disabled={busy || sending || shown === undefined}
-                    title={sendButtonTitle(trigger)}
+                    title={heldForSplit(trigger) ? '照原本的口數與價別，拆成幾筆依序送出（只有這一次，不會打開自動拆單）' : sendButtonTitle(trigger)}
                     onClick={() => {
                         if (confirm !== 'send' && confirm !== 'send-unpast') {
                             setConfirm('send');
@@ -176,7 +176,7 @@ function Row({ trigger, price, envNow, sending }: {
                 >
                     {sending ? '送出處理中'
                         : confirm === 'send-unpast' ? `目前已未穿價：再按一次仍${style}${act}（目前 ${fmtPrice(shown)}）`
-                            : confirm === 'send' ? `再按一次確認：${style}${act}（目前 ${fmtPrice(shown)}）` : `立即送出${style}單`}
+                            : confirm === 'send' ? `再按一次確認：${style}${act}（目前 ${fmtPrice(shown)}）` : heldForSplit(trigger) ? '拆單送出' : `立即送出${style}單`}
                 </button>
                 <button
                     className={styles.button}

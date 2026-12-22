@@ -11,7 +11,9 @@ import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
-import { exitLimitProblem } from '../lib/taifex-order-limit';
+import { splitParts, splitStoppedText } from '../lib/order-split';
+import { reverseInParts, reversePlan } from '../lib/reverse-split';
+import { stillOpenText } from '../lib/taifex-order-limit';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
 import {
     notify,
@@ -319,15 +321,24 @@ export function PositionsPane({
             });
         } else {
             // 期交所市價單口數上限：反手以送出的總口數算；超過就在確認之前擋下
-            const over = exitLimitProblem(contract, { price_type: 'MKT', quantity: qty, held: p.quantity });
-            if (over) throw Object.assign(new Error(over), { mutationNotStarted: true });
+            // 自動拆單開啟時，平倉拆成幾筆；反手分成先平倉、再開倉
+            const how = splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity: qty, entry: mode2 === 'reverse' });
+            if ('problem' in how) throw Object.assign(new Error(`${how.problem}；${stillOpenText(secretMoney(`${p.quantity} 口`))}`), { mutationNotStarted: true });
+            const apart = mode2 === 'reverse' ? reversePlan(contract, p.quantity) : null;
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
                 () => blockIfReconciling(p),
             );
             try {
-                await placeQuickOrder(contract, exit, null, qty,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend });
+                if (apart) {
+                    await reverseInParts(contract, { direction: p.direction as 'Buy' | 'Sell', quantity: p.quantity }, account, apart, { beforeSend: voice.beforeSend });
+                    return { exit, qty };
+                }
+                const { split } = await placeQuickOrder(contract, exit, null, qty,
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: part => { if (part === 0) voice.beforeSend(); },
+                        ...(mode2 === 'close' ? { split: { entry: false, quiet: true } } : {}) });
+                const stopped = split && splitStoppedText(split, secretMoney);
+                if (stopped) throw new Error(stopped);
             } catch (e) {
                 voice.settle(e);
                 throw e;

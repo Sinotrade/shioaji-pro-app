@@ -9,6 +9,7 @@
 // window's trigger engine never stores, so it can never evaluate or send
 // them, and a background command never touches a window trigger.
 
+import { mayNeedSplit } from '../order-split';
 import { contractMarket, isWarrantContract } from '../contract-market';
 import type { ContractBase, TickBand as ContractTickBand } from '../types/contract';
 import { warrantTickTable } from '../warrant-rules';
@@ -69,6 +70,8 @@ export function backgroundEligible(t: NewTrigger, contract: ContractBase | undef
         return contract?.security_type === 'STK';
     }
     if (t.account?.account_type !== 'F' || (t.orderLot && t.orderLot !== 'Common')) return false;
+    // 自動拆單: the engine sends one order only; a condition that may need several stays here
+    if (contract && t.time?.kind !== 'flatten' && mayNeedSplit(contract, { quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT' })) return false;
     return contract?.security_type === 'FUT' || contract?.security_type === 'OPT';
 }
 

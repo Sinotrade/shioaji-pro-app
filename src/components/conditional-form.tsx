@@ -20,6 +20,7 @@ import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
 import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
+import { conditionProblem, getAutoSplit } from '../lib/order-split';
 import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
@@ -364,12 +365,12 @@ function warrantSendProblem(target: Target, send: TriggerSend | string): string 
 /** 期交所每筆口數上限：這裡建立的期權條件單都是進場用途，市價超過上限會被退。 */
 function lotLimitOf(target: Target, quantity: number, send: TriggerSend | string, validity: TriggerValidity | string | null, atMs?: number): string | null {
     if (!target.futures || !target.contract || typeof send === 'string') return null;
-    return conditionLimitProblem(target.contract, { entry: true, quantity, market: send.type === 'MKT',
+    return conditionProblem(target.contract, { entry: true, quantity, market: send.type === 'MKT',
         ...(validity && typeof validity !== 'string' ? { untilMs: validity.until } : {}), ...(atMs !== undefined ? { atMs } : {}) });
 }
 /** 摘要裡先說夜盤上限（市價、6 口以上才有） */
 const lotNoteOf = (target: Target, quantity: number, send: TriggerSend | string) =>
-    target.contract && typeof send !== 'string' && send.type === 'MKT' ? entryLimitNotice(target.contract, quantity) : null;
+    target.contract && typeof send !== 'string' && send.type === 'MKT' ? entryLimitNotice(target.contract, quantity, getAutoSplit()) : null;
 
 /** 外國標的權證：市價選項停用的原因 */
 const marketBlockOf = (target: Target) =>
@@ -613,7 +614,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         ...(timeExit ? { timeExit } : {}),
     };
     // 停損停利以市價出場：每一層是一張單
-    const exitNote = target.contract ? exitLimitNotice(target.contract, Math.max(...plan.tiers.map(t => t.quantity))) : null;
+    const exitNote = target.contract ? exitLimitNotice(target.contract, Math.max(...plan.tiers.map(t => t.quantity)), getAutoSplit()) : null;
     const tierSum = plan.tiers.reduce((s, t) => s + (Number.isFinite(t.quantity) ? t.quantity : 0), 0);
     const validityValue = validityOf(validity, market);
     const ref = entryType === 'MKT' ? last ?? null : p;

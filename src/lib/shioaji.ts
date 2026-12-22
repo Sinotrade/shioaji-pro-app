@@ -1,3 +1,4 @@
+import { stopSplits } from './order-split-stop';
 import { isSharedOrder, SharedOrderError } from './shared-order';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
@@ -1239,6 +1240,8 @@ export function cancelOrder(
     },
 ) {
     const { batch, beforeSend, waitForUpdate, ...requestOpts } = opts ?? {};
+    // 刪掉拆單的其中一筆：還沒送出的各筆也不再送
+    stopSplits({ orderId: tradeId }, '已刪單');
     // A batch member that fails before verification still arrives, so the
     // batch's shared confirmation read is not held back.
     return observeCancel(tradeId, requestOpts, batch, beforeSend, waitForUpdate).finally(() => batch?.arrive());

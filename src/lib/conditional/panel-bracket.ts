@@ -10,6 +10,7 @@ import { stepPrice } from '../utils/ticksize';
 import { contractMarket } from '../contract-market';
 import { warrantProtectProblem, warrantTriggerProblem } from '../warrant-rules';
 import { conditionLimitProblem, exitLimitNotice } from '../taifex-order-limit';
+import { getAutoSplit } from '../order-split';
 
 /** Stop / take prices at the reference price must be valid prices. */
 export function derivedPriceProblem(r: Pick<PanelBracketRequest, 'contract' | 'action' | 'plan' | 'refPrice'>): string | null {
@@ -90,7 +91,7 @@ function entryOrderOptions(r: PanelBracketRequest, futures: boolean, guard: () =
 export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed' | 'trigger' | { error: string }> {
     const result = await placeBracket(r);
     // 停損停利以市價出場：超過夜盤上限時先說清楚（每一批是一張單）
-    const text = typeof result === 'string' ? exitLimitNotice(r.contract, Math.max(...r.plan.tiers.map(t => t.quantity))) : null;
+    const text = typeof result === 'string' ? exitLimitNotice(r.contract, Math.max(...r.plan.tiers.map(t => t.quantity)), getAutoSplit()) : null;
     if (text) notify({ kind: 'info', title: '停損停利的口數上限', body: `${r.contract.code}：${text}` });
     return result;
 }

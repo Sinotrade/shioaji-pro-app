@@ -1,5 +1,6 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { splitStoppedText } from '../lib/order-split';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
@@ -681,7 +682,9 @@ export function CandleChart({
             const trade = await placeQuickOrder(c, action, price, qty, {
                 ...chartPlaceOptions(settings, market), account, isAccountCurrent, serverMode,
                 ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
-                beforeSend: () => {
+                split: { quiet: true },
+                beforeSend: part => {
+                    if (part > 0) return; // 拆單的後面幾筆：同一張單，換商品看圖不影響
                     if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
                     gate?.check();
                     // 確認期間合約更新（例如變成不可當沖）：照目前的規則再看一次
@@ -690,11 +693,17 @@ export function CandleChart({
                     if (!isAccountCurrent()) throw new Error('帳戶已變更，已停止後續下單');
                 },
             });
+            const stopped = trade.split && splitStoppedText(trade.split);
+            if (stopped) {
+                notify({ kind: 'err', title: '圖表下單只送出部分', body: `${c.code} ${stopped}` });
+                if (trade.split!.unknown > 0) reconcileAfterUnknownOutcome();
+                return;
+            }
             const conditions = quickOrderNote({ market: false, futures: market === 'F', orderType: eff.orderType, octype: eff.octype });
             notify({
                 kind: 'ok',
                 title: `📈 圖表${label}${action === 'Buy' ? '買進' : '賣出'}已送出`,
-                body: `${c.code} ${qty}${odd ? ' 股（零股）' : ''} @ ${fmtPrice(price)}${conditions ? ` · ${conditions}` : ''}（${orderStatusWithNumber(trade)}）`,
+                body: `${c.code} ${qty}${odd ? ' 股（零股）' : ''} @ ${fmtPrice(price)}${conditions ? ` · ${conditions}` : ''}（${trade.split ? `拆成 ${trade.split.parts} 筆，都已送出` : orderStatusWithNumber(trade)}）`,
             });
         } catch (e) {
             reportOrderError('圖表下單', e, notify);
