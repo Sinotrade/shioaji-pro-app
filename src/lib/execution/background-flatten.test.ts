@@ -69,7 +69,8 @@ it("the engine's flatten leaves a product alone: so does this window, and its un
     await vi.waitFor(() => expect(calls('execution_flatten_ack')[1]).toMatchObject({ ok: false }));
     // an engine that can leave it alone too is told the product instead; another account's does not count
     m.exits.push({ status: 'unknown', env, account: { ...F, account_id: '2' }, orderCode: 'MXFJ6' }, { status: 'unknown', env, acknowledged: true, account: F, orderCode: 'EXFJ6' },
-        { status: 'unknown', env: 'http://s|simulation', account: F, orderCode: 'ZEFJ6' }); // nor one of the other mode
+        { status: 'unknown', env: 'http://s|simulation', account: F, orderCode: 'ZEFJ6' }, // nor one of the other mode
+        { status: 'unknown', env, account: F, orderCode: 'TMFJ6', at: Date.now() - 24 * 3600_000 }); // or of an earlier session
     m.stop.mockClear();
     started(undefined, true);
     await vi.waitFor(() => expect(calls('execution_flatten_ack')[2]).toEqual({ programId: 'f2', ok: true, detail: '', except: ['TXFJ6'] }));

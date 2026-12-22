@@ -33,6 +33,7 @@ const c = vi.hoisted(() => ({ ensure: vi.fn(async (_code: string): Promise<unkno
 vi.mock('../contracts-cache', async orig => ({ ...(await orig<object>()), ensureContract: c.ensure, getCachedContract: () => undefined }));
 
 const { flattenSummary, startConditionalRuntime, runFlatten, stopConditionalInScope, waitInFlight } = await import('./runtime');
+const { sessionKey } = await import('./unknown-exits');
 startConditionalRuntime();
 const NOW = Date.UTC(2026, 9, 7, 5, 40);
 const stop = (over: Partial<TriggerOrder> = {}): TriggerOrder => ({ id: 's', code: 'TXFR1', orderCode: 'TXFJ6', condition: 'below', price: 1,
@@ -93,7 +94,25 @@ it('a trigger order of this window without a result pauses its product too, unti
     await runFlatten({ type: 'account', account: F });
     const left = hooks(0).unsettled!;
     expect(['TXFJ6', 'MXFJ6', 'TMFJ6', 'QEFJ6'].map(code => left(F, code))).toEqual([true, false, false, false]);
-    await expect(runFlatten({ type: 'code', codes: ['TXFJ6'], account: F })).rejects.toThrow('前一張委託的結果不明');
+    await expect(runFlatten({ type: 'code', codes: ['TXFJ6'], account: F })).rejects.toThrow(/前一張委託的結果不明.*條件單管理.*「我已核對」/);
+});
+
+it('one of an earlier session holds up nothing: it is not at the exchange any more', async () => {
+    const at = Date.UTC(2026, 9, 7, 5, 0); // 13:00, today's day session
+    const exit = (orderCode: string, sent: number) => ({ status: 'unknown', env: 'e', account: F, orderCode, at: sent });
+    m.exits = [exit('TXFJ6', at - 24 * 3600_000), exit('MXFJ6', Date.UTC(2026, 9, 6, 20, 0)), exit('TMFJ6', at)];
+    await m.handler(timed('code'), () => NOW + 300_000);
+    expect(m.execute).toHaveBeenCalledTimes(1);
+    await runFlatten({ type: 'account', account: F });
+    const left = hooks(1).unsettled!;
+    expect(['TXFJ6', 'MXFJ6', 'TMFJ6'].map(code => left(F, code))).toEqual([false, false, true]);
+});
+
+it('sessions are cut where the background engine cuts them', () => {
+    const tw = (day: number, h: number, min = 0) => sessionKey(Date.UTC(2026, 9, day, h - 8, min));
+    expect(tw(7, 5)).toBe(tw(7, 14, 29));
+    expect(tw(7, 14, 30)).toBe(tw(8, 4, 59));
+    expect(new Set([tw(7, 4, 59), tw(7, 5), tw(7, 14, 30), tw(8, 5)]).size).toBe(4);
 });
 
 it('its own 此商品: nothing runs — a manual one is refused, a 收盤前平倉 waits without a word; the hold is given back', async () => {
