@@ -22,7 +22,7 @@ import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
-import { cancelledByQuantity, readMark } from './cancel-verification';
+import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import { isExchangeReturn, isFuturesReservation, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
@@ -1890,6 +1890,15 @@ export function cancelCacheTrusted() {
 export function locallyCancelled(tradeId: string, account: { account_type: string; broker_id: string; account_id: string }) {
     return state.trades.some(t => t.order.id === tradeId && t.account && accountKey(t.account) === accountKey(account)
         && t.status.status === 'Cancelled');
+}
+/** 改價回報所屬委託的未成交量，和委託列同一個來源；找不到委託列時回 undefined。 */
+export function reportedOrderRemaining(report: OrderEventReport): number | undefined {
+    if (report.kind !== 'order' || report.market === 'us' || report.opType !== 'UpdatePrice') return undefined;
+    const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
+    if (!ref?.broker_id || !ref.account_id) return undefined;
+    const row = findOrderRow(state.trades, report.id,
+        { account_type: report.market === 'stock' ? 'S' : 'F', broker_id: ref.broker_id, account_id: ref.account_id });
+    return row ? remainingWorkingOrderQuantity(row) : undefined;
 }
 /** An authoritative orders read happened on this sidecar instance and no
  *  restart has been detected since (order mutation preflight uses this). */

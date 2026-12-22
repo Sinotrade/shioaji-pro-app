@@ -61,6 +61,7 @@ import type {
     OrderType,
     StockOrderCond,
     StockOrderLot,
+    Trade,
 } from '../lib/types/order';
 import {
     contractMultiplier,
@@ -75,6 +76,8 @@ import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import * as panel from './panel.css';
 import * as styles from './order-ticket.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
+import { findOrderRow } from '../lib/cancel-verification';
+import { getTradingState, subscribeTradingState } from '../lib/trading-state';
 
 const acctKey = (a: Account) => `${a.broker_id}-${a.account_id}`;
 
@@ -89,6 +92,33 @@ function sendFailureText(label: string, e: unknown): string {
     }
     return `✕ ${e instanceof Error ? e.message : String(e)}`;
 }
+
+interface PlacedOrder { trade: Trade; account: Account }
+type TicketStatus = { kind: 'ok' | 'err'; text: string };
+
+/** 送出後的狀態列：跟著委託列更新（成交、取消、失敗），用字和委託列相同。
+ * 委託列還沒出現時用送單回應；之後委託列不見了（例如重新讀取）就停在最後看到的狀態。 */
+function usePlacedStatus(placed: PlacedOrder | undefined): TicketStatus | null {
+    const [seen, setSeen] = useState<{ placed: PlacedOrder; status: TicketStatus } | null>(null);
+    useEffect(() => {
+        if (!placed) return;
+        const sync = () => {
+            const row = findOrderRow(getTradingState().trades, placed.trade.order.id, placed.account);
+            if (!row) return;
+            const status = placedStatusOf(row);
+            setSeen(prev => prev?.placed === placed && prev.status.text === status.text ? prev : { placed, status });
+        };
+        sync();
+        return subscribeTradingState(sync);
+    }, [placed]);
+    if (!placed) return null;
+    return seen?.placed === placed ? seen.status : placedStatusOf(placed.trade);
+}
+
+const placedStatusOf = (trade: Trade): TicketStatus => ({
+    kind: trade.status.status === 'Failed' ? 'err' : 'ok',
+    text: `▸ ${orderStatusWithNumber(trade)}`,
+});
 
 /**
  * 下單面板：台股現股、期貨、美股共用。美股（region=US）走 UsTicketBody，
@@ -159,7 +189,9 @@ function TwOrderTicket({
     const [feedback, setFeedback] = useState<{
         kind: 'ok' | 'err';
         text: string;
+        placed?: PlacedOrder;
     } | null>(null);
+    const placedStatus = usePlacedStatus(feedback?.placed);
     const priceTouched = useRef(false);
     const orderLotRef = useRef(orderLot);
     orderLotRef.current = orderLot;
@@ -500,7 +532,8 @@ function TwOrderTicket({
                 (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
                 kind: 'ok',
-                text: `▸ ${orderStatusWithNumber(trade)}`,
+                text: '',
+                placed: { trade, account: orderAccount },
             });
             if (bracketOn && entryAccount && bracketEnv && bracketOwner === 'background') {
                 const seq = trade.order.seqno || trade.order.id.slice(0, 8);
@@ -1595,10 +1628,10 @@ function TwOrderTicket({
             {feedback && (
                 <span
                     className={`${styles.feedback} ${
-                        panel.statusText[feedback.kind]
+                        panel.statusText[(placedStatus ?? feedback).kind]
                     }`}
                 >
-                    {reveal(feedback.text)}
+                    {reveal((placedStatus ?? feedback).text)}
                 </span>
             )}
             {/* after the submit button: ended / handed-over cards never push
