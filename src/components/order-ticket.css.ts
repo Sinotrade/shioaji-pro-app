@@ -312,6 +312,13 @@ export const prodTag = style({
     flexShrink: 0,
 });
 
+export const modeUnknownTag = style({
+    fontSize: '0.6rem',
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+});
+
 export const acctMenu = style({
     position: 'absolute',
     top: 'calc(100% + 4px)',

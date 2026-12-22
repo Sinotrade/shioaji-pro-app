@@ -14,6 +14,7 @@ import { getAccountState, subscribeAccounts, useAccounts } from '../lib/account-
 import { canTrade } from '../lib/account-tradable';
 import { orderNumber, orderStatusLabel } from '../lib/order-status-label';
 import { captureServerMode, subscribeServerInfo, type ServerModeGuard } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import type { AccountedUsTrade, UsOrderReq } from '../lib/types/us';
 import { decAdd, decIsPositive, decToInt, fmtDec, fmtUsPrice } from '../lib/us/decimal';
 import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancelResult, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
@@ -257,6 +258,8 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
         setRunning(true);
         setStep1(s => ({ ...s, state: 'running' }));
         try {
+            // 改價會先刪單：先確認模式，免得刪了卻不能重下
+            await ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有改價' });
             const r = await cancelUsTrade(row);
             if (!r.confirmed) {
                 setStep1({ state: 'err', text: '刪單已送出但尚未確認，為避免重複下單不會重下；請稍後按更新查看' });

@@ -8,6 +8,7 @@
 //   tickSizeFor 會退回參考價所在級距，半檔可能大於停板附近的真實級距，
 //   把停板前一檔誤判成停板
 
+import { taipeiParts } from './conditional/session';
 import type { ContractInfo } from './types/contract';
 import type { Snapshot, SseTick } from './types/market';
 import { tickDecimals, tickSizeFor } from './utils/ticksize';
@@ -29,6 +30,34 @@ export function hasPriceLimits(
     const lu = Number(contract.limit_up);
     const ld = Number(contract.limit_down);
     return Number.isFinite(lu) && Number.isFinite(ld) && ld > 0 && lu > ld;
+}
+
+/** 漲跌停是現在這個交易時段的：update_date 是商品檔的產出日（台北）。期貨夜盤跨午夜，
+ * 到早上換檔（07:45）前，前一個日曆日產出的仍然有效。 */
+export function limitsCurrent(c: Partial<Pick<ContractInfo, 'security_type' | 'update_date'>>, now: number): boolean {
+    const day = (ms: number) => {
+        const p = taipeiParts(ms);
+        return `${p.y}${String(p.mo).padStart(2, '0')}${String(p.d).padStart(2, '0')}`;
+    };
+    const updated = (c.update_date ?? '').replace(/\D/g, '').slice(0, 8);
+    if (updated === day(now)) return true;
+    return (c.security_type === 'FUT' || c.security_type === 'OPT')
+        && taipeiParts(now).h < 7 && updated === day(now - 24 * 3600_000);
+}
+
+/** 期貨選擇權的漲跌停盤中會放寬（例如 7／13／20%、8／12／16%），商品資訊只有第一階段：
+ * 離參考價超過第一階段幅度的這個倍數，才確定不是合法價格。一般最寬 3 倍，匯率期貨最後交易日前
+ * 到 4 倍，布蘭特原油到期月份最後一個盤後時段到 4.3 倍；第一階段價格又有取整，所以留到 4.5 */
+const WIDEST_STAGES = 4.5;
+
+/** 期貨選擇權的價格放寬後也不可能合法（多半是打錯）。漲跌停、參考價缺席或不是當天的：不知道，回 false */
+export function beyondWidenedLimits(
+    c: Partial<Pick<ContractInfo, 'security_type' | 'reference' | 'limit_up' | 'limit_down' | 'update_date'>>,
+    price: number, now: number,
+): boolean {
+    const [ref, up, down] = [Number(c.reference), Number(c.limit_up), Number(c.limit_down)];
+    if (!(down > 0 && up > down && ref >= down && ref <= up) || !limitsCurrent(c, now)) return false;
+    return price > ref + WIDEST_STAGES * (up - ref) || price < ref - WIDEST_STAGES * (ref - down);
 }
 
 export function limitStateOf(

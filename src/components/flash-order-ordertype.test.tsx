@@ -1,4 +1,5 @@
 import { operationNotice } from '../test/operation-notice';
+import '../test/server-mode-confirmed';
 // 閃電下單的委託條件（同下單面板）：點價限價單的效期 ROD／IOC／FOK、期貨
 // 倉別 自動／新倉／平倉／當沖、期貨市價鈕 市價／範圍市價。記在面板上、換商品
 // 保留；不適用的商品類別（零股只能 ROD）停用並說明、回來恢復；非預設才顯示

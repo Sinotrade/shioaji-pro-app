@@ -7,6 +7,7 @@
 // checks. The UI never shows which engine runs a row.
 
 import { triggerCreditText } from '../trigger-credit';
+import { exitHoldText, EXIT_WAIT_TEXT } from '../bracket-core';
 import {
     bracketPhase,
     isLive,
@@ -14,10 +15,12 @@ import {
     unprotectedQuantity,
     lateFillQuantity,
     workingEntryAfterExit,
+    exitKindWord,
     type AccountRef,
     type BracketPlan,
 } from '../bracket-core';
 import { BRACKET_NOTICE_TEXT, BRACKET_STATE_TEXT, type BracketView } from '../execution/bracket-contract';
+import { backgroundResultOk, BG_ORDER_TEXT, backgroundRowId, isBackgroundId } from '../execution/background-view';
 import type { PendingConfirmItem } from '../execution/pending-confirm-contract';
 import type { OrderProgram } from '../execution/model';
 import { isOddLot } from '../odd-lot';
@@ -149,10 +152,13 @@ export function levelWord(condition: 'below' | 'above', action: 'Buy' | 'Sell', 
     if (condition === 'below') return action === 'Sell' ? '停損' : '拉回買進';
     return action === 'Buy' ? '突破' : '停利';
 }
+/** An entry protects nothing: no 停損 / 停利, whatever its `kind` says. */
+const entryWord = (condition: 'below' | 'above', action: 'Buy' | 'Sell') =>
+    condition === 'below' ? (action === 'Buy' ? '拉回買進' : '跌破') : action === 'Buy' ? '突破' : '反彈賣出';
 
-export function conditionText(t: Pick<TriggerOrder, 'condition' | 'price' | 'action' | 'kind'> & Partial<Pick<TriggerOrder, 'cross' | 'source'>>): string {
+export function conditionText(t: Pick<TriggerOrder, 'condition' | 'price' | 'action' | 'kind'> & Partial<Pick<TriggerOrder, 'cross' | 'source' | 'role'>>): string {
     const op = t.cross ? (t.condition === 'below' ? '下穿' : '上穿') : t.condition === 'below' ? '≤' : '≥';
-    return `${t.source === 'opposite' ? '對手價 ' : ''}${op} ${fmtNum(t.price)} ${levelWord(t.condition, t.action, t.kind)}`;
+    return `${t.source === 'opposite' ? '對手價 ' : ''}${op} ${fmtNum(t.price)} ${t.role === 'entry' && t.kind !== 'alert' ? entryWord(t.condition, t.action) : levelWord(t.condition, t.action, t.kind)}`;
 }
 
 const VALIDITY_WORD: Record<'session' | 'today' | 'date', string> = { session: '本盤', today: '今日', date: '至' };
@@ -180,7 +186,7 @@ export const PENDING_SHORT: Record<RestoreReason, string> = {
 };
 
 function triggerStatus(t: TriggerOrder, s: Sources): { text: string; tone: Tone } {
-    if (t.pending) return { text: `${PENDING_SHORT[t.pending.reason ?? 'restart']}，未自動送出`, tone: 'err' };
+    if (t.pending) return { text: `${exitHoldText(t.history) ?? PENDING_SHORT[t.pending.reason ?? 'restart']}，未自動送出`, tone: 'err' };
     if (t.suspended) return { text: `已停用：${t.suspended}`, tone: 'err' };
     if (t.paused) return { text: '已暫停', tone: 'warn' };
     if (t.kind !== 'alert' && t.env !== s.envNow) {
@@ -190,6 +196,7 @@ function triggerStatus(t: TriggerOrder, s: Sources): { text: string; tone: Tone 
     if (!('background' in t) && !s.executing) return { text: '主視窗未執行，暫停盯價', tone: 'warn' };
     if (s.feedMissing.includes(t.code)) return { text: '行情未訂閱，自動重試中', tone: 'warn' };
     if (t.ocoLock) return { text: '另一邊已觸發，等成交後扣掉對應口數', tone: 'warn' };
+    if (!('background' in t) && t.history?.at(-1)?.text === EXIT_WAIT_TEXT) return { text: '等其他出場委託結束', tone: 'warn' };
     if (t.awaitingRecross) return { text: t.cross ? '盯價中（等待穿越）' : '等待價格回到另一側再穿過', tone: 'ok' };
     return { text: t.kind === 'alert' ? '盯價中（只通知）' : '盯價中', tone: 'ok' };
 }
@@ -210,7 +217,7 @@ function timeCondition(t: TriggerOrder): string {
     const time = t.time!;
     return time.kind === 'flatten'
         ? `${fmtUntil(time.at)} 全平並取消（${time.scope === 'code' ? '此商品' : '此帳戶'}）`
-        : `${fmtUntil(time.at)} 送出`;
+        : t.bracketId ? `${fmtUntil(time.at)} 括號單時間出場` : `${fmtUntil(time.at)} 送出`;
 }
 
 function triggerRow(t: TriggerOrder, s: Sources): CondRow {
@@ -321,24 +328,24 @@ function bracketStatus(p: BracketPlan, legs: TriggerOrder[], s: Sources): { text
     if (unprotected > 0) return { text: `未受保護 ${secretMoney(`${unprotected} ${unit}`)}，請對帳後處理`, tone: 'err', attention: true };
     if (workingEntryAfterExit(p) > 0) return { text: `已出場，進場單仍有 ${workingEntryAfterExit(p)} ${unit}未成交`, tone: 'err', attention: true };
     if (p.exit && (p.exit.status === 'not-sent' || p.exit.status === 'incomplete')) {
-        return { text: `${p.exit.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit.status]}`, tone: 'err', attention: true };
+        return { text: `${exitKindWord(p.exit)}${EXIT_TEXT[p.exit.status]}`, tone: 'err', attention: true };
     }
     if (isLive(p) && p.env !== s.envNow) return { text: s.envNow ? '屬於其他伺服器或模式，目前不執行' : '伺服器模式未確認，暫停保護', tone: 'warn', attention: false };
     if (isLive(p) && !s.streamLive) return { text: '連線中斷，暫停保護', tone: 'warn', attention: false };
     if (isLive(p) && !s.executing) return { text: '主視窗未執行，暫停保護', tone: 'warn', attention: false };
-    if (phase === 'exiting') return { text: `${p.exit?.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit?.status ?? 'sending']}`, tone: 'ok', attention: false };
+    if (phase === 'exiting') return { text: `${p.exit ? exitKindWord(p.exit) : '停利'}${EXIT_TEXT[p.exit?.status ?? 'sending']}`, tone: 'ok', attention: false };
     if (p.issues.length > 0 && isLive(p)) return { text: `保護未確認，請對帳 · 成交 ${filled}/${p.quantity}`, tone: 'warn', attention: false };
     if (phase === 'protected') return { text: `保護中 · 成交 ${filled}/${p.quantity}`, tone: 'ok', attention: false };
     if (phase === 'waiting') return { text: '等待進場成交', tone: 'ok', attention: false };
     if (phase === 'closed') return { text: '進場未成交，已結束', tone: 'muted', attention: false };
-    return { text: p.exit ? `${p.exit.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit.status]}` : '已結束', tone: 'muted', attention: false };
+    return { text: p.exit ? `${exitKindWord(p.exit)}${EXIT_TEXT[p.exit.status]}` : '已結束', tone: 'muted', attention: false };
 }
 
 function bracketHistory(p: BracketPlan): HistoryEntry[] {
     const out: HistoryEntry[] = [{ at: p.createdAt, text: `建立 · ${p.action === 'Buy' ? '買進' : '賣出'} ${p.quantity} 成交後掛停損停利` }];
     for (const e of p.edits ?? []) out.push({ at: e.at, text: e.text });
     for (const i of p.issues) out.push({ at: i.at, text: i.detail, tone: 'warn' });
-    if (p.exit) out.push({ at: p.exit.at, text: `${p.exit.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit.status] ?? p.exit.status} ${p.exit.filled}/${p.exit.quantity}`,
+    if (p.exit) out.push({ at: p.exit.at, text: `${exitKindWord(p.exit)}${EXIT_TEXT[p.exit.status] ?? p.exit.status} ${p.exit.filled}/${p.exit.quantity}`,
         tone: p.exit.status === 'filled' ? 'ok' : p.exit.status === 'sending' || p.exit.status === 'working' ? undefined : 'err' });
     return out.sort((a, b) => a.at - b.at);
 }
@@ -348,7 +355,7 @@ function bracketRow(p: BracketPlan, legs: TriggerOrder[], s: Sources): CondRow {
     const live = isLive(p);
     const unit = unitOf(p.account, p.orderLot);
     // the armed stop may have moved (移動停損／保本)
-    const stopLeg = legs.find(l => l.kind === 'stop');
+    const stopLeg = legs.find(l => l.kind === 'stop' && !l.time);
     const stop = stopLeg?.price ?? p.stopPrice;
     const waitingRules = p.rules && p.base === undefined;
     const parts = waitingRules
@@ -356,6 +363,11 @@ function bracketRow(p: BracketPlan, legs: TriggerOrder[], s: Sources): CondRow {
             p.rules!.takeTicks !== null ? `停利 ${p.action === 'Buy' ? '+' : '−'}${p.rules!.takeTicks} 檔` : null]
         : [stop !== null ? `停損 ${fmtNum(stop)}${stopLeg?.trail?.active ? '（移動中）' : ''}` : null, p.takePrice !== null ? `停利 ${fmtNum(p.takePrice)}` : null];
     if (p.rules?.trail && !parts.some(x => x?.includes('移動'))) parts.push('移動停損');
+    // 時間出場: the armed leg's time; before the first fill, as set
+    const timeLeg = legs.find(l => l.time);
+    const te = p.rules?.timeExit;
+    if (timeLeg?.time) parts.push(`${fmtUntil(timeLeg.time.at, s.now)} 時間出場`);
+    else if (te && p.timeExitAt === undefined && !p.exit) parts.push('at' in te ? `${fmtUntil(te.at, s.now)} 時間出場` : `成交後 ${te.afterMin} 分鐘出場`);
     const pendingLeg = legs.find(l => l.pending);
     return {
         id: `bracket:${p.id}`,
@@ -565,9 +577,24 @@ const ENDED_TEXT: Record<EndedTrigger['reason'], string> = {
     expired: '有效期已過',
 };
 
+/** The order of a condition that went off: an entry's is no 出場. */
+function sentText(t: TriggerOrder, exit: ExitRecord): string {
+    if (t.role !== 'entry') return EXIT_TEXT[exit.status] ?? exit.status;
+    switch (exit.status) {
+        case 'sending': return BG_ORDER_TEXT.sending;
+        case 'working': return BG_ORDER_TEXT.working;
+        case 'filled': return BG_ORDER_TEXT.filled;
+        case 'incomplete': return exit.filled > 0 ? BG_ORDER_TEXT.partial : BG_ORDER_TEXT.unfilled;
+        case 'not-sent': return BG_ORDER_TEXT.notSent;
+        default: return BG_ORDER_TEXT.unknown;
+    }
+}
+
 function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
     const t = e.trigger;
-    const exitText = exit ? ` · ${EXIT_TEXT[exit.status] ?? exit.status}${exit.status !== 'not-sent' ? ` ${exit.filled}/${exit.quantity}` : ''}` : '';
+    const exitText = exit ? ` · ${sentText(t, exit)}${exit.status !== 'not-sent' ? ` ${exit.filled}/${exit.quantity}` : ''}` : '';
+    // the background engine's order: its result comes with the record itself
+    const bgResult = isBackgroundId(e.id) && e.reason === 'fired' && t.time?.kind !== 'flatten' ? e.detail : undefined;
     return {
         id: `ended:${e.id}`,
         kind: t.time ? 'time' : t.group ? 'oco' : 'trigger',
@@ -576,7 +603,7 @@ function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
         side: t.time?.kind === 'flatten' ? { text: '平掉剩餘部位', dir: null } : triggerSide(t),
         condition: t.time ? timeCondition(t) : conditionText(t),
         level: null,
-        status: { text: `${ENDED_TEXT[e.reason]}${exitText}`, tone: e.reason === 'fired' ? (exit?.status === 'filled' ? 'ok' : exit && exit.status !== 'working' && exit.status !== 'sending' ? 'err' : 'ok') : 'muted' },
+        status: { text: `${ENDED_TEXT[e.reason]}${exitText}${bgResult ? ` · ${bgResult}` : ''}`, tone: e.reason === 'fired' ? (!backgroundResultOk(bgResult) ? 'err' : exit?.status === 'filled' ? 'ok' : exit && exit.status !== 'working' && exit.status !== 'sending' ? 'err' : 'ok') : 'muted' },
         validity: fmtUntil(e.at),
         account: t.account ?? null,
         env: t.env ?? null,
@@ -584,7 +611,7 @@ function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
         paused: false,
         actions: NO_ACTIONS,
         source: { type: 'ended', ended: e, exit },
-        history: [...(t.history ?? []), ...(exit ? [{ at: exit.at, text: `${EXIT_TEXT[exit.status] ?? exit.status}${exit.detail ? `：${exit.detail}` : ''}` }] : [])],
+        history: [...(t.history ?? []), ...(exit ? [{ at: exit.at, text: `${sentText(t, exit)}${exit.detail ? `：${exit.detail}` : ''}` }] : [])],
         createdAt: t.createdAt ?? e.at,
         ended: true,
     };
@@ -638,7 +665,7 @@ export function projectRows(s: Sources): Projection {
     for (const r of rows) byTab[r.kind] += 1;
     const firedToday = s.ended.filter(e => e.reason === 'fired').length
         + s.brackets.filter(p => p.exit && p.exit.at && sameTradingDay(p.exit.at, s.now)).length
-        + backgroundFiredToday(s.bgPrograms ?? [], s.now);
+        + backgroundFiredToday(s.bgPrograms ?? [], s.now, new Set(s.ended.map(e => e.id)));
     const attention = rows.filter(r => r.attention).length;
     return { rows, ended, counts: { active: rows.length - attention, attention, firedToday, byTab } };
 }
@@ -646,13 +673,16 @@ export function projectRows(s: Sources): Projection {
 /** 今日已觸發 in the background engine: every 觸價／時間 entry that sent its
  * order (a flash 觸價欄 trigger, a trigger that becomes a bracket's entry…)
  * and every protective exit that went out, of programs touched today. The
- * engine's programs do not outlive their session. */
-export function backgroundFiredToday(programs: readonly OrderProgram[], now: number): number {
+ * engine's programs do not outlive their session. A close made by 全平並取消
+ * (kind `flatten`) is no trigger: its 收盤前平倉 counts, from the ended list.
+ * `listed`: conditions already counted from that list. */
+export function backgroundFiredToday(programs: readonly OrderProgram[], now: number, listed: ReadonlySet<string> = new Set()): number {
     let n = 0;
     for (const p of programs) {
-        if (!sameTradingDay(p.updatedAt, now)) continue;
+        if (p.kind === 'flatten' || !sameTradingDay(p.updatedAt, now)) continue;
         for (const lv of p.levels) {
-            if ((lv.entry.type === 'touch' || lv.entry.type === 'time') && lv.orders.some(o => o.role === 'entry')) n += 1;
+            if ((lv.entry.type === 'touch' || lv.entry.type === 'time') && lv.orders.some(o => o.role === 'entry')
+                && !listed.has(backgroundRowId(p.id, lv.id))) n += 1;
             if (lv.orders.some(o => o.role === 'exit')) n += 1;
         }
     }
@@ -662,6 +692,14 @@ export function backgroundFiredToday(programs: readonly OrderProgram[], now: num
 /** The status as a short label for the table (≤ 6 characters, plus a fill
  * count); the full text goes to the tooltip and the expanded row. */
 const SHORT_RULES: [RegExp, string][] = [
+    // 已結束: what became of the order; before the rest, whose words the
+    // reason after it may contain
+    [/^已觸發 · 委託未送出/, '委託未送出'],
+    [/^已觸發 · 委託被拒絕/, '委託被拒'],
+    [/^已觸發 · 委託未成交/, '未成交'],
+    [/^已觸發 · 部分成交/, '部分成交'],
+    [/^已觸發 · 全部成交/, '全部成交'],
+    [/^已觸發 · 委託(送出中|已送出)/, '委託中'],
     [/異常成交|進場單結束後才成交/, '異常成交'],
     [/盤別已更換|盤別更換|保護未延續/, '盤別已更換'],
     [/結果不明|結果未知|未能確認/, '結果不明'],
@@ -696,7 +734,7 @@ export function shortStatus(text: string): string {
     for (const [re, label] of SHORT_RULES) {
         if (!re.test(text)) continue;
         // a fill count only while it stays short (保護中 1/1, not 保護中 500/500)
-        return (label === '保護中' || label === '出場中') && fill && fill.length <= 5 ? `${label} ${fill}` : label;
+        return (label === '保護中' || label === '出場中' || label === '部分成交') && fill && fill.length <= 5 ? `${label} ${fill}` : label;
     }
     const head = text.split(/[，,。：:（(·]/)[0]!.trim();
     return head.length > 6 ? `${head.slice(0, 6)}…` : head;
