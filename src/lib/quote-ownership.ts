@@ -85,24 +85,36 @@ function desiredNow() {
     // retainQuote() in the main-window trigger engine (no localStorage peek).
     return desired;
 }
+async function subscribeKey(key: string, value: Desired, failed: Set<string>) {
+    // 先記再送：請求送出後頁面才卸載，訂閱也不會漏記
+    remember(key, value);
+    channel?.postMessage({ kind: 'held', keys: [key] }); // 別的分頁正準備清理時也要看得到
+    try { await subscribeQuote(value.contract, value.type, ...oddOpts(value)); active.set(key, value); } catch { failed.add(key); /* reconnect registry/manual re-acquire retries */ }
+}
 function sync(immediate = false) {
     if (!canOwn()) { channel?.postMessage({ kind: 'desired', client, desired: [...local.values()].map(v => v.desired) }); return; }
     clients.set(client, new Map([...local].map(([k, v]) => [k, v.desired])));
     queue = queue.catch(() => undefined).then(async () => {
         if (!canOwn()) return;
         const desired = desiredNow();
-        for (const [key, value] of desired) if (!active.has(key)) {
+        const failed = new Set<string>();
+        for (const [key, value] of desired) if (!active.has(key) && desiredNow().has(key)) {
             if (!canOwn()) return;
-            // 先記再送：請求送出後頁面才卸載，訂閱也不會漏記
-            remember(key, value);
-            channel?.postMessage({ kind: 'held', keys: [key] }); // 別的分頁正準備清理時也要看得到
-            try { await subscribeQuote(value.contract, value.type, ...oddOpts(value)); active.set(key, value); } catch { /* reconnect registry/manual re-acquire retries */ }
+            await subscribeKey(key, value, failed);
         }
         if (![...active.keys()].some(key => !desired.has(key))) return;
         if (!immediate) await new Promise(resolve => setTimeout(resolve, RELEASE_GRACE_MS));
         const still = immediate ? desired : desiredNow();
-        for (const [key, value] of active) if (!still.has(key)) {
+        for (const [key, value] of [...active]) if (!still.has(key)) {
             if (!canOwn()) return;
+            if (desiredNow().has(key)) continue;
+            // 桌面版一筆約 80ms：退一份長清單的途中有人要新報價，每退一筆先訂一筆，不排在整批退訂後面
+            const next = [...desiredNow()].find(([k]) => !active.has(k) && !failed.has(k));
+            if (next) {
+                await subscribeKey(...next, failed);
+                if (!canOwn()) return;
+                if (desiredNow().has(key)) continue;
+            }
             try { await unsubscribeQuote(value.contract, value.type, ...oddOpts(value)); active.delete(key); forget(key); } catch { scheduleReleaseRetry(); /* preserve ownership; retried by scheduleReleaseRetry or a later sync */ }
         }
     });

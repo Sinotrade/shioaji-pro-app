@@ -280,6 +280,11 @@ describe('#561 returns and cancellations settle and clear', () => {
         await emit(reject({ ...shared, ordno: 'a0002' }));
         expect(store.getTradingState().trades.map(t => t.status.status)).toEqual(['Submitted', 'Cancelled']);
     });
+    it('#564 settles an early Cancel when the missing deal arrives', async () => {
+        await emit(order('New', { quantity: 20 }), cancelled(8, { quantity: 8 }), deal('m1', 12));
+        expect(row().status).toMatchObject({ status: 'Cancelled', deal_quantity: 12, cancel_quantity: 8 });
+        expect(orders().needsReconcile).toBe(false);
+    });
     it('a confirmed cancel clears the warning its early Cancel report left', async () => {
         await emit(order());
         await emit(cancelled(2)); // the 1-lot fill is still on its way

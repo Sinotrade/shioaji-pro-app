@@ -319,6 +319,8 @@ export function bracketViews(programs: readonly OrderProgram[]): BracketView[] {
             const exits = lv.orders.filter(o => o.role === 'exit' && o.cycle === lv.cycles);
             const last = exits[exits.length - 1];
             const state = stateOf(p, lv);
+            const entryId = lv.entry.type === 'tier' ? lv.entry.of : lv.id;
+            const settling = p.levels.some(l => l.id === entryId && l.orders.some(o => o.closed && o.status === 'working'));
             const tracking = state !== 'handled' && state !== 'rearmed' && !finished;
             out.push({
                 programId: p.id,
@@ -344,7 +346,7 @@ export function bracketViews(programs: readonly OrderProgram[]): BracketView[] {
                     ? { leg: last.leg, status: last.status, qty: last.qty, filled: last.filled } : null,
                 pendingLeg: lv.phase === 'needsConfirm' && (lv.pending?.leg === 'stop' || lv.pending?.leg === 'take')
                     ? lv.pending.leg : null,
-                attention: ['lapsed', 'unprotected', 'unknown', 'needsConfirm'].includes(state),
+                attention: settling || ['lapsed', 'unprotected', 'unknown', 'needsConfirm'].includes(state),
                 actions: {
                     markHandled: tracking && !leaving(lv),
                     rearm: state === 'lapsed',

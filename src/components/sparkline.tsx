@@ -1,45 +1,56 @@
 // src/components/sparkline.tsx — tiny intraday trend line for list rows.
 // Canvas-based: live ticks only repaint pixels (no DOM churn), draws are
-// rAF-coalesced and DPR-aware. Today's 1-minute closes load once per
-// symbol through a module-level cache, then the live price extends the
-// curve one point a minute; the reference price is drawn as a dashed
-// baseline and sets the color.
+// rAF-coalesced and DPR-aware. The latest session's 1-minute closes load once
+// per product through a module-level cache, only for rows that stay on screen;
+// then the live price extends the curve one point a minute. The reference price
+// is drawn as a dashed baseline and sets the color.
 
 import { useEffect, useRef, useState } from 'react';
+import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
+import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
 import { useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import type { ContractBase } from '../lib/types/contract';
-import { dateStrOffset } from '../lib/utils/kbars';
+import { dateStrOffset, nowWallClockUtc, wallClockToUtc } from '../lib/utils/kbars';
 import { vars } from '../theme.css';
 
 const MAX_POINTS = 90;
 const CACHE_TTL = 5 * 60_000;
+/** 一般假日查不到時最多往回找幾天（含春節連假） */
+const LOOK_BACK_DAYS = 15;
+/** 期貨日夜盤之間最多休 3 小時 45 分；隔更久的成交就是新的交易日 */
+const NEW_SESSION_GAP = 6 * 3600;
 
-const cache = new Map<string, { at: number; pts: Promise<number[]> }>();
+type Session = { closes: number[]; end: number };
+const cache = new Map<string, { at: number; session: Promise<Session> }>();
 
-function loadPoints(contract: ContractBase): Promise<number[]> {
-    const hit = cache.get(contract.code);
-    if (hit && Date.now() - hit.at < CACHE_TTL) return hit.pts;
-    const pts = fetchKbars(
-        contract,
-        // yesterday..tomorrow covers stocks and the futures night session
-        dateStrOffset(1),
-        dateStrOffset(-1),
-    )
-        .then((k) => {
-            const closes: number[] = [];
-            const lastDate = k.datetime[k.datetime.length - 1]?.slice(0, 10);
-            for (let i = 0; i < k.datetime.length; i++) {
-                // keep only the latest session day
-                if (k.datetime[i]?.slice(0, 10) !== lastDate) continue;
-                const c = k.Close[i];
-                if (c) closes.push(c);
-            }
-            return closes;
-        })
-        .catch(() => [] as number[]);
-    cache.set(contract.code, { at: Date.now(), pts });
-    return pts;
+async function fetchLatestSession(contract: ContractBase): Promise<Session> {
+    // 從前一個平日到明天：涵蓋週末、週一開盤前與期貨夜盤
+    const weekday = new Date(nowWallClockUtc() * 1000).getUTCDay();
+    let k = await fetchKbars(contract, dateStrOffset(weekday === 0 ? 2 : weekday === 1 ? 3 : 1), dateStrOffset(-1));
+    // 連假才多查這一次
+    if (!k.datetime.length) k = await fetchKbars(contract, dateStrOffset(LOOK_BACK_DAYS), dateStrOffset(-1));
+    const last = k.datetime[k.datetime.length - 1] ?? '';
+    const end = last ? wallClockToUtc(last) : 0;
+    // keep only the latest session day; 停在午夜後的夜盤從前一天 15:00 算起
+    const midnight = end - (end % 86400);
+    const night = (contract.security_type === 'FUT' || contract.security_type === 'OPT') && end - midnight < 6 * 3600;
+    const start = night ? midnight - 9 * 3600 : midnight;
+    const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
+    return { closes, end };
+}
+
+/** 同代碼的股票與指數、不同伺服器、換月後的連續月各是各的 */
+const sourceOf = (contract: ContractBase) =>
+    JSON.stringify([getApiBase(), contract.region, contract.security_type, contract.code, contract.target_code]);
+
+function loadSession(contract: ContractBase): Promise<Session> {
+    const key = sourceOf(contract);
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_TTL) return hit.session;
+    const session = fetchLatestSession(contract).catch(() => ({ closes: [], end: 0 }));
+    cache.set(key, { at: Date.now(), session });
+    return session;
 }
 
 // resolve a vanilla-extract `var(--x)` reference to a concrete color
@@ -55,6 +66,7 @@ export function Sparkline({
     reference,
     width = 64,
     height = 18,
+    inheritColor = false,
     stretch = false, // fill the container width
 }: {
     contract: ContractBase;
@@ -63,6 +75,7 @@ export function Sparkline({
     width?: number;
     height?: number;
     stretch?: boolean;
+    inheritColor?: boolean;
 }) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [pts, setPts] = useState<number[]>([]);
@@ -71,27 +84,53 @@ export function Sparkline({
     const themeKey = themeKeyOf(theme);
     const lastRef = useRef(last);
     lastRef.current = last;
+    const visible = useOnScreen(canvasRef);
+    const asked = useRef<ContractBase | null>(null);
+    /** 曲線最後一點的時間（台灣牆鐘秒） */
+    const end = useRef(0);
+    const source = useRef<string>(undefined);
+    /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
+    const held = useRef<number>(undefined);
 
     useEffect(() => {
-        let cancelled = false;
         setPts([]);
-        loadPoints(contract).then((p) => {
-            if (!cancelled) setPts(p);
-        });
+        end.current = 0;
+        const next = sourceOf(contract);
+        if (source.current !== undefined && source.current !== next) held.current = lastRef.current;
+        source.current = next;
         // extend the curve from live ticks, one close a minute: kbars count against Shioaji's 270/day intraday cap
-        // shortcut: a row mounted before the open appends today's minutes after yesterday's curve; refetch once when the loaded day is not today if that matters
         let seen = lastRef.current;
         const t = setInterval(() => {
             const v = lastRef.current;
             if (v === undefined || v === seen) return;
+            // 第一個價格可能只是晚到的快照，不能當成開盤
+            const traded = seen !== undefined;
             seen = v;
-            setPts((p) => [...p, v]);
+            const now = nowWallClockUtc();
+            // 掛著過了一夜或週末：新的交易日重新畫，不接在上一個交易日後面
+            const gap = end.current > 0 && now - end.current > NEW_SESSION_GAP;
+            if (gap && !traded) return;
+            if (traded) end.current = now;
+            setPts((p) => (gap ? [v] : [...p, v]));
         }, 60_000);
         return () => {
-            cancelled = true;
+            asked.current = null;
             clearInterval(t);
         };
     }, [contract]);
+
+    // 第一次看得到才查；之後捲走、捲回都不重查
+    useEffect(() => {
+        if (!visible || asked.current === contract) return;
+        return queueVisibleLoad(async () => {
+            asked.current = contract;
+            const { closes, end: loaded } = await loadSession(contract);
+            // 沒有資料時留著已經接上的成交
+            if (asked.current !== contract || !closes.length) return;
+            end.current = loaded;
+            setPts(closes);
+        });
+    }, [contract, visible]);
 
     // stretch mode follows the container width
     useEffect(() => {
@@ -107,9 +146,11 @@ export function Sparkline({
     useEffect(() => {
         const cv = canvasRef.current;
         if (!cv) return;
+        if (last !== held.current) held.current = undefined;
         const raf = requestAnimationFrame(() => {
+            const stale = end.current > 0 && nowWallClockUtc() - end.current > NEW_SESSION_GAP;
             const all =
-                last !== undefined && Number.isFinite(last)
+                last !== undefined && Number.isFinite(last) && !stale && last !== held.current
                     ? [...pts, last]
                     : pts;
             // downsample at draw time so loaded and appended points stay evenly spaced
@@ -145,8 +186,9 @@ export function Sparkline({
             const y = (v: number) =>
                 cssH - ((v - min) / (max - min)) * (cssH - 2) - 1;
 
+            const foreground = inheritColor ? getComputedStyle(cv).color : undefined;
             if (reference !== undefined && reference > 0) {
-                ctx.strokeStyle = cssColor(cv, vars.color.mutedForeground);
+                ctx.strokeStyle = foreground ?? cssColor(cv, vars.color.mutedForeground);
                 ctx.globalAlpha = 0.55;
                 ctx.lineWidth = 0.6;
                 ctx.setLineDash([2, 2]);
@@ -160,7 +202,7 @@ export function Sparkline({
 
             const lastV = data[data.length - 1]!;
             const d = lastV - (reference || data[0]!);
-            ctx.strokeStyle = cssColor(
+            ctx.strokeStyle = foreground ?? cssColor(
                 cv,
                 d > 0 ? vars.color.up : d < 0 ? vars.color.down : vars.color.flat,
             );
@@ -174,7 +216,7 @@ export function Sparkline({
             ctx.stroke();
         });
         return () => cancelAnimationFrame(raf);
-    }, [pts, last, reference, stretch, width, height, themeKey, resizeSeq]);
+    }, [pts, last, reference, stretch, width, height, themeKey, resizeSeq, inheritColor]);
 
     return (
         <canvas

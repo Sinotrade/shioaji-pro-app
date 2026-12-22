@@ -588,7 +588,7 @@ export const menuItemIcon = style({
     display: 'inline-flex',
     alignItems: 'center',
     flexShrink: 0,
-    height: '1.4em',
+    minHeight: '1.4em',
 });
 
 export const menuItemText = style({ display: 'flex', flexDirection: 'column', gap: vars.space[1], flex: 1, minWidth: 0 });
@@ -634,3 +634,4 @@ export const tooltip = style({
     boxShadow: vars.shadow.popover,
     maxWidth: '24rem',
 });
+export const confirm = style({ maxWidth: '24rem' });

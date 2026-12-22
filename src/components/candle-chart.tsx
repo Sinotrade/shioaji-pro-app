@@ -259,7 +259,7 @@ const REFRESH_HINT = typeof location !== 'undefined' && new URLSearchParams(loca
 export type { ChartSessionMode };
 
 export function CandleChart({
-    panelId,
+    panelId, startAlert,
     contract,
     trades = [],
     onOrdersChanged,
@@ -284,6 +284,8 @@ export function CandleChart({
     fillsEnv = null,
 }: {
     panelId?: string;
+    /** 自選清單開啟的單次到價警示，仍由使用者點選價位。 */
+    startAlert?: () => void;
     contract: ContractBase;
     trades?: Trade[];
     onOrdersChanged?: () => void;
@@ -2398,6 +2400,11 @@ export function CandleChart({
     });
     drawingArmedRef.current = drawings.tool !== null;
     drawingsRef.current = drawings;
+    useEffect(() => {
+        if (!startAlert) return;
+        if (!isUs) setTradeMode('alert');
+        startAlert();
+    }, [startAlert]);
 
     // 畫圖存不進 localStorage（配額滿）— 畫面上的物件還在，但關掉就沒了。
     // 多張圖同時訂閱，notice 只由第一張拿到的圖發出

@@ -32,6 +32,11 @@ describe('bracket views', () => {
         expect(one(program({ phase: 'exiting', position: 1 })).state).toBe('exiting');
     });
 
+    it('flags a returned entry with unsettled fills even while protecting a partial position', () => {
+        const v = one(program({ phase: 'holding', position: 1, orders: [slot({ closed: true, filled: 1 })] }));
+        expect(v).toMatchObject({ attention: true, position: 1 });
+    });
+
     it('a lapsed protection offers the rearm and asks for attention', () => {
         const lv = { phase: 'disabled' as const, detail: 'sessionEnded', position: 2, orders: [slot({ status: 'ended' })] };
         expect(lapsedLevel(program(lv).levels[0]!)).toBe(true);

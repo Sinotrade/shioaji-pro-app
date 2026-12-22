@@ -20,6 +20,7 @@ interface SearchOptionProps {
     /** The surface's own row size and spacing. */
     className: string;
     disabled?: boolean;
+    trailing?: ReactNode;
     rowRef?: Ref<HTMLButtonElement>;
     onSelect: () => unknown;
     onMouseMove?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -49,7 +50,7 @@ export function SearchOption({ id, active, className, disabled, rowRef, onSelect
     );
 }
 
-export function ProductSuggestionRow({ item, ...option }: SearchOptionProps & { item: ProductSuggestion }) {
+export function ProductSuggestionRow({ item, trailing, ...option }: SearchOptionProps & { item: ProductSuggestion }) {
     const detail = productDetailText(item.detail, item.security_type, item.kind);
     const label = PRODUCT_BADGES[productBadgeType(item.security_type, item.kind)].label;
     const month = narrowMonthLabel(item);
@@ -68,6 +69,7 @@ export function ProductSuggestionRow({ item, ...option }: SearchOptionProps & { 
                 <ProductBadge security_type={item.security_type} kind={item.kind} />
                 {detail && <span className={styles.resultDetail}>{detail}</span>}
             </span>
+            {trailing}
         </SearchOption>
     );
 }

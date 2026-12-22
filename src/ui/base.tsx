@@ -6,6 +6,7 @@
 
 import { Collapsible as BCollapsible } from '@base-ui/react/collapsible';
 import { Dialog as BDialog } from '@base-ui/react/dialog';
+import { ContextMenu as BContext } from '@base-ui/react/context-menu';
 import { Tooltip as BTooltip } from '@base-ui/react/tooltip';
 import { Menu as BMenu } from '@base-ui/react/menu';
 import { Popover as BPopover } from '@base-ui/react/popover';
@@ -20,11 +21,11 @@ import { ToggleGroup as BToggleGroup } from '@base-ui/react/toggle-group';
 import { SortableContext, useSortable } from '@dnd-kit/sortable';
 import { Check, Plus, ChevronDown, X } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react';
-import { icon, iconButton, segment, segmentGroup, segmentPill } from '../components/controls.css';
+import { button, icon, iconButton, segment, segmentGroup, segmentPill } from '../components/controls.css';
 import { useEscClose } from '../hooks/use-esc-close';
 import { ROOT_PX, SPACE_PX, vars } from '../theme.css';
 import type {
-    CollapsibleProps, TooltipProps,
+    CollapsibleProps, ContextMenuProps, TooltipProps, ConfirmDialogProps,
     DialogProps,
     DialogTitleProps,
     EditorTabsProps,
@@ -506,7 +507,7 @@ const isRadioGroup = (g: MenuGroup): g is MenuRadioGroup => 'radios' in g;
 
 // 選單（＝shadcn DropdownMenu）。Esc 同樣走共用堆疊：開著時第一下 Esc 只關選單，焦點回到按鈕。
 // 選了一項就關閉（互斥選項也是）；停用的項目照樣可以用方向鍵移到，讀得到為什麼不能選
-export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, footer, side = 'bottom', align = 'start', disabled }: MenuProps) {
+export function Menu({ label, triggerRef, tooltip, trigger, triggerLabel, triggerClassName, groups, footer, side = 'bottom', align = 'start', disabled }: MenuProps) {
     const [open, setOpen] = useState(false);
     // 開著時被停用：馬上關掉（停用的選單不處理方向鍵與找項目，字元鍵會漏到 B／S 全域快捷鍵）
     const shown = open && !disabled;
@@ -514,21 +515,7 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
         if (disabled) setOpen(false);
     }, [disabled]);
     useEscClose(() => setOpen(false), shown);
-    const uid = useId();
-    // 名稱只有 label；說明用 aria-describedby 接上，快捷鍵文字只是提示，兩者都不算在名稱裡
-    const ids = (id: string, description: string | undefined) => ({
-        'aria-labelledby': `${id}-n`,
-        'aria-describedby': description ? `${id}-d` : undefined,
-    });
-    const itemBody = (id: string, glyph: ReactNode | undefined, name: string, description: string | undefined) => (
-        <>
-            {glyph != null && <span aria-hidden className={css.menuItemIcon}>{glyph}</span>}
-            <span className={css.menuItemText}>
-                <span id={`${id}-n`}>{name}</span>
-                {description && <span id={`${id}-d`} className={css.menuItemDesc}>{description}</span>}
-            </span>
-        </>
-    );
+    const control = <BMenu.Trigger ref={triggerRef} className={triggerClassName} aria-label={triggerLabel}>{trigger}</BMenu.Trigger>;
     return (
         <BMenu.Root
             open={shown}
@@ -541,42 +528,13 @@ export function Menu({ label, trigger, triggerLabel, triggerClassName, groups, f
                 setOpen(next);
             }}
         >
-            <BMenu.Trigger className={triggerClassName} aria-label={triggerLabel}>{trigger}</BMenu.Trigger>
+            {tooltip && triggerLabel ? <Tooltip label={triggerLabel}>{control}</Tooltip> : control}
             {/* 選單和它擋點擊的透明底層都在這一層：開在對話框裡時，點選單外面也不會點到對話框 */}
             <BMenu.Portal className={css.menuLayer}>
                 <BMenu.Positioner side={side} align={align} sideOffset={spacePx(2)} collisionPadding={spacePx(4)} className={css.positioner}>
                     {/* 選單開著時，字元鍵用來找項目，套件自己就不往外傳，不會觸發 B／S 全域快捷鍵（editor-tabs-menu.test.tsx 固定這個行為） */}
                     <BMenu.Popup className={css.menuPopup} aria-label={label}>
-                        {groups.map((g, gi) => (
-                            <Fragment key={gi}>
-                                {gi > 0 && <BMenu.Separator className={css.menuSeparator} />}
-                                {isRadioGroup(g) ? (
-                                    <BMenu.RadioGroup value={g.value} onValueChange={(v) => g.onChange(v as string)}>
-                                        {g.label && <BMenu.GroupLabel className={css.menuGroupLabel}>{g.label}</BMenu.GroupLabel>}
-                                        {g.radios.map((r, ri) => (
-                                            <BMenu.RadioItem key={r.value} value={r.value} disabled={r.disabled} label={r.label} closeOnClick
-                                                className={css.menuItem} {...ids(`${uid}${gi}-${ri}`, r.description)}>
-                                                {itemBody(`${uid}${gi}-${ri}`, r.icon, r.label, r.description)}
-                                                <BMenu.RadioItemIndicator className={css.menuItemEnd}>
-                                                    <Check className={icon.sm} aria-hidden />
-                                                </BMenu.RadioItemIndicator>
-                                            </BMenu.RadioItem>
-                                        ))}
-                                    </BMenu.RadioGroup>
-                                ) : (
-                                    <BMenu.Group>
-                                        {g.label && <BMenu.GroupLabel className={css.menuGroupLabel}>{g.label}</BMenu.GroupLabel>}
-                                        {g.items.map((i, ii) => (
-                                            <BMenu.Item key={i.key} disabled={i.disabled} label={i.label} onClick={i.onSelect}
-                                                className={css.menuItem} data-tone={i.tone} {...ids(`${uid}${gi}-${ii}`, i.description)}>
-                                                {itemBody(`${uid}${gi}-${ii}`, i.icon, i.label, i.description)}
-                                                {i.shortcut && <span className={css.menuItemEnd}><kbd className={css.menuShortcut}>{i.shortcut}</kbd></span>}
-                                            </BMenu.Item>
-                                        ))}
-                                    </BMenu.Group>
-                                )}
-                            </Fragment>
-                        ))}
+                        <MenuGroups groups={groups} />
                         {footer != null && footer !== false && <div className={css.menuFooter}>{footer}</div>}
                     </BMenu.Popup>
                 </BMenu.Positioner>
@@ -627,6 +585,65 @@ export function HoverPopover({ label, children }: HoverPopoverProps) {
     );
 }
 
+function MenuGroups({ groups }: Pick<MenuProps, 'groups'>) {
+    const uid = useId();
+    // 名稱只有 label；說明用 aria-describedby 接上，快捷鍵文字只是提示，兩者都不算在名稱裡
+    const ids = (id: string, description: string | undefined) => ({
+        'aria-labelledby': `${id}-n`,
+        'aria-describedby': description ? `${id}-d` : undefined,
+    });
+    const itemBody = (id: string, glyph: ReactNode | undefined, name: string, description: string | undefined) => (
+        <>
+            {glyph != null && <span aria-hidden className={css.menuItemIcon}>{glyph}</span>}
+            <span className={css.menuItemText}>
+                <span id={`${id}-n`}>{name}</span>
+                {description && <span id={`${id}-d`} className={css.menuItemDesc}>{description}</span>}
+            </span>
+        </>
+    );
+    return <>
+        {groups.map((g, gi) => (
+            <Fragment key={gi}>
+                {gi > 0 && <BMenu.Separator className={css.menuSeparator} />}
+                {isRadioGroup(g) ? (
+                    <BMenu.RadioGroup value={g.value} onValueChange={(v) => g.onChange(v as string)}>
+                        {g.label && <BMenu.GroupLabel className={css.menuGroupLabel}>{g.label}</BMenu.GroupLabel>}
+                        {g.radios.map((r, ri) => (
+                            <BMenu.RadioItem key={r.value} value={r.value} disabled={r.disabled} label={r.label} closeOnClick
+                                className={css.menuItem} {...ids(`${uid}${gi}-${ri}`, r.description)}>
+                                {itemBody(`${uid}${gi}-${ri}`, r.icon, r.label, r.description)}
+                                <BMenu.RadioItemIndicator className={css.menuItemEnd}>
+                                    <Check className={icon.sm} aria-hidden />
+                                </BMenu.RadioItemIndicator>
+                            </BMenu.RadioItem>
+                        ))}
+                    </BMenu.RadioGroup>
+                ) : (
+                    <BMenu.Group>
+                        {g.label && <BMenu.GroupLabel className={css.menuGroupLabel}>{g.label}</BMenu.GroupLabel>}
+                        {g.items.map((i, ii) => i.checked !== undefined ? (
+                            <BMenu.CheckboxItem key={i.key} checked={i.checked} disabled={i.disabled}
+                                label={i.label} onCheckedChange={i.onSelect} closeOnClick
+                                className={css.menuItem} {...ids(`${uid}${gi}-${ii}`, i.description)}>
+                                {itemBody(`${uid}${gi}-${ii}`, i.icon, i.label, i.description)}
+                                <BMenu.CheckboxItemIndicator className={css.menuItemEnd}>
+                                    <Check className={icon.sm} aria-hidden />
+                                </BMenu.CheckboxItemIndicator>
+                            </BMenu.CheckboxItem>
+                        ) : (
+                            <BMenu.Item key={i.key} disabled={i.disabled} label={i.label} onClick={i.onSelect}
+                                className={css.menuItem} data-tone={i.tone} {...ids(`${uid}${gi}-${ii}`, i.description)}>
+                                {itemBody(`${uid}${gi}-${ii}`, i.icon, i.label, i.description)}
+                                {i.shortcut && <span className={css.menuItemEnd}><kbd className={css.menuShortcut}>{i.shortcut}</kbd></span>}
+                            </BMenu.Item>
+                        ))}
+                    </BMenu.Group>
+                )}
+            </Fragment>
+        ))}
+    </>;
+}
+
 export function TooltipProvider({ children }: { children: ReactNode }) {
     return <BTooltip.Provider delay={400}>{children}</BTooltip.Provider>;
 }
@@ -654,5 +671,62 @@ export function Tooltip({ label, children }: TooltipProps) {
                 </BTooltip.Positioner>
             </BTooltip.Portal>
         </BTooltip.Root>
+    );
+}
+
+export function ContextMenu({ label, children, groups, disabled }: ContextMenuProps) {
+    const [open, setOpen] = useState(false);
+    const shown = open && !disabled;
+    useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+    useEscClose(() => setOpen(false), shown);
+    return (
+        <BContext.Root open={shown} disabled={disabled} onOpenChange={(next, details) => {
+            if (details.reason === 'escape-key') return details.cancel();
+            setOpen(next);
+        }}>
+            <BContext.Trigger render={children} onKeyDown={event => {
+                if (disabled || event.defaultPrevented || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
+                event.preventDefault();
+                const target = event.currentTarget;
+                const rect = target.getBoundingClientRect();
+                target.dispatchEvent(new MouseEvent('contextmenu', {
+                    bubbles: true, cancelable: true, clientX: rect.left + spacePx(4), clientY: rect.bottom,
+                }));
+            }} />
+            <BContext.Portal className={css.menuLayer}>
+                <BContext.Positioner collisionPadding={spacePx(4)} className={css.positioner}>
+                    <BContext.Popup className={css.menuPopup} aria-label={label}>
+                        <MenuGroups groups={groups} />
+                    </BContext.Popup>
+                </BContext.Positioner>
+            </BContext.Portal>
+        </BContext.Root>
+    );
+}
+
+export function ConfirmDialog({ open, title, confirm, children, onClose, onConfirm, disabled }: ConfirmDialogProps) {
+    const cancel = useRef<HTMLButtonElement>(null);
+    useEscClose(onClose, open);
+    return (
+        <BDialog.Root open={open} disablePointerDismissal onOpenChange={(next, details) => {
+            if (details.reason === 'escape-key') return details.cancel();
+            if (!next) onClose();
+        }}>
+            <BDialog.Portal>
+                <BDialog.Backdrop className={`${css.backdropMotion} ${css.dialogBackdrop}`} />
+                <BDialog.Popup aria-modal initialFocus={cancel} className={`${css.dialogMotion} ${css.dialog} ${css.confirm}`}>
+                    <div className={css.dialogHeader}>
+                        <BDialog.Title className={css.dialogTitle}>{title}</BDialog.Title>
+                        <Tooltip label='關閉'><button className={iconButton()} aria-label='關閉' onClick={onClose}><X className={icon.sm} aria-hidden /></button></Tooltip>
+                    </div>
+                    <BDialog.Description className={css.dialogBody}>{children}</BDialog.Description>
+                    <div className={css.dialogActions}>
+                        <button className={button()} ref={cancel} onClick={onClose}>取消</button>
+                        {/* 收起動畫期間按鈕還在畫面上：再點一次不能又確認一次（這時動作對象可能已經換了） */}
+                        <button className={button({ tone: 'danger' })} disabled={disabled} onClick={() => { if (open) onConfirm(); }}>{confirm}</button>
+                    </div>
+                </BDialog.Popup>
+            </BDialog.Portal>
+        </BDialog.Root>
     );
 }
