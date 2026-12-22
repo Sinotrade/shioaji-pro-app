@@ -106,16 +106,19 @@ it('融券成數或單位是 0：說明也可能是沒有查到', async () => {
     expect(tiles()).toMatchObject({ '融資成數 / 餘額單位': '60% / 10', '融券成數 / 餘額單位': '0% / 0（或沒有查到）' });
 });
 
-it('面板一直開著：過了 08:00 自動重查，不留前一段的「正常」', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    vi.setSystemTime(new Date('2026-12-23T07:59:00+08:00'));
+it('面板一直開著：電腦睡過一晚、過了 08:00 自動重查，不留昨天的「正常」', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-22T22:30:00+08:00'));
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
     await act(async () => { root!.render(<ChipsCard contract={C} />); await vi.advanceTimersByTimeAsync(10); });
     expect(tiles()['處置']).toBe('正常');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+    expect(m.apiGet).toHaveBeenCalledTimes(1);
     m.apiGet.mockResolvedValue({ code: [] });
-    await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
+    vi.setSystemTime(new Date('2026-12-23T08:30:00+08:00')); // 睡著時計時器不走
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
     expect(m.apiGet).toHaveBeenCalledTimes(2);
     expect(tiles()['處置']).toBe('無法確認');
 });

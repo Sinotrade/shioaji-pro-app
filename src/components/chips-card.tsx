@@ -40,16 +40,14 @@ let lastPunish: { key: string; codes: string[] } | null = null;
 const punishKey = () => `${getApiBase()}|${taipeiDay()}|${new Date().toISOString().slice(0, 10)}`;
 
 /** 跨日或過 08:00 時重新 render，讓開著的面板換鍵重查，不留昨天的「正常」。
- * 台北 00:00 與 08:00 都在 UTC 8 小時的整數倍上。 */
+ * 每分鐘比一次，不用一個長的計時器：電腦睡著時計時器不走。鍵沒變就不會重新 render。 */
 function usePunishKey(): string {
-    const [, tick] = useState(0);
-    const key = punishKey();
+    const [, setSeen] = useState(punishKey);
     useEffect(() => {
-        const step = 8 * 3600_000;
-        const t = setTimeout(() => tick(n => n + 1), step - Date.now() % step + 1000);
-        return () => clearTimeout(t);
-    });
-    return key;
+        const t = setInterval(() => setSeen(punishKey()), 60_000);
+        return () => clearInterval(t);
+    }, []);
+    return punishKey();
 }
 
 /** 空的名單不能當成「沒有處置股」：查詢流量用完或後端失敗時，伺服器也回空的名單 */
