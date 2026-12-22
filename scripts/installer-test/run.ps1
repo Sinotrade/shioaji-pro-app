@@ -59,7 +59,11 @@ public static class Dlg {
           else if (t.Length > 0) b.Append(t.Replace("\r", " ").Replace("\n", " ")).Append(" | "); return true; }, IntPtr.Zero);
         w.Body = b.ToString(); o.Add(w); } return true; }, IntPtr.Zero);
     return o; }
+  [DllImport("user32")] static extern IntPtr GetParent(IntPtr h);
+  [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr h);
   public static void Click(IntPtr h) { PostMessage(h, 0xF5, IntPtr.Zero, IntPtr.Zero); }
+  // same notification the button itself sends; BM_CLICK can be ignored while the dialog is not active
+  public static void Command(IntPtr h) { PostMessage(GetParent(h), 0x111, (IntPtr)GetDlgCtrlID(h), h); }
 }
 '@
 $press = 'Next >', 'Install', 'Yes', 'Finish', 'OK'
@@ -84,11 +88,15 @@ function Invoke-Step($name, $file, $argline, [switch]$AsStd, $limit = 300) {
       if ($w.Title -notlike 'Shioaji Pro*' -and $w.Title -ne 'Windows Installer') { continue }
       $sig = "$($w.Title) :: $($w.Body) :: [$($w.Names -join '] [')]"
       if ($sig -eq $seen -and ((Get-Date) - $last).TotalSeconds -lt 8) { continue }
-      if ($sig -ne $seen) { $n++ }
+      $again = $sig -eq $seen
+      if (-not $again) { $n++ }
       $seen = $sig; $last = Get-Date
-      if ($n -le 40) { Say "  window: $sig"; if ($n -le 12) { Shot "$name-$n" } }
+      if (-not $again) { Say "  window: $sig"; if ($n -le 12) { Shot "$name-$n" } }
       $hit = $press | Where-Object { $w.Names -contains $_ } | Select-Object -First 1
-      if ($hit) { Say "  press: $hit"; [Dlg]::Click($w.Hs[$w.Names.IndexOf($hit)]) }
+      if ($hit) {
+        $h = $w.Hs[$w.Names.IndexOf($hit)]
+        if ($again) { Say "  press again (WM_COMMAND): $hit"; [Dlg]::Command($h) } else { Say "  press: $hit"; [Dlg]::Click($h) }
+      }
     }
   }
   if ($p.HasExited) { Say "[$name] exit code $($p.ExitCode)"; return $p.ExitCode }
