@@ -6,7 +6,7 @@ import { beyondWidenedLimits, hasPriceLimits, limitsCurrent } from '../limit-sta
 import { bandTickFor } from '../tick-bands';
 import type { ContractBase, ContractInfo } from '../types/contract';
 import { stepPrice } from '../utils/ticksize';
-import { fmtNum } from './session';
+import { fmtNum, taipeiParts } from './session';
 
 /** The most ticks a trigger's limit may be away (the engine refuses more). */
 const MAX_TICKS = 50;
@@ -24,6 +24,9 @@ export interface OutsideLimit {
 export function outsideLimit(contract: ContractBase, trigger: number, ticks: number, now = Date.now()): OutsideLimit | null {
     const c = contract as ContractBase & Partial<ContractInfo>;
     if (!hasPriceLimits(c as ContractInfo) || !limitsCurrent(c, now)) return null;
+    // options keep the day session's limits all night: not the night's own (#659)
+    const t = taipeiParts(now);
+    if (c.security_type === 'OPT' && (t.h >= 15 || t.h * 60 + t.mi < 7 * 60 + 45)) return null;
     if (c.tick_rule && bandTickFor(c.tick_rule, trigger) === undefined) return null;
     const price = ticks === 0 ? trigger : stepPrice(c, trigger, ticks);
     const up = Number(c.limit_up);

@@ -38,4 +38,16 @@ describe('outsideLimit', () => {
         setTickBands('r', [{ min: 0, max: null, tick: 1 }] as never);
         expect(at(banded, 41799, 2)).toMatchObject({ ticks: 1 });
     });
+    it('options at night: the limits are still the day session\'s, nothing said (#659)', () => {
+        const opt = { ...fut, code: 'TXO38000A7', security_type: 'OPT', reference: 500, limit_up: 4300, limit_down: 0.1 } as unknown as ContractBase;
+        const when = (c: ContractBase, t: string, updated = '2026-12-22') =>
+            outsideLimit({ ...c, update_date: updated } as ContractBase, 4300, 1, Date.parse(`${t}+08:00`));
+        expect(when(opt, '2026-12-22T14:59:00')).toMatchObject({ side: 'up', limit: 4300 });
+        expect(when(opt, '2026-12-22T15:00:00')).toBeNull();
+        expect(when(opt, '2026-12-23T02:00:00')).toBeNull();
+        expect(when(opt, '2026-12-23T07:44:00', '2026-12-23')).toBeNull();
+        expect(when(opt, '2026-12-23T07:45:00', '2026-12-23')).toMatchObject({ side: 'up' });
+        const f = { ...fut, limit_up: 4300, limit_down: 3700 } as unknown as ContractBase;
+        expect(when(f, '2026-12-22T15:00:00')).toMatchObject({ side: 'up', limit: 4300 });
+    });
 });
