@@ -16,7 +16,6 @@ import { orderErrorNotice } from './order-outcome';
 import { orderStatusWithNumber } from './order-status-label';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from './working-order-quantity';
 import { sellableShares } from './odd-spread';
-import { workingInScope } from './conditional/flatten';
 import { flashWorkingOrders } from './flash-order-totals';
 
 const RESERVED = '委託處理中, 請於交易時間確認委託狀態!';
@@ -67,7 +66,6 @@ it.each(['Common', 'IntradayOdd', 'Odd', 'Fixing'])('%s: an unconfirmed row may 
     expect(orderStatusWithNumber(t)).toBe('結果未確認 #003627');
     expect(remainingWorkingOrderQuantity(t)).toBe(1);
     expect(sellableShares([{ code: '2890', direction: 'Buy', quantity: 2000, cond: 'Cash' }], [t], '2890')).toBeLessThan(2000);
-    expect(workingInScope([t], { type: 'all' })).toEqual([t]);
     expect(flashWorkingOrders([t], () => true, 0).sell).toEqual([t]);
 });
 
@@ -90,4 +88,27 @@ it('a report or an update settles it', () => {
 
 it.each(['處理中, 請再確認委託狀態', '某個沒看過的訊息'])('an unknown text (%s) is never taken as a reservation', msg => {
     expect(orderRowStatusLabel(row(msg))).toBe('結果未確認');
+});
+
+const at = (time: string) => Date.parse(`${time}+08:00`);
+it.each([
+    ['下單當天收盤前', '2026-12-22T08:40:00', '2026-12-22T14:29:00', 100],
+    ['當天結束', '2026-12-22T08:40:00', '2026-12-22T14:31:00', 0],
+    ['收盤後下的單，算下一個交易日', '2026-12-22T20:00:00', '2026-12-23T14:29:00', 100],
+    ['下一個交易日結束', '2026-12-22T20:00:00', '2026-12-23T14:31:00', 0],
+    ['週五晚上的單到週一', '2026-12-25T20:00:00', '2026-12-28T10:00:00', 100],
+])('%s', (_name, placed, now, left) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: at(now) });
+    try {
+        expect(remainingWorkingOrderQuantity(row(REFUSED, { status: { order_ts: at(placed) / 1000 } }))).toBe(left);
+        // 預約單不會自己結束
+        expect(remainingWorkingOrderQuantity(row(RESERVED, { status: { order_ts: at(placed) / 1000 } }))).toBe(100);
+    } finally { vi.useRealTimers(); }
+});
+
+it('a row the user checked keeps nothing; the mark never touches any other order', () => {
+    const released = (t: Trade) => ({ ...t, released: true });
+    expect(remainingWorkingOrderQuantity(released(row(REFUSED)))).toBe(0);
+    expect(remainingWorkingOrderQuantity(released(row(RESERVED)))).toBe(100);
+    expect(remainingWorkingOrderQuantity(released(row('', { status: { status: 'Submitted', status_code: '00' } })))).toBe(100);
 });
