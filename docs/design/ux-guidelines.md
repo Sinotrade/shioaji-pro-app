@@ -134,6 +134,8 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | Ctrl／⌘＋Z、Ctrl／⌘＋Shift＋Z、Ctrl／⌘＋Y | 畫圖復原、重做 | 焦點在圖表 |
 | Delete／Backspace | 刪除選取的畫圖物件（不會刪委託線） | 焦點在圖表 |
 
+自選清單選到「庫存」時是唯讀的：焦點在自選清單內的加入（/）、移除（Delete／Backspace）、調整順序（Alt＋↑／↓）都不作用；庫存不寫入伺服器的自選清單，只有使用者按「加到其他清單…」才寫入指定的那一份。
+
 Esc 連按兩下的設定有兩個開關，名稱不同：設定視窗是「雙擊 Esc 全部刪單」（`settings-dialog.tsx`），條件單設定是「Esc 連按兩下取消全部委託」（`conditional-dialogs.tsx`）；兩個都改 `src/lib/risk.ts` 的 `escCancelAll`。
 
 程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。

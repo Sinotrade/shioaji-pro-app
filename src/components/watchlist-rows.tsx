@@ -152,7 +152,7 @@ function tracks(layout: WatchLayout) {
     return { main, other, gridTemplateColumns: tracks.map(rem).join(' ') };
 }
 
-export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPrefs['sort'] }) {
+export function WatchHead({ layout, sort, readOnly }: { readOnly?: boolean; layout: WatchLayout; sort: WatchPrefs['sort'] }) {
     const { gridTemplateColumns } = tracks(layout);
     const heading = (col: SortColumn) => {
         const name = col === 'symbol' ? '商品' : labels[col];
@@ -168,7 +168,7 @@ export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPr
     return <div className={css.header} data-fit={layout.fit} style={{ gridTemplateColumns }}>
         <span className={css.symbolHead} style={{ gridColumn: layout.lead ? 'span 2' : undefined }}>
             {heading('symbol')}
-            {sort !== 'custom' && <Tool label="回到自訂順序" glyph={Undo2} onClick={() => writeWatchPrefs({ sort: 'custom' })} />}
+            {sort !== 'custom' && <Tool label={readOnly ? '回到部位查詢順序' : '回到自訂順序'} glyph={Undo2} onClick={() => writeWatchPrefs({ sort: 'custom' })} />}
         </span>
         {!!layout.line && <span />}
         {layout.stack ? <span className={css.stackHead}>{layout.cols.map(heading)}</span> : layout.cols.map(heading)}
@@ -178,7 +178,7 @@ export function WatchHead({ layout, sort }: { layout: WatchLayout; sort: WatchPr
 export type RowAction = 'remove' | 'chart' | 'alert' | 'top' | 'bottom' | 'up' | 'down' | 'add' | 'check' | 'select';
 type RowProps = {
     item: WatchItem; opened: SseBidAsk | undefined; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
-    locked: boolean; canRemove: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
+    readOnly: boolean; locked: boolean; canRemove: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
     onAction: (item: WatchItem, action: RowAction) => void;
     drag: (type: 'start' | 'over' | 'drop' | 'end', item: WatchItem, event: DragEvent) => void;
 };
@@ -207,10 +207,10 @@ const direction = (chg?: number) => !chg ? 'flat' : chg > 0 ? 'up' : 'down';
 
 // 右鍵選單只跟著列的屬性重畫；逐筆報價只重畫 RowBody（UX-PERF-1：ContextMenu 跟著每筆報價重畫，列的更新時間多約六成）。
 export const WatchRow = memo(function WatchRow(props: RowProps) {
-    const { item, locked, canRemove, canTransfer, prefs, onAction } = props;
+    const { item, locked, readOnly, canRemove, canTransfer, prefs, onAction } = props;
     const c = item.contract;
     const expired = isExpiredMember(c);
-    const canDrag = !locked && prefs.sort === 'custom';
+    const canDrag = !readOnly && !locked && prefs.sort === 'custom';
     const groups = useMemo(() => {
         const sortHint = prefs.sort === 'custom' ? undefined : '回到自訂順序後即可拖曳';
         const act = (action: RowAction) => () => onAction(item, action);
@@ -221,18 +221,18 @@ export const WatchRow = memo(function WatchRow(props: RowProps) {
                     description: c.region === 'US' ? '美股暫不支援' : '在 K 線圖點選警示價位', onSelect: act('alert') },
             ] },
             { items: [
-                { key: 'top', label: '移到最上', icon: <ArrowUpToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: act('top') },
-                { key: 'bottom', label: '移到最下', icon: <ArrowDownToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: act('bottom') },
+                ...(readOnly ? [] : [{ key: 'top', label: '移到最上', icon: <ArrowUpToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: act('top') },
+                { key: 'bottom', label: '移到最下', icon: <ArrowDownToLine className={icon.sm} />, disabled: !canDrag, description: sortHint, onSelect: act('bottom') }]),
                 { key: 'add', label: '加到其他清單…', icon: <FolderPlus className={icon.sm} />, disabled: locked || !canTransfer || expired, onSelect: act('add') },
                 { key: 'copy', label: '複製代碼', icon: <Copy className={icon.sm} />, onSelect: async () => {
                     try { await navigator.clipboard.writeText(c.code); }
                     catch { notify({ kind: 'err', title: '複製代碼失敗', body: c.code }); }
                 } },
             ] },
-            { items: [{ key: 'remove', label: '從清單移除', shortcut: 'Delete', icon: <Trash2 className={icon.sm} />,
-                tone: 'danger' as const, disabled: !canRemove, onSelect: act('remove') }] },
+            ...(readOnly ? [] : [{ items: [{ key: 'remove', label: '從清單移除', shortcut: 'Delete', icon: <Trash2 className={icon.sm} />,
+                tone: 'danger' as const, disabled: !canRemove, onSelect: act('remove') }] }]),
         ];
-    }, [item, c, expired, canDrag, prefs.sort, locked, canRemove, canTransfer, onAction]);
+    }, [item, c, expired, canDrag, prefs.sort, locked, readOnly, canRemove, canTransfer, onAction]);
     return <ContextMenu label={`${c.code} 商品操作`} groups={groups}>
         <RowBody {...props} />
     </ContextMenu>;
@@ -248,7 +248,7 @@ function chain<E>(own: (event: E) => void, other: unknown) {
 }
 
 function RowBody({
-    item, opened, layout, prefs, selected, edit, checked, locked, canRemove, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
+    item, opened, layout, prefs, selected, edit, checked, locked, readOnly, canRemove, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
 }: RowProps & TriggerProps) {
     useNumberGrouping();
     const c = item.contract;
@@ -270,7 +270,7 @@ function RowBody({
         prefs.flash === 'none' || solid ? null : `${prefs.flash}:${lit ?? ''}`);
     const overlay = flash && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
     const { gridTemplateColumns, main, other } = tracks(layout);
-    const canDrag = !locked && sort === 'custom';
+    const canDrag = !readOnly && !locked && sort === 'custom';
     const act = (action: RowAction) => onAction(item, action);
     const trial = !halt && !!quote?.tick?.simtrade;
     const code = <span className={`${panel.mono} ${first ? css.primary : css.secondary} ${css.code}`}>
@@ -305,7 +305,7 @@ function RowBody({
         if (event.altKey && canDrag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
             event.preventDefault();
             act(event.key === 'ArrowUp' ? 'up' : 'down');
-        } else if ((watchlistKey(event) === 'Delete' || watchlistKey(event) === 'Backspace') && canRemove) {
+        } else if ((watchlistKey(event) === 'Delete' || watchlistKey(event) === 'Backspace') && !readOnly && canRemove) {
             // Mac 鍵盤的刪除鍵送的是 Backspace（同 K 線圖刪畫圖物件）；兩個都只啟動移除確認
             event.preventDefault();
             act('remove');
@@ -318,7 +318,7 @@ function RowBody({
         data-limit={atLimit ?? undefined} data-mode={mode} data-fit={layout.fit} data-ext={twoLine ? '' : undefined} data-drop={drop ?? undefined}
         className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
         draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
-        aria-keyshortcuts="Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown"
+        aria-keyshortcuts={readOnly ? 'Shift+F10' : 'Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown'}
         onClick={chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick)}
         onKeyDown={chain(onKeyDown, trigger.onKeyDown)}
         onDragStart={e => { if (canDrag) drag('start', item, e); }}

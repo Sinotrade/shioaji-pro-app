@@ -14,6 +14,8 @@ import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 import { ConfirmDialog, Dialog, Menu, TooltipProvider } from '../ui';
 import { ROOT_PX, vars } from '../theme.css';
 import { PanelChrome } from './panel-chrome';
+import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
+import { HoldingsAccounts, HoldingsStatus, holdingsChoice, serverListLabel } from './watchlist-holdings';
 import { Tool, ViewMenu } from './watchlist-view';
 import { category, memberOf, WatchRow, WatchHead, useWatchRows, sectionTitle, type RowAction } from './watchlist-rows';
 import * as controls from './controls.css';
@@ -33,6 +35,7 @@ const suggestionKey = (s: ProductSuggestion) => s.region === 'US' ? suggestionLi
 
 export function Watchlist({
     items,
+    holdings,
     selectedCode, selectedType,
     onSelect,
     onAdd,
@@ -60,6 +63,7 @@ export function Watchlist({
     onToTop?: (contracts: ContractInfo[]) => void;
     onRemoveMany?: (contracts: ContractInfo[]) => void;
     items: WatchItem[];
+    holdings?: WatchlistHoldings;
     /** 目前選取商品的連動 key（contractLinkKey：台股裸代碼、美股 `US:CODE`） */
     selectedCode: string | null;
     /** 選取商品的型別：清單裡有同代碼的股票與指數時，只標選的那一檔 */
@@ -171,7 +175,10 @@ export function Watchlist({
     const renameEscaped = useRef(false);
     // 剛被拒絕的名稱：失焦時不再送一次（否則多跳一次錯誤提示、卡在編輯狀態）
     const renameRejected = useRef<string | null>(null);
+    const readOnly = activeListId === HOLDINGS_ID;
     const activeList = serverLists.find((l) => l.id === activeListId);
+    const count = readOnly ? (items.length || (holdings?.phase === 'empty' ? 0 : null)) : activeList?.contracts.length;
+    const listName = readOnly ? '庫存' : activeList && serverListLabel(activeList.name);
     // 用鍵盤離開改名／建立後，焦點回到開啟它的按鈕，不掉到 <body>
     const renameBtnRef = useRef<HTMLButtonElement>(null);
     const refocus = useRef<RefObject<HTMLButtonElement | null> | null>(null);
@@ -286,8 +293,8 @@ export function Watchlist({
     rowsRef.current = rows;
     const fetching = loading && (!structureBusy || reloading);
     // 移除只送那幾檔的 DELETE，部分商品讀取失敗時也安全；其他編輯要等整份清單讀齊
-    const canRemove = !(loading || busy || !activeListId);
-    const locked = !canRemove || loadError;
+    const canRemove = !(readOnly || loading || busy || !activeListId);
+    const locked = readOnly ? structureBusy : !canRemove || loadError;
     const targets = serverLists.filter(l => l.id !== activeListId);
     const isMember = (s: ProductSuggestion, item?: WatchItem): boolean => item
         ? keyOf(item) === suggestionKey(s) && item.contract.security_type === s.security_type
@@ -428,7 +435,9 @@ export function Watchlist({
         setCreating(false);
         setCopy(false);
         setNewName('');
-    }, [activeListId, cancelDrag]);
+        // 庫存沒有搜尋列：留著開啟狀態，看不到的那一層會吃掉 Esc
+        if (readOnly) setSearchOpen(false);
+    }, [activeListId, readOnly, cancelDrag]);
     useEffect(() => {
         if (!pending) return;
         const timer = setTimeout(() => {
@@ -469,7 +478,7 @@ export function Watchlist({
         if (type === 'select') return onSelect(item.contract);
         if (type === 'chart' || type === 'alert') return onChart?.(keyOf(item), type === 'alert');
         if (type === 'remove') return canRemove ? askRemove([item], 'row') : undefined;
-        if (locked) return;
+        if (locked || (readOnly && type !== 'add')) return;
         if (type === 'check') {
             setPending(null);
             const member = memberOf(item);
@@ -489,7 +498,7 @@ export function Watchlist({
             if (prefs.grouped && type === 'down') onReorder(to.contract, item.contract);
             else onReorder(item.contract, to.contract);
         }
-    }, [items, locked, canRemove, askRemove, onSelect, onChart, onReorder, prefs.sort, prefs.grouped]);
+    }, [items, locked, readOnly, canRemove, askRemove, onSelect, onChart, onReorder, prefs.sort, prefs.grouped]);
 
     const create = (duplicate: boolean) => {
         setCopy(duplicate);
@@ -500,11 +509,12 @@ export function Watchlist({
     const dragDown = !!drop && rows.findIndex(i => memberOf(i) === dragging) < rows.findIndex(i => memberOf(i) === drop);
     const current = rows.filter(i => keyOf(i) === selectedCode);
     const exact = current.filter(i => i.contract.security_type === selectedType);
-    const highlighted = new Set((exact.length ? exact : current).map(memberOf));
+    // 庫存的合約一定有型別：選的是同代碼的指數時，不退回只比代碼
+    const highlighted = new Set((exact.length || (readOnly && selectedType) ? exact : current).map(memberOf));
     return <TooltipProvider>
         <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
-            if (watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
+            if (readOnly || watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();
             setSearchOpen(true);
             inputRef.current?.focus();
@@ -566,30 +576,34 @@ export function Watchlist({
                     <Tool ref={removeRef} label="移除" glyph={Trash2} disabled={!selected.length || !canRemove} onClick={() => askRemove(selected, 'edit')} />
                     <Tool ref={doneRef} label="完成" glyph={Check} onClick={finish} />
                 </> : <>
-                    <Menu label="自選清單" triggerRef={renameBtnRef} triggerLabel={`切換清單，${activeList?.name ?? '自選清單'}`}
+                    <Menu label="自選清單" triggerRef={renameBtnRef} triggerLabel={`切換清單，${listName ?? '自選清單'}`}
                         triggerClassName={`${controls.button({ tone: 'ghost', size: 'sm' })} ${styles.picker}`}
-                        trigger={<><span className={styles.name} title={activeList?.name}>{activeList?.name ?? '自選清單'}</span>
-                            <span className={styles.count}>{activeList?.contracts.length}</span>
+                        trigger={<><span className={styles.name} title={listName}>{listName ?? '自選清單'}</span>
+                            <span className={styles.count}>{count}</span>
                             <ChevronDown className={controls.icon.sm} aria-hidden /></>}
                         groups={[
-                            ...(serverLists.length ? [{ value: activeListId, onChange: (id: string) => { if (id !== activeListId) onSelectList(id); },
-                                radios: serverLists.map(l => ({ value: l.id, label: `${l.name}（${l.contracts.length}）`, disabled: structureBusy })) }] : []),
+                            { value: activeListId, onChange: id => { if (id !== activeListId) onSelectList(id); },
+                                radios: [{ ...holdingsChoice, disabled: structureBusy }, ...serverLists.map(l => ({
+                                    value: l.id, label: `${serverListLabel(l.name)}（${l.contracts.length}）`, disabled: structureBusy,
+                                }))] },
                             { items: [
-                                { key: 'new', label: '新增清單', icon: <ListPlus className={controls.icon.sm} />, disabled: loading || loadError || saving, onSelect: () => create(false) },
+                                ...(readOnly && !serverLists.length ? [{ key: 'exit', label: '回到自選清單',
+                                    disabled: structureBusy, onSelect: () => onSelectList('') }] : []),
+                                ...(readOnly ? [] : [{ key: 'new', label: '新增清單', icon: <ListPlus className={controls.icon.sm} />, disabled: loading || loadError || saving, onSelect: () => create(false) },
                                 { key: 'rename', label: '重新命名清單', icon: <PencilLine className={controls.icon.sm} />, disabled: loading || !activeList, onSelect: startRename },
-                                { key: 'copy', label: '複製成新清單', icon: <Copy className={controls.icon.sm} />, disabled: locked || saving, onSelect: () => create(true) },
+                                { key: 'copy', label: '複製成新清單', icon: <Copy className={controls.icon.sm} />, disabled: locked || saving, onSelect: () => create(true) }]),
                                 { key: 'reload', label: '重新讀取清單', description: 'Agent 或 SDK 改過清單時用', icon: <RefreshCw className={controls.icon.sm} />,
                                     disabled: structureBusy || !onReload, onSelect: () => void onReload?.() },
                             ] },
-                            { items: [{ key: 'delete', label: '刪除目前清單', icon: <Trash2 className={controls.icon.sm} />, tone: 'danger',
-                                disabled: loading || !activeList, onSelect: () => { if (!loading && activeList) setConfirmDelete(true); } }] },
+                            ...(readOnly ? [] : [{ items: [{ key: 'delete', label: '刪除目前清單', icon: <Trash2 className={controls.icon.sm} />, tone: 'danger' as const,
+                                disabled: loading || !activeList, onSelect: () => { if (!loading && activeList) setConfirmDelete(true); } }] }]),
                         ]} />
                     <ViewMenu id={activeListId} prefs={prefs} settings={settings} setSettings={setSettings} />
-                    <Tool ref={searchToggleRef} label="加入商品（/）" glyph={Plus} aria-pressed={searchOpen} aria-expanded={searchOpen} aria-keyshortcuts="/"
-                        disabled={!activeListId} onClick={toggleSearch} />
+                    {!readOnly && <Tool ref={searchToggleRef} label="加入商品（/）" glyph={Plus} aria-pressed={searchOpen} aria-expanded={searchOpen} aria-keyshortcuts="/"
+                        disabled={!activeListId} onClick={toggleSearch} />}
                     <Menu label="更多操作" tooltip triggerRef={moreRef} triggerLabel="更多" triggerClassName={controls.iconButton()} align="end"
                         trigger={<Ellipsis className={controls.icon.sm} aria-hidden />} groups={[{ items: [
-                            { key: 'edit', label: '編輯清單', icon: <ListChecks className={controls.icon.sm} />, disabled: locked, onSelect: toggleEdit },
+                            ...(readOnly ? [] : [{ key: 'edit', label: '編輯清單', icon: <ListChecks className={controls.icon.sm} />, disabled: locked, onSelect: toggleEdit }]),
                             { key: 'settings', label: '呈現設定…', icon: <SlidersHorizontal className={controls.icon.sm} />, disabled: !activeListId, onSelect: () => setSettings(true) },
                             { key: 'group', label: '依類別分區', icon: <Layers className={controls.icon.sm} />, checked: prefs.grouped,
                                 onSelect: () => writeWatchPrefs({ group: prefs.grouped ? 'off' : 'type' }) },
@@ -607,7 +621,7 @@ export function Watchlist({
                         if (transfer) void onTransfer?.(transfer.items.map(i => i.contract), target.id, transfer.move);
                         setTransfer(null);
                         setChecked([]);
-                    }}>{target.name}</button>)}
+                    }}>{serverListLabel(target.name)}</button>)}
             </Dialog>
             {pending && <div className={styles.confirmBar}>
                 {pending.length === 1 && <span>{pending[0]!.contract.code}</span>}
@@ -623,7 +637,8 @@ export function Watchlist({
                     setChecked([]);
                 }}>確認移除 {pending.length} 檔</button>
             </div>}
-            {searchOpen && <div ref={setAddRow} className={styles.addRow}>
+            {holdings && <HoldingsAccounts holdings={holdings} />}
+            {!readOnly && searchOpen && <div ref={setAddRow} className={styles.addRow}>
                 {popupOpen && portal(
                     <div ref={suggestBoxRef} className={styles.suggestBox} style={popupStyle}
                         // Kept rows are inert, so a press on them lands here: keep the focus in the input.
@@ -751,15 +766,16 @@ export function Watchlist({
             </div>}
             <div className={panel.panelBody}>
                 <div ref={list} className={styles.list} onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
-                    {fetching && items.length === 0 && (
+                    {holdings && <HoldingsStatus phase={holdings.phase} retained={holdings.retained} reconcile={holdings.reconcile} loading={loading} error={loadError} hasRows={!!items.length} retry={onRetryLoad} />}
+                    {!readOnly && fetching && items.length === 0 && (
                         <AsyncStatus phase='loading' text='載入清單…' className={styles.loadingHint} />
                     )}
-                    {!fetching && loadError && (
+                    {!readOnly && !fetching && loadError && (
                         <AsyncStatus phase='error' text='自選清單讀取或同步失敗。'
                             action={<button className={controls.button()} type="button" disabled={loading} onClick={onRetryLoad}>重試</button>}
                             className={styles.loadingHint} />
                     )}
-                    {!fetching && !loadError && items.length === 0 && (activeListId ? (
+                    {!readOnly && !fetching && !loadError && items.length === 0 && (activeListId ? (
                         <AsyncStatus phase='empty' text='清單是空的，按「加入商品」搜尋'
                             className={styles.loadingHint} />
                     ) : (
@@ -770,20 +786,20 @@ export function Watchlist({
                     ))}
 
                     {rows.length > 0 && <div className={styles.track} style={layout.overflow ? { width: `calc(100% + ${layout.overflow / ROOT_PX}rem)` } : undefined}>
-                        <WatchHead layout={layout} sort={prefs.sort} />
+                        <WatchHead readOnly={readOnly} layout={layout} sort={prefs.sort} />
                         {rows.map((item, index) => {
                             const key = memberOf(item);
                             const heading = prefs.grouped && sectionTitle(rows, index);
                             return <div key={key}>
                                 {heading && <div className={styles.section}>{heading}</div>}
-                                <WatchRow item={item} opened={opened.get(key)} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
+                                <WatchRow readOnly={readOnly} item={item} opened={opened.get(key)} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
                                     edit={edit} checked={selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
                                     drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
                             </div>;
                         })}
                     </div>}
-                    {fetching && items.length > 0 && (
-                        <AsyncStatus phase='loading' text='載入其餘商品…' className={styles.loadingHint} />
+                    {(readOnly ? loading && !loadError : fetching) && items.length > 0 && (
+                        <AsyncStatus phase='loading' text={readOnly ? '更新庫存…' : '載入其餘商品…'} className={styles.loadingHint} />
                     )}
                 </div>
             </div>

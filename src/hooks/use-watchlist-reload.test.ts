@@ -983,3 +983,39 @@ it('同代碼的股票與指數：重新讀取時各自保留原本的快照', a
     expect(pairTypes()).toEqual(['STK:B', 'IND:A', 'STK:A']);
     expect(state.items.filter((i) => i.contract.code === 'A').map((i) => i.snapshot?.close)).toEqual([9, 5]);
 });
+
+it('新增商品的回應遺失（其實已加入）後，存順序前讀不到伺服器內容：不覆寫，重讀後那檔還在', async () => {
+    server = [list('first', '一', ['P', 'Q'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    // 先前的存檔失敗、之後存成功，再遇到加入的回應遺失
+    mocks.sync.mockRejectedValueOnce(new Error('offline'));
+    mocks.add.mockImplementationOnce(async () => {
+        server[0] = list('first', '一', [...serverCodes('first'), 'X']);
+        throw new Error('timeout');
+    });
+    await act(async () => {
+        state.reorderSymbol('P', 'Q');
+        state.reorderSymbol('P', 'Q');
+        await state.addSymbol('X').catch(() => undefined);
+    });
+    expect(serverCodes('first')).toEqual(['P', 'Q', 'X']);
+    const saves = mocks.sync.mock.calls.length;
+    mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { state.reorderSymbol('P', 'Q'); });
+    expect(mocks.sync.mock.calls.length).toBe(saves);
+    expect(serverCodes('first')).toContain('X');
+    expect(codes()).toEqual(['P', 'Q', 'X']);
+    expect(state).toMatchObject({ loading: false, loadError: false });
+});
+
+it('新增商品再試一次成功後，存順序不再因為先前遺失的回應被擋', async () => {
+    server = [list('first', '一', ['P', 'Q'])];
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.add.mockRejectedValueOnce(new Error('timeout'));
+    await act(async () => { await state.addSymbol('X').catch(() => undefined); });
+    mocks.add.mockImplementationOnce(async () => (server[0] = list('first', '一', ['P', 'Q', 'X'])));
+    await act(async () => { await state.addSymbol('X'); });
+    mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { state.reorderSymbol('P', 'Q'); });
+    expect(serverCodes('first')).toEqual(['Q', 'P', 'X']);
+});

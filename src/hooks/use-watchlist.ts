@@ -1,5 +1,4 @@
-// src/hooks/use-watchlist.ts — fully server-backed watchlists (CRUD works
-// on shioaji server ≥1.5.3). Every list is editable; edits sync via PUT.
+// Server watchlists are editable. The desktop holdings list is local only.
 // First run migrates the old local list / creates a default one.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -36,6 +35,8 @@ import { isChildWindow } from '../lib/window-role';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { fetchUsSnapshots, type UsSnapshot } from '../lib/us/us-history';
+import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
+import { useHoldingsItems } from './use-holdings-items';
 import { useUsMarketClock } from './use-us-market-clock';
 
 export interface WatchItem {
@@ -207,7 +208,15 @@ export function serverMembershipChanged(
     return members.size !== saving.size || [...saving].some((key) => !members.has(key));
 }
 
-export function useWatchlist() {
+// 存不進偏好（例：容量滿）只影響下次開啟；切換本身要做完，不能留下前一份清單的列
+function saveActiveList(id: string) {
+    try {
+        if (id) localStorage.setItem(ACTIVE_KEY, id);
+        else localStorage.removeItem(ACTIVE_KEY);
+    } catch { /* session only */ }
+}
+
+export function useWatchlist(holdings?: WatchlistHoldings) {
     const [items, setItems] = useState<WatchItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [structureBusy, setStructureBusy] = useState(false);
@@ -215,8 +224,14 @@ export function useWatchlist() {
     const [loadError, setLoadError] = useState(false);
     const [retryKey, setRetryKey] = useState(0);
     const [serverLists, setServerLists] = useState<ServerWatchlist[]>([]);
-    const [activeListId, setActiveListId] = useState<string>('');
+    const supportsHoldings = !!holdings;
+    const [activeListId, setActiveListId] = useState(() => {
+        try { return supportsHoldings && localStorage.getItem(ACTIVE_KEY) === HOLDINGS_ID ? HOLDINGS_ID : ''; }
+        catch { return ''; }
+    });
+    const inventory = activeListId === HOLDINGS_ID ? holdings : undefined;
     const initStarted = useRef(false);
+    const booting = useRef(false);
     const loadSeq = useRef(0);
     const canReplaceList = useRef(false);
     const activeIdRef = useRef('');
@@ -253,6 +268,8 @@ export function useWatchlist() {
     const retryLoad = useCallback(() => {
         initStarted.current = false;
         canReplaceList.current = false;
+        // 沒存成的順序不留：重試又失敗時，商品檔異動不會把它當成已存的重新載入
+        failedSaves.current.forEach((id) => desiredContracts.current.delete(id));
         failedSaves.current.clear();
         setLoadError(false);
         setLoading(true);
@@ -303,6 +320,20 @@ export function useWatchlist() {
             .catch(() => undefined);
     }, [attachUsSnapshots]);
 
+    const members = useHoldingsItems(inventory?.keys, items, setItems, attachSnapshots);
+    const unread = inventory?.unread ?? 0;
+    const readHoldings = useRef(inventory?.read);
+    readHoldings.current = inventory?.read;
+    const lastRead = useRef(0);
+    useEffect(() => {
+        // 同一次漏收只查一次：讀取中離開再回來，不取代還沒回來的查詢
+        if (!unread || (unread > 0 && unread === lastRead.current)) return;
+        lastRead.current = unread;
+        readHoldings.current?.();
+    }, [unread]);
+    const refreshHeld = useRef(() => Promise.resolve());
+    refreshHeld.current = () => members.refresh(contract => resolveWatchlistContract(toWire(contract)));
+
     // 美東時段界線（04:00、09:30、16:00、20:00 ET）一過就重抓美股快照：沒有即時成交的
     // 商品也會換到正確的狀態（盤前價、盤後價、收盤後轉灰、04:00 換日清掉）
     const usClock = useUsMarketClock();
@@ -344,7 +375,7 @@ export function useWatchlist() {
 
     const refreshLists = useCallback(async (): Promise<ServerWatchlist[]> => {
         const request = ++refreshRequest.current;
-        let lists = await fetchWatchlists();
+        let lists = (await fetchWatchlists()).filter(l => l.id !== HOLDINGS_ID);
         // An older response may still apply while a newer GET is pending;
         // this keeps the just-saved list available for its deferred reload.
         // Once a newer response has applied, an older one cannot replace it.
@@ -428,7 +459,6 @@ export function useWatchlist() {
     const persistItems = useCallback(
         (id: string) => {
             if (!id || !canReplaceList.current) return;
-            const seq = loadSeq.current;
             // Every list mutation shares this list's queue. Read the latest
             // desired order when the PUT starts so a preceding add/remove is
             // included even if the user moved another row while it was pending.
@@ -466,6 +496,8 @@ export function useWatchlist() {
                     failedSaves.current.add(id);
                     throw error;
                 }
+                // 整份清單已存成功：之前失敗的存檔不再需要復原
+                failedSaves.current.delete(id);
                 committedOrder.current.set(id, contractsToSave);
                 patchLocalContracts(id, contractsToSave);
                 // The PUT committed. A failed follow-up GET must not make us
@@ -474,7 +506,8 @@ export function useWatchlist() {
             });
             void write
                 .catch(() => {
-                    if (activeIdRef.current === id && loadSeq.current === seq) {
+                    // 存檔期間切走再切回也要看得到重試，不比對載入序號
+                    if (activeIdRef.current === id) {
                         canReplaceList.current = false;
                         setLoadError(true);
                     }
@@ -619,13 +652,28 @@ export function useWatchlist() {
     const setActiveList = useCallback(
         (listId: string, listsOverride?: ServerWatchlist[]) => {
             if (structureBusyRef.current) return;
+            const leaveForEmpty = !listId && activeIdRef.current === HOLDINGS_ID && !serverLists.length;
+            if (listId === HOLDINGS_ID || leaveForEmpty) {
+                if (!supportsHoldings || activeIdRef.current === listId) return;
+                ++loadSeq.current;
+                canReplaceList.current = false;
+                activeIdRef.current = listId;
+                setActiveListId(listId);
+                saveActiveList(leaveForEmpty ? '' : listId);
+                setItems([]);
+                // 伺服器清單還沒讀到過：離開庫存時照實顯示讀取中或失敗，不當成沒有清單
+                const unread = leaveForEmpty && refreshApplied.current === 0;
+                setLoading(unread && booting.current);
+                setLoadError(unread && !booting.current);
+                return;
+            }
             const list = (listsOverride ?? serverLists).find(
                 (l) => l.id === listId,
             );
             if (!list) return;
             setActiveListId(listId);
             activeIdRef.current = listId;
-            localStorage.setItem(ACTIVE_KEY, listId);
+            saveActiveList(listId);
             if (pendingMutations.current.has(listId) || failedSaves.current.has(listId)) {
                 ++loadSeq.current;
                 // The picker still holds the pre-save server snapshot. Show
@@ -634,7 +682,8 @@ export function useWatchlist() {
                 const desired = desiredContracts.current.get(listId);
                 canReplaceList.current = !!desired && !failedSaves.current.has(listId);
                 setItems(desired?.map((contract) => ({ contract })) ?? []);
-                setLoading(!desired);
+                // 儲存失敗又沒有本機內容：寫入回來也不會重新載入，留著錯誤讓使用者重試
+                setLoading(!desired && !failedSaves.current.has(listId));
                 setLoadError(failedSaves.current.has(listId));
                 if (desired) attachSnapshots(desired);
                 deferredContractEvents.current.add(listId);
@@ -642,12 +691,13 @@ export function useWatchlist() {
             }
             void loadList(list);
         },
-        [serverLists, loadList, attachSnapshots],
+        [serverLists, loadList, attachSnapshots, supportsHoldings],
     );
 
     replayContractEvent.current = (id) => {
         if (activeIdRef.current !== id) return;
-        if (pendingMutations.current.has(id)) {
+        // 存檔失敗、還沒讀回伺服器順序：重新載入會把沒存成的順序當成已存，留著錯誤等重試
+        if (pendingMutations.current.has(id) || failedSaves.current.has(id)) {
             deferredContractEvents.current.add(id);
             return;
         }
@@ -671,6 +721,7 @@ export function useWatchlist() {
             type?: SecurityType,
             resolved?: ContractInfo,
         ) => {
+            if (activeIdRef.current === HOLDINGS_ID || activeListId === HOLDINGS_ID) throw new Error('庫存由持倉自動更新，請切換到其他清單');
             if (loading) throw new Error('自選清單載入中，請稍後再試');
             if (structureBusyRef.current) throw new Error('自選清單更新中，請稍後再試');
             const id = activeIdRef.current;
@@ -711,7 +762,11 @@ export function useWatchlist() {
                 const changes = committedMembership.current.get(id) ?? new Map();
                 // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它（同 transferSymbols）
                 if (changes.get(membershipKey(contract)) === null) changes.delete(membershipKey(contract));
+                // 沒收到回應前都算結果不明：讀不到伺服器內容時，整份存檔不能把它蓋掉（同 transferSymbols）
+                const pendingKey = `${id}:${membershipKey(contract)}`;
+                unconfirmedAdds.current.set(pendingKey, true);
                 const saved = await addWatchlistContracts(id, [contract]);
+                unconfirmedAdds.current.delete(pendingKey);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
                 // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉（同 transferSymbols）
                 saved?.contracts?.forEach((member) => {
@@ -737,6 +792,7 @@ export function useWatchlist() {
         },
         [
             items,
+            activeListId,
             loading,
             attachSnapshots,
             enqueueMutation,
@@ -770,15 +826,15 @@ export function useWatchlist() {
     // 傳合約時只取那一檔；傳連動 key 時取第一檔符合的（同代碼的股票與指數 key 相同，不能一次動到兩檔）
     const selectMembers = useCallback((selection: string | ContractInfo | readonly (string | ContractInfo)[]) => {
         const targets = new Set((Array.isArray(selection) ? selection : [selection]).map(target => {
-            const found = typeof target === 'string' ? items.find(i => memberLinkKey(i.contract) === target)?.contract : target;
+            const found = typeof target === 'string' ? members.visible.find(i => memberLinkKey(i.contract) === target)?.contract : target;
             return found ? membershipKey(found) : null;
         }));
-        return { wanted: targets.size, contracts: items.map(i => i.contract).filter(c => targets.has(membershipKey(c))) };
-    }, [items]);
+        return { wanted: targets.size, contracts: members.visible.map(i => i.contract).filter(c => targets.has(membershipKey(c))) };
+    }, [members.visible]);
 
     const removeSymbol = useCallback(async (selection: string | ContractInfo | ContractInfo[]) => {
         const id = activeIdRef.current;
-        if (!id || loading || structureBusyRef.current || activeListId !== id) return;
+        if (!id || id === HOLDINGS_ID || loading || structureBusyRef.current || activeListId !== id) return;
         const contracts = selectMembers(selection).contracts.filter(c => !removing.current.has(`${id}:${membershipKey(c)}`));
         if (!contracts.length) return;
         const locks = contracts.map(c => `${id}:${membershipKey(c)}`);
@@ -795,9 +851,13 @@ export function useWatchlist() {
     // 先由加入的回應確認目的清單已收齊，再從來源移除。兩份清單各自的寫入都須排在先前的異動之後。
     const transferSymbols = useCallback(async (selection: readonly (string | ContractInfo)[], target: string, move: boolean) => {
         const id = activeIdRef.current;
-        if (!id || id !== activeListId || target === id || !canReplaceList.current || structureBusyRef.current) return;
+        if (!id || id !== activeListId || target === id || target === HOLDINGS_ID || structureBusyRef.current) return;
+        if (id === HOLDINGS_ID ? move : !canReplaceList.current) return;
         const { contracts, wanted } = selectMembers(selection);
-        if (!contracts.length || contracts.length !== wanted) return;
+        if (!contracts.length || contracts.length !== wanted) {
+            if (id === HOLDINGS_ID) notify({ kind: 'err', title: '未加到其他清單', body: '選取的商品已不在庫存，請重新選取' });
+            return;
+        }
         structureBusyRef.current = true;
         setStructureBusy(true);
         let copied = false;
@@ -821,6 +881,7 @@ export function useWatchlist() {
                         unconfirmedAdds.current.set(`${target}:${membershipKey(c)}`, true);
                     });
                     const saved = await addWatchlistContracts(target, additions);
+                    if (id === HOLDINGS_ID && additions.some(isUsMember)) noticeUsWatchlistOnce();
                     const present = new Set(saved.contracts.map(membershipKey));
                     if (saved.id !== target) throw new Error('未確認加入');
                     // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉，否則改名會把它漏掉
@@ -868,7 +929,7 @@ export function useWatchlist() {
     const reorderSymbol = useCallback(
         (from: string | ContractInfo, to: string | ContractInfo) => {
             const id = activeIdRef.current;
-            if (!id || !canReplaceList.current) return;
+            if (!id || id !== activeListId || !canReplaceList.current) return;
             const current = desiredContracts.current.get(id) ?? items.map((item) => item.contract);
             const fromIdx = current.findIndex(matchesMember(from));
             const toIdx = current.findIndex(matchesMember(to));
@@ -883,7 +944,7 @@ export function useWatchlist() {
             });
             persistItems(id);
         },
-        [items, persistItems],
+        [activeListId, items, persistItems],
     );
 
     const moveToTop = useCallback((targets: readonly (string | ContractInfo)[]) => {
@@ -905,7 +966,7 @@ export function useWatchlist() {
     const createList = useCallback(
         async (name: string, copy = false) => {
             const source = activeIdRef.current;
-            if (structureBusyRef.current || (copy && (!canReplaceList.current || source !== activeListId))) return;
+            if (source === HOLDINGS_ID || source !== activeListId || structureBusyRef.current || (copy && !canReplaceList.current)) return;
             const contracts = copy ? items.map(i => i.contract) : [];
             const wl = await createWatchlist(name, contracts).catch((error: unknown) => {
                 notify({ kind: 'err', title: '建立清單失敗', body: '與伺服器同步時發生錯誤' });
@@ -937,7 +998,7 @@ export function useWatchlist() {
             const id = activeIdRef.current;
             const list = serverLists.find((l) => l.id === id);
             const trimmed = name.trim();
-            if (!id || !list || !trimmed) return false;
+            if (!id || id !== activeListId || !list || !trimmed) return false;
             if (structureBusyRef.current) return false;
             if (trimmed === list.name) return true;
             // A load that finishes mid-rename would leave reorder silently off.
@@ -1035,13 +1096,13 @@ export function useWatchlist() {
                 queueMicrotask(() => flushDeferredReload.current());
             }
         },
-        [serverLists, loading, enqueueMutation, applyLocalLists, reconcileFailedMembership, refreshLists],
+        [activeListId, serverLists, loading, enqueueMutation, applyLocalLists, reconcileFailedMembership, refreshLists],
     );
 
     const deleteCurrentList = useCallback(async () => {
         const id = activeIdRef.current;
         const list = serverLists.find((l) => l.id === id);
-        if (!id || !list || structureBusyRef.current) return;
+        if (!id || id !== activeListId || !list || structureBusyRef.current) return;
         const wasReplaceable = canReplaceList.current;
         canReplaceList.current = false;
         structureBusyRef.current = true;
@@ -1096,7 +1157,7 @@ export function useWatchlist() {
             setLoading(false);
             setLoadError(false);
         }
-    }, [serverLists, enqueueMutation, applyLocalLists, refreshLists, setActiveList]);
+    }, [activeListId, serverLists, enqueueMutation, applyLocalLists, refreshLists, setActiveList]);
 
     // 重新讀取 (#340): read the server lists again after another program (the
     // AI Agent, the CLI, another device) changed them. Explicit only: the
@@ -1131,7 +1192,7 @@ export function useWatchlist() {
                 deferredContractEvents.current.clear();
                 desiredContracts.current.clear();
             };
-            if (failedSaves.current.size > 0) {
+            if (failedSaves.current.size > 0 && activeIdRef.current !== HOLDINGS_ID) {
                 // A rejected save already left the panel in its error state;
                 // a full re-read from the server is the same as 重試.
                 dropOverlays();
@@ -1147,6 +1208,11 @@ export function useWatchlist() {
             try {
                 dropOverlays();
                 const lists = await refreshLists();
+                if (activeIdRef.current === HOLDINGS_ID) {
+                    // 一般清單走上面的 retryLoad；庫存沒有清單可重載，只清掉失敗標記，切回去時照伺服器載入
+                    failedSaves.current.clear();
+                    return 'reloaded';
+                }
                 const target =
                     (request.select ? lists.find((list) => list.id === request.select) : undefined) ??
                     lists.find((list) => list.id === activeIdRef.current) ??
@@ -1205,6 +1271,7 @@ export function useWatchlist() {
     useEffect(() => {
         if (initStarted.current) return;
         initStarted.current = true;
+        booting.current = true;
         setLoadError(false);
         (async () => {
             try {
@@ -1229,9 +1296,10 @@ export function useWatchlist() {
                     }
                 }
                 if (lastErr) throw lastErr;
+                if (activeIdRef.current === HOLDINGS_ID) return;
                 // Only the main window seeds: the tray or a popout seeding too
                 // could create a second default list.
-                if (lists.length === 0 && !isChildWindow()) {
+                if (lists.length === 0 && activeListId !== HOLDINGS_ID && !isChildWindow()) {
                     // first run — migrate the old local list or use defaults
                     let seed = DEFAULT_SYMBOLS as {
                         code: string;
@@ -1264,9 +1332,11 @@ export function useWatchlist() {
                                 r.status === 'fulfilled',
                         )
                         .map((r) => r.value);
+                    if (activeIdRef.current === HOLDINGS_ID) return;
                     await createWatchlist(DEFAULT_LIST_NAME, contracts);
                     lists = await refreshLists();
                 }
+                if (activeIdRef.current === HOLDINGS_ID) return;
                 const saved = localStorage.getItem(ACTIVE_KEY);
                 const target =
                     lists.find((l) => l.id === saved) ??
@@ -1274,7 +1344,7 @@ export function useWatchlist() {
                     lists[0];
                 if (target) {
                     setActiveListId(target.id);
-                    localStorage.setItem(ACTIVE_KEY, target.id);
+                    if (saved !== HOLDINGS_ID || supportsHoldings) localStorage.setItem(ACTIVE_KEY, target.id);
                     await loadList(target);
                 } else {
                     setLoading(false);
@@ -1282,6 +1352,8 @@ export function useWatchlist() {
             } catch {
                 setLoadError(true);
                 setLoading(false);
+            } finally {
+                booting.current = false;
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1302,7 +1374,8 @@ export function useWatchlist() {
             timer = setTimeout(() => {
                 const id = activeIdRef.current;
                 void refreshCachedContracts(pendingType ?? undefined);
-                if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
+                if (id === HOLDINGS_ID) void refreshHeld.current();
+                else if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
                 else replayContractEvent.current(id);
                 timer = null;
                 pendingType = undefined;
@@ -1315,11 +1388,15 @@ export function useWatchlist() {
     }, [loadList]);
 
     return {
-        items,
-        loading: loading || structureBusy,
+        items: members.visible,
+        holdings: inventory,
+        loading: inventory ? inventory.phase === 'loading' || members.loading : loading || structureBusy,
         structureBusy,
-        loadError,
-        retryLoad,
+        loadError: inventory ? members.error || inventory.phase === 'error' || inventory.phase === 'partial' : loadError,
+        retryLoad: inventory ? () => {
+            if (members.error) members.retry();
+            if (inventory.phase === 'error' || inventory.phase === 'partial') inventory.retry();
+        } : retryLoad,
         addSymbol,
         removeSymbol,
         reorderSymbol,

@@ -1,4 +1,6 @@
 // 清單選擇列的狀態：沒有清單、兩段式刪除、建立／改名的取消與焦點、改名刪除時的載入提示
+import { HOLDINGS_ID } from '../lib/watchlist-holdings';
+import { setPrivacyMode } from '../lib/privacy';
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -352,4 +354,55 @@ it('右鍵的圖表與到價通知傳入該列的商品，加入其他清單保�
     click(byText('加到其他清單…'));
     click(byText('B'));
     expect(onTransfer).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ code: '2330' })], 'b', false);
+});
+
+it('固定庫存在同名自選之前，帳號選項遮蔽，保留報價功能並封鎖鍵盤和拖曳編輯', () => {
+    const account = { account_id: '1234567', broker_id: '9A95', account_type: 'H' };
+    const holdings = { keys: ['2330'], selected: '', options: [{ account, value: 'local' }], phase: 'ready', select: vi.fn() };
+    setPrivacyMode(true);
+    try {
+        render({ activeListId: HOLDINGS_ID, holdings, items: [ITEM], serverLists: [{ id: 'w', name: '庫存', contracts: [] }] });
+        const choices = r!.root.findAllByProps({ role: 'menuitemradio' }).map(n => n.children.join(''));
+        expect(choices.slice(0, 2)).toEqual(['庫存', '庫存（自選）（0）']);
+        expect(shown()).toContain('•••••67');
+        expect(shown()).not.toContain('1234567');
+        for (const label of ['編輯清單', '加入商品（/）', '從清單移除', '移到最上', '移到最下', RENAME, DELETE]) {
+            expect(hasTitle(label)).toBe(false);
+        }
+        for (const label of ['開啟 K 線', '複製代碼', '加到其他清單…']) expect(byTitle(label).props.disabled).toBeFalsy();
+        const row = r!.root.findByProps({ 'data-key': '2330' });
+        expect(row.props.draggable).toBe(false);
+        for (const key of ['Delete', 'Backspace']) act(() => row.props.onKeyDown({ key, preventDefault: vi.fn() }));
+        expect(shown()).not.toContain('確認移除');
+        expect(row.props['aria-keyshortcuts']).not.toContain('Delete');
+    } finally { setPrivacyMode(false); }
+});
+
+it('庫存查詢錯誤與空結果分開，更新時保留既有列', () => {
+    const props = { activeListId: HOLDINGS_ID, holdings: { options: [], selected: '', keys: [], phase: 'error' }, loadError: true };
+    render(props);
+    expect(shown()).toContain('庫存查詢失敗');
+    expect(hasTitle('重試')).toBe(true);
+    expect(shown()).not.toContain('沒有持倉');
+    act(() => r!.update(element({ ...props, items: [ITEM], holdings: { ...props.holdings, phase: 'partial', retained: true } })));
+    expect(shown()).toContain('部分帳號');
+    expect(shown()).toContain('上次');
+    const row = r!.root.findByProps({ 'data-key': '2330' });
+    act(() => r!.update(element({ ...props, items: [ITEM], loadError: false, loading: true, holdings: { ...props.holdings, phase: 'loading' } })));
+    expect(r!.root.findByProps({ 'data-key': '2330' })).toBe(row);
+    // 背景更新的提示放在列的後面：出現、消失時不把整份清單往下推
+    expect(shown().indexOf('更新庫存…')).toBeGreaterThan(shown().lastIndexOf('2330'));
+    act(() => r!.update(element({ ...props, items: [ITEM], holdings: { ...props.holdings, phase: 'partial', retained: true, reconcile: true } })));
+    expect(shown()).toContain('部分帳號庫存待對帳');
+    expect(shown()).not.toContain('查詢失敗');
+    act(() => r!.update(element({ ...props, loadError: false, holdings: { ...props.holdings, phase: 'empty' } })));
+    expect(shown()).toContain('沒有持倉');
+    act(() => r!.update(element({ ...props, loadError: false, holdings: { ...props.holdings, phase: 'signedOut' } })));
+    expect(shown()).toContain('未登入');
+});
+
+it('庫存是唯一清單時，選單仍能回到一般自選的空畫面', () => {
+    render({ activeListId: HOLDINGS_ID, serverLists: [] });
+    expect(hasTitle('回到自選清單')).toBe(true);
+    expect(hasTitle(CREATE)).toBe(false);
 });
