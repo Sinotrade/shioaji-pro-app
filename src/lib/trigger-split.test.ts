@@ -170,7 +170,7 @@ it('時間出場：送到一半收盤，其餘不因出場時間停下', async (
     at('2026-12-23T04:59:00+08:00');
     await boot();
     results = [() => { at('2026-12-23T05:00:01+08:00'); return accepted(1); }, () => accepted(2), () => accepted(3)];
-    expect(engine.armBracketGroup({ group: 'g', bracketId: 'b', env: SIM, account: F1, code: 'TXFR1', orderCode: 'TXFJ6', entryAction: 'Buy',
+    expect(engine.armBracketGroup({ group: 'g', bracketId: 'b', env: SIM, account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id }, code: 'TXFR1', orderCode: 'TXFJ6', entryAction: 'Buy',
         octype: 'Cover', stopPrice: 1, takePrice: null, quantity: 12, timeAt: Date.now() + 50_000 })).toBe(true);
     await vi.advanceTimersByTimeAsync(52_000);
     await flush();
