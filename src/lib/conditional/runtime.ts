@@ -20,13 +20,17 @@ import { executeFlatten, inScope, quantityText, type FlattenResult, type Flatten
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
 import { getConditionalSettings } from './settings';
+import { openUnknownExits } from './unknown-exits';
 
 const codesOf = (t: Pick<TriggerOrder, 'code' | 'orderCode'>) => [t.code, t.orderCode].filter((c): c is string => !!c);
 
 /** A product this run leaves alone: the result of its last close is not known (#585). */
 type LeftAlone = (account: AccountRef, code: string) => boolean;
 const none: LeftAlone = () => false;
-const CLOSE_UNKNOWN = '前一張平倉的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉（「委託待確認」有列出的，請在那裡處理）';
+const closeUnknown = (where: string) => `前一張委託的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉${where}；急需平倉請用持倉或下單面板`;
+const CLOSE_UNKNOWN = closeUnknown('（「委託待確認」有列出的，請在那裡處理）');
+/** A trigger order of this window: decided in its own row there. */
+const EXIT_UNKNOWN = closeUnknown('，再到條件單管理按那一筆的「我已核對」');
 
 /** The product a trigger orders. One saved without it: its real month is looked
  * up; not known, the code itself (it is then stopped like the others — left
@@ -48,11 +52,15 @@ export async function stopConditionalInScope(scope: FlattenScope, canClose: (acc
     };
     const groups = new Map<string, string[]>();
     const now = Date.now();
+    // looked up side by side: the engine waits for the whole answer only so long
+    const codes = new Map(left === none ? [] : await Promise.all(getDisplayTriggers()
+        .filter(t => !t.orderCode && codesOf(t).some(c => inScope(scope, t.account, c)))
+        .map(async t => [t.id, await orderCodeOf(t)] as const)));
     for (const t of getDisplayTriggers()) {
         // a due 收盤前平倉 waits for its turn: it still runs after this one (#571)
         if (t.time?.kind === 'flatten' && !t.paused && t.time.at <= now) continue;
         if (t.bracketId || !codesOf(t).some(c => inScope(scope, t.account, c)) || (t.account && !canClose(t.account))) continue;
-        if (left !== none && t.account && left(t.account, await orderCodeOf(t))) continue;
+        if (left !== none && t.account && left(t.account, t.orderCode ?? codes.get(t.id) ?? t.code)) continue;
         // 二擇一: both legs in one step, so neither can fire in between
         if (t.group) { groups.set(`${t.env}|${t.group}`, [...(groups.get(`${t.env}|${t.group}`) ?? []), t.id]); continue; }
         await tryDo(`${t.code} 觸價單`, () => removeTriggerStrict(t.id));
@@ -89,8 +97,10 @@ export function flattenSummary(r: FlattenResult): string {
         ...r.cancelFailed, ...r.notSent, ...r.skipped, ...r.noTrade ?? [],
         ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
     // every conditional order in scope was stopped first (also by an earlier run): nothing protects what is left
-    const open = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0;
-    if (open && (!r.stopFailed || r.stopped)) problems.unshift(`${r.stopFailed ? '部分停損停利已停止' : '剩餘部位沒有停損停利'}，請立即核對持倉並手動處理`);
+    // (except of a product left alone, which keeps its own)
+    const kept = r.leftAlone?.length ?? 0;
+    const open = r.cancelFailed.length + r.notSent.length - kept + r.skipped.length + r.remaining.length > 0;
+    if (open && (!r.stopFailed || r.stopped)) problems.unshift(`${r.stopFailed ? '部分停損停利已停止' : `${kept ? '除結果不明的商品外，' : ''}剩餘部位沒有停損停利`}，請立即核對持倉並手動處理`);
     return `${parts.join('；')}${problems.length ? `。需要你處理：${problems.join('；')}` : ''}`;
 }
 
@@ -179,11 +189,15 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
             const same = (u: { account: AccountRef; code: string }, account: AccountRef, code: string) => u.code === code
                 && inScope({ type: 'account', account }, u.account, code);
             const seen = Date.now();
-            const now = flattenPausedCloses();
+            // also a trigger order of this window whose result is not known, as
+            // the background engine's 收盤前平倉 does
+            const now = [...flattenPausedCloses().map(p => ({ ...p, why: CLOSE_UNKNOWN })),
+                ...openUnknownExits(getExits(), env).map(e => ({ account: e.account, code: e.orderCode, why: EXIT_UNKNOWN }))]
+                .filter((p, i, all) => all.findIndex(q => same(q, p.account, p.code)) === i);
             const paused = now.filter(p => inScope(scope, p.account, p.code));
             pausedSeen = [...pausedSeen.filter(s => seen - s.at < FLATTEN_SETTLE_MS && !now.some(p => same(p, s.account, s.code))),
-                ...now.map(p => ({ ...p, at: seen }))];
-            if (paused.length && scope.type === 'code' && scope.account) throw new FlattenPaused(`${paused[0]!.code} ${CLOSE_UNKNOWN}`);
+                ...now.map(({ account, code }) => ({ account, code, at: seen }))];
+            if (paused.length && scope.type === 'code' && scope.account) throw new FlattenPaused(`${paused[0]!.code} ${paused[0]!.why}`);
             // the position of a product that just got its result may lag the fill
             const got = pausedSeen.filter(s => s.at !== seen && inScope(scope, s.account, s.code)).map(s => s.at);
             const settle = timed ? Math.max(engineBusyAt, ...got) + FLATTEN_SETTLE_MS - Date.now() : 0;
@@ -199,9 +213,10 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
                 stillOwned: stillHoldingFlatten,
                 ...(timed || paused.length ? { unsettled: left } : {}),
                 ...(timed && closeAt !== undefined ? { closed: () => Date.now() >= closeAt } : {}) });
-            for (const { code } of paused) {
-                if (!out.notSent.some(t => t.startsWith(`${code}：`)))
-                    out.notSent.push(`${code}：${CLOSE_UNKNOWN}`);
+            for (const p of paused) {
+                if (out.leftAlone?.some(l => same(l, p.account, p.code))) continue;
+                out.notSent.push(`${p.code}：${p.why}`);
+                (out.leftAlone ??= []).push({ account: p.account, code: p.code });
             }
             return out;
         } finally {

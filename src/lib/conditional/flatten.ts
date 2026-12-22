@@ -136,6 +136,8 @@ export interface FlattenResult {
     notSent: string[];
     /** closes that may have gone out and whose result is not known (no answer, or the read-back failed) */
     unsettled?: { account: AccountRef; code: string }[];
+    /** products not touched, their last order having no result: each has one line in notSent, its conditional orders stay (#585) */
+    leftAlone?: { account: AccountRef; code: string }[];
     skipped: string[];
     /** accounts in scope that cannot trade: nothing of theirs was touched (their conditional orders stay) */
     noTrade?: string[];
@@ -421,6 +423,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         for (let o of plan.orders) {
             const key = prefix + o.code;
             if (unsettled(account, o.code)) {
+                (result.leftAlone ??= []).push({ account: account as AccountRef, code: o.code });
                 result.notSent.push(`${o.code}：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉`);
                 continue;
             }

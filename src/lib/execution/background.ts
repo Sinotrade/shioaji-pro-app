@@ -567,24 +567,31 @@ async function stopWindowConditionals(detail: string): Promise<void> {
     let programId = '';
     let ok = false;
     let why = '';
+    let own: string[] = [];
     try {
         const d = JSON.parse(detail) as { programId: string;
-            account: { accountType: 'F' | 'S'; brokerId: string; accountId: string }; codes: string[] | null; except?: string[] };
+            account: { accountType: 'F' | 'S'; brokerId: string; accountId: string }; codes: string[] | null; except?: string[]; ackExcept?: boolean };
         programId = d.programId;
         const account = { account_type: d.account.accountType, broker_id: d.account.brokerId, account_id: d.account.accountId };
         const { stopConditionalInScope, waitInFlight } = await import('../conditional/runtime');
         const scope = d.codes ? { type: 'code' as const, codes: d.codes, account } : { type: 'account' as const, account };
-        // products the engine leaves alone (their last close has no result, #585): their orders stay
-        const left = (_: unknown, code: string) => !!d.except?.includes(code);
+        const { getExits } = await import('../trigger-engine');
+        const { inScope } = await import('../conditional/flatten');
+        const { openUnknownExits } = await import('../conditional/unknown-exits');
+        // one of the other mode (the account id may be the same) or of an earlier session holds nothing up
+        const env = currentProtectionEnv();
+        const unknownExits = () => openUnknownExits(getExits(), env).filter(e => inScope(scope, e.account, e.orderCode));
+        // an exit whose outcome is unknown may still be live at the broker: its product is left alone (the engine is told)
+        if (d.ackExcept) own = [...new Set(unknownExits().map(e => e.orderCode))];
+        // products the engine leaves alone (their last order has no result, #585): their orders stay
+        const left = (_: unknown, code: string) => !!d.except?.includes(code) || own.includes(code);
         const r = await stopConditionalInScope(scope, undefined, left);
         const drained = r.failed.length === 0 && await waitInFlight(scope, undefined, left);
         // an order that just went out may have armed new protection: stop again
         const again = drained ? await stopConditionalInScope(scope, undefined, left) : { stopped: 0, failed: [] as string[] };
         const failed = [...r.failed, ...again.failed];
-        // an exit whose outcome is unknown may still be live at the broker: the user decides first
-        const { getExits } = await import('../trigger-engine');
-        const { inScope } = await import('../conditional/flatten');
-        if (getExits().some(e => e.status === 'unknown' && !e.acknowledged && inScope(scope, e.account, e.orderCode) && !left(e.account, e.orderCode))) {
+        // one that became unknown meanwhile: the user decides first
+        if (unknownExits().some(e => !left(e.account, e.orderCode))) {
             failed.push('本視窗有觸價單送出結果不明，請先核對');
         }
         ok = drained && failed.length === 0;
@@ -592,7 +599,7 @@ async function stopWindowConditionals(detail: string): Promise<void> {
     } catch (e) {
         why = e instanceof Error ? e.message : String(e);
     }
-    if (programId) await invoke<void>('execution_flatten_ack', { programId, ok, detail: why }).catch(() => undefined);
+    if (programId) await invoke<void>('execution_flatten_ack', { programId, ok, detail: why, except: own }).catch(() => undefined);
     if (!ok) notify({ kind: 'err', title: '收盤前平倉：本視窗的條件單沒有全部停止', body: why || '請手動處理' });
 }
 
@@ -615,7 +622,7 @@ export async function beginWindowFlatten(): Promise<boolean> {
     if (!isTauri) return true;
     let r: boolean | { granted: boolean; paused: EngineClose[] };
     try {
-        r = await invoke<typeof r>('execution_flatten_begin', { pausable: true });
+        r = await invoke<typeof r>('execution_flatten_begin', { pausable: true, env: currentProtectionEnv() });
     } catch {
         return true; // the engine is not running: it runs none
     }
