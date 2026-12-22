@@ -7,6 +7,7 @@
 // checks. The UI never shows which engine runs a row.
 
 import { triggerCreditText } from '../trigger-credit';
+import { exitHoldText, EXIT_WAIT_TEXT } from '../bracket-core';
 import {
     bracketPhase,
     isLive,
@@ -18,6 +19,7 @@ import {
     type BracketPlan,
 } from '../bracket-core';
 import { BRACKET_NOTICE_TEXT, BRACKET_STATE_TEXT, type BracketView } from '../execution/bracket-contract';
+import { backgroundResultOk, backgroundRowId, isBackgroundId } from '../execution/background-view';
 import type { PendingConfirmItem } from '../execution/pending-confirm-contract';
 import type { OrderProgram } from '../execution/model';
 import { isOddLot } from '../odd-lot';
@@ -180,7 +182,7 @@ export const PENDING_SHORT: Record<RestoreReason, string> = {
 };
 
 function triggerStatus(t: TriggerOrder, s: Sources): { text: string; tone: Tone } {
-    if (t.pending) return { text: `${PENDING_SHORT[t.pending.reason ?? 'restart']}，未自動送出`, tone: 'err' };
+    if (t.pending) return { text: `${exitHoldText(t.history) ?? PENDING_SHORT[t.pending.reason ?? 'restart']}，未自動送出`, tone: 'err' };
     if (t.suspended) return { text: `已停用：${t.suspended}`, tone: 'err' };
     if (t.paused) return { text: '已暫停', tone: 'warn' };
     if (t.kind !== 'alert' && t.env !== s.envNow) {
@@ -190,6 +192,7 @@ function triggerStatus(t: TriggerOrder, s: Sources): { text: string; tone: Tone 
     if (!('background' in t) && !s.executing) return { text: '主視窗未執行，暫停盯價', tone: 'warn' };
     if (s.feedMissing.includes(t.code)) return { text: '行情未訂閱，自動重試中', tone: 'warn' };
     if (t.ocoLock) return { text: '另一邊已觸發，等成交後扣掉對應口數', tone: 'warn' };
+    if (!('background' in t) && t.history?.at(-1)?.text === EXIT_WAIT_TEXT) return { text: '等其他出場委託結束', tone: 'warn' };
     if (t.awaitingRecross) return { text: t.cross ? '盯價中（等待穿越）' : '等待價格回到另一側再穿過', tone: 'ok' };
     return { text: t.kind === 'alert' ? '盯價中（只通知）' : '盯價中', tone: 'ok' };
 }
@@ -568,6 +571,8 @@ const ENDED_TEXT: Record<EndedTrigger['reason'], string> = {
 function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
     const t = e.trigger;
     const exitText = exit ? ` · ${EXIT_TEXT[exit.status] ?? exit.status}${exit.status !== 'not-sent' ? ` ${exit.filled}/${exit.quantity}` : ''}` : '';
+    // the background engine's order: its result comes with the record itself
+    const bgResult = isBackgroundId(e.id) && e.reason === 'fired' && t.time?.kind !== 'flatten' ? e.detail : undefined;
     return {
         id: `ended:${e.id}`,
         kind: t.time ? 'time' : t.group ? 'oco' : 'trigger',
@@ -576,7 +581,7 @@ function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
         side: t.time?.kind === 'flatten' ? { text: '平掉剩餘部位', dir: null } : triggerSide(t),
         condition: t.time ? timeCondition(t) : conditionText(t),
         level: null,
-        status: { text: `${ENDED_TEXT[e.reason]}${exitText}`, tone: e.reason === 'fired' ? (exit?.status === 'filled' ? 'ok' : exit && exit.status !== 'working' && exit.status !== 'sending' ? 'err' : 'ok') : 'muted' },
+        status: { text: `${ENDED_TEXT[e.reason]}${exitText}${bgResult ? ` · ${bgResult}` : ''}`, tone: e.reason === 'fired' ? (!backgroundResultOk(bgResult) ? 'err' : exit?.status === 'filled' ? 'ok' : exit && exit.status !== 'working' && exit.status !== 'sending' ? 'err' : 'ok') : 'muted' },
         validity: fmtUntil(e.at),
         account: t.account ?? null,
         env: t.env ?? null,
@@ -638,7 +643,7 @@ export function projectRows(s: Sources): Projection {
     for (const r of rows) byTab[r.kind] += 1;
     const firedToday = s.ended.filter(e => e.reason === 'fired').length
         + s.brackets.filter(p => p.exit && p.exit.at && sameTradingDay(p.exit.at, s.now)).length
-        + backgroundFiredToday(s.bgPrograms ?? [], s.now);
+        + backgroundFiredToday(s.bgPrograms ?? [], s.now, new Set(s.ended.map(e => e.id)));
     const attention = rows.filter(r => r.attention).length;
     return { rows, ended, counts: { active: rows.length - attention, attention, firedToday, byTab } };
 }
@@ -646,13 +651,16 @@ export function projectRows(s: Sources): Projection {
 /** 今日已觸發 in the background engine: every 觸價／時間 entry that sent its
  * order (a flash 觸價欄 trigger, a trigger that becomes a bracket's entry…)
  * and every protective exit that went out, of programs touched today. The
- * engine's programs do not outlive their session. */
-export function backgroundFiredToday(programs: readonly OrderProgram[], now: number): number {
+ * engine's programs do not outlive their session. A close made by 全平並取消
+ * (kind `flatten`) is no trigger: its 收盤前平倉 counts, from the ended list.
+ * `listed`: conditions already counted from that list. */
+export function backgroundFiredToday(programs: readonly OrderProgram[], now: number, listed: ReadonlySet<string> = new Set()): number {
     let n = 0;
     for (const p of programs) {
-        if (!sameTradingDay(p.updatedAt, now)) continue;
+        if (p.kind === 'flatten' || !sameTradingDay(p.updatedAt, now)) continue;
         for (const lv of p.levels) {
-            if ((lv.entry.type === 'touch' || lv.entry.type === 'time') && lv.orders.some(o => o.role === 'entry')) n += 1;
+            if ((lv.entry.type === 'touch' || lv.entry.type === 'time') && lv.orders.some(o => o.role === 'entry')
+                && !listed.has(backgroundRowId(p.id, lv.id))) n += 1;
             if (lv.orders.some(o => o.role === 'exit')) n += 1;
         }
     }
@@ -684,6 +692,9 @@ const SHORT_RULES: [RegExp, string][] = [
     [/等待進場/, '等待進場'],
     [/等待時間/, '等待時間'],
     [/盯價中/, '盯價中'],
+    [/委託未送出/, '委託未送出'],
+    [/委託未成交/, '未成交'],
+    [/部分成交/, '部分成交'],
     [/已觸發/, '已觸發'],
     [/已取消|已刪除/, '已取消'],
     [/有效期已過|到期/, '已到期'],

@@ -2,6 +2,7 @@ import { canTrade } from '../lib/account-tradable';
 import { reportOrderError } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { reloadAfterRecovery } from '../lib/chart-history-recovery';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
 
@@ -466,6 +467,8 @@ export function CandleChart({
     // 歷史斷層自癒（issue #18）：開盤前抓的歷史可能缺少上游尚未發布的
     // 跨午夜夜盤段，live 進來出現大斷層時補抓一次
     const [historySeq, setHistorySeq] = useState(0);
+    // 連線恢復後重抓（#398）：只換失敗那份歷史的 revision（keyRevisionRef），這裡只負責重跑載入
+    const [recoverySeq, setRecoverySeq] = useState(0);
     const gapReloadAtRef = useRef(0);
     // #545／#552 切走再切回來：快取的歷史停在當初查的時間點，之後即時畫的 K 棒在重建時丟掉、
     // 切走期間這組也沒收成交。送出查詢之後這張圖收過這份歷史涵蓋的成交，快取就已過時：
@@ -1218,6 +1221,7 @@ export function CandleChart({
     // pulled on demand by the visible-range subscription (loadMoreRef)
     useEffect(() => {
         let cancelled = false;
+        let stopWaiting = () => {};
         const loadKey = `${contractLinkKey(contract)}|${tf.minutes}|${sessionKey}`;
         const barOfLabel = (label: number) => anchoredBarTime(anchorKind, label, tf.minutes, dayShift);
         loadedKeyRef.current = ''; // freeze tick updates while loading — 期間的成交先暫存
@@ -1378,7 +1382,8 @@ export function CandleChart({
             remember(keyRevisionRef.current, historyKey, revision);
         }
         if (memo?.rev !== revision) remember(historyMemoRef.current, historyKey, { rev: revision, seq: tradeSeq });
-        fetchChartHistory(contract, dateStrOffset(tf.days), dateStrOffset(0), {
+        const [start, end] = [dateStrOffset(tf.days), dateStrOffset(0)];
+        fetchChartHistory(contract, start, end, {
             revision,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
             usSessions,
@@ -1415,12 +1420,16 @@ export function CandleChart({
                     .priceScale()
                     .applyOptions({ autoScale: true });
             })
-            .catch(() => {
-                // 失敗照舊沿用（不因切回來重打），等使用者手動更新
+            .catch((error: unknown) => {
+                // 失敗照舊沿用（不因切回來重打），等使用者手動更新；連線還沒接上的，恢復後重抓一次
                 const failed = historyMemoRef.current.get(historyKey);
                 if (failed?.rev === revision) failed.failed = true;
                 if (cancelled) return;
-                // 保留即時作畫；歷史查詢失敗後由使用者手動更新。
+                stopWaiting = reloadAfterRecovery(error, { contract, start, end, revision, usSessions }, (next) => {
+                    remember(keyRevisionRef.current, historyKey, next);
+                    setRecoverySeq(next);
+                });
+                // 保留即時作畫；其他原因的失敗由使用者手動更新。
                 clearSeries();
                 setEmpty(true);
                 setHistoryError(true);
@@ -1432,8 +1441,9 @@ export function CandleChart({
             });
         return () => {
             cancelled = true;
+            stopWaiting();
         };
-    }, [contract, tf, historySeq, dayOnly, usPick, anchorKind]);
+    }, [contract, tf, historySeq, recoverySeq, dayOnly, usPick, anchorKind]);
 
     // Live trade/index quote -> update the current bar. Index products use
     // quote_idx rather than the regular tick stream in Shioaji 1.7.
@@ -1595,7 +1605,7 @@ export function CandleChart({
         applyTradeRef.current(trade);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     // 依賴含載入歷史 effect 的全部依賴：補入要和那次載入在同一輪跑
-    }, [liveQuote, quoteKey, isUs, usIndex, contract, tf, dayOnly, historySeq, usPick, anchorKind]);
+    }, [liveQuote, quoteKey, isUs, usIndex, contract, tf, dayOnly, historySeq, recoverySeq, usPick, anchorKind]);
     // 台股：每筆成交（onAnyTick，已排除試撮與零股）併進記憶體裡的 K 棒，畫面跟著行情
     // store 的通知一批一起畫。量用累計量前後兩筆的差（liveTradeVolume）：伺服器端落後
     // 丟掉的成交也算得到；重新連線、換日重新記基準；亂序晚到的不入圖
@@ -2202,7 +2212,7 @@ export function CandleChart({
     const drawingArmedRef = useRef(false);
     const drawingsRef = useRef<ChartDrawingsApi | null>(null);
     const cancelOrderDragRef = useRef<() => boolean>(() => false);
-    const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${sessionKey}:${historySeq}`;
+    const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${sessionKey}:${historySeq}:${recoverySeq}`;
     const orderDragContextRef = useRef(orderDragContext);
     orderDragContextRef.current = orderDragContext;
     // 舊委託線被重建前也要還原／解除拖曳；render 後、effect 前的事件由 context 核對阻擋。
@@ -2362,7 +2372,7 @@ export function CandleChart({
                     .then(() => {
                         notify({
                             kind: 'ok',
-                            title: '✏️ 改價已送出',
+                            title: '改價已送出',
                             body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
                         });
                         onOrdersChangedRef.current?.();
@@ -2408,7 +2418,8 @@ export function CandleChart({
     const crosshairFree = useChartCrosshairFree();
     const drawings = useChartDrawings({
         contract,
-        contextKey: `${tf.minutes}:${sessionKey}:${historySeq}`,
+        panelId,
+        contextKey: `${tf.minutes}:${sessionKey}:${historySeq}:${recoverySeq}`,
         hostRef,
         chartRef,
         seriesRef: candleSeriesRef,
@@ -2722,6 +2733,8 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+    // 隱藏全部畫圖中（#406）：圖上寫明，免得以為畫圖不見了。各自隱藏的物件不算在內
+    const hiddenDrawings = drawings.allHidden ? drawings.drawings.filter((d) => !d.hidden).length : 0;
     const fillTip = showFills && fillsEnabled && !fillListOpen && shownMode === 'observe' && !drawings.tool && fillView.hoveredFills.length > 0;
     // 換根或提示框消失時，停留夠久的那根才寫進 lastFillBarRef
     const tipTime = fillTip ? fillView.hoveredFills[0]!.time : null;
@@ -2976,6 +2989,7 @@ export function CandleChart({
                 )}
                 {(showOhlc ||
                     modeHintEl ||
+                    hiddenDrawings > 0 ||
                     workingOrders.length > 0 ||
                     triggers.length > 0 ||
                     instances.length > 0 ||
@@ -3035,6 +3049,18 @@ export function CandleChart({
                             </Popover>
                         )}
                         {modeHintEl}
+                        {/* 只有「恢復顯示」接滑鼠，其餘是文字：底下的圖表與委託線照常操作。按了整條消失，遮罩接住雙擊的第二下，不會點到圖上或刪單 */}
+                        {hiddenDrawings > 0 && (
+                            <div className={styles.hintSlot}>
+                                <div className={styles.drawHint} style={hintMaxWidth} role='status'>
+                                    <EyeOff aria-hidden className={icon.inline} /> 已隱藏 {hiddenDrawings} 個畫圖 ·{' '}
+                                    <button type='button' className={styles.drawHintAction}
+                                        onClick={() => { setClickShield(true); drawings.setAllHidden(false); }}>
+                                        恢復顯示
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                         {mainLegendInsts.map((inst) =>
                             renderLegendRow(inst),
                         )}

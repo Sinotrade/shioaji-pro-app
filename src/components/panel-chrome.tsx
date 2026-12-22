@@ -9,6 +9,9 @@ import { vars } from '../theme.css';
 import * as panel from './panel.css';
 import * as styles from './panel-chrome.css';
 
+/** 面板名稱和代碼在窄標題列放得下的代碼長度（股票、TXFR1、TXFA7） */
+const SHORT_CODE = 6;
+
 export function PanelChrome({
     title, toolbar,
     symbolCode,
@@ -86,6 +89,7 @@ export function PanelChrome({
             data-controls={
                 !pinnable || !onPinChange ? 'none' : pinned || group ? 'pinned' : 'linked'
             }
+            data-code={symbolCode && symbolCode.length <= SHORT_CODE ? 'short' : undefined}
             data-link-group={group ?? undefined}
         >
             {group && <span className={styles.groupBar[group]} data-link-group={group} aria-hidden />}

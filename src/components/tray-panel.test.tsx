@@ -16,7 +16,7 @@ vi.mock('../lib/runtime', async original => ({ ...await original<object>(), isTa
 vi.mock('@tauri-apps/api/event', () => ({ emit: m.emit }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: { getByLabel: async () => null } }));
 vi.mock('./sparkline', () => ({ Sparkline: () => 'SPARK' }));
-import { expiredMembers } from '../lib/watchlist-expired';
+import { expiredMembers, failedLookups } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
 import { TrayPanel } from './tray-panel';
 
@@ -71,6 +71,17 @@ it('reads the watchlist again when the tray is shown with no rows', async () => 
     expect(m.retryLoad).toHaveBeenCalledTimes(1);
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(m.retryLoad).toHaveBeenCalledTimes(2);
+});
+
+// 商品查詢全部失敗時清單仍有列（標「資料讀取失敗」）：顯示時也要重讀，否則托盤不會恢復
+it('reads the watchlist again when the tray is shown with rows whose lookup failed', async () => {
+    const failed = { code: '2330', name: '資料讀取失敗', reference: 0 };
+    expiredMembers.add(failed as never);
+    failedLookups.add(failed as never);
+    m.items = [{ contract: failed }];
+    await render();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(m.retryLoad).toHaveBeenCalledTimes(1);
 });
 
 it('does not re-read on show while rows are on screen, while loading, or while hidden', async () => {

@@ -120,7 +120,8 @@ it('only copies to an explicit server destination, never moves or accepts holdin
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: '自選清單已含美股' }));
     api.addWatchlistContracts.mockClear();
     await act(async () => { state.setActiveList(list.id); });
-    expect(codes()).toEqual(['A']);
+    // 剛加入的美股這裡查不到商品資料：留在清單裡
+    expect(codes()).toEqual(['A', 'T']);
     await act(async () => { await state.transferSymbols(['A'], HOLDINGS_ID, true); });
     noWrites();
 });

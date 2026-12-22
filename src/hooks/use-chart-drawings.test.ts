@@ -989,11 +989,13 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         receive,
         code = 'TXFR1',
         themeMode = 'dark',
+        panelId,
     }: {
         tradeArmed: boolean;
         receive: (v: ChartDrawingsApi) => void;
         code?: string;
         themeMode?: 'dark' | 'light';
+        panelId?: string;
     }) {
         const hostRef = useRef(host as unknown as HTMLDivElement);
         const chartRef = useRef({ applyOptions() {} } as never);
@@ -1001,6 +1003,7 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         receive(
             useChartDrawings({
                 contract: { code, security_type: code === '2330' ? 'STK' : 'FUT' } as ContractBase,
+                panelId,
                 themeMode,
                 hostRef,
                 chartRef,
@@ -1252,6 +1255,110 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         });
         expect(e.stopPropagation).not.toHaveBeenCalled();
         expect(api().selected).toBeNull();
+    });
+
+    describe('隱藏全部畫圖（#406）', () => {
+        const painted = () => (attachedLayer as unknown as { state: { drawings: Drawing[] } }).state.drawings;
+        async function mountPanel(panelId?: string, code?: string) {
+            let api!: ChartDrawingsApi;
+            let root!: ReactTestRenderer;
+            await act(async () => {
+                root = create(createElement(DrawProbe, { tradeArmed: false, panelId, code, receive: (v) => (api = v) }));
+            });
+            roots.push(root);
+            return { api: () => api, root };
+        }
+        const line = () => addDrawing('TXF', 'horizontal', [{ time: 1000, price: 25000 }], DEFAULT_DRAWING_STYLE)!;
+
+        it('不畫、點不到、不擋委託線與價格標籤；再按一次原樣回來，儲存的畫圖與復原紀錄都沒動', async () => {
+            const api = await setup(false);
+            const before = JSON.stringify(getDrawings('TXF'));
+            await act(async () => { pressOnLine(); });
+            expect(api().selected).not.toBeNull();
+            await act(async () => api().setAllHidden(true));
+            expect(painted()).toEqual([]);
+            expect(api().selected).toBeNull();
+            expect(api().drawingAt({ clientX: 20, clientY: 200 })).toBeNull();
+            expect(api().drawingLabelAt(200)).toBe(false);
+            expect(api().drawingBusy()).toBe(false);
+            let e!: ReturnType<typeof pressOnLine>;
+            await act(async () => { e = pressOnLine(); });
+            expect(e.preventDefault).not.toHaveBeenCalled();
+            expect(e.stopPropagation).not.toHaveBeenCalled();
+            expect(api().selected).toBeNull();
+            expect(JSON.stringify(getDrawings('TXF'))).toBe(before);
+            expect(api().canUndo).toBe(false);
+            await act(async () => api().setAllHidden(false));
+            expect(painted()).toHaveLength(1);
+            expect(api().drawingAt({ clientX: 20, clientY: 200 })).toBe('other');
+        });
+
+        it.each<[string, (api: ChartDrawingsApi, id: string) => void]>([
+            ['選畫圖工具', (a) => a.setTool('trend')],
+            ['從物件列表選取', (a, id) => a.select(id)],
+            ['改名', (a, id) => a.rename(id, '壓力')],
+            ['全部顯示', (a) => a.showAll()],
+        ])('%s會恢復顯示，不會在看不見的物件上動手', async (_name, run) => {
+            const { api } = await mountPanel();
+            let id!: string;
+            await act(async () => { id = line().id; });
+            await act(async () => api().setAllHidden(true));
+            await act(async () => run(api(), id));
+            expect(api().allHidden).toBe(false);
+            expect(painted()).toHaveLength(1);
+        });
+
+        it('復原與重做也會恢復顯示；沒有步驟可復原時不動', async () => {
+            const { api } = await mountPanel();
+            let id!: string;
+            await act(async () => { id = line().id; });
+            await act(async () => api().setAllHidden(true));
+            await act(async () => api().undo());
+            expect(api().allHidden).toBe(true);
+            await act(async () => api().rename(id, '壓力'));
+            await act(async () => api().setAllHidden(true));
+            await act(async () => api().undo());
+            expect(api().allHidden).toBe(false);
+            expect(getDrawings('TXF')[0]!.name).toBeUndefined();
+        });
+
+        it('量測與「游標」不解除隱藏', async () => {
+            const { api } = await mountPanel();
+            await act(async () => { line(); });
+            await act(async () => api().setAllHidden(true));
+            await act(async () => api().setTool('measure'));
+            expect(api().tool).toBe('measure');
+            await act(async () => api().setTool(null));
+            expect(api().allHidden).toBe(true);
+        });
+
+        it('按下時收起畫到一半的工具', async () => {
+            const { api } = await mountPanel();
+            await act(async () => { line(); });
+            await act(async () => api().setTool('trend'));
+            await act(async () => { pressOnLine(false, 40, 100); });
+            expect(attachedLayer?.state.draft).not.toBeNull();
+            await act(async () => api().setAllHidden(true));
+            expect(api().tool).toBeNull();
+            expect(attachedLayer?.state.draft).toBeNull();
+        });
+
+        it('每個面板各自記住：同商品的另一張圖不受影響，換商品、重新掛載後仍隱藏，不存檔', async () => {
+            const a = await mountPanel('panel-a');
+            await act(async () => { line(); flushDrawingWrites(); });
+            const saved = JSON.stringify([...store]);
+            await act(async () => a.api().setAllHidden(true));
+            const b = await mountPanel('panel-b');
+            expect(b.api().allHidden).toBe(false);
+            expect(painted()).toHaveLength(1);
+            await act(async () => a.root.update(createElement(DrawProbe, { tradeArmed: false, panelId: 'panel-a', code: '2330', receive: () => {} })));
+            await act(async () => { a.root.unmount(); roots.splice(roots.indexOf(a.root), 1); });
+            const again = await mountPanel('panel-a');
+            expect(again.api().allHidden).toBe(true);
+            expect(painted()).toEqual([]);
+            expect(JSON.stringify([...store])).toBe(saved);
+            await act(async () => again.api().setAllHidden(false));
+        });
     });
 });
 

@@ -1,5 +1,6 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { reloadAfterRecovery } from '../lib/chart-history-recovery';
 // src/components/intraday-chart.tsx — 當日走勢圖 (intraday time-price
 // chart): baseline line vs 昨收參考價 with red/green fills, VWAP-style
 // average line, volume strip, fixed full-session time axis. History from
@@ -996,6 +997,7 @@ export function IntradayChart({
         setEmpty(false);
         setHistoryError(false);
         let cancelled = false;
+        let stopWaiting = () => {};
         // 載入期間暫存的成交：分鐘標籤比歷史最後一根新的才補，併好後每
         // 分鐘只畫一次、legend 只更新一次。暫存滿過 → 重抓歷史補回。
         // 補到一半有一筆排了重載（換時段、漏收）→ 那筆和之後的留給下一次
@@ -1389,10 +1391,13 @@ export function IntradayChart({
                 bumpLegendRef.current();
                 replayPending();
             })
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (cancelled) return;
                 // kbars 連重試都失敗（server 掛/開盤壅塞）— 開空框架
-                // 讓 live tick 從現在開始畫，歷史由使用者手動更新
+                // 讓 live tick 從現在開始畫，歷史由使用者手動更新；
+                // 連線還沒接上造成的，恢復後重抓一次（#398）
+                stopWaiting = reloadAfterRecovery(error,
+                    { contract, start: recentStart, end: recentEnd, revision: recentRevision, usSessions }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
                 setHistoryError(true);
@@ -1403,6 +1408,7 @@ export function IntradayChart({
             });
         return () => {
             cancelled = true;
+            stopWaiting();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contract, reloadSeq, optsKey, sessionMode]);
