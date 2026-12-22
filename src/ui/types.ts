@@ -334,9 +334,22 @@ export interface EditorTabsProps<T extends string> {
     onRename?: (value: T, label: string | null) => void;
     /**
      * 給了就有分頁的右鍵選單（焦點在分頁上時也可以按 Shift+F10 或選單鍵；觸控是長按）：回傳那個分頁的項目，寫法同 `Menu` 的 `groups`；回傳空陣列就不開。
-     * 選單開著時每次重畫都會呼叫，只算項目、不要在裡面改狀態。`rename` 開始就地改名（要給 `onRename`）
+     * 開啟前會先呼叫一次（看是不是空的），選單開著時每次重畫也都會呼叫：只算項目、不要在裡面改狀態。`rename` 開始就地改名（要給 `onRename`），
+     * 選單收起之後才呼叫也可以
      */
     onTabContextMenu?: (value: T, actions: { rename: () => void }) => MenuGroup[];
+    /**
+     * 正在就地改名的分頁；給了（含 null）就由頁面控制（例：頁面自己的快捷鍵開始改名），要一起給 `onRename`、`onRenamingChange`。
+     * 不給時由元件自己記。改成別的分頁或 null 時，輸入到一半的標題照失焦送出
+     */
+    renaming?: T | null;
+    /** 開始（雙擊、右鍵選單的 `rename`）與結束（Enter、失焦、Esc、分頁被拿掉、分頁列卸載時是 null，在 `onRename` 之後）時呼叫 */
+    onRenamingChange?: (value: T | null) => void;
+    /**
+     * 按 Enter、Esc 結束改名後焦點去哪裡（例：對話輸入框）；不給或回傳 null 時回到那個分頁。
+     * 失焦結束、或焦點已經被移到別處時不呼叫
+     */
+    renameFinalFocus?: () => HTMLElement | null;
     /** 分頁列最後的「+」鈕；`label` 是它的名稱（例：「新對話」） */
     add?: { label: string; onAdd: () => void };
     /** 分頁列右端的內容（例：「更多」的 `Menu`）；不跟著分頁捲動 */

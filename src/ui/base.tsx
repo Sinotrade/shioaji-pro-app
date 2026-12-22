@@ -186,7 +186,11 @@ function TabRenameInput({ inputRef, renaming, label, onChange, onBlur, onSubmit,
         },
         [inputRef],
     );
+    // 只在打開時做一次：分頁重新排序時 StrictMode 會再跑一次 effect，那時全選的話下一個字會蓋掉輸入到一半的標題
+    const started = useRef(false);
     useLayoutEffect(() => {
+        if (started.current) return;
+        started.current = true;
         own.current?.focus({ preventScroll: true });
         own.current?.select();
     }, []);
@@ -228,6 +232,9 @@ function TabRenameInput({ inputRef, renaming, label, onChange, onBlur, onSubmit,
     );
 }
 
+// 畫面上有打開的選單（還在收起的不算）
+const menuOpen = () => document.querySelector('[role="menu"][data-open]') !== null;
+
 // 編輯器式的分頁（例：Agent Station 的對話分頁）：可以關閉、可以新增，分頁多時分頁列橫向捲動，選中的分頁會捲到看得到的地方。
 // 分頁本身（Base UI 的 Tab）是 <button>，按鈕裡不能再放按鈕：關閉鈕和分頁並排、tabIndex -1（Tab 鍵不會在一個分頁停兩次），
 // 用鍵盤時焦點在分頁上按 Delete（或 Backspace）關閉，寫在 aria-keyshortcuts。中鍵點分頁也會關閉（和瀏覽器、編輯器一樣）。
@@ -268,27 +275,66 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
     const renameInputRef = useRef<HTMLInputElement>(null);
     const rename = useTabRename<T>({
         values: items.map((i) => i.value),
+        value: p.renaming,
+        onChange: p.onRenamingChange,
         onRename,
+        finalFocus: p.renameFinalFocus,
+        begin: (v) => ({
+            label: items.find((i) => i.value === v)?.label ?? '',
+            width: wrapRefs.current.get(v)?.getBoundingClientRect().width ?? 0,
+        }),
         focusTab: (v) => tabRefs.current.get(v)?.focus({ preventScroll: true }),
     });
     const { renaming } = rename;
-    // 從選單開始改名：選單收起時套件會移動焦點，收完之前輸入框的失焦不算
-    const menuClosing = useRef(false);
+    // 右鍵選單開著、或還在收起的分頁
+    const menusShown = useRef(new Set<T>());
+    // 從選單開始改名、選單還沒收完的分頁：收起時套件會移動焦點，收完之前輸入框的失焦不算。選單收完才呼叫的 rename 不用等
+    const menuClosing = useRef<T | null>(null);
     const startRename = (v: T, fromMenu = false) => {
-        const item = items.find((i) => i.value === v);
-        menuClosing.current = fromMenu && item !== undefined && onRename !== undefined;
-        if (item) rename.start(v, item.label, wrapRefs.current.get(v)?.getBoundingClientRect().width ?? 0);
+        if (!onRename || !items.some((i) => i.value === v)) return;
+        menuClosing.current = fromMenu && menusShown.current.has(v) ? v : null;
+        rename.start(v);
     };
+    useEffect(() => {
+        // 選單開著時分頁被拿掉：選單直接卸載，不會通知收完
+        for (const v of menusShown.current) if (!items.some((i) => i.value === v)) menusShown.current.delete(v);
+        if (menuClosing.current !== null && !menusShown.current.has(menuClosing.current)) menuClosing.current = null;
+    });
 
-    // 選中的分頁（含狀態與關閉鈕）捲進分頁列看得到的地方：換頁時、分頁列變窄時（例：拖動分割線）；改名中是改名的分頁。
+    // 連點的第一下按在哪個分頁（× 與分頁列以外是 null）。連點 × 關分頁時，第二下會落到補位的隔壁分頁，瀏覽器照樣送 dblclick
+    const firstPress = useRef<string | null>(null);
+    const renamable = onRename !== undefined;
+    useEffect(() => {
+        if (!renamable) return;
+        const down = (e: MouseEvent) => {
+            if (e.detail > 1 || !(e.target instanceof Element)) return;
+            const target = e.target;
+            const pressed = target.closest('button');
+            firstPress.current = null;
+            for (const [v, el] of wrapRefs.current) {
+                if (el.contains(target) && (!pressed || pressed === tabRefs.current.get(v))) firstPress.current = v;
+            }
+        };
+        document.addEventListener('mousedown', down, true);
+        return () => document.removeEventListener('mousedown', down, true);
+    }, [renamable]);
+
+    // 選中的分頁（含狀態與關閉鈕）捲進分頁列看得到的地方：換頁時、分頁列變窄時（例：拖動分割線）；改名中是改名的分頁，
+    // 用鍵盤結束改名後是焦點所在的分頁（可能不是選中的）。
     // 只捲分頁列本身，不用 scrollIntoView（它會連外層的頁面一起捲）
     const revealed = renaming?.value ?? value;
     const editingTab = renaming !== null;
+    const wasEditing = useRef(false);
     useEffect(() => {
         const list = listRef.current;
-        if (revealed == null || !list) return;
+        const ended = wasEditing.current && !editingTab;
+        wasEditing.current = editingTab;
+        if (!list) return;
+        const focused = ended ? [...tabRefs.current].find(([, el]) => el === document.activeElement) : undefined;
+        const shown = () => (focused && focused[1] === document.activeElement ? focused[0] : revealed);
         const reveal = () => {
-            const el = wrapRefs.current.get(revealed);
+            const v = shown();
+            const el = v == null ? undefined : wrapRefs.current.get(v);
             if (!el) return;
             if (editingTab && el.offsetWidth > list.clientWidth) el.style.setProperty(roomVar, `${list.clientWidth}px`);
             const a = list.getBoundingClientRect();
@@ -297,7 +343,7 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
             else if (b.right > a.right) list.scrollLeft += Math.min(b.right - a.right, b.left - a.left);
         };
         reveal();
-        const frame = wrapRefs.current.get(revealed);
+        const frame = revealed == null ? undefined : wrapRefs.current.get(revealed);
         const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal);
         ro?.observe(list);
         return () => {
@@ -370,7 +416,7 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                 }}
                                 onDoubleClick={onRename && ((e) => {
                                     e.stopPropagation();
-                                    startRename(i.value);
+                                    if (firstPress.current === i.value) startRename(i.value);
                                 })}
                             >
                                 {indicator?.tabId === i.value && (
@@ -406,7 +452,7 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                         label={`改名「${editing.initial}」`}
                                         onChange={rename.change}
                                         onBlur={() => {
-                                            if (!menuClosing.current) rename.commit();
+                                            if (menuClosing.current !== i.value) rename.commit();
                                         }}
                                         onSubmit={rename.submit}
                                         onCompositionStart={rename.onCompositionStart}
@@ -455,19 +501,27 @@ export function EditorTabs<T extends string>(p: EditorTabsProps<T>) {
                                     // 正在拖曳分頁時不開；還沒開始拖的按下（例：觸控長按、macOS 的 Ctrl＋點擊）到此為止，選單開著時不會變成拖曳
                                     if (layout?.isTabDragActive || getGroups().length === 0) return false;
                                     layout?.cancelTabDrag();
+                                    // 剛從別的選單選了改名就又開選單：改名到此為止
+                                    if (menuClosing.current !== null) {
+                                        menuClosing.current = null;
+                                        rename.commit();
+                                    }
+                                    menusShown.current.add(i.value);
                                     return true;
                                 }}
                                 // 選了改名：焦點到輸入框，不回到分頁（回到分頁會讓輸入框失焦、馬上結束改名）
-                                finalFocus={() => renameInputRef.current ?? true}
+                                // 收起期間別的選單已經打開：不把焦點從那裡拿走
+                                finalFocus={() => renameInputRef.current ?? !menuOpen()}
                                 onClosed={() => {
-                                    if (!menuClosing.current) return;
-                                    menuClosing.current = false;
+                                    menusShown.current.delete(i.value);
+                                    if (menuClosing.current !== i.value) return;
+                                    menuClosing.current = null;
                                     const el = renameInputRef.current;
                                     const active = document.activeElement;
                                     if (!el || active === el) return;
-                                    // 這段時間使用者已經點到別處：照失焦處理
+                                    // 這段時間使用者已經點到別處、或別的選單開了：照失焦處理，不搶焦點
                                     const elsewhere = active && active !== document.body && !stripRef.current?.contains(active) && !active.closest('[role="menu"]');
-                                    if (elsewhere) rename.commit();
+                                    if (elsewhere || menuOpen()) rename.commit();
                                     else el.focus({ preventScroll: true });
                                 }}
                             >
@@ -856,7 +910,7 @@ function ContextMenuBase({ label, children, getGroups, disabled, onBeforeOpen, f
     /** 回傳 false 就不開 */
     onBeforeOpen?: () => boolean;
     /** 關閉後焦點去哪裡；不給時照套件預設（回到打開前的位置） */
-    finalFocus?: () => HTMLElement | true;
+    finalFocus?: () => HTMLElement | boolean;
     /** 收起的動畫結束後 */
     onClosed?: () => void;
 }) {
