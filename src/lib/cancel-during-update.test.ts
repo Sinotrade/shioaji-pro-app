@@ -147,6 +147,26 @@ it('單筆刪單開始等待時通知一次；不需要等就不通知', async (
     await Promise.all([cancelOrder('id', { waitForUpdate: { onWaiting } }), vi.advanceTimersByTimeAsync(3_000)]);
     expect(onWaiting).toHaveBeenCalledTimes(1);
 });
+it('批次刪單有幾筆在等都只通知一次；不需要等就不通知', async () => {
+    const other = { ...row(), order: { ...row().order, id: 'id2' }, status: { ...row().status, id: 'id2' } } as Trade;
+    m.trades = [row(), other];
+    const onWaiting = vi.fn();
+    const answers: ((t: Trade) => void)[] = [];
+    m.post.mockImplementation((path: string) => path === UPDATE ? new Promise<Trade>(r => { answers.push(r); })
+        : Promise.resolve(path === CANCEL ? row() : [row(CANCELLED)]));
+    const updates = [updateOrderQty('id', 1), updateOrderQty('id2', 1)];
+    await flush();
+    const waiting = cancelOrders(['id', 'id2'], undefined, undefined, undefined, onWaiting);
+    await flush();
+    expect(onWaiting).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect((await waiting).map(r => r.status)).toEqual(['rejected', 'rejected']);
+    answers.forEach(answer => answer(row()));
+    await Promise.all(updates);
+    await Promise.all([cancelOrders(['id'], undefined, undefined, undefined, onWaiting), vi.advanceTimersByTimeAsync(3_000)]);
+    expect(sent()).toEqual([UPDATE, UPDATE, CANCEL]);
+    expect(onWaiting).toHaveBeenCalledTimes(1);
+});
 it('自動化的刪單不等，說明沒有送出', async () => {
     void updateOrderQty('id', 1);
     await flush();
