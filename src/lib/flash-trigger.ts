@@ -515,6 +515,8 @@ export interface WindowPlanLike {
     exit: { status: string; acknowledged?: boolean } | null;
     /** its armed stop / take legs (prices to restore after an unfilled 平倉) */
     legs?: readonly { kind: string; price: number; quantity: number; action: 'Buy' | 'Sell' }[];
+    /** its 時間出場 is armed */
+    timed?: boolean;
 }
 
 export interface ExitLike {
@@ -554,6 +556,8 @@ export interface ProtectionSnapshot {
     quantity: number;
     /** stocks: 盤中零股 (quantity in shares) */
     odd?: boolean;
+    /** its bracket had a 時間出場, which is not put back */
+    timed?: boolean;
 }
 
 /** A plain protective stop / take trigger (not a bracket leg, not an entry):
@@ -639,7 +643,7 @@ export function protectionTargets(s: ProtectionScope, plans: readonly WindowPlan
         const quantity = Math.max(0, ...legs.map(l => l.quantity));
         const action = (stop ?? take)?.action;
         if (action && quantity > 0) out.snapshots.push({ exitAction: action, stop: stop?.price ?? null, take: take?.price ?? null, quantity,
-            ...(p.securityType === 'STK' && isOddLot(p.orderLot) ? { odd: true } : {}) });
+            ...(p.securityType === 'STK' && isOddLot(p.orderLot) ? { odd: true } : {}), ...(p.timed ? { timed: true } : {}) });
     }
     // background brackets are whole lots / contracts only
     if (s.odd !== true) {

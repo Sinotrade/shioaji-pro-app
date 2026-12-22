@@ -43,10 +43,12 @@ import {
     type BracketRules,
     allocatedFill,
     averageFillPrice,
+    timeExitAtOf,
 } from './bracket-core';
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
+import { fmtUntil, marketOrderBlock } from './conditional/session';
 import {
     currentProtectionEnv,
     envBase,
@@ -70,6 +72,7 @@ import {
     onBecomeExecutor,
     onExitUpdate,
     onEntryPlaced,
+    onTimeExitGone,
     tightenBracketStop,
     type BracketEntryPlan,
     type ExitRecord,
@@ -238,9 +241,24 @@ function arm(p: BracketPlan, edited = false, keepTrail?: TrailState) {
         orderCode: p.orderCode, entryAction: p.action, octype: p.market === 'futures' ? 'Cover' : undefined,
         orderLot: p.market === 'stock' && p.orderLot === 'IntradayOdd' ? 'IntradayOdd' : undefined,
         stopPrice: p.stopPrice, takePrice: p.takePrice, quantity: qty,
+        ...(p.timeExitAt !== undefined ? { timeAt: p.timeExitAt } : {}),
         ...(p.rules?.trail && p.base !== undefined
             ? { trail: keepTrail ?? newTrail(p.base, p.rules.trail.activateTicks, p.rules.trail.distanceTicks, p.rules.trail.stepTicks, p.rules.trail.distancePct) } : {}),
     });
+    // promised but not there (its time passed before the legs could be armed)
+    if (p.timeExitAt !== undefined && !getTriggers().some(t => t.group === p.group && t.env === p.env && t.time)) {
+        const why = `時間出場 ${fmtUntil(p.timeExitAt)} 沒有掛上（時間已過），只有停損停利保護`;
+        notifyOnce(`${p.id}:time`, '括號單沒有掛時間出場', `${p.quoteCode}${tierLabel(p)} ${why}，請自行決定是否出場`);
+        dropTimeExit(p.id, why);
+    }
+}
+
+const tierLabel = (p: BracketPlan) => p.tier && p.tier.count > 1 ? `（第 ${p.tier.index + 1} 層）` : '';
+
+/** The 時間出場 is over without an exit: said in the history, never armed again. */
+function dropTimeExit(id: string, why: string) {
+    update(id, p => p.timeExitOff ? p : { ...p, timeExitAt: undefined, timeExitOff: why, updatedAt: Date.now(),
+        edits: [...(p.edits ?? []), { at: Date.now(), text: why }] });
 }
 
 /** #226: a rules-based plan gets its prices at the first protected fill,
@@ -288,7 +306,7 @@ function withRulePrices(p: BracketPlan): BracketPlan {
         stopPrice = dir > 0 ? Math.max(stopPrice, be) : Math.min(stopPrice, be);
     }
     if (!(stopPrice > 0)) {
-        const detail = `依成交價 ${base} 算出的停損 ${stopPrice}${takePrice !== null ? `／停利 ${takePrice}` : ''} 無效，沒有掛保護；請自行處理`;
+        const detail = `依成交價 ${base} 算出的停損 ${stopPrice}${takePrice !== null ? `／停利 ${takePrice}` : ''} 無效，沒有掛保護${p.rules.timeExit ? '，時間出場也沒有掛' : ''}；請自行處理`;
         // 已經成交卻掛不上保護：跳一次通知（只記在清單裡，使用者不會發現）。暫用委託價算的先不通知：
         // 收到成交價會重算，可能就掛得上。分層的括號單停損共用：一筆進場只通知一次
         if (fillBase !== null) notifyOnce(`${planId(p.env, p.account, p.orderId)}:stop`, '括號單沒有掛保護', `${p.quoteCode} ${detail}`);
@@ -303,6 +321,25 @@ function withRulePrices(p: BracketPlan): BracketPlan {
     }
     return { ...p, base, baseProvisional: fillBase === null, stopPrice, takePrice, updatedAt: now,
         edits: [...(p.edits ?? []), { at: now, text: `${fillBase === null ? '委託價' : '成交價'} ${base} → 停損 ${stopPrice}${takePrice !== null ? `、停利 ${takePrice}` : ''}${dropped}` }] };
+}
+
+/** 時間出場: fixed once the stop / take can be armed (never moved), with a line
+ * in the history. Already past, or at a time that takes no market order: no
+ * time leg, stop / take only — the user is told. */
+function withTimeExit(p: BracketPlan): BracketPlan {
+    if (!p.rules?.timeExit || p.timeExitAt !== undefined || p.timeExitOff || p.exit || protectionQuantity(p) <= 0) return p;
+    const now = Date.now();
+    const at = timeExitAtOf(p, now);
+    if (at === null) return p;
+    const hm = fmtUntil(at, now);
+    const block = at <= now ? null : marketOrderBlock(at, p.market, (getCachedContract(p.quoteCode) as { last_trading_date?: string } | undefined)?.last_trading_date);
+    if (at > now && !block) {
+        return { ...p, timeExitAt: at, updatedAt: now,
+            edits: [...(p.edits ?? []), { at: now, text: `時間出場 ${hm}：到時還沒出場的部位以市價出場` }] };
+    }
+    const why = `時間出場 ${hm} ${block ? `沒有掛：${block}` : '已過才成交，沒有掛時間出場'}，只有停損停利保護`;
+    notifyOnce(`${p.id}:time`, '括號單沒有掛時間出場', `${p.quoteCode}${tierLabel(p)} ${why}，請自行決定是否出場`);
+    return { ...p, timeExitOff: why, updatedAt: now, edits: [...(p.edits ?? []), { at: now, text: why }] };
 }
 
 /** #226 保本: once tier `afterTier` took its profit, the other tiers' stops
@@ -355,13 +392,13 @@ function syncProtection(before: BracketPlan | undefined, p: BracketPlan) {
 function update(id: string, fn: (p: BracketPlan) => BracketPlan) {
     const before = plans.find(p => p.id === id);
     if (!before) return;
-    let after = withRulePrices(fn(before));
+    let after = withTimeExit(withRulePrices(fn(before)));
     if (after === before) return;
     plans = plans.map(p => p === before ? after : p);
     if (before.base !== undefined && after.base !== before.base) {
         // the real fill price replaced the order price: re-price the pair, but
         // never loosen a stop that already moved (移動停損／保本); the trail keeps its state
-        const leg = getTriggers().find(t => t.group === before.group && t.env === before.env && t.kind === 'stop');
+        const leg = getTriggers().find(t => t.group === before.group && t.env === before.env && t.kind === 'stop' && !t.time);
         if (leg && after.stopPrice !== null) {
             const long = after.action === 'Buy';
             const tighter = long ? Math.max(after.stopPrice, leg.price) : Math.min(after.stopPrice, leg.price);
@@ -405,14 +442,38 @@ function onReport(report: OrderEventReport, info: TrackedReportInfo, base: strin
     }
 }
 
+/** A 時間出場 that did not close everything: the plan is protected again by
+ * its stop / take, for what is left. Returns false when nothing is left. */
+function resumeAfterTimeExit(rec: ExitRecord): boolean {
+    const p = plans.find(x => x.id === rec.bracketId);
+    if (!p) return true;
+    const own = !p.exit || !!p.exit.timed;
+    if (own && rec.filled >= allocatedFill(p)) { // its last fills came late
+        disarmBracketGroup(p.env, p.group);
+        return false;
+    }
+    if (exitIds.get(p.id) === rec.id) exitIds.delete(p.id);
+    if (!p.exit?.timed && p.timeExitOff && (p.timeExitFilled ?? 0) === rec.filled) return true;
+    const why = rec.filled > 0 ? `時間出場只成交 ${rec.filled}` : `時間出場沒有成交${rec.detail ? `（${rec.detail}）` : ''}`;
+    update(p.id, x => ({ ...x, exit: x.exit?.timed ? null : x.exit, timeExitAt: undefined, timeExitOff: why, timeExitFilled: rec.filled,
+        updatedAt: Date.now(), edits: [...(x.edits ?? []), { at: Date.now(), text: `${why}，停損停利繼續保護剩下的部位` }] }));
+    // 保本 that became due while they were on hold
+    for (const done of plans.slice()) {
+        if (done.orderId === p.orderId && done.env === p.env && done.exit?.kind === 'take' && done.exit.status === 'filled') applyBreakeven(done);
+    }
+    return true;
+}
+
 function onExit(rec: ExitRecord) {
     if (!rec.bracketId) return;
+    if (rec.timed && rec.released && resumeAfterTimeExit(rec)) return;
     exitIds.set(rec.bracketId, rec.id);
     update(rec.bracketId, p => {
         const next: BracketPlan = { ...p, exit: {
             status: rec.status, kind: rec.kind, quantity: rec.quantity, filled: rec.filled, fills: rec.fills,
             fillTs: rec.fillTs, fillConflict: rec.fillConflict, orderId: rec.orderId, acknowledged: rec.acknowledged,
             detail: rec.acknowledged ? `${rec.detail ?? ''}（使用者已確認處理）` : rec.detail, at: rec.at,
+            ...(rec.timed ? { timed: true } : {}),
         }, updatedAt: Date.now() };
         return rec.fillConflict
             ? addIssue(next, 'report-mismatch', '出場成交回報與委託快取無法對應為同一筆（可能重複計算）；請對帳', Date.now())
@@ -602,7 +663,7 @@ function register(spec: BracketSpec): BracketPlan {
     if (getStreamStatus() !== 'live') plan = addIssue(plan, 'disconnect', '登記時行情／回報串流未連線', now);
     // Reports that reached this window before the registration command.
     for (const report of recentReportsFor(envBase(spec.env), spec.orderId)) plan = applyReport(plan, report, now);
-    plan = withRulePrices(plan);
+    plan = withTimeExit(withRulePrices(plan));
     plans = [...plans, plan];
     notify({ kind: 'info', title: '括號單待命',
         body: `${plan.quoteCode} 成交後依成交量自動掛${plan.rules ? `停損停利（依成交價計算${plan.tier ? `，第 ${plan.tier.index + 1}/${plan.tier.count} 層` : ''}）` : describeProtection(plan)}` });
@@ -628,7 +689,7 @@ function handle(cmd: Command): unknown {
         case 'cancel-entry': return cancelEntry(cmd.id);
         case 'modify': return modifyPlan(cmd.id, cmd.stopPrice, cmd.takePrice);
         case 'ack-exit': {
-            const exitId = exitIds.get(cmd.id) ?? getExits().find(e => e.bracketId === cmd.id)?.id;
+            const exitId = exitIds.get(cmd.id) ?? getExits().find(e => e.bracketId === cmd.id && !e.released)?.id;
             if (!exitId) throw new Error('找不到此括號單的出場紀錄');
             return acknowledgeExit(exitId);
         }
@@ -651,7 +712,7 @@ function modifyPlan(id: string, stopPrice: number | null, takePrice: number | nu
         throw new Error(`${long ? '買進' : '賣出'}的停損價必須${long ? '低於' : '高於'}停利價`);
     }
     // the armed stop may have moved (移動停損／保本) since the plan was made
-    const stopLeg = getTriggers().find(t => t.group === p.group && t.env === p.env && t.kind === 'stop');
+    const stopLeg = getTriggers().find(t => t.group === p.group && t.env === p.env && t.kind === 'stop' && !t.time);
     const curStop = stopLeg?.price ?? p.stopPrice;
     if (p.rules?.trail && curStop !== null && (stopPrice === null || (long ? stopPrice < curStop : stopPrice > curStop))) {
         throw new Error(`移動停損中，停損只能收緊（目前 ${curStop}）`);
@@ -824,6 +885,7 @@ function run() {
     onEntryPlaced(registerTriggeredEntry);
     reportLedger.onGap(base => onGap(base));
     onExitUpdate(onExit);
+    onTimeExitGone(dropTimeExit);
     for (const rec of getExits()) if (rec.bracketId) onExit(rec);
     // Once the server mode is known: replay buffered reports and look up.
     let knownEnv = currentProtectionEnv();

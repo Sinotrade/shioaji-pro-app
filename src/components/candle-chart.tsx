@@ -770,7 +770,7 @@ export function CandleChart({
     const loadMoreRef = useRef<(() => void) | null>(null);
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 觸價警示與委託線只有台股（美股委託走下單／閃電面板與委託分頁）
-    // 時間條件（指定時間送單、收盤前平倉）沒有觸發價，圖上不畫線、不列標籤
+    // 時間條件（指定時間送單、收盤前平倉、括號單的時間出場）沒有觸發價，圖上不畫線、不列標籤
     const triggers = useTriggers().filter((t) => !isUs && t.code === contract.code && !t.time);
     // 停損停利二擇一：同組的另一邊（圖上標 OCO）
     const pairedOf = (t: (typeof triggers)[number]) =>
