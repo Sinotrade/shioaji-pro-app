@@ -8,7 +8,9 @@ vi.mock('./api', async original => ({ ...await original<object>(), apiPost: m.po
 vi.mock('./runtime', async original => ({ ...await original<object>(), getApiBase: () => m.base }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }), hasOrdersBaseline: () => true, cancelCacheTrusted: () => true, locallyCancelled: () => false }));
-import { cancelOrders, updateOrderQty } from './shioaji';
+import { cancelOrder, cancelOrders, updateOrderQty } from './shioaji';
+import { cancelErrorNotice } from './trade-mutations';
+import { SharedOrderError } from './shared-order';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 
 const account = { account_type: 'F', broker_id: 'b', account_id: 'a', signed: true, username: '', person_id: '' } as Account;
@@ -131,4 +133,32 @@ it('等待期間模擬／正式模式變了就不送刪單', async () => {
     await flush();
     expect(await cancel).toMatchObject({ status: 'rejected', reason: { mutationNotStarted: true } });
     expect(sent()).toEqual([UPDATE]);
+});
+it('單筆刪單開始等待時通知一次；不需要等就不通知', async () => {
+    const onWaiting = vi.fn();
+    void updateOrderQty('id', 1);
+    await flush();
+    const cancel = cancelOrder('id', { waitForUpdate: { onWaiting } });
+    await flush();
+    expect(onWaiting).toHaveBeenCalledTimes(1);
+    answerUpdate.resolve(row());
+    await vi.advanceTimersByTimeAsync(3_000);
+    await cancel;
+    await Promise.all([cancelOrder('id', { waitForUpdate: { onWaiting } }), vi.advanceTimersByTimeAsync(3_000)]);
+    expect(onWaiting).toHaveBeenCalledTimes(1);
+});
+it('自動化的刪單不等，說明沒有送出', async () => {
+    void updateOrderQty('id', 1);
+    await flush();
+    await expect(cancelOrder('id')).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('刪單沒有送出') });
+    expect(sent()).toEqual([UPDATE]);
+    answerUpdate.resolve(row());
+    await flush();
+    expect(sent()).toEqual([UPDATE]);
+});
+it('通知標題：確定沒送出的不說成結果未知', () => {
+    expect(cancelErrorNotice(Object.assign(new Error('原因'), { mutationNotStarted: true }))).toEqual({ kind: 'err', title: '刪單未送出', body: '原因' });
+    expect(cancelErrorNotice(new SharedOrderError()).title).toBe('刪單未送出');
+    expect(cancelErrorNotice(Object.assign(new Error('x'), { code: 'CANCEL_UNCONFIRMED', mutationOutcomeUnknown: true })).title).toBe('刪單未確認');
+    expect(cancelErrorNotice(new Error('timeout'))).toMatchObject({ title: '刪單失敗或結果未知', body: expect.stringContaining('勿自動重送') });
 });
