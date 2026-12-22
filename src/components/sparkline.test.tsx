@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../lib/types/contract';
 import { Sparkline } from './sparkline';
 
-const mocks = vi.hoisted(() => ({ kbars: vi.fn() }));
+const mocks = vi.hoisted(() => ({ kbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn() }));
+vi.mock('../lib/history-retry', () => ({ scheduleRetry: mocks.retry }));
+vi.mock('../lib/api', () => ({ apiGet: mocks.usage }));
 vi.mock('../lib/shioaji', () => ({ fetchKbars: mocks.kbars }));
 vi.mock('../lib/theme-store', () => ({ useThemeSettings: () => ({}), themeKey: () => 'dark' }));
 vi.mock('../theme.css', () => ({
@@ -62,6 +64,8 @@ describe('Sparkline', () => {
     beforeEach(() => {
         line = null;
         mocks.kbars.mockReset();
+        mocks.retry.mockClear();
+        mocks.usage.mockReset().mockRejectedValue(new Error('503'));
         startVisible = true;
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: new Date('2026-12-04T09:01:00+08:00') });
         vi.stubGlobal('window', { devicePixelRatio: 1 });
@@ -144,17 +148,53 @@ describe('Sparkline', () => {
         expect(line?.points).toBe(3);
     });
 
-    it('連假查不到時只往回多查一次，仍然沒有就留空', async () => {
+    // 重查排進共用的節流（history-retry），這裡直接呼叫它的 run
+    const later = async () => { act(() => (mocks.retry.mock.calls.at(-1)![1] as () => void)()); await dwell(); };
+    it('查不到時不馬上再查（#650）；過一下只往回多查一次，仍然沒有就留空', async () => {
         mocks.kbars.mockResolvedValueOnce(kbars([])).mockResolvedValueOnce(kbars([10, 11], '2026-11-25 13:30:00'));
         await mount({ contract: contract('HOLIDAY') });
+        expect(mocks.kbars).toHaveBeenCalledTimes(1);
+        await later();
         expect(mocks.kbars.mock.calls[1]!.slice(1)).toEqual(['2026-11-19', '2026-12-05']);
         expect(line?.points).toBe(2);
 
         act(() => renderer!.unmount());
         mocks.kbars.mockReset().mockResolvedValue(kbars([]));
+        mocks.retry.mockClear();
         await mount({ contract: contract('NODATA') });
+        await later();
         expect(mocks.kbars).toHaveBeenCalledTimes(2);
+        expect(mocks.retry).toHaveBeenCalledTimes(1);
         expect(line).toBeNull();
+    });
+
+    it('流量還有就是連假：直接往回查，不排進 K 線也在用的重查節流（#650）', async () => {
+        vi.setSystemTime(new Date('2026-12-04T09:05:00+08:00')); // 過了前一次流量查詢的共用時間
+        mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+        mocks.kbars.mockResolvedValue(kbars([]));
+        await mount({ contract: contract('LONGWEEKEND') });
+        await dwell();
+        expect(mocks.kbars).toHaveBeenCalledTimes(2);
+        expect(mocks.retry).not.toHaveBeenCalled();
+    });
+
+    it('查詢出錯不是連假：流量還有也排進節流，不馬上再查（#650）', async () => {
+        vi.setSystemTime(new Date('2026-12-04T09:07:00+08:00'));
+        mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+        mocks.kbars.mockRejectedValue(new Error('timeout'));
+        await mount({ contract: contract('FAILED') });
+        await dwell();
+        expect(mocks.kbars).toHaveBeenCalledTimes(1);
+        expect(mocks.retry).toHaveBeenCalledTimes(1);
+    });
+
+    it('流量用完就不排重查（#650）', async () => {
+        vi.setSystemTime(new Date('2026-12-04T09:10:00+08:00')); // 過了前一次流量查詢的共用時間
+        mocks.usage.mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });
+        mocks.kbars.mockResolvedValue(kbars([]));
+        await mount({ contract: contract('USED') });
+        expect(mocks.kbars).toHaveBeenCalledTimes(1);
+        expect(mocks.retry).not.toHaveBeenCalled();
     });
 
     it('週末晚到的快照不會把上一個交易日的走勢洗掉', async () => {

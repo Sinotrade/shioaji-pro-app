@@ -1,4 +1,4 @@
-import { confirmEmpty, EmptyAnswerError, nextQuotaReset, noTimes, QUOTA_CHECK_TTL_MS } from './quote-quota';
+import { confirmEmpty, EmptyAnswerError, noTimes, QUOTA_CHECK_TTL_MS, QUOTA_RECHECK_MS } from './quote-quota';
 import { getApiBase } from './runtime';
 import { fetchKbars } from './shioaji';
 import type { ContractBase } from './types/contract';
@@ -75,7 +75,7 @@ function marketToday(contract: ContractBase, nowMs: number): string {
  * 同一面板 A→B→A 隔了一段時間再切回來時要重抓，否則歷史停在第一次查的時間
  * 點，中間的成交變成缺口。失敗（403 等）與空結果照舊一直沿用，不因重建重打。
  * 純過去的範圍不會再變，也一直沿用。
- * 流量用完時的空結果（#650）沿用到 08:00 重置；流量查不到時沿用一分鐘。 */
+ * 流量用完時的空結果（#650）沿用 10 分鐘；流量查不到時沿用一分鐘。 */
 export function fetchChartHistory(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts, nowMs = Date.now()) {
     const usSessions = contract.region === 'US' ? opts?.usSessions : undefined;
     const key = JSON.stringify([getApiBase(), contract, start, end, opts?.revision ?? 0, usSessions ?? null]);
@@ -89,7 +89,7 @@ export function fetchChartHistory(contract: ContractBase, start: string, end: st
             if ((k?.datetime?.length ?? 0) > 0) entry.hasData = true;
         },
         (error: unknown) => {
-            if (error instanceof EmptyAnswerError) entry.retryAt = error.quota === 'used' ? nextQuotaReset() : Date.now() + QUOTA_CHECK_TTL_MS;
+            if (error instanceof EmptyAnswerError) entry.retryAt = Date.now() + (error.quota === 'used' ? QUOTA_RECHECK_MS : QUOTA_CHECK_TTL_MS);
         },
     );
     requests.delete(key);

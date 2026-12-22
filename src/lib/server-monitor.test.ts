@@ -36,6 +36,8 @@ describe('1.7.5 observed monitor data', () => {
         expect(quotaState(usage).tone).toBe('warning');
         expect(quotaState({ ...usage, remaining_bytes: 0 }).tone).toBe('danger');
         expect(quotaState({ ...usage, limit_bytes: 0 }).percent).toBeNull();
+        const over = parseUsage({ ...usage, bytes: 130, remaining_bytes: -30 }); // 用過頭：剩餘是負的
+        expect(quotaState(over).tone).toBe('danger');
         expect(() => parseUsage({ ...usage, bytes: NaN })).toThrow();
         expect(() => parseUsage({ ...usage, connections: -1 })).toThrow();
         expect(() => parseMetrics({} as MetricsReport)).toThrow('格式不相容');

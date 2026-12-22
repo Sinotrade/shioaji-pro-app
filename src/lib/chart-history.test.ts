@@ -108,17 +108,17 @@ describe('chart history request sharing', () => {
 });
 
 describe('流量用完時的空結果 (#650)', () => {
-    it('丟出說明；08:00 重置前不重查，重置後可以再查', async () => {
+    it('丟出說明；10 分鐘內不重查，之後可以再查', async () => {
         const api = await import('./api');
         const usage = vi.spyOn(api, 'apiGet').mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });
         const { fetchChartHistory } = await import('./chart-history');
-        const { nextQuotaReset, QUOTA_USED_TEXT } = await import('./quote-quota');
+        const { QUOTA_RECHECK_MS, quotaUsedText } = await import('./quote-quota');
         mocks.fetch.mockResolvedValueOnce({ datetime: [], Close: [] });
         const ask = (now?: number) => fetchChartHistory(contract, '2026-09-01', '2026-09-12', undefined, now);
-        await expect(ask()).rejects.toThrow(QUOTA_USED_TEXT);
-        await expect(ask()).rejects.toThrow(QUOTA_USED_TEXT);
+        await expect(ask()).rejects.toThrow(quotaUsedText());
+        await expect(ask()).rejects.toThrow(quotaUsedText());
         expect(mocks.fetch).toHaveBeenCalledTimes(1);
-        expect((await ask(nextQuotaReset())).datetime.length).toBe(1);
+        expect((await ask(Date.now() + QUOTA_RECHECK_MS)).datetime.length).toBe(1);
         expect(mocks.fetch).toHaveBeenCalledTimes(2);
         usage.mockRestore();
     });
