@@ -43,6 +43,13 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).has('condDemo'))
     void import('./lib/conditional/demo-install').then(m => m.installConditionalDemo());
 }
 
+// dev only: `?quoteTiming` (or VITE_QUOTE_TIMING=1 for every window) times each
+// quote until it is drawn; `__quoteTiming.report()` in the console. Nothing is
+// shown, stored or sent. Never part of a release build. scripts/quote-load/README.md
+if (import.meta.env.DEV && (import.meta.env.VITE_QUOTE_TIMING || new URLSearchParams(location.search).has('quoteTiming'))) {
+    void import('./lib/quote-timing-dev').then(m => m.installQuoteTiming());
+}
+
 const rootElement = document.getElementById('root');
 if (!rootElement) {
     throw new Error('Root element #root not found');
