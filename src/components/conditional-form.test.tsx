@@ -67,6 +67,32 @@ const dayShort = (qty: number) => ({ account: S, contract: { code: '2330' },
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('NewConditionalDialog', () => {
+    it('opened on a US product: says it is unavailable, creates nothing, and takes a Taiwan code', async () => {
+        const r = render({ ...STK, code: 'AAPL', name: 'Apple', region: 'US', exchange: 'NASDAQ' });
+        const note = () => r.root.findAll(n => n.props['data-testid'] === 'cond-us-note');
+        expect(note().map(text)).toEqual(['美股暫不支援條件單，請輸入台股或期權代碼']);
+        expect(input(r, '商品代碼').props.value).toBe('');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        m.contract = TXF;
+        await type(r, '商品代碼', 'TXFJ6');
+        await act(async () => { input(r, '商品代碼').props.onKeyDown({ key: 'Enter', target: { value: 'TXFJ6' } }); });
+        expect(note()).toHaveLength(0);
+        await type(r, '觸發價', '47900');
+        await click(r, '建立');
+        expect(m.add).toHaveBeenCalledTimes(1);
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ code: 'TXFJ6' });
+    });
+
+    it('a typed US key is refused, not looked up', async () => {
+        const r = render();
+        m.contract = { ...STK, code: 'AAPL', region: 'US' };
+        await type(r, '觸發價', '47900');
+        await type(r, '商品代碼', 'us:aapl');
+        await act(async () => { input(r, '商品代碼').props.onBlur({ target: { value: 'us:aapl' } }); });
+        expect(text(r.root)).toContain('美股暫不支援條件單');
+        expect(button(r, '建立').props.disabled).toBe(true);
+    });
+
     it('觸價單: 下穿, 限價 −2 檔, 本盤 — one entry trigger; the summary reads as a sentence', async () => {
         const r = render();
         await type(r, '觸發價', '47900');
