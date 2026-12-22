@@ -1,3 +1,4 @@
+import { canReleaseOrder, releaseUnconfirmedOrder } from '../lib/trading-state';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
@@ -636,6 +637,21 @@ export function OrdersPane({
                 >
                     {cancelling === t.order.id ? '…' : 'CANCEL'}
                 </button>
+                {canReleaseOrder(t) && (
+                    <>
+                        {' '}
+                        <button
+                            className={styles.cancelBtn}
+                            title={`更新委託後仍沒有結果（${t.status.msg}）。到券商確認這筆沒有成立後再按；只改這裡的計算，不會送出或刪除委託`}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                releaseUnconfirmedOrder(t);
+                            }}
+                        >
+                            {t.order.action === 'Sell' ? '我已核對，釋放股數' : '我已核對，不再計入'}
+                        </button>
+                    </>
+                )}
             </>
         );
     };
