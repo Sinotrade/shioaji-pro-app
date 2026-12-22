@@ -665,6 +665,18 @@ describe('panel brackets — 時間出場', () => {
         expect(m.place).toHaveBeenCalledTimes(2); // the stop
     });
 
+    it('a read that never answers is given up: the next one lets the stop / take watch again', async () => {
+        const { id, arrive } = await due();
+        await arrive();
+        m.refreshed.mockReturnValueOnce(new Promise(() => undefined));
+        await pass(15_000);
+        expect(triggersOf(id).every(t => !!t.ocoLock)).toBe(true);
+        m.refreshed.mockResolvedValue([exitRow('Cancelled', [], 1)]);
+        await pass(45_000);
+        expect(triggersOf(id).every(t => !t.ocoLock)).toBe(true);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('its result came while offline: read back after the reconnect, the stop / take watch again', async () => {
         const { id, arrive } = await due();
         await arrive();
