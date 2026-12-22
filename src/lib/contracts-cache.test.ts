@@ -230,7 +230,36 @@ describe('重讀不能讓資料變少（#660）', () => {
     /** 只憑代碼查權證：伺服器只給識別欄位 */
     const bare = contract('03001P', 'WRT', { name: '03001P', reference: 0, limit_up: 0, limit_down: 0 });
 
+    const today = (day: string) => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(`${day}T10:00:00+08:00`)); };
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('權證：隔天重讀，名稱與標的留著，昨天的參考價與漲跌停清掉', async () => {
+        const api = await import('./contracts-cache');
+        today('2026-12-23');
+        api.primeContract(full);
+        mocks.resolve.mockImplementation(async () => ({ ...bare }));
+        await api.refreshCachedContracts('WRT');
+        const cleared = { ...full, reference: 0, limit_up: 0, limit_down: 0 };
+        expect(api.getCachedContract('03001P')).toEqual(cleared);
+        await api.refreshCachedContracts('WRT');
+        expect(api.getCachedContract('03001P')).toEqual(cleared);
+        const fresh = { ...full, reference: 1.3, update_date: '2026-12-23' };
+        api.primeContract(fresh); // 再從權證搜尋拿到今天的
+        await api.refreshCachedContracts('WRT');
+        expect(api.getCachedContract('03001P')).toBe(fresh);
+    });
+
+    it('一個查詢卡住，其他商品照樣換上新的', async () => {
+        const api = await import('./contracts-cache');
+        api.primeContract(contract('A', 'STK'));
+        api.primeContract(contract('B', 'STK'));
+        mocks.resolve.mockImplementation((code: string) => code === 'A' ? new Promise(() => undefined) : Promise.resolve(contract(code, 'STK', { reference: 120 })));
+        void api.refreshCachedContracts();
+        await vi.waitFor(() => expect(api.getCachedContract('B')!.reference).toBe(120));
+    });
+
     it('權證：重讀、重新查詢、清單放進來的空殼都不蓋掉詳細資料，也不更新畫面物件', async () => {
+        today('2026-12-22');
         const api = await import('./contracts-cache');
         api.primeContract(full);
         mocks.resolve.mockImplementation(async () => ({ ...bare }));
@@ -271,6 +300,16 @@ describe('重讀不能讓資料變少（#660）', () => {
         await first;
         await vi.waitFor(() => expect(api.getCachedContract('TXFR1')!.reference).toBe(200));
         expect(mocks.resolve).toHaveBeenCalledTimes(2);
+    });
+
+    it('讀完再讀的那一次失敗：通知出去，之後再試', async () => {
+        const api = await import('./contracts-cache');
+        mocks.resolve.mockResolvedValueOnce(contract('TXFR1', 'FUT')).mockRejectedValueOnce(new Error('503'));
+        const late = vi.fn();
+        const first = api.ensureContract('TXFR1');
+        await api.refreshCachedContracts('FUT', undefined, late);
+        await first;
+        await vi.waitFor(() => expect(late).toHaveBeenCalledWith(['FUT:TXFR1']));
     });
 
     it('一次最多同時讀 8 個', async () => {

@@ -27,7 +27,10 @@ export function startContractRefresh(): () => void {
     const run = async (securityType?: SecurityType, only?: ReadonlySet<string>) => {
         // 這次會重讀的先移出，沒讀到再放回；別類商品沒讀到的不動，照原本的時間再試
         for (const key of [...missing]) if (!securityType || key.startsWith(`${securityType}:`)) missing.delete(key);
-        for (const key of await refreshCachedContracts(securityType, only)) missing.add(key);
+        again(await refreshCachedContracts(securityType, only, again));
+    };
+    const again = (failed: string[]) => {
+        for (const key of failed) missing.add(key);
         if (stopped || retry !== undefined || !missing.size || attempt >= MAX_RETRIES) return;
         retry = setTimeout(() => {
             retry = undefined;

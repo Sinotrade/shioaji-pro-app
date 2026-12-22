@@ -2,6 +2,7 @@
 // Resolves Contract V2 identities and exposes a useSyncExternalStore hook.
 
 import { useSyncExternalStore } from 'react';
+import { limitsCurrent } from './limit-state';
 import { resolveContract } from './shioaji';
 import { registerCodeAlias } from './stream';
 import { prefetchTickBands } from './tick-bands';
@@ -40,12 +41,14 @@ function typedKey(code: string, type: SecurityType | undefined) {
 /** 只憑代碼查權證時拿不到詳細資料（要先知道標的）：名稱是代碼，參考價、漲跌停、日期都是空的 */
 const bareWarrant = (c: ContractInfo) => c.security_type === 'WRT' && !c.update_date && !c.reference && !c.limit_up;
 
-/** 查到的權證沒有詳細資料、但之前已經從權證搜尋拿到過：留著原本的詳細資料，只更新識別欄位 */
+/** 查到的權證沒有詳細資料、但之前已經從權證搜尋拿到過：留著名稱、標的等資料，只更新識別欄位。
+ * 參考價與漲跌停每天不同：不是今天的就清掉（當成不知道），不能拿昨天的來限制今天的價格 */
 export function keepWarrantDetails(contract: ContractInfo): ContractInfo {
     if (!bareWarrant(contract)) return contract;
     const known = typedCache.get(typedKey(contract.code, 'WRT'));
     if (!known || bareWarrant(known)) return contract;
-    return { ...known, exchange: contract.exchange, target_code: contract.target_code };
+    const kept = { ...known, exchange: contract.exchange, target_code: contract.target_code };
+    return limitsCurrent(known, Date.now()) ? kept : { ...kept, reference: 0, limit_up: 0, limit_down: 0 };
 }
 
 /** 回傳實際存下來的那一份 */
@@ -96,10 +99,12 @@ const sameContract = (a: ContractInfo, b: ContractInfo) => JSON.stringify(a) ===
 /**
  * 重新讀取這個視窗用到的商品；`only` 只讀這幾個（上次回傳的）。
  * 回傳沒讀到、值得再試的商品；404（下市、到期）不會因為再試而有，不列。
+ * 第一次查詢還在路上的商品要等它回來才重讀，那些沒讀到的由 `late` 通知。
  */
 export async function refreshCachedContracts(
     securityType?: SecurityType,
     only?: ReadonlySet<string>,
+    late?: (failed: string[]) => void,
 ): Promise<string[]> {
     const targets = new Map<string, ContractInfo>();
     for (const contract of typedCache.values()) {
@@ -115,7 +120,7 @@ export async function refreshCachedContracts(
         for (const { task } of pending.values()) {
             void task.then(c => {
                 if (c.region === 'US' || (securityType && c.security_type !== securityType)) return;
-                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)]));
+                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)])).then(late);
             }).catch(() => undefined);
         }
     }
@@ -124,21 +129,9 @@ export async function refreshCachedContracts(
     for (const key of targets.keys()) refreshSeq.set(key, seq);
 
     const targetList = [...targets.values()];
-    const refreshed: PromiseSettledResult<ContractInfo>[] = [];
-    // 看過整份選擇權表的視窗可能有幾百個商品：一次最多讀幾個
-    let at = 0;
-    await Promise.all(Array.from({ length: Math.min(REFRESH_AT_ONCE, targetList.length) }, async () => {
-        while (at < targetList.length) {
-            const index = at++;
-            const { code, security_type } = targetList[index]!;
-            [refreshed[index]] = await Promise.allSettled([resolveTypedContract(code, security_type ?? undefined)]);
-        }
-    }));
-    let changed = false;
     const failed: string[] = [];
-    refreshed.forEach((result, index) => {
-        const previous = targetList[index];
-        if (!previous) return;
+    // 讀到一個就換一個：其中一個卡住，不會讓其他商品跟著用舊的漲跌停
+    const apply = (previous: ContractInfo, result: PromiseSettledResult<ContractInfo>) => {
         const key = typedKey(previous.code, previous.security_type);
         // 之後又重讀了一次：以那一次為準，晚到的舊回覆不能蓋回去
         if (refreshSeq.get(key) !== seq) return;
@@ -169,9 +162,16 @@ export async function refreshCachedContracts(
         if (next.target_code) {
             registerCodeAlias(next.target_code, next.code);
         }
-        changed = true;
-    });
-    if (changed) emit();
+        emit();
+    };
+    // 看過整份選擇權表的視窗可能有幾百個商品：一次最多讀幾個
+    const queue = targetList.values();
+    await Promise.all(Array.from({ length: Math.min(REFRESH_AT_ONCE, targetList.length) }, async () => {
+        for (const previous of queue) {
+            const [result] = await Promise.allSettled([resolveTypedContract(previous.code, previous.security_type ?? undefined)]);
+            apply(previous, result);
+        }
+    }));
     return failed;
 }
 
