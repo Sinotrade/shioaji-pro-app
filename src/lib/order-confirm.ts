@@ -107,13 +107,16 @@ function currentSimulation(): boolean | null {
     return typeof s === 'boolean' ? s : null;
 }
 
-// 確認視窗一律遮罩帳號（只露末四碼）；隱私模式開啟時與底部 dock 同規則（只露末兩碼）
+// 確認視窗一律遮罩帳號（只露末四碼）；隱私模式開啟時與底部 dock 同規則（只露末兩碼）。
+// 分公司名稱後面一律附代號（萬盛 9A92-***4567）：代號只差大小寫就是不同分公司，送單前要能核對
 export function accountConfirmLabel(account: Pick<Account, 'broker_id' | 'account_id'>): string {
     const id = account.account_id;
     const masked = getPrivacyMode()
         ? maskAccountId(id, true)
         : id.length > 4 ? `${'*'.repeat(id.length - 4)}${id.slice(-4)}` : id;
-    return `${brokerLabel(account.broker_id, getBranchNames())}-${masked}`;
+    const code = account.broker_id;
+    const name = brokerLabel(code, getBranchNames());
+    return `${name === code ? code : `${name} ${code}`}-${masked}`;
 }
 
 /**

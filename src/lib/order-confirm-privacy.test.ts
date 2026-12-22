@@ -24,11 +24,15 @@ describe('accountConfirmLabel', () => {
         const branch = { broker_id: '9A92', account_id: '1234567' };
         p.on = false;
         p.names = true;
-        expect(accountConfirmLabel(branch)).toBe('萬盛-***4567');
+        expect(accountConfirmLabel(branch)).toBe('萬盛 9A92-***4567');
         p.names = false;
         expect(accountConfirmLabel(branch)).toBe('9A92-***4567');
         p.names = true;
-        expect(privacyAccountLabel(accountConfirmLabel(branch), true)).toBe('萬盛-•••••67');
+        expect(privacyAccountLabel(accountConfirmLabel(branch), true)).toBe('萬盛 9A92-•••••67');
+        // 代號只差大小寫的兩家分公司、查不到名稱的代號
+        expect(accountConfirmLabel({ ...branch, broker_id: '9A9J' })).toBe('板新 9A9J-***4567');
+        expect(accountConfirmLabel({ ...branch, broker_id: '9A9j' })).toBe('嘉義 9A9j-***4567');
+        expect(accountConfirmLabel({ ...branch, broker_id: '9A95' })).toBe('9A95-***4567');
     });
     it('re-masks a label captured before privacy mode was turned on', () => {
         expect(privacyAccountLabel('9A95-***6502', true)).toBe('9A95-•••••02');
