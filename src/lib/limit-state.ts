@@ -138,26 +138,27 @@ type LiveQuote = {
     bidask?: Pick<SseBidAsk, 'bid_price' | 'ask_price' | 'date' | 'time' | 'simtrade'>;
 };
 
-/** 這個時段（08:45 日盤、15:00 夜盤起）的即時價：最後成交，沒有就用買賣中價；都沒有是 null。
- * 試撮不算。賣價是買價兩倍以上時中價沒有意義（例如買 0.1、賣 3000），當成不知道 */
-function sessionLivePrice(quote: LiveQuote | undefined, now: number): number | null {
+/** 這個時段（08:45 日盤、15:00 夜盤起）知道的即時價：最後成交、買價、賣價；試撮不算。
+ * 少成交的選擇權最後成交可能是幾小時前的，所以買賣價也要一起看 */
+function sessionLivePrices(quote: LiveQuote | undefined, now: number): number[] {
     const start = sessionStart(now);
     const { tick, bidask } = quote ?? {};
-    if (tick && !tick.simtrade && marketTime(tick.date, tick.time) >= start && Number(tick.close) > 0) return Number(tick.close);
-    if (!bidask || bidask.simtrade || !(marketTime(bidask.date, bidask.time) >= start)) return null;
-    const [bid, ask] = [Number(bidask.bid_price[0]), Number(bidask.ask_price[0])];
-    return bid > 0 && ask >= bid && ask <= bid * 2 ? (bid + ask) / 2 : null;
+    const real = (q: { date: string; time: string; simtrade?: boolean } | undefined) => !!q && !q.simtrade && marketTime(q.date, q.time) >= start;
+    return [real(tick) && tick?.close, ...(real(bidask) ? [bidask?.bid_price[0], bidask?.ask_price[0]] : [])]
+        .map(Number).filter(p => Number.isFinite(p) && p > 0);
 }
 
 /**
- * 選擇權沒有這個時段的漲跌停可比時（夜盤），拿這個時段的即時價抓明顯打錯的價格（#659）。
- * 打錯時回傳比對用的即時價；沒問題、不適用或沒有即時價（不知道）回 null。
+ * 使用者輸入選擇權價格時（改價、設定條件單），沒有這個時段的漲跌停可比（夜盤），就拿即時價抓明顯
+ * 打錯的（#659）。離每一個知道的即時價都太遠才算，回傳最接近的那個；沒問題、不適用或沒有即時價回 null。
+ * 只用在輸入的時候：已經觸發的條件單，價格是之前設定的或跟著行情來的，送出時不能用這個擋。
  */
-export function optionTypoAgainst(c: DatedContract, price: number, quote: LiveQuote | undefined, now: number): number | null {
+export function optionTypoAgainst(c: DatedContract, price: number, quote: LiveQuote | undefined, now = Date.now()): number | null {
     if (c.security_type !== 'OPT' || limitsCurrent(c, now)) return null;
-    const live = sessionLivePrice(quote, now);
-    if (live === null || Math.abs(price - live) <= TYPO_POINTS) return null;
-    return price >= live * TYPO_RATIO || price * TYPO_RATIO <= live ? live : null;
+    const live = sessionLivePrices(quote, now);
+    const far = (p: number) => Math.abs(price - p) > TYPO_POINTS && (price >= p * TYPO_RATIO || price * TYPO_RATIO <= p);
+    if (!live.length || !live.every(far)) return null;
+    return live.reduce((a, b) => Math.abs(b - price) < Math.abs(a - price) ? b : a);
 }
 
 export function limitStateOf(

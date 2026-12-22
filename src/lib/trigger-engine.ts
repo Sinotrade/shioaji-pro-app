@@ -112,13 +112,13 @@ import { getConditionalSettings } from './conditional/settings';
 import { sendPriceAlertSystemNotification } from './system-notification';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
-import { getQuote, getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
+import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
 import { getTradingState, refreshTradingState } from './trading-state';
 import { unshownFuturesDeals } from './position-ledger';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
-import { beyondWidenedLimits, optionTypoAgainst } from './limit-state';
+import { beyondWidenedLimits } from './limit-state';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
@@ -2632,8 +2632,6 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
         // their limits widen intraday and the contract states the first stage
         // only: a stop in a fast market must still go out
         if (beyondWidenedLimits(contract, price, Date.now())) return `限價 ${price} 離參考價太遠，未送出`;
-        const live = contract.security_type === 'OPT' ? optionTypoAgainst(contract, price, getQuote(contract.code), Date.now()) : null;
-        if (live !== null) return `限價 ${price} 離現價 ${live} 太遠，未送出`;
     } else if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
     // a 'fill' OCO takes off what filled: the order must end (IOC), not rest
     return { price, orderType: t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD' };

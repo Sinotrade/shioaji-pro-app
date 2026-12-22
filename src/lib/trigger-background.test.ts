@@ -35,7 +35,6 @@ const m = vi.hoisted(() => ({
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
 vi.mock('./stream', () => ({
     getStreamStatus: () => 'live',
-    getQuote: () => undefined,
     subscribeStatusStore: () => () => undefined,
     onOrderEvent: () => () => undefined,
     onAnyTick: (cb: (typeof m.tick)[number]) => { m.tick.push(cb); return () => undefined; },

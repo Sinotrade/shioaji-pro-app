@@ -86,17 +86,18 @@ it.each([
     expect(optionTypoAgainst(TXO, price, tick(live), NIGHT)).toBe(refused ? live : null);
 });
 
-it('the live price: a real trade of this session, else the middle of a usable book, else nothing to compare', () => {
-    const against = (quote: Parameters<typeof optionTypoAgainst>[2], now = NIGHT) => optionTypoAgainst(TXO, 9000, quote, now);
-    expect(against({ ...tick(20), ...book(38, 42) })).toBe(20);
-    expect(against({ ...tick(20, '13:44:00'), ...book(38, 42) })).toBe(40); // 日盤的成交不算
-    expect(against({ ...tick(20, undefined, { simtrade: true }), ...book(38, 42) })).toBe(40);
-    expect(against(book(0.1, 3000))).toBeNull(); // 價差太大，中價沒有意義
-    expect(against(book(0, 42))).toBeNull();
-    expect(against(book(38, 42, { simtrade: true }))).toBeNull();
-    expect(against(undefined)).toBeNull();
-    expect(against(tick(20), at('2026-12-23T02:00'))).toBe(20); // 過午夜還是同一個夜盤
-    expect(against(tick(20), at('2026-12-23T09:00'))).toBeNull(); // 昨晚的不能和今天比
+it('a typo is far from every live price known: last trade, bid and ask of this session', () => {
+    const against = (price: number, quote: Parameters<typeof optionTypoAgainst>[2], now = NIGHT) => optionTypoAgainst(TXO, price, quote, now);
+    const moved = { ...tick(10), ...book(118, 122) }; // 很久沒成交，行情已經走遠
+    expect(against(120, moved)).toBeNull();
+    expect(against(1300, moved)).toBe(122);
+    expect(against(9000, { ...tick(20, '13:44:00'), ...book(38, 42) })).toBe(42); // 日盤的成交不算
+    expect(against(450, { ...tick(40, '13:44:00'), ...book(0, 46) })).toBeNull(); // 只剩賣價可比，不到 10 倍
+    expect(against(9000, book(0.1, 3000))).toBeNull();
+    expect(against(9000, { ...tick(20, undefined, { simtrade: true }), ...book(38, 42, { simtrade: true }) })).toBeNull();
+    expect(against(9000, undefined)).toBeNull();
+    expect(against(9000, tick(20), at('2026-12-23T02:00'))).toBe(20); // 過午夜還是同一個夜盤
+    expect(against(9000, tick(20), at('2026-12-23T09:00'))).toBeNull(); // 昨晚的不能和今天比
 });
 
 it('valid day limits, and other products, are not compared with the live price', () => {

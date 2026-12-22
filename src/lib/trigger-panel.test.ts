@@ -29,7 +29,6 @@ const m = vi.hoisted(() => ({
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
 vi.mock('./stream', () => ({
     getStreamStatus: () => m.status,
-    getQuote: (code: string) => (code === 'TXO-LIVE' ? { tick: { close: '20', date: '2026-12-22', time: '21:00:00' } } : undefined),
     subscribeStatusStore: (cb: () => void) => { m.statusChanged.push(cb); return () => undefined; },
     onOrderEvent: () => () => undefined,
     onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
@@ -701,13 +700,11 @@ describe('orderPlanFor (#226)', () => {
         expect(engine.orderPlanFor(lmt(900), stk as never)).toEqual({ price: 900, orderType: 'ROD' });
     });
 
-    it('options at night: only a clear typo against the live price is refused (#659)', async () => {
+    it('options at night: a fired order always goes out, whatever the day limits say (#659)', async () => {
         vi.setSystemTime(new Date('2026-12-22T21:01:00+08:00'));
         await boot();
-        const opt = { code: 'TXO-LIVE', security_type: 'OPT', exchange: 'TAIFEX', reference: 500, limit_up: 3300, limit_down: 0.1, update_date: '2026-12-22' };
-        expect(engine.orderPlanFor(lmt(300, 'Buy'), opt as never)).toBe('限價 300 離現價 20 太遠，未送出');
-        expect(engine.orderPlanFor(lmt(110, 'Buy'), opt as never)).toEqual({ price: 110, orderType: 'ROD' });
-        expect(engine.orderPlanFor(lmt(300, 'Buy'), { ...opt, code: 'NO-QUOTE' } as never)).toEqual({ price: 300, orderType: 'ROD' });
+        const opt = { code: 'TXO1', security_type: 'OPT', exchange: 'TAIFEX', reference: 5, limit_up: 6, limit_down: 4, update_date: '2026-12-22' };
+        expect(engine.orderPlanFor(lmt(300, 'Buy'), opt as never)).toEqual({ price: 300, orderType: 'ROD' });
     });
 
     it('a limit on a banded product waits for the exchange band table (never a guessed tick)', async () => {

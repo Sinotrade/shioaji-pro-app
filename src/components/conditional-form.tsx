@@ -17,7 +17,9 @@ import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/c
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
+import { optionTypoAgainst } from '../lib/limit-state';
 import { contractLabel } from '../lib/pending-trigger-view';
+import { getQuote } from '../lib/stream';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
@@ -380,6 +382,11 @@ function priceProblem(target: Target, p: number | null, label: string, send?: Se
     if (p === null || p <= 0) return `請輸入${label}`;
     if (send !== undefined && send !== 'LMT' && isWarrantContract(target.contract)) return null;
     if (target.contract && roundToTick(target.contract, p) !== p) return `${label} ${fmtNum(p)} 不在跳動點上`;
+    // 選擇權夜盤沒有漲跌停可比：會送限價的，價格明顯打錯就先說（#659）。只在填表時檢查，觸發後照送
+    if (target.contract?.security_type === 'OPT' && (send === undefined || send === 'LMT')) {
+        const live = optionTypoAgainst(target.contract, p, getQuote(target.contract.code));
+        if (live !== null) return `${label} ${fmtNum(p)} 離現價 ${fmtNum(live)} 太遠，請確認有沒有打錯`;
+    }
     return null;
 }
 
