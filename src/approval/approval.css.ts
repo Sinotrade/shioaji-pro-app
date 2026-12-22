@@ -67,7 +67,7 @@ export const envBadge = styleVariants({
     },
 });
 
-// Agent Station：第幾筆、後面還有幾筆
+// Agent Station：後面還有幾筆
 export const queue = style({
     flex: 1,
     marginLeft: vars.space[4],
@@ -134,14 +134,19 @@ export const value = style({
     color: vars.color.foreground,
 });
 
-// 對話標題可能很長：靠右換行，不擠壓欄名
+// 對話標題可能很長：靠右換行，欄名不斷行
+export const sessionLabel = style({ flexShrink: 0, whiteSpace: 'nowrap' });
+
 export const sessionTitle = style({
     minWidth: 0,
     marginLeft: vars.space[4],
     textAlign: 'right',
     overflowWrap: 'anywhere',
-    color: vars.color.foreground,
+    color: vars.color.mutedForeground,
 });
+
+// Agent Station：畫面說不清楚的單，不能核准的原因
+export const blocked = style({ fontSize: vars.fontSize[3], color: vars.color.danger });
 
 export const ttl = style({
     marginTop: '4px',

@@ -47,10 +47,14 @@ import，正式版核可頁初始化失敗而全白）；`scripts/approval-bundl
 
 ### Agent Station 的單（尚未開放）
 
-- 來源是 Agent Station 的單排隊核可，一次顯示一筆；頁面多顯示發起的對話與「第 n 筆，後面還有 N 筆」。
+- 來源是 Agent Station 的單排隊核可，一次顯示一筆；頁面多顯示發起的對話，以及「後面還有 N 筆」
+  （最後一筆顯示「最後一筆」，只有一筆時不顯示）。最多排 200 筆，滿了直接拒絕。
   舊 AI Agent 面板不進佇列，內容、15 秒與行為都不變。
 - 頁面畫出內容後以 `agent_approval_shown({stageToken})` 回報，倒數從這時開始；回覆用
   `agent_approval_respond({stageToken, decision})`，`stageToken` 每筆不同、只能用一次。
+- 核准的內容要能完整顯示：缺漏、不認得的值或欄位、組合單、預收與美股都停用核准並說明原因
+  （`src/approval/station-order.ts`），拒絕照常可按。
+- 換一筆後焦點移到卡片標題，不放在核准鈕。
 - 顯示後 600 ms 內核准鈕停用，換一筆就重新掛載按鈕，連點與按住 Enter 不會核准到下一筆。
 - 關閉視窗＝顯示中與排隊中的全部拒絕；重新載入只作廢顯示中的那一筆。
 - 每筆的核可時間在設定 → Agent〈下單核可時間〉選（15／30／45／60 秒，預設 15），Agent Station 開放前不顯示。
