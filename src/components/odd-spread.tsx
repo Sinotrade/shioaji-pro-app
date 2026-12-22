@@ -783,7 +783,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
     const slotText = (x: { leg: string; quantity: number; price: number }) => `${x.leg === 'odd' ? '零股' : '整股'} ${int(x.quantity)}${x.leg === 'odd' ? ' 股' : ' 張'} @ ${fmtPrice(x.price)}`;
     return (
         <div className={styles.execBar} role='status'>
-            <span className={styles.execPhase}>{DIRECTION_LABEL[s.plan.direction]} · {paused ? ENV_PAUSED_TEXT : PHASE_LABEL[s.phase]}</span>
+            <span className={styles.execPhase}>{DIRECTION_LABEL[s.plan.direction]} · {paused ? ENV_PAUSED_TEXT : p?.waiting ? '試撮中，等待補單' : PHASE_LABEL[s.phase]}</span>
             <span className={styles.execNums}>
                 零股 {int(sum.oddFilledShares)}/{int(sum.oddPlannedShares)} 股 · 整股 {sum.roundFilledLots}/{s.plan.lots} 張
             </span>
@@ -851,7 +851,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
             <span className={styles.execActions}>
                 {p && (
                     <>
-                        <button className={styles.smallBtnPrimary} disabled={paused} onClick={() => void confirmHedge(rec)}>以最新價補單</button>
+                        <button className={styles.smallBtnPrimary} disabled={paused || !!p.waiting} title={p.waiting ? '試撮結束、收到真正的五檔後自動補單' : undefined} onClick={() => void confirmHedge(rec)}>以最新價補單</button>
                         <button className={styles.smallBtn} disabled={paused} title='不補單，保留未配對部位自行處理' onClick={() => spreadExecAction(rec.id, { type: 'hedgeDecline', version: p.version })}>取消</button>
                     </>
                 )}
