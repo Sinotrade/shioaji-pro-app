@@ -22,13 +22,13 @@ UPDATE = "/P /R /UPDATE /ARGS"  # tauri-plugin-updater 2.10.1, passive mode
 ZH = {
     "me": "只有我", "all": "所有人", "install": "安裝", "update": "更新", "cancel": "取消", "retry": "重試",
     "desktop": "建立桌面捷徑", "login": "登入 Windows 時啟動", "open": "裝完後開啟", "open_up": "更新後開啟",
-    "default": "用預設位置", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
+    "default": "用預設位置", "change": "變更", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
     "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "bad": "無法寫入", "path": "完整的資料夾",
 }
 EN = {
     "me": "Only me", "all": "All users", "install": "Install", "update": "Update", "cancel": "Cancel", "retry": "Retry",
     "desktop": "Desktop shortcut", "login": "Start when I sign in", "open": "Open when finished", "open_up": "Open when finished",
-    "default": "Use default", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
+    "default": "Use default", "change": "Change", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
     "still": "still open", "working": "ing", "now": "New version", "close": "Close", "bad": "Can't write", "path": "full folder path",
 }
 
@@ -119,6 +119,28 @@ def pages(lang, percent):
     w.front()
     press(TAB, 2)
     w.grab(f"{n}-02-keyboard-focus")
+    order = []
+    for _ in range(8):
+        order.append(w.focus())
+        w.grab(f"{n}-23-focus-{len(order)}")
+        press(TAB)
+    want = [L["me"], "folder", L["change"], L["desktop"], L["login"], L["open"], L["install"], L["cancel"]]
+    check(order == want, f"Tab order {order}")
+    check(w.focus() == L["me"], f"Tab goes round to {w.focus()}")
+    for h, what in ((w.find(L["install"], "Button"), "install"), (w.find(L["cancel"], "Button"), "cancel")):
+        l, t, r_, b = rect(h)
+        u.SetCursorPos((l + r_) // 2, (t + b) // 2)
+        time.sleep(0.6)
+        w.grab(f"{n}-24-{what}-hover")
+        u.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(0.4)
+        w.grab(f"{n}-25-{what}-pressed")
+        u.SetCursorPos(l - 200, t - 200)  # let go outside: no click
+        time.sleep(0.2)
+        u.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(0.4)
+    check(p.code() is None and w.has(L["me"]), "a press that is let go outside does nothing")
+    send(w.h, 0x28, w.find(L["me"], "Button"), 1)  # WM_NEXTDLGCTL
     press(DOWN)
     check(w.checked(L["all"]), "arrow key moves to 'all users'")
     time.sleep(0.4)
@@ -220,6 +242,31 @@ def update_me(version=None):
     check(s["run_user"] == "keep-me", "start at sign-in is unchanged")
     run(who, f'"{folder}\\uninstall.exe" /S')
     gone(who, "after update")
+    if version == OLD_VERSION:
+        say("-- updater arguments while the App is still running")
+        run(who, f"{release_file(version)} /S")
+        who.start(f'"{folder}\\{APP}"')
+        old = {p["pid"] for p in wait_for("old App", apps, 30) or []}
+        time.sleep(8)
+        check(bool(old), "the old App runs")
+        check(run(who, f"{NEW} {UPDATE}") == 0, "updater exit code 0")
+        found = app_opened(who)
+        check(found and not old & {p["pid"] for p in found}, "it is a new process")
+        stop_apps()
+        expect_one(snapshot(who), NEW_VERSION, "me", folder)
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        gone(who, "after update of a running App")
+        say("-- the way back: an update with the stock installer over ours")
+        stock = next(T.glob("stock_*_setup.exe"))
+        run(who, f"{NEW} /S")
+        check(run(who, f'"{stock}" {UPDATE}') == 0, "stock installer exit code 0")
+        app_opened(who)
+        stop_apps()
+        s = snapshot(who)
+        expect_one(s, stock.name.split("_")[1], "me", folder)
+        kept(s)
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        gone(who, "after the stock installer")
 
 
 def update_all_admin():
@@ -287,7 +334,7 @@ def wizard_all():
     w = window(L["finished"], 120)
     check(w.pid == p.pid, "finish page is back in the first copy")
     w.shot("zh-100-12-all-users-finish")
-    w.press_button(w.button(1))
+    w.click("開啟 Shioaji Pro")
     check(p.wait(20) == 0, f"exit code 0 (found {p.code()})")
     app_opened(who)
     stop_apps()
@@ -339,6 +386,87 @@ def silent():
     expect_one(snapshot(who), NEW_VERSION, "all", PF)
     run(Me(), f'"{PF}\\uninstall.exe" /S')
     gone(who, "administrator")
+    same_folder_again(who, r"C:\sjapps\My App")
+    uninstall_box(who)
+
+
+def same_folder_again(who, folder):
+    """/S after an uninstall uses the folder chosen before: the published installer does, and so does ours."""
+    for name, file, version in (("published", release_file(OLD_VERSION), OLD_VERSION), ("new", NEW, NEW_VERSION)):
+        say(f"-- {name} installer: /S without a folder after an uninstall from {folder}")
+        check(run(who, f"{file} /S") == 0, "exit code 0")
+        expect_one(snapshot(who), version, "me", folder)
+        found = sorted(x.name for x in Path(folder).iterdir()) if Path(folder).exists() else []
+        check({APP, "shioaji.exe", "mkcert.exe", "uninstall.exe"} <= set(found), f"every program is there: {found}")
+        check(not Path(me_dir(who)).exists(), "nothing in the usual folder")
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        time.sleep(6)
+        check(not Path(folder).exists(), "folder removed")
+
+
+def uninstall_box(who):
+    """The pages of the uninstaller, and what its check box really deletes."""
+    home = rf"C:\Users\{who.name}"
+    data = [Path(rf"{home}\AppData\{x}\com.sinotrade.shioaji-pro\installer-test-marker.txt") for x in ("Roaming", "Local")]
+    agent = Path(rf"{home}\.shioaji-pro\keep.txt")
+    who.ps(f"New-Item -ItemType Directory -Force '{agent.parent}' | Out-Null; Set-Content '{agent}' keep", "agent")
+
+    def with_box():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and u.GetWindowLongW(h, -16) & 0xF in (2, 3):
+                    return w, h
+    def close_button():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and text(h).replace("&", "") == "Close" and u.IsWindowEnabled(h):
+                    return w, h
+    esc_closes = {}
+    for state, file, tick in (("published", release_file(OLD_VERSION), False), ("off", NEW, False), ("on", NEW, True)):
+        say(f"-- uninstall: {state}")
+        marker(who)
+        # Both installers go back to the folder of the /D= test above; the published one even with /D=.
+        check(run(who, f"{file} /S") == 0, "installed")
+        folder = snapshot(who)["apps"][0]["location"].strip('"')
+        who.start(f'"{folder}\\uninstall.exe"')
+        found = wait_for("uninstaller", with_box, 30)
+        if not check(bool(found), "the uninstaller asks"):
+            dump()
+            return
+        w, box = found
+        check(send(box, 0xF0) == 0, f"the box {text(box)!r} is off at first")
+        if tick:
+            w.press_button(box)
+            check(send(box, 0xF0) == 1, "the box can be ticked")
+        w.shot(f"uninstall-1-box-{state}")
+        go = next((h for h in w.controls() if cls(h) == "Button" and text(h).replace("&", "").split("(")[0] in ("Uninstall", "Remove", "解除安裝", "移除")), None)
+        if not check(bool(go), f"button to go on, texts {w.texts()}"):
+            return
+        w.press_button(go)
+        for i in range(2):
+            if setups():
+                setups()[0].grab(f"uninstall-2-progress-{state}-{i}")
+            time.sleep(1)
+        wait_for("App gone", lambda: not Path(folder, APP).exists(), 40)
+        time.sleep(3)
+        found = wait_for("Close button", close_button, 30)
+        if not check(bool(found), "the last page has a Close button that works"):
+            dump()
+            return
+        w, close = found
+        w.shot(f"uninstall-3-end-{state}")
+        press(ESC)
+        time.sleep(3)
+        esc_closes[state] = not setups()
+        if setups():
+            w.press_button(close)
+            time.sleep(3)
+        check(not setups(), "Close ends the uninstaller")
+        check(esc_closes[state] == esc_closes["published"], f"Esc does the same as in the published uninstaller (closes it: {esc_closes[state]})")
+        s = snapshot(who)
+        check(not s["apps"] and not s["exes"] and not s["links"] and not Path(folder).exists(), "entry, files and shortcuts are gone")
+        check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
+        check(agent.exists(), ".shioaji-pro is kept")
 
 
 # ---- an .msi install is replaced ------------------------------------------
@@ -403,6 +531,16 @@ def two_copies():
 
 
 # ---- looks: high contrast, no dark button theme ----------------------------
+def inside(w, label):
+    """The button `label` can be seen completely."""
+    h = next(h for h in w.controls() if cls(h) == "Button" and text(h) == label)
+    r, area = rect(h), W.RECT()
+    u.GetClientRect(w.h, C.byref(area))
+    corner = W.POINT(0, 0)
+    u.ClientToScreen(w.h, C.byref(corner))
+    check(r[0] >= corner.x and r[1] >= corner.y and r[2] <= corner.x + area.right and r[3] <= corner.y + area.bottom, f"button {label} is inside the window")
+
+
 def looks():
     who = User("sjtest", admin=False)
     marker(who)
@@ -429,6 +567,45 @@ def looks():
     setups()[0].front()
     press(ESC)
     p.wait(10)
+    say("-- the other display scales")
+    run(who, f"{release_file(OLD_VERSION)} /S")
+    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080)), (200, screen_for_200())):
+        if not size:
+            say(f"NOT TESTED {percent}%: this computer offers no screen that is large enough")
+            continue
+        set_resolution(*size)
+        if not check(set_scale(percent), f"display scale is {percent}%"):
+            continue
+        check(not setups(), "no window is left from before")
+        p = who.start(f"{NEW} /SJLANG=1028")
+        w = window(ZH["now"])
+        w.shot(f"zh-{percent}-08-update")
+        inside(w, ZH["update"])
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+        p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
+        w = window(ZH["me"])
+        w.shot(f"zh-{percent}-01-options")
+        inside(w, ZH["install"])
+        w.set_text(w.edit(), "x")
+        w.shot(f"zh-{percent}-04-error")
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+    say("-- the display scale changes while the window is open")
+    set_resolution(1920, 1080)
+    for first, then in ((100, 175), (175, 100)):
+        check(set_scale(first), f"display scale is {first}%")
+        p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
+        w = window(ZH["me"])
+        before = [(h, rect(h)[2] - rect(h)[0], rect(h)[3] - rect(h)[1]) for h in w.controls()]
+        check(set_scale(then), f"display scale is {then}%")
+        w.shot(f"zh-{first}-to-{then}-31-options")
+        inside(w, ZH["install"])
+        check(before == [(h, rect(h)[2] - rect(h)[0], rect(h)[3] - rect(h)[1]) for h in w.controls()], "every control keeps its size")
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+    set_scale(100)
+    set_resolution(1024, 768)
     high_contrast(True)
     me = Me()
     for lang, L in (("zh", ZH), ("en", EN)):
@@ -442,6 +619,16 @@ def looks():
         w.shot(f"{lang}-100-18-high-contrast-error")
         press(ESC)
         p.wait(10)
+    run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser")
+    p = me.start(f"{NEW} /SJLANG=1028")
+    w = window(ZH["now"])
+    w.shot("zh-100-29-high-contrast-update")
+    w.click(ZH["open_up"])
+    w.click(ZH["update"])
+    if check(window("更新完成", 60), "updates in high contrast"):
+        setups()[-1].shot("zh-100-30-high-contrast-finish")
+    press(ESC)
+    p.wait(10)
     high_contrast(False)
 
 
@@ -644,6 +831,7 @@ def msi_restart():
         holder.wait()
         clean_up()
     update_pending()
+    locked_file()
     pending_list([])
     clean_up()
     msi_folder()
@@ -704,6 +892,49 @@ def update_pending():
     wait_for("App opened", apps, 20)
     stop_apps()
     pending_list([])
+    run(me, f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
+
+
+def locked_file():
+    """A file of the App that another program has open: stop, or free it and go on."""
+    say("-- in-app update: a file is locked")
+    me = Me()
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    check(run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser") == 0, "old version")
+
+    def question():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and text(h).replace("&", "") == "Retry":
+                    return w
+    for give_up in (True, False):
+        holder = lock(rf"{folder}\mkcert.exe")
+        p = me.start(f"{NEW} /SJLANG=1028 {UPDATE}")
+        w = wait_for("question", question, 40)
+        if not check(bool(w), "Windows' question about the file"):
+            dump()
+            holder.terminate()
+            return
+        w.shot(f"zh-100-{'26-file-locked' if give_up else '28-file-locked-again'}")
+        if give_up:
+            w.press_button(next(h for h in w.controls() if text(h).replace("&", "") == "Abort"))
+            time.sleep(1)
+            x = window("安裝沒有完成", 10)
+            if check(bool(x), "the window says that it did not finish"):
+                x.shot("zh-100-27-failed")
+            press(ESC)
+            check(p.wait(15) not in (0, None), "can be closed, ends with an error")
+            holder.terminate()
+            holder.wait()
+        else:
+            holder.terminate()
+            holder.wait()
+            w.press_button(next(h for h in w.controls() if text(h).replace("&", "") == "Retry"))
+            check(p.wait(60) == 0, "goes on after 'retry'")
+    wait_for("App opened", apps, 20)
+    stop_apps()
+    check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
     run(me, f'"{folder}\\uninstall.exe" /S')
     time.sleep(6)
 
