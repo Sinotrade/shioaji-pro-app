@@ -222,7 +222,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
     onToggle: () => void;
     compact?: boolean;
 }) {
-    const { busy, message, run } = useRun();
+    const { busy, message, setMessage, run } = useRun();
     const confirm = useConfirmStep<Step>();
     const src = row.source;
     // the App takes background bracket decisions from the main window only

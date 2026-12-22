@@ -8,7 +8,7 @@ import type { ContractInfo } from '../lib/types/contract';
 const store = new Map<string, string>();
 vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-const m = vi.hoisted(() => ({ confirm: vi.fn(async (_: { note?: string }) => true), future: vi.fn(), state: null as unknown }));
+const m = vi.hoisted(() => ({ confirm: vi.fn(async (_: { note?: string; plan?: { steps: { parts: number[] }[]; type: string } }) => true), future: vi.fn(), state: null as unknown }));
 const h = vi.hoisted(() => ({ accounts: ['A', 'B'].map(id => ({ account_type: 'F', broker_id: 'BR', account_id: `99887766${id}`, signed: true, person_id: '', username: '' })) }));
 vi.mock('../lib/account-store', () => {
     const state = () => ({ accounts: h.accounts, selectedStock: null, selectedFutures: h.accounts[0], loaded: true });
@@ -126,7 +126,7 @@ it('分倉：每戶各自拆單；一戶結果不明就全部停下', async () =
     expect(lots()).toEqual([['A', 5], ['A', 1], ['B', 5], ['B', 1]]);
     // 確認一次，每戶各筆都列出來
     expect(m.confirm).toHaveBeenCalledOnce();
-    expect(m.confirm.mock.calls[0]![0].plan.steps.map((s: { parts: number[] }) => s.parts)).toEqual([[5, 1], [5, 1]]);
+    expect(m.confirm.mock.calls[0]![0].plan?.steps.map(s => s.parts)).toEqual([[5, 1], [5, 1]]);
     await act(async () => view.unmount());
     m.future.mockClear();
     results = [null, Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true })];

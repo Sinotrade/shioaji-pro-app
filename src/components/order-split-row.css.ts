@@ -17,7 +17,7 @@ export const row = style({
 export const inPanel = style({ padding: `0 ${vars.space.sm}`, borderBottom: `1px solid ${vars.color.border}` });
 
 export const lines = style({ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' });
-const text = style({ minWidth: 0, overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 });
+const text = style({ minWidth: 0, overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, textWrap: 'pretty' });
 /** 兩段一起出現時各占一行 */
 export const single = style({ WebkitLineClamp: 1, wordBreak: 'break-all' });
 export const line = styleVariants({
@@ -51,3 +51,5 @@ export const dismiss = style({
     ':hover': { color: vars.color.foreground },
 });
 export const beside = style({ marginLeft: vars.space.sm, fontFamily: vars.font.body, fontSize: vars.fontSize[1], color: vars.color.foreground, whiteSpace: 'nowrap' });
+/** 批次平倉列：自己一行，在按鈕上方 */
+export const ownLine = style({ flexBasis: '100%', fontFamily: vars.font.body, fontSize: vars.fontSize[1], color: vars.color.foreground });

@@ -957,6 +957,9 @@ export function PositionsPane({
                 )}
             </div>
             <div className={styles.batchBar}>
+                {/* 沒有開下單確認：選到的期貨持倉要拆成幾筆，先寫在平倉鈕上方 */}
+                {!confirmOn && rows.filter(p => selected.has(posKey(p)) && p.account?.account_type === 'F' && p.quantity > MARKET_LIMIT.night)
+                    .map(p => <CloseSplitNote key={posKey(p)} code={p.code} quantity={p.quantity} batch />)}
                 <ArmLockButton
                     armed={armed}
                     onToggle={() => setArmed((v) => !v)}

@@ -69,10 +69,10 @@ export function OrderSplitRow({ contract, order, inPanel, closeLots = 0 }: {
 }
 
 /** 持倉列「平」旁邊：沒有開下單確認時，先寫出會拆成哪幾筆。 */
-export function CloseSplitNote({ code, quantity }: { code: string; quantity: number }) {
+export function CloseSplitNote({ code, quantity, batch }: { code: string; quantity: number; batch?: boolean }) {
     useAutoSplit();
     const contract = useContract(code);
     const privMoney = usePrivacyMoney();
     const text = contract && closeSplitLine(contract, quantity);
-    return text ? <span className={styles.beside} data-testid='close-split-note'>{maskMoney(text, privMoney)}</span> : null;
+    return text ? <span className={batch ? styles.ownLine : styles.beside} data-testid='close-split-note'>{batch ? `${code} ` : ''}{maskMoney(text, privMoney)}</span> : null;
 }
