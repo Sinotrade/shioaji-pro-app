@@ -17,15 +17,15 @@ const LABELS: Readonly<Record<OrderStatusName, string>> = {
     Inactive: '未確認',
 };
 
-/** 已有真的委託書號（或委託序號）：空白或全 0 不算。 */
-export function hasOrderNo(ordno: string | null | undefined): boolean {
-    return /[^0\s]/.test(ordno ?? '');
+/** 已有真的委託書號（或委託序號）：空白、全 0 不算；VPN 預約單放單前填的是委託 id，也不算。 */
+export function hasOrderNo(ordno: string | null | undefined, id?: string | null): boolean {
+    return /[^0\s]/.test(ordno ?? '') && ordno?.trim() !== id;
 }
 
 const RESERVED_TEXT = '委託處理中,請於交易時間確認委託狀態!';
 interface PlacedRow {
     status?: { status?: string | null; status_code?: string | number | null; msg?: string | null } | null;
-    order?: { ordno?: string | null } | null;
+    order?: { id?: string | null; ordno?: string | null } | null;
 }
 
 /** 證券下單回應 PendingSubmit／"0"／書號 00000 有兩種：預約單，或已被風控擋下，
@@ -42,14 +42,14 @@ export function unbookedKind(trade: PlacedRow): 'reserved' | 'unconfirmed' | nul
 export function tradeStatusLabel(trade: PlacedRow): string {
     const kind = unbookedKind(trade);
     if (kind) return kind === 'reserved' ? LABELS.PreSubmitted : '結果未確認';
-    return orderStatusLabel(trade.status?.status, trade.order?.ordno);
+    return orderStatusLabel(trade.status?.status, trade.order?.ordno, trade.order?.id);
 }
 
 /** 中文委託狀態；未知的新狀態保留原字並標明「狀態」，不猜意思。
  * 預約單已有真的書號就是「已委託」，還沒有書號才是「預約中」。 */
-export function orderStatusLabel(status: string | null | undefined, ordno?: string | null): string {
+export function orderStatusLabel(status: string | null | undefined, ordno?: string | null, id?: string | null): string {
     if (!status) return '狀態未知';
-    if (status === 'PreSubmitted' && hasOrderNo(ordno)) return LABELS.Submitted;
+    if (status === 'PreSubmitted' && hasOrderNo(ordno, id)) return LABELS.Submitted;
     return Object.hasOwn(LABELS, status) ? LABELS[status as OrderStatusName] : `狀態 ${status}`;
 }
 

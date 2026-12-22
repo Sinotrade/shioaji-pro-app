@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import { isDealOf } from './shared-order';
+import { isDealOf, otherBookNo } from './shared-order';
 import { orderLookupOrdno, type OrderEventReport } from './order-report';
 import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
@@ -60,12 +60,12 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     if ((text(body.full_code) || text(body.code)) !== code) return null;
     if (trade && (trade.order.action !== report.action
         || (trade.order.seqno && report.seqno && trade.order.seqno !== report.seqno)
-        || (trade.order.ordno && report.ordno && trade.order.ordno !== orderLookupOrdno(report))
+        || otherBookNo(trade.order, orderLookupOrdno(report))
         || (type === 'S' && trade.order.order_cond && trade.order.order_cond !== condition))) return null;
     if (!code || !report.tradeId) return null;
     // Request-only flags: recorded when this App window sent the order, or the
     // background engine program that sent it (QA 12/03).
-    const recorded = type === 'S' ? stockOrderConditions(account, { seqno: report.seqno, ordno: report.ordno })
+    const recorded = type === 'S' ? stockOrderConditions(account, { id: report.tradeId, seqno: report.seqno, ordno: report.ordno })
         ?? orderConditionsHint(report.tradeId, account) ?? undefined : undefined;
     return {
         key: `${type}:${account.broker_id}:${account.account_id}:${Math.floor(report.ts / 86400)}:${text(body.exchange_seq)}:${report.tradeId}`,

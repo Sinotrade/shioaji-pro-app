@@ -28,7 +28,7 @@ import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { settleQtyChange, settleQtyChangesByUpdate } from './qty-change-guard';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
-import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
+import { bookNo, isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
 import { isOperationReportOf } from './order-op-report'; // 每個視窗都要在送出刪改之前開始記被拒絕的回報
 import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
@@ -457,7 +457,7 @@ function settleReturns(id?: string) {
         if (id !== undefined && report.id !== id) continue;
         const old = state.trades.find(t => t.order.id === report.id && t.account?.account_type === 'F'
             && `${orderKey(t.account, t.order.id)}:${report.ordno}` === key
-            && (t.order.ordno === report.ordno || (!t.order.ordno && !isSharedOrder({ order: report, account: t.account })
+            && (t.order.ordno === report.ordno || (!bookNo(t.order) && !isSharedOrder({ order: report, account: t.account })
                 && !!report.seqno && t.order.seqno === report.seqno)));
         if (old) {
             let rows = [old];

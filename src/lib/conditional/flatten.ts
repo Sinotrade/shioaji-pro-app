@@ -10,7 +10,7 @@
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
-import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
+import { isSharedOrder, otherBookNo, SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
 import { createAccountQuery } from '../account-query';
 import { readWithin } from '../cancel-verification';
 import { canTrade } from '../account-tradable';
@@ -263,7 +263,7 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
                 if (r.market !== 'futures' || !reportAccountMatches(r, account as AccountRef)
                     || (r.kind === 'order' ? r.id : r.tradeId) !== order.id || r.seqno === '000000'
                     || (r.seqno && order.seqno && r.seqno !== order.seqno)
-                    || (r.ordno && order.ordno && r.ordno !== order.ordno && orderLookupOrdno(r) !== order.ordno)
+                    || (otherBookNo(order, r.ordno) && otherBookNo(order, orderLookupOrdno(r)))
                     || detail?.combo || detail?.subaccount) return;
                 if (r.kind === 'order') {
                     if (r.opType !== 'Cancel') return;

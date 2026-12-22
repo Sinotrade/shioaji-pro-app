@@ -20,6 +20,18 @@ export function orderRowId(t: { order: { id: string; seqno?: string; ordno?: str
 /** 空字串、全 0、全空白都當成沒有書號（拒單回報多半是 00） */
 export const hasBookNo = (ordno?: string) => /[^0\s]/.test(ordno ?? '');
 
+type Numbered = { id?: string; ordno?: string | null };
+/** 這筆委託自己的書號，還沒有就是空字串：預約單放單前是 00000，VPN 預約單填的是委託 id。真的書號之後才來，不是別張單 */
+export const bookNo = (o: Numbered) => {
+    const no = o.ordno?.trim() ?? '';
+    return hasBookNo(no) && no !== o.id ? no : '';
+};
+/** 兩邊都有自己的書號而且不同：不是同一筆委託 */
+export const otherBookNo = (order: Numbered, ordno: string | undefined) => {
+    const mine = bookNo(order), other = bookNo({ id: order.id, ordno });
+    return !!mine && !!other && mine !== other;
+};
+
 /** 這一列沒有能和別列分開的編號：沒有 id，或共用 id 又沒有書號 */
 export const isUnidentified = (t: Parameters<typeof isSharedOrder>[0] & { order: { id: string; ordno?: string } }) =>
     !t.order.id || (isSharedOrder(t) && !hasBookNo(t.order.ordno));
