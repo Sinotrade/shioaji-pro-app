@@ -34,6 +34,7 @@ vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
 vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('../lib/theme-store', async (orig) => ({ ...(await orig<typeof import('../lib/theme-store')>()), useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: m.scale }) }));
+import { OrderPanelHoldContext, type OrderPanelHold } from '../lib/order-panel-hold';
 import { FlashOrder } from './flash-order';
 import * as styles from './flash-order.css';
 
@@ -47,11 +48,19 @@ const cell = (r: ReactTestRenderer, side: 'buy' | 'sell', price: number) =>
 const listeners: Record<string, ((e: unknown) => void)[]> = {};
 const fire = (type: string, e: unknown) => { for (const fn of [...(listeners[type] ?? [])]) fn(e); };
 const roots: ReactTestRenderer[] = [];
+/** 一般／閃電切換的登記：>0 時不能切換 */
+const holds = { count: 0 };
+const hold: OrderPanelHold = () => {
+    holds.count += 1;
+    let active = true;
+    return () => { if (active) { active = false; holds.count -= 1; } };
+};
 
 const position = (net: number) => [{ account: accounts[0], id: 1, code: 'TXFR1', direction: net > 0 ? 'Buy' as const : 'Sell' as const, quantity: Math.abs(net), price: 100, last_price: 100, pnl: 0 }];
 const mount = async (opts: { order?: FlashOrderOpts; net?: number } = {}) => {
     let r!: ReactTestRenderer;
-    const el = createElement(FlashOrder, { contract: fut, trades: [], positions: opts.net ? position(opts.net) : [], orderOpts: opts.order, onOrderOptsChange: vi.fn() });
+    const el = createElement(OrderPanelHoldContext.Provider, { value: hold },
+        createElement(FlashOrder, { contract: fut, trades: [], positions: opts.net ? position(opts.net) : [], orderOpts: opts.order, onOrderOptsChange: vi.fn() }));
     await act(async () => {
         r = create(el, { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 21 * 22, addEventListener() {}, removeEventListener() {} }) });
     });
@@ -737,4 +746,62 @@ it('some protections ended before another failed: no close, and the ended ones a
     await act(async () => { await button(r, '平倉')!.props.onClick(); });
     expect(m.place).not.toHaveBeenCalled();
     expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 部分停損停利已取消（未受保護）' }));
+});
+
+const deferred = <T,>() => { let resolve!: (v: T) => void; let reject!: (e: unknown) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
+const pressing = (r: ReactTestRenderer) => { void button(r, '平倉')!.props.onClick(); };
+
+it.each([
+    ['the close went out', () => m.place.mockResolvedValue({ order: { id: 'c' }, status: { status: 'Submitted' } })],
+    ['the close was not sent', () => m.place.mockRejectedValue(Object.assign(new Error('refused'), { mutationNotStarted: true }))],
+])('期貨平倉: no switching and no second 平倉 until the 停損停利 is back (%s)', async (_name, setup) => {
+    setup();
+    m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
+    const back = deferred<string>();
+    m.watch.mockReturnValue(back.promise);
+    const r = await mount({ order: PROTECT, net: 2 });
+    await arm(r);
+    await act(async () => { pressing(r); });
+    expect(m.watch).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    expect(button(r, '平倉')!.props.disabled).toBe(true);
+    await act(async () => { back.resolve('restored'); });
+    expect(holds.count).toBe(0);
+    expect(button(r, '平倉')!.props.disabled).toBe(false);
+});
+
+it('觸價單 place, move and delete hold the switch until answered, also when they fail', async () => {
+    const add = deferred<object>();
+    m.add.mockReturnValue(add.promise);
+    m.marks = new Map([['105.00', { buy: [{ id: 'tg-9', side: 'buy', price: 105, quantity: 1, kind: 'trigger', protects: false, paused: false, pending: false,
+        editable: true, condition: 'above', title: '' } as unknown as LadderMark], sell: [] }]]);
+    const r = await mount();
+    await arm(r);
+    await act(async () => { void r.root.findAll(n => n.type === 'div' && n.props['data-trigger'] === 'buy')[4]!.props.onClick(); });
+    expect(m.add).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { add.resolve({ id: 'tg-1' }); });
+    expect(holds.count).toBe(0);
+
+    const ev = (clientY: number) => ({ button: 0, clientY, preventDefault() {}, stopPropagation() {} });
+    const chip = () => byTestId(r, 'flash-trigger-mark')[0]!;
+    const modify = deferred<undefined>();
+    m.modify.mockReturnValue(modify.promise);
+    await act(async () => { chip().props.onPointerDown(ev(5 * 22 + 5)); });
+    await act(async () => { fire('pointermove', ev(2 * 22 + 5)); });
+    await act(async () => { fire('pointerup', ev(2 * 22 + 5)); });
+    expect(m.modify).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { modify.reject(new Error('主視窗沒有回應')); });
+    expect(holds.count).toBe(0);
+
+    const remove = deferred<undefined>();
+    m.remove.mockReturnValue(remove.promise);
+    await act(async () => { chip().props.onPointerDown(ev(5 * 22 + 5)); });
+    await act(async () => { fire('pointerup', ev(5 * 22 + 5)); });
+    await act(async () => { chip().props.onClick({ stopPropagation() {} }); });
+    expect(m.remove).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { remove.reject(new Error('主視窗沒有回應')); });
+    expect(holds.count).toBe(0);
 });
