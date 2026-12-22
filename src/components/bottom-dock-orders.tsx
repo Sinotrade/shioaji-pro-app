@@ -47,7 +47,7 @@ import {
     usInScope,
     usScopeVisible,
 } from './bottom-dock-shared';
-import { orderStatusLabel } from '../lib/order-status-label';
+import { orderStatusLabel, tradeStatusLabel, unbookedKind } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
 import type { AccountedUsTrade } from '../lib/types/us';
 import { fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
@@ -66,7 +66,8 @@ const STATUS_FILTERS = ['active', 'filled', 'dead', 'all'] as const;
 
 function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
     const st = t.status.status;
-    if (remainingWorkingOrderQuantity(t) > 0) return 'active';
+    // 結果未確認的留在「有效」分頁讓人看得到（不能勾選刪單，也不計入未成交）
+    if (remainingWorkingOrderQuantity(t) > 0 || unbookedKind(t) === 'unconfirmed') return 'active';
     if (st === 'Filled') return 'filled';
     return 'dead';
 }
@@ -672,7 +673,7 @@ export function OrdersPane({
                             <td className={styles.td}>{fillCell(t)}</td>
                             <td className={styles.td}>
                                 <span
-                                    title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                    title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                     className={
                                         styles.statusChip[statusKind(st)]
                                     }
@@ -812,7 +813,7 @@ export function OrdersPane({
                             </span>
                             <span className={styles.cardSpacer} />
                             <span
-                                title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
                                 {orderRowStatusLabel(t)}
@@ -826,6 +827,11 @@ export function OrdersPane({
                                 {actionsCell(t, false)}
                             </span>
                         </div>
+                        {unbookedKind(t) === 'unconfirmed' && (
+                            <div className={styles.cardLine}>
+                                <span className={styles.priceDualSub}>{t.status.msg}</span>
+                            </div>
+                        )}
                     </div>
                 );
     };
