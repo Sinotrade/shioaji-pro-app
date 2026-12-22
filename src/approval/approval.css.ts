@@ -69,6 +69,10 @@ export const envBadge = styleVariants({
 
 // Agent Station：第幾筆、後面還有幾筆
 export const queue = style({
+    flex: 1,
+    marginLeft: vars.space[4],
+    fontFamily: vars.font.body,
+    fontWeight: 400,
     fontSize: vars.fontSize[3],
     color: vars.color.mutedForeground,
     fontVariantNumeric: 'tabular-nums',

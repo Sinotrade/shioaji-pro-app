@@ -382,11 +382,11 @@ export function ApprovalView({
             )}
             <div className={styles.header}>
                 Agent 交易核可
+                {queue && <span className={styles.queue}>{queue}</span>}
                 <span className={styles.envBadge[production ? 'prod' : 'sim']}>
                     {production ? '正式環境' : source ? '模擬環境' : request.environment}
                 </span>
             </div>
-            {queue && <div className={styles.queue}>{queue}</div>}
             <div className={styles.card}>
                 {request.kind === 'auto_session' && (
                     <div className={styles.hint}>

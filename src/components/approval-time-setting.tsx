@@ -58,8 +58,7 @@ export function ApprovalTimeControl() {
                 options={SECONDS.map((value) => ({ value, label: `${value} 秒` }))}
             />
             <span className={hud.emptyHint}>
-                Agent Station 的委託在核可視窗顯示後，超過這段時間沒有核准就自動拒絕。
-                從下一筆開始套用；原本的 AI Agent 面板不受影響。
+                Agent Station 的委託在核可視窗顯示後，超過這段時間沒有核准就自動拒絕，從下一筆開始套用。原本的 AI Agent 面板不受影響。
             </span>
             {error && <span className={styles.errorText}>{error}</span>}
         </>
