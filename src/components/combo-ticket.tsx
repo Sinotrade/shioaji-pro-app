@@ -48,6 +48,7 @@ import { checkOrderAllowed } from '../lib/risk';
 import { assertTradingLive, notify } from '../lib/trade';
 import { captureSelectedAccount, usableCapturedAccount } from '../lib/order-account';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -211,6 +212,7 @@ export function ComboTicket() {
     // same account, for display next to the toggle while the watch runs
     const [watchAccount, setWatchAccount] = useState<Account | undefined>(undefined);
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const MAX_ATTEMPTS = 3;
     const COOLDOWN_MS = 5000;
 
@@ -974,7 +976,7 @@ export function ComboTicket() {
                 </button>
                 {watchOn && watchAccount && (
                     <span className={styles.costRow} title='監控啟動時固定的下單帳戶'>
-                        帳戶 {watchAccount.broker_id}-{maskAccountId(watchAccount.account_id, priv)}
+                        帳戶 {brokerLabel(watchAccount.broker_id, branchNames)}-{maskAccountId(watchAccount.account_id, priv)}
                     </span>
                 )}
             </div>

@@ -161,6 +161,7 @@ import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from
 import { accountMatches, resolveFlashAccount } from '../lib/flash-account';
 import { flashAccountLabels } from '../lib/flash-display';
 import { usePrivacyMode } from '../lib/privacy';
+import { useBranchNames } from '../lib/broker-branch';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
@@ -649,15 +650,16 @@ export function CandleChart({
     // 帳號：沒固定就跟隨主畫面；固定的帳號不可用時絕不改用別的帳號
     const accountState = useAccounts();
     const privacy = usePrivacyMode();
+    const branchNames = useBranchNames();
     useEffect(ensureAccounts, []);
     const orderAccountView: ChartOrderAccountView = useMemo(() => {
         const m = orderMarket ?? 'S';
         const eligible = accountState.accounts.filter(a => canTrade(a) && a.account_type === m);
         const global = m === 'S' ? accountState.selectedStock : accountState.selectedFutures;
         const resolved = resolveFlashAccount(accountState.accounts, m, orderSettings.accountKey, global, true);
-        const labels = flashAccountLabels(eligible, privacy);
+        const labels = flashAccountLabels(eligible, privacy, branchNames);
         return { eligible, active: resolved.account, following: resolved.following, missing: resolved.missing, ...labels };
-    }, [accountState, orderMarket, orderSettings.accountKey, privacy]);
+    }, [accountState, orderMarket, orderSettings.accountKey, privacy, branchNames]);
     const orderAccountRef = useRef(orderAccountView);
     orderAccountRef.current = orderAccountView;
     // 點價買賣（一次性）：條件取點下去當下的設定；信用檢查、確認後重查、送出前

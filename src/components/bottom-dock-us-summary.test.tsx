@@ -107,6 +107,26 @@ describe('Intl account scope (#502)', () => {
         ]);
     });
 
+    it('shows branch names in the scope options and switches back to codes when the setting is off', async () => {
+        const { setBranchNames } = await import('../lib/broker-branch');
+        m.accounts = [
+            { ...S, broker_id: '9A92', account_id: '0000003' },
+            { ...S, account_type: 'F', broker_id: 'F002000', account_id: '0000004' },
+            { ...H, broker_id: '9A9J', account_id: '0000005' },
+        ];
+        await mount();
+        const labels = () => scopeSelect().findAllByType('option').map(o => text(o));
+        expect(labels()).toEqual(['全部帳戶', '[證] 萬盛-0000003', '[期] 永豐期貨-0000004', '[美] 板新-0000005']);
+        try {
+            await act(async () => setBranchNames(false));
+            expect(labels()).toEqual(['全部帳戶', '[證] 9A92-0000003', '[期] F002000-0000004', '[美] 9A9J-0000005']);
+            // 選項的值仍是代號，切換顯示不影響已選的帳戶範圍
+            expect(scopeSelect().findAllByType('option').map(o => o.props.value)).toEqual(['', '9A92-0000003', 'F002000-0000004', 'H:9A9J-0000005']);
+        } finally {
+            setBranchNames(true);
+        }
+    });
+
     it('selecting an Intl account syncs the order panel and scopes counters, summary and panes to it', async () => {
         await mount();
         expect(tabText('持倉')).toBe('持倉 Positions [3]');

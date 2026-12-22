@@ -4,6 +4,7 @@
 import { Lock, Unlock } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { maskAccountId } from '../lib/privacy';
+import { brokerLabel } from '../lib/broker-branch';
 import type { AccountedTrade, Trade } from '../lib/types/order';
 import type {
     Account,
@@ -174,11 +175,11 @@ export function tradeAccountRef(
     return acc ? accountToRef(acc) : null;
 }
 
-// [證] 9A95-9816502（隱私模式遮帳號尾碼以外的字元）
-export function accountRefLabel(r: AccountRef | null, priv: boolean): string {
+// [證] 萬盛-9816502（names 關閉時為代號 9A92；隱私模式遮帳號尾碼以外的字元）
+export function accountRefLabel(r: AccountRef | null, priv: boolean, names: boolean): string {
     if (!r) return '未知帳戶';
     const tag = r.type === 'S' ? '[證]' : '[期]';
-    return `${tag} ${r.broker_id}-${maskAccountId(r.account_id, priv)}`;
+    return `${tag} ${brokerLabel(r.broker_id, names)}-${maskAccountId(r.account_id, priv)}`;
 }
 
 // ---- arm-lock：批次平倉/刪單與單筆平/反共用的防誤觸鎖 ----

@@ -11,6 +11,7 @@ import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
 import {
     notify,
@@ -143,6 +144,7 @@ export function PositionsPane({
     const live = useTradingLive();
     const yesterdayNotice = yesterdayQuantityNotice(useServerInfo());
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const privMoney = usePrivacyMoney();
     const [armed, setArmed] = useState(false);
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -205,7 +207,7 @@ export function PositionsPane({
             const key = refKey(ref) || `type-${positionMarket(p)}`;
             let g = map.get(key);
             if (!g) {
-                g = { key, label: accountRefLabel(ref, priv), rows: [] };
+                g = { key, label: accountRefLabel(ref, priv, branchNames), rows: [] };
                 map.set(key, g);
             }
             g.rows.push(p);
@@ -214,13 +216,13 @@ export function PositionsPane({
             const key = usAccountGroupKey(p.account);
             let g = map.get(key);
             if (!g) {
-                g = { key, label: `[美] ${p.account.broker_id}-${maskAccountId(p.account.account_id, priv)}`, rows: [], usRows: [] };
+                g = { key, label: `[美] ${brokerLabel(p.account.broker_id, branchNames)}-${maskAccountId(p.account.account_id, priv)}`, rows: [], usRows: [] };
                 map.set(key, g);
             }
             g.usRows!.push(p);
         }
         return [...map.values()];
-    }, [sortedRows, usRows, mode, fallback, priv]);
+    }, [sortedRows, usRows, mode, fallback, priv, branchNames]);
 
     // 股名 joined from the contract cache
     const [names, setNames] = useState<Record<string, string>>({});

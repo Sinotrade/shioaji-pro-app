@@ -71,6 +71,7 @@ import { contractMarket, hasMarketLevel, isWarrantContract } from '../lib/contra
 import { MARKET_ROW_NO_DATA, marketRowTitle } from '../lib/market-order-text';
 import { WARRANT_FLASH_TEXT, warrantExitBySharesProblem, warrantMarketOrderBlock, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import { flashAccountLabels, flashSymbolLabel } from '../lib/flash-display';
+import { useBranchNames } from '../lib/broker-branch';
 import { flashQtyMemoryText, flashQtySlot, rememberedFlashQty, sanitizeFlashQtySetting, validFlashQty, withRememberedFlashQty, type FlashQtySetting } from '../lib/flash-qty-memory';
 import { expiryTime, isStockFuture, lotsPerContract, spreadOf } from '../lib/flash-link';
 import * as styles from './flash-order.css';
@@ -529,6 +530,7 @@ function FlashOrderTw({
     const live = useTradingLive();
     const accountState = useAccounts();
     const privacy = usePrivacyMode();
+    const branchNames = useBranchNames();
     // 股票與權證走證券（S）；權證可能標成 WRT 或 STK（SDK 1.7 以前），以 contractMarket 判斷
     const market: FlashMarket = contractMarket(contract.security_type) === 'S' ? 'S' : 'F';
     // 權證：只有整張現股（不得零股、不適用信用），外國標的不收市價（docs/qa/warrant-rules.md）
@@ -1875,7 +1877,7 @@ function FlashOrderTw({
     // rows are memo'd: keep the credit labels referentially stable
     const rowCredit = useMemo(() => ({ buy: buyCredit, sell: sellCredit }), [buyCredit, sellCredit]);
     const flashSettings = normalizeChartOrder({ qty, lot }, market);
-    const accountLabels = flashAccountLabels(eligible, privacy);
+    const accountLabels = flashAccountLabels(eligible, privacy, branchNames);
     const accountShort = resolved.following
         ? activeAccount ? `跟隨 ${accountLabels.short(activeAccount)}` : accountsLoading ? '帳戶載入中' : '無可用帳戶'
         : resolved.missing ? (accountsLoading ? '帳戶載入中' : '帳戶不可用')
