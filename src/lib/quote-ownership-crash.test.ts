@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }));
 vi.mock('./runtime', () => ({ getApiBase: () => 'test-api' }));
 vi.mock('./shioaji', () => ({ subscribeQuote: mocks.subscribe, unsubscribeQuote: mocks.unsubscribe }));
-vi.mock('./stream', () => ({ getStreamStatus: () => 'live', subscribeStatusStore: () => () => {}, isStreamOwner: () => false, subscribeStreamOwner: () => () => {} }));
 
 const at = (code: string) => ({ code, security_type: 'STK' as const, exchange: 'TSE' as const, target_code: null });
 type Fn = (e: { data: unknown }) => void;
 class Win {
     dead = false;
+    owner = false;
+    ownerChanged = () => {};
     listeners = new Set<Fn>();
     handlers: Record<string, () => void> = {};
     constructor(readonly search: string) {}
@@ -40,6 +41,8 @@ async function open(search = '', { withLocks = true } = {}) {
     const win = current = new Win(search);
     windows.push(win);
     vi.resetModules();
+    vi.doMock('./stream', () => ({ getStreamStatus: () => 'live', subscribeStatusStore: () => () => {},
+        isStreamOwner: () => win.owner, subscribeStreamOwner: (fn: () => void) => { win.ownerChanged = fn; return () => {}; } }));
     vi.stubGlobal('location', { search });
     vi.stubGlobal('window', { addEventListener: (name: string, fn: () => void) => { win.handlers[name] = fn; } });
     vi.stubGlobal('BroadcastChannel', class {
@@ -148,6 +151,22 @@ describe('quotes held by a popout that died (#94)', () => {
         kill(popout.win);
         await wait(5000);
         expect(released()).toEqual(['2330:Tick']);
+    });
+    // 主視窗不見後由一個彈出視窗接手串流：背景執行釘住哪些行情只有主視窗知道
+    it.each([[true, []], [false, ['pinned:Tick']]] as const)('a popout that owns the stream releases only if a main window answers (main dead=%s)', async (dead, expected) => {
+        const main = await open();
+        main.pinQuote(at('other'), 'Tick');
+        const owner = await open('?popout=chart');
+        const dying = await open('?popout=flash');
+        dying.retainQuote(at('pinned'), 'Tick');
+        await wait(10);
+        if (dead) kill(main.win);
+        owner.win.owner = true;
+        owner.win.ownerChanged();
+        await wait(10);
+        kill(dying.win);
+        await wait(20_000);
+        expect([...new Set(released())]).toEqual(expected);
     });
     it('never guesses without Web Locks: the subscription stays', async () => {
         await open('', { withLocks: false });

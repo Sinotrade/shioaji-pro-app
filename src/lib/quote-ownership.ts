@@ -172,19 +172,21 @@ function watchClient(id: string) {
     watched.set(id, watch);
     void locks.request(lifeLock(id), { signal: watch.signal }, () => { void clientGone(id, watch.signal); }).catch(() => undefined);
 }
-const wantedReplies = new Set<Set<string>>();
+const wantedReplies = new Set<{ keys: Set<string>; answered: boolean }>();
 /** 其他主視窗分頁自己的面板在用的行情（sidecar 的訂閱不分頁面，退了對方也斷） */
 async function askWantedElsewhere() {
-    const keys = new Set<string>();
-    wantedReplies.add(keys);
+    const reply = { keys: new Set<string>(), answered: false };
+    wantedReplies.add(reply);
     channel?.postMessage({ kind: 'wanted?' });
     await new Promise(resolve => setTimeout(resolve, HELD_REPLY_MS));
-    wantedReplies.delete(keys);
-    return keys;
+    wantedReplies.delete(reply);
+    return reply;
 }
 async function clientGone(id: string, signal: AbortSignal) {
-    const elsewhere = clients.get(id)?.size ? await askWantedElsewhere() : new Set<string>();
+    const { keys: elsewhere, answered } = clients.get(id)?.size ? await askWantedElsewhere() : { keys: new Set<string>(), answered: true };
     if (signal.aborted) return;
+    // 主視窗不見、由這個彈出視窗接手時：背景執行還在用哪些行情只有主視窗知道，沒人回答就都留著
+    if (mirror && !answered) return;
     const gone = clients.get(id);
     clients.delete(id);
     watched.delete(id);
@@ -208,7 +210,10 @@ channel?.addEventListener('message', e => {
         return;
     }
     if (e.data?.kind === 'wanted') {
-        if (Array.isArray(e.data.keys)) for (const key of e.data.keys) if (typeof key === 'string') for (const keys of wantedReplies) keys.add(key);
+        if (Array.isArray(e.data.keys)) for (const reply of wantedReplies) {
+            reply.answered = true;
+            for (const key of e.data.keys) if (typeof key === 'string') reply.keys.add(key);
+        }
         return;
     }
     if (!canOwn() || e.data?.kind !== 'desired' || typeof e.data.client !== 'string' || !Array.isArray(e.data.desired)) return;
