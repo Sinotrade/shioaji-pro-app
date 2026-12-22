@@ -8,7 +8,7 @@
 // chart imports it before loadInstances() runs, so persisted instances of
 // custom types survive the DEF_BY_TYPE.has() filter.
 
-import { runCustomOnce } from './custom-compute';
+import { runCustomIsolated } from './custom-compute';
 import type { BarsInput, CustomRunResult } from './custom-runtime';
 import {
     DEF_BY_TYPE,
@@ -164,7 +164,7 @@ export function validateCustom(
     params: Record<string, number>,
     bars?: BarsInput,
 ): Promise<CustomRunResult> {
-    return runCustomOnce(source, bars ?? sampleBars(), params);
+    return runCustomIsolated(source, bars ?? sampleBars(), params);
 }
 
 // register everything saved from previous sessions（module import 時同步跑）

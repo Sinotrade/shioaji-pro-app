@@ -36,7 +36,7 @@ function start(code = workerCode) {
         run(source: string, bars = sampleBars(400), params: Record<string, number> = GOLDEN_PARAMS) {
             sent.length = 0;
             listener!({ data: structuredClone({ source, bars, params }) });
-            return sent[0]!.message!;
+            return sent.find((m) => m.message)!.message!;
         },
     };
 }

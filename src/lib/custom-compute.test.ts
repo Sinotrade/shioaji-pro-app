@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkedResult, COMPUTE_TIMEOUT_MS, CustomFeed, readableScriptError, runCustomInBackground, runCustomOnce, toBarsInput } from './custom-compute';
+import { checkedResult, CustomFeed, readableScriptError, runCustomIsolated, toBarsInput, type ComputeResult } from './custom-compute';
 import type { CustomRunResult } from './custom-runtime';
+import { ISOLATED_START_ERROR, whenOverdue } from './isolated-worker';
 import { DEF_BY_TYPE, type IndicatorDef } from './indicator-defs';
 import type { Candle } from './types/market';
 
 class FakeWorker {
     static all: FakeWorker[] = [];
-    onready: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
     onmessage: ((e: { data: unknown }) => void) | null = null;
     onerror: ((e: { message: string }) => void) | null = null;
     terminated = false;
@@ -15,7 +16,7 @@ class FakeWorker {
     postMessage(m: never) { this.jobs.push(m); }
     terminate() { this.terminated = true; }
 }
-vi.mock('./isolated-worker', () => ({ createIsolatedWorker: () => new FakeWorker() }));
+vi.mock('./isolated-worker', async (original) => ({ ...await original<object>(), createIsolatedWorker: () => new FakeWorker() }));
 
 const candle = (time: number, close = time): Candle => ({ time, open: close, high: close, low: close, close, volume: 1 }) as Candle;
 const result = (values: (number | null)[]): CustomRunResult => ({ outputs: { a: values }, order: ['a'], hints: {}, levels: [] });
@@ -39,36 +40,42 @@ describe('背景計算', () => {
         expect((globalThis as { ranInMainWindow?: boolean }).ranInMainWindow).toBeUndefined();
     });
 
-    it('同一份程式碼沿用同一個 worker；2 秒沒算完就中止並重開', async () => {
-        const first = runCustomInBackground('same', bars, {});
-        const w = FakeWorker.all[0]!;
-        await vi.advanceTimersByTimeAsync(COMPUTE_TIMEOUT_MS * 2); // 還在啟動，不算進時限
-        expect(w.terminated).toBe(false);
-        w.onready!();
-        w.onmessage!({ data: result([1, 2]) });
-        expect((await first).outputs.a).toEqual([1, 2]);
-        const second = runCustomInBackground('same', bars, {});
-        const third = runCustomInBackground('same', bars, {});
-        expect(FakeWorker.all).toHaveLength(1);
-        expect(w.jobs).toHaveLength(2); // 一次一件
-        await vi.advanceTimersByTimeAsync(COMPUTE_TIMEOUT_MS);
-        expect((await second).error).toContain('無窮迴圈');
-        expect(w.terminated).toBe(true);
-        const next = FakeWorker.all[1]!;
-        next.onready!();
-        next.onmessage!({ data: result([3, 4]) });
-        expect((await third).outputs.a).toEqual([3, 4]);
+    it('每次計算用新的 worker，拿到結果就關；同時最多四個，其餘排隊', async () => {
+        const runs = Array.from({ length: 5 }, () => runCustomIsolated('s', bars, {}));
+        expect(FakeWorker.all).toHaveLength(4);
+        FakeWorker.all[0]!.onmessage!({ data: result([1, null]) });
+        expect((await runs[0]!).outputs.a).toEqual([1, null]);
+        expect(FakeWorker.all[0]!.terminated).toBe(true);
+        expect(FakeWorker.all).toHaveLength(5);
+        for (const w of FakeWorker.all.slice(1)) w.onmessage!({ data: result([1, 2]) });
+        await Promise.all(runs);
     });
 
-    it('驗證用的 worker 算完就關；啟動失敗回報原因，不改在主執行緒跑', async () => {
-        const ok = runCustomOnce('v', bars, {});
-        FakeWorker.all[0]!.onready!();
-        FakeWorker.all[0]!.onmessage!({ data: result([1, null]) });
-        await ok;
-        expect(FakeWorker.all[0]!.terminated).toBe(true);
-        const bad = runCustomOnce('v', bars, {});
-        FakeWorker.all[1]!.onerror!({ message: '沒有啟動' });
-        expect(await bad).toMatchObject({ error: '沒有啟動', order: [] });
+    it('超時或沒啟動標成沒算完，程式碼自己的錯誤不標', async () => {
+        const [slow, start, bug] = [1, 2, 3].map(() => runCustomIsolated('s', bars, {}));
+        FakeWorker.all[0]!.ontimeout!();
+        FakeWorker.all[1]!.onerror!({ message: ISOLATED_START_ERROR });
+        FakeWorker.all[2]!.onerror!({ message: 'boom' });
+        expect(await slow).toMatchObject({ unfinished: true, error: expect.stringContaining('2 秒') });
+        expect(await start).toMatchObject({ unfinished: true, error: ISOLATED_START_ERROR });
+        expect((await bug)!.unfinished).toBeUndefined();
+    });
+
+    it('主視窗忙碌或睡眠讓計時器晚觸發時，重新計時而不判定超時', async () => {
+        const overdue = vi.fn();
+        const cancel = whenOverdue(2000, overdue);
+        vi.setSystemTime(Date.now() + 5000); // 計時器觸發時已經晚了 5 秒
+        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(overdue).not.toHaveBeenCalled(); // 重新計時中
+        cancel(); // 排隊的結果進來了
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(overdue).not.toHaveBeenCalled();
+        whenOverdue(2000, overdue);
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(overdue).not.toHaveBeenCalled(); // 先讓排隊的訊息進來
+        await vi.advanceTimersByTimeAsync(400);
+        expect(overdue).toHaveBeenCalledTimes(1);
     });
 
     it('worker 回傳的資料不符格式就不用', () => {
@@ -82,16 +89,17 @@ describe('背景計算', () => {
     it('用到隔離環境沒有的功能時說明原因，其他錯誤照原文', () => {
         expect(readableScriptError('fetch is not defined')).toContain('不能連線');
         expect(readableScriptError("Can't find variable: window")).toContain('window');
+        expect(readableScriptError('globalThis.fetch is not a function')).toContain('不能連線');
         expect(readableScriptError('foo is not defined')).toBe('foo is not defined');
     });
 });
 
 describe('CustomFeed', () => {
     function setup() {
-        const runs: { bars: number[]; done: (r: CustomRunResult) => void }[] = [];
+        const runs: { bars: number[]; done: (r: ComputeResult) => void }[] = [];
         const onChange = vi.fn();
         const feed = new CustomFeed(onChange, (_s, bars) => new Promise((done) => runs.push({ bars: bars.time, done })));
-        const settle = async (i: number, r: CustomRunResult) => { runs[i]!.done(r); await vi.advanceTimersByTimeAsync(60); };
+        const settle = async (i: number, r: ComputeResult) => { runs[i]!.done(r); await vi.advanceTimersByTimeAsync(60); };
         return { runs, onChange, feed, settle };
     }
     const two = [candle(1), candle(2)];
@@ -141,6 +149,24 @@ describe('CustomFeed', () => {
         feed.read('i', def(), two, {}, 'TXF', 2);
         await settle(1, result([10, 20]));
         expect(feed.read('i', def(), [candle(0), ...two], {}, 'TXF', 3).points.a).toEqual([{ time: 0 }, { time: 1, value: 10 }, { time: 2, value: 20 }]);
+    });
+
+    it('沒算完時先自己再試一次；還是不行才顯示原因，之後定時再試，好了就清掉', async () => {
+        const { feed, settle, runs, onChange } = setup();
+        const stuck: ComputeResult = { ...result([]), error: '超時', unfinished: true };
+        const read = () => feed.read('i', def(), two, {}, 'TXF', 1);
+        read();
+        await settle(0, stuck);
+        expect(runs).toHaveLength(2);
+        expect(onChange).not.toHaveBeenCalled();
+        await settle(1, stuck);
+        expect(read().error).toBe('超時');
+        await vi.advanceTimersByTimeAsync(60_000); // 沒有新 K 棒（例如日 K）也會再試
+        expect(runs).toHaveLength(3);
+        await settle(2, result([1, 2]));
+        expect(read()).toEqual({ points: { a: [{ time: 1, value: 1 }, { time: 2, value: 2 }] } });
+        await vi.advanceTimersByTimeAsync(3600_000);
+        expect(runs).toHaveLength(3);
     });
 
     it('多個指標接連算好只通知一次；關閉後不再通知', async () => {

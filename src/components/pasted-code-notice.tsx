@@ -13,8 +13,8 @@ export function usePastedCodeNotice(): { onPaste: () => void; notice: ReactNode 
             <div className={styles.box} role='status'>
                 <TriangleAlert size={16} className={styles.icon} aria-hidden />
                 <div>
-                    <div className={styles.title}>你貼上了程式碼，請先確認來源可信</div>
-                    程式碼只能用 K 棒做計算，不能連線、讀你的資料或下單。但結果可能算錯或刻意誤導，看不懂的程式碼不要拿來做交易判斷。
+                    <div className={styles.title}>貼上別人的程式碼前，請先確認來源</div>
+                    它只能用 K 棒計算，不能連線或下單，但結果可能是錯的。
                 </div>
             </div>
         ) : null,

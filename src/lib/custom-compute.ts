@@ -1,20 +1,24 @@
 // src/lib/custom-compute.ts — 自訂指標的計算：一律在隔離的背景執行緒（isolated-worker.ts），
-// 主執行緒不執行使用者的程式碼。每份程式碼各用一個 worker，互相影響不到，也能單獨中止。
+// 主執行緒不執行使用者的程式碼。
 
 import workerCode from './custom-worker.ts?isolated-worker';
 import type { BarsInput, CustomRunResult } from './custom-runtime';
 import type { IndicatorDef } from './indicator-defs';
 import type { IndicatorPoint } from './indicators';
-import { createIsolatedWorker, type IsolatedWorker } from './isolated-worker';
+import { createIsolatedWorker, ISOLATED_START_ERROR } from './isolated-worker';
 import type { Candle } from './types/market';
 
 export const COMPUTE_TIMEOUT_MS = 2000;
-const IDLE_MS = 5 * 60_000;
+export const TIMEOUT_MESSAGE = `計算超過 ${COMPUTE_TIMEOUT_MS / 1000} 秒，已停止 — 計算量太大，或有不會結束的迴圈`;
+// 沒算完就再試：第一次馬上，之後隔 1 分鐘起逐次加倍，最多 15 分鐘
+const RETRY_MS = 60_000;
+const RETRY_MAX_MS = 15 * 60_000;
 
 /** 隔離環境裡沒有的東西：引擎的英文訊息改成使用者看得懂的說明。 */
 export function readableScriptError(message: string): string {
     const missing = /(?:^|\s)([A-Za-z_$][\w$]*) is not defined/.exec(message)?.[1]
-        ?? /Can't find variable: ([A-Za-z_$][\w$]*)/.exec(message)?.[1];
+        ?? /Can't find variable: ([A-Za-z_$][\w$]*)/.exec(message)?.[1]
+        ?? /(?:globalThis|self)\.([A-Za-z_$][\w$]*) is (?:not a|undefined)/.exec(message)?.[1];
     if (missing && UNAVAILABLE.has(missing)) {
         return `這段程式碼用到 ${missing}，但程式碼只能做計算，不能連線、讀寫資料或操作 App`;
     }
@@ -54,99 +58,39 @@ export function checkedResult(raw: unknown, count: number): CustomRunResult {
     };
 }
 
-interface Job { bars: BarsInput; params: Record<string, number>; done: (result: CustomRunResult) => void }
+export type ComputeResult = CustomRunResult & {
+    /** 沒算完（超時或沒啟動），不是程式碼本身的錯誤：之後值得再試。 */
+    unfinished?: true;
+};
 
-/** 一份程式碼的 worker：一次算一件，超時就中止，下一件重開。 */
-class ComputeSlot {
-    private worker: IsolatedWorker | null = null;
-    private ready = false;
-    private queue: Job[] = [];
-    private current: Job | null = null;
-    private timer: ReturnType<typeof setTimeout> | undefined;
+// 每次計算各用一個全新的 worker，拿到結果就關：程式碼留下的計時器或迴圈不會繼續跑，
+// 上一次的狀態也不會影響下一次。同時最多 MAX_RUNNING 個，其餘排隊。
+const MAX_RUNNING = 4;
+let running = 0;
+const waiting: (() => void)[] = [];
 
-    constructor(private readonly source: string, private readonly onIdle: () => void) {}
-
-    run(bars: BarsInput, params: Record<string, number>): Promise<CustomRunResult> {
-        return new Promise((done) => {
-            this.queue.push({ bars, params, done });
-            this.next();
-        });
-    }
-
-    stop() {
-        clearTimeout(this.timer);
-        this.worker?.terminate();
-        this.worker = null;
-        this.ready = false;
-    }
-
-    private next() {
-        if (this.current) return;
-        clearTimeout(this.timer);
-        const job = this.queue.shift();
-        if (!job) {
-            this.timer = setTimeout(this.onIdle, IDLE_MS);
-            return;
-        }
-        this.current = job;
-        if (this.worker) {
-            if (this.ready) this.send(job);
-            return;
-        }
-        const worker = createIsolatedWorker(workerCode);
-        this.worker = worker;
-        worker.onready = () => {
-            this.ready = true;
-            if (this.current) this.send(this.current);
+export function runCustomIsolated(source: string, bars: BarsInput, params: Record<string, number>): Promise<ComputeResult> {
+    return new Promise((resolve) => {
+        const start = () => {
+            running++;
+            const worker = createIsolatedWorker(workerCode, COMPUTE_TIMEOUT_MS);
+            const finish = (result: ComputeResult) => {
+                worker.terminate();
+                running--;
+                waiting.shift()?.();
+                resolve(result);
+            };
+            worker.onmessage = (e) => finish(checkedResult(e.data, bars.close.length));
+            worker.onerror = (e) => finish({
+                ...failed(readableScriptError(e.message) || '程式碼執行錯誤'),
+                ...(e.message === ISOLATED_START_ERROR ? { unfinished: true as const } : {}),
+            });
+            worker.ontimeout = () => finish({ ...failed(TIMEOUT_MESSAGE), unfinished: true });
+            worker.postMessage({ source, bars, params });
         };
-        worker.onmessage = (e) => {
-            if (this.current) this.finish(checkedResult(e.data, this.current.bars.close.length));
-        };
-        worker.onerror = (e) => {
-            this.stop();
-            this.finish(failed(readableScriptError(e.message) || '程式碼執行錯誤'));
-        };
-    }
-
-    private send(job: Job) {
-        this.timer = setTimeout(() => {
-            this.stop();
-            this.finish(failed(`執行超過 ${COMPUTE_TIMEOUT_MS / 1000} 秒 — 檢查是否有無窮迴圈`));
-        }, COMPUTE_TIMEOUT_MS);
-        this.worker!.postMessage({ source: this.source, bars: job.bars, params: job.params });
-    }
-
-    private finish(result: CustomRunResult) {
-        const job = this.current;
-        if (!job) return;
-        clearTimeout(this.timer);
-        this.current = null;
-        job.done(result);
-        this.next();
-    }
-}
-
-/** 驗證用：每次開新的 worker，算完就關。 */
-export async function runCustomOnce(source: string, bars: BarsInput, params: Record<string, number>): Promise<CustomRunResult> {
-    const slot = new ComputeSlot(source, () => slot.stop());
-    try {
-        return await slot.run(bars, params);
-    } finally {
-        slot.stop();
-    }
-}
-
-const slots = new Map<string, ComputeSlot>();
-export function runCustomInBackground(source: string, bars: BarsInput, params: Record<string, number>): Promise<CustomRunResult> {
-    let slot = slots.get(source);
-    if (!slot) {
-        slot = new ComputeSlot(source, () => {
-            slots.get(source)?.stop();
-            slots.delete(source);
-        });
-        slots.set(source, slot);
-    }
-    return slot.run(bars, params);
+        if (running < MAX_RUNNING) start();
+        else waiting.push(start);
+    });
 }
 
 export function toBarsInput(bars: readonly Candle[]): BarsInput {
@@ -161,7 +105,14 @@ export function toBarsInput(bars: readonly Candle[]): BarsInput {
 }
 
 interface Request { source: string; params: Record<string, number>; paramsKey: string; dataKey: string; version: unknown; bars: BarsInput }
-interface Entry { asked: Request; next: Request | null; from: Request | null; result: CustomRunResult | null }
+interface Entry {
+    asked: Request;
+    next: Request | null;
+    from: Request | null;
+    result: ComputeResult | null;
+    tries: number;
+    retry?: ReturnType<typeof setTimeout>;
+}
 
 const sameSeries = (a: Request, b: Request) => a.source === b.source && a.paramsKey === b.paramsKey && a.dataKey === b.dataKey;
 
@@ -175,7 +126,7 @@ export class CustomFeed {
     private closed = false;
 
     constructor(private readonly onChange: () => void,
-        private readonly run = runCustomInBackground) {}
+        private readonly run: typeof runCustomIsolated = runCustomIsolated) {}
 
     read(id: string, def: IndicatorDef, bars: readonly Candle[], params: Record<string, number>, dataKey: string, version: unknown): {
         points: Record<string, IndicatorPoint[]>;
@@ -190,7 +141,8 @@ export class CustomFeed {
             probe.bars = toBarsInput(bars);
             if (entry && entry.from !== entry.asked) entry.next = probe; // 還在算：只留最新一次
             else {
-                entry = { asked: probe, next: null, from: entry?.from ?? null, result: entry?.result ?? null };
+                clearTimeout(entry?.retry);
+                entry = { asked: probe, next: null, from: entry?.from ?? null, result: entry?.result ?? null, tries: 0 };
                 this.entries.set(id, entry);
                 this.start(id, entry);
             }
@@ -204,25 +156,37 @@ export class CustomFeed {
 
     /** 只保留還在圖上的指標。 */
     retain(ids: ReadonlySet<string>) {
-        for (const id of this.entries.keys()) if (!ids.has(id)) this.entries.delete(id);
+        for (const [id, entry] of this.entries) {
+            if (ids.has(id)) continue;
+            clearTimeout(entry.retry);
+            this.entries.delete(id);
+        }
     }
 
     close() {
         this.closed = true;
         clearTimeout(this.notifyTimer);
-        this.entries.clear();
+        this.retain(new Set());
     }
 
     private start(id: string, entry: Entry) {
         const request = entry.asked;
         void this.run(request.source, request.bars, request.params).then((result) => {
             if (this.closed || this.entries.get(id) !== entry) return;
+            entry.tries++;
+            if (result.unfinished && !entry.next && entry.tries === 1) {
+                this.start(id, entry); // 先自己再試一次，還不算出錯
+                return;
+            }
             entry.from = request;
             entry.result = result;
             if (entry.next) {
                 entry.asked = entry.next;
                 entry.next = null;
+                entry.tries = 0;
                 this.start(id, entry);
+            } else if (result.unfinished) {
+                entry.retry = setTimeout(() => this.start(id, entry), Math.min(RETRY_MS * 2 ** (entry.tries - 2), RETRY_MAX_MS));
             }
             this.notifySoon();
         });

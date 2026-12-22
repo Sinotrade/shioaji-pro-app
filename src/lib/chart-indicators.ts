@@ -30,6 +30,7 @@ export interface IndicatorLegendItem {
     label: string; // e.g. "MA(20)"
     color: string;
     pane: number; // 0 = 主圖
+    error?: string; // 自訂指標算不出來的原因；沒有畫線
 }
 
 // 依目前儲存的指標實例把序列加到 chart 上；回傳 legend 標籤清單
@@ -64,7 +65,12 @@ export function renderIndicatorSeries(
         try {
             if (def.customSource !== undefined) {
                 if (!custom) continue;
-                out = custom.feed.read(inst.id, def, bars, params, custom.dataKey, custom.version).points;
+                const res = custom.feed.read(inst.id, def, bars, params, custom.dataKey, custom.version);
+                if (res.error) {
+                    legend.push({ label: instanceLabel(inst), color: outputStyle(inst, def, def.outputs[0]!.key).color, pane: 0, error: res.error });
+                    continue;
+                }
+                out = res.points;
             } else {
                 out = def.compute(bars, params);
             }
