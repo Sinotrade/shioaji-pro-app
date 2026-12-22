@@ -19,6 +19,7 @@ import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../str
 import { onNotice, type AppNotice } from '../trade';
 import { getAccountState } from '../account-store';
 import { getPrivacyMoney } from '../privacy';
+import { sessionLimits } from '../limit-state';
 import { isChildWindow } from '../window-role';
 import { getTtsEngine } from '../tts';
 import type { TtsEngine } from '../tts';
@@ -368,6 +369,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
     if (!settings.enabled || !settings.quoteEnabled) return;
 
     const state = states.get(code) ?? createSymbolState();
+    const limits = sessionLimits(contract);
     const decision = evaluateBroadcast(
         state,
         {
@@ -376,7 +378,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
             low: Number.isFinite(low) ? low : price,
             chgType: tick?.chg_type,
         },
-        { limitUp: contract.limit_up, limitDown: contract.limit_down },
+        { limitUp: limits.up, limitDown: limits.down },
         toSpeakName(contract.name || contract.code),
         {
             cooldownMs: settings.cooldownSec * 1000,

@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { hasMarketLevel } from '../lib/contract-market';
 import { useContract } from '../lib/contracts-cache';
-import { displayBook, matchesSnapshot } from '../lib/display-book';
+import { displayBook, marketTime, matchesSnapshot } from '../lib/display-book';
 import { getMarketSnapshot, pendingMarketSnapshot, subscribeMarketSnapshots } from '../lib/market-snapshot-store';
 import { fetchSnapshots } from '../lib/shioaji';
 import type { ContractBase } from '../lib/types/contract';
@@ -16,8 +16,9 @@ const NO_CONTRACT = { code: '', exchange: '' } as unknown as ContractBase;
 /**
  * 報價板／五檔的快照墊底。美股（region US）改抓美股快照（SDK 1.8.0b1，
  * fetchSnapshots 不收美股）並轉成台股 Snapshot 形狀，code 是 US:CODE。
+ * since：只要這個時刻之後的台股快照；存著的比較舊就重查一次（每個 since 一次）。
  */
-export function useSnapshotBaseline(code: string, supplied?: Snapshot, suppliedContract?: ContractBase) {
+export function useSnapshotBaseline(code: string, supplied?: Snapshot, suppliedContract?: ContractBase, since?: number) {
     const cachedContract = useContract(code);
     const contract = suppliedContract ?? cachedContract;
     const isUs = contract?.region === 'US';
@@ -27,15 +28,16 @@ export function useSnapshotBaseline(code: string, supplied?: Snapshot, suppliedC
     const suppliedSnapshot = matchesSnapshot(supplied, code, contract?.target_code) ? supplied : undefined;
     // Parent watchlist snapshots may carry a newer Tick timestamp while their
     // L1 still comes from an older BidAsk. Compare depth against raw HTTP time.
-    const snapshot = cached ?? suppliedSnapshot;
-    const key = JSON.stringify([contract?.security_type, contract?.exchange, contract?.target_code || code]);
+    const recent = (s: Snapshot | undefined) => s && (since === undefined || marketTime(s.datetime) >= since) ? s : undefined;
+    const snapshot = recent(cached ?? suppliedSnapshot);
+    const key = JSON.stringify([contract?.security_type, contract?.exchange, contract?.target_code || code, ...(since === undefined ? [] : [since])]);
     const query = useQuery(useCallback(async () => {
         if (!contract) return [];
         // Another panel/watchlist batch may have filled the store since render.
-        const existing = getMarketSnapshot(contract);
+        const existing = recent(getMarketSnapshot(contract));
         return existing ? [existing] : pendingMarketSnapshot(contract) ?? fetchSnapshots([contract]);
     }, [key, contract]), `display-snapshot:${key}`, !!contract && !snapshot && !isUs);
-    const baseline = isUs ? usBaseline : snapshot ?? query.data?.find(s => matchesSnapshot(s, code, contract?.target_code));
+    const baseline = isUs ? usBaseline : snapshot ?? recent(query.data?.find(s => matchesSnapshot(s, code, contract?.target_code)));
     return { snapshot: baseline, contract };
 }
 

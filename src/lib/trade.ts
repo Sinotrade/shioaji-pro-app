@@ -1,3 +1,4 @@
+import { unknownOrderId } from './order-refusal';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { warrantExitBySharesProblem, warrantMarketOrderBlock, warrantOrderProblem } from './warrant-rules';
 import { canTrade } from './account-tradable';
@@ -386,7 +387,7 @@ export async function placeQuickOrder(
         settleHold?.(trade?.order?.id ?? undefined);
         return trade;
     }, (e: unknown) => {
-        settleHold?.((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted ? null : undefined);
+        settleHold?.((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted ? null : unknownOrderId(e));
         throw e;
     });
 }

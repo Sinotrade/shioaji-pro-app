@@ -310,6 +310,7 @@ async function runWithTimeout<T>(
 // (e.g. the Agent idempotency classifier) must not treat it as not sent.
 async function throwApiError(res: Response, path?: string): Promise<never> {
     let detail = '';
+    let reason = ''; // what the server said, without our additions
     let errorCode: string | undefined;
     try {
         const data = (await res.json()) as {
@@ -319,6 +320,7 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
         detail =
             data.message ??
             (typeof data.details === 'string' ? data.details : '');
+        reason = detail.trim();
         if (data.details && typeof data.details !== 'string') {
             const code = (data.details as { error_code?: unknown }).error_code;
             if (typeof code === 'string') errorCode = code;
@@ -329,7 +331,7 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
     }
     const text = (detail || res.statusText).trim();
     const outcome = path && ORDER_OUTCOME_PATHS.has(path)
-        ? classifyHttpOrderError(res.status, errorCode, text)
+        ? classifyHttpOrderError(res.status, errorCode, reason ? text : '')
         : null;
     if (outcome === 'unknown') {
         throw Object.assign(
@@ -343,6 +345,8 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
             status: res.status,
             ...(errorCode ? { errorCode } : {}),
             ...(outcome === 'not-sent' ? { mutationNotStarted: true as const, orderNotConnected: true as const } : {}),
+            // a new order refused: like a Failed answer, no order stands
+            ...(!outcome && res.status === 400 && path?.includes('/order/place_') ? { mutationNotStarted: true as const, orderRefused: true as const } : {}),
         },
     );
 }
@@ -359,10 +363,7 @@ async function finishProxied<T>(proxied: { status: number; body: string; headers
 }
 
 // Order-sending paths whose HTTP errors are classified (#249).
-const ORDER_OUTCOME_PATHS = new Set([
-    '/api/v1/order/place_order',
-    '/api/v1/order/place_comboorder',
-]);
+const ORDER_OUTCOME_PATHS = new Set([...AGENT_HARNESS_MUTATIONS].filter(path => !path.includes('/reserve_')));
 
 // 2xx 但 body 讀不完／解析失敗：委託可能已成立 → 結果不確定
 async function parseDispatchedBody<T>(res: Response, path: string): Promise<T> {

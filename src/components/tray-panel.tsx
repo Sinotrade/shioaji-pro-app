@@ -13,6 +13,7 @@ import type { WatchItem } from '../hooks/use-watchlist';
 import { useWatchlist } from '../hooks/use-watchlist';
 import { failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { contractLinkKey } from '../lib/contract-key';
+import { quoteReference, sessionReference } from '../lib/limit-state';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { isTauri } from '../lib/runtime';
 import {
@@ -32,6 +33,7 @@ import {
     fmtStockLots,
 } from '../lib/utils/format';
 import { AsyncStatus } from './async-status';
+import { useLastingQuery } from '../hooks/use-lasting-query';
 import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
 import * as styles from './tray-panel.css';
@@ -96,7 +98,8 @@ function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
           : index
             ? Number(index.close)
             : item.snapshot?.close || undefined;
-    const ref = index ? Number(index.reference) : item.contract.reference;
+    // 跟著報價推（同報價板）：夜盤的參考價和商品資料的可能不是同一個時段
+    const ref = index ? Number(index.reference) : quoteReference(tick, item.snapshot) ?? sessionReference(item.contract) ?? undefined;
     const pct = us
         ? usMain?.pct
         : close !== undefined && ref
@@ -159,7 +162,7 @@ export function TrayPanel() {
     }, [watchlistIdle, retryLoad]);
 
     const portfolio = useTradingState();
-    const positionsQuery = portfolio.queries.positions;
+    const positionsQuery = useLastingQuery(portfolio.queries.positions);
     const moversPoll = useQuery<ScannerItem[]>(
         useCallback(
             () =>

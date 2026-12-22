@@ -148,7 +148,7 @@ export function CommandPalette({
     };
 
     return (
-        <div className={styles.overlay} onClick={closePalette}
+        <div className={styles.overlay} data-blocks-shortcuts onClick={closePalette}
             onMouseMove={(event) => { pointerPosition.current = { x: event.clientX, y: event.clientY }; }}>
             <div className={styles.box} tabIndex={-1} onClick={(e) => e.stopPropagation()}
                 // Kept rows are inert, so a press on them lands here: keep the focus in the input.

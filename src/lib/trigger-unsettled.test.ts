@@ -11,7 +11,7 @@ const TMF = { code: 'TMFR1', target_code: 'TMFL6', security_type: 'FUT', exchang
 const m = vi.hoisted(() => ({
     order: new Set<(r: OrderEventReport) => void>(),
     tick: new Set<(t: { code: string; close: number }) => void>(),
-    response: null as ((v: unknown) => void) | null,
+    response: new Set<(v: unknown) => void>(),
     accounts: [] as Account[],
     positions: vi.fn(), place: vi.fn(), notify: vi.fn(),
 }));
@@ -21,7 +21,7 @@ vi.mock('./account-store', () => {
 });
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid', isTauri: false }));
 vi.mock('./boot', () => ({ subscribeTradeReports: async () => undefined }));
-vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: typeof m.response) => { m.response = cb; return () => undefined; } }));
+vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: (v: unknown) => void) => { m.response.add(cb); return () => m.response.delete(cb); } }));
 vi.mock('./contracts-cache', () => ({ ensureContract: async () => TMF, getCachedContract: () => TMF }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./shioaji', () => ({ fetchPositions: m.positions, fetchTrades: async () => [], fetchAccountBalance: async () => ({}), fetchMargin: async () => ({}),
@@ -54,9 +54,10 @@ const orderReport = (quantity: number, id = 'hand', action = 'Sell', oc = 'Cover
     status: { exchange_ts: Date.now() / 1000, order_quantity: quantity, cancel_quantity: 0, modified_price: 0 },
     contract: { code: full ? 'TMF' : 'TMFL6', full_code: full, security_type: 'FUT', exchange: 'TAIFEX' } });
 const orderReply = (quantity: number) => act(async () => {
-    m.response!({ account: F1, trade: { contract: { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' },
+    const response = { account: F1, trade: { contract: { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' },
         order: { id: 'hand', ...ids, account: F1, action: 'Sell', price: 0, quantity, order_type: 'IOC', price_type: 'MKT', octype: 'Cover' },
-        status: { status: 'PendingSubmit', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] } } });
+        status: { status: 'PendingSubmit', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] } } };
+    m.response.forEach(cb => cb(response));
     await vi.advanceTimersByTimeAsync(0);
 });
 const deal = (quantity: number, id = 'hand', action = 'Sell', full = '') => emit('FuturesDeal', { event_id: `v1:FD:S:R:${++seq}`, trade_id: id, seqno: id, ordno: id, exchange_seq: `f${seq}`,
@@ -67,7 +68,8 @@ const reasons = () => store.getTradingState().queries.positions.reasons;
 const sent = () => m.place.mock.calls.map(c => c[3]);
 const pending = () => engine.getTriggers().map(t => !!t.pending);
 
-async function boot() {
+/** `held` lots long and confirmed, a stop of `quantity` lots at 22900. */
+async function boot(held = 2, quantity = 2) {
     vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(start);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('BroadcastChannel', undefined); vi.stubGlobal('location', { search: '' });
     const kept = new Map<string, string>();
@@ -76,10 +78,10 @@ async function boot() {
         const cb = (typeof a === 'function' ? a : b) as (lock: object | null) => unknown;
         if (typeof a === 'function' || !(a as { ifAvailable?: boolean }).ifAvailable) return new Promise(() => undefined);
         const r = cb({}); return Promise.resolve(r instanceof Promise ? undefined : r); } } });
-    m.order.clear(); m.tick.clear(); m.accounts = [F1];
+    m.order.clear(); m.tick.clear(); m.response.clear(); m.accounts = [F1];
     m.notify.mockReset();
     m.place.mockReset().mockImplementation(async () => ({ order: { id: 'stop-1' }, status: { status: 'PendingSubmit' } }));
-    m.positions.mockReset().mockImplementation(async (type: string) => type === 'F' ? rows(2) : []);
+    m.positions.mockReset().mockImplementation(async (type: string) => type === 'F' ? rows(held) : []);
     store = await import('./trading-state');
     engine = await import('./trigger-engine');
     function Consumer() { store.useTradingState(); return null; }
@@ -87,9 +89,9 @@ async function boot() {
     engine.startTriggerEngine();
     await wait(2000);
     await act(async () => { await store.refreshTradingState('positions'); });
-    expect(store.getTradingState().positions).toEqual([expect.objectContaining({ code: 'TMFL6', quantity: 2 })]);
+    expect(store.getTradingState().positions).toEqual([expect.objectContaining({ code: 'TMFL6', quantity: held })]);
     expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
-    await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' }, TMF as never);
+    await engine.addChartExit({ code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity, kind: 'stop', octype: 'Cover' }, TMF as never);
     await tick(23000);
 }
 beforeEach(() => boot(), 60_000);
@@ -140,6 +142,130 @@ describe('a futures stop in the second after a manual close', () => {
         for (let i = 0; i < 10; i++) { await tick(22890); await wait(1000); }
         expect(sent()).toEqual([]);
         expect(engine.getTriggers().length === 0 || pending().every(Boolean)).toBe(true);
+    });
+
+    const read = (n: number | 'fail') => m.positions.mockImplementation(async (type: string) => {
+        if (n === 'fail') throw new Error('offline');
+        return type === 'F' ? rows(n) : [];
+    });
+    const refresh = () => act(async () => { await store.refreshTradingState('positions'); });
+    const confirmed = () => expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+
+    it('every read finishes before the broker counts the close: it stays taken off, once, until a read shows it', async () => {
+        await deal(1);
+        await wait(260);
+        await orderReport(1);
+        await orderReply(1);
+        await wait(1000);
+        confirmed();
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2); // still the old quantity
+        await tick(22900);
+        expect(sent()).toEqual([1]);
+
+        await close();
+        await boot(3, 3);
+        await orderReport(1, 'hand', 'Sell', 'Cover', 'TMFL6'); // with full_code: applied at once
+        await deal(1, 'hand', 'Sell', 'TMFL6');
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2);
+        await wait(2000);
+        await refresh(); // the broker is behind: 3 again
+        confirmed();
+        read(2);
+        await wait(2000);
+        await refresh(); // now it shows the close: nothing more to take off
+        await tick(22900);
+        expect(sent()).toEqual([2]);
+    });
+
+    it('closed and bought back the same size: the holding is real, nothing is taken off', async () => {
+        for (const read2 of [2, 0]) { // the snapshot counts both or none, or the close only
+            await close();
+            await boot();
+            await orderReport(2, 'c', 'Sell', 'Cover', 'TMFL6');
+            await deal(2, 'c', 'Sell', 'TMFL6');
+            await orderReport(2, 'b', 'Buy', 'New', 'TMFL6');
+            await deal(2, 'b', 'Buy', 'TMFL6');
+            read(read2);
+            await wait(2000);
+            await refresh();
+            read(2);
+            await wait(2000);
+            await refresh();
+            confirmed();
+            await tick(22900);
+            expect(sent(), String(read2)).toEqual([2]);
+        }
+    });
+
+    it('bought back where no report came: a read 10 s after the close is right', async () => {
+        await orderReport(2, 'c', 'Sell', 'Cover', 'TMFL6');
+        await deal(2, 'c', 'Sell', 'TMFL6');
+        await wait(2000);
+        await refresh();
+        confirmed();
+        const reads = m.positions.mock.calls.length;
+        await wait(9000); // the App reads once more by itself
+        expect(m.positions.mock.calls.length).toBe(reads + 1);
+        await wait(60_000);
+        expect(m.positions.mock.calls.length).toBe(reads + 1);
+        await tick(22900);
+        expect(sent()).toEqual([2]);
+    });
+
+    it('a read shows 0 and the order data never arrives: a first touch later ends the stop and says so', async () => {
+        await deal(2);
+        read(0);
+        await wait(6000);
+        expect(reasons()).toContain('metadata-missing');
+        await tick(22900);
+        await tick(23000); // also when the price moves back
+        expect(engine.getTriggers()).toHaveLength(1);
+        await wait(2000);
+        expect(sent()).toEqual([]);
+        expect(engine.getTriggers()).toEqual([]);
+        expect(m.notify.mock.calls.map(([n]) => (n as { body: string }).body).join('\n')).toContain('沒有可平倉的部位');
+    });
+
+    it('closes counted out of order: never the quantity the read shows', async () => {
+        for (const [shown, goes] of [[3, [2]], [1, []]] as const) { // the second only; nothing explains 1
+            await close();
+            await boot(5, 5);
+            await orderReport(1, 'a');
+            await deal(1, 'a');
+            await orderReport(2, 'b');
+            await deal(2, 'b');
+            read(shown);
+            await wait(1000);
+            expect(store.getTradingState().positions[0]!.quantity).toBe(shown);
+            await tick(22900);
+            await wait(2500);
+            expect(sent(), String(shown)).toEqual(goes);
+            if (!goes.length) expect(pending()).toEqual([true]);
+        }
+    });
+
+    it('an older unsettled close keeps counting when a newer one comes, with every read failing', async () => {
+        await close();
+        await boot(3, 3);
+        read('fail');
+        await orderReport(1, 'a');
+        await deal(1, 'a');
+        await wait(6000);
+        await orderReport(1, 'b');
+        await deal(1, 'b');
+        await tick(22900);
+        await wait(2000);
+        expect(sent()).toEqual([1]);
+    });
+
+    it('a close without its order report and a failed read: taken off when the 2 s end', async () => {
+        read('fail');
+        await deal(1);
+        await wait(300);
+        await tick(22900);
+        expect(sent()).toEqual([]);
+        await wait(2000);
+        expect(sent()).toEqual([1]);
     });
 
     // the position answers `ms` after each query, with what is held when it was asked
@@ -246,5 +372,29 @@ describe('a futures stop in the second after a manual close', () => {
         await tick(22900);
         for (let i = 0; i < 12; i++) await wait(250);
         expect(sent()).toEqual([1]);
+    });
+
+    it('one closed and shown before the order data: the stop does not wait', async () => {
+        await deal(1);
+        read(1);
+        await wait(260);
+        await orderReport(1);
+        await tick(22900);
+        expect(sent()).toEqual([1]);
+    });
+
+    it('all closed, touched, and the price moves back: the stop ends and says so', async () => {
+        await wait(1600);
+        slowRead(() => 0, 200);
+        await orderReport(2);
+        await deal(2);
+        await tick(22900);
+        await tick(23000);
+        expect(engine.getTriggers()).toHaveLength(1);
+        await orderReply(2);
+        for (let i = 0; i < 12; i++) await wait(250);
+        expect(sent()).toEqual([]);
+        expect(engine.getTriggers()).toEqual([]);
+        expect(m.notify.mock.calls.map(([n]) => (n as { body: string }).body).join('\n')).toContain('沒有可平倉的部位');
     });
 });

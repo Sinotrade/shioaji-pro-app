@@ -1,7 +1,7 @@
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder } from '../lib/shared-order';
 import { RefreshButton } from './refresh-button';
-import { reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { useDisplayBook } from '../hooks/use-display-book';
 // src/components/combo-ticket.tsx — 期貨/選擇權組合單（managed 語意，issue #32）
@@ -702,7 +702,7 @@ export function ComboTicket() {
         } catch (e) {
             notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
                 kind: 'err',
-                title: '組合刪單失敗',
+                title: classifyOrderError(e) === 'unknown' ? '組合刪單結果不確定' : '組合刪單失敗',
                 body: e instanceof Error ? e.message : String(e),
             });
         }

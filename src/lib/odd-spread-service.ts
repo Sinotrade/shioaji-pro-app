@@ -44,7 +44,8 @@ import {
 import { retainContractQuotes } from './quote-ownership';
 import { cancelVerifiedOrder, fetchInfo, fetchTrades } from './shioaji';
 import { checkInstance, instanceFromResponse, type InstanceCheck } from './server-instance';
-import { getLastHeartbeat, getQuote, HEARTBEAT_PERIOD_MS, streamConnectionEpoch, subscribeStatusStore } from './stream';
+import { getLastHeartbeat, getQuote, HEARTBEAT_PERIOD_MS, streamConnectionEpoch, subscribeQuoteStore, subscribeStatusStore } from './stream';
+import { isTrialFrame } from './trial-frame';
 import { notify, placeQuickOrder } from './trade';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, NO_TRADE_PERMISSION_TEXT } from './trade-permission';
 import { getTradingState, subscribeTradingState } from './trading-state';
@@ -182,18 +183,46 @@ function bookOf(rec: SpreadExecRecord, odd: boolean): SideBook {
     return { bids: b?.bids ?? [], asks: b?.asks ?? [] };
 }
 
+const TRIAL_WAIT_TEXT = '試撮中，等第一筆真正的五檔再補單';
+const TRIAL_CLOSING_TEXT = '收盤前試撮，之後沒有盤中五檔可以定價，請自行決定是否下單補足';
+const CLOSING_TEXT = '13:25 起是收盤集合競價，不自動補第二腳，請自行決定是否補單';
+const STALE_WAIT_TEXT = '等待補單已跨日，不再自動送出，請自行決定是否補單';
+/** 收盤集合競價開始：這之後第二腳一律不自動送，也不再等 */
+const CLOSING_AUCTION = '13:25';
+const CLOSING_AUCTION_MS = (13 * 60 + 25) * 60_000;
+
+/** 這一腳現在為什麼不能自動補：
+ * - blocked：五檔不能拿來定價（試撮不能成交）；wait＝之後會有真五檔，先等。
+ * - 其他：五檔可以定價，只是不自動送（13:25 起、或等待已跨日），使用者可以自己補。 */
+function autoHold(rec: SpreadExecRecord, odd: boolean, now = Date.now()): { reason: string; blocked: boolean; wait?: number } | null {
+    const book = getQuote(rec.contract.code, odd)?.bidask;
+    const day = taipeiDayStart(now);
+    const waiting = rec.state.pendingHedge?.waiting;
+    const trial = !!book && isTrialFrame(book);
+    if (waiting && waiting !== day) return { reason: STALE_WAIT_TEXT, blocked: trial };
+    // 看電腦時間也看五檔時間：成交在 13:25 後才到時，手上的五檔可能還是 13:25 前的
+    if (now >= day + CLOSING_AUCTION_MS || (book?.time ?? '') >= CLOSING_AUCTION) {
+        return { reason: trial ? TRIAL_CLOSING_TEXT : CLOSING_TEXT, blocked: trial };
+    }
+    // 等待中重新整理：還沒收到任何五檔就繼續等
+    if (trial || (!book && waiting)) return { reason: TRIAL_WAIT_TEXT, blocked: true, wait: day };
+    return null;
+}
+
 function contextFor(rec: SpreadExecRecord): ExecContext {
     return {
         currentGen,
         quoteHedge: (leg: LegKind, action, quantity) => {
             const plan = rec.state.plan;
             const odd = leg === 'odd';
+            const hold = autoHold(rec, odd);
+            if (hold?.blocked) return { ok: false, orders: [], reason: hold.reason, wait: hold.wait };
             // 計畫中最差的那一檔（買取最高、賣取最低）
             const oddPrices = plan.oddOrders.map(o => o.price);
             const plannedPrice = !odd ? plan.roundPrice
                 : oddPrices.length === 0 ? 0
                     : action === 'Buy' ? Math.max(...oddPrices) : Math.min(...oddPrices);
-            return repriceHedge({
+            const quote = repriceHedge({
                 book: bookOf(rec, odd),
                 odd,
                 action,
@@ -204,6 +233,8 @@ function contextFor(rec: SpreadExecRecord): ExecContext {
                 step: (p, dir) => stepPrice(rec.contract, p, dir),
                 fees: rec.fees,
             });
+            if (!hold) return quote;
+            return quote.ok ? { ...quote, hold: hold.reason } : { ...quote, reason: `${quote.reason}；${hold.reason}` };
         },
     };
 }
@@ -234,15 +265,44 @@ function update(id: string, event: ExecEvent) {
     for (const c of commands) run(next, c);
     if (isTerminalPhase(state.phase)) releaseQuotes(id);
     else retainQuotes(next);
+    watchTrialEnd(id);
+}
+
+// 等試撮結束的執行：補單那一腳的五檔一可以定價就重算一次；到了 13:25 不管有沒有五檔都
+// 重算（結束等待，立刻請使用者決定）
+const trialWatches = new Map<string, { leg: LegKind; stop: () => void }>();
+
+function watchTrialEnd(id: string) {
+    const rec = records.find(r => r.id === id);
+    const p = rec?.state.pendingHedge;
+    const leg = p?.waiting ? p.leg : undefined;
+    const cur = trialWatches.get(id);
+    if (cur?.leg === leg) return;
+    cur?.stop();
+    trialWatches.delete(id);
+    if (!rec || !leg) return;
+    const odd = leg === 'odd';
+    const stop = subscribeQuoteStore(rec.contract.code, () => {
+        const now = records.find(r => r.id === id);
+        if (now && envMatches(now.env) && !autoHold(now, odd)?.wait) update(id, { type: 'refresh' });
+    }, odd);
+    const now = Date.now();
+    // 晚一點點才響：確定已過 13:25。環境不符時這次重算會先保留，同一環境回來再處理
+    const timer = setTimeout(() => update(id, { type: 'refresh' }), Math.max(0, taipeiDayStart(now) + CLOSING_AUCTION_MS - now) + 100);
+    trialWatches.set(id, { leg, stop: () => { stop(); clearTimeout(timer); } });
 }
 
 function announce(rec: SpreadExecRecord, before: ExecState) {
     const { phase } = rec.state;
-    if (phase === before.phase) return;
+    const waiting = !!rec.state.pendingHedge?.waiting;
+    // 等待與否只影響「未配對」的說明；其他狀態（例如結果未確認）不因此重複通知
+    if (phase === before.phase && (phase !== 'hedgeDecision' || waiting === !!before.pendingHedge?.waiting)) return;
     const code = rec.contract.code;
     const sum = execSummary(rec.state);
     if (phase === 'unknown') {
         notify({ kind: 'err', title: '整零價差：委託結果未確認', body: `${code}：有委託可能已送出但未收到回應，已暫停第二腳，請核對委託；勿直接重送` });
+    } else if (phase === 'hedgeDecision' && waiting) {
+        notify({ kind: 'info', title: '整零價差：試撮中，先不補第二腳', body: `${code}：第一腳已成交、第二腳還沒送；${TRIAL_WAIT_TEXT}，到時自動送出` });
     } else if (phase === 'hedgeDecision') {
         notify({ kind: 'err', title: '整零價差：未配對待處理', body: `${code}：${rec.state.pendingHedge?.reason ?? ''}；請在面板選擇補單或取消` });
     } else if (isTerminalPhase(phase)) {
@@ -613,7 +673,7 @@ export function startOddSpreadService() {
     subscribeStatusStore(() => { void reconcile(); });
     resumeHeld();
     // 接回後以總量重算一次（例如重新發出因重新整理遺失回應的多餘補單刪單）
-    for (const r of records) if (!isSettled(r)) update(r.id, { type: 'refresh' });
+    for (const r of records) if (!isSettled(r)) { update(r.id, { type: 'refresh' }); watchTrialEnd(r.id); }
 }
 
 export interface StartSpreadRequest {
@@ -827,6 +887,8 @@ export function setAuthRetryBaseForTest(ms: number) {
 
 export function resetOddSpreadServiceForTest() {
     for (const id of [...releases.keys()]) releaseQuotes(id);
+    for (const w of trialWatches.values()) w.stop();
+    trialWatches.clear();
     records = [];
     started = false;
     listeners.clear();
