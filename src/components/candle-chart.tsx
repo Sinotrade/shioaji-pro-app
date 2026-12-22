@@ -2418,6 +2418,7 @@ export function CandleChart({
     const crosshairFree = useChartCrosshairFree();
     const drawings = useChartDrawings({
         contract,
+        panelId,
         contextKey: `${tf.minutes}:${sessionKey}:${historySeq}:${recoverySeq}`,
         hostRef,
         chartRef,
@@ -2732,6 +2733,8 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+    // 隱藏全部畫圖中（#406）：圖上寫明，免得以為畫圖不見了。各自隱藏的物件不算在內
+    const hiddenDrawings = drawings.allHidden ? drawings.drawings.filter((d) => !d.hidden).length : 0;
     const fillTip = showFills && fillsEnabled && !fillListOpen && shownMode === 'observe' && !drawings.tool && fillView.hoveredFills.length > 0;
     // 換根或提示框消失時，停留夠久的那根才寫進 lastFillBarRef
     const tipTime = fillTip ? fillView.hoveredFills[0]!.time : null;
@@ -2986,6 +2989,7 @@ export function CandleChart({
                 )}
                 {(showOhlc ||
                     modeHintEl ||
+                    hiddenDrawings > 0 ||
                     workingOrders.length > 0 ||
                     triggers.length > 0 ||
                     instances.length > 0 ||
@@ -3045,6 +3049,18 @@ export function CandleChart({
                             </Popover>
                         )}
                         {modeHintEl}
+                        {/* 只有「恢復顯示」接滑鼠，其餘是文字：底下的圖表與委託線照常操作。按了整條消失，遮罩接住雙擊的第二下，不會點到圖上或刪單 */}
+                        {hiddenDrawings > 0 && (
+                            <div className={styles.hintSlot}>
+                                <div className={styles.drawHint} style={hintMaxWidth} role='status'>
+                                    <EyeOff aria-hidden className={icon.inline} /> 已隱藏 {hiddenDrawings} 個畫圖 ·{' '}
+                                    <button type='button' className={styles.drawHintAction}
+                                        onClick={() => { setClickShield(true); drawings.setAllHidden(false); }}>
+                                        恢復顯示
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                         {mainLegendInsts.map((inst) =>
                             renderLegendRow(inst),
                         )}
