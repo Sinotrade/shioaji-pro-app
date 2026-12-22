@@ -168,6 +168,16 @@ describe('Sparkline', () => {
         expect(line).toBeNull();
     });
 
+    it('流量還有就是連假：直接往回查，不排進 K 線也在用的重查節流（#650）', async () => {
+        vi.setSystemTime(new Date('2026-12-04T09:05:00+08:00')); // 過了前一次流量查詢的共用時間
+        mocks.usage.mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+        mocks.kbars.mockResolvedValue(kbars([]));
+        await mount({ contract: contract('LONGWEEKEND') });
+        await dwell();
+        expect(mocks.kbars).toHaveBeenCalledTimes(2);
+        expect(mocks.retry).not.toHaveBeenCalled();
+    });
+
     it('流量用完就不排重查（#650）', async () => {
         vi.setSystemTime(new Date('2026-12-04T09:10:00+08:00')); // 過了前一次流量查詢的共用時間
         mocks.usage.mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });

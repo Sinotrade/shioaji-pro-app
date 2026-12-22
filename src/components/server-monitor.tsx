@@ -81,7 +81,7 @@ export function ServerMonitor() {
                 <span className={styles.caption}>每日登入限制 1,000 次；目前累計未提供。</span>
             </Card>
         </div>
-        <p className={styles.note}>80% 為 App 提醒門檻。額度耗盡時 ticks／snapshots／kbars 可能回空。所有查詢（行情、商品、委託、帳務）都計入，即時推送不消耗這項流量，不能用額度判定 SSE 是否正常。</p>
+        <p className={styles.note}>80% 為 App 提醒門檻。額度耗盡時行情查詢（ticks／snapshots／kbars 等）回空，下單、委託與帳務查詢照常。所有查詢（行情、商品、委託、帳務）都計入，即時推送不消耗這項流量，不能用額度判定 SSE 是否正常。</p>
         <h3 className={styles.subtitle}>查詢壓力 · 本 Server</h3>
         <p className={styles.caption}>backend · 所有來源（使用者／背景／Dashboard）· 最近 5 分鐘。只計完成量，與 incoming／gateway 不相加。</p>
         <div className={styles.cards}>

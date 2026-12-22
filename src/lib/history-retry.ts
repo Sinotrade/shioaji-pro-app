@@ -81,14 +81,20 @@ export function scheduleRetry(key: string, run: (revision: number) => void, used
     return () => { if (jobs.delete(job)) arm(); };
 }
 
+/** 開盤後這幾秒內還沒有這一盤的 K 棒是正常的（K 棒晚一點才發布） */
+export const OPEN_GRACE_S = 300;
+/** ok 沒有缺；wait 剛開盤，之後的行情再判斷；early 歷史是開盤前後查的，本來就還沒有；missing 該有卻沒有 */
+export type SessionHistory = 'ok' | 'wait' | 'early' | 'missing';
+
 /**
- * 這筆行情證明它所在的盤已經有成交，歷史（最後一根的時間 last）卻一根都沒有。
+ * 這筆行情證明它所在的盤已經有成交，歷史（askedAt 查的，最後一根的時間 last）卻一根都沒有。
  * 看交易所的累計量，不看日曆：冷門商品的第一筆、休市後、當天上市都不會誤判。
- * 指數沒有累計量，但開盤後一直在發布：開盤 5 分鐘後還沒有才算。
+ * 指數沒有累計量，但開盤後一直在發布，過了 OPEN_GRACE_S 就該有。
  */
-export function sessionHistoryMissing(kind: SessionKind, last: number, quote: { time: number; volume?: number; total?: number }): boolean {
+export function sessionHistory(kind: SessionKind, last: number, askedAt: number, quote: { time: number; volume?: number; total?: number }): SessionHistory {
     const win = sessionWindowFor(kind, quote.time);
-    if (!(quote.time >= win.start && quote.time <= win.end + CLOSE_GRACE) || last > win.start) return false;
-    if (kind === 'IND') return quote.time - win.start > 300;
-    return (quote.total ?? 0) > (quote.volume ?? 0);
+    if (!(quote.time >= win.start && quote.time <= win.end + CLOSE_GRACE) || last > win.start) return 'ok';
+    if (kind !== 'IND' && !((quote.total ?? 0) > (quote.volume ?? 0))) return 'ok';
+    if (quote.time - win.start <= OPEN_GRACE_S) return 'wait';
+    return askedAt - win.start <= OPEN_GRACE_S ? 'early' : 'missing';
 }

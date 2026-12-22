@@ -33,11 +33,13 @@ describe('空的查詢結果先確認流量 (#650)', () => {
         await vi.advanceTimersByTimeAsync(6_000);
         await expect(ask()).rejects.toThrow(q.quotaUsedText());
     });
-    it('文字：恢復時刻已過就寫明天', () => {
+    it('文字：恢復時刻已過就寫隔天的日期', () => {
         const at = (time: string) => q.quotaUsedText(Date.parse(`2026-12-22T${time}+08:00`));
         expect(at('07:59:59')).toBe('今日 API 查詢流量已用完（含委託、帳務查詢），08:00 恢復；即時推送不受影響');
-        expect(at('08:00:00')).toBe('今日 API 查詢流量已用完（含委託、帳務查詢），明天 08:00 恢復；即時推送不受影響');
-        expect(at('00:10:00')).not.toContain('明天');
+        expect(at('08:00:00')).toBe('今日 API 查詢流量已用完（含委託、帳務查詢），12/23 08:00 恢復；即時推送不受影響');
+        expect(at('23:59:59')).toBe(at('08:00:00')); // 過了午夜還留在畫面上也對
+        expect(at('00:10:00')).toBe(at('07:59:59'));
+        expect(q.quotaUsedText(Date.parse('2026-12-31T20:00:00+08:00'))).toContain('1/1 08:00');
         expect(q.quotaMessage(at('07:00:00'))).toBe(at('07:00:00'));
     });
     it('流量端點沒有回應：10 秒後當查不到', async () => {

@@ -30,7 +30,7 @@ import { CandleChart } from './candle-chart';
 import { resetChartHistoryCacheForTest } from '../lib/chart-history';
 
 const PARTIAL = '部分歷史沒有查到，請更新歷史';
-const USED = '今日 API 查詢流量已用完（含委託、帳務查詢），明天 08:00 恢復；即時推送不受影響';
+const USED = '今日 API 查詢流量已用完（含委託、帳務查詢），12/23 08:00 恢復；即時推送不受影響';
 const usage = (remaining: number) => async () => ({ connections: 1, bytes: 1000 - remaining, limit_bytes: 1000, remaining_bytes: remaining });
 const future = (code = 'MXFR1') => ({ code, security_type: 'FUT', exchange: 'TAIFEX', target_code: 'MXFA7' }) as any;
 const stock = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null } as any;
@@ -150,6 +150,16 @@ describe('K 線只有前幾天的歷史 (#650)', () => {
         m.kbars.mockResolvedValue(kbars([['2026-12-18T09:00:00', '2026-12-18T13:30:00', () => 1500]]));
         expect(text(await mount(stock))).toContain(USED);
     });
+    it('流量恢復後重查成功，今天本來就沒有新的：流量用完的說明消失', async () => {
+        const friday = kbars([['2026-12-18T09:00:00', '2026-12-18T13:30:00', () => 1500]]);
+        m.usage.mockImplementation(usage(0));
+        m.kbars.mockResolvedValue(friday);
+        const r = await mount(stock);
+        expect(text(r)).toContain(USED);
+        m.usage.mockImplementation(usage(1000));
+        await wait(12 * 60_000);
+        expect(text(r)).not.toContain('流量已用完');
+    });
     it('換商品或關閉面板就不再查', async () => {
         const r = await mount(future());
         await live();
@@ -204,14 +214,25 @@ describe('歷史真的到那裡為止：不重查、不說沒有查到 (#650)', 
         vi.setSystemTime(new Date('2026-12-22T09:00:05+08:00'));
         await quiet(stock, kbars([]), () => trade('2330', '2026-12-22', '09:00:03', 50, 3, 3));
     });
-    it('成交剛發生、K 棒晚一點才發布：再查一次就有，不顯示說明', async () => {
+    const before = kbars([['2026-12-21T09:00:00', '2026-12-21T13:30:00', () => 1500]]);
+    it.each([['開盤前就開著', '08:50:00'], ['剛開盤時打開', '09:00:40']])('%s的圖：過了寬限也不多查一次', async (_n, time) => {
+        vi.setSystemTime(new Date(`2026-12-22T${time}+08:00`));
+        await quiet(stock, before, async () => {
+            for (const [at, total] of [['09:00:45', 5000], ['09:04:00', 9000], ['09:06:00', 12000], ['09:20:00', 20000]] as const) {
+                vi.setSystemTime(new Date(`2026-12-22T${at}+08:00`));
+                await trade('2330', '2026-12-22', at, 1500, 3, total);
+            }
+        });
+    });
+    it('剛開盤時打開、之後流量用完：過了寬限說明', async () => {
         vi.setSystemTime(new Date('2026-12-22T09:00:40+08:00'));
-        m.kbars.mockResolvedValue(kbars([['2026-12-21T09:00:00', '2026-12-21T13:30:00', () => 1500]]));
+        m.kbars.mockResolvedValue(before);
         const r = await mount(stock);
+        m.usage.mockImplementation(usage(-5));
         await trade('2330', '2026-12-22', '09:00:45', 1500, 3, 5000);
-        expect(text(r)).not.toContain(PARTIAL);
-        m.kbars.mockResolvedValue(kbars([['2026-12-21T09:00:00', '2026-12-21T13:30:00', () => 1500], ['2026-12-22T09:00:00', '2026-12-22T09:02:00', () => 1500]]));
-        await wait(900_000);
-        expect(text(r)).not.toContain(PARTIAL);
+        expect(text(r)).not.toContain(USED);
+        vi.setSystemTime(new Date('2026-12-22T09:06:00+08:00'));
+        await trade('2330', '2026-12-22', '09:06:00', 1500, 3, 12000);
+        expect(text(r)).toContain(USED);
     });
 });

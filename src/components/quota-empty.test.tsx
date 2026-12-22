@@ -36,7 +36,7 @@ import { TickTape } from './tick-tape';
 import { VolProfile } from './vol-profile';
 import { resetChartHistoryCacheForTest } from '../lib/chart-history';
 
-const USED = '今日 API 查詢流量已用完（含委託、帳務查詢），明天 08:00 恢復；即時推送不受影響';
+const USED = '今日 API 查詢流量已用完（含委託、帳務查詢），9/26 08:00 恢復；即時推送不受影響';
 const UNKNOWN = '無法確認';
 const usage = (remaining: number) => ({ connections: 1, bytes: 2_147_483_648 - remaining, limit_bytes: 2_147_483_648, remaining_bytes: remaining });
 const used = () => Promise.resolve(usage(0));

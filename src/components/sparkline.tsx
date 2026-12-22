@@ -122,7 +122,7 @@ export function Sparkline({
 
     // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，恢復後再查一次（#650）
     const [retrySeq, setRetrySeq] = useState(0);
-    // 查到空的可能是連假，也可能是一時沒查到：不馬上往回多查，過一下再查一次就好
+    // 往回多查幾天：連假後第一次查的範圍裡沒有交易日
     const lookBack = useRef(false);
     const stopReset = useRef(() => {});
     useEffect(() => () => { stopReset.current(); lookBack.current = false; }, [contract]);
@@ -144,7 +144,12 @@ export function Sparkline({
                 const afterReset = () => { stopReset.current = onQuotaReset(again); };
                 stopReset.current();
                 if (quota === 'used') afterReset();
-                else if (!lookBack.current) {
+                else if (lookBack.current) return;
+                else if (quota === 'left') {
+                    // 流量還有，空的就是真的沒有（連假）：直接往回查，不去排 K 線也在用的重查節流
+                    lookBack.current = true;
+                    again();
+                } else {
                     stopReset.current = scheduleRetry(`spark|${sourceOf(contract)}`, () => { lookBack.current = true; again(); }, afterReset);
                 }
                 return;

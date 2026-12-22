@@ -12,8 +12,10 @@ export type QuotaCheck = 'used' | 'left' | 'unknown';
 const QUOTA_RESET_HOUR = 8;
 const USED_PREFIX = '今日 API 查詢流量已用完';
 export function quotaUsedText(now = Date.now()): string {
-    const hour = new Date(now + 8 * 3600_000).getUTCHours();
-    const at = `${hour >= QUOTA_RESET_HOUR ? '明天 ' : ''}${String(QUOTA_RESET_HOUR).padStart(2, '0')}:00`;
+    // 隔天才恢復的寫日期，不寫「明天」：說明會一直留在畫面上，過了午夜也要對
+    const today = new Date(now + 8 * 3600_000);
+    const next = new Date(now + 32 * 3600_000);
+    const at = `${today.getUTCHours() >= QUOTA_RESET_HOUR ? `${next.getUTCMonth() + 1}/${next.getUTCDate()} ` : ''}${String(QUOTA_RESET_HOUR).padStart(2, '0')}:00`;
     return `${USED_PREFIX}（含委託、帳務查詢），${at} 恢復；即時推送不受影響`;
 }
 export const QUOTA_UNKNOWN_TEXT = '沒有查到資料，流量狀態也查不到，無法確認是否真的沒有資料';
@@ -30,7 +32,7 @@ export function quotaMessage(error: unknown): string | null {
     const text = error instanceof Error ? error.message : error;
     return typeof text === 'string' && (text.startsWith(USED_PREFIX) || text === QUOTA_UNKNOWN_TEXT) ? text : null;
 }
-const isUsedMessage = (error: unknown) => !!quotaMessage(error)?.startsWith(USED_PREFIX);
+export const isQuotaUsedText = (error: unknown) => !!quotaMessage(error)?.startsWith(USED_PREFIX);
 
 /** 空的結果、流量也查不到：可能真的沒有資料，圖表之後收到成交時照空結果的規則再查 */
 export const emptyUnconfirmed = (error: unknown) => error instanceof EmptyAnswerError && error.quota === 'unknown';
@@ -111,7 +113,7 @@ export function onQuotaReset(run: () => void): () => void {
 
 /** 面板因流量用完沒查到資料（error 是說明文字或錯誤）：重置後重查一次 */
 export function useReloadAfterQuotaReset(error: unknown, reload: () => void) {
-    const used = isUsedMessage(error);
+    const used = isQuotaUsedText(error);
     const latest = useRef(reload);
     latest.current = reload;
     useEffect(() => used ? onQuotaReset(() => latest.current()) : undefined, [used]);
