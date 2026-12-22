@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
     settingUnreadable: false,
     create: null as null | ((a: { program: OrderProgram }) => Promise<unknown>),
     programs: [] as unknown[],
+    revision: undefined as number | undefined,
     trading: { positions: [], queries: { positions: { updatedAt: null as number | null, needsReconcile: false, error: null },
         account: { updatedAt: null, needsReconcile: false, error: null } }, margin: undefined as unknown, marginAccount: undefined as string | undefined },
     refresh: vi.fn(async (_scope?: string) => undefined),
@@ -126,7 +127,7 @@ beforeEach(() => {
         if (m.engineDown && cmd.startsWith('execution_')) throw new Error('背景執行尚未啟動');
         if (cmd === 'execution_status') return { enabled: m.enabled, state: 'live', env: 'simulation', serverId: 'http://sim.invalid',
             lastError: null, partitionErrors: [], programs: m.programs.length, activePrograms: m.programs.length, revision: 1 };
-        if (cmd === 'execution_programs') return { revision: m.programs.length + 1, programs: m.programs };
+        if (cmd === 'execution_programs') return { revision: m.revision ?? m.programs.length + 1, programs: m.programs };
         if (cmd === 'execution_list_pending_confirm') return { version: 1, runId: 'r', sequence: 1, uncleanShutdown: false, items: [] };
         return { accepted: true, notices: [], revision: 9 };
     });
@@ -1078,5 +1079,100 @@ describe('指定時間送單 of this window is named as one in its notices', () 
         await vi.advanceTimersByTimeAsync(4000);
         expect(m.place).not.toHaveBeenCalled();
         expect(m.notify.mock.calls.map(([n]) => (n as { title: string }).title)).toEqual(['指定時間送單未送出']);
+    });
+});
+
+describe('finished background 觸價單、二擇一、指定時間送單 show under 已結束（今日）', () => {
+    const NOW = Date.UTC(2026, 11, 22, 3, 0);
+    type Lv = OrderProgram['levels'][number];
+    const slot = (status: string, over: object = {}) => ({ key: 'k', role: 'entry', leg: 'entry', cycle: 0, qty: 2, status, orderId: 'o', filled: 0,
+        fills: {}, fillTs: {}, detail: null, acknowledged: false, cancel: null, ...over });
+    const time = { type: 'time', at: NOW - 500, order: { priceType: 'MKT', timeInForce: 'IOC' } } as never;
+    const prog = (id: string, levels: Partial<Lv>[], over: Partial<OrderProgram> = {}): OrderProgram => {
+        const base = program();
+        return { ...base, id, createdAt: NOW - 60_000, updatedAt: NOW, levels: levels.map((lv, i) => ({ ...base.levels[0]!, id: `L${i + 1}`, qty: 2, phase: 'done', ...lv })), ...over } as OrderProgram;
+    };
+    async function view() {
+        const { projectRows } = await import('./conditional/rows');
+        return projectRows({ triggers: engine.getDisplayTriggers(), brackets: [], exits: [], ended: engine.getEndedTriggers(),
+            pendingConfirm: [], bgPrograms: bg.getBackgroundPrograms(), feedMissing: [], executing: true, envNow: SIM, streamLive: true, now: Date.now() });
+    }
+    const see = async (...programs: OrderProgram[]) => { m.programs = programs; m.revision = (m.revision ?? 100) + 1; await bg.refreshBackground(); return view(); };
+    afterEach(() => { m.revision = undefined; });
+    beforeEach(() => { vi.setSystemTime(NOW + 1000); m.enabled = true; });
+
+    it('觸價單: listed once its order goes out, follows the order, stays after the program is dropped, counted once throughout', async () => {
+        await boot();
+        const at = (status: string, phase: string, over: object = {}, t = 0) => prog('trg:a', [{ phase: phase as never, orders: [slot(status, over)] as never }], { updatedAt: NOW + t, version: 4 + t });
+        const texts: string[] = [];
+        for (const p of [at('pendingSubmit', 'working'), at('working', 'working', { filled: 1 }, 1), at('filled', 'done', { filled: 2 }, 2)]) {
+            const v = await see(p);
+            expect(v.counts.firedToday).toBe(1);
+            expect(v.ended).toHaveLength(1);
+            texts.push(v.ended[0]!.status.text);
+        }
+        expect(texts).toEqual(['已觸發 · 委託送出中', '已觸發 · 委託已送出 1/2', '已觸發 · 全部成交 2/2']);
+        const v = await see();
+        expect(v.counts).toMatchObject({ firedToday: 1, active: 0 });
+        expect(v.ended[0]).toMatchObject({ kind: 'trigger', code: 'TXFR1', status: { text: '已觸發 · 全部成交 2/2', tone: 'ok' } });
+        expect(v.ended[0]!.source).toMatchObject({ ended: { at: NOW, reason: 'fired' } });
+        expect(v.ended[0]!.history.map(h => h.at)).toEqual([NOW - 60_000, NOW]);
+        expect(engine.getTriggers()).toHaveLength(0);
+    });
+
+    it.each([
+        ['refused before sending', slot('notSent', { detail: '超過單筆上限' }), '已觸發 · 委託未送出：超過單筆上限', 'disabled'],
+        ['an engine code is left out', slot('notSent', { detail: 'notSent' }), '已觸發 · 委託未送出', 'disabled'],
+        ['partly filled', slot('ended', { filled: 1 }), '已觸發 · 部分成交 1/2，其餘已結束', 'done'],
+        ['never filled', slot('ended', { detail: 'sessionEnded' }), '已觸發 · 委託未成交，已結束', 'done'],
+        ['outcome unknown', slot('unknown'), '已觸發 · 委託結果不明，請核對委託', 'unknown'],
+        ['unknown, checked by the user', slot('ended', { acknowledged: true }), '已觸發 · 委託結果不明，已人工核對', 'disabled'],
+    ])('%s: never shown as a plain success', async (_n, order, text, phase) => {
+        await boot();
+        const v = await see(prog('trg:a', [{ phase: phase as never, orders: [order] as never }]));
+        expect(v.ended.map(r => r.status)).toEqual([{ text, tone: 'err' }]);
+        expect(v.ended[0]!.history.at(-1)!.tone).toBe('warn');
+        expect(v.counts.firedToday).toBe(1);
+    });
+
+    it('二擇一: the side that went off and the one it took off, one count', async () => {
+        await boot();
+        const v = await see(prog('trg:oco', [{ orders: [slot('filled', { filled: 2 })] as never }, { detail: 'ocoCancelled' }], { ocoLevels: true }));
+        expect(v.ended.map(r => [r.kind, r.status.text]).sort()).toEqual([['oco', '另一邊觸發，已刪除'], ['oco', '已觸發 · 全部成交 2/2']].sort());
+        expect((await see()).counts.firedToday).toBe(1);
+    });
+    it('二擇一 成交後刪對應口數: the waiting side is still active, not ended', async () => {
+        await boot();
+        const v = await see(prog('trg:oco', [{ phase: 'working', orders: [slot('working')] as never }, { phase: 'idle', ocoLock: 'L1' }], { ocoLevels: true, ocoMode: 'fill' } as never));
+        expect(v.ended).toHaveLength(1);
+        expect(v.rows).toHaveLength(1);
+    });
+
+    it('指定時間送單: sent', async () => {
+        await boot();
+        const v = await see(prog('trg:t', [{ entry: time, orders: [slot('filled', { filled: 2 })] as never }]));
+        expect(v.ended.map(r => [r.kind, r.status.text])).toEqual([['time', '已觸發 · 全部成交 2/2']]);
+    });
+
+    it.each([
+        ['expired', {}, 'expired', '有效期已過'],
+        ['timeMissed', { entry: time }, 'expired', '有效期已過'],
+        ['stopped', {}, 'cancelled', '已取消'],
+        ['cancelled', {}, 'cancelled', '已取消'],
+        ['ocoFilled', {}, 'oco', '另一邊觸發，已刪除'],
+    ])('ended without an order (%s): listed with why, not counted', async (detail, over, reason, text) => {
+        await boot();
+        await see(prog('trg:a', [{ detail, ...over }]));
+        const v = await see();
+        expect(v.counts.firedToday).toBe(0);
+        expect(v.ended.map(r => [(r.source as { ended: { reason: string } }).ended.reason, r.status.text])).toEqual([[reason, text]]);
+    });
+
+    it('still watching, waiting for the user, of another day, or a bracket: not listed', async () => {
+        await boot();
+        const v = await see(prog('trg:idle', [{ phase: 'idle' }]), prog('trg:ask', [{ phase: 'needsConfirm', pending: { leg: 'entry', price: 19800, ts: NOW, reason: 'restart' } as never }]),
+            prog('trg:old', [{ orders: [slot('filled', { filled: 2 })] as never }], { updatedAt: NOW - 3 * 86_400_000 }),
+            prog('bkt:x', [{ orders: [slot('filled', { filled: 2 })] as never }], { kind: 'bracket' }));
+        expect(v.ended.filter(r => r.source.type === 'ended')).toHaveLength(0);
     });
 });

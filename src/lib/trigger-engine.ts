@@ -81,7 +81,8 @@ import {
     backgroundEligible,
     backgroundGroupEligible,
     backgroundRowId,
-    endedFlattens,
+    backgroundResultOk,
+    endedConditions,
     isBackgroundId,
     programForNewGroup,
     programForNewTrigger,
@@ -455,18 +456,23 @@ function recordEnded(t: TriggerOrder, reason: EndedTrigger['reason'], detail?: s
     if (t.bracketId) return;
     const text = endedReasonText(t, reason);
     ended = [...ended.filter(e => e.id !== t.id), { id: t.id, trigger: withHistory(t, detail ? `${text}：${detail}` : text,
-        reason === 'fired' ? 'ok' : undefined, at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
+        reason !== 'fired' ? undefined : backgroundResultOk(detail) ? 'ok' : 'warn', at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
 }
 
-/** 收盤前平倉 the background engine finished with: remembered here like this
- * window's own, before its program is dropped from the engine. */
+/** Conditions the background engine is through with (觸價單、二擇一、指定時間):
+ * remembered here like this window's own, before their program is dropped
+ * from the engine. One whose order still works is updated as it goes. */
 function recordBackgroundEnded() {
     const now = Date.now();
-    const fresh = endedFlattens(getBackgroundPrograms())
-        .filter(e => sameTradingDay(e.at, now) && !ended.some(x => x.id === e.trigger.id));
+    const known = new Map(ended.map(x => [x.id, x]));
+    const fresh = endedConditions(getBackgroundPrograms()).filter(e => {
+        const was = known.get(e.trigger.id);
+        return sameTradingDay(e.at, now) && (!was || was.reason !== e.reason || was.detail !== e.detail);
+    });
     if (!fresh.length) return;
     for (const { trigger: t, reason, detail, at } of fresh) {
-        recordEnded(withHistory(t, `建立 · ${describe(t)}`, undefined, t.createdAt), reason, detail, at);
+        // the time it went off stays while its order is followed
+        recordEnded(withHistory(t, `建立 · ${describe(t)}`, undefined, t.createdAt), reason, detail, known.get(t.id)?.at ?? at);
     }
     commit();
 }
