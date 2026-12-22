@@ -39,6 +39,8 @@ describe('classifyHttpOrderError (#249)', () => {
         [500, undefined, 'internal', 'unknown'],
         [503, 'NotConnected', 'not connected', 'not-sent'],
         [503, undefined, 'NotConnected: upstream not connected', 'not-sent'],
+        [503, undefined, 'STS Service Unavailable', 'not-sent'],
+        [503, undefined, 'CA verify service unavailable', 'not-sent'],
         [503, undefined, 'GTRADE unavailable', 'unknown'],
         [503, undefined, 'GTRADE error: 500 - x', 'unknown'],
         [503, 'Other', 'Other: x', 'unknown'],
@@ -58,9 +60,17 @@ describe('a 400 around an error of the order gateway', () => {
     it.each(['502: <html>bad gateway</html>', '502 Bad Gateway: x', '500 Internal Server Error: x', '408: x', 'Decode: x', 'Protocol: x', 'InvalidResponse: x', 'Order: x', 'Query: x', 'Encoding: x', 'Internal: x', 'UpstreamError: x', 'decode 2xx body: expected value', 'error decoding response body', ''])('%j: the order may stand', message => {
         expect(classifyHttpOrderError(400, undefined, message)).toBe('unknown');
     });
-    it.each(['EntryReject: 額度不足', '422: bad params', '價格超出漲跌停', 'Account not signed: x'])('%j is a refusal', message => {
+    it.each(['EntryReject: 額度不足', 'BadRequest: x', 'InvalidField: x', 'MissingAccount: x', 'AccountNotAllowed: x', '422: bad params', '價格超出漲跌停', 'Account not signed: x'])('%j is a refusal', message => {
         expect(classifyHttpOrderError(400, undefined, message)).toBeNull();
     });
+});
+
+it('a 406 "Please sign … first." is an unknown send, any other 406 a failure', async () => {
+    expect(classifyHttpOrderError(406, undefined, 'Account Not Acceptable.')).toBeNull();
+    vi.stubGlobal('fetch', vi.fn(async () => json(406, { code: 406, message: 'Please sign F0020001234567 first.' })));
+    const error = await failure(apiPost('/api/v1/order/place_order', {}));
+    expect(classifyOrderError(error)).toBe('unknown');
+    expect(error.mutationNotStarted).toBeUndefined();
 });
 
 describe('apiPost order errors (#249)', () => {

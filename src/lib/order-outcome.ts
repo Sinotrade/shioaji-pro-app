@@ -10,8 +10,10 @@
 //   - 結果不確定：409、408、`OrderOutcomeUnknown`（error_code 或訊息）、502／504／其他 5xx、
 //     送單逾時（api.ts runWithTimeout 標的 mutationOutcomeUnknown）
 //     沒有原因、或原因是閘道錯誤的 400（見 refused400）、
-//     不是 `NotConnected` 的 503（後端逾時或出錯被轉成 503，例如美股的「GTRADE unavailable」）
-//   - 未送出：送出前就擋下（mutationNotStarted）、401 `Token is expired`、`NotConnected`
+//     不是 `NotConnected` 的 503（後端逾時或出錯被轉成 503，例如美股的「GTRADE unavailable」）、
+//     406「Please sign … first.」（模擬環境帳戶未簽署，委託仍可能成立）
+//   - 未送出：送出前就擋下（mutationNotStarted）、401 `Token is expired`、`NotConnected`、
+//     503 的「STS Service Unavailable」「CA verify service unavailable」（驗章在送單之前）
 //   - 其他（券商拒單、4xx 參數錯誤）：下單失敗
 //
 // 任何結果都不會自動重送；結果不確定時只自動「更新委託」一次做對帳。
@@ -28,7 +30,7 @@ export const NOT_CONNECTED_CODE = 'NotConnected';
  * the ones from after the send. A refusal is a reason to read, or one of these
  * codes; without a reason, or with any other code, the order may stand. Same
  * rule as the background engine. */
-const REFUSAL_CODES: ReadonlySet<string> = new Set(['EntryReject', '400', '403', '422']);
+const REFUSAL_CODES: ReadonlySet<string> = new Set(['EntryReject', 'BadRequest', 'InvalidField', 'MissingAccount', 'AccountNotAllowed', '400', '403', '422']);
 function refused400(message: string): boolean {
     if (!message || /^(408|5\d\d)\b|decode 2xx body|response body/.test(message)) return false;
     const code = /^(\w+):/.exec(message)?.[1];
@@ -43,9 +45,12 @@ export function classifyHttpOrderError(
 ): 'unknown' | 'not-sent' | null {
     if (errorCode === OUTCOME_UNKNOWN_CODE || message.includes(OUTCOME_UNKNOWN_CODE)) return 'unknown';
     if (errorCode === NOT_CONNECTED_CODE || message.includes(NOT_CONNECTED_CODE)) return 'not-sent';
+    // the simulation's answer for an account not signed yet; the order can stand
+    if (status === 406 && /Please sign\b.*\bfirst/.test(message)) return 'unknown';
     if (status === 409 || status === 408 || (status === 400 && !refused400(message.trim()))) return 'unknown';
-    // 401 Token is expired: checked before anything is sent
+    // checked before anything is sent
     if (status === 401 && message.includes('Token is expired')) return 'not-sent';
+    if (status === 503 && /STS Service Unavailable|CA verify service unavailable/.test(message)) return 'not-sent';
     if (status >= 500) return 'unknown';
     return null;
 }
