@@ -7,6 +7,7 @@ vi.mock('./stream', () => ({ registerCodeAlias: vi.fn(), onContractEvent: (l: (e
 vi.mock('./tick-bands', () => ({ prefetchTickBands: vi.fn() }));
 import { getCachedContract, primeContract, refreshCachedContracts } from './contracts-cache';
 import { startContractRefresh } from './contract-refresh';
+import { contractRefreshDiagnostics } from './contract-refresh-log';
 
 const c = (code: string, security_type: string, reference: number) => ({ code, security_type, target_code: null, reference, limit_up: reference * 1.1, limit_down: reference * 0.9 }) as unknown as ContractInfo;
 const event = (security_type: string | null, patch = {}) => m.emit!({ region: 'TW', security_type, base_changed: false, info_changed: true, ...patch });
@@ -40,23 +41,6 @@ it('a reconnect or maintenance (no type) re-reads everything; an event without c
     expect(asked().sort()).toEqual(['2330', 'TXFR1']);
 });
 
-it('a failed read is asked once, keeps the old values and logs its type and status only', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    primeContract(c('MXFR1', 'FUT', 100));
-    m.resolve.mockRejectedValue(Object.assign(new Error('GET /contracts/TXFR1 500'), { status: 500 }));
-    event('FUT');
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(asked().sort()).toEqual(['MXFR1', 'TXFR1']);
-    expect(getCachedContract('TXFR1')!.reference).toBe(100);
-    expect(warn.mock.calls).toEqual([['[contracts] refresh failed: type=FUT status=500 error=Error']]);
-    // 下一次通知照常重讀
-    m.resolve.mockImplementation(async (code: string, type: string) => c(code, type, 200));
-    event('FUT');
-    await vi.advanceTimersByTimeAsync(300);
-    expect(getCachedContract('TXFR1')!.reference).toBe(200);
-    warn.mockRestore();
-});
-
 it('the same content keeps the object; a late answer of an older read does not win', async () => {
     const before = getCachedContract('TXFR1');
     m.resolve.mockResolvedValue({ ...before });
@@ -69,4 +53,25 @@ it('the same content keeps the object; a late answer of an older read does not w
     late(c('TXFR1', 'FUT', 150));
     await old;
     expect(getCachedContract('TXFR1')!.reference).toBe(200);
+});
+
+it('a failed read is asked once, keeps the old values and logs its type and status only', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    primeContract(c('MXFR1', 'FUT', 100));
+    m.resolve.mockRejectedValue(Object.assign(new Error('GET /contracts/TXFR1 500'), { status: 500 }));
+    event('FUT');
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(asked().sort()).toEqual(['MXFR1', 'TXFR1']);
+    expect(getCachedContract('TXFR1')!.reference).toBe(100);
+    expect(warn.mock.calls).toEqual([['[contracts] refresh failed: type=FUT status=500 error=Error']]);
+    const lines = contractRefreshDiagnostics().split('\n');
+    expect(lines).toEqual(['--- Contract refresh failures (last 1) ---', expect.stringMatching(/^\d{4}-\S+Z window=\S+ type=FUT status=500 error=Error$/)]);
+    for (let i = 0; i < 12; i++) await refreshCachedContracts('FUT');
+    expect(contractRefreshDiagnostics().split('\n')).toHaveLength(11); // 只留最近 10 筆
+    // 下一次通知照常重讀
+    m.resolve.mockImplementation(async (code: string, type: string) => c(code, type, 200));
+    event('FUT');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(getCachedContract('TXFR1')!.reference).toBe(200);
+    warn.mockRestore();
 });

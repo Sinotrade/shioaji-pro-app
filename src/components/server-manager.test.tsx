@@ -38,6 +38,7 @@ import { ApplyGuidePanel } from './apply-guide-panel';
 import { requestApplyGuide } from '../lib/apply-guide-reentry';
 import { getStoredSpawnKeyHash, setStoredSpawnKeyHash } from '../lib/spawn-keys';
 import { recordAgentRuntimeFailure } from '../lib/agent-diagnostics';
+import { noteContractRefreshFailure } from '../lib/contract-refresh-log';
 const updateState = { phase: 'idle' };
 const one = { id: 'one', name: '主帳號', environment: 'simulation' as const, caPath: '', hasCA: false, apiKeyMasked: '••••1234', createdAt: '2026-10-20', secretState: 'stored' as const, credentialBackend: 'system' as const, revision: 'one-rev' };
 const two = { ...one, id: 'two', name: '備用帳號', environment: 'production' as const, hasCA: true, hasCaPassword: true, caPath: '/fixture/ca.pfx', revision: 'two-rev' };
@@ -374,6 +375,7 @@ describe('credential profiles in server settings', () => {
     it('includes the Agent runtime exit cause in copied server diagnostics', async () => {
         const copy = vi.fn(async (_text: string) => undefined);
         vi.stubGlobal('navigator', { platform: 'test', clipboard: { writeText: copy } });
+        noteContractRefreshFailure('type=FUT status=500 error=Error');
         recordAgentRuntimeFailure('Claude 連線失敗', 'exit code: 3\nInvalid settings\nAuthorization: Bearer hidden-token');
         await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); });
         await click('複製診斷');
@@ -381,6 +383,7 @@ describe('credential profiles in server settings', () => {
             await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(expect.stringContaining('exit code: 3\nInvalid settings')));
         });
         expect(copy.mock.calls[0]![0]).not.toContain('hidden-token');
+        expect(copy.mock.calls[0]![0]).toMatch(/Contract refresh failures \(last 1\) ---\n\S+Z window=\S+ type=FUT status=500 error=Error/);
     });
     it('opens the in-app apply guide from 伺服器設定 › 帳號 and returns to the account editor for the CA password', async () => {
         mocks.guideOpen.mockResolvedValue('overlay');

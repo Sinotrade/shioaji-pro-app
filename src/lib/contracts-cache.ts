@@ -2,6 +2,7 @@
 // Resolves Contract V2 identities and exposes a useSyncExternalStore hook.
 
 import { useSyncExternalStore } from 'react';
+import { noteContractRefreshFailure } from './contract-refresh-log';
 import { limitsCurrent } from './limit-state';
 import { resolveContract } from './shioaji';
 import { registerCodeAlias } from './stream';
@@ -133,7 +134,7 @@ export async function refreshCachedContracts(
         if (result.status !== 'fulfilled') {
             const error = result.reason as { status?: unknown; name?: unknown } | null;
             const line = `type=${previous.security_type} status=${error?.status ?? 'none'} error=${error?.name ?? 'unknown'}`;
-            if (!logged.has(line)) console.warn(`[contracts] refresh failed: ${line}`);
+            if (!logged.has(line)) noteContractRefreshFailure(line);
             logged.add(line);
             return;
         }
