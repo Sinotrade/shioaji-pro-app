@@ -31,6 +31,11 @@ const gridTrade = (account: Account, price: number, id: string) => ({ account, c
 
 const learn = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
 
+// 送出的委託有編號，更新後列在委託裡
+let rows: Trade[] = [];
+const place = async (_c: unknown, o: { price: number }) => { const t = gridTrade(accounts[0]!, o.price, `new${rows.length + 1}`); rows.push(t); return t; };
+const relist = () => act(async () => { view.update(createElement(GridTicket, { contract, trades: [...rows] })); });
+
 beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
@@ -39,7 +44,8 @@ beforeEach(() => {
     h.accounts.forEach(a => { a.signed = true; });
     m.selected = 'A'; m.dropped = false; m.blocked = null; m.confirmOn = true;
     m.confirm.mockResolvedValue(true);
-    m.future.mockResolvedValue({});
+    rows = [];
+    m.future.mockImplementation(place);
     m.cancel.mockResolvedValue({});
     m.info.mockRejectedValue(new Error('down'));
 });
@@ -197,9 +203,10 @@ it.each(['全撤', '動態跟隨現價'])('#563 鋪單%s 不刪共用 id，說�
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
     const { recordGridOwner } = await import('./grid-ticket');
-    recordGridOwner(accounts[0]!, 'shared', 'grid:p1');
+    recordGridOwner(accounts[0]!, 'shared', 'grid:p1', { code: 'TMF', action: 'Buy', ordno: 'A0001' });
     const t = gridTrade(accounts[0]!, 90, 'shared');
     t.order.seqno = '000000';
+    t.order.ordno = 'A0001';
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [t], panelId: 'p1' })); });
     await act(async () => { btn('解鎖鋪單').props.onClick(); });
     await act(async () => { learn(true); btn(action).props.onClick(); });
@@ -221,7 +228,9 @@ it.each([true, false])('follow pauses while the server mode is unknown and goes 
     expect(m.info).toHaveBeenCalled();
     expect(m.notify).not.toHaveBeenCalled(); // 帳戶沒有被誤判成不可用
     m.info.mockImplementation(async () => { learn(simulation); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_100); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_600); });
+    await relist();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
     expect(m.future).toHaveBeenCalledTimes(5);
     expect(text(btn('動態跟隨'))).toContain('動態跟隨中');
     expect(text(view.root)).not.toContain('還無法確認伺服器');
@@ -243,14 +252,15 @@ it('follow sends nothing more when the mode is lost during a cycle, and lays the
         if (sent.length === 1) forgetServerInfo('');
         opts.beforeDispatch();
         sent.push(o.price);
-        return {};
+        return place(_c, o);
     });
     await render();
     await act(async () => { learn(true); btn('動態跟隨現價').props.onClick(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2_600); });
     expect(sent).toEqual([99]);
-    m.future.mockImplementation(async (_c: unknown, o: { price: number }) => { sent.push(o.price); return {}; });
+    m.future.mockImplementation(async (_c: unknown, o: { price: number }) => { sent.push(o.price); return place(_c, o); });
     await act(async () => { learn(true); });
+    await relist();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_600); });
     expect(sent).toEqual([99, 98, 97, 96, 95]);
 });
