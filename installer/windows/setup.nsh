@@ -1092,6 +1092,29 @@ Function SjOptionsContent
   !insertmacro SjLabelEx $SjHint 140 1265 2480 90 "" 0
   !insertmacro SjControl $SjDefaultLink Link 2470 1260 700 100 "$(sjUseDefault)"
   !insertmacro SjColor $SjDefaultLink ${SJ_LINK} ${SJ_PAGE}
+  ; Underlined, and as wide as its text so that it ends at the right margin.
+  StrCpy $0 12
+  Call SjScale
+  IntOp $0 0 - $0
+  System::Call 'gdi32::CreateFontW(i r0, i 0, i 0, i 0, i 400, i 0, i 1, i 0, i 1, i 0, i 0, i 5, i 0, w "$(^Font)") p .R4'
+  SendMessage $SjDefaultLink ${WM_SETFONT} $R4 0
+  System::Call 'user32::GetDC(p $SjPage) p .r8'
+  System::Call 'gdi32::SelectObject(p r8, p R4)'
+  System::Call '*(i, i) p .r9'
+  StrCpy $R5 "$(sjUseDefault)"
+  StrLen $7 $R5
+  System::Call 'gdi32::GetTextExtentPoint32W(p r8, w R5, i r7, p r9)'
+  System::Call '*$9(i .R6, i)'
+  System::Free $9
+  System::Call 'user32::ReleaseDC(p $SjPage, p r8)'
+  IntOp $R6 $R6 + 4
+  StrCpy $1 3170
+  StrCpy $2 1260
+  StrCpy $3 100
+  StrCpy $4 100
+  Call SjMap
+  IntOp $1 $1 - $R6
+  System::Call 'user32::SetWindowPos(p $SjDefaultLink, p 0, i r1, i r2, i R6, i r4, i 0x14)'
   ${NSD_OnClick} $SjDefaultLink SjOnDefault
 
   !insertmacro SjLabel $R3 140 1480 2000 90 "$(sjOptions)" ${SJ_MUTED}
@@ -1530,6 +1553,11 @@ Function SjFinishPage
   Call SjHero
   Call SjHideShield
   !insertmacro SjButtons "$(sjOpenApp)" 800 "$(sjClose)"
+  ; NSIS leaves "Cancel" and the X of the window off after the install page.
+  GetDlgItem $R4 $HWNDPARENT 2
+  EnableWindow $R4 1
+  System::Call 'user32::GetSystemMenu(p $HWNDPARENT, i 0) p .r1'
+  System::Call 'user32::EnableMenuItem(p r1, i 0xF060, i 0)'
   !insertmacro SjIcon $R3 "ok" 140 1186 22
   ${If} $SjExisting = 1
     !insertmacro SjLabel $SjTitle 320 1180 2850 130 "$(sjUpdated)" "FFFFFF"
