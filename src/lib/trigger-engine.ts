@@ -41,6 +41,7 @@ import {
     applyExitFill,
     applyExitOrderReport,
     exitAccounted,
+    exitCancelled,
     exitRowFinality,
     fillsFromTrade,
     matchDeal,
@@ -298,6 +299,9 @@ function loadExecutorState() {
     // An exit still `sending` when the app went away has an unknown outcome.
     exits = readJson<ExitRecord[]>(EXITS_KEY, []).filter(e => e && typeof e.id === 'string')
         .map(e => e.status === 'sending' ? { ...e, status: 'unknown' as const, detail: '送單期間 App 重新載入，結果未知' } : e);
+    dealt.clear();
+    unshown.clear();
+    for (const e of exits) dealt.set(e.id, { keys: new Set(Object.keys(e.fills ?? {})), quantity: e.filled });
     const arr = readJson<unknown>(ENDED_KEY, []);
     ended = Array.isArray(arr) ? (arr as EndedTrigger[]).filter(e => e && typeof e.id === 'string' && e.trigger && typeof e.at === 'number') : [];
 }
@@ -1714,7 +1718,10 @@ function reservedShares(key: string): number {
 function closablePosition(account: AccountRef, orderCode: string, action: Action): number | null {
     const state = getTradingState();
     const q = state.queries?.positions;
-    if (!q || q.updatedAt === null || q.needsReconcile) return null;
+    if (!q || q.updatedAt === null) return null;
+    // cost-estimate: the close is already taken off the quantity, only the
+    // cost of what is left is estimated. Any other reason: quantity unknown.
+    if (q.needsReconcile && !(q.reasons?.length && q.reasons.every(reason => reason === 'cost-estimate'))) return null;
     const direction = action === 'Sell' ? 'Buy' : 'Sell';
     const rows = state.positions.filter(p => p.account && p.account.account_type === account.account_type
         && p.account.broker_id === account.broker_id && p.account.account_id === account.account_id
@@ -1723,6 +1730,79 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
         && (account.account_type !== 'S' || !('cond' in p) || !p.cond || p.cond === 'Cash'));
     // stock positions are held in shares
     return rows.reduce((s, p) => s + p.quantity, 0);
+}
+
+// ---- fills the position view does not show yet (#568) ----
+//
+// An exit's Cancel report can arrive before the deals of the lots it did
+// fill, and a listing before their deal reports. Those lots are gone, though
+// the position still counts them: they are taken off when the next exit is
+// sized. Nothing waits for them. Whatever is not certain (no returned
+// quantity, position unknown) is sized as if this did not exist.
+
+/** Fills of each exit the position view was told of (deal reports; the ones
+ * known at load are in the positions read since). */
+const dealt = new Map<string, { keys: Set<string>; quantity: number }>();
+/** Exits with fills known otherwise, and the position when they were learned. */
+const unshown = new Map<string, { at: number; updatedAt: number | null; closable: number; dealt: number }>();
+/** Past this a missing deal report no longer reduces an exit. */
+const UNSHOWN_MS = 60_000;
+
+const dealtOf = (e: ExitRecord) => dealt.get(e.id)?.quantity ?? 0;
+/** Shares for stocks, contracts for futures (as closablePosition). */
+const exitUnit = (e: ExitRecord) => e.market === 'stock' && !isOddLot(e.orderLot) ? SHARES_PER_LOT : 1;
+const dealtUnder = (key: string) => exits.filter(e => e.reserveKey === key).reduce((s, e) => s + dealtOf(e) * exitUnit(e), 0);
+
+function noteDealt(rec: ExitRecord, report: OrderEventReport) {
+    const m = matchDeal(report, rec.orderId!, rec.account, rec.market, rec.orderCode, rec.action);
+    if (m.kind !== 'fill') return;
+    const seen = dealt.get(rec.id) ?? { keys: new Set<string>(), quantity: 0 };
+    if (seen.keys.has(m.fill.key)) return;
+    seen.keys.add(m.fill.key);
+    seen.quantity += m.fill.quantity;
+    dealt.set(rec.id, seen);
+}
+
+/** Lots of an exit that filled for certain: its counted fills, and once it
+ * ended whatever was not returned. A Cancel report states that operation
+ * only; lots taken off earlier are in the order row and its reports. */
+function knownFilled(e: ExitRecord): number {
+    const returned = exitCancelled(e);
+    if (e.status !== 'incomplete' || returned <= 0 || e.fillConflict) return e.filled;
+    const row = getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e));
+    if (!row) return e.filled;
+    const listed = Number(row.status.cancel_quantity) || 0;
+    // a row that has not taken the Cancel yet holds only the earlier ones
+    const total = ['Cancelled', 'Filled'].includes(row.status.status) ? listed : listed + returned;
+    const reported = recentReportsFor(envBase(e.env), e.orderId!).reduce((s, r) => s
+        + (r.kind === 'order' && !r.failed && (r.opType === 'UpdateQty' || r.opType === 'Cancel') ? r.cancelQuantity : 0), 0);
+    return Math.max(e.filled, e.quantity - Math.max(returned, total, reported));
+}
+
+function noteUnshown(e: ExitRecord) {
+    if (!e.orderId || knownFilled(e) <= dealtOf(e)) return;
+    const old = unshown.get(e.id);
+    if (old && performance.now() - old.at < UNSHOWN_MS) return;
+    const closable = closablePosition(e.account, e.orderCode, e.action);
+    if (closable === null) return;
+    unshown.set(e.id, { at: performance.now(), closable, dealt: dealtUnder(e.reserveKey),
+        updatedAt: getTradingState().queries?.positions?.updatedAt ?? null });
+}
+
+/** What the position still counts although it is gone. */
+function unshownUnder(key: string, closable: number): number {
+    const updatedAt = getTradingState().queries?.positions?.updatedAt ?? null;
+    const reported = dealtUnder(key);
+    let gone = 0;
+    let shown = 0;
+    for (const e of exits) {
+        const u = e.reserveKey === key ? unshown.get(e.id) : undefined;
+        if (!u || u.updatedAt !== updatedAt || performance.now() - u.at >= UNSHOWN_MS) continue;
+        gone += Math.max(0, knownFilled(e) - dealtOf(e)) * exitUnit(e);
+        // the position fell by more than the deal reports: a read showed them
+        shown = Math.max(shown, u.closable - closable - (reported - u.dealt));
+    }
+    return Math.max(0, gone - shown);
 }
 
 /** Decide the exit quantity for a firing trigger.
@@ -1840,6 +1920,8 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
     const shares = (list: readonly ExitRecord[]) => list
         .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
     if (t.action === 'Sell') {
+        // open reasons, an estimated cost included: never refused as an entry
+        if (getTradingState().queries?.positions?.needsReconcile) return false;
         const held = closablePosition(t.account, t.orderCode, 'Sell');
         return held !== null && held - shares(earlier) < own;
     }
@@ -1859,7 +1941,8 @@ function planFor(t: TriggerOrder) {
     // capped by what is still to cover from the order reports
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t);
     const reserveKey = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
-    const closable = t.bracketId || t.closeOnly ? closablePosition(t.account!, t.orderCode!, t.action) : null;
+    const position = t.bracketId || t.closeOnly ? closablePosition(t.account!, t.orderCode!, t.action) : null;
+    const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
     if (t.account?.account_type !== 'S') return planExitQuantity(t, reservedQuantity(reserveKey), closable);
     // Stocks: holdings and reservations are compared in shares, then expressed
     // in this exit's unit (whole lots for 整股, shares for 零股).
@@ -1939,6 +2022,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
         return next;
     });
     if (changed) {
+        noteUnshown(changed);
         commit();
         emitExit(changed);
         settleOco(changed);
@@ -2183,7 +2267,9 @@ function scheduleIocCheck(id: string, previous?: string) {
 function applyExitReport(report: OrderEventReport, base: string) {
     const orderId = report.kind === 'deal' ? report.tradeId : report.id;
     for (const rec of exits.slice()) {
-        if (rec.orderId !== orderId || !acceptsFills(rec) || !reportEnvMatches(rec.env, base)) continue;
+        if (rec.orderId !== orderId || !reportEnvMatches(rec.env, base)) continue;
+        if (report.kind === 'deal') noteDealt(rec, report);
+        if (!acceptsFills(rec)) continue;
         const changed = updateExit(rec.id, e => {
             if (report.kind === 'order') return applyExitOrderReport(e, report, e.account, Date.now());
             const m = matchDeal(report, orderId, e.account, e.market, e.orderCode, e.action);
