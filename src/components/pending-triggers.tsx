@@ -7,6 +7,7 @@
 import { triggerCreditText } from '../lib/trigger-credit';
 import { useEffect, useRef, useState } from 'react';
 import { dismissBracket } from '../lib/bracket';
+import { exitHoldText } from '../lib/bracket-core';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import {
     actionLabel,
@@ -140,7 +141,7 @@ function Row({ trigger, price, envNow, sending }: {
             </div>
             {trigger.pending && (
                 <span className={styles.hint}>
-                    原因：{RESTORE_REASON_TEXT[trigger.pending.reason ?? 'restart']}，系統沒有自動送單
+                    原因：{exitHoldText(trigger.history) ?? RESTORE_REASON_TEXT[trigger.pending.reason ?? 'restart']}，系統沒有自動送單
                     {`（偵測時價格 ${fmtPrice(trigger.pending.price)}）`}
                 </span>
             )}
