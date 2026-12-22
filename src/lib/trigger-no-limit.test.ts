@@ -164,8 +164,8 @@ describe('stops of a stock matched by periodic call auction', () => {
         m.ensure.mockResolvedValue(P);
         m.positions = [{ code: '00646', direction: 'Buy', quantity: 3000, cond: 'Cash', account: ACCT }]; m.positionsAt = Date.now();
         await boot();
-        await stop();
-        await engine.addTrigger({ code: '00646', condition: 'below', price: 59, action: 'Sell', quantity: 3, kind: 'stop' }, P as never);
+        for (const price of [61, 59])
+            await engine.addTrigger({ code: '00646', condition: 'below', price, action: 'Sell', quantity: 3, kind: 'stop', closeOnly: true }, P as never);
         await tick(60.5);
         await tick(58);
         const sold = m.place.mock.calls.reduce((n, c) => n + (c[3] as number), 0);

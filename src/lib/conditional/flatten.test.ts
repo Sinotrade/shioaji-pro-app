@@ -230,9 +230,10 @@ describe('executeFlatten', () => {
         expect((await sell(AUCTION, 1000)).prices).toEqual([['Sell', 900, 1]]);
     });
 
-    it('零股 in continuous trading: today\'s limit, not the App\'s copy; whole lots at market read nothing', async () => {
+    it('零股 in continuous trading: today\'s limit, not the App\'s copy; whole lots at market with today\'s copy read nothing', async () => {
         expect((await sell('2026-10-08T02:00:00Z', 300)).prices).toEqual([['Sell', 900, 300]]);
         m.order = []; m.place.mockClear();
+        m.cached = { limit_up: 1100, limit_down: 900, update_date: '2026/10/08' };
         expect((await sell('2026-10-08T02:00:00Z', 2000)).prices).toEqual([['Sell', null, 2]]);
         expect(m.order).not.toContain('contract:2330');
     });
