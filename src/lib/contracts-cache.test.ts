@@ -302,6 +302,24 @@ describe('重讀不能讓資料變少（#660）', () => {
         expect(mocks.resolve).toHaveBeenCalledTimes(2);
     });
 
+    it('讀完再讀的都失敗：同一種原因只記一行；404 不記', async () => {
+        const api = await import('./contracts-cache');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        api.primeContract(contract('OLD', 'FUT'));
+        const asked = new Set<string>();
+        mocks.resolve.mockImplementation(async (code: string) => {
+            if (code !== 'OLD' && !asked.has(code)) { asked.add(code); return contract(code, 'FUT'); }
+            throw Object.assign(new Error('x'), { status: code === 'OLD' ? 404 : 500 });
+        });
+        const first = [api.ensureContract('A1'), api.ensureContract('B1')];
+        await api.refreshCachedContracts('FUT');
+        await Promise.all(first);
+        await vi.waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(5));
+        await new Promise(r => setTimeout(r, 0));
+        expect(warn.mock.calls).toEqual([['[contracts] refresh failed: type=FUT status=500 error=Error']]);
+        warn.mockRestore();
+    });
+
     it('一次最多同時讀 8 個', async () => {
         const api = await import('./contracts-cache');
         for (let i = 0; i < 30; i++) api.primeContract(contract(`C${i}`, 'STK'));

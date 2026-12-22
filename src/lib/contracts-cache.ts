@@ -100,10 +100,12 @@ const sameContract = (a: ContractInfo, b: ContractInfo) => JSON.stringify(a) ===
 /**
  * 重新讀取這個視窗用到的商品；`only` 只讀這幾個。
  * 讀不到的留著原本的內容、不再試，只記一行紀錄（每次重讀、同一種原因一行；不含商品與帳號）。
+ * 404 是下市、到期的商品，不記。有紀錄不代表值是舊的：之後的重讀可能已經讀到。
  */
 export async function refreshCachedContracts(
     securityType?: SecurityType,
     only?: ReadonlySet<string>,
+    logged = new Set<string>(),
 ): Promise<void> {
     const targets = new Map<string, ContractInfo>();
     for (const contract of typedCache.values()) {
@@ -119,7 +121,7 @@ export async function refreshCachedContracts(
         for (const { task } of pending.values()) {
             void task.then(c => {
                 if (c.region === 'US' || (securityType && c.security_type !== securityType)) return;
-                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)]));
+                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)]), logged);
             }).catch(() => undefined);
         }
     }
@@ -128,11 +130,11 @@ export async function refreshCachedContracts(
     for (const key of targets.keys()) refreshSeq.set(key, seq);
 
     const targetList = [...targets.values()];
-    const logged = new Set<string>();
     // 讀到一個就換一個：其中一個卡住，不會讓其他商品跟著用舊的漲跌停
     const apply = (previous: ContractInfo, result: PromiseSettledResult<ContractInfo>) => {
         if (result.status !== 'fulfilled') {
             const error = result.reason as { status?: unknown; name?: unknown } | null;
+            if (error?.status === 404) return;
             const line = `type=${previous.security_type} status=${error?.status ?? 'none'} error=${error?.name ?? 'unknown'}`;
             if (!logged.has(line)) noteContractRefreshFailure(line);
             logged.add(line);
