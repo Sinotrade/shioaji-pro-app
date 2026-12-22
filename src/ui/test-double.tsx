@@ -4,7 +4,7 @@
 
 import { createElement as h, type ReactNode } from 'react';
 import type {
-    CollapsibleProps, TooltipProps,
+    CollapsibleProps, ContextMenuProps, TooltipProps, ConfirmDialogProps,
     DialogProps,
     DialogTitleProps,
     EditorTabsProps,
@@ -107,9 +107,9 @@ export const EditorTabs = <T extends string>({ items, value, onChange, onClose, 
         children);
 
 // 替身一律展開：按鈕之後直接列出所有項目，選了不會關。和 Base UI 一樣：點已選中的選項也呼叫 onChange；整個選單停用時項目也停用
-export const Menu = ({ label, trigger, triggerLabel, groups, footer, disabled }: MenuProps) =>
+export const Menu = ({ label, triggerRef, trigger, triggerLabel, groups, footer, disabled }: MenuProps) =>
     h('div', null,
-        h('button', { type: 'button', 'aria-label': triggerLabel, disabled }, trigger),
+        h('button', { type: 'button', 'aria-label': triggerLabel, ref: triggerRef, disabled }, trigger),
         h('div', { role: 'menu', 'aria-label': label },
             groups.map((g, gi) => h('div', { key: gi, role: 'group', 'aria-label': g.label },
                 'radios' in g
@@ -117,7 +117,7 @@ export const Menu = ({ label, trigger, triggerLabel, groups, footer, disabled }:
                         key: r.value, role: 'menuitemradio', 'aria-checked': r.value === g.value, disabled: disabled || r.disabled,
                         onClick: () => g.onChange(r.value),
                     }, r.label))
-                    : g.items.map((i) => h('button', { key: i.key, role: 'menuitem', disabled: disabled || i.disabled, onClick: i.onSelect }, i.label)))),
+                    : g.items.map((i) => h('button', { key: i.key, role: i.checked === undefined ? 'menuitem' : 'menuitemcheckbox', 'aria-checked': i.checked, disabled: disabled || i.disabled, onClick: i.onSelect }, i.label)))),
             footer));
 
 // 替身：分割版面照樹的順序把格子平鋪；每個分割一個「調整分割大小」按鈕（data-node-path 是 nodePath，按一下比例加 0.1，
@@ -168,3 +168,10 @@ export const RetainedPaneHost = <G extends string>({ isVisible, children }: Reta
 
 export const TooltipProvider = ({ children }: { children: ReactNode }) => children;
 export const Tooltip = ({ children }: TooltipProps) => children;
+export const ContextMenu = ({ children, ...props }: ContextMenuProps) =>
+    h('div', null, children, h(Menu, { ...props, triggerClassName: '', trigger: props.label }));
+export const ConfirmDialog = ({ confirm, onConfirm, disabled, ...props }: ConfirmDialogProps) =>
+    h(Dialog, { ...props, actions: [
+        h('button', { key: 'cancel', onClick: props.onClose }, '取消'),
+        h('button', { key: 'confirm', disabled, onClick: onConfirm }, confirm),
+    ] });

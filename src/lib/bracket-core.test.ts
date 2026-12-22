@@ -110,7 +110,7 @@ describe('bracket entry accumulation on real 1.7.6 simulation wire (de-identifie
     });
 
     it('closes the entry on Cancel / failed New; a fill after that is an anomaly, never protected (#177)', () => {
-        const cancel = withBody(reports[1]!, { operation: { op_type: 'Cancel', op_code: '00', op_msg: '' }, event_id: 'v1:FO:x:r:77' });
+        const cancel = withBody(reports[1]!, { status: { cancel_quantity: 2 }, operation: { op_type: 'Cancel', op_code: '00', op_msg: '' }, event_id: 'v1:FO:x:r:77' });
         let p = applyEntryOrderReport(plan(), cancel, 1);
         expect(bracketPhase(p)).toBe('closed');
         p = feed(p, [reports[0]!]);

@@ -1,6 +1,6 @@
 // src/ui/types.ts — src/ui 元件的介面。頁面只認這些介面，不直接碰 UI 套件。
 
-import type { ReactNode, ReactElement } from 'react';
+import type { ReactNode, ReactElement, Ref } from 'react';
 
 /**
  * 一般用法只給 `title`：元件畫標題列（標題與右上 ✕）、置中的預設外觀與遮罩，內容有內距、太長會自己捲。Esc 由元件處理
@@ -384,6 +384,10 @@ export interface EditorTabItem<T extends string> {
  * ```
  */
 export interface MenuProps {
+    /** @example triggerRef={pickerRef} // 行內編輯完成後還原焦點 */
+    triggerRef?: Ref<HTMLButtonElement>;
+    /** @example tooltip // 顯示 triggerLabel */
+    tooltip?: boolean;
     /** 選單的名稱（給螢幕閱讀器） */
     label: string;
     /** 按鈕的內容 */
@@ -420,6 +424,8 @@ export interface MenuRadioGroup<V extends string = string> {
 }
 
 export interface MenuItem {
+    /** @example { key: 'group', label: '依類別分區', checked: grouped, onSelect: toggleGroup } */
+    checked?: boolean;
     key: string;
     label: string;
     /** 名稱下面的一行說明 */
@@ -577,4 +583,17 @@ export interface RetainedPaneHostProps<G extends string> {
 export interface TooltipProps {
     label: string;
     children: ReactElement;
+}
+
+/** @example <ContextMenu label='商品操作' groups={groups}><div tabIndex={0}>商品</div></ContextMenu> */
+export interface ContextMenuProps extends Pick<MenuProps, 'groups' | 'label' | 'disabled'> {
+    children: ReactElement;
+}
+
+/** @example <ConfirmDialog open={open} title='刪除清單' confirm='確認刪除' onConfirm={remove} onClose={close}>無法復原。</ConfirmDialog> */
+export interface ConfirmDialogProps extends Pick<DialogProps, 'open' | 'title' | 'children' | 'onClose'> {
+    title: string;
+    confirm: string;
+    onConfirm: () => void;
+    disabled?: boolean;
 }

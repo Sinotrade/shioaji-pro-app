@@ -40,12 +40,14 @@ import {
     accountRefKey,
     applyExitFill,
     applyExitOrderReport,
+    exitAccounted,
+    exitRowFinality,
     fillsFromTrade,
     matchDeal,
     type AccountRef,
     type BracketExit,
 } from './bracket-core';
-import { onTrackedReport, recentReportsFor } from './bracket-reports';
+import { onTrackedReport, recentReportsFor, refreshProtectionTrades } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose } from './conditional/session';
@@ -409,8 +411,9 @@ function commit() {
         if (now - at > GROUP_TTL_MS) delete processedGroups[key];
     }
     // resolved exits only stay for display; unresolved ones hold reservations
+    const locked = new Set(triggers.map(t => t.ocoLock));
     const resolved = exits.filter(e => isResolved(e) && now - e.at < GROUP_TTL_MS).slice(-200);
-    exits = exits.filter(e => !isResolved(e) || resolved.includes(e));
+    exits = exits.filter(e => locked.has(e.id) || !isResolved(e) || resolved.includes(e));
     writeJson(STORAGE_KEY, triggers);
     writeJson(GROUPS_KEY, processedGroups);
     writeJson(EXITS_KEY, exits);
@@ -647,21 +650,9 @@ const ocoReading = new Set<string>();
  * a failed read keeps it locked and tries again. */
 async function reconcileOcoExit(id: string, attempt = 1) {
     const rec = exits.find(e => e.id === id);
-    if (!rec || !executing || ocoReconciled.has(id)) { ocoReading.delete(id); return; }
+    if (!rec || !executing || ocoReconciled.has(id) || !triggers.some(t => t.ocoLock === id)) { ocoReading.delete(id); return; }
     try {
-        const query = createAccountQuery();
-        const rows = await query.read(rec.account.account_type, rec.account,
-            current => fetchTrades(rec.account.account_type, current, { refresh: true }));
-        const trade = rows.find(t => t.order.id === rec.orderId);
-        if (!trade && rec.orderId) throw new Error('委託清單找不到這筆');
-        if (trade) {
-            // complete evidence only: an ended order whose fill details cover what it says filled
-            const listed = (trade.status.deals ?? []).reduce((n, d) => n + (Number.isSafeInteger(d.quantity) ? d.quantity : 0), 0);
-            // Inactive is the SDK's placeholder before the broker answered: not over (#177)
-            const ended = ['Cancelled', 'Failed', 'Filled', 'PartFilled'].includes(trade.status.status);
-            if (!ended || listed < trade.status.deal_quantity) throw new Error('成交明細尚不完整');
-            applyExitTrade(trade, { settle: true });
-        }
+        if (!await reconcileExit(rec)) throw new Error('成交明細尚不完整');
         ocoReconciled.add(id);
         ocoReading.delete(id);
         const cur = exits.find(e => e.id === id);
@@ -674,11 +665,35 @@ async function reconcileOcoExit(id: string, attempt = 1) {
         setTimeout(() => void reconcileOcoExit(id, attempt + 1), OCO_RECHECK_MS);
     }
 }
+/** Order ids repeat on other days: what the row states must be this order's. */
+function isExitRow(trade: Trade, rec: ExitRecord): boolean {
+    const { account: a, action } = trade.order;
+    const code = trade.contract?.target_code || trade.contract?.code;
+    return (!a || (a.broker_id === rec.account.broker_id && a.account_id === rec.account.account_id))
+        && (!code || code === rec.orderCode) && (!action || action === rec.action);
+}
+
+async function reconcileExit(rec: ExitRecord) {
+    if (!rec.orderId || currentProtectionEnv() !== rec.env) return false;
+    const rows = await refreshProtectionTrades(rec.env, rec.account);
+    if (currentProtectionEnv() !== rec.env) return false;
+    const matches = rows.filter(t => t.order.id === rec.orderId);
+    const trade = matches[0];
+    if (!trade || matches.length !== 1) return false;
+    if (!isExitRow(trade, rec)) return false;
+    if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return false;
+    applyExitTrade(trade, { account: rec.account });
+    const current = exits.find(e => e.id === rec.id);
+    if (!current || current.fillConflict) return false;
+    const finality = exitRowFinality(current, trade);
+    return finality === 'filled' || finality === 'ended';
+}
+
 function settleOco(rec: ExitRecord) {
     let final = rec.status === 'filled' || rec.status === 'incomplete' || rec.status === 'not-sent'
         || (rec.status === 'unknown' && !!rec.acknowledged);
     const userDecided = rec.status === 'unknown' && !!rec.acknowledged;
-    if (final && rec.status !== 'filled' && rec.status !== 'not-sent' && !userDecided && !ocoReconciled.has(rec.id)
+    if (final && rec.status !== 'filled' && rec.status !== 'not-sent' && !userDecided && !exitAccounted(rec) && !ocoReconciled.has(rec.id)
         && triggers.some(t => t.ocoLock === rec.id)) {
         if (!ocoReading.has(rec.id)) {
             ocoReading.add(rec.id);
@@ -2154,7 +2169,7 @@ function scheduleIocCheck(id: string, previous?: string) {
             }
             const final = FINAL.includes(trade.status.status);
             const stable = trade.status.status === 'PartFilled' && previous === rowSignature(trade);
-            applyExitTrade(trade, { settle: final || stable });
+            applyExitTrade(trade, { settle: final || stable, account: rec.account });
             if (!final && !stable) {
                 if (previous === undefined) scheduleIocCheck(id, rowSignature(trade));
                 else updateExit(id, e => e.status === 'working'
@@ -2168,27 +2183,31 @@ function applyExitReport(report: OrderEventReport, base: string) {
     const orderId = report.kind === 'deal' ? report.tradeId : report.id;
     for (const rec of exits.slice()) {
         if (rec.orderId !== orderId || !acceptsFills(rec) || !reportEnvMatches(rec.env, base)) continue;
-        updateExit(rec.id, e => {
+        const changed = updateExit(rec.id, e => {
             if (report.kind === 'order') return applyExitOrderReport(e, report, e.account, Date.now());
             const m = matchDeal(report, orderId, e.account, e.market, e.orderCode, e.action);
             return m.kind === 'fill' ? applyExitFill(e, m.fill, Date.now()) : e;
         });
+        if (changed?.status === 'incomplete' && report.kind === 'order' && !report.failed
+            && !exitAccounted(changed) && !ocoReading.has(rec.id)) {
+            void reconcileExit(changed).catch(() => undefined);
+        }
     }
 }
 
 /** Apply a Trade row (explicit refresh:true, or the bounded IOC cache check)
  * to an exit order. Fills always apply, also after the exit ended. With
  * `settle`, a PartFilled IOC row ends the exit too (caller proved it stable). */
-export function applyExitTrade(trade: Trade, opts: { settle?: boolean } = {}) {
+export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?: AccountRef } = {}) {
     if (!main) return;
     for (const rec of exits.slice()) {
         if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
-        const a = trade.order.account;
-        if (a && (a.broker_id !== rec.account.broker_id || a.account_id !== rec.account.account_id)) continue;
+        if (opts.account && (rec.env !== currentProtectionEnv() || accountRefKey(opts.account) !== accountRefKey(rec.account))) continue;
+        if (!isExitRow(trade, rec)) continue;
         updateExit(rec.id, e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());
-            const ended = ['Cancelled', 'Failed'].includes(trade.status.status)
+            const ended = FINAL.includes(trade.status.status)
                 || (opts.settle && trade.status.status === 'PartFilled');
             if (next.status === 'working' && ended) {
                 next = { ...next, status: 'incomplete', at: Date.now(),

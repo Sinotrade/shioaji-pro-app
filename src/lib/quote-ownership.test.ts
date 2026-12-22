@@ -120,6 +120,163 @@ describe('quote ownership shared consumers', () => {
             expect(mocks.unsubscribe).toHaveBeenCalledTimes(1);
         } finally { vi.useRealTimers(); }
     });
+    // 桌面版一次訂閱或退訂約 80ms：離開 217 檔的清單要退 434 筆，新清單不能等整批退完
+    describe('一筆 80ms，退訂到一半', () => {
+        const slow = () => new Promise(resolve => setTimeout(() => resolve({ success: true }), 80));
+        const at = (code: string) => ({ ...contract, code });
+        const retainAll = async (prefix: string, n: number) => {
+            const { retainQuote } = await import('./quote-ownership');
+            const releases = Array.from({ length: n }, (_, i) => retainQuote(at(`${prefix}${i}`), 'Tick'));
+            return () => releases.forEach(release => release());
+        };
+        const count = (mock: typeof mocks.subscribe, prefix: string) => mock.mock.calls.filter(([c]) => c.code.startsWith(prefix)).length;
+        const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+        let held = 0, peak = 0;
+        beforeEach(() => {
+            vi.useFakeTimers(); held = peak = 0;
+            mocks.subscribe.mockImplementation(() => slow().then(() => { peak = Math.max(peak, ++held); }));
+            mocks.unsubscribe.mockImplementation(() => slow().then(() => { held--; }));
+        });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('a new list takes turns with the releases, one subscribe per unsubscribe', async () => {
+            const { retainContractQuotes, RELEASE_GRACE_MS } = await import('./quote-ownership');
+            const retain = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => retainContractQuotes(at(`${prefix}${i}`)));
+            const old = retain('old', 217);
+            await wait(434 * 80);
+            old.forEach(release => release());
+            await wait(RELEASE_GRACE_MS + 10 * 80);
+            const released = count(mocks.unsubscribe, 'old');
+            retain('new', 12);
+            await wait(49 * 80); // 24 筆訂閱、24 筆退訂，加正在送的那一筆
+            expect(count(mocks.subscribe, 'new')).toBe(24);
+            expect(count(mocks.unsubscribe, 'old') - released).toBeLessThanOrEqual(25);
+            await wait(434 * 80);
+            expect(count(mocks.unsubscribe, 'old')).toBe(434);
+            expect(peak).toBeLessThanOrEqual(435);
+            expect(held).toBe(24);
+        });
+        // 長清單 217 檔、新清單 12 檔（各兩筆）；新清單的商品查到才開始訂，晚 300ms
+        const quotes = async () => {
+            const { retainContractQuotes } = await import('./quote-ownership');
+            const on = new Set<string>();
+            mocks.subscribe.mockImplementation((c: typeof contract, type: string) => slow().then(() => { on.add(`${c.code}:${type}`); peak = Math.max(peak, on.size); }));
+            mocks.unsubscribe.mockImplementation((c: typeof contract, type: string) => slow().then(() => { on.delete(`${c.code}:${type}`); }));
+            return { on, open: (prefix: string, n: number) => {
+                const releases = Array.from({ length: n }, (_, i) => retainContractQuotes(at(`${prefix}${i}`)));
+                return () => releases.forEach(release => release());
+            } };
+        };
+        const only = (on: Set<string>, prefix: string, n: number) =>
+            expect([...on].sort()).toEqual(Array.from({ length: n }, (_, i) => [`${prefix}${i}:Tick`, `${prefix}${i}:BidAsk`]).flat().sort());
+        it('leaving a long list that is still subscribing does not finish it first', async () => {
+            const { on, open } = await quotes();
+            const leave = open('long', 217);
+            await wait(20_000);
+            leave(); await wait(300); open('new', 12);
+            await wait(6000);
+            expect([...on].filter(k => k.startsWith('new'))).toHaveLength(24);
+            await wait(120_000);
+            only(on, 'new', 12);
+            expect(peak).toBeLessThanOrEqual(252); // 20 秒約訂 250 筆；main 會把 434 筆訂完
+        });
+        it('five quick switches: the last list is complete within seconds, nothing left over', async () => {
+            const { on, open } = await quotes();
+            let leave = open('new', 12);
+            await wait(3000);
+            for (let i = 0; i < 5; i++) {
+                leave(); await wait(800); leave = open('long', 217); await wait(3000);
+                leave(); await wait(800); leave = open('new', 12); if (i < 4) await wait(3000);
+            }
+            await wait(6000);
+            expect([...on].filter(k => k.startsWith('new'))).toHaveLength(24);
+            await wait(120_000);
+            only(on, 'new', 12);
+        });
+        it('a symbol already released is subscribed again promptly, one not yet released is kept', async () => {
+            const { retainQuote, RELEASE_GRACE_MS } = await import('./quote-ownership');
+            const leave = await retainAll('old', 50);
+            await wait(50 * 80);
+            leave();
+            await wait(RELEASE_GRACE_MS + 2 * 80);
+            retainQuote(at('old0'), 'Tick'); retainQuote(at('old40'), 'Tick');
+            await wait(2 * 80);
+            expect(count(mocks.subscribe, 'old0')).toBe(2);
+            await wait(200 * 80);
+            expect(count(mocks.unsubscribe, 'old40')).toBe(0);
+            expect(held).toBe(2);
+        });
+        it('switching again while the second list is subscribing peaks one above main (192)', async () => {
+            const { RELEASE_GRACE_MS } = await import('./quote-ownership');
+            const leaveA = await retainAll('a', 96);
+            await wait(96 * 80);
+            leaveA(); const leaveB = await retainAll('b', 96);
+            await wait(90 * 80);
+            leaveB(); await retainAll('c', 96);
+            await wait(400 * 80 + RELEASE_GRACE_MS * 3);
+            expect(peak).toBeLessThanOrEqual(193);
+            expect(held).toBe(96);
+        });
+        it('a quote released while others are being unsubscribed keeps its own grace period', async () => {
+            const { retainQuote, RELEASE_GRACE_MS } = await import('./quote-ownership');
+            const [a, b] = ['A', 'B'].map(code => retainQuote(at(code), 'Tick'));
+            await wait(2 * 80);
+            a!();
+            await wait(RELEASE_GRACE_MS + 20);
+            expect(count(mocks.unsubscribe, 'A')).toBe(1);
+            b!();
+            await wait(200);
+            retainQuote(at('B'), 'Tick');
+            await wait(RELEASE_GRACE_MS * 3);
+            expect(count(mocks.unsubscribe, 'B')).toBe(0);
+        });
+        it('releases that fail are not sent more often than on main', async () => {
+            const { RELEASE_GRACE_MS } = await import('./quote-ownership');
+            const leave = await retainAll('old', 20);
+            await wait(20 * 80);
+            mocks.unsubscribe.mockRejectedValue(new Error('429'));
+            leave();
+            await wait(RELEASE_GRACE_MS);
+            expect(mocks.unsubscribe).toHaveBeenCalledTimes(20);
+        });
+        it('a symbol that always fails is tried once per pass and does not hold back the others', async () => {
+            const { RELEASE_GRACE_MS } = await import('./quote-ownership');
+            const leave = await retainAll('old', 50);
+            await wait(50 * 80);
+            leave();
+            await wait(RELEASE_GRACE_MS + 80);
+            mocks.subscribe.mockImplementation((c: typeof contract) => slow().then(() => { if (c.code.startsWith('dead')) throw new Error('404'); }));
+            await retainAll('dead', 2); await retainAll('ok', 3);
+            await wait(11 * 80);
+            expect(count(mocks.subscribe, 'dead')).toBe(2);
+            expect(count(mocks.subscribe, 'ok')).toBe(3);
+        });
+    });
+    // 量做了多少事，不量時間：每個商品都重組一次整張表的話，這裡會到幾千萬次，畫面卡 1.4–2.3 秒
+    it('switching between two lists sharing 217 symbols does not rebuild the wanted set per symbol', async () => {
+        vi.useFakeTimers();
+        const { retainQuote, RELEASE_GRACE_MS } = await import('./quote-ownership');
+        const list = Array.from({ length: 217 }, (_, i) => ({ ...contract, code: `s${i}` }));
+        const hold = () => list.flatMap(c => [retainQuote(c, 'Tick'), retainQuote(c, 'BidAsk')]);
+        const shared = hold(); // 另一個面板也開著同一批
+        const old = hold(); list.forEach(c => retainQuote({ ...c, code: `x${c.code}` }, 'Tick')());
+        await vi.advanceTimersByTimeAsync(RELEASE_GRACE_MS * 2);
+        const set = Map.prototype.set;
+        let writes = 0;
+        Map.prototype.set = function (key, value) { writes++; return set.call(this, key, value); };
+        try {
+            hold(); old.forEach(release => release());
+            const queued = writes; // 每次 retain／release 記一份自己要的（原本就有）
+            await vi.advanceTimersByTimeAsync(RELEASE_GRACE_MS * 2);
+            // main 是 868 次同步各組一次，約 38 萬；留餘裕給測試框架自己的 Map
+            expect(writes - queued).toBeLessThan(1_000_000);
+            expect(mocks.unsubscribe.mock.calls.filter(([c]) => !c.code.startsWith('x'))).toEqual([]);
+            shared.forEach(release => release());
+        } finally {
+            Map.prototype.set = set;
+            vi.useRealTimers();
+        }
+    });
     it('lets a popout subscribe its quotes after it becomes the SSE owner', async () => {
         vi.stubGlobal('location', { search: '?popout=chart' });
         const { retainQuote } = await import('./quote-ownership');

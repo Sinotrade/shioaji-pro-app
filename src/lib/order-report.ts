@@ -317,7 +317,9 @@ function orderMeta(r: OrderReport): string {
         .join(' ｜ ');
 }
 
-export function describeOrderReport(r: OrderEventReport): ReportMessage {
+/** `remaining`：委託列目前的未成交量（trading-state 的 reportedOrderRemaining）。改價回報的
+ * 數量在期貨是原委託口數，不扣減量與成交，所以改價只寫委託列的未成交量，不知道就不寫。 */
+export function describeOrderReport(r: OrderEventReport, remaining?: number): ReportMessage {
     if (r.kind === 'deal') {
         const line = [
             actionText(r.action),
@@ -375,7 +377,8 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
         }
         case 'UpdatePrice': {
             const to = r.modifiedPrice > 0 ? r.modifiedPrice : r.price;
-            main = [act, symbol, `${fmtInt(r.quantity)} ${unit}`, `改價 → ${fmtPrice(to)}`]
+            const left = r.market === 'us' ? r.quantity : remaining;
+            main = [act, symbol, left ? `${fmtInt(left)} ${unit}` : '', `改價 → ${fmtPrice(to)}`]
                 .filter(Boolean)
                 .join(' ');
             break;

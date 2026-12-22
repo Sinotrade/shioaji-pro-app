@@ -1232,15 +1232,15 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         expect(api().selected?.tool).toBe('horizontal');
     });
 
-    it('武裝點價買賣時，按在畫圖物件上解除武裝並選取', async () => {
+    it('武裝點價買賣時，按在畫圖物件上不攔截：這一下要變成下單', async () => {
         const api = await setup(true);
         let e!: ReturnType<typeof pressOnLine>;
         await act(async () => {
             e = pressOnLine();
         });
-        expect(e.preventDefault).toHaveBeenCalled();
-        expect(e.stopPropagation).toHaveBeenCalled();
-        expect(api().selected?.tool).toBe('horizontal');
+        expect(e.preventDefault).not.toHaveBeenCalled();
+        expect(e.stopPropagation).not.toHaveBeenCalled();
+        expect(api().selected).toBeNull();
     });
 
     it('委託線已接手的一下（defaultPrevented），畫圖物件不跟著拖', async () => {
@@ -1368,33 +1368,94 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         return () => api;
     }
 
-    it.each(['body', 'anchor', 'shift', 'locked', 'text', 'double-text', 'shortcut', 'list-multi'] as const)(
+    // 武裝交易後的畫圖準備：物件已建立、鍵盤歸這張圖、沒有選取
+    async function armedWith(tool: 'text' | 'trend' | 'box', locked = false) {
+        const api = await setup();
+        let drawing!: Drawing;
+        await act(async () => {
+            drawing = addDrawing('TXF', tool,
+                tool === 'text' ? [{ time: 1000, price: 25000 }]
+                    : tool === 'box' ? [{ time: 1000, price: 25150 }, { time: 1120, price: 25050 }]
+                        : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            if (locked) api().select(drawing.id);
+        });
+        if (locked) await act(async () => api().toggleLock());
+        await down(300, 300); // 取得鍵盤，但不選物件
+        tradeArmed = true;
+        await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
+        expect(api().selectedIds).toEqual([]);
+        enterMode.mockClear();
+        return { api, drawing };
+    }
+
+    it.each(['text', 'double-text', 'shortcut', 'list-multi'] as const)(
         '武裝交易後進入畫圖 %s，先解除交易且同步擋住圖表 click', async (entry) => {
-            const api = await setup();
-            let drawing!: Drawing;
-            await act(async () => {
-                drawing = addDrawing('TXF', entry.includes('text') ? 'text' : 'trend',
-                    entry.includes('text') ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
-                if (entry === 'locked') api().select(drawing.id);
-            });
-            if (entry === 'locked') await act(async () => api().toggleLock());
-            await down(300, 300); // 取得鍵盤，但不選物件
-            tradeArmed = true;
-            await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
-            expect(api().selectedIds).toEqual([]);
-            enterMode.mockClear();
+            const { api, drawing } = await armedWith(entry.includes('text') ? 'text' : 'trend');
             await act(async () => {
                 if (entry === 'shortcut') {
                     keyL.forEach((l) => l({ key: 't', code: 'KeyT', altKey: true, preventDefault: vi.fn() }));
                 } else if (entry === 'text') api().editText(drawing.id);
                 else if (entry === 'list-multi') api().select(drawing.id, true);
-                else if (entry === 'double-text') hostL.get('dblclick')!(ev(0, 200));
-                else hostL.get('mousedown')!(ev(entry === 'body' || entry === 'locked' ? 10 : 0, entry === 'body' || entry === 'locked' ? 150 : 200, { shiftKey: entry === 'shift' }));
+                else hostL.get('dblclick')!(ev(0, 200));
                 expect(enterMode).toHaveBeenCalled();
                 expect(api().drawingBusy()).toBe(true);
             });
             if (entry === 'shortcut') expect(api().tool).toBe('trend');
             else expect(api().selectedIds).toContain(drawing.id);
+        },
+    );
+
+    it('武裝時雙擊可編輯文字，第一次按下就擋住點價，第二次放開後可編輯', async () => {
+        const { api, drawing } = await armedWith('text');
+        const sequence = api().interactionSequence();
+        const first = await down(0, 200);
+        expect(first.preventDefault).toHaveBeenCalled();
+        expect(first.stopPropagation).toHaveBeenCalled();
+        expect(enterMode).toHaveBeenCalled();
+        expect(api().interactionSequence()).toBeGreaterThan(sequence);
+        await up(0, 200);
+        expect(api().selectedIds).toContain(drawing.id);
+        expect(api().drawingBusy()).toBe(true);
+        expect(api().editingTextId).toBeNull();
+        tradeArmed = false;
+        await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
+        await down(0, 200);
+        await up(0, 200);
+        await act(async () => hostL.get('dblclick')!(ev(0, 200)));
+        expect(api().editingTextId).toBe(drawing.id);
+    });
+
+    it.each([false, true])('圖表觸控直接點擊只保護可編輯文字（鎖定=%s）', async locked => {
+        const { api, drawing } = await armedWith('text', locked);
+        expect(api().editableTextAt({ x: 0, y: 200 })).toBe(locked ? null : drawing.id);
+        expect(api().editableTextAt({ x: 300, y: 300 })).toBeNull();
+    });
+
+    // 蓋在價位上的物件不能讓那個價位點不下去：武裝時按在物件上（本體、端點、
+    // Shift、鎖定、方框內部）都不選取、不解除，交給圖表 click 下單
+    it.each(['body', 'anchor', 'shift', 'locked', 'locked-text', 'box-inside', 'box-edge'] as const)(
+        '武裝交易後在圖上按到畫圖物件 %s：不解除交易、不選取、不攔截', async (entry) => {
+            const tool = entry.startsWith('box-') ? 'box' : entry === 'locked-text' ? 'text' : 'trend';
+            const { api, drawing } = await armedWith(tool, entry.startsWith('locked'));
+            const [x, y] = entry === 'body' || entry === 'locked' ? [10, 150]
+                : entry === 'box-inside' ? [10, 100] : entry === 'box-edge' ? [0, 100] : [0, 200];
+            const e = ev(x, y, { shiftKey: entry === 'shift' });
+            const sequence = api().interactionSequence();
+            await act(async () => {
+                hostL.get('mousedown')!(e);
+                // 圖表 click 的下單防線看這兩項（candle-chart 的 subscribeClick）
+                expect(enterMode).not.toHaveBeenCalled();
+                expect(api().drawingBusy()).toBe(false);
+                expect(api().interactionSequence()).toBe(sequence);
+            });
+            expect(e.preventDefault).not.toHaveBeenCalled();
+            expect(e.stopPropagation).not.toHaveBeenCalled();
+            expect(api().selectedIds).not.toContain(drawing.id);
+            // 同一點在瀏覽模式下確實按得到物件（確認上面不是按空）
+            tradeArmed = false;
+            await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
+            await act(async () => { hostL.get('mousedown')!(ev(x, y)); });
+            expect(api().selectedIds).toContain(drawing.id);
         },
     );
 

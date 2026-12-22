@@ -21,8 +21,9 @@ import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
+import { hasOrderNo } from './order-status-label';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
-import { cancelledByQuantity, readMark } from './cancel-verification';
+import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
 import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
@@ -148,6 +149,9 @@ const emptyQuery = (): TradingQueryStatus => ({ updatedAt: null, needsReconcile:
 export interface TradingState {
     queries: Record<TradingQueryScope, TradingQueryStatus>;
     positions: AccountedPosition[];
+    /** 各帳號這一輪持倉查詢的結果。整批部分失敗時，空陣列不足以判斷單一帳號是否查詢成功。
+     *  只跟著查詢本身的 publish 送出，不另外通知。 */
+    positionStatusByAccount?: Record<string, 'loading' | 'ready' | 'error'>;
     /** Issues scoped to a book, including books with no last known row. */
     positionIssues: PositionIssue[];
     trades: AccountedTrade[];
@@ -284,11 +288,26 @@ function invalidateOrdersSnapshot(markMirrorStale = true) {
 }
 let ordersModeVersion = getServerModeVersion();
 let ordersModeKnown = typeof knownServerInfo()?.simulation === 'boolean';
+/** Last confirmed mode per server: a later /info failure does not undo a known switch. */
+const confirmedModes = new Map<string, boolean>();
+/** Which server and mode each account's position rows were read from. `confirmed` is false
+ * when the mode was unknown during the read; `simulation` is then the next mode confirmed. */
+const positionRowsFrom = new Map<string, { base: string; simulation?: boolean; confirmed: boolean }>();
+function confirmMode() {
+    const mode = knownServerInfo()?.simulation;
+    if (typeof mode !== 'boolean') return;
+    const base = getApiBase();
+    confirmedModes.set(base, mode);
+    // Rows read while the mode was unknown can belong to this mode, never to a later one
+    for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
+}
+confirmMode();
 // This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
 let ordersModeRelearned = false;
 const stopOrdersMode = subscribeServerInfo(() => {
     const version = getServerModeVersion();
     const known = typeof knownServerInfo()?.simulation === 'boolean';
+    confirmMode();
     const invalidated = version !== ordersModeVersion || !known;
     ordersModeVersion = version;
     // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
@@ -314,6 +333,10 @@ const stopOrdersAccounts = subscribeAccounts(() => {
     if (next !== ordersAccountScope) {
         ordersAccountScope = next;
         ordersAccountsVersion++;
+        // 離開清單的帳號不再有可信的持倉結果：之後回來也要重新查詢才算確認
+        const keys = new Set(tradableAccounts().map(accountKey));
+        if (state.positionStatusByAccount) state = { ...state, positionStatusByAccount:
+            Object.fromEntries(Object.entries(state.positionStatusByAccount).filter(([key]) => keys.has(key))) };
         // Initial account discovery in a new popout may use the main's
         // existing current snapshot; later scope changes must invalidate it.
         // Re-learning the mode changes the tradable accounts too (unsigned simulation accounts); record no invalidation time in the same round
@@ -448,6 +471,21 @@ const reportKey = (report: OrderEventReport) => report.eventId ? `event:${report
 const recoveryReports = new Set<string>();
 const positionMetadataIssues = new Map<string, PositionIssue>();
 let positionModeVersion = getServerModeVersion();
+/** False when the retained rows come from another server or mode (a failed read after a
+ * switch keeps the old rows). An unknown mode on either side is not a difference. */
+export function positionRowsCurrent(account: Account): boolean {
+    const from = positionRowsFrom.get(accountKey(account));
+    if (!from) return true;
+    const base = getApiBase();
+    const mode = confirmedModes.get(base);
+    return from.base === base && (mode === undefined || from.simulation === undefined || mode === from.simulation);
+}
+/** True when the mode was unknown while the rows were read, on a server whose mode has been
+ * confirmed: the server may have restarted in another mode, so only a new read settles them. */
+export function positionRowsUnconfirmed(account: Account): boolean {
+    const from = positionRowsFrom.get(accountKey(account));
+    return !!from && !from.confirmed && confirmedModes.has(from.base) && positionRowsCurrent(account);
+}
 /** A broker identity may be reused in another simulation/production session.
  * No fill, pending metadata replay or baseline can cross a mode generation. */
 function ensurePositionEnvironment() {
@@ -617,6 +655,8 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
+        const simulation = knownServerInfo()?.simulation;
+        positionRowsFrom.set(key, { base: getApiBase(), simulation, confirmed: typeof simulation === 'boolean' });
         // Only classified reports may be retired by an authoritative read.
         // A parked report may not yet be in broker accounting. Keep its arrival
         // sequence and warning until metadata arrives, then query after that.
@@ -663,7 +703,11 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         // If metadata resolved during this request, a new read must start
         // after that classification. Do not let this early read retire it.
         if (classifiedDuringRead.length) queuedPositionReads.set(key, account);
+        state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'ready' } };
         return raced;
+    } catch (error) {
+        state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'error' } };
+        throw error;
     } finally {
         positionReads.delete(key);
         if (followup && version !== (accountDealVersions.get(key) ?? 0)) queuePositionRead(account);
@@ -849,6 +893,13 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
         : scope === 'positions' && positionsAwaitOrder() ? ['positions', 'orders'] : [scope];
     return refreshTradingScopes(scopes);
 }
+/** A manual retry immediately after failure should survive the shared cooldown. */
+export async function retryPositions(): Promise<void> {
+    const wait = nextRefreshAt.positions - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    return refreshTradingState('positions');
+}
+
 function positionsAwaitOrder(): boolean {
     for (const [key, deal] of pendingDeals) {
         const owner = dealAccount(deal);
@@ -903,6 +954,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
         const clockBefore = reasonClock;
         const ledgerBefore = reportLedger.clock();
         state = { ...state, loading: true };
+        if (readPositions) state = { ...state, positionStatusByAccount: {} };
         publish();
         const problems: Record<TradingQueryScope, Problem[]> = { positions: [], orders: [], account: [] };
         const failed = new Set<TradingQueryScope>();
@@ -924,6 +976,8 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 if (!getAccountState().accounts.length) await refreshAccounts();
                 const accounts = tradableAccounts();
                 if (!accounts.length) throw new Error('尚未取得可查詢帳戶；請連線後按更新');
+                if (readPositions) state = { ...state, positionStatusByAccount:
+                    Object.fromEntries(accounts.map(a => [accountKey(a), 'loading' as const])) };
                 ordersReadScope = tradableAccountScope(accounts);
                 ordersReadAccountsVersion = ordersAccountsVersion;
                 let ordersOk = true;
@@ -1021,7 +1075,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
         // reason, timestamp or settled-with-error status is recorded here.
         if (failed.size && superseded()) {
             reread = true;
-            state = { ...state, loading: false };
+            state = { ...state, loading: false, ...(readPositions ? { positionStatusByAccount: {} } : {}) };
             publish();
             return;
         }
@@ -1842,6 +1896,16 @@ export function cancelCacheTrusted() {
 export function locallyCancelled(tradeId: string, account: { account_type: string; broker_id: string; account_id: string }) {
     return state.trades.some(t => t.order.id === tradeId && t.account && accountKey(t.account) === accountKey(account)
         && t.status.status === 'Cancelled');
+}
+/** 改價回報所屬委託的未成交量，和委託列同一個來源；找不到委託列時回 undefined。
+ * 其他通路的期貨委託序號是 000000，不同委託共用同一個 id，分不出是哪一筆，也回 undefined。 */
+export function reportedOrderRemaining(report: OrderEventReport): number | undefined {
+    if (report.kind !== 'order' || report.market === 'us' || report.opType !== 'UpdatePrice' || !hasOrderNo(report.seqno)) return undefined;
+    const ref = (reportBody(report)?.order as { account?: { broker_id?: string; account_id?: string } } | undefined)?.account;
+    if (!ref?.broker_id || !ref.account_id) return undefined;
+    const row = findOrderRow(state.trades, report.id,
+        { account_type: report.market === 'stock' ? 'S' : 'F', broker_id: ref.broker_id, account_id: ref.account_id });
+    return row ? remainingWorkingOrderQuantity(row) : undefined;
 }
 /** An authoritative orders read happened on this sidecar instance and no
  *  restart has been detected since (order mutation preflight uses this). */

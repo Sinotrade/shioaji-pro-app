@@ -9,6 +9,8 @@ import * as styles from './panel-error-boundary.css';
 
 interface Props {
     label?: string;
+    /** 標題列畫在面板內容裡的面板（自選清單）：崩潰時改畫這個，面板照樣能拖曳、關閉 */
+    chrome?: ReactNode;
     children: ReactNode;
 }
 
@@ -34,6 +36,8 @@ export class PanelErrorBoundary extends Component<Props, State> {
                 this.state.error.message || this.state.error,
             );
             return (
+                <>
+                {this.props.chrome}
                 <div className={styles.wrap} role="alert">
                     <AlertTriangle size={16} className={styles.icon} />
                     <div className={styles.title}>
@@ -52,6 +56,7 @@ export class PanelErrorBoundary extends Component<Props, State> {
                         <RotateCcw size={12} /> 重新載入面板
                     </button>
                 </div>
+                </>
             );
         }
         return (
