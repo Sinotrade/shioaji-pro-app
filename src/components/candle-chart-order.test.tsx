@@ -1732,6 +1732,19 @@ describe('chart order settings button', () => {
             await answer();
             expect(m.addChartExit).toHaveBeenCalledTimes(1);
         });
+        it('等現價時換了商品、在新商品又點停損：原本那個說明沒有建立，新的照常建立', async () => {
+            const answer = waiting();
+            await stopAt100();
+            m.tradedAt = now;
+            m.roundClose = 105;
+            hold({ account: S1, code: '2317', quantity: 1000 });
+            await act(async () => { view.update(createElement(CandleChart, { contract: { ...stk, code: '2317' }, trades: [] } as any)); });
+            await act(async () => { button(view.root, '停損').props.onClick(); });
+            await clickChart();
+            await answer();
+            expect(m.addChartExit.mock.calls.map(c => (c[0] as { code: string }).code)).toEqual(['2317']);
+            expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ body: expect.stringContaining('2330：等待現價時商品已切換') });
+        });
         it('零股：昨天的零股價，今天已經開盤，不用它', async () => {
             m.oddClose = 105;
             m.snapshots.mockResolvedValue(fresh());

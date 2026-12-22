@@ -1092,8 +1092,6 @@ export function CandleChart({
             const seq = ++armSeqRef.current[m];
             void (m !== 'alert' && odd ? sideOddPrice(c, () => oddQuoteRef.current, () => quoteRef.current)
                 : sidePrice(c, () => quoteRef.current)).then(ref => {
-                // 較早點的停損／停利不蓋掉後來點的；警示每一個都留
-                if (m !== 'alert' && armSeqRef.current[m] !== seq) return;
                 const now = contractRef.current;
                 const changed = !aliveRef.current ? '圖表已經關閉'
                     : !serverMode() ? '伺服器或模擬／正式模式已切換'
@@ -1105,6 +1103,8 @@ export function CandleChart({
                     notify({ kind: 'err', title: m === 'alert' ? '警示未建立' : `${m === 'stop' ? '停損' : '停利'}未建立`, body: `${c.code}：等待現價時${changed}，沒有建立；請重新點選` });
                     return;
                 }
+                // 同一個商品較早點的停損／停利不蓋掉後來點的；警示每一個都留
+                if (m !== 'alert' && armSeqRef.current[m] !== seq) return;
                 arm(ref);
             });
         });
