@@ -33,15 +33,24 @@ describe('watchlist sizing', () => {
         for (const width of [260, 299, 300, 339]) {
             expect(layout(width).cols).toEqual(['price', 'pct']);
             expect(layout(width).line).toBe(0);
-            expect(layout(width).lead).toBe(width < 300 ? 0 : 28);
+            expect(layout(width).lead).toBe(width < 300 ? 0 : 36);
         }
         expect(layout(340).line).toBe(64);
         expect(layout(599).line).toBe(64);
         expect(layout(600).line).toBe(88);
         expect(layout(720, { spark: false, logo: false })).toMatchObject({ lead: 0, line: 0 });
     });
+    it('sizes the logo column by choice; only the large logo makes list rows taller, also while editing', () => {
+        for (const [logoSize, lead, tall] of [['small', 28, false], ['standard', 36, false], ['large', 44, true]] as const) {
+            expect(layout(420, { logoSize })).toMatchObject({ lead, tall });
+            expect(layout(420, { logoSize, edit: true })).toMatchObject({ lead: 24, tall });
+            expect(layout(420, { logoSize, mode: 'compact' })).toMatchObject({ lead: 28, tall: false });
+        }
+        expect(layout(299, { logoSize: 'large' }).tall).toBe(false);
+        expect(layout(420, { logoSize: 'large', logo: false }).tall).toBe(false);
+    });
     it('adds bid and ask together, stops at the first group that does not fit and respects user priority', () => {
-        const fit = 22 + 28 + 64 + metrics.widths.price + metrics.widths.pct + 104 + metrics.widths.bid + metrics.widths.ask;
+        const fit = 22 + 36 + 64 + metrics.widths.price + metrics.widths.pct + 104 + metrics.widths.bid + metrics.widths.ask;
         const columns = ['bidAsk', 'qty'] as const;
         expect(layout(fit - 1, { columns }).cols).toEqual(['price', 'pct']);
         expect(layout(fit, { columns }).cols).toEqual(['price', 'pct', 'bid', 'ask']);
@@ -49,7 +58,9 @@ describe('watchlist sizing', () => {
         expect(layout(1500).cols).toEqual(['price', 'chg', 'pct', 'vol', 'bid', 'ask', 'qty', 'time']);
     });
     it('big only has three columns, expanded only adds change, edit reserves checks and handles', () => {
-        expect(layout(900, { mode: 'big' })).toMatchObject({ cols: ['price', 'pct'], line: 0, lead: 0 });
+        expect(layout(900, { mode: 'big' })).toMatchObject({ cols: ['price', 'pct'], line: 0, lead: 48 });
+        expect(layout(299, { mode: 'big' }).lead).toBe(0);
+        expect(layout(900, { mode: 'big', logo: false }).lead).toBe(0);
         expect(layout(900, { mode: 'expanded' })).toMatchObject({ cols: ['price', 'chg', 'pct'], line: 0, lead: 0 });
         expect(layout(260, { edit: true })).toMatchObject({ lead: 24, end: 24 });
     });

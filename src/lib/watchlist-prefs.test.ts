@@ -84,6 +84,15 @@ it('rejects invalid dimensions, stale columns and empty groups', () => {
     expect(getWatchPrefs('a').config.tableGroups[0]?.columns).toHaveLength(13);
 });
 
+it('keeps the logo size per list and falls back to standard', () => {
+    expect(getWatchPrefs('s').config.logoSize).toBe('standard');
+    saveView('s', 'list', { logoSize: 'large' });
+    expect(getWatchPrefs('s').config.logoSize).toBe('large');
+    expect(getWatchPrefs('t').config.logoSize).toBe('standard');
+    writeWatchPrefs({ lists: '{"s":{"mode":"list","config":{"logoSize":"huge"}}}' });
+    expect(getWatchPrefs('s').config.logoSize).toBe('standard');
+});
+
 it('starts compact without logos or sparklines and keeps its priorities separate from list', () => {
     const initial = getWatchPrefs('w').config;
     expect(initial).toMatchObject({ logo: true, spark: true, compactLogo: false, compactSpark: false });
