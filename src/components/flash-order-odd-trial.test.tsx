@@ -58,8 +58,11 @@ it('開盤前的試撮：不當成交價、不置中、不當觸價參考，沒�
     expect(notices()).toContain('試撮');
     expect(text(view.root)).not.toContain('現價 120');
     // 梯子以整股價 100 置中（預設 21 列：看不到 120）
-    expect(view.root.findAll(n => n.type === 'div' && n.props.title === '限價買 100')).not.toHaveLength(0);
-    expect(view.root.findAll(n => n.type === 'div' && n.props.title === '限價買 120')).toHaveLength(0);
+    // 啟用後點價格子才有「限價買 <價>」提示
+    await act(async () => { view.root.findAll(n => n.type === 'button' && text(n).includes('啟用閃電下單'))[0]!.props.onClick(); });
+    const prices = view.root.findAll(n => n.type === 'div' && String(n.props.title ?? '').startsWith('限價買 ')).map(n => Number(String(n.props.title).slice(4).replace(/,/g, '')));
+    expect(prices).toContain(100);
+    expect(prices).not.toContain(120);
 });
 
 it('收盤前的試撮：保留當天最後一筆零股成交', async () => {
