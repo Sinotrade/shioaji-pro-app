@@ -30,6 +30,7 @@ import {
     type Workspace,
 } from '../lib/workspace';
 import { vars } from '../theme.css';
+import { Switch } from '../ui';
 import * as hud from './hud-header.css';
 import * as styles from './layout-library.css';
 
@@ -154,6 +155,7 @@ export function LayoutLibrary({
     onDeleteProfile,
     onRenameProfile,
     onLoadPreset,
+    onFillHeightChange,
 }: {
     open: boolean;
     onClose: () => void;
@@ -164,6 +166,7 @@ export function LayoutLibrary({
     onDeleteProfile: (name: string) => void;
     onRenameProfile: (oldName: string, newName: string) => void;
     onLoadPreset: (name: string) => void;
+    onFillHeightChange: (fill: boolean) => void;
 }) {
     const [hovered, setHovered] = useState<Hovered>(null);
     // two-stage delete: first click arms, second click deletes
@@ -262,6 +265,15 @@ export function LayoutLibrary({
                         </button>
                     </div>
                     <div className={styles.body}>
+                        <div className={styles.fillRow}>
+                            <Switch
+                                checked={currentWorkspace.fillHeight === true}
+                                label='目前版面自動滿版'
+                                title='面板高度跟著視窗，剛好排滿；太矮時停在最小高度並捲動'
+                                onChange={onFillHeightChange}
+                            />
+                            目前版面自動滿版
+                        </div>
                         <div className={styles.sectionHeader}>預設版面</div>
                         <div className={styles.cardGrid}>
                             {LAYOUT_PRESETS.map((p) => (
