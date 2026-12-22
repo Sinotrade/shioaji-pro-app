@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 // 盤中零股 08:30～09:00 每 5 秒試撮：試撮不是成交，不當成交價、單量、置中或觸價參考，只標「試撮」
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
