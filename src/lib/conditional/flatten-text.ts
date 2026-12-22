@@ -4,13 +4,13 @@ import { taipeiParts } from './session';
 
 /** The stock closing call auction (13:25–13:30, matched once at 13:30): the
  * exchanges take no market / IOC / FOK order in it (TWSE 作業手冊 O-001-A10,
- * 訊息代號 49; TPEx the same). Starts 10 s early here: an order sent moments
+ * 訊息代號 49; TPEx the same). Starts `leadS` early: an order sent moments
  * before 13:25 could arrive after it, and a limit at the price limit fills
  * like a market order until then. */
-export function inStockClosingAuction(now = Date.now()): boolean {
+export function inStockClosingAuction(now = Date.now(), leadS = 10): boolean {
     const p = taipeiParts(now);
     const s = (p.h * 60 + p.mi) * 60 + Math.floor(now / 1000) % 60;
-    return p.dow !== 0 && p.dow !== 6 && s >= (13 * 60 + 25) * 60 - 10 && s < (13 * 60 + 30) * 60;
+    return p.dow !== 0 && p.dow !== 6 && s >= (13 * 60 + 25) * 60 - leadS && s < (13 * 60 + 30) * 60;
 }
 
 /** 「8 張＋6 股」 / 「2 口」: whole lots and the odd remainder of a stock. */
@@ -25,7 +25,7 @@ export function quantityText(market: 'stock' | 'futures', quantity: number): str
  * in the closing call auction whole lots go as a limit too). */
 export function closeHowText(market: 'stock' | 'futures', quantity: number, auction = false): string {
     if (market === 'futures') return '範圍市價';
-    if (auction && quantity >= 1000) return '漲跌停限價，13:30 收盤撮合';
+    if (auction && quantity >= 1000) return '限價（漲跌停價），13:30 收盤撮合';
     const lots = Math.floor(quantity / 1000);
     const odd = quantity % 1000;
     return lots > 0 && odd > 0 ? '整股市價、零股限價' : odd > 0 ? '零股限價' : '整股市價';
