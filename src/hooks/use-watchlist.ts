@@ -4,8 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ensureContract,
+    keepWarrantDetails,
     primeContract,
-    refreshCachedContracts,
 } from '../lib/contracts-cache';
 import {
     addWatchlistContracts,
@@ -121,6 +121,8 @@ async function resolveContract(
 ): Promise<ContractInfo> {
     // 美股 `US:CODE` 一律走美股商品資訊，不打 region=TW 查詢
     if (isUsKey(code)) return ensureContract(code);
+    // 權證只憑代碼查不到詳細資料：之前拿到過的留著
+    if (type === 'WRT') return keepWarrantDetails(await resolveContractV2(code, type));
     if (type) return resolveContractV2(code, type);
     return ensureContract(code);
 }
@@ -1406,25 +1408,17 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     }, [retryKey]);
 
     useEffect(() => {
+        // 商品快取由 contract-refresh 在每個視窗重讀，這裡只重讀清單
         let timer: ReturnType<typeof setTimeout> | null = null;
-        let pendingType: SecurityType | null | undefined;
         const off = onContractEvent((event) => {
             if (!event.base_changed && !event.info_changed) return;
-            const eventType = event.security_type as SecurityType | null;
-            if (!timer) {
-                pendingType = eventType;
-            } else if (pendingType !== eventType) {
-                pendingType = null;
-            }
             if (timer) clearTimeout(timer);
             timer = setTimeout(() => {
                 const id = activeIdRef.current;
-                void refreshCachedContracts(pendingType ?? undefined);
                 if (id === HOLDINGS_ID) void refreshHeld.current();
                 else if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
                 else replayContractEvent.current(id);
                 timer = null;
-                pendingType = undefined;
             }, 250);
         });
         return () => {

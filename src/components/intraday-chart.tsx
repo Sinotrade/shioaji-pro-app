@@ -55,7 +55,7 @@ import {
 import { emptyCumulativeVolume, liveTradeVolume, PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
 import { onAnyTick, streamConnectionEpoch } from '../lib/stream';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitStateOf } from '../lib/limit-state';
+import { limitStateOf, windowValues } from '../lib/limit-state';
 import {
     CLOSE_GRACE,
     followsSession,
@@ -1059,7 +1059,8 @@ export function IntradayChart({
                 sessionNow(sk),
                 pend,
             );
-            const ref = isUs ? usSessionReference(win) : Number(contract.reference);
+            const values = windowValues(contract, win);
+            const ref = isUs ? usSessionReference(win) : Number(values.reference);
             const hasRef = Number.isFinite(ref) && ref > 0;
             // 沒有參考價（新上市、快照還沒到）照樣把時段框架開好，讓晚到的
             // 快照或第一筆成交接手；時段軸等參考價到了再撐開
@@ -1085,8 +1086,8 @@ export function IntradayChart({
                       )
                     : [],
             );
-            const lu = Number(contract.limit_up);
-            const ld = Number(contract.limit_down);
+            const lu = values.up;
+            const ld = values.down;
             if (
                 !past &&
                 Number.isFinite(lu) &&
@@ -1270,6 +1271,7 @@ export function IntradayChart({
                     pend,
                 );
                 pastRef.current = past;
+                const values = windowValues(contract, win);
                 // 美股：這個交易日的參考價（快照／適用的合約檔），沒有時用
                 // 歷史裡前一個交易日的一般盤最後收盤
                 let usKnownRef = isUs ? usSessionReference(win) : 0;
@@ -1285,9 +1287,10 @@ export function IntradayChart({
                 const ref =
                     (isUs
                         ? usKnownRef || usHistRef
-                        : (past
+                        // 選擇權夜盤沒有自己的參考價：先用日盤收盤，收到成交後換成交易所的
+                        : (past || !values.reference
                               ? pastSessionReference(sk, all, win)
-                              : null) || Number(contract.reference)) ||
+                              : null) || Number(values.reference)) ||
                     // 完全沒有前一日資料（如新上市）：美股先找這段第一根一般盤 K
                     (isUs
                         ? (bars.find((b) => isDaySessionLabel(sessionKindOf(contract), b.time)) ?? bars[0])
@@ -1362,8 +1365,8 @@ export function IntradayChart({
                 );
                 // 漲跌停：Y 軸 cap 兩種模式都用；界線只在停板模式畫
                 // （指數等無停板商品 limit 為 0 → 略過）
-                const lu = Number(contract.limit_up);
-                const ld = Number(contract.limit_down);
+                const lu = values.up;
+                const ld = values.down;
                 if (
                     !past &&
                     Number.isFinite(lu) &&

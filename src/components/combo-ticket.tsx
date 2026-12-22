@@ -1,7 +1,7 @@
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder } from '../lib/shared-order';
 import { RefreshButton } from './refresh-button';
-import { reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { useDisplayBook } from '../hooks/use-display-book';
 // src/components/combo-ticket.tsx — 期貨/選擇權組合單（managed 語意，issue #32）
@@ -55,6 +55,9 @@ import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
+import { marketTime } from '../lib/display-book';
+import { sessionOpened } from '../lib/session-price';
+import { lastOpen } from '../lib/limit-state';
 import * as dock from './bottom-dock.css';
 import { OptionStrategyBuilder } from './combo-strategy';
 import * as css from './combo-ticket.css';
@@ -441,8 +444,17 @@ export function ComboTicket() {
             ? { bid, ask }
             : null;
     })();
+    const synth = useSynthetic(legs, effectiveType);
+    // 已經開盤：組合或任何一腳收過這個時段的報價
+    const leg0Quote = useQuote(legs[0]?.contract?.code ?? null);
+    const leg1Quote = useQuote(legs[1]?.contract?.code ?? null);
+    const legContract = legs[0]?.contract;
+    const opened = legContract ? lastOpen(legContract) : 0;
+    const reopened = [nativeQuote, leg0Quote, leg1Quote].some(q => sessionOpened(q, undefined, opened));
     const snapL1 =
         comboSnapshot &&
+        // 已經開盤就不用上一個時段的帶價
+        !(reopened && marketTime(comboSnapshot.datetime) < opened) &&
         sideOk(comboSnapshot.buy_price, comboSnapshot.buy_volume) &&
         sideOk(comboSnapshot.sell_price, comboSnapshot.sell_volume)
             ? {
@@ -450,7 +462,6 @@ export function ComboTicket() {
                   ask: comboSnapshot.sell_price,
               }
             : null;
-    const synth = useSynthetic(legs, effectiveType);
     // 淨價自動帶入：原生即時 → 快照 → 合成（快照只用於帶價，不觸發）
     const refQuote = liveL1 ?? snapL1 ?? synth;
     // 到價監控基準：只用即時資料
@@ -702,7 +713,7 @@ export function ComboTicket() {
         } catch (e) {
             notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
                 kind: 'err',
-                title: '組合刪單失敗',
+                title: classifyOrderError(e) === 'unknown' ? '組合刪單結果不確定' : '組合刪單失敗',
                 body: e instanceof Error ? e.message : String(e),
             });
         }

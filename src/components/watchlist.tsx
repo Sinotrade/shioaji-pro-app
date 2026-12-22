@@ -529,7 +529,7 @@ export function Watchlist({
         </Fragment>;
     });
     return <TooltipProvider>
-        <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
+        <div ref={frameRef} data-panel-focus className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
             if (readOnly || watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();

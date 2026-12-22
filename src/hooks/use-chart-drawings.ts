@@ -74,6 +74,8 @@ import {
 import { DrawingHistory, type HistoryStep } from '../lib/chart-drawing-history';
 import { sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
+import { isComposingKey, keyboardHeld, layerOpen } from '../lib/shortcuts/guards';
+import { matchesShortcut } from '../lib/shortcuts/match';
 import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import type { ContractBase } from '../lib/types/contract';
@@ -188,14 +190,11 @@ export function orderLockKeyOf(
     return e.code === 'KeyL' || (e.key ?? '').toLowerCase() === 'l';
 }
 
-// Alt＋字母切換工具（用 code：macOS 的 Option 會把 e.key 變成特殊符號）
+// 切換工具的快捷鍵（預設 Alt＋字母，設定 → 快捷鍵 可以改）
 export function toolShortcutOf(
-    e: Pick<KeyboardEvent, 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+    e: Pick<KeyboardEvent, 'code' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
 ): DrawingToolId | null {
-    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
-    const m = /^Key([A-Z])$/.exec(e.code ?? '');
-    if (!m) return null;
-    return DRAWING_TOOL_DEFS.find((d) => d.shortcut === m[1])?.tool ?? null;
+    return DRAWING_TOOL_DEFS.find((d) => matchesShortcut(`draw.${d.tool}`, e))?.tool ?? null;
 }
 
 export interface Box {
@@ -890,6 +889,10 @@ export function useChartDrawings(opts: {
             host.focus({ preventScroll: true });
         };
 
+        // 用快捷鍵切到這張圖（lib/shortcuts/panels.ts）時沒有點擊：拿到焦點就接手鍵盤
+        const onHostFocus = () => claimKeyboard(token);
+        host.addEventListener('focus', onHostFocus);
+
         // 浮動工具列、文字輸入框也在 host 裡：按在它們上面的那一下屬於
         // 它們，不是圖表（否則會先被當成點空白處而取消選取）
         const onOverlay = (e: Event) =>
@@ -1325,6 +1328,7 @@ export function useChartDrawings(opts: {
         return () => {
             cancelInteractionsRef.current();
             cancelDragRef.current = null;
+            host.removeEventListener('focus', onHostFocus);
             host.removeEventListener('mousedown', down, true);
             host.removeEventListener('mousemove', hover, true);
             host.removeEventListener('mousemove', placeCrosshair);
@@ -1489,8 +1493,9 @@ export function useChartDrawings(opts: {
             }
             const shortcut = toolShortcutOf(e);
             if (shortcut) {
-                if (!focused) return;
+                if (!focused || isComposingKey(e) || keyboardHeld() || layerOpen()) return;
                 e.preventDefault();
+                if (e.repeat) return;
                 setToolChecked(s.tool === shortcut ? null : shortcut);
                 return;
             }

@@ -15,12 +15,14 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { canTrade } from '../account-tradable';
 import { getAccountState, subscribeAccounts } from '../account-store';
+import { isRefusalReport, isResultUnknown } from '../order-refusal';
 import type { OrderEventReport } from '../order-report';
 import { reportBody } from '../portfolio-projection';
 import { usReportLedger } from '../report-ledger';
 import { getApiBase } from '../runtime';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from '../server-info-store';
 import { serverReadsReady, subscribeServerIdentity } from '../server-identity';
+import { settleQtyChange, settleQtyChangesByUpdate } from '../qty-change-guard';
 import { ensureStream, getStreamStatus, onAnyTick, onOrderEvent, onUsTickStreamReset, subscribeStatusStore } from '../stream';
 import { retainQuote } from '../quote-ownership';
 import { isUsIndexKey, usLinkKey } from '../contract-key';
@@ -90,7 +92,7 @@ const TERMINAL: ReadonlySet<string> = new Set(['Cancelled', 'Filled', 'Failed', 
 
 /** 未成交股數（decimal 字串）；終態或資料不合法回 "0" */
 export function usRemaining(t: UsTrade): string {
-    if (TERMINAL.has(t.status.status)) return '0';
+    if (TERMINAL.has(t.status.status) && !isResultUnknown(t)) return '0';
     const left = decSub(t.order.quantity, decAdd(t.status.deal_quantity ?? '0', t.status.cancel_quantity ?? '0') ?? '0');
     return left && decIsPositive(left) ? left : '0';
 }
@@ -283,6 +285,7 @@ export function refreshUsAccount(account: Account): Promise<void> {
     const generation = hintGeneration;
     const buffer: OrderEventReport[] = [];
     duringQuery.set(k, buffer);
+    const startedAt = Date.now();
     const run = fetchUsTrades(account, true).then(rows => {
         // 換了伺服器：結果作廢；模式穩定後的重查由 startUsTradingState 觸發
         if (base !== getApiBase()) return;
@@ -300,6 +303,7 @@ export function refreshUsAccount(account: Account): Promise<void> {
         if (unapplied) merged = keepMonotonic(merged, account);
         tradesFrom.set(k, { base, simulation: modeNow ?? modeAtStart });
         publish({ trades: merged, updatedAt: Date.now(), error: null });
+        settleQtyChangesByUpdate(account, startedAt, id => merged.find(t => t.order.id === id)?.status.cancel_quantity);
         void fillMissingExchanges();
         if (unapplied) scheduleAccountRefetch(account);
         // 最後一個待對帳帳戶由單一帳戶重查完成（例如全部重查曾失敗）：重算提示；
@@ -401,11 +405,11 @@ export function projectUsReport(rows: AccountedUsTrade[], report: OrderEventRepo
         if (!old) return report.opType === 'New' ? newRowFromReport(rows, report, account) : null;
         if (report.failed) {
             // 拒單：New 被拒標 Failed；刪改被拒保留原狀態，只記 op_msg 原文
-            const status = report.opType === 'New' ? { ...old.status, status: 'Failed' as const, msg: report.opMsg, status_code: report.opCode }
+            const status = report.opType === 'New' ? { ...old.status, status: isRefusalReport(report) ? 'Failed' as const : 'Inactive' as const, msg: report.opMsg, status_code: report.opCode }
                 : { ...old.status, msg: report.opMsg, status_code: report.opCode };
             return rows.map(t => t === old ? { ...t, status } : t);
         }
-        if (TERMINAL.has(old.status.status)) return rows;
+        if (TERMINAL.has(old.status.status) && !isResultUnknown(old)) return rows;
         const deals = old.status.deal_quantity ?? '0';
         let cancelled: UsAmount = old.status.cancel_quantity ?? '0';
         if (report.opType === 'Cancel' || report.opType === 'UpdateQty') {
@@ -497,7 +501,7 @@ function newRowFromReport(rows: AccountedUsTrade[], report: OrderEventReport, ac
     if (!order || !code || !quantity || !decIsPositive(quantity) || price === null
         || (report.action !== 'Buy' && report.action !== 'Sell')) return null;
     const cancelled = '0';
-    const status: OrderStatusName = report.failed ? 'Failed' : 'Submitted';
+    const status: OrderStatusName = isRefusalReport(report) ? 'Failed' : report.failed ? 'Inactive' : 'Submitted';
     const session = typeof order.session === 'string' && order.session ? order.session : undefined;
     const row: AccountedUsTrade = {
         account,
@@ -574,7 +578,11 @@ function onUsReport(report: OrderEventReport) {
     if (!account) return; // 不是本 App 可交易的 H 帳戶
     duringQuery.get(keyOf(account))?.push(report);
     const projected = projectUsReport(state.trades, report, account);
-    if (projected) { publish({ trades: projected }); void fillMissingExchanges(); }
+    if (projected) {
+        publish({ trades: projected });
+        settleQtyChange(report);
+        void fillMissingExchanges();
+    }
     else scheduleAccountRefetch(account);
     // 成交會改變庫存（美股委託回報只有新單／刪單／減量，不改成交量）
     if (report.kind === 'deal') scheduleDealPositionsRefresh();
