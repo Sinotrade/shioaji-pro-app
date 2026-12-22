@@ -20,6 +20,7 @@ import { contractLabel } from '../lib/pending-trigger-view';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
+import { usePunishList } from '../lib/punish-list';
 import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
@@ -55,6 +56,7 @@ function useTarget(initial: ContractInfo | null) {
     const setCode = (v: string) => { setCodeRaw(v); if (v.trim().toUpperCase() !== resolved) setResolved(null); };
     const [lookupError, setLookupError] = useState<string | null>(null);
     const contract = useContract(resolved);
+    usePunishList(); // 處置中的權證不收市價
     const futures = isFuturesLike(contract);
     const state = useAccounts();
     const accounts = useMemo(() => marketAccounts(demo ? DEMO_ACCOUNTS : state.accounts, futures), [demo, state.accounts, futures]);

@@ -44,6 +44,7 @@ import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
 import { matchIntervalMin, noLimitMarketBlock, noLimitOrderProblem, ticketMarketNote } from '../lib/no-limit';
+import { usePunishList } from '../lib/punish-list';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
@@ -183,6 +184,7 @@ function TwOrderTicket({
     // 權證：只有整張現股（不得零股、不適用信用），外國標的不收市價（docs/qa/warrant-rules.md）
     const warrant = isWarrantContract(contract);
     // 沒有漲跌幅限制的股票（海外、債券 ETF、新上市前五日）與分盤集合競價的股票同樣不收市價
+    usePunishList();
     const noLimitBlock = noLimitMarketBlock(contract);
     const warrantMarketBlock = warrantMarketOrderBlock(contract) ?? noLimitBlock;
     const rodOnly = (type: OrderType) => type !== 'ROD' && matchIntervalMin(contract) !== null ? noLimitBlock : null;

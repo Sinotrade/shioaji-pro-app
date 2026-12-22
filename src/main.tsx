@@ -14,6 +14,7 @@ import { bootstrap } from './lib/boot';
 import { initTheme } from './lib/theme-store';
 import { startBracketRuntime } from './lib/bracket';
 import { startBackgroundExecution } from './lib/execution/background';
+import { startPunishList } from './lib/punish-list';
 import { startOddSpreadService } from './lib/odd-spread-service';
 import { startTriggerEngine } from './lib/trigger-engine';
 import { startConditionalRuntime } from './lib/conditional/runtime';
@@ -23,6 +24,8 @@ startAnalytics();
 // both are no-ops outside the main window (#102: main-only execution)
 startTriggerEngine();
 startBracketRuntime();
+// 今天的處置名單：處置中的權證不收市價（商品資料沒有這個欄位）
+startPunishList();
 // 整零價差兩腳送單：接回重新整理前的執行並追蹤成交（只在執行中的主視窗）
 startOddSpreadService();
 // #201 「背景持續執行（實驗）」: mirror the App's background engine (desktop

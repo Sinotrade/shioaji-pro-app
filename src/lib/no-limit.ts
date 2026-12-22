@@ -14,6 +14,7 @@
 
 import { contractMarket, isWarrantContract } from './contract-market';
 import { isOddLot } from './odd-lot';
+import { punishIntervalMin } from './punish-list';
 import type { StockOrderLot } from './types/order';
 import type { ContractBase } from './types/contract';
 
@@ -37,11 +38,13 @@ export function hasNoDailyLimits(contract: Listed): boolean {
 }
 
 /** Minutes between the matches of a stock matched only by call auction; null:
- * continuous trading. (Warrants: the contract data does not state it.) */
+ * continuous trading. A warrant's contract does not state it: today's list of
+ * 處置 does, by code (punish-list.ts); null too when that could not be read. */
 export function matchIntervalMin(contract: Listed): number | null {
-    const min = Number(contract?.disposition_match_interval_min);
-    if (!contract || !(min > 0) || contractMarket(contract.security_type as ContractBase['security_type']) !== 'S' || isWarrantContract(contract as ContractBase)) return null;
-    return min;
+    if (!contract || contractMarket(contract.security_type as ContractBase['security_type']) !== 'S') return null;
+    const min = Number(contract.disposition_match_interval_min);
+    if (min > 0) return min;
+    return isWarrantContract(contract as ContractBase) ? punishIntervalMin(contract.code) : null;
 }
 
 /** No market order, at any time of the day: a limit goes out instead. */
@@ -76,7 +79,7 @@ export const ticketMarketNote = (contract: Listed): string => matchIntervalMin(c
  * may rest all day (no IOC there). One already saved still goes out. */
 export function restingOcoProblem(contract: Listed, t: { ocoMode?: 'trigger' | 'fill'; send?: { type: string }; orderLot?: StockOrderLot }): string | null {
     if (t.ocoMode !== 'fill' || t.send?.type !== 'LMT' || isOddLot(t.orderLot) || matchIntervalMin(contract) === null) return null;
-    return '這檔採分盤集合競價，限價委託可能整天掛著不成交，這段時間另一邊不會盯價。請把送出方式改成「市價」（這檔會以漲跌停價限價送出），或把另一邊改成「任一觸發就刪除」';
+    return '這檔採分盤集合競價，限價委託可能整天掛著不成交，這段時間另一邊不會盯價。請把送出方式改成「市價」（這檔會改送限價 ROD），或把另一邊改成「任一觸發就刪除」';
 }
 
 /** Why the exchange would refuse this order of such a stock; null: fine. */
