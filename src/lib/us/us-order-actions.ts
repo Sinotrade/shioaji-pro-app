@@ -9,6 +9,8 @@
 
 import { getAccountState } from '../account-store';
 import { canTrade } from '../account-tradable';
+import { classifyOrderError } from '../order-outcome';
+import { guardQtyChange } from '../qty-change-guard';
 import { checkUsOrderAllowed } from '../risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../server-info-store';
 import { ensureServerMode } from '../server-mode-ready';
@@ -167,13 +169,18 @@ export async function reduceUsTrade(row: AccountedUsTrade, reduceBy: number): Pr
         throw Object.assign(new Error(`減量股數需在 1 到 ${remaining} 之間`), { mutationNotStarted: true as const });
     }
     try {
-        const trade = await reduceUsOrderQty(row.order.id, reduceBy, account);
+        const trade = await guardQtyChange(account, row.order.id, (findRow(row) ?? row).status.cancel_quantity,
+            () => reduceUsOrderQty(row.order.id, reduceBy, account));
         if (trade?.order?.id) observeUsTrade(trade, account);
         void refreshUsAccount(account).catch(() => undefined);
         return trade;
     } catch (error) {
         if (isUsCancelTooEarly(error instanceof Error ? error.message : String(error))) throw new UsCancelTooEarlyError();
-        throw Object.assign(new Error(usErrorText(error)), { cause: error });
+        const kind = classifyOrderError(error);
+        // 可能已經減了：重查帳戶，畫面才會是新的剩餘股數
+        if (kind === 'unknown') void refreshUsAccount(account).catch(() => undefined);
+        throw Object.assign(new Error(usErrorText(error)), { cause: error,
+            ...(kind === 'unknown' ? { mutationOutcomeUnknown: true } : kind === 'not-sent' ? { mutationNotStarted: true } : {}) });
     }
 }
 
