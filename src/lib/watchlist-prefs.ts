@@ -1,5 +1,5 @@
 import { useSyncExternalStore, useMemo } from 'react';
-import { labels, optionalColumns, priorities, quoteColumns, type Column, type Primary, type Priority, type RowMode } from './watchlist-layout';
+import { labels, optionalColumns, priorities, quoteColumns, type Column, type LogoChoice, type Primary, type Priority, type RowMode } from './watchlist-layout';
 
 const keys = {
     view: 'sj-pro-watchlist-view',
@@ -25,7 +25,7 @@ const groups: TableGroup[] = [
     { name: '延長時段', columns: ['pre', 'post', 'extChg'] },
 ];
 export const defaultConfig = {
-    spark: true, columns: [...priorities] as Priority[], primary: 'auto' as Primary, logo: true,
+    spark: true, columns: [...priorities] as Priority[], primary: 'auto' as Primary, logo: true, logoSize: 'standard' as LogoChoice,
     compactLogo: false, compactSpark: false, compactColumns: [...priorities] as Priority[],
     tableGroups: groups, tableGroup: 0, symbolWidth: 'standard' as const,
     session: 'all' as const, chartType: 'intraday' as const, chartColumns: 0, gridColumns: 0,
@@ -53,6 +53,7 @@ function normalize(config: Config): Required<Config> {
     const count = (n: number | undefined, allowed: number[]) => n && allowed.includes(n) ? n : 0;
     return {
         columns: columnsOf(config.columns), spark: flag(config.spark), logo: flag(config.logo),
+        logoSize: config.logoSize === 'small' || config.logoSize === 'large' ? config.logoSize : 'standard',
         compactLogo: config.compactLogo === true, compactSpark: config.compactSpark === true,
         compactColumns: columnsOf(config.compactColumns),
         primary: config.primary === 'name' || config.primary === 'code' ? config.primary : 'auto',

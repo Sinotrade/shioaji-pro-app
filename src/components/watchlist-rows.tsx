@@ -23,6 +23,7 @@ import { ContextMenu, Tooltip } from '../ui';
 import { button, checkbox, icon, tag } from './controls.css';
 import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
+import { SymbolLogo } from './symbol-logo';
 import { UsSessionIcon } from './us-session-icon';
 import { currentQuote, extValues, formatted, watchQuote } from './watchlist-quotes';
 import * as controls from './controls.css';
@@ -149,7 +150,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
     const layout = useMemo(() => watchlistLayout(width, metrics, {
         mode, primary, edit, panelWidth, symbolWidth: config.symbolWidth,
         chartColumns: config.chartColumns, gridColumns: config.gridColumns,
-        logo: mode === 'compact' ? config.compactLogo : config.logo,
+        logo: mode === 'compact' ? config.compactLogo : config.logo, logoSize: config.logoSize,
         spark: mode === 'compact' ? config.compactSpark : config.spark,
         columns: mode === 'compact' ? config.compactColumns : config.columns,
         tableColumns: config.tableGroups[config.tableGroup]!.columns,
@@ -329,7 +330,7 @@ function RowBody({
     const limitClass = solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : '';
     const events = {
         ...trigger, 'data-code': c.code, 'data-key': key, 'data-region': c.region === 'US' ? 'US' : undefined,
-        'data-limit': atLimit ?? undefined, 'data-mode': mode, 'data-fit': layout.fit, 'data-ext': twoLine ? '' : undefined, 'data-drop': drop ?? undefined,
+        'data-limit': atLimit ?? undefined, 'data-mode': mode, 'data-tall': layout.tall || undefined, 'data-fit': layout.fit, 'data-ext': twoLine ? '' : undefined, 'data-drop': drop ?? undefined,
         draggable: canDrag, tabIndex: edit ? undefined : 0, 'aria-current': selected || undefined,
         'aria-keyshortcuts': readOnly ? 'Shift+F10' : 'Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown',
         onClick: chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick),
@@ -418,8 +419,8 @@ function RowBody({
         className={`${css.row[selected || checked ? 'selected' : 'normal']} ${limitClass}`}>
         {prefs.flash === 'row' && overlay}
         <div className={css.grid} style={{ gridTemplateColumns }}>
-            {edit ? check : !!layout.lead && <span className={css.logo} aria-hidden>
-                <span>{(us ? c.code : c.name || c.code).slice(0, 1)}</span>{canDrag && grip}
+            {edit ? check : !!layout.lead && <span className={css.logo}>
+                <SymbolLogo code={c.code} name={c.name} region={c.region} type={c.security_type} size={layout.logoSize} />{canDrag && grip}
             </span>}
             {identity}
             {!!layout.line && <span className={css.sparkCell}>
