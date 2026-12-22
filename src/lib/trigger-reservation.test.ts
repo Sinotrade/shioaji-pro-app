@@ -17,6 +17,8 @@ const m = vi.hoisted(() => ({
     dirty: false,
     reasons: [] as string[],
     updatedAt: 1,
+    live: true,
+    statusChanged: null as (() => void) | null,
     tick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
     accounts: [] as Account[],
     positions: [] as unknown[],
@@ -28,8 +30,8 @@ const m = vi.hoisted(() => ({
 
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
 vi.mock('./stream', () => ({
-    getStreamStatus: () => 'live',
-    subscribeStatusStore: () => () => undefined,
+    getStreamStatus: () => m.live ? 'live' : 'reconnecting',
+    subscribeStatusStore: (cb: () => void) => { m.statusChanged = cb; return () => undefined; },
     onOrderEvent: (cb: (r: OrderEventReport) => void) => { m.order = cb; return () => undefined; },
     onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
     onOddLotTick: () => () => undefined,
@@ -111,7 +113,7 @@ beforeAll(async () => {
 beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1;
+    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1; m.live = true;
     for (const f of [m.place, m.notify, m.ensure, m.refreshed]) f.mockReset();
     m.refreshed.mockResolvedValue([]);
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
@@ -276,6 +278,58 @@ describe('#568 a protective exit is never sent later or smaller than what is cer
         hold(5);
         m.updatedAt = 2;
         await second(5);
+    });
+
+    it('fills missed and already in the position when the Cancel comes: not taken off', async () => {
+        const missed = async (read: () => Promise<void> | void) => {
+            m.place.mockClear();
+            await firstFired();
+            await read(); // 3 filled without a deal report, the position is read again
+            hold(2);
+            m.trades = [row('PartFilled', 3, 0)];
+            await operation('Cancel', 2);
+            await tick('TMFR1', 22800);
+            expect(sent()).toEqual([5, 2]);
+            m.updatedAt = 1;
+        };
+        await missed(async () => { await boot(true); hold(2); await tick('TMFR1', 22850); }); // App closed
+        await missed(() => { m.updatedAt = 2; }); // full read
+        await missed(() => undefined); // this account only
+        // the same with 3 bought elsewhere: the total is back where it was
+        m.place.mockClear();
+        await firstFired();
+        m.live = false; m.statusChanged!();
+        await wait(1000);
+        m.live = true; m.statusChanged!();
+        await tick('TMFR1', 22850);
+        hold(5);
+        await operation('Cancel', 2);
+        await second(5);
+    });
+
+    it('stock: the listing comes after the position was read again', async () => {
+        await stockFired('chart', 2000);
+        stock(1000);
+        m.updatedAt = 2;
+        listed(stockRow(1, 1));
+        await tick('2330', 980);
+        expect(sent()).toEqual([2, 1]);
+    });
+
+    it('a 融資 sell neither reserves nor uses up the 現股 holding', async () => {
+        for (const ended of [false, true]) {
+            m.place.mockClear();
+            orders = 0;
+            await boot();
+            stock(2000);
+            await engine.addTrigger({ code: '2330', condition: 'below', price: 990, action: 'Sell', quantity: 2, kind: 'stop', orderCond: 'MarginTrading', role: 'entry' }, STK as never);
+            await engine.addChartExit({ code: '2330', condition: 'below', price: 980, action: 'Sell', quantity: 2, kind: 'stop' }, STK as never);
+            await tick('2330', 1000);
+            await tick('2330', 990);
+            if (ended) listed(stockRow(1, 1));
+            await tick('2330', 980);
+            expect(sent()).toEqual([2, 2]);
+        }
     });
 
     it('a deal report that never comes stops counting after a minute', async () => {

@@ -300,7 +300,7 @@ function loadExecutorState() {
     exits = readJson<ExitRecord[]>(EXITS_KEY, []).filter(e => e && typeof e.id === 'string')
         .map(e => e.status === 'sending' ? { ...e, status: 'unknown' as const, detail: '送單期間 App 重新載入，結果未知' } : e);
     dealt.clear();
-    unshown.clear();
+    sizedOn.clear();
     for (const e of exits) dealt.set(e.id, { keys: new Set(Object.keys(e.fills ?? {})), quantity: e.filled });
     const arr = readJson<unknown>(ENDED_KEY, []);
     ended = Array.isArray(arr) ? (arr as EndedTrigger[]).filter(e => e && typeof e.id === 'string' && e.trigger && typeof e.at === 'number') : [];
@@ -1697,8 +1697,10 @@ export function disarmBracketGroup(env: string, group: string) {
 
 // ---- reservation ----
 
-const reserveKeyOf = (env: string, account: AccountRef, orderCode: string, action: Action) =>
-    `${env}|${accountRefKey(account)}|${orderCode}|${action}`;
+/** 融資／融券 and 當沖先賣 orders do not draw on the 現股 holding: their own key. */
+const reserveKeyFor = (t: Pick<TriggerOrder, 'env' | 'account' | 'orderCode' | 'action' | 'orderCond' | 'daytradeShort'>) =>
+    `${t.env!}|${accountRefKey(t.account!)}|${t.orderCode!}|${t.action}`
+        + (t.orderCond && t.orderCond !== 'Cash' ? `|${t.orderCond}` : t.daytradeShort ? '|DaytradeShort' : '');
 
 export function reservedQuantity(key: string): number {
     return exits.filter(e => e.reserveKey === key && !isResolved(e))
@@ -1743,8 +1745,10 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
 /** Fills of each exit the position view was told of (deal reports; the ones
  * known at load are in the positions read since). */
 const dealt = new Map<string, { keys: Set<string>; quantity: number }>();
-/** Exits with fills known otherwise, and the position when they were learned. */
-const unshown = new Map<string, { at: number; updatedAt: number | null; closable: number; dealt: number }>();
+/** The position each exit was sized on; `learned`: when fills beyond the deal
+ * reports became known. None after a reload or a stream drop: fills may have
+ * been missed and be in the position already. */
+const sizedOn = new Map<string, { updatedAt: number | null; closable: number; dealt: number; learned?: number }>();
 /** Past this a missing deal report no longer reduces an exit. */
 const UNSHOWN_MS = 60_000;
 
@@ -1779,30 +1783,27 @@ function knownFilled(e: ExitRecord): number {
     return Math.max(e.filled, e.quantity - Math.max(returned, total, reported));
 }
 
+const positionsUpdatedAt = () => getTradingState().queries?.positions?.updatedAt ?? null;
+
 function noteUnshown(e: ExitRecord) {
-    if (!e.orderId || knownFilled(e) <= dealtOf(e)) return;
-    const old = unshown.get(e.id);
-    if (old && performance.now() - old.at < UNSHOWN_MS) return;
-    const closable = closablePosition(e.account, e.orderCode, e.action);
-    if (closable === null) return;
-    unshown.set(e.id, { at: performance.now(), closable, dealt: dealtUnder(e.reserveKey),
-        updatedAt: getTradingState().queries?.positions?.updatedAt ?? null });
+    const base = sizedOn.get(e.id);
+    if (!base) return;
+    if (knownFilled(e) <= dealtOf(e)) base.learned = undefined;
+    else base.learned ??= performance.now();
 }
 
-/** What the position still counts although it is gone. */
+/** What the position still counts although it is gone: only while it moved
+ * by nothing but the deal reports since the exit was sized. Read again, or
+ * changed by anything else, it may show those fills already. */
 function unshownUnder(key: string, closable: number): number {
-    const updatedAt = getTradingState().queries?.positions?.updatedAt ?? null;
+    const updatedAt = positionsUpdatedAt();
     const reported = dealtUnder(key);
-    let gone = 0;
-    let shown = 0;
-    for (const e of exits) {
-        const u = e.reserveKey === key ? unshown.get(e.id) : undefined;
-        if (!u || u.updatedAt !== updatedAt || performance.now() - u.at >= UNSHOWN_MS) continue;
-        gone += Math.max(0, knownFilled(e) - dealtOf(e)) * exitUnit(e);
-        // the position fell by more than the deal reports: a read showed them
-        shown = Math.max(shown, u.closable - closable - (reported - u.dealt));
-    }
-    return Math.max(0, gone - shown);
+    return exits.reduce((sum, e) => {
+        const base = e.reserveKey === key ? sizedOn.get(e.id) : undefined;
+        if (base?.learned === undefined || performance.now() - base.learned >= UNSHOWN_MS
+            || base.updatedAt !== updatedAt || closable !== base.closable - (reported - base.dealt)) return sum;
+        return sum + Math.max(0, knownFilled(e) - dealtOf(e)) * exitUnit(e);
+    }, 0);
 }
 
 /** Decide the exit quantity for a firing trigger.
@@ -1872,7 +1873,7 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
     const account = t.account!;
     const env = t.env!;
     const orderCode = t.orderCode!;
-    const reserveKey = reserveKeyOf(env, account, orderCode, t.action);
+    const reserveKey = reserveKeyFor(t);
     const plan = planFor(t);
     const rec: ExitRecord = {
         id: `ex-${t.id}`, triggerId: t.id, bracketId: t.bracketId, env, account,
@@ -1881,6 +1882,8 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
         ...(isOddLot(t.orderLot) ? { orderLot: t.orderLot } : {}),
         status: plan.quantity > 0 ? 'sending' : 'not-sent', filled: 0, fills: {}, detail: plan.detail, at: Date.now(),
     };
+    const closable = closablePosition(account, orderCode, t.action);
+    if (closable !== null) sizedOn.set(rec.id, { updatedAt: positionsUpdatedAt(), closable, dealt: dealtUnder(reserveKey) });
     exits = [...exits, rec];
     if (fillMode && plan.quantity > 0) {
         triggers = triggers.map(x => x.group === t.group && x.env === t.env
@@ -1940,7 +1943,7 @@ function planFor(t: TriggerOrder) {
     // a chart 回補 (cash buy covering today's 當沖先賣) is not a position row:
     // capped by what is still to cover from the order reports
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t);
-    const reserveKey = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
+    const reserveKey = reserveKeyFor(t);
     const position = t.bracketId || t.closeOnly ? closablePosition(t.account!, t.orderCode!, t.action) : null;
     const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
     if (t.account?.account_type !== 'S') return planExitQuantity(t, reservedQuantity(reserveKey), closable);
@@ -1961,7 +1964,7 @@ function chartCoverPlan(t: TriggerOrder): { quantity: number; detail?: string } 
     if (!q || q.updatedAt === null || q.needsReconcile) return { quantity: t.quantity, detail: '委託未確認，依保護量送出' };
     const odd = isOddLot(t.orderLot);
     const unit = odd ? 1 : SHARES_PER_LOT;
-    const key = reserveKeyOf(t.env!, t.account!, t.orderCode!, t.action);
+    const key = reserveKeyFor(t);
     const listed = new Set(state.trades.map(x => x.order.id));
     const others = exits.filter(e => e.reserveKey === key && !isResolved(e) && !(e.orderId && listed.has(e.orderId)))
         .reduce((s, e) => s + Math.max(0, e.quantity - e.filled) * (isOddLot(e.orderLot) ? 1 : SHARES_PER_LOT), 0);
@@ -2721,7 +2724,7 @@ function becomeExecutor() {
     let wasLive = getStreamStatus() === 'live';
     subscribeStatusStore(() => {
         const live = getStreamStatus() === 'live';
-        if (!live) dropPrices();
+        if (!live) { dropPrices(); sizedOn.clear(); }
         refreshEvaluation();
         if (live) syncQuotes();
         if (live !== wasLive) {
