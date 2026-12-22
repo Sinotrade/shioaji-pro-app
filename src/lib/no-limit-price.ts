@@ -1,16 +1,16 @@
 // src/lib/no-limit-price.ts — the one price every market-style order of a
-// stock without daily limits goes at (no-limit.ts): stops, closes, market
-// buttons, 收盤前平倉. The background engine uses the same rule.
+// stock that takes none goes at (no-limit.ts): stops, closes, market
+// buttons, 收盤前平倉. With daily limits (periodic call auction): the limit. The background engine uses the same rule.
 
 import { inStockClosingAuction } from './conditional/flatten-text';
 import { taipeiInstant, taipeiParts } from './conditional/session';
-import { isPlaceholderPrice, NO_LIMIT_TEXT } from './no-limit';
+import { hasNoDailyLimits, isPlaceholderPrice, matchIntervalMin, NO_LIMIT_TEXT } from './no-limit';
 import { fetchSnapshots } from './shioaji';
 import { getQuote } from './stream';
 import type { ContractBase, ContractInfo } from './types/contract';
 import { tickSizeFor } from './utils/ticksize';
 
-export type PricedContract = ContractBase & Partial<Pick<ContractInfo, 'reference'>>;
+export type PricedContract = ContractBase & Partial<Pick<ContractInfo, 'reference' | 'limit_up' | 'limit_down'>>;
 
 /** Through the best opposite price. The part of an IOC that would trade
  * beyond 3.5% is cancelled (營業細則 58-3): stay inside. */
@@ -26,7 +26,7 @@ export function marketableTick(contract: ContractBase, price: number, action: 'B
     return (action === 'Buy' ? Math.ceil(steps) : Math.floor(steps)) * tick / 10_000;
 }
 
-export interface NoLimitPrice { price: number; from: 'opposite' | 'last' | 'reference' }
+export interface NoLimitPrice { price: number; from: 'opposite' | 'last' | 'reference' | 'limit' }
 
 /** Best opposite price ±3%, else the last ±10%, else the reference ±10%. */
 export function noLimitPrice(contract: ContractBase, action: 'Buy' | 'Sell',
@@ -73,6 +73,11 @@ const num = (v: unknown) => Number(v) || null;
  * the App). `last`: the last price the caller knows, when that read fails.
  * Throws (nothing was sent) without any price. */
 export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' | 'Sell', last?: number | null): Promise<NoLimitPrice> {
+    if (!hasNoDailyLimits(contract) && matchIntervalMin(contract) !== null) {
+        const limit = num(action === 'Sell' ? contract.limit_down : contract.limit_up);
+        if (!limit || limit < 0) throw Object.assign(new Error('這檔採分盤集合競價、不收市價單，又查不到今天的漲跌停價，未送出；請自行以限價處理'), { mutationNotStarted: true as const });
+        return { price: limit, from: 'limit' };
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const snap = await Promise.race([
         Promise.resolve().then(() => fetchSnapshots([contract])).then(rows => rows.find(r => r.code === contract.code) ?? null),
@@ -87,9 +92,11 @@ export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' |
     return price;
 }
 
-/** Like a market order it does not rest, except into the closing auction. */
-export const noLimitOrderType = (): 'ROD' | 'IOC' => inStockClosingAuction() ? 'ROD' : 'IOC';
+/** Like a market order it does not rest, except where only a call auction
+ * matches it: into the close, and all day for a stock matched periodically. */
+export const noLimitOrderType = (contract?: ContractBase): 'ROD' | 'IOC' =>
+    inStockClosingAuction() || matchIntervalMin(contract) !== null ? 'ROD' : 'IOC';
 
 /** A manual order priced without a quote on the other side: why it is asked. */
-export const noQuoteText = (p: NoLimitPrice): string | undefined => p.from === 'opposite' ? undefined
+export const noQuoteText = (p: NoLimitPrice): string | undefined => p.from === 'opposite' || p.from === 'limit' ? undefined
     : `沒有買賣報價，限價依${p.from === 'last' ? '最近成交價' : '參考價'} ±10% 計算，請確認價格`;

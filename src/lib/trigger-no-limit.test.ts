@@ -139,3 +139,36 @@ describe('stops of a stock without daily limits', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('stops of a stock matched by periodic call auction', () => {
+    const P = { ...STK, limit_up: 66, limit_down: 54, reference: 60, disposition_match_interval_min: 5 };
+    const stop = () => engine.addTrigger({ code: '00646', condition: 'below', price: 61, action: 'Sell', quantity: 3, kind: 'stop' }, P as never);
+
+    it('a limit ROD at the price limit; it rests until the next match, which is normal', async () => {
+        m.ensure.mockResolvedValue(P);
+        await boot();
+        await stop();
+        await tick(60.5);
+        const [, , price, qty, opts] = m.place.mock.calls[0]!;
+        expect([price, qty, opts.orderType]).toEqual([54, 3, 'ROD']);
+        expect(m.snapshots).not.toHaveBeenCalled();
+        expect(bodies().join()).toContain('等下一次撮合（約每 5 分鐘）');
+        m.notify.mockClear();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'working' });
+        expect(engine.getExits()[0]!.detail).toContain('等下一次撮合');
+        expect(m.notify).not.toHaveBeenCalled();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+    it('its lots stay reserved: another stop does not sell them again', async () => {
+        m.ensure.mockResolvedValue(P);
+        m.positions = [{ code: '00646', direction: 'Buy', quantity: 3000, cond: 'Cash', account: ACCT }]; m.positionsAt = Date.now();
+        await boot();
+        await stop();
+        await engine.addTrigger({ code: '00646', condition: 'below', price: 59, action: 'Sell', quantity: 3, kind: 'stop' }, P as never);
+        await tick(60.5);
+        await tick(58);
+        const sold = m.place.mock.calls.reduce((n, c) => n + (c[3] as number), 0);
+        expect(sold).toBe(3);
+    });
+});

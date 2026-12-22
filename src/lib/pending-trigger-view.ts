@@ -5,7 +5,7 @@
 import type { ContractInfo } from './types/contract';
 import type { EndedTrigger, TriggerOrder } from './trigger-engine';
 import { getCachedContract } from './contracts-cache';
-import { hasNoDailyLimits, NO_LIMIT_TEXT } from './no-limit';
+import { hasNoDailyLimits, marketStyleText, matchIntervalMin, nextMatchText, NO_LIMIT_TEXT, refusesMarket } from './no-limit';
 import { isOddLot, stockQtyUnit } from './odd-lot';
 import { fmtNum, fmtPrice } from './utils/format';
 
@@ -35,14 +35,14 @@ export function actionLabel(t: Pick<TriggerOrder, 'action' | 'quantity' | 'accou
     return `${t.action === 'Buy' ? '買進' : '賣出'} ${t.quantity} ${unit}`;
 }
 
-/** A market-style send of a stock without daily limits: it goes at a limit. */
+/** A market-style send of a stock that takes no market order: it goes at a limit. */
 const marketless = (t: Pick<TriggerOrder, 'orderLot'> & Partial<Pick<TriggerOrder, 'send' | 'code'>>) =>
-    !!t.code && (isOddLot(t.orderLot) || !t.send || t.send.type === 'MKT') && hasNoDailyLimits(getCachedContract(t.code));
+    !!t.code && (isOddLot(t.orderLot) || !t.send || t.send.type === 'MKT') && (isOddLot(t.orderLot) ? hasNoDailyLimits : refusesMarket)(getCachedContract(t.code));
 
 /** 送單方式：整股／期貨市價；零股沒有市價，以漲跌停價限價送出（#204）；
  * #226 範圍市價、觸價後限價（觸發價 ± N 檔） */
 export function exitStyleLabel(t: Pick<TriggerOrder, 'orderLot'> & Partial<Pick<TriggerOrder, 'send' | 'code'>>): string {
-    if (marketless(t)) return isOddLot(t.orderLot) ? '零股限價' : NO_LIMIT_TEXT.style;
+    if (marketless(t)) return isOddLot(t.orderLot) ? '零股限價' : marketStyleText(getCachedContract(t.code!)) ?? NO_LIMIT_TEXT.style;
     if (isOddLot(t.orderLot)) return '零股漲跌停限價';
     if (t.send?.type === 'MKP') return '範圍市價';
     if (t.send?.type === 'LMT') return t.send.ticks === 0 ? '觸發價限價' : `觸發價${t.send.ticks > 0 ? '+' : '−'}${Math.abs(t.send.ticks)}檔限價`;
@@ -52,6 +52,8 @@ export function exitStyleLabel(t: Pick<TriggerOrder, 'orderLot'> & Partial<Pick<
 /** 送出後會怎樣：整股／期貨是市價單會立即成交；零股是漲跌停價限價 ROD，
  * 要等下一次零股撮合（約每 5 秒），不保證立即成交（#204） */
 export function sendOutcomeText(t: Pick<TriggerOrder, 'orderLot'> & Partial<Pick<TriggerOrder, 'code' | 'send' | 'group' | 'ocoMode'>>): string {
+    const every = marketless(t) && !isOddLot(t.orderLot) ? matchIntervalMin(getCachedContract(t.code!)) : null;
+    if (every !== null) return `這檔採分盤集合競價，會以漲跌停價的限價 ROD 送出，${nextMatchText(every)}`;
     if (marketless(t) && !isOddLot(t.orderLot)) return `這檔沒有漲跌幅限制，會以穿過對手價的限價送出；${NO_LIMIT_TEXT.rest}`;
     if (!isOddLot(t.orderLot) && t.send?.type === 'LMT') {
         return t.group && t.ocoMode === 'fill' ? '會以限價 IOC 送出，未成交的部分會取消' : '會以限價送出，未成交的部分會留在委託中';

@@ -1,4 +1,4 @@
-import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
+import { marketStyleText, matchIntervalMin, refusesMarket, restText } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -1353,7 +1353,7 @@ function FlashOrderTw({
                     notify({
                         kind: 'ok',
                         title: `⚡ ${action === 'Buy' ? '買進' : '賣出'}已送出・附停損停利`,
-                        body: `${capturedContract.code} ${q} @ ${price !== null ? fmtPrice(price) : hasNoDailyLimits(capturedContract) ? NO_LIMIT_TEXT.style : '市價'}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
+                        body: `${capturedContract.code} ${q} @ ${price !== null ? fmtPrice(price) : marketStyleText(capturedContract) ?? '市價'}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
                     });
                 } else if (!result.error.startsWith('進場單已送出')) {
                     // nothing was sent (the entry-out case was already notified)
@@ -1393,8 +1393,8 @@ function FlashOrderTw({
                 kind: 'ok',
                 title: `⚡ ${oddLot ? '零股' : ''}${label ?? ''}${action === 'Buy' ? '買進' : '賣出'}已送出`,
                 body: `${capturedContract.code} ${q}${oddLot ? ' 股' : ''} @ ${
-                    price !== null ? fmtPrice(price) : !hasNoDailyLimits(capturedContract) ? '市價'
-                        : `限價${trade.order?.price ? ` ${fmtPrice(trade.order.price)}` : ''}（這檔不收市價；${NO_LIMIT_TEXT.rest}）`
+                    price !== null ? fmtPrice(price) : !refusesMarket(capturedContract) ? '市價'
+                        : `限價${trade.order?.price ? ` ${fmtPrice(trade.order.price)}` : ''}（這檔不收市價；${restText(capturedContract)}）`
                 }${conditions ? ` · ${conditions}` : ''}（${orderStatusWithNumber(trade)}）${
                     prot.protect.on ? ' · 減倉，未附加停損停利' : ''}`,
             });
@@ -1812,9 +1812,10 @@ function FlashOrderTw({
                     ? `已先取消停損停利（${lots} 張、${shares} 股）；`
                     : lots > 0 ? `已先取消停損停利（${lots} ${unit}）；` : stop.stopped ? '已先取消停損停利；' : '';
                 notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${protectedText}請以委託與成交回報確認結果${
-                    restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
+                    restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}${stock && matchIntervalMin(contract) !== null ? `；${restText(contract)}` : ''}` });
                 onOrdersChangedRef.current?.();
-                if (stock) await stockWatch();
+                // 分盤集合競價：委託還在等下一次撮合，不是「未完全成交」
+                if (stock) { if (matchIntervalMin(contract) === null) await stockWatch(); }
                 else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
                     await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
@@ -2145,7 +2146,7 @@ function FlashOrderTw({
                             ? '目前沒有持倉'
                             : pos.safeExit
                                 ? market === 'S'
-                                    ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（${hasNoDailyLimits(contract) ? '整張與零股都是限價，這檔不收市價' : '整張市價、零股以漲跌停價限價'}）`
+                                    ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（${refusesMarket(contract) ? '整張與零股都是限價，這檔不收市價' : '整張市價、零股以漲跌停價限價'}）`
                                     : `市價平倉 ${maskMoney(String(Math.abs(pos.net)), privMoney)}`
                                 : '持倉方向或交易條件不明，請使用持倉面板確認'}
                     disabled={!pos || !!paused || !pos.safeExit || !armedView || !activeAccount}

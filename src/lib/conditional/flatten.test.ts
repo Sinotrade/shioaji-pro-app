@@ -249,6 +249,18 @@ describe('executeFlatten', () => {
         expect((await sell(AUCTION, 1000, { last_price: 0 })).prices).toEqual([]);
     });
 
+    it('a stock matched by periodic call auction: the price limit, ROD, at any time of the day', async () => {
+        m.cached = { ...m.fresh, disposition_match_interval_min: 5 };
+        expect((await sell('2026-10-08T02:00:00Z', 1500)).prices).toEqual([['Sell', 900, 1], ['Sell', 900, 500]]);
+        expect((m.place.mock.calls[0]![4] as { orderType?: string }).orderType).toBe('ROD');
+    });
+
+    it('it entered periodic matching overnight: the App\'s copy of yesterday is not trusted', async () => {
+        m.cached = { limit_up: 990, limit_down: 810, update_date: '2026-10-07' };
+        m.fresh = { limit_up: 1100, limit_down: 900, update_date: '2026-10-08', disposition_match_interval_min: 5 };
+        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 900, 1]]);
+    });
+
     it('an ETF without daily limits: 3% through the best opposite price of a snapshot read now', async () => {
         m.cached = m.fresh = NO_BAND;
         m.snapshots = [{ code: '2330', datetime: '2026-10-08 10:00:00', buy_price: 970, sell_price: 975, close: 972 }];
@@ -398,7 +410,8 @@ describe('read-back after sending (2330 QA 10/12)', () => {
         expect(closeHowText('futures', 1)).toBe('範圍市價');
         expect(closeHowText('stock', 8006, true)).toBe('限價（漲跌停價），13:30 收盤撮合');
         expect(closeHowText('futures', 1, true)).toBe('範圍市價');
-        expect(closeHowText('stock', 8006, false, true)).toMatch(/^限價.*不收市價/);
+        expect(closeHowText('stock', 8006, false, { security_type: 'STK', code: '00646', limit_up: 99999.95, limit_down: 0.01 })).toMatch(/^限價.*不收市價/);
+        expect(closeHowText('stock', 8000, false, { security_type: 'STK', code: '3593', disposition_match_interval_min: 30 })).toContain('約每 30 分鐘');
     });
 });
 

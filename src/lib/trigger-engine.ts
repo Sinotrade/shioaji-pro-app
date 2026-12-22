@@ -109,8 +109,9 @@ import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
-import { hasNoDailyLimits } from './no-limit';
+import { hasNoDailyLimits, matchIntervalMin, nextMatchText, refusesMarket } from './no-limit';
 import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
+import { todaysContract } from './todays-contract';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
@@ -1984,9 +1985,11 @@ export interface OrderPlan {
     price: number | null;
     futuresPriceType?: 'MKP';
     orderType?: 'ROD' | 'IOC';
-    /** A stock without daily limits: no market order (nor limit prices for
-     * 零股) — priced right before sending, see pricedPlan. */
+    /** No market order of it (no daily limits — nor limit prices for 零股 —
+     * or matched by periodic call auction) — priced right before sending, see pricedPlan. */
     noLimit?: true;
+    /** It waits for the next call auction: minutes between them. */
+    every?: number;
     /** Why a manual send must be confirmed at this price. */
     confirmReason?: string;
 }
@@ -1999,7 +2002,7 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
         return p === null || p === undefined ? ODD_PRICE_MISSING : { price: p };
     }
     const send = t.send ?? { type: 'MKT' as const };
-    if (send.type === 'MKT') return noLimit ? { price: null, noLimit } : { price: null };
+    if (send.type === 'MKT') return refusesMarket(contract) ? { price: null, noLimit: true } : { price: null };
     if (send.type === 'MKP') {
         if (contract.security_type !== 'FUT' && contract.security_type !== 'OPT') return '範圍市價只適用期貨選擇權，未送出';
         return { price: null, futuresPriceType: 'MKP' };
@@ -2024,7 +2027,9 @@ async function pricedPlan(op: OrderPlan, t: TriggerOrder, contract: ContractBase
     try {
         const p = await readNoLimitPrice(contract, t.action, lastPrice);
         if (currentProtectionEnv() !== t.env) return '伺服器或模擬／正式模式已切換';
-        return { ...op, price: p.price, orderType: isOddLot(t.orderLot) ? 'ROD' : noLimitOrderType(), confirmReason: noQuoteText(p) };
+        const every = isOddLot(t.orderLot) ? null : matchIntervalMin(contract);
+        return { ...op, price: p.price, orderType: isOddLot(t.orderLot) ? 'ROD' : noLimitOrderType(contract), confirmReason: noQuoteText(p),
+            ...(every !== null ? { every } : {}) };
     } catch (e) {
         return e instanceof Error ? e.message : String(e);
     }
@@ -2067,7 +2072,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
 async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: ContractBase; account: Account } | string> {
     let contract: ContractBase;
     try {
-        contract = await ensureContract(t.code);
+        contract = await todaysContract(await ensureContract(t.code));
     } catch {
         return '商品資料取得失敗';
     }
@@ -2094,6 +2099,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         // odd-lot exits are ROD limits at the price limit: the rest keeps
         // working until filled or cancelled (reports / 對帳), no IOC settle
         ...(op?.noLimit ? { noLimit: true as const } : {}),
+        ...(op?.every && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}分盤集合競價：限價 ${op.price} ROD，${nextMatchText(op.every)}` } : {}),
         ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以${op?.noLimit ? `限價 ${op.price}` : '漲跌停價限價'} ROD 送出，依成交回報更新` } : {}) }));
     for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     // a resting 觸價後限價 (ROD) settles by its reports / 對帳, not the IOC check
@@ -2104,7 +2110,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         }
     }
     if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}觸發`,
-        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
+        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）${op?.every ? `；${nextMatchText(op.every)}` : ''}` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {

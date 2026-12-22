@@ -16,9 +16,18 @@ import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setT
 import type { AccountRef } from '../bracket-core';
 import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
 import { inStockClosingAuction } from './flatten-text';
+import { getCachedContract } from '../contracts-cache';
+import { matchIntervalMin, nextMatchText } from '../no-limit';
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
 import { getConditionalSettings } from './settings';
+
+/** A close still resting is no failure: when it is matched. */
+function waitText(code: string, shares: number): string {
+    if (inStockClosingAuction()) return '（13:30 收盤才撮合，請收盤後核對）';
+    const every = shares >= 1000 ? matchIntervalMin(getCachedContract(code)) : null;
+    return every === null ? '' : `（${nextMatchText(every)}，請稍後核對）`;
+}
 
 const codesOf = (t: Pick<TriggerOrder, 'code' | 'orderCode'>) => [t.code, t.orderCode].filter((c): c is string => !!c);
 
@@ -81,7 +90,7 @@ export function flattenSummary(r: FlattenResult): string {
 export function remainingText(r: Pick<FlattenResult, 'remaining'>): string[] {
     return (r.remaining ?? []).map(o => o.unconfirmed
         ? `${o.code} 平倉結果未能確認，請到持倉核對`
-        : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉${o.market === 'stock' && inStockClosingAuction() ? '（13:30 收盤才撮合，請收盤後核對）' : ''}`);
+        : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉${o.market === 'stock' ? waitText(o.code, o.quantity) : ''}`);
 }
 
 export const IN_FLIGHT_WAIT_MS = 10_000;

@@ -395,3 +395,24 @@ describe('沒有漲跌幅限制的 ETF：不收市價單，平倉與市價鍵改
         expect(m.snapshots).not.toHaveBeenCalled();
     });
 });
+
+describe('分盤集合競價的股票：只收限價 ROD', () => {
+    const p = { code: '3593', security_type: 'STK', exchange: 'TSE', limit_down: 18, limit_up: 22, reference: 20, disposition_match_interval_min: 30 } as unknown as ContractBase & { limit_down: number; limit_up: number };
+    const sent = () => m.stock.mock.calls.map(c => c[1]);
+    it('平倉鍵與市價鍵：漲跌停價限價 ROD，確認視窗說明等下一次撮合', async () => {
+        await placeStockExitByShares(p, 'Sell', 2200, account);
+        expect(sent()).toMatchObject([
+            { price_type: 'LMT', price: 18, quantity: 2, order_type: 'ROD' },
+            { price_type: 'LMT', price: 18, quantity: 200, order_type: 'ROD', order_lot: 'IntradayOdd' }]);
+        expect(JSON.stringify(m.confirm.mock.calls)).toContain('約每 30 分鐘');
+        m.stock.mockClear(); m.confirm.mockClear();
+        await placeQuickOrder(p, 'Buy', null, 1);
+        expect(sent()).toMatchObject([{ price_type: 'LMT', price: 22, order_type: 'ROD' }]);
+        expect(JSON.stringify(m.confirm.mock.calls)).toContain('約每 30 分鐘');
+    });
+    it('自己選的限價 IOC：送出前就說明原因', async () => {
+        await expect(placeQuickOrder(p, 'Sell', 20, 1, { orderType: 'IOC' })).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.stock).not.toHaveBeenCalled();
+        expect(m.confirm).not.toHaveBeenCalled();
+    });
+});

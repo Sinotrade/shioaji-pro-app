@@ -7,7 +7,7 @@ const m = vi.hoisted(() => ({ snapshots: vi.fn(), quote: undefined as unknown })
 vi.mock('./shioaji', () => ({ fetchSnapshots: m.snapshots }));
 vi.mock('./stream', () => ({ getQuote: () => m.quote }));
 
-import { hasNoDailyLimits, noLimitOrderProblem } from './no-limit';
+import { hasNoDailyLimits, marketStyleText, matchIntervalMin, noLimitOrderProblem, refusesMarket } from './no-limit';
 import { marketableTick, noLimitOrderType, noLimitPrice, noQuoteText, readNoLimitPrice, SNAPSHOT_WAIT_MS } from './no-limit-price';
 
 const ETF = { code: '00646', security_type: 'STK', exchange: 'TSE', limit_up: 99999.95, limit_down: 0.01, reference: 60 } as unknown as ContractBase & { reference: number };
@@ -94,5 +94,35 @@ describe('reading it', () => {
         expect(noLimitOrderType()).toBe('ROD');
         expect(noQuoteText({ price: 1, from: 'opposite' })).toBeUndefined();
         expect(noQuoteText({ price: 1, from: 'last' })).toContain('沒有買賣報價');
+    });
+});
+
+describe('periodic call auction (disposition_match_interval_min)', () => {
+    const P = { code: '3593', security_type: 'STK', exchange: 'TSE', limit_up: 22, limit_down: 18, reference: 20, disposition_match_interval_min: 30 } as unknown as ContractBase & { reference: number };
+    it('only with an interval, only stocks', () => {
+        expect(matchIntervalMin(P)).toBe(30);
+        for (const min of [0, null, undefined]) expect(refusesMarket({ ...P, disposition_match_interval_min: min } as never)).toBe(false);
+        expect(matchIntervalMin({ ...P, security_type: 'FUT' } as never)).toBeNull();
+        expect(marketStyleText(P)).toContain('約每 30 分鐘');
+        expect(marketStyleText({ ...P, disposition_match_interval_min: 0 } as never)).toBeNull();
+    });
+    it('takes a limit good for the day only; 零股 keeps its own rules', () => {
+        expect(noLimitOrderProblem(P, { price_type: 'MKT', order_type: 'IOC' })).toContain('分盤集合競價');
+        for (const order_type of ['IOC', 'FOK']) expect(noLimitOrderProblem(P, { price_type: 'LMT', price: 20, order_type })).toContain('ROD');
+        expect(noLimitOrderProblem(P, { price_type: 'LMT', price: 20, order_type: 'ROD' })).toBeNull();
+        expect(noLimitOrderProblem(P, { price_type: 'LMT', price: 20, order_type: 'ROD', order_lot: 'IntradayOdd' })).toBeNull();
+    });
+    it('goes at the daily limit that fills, without reading a quote, and rests', async () => {
+        expect(await readNoLimitPrice(P, 'Sell')).toEqual({ price: 18, from: 'limit' });
+        expect(await readNoLimitPrice(P, 'Buy')).toEqual({ price: 22, from: 'limit' });
+        expect(m.snapshots).not.toHaveBeenCalled();
+        expect(noLimitOrderType(P)).toBe('ROD');
+        expect(noQuoteText({ price: 18, from: 'limit' })).toBeUndefined();
+        await expect(readNoLimitPrice({ ...P, limit_down: 0 } as never, 'Sell')).rejects.toMatchObject({ mutationNotStarted: true });
+    });
+    it('without daily limits as well: the shared price, still ROD', async () => {
+        const both = { ...ETF, disposition_match_interval_min: 5 };
+        expect(await readNoLimitPrice(both, 'Sell')).toEqual({ price: 58.25, from: 'opposite' });
+        expect(noLimitOrderType(both)).toBe('ROD');
     });
 });

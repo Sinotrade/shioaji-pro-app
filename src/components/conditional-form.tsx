@@ -5,7 +5,7 @@
 
 import { Info, Plus, Shield, X } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
+import { hasNoDailyLimits, marketStyleText, NO_LIMIT_TEXT } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
 import { ensureContract, useContract } from '../lib/contracts-cache';
@@ -303,7 +303,7 @@ function orderWords(target: Target, action: 'Buy' | 'Sell', qty: number, send: T
         const p = send.ticks === 0 ? price : stepPrice(target.contract, price, send.ticks);
         return `${side} 限價 ${fmtNum(p)}`;
     }
-    return `${side} ${noLimit ? NO_LIMIT_TEXT.style : '市價'}`;
+    return `${side} ${marketStyleText(target.contract) ?? '市價'}`;
 }
 
 function useSubmit() {
@@ -842,7 +842,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                     </div>
                     <div className={styles.formRow}>
                         <span className={styles.label}>做法</span>
-                        <span>先刪未成交委託與條件單，再以{target.futures ? '範圍市價' : scope === 'code' && hasNoDailyLimits(target.contract) ? NO_LIMIT_TEXT.style : '整股市價、零股限價'}平掉剩餘部位</span>
+                        <span>先刪未成交委託與條件單，再以{target.futures ? '範圍市價' : (scope === 'code' ? marketStyleText(target.contract) : null) ?? '整股市價、零股限價'}平掉剩餘部位</span>
                     </div>
                 </>
             )}
@@ -851,7 +851,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                     <><b>{when}</b> 送出 <b className={action === 'Buy' ? styles.up : styles.down}>{orderWords(target, action, q, sendValue, null)}</b>（{code}）。
                         時間已過（例如 App 當時沒開）就不補送。{APPROVAL}</>
                 ) : (
-                    <><b>{when}</b> 先刪除{scope === 'code' ? ` ${code} ` : '此帳戶'}未成交的委託與條件單，再以{target.futures ? '範圍市價' : scope === 'code' && hasNoDailyLimits(target.contract) ? NO_LIMIT_TEXT.style : '整股市價、零股限價'}平掉
+                    <><b>{when}</b> 先刪除{scope === 'code' ? ` ${code} ` : '此帳戶'}未成交的委託與條件單，再以{target.futures ? '範圍市價' : (scope === 'code' ? marketStyleText(target.contract) : null) ?? '整股市價、零股限價'}平掉
                         {scope === 'code' ? ` ${code} ` : '此帳戶'}剩餘部位。只在當日有效；到時若無部位就不送單，不會反手開倉。{APPROVAL}</>
                 )}
             </Summary>
