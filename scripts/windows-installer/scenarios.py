@@ -386,7 +386,22 @@ def silent():
     expect_one(snapshot(who), NEW_VERSION, "all", PF)
     run(Me(), f'"{PF}\\uninstall.exe" /S')
     gone(who, "administrator")
+    same_folder_again(who, r"C:\sjapps\My App")
     uninstall_box(who)
+
+
+def same_folder_again(who, folder):
+    """/S after an uninstall uses the folder chosen before: the published installer does, and so does ours."""
+    for name, file, version in (("published", release_file(OLD_VERSION), OLD_VERSION), ("new", NEW, NEW_VERSION)):
+        say(f"-- {name} installer: /S without a folder after an uninstall from {folder}")
+        check(run(who, f"{file} /S") == 0, "exit code 0")
+        expect_one(snapshot(who), version, "me", folder)
+        found = sorted(x.name for x in Path(folder).iterdir()) if Path(folder).exists() else []
+        check({APP, "shioaji.exe", "mkcert.exe", "uninstall.exe"} <= set(found), f"every program is there: {found}")
+        check(not Path(me_dir(who)).exists(), "nothing in the usual folder")
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        time.sleep(6)
+        check(not Path(folder).exists(), "folder removed")
 
 
 def uninstall_box(who):
@@ -529,7 +544,10 @@ def looks():
     p.wait(10)
     say("-- the other display scales")
     run(who, f"{release_file(OLD_VERSION)} /S")
-    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080))):  # 200% needs a bigger screen than the runners have
+    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080)), (200, screen_for_200())):
+        if not size:
+            say(f"NOT TESTED {percent}%: this computer offers no screen that is large enough")
+            continue
         set_resolution(*size)
         if not check(set_scale(percent), f"display scale is {percent}%"):
             continue

@@ -350,6 +350,17 @@ def set_resolution(width, height):
     time.sleep(3)
 
 
+def screen_for_200():
+    """Smallest offered screen on which Windows can offer 200% (at least 600 lines are left), or None."""
+    modes, d, i = set(), DEVMODE(), 0
+    d.size = C.sizeof(DEVMODE)
+    while u.EnumDisplaySettingsW(None, i, C.byref(d)):
+        modes.add((d.width, d.height))
+        i += 1
+    say(f"screens offered: {sorted(modes)}")
+    return min((m for m in modes if m[0] >= 1600 and m[1] >= 1200), default=None)
+
+
 def set_scale(percent):
     """Display scale without signing out: undocumented SPI_SETLOGICALDPIOVERRIDE."""
     steps = [100, 125, 150, 175, 200].index(percent)
