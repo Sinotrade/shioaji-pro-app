@@ -682,6 +682,8 @@ describe('標準看盤（預設版面）', () => {
     }
 
     it('只有標準看盤的自選帶自己的預設；存進版面庫再讀回來都在，沒有這個欄位的舊版面不會多出來', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
         const watch = (w: Workspace) => w.blocks.find((b) => b.type === 'watchlist')!;
         expect(watch(DEFAULT_WORKSPACE).watchDefaults).toEqual({ spark: false, columns: ['chg'] });
         for (const p of LAYOUT_PRESETS) {
@@ -693,6 +695,7 @@ describe('標準看盤（預設版面）', () => {
         const [a, b] = loadProfiles();
         expect(watch(a!.workspace)).toEqual(watch(DEFAULT_WORKSPACE));
         expect('watchDefaults' in watch(b!.workspace)).toBe(false);
+        vi.unstubAllGlobals();
     });
 
     it('視窗變高時，多的列只給自選、走勢／K 線與閃電', () => {
