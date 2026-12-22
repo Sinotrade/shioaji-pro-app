@@ -651,6 +651,13 @@ const STANDARD_ROWS = 25;
 const STANDARD_DEPTH_ROWS = 7;
 const STANDARD_DOCK_ROWS = 9;
 const STANDARD_TAPE_ROWS = 8;
+// 欄寬：自選／走勢五檔明細／K 線持倉／閃電。自選的右緣是 288 格的 65：1800px 以上
+// （每欄 6 格）落在 5.5 欄，放得下「發行量加權股價指數」、走勢線與漲跌；較窄的視窗
+// （每欄 12 格）落在 5 欄。閃電 5 欄是 1440px 寬時（標準字級）仍有觸價欄、帳號不截字的最小寬度。
+const STANDARD_WATCH_W = 65 / GRID_LEGACY_SCALE;
+const STANDARD_CHART_X = 10;
+const STANDARD_CHART_W = 9;
+const STANDARD_FLASH_W = 5;
 
 /** 總列數 rows 的標準看盤（24 欄撰寫）；各欄底部對齊，多的列給自選、走勢、K 線與閃電 */
 function rawStandardWorkspace(rows: number): Workspace {
@@ -667,6 +674,7 @@ function rawStandardWorkspace(rows: number): Workspace {
     const tape = Math.max(minH('tape'), Math.min(STANDARD_TAPE_ROWS, Math.floor((total - STANDARD_DEPTH_ROWS) * 0.4),
         total - STANDARD_DEPTH_ROWS - minH('intraday')));
     const intraday = total - STANDARD_DEPTH_ROWS - tape;
+    const midX = STANDARD_WATCH_W, midW = STANDARD_CHART_X - STANDARD_WATCH_W;
     return {
         blocks: [
             { id: 'watchlist-0', type: 'watchlist', pin: null },
@@ -678,13 +686,13 @@ function rawStandardWorkspace(rows: number): Workspace {
             { id: 'flash-0', type: 'flash', pin: null },
         ],
         layout: [
-            presetCell('watchlist-0', 'watchlist', 0, 0, 4, total),
-            presetCell('intraday-0', 'intraday', 4, 0, 5, intraday),
-            presetCell('chart-0', 'chart', 9, 0, 9, total - dock),
-            presetCell('depth-0', 'depth', 4, intraday, 5, STANDARD_DEPTH_ROWS),
-            presetCell('tape-0', 'tape', 4, total - tape, 5, tape),
-            presetCell('dock-0', 'dock', 9, total - dock, 9, dock),
-            presetCell('flash-0', 'flash', 18, 0, 6, total),
+            presetCell('watchlist-0', 'watchlist', 0, 0, STANDARD_WATCH_W, total),
+            presetCell('intraday-0', 'intraday', midX, 0, midW, intraday),
+            presetCell('chart-0', 'chart', STANDARD_CHART_X, 0, STANDARD_CHART_W, total - dock),
+            presetCell('depth-0', 'depth', midX, intraday, midW, STANDARD_DEPTH_ROWS),
+            presetCell('tape-0', 'tape', midX, total - tape, midW, tape),
+            presetCell('dock-0', 'dock', STANDARD_CHART_X, total - dock, STANDARD_CHART_W, dock),
+            presetCell('flash-0', 'flash', STANDARD_CHART_X + STANDARD_CHART_W, 0, STANDARD_FLASH_W, total),
         ],
         fillHeight: true,
     };
