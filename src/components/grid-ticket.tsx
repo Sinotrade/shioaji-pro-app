@@ -45,8 +45,9 @@ import {
 } from '../lib/types/order';
 import { fmtPrice } from '../lib/utils/format';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
-import { inNightSession, sessionLimits } from '../lib/limit-state';
+import { nextSessionChange, sessionLimits, sessionStart } from '../lib/limit-state';
 import { marketTime } from '../lib/display-book';
+import { taipeiParts } from '../lib/conditional/session';
 import { useSnapshotBaseline } from '../hooks/use-display-book';
 import { useSessionValues } from '../hooks/use-session-values';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
@@ -161,16 +162,17 @@ export function GridTicket({
     // 盤中零股網格以零股行情為基準（另一個撮合市場，#204）；沒有零股
     // 成交也沒有零股五檔時等待，不用整股價格
     const oddQuote = useQuote(odd ? contract.code : null, { oddLot: true });
-    // 選擇權夜盤：商品資料的參考價是日盤的，不當基準（#659）。只用這個夜盤的成交（即時或快照），都沒有就等
+    // 選擇權夜盤：商品資料的參考價是日盤的，不當基準（#659）。只用這個時段的成交（即時或快照），都沒有就等
     const { known, reference } = useSessionValues(contract);
-    const tonight = quote?.tick && inNightSession(marketTime(quote.tick.date, quote.tick.time)) ? quote : undefined;
-    const { snapshot } = useSnapshotBaseline(known || tonight ? '' : contract.code, undefined, known || tonight ? undefined : contract);
-    const nightClose = snapshot && inNightSession(marketTime(snapshot.datetime)) ? snapshot.close : null;
+    const since = sessionStart();
+    const current = quote?.tick && marketTime(quote.tick.date, quote.tick.time) >= since ? quote : undefined;
+    const { snapshot } = useSnapshotBaseline(known || current ? '' : contract.code, undefined, known || current ? undefined : contract, since);
     const last = known
         ? gridBasePrice(odd, quote, oddQuote, reference, p => roundToTick(contract, p))
-        : gridBasePrice(odd, tonight, oddQuote, nightClose, p => roundToTick(contract, p));
+        : gridBasePrice(odd, current, oddQuote, snapshot?.close, p => roundToTick(contract, p));
     const waitingOdd = odd && last === null;
-    const waitingNight = !known && last === null;
+    const waitingTrade = !known && last === null;
+    const night = taipeiParts(since).h === 15;
     const localId = useMemo(() => `grid-local-${Date.now().toString(36)}-${++gridInstanceSeq}`, []);
     const instanceId = panelId ? `grid:${panelId}` : localId;
     const instanceRef = useRef(instanceId);
@@ -446,6 +448,13 @@ export function GridTicket({
             return;
         }
         setFollowAccountShown(followAccount);
+        // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
+        const until = nextSessionChange(followContract.security_type);
+        const sessionOver = () => {
+            if (Date.now() < until) return false;
+            stop('交易時段已經換了，跟隨不會延續到新的時段；要繼續請重新啟動');
+            return true;
+        };
         // 模式未知時整輪暫停（不撤也不補，梯子留在原處）；換成另一個模式就停止
         const mode = pinAutoSendMode(state => {
             if (state === 'changed') stop(AUTO_SEND_MODE_CHANGED);
@@ -453,7 +462,7 @@ export function GridTicket({
         });
         setFollowPaused(mode.state() === 'unknown');
         const timer = setInterval(async () => {
-            if (!active) return;
+            if (!active || sessionOver()) return;
             if (mode.state() !== 'same') { mode.ask(); return; }
             if (cycleBusy.current) return;
             const base = lastRef.current;
@@ -463,7 +472,7 @@ export function GridTicket({
             const cycle = { qtyPer: paramsRef.current.qtyPer, odd: paramsRef.current.odd, side: sideRef.current };
             if (cycle.odd !== followOdd) return;
             const changed = () => {
-                if (!active || mode.state() !== 'same') return true;
+                if (!active || sessionOver() || mode.state() !== 'same') return true;
                 if (!isContextCurrent() || paramsRef.current.odd !== cycle.odd || sideRef.current !== cycle.side) {
                     stop(ORDER_CONTEXT_CHANGED_MESSAGE);
                     return true;
@@ -689,9 +698,11 @@ export function GridTicket({
                 </span>
             )}
 
-            {waitingNight && (
+            {waitingTrade && (
                 <span className={styles.costRow}>
-                    夜盤還沒有成交，日盤的參考價不能當鋪單基準；有成交後就能鋪單
+                    {night
+                        ? '夜盤還沒有成交，日盤的參考價不能當鋪單基準；有成交後就能鋪單'
+                        : '還沒有今天的參考價，也還沒有成交；有成交後就能鋪單'}
                 </span>
             )}
 
@@ -724,8 +735,8 @@ export function GridTicket({
                         ? '⚠ 未連線'
                         : waitingOdd
                           ? '等待零股行情'
-                          : waitingNight
-                          ? '等待夜盤成交'
+                          : waitingTrade
+                          ? night ? '等待夜盤成交' : '等待成交'
                           : busy
                           ? '處理中…'
                           : `鋪 ${preview.length} 檔`}

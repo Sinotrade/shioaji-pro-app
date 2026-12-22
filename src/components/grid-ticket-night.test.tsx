@@ -11,7 +11,10 @@ vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn(), 
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), isFuturesContract: () => true }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code && m.tick ? { tick: m.tick } : undefined), useTradingLive: () => true }));
-vi.mock('../hooks/use-display-book', () => ({ useSnapshotBaseline: (code: string) => ({ snapshot: code ? m.snapshot : undefined }) }));
+vi.mock('../hooks/use-display-book', () => ({ useSnapshotBaseline: (code: string, _s: unknown, _c: unknown, since: number) => {
+    const s = m.snapshot as { datetime: string } | undefined;
+    return { snapshot: code && s && Date.parse(`${s.datetime}+08:00`) >= since ? s : undefined }; // 真的 hook 見 use-display-book.test.ts
+} }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => Math.round(p) }));
 import { GridTicket } from './grid-ticket';
 
@@ -54,6 +57,14 @@ it('at night: a trade of tonight is the base (stream first, then snapshot), the 
     m.tick = { close: '320', date: '2026-12-23', time: '01:59:00' };
     await act(async () => { view.update(createElement(GridTicket, { contract: { ...TXO }, trades: [] })); });
     expect(text(view.root)).toContain('預覽：319.00 ~ 315.00（5 檔');
+});
+
+it('by day, before the option has values of today: says so, without calling it the night session', async () => {
+    at('2026-12-23T09:00:00');
+    m.snapshot = { close: 510, datetime: '2026-12-23T03:00:00' }; // 昨晚的成交不算今天的
+    expect(await render()).toContain('還沒有今天的參考價');
+    expect(text(view.root)).not.toContain('夜盤');
+    expect(lay('等待成交')).toBeDefined();
 });
 
 it('turns at 15:00 without a quote', async () => {

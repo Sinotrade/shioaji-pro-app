@@ -364,3 +364,18 @@ it('remembers each symbol and reloads its unit without carrying quantities acros
     await render();
     expect(text(view.root)).toContain('每檔量(張)');
 });
+
+it('動態跟隨 stops with a notice when the session changes; the user starts it again (#659)', async () => {
+    vi.setSystemTime(new Date('2026-12-22T13:44:57+08:00'));
+    await act(async () => { view = create(createElement(GridTicket, { contract, trades: [] })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.stock).toHaveBeenCalledTimes(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); }); // 13:45 過了
+    expect(m.stock).toHaveBeenCalledTimes(4);
+    expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '鋪單跟隨已停止', body: expect.stringContaining('時段') }));
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.stock.mock.calls.length).toBeGreaterThan(4);
+});

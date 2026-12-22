@@ -1,8 +1,8 @@
 // #659 選擇權夜盤的參考價、漲跌停不是這個時段的：各面板共用的判斷
 import { expect, it } from 'vitest';
 import {
-    beyondWidenedLimits, inNightSession, limitsCurrent, limitStateOf, nextSessionValuesChange, optionTypoAgainst,
-    sessionLimits, sessionReference, sessionValuesKnown, windowValues,
+    beyondWidenedLimits, limitsCurrent, limitStateOf, nextSessionChange, nextSessionValuesChange, optionTypoAgainst,
+    sessionLimits, sessionReference, sessionStart, sessionValuesKnown, windowValues,
 } from './limit-state';
 import type { ContractInfo } from './types/contract';
 
@@ -60,12 +60,19 @@ it('a chart uses the values of the session it draws, whatever the time is', () =
     expect(windowValues(TXF, start('2026-12-22T15:00:00')).reference).toBe(28000);
 });
 
-it('a quote belongs to tonight from the last 15:00 on', () => {
-    expect(inNightSession(at('2026-12-22T13:44'), at('2026-12-22T15:01'))).toBe(false);
-    expect(inNightSession(at('2026-12-22T15:00'), at('2026-12-22T15:01'))).toBe(true);
-    expect(inNightSession(at('2026-12-22T22:00'), at('2026-12-23T02:00'))).toBe(true);
-    expect(inNightSession(at('2026-12-22T13:44'), at('2026-12-23T02:00'))).toBe(false);
-    expect(inNightSession(Number.NaN)).toBe(false);
+it('the session now started at the last 08:45 or 15:00', () => {
+    expect(sessionStart(at('2026-12-22T14:59'))).toBe(at('2026-12-22T08:45'));
+    expect(sessionStart(at('2026-12-22T15:00'))).toBe(at('2026-12-22T15:00'));
+    expect(sessionStart(at('2027-01-01T02:00'))).toBe(at('2026-12-31T15:00'));
+    expect(sessionStart(at('2026-12-23T08:44'))).toBe(at('2026-12-22T15:00'));
+});
+
+it.each([
+    ['OPT', '2026-12-22T14:00', '2026-12-22T15:00'], ['FUT', '2026-12-22T15:00', '2026-12-23T08:45'],
+    ['FUT', '2026-12-23T02:00', '2026-12-23T08:45'], ['STK', '2026-12-22T13:00', '2026-12-22T13:45'],
+    ['STK', '2026-12-22T13:45', '2026-12-23T08:45'],
+] as const)('%s: after %s the session changes at %s', (type, now, change) => {
+    expect(nextSessionChange(type, at(now))).toBe(at(change));
 });
 
 const NIGHT = at('2026-12-22T21:00');

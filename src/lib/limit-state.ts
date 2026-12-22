@@ -84,10 +84,23 @@ export function windowValues(c: DatedContract & Partial<Pick<ContractInfo, 'limi
     return { ...sessionLimits(c, at), reference: sessionReference(c, at) };
 }
 
-/** 這個時間的報價屬於現在的夜盤（最近一次 15:00 之後） */
-export function inNightSession(quotedAt: number, now = Date.now()): boolean {
+const DAY_OPEN = 8 * 60 + 45;
+
+/** 期貨選擇權現在這個時段（08:45 日盤、15:00 夜盤）從什麼時候開始；08:45 以前算前一晚的夜盤 */
+export function sessionStart(now = Date.now()): number {
     const p = taipeiParts(now);
-    return quotedAt >= taipeiInstant(p.y, p.mo, p.h < 15 ? p.d - 1 : p.d, 15, 0);
+    const minute = p.h * 60 + p.mi;
+    return minute >= OPTION_VALUES_TO ? taipeiInstant(p.y, p.mo, p.d, 15, 0)
+        : minute >= DAY_OPEN ? taipeiInstant(p.y, p.mo, p.d, 8, 45)
+        : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
+}
+
+/** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品） */
+export function nextSessionChange(type: ContractInfo['security_type'] | undefined, now = Date.now()): number {
+    const p = taipeiParts(now);
+    const at = (minute: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, 0, minute);
+    const close = type === 'FUT' || type === 'OPT' ? OPTION_VALUES_TO : 13 * 60 + 45;
+    return [at(DAY_OPEN), at(close)].find(t => t > now) ?? at(DAY_OPEN, 1);
 }
 
 /** 漲跌停是現在這個交易時段的：update_date 是商品檔的產出日（台北）。期貨夜盤跨午夜，
@@ -128,11 +141,7 @@ type LiveQuote = {
 /** 這個時段（08:45 日盤、15:00 夜盤起）的即時價：最後成交，沒有就用買賣中價；都沒有是 null。
  * 試撮不算。賣價是買價兩倍以上時中價沒有意義（例如買 0.1、賣 3000），當成不知道 */
 function sessionLivePrice(quote: LiveQuote | undefined, now: number): number | null {
-    const p = taipeiParts(now);
-    const minute = p.h * 60 + p.mi;
-    const start = minute >= OPTION_VALUES_TO ? taipeiInstant(p.y, p.mo, p.d, 15, 0)
-        : minute >= 8 * 60 + 45 ? taipeiInstant(p.y, p.mo, p.d, 8, 45)
-        : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
+    const start = sessionStart(now);
     const { tick, bidask } = quote ?? {};
     if (tick && !tick.simtrade && marketTime(tick.date, tick.time) >= start && Number(tick.close) > 0) return Number(tick.close);
     if (!bidask || bidask.simtrade || !(marketTime(bidask.date, bidask.time) >= start)) return null;
