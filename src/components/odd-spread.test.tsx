@@ -651,7 +651,7 @@ it('第二腳等試撮結束：顯示等待補單，不能以最新價補單，�
     await render({ execs: [rec({
         phase: 'hedgeDecision',
         slots: [{ key: 'odd:0', leg: 'odd', action: 'Sell', price: 1095, quantity: 1000, status: 'filled', filled: 1000, orderId: 'A' }],
-        pendingHedge: { leg: 'round', action: 'Buy', quantity: 1, reason: '試撮中，等第一筆真正的五檔再補單', orders: [], version: 2, waiting: true },
+        pendingHedge: { leg: 'round', action: 'Buy', quantity: 1, reason: '試撮中，等第一筆真正的五檔再補單', orders: [], version: 2, waiting: 1 },
     })] });
     expect(text(view.root)).toContain('試撮中，等待補單');
     expect(button('以最新價補單').props.disabled).toBe(true);

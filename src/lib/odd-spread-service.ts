@@ -185,16 +185,28 @@ function bookOf(rec: SpreadExecRecord, odd: boolean): SideBook {
 
 const TRIAL_WAIT_TEXT = '試撮中，等第一筆真正的五檔再補單';
 const TRIAL_CLOSING_TEXT = '收盤前試撮，之後沒有盤中五檔可以定價，請自行決定是否下單補足';
-/** 收盤集合競價開始：這之後的試撮等不到盤中的真五檔 */
+const CLOSING_TEXT = '13:25 起是收盤集合競價，不自動補第二腳，請自行決定是否補單';
+const STALE_WAIT_TEXT = '等待補單已跨日，不再自動送出，請自行決定是否補單';
+/** 收盤集合競價開始：這之後第二腳一律不自動送，也不再等 */
 const CLOSING_AUCTION = '13:25';
+const CLOSING_AUCTION_MS = (13 * 60 + 25) * 60_000;
 
-/** 這一腳的五檔不能拿來定價（試撮不能成交）；wait＝之後會有真五檔，先等。可以定價回 null */
-function trialHold(rec: SpreadExecRecord, odd: boolean): { reason: string; wait: boolean } | null {
+/** 這一腳現在為什麼不能自動補：
+ * - blocked：五檔不能拿來定價（試撮不能成交）；wait＝之後會有真五檔，先等。
+ * - 其他：五檔可以定價，只是不自動送（13:25 起、或等待已跨日），使用者可以自己補。 */
+function autoHold(rec: SpreadExecRecord, odd: boolean, now = Date.now()): { reason: string; blocked: boolean; wait?: number } | null {
     const book = getQuote(rec.contract.code, odd)?.bidask;
+    const day = taipeiDayStart(now);
+    const waiting = rec.state.pendingHedge?.waiting;
+    const trial = !!book && isTrialFrame(book);
+    if (waiting && waiting !== day) return { reason: STALE_WAIT_TEXT, blocked: trial };
+    // 看電腦時間也看五檔時間：成交在 13:25 後才到時，手上的五檔可能還是 13:25 前的
+    if (now >= day + CLOSING_AUCTION_MS || (book?.time ?? '') >= CLOSING_AUCTION) {
+        return { reason: trial ? TRIAL_CLOSING_TEXT : CLOSING_TEXT, blocked: trial };
+    }
     // 等待中重新整理：還沒收到任何五檔就繼續等
-    if (!book) return rec.state.pendingHedge?.waiting ? { reason: TRIAL_WAIT_TEXT, wait: true } : null;
-    if (!isTrialFrame(book)) return null;
-    return (book.time ?? '') >= CLOSING_AUCTION ? { reason: TRIAL_CLOSING_TEXT, wait: false } : { reason: TRIAL_WAIT_TEXT, wait: true };
+    if (trial || (!book && waiting)) return { reason: TRIAL_WAIT_TEXT, blocked: true, wait: day };
+    return null;
 }
 
 function contextFor(rec: SpreadExecRecord): ExecContext {
@@ -203,14 +215,14 @@ function contextFor(rec: SpreadExecRecord): ExecContext {
         quoteHedge: (leg: LegKind, action, quantity) => {
             const plan = rec.state.plan;
             const odd = leg === 'odd';
-            const hold = trialHold(rec, odd);
-            if (hold) return { ok: false, orders: [], ...hold };
+            const hold = autoHold(rec, odd);
+            if (hold?.blocked) return { ok: false, orders: [], reason: hold.reason, wait: hold.wait };
             // 計畫中最差的那一檔（買取最高、賣取最低）
             const oddPrices = plan.oddOrders.map(o => o.price);
             const plannedPrice = !odd ? plan.roundPrice
                 : oddPrices.length === 0 ? 0
                     : action === 'Buy' ? Math.max(...oddPrices) : Math.min(...oddPrices);
-            return repriceHedge({
+            const quote = repriceHedge({
                 book: bookOf(rec, odd),
                 odd,
                 action,
@@ -221,6 +233,8 @@ function contextFor(rec: SpreadExecRecord): ExecContext {
                 step: (p, dir) => stepPrice(rec.contract, p, dir),
                 fees: rec.fees,
             });
+            if (!hold) return quote;
+            return quote.ok ? { ...quote, hold: hold.reason } : { ...quote, reason: `${quote.reason}；${hold.reason}` };
         },
     };
 }
@@ -254,7 +268,8 @@ function update(id: string, event: ExecEvent) {
     watchTrialEnd(id);
 }
 
-// 等試撮結束的執行：補單那一腳的五檔一可以定價（或進入收盤前試撮、不必再等）就重算一次
+// 等試撮結束的執行：補單那一腳的五檔一可以定價就重算一次；到了 13:25 不管有沒有五檔都
+// 重算（結束等待，立刻請使用者決定）
 const trialWatches = new Map<string, { leg: LegKind; stop: () => void }>();
 
 function watchTrialEnd(id: string) {
@@ -269,15 +284,19 @@ function watchTrialEnd(id: string) {
     const odd = leg === 'odd';
     const stop = subscribeQuoteStore(rec.contract.code, () => {
         const now = records.find(r => r.id === id);
-        if (now && envMatches(now.env) && !trialHold(now, odd)?.wait) update(id, { type: 'refresh' });
+        if (now && envMatches(now.env) && !autoHold(now, odd)?.wait) update(id, { type: 'refresh' });
     }, odd);
-    trialWatches.set(id, { leg, stop });
+    const now = Date.now();
+    // 晚一點點才響：確定已過 13:25。環境不符時這次重算會先保留，同一環境回來再處理
+    const timer = setTimeout(() => update(id, { type: 'refresh' }), Math.max(0, taipeiDayStart(now) + CLOSING_AUCTION_MS - now) + 100);
+    trialWatches.set(id, { leg, stop: () => { stop(); clearTimeout(timer); } });
 }
 
 function announce(rec: SpreadExecRecord, before: ExecState) {
     const { phase } = rec.state;
     const waiting = !!rec.state.pendingHedge?.waiting;
-    if (phase === before.phase && waiting === !!before.pendingHedge?.waiting) return;
+    // 等待與否只影響「未配對」的說明；其他狀態（例如結果未確認）不因此重複通知
+    if (phase === before.phase && (phase !== 'hedgeDecision' || waiting === !!before.pendingHedge?.waiting)) return;
     const code = rec.contract.code;
     const sum = execSummary(rec.state);
     if (phase === 'unknown') {
