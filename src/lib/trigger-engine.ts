@@ -120,7 +120,7 @@ import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
-import { hasNoDailyLimits, matchIntervalMin, nextMatchText, refusesMarket } from './no-limit';
+import { hasNoDailyLimits, matchIntervalMin, nextMatchText, refusesMarket, restingOcoProblem } from './no-limit';
 import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
 import { todaysContract } from './todays-contract';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
@@ -1246,7 +1246,7 @@ export async function addTrigger(t: NewTrigger, contract?: ContractBase, opts?: 
 export async function addTriggerGroup(legs: NewTrigger[], contract: ContractBase, opts?: { account?: Account }): Promise<TriggerOrder[] | null> {
     const prepared: NewTrigger[] = [];
     for (const leg of legs) {
-        const p = withContext(leg, contract, opts?.account);
+        const p = restingOcoProblem(contract, leg) ?? restingOcoProblem(getCachedContract(leg.code), leg) ?? withContext(leg, contract, opts?.account);
         if (typeof p === 'string') {
             notify({ kind: 'err', title: '二擇一未建立', body: p });
             return null;
@@ -1560,6 +1560,12 @@ export async function setTriggerPaused(id: string, paused: boolean): Promise<voi
  * replaced in one engine step (`execution_replace`), so it is never armed
  * twice, and never left unarmed by a half-done edit. */
 export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<void> {
+    // changed to 觸價後限價 now: as a new one (one saved so keeps it)
+    const now = isBackgroundId(id) ? backgroundRow(id) : getTriggers().find(t => t.id === id);
+    if (now && patch.send && now.send?.type !== 'LMT') {
+        const problem = restingOcoProblem(getCachedContract(now.code), { ...now, send: patch.send });
+        if (problem) throw new Error(problem);
+    }
     if (!isBackgroundId(id)) {
         await bus.send({ op: 'modify', id, patch });
         return;

@@ -5,7 +5,7 @@
 
 import { Info, Plus, Shield, X } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { hasNoDailyLimits, marketStyleText, matchIntervalMin, NO_LIMIT_TEXT } from '../lib/no-limit';
+import { hasNoDailyLimits, marketStyleText, matchIntervalMin, NO_LIMIT_TEXT, restingOcoProblem } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
 import { isUsKey } from '../lib/contract-key';
@@ -469,7 +469,8 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
     const problem = commonProblem(target) ?? priceProblem(target, pu, '上方價', odd ? 'MKT' : send.type) ?? priceProblem(target, pd, '下方價', odd ? 'MKT' : send.type)
         ?? (pu !== null && pd !== null && pu <= pd ? '上方價必須高於下方價' : null)
         ?? (![qu, qd].every(n => Number.isSafeInteger(n) && n > 0) ? '數量必須是正整數' : null) ?? lotProblem(target, [qu, qd])
-        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof validityValue === 'string' ? validityValue : null);
+        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof sendValue === 'string' ? null : restingOcoProblem(target.contract, { ocoMode: mode, send: sendValue, ...lotFields(target) }))
+        ?? (typeof validityValue === 'string' ? validityValue : null);
     const outside = last !== undefined && pu !== null && pd !== null && (last >= pu || last <= pd);
     const unit = unitOf(target);
     const create = () => void submit(async () => {

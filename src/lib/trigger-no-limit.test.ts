@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
     place: vi.fn(),
     notify: vi.fn(),
     ensure: vi.fn(),
+    cached: null as object | null,
     retain: vi.fn(),
     snapshots: vi.fn(),
     report: null as ((r: unknown) => void) | null,
@@ -42,7 +43,7 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accoun
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null,
     selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => ({ code: '00646', security_type: 'STK', limit_up: 99999.95, limit_down: 0.01 }) }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached ?? ({ code: '00646', security_type: 'STK', limit_up: 99999.95, limit_down: 0.01 }) }));
 vi.mock('./quote-ownership', () => ({ retainQuote: (...args: unknown[]) => { m.retain(...args); return () => undefined; } }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.positionsAt, needsReconcile: false, error: null },
@@ -83,7 +84,7 @@ const bodies = () => m.notify.mock.calls.map(([n]) => `${(n as { title: string }
 beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-08T10:00:05+08:00'));
-    m.rows = [];
+    m.rows = []; m.cached = null;
     m.snapshots.mockReset().mockResolvedValue([{ code: '00646', datetime: '2026-10-08 10:00:00', buy_price: 60, sell_price: 60.1, close: 60.05 }]);
     vi.stubGlobal('BroadcastChannel', undefined);
     m.accounts = [S1, F1]; m.positions = []; m.positionsAt = null; m.trades = []; m.ordersAt = null; m.ordersReconcile = false;
@@ -203,6 +204,26 @@ describe('stops of a stock matched by periodic call auction', () => {
         expect([price, qty, opts.orderType]).toEqual([61, 3, 'ROD']);
         expect(bodies().join()).toContain('成交或取消前，另一邊先不盯價');
         expect(engine.getExits()[0]).toMatchObject({ status: 'working' });
+    });
+    const oco = (mode: 'trigger' | 'fill', send?: { type: 'LMT'; ticks: number }) => (['below', 'above'] as const).map(condition => ({
+        code: '00646', condition, price: condition === 'below' ? 61 : 65, action: 'Sell' as const, quantity: 3,
+        kind: condition === 'below' ? 'stop' as const : 'take' as const, group: 'g2', ocoMode: mode, ...(send ? { send } : {}) }));
+    it("a new 二擇一 of 觸價後限價 legs that waits for fills is refused, and says what to choose; the others are made", async () => {
+        await boot();
+        const LMT = { type: 'LMT' as const, ticks: 0 };
+        expect(await engine.addTriggerGroup(oco('fill', LMT), P as never)).toBeNull();
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(bodies().join()).toMatch(/分盤集合競價.*市價.*任一觸發就刪除/);
+        expect(await engine.addTriggerGroup(oco('trigger', LMT), P as never)).toHaveLength(2);
+    });
+    it('a leg of such a 二擇一 is not changed to 觸價後限價; its price still can be', async () => {
+        await boot();
+        const [stopLeg] = (await engine.addTriggerGroup(oco('fill'), P as never))!;
+        m.cached = P;
+        await expect(engine.modifyTrigger(stopLeg!.id, { send: { type: 'LMT', ticks: 0 } })).rejects.toThrow('分盤集合競價');
+        await engine.modifyTrigger(stopLeg!.id, { price: 60 });
+        expect(engine.getTriggers().find(x => x.id === stopLeg!.id)).toMatchObject({ price: 60 });
+        expect(engine.getTriggers().find(x => x.id === stopLeg!.id)!.send).toBeUndefined();
     });
     it('its lots stay reserved: another stop does not sell them again', async () => {
         m.ensure.mockResolvedValue(P);

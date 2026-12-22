@@ -71,6 +71,14 @@ export function noLimitMarketBlock(contract: Listed): string | null {
 export const ticketMarketNote = (contract: Listed): string => matchIntervalMin(contract) === null
     ? NO_LIMIT_TEXT.ticket : `這檔約每 ${matchIntervalMin(contract)} 分鐘撮合一次，只能下限價 ROD`;
 
+/** Why a NEW 二擇一 leg cannot be 觸價後限價: a 'fill' OCO keeps the other
+ * side on hold until the order is final, and a limit of a periodic auction
+ * may rest all day (no IOC there). One already saved still goes out. */
+export function restingOcoProblem(contract: Listed, t: { ocoMode?: 'trigger' | 'fill'; send?: { type: string }; orderLot?: StockOrderLot }): string | null {
+    if (t.ocoMode !== 'fill' || t.send?.type !== 'LMT' || isOddLot(t.orderLot) || matchIntervalMin(contract) === null) return null;
+    return '這檔採分盤集合競價，限價委託可能整天掛著不成交，這段時間另一邊不會盯價。請把送出方式改成「市價」（這檔會以漲跌停價限價送出），或把另一邊改成「任一觸發就刪除」';
+}
+
 /** Why the exchange would refuse this order of such a stock; null: fine. */
 export function noLimitOrderProblem(contract: Listed, o: { price_type?: string; price?: number; order_type?: string; order_lot?: StockOrderLot }): string | null {
     if (matchIntervalMin(contract) !== null && !isOddLot(o.order_lot)
