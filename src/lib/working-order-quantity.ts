@@ -4,7 +4,7 @@ import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type Trade } from './types/
 
 /** 結果未確認的委託不再算在場上：使用者核對後釋放，或那筆委託的交易日已結束
  * （最晚的盤後零股、定價交易到 14:30；收盤後下的單算下一個平日）。 */
-function unconfirmedOver(trade: AccountedTrade): boolean {
+export function unconfirmedOver(trade: AccountedTrade): boolean {
     if (unbookedKind(trade) !== 'unconfirmed') return false;
     const ts = trade.status.order_ts;
     return trade.released === true || (!!ts && Date.now() > dayEnd(ts * 1000, 'stock') + 3600_000);
