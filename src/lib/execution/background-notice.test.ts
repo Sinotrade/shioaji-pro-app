@@ -141,6 +141,39 @@ it('a bracket exit with an unknown result says the position may have no protecti
     expect(m.exitNotify).toHaveBeenLastCalledWith('TXFR1', '出場單', 'not-sent');
 });
 
+it('an exit whose report has an unknown code: told at once and once more, on the system too', async () => {
+    await started();
+    const fire = (code: string, detail: string, programId = 'bkt-1') => {
+        m.handlers['execution://notice']!({ payload: [{ code, programId, levelId: 't0', detail }] });
+        return m.notify.mock.lastCall![0];
+    };
+    m.exitNotify.mockClear();
+    const first = fire('unconfirmed', '沒見過的文字');
+    expect(first).toMatchObject({ kind: 'err', title: '背景括號單出場委託結果未確認（不會自動重送）' });
+    expect(first.body).toContain('TXFR1 這筆出場單可能沒有送出，部位可能沒有保護，請立刻核對委託');
+    expect(first.body).toContain('（沒見過的文字）。系統正在查詢委託清單，仍無法確認時會再通知一次');
+    const again = fire('stillUnconfirmed', '');
+    expect(again).toMatchObject({ kind: 'err', title: '背景括號單出場委託結果查詢後仍未確認（不會自動重送）' });
+    expect(again.body).toContain('委託清單也無法確認，系統不會再通知');
+    expect(m.exitNotify.mock.calls).toEqual([['TXFR1', '出場單', 'unknown'], ['TXFR1', '出場單', 'unknown']]);
+    // no program known: still told, without a product
+    expect(fire('unconfirmed', '', '')).toMatchObject({ kind: 'err', title: '背景觸價單委託結果未確認（不會自動重送）',
+        body: '若是停損停利，部位可能沒有保護，請立刻核對委託與持倉；系統正在查詢委託清單，仍無法確認時會再通知一次' });
+    expect(m.exitNotify).toHaveBeenCalledTimes(2);
+});
+
+it('an entry with an unknown code says nothing about protection', async () => {
+    await started();
+    const entry = { ...bracket('trg-1'), kind: 'trigger', opens: true, levels: [{ id: 't0', phase: 'firing', exit: null, orders: [], entry: { type: 'price' } }] };
+    bg.__setBackgroundInvokeForTest((async (cmd: string) => cmd === 'execution_programs' ? { revision: 9, programs: [entry] } : null) as never, { desktop: true });
+    m.exitNotify.mockClear(); m.notify.mockClear();
+    m.handlers['execution://notice']!({ payload: [{ code: 'unconfirmed', programId: 'trg-1', levelId: 't0', detail: '' }] });
+    await vi.waitFor(() => expect(m.notify).toHaveBeenCalled());
+    expect(m.notify.mock.lastCall![0]).toEqual({ kind: 'err', title: '背景觸價單委託結果未確認（不會自動重送）',
+        body: '委託可能已成立，核對前請勿重送；系統正在查詢委託清單，仍無法確認時會再通知一次' });
+    expect(m.exitNotify).not.toHaveBeenCalled();
+});
+
 it('a notice of a program not in the list yet: the list is read again, else a neutral warning', async () => {
     await started();
     let list = [bracket('bkt-1')];
