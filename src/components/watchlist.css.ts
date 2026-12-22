@@ -88,9 +88,11 @@ export const row = styleVariants({
 });
 export const handle = style({ ...flex, justifyContent: 'flex-end', cursor: 'grab', color: 'inherit' });
 // 右邊 8px 是和名稱的間距；拖曳把手換上來時落在標誌原本的圓心
-export const logo = style({ ...flex, justifyContent: 'center', paddingRight: rem(8), color: color.mutedForeground });
+export const logo = style({ ...flex, position: 'relative', justifyContent: 'center', paddingRight: rem(8), color: color.mutedForeground });
 // 滑到標誌上才換成把手：滑過整份清單時標誌不跟著一個個消失（整列都能拖）
-globalStyle(`${logo} svg, ${base}[draggable="true"] ${logo}:hover > span`, { display: 'none' });
+// 標誌只隱藏、不移除：格子大小不變，指標停在標誌邊緣也不會來回閃
+globalStyle(`${logo} svg`, { display: 'none', position: 'absolute', inset: `0 ${rem(8)} 0 0`, margin: 'auto' });
+globalStyle(`${base}[draggable="true"] ${logo}:hover > span`, { visibility: 'hidden' });
 globalStyle(`${base}[draggable="true"] ${logo}:hover svg`, { display: 'block', cursor: 'grab' });
 export const symbol = style({
     display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden',

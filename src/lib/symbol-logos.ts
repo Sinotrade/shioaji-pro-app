@@ -13,7 +13,7 @@ type Source = Pick<CompanyDataClient, 'getDataset'>;
 
 const HASH = /^[0-9a-f]{64}$/;
 const listeners = new Set<() => void>();
-const empty = () => ({ sha: '', logos: new Map<string, string>(), nextCheckAt: 0, loading: false });
+const empty = () => ({ sha: '', logos: new Map<string, string>(), nextCheckAt: 0, loading: false, users: 0, failures: 0 });
 let regions = { tw: empty(), us: empty() };
 let source: Source = companyData;
 
@@ -38,12 +38,27 @@ async function load(region: Region) {
             state.sha = meta.sha256;
             listeners.forEach(fn => fn());
         }
-        state.nextCheckAt = Date.now() + (meta.stale ? OFFLINE_RETRY_MS : MANIFEST_TTL_MS);
+        state.nextCheckAt = Date.now() + MANIFEST_TTL_MS;
+        if (meta.stale) retryLater(region);
+        else state.failures = 0;
     } catch {
-        state.nextCheckAt = Date.now() + OFFLINE_RETRY_MS;
+        retryLater(region);
     } finally {
         state.loading = false;
     }
+}
+
+// 清單一直開著時不會有新的列掛載，所以要自己重試；間隔 1、2、4、8 分，最多 10 分，
+// 索引和 manifest 對不上時才不會每分鐘重抓整份
+function retryLater(region: Region) {
+    const state = regions[region];
+    const wait = Math.min(OFFLINE_RETRY_MS * 2 ** state.failures++, MANIFEST_TTL_MS);
+    state.nextCheckAt = Date.now() + wait;
+    setTimeout(() => {
+        if (regions[region] !== state || !state.users) return;
+        state.nextCheckAt = 0;
+        void load(region);
+    }, wait);
 }
 
 function subscribe(fn: () => void) {
@@ -54,7 +69,13 @@ function subscribe(fn: () => void) {
 /** 這檔商品的標誌網址；還沒讀到或沒有標誌時是 null */
 export function useSymbolLogo(contract: LogoContract): string | null {
     const region = regionOf(contract);
-    useEffect(() => { if (region) void load(region); }, [region]);
+    useEffect(() => {
+        if (!region) return;
+        const state = regions[region];
+        state.users++;
+        void load(region);
+        return () => { state.users--; };
+    }, [region]);
     return useSyncExternalStore(subscribe, () => region && (regions[region].logos.get(contract.code) ?? null));
 }
 

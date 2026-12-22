@@ -62,3 +62,30 @@ it('retries a failed index after a minute, not on every row', async () => {
     await show('2330', '台積電');
     expect(img()).not.toBeNull();
 });
+
+it('keeps retrying while the list stays open, waiting longer each time, and stops once it is closed', async () => {
+    getDataset.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('integrity'));
+    await show('2330', '台積電');
+    expect(img()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(getDataset).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(119_000); });
+    expect(getDataset).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(img()).not.toBeNull();
+    getDataset.mockRejectedValue(new Error('offline'));
+    await show('AAPL', 'Apple', 'STK', 'US');
+    await show('TXFR1', '臺股期貨', 'FUT');
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(getDataset).toHaveBeenCalledTimes(4);
+});
+
+it('goes back to the letter when an image that loaded before can no longer be read', async () => {
+    await show('2330', '台積電');
+    await act(async () => { img()!.dispatchEvent(new Event('load')); });
+    await show('1101', '台泥');
+    await show('2330', '台積電');
+    expect(host.textContent).toBe('');
+    await act(async () => { img()!.dispatchEvent(new Event('error')); });
+    expect(host.textContent).toBe('台');
+});
