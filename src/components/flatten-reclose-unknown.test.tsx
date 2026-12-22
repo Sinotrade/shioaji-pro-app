@@ -42,7 +42,8 @@ const WARNING = '2890 前一張平倉結果不明';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
 const button = (r: ReactTestRenderer, label: string) => r.root.findAllByType('button').find(b => text(b) === label);
-const click = (r: ReactTestRenderer, label: string) => act(async () => { button(r, label)!.props.onClick(); });
+/** Half a second after the last change: a double-click never passes. */
+const click = (r: ReactTestRenderer, label: string) => act(async () => { vi.advanceTimersByTime(500); button(r, label)!.props.onClick(); });
 const sentCodes = () => m.execute.mock.calls.map(c => c[0].codes);
 
 async function open(): Promise<ReactTestRenderer> {
