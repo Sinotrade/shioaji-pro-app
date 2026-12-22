@@ -23,6 +23,7 @@ import {
     type ApplyGuideEvent, type ApplyWindowOpenResult, type ApplyWindowPlacement, type DownloadStatus,
 } from '../lib/apply-guide-native';
 import type { CredentialEnvironment } from '../lib/desktop-credentials';
+import { loginWaitLabel, useLoginWait } from '../lib/login-wait';
 import { openExternalUrl, type DesktopSettings } from '../lib/tauri';
 import { baseMode, setThemeSettings, useThemeSettings } from '../lib/theme-store';
 import * as g from './apply-guide.css';
@@ -811,6 +812,7 @@ export function ApplyGuide({ guide, settings, busy, docked = false, fab = docked
     onOpenAccount?: (profileId: string) => void;
 }) {
     const { step, windowState } = guide;
+    const loginWait = useLoginWait();
     const copy = guideCopyOf(guide.task, step);
     const windowOpen = windowState === 'open';
     const cardClass = docked ? g.cardDocked : g.card;
@@ -983,9 +985,9 @@ export function ApplyGuide({ guide, settings, busy, docked = false, fab = docked
                     導覽只會啟動模擬環境。請到帳號設定確認環境與 CA 憑證後再啟動。
                 </Callout>}
                 <div className={g.actions}>
-                    <button className={g.primary} disabled={busy || production} onClick={() => void onStart(guide.imported!.profileId)}>
+                    <button className={g.primary} disabled={busy || production || loginWait > 0} onClick={() => void onStart(guide.imported!.profileId)}>
                         {busy ? <Loader2 size={20} className={g.spinner} aria-hidden /> : <Play size={20} aria-hidden />}
-                        {busy ? '啟動中，約 10–30 秒…' : '啟動模擬環境'}
+                        {busy ? '啟動中，約 10–30 秒…' : loginWaitLabel('啟動模擬環境', loginWait)}
                     </button>
                 </div>
                 <section className={g.signSection} aria-labelledby="apply-done-sign">
