@@ -52,32 +52,19 @@ jobs:
 
   try:
     needs: build
-    name: ${{ matrix.scenario }}${{ matrix.os == 'windows-2022' && ' (Windows 10 generation)' || '' }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
-        scenario:
-          - pages-zh-100
-          - pages-en-100
-          - pages-zh-150
-          - pages-en-150
-          - update-me
-          - update-0.1.40
-          - update-all-admin
-          - update-all-refused
-          - wizard-all
-          - silent
-          - from-msi
-          - two-copies
-          - looks
+        # Few runners on purpose: the queue is shared with every other PR.
         include:
-          - os: windows-2022
-            scenario: pages-zh-100
-          - os: windows-2022
-            scenario: looks
+          - { name: pages-zh, os: windows-latest, scenarios: pages-zh-100 pages-zh-150 }
+          - { name: pages-en, os: windows-latest, scenarios: pages-en-100 pages-en-150 }
+          - { name: updates, os: windows-latest, scenarios: update-me update-0.1.40 update-all-refused two-copies silent }
+          - { name: all-users, os: windows-latest, scenarios: update-all-admin wizard-all from-msi looks }
+          - { name: windows-10-generation, os: windows-2022, scenarios: pages-zh-100 looks }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,14 +87,14 @@ jobs:
         env:
           NEW_VERSION: ${{ needs.build.outputs.new }}
           OLD_VERSION: ${{ needs.build.outputs.old }}
-          SCENARIO: ${{ matrix.scenario }}
+          SCENARIOS: ${{ matrix.scenarios }}
           PYTHONUTF8: '1'
         run: |
           Copy-Item scripts/installer-test/*.ps1 C:\t
-          uv run --no-project --python 3.12 --with pillow scripts/windows-installer/scenarios.py $env:SCENARIO
+          uv run --no-project --python 3.12 --with pillow scripts/windows-installer/scenarios.py $env:SCENARIOS.Split(' ')
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.scenario }}-${{ matrix.os }}
+          name: result-${{ matrix.name }}
           path: C:\t\out
           retention-days: 14

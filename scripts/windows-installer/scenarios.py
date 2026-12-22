@@ -1,8 +1,8 @@
 """Installs, updates and removes the test installer the way people do.
 
-    uv run --with pillow scripts/windows-installer/scenarios.py <scenario>
+    uv run --with pillow scripts/windows-installer/scenarios.py <scenario> ...
 
-Leaves log.txt and screenshots in C:\\t\\out. Exit 1 = something was wrong.
+Leaves a log per scenario and screenshots in C:\\t\\out. Exit 1 = something was wrong.
 """
 
 import os
@@ -426,9 +426,29 @@ SCENARIOS = {
     "wizard-all": wizard_all, "silent": silent, "from-msi": from_msi, "two-copies": two_copies, "looks": looks,
 }
 
-if __name__ == "__main__":
-    name = sys.argv[1]
-    subprocess.run(["icacls", str(T), "/grant", "*S-1-5-32-545:(OI)(CI)M"], stdout=subprocess.DEVNULL, check=True)
+
+
+def clean_up():
+    """Back to a computer without the App, for the next scenario."""
+    for w in setups():
+        u.PostMessageW(w.h, 0x10, 0, 0)
+    time.sleep(1)
+    stop_apps()
+    set_scale(100)
+    write_policy("ConsentPromptBehaviorAdmin", 5)
+    write_policy("ConsentPromptBehaviorUser", 3)
+    ps("Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{*' -ErrorAction SilentlyContinue |"
+       f" Where-Object DisplayName -eq '{PRODUCT}' | ForEach-Object {{ Start-Process msiexec -ArgumentList '/x',$_.PSChildName,'/qn' -Wait }};"
+       f"Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{PRODUCT}',"
+       f" 'HKLM:\\SOFTWARE\\sinotrade', 'HKCU:\\SOFTWARE\\sinotrade', '{PF}', 'C:\\sjapps',"
+       f" 'C:\\Users\\Public\\Desktop\\{PRODUCT}.lnk', 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\{PRODUCT}.lnk'; exit 0")
+    for user in User.made:
+        ps(f"Get-Process -IncludeUserName | Where-Object UserName -like '*\\{user.name}' | Stop-Process -Force;"
+           f"Disable-LocalUser {user.name}; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'C:\\Users\\{user.name}\\AppData\\Local\\Programs\\{PRODUCT}'; exit 0")
+
+
+def one(name):
+    LOG.clear(), BAD.clear()
     say(f"{name}: {OLD_VERSION} -> {NEW_VERSION}, EnableLUA={read_hklm(r'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System', 'EnableLUA')}, "
         f"desktop shell={bool(u.GetShellWindow())}, screen={u.GetSystemMetrics(0)}x{u.GetSystemMetrics(1)}")
     try:
@@ -437,12 +457,22 @@ if __name__ == "__main__":
         say(traceback.format_exc())
         BAD.append("scenario stopped: " + traceback.format_exc().strip().splitlines()[-1])
         try:
-            ImageGrab.grab().save(OUT / "screen-at-failure.png")  # noqa: F405
+            ImageGrab.grab().save(OUT / f"{name}-screen-at-failure.png")  # noqa: F405
         except Exception as e:
             say(f"no screenshot: {e}")
     verdict = "PASS" if not BAD else "FAIL: " + "; ".join(BAD)
     say(f"VERDICT {name} {verdict}")
-    (OUT / "log.txt").write_text("\n".join(LOG), encoding="utf-8")
+    (OUT / f"{name}.log").write_text("\n".join(LOG), encoding="utf-8")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-        f.write(f"### {name}\n\n**{verdict}**\n")
-    sys.exit(bool(BAD))
+        f.write(f"### {name}\n\n**{verdict}**\n\n")
+    return not BAD
+
+
+if __name__ == "__main__":
+    subprocess.run(["icacls", str(T), "/grant", "*S-1-5-32-545:(OI)(CI)M"], stdout=subprocess.DEVNULL, check=True)
+    results = []
+    for number, scenario in enumerate(sys.argv[1:]):
+        if number:
+            clean_up()
+        results.append(one(scenario))
+    sys.exit(not all(results))

@@ -71,7 +71,11 @@ class Proc:
 class User:
     """A local account made for this run. The password never leaves this process."""
 
+    made: list["User"] = []
+
     def __init__(self, name, admin):
+        User.made.append(self)
+        name += str(len(User.made))
         self.name, self._pw = name, "Aa1!" + secrets.token_urlsafe(18)
         env = dict(os.environ, SJ_PW=self._pw)
         group = "S-1-5-32-544" if admin else "S-1-5-32-545"
