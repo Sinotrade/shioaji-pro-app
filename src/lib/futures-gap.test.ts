@@ -33,6 +33,7 @@ describe('期貨收盤後不收單的時段', () => {
         expect(futuresGap(CDF, at(17, 14))).toBe('夜盤 17:15 起可下單');
         expect(futuresGap(DHF, at(17, 14))).toContain('沒有夜盤，請等下一個交易日');
         for (const c of [CDF, DHF]) expect(futuresGap(c, at(17, 15))).toBeNull();
+        for (const root of ['VWF', 'VXF', 'VYF']) expect(futuresGap(fut(root, { underlying_kind: 'S', underlying_code: '00900' }), at(14, 0))).toContain('沒有夜盤');
     });
 
     it('on its last trading day no night time is offered', () => {
@@ -92,6 +93,10 @@ describe('期貨收盤後不收單的時段', () => {
     it('triggers are held until the night session opens, not only until orders are taken', () => {
         for (const [h, mi, s, held] of [[13, 45, 4, false], [13, 45, 5, true], [14, 49, 57, true], [14, 55, 0, true], [14, 59, 55, false], [15, 0, 0, false]] as const) {
             expect(triggerHeld(TXF, at(h, mi, s))).toBe(held);
+        }
+        // the time on a quote is exact
+        for (const [h, mi, s, held] of [[13, 44, 59.9, false], [13, 45, 0, true], [14, 59, 59.9, true], [15, 0, 0, false]] as const) {
+            expect(triggerHeld(TXF, at(h, mi, s), 0)).toBe(held);
         }
         expect(triggerHeld(CDF, at(17, 20))).toBe(true);
         expect(triggerHeld(CDF, at(17, 25))).toBe(false);

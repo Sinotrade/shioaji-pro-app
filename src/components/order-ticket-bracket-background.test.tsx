@@ -54,8 +54,8 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-async function sendBracket() {
-    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+async function sendBracket(of = contract) {
+    await act(async () => { view = create(createElement(OrderTicket, { contract: of, onPlaced: vi.fn() })); });
     await act(async () => { button(/停損停利保護/).props.onClick(); });
     const stop = view.root.findAll(n => n.type === 'input' && n.props.placeholder === '停損價')[0]!;
     await act(async () => { stop.props.onChange({ target: { value: '95' } }); });
@@ -195,7 +195,7 @@ it('the send time is the dispatch after the confirmation, across the day-session
         return { status: { status: 'Submitted' }, order: { id: 'T-entry', seqno: 'S1', ordno: '' },
             contract: { code: 'TXFJ6', target_code: 'TXFJ6' } };
     });
-    await sendBracket();
+    await sendBracket({ ...contract, root: 'TGF' } as unknown as ContractInfo); // still open at 14:30
     const sentAt = m.create.mock.calls[0]![0].entry.sentAt;
     expect(sentAt).toBe(dispatched);
     // never the time the confirmation opened (still the day session)

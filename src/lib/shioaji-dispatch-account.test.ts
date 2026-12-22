@@ -209,7 +209,9 @@ it('after the day close futures and combo orders are refused before any HTTP; ca
         const legs = [{ security_type: 'FUT' as const, region: 'TW', exchange: 'TAIFEX', code: 'TXFA7', target_code: null }];
         const said = { message: '這筆沒有送出，夜盤 14:50 起可下單', mutationNotStarted: true };
         vi.setSystemTime(Date.UTC(2026, 11, 22, 6, 0)); // Tuesday 14:00 Taipei
-        await expect(placeFuturesOrder(txf, order, m.accounts[0])).rejects.toMatchObject(said);
+        const beforeDispatch = vi.fn();
+        await expect(placeFuturesOrder(txf, order, m.accounts[0], { beforeDispatch })).rejects.toMatchObject(said);
+        expect(beforeDispatch).not.toHaveBeenCalled(); // a trigger marks itself fired there
         await expect(placeComboOrder({ legs }, order, m.accounts[0])).rejects.toMatchObject(said);
         expect(fetchMock).not.toHaveBeenCalled();
         await cancelComboOrder({ id: 'id', seqno: '123456' });

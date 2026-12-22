@@ -103,7 +103,8 @@ import type { OrderProgram } from './execution/model';
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest, rememberPctProgram } from './execution/background-bracket';
 import { marketOrderBlock, sameTradingDay } from './conditional/session';
-import { CLOCK_SLACK_MS, futuresGap, triggerHeld } from './futures-gap';
+import { exchangeNow, quoteTimeMs, type QuoteTime } from './exchange-clock';
+import { CLOCK_SLACK_MS, futuresGap, FuturesGapError, triggerHeld } from './futures-gap';
 import { trailStep, type TrailRules, type TrailState } from './conditional/trailing';
 import { pctToTicks } from './pct-ticks';
 import { PCT_PRICE_LOCKED } from './flash-trigger';
@@ -264,6 +265,8 @@ export interface ExitRecord extends BracketExit {
     reserveKey: string;
     requested: number;
     acknowledged?: boolean;
+    /** Never sent, and its stop / take watch again (told to listeners only) */
+    undone?: true;
 }
 
 export type NewTrigger = Omit<TriggerOrder, 'id'>;
@@ -705,9 +708,12 @@ function checkTimed(now = Date.now()) {
     for (const t of triggers.slice()) {
         if (!t.time || t.paused || t.suspended || t.time.at > now) continue;
         if (!triggers.some(x => x.id === t.id)) continue;
+        // a PC clock that is ahead: 14:50 is not yet 14:50 at the exchange
+        const exchange = t.time.kind === 'flatten' ? now : Math.min(now, exchangeNow());
+        if (exchange < t.time.at && t.env === env && futuresGap(gapContract(t), exchange)) continue;
         // missed: past the grace, or due before this window took over (the
         // App was closed / reloaded at the time) — never sent late
-        if (!flattenWaits.has(t.id) && (now - t.time.at > TIME_GRACE_MS || t.time.at < executorSince)) {
+        if (!flattenWaits.has(t.id) && (exchange - t.time.at > TIME_GRACE_MS || t.time.at < executorSince)) {
             triggers = triggers.filter(x => x.id !== t.id);
             recordEnded(t, 'expired', '時間已過（App 當時沒有執行或連線中斷），沒有送出');
             commit();
@@ -2185,7 +2191,7 @@ function waitForExits(t: TriggerOrder, lastPrice: number, fromReport = false): b
     if (stale) return hold(stale.reason, stale.text);
     exitWaits.delete(t.id);
     const r = reserve(t, lastPrice, quantity);
-    if (r) void dispatch(t, r.rec, lastPrice);
+    if (r) void dispatch(t, r, lastPrice);
     return true;
 }
 
@@ -2280,11 +2286,13 @@ export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' 
 
 // ---- firing ----
 
+interface Reserved { rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null }
+
 /** The synchronous part of firing: OCO siblings removed, group recorded,
  * exit reserved and shown. Nothing interleaves between the OCO check and the
  * reservation. Returns the exit to send, or null when nothing is sent.
  * `limit`: at most this many (a trigger that waited for other exits). */
-function reserve(t: TriggerOrder, lastPrice: number, limit = Number.POSITIVE_INFINITY, user = false): { rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null } | null {
+function reserve(t: TriggerOrder, lastPrice: number, limit = Number.POSITIVE_INFINITY, user = false): Reserved | null {
     const gk = t.group ? groupKey(t.env, t.group) : null;
     if (gk && processedGroups[gk]) {
         triggers = triggers.filter(x => !(x.group === t.group && x.env === t.env));
@@ -2473,17 +2481,21 @@ const gapContract = (t: Partial<Pick<TriggerOrder, 'account' | 'code' | 'orderCo
 /** After the day close no order is taken until the night session: a trigger
  * touched by a late price would be used up by an order the broker refuses.
  * It stays armed and the first price of the next session decides. */
-const heldByGap = (t: TriggerOrder) => {
+const heldByGap = (t: TriggerOrder, quote?: QuoteTime) => {
     if (t.kind === 'alert' || t.time) return false;
     const c = gapContract(t);
-    return !!c && triggerHeld(c);
+    if (!c) return false;
+    // the time on the price itself decides, not the PC clock; and while an
+    // order would be refused now, nothing fires on a price that came late
+    const at = quoteTimeMs(quote);
+    return (at === null ? triggerHeld(c) : triggerHeld(c, at, 0)) || !!futuresGap(c);
 };
 
 function fire(t: TriggerOrder, lastPrice: number) {
     settleFromView(t);
     if (waitForExits(t, lastPrice)) return;
     const r = reserve(t, lastPrice);
-    if (r) void dispatch(t, r.rec, lastPrice);
+    if (r) void dispatch(t, r, lastPrice);
 }
 
 function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
@@ -2563,9 +2575,30 @@ const creditOpts = (t: TriggerOrder) => ({
     ...(t.daytradeShort ? { daytradeShort: true } : {}),
 });
 
+/** Fired, but nothing was sent: the trigger and the OCO siblings it removed
+ * watch again as if it had not fired. */
+function putBack(t: TriggerOrder, { rec, siblings, gk }: Reserved) {
+    exits = exits.filter(x => x.id !== rec.id);
+    sizedOn.delete(rec.id);
+    sentAt.delete(rec.id);
+    if (gk) delete processedGroups[gk];
+    // a 'fill' OCO sibling locked on this (never sent) order watches again
+    triggers = triggers.map(x => {
+        if (x.ocoLock !== rec.id) return x;
+        if (!x.cross) restoreCheck.set(x.id, 'resume');
+        return { ...x, ocoLock: undefined, ...(x.cross ? { awaitingRecross: true } : {}) };
+    });
+    const back = [t, ...siblings].filter(x => !triggers.some(y => y.id === x.id));
+    triggers = [...triggers, ...back];
+    ended = ended.filter(e => !back.some(x => x.id === e.id));
+    commit();
+    if (t.bracketId) emitExit({ ...rec, undone: true });
+}
+
 const notStarted = (e: unknown) => !!(e as { mutationNotStarted?: boolean })?.mutationNotStarted;
 
-async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
+async function dispatch(t: TriggerOrder, fired: Reserved, lastPrice: number) {
+    const { rec } = fired;
     const ctx = await sendContext(t, rec.env);
     if (typeof ctx === 'string') { notSentExit(t, rec, ctx); return; }
     const op = orderPlanFor(t, ctx.contract);
@@ -2602,7 +2635,11 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
         exitSent(t, rec, trade, lastPrice, op);
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        if (notStarted(e)) notSentExit(t, rec, message);
+        // the day session closed between the price and the send: not used up
+        if (e instanceof FuturesGapError && !t.time) {
+            putBack(withHistory(t, '已收盤，沒有送出，繼續盯價', 'warn'), fired);
+            notify({ kind: 'warn', title: `${roleWord(t)}繼續盯價`, body: `${t.code} ${message}。開盤後第一筆行情再判斷` });
+        } else if (notStarted(e)) notSentExit(t, rec, message);
         else exitUnknown(t, rec, message);
     }
 }
@@ -2632,7 +2669,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const still = triggers.some(x => x.id === id && x.pending);
         notify({ kind: 'err', title: still ? '觸價單未送出（仍待確認）' : '觸價單未送出', body: `${first.code} ${reason}` });
     };
-    const gap = futuresGap(gapContract(first), Date.now(), CLOCK_SLACK_MS, first.send?.type === 'MKP');
+    const gap = futuresGap(gapContract(first), exchangeNow(), CLOCK_SLACK_MS, first.send?.type === 'MKP');
     if (gap) { refused(gap); return; }
     const ctx = await sendContext(first, first.env!);
     if (typeof ctx === 'string') { refused(ctx); return; }
@@ -2647,7 +2684,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
     // A manual trigger may be an entry: it is a user order (risk checks,
     // manual confirm). Bracket exits stay protective.
     const userOrder = !first.bracketId;
-    const box: { fired: { t: TriggerOrder; rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null; price: number } | null } = { fired: null };
+    const box: { fired: (Reserved & { t: TriggerOrder; price: number }) | null } = { fired: null };
     try {
         const trade = await placeQuickOrder(ctx.contract, first.action, op.price, planned.quantity, {
             bypassRisk: !userOrder,
@@ -2696,17 +2733,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price
-        exits = exits.filter(x => x.id !== f.rec.id);
-        if (f.gk) delete processedGroups[f.gk];
-        // a 'fill' OCO sibling locked on this (never sent) order watches again
-        triggers = triggers.map(x => {
-            if (x.ocoLock !== f.rec.id) return x;
-            if (!x.cross) restoreCheck.set(x.id, 'resume');
-            return { ...x, ocoLock: undefined, ...(x.cross ? { awaitingRecross: true } : {}) };
-        });
-        const back = [{ ...f.t, pending: first.pending }, ...f.siblings].filter(x => !triggers.some(y => y.id === x.id));
-        triggers = [...triggers, ...back];
-        commit();
+        putBack({ ...f.t, pending: first.pending }, f);
         notify({ kind: 'err', title: '觸價單未送出（仍待確認）', body: `${f.t.code} ${message}` });
         const latest = lastPrices.get(priceKeyOf(f.t));
         if (latest !== undefined) evaluateFeed(f.t.code, latest, feedOf(f.t));
@@ -2846,12 +2873,13 @@ const isPast = (t: Pick<TriggerOrder, 'condition' | 'price'>, price: number) =>
 
 /** `oddLot`: a 盤中零股 trade — evaluates only odd-lot triggers of `code`;
  * a regular-lot trade evaluates everything else (#204). */
-export function evaluateTick(code: string, price: number, oddLot = false) {
-    evaluateFeed(code, price, oddLot ? 'odd' : 'trade');
+export function evaluateTick(code: string, price: number, oddLot = false, quote?: QuoteTime) {
+    evaluateFeed(code, price, oddLot ? 'odd' : 'trade', quote);
 }
 
-/** #226: one price of one feed (trade, odd-lot trade, best bid / ask). */
-export function evaluateFeed(code: string, price: number, feed: Feed) {
+/** #226: one price of one feed (trade, odd-lot trade, best bid / ask).
+ * `quote`: what it came with, for its exchange time. */
+export function evaluateFeed(code: string, price: number, feed: Feed, quote?: QuoteTime) {
     if (!main || !executing || !Number.isFinite(price) || price <= 0) return;
     expireDue();
     const key = feedKey(code, feed);
@@ -2865,7 +2893,7 @@ export function evaluateFeed(code: string, price: number, feed: Feed) {
     for (let t of triggers.slice()) {
         if (t.code !== code || feedOf(t) !== feed || t.suspended || t.pending || t.paused || t.ocoLock || t.time) continue;
         if (t.kind !== 'alert' && t.env !== env) continue;
-        if (heldByGap(t)) continue;
+        if (heldByGap(t, quote)) continue;
         const past = isPast(t, price);
         if (t.awaitingRecross) {
             // kept after 待確認: seeing the non-trigger side arms it again
@@ -3192,11 +3220,11 @@ function becomeExecutor() {
     }
     onAnyTick(tick => {
         noteActivity();
-        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close));
+        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close), false, tick);
     });
     onOddLotTick(tick => {
         noteActivity();
-        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close), true);
+        if (!tick.simtrade) evaluateTick(tick.code, Number(tick.close), true, tick);
     });
     // #226 對手價 triggers: best bid / ask (a missing or zero side is skipped)
     onAnyBidAsk(ba => {
@@ -3206,8 +3234,8 @@ function becomeExecutor() {
         if (!triggers.some(t => t.code === ba.code && (feedOf(t) === 'bid' || feedOf(t) === 'ask'))) return;
         const bid = Number(ba.bid_price?.[0]);
         const ask = Number(ba.ask_price?.[0]);
-        if (bid > 0) evaluateFeed(ba.code, bid, 'bid');
-        if (ask > 0) evaluateFeed(ba.code, ask, 'ask');
+        if (bid > 0) evaluateFeed(ba.code, bid, 'bid', ba);
+        if (ask > 0) evaluateFeed(ba.code, ask, 'ask', ba);
     });
     setInterval(() => { if (expireDue()) commit(); }, EXPIRY_CHECK_MS);
     setInterval(() => checkTimed(), TIME_CHECK_MS);

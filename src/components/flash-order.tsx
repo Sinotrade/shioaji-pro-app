@@ -1777,7 +1777,7 @@ function FlashOrderTw({
         const gap = futuresGapProblem(contract);
         if (gap) {
             inflightRef.current.delete(key);
-            notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${gap}；停損停利維持不變` });
+            notify({ kind: 'err', title: '平倉未送出', body: `${gap}；停損停利維持不變` });
             return;
         }
         const unit = stock ? '張' : '口';

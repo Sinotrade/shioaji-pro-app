@@ -702,4 +702,77 @@ describe('收盤到夜盤開盤之間不收單', () => {
         expect(JSON.stringify([said, String(said), m.notify.mock.calls])).toContain('這個時間不收單');
         expect(engine.getTriggers()).toHaveLength(0);
     });
+
+    /** 台北 12/22 h:mi:s as the exchange has it */
+    const exchange = (h: number, mi: number, s = 0) => Date.UTC(2026, 11, 22, h - 8, mi) + s * 1000;
+    const stamp = (ms: number) => {
+        const t = new Date(ms + 8 * 3600_000).toISOString();
+        return { date: t.slice(0, 10), time: `${t.slice(11, 23)}000` };
+    };
+    /** A trade the exchange made at `ms` */
+    const trade = async (close: number, ms: number) => { m.tick!({ code: 'TXFR1', close, ...stamp(ms) }); await flush(); };
+
+    it.each([['fast', 120_000], ['slow', -120_000]])('a PC clock 2 minutes %s: the time on the trade decides', async (_name, skew) => {
+        for (const [ms, sent] of [[exchange(13, 44, 30), 1], [exchange(13, 45, 0.2), 0], [exchange(14, 59, 59), 0], [exchange(15, 0, 0.1), 1]] as const) {
+            m.place.mockClear();
+            vi.setSystemTime(ms - 10_000 + skew);
+            await boot();
+            await addStop();
+            const clock = await import('./exchange-clock');
+            for (let i = 0; i < 10; i++) { // live quotes tell how far off the clock is
+                clock.noteQuoteTime(stamp(Date.now() - skew));
+                await vi.advanceTimersByTimeAsync(1000);
+            }
+            await trade(47900, ms);
+            expect(m.place, stamp(ms).time).toHaveBeenCalledTimes(sent);
+            expect(engine.getTriggers(), stamp(ms).time).toHaveLength(1 - sent);
+        }
+    });
+
+    it('a slow PC clock not measured yet: a trade of 13:45:01 still does not fire', async () => {
+        vi.setSystemTime(exchange(13, 43));
+        await boot();
+        await addStop();
+        await trade(47900, exchange(13, 45, 1));
+        expect(m.place).not.toHaveBeenCalled();
+        expect(only().pending).toBeUndefined();
+    });
+
+    it('fired just before the close but refused at the send: it and its OCO pair stay armed', async () => {
+        at(13, 40);
+        await boot();
+        const { FuturesGapError } = await import('./futures-gap');
+        await addStop({ group: 'gap' });
+        await addStop({ group: 'gap', kind: 'take', condition: 'above', price: 48600 });
+        await trade(48300, exchange(13, 40));
+        await until(13, 45);
+        m.place.mockRejectedValueOnce(new FuturesGapError('這筆沒有送出，夜盤 14:50 起可下單'));
+        await trade(47900, exchange(13, 44, 59));
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(engine.getTriggers().map(t => [t.kind, !!t.pending]).sort()).toEqual([['stop', false], ['take', false]]);
+        expect(engine.isGroupProcessed(SIM, 'gap')).toBe(false);
+        expect(engine.getExits()).toHaveLength(0);
+        expect(engine.getEndedTriggers()).toHaveLength(0);
+        expect(titles()).not.toContain('觸價單未送出');
+        await until(15, 0);
+        await trade(47850, exchange(15, 0, 1));
+        expect(m.place).toHaveBeenCalledTimes(2);
+        expect(engine.getTriggers()).toHaveLength(0);
+    });
+
+    it('指定時間 14:50 on a clock 2 minutes fast goes out when orders are taken, not before', async () => {
+        const skew = 120_000;
+        vi.setSystemTime(exchange(14, 47) + skew);
+        await boot();
+        await addStop({ time: { kind: 'send', at: exchange(14, 50) } });
+        const clock = await import('./exchange-clock');
+        const run = async (end: number) => {
+            while (Date.now() - skew < end) { clock.noteQuoteTime(stamp(Date.now() - skew)); await vi.advanceTimersByTimeAsync(1000); await heartbeat(); }
+        };
+        await run(exchange(14, 49, 50));
+        expect(m.place).not.toHaveBeenCalled();
+        expect(engine.getTriggers()).toHaveLength(1);
+        await run(exchange(14, 50, 5));
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
 });

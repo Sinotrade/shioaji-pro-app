@@ -783,7 +783,7 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         for (const [kind, last, end, goes] of [['C', '13:44:50', '13:45:10', true], ['C', '14:00:00', '14:00:20', true],
             ['C', '16:14:50', '16:15:10', false], ['I', '13:44:50', '13:45:10', false]] as const) {
             const label = `${kind} ${last} ${end}`;
-            m.cached = { ...TMF, underlying_kind: kind };
+            m.cached = { ...TMF, underlying_kind: kind, ...(kind === 'C' ? { root: 'TGF' } : {}) };
             vi.setSystemTime(new Date(`2026-12-22T${last}+08:00`));
             await waiting();
             await wait(Date.parse(`2026-12-22T${end}+08:00`) - Date.now());

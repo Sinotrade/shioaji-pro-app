@@ -710,7 +710,7 @@ it('平倉 while no order is taken after the day close: the protection is not to
     } finally { vi.useRealTimers(); }
     expect(m.stop).not.toHaveBeenCalled();
     expect(m.place).not.toHaveBeenCalled();
-    expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 平倉未送出', body: expect.stringContaining('夜盤 14:50 起可下單；停損停利維持不變') }));
+    expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '平倉未送出', body: expect.stringContaining('夜盤 14:50 起可下單；停損停利維持不變') }));
 });
 
 it('a close refused right away (nothing went out) after the protection was ended: it is put back at once', async () => {
