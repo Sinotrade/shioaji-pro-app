@@ -176,7 +176,11 @@ export function GridTicket({
     const setUnsureAll = (next: readonly Unsure[]) => { unsureRef.current = next; setUnsure(next); };
     const markUnsure = (code: string, side: Action, price: number, told: boolean) =>
         setUnsureAll([...unsureRef.current, { code, side, price: keyOf(price), at: Date.now(), told, sim: knownServerInfo()?.simulation }]);
-    const unsureNow = (code: string) => unsureRef.current.filter(u => u.code === code && (u.sim ?? knownServerInfo()?.simulation) === knownServerInfo()?.simulation && u.at >= sessionStart() - 20 * 60_000);
+    const unsureNow = (code: string) => {
+        const sim = knownServerInfo()?.simulation;
+        return unsureRef.current.filter(u => u.code === code && (u.sim === undefined || sim === undefined || u.sim === sim)
+            && u.at >= sessionStart() - 20 * 60_000);
+    };
     // 手動鋪單整批送出期間，跟隨不能同時補同一檔
     const laying = useRef(false);
 

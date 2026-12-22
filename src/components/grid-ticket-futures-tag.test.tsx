@@ -213,6 +213,16 @@ it('a reservation whose order time changed on release: not touched, but reported
     expect(missing({ ...released, status: { ...released.status, status: 'Cancelled' } })).toBe(0);
 });
 
+it("yesterday's record with the same id and no book number does not count once today's record has the row", () => {
+    rec('f1', { seqno: '123456', ordno: '' });
+    vi.setSystemTime(new Date('2026-12-24T09:30:00+08:00'));
+    recordGridOwner(account as Account, 'f1', 'grid:p1', { code: 'TMFA7', action: 'Buy', seqno: '123456', ordno: '' });
+    const t = ordno(row('f1', 99, '', '123456'), 'v0002');
+    const { owned: mine, missing } = matchGridOrders([t]);
+    expect([...mine.keys()]).toEqual([t]);
+    expect(missing(account as Account, 'grid:p1', contract)).toEqual([]);
+});
+
 it('two own orders with the same id on one day keep a record each', () => {
     rec('f1', { seqno: '123456', ordno: 'v0001' });
     recordGridOwner(account as Account, 'f1', 'grid:p1', { code: 'TMFA7', action: 'Buy', seqno: '123456', ordno: 'v0002' });

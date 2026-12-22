@@ -140,25 +140,29 @@ export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {})
     for (const account of new Set([...Object.keys(stored), ...Object.keys(sent)])) {
         const pairs: [OwnedOrder, Trade][] = [];
         const none: OwnedOrder[] = [];
+        const doubts: [OwnedOrder, Trade[]][] = [];
         const entries = { ...stored[account] };
         for (const [key, mine] of Object.entries(sent[account] ?? {})) {
             const other = entries[key];
             if (!other || other.at < mine.at || (other.at === mine.at && !hasBookNo(other.ordno))) entries[key] = mine;
         }
         for (const [key, entry] of Object.entries(entries)) {
-            if (!entry || typeof entry.owner !== 'string') continue;
+            if (!entry || typeof entry.owner !== 'string' || !(Date.now() - entry.at < OWNERS_TTL_MS)) continue;
             // 模擬與正式的委託互不相干
             if (entry.sim !== undefined && sim !== undefined && entry.sim !== sim) continue;
             const e: OwnedOrder = { ...entry, key, id: key.split('#')[0]! };
             const alike = new Set([`i${e.id}`, ...(hasBookNo(e.ordno) ? [`o${e.ordno!.slice(0, 5)}`] : [])]
                 .flatMap(k => rows.get(`${account}|${k}`) ?? []).filter(t => isOrderOf(e, t)));
             const [row] = alike;
-            e.unclear = [...alike].some(t => isOrderOf(e, t) === 'unclear');
-            if (row && alike.size === 1 && !e.unclear) pairs.push([e, row]); else none.push(e);
+            const doubt = [...alike].filter(t => isOrderOf(e, t) === 'unclear');
+            if (doubt.length) doubts.push([e, doubt]);
+            if (row && alike.size === 1 && !doubt.length) pairs.push([e, row]); else none.push(e);
         }
         const claims = new Map<Trade, number>();
         for (const [, row] of pairs) claims.set(row, (claims.get(row) ?? 0) + 1);
         for (const [e, row] of pairs) if (claims.get(row) === 1) owned.set(row, e); else none.push(e);
+        // 那一筆已經由別的紀錄認出來，就不是沒認出來的單
+        for (const [e, rows] of doubts) e.unclear = rows.some(t => !owned.has(t));
         lost.set(account, none);
     }
     // 期貨的列表只看這個時段（開盤前就收單，提早 20 分鐘算），證券看當天；更早的不在列表上是正常的
