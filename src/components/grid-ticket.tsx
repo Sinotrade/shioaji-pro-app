@@ -28,7 +28,7 @@ import { useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import { isSharedOrder, SHARED_ORDER_REASON, SharedOrderError } from '../lib/shared-order';
-import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import {
     cancelOrder,
@@ -403,7 +403,7 @@ export function GridTicket({
             return;
         }
         setBusy(true);
-        const results = await cancelEligible(targets, cancelOrders);
+        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
         const summary = cancellationSummary(results);
         notify({
             kind: summary.kind,

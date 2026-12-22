@@ -245,6 +245,8 @@ it('全撤 only cancels this panel\'s own grid orders of its unit and account', 
     for (let i = 0; i < 2; i++) await act(async () => { views[i]!.update(createElement(GridTicket, { contract, trades })); });
     await act(async () => { await b(0, '全撤').props.onClick(); });
     expect(m.cancelMany).toHaveBeenCalledTimes(1);
+    (m.cancelMany.mock.calls[0]![4] as () => void)();
+    expect(m.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'info', title: '刪單等待中' }));
     expect(m.cancelMany.mock.calls[0]![0]).toEqual(placed.filter(p => p.lot === 'IntradayOdd').map(p => p.id));
     await act(async () => { await b(1, '全撤').props.onClick(); });
     expect(m.cancelMany.mock.calls[1]![0]).toEqual(placed.filter(p => p.lot === 'Common').map(p => p.id));

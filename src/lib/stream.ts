@@ -9,6 +9,7 @@ import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { noteQuoteTime } from './exchange-clock';
 import { rememberIndexClose } from './index-close-quote';
 import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
+import { isTrialFrame } from './trial-frame';
 import {
     normalizeOrderEvent,
     type OrderEventReport,
@@ -44,6 +45,8 @@ export interface ContractChangeEvent {
 
 export interface QuoteState {
     tick?: SseTick;
+    /** 最後一筆不是試撮的 tick（試撮進來時 tick 會被換掉）；讀的地方用 trial-frame 的 realTrade */
+    lastTrade?: SseTick;
     bidask?: SseBidAsk;
     index?: SseIndexQuote;
     lastDir: 1 | -1 | 0; // direction of last price move, for flash effects
@@ -340,9 +343,11 @@ function nextTickState(prev: QuoteState | undefined, tick: SseTick): QuoteState 
             : close > prevClose
               ? 1
               : -1;
-    const isRealTrade = !tick.simtrade && tick.volume > 0;
+    const trial = isTrialFrame(tick);
+    const isRealTrade = !trial && tick.volume > 0;
     return {
         tick,
+        lastTrade: trial ? prev?.lastTrade : tick,
         bidask: prev?.bidask,
         index: prev?.index,
         lastDir,
@@ -355,7 +360,7 @@ function ingestOddTick(tick: SseTick) {
     noteQuoteTime(tick);
     oddQuotes.set(tick.code, nextTickState(oddQuotes.get(tick.code), tick));
     emitQuote(tick.code, true);
-    if (!tick.simtrade && tick.volume > 0) oddTickListeners.forEach((l) => l(tick));
+    if (!isTrialFrame(tick) && tick.volume > 0) oddTickListeners.forEach((l) => l(tick));
 }
 
 function ingestTick(tick: SseTick) {
@@ -372,6 +377,7 @@ function ingestTick(tick: SseTick) {
 function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): QuoteState {
     return {
         tick: prev?.tick,
+        lastTrade: prev?.lastTrade,
         bidask,
         index: prev?.index,
         lastDir: prev?.lastDir ?? 0,

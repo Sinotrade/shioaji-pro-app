@@ -17,7 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts, ensureAccounts } from '../lib/account-store';
 import { scopedFlashRows, accountMatches } from '../lib/flash-account';
 import { useTradingLive } from '../hooks/use-stream';
-import { useOddSpreadFeed, type OddSpreadFeed } from '../hooks/use-odd-spread-feed';
+import { EMPTY_BOOK, useOddSpreadFeed, type OddSpreadFeed } from '../hooks/use-odd-spread-feed';
 import { ODD_LOT_MAX_SHARES, SHARES_PER_LOT } from '../lib/odd-lot';
 import {
     BLOCK_LABEL,
@@ -57,6 +57,7 @@ import {
     type ClickLock,
     type SpreadExecRecord,
 } from '../lib/odd-spread-service';
+import { TrialBadge } from './book-lock-label';
 import { requestOrderConfirm, accountConfirmLabel } from '../lib/order-confirm';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { getApiBase } from '../lib/runtime';
@@ -78,6 +79,11 @@ const NO_EXECS: SpreadExecRecord[] = [];
 const NO_LOCKS: ClickLock[] = [];
 const NOT_PAUSED = () => false;
 const LADDER_ROWS = 15;
+/** 算價差用的五檔：試撮的揭示不能成交，當成沒有報價 */
+const quotable = (feed: OddSpreadFeed) => ({
+    round: feed.roundBookTrial ? EMPTY_BOOK : feed.round,
+    odd: feed.oddBookTrial ? EMPTY_BOOK : feed.odd,
+});
 
 const int = (v: number) => fmtNum(Math.round(v));
 const signed = (v: number, digits = 2) => `${v > 0 ? '+' : v < 0 ? '-' : ''}${fmtNum(Math.abs(v), { min: digits, max: digits })}`;
@@ -203,10 +209,12 @@ export function OddSpreadView({
     };
 
     const quotes = useMemo(
-        () => quoteBoth({ round: feed.round, odd: feed.odd, lots, oddShares: effOdd, fees, inventoryShares }),
-        [feed.round, feed.odd, lots, effOdd, fees, inventoryShares],
+        () => quoteBoth({ ...quotable(feed), lots, oddShares: effOdd, fees, inventoryShares }),
+        [feed, lots, effOdd, fees, inventoryShares],
     );
 
+    // 任一邊是試撮就沒有價差，梯子照樣列五檔但不標可套利的價位
+    const trialBook = feed.roundBookTrial || feed.oddBookTrial;
     const ladder = useMemo(
         () => buildSpreadLadder(feed.round, feed.odd, {
             roundLast: feed.roundLast,
@@ -225,6 +233,7 @@ export function OddSpreadView({
 
     const blockText = (q: SpreadQuote): string | null => {
         if (!feed.oddAvailable && q.block === 'noQuote') return '等待零股行情';
+        if (trialBook && q.block === 'noQuote') return '試撮中';
         if (execUnavailable) return '請在主視窗執行';
         if (!live) return '行情或交易狀態未連線';
         if (!account) return '沒有可用的證券帳戶';
@@ -277,7 +286,7 @@ export function OddSpreadView({
                 : !now.live || now.execUnavailable || now.clickLocks.length > 0 || now.execs.some(r => r.state.started && (!isTerminalPhase(r.state.phase) || r.state.slots.some(x => x.status === 'unknown'))) ? '確認期間連線或執行鎖已變動'
                     : (() => {
                         const fresh = quoteDirection(bound.direction, {
-                            round: now.feed.round, odd: now.feed.odd, lots: bound.lots, oddShares: bound.oddShares,
+                            ...quotable(now.feed), lots: bound.lots, oddShares: bound.oddShares,
                             fees: bound.fees, inventoryShares: now.inventoryShares,
                         });
                         if (allowBelowCost && (now.lots !== bound.lots || now.effOdd !== bound.oddShares || JSON.stringify(now.fees) !== JSON.stringify(bound.fees) || quoteKey(fresh) !== quoteKey(q))) {
@@ -402,12 +411,10 @@ export function OddSpreadView({
                 <span className={styles.symbolName}>{contract.name || contract.code}</span>
                 <span className={styles.quoteMeta}>
                     <span className={styles.quoteItem}>
-                        整股 <span className={styles.quoteVal}>{feed.roundLast !== null ? fmtPrice(feed.roundLast) : '—'}</span>
-                        <span className={styles.chg[chgTone(feed.roundChange)]}>{chgText(feed.roundChange)}</span>
+                        整股 <LastQuote last={feed.roundLast} change={feed.roundChange} trial={feed.roundTrial} />
                     </span>
                     <span className={styles.quoteItem}>
-                        零股 <span className={styles.quoteVal}>{feed.oddLast !== null ? fmtPrice(feed.oddLast) : '—'}</span>
-                        <span className={styles.chg[chgTone(feed.oddChange)]}>{chgText(feed.oddChange)}</span>
+                        零股 <LastQuote last={feed.oddLast} change={feed.oddChange} trial={feed.oddTrial} />
                     </span>
                     <span className={styles.quoteItem} title='盤中零股約每 5 秒撮合一次'>
                         零股撮合 <span className={styles.quoteVal}>{feed.oddTime ?? '—'}</span>
@@ -439,7 +446,7 @@ export function OddSpreadView({
                 ))}
             </div>
             <div className={styles.ladderHead}>
-                <span className={styles.groupCell}>整股（張）</span>
+                <span className={styles.groupCell}>整股（張）{feed.roundBookTrial && <> <TrialBadge /></>}</span>
                 <button
                     className={styles.armBtn[armed ? 'on' : 'off']}
                     disabled={!live || !account || clickLocks.length > 0}
@@ -448,7 +455,7 @@ export function OddSpreadView({
                 >
                     {armed ? '點價中' : '啟用點價'}
                 </button>
-                <span className={styles.groupCell}>零股（股）</span>
+                <span className={styles.groupCell}>零股（股）{feed.oddBookTrial && <> <TrialBadge /></>}</span>
                 <span className={styles.headCell}>買量</span>
                 <span className={styles.headCell}>賣量</span>
                 <span className={styles.headCell}>價格</span>
@@ -475,10 +482,10 @@ export function OddSpreadView({
                         );
                     };
                     return (
-                        <div key={r.price} className={styles.ladderRow[r.cross ? 'cross' : 'normal']}>
+                        <div key={r.price} className={styles.ladderRow[r.cross && !trialBook ? 'cross' : 'normal']}>
                             {cell('round', 'bid', r.roundBid)}
                             {cell('round', 'ask', r.roundAsk)}
-                            <span className={styles.priceCell[r.cross ? 'cross' : 'normal']}>
+                            <span className={styles.priceCell[r.cross && !trialBook ? 'cross' : 'normal']}>
                                 {fmtPrice(r.price)}
                                 {r.oddLast && <span className={styles.mark.odd} title='零股最後成交價'>零</span>}
                                 {r.roundLast && <span className={styles.mark.round} title='整股最後成交價'>整</span>}
@@ -665,6 +672,19 @@ function ArmEscape({ armed, onDisarm }: { armed: boolean; onDisarm: () => void }
         return () => window.removeEventListener('keydown', onKey);
     }, [armed, onDisarm]);
     return null;
+}
+
+/** 最後成交價與漲跌；正在試撮時改顯示試撮價並標「試撮」（同報價板） */
+function LastQuote({ last, change, trial }: { last: number | null; change: number | null; trial: OddSpreadFeed['oddTrial'] }) {
+    const price = trial ? trial.price : last;
+    const chg = trial ? trial.change : change;
+    return (
+        <>
+            <span className={styles.quoteVal}>{price !== null ? fmtPrice(price) : '—'}</span>
+            {trial && <TrialBadge />}
+            <span className={styles.chg[chgTone(chg)]}>{chgText(chg)}</span>
+        </>
+    );
 }
 
 function SpreadCard({ q, blocked, privMoney, onExecute }: { q: SpreadQuote; blocked: string | null; privMoney: boolean; onExecute: () => void }) {

@@ -119,3 +119,17 @@ it('live quotes measure how far the PC clock is off; US quotes, in their own tim
     source.emit('bidask_stk', bidask(2495, 591, false));
     expect(exchangeNow() - Date.now()).toBe(120_000);
 });
+
+it('keeps the last real trade next to a trial frame, separately for whole and odd lots', async () => {
+    const { stream, source } = await owner();
+    const oddTape = vi.fn();
+    stream.onOddLotTick(oddTape);
+    source.emit('tick_stk', tick(2495, 3, false));
+    source.emit('tick_stk', tick(2500, 125, true));
+    source.emit('tick_stk', { ...tick(2600, 900, true), simtrade: true });
+    source.emit('bidask_stk', { ...bidask(2590, 10, true), simtrade: true });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(stream.getQuote('2330', true)).toMatchObject({ tick: { close: '2600', simtrade: true }, lastTrade: { close: '2500' } });
+    expect(stream.getQuote('2330')).toMatchObject({ tick: { close: '2495', simtrade: false }, lastTrade: { close: '2495' } });
+    expect(oddTape.mock.calls.map(c => c[0].close)).toEqual(['2500']);
+});

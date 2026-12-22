@@ -1303,10 +1303,13 @@ export function cancelVerifiedOrder(
  *  cancels share one authoritative confirmation read (refresh:true) instead of
  *  one per order. Used by every batch path (flash 全刪, 鋪單全撤, 全部刪單,
  *  batch cancel). Single cancels use cancelOrder. All of these are pressed by
- *  the user, so each waits for a price/quantity change still in flight. */
-export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void): Promise<PromiseSettledResult<Trade>[]> {
+ *  the user, so each waits for a price/quantity change still in flight;
+ *  onWaiting runs once for the whole batch, when the first of them waits. */
+export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void, onWaiting?: () => void): Promise<PromiseSettledResult<Trade>[]> {
     const batch = createCancelBatch(tradeIds.length);
-    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate: {} }).finally(() => onSettled?.())));
+    let told = false;
+    const waitForUpdate = { onWaiting: () => { if (!told) { told = true; onWaiting?.(); } } };
+    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate }).finally(() => onSettled?.())));
 }
 
 function observeCancel(
