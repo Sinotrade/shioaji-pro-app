@@ -91,7 +91,7 @@ const TERMINAL: ReadonlySet<string> = new Set(['Cancelled', 'Filled', 'Failed', 
 
 /** 未成交股數（decimal 字串）；終態或資料不合法回 "0" */
 export function usRemaining(t: UsTrade): string {
-    if (TERMINAL.has(t.status.status) && !isResultUnknown(t.status)) return '0';
+    if (TERMINAL.has(t.status.status) && !isResultUnknown(t)) return '0';
     const left = decSub(t.order.quantity, decAdd(t.status.deal_quantity ?? '0', t.status.cancel_quantity ?? '0') ?? '0');
     return left && decIsPositive(left) ? left : '0';
 }
@@ -384,7 +384,7 @@ export function projectUsReport(rows: AccountedUsTrade[], report: OrderEventRepo
                 : { ...old.status, msg: report.opMsg, status_code: report.opCode };
             return rows.map(t => t === old ? { ...t, status } : t);
         }
-        if (TERMINAL.has(old.status.status) && !isResultUnknown(old.status)) return rows;
+        if (TERMINAL.has(old.status.status) && !isResultUnknown(old)) return rows;
         const deals = old.status.deal_quantity ?? '0';
         let cancelled: UsAmount = old.status.cancel_quantity ?? '0';
         if (report.opType === 'Cancel' || report.opType === 'UpdateQty') {

@@ -6,25 +6,32 @@
 import { ACTIVE_ORDER_STATUSES } from './types/order';
 
 interface Answer { status?: string | null; status_code?: string | number | null; msg?: string | null }
+/** A place answer or a listed order. */
+interface Answered { status: Answer; order?: { ordno?: string | null } | null }
 
 // 74010-74014: 「處理中, 請再確認委託狀態」, without any order id. 74015: 「忙線中」.
 // The others may stand too, as far as we know.
 const UNKNOWN_CODES: ReadonlySet<string> = new Set(['74010', '74011', '74012', '74013', '74014', '74015', '30004', '20057', '20058']);
+// 88: refused by risk control, 74009: outside trading hours. Never unknown.
+const REFUSED_CODES: ReadonlySet<string> = new Set(['88', '74009']);
 const UNKNOWN_TEXTS = ['請再確認委託狀態', '忙線中'];
 
 const saysUnknown = (code: unknown, msg: string) =>
     UNKNOWN_CODES.has(String(code ?? '').trim()) || UNKNOWN_TEXTS.some(text => msg.includes(text));
 
 /** Failed (or a row `withUnknownResult` marked) without saying whether the
- * order stands. A code without any message: the server does not know it either. */
-export function isResultUnknown(s: Answer | null | undefined): boolean {
+ * order stands. A code with neither a message nor an order number: the server
+ * does not know it either (with a number the broker did answer). */
+export function isResultUnknown(t: Answered | null | undefined): boolean {
+    const s = t?.status;
     if (s?.status !== 'Failed' && s?.status !== 'Inactive') return false;
     const msg = String(s.msg ?? '').trim();
-    return (!msg && s.status_code != null) || saysUnknown(s.status_code, msg);
+    return saysUnknown(s.status_code, msg)
+        || (!msg && s.status_code != null && !t?.order?.ordno?.trim() && !REFUSED_CODES.has(String(s.status_code).trim()));
 }
 
 /** The broker really refused the order: it does not stand. */
-export const isOrderRefused = (s: Answer | null | undefined): boolean => s?.status === 'Failed' && !isResultUnknown(s);
+export const isOrderRefused = (t: Answered | null | undefined): boolean => t?.status?.status === 'Failed' && !isResultUnknown(t);
 
 /** A new-order report that says the order was refused. A report is the broker's
  * own answer, so one without a message still counts. */
@@ -33,8 +40,8 @@ export const isRefusalReport = (r: { kind: string; opType?: string; failed?: boo
 
 /** An order row whose Failed does not settle it reads 未確認 (Inactive, not
  * final) until a later report or read corrects the same id. */
-export function withUnknownResult<T extends { status: Answer }>(trade: T): T {
-    return trade?.status?.status === 'Failed' && isResultUnknown(trade.status)
+export function withUnknownResult<T extends Answered>(trade: T): T {
+    return trade?.status?.status === 'Failed' && isResultUnknown(trade)
         ? { ...trade, status: { ...trade.status, status: 'Inactive' } } : trade;
 }
 
@@ -53,9 +60,10 @@ export function unknownOrderId(e: unknown): string | undefined {
 /** 仍可能在場上：有效的委託，以及送單結果不明但有委託編號的（佔持股、可刪單，
  * 直到回報或查詢確認）。沒有編號的不算：真的成立時會以另一筆新委託出現，由那
  * 一筆計入，同一批股數不會佔兩次。SDK 的空白佔位列（沒有代碼也沒有訊息）不算 */
-export function mayBeWorking({ order, status: s }: { order: { id?: string | null }; status: Answer }): boolean {
+export function mayBeWorking(t: { order: { id?: string | null; ordno?: string | null }; status: Answer }): boolean {
+    const s = t.status;
     return ACTIVE_ORDER_STATUSES.has(s.status ?? '')
-        || (s.status === 'Inactive' && !!order.id && !!(s.status_code || s.msg) && isResultUnknown(s));
+        || (s.status === 'Inactive' && !!t.order.id && !!(s.status_code || s.msg) && isResultUnknown(t));
 }
 
 /** What a send asked for. An answer without an order id leaves only this to
@@ -72,7 +80,7 @@ export interface SentOrder {
     custom_field?: string;
 }
 interface ListedOrder {
-    order: { id: string; action: string; price: number; quantity: number; price_type?: string; order_lot?: string; order_cond?: string; custom_field?: string };
+    order: { id: string; ordno?: string; action: string; price: number; quantity: number; price_type?: string; order_lot?: string; order_cond?: string; custom_field?: string };
     status: Answer & { order_ts?: number };
 }
 
@@ -98,7 +106,7 @@ export const sentOrderOf = (e: unknown): SentOrder | undefined => (e as { sentOr
 /** Listed orders that can be this send, by content and time (the caller checks
  * account and product). Not exactly one: the user decides. */
 export function ordersLike<T extends ListedOrder>(sent: SentOrder, rows: readonly T[]): T[] {
-    return rows.filter(({ order: o, status }) => !!o.id && !isResultUnknown(status)
+    return rows.filter(({ order: o, status }) => !!o.id && !isResultUnknown({ order: o, status })
         && o.action === sent.action && o.quantity === sent.quantity
         && (o.price_type ?? sent.price_type) === sent.price_type
         && (sent.price_type !== 'LMT' || o.price === sent.price)

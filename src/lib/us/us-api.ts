@@ -70,7 +70,7 @@ function requireH(account: Account | undefined): Account {
 
 /** 美股委託被拒時 place_order 可能回 200＋Failed：把 msg 原文丟出 */
 function ensureUsAccepted(t: UsTrade): UsTrade {
-    if (isResultUnknown(t?.status)) throw resultUnknownError(t);
+    if (isResultUnknown(t)) throw resultUnknownError(t);
     if (t?.status?.status === 'Failed') {
         throw Object.assign(new Error(t.status.msg || '委託被拒絕（券商未說明原因）'), { mutationNotStarted: true as const, usRejected: true as const });
     }

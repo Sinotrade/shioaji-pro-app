@@ -1055,9 +1055,9 @@ function orderableKey(c: ContractBase) {
 // A "Failed" that only says the server got no answer in time is not a refusal:
 // the order may stand (order-refusal.ts).
 function ensureAccepted<
-    T extends { status: { status: string; msg?: string } },
+    T extends { status: { status: string; msg?: string }; order?: { id?: string; ordno?: string } },
 >(t: T): T {
-    if (isResultUnknown(t.status)) throw resultUnknownError(t);
+    if (isResultUnknown(t)) throw resultUnknownError(t);
     if (t.status?.status === 'Failed') {
         throw Object.assign(
             new Error(t.status.msg || '委託被拒絕（券商未說明原因）'),
@@ -1073,7 +1073,7 @@ const sentOrder = (code: string, { action, price, quantity, price_type, custom_f
 /** An order whose result is unknown is listed as 未確認 when it has an id: a
  * later report or 更新委託 corrects the same row. */
 const answeredTrade = (account: Account) => (trade: Trade): Trade => {
-    if (isResultUnknown(trade.status) && trade.order?.id) observeTradeResponse(withUnknownResult(trade), account);
+    if (isResultUnknown(trade) && trade.order?.id) observeTradeResponse(withUnknownResult(trade), account);
     return ensureAccepted(trade);
 };
 

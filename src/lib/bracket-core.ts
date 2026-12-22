@@ -387,7 +387,7 @@ function cancellation(r: OrderReport, account: AccountRef) {
 }
 
 export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
-    return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
+    return listingRowFinality({ order: { quantity: e.quantity, ordno: trade.order?.ordno }, status: trade.status }, e.filled, e[cancelled]);
 }
 
 export function exitAccounted(e: BracketExit) {
@@ -470,7 +470,7 @@ function optionalQuantity(v: unknown): number | undefined | null {
  * - counts that contradict each other: inconsistent (no evidence).
  */
 export function listingRowFinality(row: unknown, refreshedHeld?: number, reportedCancel = 0): ListingFinality {
-    const r = (row ?? {}) as { order?: { quantity?: unknown }; status?: Record<string, unknown> };
+    const r = (row ?? {}) as { order?: { quantity?: unknown; ordno?: string }; status?: Record<string, unknown> };
     const st = r.status ?? {};
     const qty = exactQuantity(r.order?.quantity, true);
     const cancelled = optionalQuantity(st.cancel_quantity);
@@ -510,7 +510,7 @@ export function listingRowFinality(row: unknown, refreshedHeld?: number, reporte
     }
     if (status === 'PartFilled' && filled === 0) return 'inconsistent';
     if (status === 'Cancelled') return counted && gone === qty ? 'ended' : 'inconsistent';
-    if (status === 'Failed') return isOrderRefused(st as { status?: string; status_code?: string; msg?: string }) ? 'ended' : 'working';
+    if (status === 'Failed') return isOrderRefused({ order: r.order, status: st }) ? 'ended' : 'working';
     if (counted && gone === qty) return filled === qty ? 'filled' : 'ended';
     return 'working';
 }

@@ -79,6 +79,23 @@ describe.each(Object.entries(SENDS))('%s: Failed without the broker\'s answer', 
     });
 });
 
+// What the simulation server answers and lists instead.
+it.each([
+    ['refused by risk control on a reservation', { status_code: '88', msg: '額度不足' }, '00000', true],
+    ['88 without a reason', { status_code: '88', msg: '' }, '', true],
+    ['outside trading hours', { status_code: '74009', msg: '非交易時間' }, '', true],
+    ['listed as refused with another code and no reason', { status_code: '99', msg: '' }, 'X00G3', true],
+    ['accepted, no message', { status: 'PendingSubmit', status_code: '00', msg: '' }, 'X00G3', false],
+])('%s is never an unknown result', async (_name, over, ordno, refused) => {
+    const row = answer(over);
+    row.order.ordno = ordno;
+    answers(row);
+    if (refused) expect(classifyOrderError(await failure(SENDS.stock()))).not.toBe('unknown');
+    else await expect(SENDS.stock()).resolves.toBeTruthy();
+    answers([row]);
+    expect((await fetchTrades('F', F1, { refresh: true }))[0]!.status.status).toBe(refused ? 'Failed' : 'PendingSubmit');
+});
+
 it('the order is listed as 未確認 by its id, only when it has one', async () => {
     const seen: string[] = [];
     const off = onTradeResponse(({ trade }) => seen.push(`${trade.order.id}:${trade.status.status}`));

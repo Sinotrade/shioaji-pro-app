@@ -96,7 +96,7 @@ const TERMINAL_STATUS: ReadonlySet<string> = new Set(['Cancelled', 'Filled', 'Fa
  * 基準拉低，讓可重下股數算多。
  */
 export function mergeMonotonic(local: AccountedUsTrade, server: AccountedUsTrade): AccountedUsTrade {
-    const status = TERMINAL_STATUS.has(local.status.status) && !isResultUnknown(local.status) && !TERMINAL_STATUS.has(server.status.status)
+    const status = TERMINAL_STATUS.has(local.status.status) && !isResultUnknown(local) && !TERMINAL_STATUS.has(server.status.status)
         ? local.status.status
         : server.status.status;
     return {

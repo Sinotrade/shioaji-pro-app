@@ -92,7 +92,7 @@ export function reconcileEvents(
 ): ExecEvent[] {
     const events: ExecEvent[] = [];
     // 結果不明的列什麼都不能證明：這筆維持「結果不明」，等回報或使用者核對
-    trades = trades.filter(t => !isResultUnknown(t.status));
+    trades = trades.filter(t => !isResultUnknown(t));
     // 舊快照（其他身分下讀到的列）不能把 id 授予目前身分
     const fresh = (t: TradeLike) => gen !== null && rowGen(t) === gen;
     for (const slot of rec.state.slots) {
