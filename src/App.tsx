@@ -68,6 +68,7 @@ import { WarrantPanel } from './components/warrant-panel';
 import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
+import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
 import { isExpiredMember } from './lib/watchlist-expired';
 import { markWorkspaceVisible } from './lib/frontend-ready';
@@ -237,6 +238,7 @@ function BlockBody({
     block,
     contract,
     missingContractPhase,
+    startAlert,
     snapshot,
     watchlistProps,
     dockProps,
@@ -264,6 +266,7 @@ function BlockBody({
     flashTargetRef: React.MutableRefObject<string | null>;
     groupPending?: string;
     missingContractPhase: AsyncPhase;
+    startAlert?: () => void;
     snapshot?: import('./lib/types/market').Snapshot;
     watchlistProps: React.ComponentProps<typeof Watchlist>;
     dockProps: React.ComponentProps<typeof BottomDock>;
@@ -328,6 +331,7 @@ function BlockBody({
                         onFieldsChange={(quoteBoard) => onSessionConfigChange(block.id, { quoteBoard })}
                     />
                     <LiveCandleChart
+                        startAlert={startAlert}
                         panelId={block.id}
                         contract={contract}
                         onOrdersChanged={dockProps.onTradesChanged}
@@ -485,7 +489,7 @@ function BlockBody({
                 <StockFuturesPanel
                     onPick={onSelectCode}
                     contract={contract}
-                    onAdd={(selectedContract) =>
+                    onAdd={watchlistProps.holdings ? undefined : (selectedContract) =>
                         watchlistProps.onAdd(
                             selectedContract.code,
                             selectedContract.security_type,
@@ -498,7 +502,7 @@ function BlockBody({
             return (
                 <WarrantPanel
                     onPick={onSelectCode}
-                    onAdd={(selectedContract) =>
+                    onAdd={watchlistProps.holdings ? undefined : (selectedContract) =>
                         watchlistProps.onAdd(
                             selectedContract.code,
                             selectedContract.security_type,
@@ -689,6 +693,7 @@ function depthFlash(contract: ContractInfo): ((price: number) => void) | undefin
 }
 
 interface BlockViewProps {
+    startAlert?: () => void;
     block: Block;
     selected: ContractInfo | null;
     /** 鎖定或群組代碼；null = 跟自選 */
@@ -757,7 +762,7 @@ function BlockView(props: BlockViewProps) {
 
     return (
         <section className={panel.panel}>
-            <PanelChrome
+            {block.type !== 'watchlist' && <PanelChrome
                 title={`${meta.label}${pulseMarket}${panoramaMarket}`}
                 symbolCode={symbol?.code}
                 // 閃電下單的商品名稱改在面板內的名稱列顯示（#176）
@@ -805,9 +810,20 @@ function BlockView(props: BlockViewProps) {
                           }
                         : undefined
                 }
-            />
-            <PanelErrorBoundary label={meta.label}>
-                <BlockBody {...bodyProps} block={block} contract={contract} missingContractPhase={missingContractPhase} flashTargetRef={flashTargetRef} groupPending={groupPending} />
+            />}
+            <PanelErrorBoundary label={meta.label}
+                chrome={block.type === 'watchlist' ? <PanelChrome title={meta.label} onRemove={() => onRemove(block.id)} /> : undefined}>
+                <BlockBody
+                    {...bodyProps}
+                    watchlistProps={block.type === 'watchlist'
+                        ? { ...bodyProps.watchlistProps, onClosePanel: () => onRemove(block.id) }
+                        : bodyProps.watchlistProps}
+                    block={block}
+                    contract={contract}
+                    missingContractPhase={missingContractPhase}
+                    flashTargetRef={flashTargetRef}
+                    groupPending={groupPending}
+                />
             </PanelErrorBoundary>
         </section>
     );
@@ -1059,15 +1075,18 @@ export default function App() {
 const resolveInputContract = (code: string) => resolvePinInput(code, (key) => ensureContract(key));
 
 function MainApp() {
+    const trading = useTradingState();
+    const source = useHoldingsSource(trading);
     const {
         items,
+        holdings,
         loading,
         structureBusy,
         loadError,
         retryLoad,
         addSymbol,
         removeSymbol,
-        reorderSymbol,
+        reorderSymbol, moveToTop, transferSymbols,
         serverLists,
         activeListId,
         setActiveList,
@@ -1077,7 +1096,7 @@ function MainApp() {
         reloadFromServer,
         reloading: watchlistReloading,
         holdReload,
-    } = useWatchlist();
+    } = useWatchlist(source);
     const [selected, setSelected] = useState<ContractInfo | null>(null);
     const [agentHarnessEnabled, setAgentHarnessEnabledState] = useState(
         isAgentHarnessEnabled,
@@ -1154,7 +1173,6 @@ function MainApp() {
         }
     }, [cachedSelected, selected]);
 
-    const trading = useTradingState();
     const positionsState = { data: trading.positions };
     const tradesState = { data: trading.trades };
     const balanceState = { data: trading.balance };
@@ -1325,8 +1343,10 @@ function MainApp() {
     const densityRef = useRef(density);
     densityRef.current = density;
 
+    const [alertChart, setAlertChart] = useState<string | null>(null);
+    const [appearanceRequest, setAppearanceRequest] = useState(0);
     const addBlock = useCallback(
-        (type: BlockType) => {
+        (type: BlockType, pin: string | null = null) => {
             const meta = BLOCK_META[type];
             if (
                 meta.singleton &&
@@ -1349,7 +1369,7 @@ function MainApp() {
             };
             updateWorkspace({
                 ...workspace,
-                blocks: [...workspace.blocks, { id, type, pin: null }],
+                blocks: [...workspace.blocks, { id, type, pin }],
                 layout: [...workspace.layout, item],
             });
             return id;
@@ -1376,6 +1396,12 @@ function MainApp() {
             );
         });
     }, []);
+    const openWatchChart = useCallback((key: string, alert: boolean) => {
+        const id = addBlock('chart', key);
+        if (!id) return;
+        if (alert) setAlertChart(id);
+        locateBlock(id);
+    }, [addBlock, locateBlock]);
 
     // 「查看條件單管理」 from the order ticket's bracket cards: jump to the
     // panel, or open it (singleton) when the workspace has none
@@ -1793,10 +1819,17 @@ function MainApp() {
 
     const watchlistProps = {
         items,
+        holdings,
         selectedCode: selectedKey,
+        selectedType: selected?.security_type,
         onSelect: setSelected,
         onAdd: addSymbol,
         onRemove: removeSymbol,
+        onRemoveMany: removeSymbol,
+        onToTop: moveToTop,
+        onTransfer: transferSymbols,
+        onAppearance: () => setAppearanceRequest(n => n + 1),
+        onChart: openWatchChart,
         onReorder: reorderSymbol,
         serverLists,
         activeListId,
@@ -1825,6 +1858,7 @@ function MainApp() {
         <div className={styles.shell}>
             <IndicatorInstanceContext.Provider value={indicatorService}>
             <HudHeader
+                appearanceRequest={appearanceRequest}
                 accBalance={balanceState.data?.acc_balance}
                 onOpenPanelLibrary={() => setPanelLibraryOpen(true)}
                 profiles={profiles}
@@ -1881,6 +1915,7 @@ function MainApp() {
                                 className={grid.cell}
                             >
                                 <BlockView
+                                    startAlert={alertChart === block.id ? () => setAlertChart(null) : undefined}
                                     block={block}
                                     selected={selected}
                                     sourceCode={blockSourceCode(block, workspace)}

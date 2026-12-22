@@ -183,6 +183,7 @@ function FlashTilesMenu({ flashCodes }: { flashCodes: string[] }) {
 }
 
 export function HudHeader({
+    appearanceRequest = 0,
     accBalance,
     onOpenPanelLibrary,
     profiles,
@@ -197,6 +198,7 @@ export function HudHeader({
     onUndoWorkspace,
     flashCodes = [],
 }: {
+    appearanceRequest?: number;
     accBalance?: number;
     onOpenPanelLibrary: () => void;
     flashCodes?: string[];
@@ -223,6 +225,7 @@ export function HudHeader({
     const [now, setNow] = useState(() => new Date());
     const [serverMgrOpen, setServerMgrOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    useEffect(() => { if (appearanceRequest) setSettingsOpen(true); }, [appearanceRequest]);
     const [layoutLibOpen, setLayoutLibOpen] = useState(false);
 
     useEffect(() => {
@@ -352,7 +355,7 @@ export function HudHeader({
             >
                 <Settings size={11} style={{ verticalAlign: '-1px' }} /> 設定
             </button>
-            <SettingsDialog
+            <SettingsDialog key={appearanceRequest}
                 open={settingsOpen}
                 onClose={() => setSettingsOpen(false)}
                 onResetWorkspace={onResetWorkspace}

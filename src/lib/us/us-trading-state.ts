@@ -19,7 +19,7 @@ import type { OrderEventReport } from '../order-report';
 import { reportBody } from '../portfolio-projection';
 import { usReportLedger } from '../report-ledger';
 import { getApiBase } from '../runtime';
-import { getServerModeVersion, subscribeServerInfo } from '../server-info-store';
+import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from '../server-info-store';
 import { serverReadsReady, subscribeServerIdentity } from '../server-identity';
 import { ensureStream, getStreamStatus, onAnyTick, onOrderEvent, onUsTickStreamReset, subscribeStatusStore } from '../stream';
 import { retainQuote } from '../quote-ownership';
@@ -48,7 +48,11 @@ export interface UsTradingState {
     error: string | null;
     /** 回報可能漏收的提示（重連、跳號、快取不健康）；權威查詢成功後清除 */
     hint: string | null;
+    /** 庫存可能漏收成交（重連、跳號）的最新一次編號；那之後開始的庫存查詢有結果才歸零（hint 只管委託的對帳） */
+    positionsMissed?: number;
     positions: (IntlPosition & { account: Account })[];
+    /** 各帳戶最後一次庫存查詢的結果；重新查詢期間維持上次結果，沒有可信結果時為 undefined */
+    positionStatusByAccount?: Record<string, 'ready' | 'error'>;
     positionsStatus: UsPositionsStatus;
     positionsError: string | null;
     /** 每次庫存查詢成功就加一：SDK 每次查詢會重新編 id，庫存明細快取要跟著換 */
@@ -152,10 +156,14 @@ let allQueued: Promise<void> | null = null;
 const pendingReconcile = new Set<string>();
 /** 提示每亮一次加一：亮起前就開始的查詢不算對帳過 */
 let hintGeneration = 0;
+/** positionsMissed 的編號 */
+let missedSeq = 0;
+/** 上次健康度檢查回報漏收的帳戶：hint 還亮著時，別的帳戶新出現漏收也要再重查庫存 */
+let unhealthyAccounts = new Set<string>();
 function raiseHint() {
     hintGeneration += 1;
     for (const a of usAccounts()) pendingReconcile.add(keyOf(a));
-    publish({ hint: US_DEAL_UNHEALTHY_HINT });
+    publish({ hint: US_DEAL_UNHEALTHY_HINT, positionsMissed: ++missedSeq });
 }
 let hintCheck: { generation: number; run: Promise<void> } | null = null;
 /** 每次健康度檢查加一：只有最新的那次能發布結果 */
@@ -169,10 +177,13 @@ function recomputeHint(): Promise<void> {
     const base = getApiBase();
     const generation = hintGeneration;
     const seq = ++hintCheckSeq;
-    const run = anyDealUnhealthy(usAccounts()).then(unhealthy => {
+    const run = dealUnhealthyAccounts(usAccounts()).then(unhealthy => {
         // 查詢期間又有新的跳號／重連、有更新的檢查，或換了伺服器：不採用這次結果
         if (generation !== hintGeneration || seq !== hintCheckSeq || pendingReconcile.size || base !== getApiBase()) return;
-        publish({ hint: unhealthy ? US_DEAL_UNHEALTHY_HINT : null });
+        // 由健康度檢查才發現漏收（本機沒看到跳號）：庫存同樣要重查一次
+        const fresh = [...unhealthy].some(key => !unhealthyAccounts.has(key));
+        unhealthyAccounts = unhealthy;
+        publish({ hint: unhealthy.size ? US_DEAL_UNHEALTHY_HINT : null, ...(fresh ? { positionsMissed: ++missedSeq } : {}) });
     }).finally(() => { if (hintCheck?.run === run) hintCheck = null; });
     hintCheck = { generation, run };
     return run;
@@ -294,6 +305,7 @@ export function refreshUsTrades(): Promise<void> {
     if (!accounts.length) {
         // 沒有 H 帳戶：沒有可漏的回報，提示與錯誤一起清掉
         pendingReconcile.clear();
+        unhealthyAccounts = new Set();
         publish({ trades: [], loading: false, hint: null, error: null });
         return Promise.resolve();
     }
@@ -324,10 +336,13 @@ export function refreshUsTrades(): Promise<void> {
 }
 
 /** trade_cache_health：IntlDeal 有任何原因或狀態不是 Healthy → 成交回報可能不完整 */
-async function anyDealUnhealthy(accounts: Account[]): Promise<boolean> {
+async function dealUnhealthyAccounts(accounts: Account[]): Promise<Set<string>> {
     const healths = await Promise.allSettled(accounts.map(fetchUsTradeCacheHealth));
-    return healths.some(h => h.status === 'fulfilled' && h.value && (h.value.state === 'Degraded'
-        || (h.value.reasons ?? []).some(r => r.event_type === 'IntlDeal' && r.reason !== 'NoBaseline')));
+    return new Set(accounts.filter((_, i) => {
+        const h = healths[i]!;
+        return h.status === 'fulfilled' && h.value && (h.value.state === 'Degraded'
+            || (h.value.reasons ?? []).some(r => r.event_type === 'IntlDeal' && r.reason !== 'NoBaseline'));
+    }).map(keyOf));
 }
 
 // 回報對不上 → 該帳戶延遲 400ms 重查一次（合併短時間內的多筆）
@@ -628,51 +643,90 @@ function retryPositionsSoon() {
 
 // 庫存查詢可能重疊（分頁切換、成交後排程、更新鍵）：只採用最後發出的那次
 let positionsSeq = 0;
+/** `state.positions` 來自哪個伺服器與模式：換了就不能拿來當「上次資料」保留 */
+let positionsOrigin: { base: string; simulation?: boolean } | null = null;
+/** 模式暫時未知（/info 失敗）不算換了：之後得知是另一個模式時才清。從沒得知模式時查的，得知後也不沿用 */
+function positionsFromElsewhere(): boolean {
+    if (!positionsOrigin) return false;
+    if (positionsOrigin.base !== getApiBase()) return true;
+    const mode = knownServerInfo()?.simulation;
+    return mode !== undefined && mode !== positionsOrigin.simulation;
+}
+function notePositionsOrigin() {
+    const base = getApiBase();
+    const known = positionsOrigin?.base === base ? positionsOrigin.simulation : undefined;
+    positionsOrigin = { base, simulation: knownServerInfo()?.simulation ?? known };
+}
 
 export async function refreshUsPositions(): Promise<void> {
     if (!serverReadsReady()) return;
     const seq = ++positionsSeq;
+    // 這次查詢取代作廢查詢排的重查
+    if (positionsRetry) { clearTimeout(positionsRetry); positionsRetry = null; }
+    const missed = state.positionsMissed;
     const queriedAt = Date.now();
     const accounts = usAccounts();
-    if (!accounts.length) { serverPositions = []; publish({ positions: [], positionsStatus: 'idle', positionsError: null }); syncPositionQuotes(); return; }
+    if (!accounts.length) { serverPositions = []; publish({ positions: [], positionStatusByAccount: {}, positionsStatus: 'idle', positionsError: null }); syncPositionQuotes(); return; }
     const base = getApiBase();
     const mode = getServerModeVersion();
     const superseded = () => seq !== positionsSeq;
     const stale = () => base !== getApiBase() || mode !== getServerModeVersion();
+    if (positionsFromElsewhere()) {
+        // 換了伺服器或模式：舊環境的庫存不留到新查詢回來（失敗時也不會被當成上次資料）
+        positionsOrigin = null;
+        serverPositions = [];
+        publish({ positions: [], positionStatusByAccount: undefined, positionsStatus: 'loading', positionsError: null,
+            positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: null });
+        syncPositionQuotes();
+    }
     publish({ positionsStatus: state.positionsStatus === 'ready' ? 'ready' : 'loading' });
     const capability = await hasUsPortfolioCapability();
     if (superseded()) return;
     if (stale()) { retryPositionsSoon(); return; }
     if (capability === 'no') {
         serverPositions = [];
-        publish({ positions: [], positionsStatus: 'unsupported', positionsError: null });
+        publish({ positions: [], positionStatusByAccount: undefined, positionsStatus: 'unsupported', positionsError: null });
         syncPositionQuotes();
         return;
     }
     if (capability === 'unknown') {
-        publish({ positionsStatus: 'error', positionsError: '暫時無法確認美股庫存功能，請按更新重試' });
+        publish({ positionStatusByAccount: undefined, positionsStatus: 'error', positionsError: '暫時無法確認美股庫存功能，請按更新重試' });
         return;
     }
     const results = await Promise.allSettled(accounts.map(a => fetchUsPositions(a)));
     if (superseded()) return;
     if (stale()) { retryPositionsSoon(); return; }
     const rows: (IntlPosition & { account: Account })[] = [];
+    const positionStatusByAccount: NonNullable<UsTradingState['positionStatusByAccount']> = {};
+    let error: string | undefined;
     for (const [i, r] of results.entries()) {
-        if (r.status === 'rejected') {
-            publish({ positionsStatus: 'error', positionsError: `美股庫存查詢失敗，請按更新重試（${errorText(r.reason)}）` });
-            return;
+        const account = accounts[i]!;
+        const key = keyOf(account);
+        const parsed = r.status === 'fulfilled' ? parseIntlPositions(r.value) : null;
+        positionStatusByAccount[key] = parsed ? 'ready' : 'error';
+        if (parsed) rows.push(...parsed.map(p => ({ ...p, account })));
+        else {
+            error ??= r.status === 'rejected' ? `美股庫存查詢失敗，請按更新重試（${errorText(r.reason)}）` : '美股庫存回應格式不符，請按更新重試';
+            rows.push(...state.positions.filter(p => keyOf(p.account) === key));
         }
-        const parsed = parseIntlPositions(r.value);
-        if (!parsed) {
-            publish({ positionsStatus: 'error', positionsError: '美股庫存回應格式不符，請按更新重試' });
-            return;
-        }
-        rows.push(...parsed.map(p => ({ ...p, account: accounts[i]! })));
+    }
+    notePositionsOrigin();
+    // 失敗的帳戶已標 error；查詢期間又漏收的不算涵蓋。串流沒連上時查到的也不算確認：之後的成交收不到回報
+    const positionsMissed = getStreamStatus() !== 'live' ? state.positionsMissed || ++missedSeq
+        : state.positionsMissed === missed ? 0 : state.positionsMissed;
+    if (error) {
+        // 只替換成功的帳戶。整批不是 ready：持倉頁不顯示這些列，remarkPositions 也不會用
+        // 上次完整查詢的 serverPositions 蓋掉它們；serverPositions 等下次整批成功才換。
+        const changed = Object.values(positionStatusByAccount).includes('ready');
+        publish({ positions: rows, positionStatusByAccount, positionsMissed, positionsStatus: 'error', positionsError: error,
+            positionsVersion: state.positionsVersion + (changed ? 1 : 0) });
+        syncPositionQuotes();
+        return;
     }
     // 查詢回來的 market_price 是後端參考價（不一定是最後成交）：依計價時段偏好用即時成交重算
     serverPositions = rows;
     serverPositionsAt = queriedAt;
-    publish({ positions: rows.map(markFromServer), positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: queriedAt });
+    publish({ positions: rows.map(markFromServer), positionStatusByAccount, positionsMissed, positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: queriedAt });
     syncPositionQuotes();
     loadRegularSnapshots();
 }
@@ -863,8 +917,13 @@ export function dropRemovedAccounts() {
     const trades = state.trades.filter(t => keys.has(keyOf(t.account)));
     const positions = state.positions.filter(p => keys.has(keyOf(p.account)));
     serverPositions = serverPositions.filter(p => keys.has(keyOf(p.account)));
-    if (trades.length !== state.trades.length || positions.length !== state.positions.length) {
-        publish({ trades, positions, positionsVersion: state.positionsVersion + (positions.length !== state.positions.length ? 1 : 0) });
+    // 離開的帳戶回來後要重新查詢才算確認
+    const known = state.positionStatusByAccount;
+    const left = known && Object.keys(known).some(key => !keys.has(key));
+    unhealthyAccounts = new Set([...unhealthyAccounts].filter(key => keys.has(key)));
+    if (left || trades.length !== state.trades.length || positions.length !== state.positions.length) {
+        publish({ trades, positions, ...(left ? { positionStatusByAccount: Object.fromEntries(Object.entries(known).filter(([key]) => keys.has(key))) } : {}),
+            positionsVersion: state.positionsVersion + (left || positions.length !== state.positions.length ? 1 : 0) });
     }
     syncPositionQuotes();
 }
@@ -905,10 +964,13 @@ export function startUsTradingState() {
             wasLive = true;
             // 第一次連上或重連：回報不重播，H 帳戶一律重查
             if (hadDown) { raiseHint(); clearUsTickMarks(); }
+            // 連上之前查過（或正在查）的庫存，到連上為止的成交沒有回報
+            else if (state.positionsStatus !== 'idle') publish({ positionsMissed: ++missedSeq });
             void refreshUsTrades().catch(() => undefined);
         } else if (!live && wasLive) {
             wasLive = false;
             if (confirmed) hadDown = true;
+            publish({ positionsMissed: ++missedSeq });
             clearUsTickMarks(); // 與台股相同：斷線期間的成交可能漏收
         }
     };
@@ -1011,6 +1073,8 @@ export function resetUsTradingStateForTest(next: Partial<UsTradingState> = {}) {
     exchangeLookups.clear();
     serverPositions = [];
     serverPositionsAt = 0;
+    positionsOrigin = null;
+    unhealthyAccounts = new Set();
     regularSnapshotClose.clear();
     snapshotLookups.clear();
     listeners.forEach(l => l());

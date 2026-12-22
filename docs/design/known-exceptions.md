@@ -12,6 +12,7 @@
 | 位置 | 規則 | 內容 | 說明 |
 | --- | --- | --- | --- |
 | `src/theme.css.ts`、`src/lib/theme-palette.ts` | UI-KIT-1 設計變數 | 定義色票與尺度本身 | 豁免 |
+| `src/components/watchlist.tsx`、`watchlist.css.ts`（自選清單標題列與列高） | UI-KIT-1 設計變數（面板標題列、列高） | 標題列整條是工具列：13px 粗體清單名稱＋檔數，不是 `panelTitle` 的大寫小標題；列高 40／46／28／50／62px，不是 `rowHeight.base`（ui-design-system.md〈列高〉） | 使用者 2026-12-19 核准的自選清單改版（#558）。面板內容崩潰時，`App.tsx` 改由 `PanelErrorBoundary` 的 `chrome` 畫一般標題列，面板照樣能拖曳、關閉 |
 | `src/components/controls.css.ts` | UI-KIT-1 元件 | 共用控制元件樣式本身 | 豁免 |
 | `.tsx` 行內樣式寫死的字級：`chips-card.tsx`、`feature-gate.tsx`、`event-toasts.tsx`（`` `${scale}rem` ``）；SVG 的 `fontSize` 屬性 | UI-KIT-1 設計變數 | 沒用 `vars.fontSize[n]`；寫成 px 的不跟字級設定縮放 | px 的清單與次數在 `src/design-rules.test.ts` 的 `PX_FONT_SIZE_ALLOWED`；逐面板套用時處理 |
 | 既有的面板、對話框與工具列 | UI-KIT-1 設計變數（角落對齊） | 角落元件離兩條邊的間距不是 `space[3]` 加 1px，上方和側邊間距不同，同一列的分段切換與按鈕高度、圓角不同；對話框底部的按鈕靠右，沒有用 `actions`。例：`notice-center.css.ts` 的工具列上方 `4px`、側邊 `space.sm` | 逐面板套用時處理；沒有自動檢查 |
@@ -78,8 +79,8 @@
 - 圖表字體：canvas 圖表的座標軸文字寫死 JetBrains Mono，改成共用設定（待做）。介面字體是 Inter 與 JetBrains Mono（`vars.font`），`index.html` 從 Google Fonts 載入這兩款。
 - **設計系統定案（2026-12-10）後要做的元件與設定**（ui-design-system.md 對應章節已寫好規格）：
   - 字級設定加 150%「特大」（`src/lib/theme-store.ts` 的 `FontScale` 目前只有 1／1.15／1.3）；做好之前截圖用開發者工具把 `html` 的 `font-size` 設成 24px。
-  - 設定〈顯示〉加「自選清單閃動」：整列閃（預設）／只閃價格格／不閃；報價表、T 字報價改成只閃最新價那一格；同一列或同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。
-  - `src/ui` 加 `Tooltip`、`ContextMenu`、按鈕兩段式與確認對話框、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。
+  - 報價表、T 字報價改成只閃最新價那一格；同一格 0.5 秒內最多閃一次；減少動態效果時不閃（〈價格閃動〉）。「自選清單閃動」設定已做（#558）。
+  - `src/ui` 加按鈕兩段式、數字輸入＋步進鈕（照〈新增 src/ui 元件或參數〉）。`Tooltip`、`ContextMenu`、確認對話框（`ConfirmDialog`）已做（#558）。
   - 共用格式函式：已建在 `src/lib/utils/format.ts`，千分位跟著設定「數字千分位」（〈數字格式〉）；剩下逐面板換。
   - 字體：清單加 `'PingFang TC'`、`'Microsoft JhengHei'`；Inter 與 JetBrains Mono 隨 App 打包（不從 Google Fonts 載入）；JetBrains Mono 補載 600；`display` 與 `body` 併成 `sans`。
   - 通知（`event-toasts`）照色彩 v3 換樣式：拿掉色條與彩色外光，只有圖示帶色；標題拿掉 emoji。

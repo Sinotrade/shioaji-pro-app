@@ -34,6 +34,9 @@ import fx from './__fixtures__/intl-order-events.json';
 import { normalizeOrderEvent } from '../order-report';
 import * as us from './us-trading-state';
 import { onUsDealSettled } from './us-account-events';
+import { setUsPnlSession } from './us-pnl-prefs';
+import { beginServerInfoRequest, observeServerInfo } from '../server-info-store';
+import type { ServerInfo } from '../shioaji';
 import type { AccountedUsTrade } from '../types/us';
 import type { Account } from '../types/portfolio';
 
@@ -449,5 +452,248 @@ describe('unhealthy hint lifecycle', () => {
         await us.refreshUsTrades();
         await vi.waitFor(() => expect(us.getUsTradingState().loading).toBe(false));
         expect(us.getUsTradingState().hint).toBe(us.US_DEAL_UNHEALTHY_HINT);
+    });
+});
+
+it('keeps only the failed H account’s old rows and accepts the other account’s new snapshot', async () => {
+    m.accounts = [H, { ...H, account_id: '0000002' }];
+    m.apiGet.mockResolvedValue({ components: { schemas: { IntlPosition: {} } } });
+    const position = { code: 'NVDA', price: '12', quantity: '1', currency: 'USD' };
+    m.positions.mockResolvedValue([position]);
+    await us.refreshUsPositions();
+    m.positions.mockResolvedValueOnce([{ ...position, code: 'AAPL' }]).mockRejectedValueOnce(new Error('offline'));
+    await us.refreshUsPositions();
+    expect(us.getUsTradingState().positions.map(p => p.code)).toEqual(['AAPL', 'NVDA']);
+    expect(us.getUsTradingState().positionStatusByAccount).toEqual({ 'H:9A95:0000001': 'ready', 'H:9A95:0000002': 'error' });
+    expect(us.getUsTradingState().positionsStatus).toBe('error');
+});
+
+describe('partial H failure and the rows other code derives from the last full read', () => {
+    const H2 = { ...H, account_id: '0000002' };
+    const position = { code: 'NVDA', price: '10', quantity: '1', cost_basis: '10', currency: 'USD', direction: 'Buy' };
+    const rows = () => us.getUsTradingState().positions.map(p => `${p.account.account_id}:${p.code}:${p.quantity}`);
+    beforeEach(async () => {
+        m.accounts = [H, H2];
+        m.apiGet.mockResolvedValue({ components: { schemas: { IntlPosition: {} } } });
+        m.positions.mockResolvedValue([position]);
+        await us.refreshUsPositions();
+    });
+    afterEach(() => {
+        setUsPnlSession('all');
+        observeServerInfo(beginServerInfoRequest(), undefined);
+    });
+
+    it('a later tick or pricing-session switch keeps the mixed rows, and a full read replaces them', async () => {
+        us.startUsTradingState();
+        m.positions.mockResolvedValueOnce([{ ...position, quantity: '3', cost_basis: '30' }]).mockRejectedValueOnce(new Error('offline'));
+        await us.refreshUsPositions();
+        const mixed = ['0000001:NVDA:3', '0000002:NVDA:1'];
+        expect(rows()).toEqual(mixed);
+        m.onTick!({ code: 'US:NVDA', close: '12' });
+        expect(us.getUsTradingState().positions.map(p => p.pnl)).toEqual(['6', '2']);
+        setUsPnlSession('regular');
+        expect(rows()).toEqual(mixed);
+        expect(us.getUsTradingState().positionsStatus).toBe('error');
+        m.positions.mockResolvedValue([{ ...position, quantity: '5' }]);
+        await us.refreshUsPositions();
+        expect(rows()).toEqual(['0000001:NVDA:5', '0000002:NVDA:5']);
+        expect(us.getUsTradingState().positionsStatus).toBe('ready');
+    });
+
+    it('a background re-read keeps the confirmed account status until the new result arrives', async () => {
+        const confirmed = { 'H:9A95:0000001': 'ready', 'H:9A95:0000002': 'ready' };
+        let finish!: () => void;
+        const held = new Promise<unknown[]>(resolve => { finish = () => resolve([]); });
+        m.positions.mockReturnValue(held);
+        const pending = us.refreshUsPositions();
+        expect(us.getUsTradingState().positionStatusByAccount).toEqual(confirmed);
+        finish();
+        await pending;
+        expect(rows()).toEqual([]);
+    });
+
+    it('an unconfirmed capability is an error for every account, not the last confirmed status', async () => {
+        us.resetUsTradingStateForTest({ positionStatusByAccount: { 'H:9A95:0000001': 'ready' } });
+        m.apiGet.mockRejectedValue(new Error('offline'));
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsStatus).toBe('error');
+        expect(us.getUsTradingState().positionStatusByAccount).toBeUndefined();
+    });
+
+    it('never keeps a failed account’s rows from another mode', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await us.refreshUsPositions();
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        m.positions.mockResolvedValueOnce([{ ...position, code: 'AAPL' }]).mockRejectedValueOnce(new Error('offline'));
+        const pending = us.refreshUsPositions();
+        // 查詢期間也不能把另一個模式的庫存當成已確認的資料
+        expect(us.getUsTradingState()).toMatchObject({ positions: [], positionsStatus: 'loading', positionStatusByAccount: undefined });
+        await pending;
+        expect(rows()).toEqual(['0000001:AAPL:1']);
+    });
+
+    it('drops rows read before the mode was known once another environment may be behind them', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        m.positions.mockRejectedValue(new Error('offline'));
+        await us.refreshUsPositions();
+        expect(rows()).toEqual([]);
+        expect(us.getUsTradingState().positionsStatus).toBe('error');
+    });
+
+    it('a retry left by a dropped read does not replace a newer read in flight', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Date.UTC(2026, 10, 18, 15, 0));
+        us.startUsTradingState();
+        const dropped = us.refreshUsPositions();
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await dropped;
+        m.positions.mockClear();
+        let finish!: () => void;
+        const held = new Promise<unknown[]>(r => { finish = () => r([position]); });
+        m.positions.mockReturnValue(held);
+        await vi.advanceTimersByTimeAsync(400); // 模式變更後的重查已送出，還沒回來
+        expect(m.positions).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(m.positions).toHaveBeenCalledTimes(2);
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(us.getUsTradingState().positionsStatus).toBe('ready');
+    });
+
+    it('a gap marks positions as possibly missed until a read that started after it succeeds, also for one account', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Date.UTC(2026, 10, 18, 15, 0));
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Degraded', reasons: [] });
+        us.startUsTradingState();
+        const gap = async () => {
+            m.streamStatus = 'live'; m.statusListener!();
+            m.streamStatus = 'down'; m.statusListener!();
+            m.streamStatus = 'live'; m.statusListener!();
+            await vi.advanceTimersByTimeAsync(0);
+        };
+        await gap();
+        const first = us.getUsTradingState().positionsMissed;
+        expect(first).toBeGreaterThan(0);
+        let finish!: () => void;
+        const held = new Promise<unknown[]>(r => { finish = () => r([position]); });
+        m.positions.mockReturnValueOnce(held).mockRejectedValueOnce(new Error('offline'));
+        const early = us.refreshUsPositions();
+        await gap();
+        finish();
+        await early;
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(first!);
+        m.positions.mockResolvedValueOnce([position]).mockRejectedValueOnce(new Error('offline'));
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState()).toMatchObject({ positionsMissed: 0, positionsStatus: 'error' });
+        m.streamStatus = 'down';
+    });
+
+    it('a health check that reports lost US fills also marks positions, once until it recovers', async () => {
+        m.streamStatus = 'live';
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Degraded', reasons: [{ type: 'SequenceGap', event_type: 'IntlDeal' }] });
+        await us.refreshUsTrades();
+        await vi.waitFor(() => expect(us.getUsTradingState().hint).toBe(us.US_DEAL_UNHEALTHY_HINT));
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        await us.refreshUsPositions().catch(() => undefined);
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        await us.refreshUsTrades();
+        await new Promise(r => setTimeout(r));
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+    });
+
+    it('another account’s lost fills mark positions again while the first one has recovered', async () => {
+        m.trades.mockResolvedValue([]);
+        const lost = { state: 'Degraded', reasons: [] };
+        const fine = { state: 'Healthy', reasons: [] };
+        m.health.mockResolvedValueOnce(lost).mockResolvedValueOnce(fine);
+        await us.refreshUsTrades();
+        const first = us.getUsTradingState().positionsMissed;
+        expect(first).toBeGreaterThan(0);
+        m.health.mockResolvedValueOnce(fine).mockResolvedValueOnce(lost);
+        await us.refreshUsTrades();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(first!);
+    });
+
+    it('while the stream is down, a read does not confirm positions', async () => {
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
+        us.startUsTradingState();
+        m.streamStatus = 'live'; m.statusListener!();
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed || 0).toBe(0);
+        m.streamStatus = 'down'; m.statusListener!();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        m.positions.mockResolvedValue([position]);
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        m.streamStatus = 'live'; m.statusListener!();
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        m.streamStatus = 'down';
+    });
+
+    it('a read before the stream was ever up does not confirm positions; the first connection asks for another', async () => {
+        m.streamStatus = 'down';
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
+        us.startUsTradingState();
+        m.statusListener!();
+        await us.refreshUsPositions();
+        const before = us.getUsTradingState().positionsMissed;
+        expect(before).toBeGreaterThan(0);
+        m.streamStatus = 'live'; m.statusListener!();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(before!);
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        m.streamStatus = 'down'; m.statusListener!();
+    });
+
+    it('lost fills count again for an account that left and came back', async () => {
+        m.streamStatus = 'live';
+        m.trades.mockResolvedValue([]);
+        m.health.mockResolvedValue({ state: 'Degraded', reasons: [] });
+        await us.refreshUsTrades();
+        await us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsMissed).toBe(0);
+        const all = m.accounts;
+        m.accounts = [];
+        us.dropRemovedAccounts();
+        await us.refreshUsTrades();
+        m.accounts = all;
+        await us.refreshUsTrades();
+        expect(us.getUsTradingState().positionsMissed).toBeGreaterThan(0);
+        m.streamStatus = 'down';
+    });
+
+    it('drops the confirmed status of an account that left the list', async () => {
+        m.positions.mockReset().mockResolvedValue([]); // 沒有持倉：離開時列數不變
+        await us.refreshUsPositions();
+        const keys = Object.keys(us.getUsTradingState().positionStatusByAccount!);
+        expect(keys).toHaveLength(2);
+        const all = m.accounts;
+        const version = us.getUsTradingState().positionsVersion;
+        m.accounts = all.slice(0, 1);
+        us.dropRemovedAccounts();
+        expect(us.getUsTradingState().positionsVersion).toBeGreaterThan(version);
+        m.accounts = all;
+        expect(Object.keys(us.getUsTradingState().positionStatusByAccount!)).toEqual(keys.slice(0, 1));
+    });
+
+    it('keeps the rows when the mode is only briefly unknown', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await us.refreshUsPositions();
+        observeServerInfo(beginServerInfoRequest(), undefined);
+        const pending = us.refreshUsPositions();
+        expect(rows()).toEqual(['0000001:NVDA:1', '0000002:NVDA:1']);
+        await pending;
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        const again = us.refreshUsPositions();
+        expect(us.getUsTradingState().positionsStatus).toBe('ready');
+        await again;
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        void us.refreshUsPositions();
+        expect(rows()).toEqual([]);
     });
 });

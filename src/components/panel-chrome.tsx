@@ -10,7 +10,7 @@ import * as panel from './panel.css';
 import * as styles from './panel-chrome.css';
 
 export function PanelChrome({
-    title,
+    title, toolbar,
     symbolCode,
     symbolName,
     symbolTags,
@@ -25,6 +25,7 @@ export function PanelChrome({
     children,
 }: {
     title: string;
+    toolbar?: React.ReactNode;
     /** 商品代碼：窄面板時不截斷；鎖定時由鎖定輸入框顯示 */
     symbolCode?: string | null;
     /** 商品名稱（#125）：接在代碼後、省略號截斷；極窄時改隱藏面板名稱 */
@@ -89,7 +90,7 @@ export function PanelChrome({
         >
             {group && <span className={styles.groupBar[group]} data-link-group={group} aria-hidden />}
             <span className={`${panel.panelTitleDeco} ${styles.deco}`} style={group ? { background: GROUP_COLOR[group] } : undefined} />
-            <span className={styles.titleGroup}>
+            {toolbar ?? <span className={styles.titleGroup}>
                 <span
                     className={
                         hasSymbol ? styles.symbolLabel : styles.titleText
@@ -129,7 +130,7 @@ export function PanelChrome({
                     </span>
                 )}
                 {children}
-            </span>
+            </span>}
             {pinnable && onPinChange && link && (
                 <span className={styles.linkAnchor}>
                     {pinned && (

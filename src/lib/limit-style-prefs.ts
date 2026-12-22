@@ -1,8 +1,8 @@
 // src/lib/limit-style-prefs.ts — 自選清單漲跌停亮燈樣式（全域一個選項）
 //
-// block：價格＋漲跌兩行包成圓角實心色塊、白字（預設）
+// block：價格＋漲跌包成圓角實心色塊、白字
 // tint ：整列淡漲跌色底＋右緣 4px 實色色條，字維持漲跌色
-// solid：整列實心漲跌色、白字
+// solid：整列實心漲跌色、白字（預設）
 // none ：不標示
 // 自選清單可能在彈出視窗、設定在主視窗改 — 以同源 storage 事件同步其他視窗
 
@@ -12,7 +12,7 @@ export type LimitStyle = 'block' | 'tint' | 'solid' | 'none';
 
 export const LIMIT_STYLE_KEY = 'sj-pro-watchlist-limit-style';
 export const LIMIT_STYLES: LimitStyle[] = ['block', 'tint', 'solid', 'none'];
-const DEFAULT_STYLE: LimitStyle = 'block';
+const DEFAULT_STYLE: LimitStyle = 'solid';
 
 function readStored(): LimitStyle {
     try {
