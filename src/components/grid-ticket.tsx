@@ -11,6 +11,7 @@ import { canTrade } from '../lib/account-tradable';
 
 import { RefreshCw, Zap } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useRunningTask } from '../lib/running-tasks';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
@@ -144,6 +145,7 @@ export function GridTicket({
     const captureContext = useOrderContext(contract, lot);
     const [armed, setArmed] = useState(false);
     const [follow, setFollow] = useState(false);
+    useRunningTask('鋪單跟隨', follow && armed);
     const [busy, setBusy] = useState(false);
     const unitLabelId = useId();
     // account pinned by the running 動態跟隨 loop (display only)

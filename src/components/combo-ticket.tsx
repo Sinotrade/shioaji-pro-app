@@ -15,6 +15,7 @@ import { useDisplayBook } from '../hooks/use-display-book';
 
 import { Crosshair, Link2, Lock, Unlock, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRunningTask } from '../lib/running-tasks';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
@@ -203,6 +204,7 @@ export function ComboTicket() {
     // when it crosses the target — bounded attempts + cooldown so a
     // flickering quote can't machine-gun orders
     const [watchOn, setWatchOn] = useState(false);
+    useRunningTask('組合單到價', watchOn);
     const [watchPrice, setWatchPrice] = useState('');
     const [attempts, setAttempts] = useState(0);
     const watchRef = useRef({ lastFire: 0, firing: false });

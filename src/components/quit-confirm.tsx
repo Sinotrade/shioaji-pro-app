@@ -3,10 +3,31 @@
 
 import { Power } from 'lucide-react';
 import { useEffect, useSyncExternalStore } from 'react';
-import { answerLeave, getLeaveAsk, listenQuitRequests, protectiveText, subscribeLeaveAsk } from '../lib/conditional/quit-guard';
+import { useBrackets } from '../lib/bracket';
+import {
+    answerLeave, armedNow, getLeaveAsk, leaveTitle, listenQuitRequests, protectiveText, reportArmed, runningText, subscribeLeaveAsk,
+} from '../lib/conditional/quit-guard';
+import { getBackgroundPrograms, subscribeBackground } from '../lib/execution/background';
+import { runningSpreadExecutions, subscribeSpreadExecutions } from '../lib/odd-spread-service';
+import { currentProtectionEnv } from '../lib/protection-env';
+import { getRunningTasks, subscribeRunningTasks } from '../lib/running-tasks';
+import { subscribeServerInfo } from '../lib/server-info-store';
+import { useTriggers } from '../lib/trigger-engine';
 import { Dialog } from './conditional-ui';
 import * as styles from './conditional-panel.css';
 import { icon } from './controls.css';
+
+/** Keeps the App's own copy of the count current. */
+function Report() {
+    useTriggers();
+    useBrackets();
+    useSyncExternalStore(subscribeBackground, getBackgroundPrograms);
+    useSyncExternalStore(subscribeServerInfo, currentProtectionEnv);
+    useSyncExternalStore(subscribeRunningTasks, getRunningTasks);
+    useSyncExternalStore(subscribeSpreadExecutions, runningSpreadExecutions);
+    useEffect(() => { void reportArmed(armedNow()); });
+    return null;
+}
 
 export function QuitConfirmHost() {
     const ask = useSyncExternalStore(subscribeLeaveAsk, getLeaveAsk);
@@ -16,15 +37,18 @@ export function QuitConfirmHost() {
         void listenQuitRequests().then(un => { if (gone) un(); else stop = un; }).catch(() => undefined);
         return () => { gone = true; stop?.(); };
     }, []);
-    if (!ask) return null;
+    if (!ask) return <><Report /></>;
     const update = ask.why === 'update';
     const protective = protectiveText(ask.armed);
+    const running = runningText(ask.armed);
     // the 條件單 dialog frame: src/ui's lies under the 待確認 cards, which
     // would cover the question in a narrow window
     return (
+        <>
+        <Report />
         <Dialog
             narrow
-            title={`還有 ${ask.armed.total} 張條件單在盯價`}
+            title={leaveTitle(ask.armed)}
             icon={<Power className={icon.sm} aria-hidden />}
             onClose={() => answerLeave(false)}
             footer={(
@@ -38,11 +62,13 @@ export function QuitConfirmHost() {
             )}
         >
             {protective && <div>{protective}</div>}
-            <div>
+            {ask.armed.total > 0 && <div>
                 {update
                     ? '重新啟動期間沒有人盯價，停損停利不會觸發。啟動後若已穿價，會先等你確認。'
                     : '結束後沒有人盯價，停損停利不會觸發。下次開啟時若已穿價，會先等你確認。'}
-            </div>
+            </div>}
+            {running && <div>{running}</div>}
         </Dialog>
+        </>
     );
 }
