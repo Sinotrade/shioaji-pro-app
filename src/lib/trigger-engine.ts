@@ -61,7 +61,7 @@ import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ORDER_CONTRACT_WAIT_MS, readWithin } from './cancel-verification';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose, flattenLastDay, lastDayTo1330, sameSession, sessionOver } from './conditional/session';
-import { futuresKind } from './futures-hours';
+import { futuresHours } from './futures-hours';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import { closeSend, isRefusalReport, isResultUnknown, openSendsLike, ordersLike, sentOrderOf, unknownOrderId, type SentOrder } from './order-refusal';
@@ -1857,7 +1857,7 @@ const reserveKeyFor = (t: Pick<TriggerOrder, 'env' | 'account' | 'orderCode' | '
 
 /** Whether the futures product's day session runs to 16:15. */
 function isLongDay(orderCode: string, code = orderCode): boolean {
-    return futuresKind(getCachedContract(code) ?? getCachedContract(orderCode) ?? { code: orderCode }) !== 'FUT';
+    return futuresHours(getCachedContract(code) ?? getCachedContract(orderCode) ?? { code: orderCode }).dayClose === 16 * 60 + 15;
 }
 
 /** An unresolved exit reserves its lots only in the session it was sent in:

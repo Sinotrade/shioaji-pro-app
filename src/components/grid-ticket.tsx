@@ -472,7 +472,7 @@ export function GridTicket({
         setFollowAccountShown(followAccount);
         missingSince.current.clear();
         // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
-        const until = nextSessionChange(followContract);
+        const until = nextSessionChange(followContract.security_type);
         const sessionOver = () => {
             if (Date.now() < until) return false;
             stop('交易時段已經換了，跟隨不會延續到新的時段；要繼續請重新啟動');

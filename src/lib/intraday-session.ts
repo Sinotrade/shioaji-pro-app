@@ -33,7 +33,7 @@ export function sessionKindOf(c: { security_type: SecurityType; region?: Region 
 /** 期貨、選擇權這種時段的交易時間；其他商品沒有夜盤，回 undefined */
 export function futuresHoursOf(kind: SessionKind): FuturesHours | undefined {
     if (kind === 'OPT') return FUTURES_HOURS.FUT;
-    return kind === 'FUT' || kind === 'FUT_LONG' || kind === 'FUT_TOPIX' ? FUTURES_HOURS[kind] : undefined;
+    return kind && kind in FUTURES_HOURS ? FUTURES_HOURS[kind as FuturesKind] : undefined;
 }
 
 /** 紐約牆鐘當 UTC 編碼的整數秒（美股圖表時間軸的「現在」） */

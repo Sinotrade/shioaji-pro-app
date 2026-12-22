@@ -72,12 +72,7 @@ it.each([
     ['FUT', '2026-12-23T02:00', '2026-12-23T08:45'], ['STK', '2026-12-22T13:00', '2026-12-22T13:45'],
     ['STK', '2026-12-22T13:45', '2026-12-23T08:45'],
 ] as const)('%s: after %s the session changes at %s', (type, now, change) => {
-    expect(nextSessionChange({ security_type: type }, at(now))).toBe(at(change));
-});
-
-it('gold and TOPIX change session at their own times', () => {
-    expect(nextSessionChange({ security_type: 'FUT', code: 'TGFL6' }, at('2026-12-22T14:00'))).toBe(at('2026-12-22T17:25'));
-    expect(nextSessionChange({ security_type: 'FUT', code: 'TJFL6' }, at('2026-12-22T20:00'))).toBe(at('2026-12-23T08:00'));
+    expect(nextSessionChange(type, at(now))).toBe(at(change));
 });
 
 const NIGHT = at('2026-12-22T21:00');

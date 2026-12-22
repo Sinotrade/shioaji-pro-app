@@ -121,13 +121,13 @@ export const lastOpen = (c: OpenContract, now = Date.now()): number => opens(c, 
 
 export const nextOpen = (c: OpenContract, now = Date.now()): number => opens(c, now).find(t => t > now)!;
 
-/** 自動送單跨時段要停的下一個時刻：日盤開盤，以及夜盤開盤（期貨選擇權，照 futures-hours）或 13:45（沒有夜盤的商品） */
-export function nextSessionChange(c: Partial<OpenContract>, now = Date.now()): number {
+/** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品）。
+ * 期貨選擇權一律照這兩個時刻，不查 futures-hours：要和 sessionStart（不重送結果不明的單）一起改（#703） */
+export function nextSessionChange(type: ContractInfo['security_type'] | undefined, now = Date.now()): number {
     const p = taipeiParts(now);
     const at = (minute: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, 0, minute);
-    const [open, close] = c.security_type === 'FUT' || c.security_type === 'OPT'
-        ? [futuresHours(c).dayOpen, futuresHours(c).nightOpen] as const : [DAY_OPEN, 13 * 60 + 45] as const;
-    return [at(open), at(close)].find(t => t > now) ?? at(open, 1);
+    const close = type === 'FUT' || type === 'OPT' ? OPTION_VALUES_TO : 13 * 60 + 45;
+    return [at(DAY_OPEN), at(close)].find(t => t > now) ?? at(DAY_OPEN, 1);
 }
 
 /** 漲跌停是現在這個交易時段的：update_date 是商品檔的產出日（台北）。期貨夜盤跨午夜，
