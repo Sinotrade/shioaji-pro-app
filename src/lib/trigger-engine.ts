@@ -89,6 +89,8 @@ import {
     backgroundEligible,
     backgroundGroupEligible,
     backgroundRowId,
+    backgroundResultOk,
+    endedConditions,
     isBackgroundId,
     programForNewGroup,
     programForNewTrigger,
@@ -471,12 +473,29 @@ function noteHistory(ids: Set<string>, text: string, tone?: HistoryEntry['tone']
 
 /** Remember a finished manual trigger for 已結束（今日）. Bracket legs are
  * shown with their bracket instead. */
-function recordEnded(t: TriggerOrder, reason: EndedTrigger['reason'], detail?: string) {
+function recordEnded(t: TriggerOrder, reason: EndedTrigger['reason'], detail?: string, at = Date.now()) {
     if (t.bracketId) return;
-    const at = Date.now();
     const text = endedReasonText(t, reason);
     ended = [...ended.filter(e => e.id !== t.id), { id: t.id, trigger: withHistory(t, detail ? `${text}：${detail}` : text,
-        reason === 'fired' ? 'ok' : undefined, at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
+        reason !== 'fired' ? undefined : backgroundResultOk(detail) ? 'ok' : 'warn', at), reason, at, ...(detail ? { detail } : {}) }].slice(-ENDED_LIMIT);
+}
+
+/** Conditions the background engine is through with (觸價單、二擇一、指定時間):
+ * remembered here like this window's own, before their program is dropped
+ * from the engine. One whose order still works is updated as it goes. */
+function recordBackgroundEnded() {
+    const now = Date.now();
+    const known = new Map(ended.map(x => [x.id, x]));
+    const fresh = endedConditions(getBackgroundPrograms()).filter(e => {
+        const was = known.get(e.trigger.id);
+        return sameTradingDay(e.at, now) && (!was || was.reason !== e.reason || was.detail !== e.detail);
+    });
+    if (!fresh.length) return;
+    for (const { trigger: t, reason, detail, at } of fresh) {
+        // the time it went off stays while its order is followed
+        recordEnded(withHistory(t, `建立 · ${describe(t)}`, undefined, t.createdAt), reason, detail, known.get(t.id)?.at ?? at);
+    }
+    commit();
 }
 
 function prepareAdd(n: NewTrigger): TriggerOrder {
@@ -916,8 +935,10 @@ function newId() {
     return `tg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** 停損 / 停利, or 觸價單 for an entry (#226). */
-export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role'>): string {
+/** 停損 / 停利, or 觸價單 for an entry (#226); a 時間條件 by its own name
+ * (its `kind` says nothing: no price is watched). */
+export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role' | 'time'>): string {
+    if (t.time) return t.time.kind === 'flatten' ? '收盤前平倉' : '指定時間送單';
     return t.role === 'entry' ? '觸價單' : t.kind === 'stop' ? '停損' : '停利';
 }
 
@@ -1549,8 +1570,11 @@ export function getExits(): ExitRecord[] {
 
 const NO_ENDED: EndedTrigger[] = [];
 /** Today's finished manual triggers (newest last). */
+export function getEndedTriggers(): EndedTrigger[] {
+    return snapshot.ended ?? NO_ENDED;
+}
 export function useEndedTriggers(): EndedTrigger[] {
-    return useSyncExternalStore(subscribe, () => snapshot.ended ?? NO_ENDED);
+    return useSyncExternalStore(subscribe, getEndedTriggers);
 }
 
 function subscribe(l: () => void) {
@@ -2412,7 +2436,7 @@ async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: Co
 
 const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
     updateExit(rec.id, e => ({ ...e, status: 'not-sent', detail, at: Date.now() }));
-    notify({ kind: 'err', title: '觸價單未送出', body: `${t.code} ${detail}（不會自動重送）` });
+    notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`, body: `${t.code} ${detail}（不會自動重送）` });
 };
 
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
@@ -2432,13 +2456,13 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
             notify({ kind: 'err', title: '括號單保護未登記', body: `${t.code} 進場單已送出；${e instanceof Error ? e.message : String(e)}。請到委託／持倉確認後自行處理出場` });
         }
     }
-    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}觸發`,
+    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
     updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() }));
-    notify({ kind: 'err', title: '觸價單結果未知',
+    notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送` });
     reconcileAfterUnknownOutcome();
 }
@@ -3125,6 +3149,8 @@ function becomeExecutor() {
     refreshEvaluation();
     void refreshProtectionEnv();
     commit();
+    subscribeBackground(recordBackgroundEnded);
+    recordBackgroundEnded();
     for (const l of executorListeners) l();
 }
 
