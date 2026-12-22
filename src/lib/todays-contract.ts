@@ -19,19 +19,20 @@ export function isTodays(date: string): boolean {
 /** Reads by code. One order asks more than once (the engine, then the order
  * helper): it waits once, and a read that did not help is not repeated at
  * once. An answer after the wait still updates the App's copy. */
-const reads = new Map<string, { until: number; again: number; read: Promise<ContractInfo | null> }>();
+const reads = new Map<string, { at: number; until: number; read: Promise<ContractInfo | null> }>();
 const RETRY_MS = 5000;
 
 function readContract(code: string): { until: number; read: Promise<ContractInfo | null> } {
     const now = Date.now();
     const known = reads.get(code);
-    if (known && now < known.again) return known;
+    // (a clock set back does not keep an old read)
+    if (known && now >= known.at && now < known.at + RETRY_MS) return known;
     const read = Promise.resolve().then(() => resolveContract(code, 'STK')).then(fresh => {
         if (!fresh || fresh.code !== code || !fresh.update_date) return null;
         try { primeContract(fresh); } catch { /* the copy in the App stays as it is */ }
         return fresh;
     }).catch(() => null);
-    const entry = { until: now + CONTRACT_WAIT_MS, again: now + RETRY_MS, read };
+    const entry = { at: now, until: now + CONTRACT_WAIT_MS, read };
     reads.set(code, entry);
     return entry;
 }
