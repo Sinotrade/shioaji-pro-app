@@ -13,7 +13,7 @@ import { addTrigger, addTriggerGroup, type BracketEntryPlan, type TriggerSend, t
 import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
-import { dateEnd, dayEnd, fmtNum, fmtUntil, lastDayTo1330, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
+import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { contractLabel } from '../lib/pending-trigger-view';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
@@ -813,7 +813,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
     const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date?.replaceAll('/', '-');
     const today = (() => { const p = taipeiParts(Date.now()); return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; })();
     const expiryDay = !!lastDay && lastDay === today;
-    const dayClose = expiryDay && lastDayTo1330(target.contract) ? '13:30' : '13:45';
+    const dayClose = expiryDay && flattenLastDay(target.contract) ? '13:30' : '13:45';
     const closeAt = target.futures
         ? (expiryDay || session === 'day' ? taipeiTimeToday(dayClose) : taipeiTimeToday('05:00', Date.now(), true))
         : taipeiTimeToday('13:30');

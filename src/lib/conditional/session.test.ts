@@ -1,6 +1,6 @@
 // src/lib/conditional/session.test.ts — trading-session clock (#226).
 import { describe, expect, it } from 'vitest';
-import { dateEnd, dayEnd, flattenClose, fmtUntil, inSession, lastDayTo1330, marketOrderBlock, sessionEnd, taipeiInstant, tradingDayKey } from './session';
+import { dateEnd, dayEnd, flattenClose, flattenLastDay, fmtUntil, inSession, lastDayTo1330, marketOrderBlock, sessionEnd, taipeiInstant, tradingDayKey } from './session';
 
 const tpe = (y: number, mo: number, d: number, h: number, mi = 0) => taipeiInstant(y, mo, d, h, mi);
 
@@ -65,6 +65,13 @@ describe('session clock', () => {
         }
         expect(lastDayTo1330({ code: 'TXFJ6' })).toBeUndefined();
         expect(lastDayTo1330(null)).toBeUndefined();
+    });
+
+    it('flattenLastDay: a product without underlying_kind counts as closing at 13:30, unless it is known not to', () => {
+        const last = (code: string, underlying_kind?: string) => flattenLastDay({ code, underlying_kind, last_trading_date: '2026/10/21' });
+        for (const [code, kind] of [['CDFJ6', undefined], ['QQQJ6', ''], ['CDFJ6', 'S'], ['TXFJ6', 'I']] as const) expect(last(code, kind)).toBe('2026-10-21');
+        for (const [code, kind] of [['UDFJ6', undefined], ['F1FJ6', undefined], ['TGO02000J6', undefined], ['QQFJ6', 'I']] as const) expect(last(code, kind)).toBeUndefined();
+        expect(flattenLastDay({ code: 'CDFJ6' })).toBeUndefined();
     });
 
     it('fmtUntil: time today, date otherwise', () => {
