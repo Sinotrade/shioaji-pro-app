@@ -284,7 +284,7 @@ export interface FillEvidence {
 
 const text = (v: unknown) => typeof v === 'string' ? v : '';
 
-function reportAccountMatches(report: OrderEventReport, account: AccountRef): boolean | null {
+export function reportAccountMatches(report: OrderEventReport, account: AccountRef): boolean | null {
     const body = reportBody(report);
     if (report.kind === 'deal') {
         const broker = text(body?.broker_id);
@@ -298,7 +298,7 @@ function reportAccountMatches(report: OrderEventReport, account: AccountRef): bo
     return r?.broker_id === account.broker_id && r?.account_id === account.account_id;
 }
 
-function reportCode(report: OrderEventReport): string {
+export function reportCode(report: OrderEventReport): string {
     const body = reportBody(report);
     if (report.kind === 'deal') {
         return report.market === 'futures' ? (text(body?.full_code) || text(body?.code)) : text(body?.code);

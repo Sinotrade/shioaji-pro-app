@@ -629,7 +629,7 @@ describe('panel brackets — 時間出場', () => {
         expect(triggersOf(id).every(t => !!t.ocoLock)).toBe(true);
         await tick(48000);
         expect(m.place).toHaveBeenCalledTimes(1);
-        expect(notices('觸價單結果未知')[0]!.body).toContain('停損停利先暫停');
+        expect(notices('時間出場結果未知')[0]!.body).toContain('停損停利先暫停');
         await bracket.acknowledgeBracketExit(id);
         await flush();
         expect(triggersOf(id)).toEqual([]);
@@ -637,15 +637,32 @@ describe('panel brackets — 時間出場', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
-    it('no news of it: read back once; still open → the user is told the stop / take are on hold', async () => {
+    it('no news of it: read back until it is known; the user is told once that the stop / take are on hold', async () => {
         const { id, arrive } = await due();
         await arrive();
         const before = m.refreshed.mock.calls.length;
-        await pass(60_000);
-        expect(m.refreshed.mock.calls.length).toBe(before + 1);
+        await pass(65_000);
+        const reads = m.refreshed.mock.calls.length - before;
+        expect(reads).toBeGreaterThanOrEqual(4);
+        expect(reads).toBeLessThanOrEqual(7); // about every 10 s, never a loop
         expect(notices('時間出場結果待確認')).toHaveLength(1);
         expect(legsOf(id)).toEqual(LEGS);
         expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('its reports were missed and the reads fail for a while: the first good one lets the stop / take watch again', async () => {
+        const { id, arrive } = await due();
+        await arrive();
+        m.refreshed.mockRejectedValue(new Error('timeout'));
+        await pass(120_000);
+        expect(triggersOf(id).every(t => !!t.ocoLock)).toBe(true);
+        expect(notices('時間出場結果待確認')).toHaveLength(1);
+        m.refreshed.mockResolvedValue([exitRow('Cancelled', [], 1)]);
+        await pass(30_000);
+        expect(triggersOf(id).every(t => !t.ocoLock)).toBe(true);
+        expect(planOf(id).exit).toBeNull();
+        await tick(48000);
+        expect(m.place).toHaveBeenCalledTimes(2); // the stop
     });
 
     it('its result came while offline: read back after the reconnect, the stop / take watch again', async () => {

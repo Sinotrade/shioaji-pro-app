@@ -51,6 +51,7 @@ import {
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
+import { flattenClose } from './conditional/session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
@@ -534,7 +535,12 @@ export const EXPIRY_CHECK_MS = 5000;
 export const TIME_CHECK_MS = 1000;
 
 // #226 time orders: run in the executing main window
-type TimedFlatten = (t: TriggerOrder) => void;
+/** Runs a due 收盤前平倉. `begin` is called once it holds the one 全平並取消,
+ * right before its first request: the order leaves the list and the market
+ * close is returned (nothing is sent from then on), or null when it was
+ * cancelled, paused or outlived meanwhile: do nothing. Without a `begin` it
+ * keeps waiting and is tried again. */
+type TimedFlatten = (t: TriggerOrder, begin: () => number | null) => Promise<void>;
 let timedFlatten: TimedFlatten | null = null;
 export function onTimedFlatten(handler: TimedFlatten): void {
     timedFlatten = handler;
@@ -555,30 +561,105 @@ function timeExitBlock(t: Pick<TriggerOrder, 'account' | 'code'>, now = Date.now
 /** A 時間出場 still open this long after its last news (a market IOC ends
  * within moments): the reports or the cached reads were missed. */
 export const TIME_EXIT_SETTLE_MS = 10_000;
-const timeExitsRead = new Set<string>();
-/** Its stop / take are on hold meanwhile, so it is read back once from the
- * broker (also after a reconnect or a reload); still open → the user is told. */
+const timeExitReads = new Map<string, { tries: number; next: number }>(); // next: Infinity while reading
+/** Its stop / take are on hold meanwhile, so it is read back from the broker
+ * until it is settled (also after a reconnect or a reload), like
+ * reconcileOcoExit; not known after three reads → the user is told. */
 function settleTimeExits(env: string, now: number) {
-    for (const rec of exits) {
-        if (!rec.timed || rec.status !== 'working' || rec.env !== env || now - rec.at < TIME_EXIT_SETTLE_MS
-            || timeExitsRead.has(rec.id) || !triggers.some(t => t.ocoLock === rec.id)) continue;
-        timeExitsRead.add(rec.id);
+    const open = exits.filter(rec => rec.timed && rec.status === 'working' && rec.env === env && triggers.some(t => t.ocoLock === rec.id));
+    for (const id of timeExitReads.keys()) if (!open.some(rec => rec.id === id)) timeExitReads.delete(id);
+    for (const rec of open) {
+        const read = timeExitReads.get(rec.id) ?? { tries: 0, next: rec.at + TIME_EXIT_SETTLE_MS };
+        if (now < read.next) continue;
+        const tries = read.tries + 1;
+        timeExitReads.set(rec.id, { tries, next: Infinity });
         void reconcileExit(rec).catch(() => false).then(() => {
-            if (exits.find(e => e.id === rec.id)?.status === 'working') timeExitUnresolved(rec.id);
+            if (exits.find(e => e.id === rec.id)?.status !== 'working') return;
+            timeExitReads.set(rec.id, { tries, next: Date.now() + OCO_RECHECK_MS });
+            if (tries === 3) timeExitUnresolved(rec.id);
         });
     }
+}
+
+/** 收盤前平倉 that are due and wait for another 全平並取消 (#571): still on the
+ * list, so they can be cancelled. In memory only — after a reload they lapse. */
+const flattenWaits = new Map<string, { at: number; since: number; closeAt: number; told: boolean }>();
+let flattenTrying = false;
+/** One still waiting after this long is told to the user (once). */
+export const FLATTEN_WAIT_NOTICE_MS = 20_000;
+
+function lapseTimed(t: TriggerOrder, title: string, why: string, kind: 'err' | 'warn' = 'err') {
+    flattenWaits.delete(t.id);
+    triggers = triggers.filter(x => x.id !== t.id);
+    recordEnded(t, 'expired', why);
+    commit();
+    notify({ kind, title, body: `${describe(t)}：${why}` });
+}
+
+function dueFlatten(t: TriggerOrder, env: string | null, now: number) {
+    let wait = flattenWaits.get(t.id);
+    if (!wait) {
+        if (t.env !== env) return; // waits (within the grace) for the stream / environment
+        if (!timedFlatten) return lapseTimed(t, '收盤前平倉沒有執行', '主視窗尚未準備好，請手動處理');
+        const { at } = t.time!;
+        const market = t.account?.account_type === 'S' ? 'stock' : 'futures';
+        const added = wait = { at, since: now, closeAt: flattenClose(at, market), told: false };
+        flattenWaits.set(t.id, added);
+        // one product on its last trading day closes at 13:30
+        if (market === 'futures' && t.time!.kind === 'flatten' && t.time!.scope === 'code') {
+            void ensureContract(t.orderCode ?? t.code).then(c => {
+                added.closeAt = flattenClose(at, market, (c as { last_trading_date?: string }).last_trading_date);
+            }).catch(() => undefined);
+        }
+    }
+    if (now >= wait.closeAt) lapseTimed(t, '收盤前平倉沒有執行', '等待另一個全平並取消完成時已過收盤，沒有送出，請手動處理', 'warn');
+    else if (env !== null && env !== t.env) lapseTimed(t, '收盤前平倉沒有執行', '等待時伺服器或模擬／正式模式已變更，沒有送出', 'warn');
+    else if (!wait.told && now - wait.since >= FLATTEN_WAIT_NOTICE_MS) {
+        wait.told = true;
+        notify({ kind: 'warn', title: '收盤前平倉還沒開始', body: `${describe(t)}：正在等另一個全平並取消或它的平倉單結束，請核對委託；到收盤仍未結束就不會送出` });
+    }
+}
+
+/** The first one due tries to run (one at a time; the next right after it). */
+function tryFlatten() {
+    if (flattenTrying || !timedFlatten || !flattenWaits.size || getStreamStatus() !== 'live') return;
+    const next = triggers.filter(t => flattenWaits.has(t.id) && t.env === currentProtectionEnv())
+        .sort((a, b) => a.time!.at - b.time!.at)[0];
+    if (!next) return;
+    let begun = false;
+    const begin = () => {
+        const t = triggers.find(x => x.id === next.id);
+        const wait = flattenWaits.get(next.id);
+        if (begun || !t || !wait || t.time?.at !== wait.at || t.paused || t.suspended || Date.now() >= wait.closeAt
+            || getStreamStatus() !== 'live' || t.env !== currentProtectionEnv()) return null;
+        begun = true;
+        flattenWaits.delete(t.id);
+        triggers = triggers.filter(x => x.id !== t.id);
+        recordEnded(t, 'fired', '時間到，全平並取消');
+        commit();
+        return wait.closeAt;
+    };
+    flattenTrying = true;
+    void timedFlatten(next, begin).catch(() => undefined).then(() => {
+        flattenTrying = false;
+        if (begun) checkTimed();
+    });
 }
 
 /** Fire every time order that is due; lapse the ones missed. */
 function checkTimed(now = Date.now()) {
     if (!executing) return;
     const env = getStreamStatus() === 'live' ? currentProtectionEnv() : null;
+    // cancelled, paused or changed: it waits no more
+    for (const [id, w] of flattenWaits) {
+        if (!triggers.some(t => t.id === id && t.time?.at === w.at && !t.paused && !t.suspended)) flattenWaits.delete(id);
+    }
     for (const t of triggers.slice()) {
         if (!t.time || t.paused || t.suspended || t.time.at > now) continue;
         if (!triggers.some(x => x.id === t.id)) continue;
         // missed: past the grace, or due before this window took over (the
         // App was closed / reloaded at the time) — never sent late
-        if (now - t.time.at > TIME_GRACE_MS || t.time.at < executorSince) {
+        if (!flattenWaits.has(t.id) && (now - t.time.at > TIME_GRACE_MS || t.time.at < executorSince)) {
             triggers = triggers.filter(x => x.id !== t.id);
             recordEnded(t, 'expired', '時間已過（App 當時沒有執行或連線中斷），沒有送出');
             commit();
@@ -587,6 +668,7 @@ function checkTimed(now = Date.now()) {
             if (t.bracketId) timeExitGone?.(t.bracketId, '時間出場沒有送出：時間到時 App 沒有執行或連線中斷；停損停利照常保護');
             continue;
         }
+        if (t.time.kind === 'flatten') { dueFlatten(t, env, now); continue; }
         if (t.env !== env) continue; // waits (within the grace) for the stream / environment
         // 時間出場: checked again when due — a market order the exchange would
         // refuse never goes out; the stop / take stay
@@ -598,17 +680,10 @@ function checkTimed(now = Date.now()) {
             timeExitGone?.(t.bracketId!, `時間出場沒有送出：${block}；停損停利照常保護`);
             continue;
         }
-        if (t.time.kind === 'flatten') {
-            triggers = triggers.filter(x => x.id !== t.id);
-            recordEnded(t, 'fired', '時間到，全平並取消');
-            commit();
-            if (timedFlatten) timedFlatten(t);
-            else notify({ kind: 'err', title: '收盤前平倉沒有執行', body: `${describe(t)}：主視窗尚未準備好，請手動處理` });
-            continue;
-        }
         fire(t, lastPrices.get(priceKeyOf(t)) ?? 0);
     }
     if (env) settleTimeExits(env, now);
+    tryFlatten();
 }
 
 /** 'fill' OCO: once the exit a leg waits for is final, take what filled off
@@ -904,9 +979,11 @@ function newId() {
     return `tg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** 停損 / 停利, or 觸價單 for an entry (#226). */
-export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role'> & Partial<Pick<TriggerOrder, 'time' | 'bracketId'>>): string {
-    return t.role === 'entry' ? '觸價單' : t.time && t.bracketId ? '時間出場' : t.kind === 'stop' ? '停損' : '停利';
+/** 停損 / 停利, or 觸價單 for an entry (#226); a 時間條件 by its own name
+ * (its `kind` says nothing: no price is watched). */
+export function roleWord(t: Pick<TriggerOrder, 'kind' | 'role' | 'time'> & Partial<Pick<TriggerOrder, 'bracketId'>>): string {
+    if (t.time) return t.bracketId ? '時間出場' : t.time.kind === 'flatten' ? '收盤前平倉' : '指定時間送單';
+    return t.role === 'entry' ? '觸價單' : t.kind === 'stop' ? '停損' : '停利';
 }
 
 function kindLabel(t: Pick<TriggerOrder, 'kind' | 'role' | 'time'>) {
@@ -1991,7 +2068,7 @@ const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
     // 時間出場: its stop / take watch again, said in that one notice
     const resumes = triggers.some(x => x.bracketId && x.ocoLock === rec.id);
     updateExit(rec.id, e => ({ ...e, status: 'not-sent', detail, at: Date.now() }));
-    if (!resumes) notify({ kind: 'err', title: '觸價單未送出', body: `${t.code} ${detail}（不會自動重送）` });
+    if (!resumes) notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`, body: `${t.code} ${detail}（不會自動重送）` });
 };
 
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
@@ -2010,13 +2087,13 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
             notify({ kind: 'err', title: '括號單保護未登記', body: `${t.code} 進場單已送出；${e instanceof Error ? e.message : String(e)}。請到委託／持倉確認後自行處理出場` });
         }
     }
-    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}觸發`,
+    if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
     updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() }));
-    notify({ kind: 'err', title: '觸價單結果未知',
+    notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     reconcileAfterUnknownOutcome();
 }

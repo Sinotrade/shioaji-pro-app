@@ -763,7 +763,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（距最${action === 'Buy' ? '高' : '低'} ${trail.distance || '?'} 檔、${trail.mode === 'tick' ? '每跳動點都調整' : `每 ${trail.step || '?'} 檔移動`}，只往有利方向）。` : ''}
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
                         {timeExit ? `${'at' in timeExit ? `${fmtUntil(timeExit.at)} ` : `成交後 ${timeExit.afterMin} 分鐘`}還沒出場的部分以市價出場，成交後才撤掉停損停利${
-                            entryType === 'LMT' ? '（沒成交的進場單不會自動刪除）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。${'at' in timeExit ? '' : '到時不能送市價單（收盤後、股票 13:25 起）就不會時間出場，會通知你。'}` : ''}
+                            entryType === 'LMT' ? '（還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。${'at' in timeExit ? '' : '到時不能送市價單（收盤後、股票 13:25 起）就不會時間出場，會通知你。'}` : ''}
                         {APPROVAL}
                     </>
                 )}

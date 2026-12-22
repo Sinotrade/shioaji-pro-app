@@ -209,6 +209,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
+                merged.gone = (merged.gone ?? 0) + (r.gone ?? 0);
                 merged.ordersMayBePartial ||= r.ordersMayBePartial;
             }
             setResult(merged);

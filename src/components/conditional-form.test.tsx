@@ -174,7 +174,7 @@ describe('NewConditionalDialog', () => {
         expect(text(r.root)).toContain('時間出場要填成交後 1～1440 分鐘');
         await type(r, '成交後幾分鐘出場', '30');
         expect(text(r.root)).toContain('成交後 30 分鐘還沒出場的部分以市價出場');
-        expect(text(r.root)).toContain('沒成交的進場單不會自動刪除');
+        expect(text(r.root)).toContain('還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單');
         await click(r, '建立');
         expect(m.bracket).toHaveBeenCalledTimes(1);
         expect(m.bracket.mock.calls[0]![0].plan).toMatchObject({ stopTicks: 40, timeExit: { afterMin: 30 } });
