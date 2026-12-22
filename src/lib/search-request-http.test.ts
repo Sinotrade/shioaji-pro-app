@@ -41,7 +41,8 @@ beforeEach(async () => {
         requests.push(url.pathname);
         if (url.pathname.endsWith('/warrants') || mode === 'catalog-failure' && url.pathname.endsWith('/warrants/underlyings')) {
             held.push(response);
-            response.on('close', () => { if (!response.writableEnded) closedBeforeReply++; });
+            const mine = held; // the end of a test closes its connections: not counted in the next one
+            response.on('close', () => { if (mine === held && !response.writableEnded) closedBeforeReply++; });
             if (mode === 'catalog-failure' && failingBase) reply(failingBase, { message: 'synthetic Base failure' }, 503);
         } else if (url.pathname.endsWith('/warrants/underlyings')) {
             reply(response, [{ underlying_code: '2330', name: '台積電' }]);
