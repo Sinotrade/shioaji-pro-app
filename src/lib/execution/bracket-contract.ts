@@ -46,6 +46,7 @@
 // with `bracketViews`. Event `execution://changed` → re-read;
 // `execution://notice` → BracketNoticeCode notices.
 
+import { fmtNum } from '../utils/format';
 import type { AccountKey, Binding, BracketPolicy, Feed, Level, OrderProgram, OrderSlot, OrderSpec, TickBand, Validity } from './model';
 
 export type { BracketPolicy } from './model';
@@ -184,16 +185,32 @@ export const NOTICE_DETAIL_TEXT: Record<string, string> = {
     rearmed: '已在新盤別重新啟用，由新的括號單接手',
 };
 
+const LEG_WORD: Record<string, string> = { entry: '觸價', stop: '停損', take: '停利', tp: '停利' };
+/** Notices whose detail may be the server's or the broker's own words. */
+const OUTSIDE_TEXT = new Set(['notSent', 'unknown', 'ledger.failed', 'partition.failed']);
+
+/** 「entry @38528」「stop restart @38528」「take x2 after the other exit
+ * ended」 are engine notes: the leg and its price in Chinese. */
+function legNote(detail: string): string | undefined {
+    const at = /^(entry|stop|take|tp)(?: [A-Za-z]+)? @(\d+(?:\.\d+)?)$/.exec(detail);
+    if (at) return `${LEG_WORD[at[1]!]} @${fmtNum(Number(at[2]), { max: 4 })}`;
+    const after = /^(entry|stop|take|tp) x\d+ after the other exit ended$/.exec(detail);
+    return after ? `${LEG_WORD[after[1]!]}：另一邊的出場結束後送出` : undefined;
+}
+
 /** Body for an execution notice: `handled` / `handledFill` details are
  * engine codes (shown in Chinese, or left out when unknown); an end done by
- * 平倉 (flash panel) says so. */
-export function noticeBody(code: string, detail: string | null | undefined, byFlatten = false): string | undefined {
+ * 平倉 (flash panel) says so. `orderCode`: put before a leg note. */
+export function noticeBody(code: string, detail: string | null | undefined, byFlatten = false, orderCode?: string): string | undefined {
     if (code === 'handled' && byFlatten) return '平倉前先結束這筆的停損停利';
     if (!detail) return undefined;
     const known = NOTICE_DETAIL_TEXT[detail];
     if (known) return known;
-    if ((code === 'handled' || code === 'handledFill') && /^[A-Za-z][\w.:-]*$/.test(detail)) return undefined;
-    return detail;
+    const leg = legNote(detail);
+    if (leg) return orderCode ? `${orderCode} ${leg}` : leg;
+    // a bare code, or an English note of the engine
+    if (/^[A-Za-z][\w.:-]*$/.test(detail)) return undefined;
+    return OUTSIDE_TEXT.has(code) || /[\u4e00-\u9fff]/.test(detail) ? detail : undefined;
 }
 
 /** Where a bracket stands, one value for the UI to key on. */

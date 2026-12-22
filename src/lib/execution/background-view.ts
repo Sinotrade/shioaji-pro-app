@@ -320,6 +320,7 @@ export const BG_ORDER_TEXT = {
     filled: '全部成交',
     partial: '部分成交',
     unfilled: '委託未成交，已結束',
+    rejected: '委託被拒絕',
     notSent: '委託未送出',
     unknown: '委託結果不明，請核對委託',
     checked: '委託結果不明，已人工核對',
@@ -338,12 +339,14 @@ function orderResult(lv: Level): string | null {
     if (slot.status === 'filled') return `${BG_ORDER_TEXT.filled} ${fill}`;
     if (slot.status === 'pendingSubmit') return BG_ORDER_TEXT.sending;
     if (slot.status === 'working') return slot.filled > 0 ? `${BG_ORDER_TEXT.working} ${fill}` : BG_ORDER_TEXT.working;
+    // the broker refused it and gave no reason (with one, it cannot be told from a cancel)
+    if (slot.filled === 0 && slot.detail === 'failed') return BG_ORDER_TEXT.rejected;
     return slot.filled > 0 ? `${BG_ORDER_TEXT.partial} ${fill}，其餘已結束` : `${BG_ORDER_TEXT.unfilled}${readable(slot.detail)}`;
 }
 
 /** The order went out and nothing went wrong with it. */
 export const backgroundResultOk = (detail: string | undefined): boolean =>
-    !detail || !([BG_ORDER_TEXT.partial, BG_ORDER_TEXT.unfilled, BG_ORDER_TEXT.notSent, BG_ORDER_TEXT.unknown, BG_ORDER_TEXT.checked] as const)
+    !detail || !([BG_ORDER_TEXT.partial, BG_ORDER_TEXT.unfilled, BG_ORDER_TEXT.rejected, BG_ORDER_TEXT.notSent, BG_ORDER_TEXT.unknown, BG_ORDER_TEXT.checked] as const)
         .some(t => detail.startsWith(t));
 
 type Ended = Omit<EndedTrigger, 'id'>;

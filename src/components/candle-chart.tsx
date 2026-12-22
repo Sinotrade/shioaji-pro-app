@@ -2487,7 +2487,7 @@ export function CandleChart({
                 title:
                     (t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`) +
+                        : `${t.role === 'entry' ? '觸價' : t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`) +
                     (contract.region === 'US' || contract.security_type === 'IND' || roundToTick(contract, t.price) === t.price ? '' : ` ${t.price}`),
             }),
         );

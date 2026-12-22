@@ -19,7 +19,7 @@ import {
     type BracketPlan,
 } from '../bracket-core';
 import { BRACKET_NOTICE_TEXT, BRACKET_STATE_TEXT, type BracketView } from '../execution/bracket-contract';
-import { backgroundResultOk, backgroundRowId, isBackgroundId } from '../execution/background-view';
+import { backgroundResultOk, BG_ORDER_TEXT, backgroundRowId, isBackgroundId } from '../execution/background-view';
 import type { PendingConfirmItem } from '../execution/pending-confirm-contract';
 import type { OrderProgram } from '../execution/model';
 import { isOddLot } from '../odd-lot';
@@ -151,10 +151,13 @@ export function levelWord(condition: 'below' | 'above', action: 'Buy' | 'Sell', 
     if (condition === 'below') return action === 'Sell' ? '停損' : '拉回買進';
     return action === 'Buy' ? '突破' : '停利';
 }
+/** An entry protects nothing: no 停損 / 停利, whatever its `kind` says. */
+const entryWord = (condition: 'below' | 'above', action: 'Buy' | 'Sell') =>
+    condition === 'below' ? (action === 'Buy' ? '拉回買進' : '跌破') : action === 'Buy' ? '突破' : '反彈賣出';
 
-export function conditionText(t: Pick<TriggerOrder, 'condition' | 'price' | 'action' | 'kind'> & Partial<Pick<TriggerOrder, 'cross' | 'source'>>): string {
+export function conditionText(t: Pick<TriggerOrder, 'condition' | 'price' | 'action' | 'kind'> & Partial<Pick<TriggerOrder, 'cross' | 'source' | 'role'>>): string {
     const op = t.cross ? (t.condition === 'below' ? '下穿' : '上穿') : t.condition === 'below' ? '≤' : '≥';
-    return `${t.source === 'opposite' ? '對手價 ' : ''}${op} ${fmtNum(t.price)} ${levelWord(t.condition, t.action, t.kind)}`;
+    return `${t.source === 'opposite' ? '對手價 ' : ''}${op} ${fmtNum(t.price)} ${t.role === 'entry' && t.kind !== 'alert' ? entryWord(t.condition, t.action) : levelWord(t.condition, t.action, t.kind)}`;
 }
 
 const VALIDITY_WORD: Record<'session' | 'today' | 'date', string> = { session: '本盤', today: '今日', date: '至' };
@@ -568,9 +571,22 @@ const ENDED_TEXT: Record<EndedTrigger['reason'], string> = {
     expired: '有效期已過',
 };
 
+/** The order of a condition that went off: an entry's is no 出場. */
+function sentText(t: TriggerOrder, exit: ExitRecord): string {
+    if (t.role !== 'entry') return EXIT_TEXT[exit.status] ?? exit.status;
+    switch (exit.status) {
+        case 'sending': return BG_ORDER_TEXT.sending;
+        case 'working': return BG_ORDER_TEXT.working;
+        case 'filled': return BG_ORDER_TEXT.filled;
+        case 'incomplete': return exit.filled > 0 ? BG_ORDER_TEXT.partial : BG_ORDER_TEXT.unfilled;
+        case 'not-sent': return BG_ORDER_TEXT.notSent;
+        default: return BG_ORDER_TEXT.unknown;
+    }
+}
+
 function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
     const t = e.trigger;
-    const exitText = exit ? ` · ${EXIT_TEXT[exit.status] ?? exit.status}${exit.status !== 'not-sent' ? ` ${exit.filled}/${exit.quantity}` : ''}` : '';
+    const exitText = exit ? ` · ${sentText(t, exit)}${exit.status !== 'not-sent' ? ` ${exit.filled}/${exit.quantity}` : ''}` : '';
     // the background engine's order: its result comes with the record itself
     const bgResult = isBackgroundId(e.id) && e.reason === 'fired' && t.time?.kind !== 'flatten' ? e.detail : undefined;
     return {
@@ -589,7 +605,7 @@ function endedRow(e: EndedTrigger, exit: ExitRecord | null): CondRow {
         paused: false,
         actions: NO_ACTIONS,
         source: { type: 'ended', ended: e, exit },
-        history: [...(t.history ?? []), ...(exit ? [{ at: exit.at, text: `${EXIT_TEXT[exit.status] ?? exit.status}${exit.detail ? `：${exit.detail}` : ''}` }] : [])],
+        history: [...(t.history ?? []), ...(exit ? [{ at: exit.at, text: `${sentText(t, exit)}${exit.detail ? `：${exit.detail}` : ''}` }] : [])],
         createdAt: t.createdAt ?? e.at,
         ended: true,
     };
@@ -670,6 +686,14 @@ export function backgroundFiredToday(programs: readonly OrderProgram[], now: num
 /** The status as a short label for the table (≤ 6 characters, plus a fill
  * count); the full text goes to the tooltip and the expanded row. */
 const SHORT_RULES: [RegExp, string][] = [
+    // 已結束: what became of the order; before the rest, whose words the
+    // reason after it may contain
+    [/^已觸發 · 委託未送出/, '委託未送出'],
+    [/^已觸發 · 委託被拒絕/, '委託被拒'],
+    [/^已觸發 · 委託未成交/, '未成交'],
+    [/^已觸發 · 部分成交/, '部分成交'],
+    [/^已觸發 · 全部成交/, '全部成交'],
+    [/^已觸發 · 委託(送出中|已送出)/, '委託中'],
     [/異常成交|進場單結束後才成交/, '異常成交'],
     [/盤別已更換|盤別更換|保護未延續/, '盤別已更換'],
     [/結果不明|結果未知|未能確認/, '結果不明'],
@@ -692,9 +716,6 @@ const SHORT_RULES: [RegExp, string][] = [
     [/等待進場/, '等待進場'],
     [/等待時間/, '等待時間'],
     [/盯價中/, '盯價中'],
-    [/委託未送出/, '委託未送出'],
-    [/委託未成交/, '未成交'],
-    [/部分成交/, '部分成交'],
     [/已觸發/, '已觸發'],
     [/已取消|已刪除/, '已取消'],
     [/有效期已過|到期/, '已到期'],
@@ -707,7 +728,7 @@ export function shortStatus(text: string): string {
     for (const [re, label] of SHORT_RULES) {
         if (!re.test(text)) continue;
         // a fill count only while it stays short (保護中 1/1, not 保護中 500/500)
-        return (label === '保護中' || label === '出場中') && fill && fill.length <= 5 ? `${label} ${fill}` : label;
+        return (label === '保護中' || label === '出場中' || label === '部分成交') && fill && fill.length <= 5 ? `${label} ${fill}` : label;
     }
     const head = text.split(/[，,。：:（(·]/)[0]!.trim();
     return head.length > 6 ? `${head.slice(0, 6)}…` : head;
