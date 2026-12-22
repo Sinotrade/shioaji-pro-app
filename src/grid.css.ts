@@ -19,7 +19,7 @@ export const cell = style({
     borderRadius: vars.radius.md,
     ':focus-visible': { outline: `1px solid ${vars.color.accent}` },
 });
-// 自選清單的焦點在面板外框（data-panel-focus），外觀要一樣。圖表本體點了就有焦點，不畫外框
+// 自選清單的焦點在面板外框（data-panel-focus），K 線圖在圖表本體：外觀要一樣。用滑鼠點的不畫
 globalStyle(`${cell} [data-panel-focus]:focus-visible`, { outline: `1px solid ${vars.color.accent}`, borderRadius: vars.radius.md });
 
 globalStyle(`${cell} > *`, {
