@@ -203,9 +203,10 @@ it.each(['全撤', '動態跟隨現價'])('#563 鋪單%s 不刪共用 id，說�
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
     const { recordGridOwner } = await import('./grid-ticket');
-    recordGridOwner(accounts[0]!, 'shared', 'grid:p1');
+    recordGridOwner(accounts[0]!, 'shared', 'grid:p1', { code: 'TMF', action: 'Buy', ordno: 'A0001' });
     const t = gridTrade(accounts[0]!, 90, 'shared');
     t.order.seqno = '000000';
+    t.order.ordno = 'A0001';
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [t], panelId: 'p1' })); });
     await act(async () => { btn('解鎖鋪單').props.onClick(); });
     await act(async () => { learn(true); btn(action).props.onClick(); });
