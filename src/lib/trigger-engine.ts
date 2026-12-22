@@ -2024,7 +2024,10 @@ function lookAgain(id: string, wait: { until: number; price: number }) {
         holdPending([{ t, reason: 'resume', text: EXIT_HOLD_TEXT.touched }], wait.price);
         return;
     }
-    if (heldByGap(t)) { // the session closed meanwhile: the first price of the next one decides
+    // the session closed meanwhile: the first price of the next one decides. No
+    // slack: this wait is over long before the slack is
+    const c = gapContract(t);
+    if (c && triggerHeld(c, exchangeNow(), 0)) {
         flatWaits.delete(id);
         triggers = triggers.map(x => x.id === id ? withHistory(x, '已收盤，沒有送出，繼續盯價', 'warn') : x);
         commit();
