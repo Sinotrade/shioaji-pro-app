@@ -60,6 +60,7 @@ import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
 import { useTickBandsVersion } from '../lib/tick-bands';
+import { once, watchHeld } from '../lib/held-watch';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type OrderType, type Trade } from '../lib/types/order';
@@ -1752,13 +1753,17 @@ function FlashOrderTw({
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: CONTRACT_EXPIRED });
             return;
         }
-        const beforeSend = () => {
+        const panelCurrent = () => {
             if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
             if (expiredNow()) throw new Error(CONTRACT_EXPIRED);
             if (pausedRef.current) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
             if (!accountMatches(accountRef.current, account)) throw new Error('帳戶已變更，已停止後續下單');
         };
         const action = pos.net > 0 ? 'Sell' : 'Buy';
+        // 確認視窗開著時停損可能已經成交：送出前持倉要和按下時一樣
+        const unchanged = watchHeld(account, [contract.code, contract.target_code].filter((x): x is string => !!x), action);
+        const firstUnchanged = once(unchanged);
+        const beforeSend = () => { panelCurrent(); firstUnchanged(); };
         const stock = account.account_type === 'S';
         // 權證（外國標的不收市價、沒有零股）：先確認能平倉，不能就不動停損停利
         const exitProblem = stock ? warrantExitBySharesProblem(contract, Math.abs(pos.net)) : null;
@@ -1810,6 +1815,7 @@ function FlashOrderTw({
                     }
                     throw PROTECTIONS_NOT_ENDED;
                 }
+                unchanged();
             };
             try {
                 // a stock is priced and confirmed first: not going out, it keeps its 停損停利

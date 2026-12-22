@@ -134,3 +134,33 @@ it('the dispatch guard reads the latest store rows, not props a deferred publish
     latest = [{ ...position, reconcileReason: '成交待對帳' }];
     expect(() => beforeSend!()).toThrow('待對帳');
 });
+
+it.each(['平', '反'])('%s: a stop that fills while the confirmation is open stops it from going out', async label => {
+    let beforeSend: (() => void) | undefined;
+    mocks.place.mockImplementationOnce(async (..._args: unknown[]) => {
+        beforeSend = (_args[4] as { beforeSend?: () => void }).beforeSend;
+        return { status: { status: 'Submitted' } };
+    });
+    let latest: AccountedPosition[] = [position];
+    await mount(position);
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), latestPositions: () => latest })); });
+    await click(label);
+    latest = [];
+    expect(() => beforeSend!()).toThrow('按下之後持倉');
+});
+
+it('batch: a later row whose stop filled while the first was in flight is not sent', async () => {
+    const [first, second] = [{ ...position }, { ...position, code: 'MXF' }];
+    let release!: (v: unknown) => void;
+    mocks.place.mockImplementationOnce(() => new Promise(r => { release = r; }));
+    mocks.place.mockImplementationOnce(async (..._args: unknown[]) => { (_args[4] as { beforeSend: () => void }).beforeSend(); return { status: { status: 'Submitted' } }; });
+    let latest: AccountedPosition[] = [first, second];
+    await mount([first, second]);
+    await act(async () => { view!.update(createElement(PositionsPane, { ...(view!.root.findByType(PositionsPane).props as ComponentProps<typeof PositionsPane>), latestPositions: () => latest })); });
+    await act(async () => { view!.root.findAllByType('input').find(i => i.props.title === '全選（批次平倉）')!.props.onChange(); });
+    let batch!: Promise<void>;
+    await act(async () => { batch = view!.root.findByType(ConfirmButton).props.onConfirm(); });
+    latest = [first];
+    await act(async () => { release({ status: { status: 'Submitted' } }); await batch; });
+    expect(operationNotice(mocks.notify, '批次平倉請核對委託').body).toContain('已送出 1 筆 / 未成立 1 筆');
+});

@@ -6,7 +6,7 @@ import { inStockClosingAuction } from './conditional/flatten-text';
 import { taipeiParts } from './conditional/session';
 import { hasNoDailyLimits, isPlaceholderPrice, matchIntervalMin, NO_LIMIT_TEXT } from './no-limit';
 import { fetchSnapshots } from './shioaji';
-import { getQuote } from './stream';
+import { getLiveQuote } from './stream';
 import type { ContractBase, ContractInfo } from './types/contract';
 import { tickSizeFor } from './utils/ticksize';
 
@@ -62,7 +62,8 @@ const today = () => {
 /** What the live stream says of the continuous session (09:00 on): a halt
  * (trial matching), or the best prices. Of the last trade and the last best
  * prices the newer one decides: after the opening a thin ETF keeps its trial
- * trade until somebody trades. */
+ * trade until somebody trades. Only while subscribed on a live stream: what is
+ * left from before says nothing of now. */
 function liveQuote(code: string): { halted: boolean; bid?: number | null; ask?: number | null } {
     type Frame = { date?: string; time?: string; simtrade?: boolean };
     const made = (f: Frame | undefined) => {
@@ -70,7 +71,7 @@ function liveQuote(code: string): { halted: boolean; bid?: number | null; ask?: 
         return f?.time && day === today() && f.time >= '09:00' ? f.time : '';
     };
     try {
-        const q = getQuote(code);
+        const q = getLiveQuote(code);
         const [tick, book] = [made(q?.tick), made(q?.bidask)];
         const newest = book && book >= tick ? q?.bidask : tick ? q?.tick : undefined;
         if (newest?.simtrade) return { halted: true };
@@ -111,11 +112,16 @@ export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' |
         if (!limit || limit < 0) throw Object.assign(new Error('這檔採分盤集合競價、不收市價單，又查不到今天的漲跌停價，未送出；請自行以限價處理'), { mutationNotStarted: true as const });
         return { price: limit, from: 'limit' };
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const snap = await Promise.race([
-        Promise.resolve().then(() => fetchSnapshots([contract])).then(rows => rows.find(r => r.code === contract.code) ?? null),
-        new Promise<null>(done => { timer = setTimeout(() => done(null), SNAPSHOT_WAIT_MS); }),
-    ]).catch(() => null).finally(() => clearTimeout(timer));
+    const known = inCallAuction(contract.code) ? null : liveQuote(contract.code);
+    let snap: Awaited<ReturnType<typeof fetchSnapshots>>[number] | null = null;
+    // a live price of the side it trades with: nothing to wait for
+    if (!(action === 'Sell' ? known?.bid : known?.ask)) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        snap = await Promise.race([
+            Promise.resolve().then(() => fetchSnapshots([contract])).then(rows => rows.find(r => r.code === contract.code) ?? null),
+            new Promise<null>(done => { timer = setTimeout(() => done(null), SNAPSHOT_WAIT_MS); }),
+        ]).catch(() => null).finally(() => clearTimeout(timer));
+    }
     const auction = inCallAuction(contract.code);
     const live = auction ? null : liveQuote(contract.code);
     const traded = tradedToday(snap?.datetime);

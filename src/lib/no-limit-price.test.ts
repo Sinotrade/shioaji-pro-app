@@ -5,7 +5,7 @@ import type { ContractBase } from './types/contract';
 
 const m = vi.hoisted(() => ({ snapshots: vi.fn(), quote: undefined as unknown }));
 vi.mock('./shioaji', () => ({ fetchSnapshots: m.snapshots }));
-vi.mock('./stream', () => ({ getQuote: () => m.quote }));
+vi.mock('./stream', () => ({ getLiveQuote: () => m.quote ?? {} }));
 
 import { hasNoDailyLimits, marketStyleText, matchIntervalMin, noLimitOrderProblem, refusesMarket } from './no-limit';
 import { marketableTick, noLimitOrderType, noLimitPrice, noQuoteText, readNoLimitPrice, SNAPSHOT_WAIT_MS } from './no-limit-price';
@@ -108,6 +108,15 @@ describe('reading it', () => {
         at('13:26:00');
         m.snapshots.mockResolvedValue(snap({ datetime: '2026-10-08 13:25:59' }));
         expect((await readNoLimitPrice(ETF, 'Sell')).from).toBe('last');
+    });
+    it('a live price of the side it trades with: no snapshot is waited for', async () => {
+        m.quote = { bidask: live('09:59:59', { bid_price: ['62'], ask_price: ['0'] }) };
+        m.snapshots.mockReturnValue(new Promise(() => undefined));
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 60.1, from: 'opposite' });
+        expect(m.snapshots).not.toHaveBeenCalled();
+        void readNoLimitPrice(ETF, 'Buy');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(m.snapshots).toHaveBeenCalledOnce(); // nobody asks: the snapshot may know
     });
     it('a snapshot that does not answer holds nothing up', async () => {
         m.snapshots.mockReturnValue(new Promise(() => undefined));
