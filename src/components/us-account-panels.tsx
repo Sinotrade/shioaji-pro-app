@@ -13,6 +13,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery } from '../hooks/use-query';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import type { Account } from '../lib/types/portfolio';
 import { decAdd, decCompare, decRound, fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
 import {
@@ -97,6 +98,7 @@ export interface UsAccountQueryStatus { updatedAt: number | null; error: string 
 export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; onStatus?: (status: UsAccountQueryStatus | null) => void }) {
     const privMoney = usePrivacyMoney();
     const privacy = usePrivacyMode();
+    const branchNames = useBranchNames();
     const key = accounts.map(acctKey).join(',');
     const { data, error, loading, refresh, updatedAt } = useQuery<UsFundsData>(
         useCallback(() => runUsBatch(async batch => ({
@@ -127,7 +129,7 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
                             const b = data.balance[i];
                             const st = data.settlements[i];
                             if (!b || !st) return null;
-                            const label = `[美] ${account.broker_id}-${maskAccountId(account.account_id, privacy)}`;
+                            const label = `[美] ${brokerLabel(account.broker_id, branchNames)}-${maskAccountId(account.account_id, privacy)}`;
                             const balance = rowsOf(b);
                             const settlements = rowsOf(st);
                             const held = balance ? usHeldAmount(balance) : null;

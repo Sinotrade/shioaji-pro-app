@@ -12,6 +12,7 @@ import { getAccountState } from './account-store';
 import { captureServerMode, currentServerInfoSequence, knownServerInfo, serverInfoFreshSince, SERVER_MODE_CHANGED_MESSAGE, subscribeServerInfo, type ServerModeGuard } from './server-info-store';
 import { getApiBase } from './runtime';
 import { getPrivacyMode, maskAccountId } from './privacy';
+import { brokerLabel, getBranchNames } from './broker-branch';
 import type { Action } from './types/order';
 import type { Account } from './types/portfolio';
 
@@ -112,7 +113,7 @@ export function accountConfirmLabel(account: Pick<Account, 'broker_id' | 'accoun
     const masked = getPrivacyMode()
         ? maskAccountId(id, true)
         : id.length > 4 ? `${'*'.repeat(id.length - 4)}${id.slice(-4)}` : id;
-    return `${account.broker_id}-${masked}`;
+    return `${brokerLabel(account.broker_id, getBranchNames())}-${masked}`;
 }
 
 /**

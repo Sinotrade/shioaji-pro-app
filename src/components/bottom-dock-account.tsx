@@ -7,6 +7,7 @@ import { canTrade } from '../lib/account-tradable';
 
 import { accountMatches } from '../lib/flash-account';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { useAccounts } from '../lib/account-store';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
@@ -773,6 +774,7 @@ interface AccountPaneProps {
 export function AccountPane(props: AccountPaneProps) {
     const { accounts } = useAccounts();
     const privacy = usePrivacyMode();
+    const branchNames = useBranchNames();
     const visible = accounts.filter(a => canTrade(a) && (a.account_type === 'S' || a.account_type === 'F')
         && (props.market === 'all' || a.account_type === props.market)
         && (!props.scopeAccount || accountMatches(a, props.scopeAccount)));
@@ -799,7 +801,7 @@ export function AccountPane(props: AccountPaneProps) {
     return <>{visible.map(account => {
         const id = `${account.account_type}:${account.broker_id}:${account.account_id}`;
         return <section key={id}>
-            <h3>{account.account_type === 'F' ? '期貨' : '證券'} {account.broker_id}-{maskAccountId(account.account_id, privacy)}</h3>
+            <h3>{account.account_type === 'F' ? '期貨' : '證券'} {brokerLabel(account.broker_id, branchNames)}-{maskAccountId(account.account_id, privacy)}</h3>
             <AccountPaneContent {...props} scopeAccount={account}
                 positions={props.positions.filter(p => accountMatches(p.account, account))}
                 onRefreshControls={callbacks[id]} />

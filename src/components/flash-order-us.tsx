@@ -17,6 +17,7 @@ import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { notify } from '../lib/trade';
@@ -55,6 +56,7 @@ export interface UsFlashOrderProps {
 export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: UsFlashOrderProps) {
     const live = useTradingLive();
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const accountState = useAccounts();
     const intl = useMemo(() => accountState.accounts.filter(a => a.account_type === 'H' && canTrade(a)), [accountState.accounts]);
     // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
@@ -292,7 +294,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             {!paused && halt && <div className={`${us.refNote} ${us.warn}`} data-testid='flash-us-halt'>{contract.code} {usHaltLabel(halt)}</div>}
             <div className={styles.controls}>
                 <label className={styles.accountPick}>
-                    <span className={styles.accountText}>{account ? `${account.broker_id}-${maskAccountId(account.account_id, priv)}` : '無複委託帳戶'}</span>
+                    <span className={styles.accountText}>{account ? `${brokerLabel(account.broker_id, branchNames)}-${maskAccountId(account.account_id, priv)}` : '無複委託帳戶'}</span>
                     <ChevronDown size={10} aria-hidden />
                     <select
                         className={styles.accountSelect}
@@ -304,7 +306,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                         {!account && <option value=''>無複委託帳戶</option>}
                         {intl.map(a => (
                             <option key={acctKey(a)} value={acctKey(a)}>
-                                {`${a.broker_id}-${maskAccountId(a.account_id, priv)}${a.username ? ` ${maskName(a.username, priv)}` : ''}（複委託）`}
+                                {`${brokerLabel(a.broker_id, branchNames)}-${maskAccountId(a.account_id, priv)}${a.username ? ` ${maskName(a.username, priv)}` : ''}（複委託）`}
                             </option>
                         ))}
                     </select>

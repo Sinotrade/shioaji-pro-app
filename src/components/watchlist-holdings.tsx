@@ -1,4 +1,5 @@
 import { BriefcaseBusiness, ChevronDown, Wallet } from 'lucide-react';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
 import { Menu } from '../ui';
@@ -15,11 +16,12 @@ export const serverListLabel = (name: string) => name === '庫存' ? '庫存（�
 
 export function HoldingsAccounts({ holdings }: { holdings: WatchlistHoldings }) {
     const privacy = usePrivacyMode();
+    const branchNames = useBranchNames();
     const radios = [
         { value: '', label: '全部帳號' },
         ...holdings.options.map(({ account, value }) => {
             const market = account.account_type === 'H' ? '美股' : account.account_type === 'F' ? '期貨' : '證券';
-            return { value, label: `${market} ${account.broker_id}-${maskAccountId(account.account_id, privacy)}` };
+            return { value, label: `${market} ${brokerLabel(account.broker_id, branchNames)}-${maskAccountId(account.account_id, privacy)}` };
         }),
     ];
     if (!holdings.options.length) return null;

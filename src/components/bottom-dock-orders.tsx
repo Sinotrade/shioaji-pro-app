@@ -20,6 +20,7 @@ import {
     updateOrderQty,
 } from '../lib/shioaji';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { notify } from '../lib/trade';
 import type { Trade } from '../lib/types/order';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
@@ -332,6 +333,7 @@ export function OrdersPane({
     const { ref: measureRef, width } = useMeasuredWidth();
     const size = sizeClassOf(width);
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const [statusFilter, setStatusFilter] = useDockPref<StatusFilter>(
         'order-status',
         STATUS_FILTERS,
@@ -364,8 +366,8 @@ export function OrdersPane({
     // 委託可能不完整的帳戶（#563）：不看狀態篩選，看得到的那一筆可能已成交，沒回來的還掛著
     const partialAccounts = useMemo(() => new Map(scoped.filter(isSharedOrder).map(t => {
         const ref = tradeAccountRef(t, fallback);
-        return [refKey(ref), accountRefLabel(ref, priv)] as const;
-    })), [scoped, fallback, priv]);
+        return [refKey(ref), accountRefLabel(ref, priv, branchNames)] as const;
+    })), [scoped, fallback, priv, branchNames]);
 
     // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
     // 篩證券／期貨或選了單一台股帳戶時不顯示
@@ -445,11 +447,11 @@ export function OrdersPane({
             let label: string;
             if (r.kind === 'us') {
                 key = usAccountGroupKey(r.t.account);
-                label = `[美] ${r.t.account.broker_id}-${maskAccountId(r.t.account.account_id, priv)}`;
+                label = `[美] ${brokerLabel(r.t.account.broker_id, branchNames)}-${maskAccountId(r.t.account.account_id, priv)}`;
             } else {
                 const ref = tradeAccountRef(r.t, fallback);
                 key = refKey(ref) || `type-${tradeMarket(r.t)}`;
-                label = accountRefLabel(ref, priv);
+                label = accountRefLabel(ref, priv, branchNames);
             }
             let g = map.get(key);
             if (!g) {
@@ -459,7 +461,7 @@ export function OrdersPane({
             g.rows.push(r);
         }
         return [...map.values()];
-    }, [rows, mode, fallback, priv]);
+    }, [rows, mode, fallback, priv, branchNames]);
 
     // 帳戶範圍/市場/狀態篩選切換時清空選取 — 不讓被篩掉的委託以隱形選取
     // 殘留，切回時也不會突然「還原」一批已勾選的單

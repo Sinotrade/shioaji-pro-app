@@ -19,6 +19,7 @@ import {
     usePrivacyMode,
     usePrivacyMoney,
 } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type ReconcileReason } from '../lib/trading-state';
 import { queryDisplayState } from '../lib/query-display-state';
 
@@ -116,6 +117,7 @@ export function BottomDock({
     const { accounts, selectedStock, selectedFutures } = useAccounts();
     useEffect(ensureAccounts, []);
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const privMoney = usePrivacyMoney();
     const [mode, setMode] = useDockPref<ViewMode>(
         'mode',
@@ -303,7 +305,7 @@ export function BottomDock({
                         return (
                             <option key={key} value={key}>
                                 {SCOPE_TAG[a.account_type]}{' '}
-                                {a.broker_id}-
+                                {brokerLabel(a.broker_id, branchNames)}-
                                 {maskAccountId(a.account_id, priv)}
                             </option>
                         );
@@ -318,7 +320,7 @@ export function BottomDock({
                                 title={UNSIGNED_TITLE}
                             >
                                 {SCOPE_TAG[a.account_type]}{' '}
-                                {a.broker_id}-
+                                {brokerLabel(a.broker_id, branchNames)}-
                                 {maskAccountId(a.account_id, priv)} · {UNSIGNED_LABEL}
                             </option>
                         );

@@ -25,17 +25,23 @@ describe('flashSymbolLabel', () => {
 describe('flashAccountLabels', () => {
     it('drops a shared broker id and adds the account name only to the long label', () => {
         const a = acct('F002000', '2063902', '王小明');
-        const labels = flashAccountLabels([a, acct('F002000', '2063903')], false);
+        const labels = flashAccountLabels([a, acct('F002000', '2063903')], false, true);
         expect(labels.short(a)).toBe('2063902');
         expect(labels.long(a)).toBe('2063902 王小明');
     });
     it('keeps the broker id when accounts span brokers', () => {
         const a = acct('F002000', '2063902');
-        expect(flashAccountLabels([a, acct('F001000', '1111111')], false).short(a)).toBe('F002000-2063902');
+        expect(flashAccountLabels([a, acct('F001000', '1111111')], false, false).short(a)).toBe('F002000-2063902');
+    });
+    it('shows the branch name instead of the code when names are on', () => {
+        const a = acct('F002000', '2063902');
+        const labels = flashAccountLabels([a, acct('F001000', '1111111')], false, true);
+        expect(labels.short(a)).toBe('永豐期貨-2063902');
+        expect(labels.short(acct('F001000', '1111111'))).toBe('F001000-1111111');
     });
     it('masks the account id and name in privacy mode', () => {
         const a = acct('F002000', '2063902', '王小明');
-        const long = flashAccountLabels([a], true).long(a);
+        const long = flashAccountLabels([a], true, true).long(a);
         expect(long).not.toContain('2063902');
         expect(long).not.toContain('王小明');
     });

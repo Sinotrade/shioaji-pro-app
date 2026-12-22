@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => {
@@ -42,6 +42,8 @@ vi.mock('../lib/tauri', () => ({
 }));
 
 import { setPrivacyMode } from '../lib/privacy';
+import { getBranchNames, setBranchNames } from '../lib/broker-branch';
+import { Switch } from '../ui';
 import { AccountsSection, ProductionKeyShortcut } from './settings-dialog';
 import { onApplyGuideRequest } from '../lib/apply-guide-reentry';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
@@ -141,6 +143,24 @@ it('masks account ids and holder names in privacy mode', async () => {
     expect(text()).not.toContain('測試乙');
     expect(text()).toContain('•••••67');
     expect(text()).toContain('•••');
+});
+
+it('shows branch names by default and branch codes when the 分公司顯示中文名稱 switch is off', async () => {
+    const flat = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : flat(c)).join('');
+    const toggle = () => view!.root.find(n => n.type === Switch && n.props.label === '分公司顯示中文名稱');
+    await render();
+    expect(flat(view!.root)).toContain('永豐期貨-7654321');
+    expect(flat(view!.root)).toContain('9A95-1234567'); // 對照表沒有的代號維持代號
+    expect(toggle().props.checked).toBe(true);
+    try {
+        await act(async () => toggle().props.onChange(false));
+        expect(getBranchNames()).toBe(false);
+        expect(toggle().props.checked).toBe(false);
+        expect(flat(view!.root)).toContain('F002000-7654321');
+        expect(flat(view!.root)).not.toContain('永豐期貨');
+    } finally {
+        setBranchNames(true);
+    }
 });
 
 it('offers 申請正式 API Key in the account selector only in the desktop app without a production profile', async () => {

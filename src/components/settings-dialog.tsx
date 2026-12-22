@@ -98,6 +98,7 @@ import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
 import { Switch, Segmented } from '../ui';
 import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
+import { brokerLabel, setBranchNames, useBranchNames } from '../lib/broker-branch';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -394,6 +395,7 @@ export function AccountsSection() {
     const { accounts, selectedStock, selectedFutures, selectedIntl, loaded, loadError } = useAccounts();
     const simulation = useServerInfo()?.simulation === true;
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const [refreshing, setRefreshing] = useState(false);
     useEffect(ensureAccounts, []);
     const unsignedTypes = (['S', 'F', 'H'] as const).filter((t) =>
@@ -452,7 +454,7 @@ export function AccountsSection() {
                                     }
                                     onClick={() => selectAccount(a)}
                                 >
-                                    {a.broker_id}-
+                                    {brokerLabel(a.broker_id, branchNames)}-
                                     {maskAccountId(a.account_id, priv)}（
                                     {maskName(a.username, priv)}）
                                     {!a.signed && (
@@ -477,6 +479,11 @@ export function AccountsSection() {
             {!loaded && (
                 <span className={hud.emptyHint}><AsyncStatus phase='loading' text='載入帳號中…' /></span>
             )}
+            <div className={hud.switchRow}>
+                <span className={hud.switchLabel}>分公司顯示中文名稱</span>
+                <Switch checked={branchNames} label='分公司顯示中文名稱' onChange={setBranchNames} />
+            </div>
+            <span className={hud.emptyHint}>關閉時顯示分公司代號（例：9A92）。</span>
             <span className={hud.emptyHint}>
                 下單與帳務查詢都使用選定的帳號；
                 {simulation

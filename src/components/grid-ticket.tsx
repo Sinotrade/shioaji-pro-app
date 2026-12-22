@@ -23,6 +23,7 @@ import {
 import { accountMatches } from '../lib/flash-account';
 import { useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import type { Account } from '../lib/types/portfolio';
 import { isSharedOrder, SHARED_ORDER_REASON, SharedOrderError } from '../lib/shared-order';
 import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
@@ -149,6 +150,7 @@ export function GridTicket({
     // account pinned by the running 動態跟隨 loop (display only)
     const [followAccountShown, setFollowAccountShown] = useState<Account | null>(null);
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
 
     // 盤中零股網格以零股行情為基準（另一個撮合市場，#204）；沒有零股
     // 成交也沒有零股五檔時等待，不用整股價格
@@ -713,7 +715,7 @@ export function GridTicket({
             </button>
             {follow && followAccountShown && (
                 <span className={styles.costRow} title='動態跟隨啟動時固定的下單帳戶'>
-                    跟隨帳戶 {followAccountShown.broker_id}-{maskAccountId(followAccountShown.account_id, priv)}
+                    跟隨帳戶 {brokerLabel(followAccountShown.broker_id, branchNames)}-{maskAccountId(followAccountShown.account_id, priv)}
                 </span>
             )}
 

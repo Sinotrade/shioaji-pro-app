@@ -13,6 +13,7 @@
 //   resolveBroadcastText()：念、顯示、匯出時呼叫 —— 依目前的遮金額開關處理金額，並去掉標記
 
 import { getAccountState } from '../account-store';
+import { BRANCH_NAME_LIST } from '../broker-branch';
 import { getPrivacyMoney } from '../privacy';
 
 /** 念出來的遮罩文字（不念「點點點」） */
@@ -26,9 +27,12 @@ const ACCOUNT_MARK_RE = /⁢[^⁡⁢⁣]*⁣/g;
 const MONEY_MARK_RE = /⁡([^⁡⁢⁣]*)⁣/g;
 // 產生當下隱私已開：maskMoney → '•••••'；maskAccountId → '••••12'（保留末兩碼）
 const MASKED_RE = /•+[0-9A-Za-z]{0,2}/g;
-// 分倉帳號「分公司代號-帳號」：沒有標記、也不在已知帳戶清單時的最後一道
-// （例：9A95-9801234）。只遮帳號部分，分公司代號不是個人資料。
-const SPLIT_ACCOUNT_RE = /(?<![0-9A-Za-z])([0-9A-Za-z]{4})-([0-9]{6,10})(?![0-9A-Za-z])/g;
+// 分倉帳號「分公司-帳號」：沒有標記、也不在已知帳戶清單時的最後一道
+// （例：9A95-9801234、F002000-9801234、萬盛-9801234）。只遮帳號部分，分公司不是個人資料。
+const SPLIT_ACCOUNT_RE = new RegExp(
+    `(?<![0-9A-Za-z])([0-9A-Za-z]{4,7}|${BRANCH_NAME_LIST.map(escapeRe).join('|')})-([0-9]{6,10})(?![0-9A-Za-z])`,
+    'g',
+);
 
 function escapeRe(s: string): string {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

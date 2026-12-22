@@ -28,6 +28,7 @@ import { backgroundOwnerForNew, createBackgroundBracket } from '../lib/execution
 import { backgroundBracketEligible, bracketRequestFor } from '../lib/execution/background-bracket';
 import { usePickedPrice } from '../lib/price-sync';
 import { maskAccountId, maskName, secretAccount, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, getBranchNames, useBranchNames } from '../lib/broker-branch';
 import { useRevealText } from '../lib/privacy-text';
 import {
     selectAccount,
@@ -627,6 +628,7 @@ function TwOrderTicket({
     const odd = !isFutures && isOddLot(orderLot);
     const { accounts, selectedStock, selectedFutures } = useAccounts();
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const reveal = useRevealText();
     const activeAccount = isFutures ? selectedFutures : selectedStock;
     // any selection change in this window (this ticket's menu or another
@@ -765,7 +767,7 @@ function TwOrderTicket({
             // 逐戶送出（sequential — deterministic order, per-order risk）
             for (const { account, qty: q } of allocation) {
                 // 送出期間才開隱私也要遮：帳號標記成渲染時重遮（#268）
-                const label = `${account.broker_id}-${secretAccount(account.account_id)}`;
+                const label = `${brokerLabel(account.broker_id, getBranchNames())}-${secretAccount(account.account_id)}`;
                 if (!isContextCurrent()) {
                     fail.push(`${label}: ${ORDER_CONTEXT_CHANGED_MESSAGE}`);
                     break;
@@ -921,7 +923,7 @@ function TwOrderTicket({
                                 production ? '（正式環境）' : ''
                             }${multi ? ' — 點擊切換（與帳務查詢同步）' : ''}`}
                         >
-                            {acctTag} {activeAccount.broker_id}-
+                            {acctTag} {brokerLabel(activeAccount.broker_id, branchNames)}-
                             {maskAccountId(activeAccount.account_id, priv)}
                             {multi && <ChevronDown size={11} />}
                         </button>
@@ -955,7 +957,7 @@ function TwOrderTicket({
                                                     style={{ width: 11 }}
                                                 />
                                             )}
-                                            {acctTag} {a.broker_id}-
+                                            {acctTag} {brokerLabel(a.broker_id, branchNames)}-
                                             {maskAccountId(a.account_id, priv)}
                                             （{maskName(a.username, priv)}）
                                         </button>
@@ -1386,7 +1388,7 @@ function TwOrderTicket({
                                     className={styles.splitAcctLabel}
                                     title={maskName(a.username, priv)}
                                 >
-                                    {acctTag} {a.broker_id}-
+                                    {acctTag} {brokerLabel(a.broker_id, branchNames)}-
                                     {maskAccountId(a.account_id, priv)}
                                 </span>
                                 {splitMode === 'ratio' ? (
@@ -1543,7 +1545,7 @@ function TwOrderTicket({
                                         >
                                             <span>
                                                 {acctTag}{' '}
-                                                {e.account.broker_id}-
+                                                {brokerLabel(e.account.broker_id, branchNames)}-
                                                 {maskAccountId(
                                                     e.account.account_id,
                                                     priv,

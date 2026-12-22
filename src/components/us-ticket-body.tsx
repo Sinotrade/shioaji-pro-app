@@ -16,6 +16,7 @@ import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
+import { brokerLabel, useBranchNames } from '../lib/broker-branch';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { notify } from '../lib/trade';
@@ -45,8 +46,8 @@ import * as styles from './us-ticket.css';
 
 const acctKey = (a: Account) => `${a.broker_id}-${a.account_id}`;
 
-function accountLabel(a: Account, priv: boolean) {
-    return `${a.broker_id}-${maskAccountId(a.account_id, priv)}${a.username ? ` ${maskName(a.username, priv)}` : ''}`;
+function accountLabel(a: Account, priv: boolean, names: boolean) {
+    return `${brokerLabel(a.broker_id, names)}-${maskAccountId(a.account_id, priv)}${a.username ? ` ${maskName(a.username, priv)}` : ''}`;
 }
 
 /** 價格輸入：只留數字與一個小數點，小數最多 4 位 */
@@ -71,6 +72,7 @@ export function UsTicketBody({
     const linkKey = contractLinkKey(contract);
     const accounts = useAccounts();
     const priv = usePrivacyMode();
+    const branchNames = useBranchNames();
     const live = useTradingLive();
     const quote = useQuote(linkKey);
     const intlAccounts = useMemo(
@@ -222,10 +224,10 @@ export function UsTicketBody({
                         onChange={e => { const a = intlAccounts.find(x => acctKey(x) === e.target.value); if (a) selectAccount(a); }}
                     >
                         {intlAccounts.map(a => (
-                            <option key={acctKey(a)} value={acctKey(a)}>{accountLabel(a, priv)}</option>
+                            <option key={acctKey(a)} value={acctKey(a)}>{accountLabel(a, priv, branchNames)}</option>
                         ))}
                     </select>
-                ) : account && <span className={styles.infoMeta}>{accountLabel(account, priv)}（複委託）</span>}
+                ) : account && <span className={styles.infoMeta}>{accountLabel(account, priv, branchNames)}（複委託）</span>}
             </div>
 
             <div className={ticket.sideTabs}>
