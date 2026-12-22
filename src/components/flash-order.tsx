@@ -76,6 +76,7 @@ import { expiryTime, isStockFuture, lotsPerContract, spreadOf } from '../lib/fla
 import * as styles from './flash-order.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
+import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
 import { BookLockLabel } from './book-lock-label';
@@ -1243,6 +1244,9 @@ function FlashOrderTw({
 
     // ---- order actions (all gated by the arm toggle) ----
 
+    // 處理期間不能切到一般下單（平倉、全刪會先取消停損停利再送出）
+    const hold = useOrderPanelHold();
+
     // the panel must still trade with the account captured at click time —
     // re-checked after the (optional) confirmation dialog
     const stillPanelAccount = useCallback((captured: Account) => () => accountMatches(accountRef.current, captured), []);
@@ -1281,6 +1285,7 @@ function FlashOrderTw({
         const key = `${oddLot ? 'odd:' : ''}${action}:${price === null ? 'MKT' : keyOf(price)}`;
         if (inflightRef.current.has(key)) return; // double-click guard
         inflightRef.current.add(key);
+        const release = hold();
         force();
         try {
             // 伺服器模式在點下去的當下（任何等待之前）就固定，送出前比對
@@ -1401,10 +1406,11 @@ function FlashOrderTw({
             if (accountChangedBeforeSend(e)) notifyAccountChangedBeforeSend();
             else reportOrderError('⚡ 閃電下單', e, notify);
         } finally {
+            release();
             inflightRef.current.delete(key);
             force();
         }
-    }, [stillPanelAccount, captureContext]);
+    }, [stillPanelAccount, captureContext, hold]);
 
     // #216 觸價模式：在點的價位掛觸價單（不是限價）。方向由成交價決定；
     // 反向且數量在持倉內＝停損停利出場（不擋風控、期貨平倉；股票：現股賣出在
@@ -1647,12 +1653,13 @@ function FlashOrderTw({
         const timer = setTimeout(() => { cancelTimers.current.delete(timer); release(ids); }, CANCEL_PENDING_MAX_MS);
         cancelTimers.current.add(timer);
         let results: PromiseSettledResult<Trade>[];
+        const endHold = hold();
         try {
             results = await cancelEligible(targets, eligible => cancelOrders(eligible, undefined, cancelGuard()));
         } catch (e) {
             release(ids);
             throw e;
-        }
+        } finally { endHold(); }
         release(failedCancels(ids, results));
         const summary = cancellationSummary(results);
         notify({
@@ -1661,7 +1668,7 @@ function FlashOrderTw({
             body: `${code} @ ${at}：${summary.body}`,
         });
         onOrdersChangedRef.current?.();
-    }, [cancelGuard]);
+    }, [cancelGuard, hold]);
 
     const onCancelAt = useCallback(
         (action: Action, price: number) => void cancelAt(action, price),
@@ -1708,6 +1715,7 @@ function FlashOrderTw({
         const key = `cancel-side:${side}`;
         if (inflightRef.current.has(key)) return;
         inflightRef.current.add(key);
+        const release = hold();
         try {
             const code = contractRef.current.code;
             // the context is fixed at the click: a product or account switched meanwhile cancels nothing
@@ -1725,8 +1733,8 @@ function FlashOrderTw({
             const summary = cancellationSummary(results, mine.some(isSharedOrder));
             notify({ kind: summary.kind, title, body: `${code}：${summary.body}` });
             onOrdersChangedRef.current?.();
-        } finally { inflightRef.current.delete(key); }
-    }, [cancelGuard]);
+        } finally { release(); inflightRef.current.delete(key); }
+    }, [cancelGuard, hold]);
     const onCancelSide = useCallback((side: 'buy' | 'sell') => void cancelSide(side), [cancelSide]);
 
     const flatten = useCallback(async () => {
@@ -1765,6 +1773,7 @@ function FlashOrderTw({
         // keyed by the tradable contract (TXFR1 → TXFJ6): an alias panel and a direct one share it
         const ran = await withFlattenLock(`${account.account_type}:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`, async () => {
             let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
+            const release = hold();
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
             const restoreFor = () => (stop && !stock ? stop.restore : []);
             const watch = (readClose: () => Promise<{ final: boolean; filled: number } | null>) => {
@@ -1812,12 +1821,15 @@ function FlashOrderTw({
                 notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${protectedText}請以委託與成交回報確認結果${
                     restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
                 onOrdersChangedRef.current?.();
+                // 平倉單已送出；之後的核對與恢復停損停利不靠面板，切換不影響
+                release();
                 if (stock) await stockWatch();
                 else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
                     await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
                 }
             } catch (error) {
+                release();
                 // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
                 const denied = isNoTradePermissionError(error);
                 const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
@@ -1836,12 +1848,12 @@ function FlashOrderTw({
                 } else if (stop && stop.restore.length) {
                     notify({ kind: 'err', title: '⚡ 停損停利已取消（未受保護）', body: `${contract.code}：平倉結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
                 }
-            }
+            } finally { release(); }
         });
         try {
             if (!ran) notify({ kind: 'err', title: '⚡ 平倉未送出', body: '這個商品前一次平倉的結果還在確認中（可能在其他視窗），請稍候再試' });
         } finally { inflightRef.current.delete(key); }
-    }, [pos, stillPanelAccount, captureContext]);
+    }, [pos, stillPanelAccount, captureContext, hold]);
 
     // ---- render ----
 
@@ -2155,7 +2167,7 @@ function FlashOrderTw({
                     className={styles.cancelAllBtn}
                     disabled={!!paused || (workingCount === 0 && otherLotOrders === 0 && ladder.protectedQty === 0)}
                     title={ladder.protectedQty > 0 ? '刪除這個商品的委託，並取消這個面板的停損停利' : undefined}
-                    onClick={() => void cancelSymbol()}
+                    onClick={() => { const release = hold(); void cancelSymbol().finally(release); }}
                 >
                     全刪{workingCount > 0 && !paused ? ` ${workingCount}` : ''}
                 </button>

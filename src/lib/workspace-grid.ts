@@ -11,6 +11,20 @@ export function gridViewportRows(height: number | undefined): number | null {
     return height ? Math.max(1, Math.floor((height - GRID_GAP) / (GRID_ROW_HEIGHT + GRID_GAP))) : null;
 }
 
+/**
+ * 自動滿版的列高：讓整個版面剛好等於 height。面板最多縮到最小高度的 85%
+ * （minH × 36 × 0.85；五檔在這個高度仍完整），放不下時停在那個列高，照常捲動。
+ * 只供顯示，layout 的列數不變。
+ */
+const FILL_MIN_RATIO = 0.85;
+export function fillRowHeight(layout: Layout, height: number | undefined): number {
+    const rows = bottom(layout);
+    if (!height || rows === 0) return GRID_ROW_HEIGHT;
+    const base = GRID_ROW_HEIGHT + GRID_GAP;
+    const min = Math.max(...layout.map(item => Math.min(base, (base * FILL_MIN_RATIO * (item.minH ?? 1)) / item.h)));
+    return Math.max(min, (height - GRID_GAP) / rows - 0.001) - GRID_GAP;
+}
+
 export function gridDensity(width: number): number {
     return width < 1800 ? 1 : width < 2800 ? 2 : width < 3900 ? 3 : 4;
 }
