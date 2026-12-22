@@ -56,6 +56,12 @@ describe('cancelUsTrade', () => {
         await expect(cancelUsTrade(row())).rejects.toThrow('剛送出的委託稍後再刪');
     });
 
+    it('a cancel with an unknown result says so', async () => {
+        m.rows = [row()];
+        m.cancel.mockRejectedValue(Object.assign(new Error('委託結果不確定'), { mutationOutcomeUnknown: true }));
+        await expect(cancelUsTrade(row())).rejects.toMatchObject({ mutationOutcomeUnknown: true });
+    });
+
     it('confirms by read-back and reports shares actually cancelled (fills meanwhile excluded)', async () => {
         server(row(), row({ status: 'Cancelled', deal_quantity: '2', cancel_quantity: '8' }));
         const r = await cancelUsTrade(row(), { readDelayMs: 0 });

@@ -106,14 +106,17 @@ export function hasNightSession(secType: SessionKind): boolean {
     return secType === 'FUT' || secType === 'OPT';
 }
 
-// 日盤 08:45–16:15 的期/選（匯率、黃金、原油等）— 用 underlying_kind
-// （E=匯率、C=商品）判斷，舊合約快取沒帶時退回商品代碼
+// 日盤到 16:15 的期/選（匯率、黃金等）— 用 underlying_kind（E=匯率、C=商品）
+// 判斷，舊合約快取沒帶時退回商品代碼。依期交所各契約規格頁與
+// taifex.com.tw/cht/2/stockLists（2026-12-22 核對）
 const LONG_DAY_ROOTS = new Set([
     'RHF', 'RTF', 'XJF', 'XEF', 'XAF', 'XBF', // 匯率期貨
     'RHO', 'RTO', // 匯率選擇權
     'GDF', 'TGF', 'TGO', // 黃金期貨/選擇權
-    'BRF', // 布蘭特原油期貨
+    'TJF', // 日本東證期貨（08:00 開盤）
 ]);
+// 標的是國外成分股、債券 ETF 的期貨與選擇權（元大美債 20 年 RZ 等）
+const LONG_DAY_ETF = /^(OA|OB|OJ|OK|OO|RX|RZ|SG|SI|SQ|UJ|UK|UR|US)[FO]$/;
 
 export interface SessionContractLike {
     security_type: SecurityType;
@@ -127,10 +130,11 @@ export interface SessionContractLike {
 // K 棒，寧可不給切換
 export function supportsSessionSplit(c: SessionContractLike): boolean {
     if (!hasNightSession(c.security_type)) return false;
+    const root = (c.root || c.category || '').toUpperCase();
+    if (root === 'BRF') return true; // 布蘭特原油：商品類，但 13:45 收盤
     const kind = c.underlying_kind?.toUpperCase();
     if (kind === 'E' || kind === 'C') return false;
-    const root = (c.root || c.category || '').toUpperCase();
-    return !LONG_DAY_ROOTS.has(root);
+    return !LONG_DAY_ROOTS.has(root) && !LONG_DAY_ETF.test(root);
 }
 
 // 1 分 K label（minute-end）是否屬於日盤：期/選 08:45–13:45、其他

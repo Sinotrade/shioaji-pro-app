@@ -449,12 +449,11 @@ it('resolving one futures metadata report retains another pending report in the 
     } } })!);
     expect(store.getTradingState().positions[0]!.quantity).toBe(1);
     expect(store.getTradingState().queries.positions.reasons).toContain('metadata-missing');
-    // what the position rows count of the recent deals
-    const lacking = () => store.recentFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'a' }, 5000);
-    expect(lacking()).toEqual([
-        expect.objectContaining({ tradeId: 'first', rows: 'counted' }),
-        expect.objectContaining({ tradeId: 'second', code: 'TXFI6', action: 'Buy', quantity: 1, rows: 'missing' })]);
-    expect(store.recentFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'other' }, 5000)).toEqual([]);
+    // of the two deals the position rows lack the second only
+    const { unshownFuturesDeals } = await import('./position-ledger');
+    expect(unshownFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'a' }, 'TXFI6'))
+        .toEqual({ missing: [expect.objectContaining({ tradeId: 'second', action: 'Buy', quantity: 1 })], maybe: [] });
+    expect(unshownFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'other' }, 'TXFI6')).toBeNull();
     expect(store.getTradingState().positionIssues).toHaveLength(1);
     await recovery();
     expect(mocks.positions).toHaveBeenCalledTimes(3);

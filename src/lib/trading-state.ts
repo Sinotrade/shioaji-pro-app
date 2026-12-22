@@ -18,6 +18,7 @@ import { PositionJournal } from './position-replay';
 import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
+import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal, resetPositionLedger } from './position-ledger';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
@@ -211,8 +212,11 @@ function raise(scope: TradingQueryScope, reason: ReconcileReason, message: strin
     entry.delete(cause); // re-insert so newer causes list last
     entry.set(cause, { at: ++reasonClock, message });
     reasonState[scope].set(reason, entry);
+    if (scope === 'positions' && MISSED_DEALS.includes(reason)) resetPositionLedger();
     syncQuery(scope);
 }
+/** Deals may be missing or unidentified: they cannot be counted against a snapshot. */
+const MISSED_DEALS: readonly ReconcileReason[] = ['disconnect', 'sequence-gap', 'untrackable-event', 'overflow', 'not-subscribed'];
 /** Clear causes of `reasons` raised at or before `through`. With `message`,
  *  clear only that cause key (the one the caller just resolved). */
 function resolve(scope: TradingQueryScope, reasons: readonly ReconcileReason[], through = Number.POSITIVE_INFINITY, message?: string) {
@@ -412,8 +416,6 @@ let resyncInFlight: Promise<void> | null = null;
 const snapshotEnds = new Map<string, number>();
 const snapshotStarts = new Map<string, number>();
 const changedSnapshotBooks = new Map<string, Set<string>>();
-/** Deals the position rows count. */
-const countedDeals = new WeakSet<OrderEventReport>();
 const seenFills = new Set<string>();
 const SEEN_FILL_LIMIT = 10000;
 const POSITION_ISSUE_LIMIT = 500;
@@ -533,6 +535,9 @@ function ensurePositionEnvironment() {
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear(); cancelGaps.clear();
     ++positionDealSequence;
+    resetPositionLedger();
+    for (const timer of unseenReads.values()) clearTimeout(timer);
+    unseenReads.clear();
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
     if (report.kind !== 'deal') return undefined;
@@ -656,6 +661,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     const key = accountKey(account);
     const version = accountDealVersions.get(key) ?? 0;
     const dealStart = positionDealSequence;
+    const readAt = Date.now();
     const parkedAtStart = new Map([...pendingDeals].filter(([pendingKey]) => positionMetaPending.has(pendingKey)));
     // A parked cash sell that only lacks the request-only 當沖先賣 flag waits
     // for this window's own place_order response. With none pending for the
@@ -677,9 +683,6 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         const previous = state.positions.filter(p => p.account && accountKey(p.account) === key);
         const books = new Set([...previous, ...rows].map(p => snapshotBookKey(p.code, bookCondition(p))));
         const changed = new Set<string>();
-        // applied to the rows this snapshot replaces while it was being read: it may not count them
-        const replaced = [...recentPositionDeals].filter(([k, d]) => countedDeals.has(d) && (recentPositionDealVersions.get(k) ?? 0) > dealStart
-            && dealAccount(d) && accountKey(dealAccount(d)!) === key).map(([, d]) => d);
         if (positionBaselines.has(key)) for (const book of books) {
             const quantity = (ps: AccountedPosition[], direction: string) => ps.filter(p => snapshotBookKey(p.code, bookCondition(p)) === book && p.direction === direction)
                 .reduce((sum, p) => sum + p.quantity, 0);
@@ -687,12 +690,15 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
             const sell = quantity(rows, 'Sell') - quantity(previous, 'Sell');
             if (buy > 0 || sell < 0) changed.add(`${book}:Buy`);
             if (sell > 0 || buy < 0) changed.add(`${book}:Sell`);
-            countDeals(key, book, Math.max(0, buy) + Math.max(0, -sell), Math.max(0, sell) + Math.max(0, -buy));
         }
-        for (const d of replaced) countedDeals.delete(d);
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
+        if (account.account_type === 'F') {
+            const net = new Map<string, number>();
+            for (const p of rows) net.set(p.code, (net.get(p.code) ?? 0) + (p.direction === 'Sell' ? -p.quantity : p.quantity));
+            readAgainFor(account, adoptLedgerSnapshot(account, net, readAt));
+        }
         const simulation = knownServerInfo()?.simulation;
         positionRowsFrom.set(key, { base: getApiBase(), simulation, confirmed: typeof simulation === 'boolean' });
         // Only classified reports may be retired by an authoritative read.
@@ -704,7 +710,6 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
             const settle = unclaimed.has(parkedKey) && positionMetaPending.has(parkedKey) && awaitsShortFlag(report);
             if ((positionMetaPending.has(parkedKey) || parkedAtStart.has(parkedKey)) && !settle) continue;
             if (settle) retired.add(parkedKey);
-            if ((recentPositionDealVersions.get(parkedKey) ?? 0) <= dealStart) countedDeals.add(report);
             const id = fillIdentity(report);
             if (id) rememberFill(id);
             const eventId = fillEventIdentity(report);
@@ -753,26 +758,22 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         else if (queuedPositionReads.has(key)) queuePositionRead(account);
     }
 }
-const recentPositionDeals = new Map<string, OrderEventReport>();
-/** A snapshot changed a futures book by `bought` / `sold` contracts: that is
- * the oldest deals the rows did not count. With deals of both sides open the
- * change does not tell which. */
-function countDeals(owner: string, book: string, bought: number, sold: number) {
-    if (!bought === !sold) return;
-    const open = [...new Map([...recentPositionDeals, ...pendingDeals])].filter(([, d]) => {
-        const account = d.kind === 'deal' && d.market === 'futures' && !countedDeals.has(d) ? dealAccount(d) : undefined;
-        return account && accountKey(account) === owner && !reportBody(d)?.subaccount
-            && snapshotBookKey(String(reportBody(d)?.full_code || d.code), '') === book;
-    }).sort((a, b) => (dealSeenAt.get(a[1]) ?? 0) - (dealSeenAt.get(b[1]) ?? 0)).map(([, d]) => d as Extract<OrderEventReport, { kind: 'deal' }>);
-    const side = bought ? 'Buy' : 'Sell';
-    if (open.some(d => d.action !== side)) return;
-    let left = bought || sold;
-    for (const d of open) {
-        if (d.quantity > left) return;
-        left -= d.quantity;
-        countedDeals.add(d);
-    }
+/** One more read for a snapshot that does not count a deal yet, late enough
+ * to be right about it (`latest`: when that deal arrived). */
+const unseenReads = new Map<string, ReturnType<typeof setTimeout>>();
+function readAgainFor(account: Account, latest: number | null) {
+    const key = accountKey(account);
+    clearTimeout(unseenReads.get(key));
+    unseenReads.delete(key);
+    if (latest === null) return;
+    unseenReads.set(key, setTimeout(() => {
+        unseenReads.delete(key);
+        ensurePositionEnvironment();
+        const now = tradableAccounts().find(a => accountKey(a) === key);
+        if (now && positionBaselines.has(key)) queuePositionRead(now);
+    }, Math.max(0, latest + LEDGER_TRUST_MS - Date.now())));
 }
+const recentPositionDeals = new Map<string, OrderEventReport>();
 /** A cash sell whose fill only lacks the request-only 當沖先賣 flag. */
 function awaitsShortFlag(report: OrderEventReport): boolean {
     const fill = positionFill(report, getAccountState().accounts, state.trades);
@@ -1400,11 +1401,8 @@ function confirmMutation(report: OrderEventReport) {
 let started = false;
 let hasConnected = false;
 let downSinceLive = false;
-/** When each deal report first arrived. */
-const dealSeenAt = new WeakMap<OrderEventReport, number>();
 function park(report: OrderEventReport, set: Set<string>) {
     const key = reportKey(report);
-    if (!dealSeenAt.has(report)) dealSeenAt.set(report, Date.now());
     if (!pendingDeals.has(key) && pendingDeals.size >= 500) {
         const oldest = pendingDeals.keys().next().value!;
         pendingDeals.delete(oldest); pendingDealVersions.delete(oldest);
@@ -1427,45 +1425,6 @@ function releasePositionMeta(key: string) {
         resolve('positions', ['metadata-missing'], undefined, MSG.positionContractMeta);
     }
     if (!orderMetaPending.has(key) && !pendingDeals.has(key)) pendingDealVersions.delete(key);
-}
-export interface RecentFuturesDeal {
-    tradeId: string;
-    code: string;
-    action: string | undefined;
-    quantity: number;
-    /** when it arrived (ms) */
-    at: number;
-    /** Whether the position rows count it. `missing`: it waits for the data of
-     * its order or contract (資料暫缺), or for the next read. `maybe`: it
-     * arrived before the last snapshot was complete. */
-    rows: 'counted' | 'missing' | 'maybe';
-}
-/** Futures deals of an account that arrived in the last `withinMs`, or that
- * the position rows may still not count. */
-export function recentFuturesDeals(account: { broker_id: string; account_id: string; account_type: string }, withinMs: number): RecentFuturesDeal[] {
-    const owner = accountKey(account);
-    const boundary = new Set(state.positionIssues.filter(i => i.reason === 'snapshot-boundary').map(i => i.reportKey));
-    const cutoff = snapshotStarts.get(owner);
-    const list: RecentFuturesDeal[] = [];
-    for (const [key, deal] of new Map([...recentPositionDeals, ...pendingDeals])) {
-        if (deal.kind !== 'deal' || deal.market !== 'futures') continue;
-        const waits = positionMetaPending.has(key);
-        const at = dealSeenAt.get(deal) ?? 0;
-        if (!waits && !boundary.has(key) && Date.now() - at >= withinMs) continue;
-        const body = reportBody(deal);
-        const of = dealAccount(deal);
-        if (!of || accountKey(of) !== owner || body?.subaccount) continue;
-        const code = String(body?.full_code || deal.code);
-        const received = pendingDealVersions.get(key);
-        const open = boundary.has(key);
-        // a deal that came after the snapshot was complete is not in it, also
-        // when that snapshot changed the book because of an earlier deal
-        const read = !(at / 1000 > (snapshotEnds.get(owner) ?? Infinity)) && (open || cutoff === undefined || received === undefined || received <= cutoff
-            || !!changedSnapshotBooks.get(owner)?.has(`${snapshotBookKey(code, '')}:${deal.action}`));
-        list.push({ tradeId: deal.tradeId, code, action: deal.action, quantity: deal.quantity, at,
-            rows: countedDeals.has(deal) || (!open && !waits) ? 'counted' : read ? 'maybe' : 'missing' });
-    }
-    return list;
 }
 /** `replayed`: the deal comes from pendingDeals (parked for a missing order row
  *  or contract), so it reached us before the read that built the row it now
@@ -1571,7 +1530,7 @@ function applyDeal(report: OrderEventReport, replayed = false) {
         rememberFill(fill.key);
         if (eventKey) rememberFill(eventKey);
         state = { ...state, positions: next };
-        countedDeals.add(report);
+        ledgerDealInRows(fill.account, key);
         const book = positionJournals.get(accountKey(fill.account))?.book(snapshotBookKey(fill.code, fill.condition));
         clearPositionProblems(fill.account, fill.code, fill.condition, ['unknown-fill'], { has: reportKey => !!book?.hasReport(reportKey) });
         const split = next.find(p => 'costUncertain' in p && p.costUncertain && p.code === fill.code
@@ -1833,7 +1792,12 @@ function start() {
                     recentPositionDeals.delete(oldest); recentPositionDealVersions.delete(oldest);
                 }
                 recentPositionDeals.set(reportKey(report), report);
-                dealSeenAt.set(report, Date.now());
+                const body = reportBody(report);
+                if (account?.account_type === 'F' && canTrade(account) && !body?.subaccount && (report.action === 'Buy' || report.action === 'Sell')) {
+                    const row = body?.full_code ? undefined : state.trades.find(t => isDealOf(t, report) && t.account && accountKey(t.account) === accountKey(account));
+                    noteLedgerDeal(account, String(body?.full_code || row?.contract.target_code || row?.contract.code || report.code),
+                        { key: reportKey(report), tradeId: report.tradeId, action: report.action, quantity: report.quantity, at: Date.now() });
+                }
                 recentPositionDealVersions.set(reportKey(report), version);
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);

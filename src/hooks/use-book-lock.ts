@@ -2,7 +2,7 @@
 
 import { bookLockState, type BookLock } from '../lib/book-lock';
 import type { DisplayBook } from '../lib/display-book';
-import { limitsSameDay, quoteReference, type LimitContract } from '../lib/limit-state';
+import { limitsSameDay, quoteReference, sessionValuesKnown, type LimitContract } from '../lib/limit-state';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot, SseTick } from '../lib/types/market';
 import { useStreamStatus } from './use-stream';
@@ -21,6 +21,6 @@ export function useBookLock(
 ): BookLock | null {
     const live = useStreamStatus() === 'live';
     if (!contract) return null;
-    const sameDay = limitsSameDay(contract, quoteReference(quote?.tick, snapshot));
+    const sameDay = sessionValuesKnown(contract) && limitsSameDay(contract, quoteReference(quote?.tick, snapshot));
     return bookLockState(book, contract, { live, sameDay });
 }

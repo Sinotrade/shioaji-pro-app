@@ -27,6 +27,8 @@ import { isTauri } from '../lib/runtime';
 import { ForeignServerChip } from './foreign-server-chip';
 import { ServerModeBadge } from './server-mode-badge';
 import { SettingsDialog } from './settings-dialog';
+import { useShortcutKeys } from '../hooks/use-shortcut-keys';
+import { onShortcutSettingsRequest, openAwayFromFocus } from '../lib/shortcuts/guards';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
 import { STREAM_LABEL } from '../lib/connection-indicator';
@@ -225,10 +227,15 @@ export function HudHeader({
     const [settingsOpen, setSettingsOpen] = useState(false);
     useEffect(() => { if (appearanceRequest) setSettingsOpen(true); }, [appearanceRequest]);
     const [layoutLibOpen, setLayoutLibOpen] = useState(false);
+    useEffect(() => onShortcutSettingsRequest(() => setSettingsOpen(true)), []);
+    useShortcutKeys({
+        'settings.open': openAwayFromFocus(() => setSettingsOpen(true)),
+        'layouts.open': openAwayFromFocus(() => setLayoutLibOpen(true)),
+    });
 
     useEffect(() => {
         let cleanup: (() => void) | undefined;
-        listenTrayEvents(() => setServerMgrOpen(true)).then((un) => {
+        listenTrayEvents(openAwayFromFocus(() => setServerMgrOpen(true))).then((un) => {
             cleanup = un;
         });
         const t = setTimeout(() => checkForUpdates(true), 8000);
