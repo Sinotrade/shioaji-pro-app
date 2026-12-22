@@ -19,6 +19,8 @@ const m = vi.hoisted(() => ({
     updatedAt: 1,
     live: true,
     statusChanged: null as (() => void) | null,
+    cached: undefined as unknown,
+    heartbeat: null as (() => void) | null,
     tick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
     accounts: [] as Account[],
     positions: [] as unknown[],
@@ -36,12 +38,12 @@ vi.mock('./stream', () => ({
     onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
     onOddLotTick: () => () => undefined,
     onAnyBidAsk: () => () => undefined,
-    onStreamEvent: () => () => undefined,
+    onStreamEvent: (_e: string, cb: () => void) => { m.heartbeat = cb; return () => undefined; },
 }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts,
     selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null, selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.updatedAt, needsReconcile: m.dirty, error: null, reasons: m.reasons }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
@@ -112,8 +114,9 @@ beforeAll(async () => {
 
 beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // a stop that waited is sent only in session
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1; m.live = true;
+    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1; m.live = true; m.cached = undefined;
     for (const f of [m.place, m.notify, m.ensure, m.refreshed]) f.mockReset();
     m.refreshed.mockResolvedValue([]);
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
@@ -441,5 +444,428 @@ describe('a partial close leaves the cost estimated, the quantity known (cost-es
         estimated('snapshot-boundary');
         await tick('TMFR1', 22800);
         expect(sent()).toEqual([5, 5]);
+    });
+});
+
+describe('a stop whose lots are all reserved by another exit waits instead of ending', () => {
+    const titles = () => m.notify.mock.calls.map(([n]) => n.title as string);
+    const WAITING = '停損等待中';
+    /** Long 5: A (5 lots) is working, B (5 lots, chart) has been touched. */
+    const waiting = async () => {
+        m.place.mockClear();
+        m.notify.mockClear();
+        await firstFired();
+        await tick('TMFR1', 22800);
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(1);
+        expect(titles()).toContain(WAITING);
+        expect(titles()).not.toContain('停損未送出');
+    };
+
+    it('the first exit fills partly: the rest goes out when it ends, without a tick, whatever comes first', async () => {
+        for (const order of [['deal', 'cancel'], ['cancel', 'deal']]) {
+            await waiting();
+            for (const step of order) {
+                if (step === 'cancel') await operation('Cancel', 2);
+                else { hold(2); await deal(3); }
+            }
+            expect(sent(), order.join(' ')).toEqual([5, 2]);
+            await tick('TMFR1', 22790);
+            expect(sent()).toEqual([5, 2]);
+            expect(armed()).toHaveLength(0);
+            expect(titles().filter(t => t === WAITING)).toHaveLength(1);
+        }
+    });
+
+    it('cancel (with or without its quantity), two fills and the listing in every order, the position in time or late: the rest once, never more', async () => {
+        const orderings = (xs: string[]): string[][] => xs.length < 2 ? [xs] : xs.flatMap(x => orderings(xs.filter(y => y !== x)).map(r => [x, ...r]));
+        const final = { ...row('Cancelled', 3, 2), status: { ...row('Cancelled', 3, 2).status,
+            deals: [{ seq: 'a', quantity: 1, price: 1, ts: 1 }, { seq: 'b', quantity: 2, price: 1, ts: 1 }] } };
+        for (const returned of [2, undefined]) for (const late of [false, true]) for (const order of orderings(['cancel', 'a', 'b', 'listing'])) {
+            let held = 5;
+            const fill = async (n: number, no: string) => { held -= n; if (!late) hold(held); await deal(n, no); if (late) hold(held); };
+            const step: Record<string, () => Promise<void>> = {
+                cancel: () => operation('Cancel', returned),
+                a: () => fill(1, 'a'),
+                b: () => fill(2, 'b'),
+                listing: async () => { listed(final); await wait(0); },
+            };
+            await waiting();
+            const label = `${order.join(' ')} returned=${returned} late=${late}`;
+            for (const name of order) {
+                await step[name]!();
+                await tick('TMFR1', 22790);
+                expect([[5], [5, 2]], label).toContainEqual(sent());
+            }
+            expect(sent(), label).toEqual([5, 2]);
+            expect(armed(), label).toHaveLength(0);
+        }
+    }, 60_000);
+
+    it('cancelled in full: all of it; filled in full: ends quietly, nothing sent', async () => {
+        await waiting();
+        await operation('Cancel', 5);
+        expect(sent()).toEqual([5, 5]);
+
+        await waiting();
+        m.notify.mockClear();
+        await deal(5); // the position has not taken it yet
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        hold(0);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(0);
+        expect(titles()).not.toContain('停損未送出');
+    });
+
+    it('refused by the broker: all of it', async () => {
+        await waiting();
+        await operation('New', undefined, '99');
+        expect(sent()).toEqual([5, 5]);
+    });
+
+    it('the Cancel states no returned quantity: not before the fills are certain', async () => {
+        await waiting();
+        m.refreshed.mockRejectedValue(new Error('offline'));
+        await operation('Cancel');
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        listed(row('Cancelled', 3, 2)); // 對帳
+        await wait(0);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('position unknown when the first exit ends: not before it is known', async () => {
+        await waiting();
+        m.dirty = true;
+        m.reasons = ['metadata-missing'];
+        await deal(3);
+        await operation('Cancel', 2);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        m.dirty = false;
+        m.reasons = [];
+        m.updatedAt = 2;
+        hold(2);
+        await tick('TMFR1', 22780);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('the price came back: still armed for what is left, sent on the next touch', async () => {
+        await waiting();
+        await tick('TMFR1', 22850);
+        hold(2);
+        await deal(3);
+        await operation('Cancel', 2);
+        expect(sent()).toEqual([5]);
+        await tick('TMFR1', 22800);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('cancel, pause and edit while waiting', async () => {
+        await waiting();
+        await engine.removeTrigger(armed()[0]!.id);
+        await operation('Cancel', 5);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+
+        await waiting();
+        await engine.setTriggerPaused(armed()[0]!.id, true);
+        await operation('Cancel', 5);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        expect(armed()[0]!.paused).toBe(true);
+
+        await waiting();
+        await engine.modifyTrigger(armed()[0]!.id, { price: 22700 });
+        await operation('Cancel', 5);
+        await tick('TMFR1', 22750);
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(1);
+    });
+
+    it('its validity ends while waiting: it lapses, nothing is sent', async () => {
+        m.place.mockClear();
+        await firstFired();
+        await engine.modifyTrigger(armed()[0]!.id, { validity: { type: 'date', until: Date.now() + 60_000 } as never });
+        await tick('TMFR1', 22850);
+        await tick('TMFR1', 22800);
+        await wait(61_000);
+        await operation('Cancel', 5);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(0);
+    });
+
+    it('a reload while waiting: still there; past at the first tick is 待確認, otherwise it watches on', async () => {
+        for (const [price, pending] of [[22790, true], [22850, false]] as const) {
+            await waiting();
+            await boot(true);
+            hold(5);
+            m.trades = [row('Submitted', 0, 0)];
+            await tick('TMFR1', price);
+            await operation('Cancel', 5);
+            expect(armed()).toHaveLength(1);
+            expect(!!armed()[0]!.pending).toBe(pending);
+            expect(sent()).toEqual([5]);
+            if (!pending) { await tick('TMFR1', 22800); expect(sent()).toEqual([5, 5]); }
+        }
+    });
+
+    it('nothing held at all is not a wait: ends as before', async () => {
+        await firstFired();
+        hold(0);
+        await tick('TMFR1', 22800);
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(0);
+        expect(titles()).toContain('停損未送出');
+    });
+
+    it('two 2-lot stops on one tick, the first fills 1: the other lot is closed too', async () => {
+        orders = 0;
+        await boot();
+        hold(2);
+        const stop = { code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' } as const;
+        await engine.addTrigger(stop, TMF as never);
+        await engine.addChartExit(stop, TMF as never);
+        await tick('TMFR1', 23000);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([2]);
+        const status = { status: 'Filled', deal_quantity: 1, cancel_quantity: 1, deals: [{ seq: 'd1', quantity: 1, price: 1, ts: 1 }] };
+        hold(1);
+        m.dirty = true;
+        m.reasons = ['cost-estimate'];
+        await deal(1);
+        const order = { ...row('Filled', 1, 1).order, quantity: 2 };
+        m.trades = [{ ...row('Filled', 1, 1), order, status }];
+        await emit(edit(fNew!, { order: { id: 'exit-1', quantity: 2, account: F1, action: 'Sell' }, contract: { code: 'TMF', full_code: 'TMFL6' },
+            operation: { op_type: 'Cancel', op_code: '00', op_msg: '' }, status: { cancel_quantity: 1 }, event_id: `v1:FO:S:R:${++seq}` }));
+        expect(sent()).toEqual([2, 1]);
+    });
+
+    it('stock bracket: both legs stay armed while waiting, then the rest goes out once', async () => {
+        await stockFired('plain', 2000);
+        void engine.removeTrigger(armed()[0]!.id);
+        await wait(0);
+        engine.armBracketGroup({ group: 'b', bracketId: 'b', env: SIM, account: { account_type: 'S', broker_id: S1.broker_id, account_id: S1.account_id },
+            code: '2330', orderCode: '2330', entryAction: 'Buy', stopPrice: 970, takePrice: 1090, quantity: 2 });
+        await tick('2330', 985);
+        await tick('2330', 970);
+        expect(sent()).toEqual([2]);
+        expect(armed()).toHaveLength(2);
+        expect(engine.isGroupProcessed(SIM, 'b')).toBe(false);
+        stock(1000);
+        m.updatedAt = 2;
+        listed(stockRow(1, 1));
+        await wait(0);
+        expect(sent()).toEqual([2, 1]);
+        expect(armed()).toHaveLength(0);
+    });
+
+    /** Ticks every 15 s for `minutes`, as on a quiet but live market. */
+    const watch = async (minutes: number) => { for (let i = 0; i < minutes * 4; i++) { await wait(15_000); await tick('TMFR1', 22790); } };
+    const pending = () => armed().map(t => !!t.pending);
+    const body = () => m.notify.mock.calls.map(([n]) => n.body as string).at(-1);
+    const buy = (quantity: number) => emit(edit(fDeal!, { trade_id: 'other', exchange_seq: `b${++seq}`, quantity, action: 'Buy',
+        code: 'TMF', full_code: 'TMFL6', broker_id: F1.broker_id, account_id: F1.account_id, event_id: `v1:FD:S:R:${++seq}` }));
+
+    it('the stream was silent when the first exit ends: 待確認, not sent at the old price', async () => {
+        await waiting();
+        await wait(60 * 60_000);
+        await operation('Cancel', 5);
+        expect(sent()).toEqual([5]);
+        expect(pending()).toEqual([true]);
+        expect(body()).toContain('行情已中斷');
+        await tick('TMFR1', 22780);
+        expect(sent()).toEqual([5]);
+    });
+
+    it('silent, but the first exit filled in full: ends quietly', async () => {
+        await waiting();
+        await wait(60 * 60_000);
+        hold(0);
+        await deal(5);
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(0);
+    });
+
+    it('the session of the last price is over, heartbeats still come: 待確認', async () => {
+        for (const [last, end] of [['13:44:50', '13:45:20'], ['13:44:50', '15:00:10']] as const) {
+            vi.setSystemTime(new Date(`2026-12-22T${last}+08:00`));
+            await waiting();
+            const ms = Date.parse(`2026-12-22T${end}+08:00`) - Date.now();
+            for (let left = ms; left > 0; left -= 30_000) { await wait(Math.min(30_000, left)); m.heartbeat!(); }
+            await operation('Cancel', 5);
+            expect(sent(), end).toEqual([5]);
+            expect(pending(), end).toEqual([true]);
+            expect(body(), end).toContain('已收盤');
+        }
+    });
+
+    it('settled by a stable partly filled listing: read back, sent once the read is final', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        m.refreshed.mockResolvedValue([row('Cancelled', 3, 2)]);
+        engine.applyExitTrade(row('PartFilled', 3, 0) as never, { settle: true });
+        await wait(0);
+        expect(sent()).toEqual([5]);
+        await wait(3000);
+        expect(m.refreshed).toHaveBeenCalledTimes(1);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('the Cancel states no returned quantity and the first read is not final: the next one is', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        m.refreshed.mockResolvedValue([row('PartFilled', 3, 0)]);
+        await operation('Cancel');
+        expect(sent()).toEqual([5]);
+        m.refreshed.mockResolvedValue([row('Cancelled', 3, 2)]);
+        await wait(3000);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('never final: a bounded number of reads, then 待確認 with its actions', async () => {
+        for (const how of ['rejected', 'missing'] as const) {
+            await waiting();
+            m.refreshed.mockReset();
+            if (how === 'rejected') m.refreshed.mockRejectedValue(new Error('offline')); else m.refreshed.mockResolvedValue([]);
+            hold(2);
+            await deal(3);
+            await operation('Cancel');
+            await watch(10);
+            expect(sent(), how).toEqual([5]);
+            expect(m.refreshed.mock.calls.length, how).toBe(4); // at the Cancel, then three
+            expect(pending(), how).toEqual([true]);
+            expect(titles().filter(t => t.includes('待確認')), how).toHaveLength(1);
+            expect(body(), how).toContain('成交數量無法確認');
+            await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
+            await wait(0);
+            expect(sent(), how).toEqual([5, 2]);
+        }
+    });
+
+    it('a read that never answers counts as failed: 待確認; a late answer then sends nothing', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        let answer!: (rows: unknown[]) => void;
+        m.refreshed.mockReturnValue(new Promise(r => { answer = r; }));
+        await operation('Cancel');
+        await watch(2);
+        expect(pending()).toEqual([true]);
+        expect(body()).toContain('成交數量無法確認');
+        answer([row('Cancelled', 3, 2)]);
+        await wait(0);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        expect(pending()).toEqual([true]);
+    });
+
+    it('a slow answer while it still waits is used', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        let answer!: (rows: unknown[]) => void;
+        m.refreshed.mockReturnValue(new Promise(r => { answer = r; }));
+        await operation('Cancel');
+        await wait(20_000);
+        expect(sent()).toEqual([5]);
+        answer([row('Cancelled', 3, 2)]);
+        await wait(0);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('a product whose day session runs to 16:15 is not closed at 13:45', async () => {
+        for (const [kind, last, end, goes] of [['C', '13:44:50', '13:46:00', true], ['C', '14:00:00', '14:01:00', true],
+            ['C', '16:14:30', '16:15:30', false], ['I', '13:44:50', '13:46:00', false]] as const) {
+            const label = `${kind} ${last} ${end}`;
+            m.cached = { ...TMF, underlying_kind: kind };
+            vi.setSystemTime(new Date(`2026-12-22T${last}+08:00`));
+            await waiting();
+            await wait(Date.parse(`2026-12-22T${end}+08:00`) - Date.now());
+            await operation('Cancel', 5);
+            expect(sent(), label).toEqual(goes ? [5, 5] : [5]);
+            expect(pending(), label).toEqual(goes ? [] : [true]);
+        }
+    });
+
+    it('never final, but nothing is held any more: ends quietly', async () => {
+        await waiting();
+        m.refreshed.mockRejectedValue(new Error('offline'));
+        hold(0);
+        await operation('Cancel');
+        expect(sent()).toEqual([5]);
+        expect(armed()).toHaveLength(0);
+        expect(titles().filter(t => t.includes('待確認'))).toHaveLength(0);
+    });
+
+    it('never final and the price came back: 待確認 on the next touch', async () => {
+        await waiting();
+        await tick('TMFR1', 22850);
+        m.refreshed.mockRejectedValue(new Error('offline'));
+        await operation('Cancel');
+        for (let i = 0; i < 4; i++) { await wait(15_000); await tick('TMFR1', 22850); }
+        expect(pending()).toEqual([false]);
+        await tick('TMFR1', 22800);
+        expect(pending()).toEqual([true]);
+        expect(sent()).toEqual([5]);
+    });
+
+    it('the position stays unknown after the first exit ended: 待確認, no endless wait', async () => {
+        await waiting();
+        m.dirty = true;
+        m.reasons = ['metadata-missing'];
+        await operation('Cancel', 5);
+        await watch(2);
+        expect(pending()).toEqual([true]);
+        expect(body()).toContain('剩餘部位無法確認');
+        expect(sent()).toEqual([5]);
+    });
+
+    it('lots bought while waiting are closed too', async () => {
+        await waiting();
+        hold(8);
+        await buy(3);
+        await tick('TMFR1', 22795);
+        expect(sent()).toEqual([5]);
+        hold(3);
+        await deal(5);
+        expect(sent()).toEqual([5, 3]);
+    });
+
+    it('lots nothing reported: never ended as 沒有剩餘部位 while lots are held', async () => {
+        await waiting();
+        hold(8);
+        await tick('TMFR1', 22795);
+        hold(3);
+        await deal(5);
+        await tick('TMFR1', 22790);
+        expect(armed()).toHaveLength(1);
+        await watch(2);
+        expect(pending()).toEqual([true]);
+        expect(sent()).toEqual([5]);
+    });
+
+    it('stock: a lot bought while waiting, in shares', async () => {
+        await stockFired('chart', 2000);
+        await tick('2330', 980);
+        expect(armed()).toHaveLength(1);
+        const report = (id: string, action: string, quantity: number) => emit(normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: { trade_id: id,
+            exchange_seq: `s${++seq}`, seqno: 's', ordno: 'o', action, code: '2330', price: 980, quantity, order_lot: 'Common', order_cond: 'Cash',
+            broker_id: S1.broker_id, account_id: S1.account_id, ts: 1 } } })!);
+        stock(3000);
+        await report('other', 'Buy', 1);
+        stock(1000);
+        await report('exit-1', 'Sell', 2);
+        expect(sent()).toEqual([2, 1]);
+    });
+
+    it('the notice says that cancelling the other order sends this one', async () => {
+        await waiting();
+        expect(body()).toContain('自己刪單');
     });
 });
