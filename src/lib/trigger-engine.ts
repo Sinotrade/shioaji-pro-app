@@ -540,8 +540,9 @@ export const TIME_CHECK_MS = 1000;
  * right before its first request: the order leaves the list and the market
  * close is returned (nothing is sent from then on), or null when it was
  * cancelled, paused or outlived meanwhile: do nothing. Without a `begin` it
- * keeps waiting and is tried again. */
-type TimedFlatten = (t: TriggerOrder, begin: () => number | null) => Promise<void>;
+ * keeps waiting and is tried again. Resolves 'next' when only its own product
+ * keeps it waiting: the one due after it is tried at once (#585). */
+type TimedFlatten = (t: TriggerOrder, begin: () => number | null) => Promise<void | 'next'>;
 let timedFlatten: TimedFlatten | null = null;
 export function onTimedFlatten(handler: TimedFlatten): void {
     timedFlatten = handler;
@@ -586,10 +587,11 @@ function dueFlatten(t: TriggerOrder, env: string | null, now: number) {
     }
 }
 
-/** The first one due tries to run (one at a time; the next right after it). */
-function tryFlatten() {
+/** The first one due tries to run (one at a time; the next right after it).
+ * `skipped`: refused in this round for their own product only. */
+function tryFlatten(skipped: readonly string[] = []) {
     if (flattenTrying || !timedFlatten || !flattenWaits.size || getStreamStatus() !== 'live') return;
-    const next = triggers.filter(t => flattenWaits.has(t.id) && t.env === currentProtectionEnv())
+    const next = triggers.filter(t => flattenWaits.has(t.id) && !skipped.includes(t.id) && t.env === currentProtectionEnv())
         .sort((a, b) => a.time!.at - b.time!.at)[0];
     if (!next) return;
     let begun = false;
@@ -606,9 +608,10 @@ function tryFlatten() {
         return wait.closeAt;
     };
     flattenTrying = true;
-    void timedFlatten(next, begin).catch(() => undefined).then(() => {
+    void timedFlatten(next, begin).catch(() => undefined).then(r => {
         flattenTrying = false;
         if (begun) checkTimed();
+        else if (r === 'next') tryFlatten([...skipped, next.id]);
     });
 }
 

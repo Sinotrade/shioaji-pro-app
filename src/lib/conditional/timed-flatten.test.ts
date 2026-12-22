@@ -20,7 +20,7 @@ vi.mock('../trigger-engine', () => ({ getDisplayTriggers: () => m.triggers, remo
     onTimedFlatten: (h: typeof m.handler) => { m.handler = h; } }));
 vi.mock('../bracket', () => ({ getBrackets: () => [] }));
 vi.mock('../execution/background', () => ({ getBackgroundPrograms: () => [], beginWindowFlatten: m.begin, endWindowFlatten: m.end,
-    keepWindowFlatten: () => undefined, stillHoldingFlatten: async () => true }));
+    flattenPausedCloses: () => [], keepWindowFlatten: () => undefined, stillHoldingFlatten: async () => true }));
 vi.mock('../protection-env', () => ({ currentProtectionEnv: () => 'e' }));
 vi.mock('../trade', () => ({ notify: m.notify }));
 vi.mock('./flatten', async orig => ({ ...(await orig<typeof import('./flatten')>()), executeFlatten: m.execute }));
