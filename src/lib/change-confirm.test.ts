@@ -55,6 +55,7 @@ it('收到這筆改價被拒的回報就是被拒；其他委託、帳戶或刪�
     m.report!(report({ action: 'Sell' }));
     m.report!(report({ failed: false, opCode: '00' }));
     m.report!(report({}, { ...account, account_id: 'other' }));
+    m.report!(report({}, { ...account, broker_id: 'other' })); // 書號只在同一分公司內不重複
     await vi.advanceTimersByTimeAsync(600);
     expect(result).toBeUndefined();
     m.report!(report());
