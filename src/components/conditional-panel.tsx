@@ -283,19 +283,22 @@ function RowActions({ row, expanded, onToggle, compact }: {
             // 拆成幾筆時先列出來，再按一次才送
             // 內容由主視窗算（只有它讀持倉）：先請它重算，收到才列出來
             const ask = ++planAsk.current;
-            shownParts.current = null;
+            // 現在看來不必拆的：還沒收到就按第二次也照送，不讓使用者多按一次；送出時引擎會再核對，要拆就不送
+            shownParts.current = pendingRow && pendingSendPlan(pendingRow) === null ? [] : null;
             setMessage(null);
+            const unknown = () => { shownParts.current = null; setMessage({ tone: 'err', text: PLAN_UNKNOWN }); };
             void requestPendingPrices().then(() => {
                 if (ask !== planAsk.current) return;
                 const plan = pendingRow ? pendingSendPlan(pendingRow) : null;
-                if (plan === undefined) { setMessage({ tone: 'err', text: PLAN_UNKNOWN }); return; }
+                if (plan === undefined) { unknown(); return; }
                 shownParts.current = plan ? plan.steps[0]!.parts : [];
                 if (plan) setMessage({ tone: 'muted', text: `送出時會拆單：${secretMoney(planText(plan))}` });
-            }).catch(() => { if (ask === planAsk.current) setMessage({ tone: 'err', text: PLAN_UNKNOWN }); });
+            }).catch(() => { if (ask === planAsk.current) unknown(); });
             return;
         }
         if (!allowUnpast && !confirm.settled()) return;
         const parts = shownParts.current;
+        planAsk.current++; // 按下去之後才到的回覆不再改畫面
         if (!parts) { confirm.arm(null); setMessage({ tone: 'err', text: PLAN_UNKNOWN }); return; }
         confirm.arm(null);
         void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast, parts }));

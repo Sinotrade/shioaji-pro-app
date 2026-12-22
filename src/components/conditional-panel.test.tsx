@@ -190,6 +190,27 @@ describe('ConditionalPanel', () => {
         } finally { m.plan = null; }
     });
 
+    it('不必拆的待確認：主視窗還沒回覆就按第二次，照送、不說部位確認中；要拆的仍等列出來', async () => {
+        const { requestPendingPrices } = await import('../lib/trigger-engine');
+        m.sources = sources({ triggers: [trig({ pending: { price: 47800, at: 1, reason: 'restart' } })] });
+        const r = render();
+        try {
+            vi.mocked(requestPendingPrices).mockReturnValueOnce(new Promise(() => undefined));
+            await click(button(r, '現在送出'));
+            await click(button(r, '確認送出'));
+            expect(text(r.root)).not.toContain('部位確認中');
+            // 帶空的各筆口數回去核對：其實要拆的話，引擎會擋下
+            expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [] });
+            m.resolve.mockClear();
+            m.plan = { steps: [{ label: '平倉賣出', parts: [5, 1] }], type: '市價' };
+            vi.mocked(requestPendingPrices).mockReturnValueOnce(new Promise(() => undefined));
+            await click(button(r, '現在送出'));
+            await click(button(r, '確認送出'));
+            expect(m.resolve).not.toHaveBeenCalled();
+            expect(text(r.root)).toContain('部位確認中');
+        } finally { m.plan = null; }
+    });
+
     it('a 待確認 trigger: 現在送出 needs a confirm click; 保留盯價 keeps it', async () => {
         m.sources = sources({ triggers: [trig({ pending: { price: 47800, at: 1, reason: 'restart' } })] });
         const r = render();
