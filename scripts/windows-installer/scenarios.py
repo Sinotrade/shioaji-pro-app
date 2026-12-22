@@ -416,12 +416,17 @@ def uninstall_box(who):
             for h in w.controls():
                 if cls(h) == "Button" and u.GetWindowLongW(h, -16) & 0xF in (2, 3):
                     return w, h
-    for tick in (False, True):
-        state = "on" if tick else "off"
-        say(f"-- uninstall with the box {state}")
+    def close_button():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and text(h).replace("&", "") == "Close" and u.IsWindowEnabled(h):
+                    return w, h
+    esc_closes = {}
+    for state, file, tick in (("published", release_file(OLD_VERSION), False), ("off", NEW, False), ("on", NEW, True)):
+        say(f"-- uninstall: {state}")
         marker(who)
         # Named, because the installer goes back to the folder of the /D= test above.
-        check(run(who, f"{NEW} /S /D={me_dir(who)}") == 0, "installed in the usual folder")
+        check(run(who, f"{file} /S /D={me_dir(who)}") == 0, "installed in the usual folder")
         who.start(f'"{me_dir(who)}\\uninstall.exe"')
         found = wait_for("uninstaller", with_box, 30)
         if not check(bool(found), "the uninstaller asks"):
@@ -443,11 +448,20 @@ def uninstall_box(who):
             time.sleep(1)
         wait_for("App gone", lambda: not Path(me_dir(who), APP).exists(), 40)
         time.sleep(3)
-        for w in setups():
-            w.shot(f"uninstall-3-end-{state}")
-            press(ESC)
+        found = wait_for("Close button", close_button, 30)
+        if not check(bool(found), "the last page has a Close button that works"):
+            dump()
+            return
+        w, close = found
+        w.shot(f"uninstall-3-end-{state}")
+        press(ESC)
         time.sleep(3)
-        check(not setups(), "the uninstaller has ended")
+        esc_closes[state] = not setups()
+        if setups():
+            w.press_button(close)
+            time.sleep(3)
+        check(not setups(), "Close ends the uninstaller")
+        check(esc_closes[state] == esc_closes["published"], f"Esc does the same as in the published uninstaller (closes it: {esc_closes[state]})")
         s = snapshot(who)
         check(not s["apps"] and not s["exes"] and not s["links"], "entry, files and shortcuts are gone")
         check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
@@ -516,6 +530,16 @@ def two_copies():
 
 
 # ---- looks: high contrast, no dark button theme ----------------------------
+def inside(w, label):
+    """The button `label` can be seen completely."""
+    h = next(h for h in w.controls() if cls(h) == "Button" and text(h) == label)
+    r, area = rect(h), W.RECT()
+    u.GetClientRect(w.h, C.byref(area))
+    corner = W.POINT(0, 0)
+    u.ClientToScreen(w.h, C.byref(corner))
+    check(r[0] >= corner.x and r[1] >= corner.y and r[2] <= corner.x + area.right and r[3] <= corner.y + area.bottom, f"button {label} is inside the window")
+
+
 def looks():
     who = User("sjtest", admin=False)
     marker(who)
@@ -551,17 +575,34 @@ def looks():
         set_resolution(*size)
         if not check(set_scale(percent), f"display scale is {percent}%"):
             continue
+        check(not setups(), "no window is left from before")
         p = who.start(f"{NEW} /SJLANG=1028")
-        window(ZH["now"]).shot(f"zh-{percent}-08-update")
-        press(ESC)
-        p.wait(10)
+        w = window(ZH["now"])
+        w.shot(f"zh-{percent}-08-update")
+        inside(w, ZH["update"])
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
         p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
         w = window(ZH["me"])
         w.shot(f"zh-{percent}-01-options")
+        inside(w, ZH["install"])
         w.set_text(w.edit(), "x")
         w.shot(f"zh-{percent}-04-error")
-        press(ESC)
-        p.wait(10)
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+    say("-- the display scale changes while the window is open")
+    set_resolution(1920, 1080)
+    for first, then in ((100, 175), (175, 100)):
+        check(set_scale(first), f"display scale is {first}%")
+        p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
+        w = window(ZH["me"])
+        before = [(h, rect(h)[2] - rect(h)[0], rect(h)[3] - rect(h)[1]) for h in w.controls()]
+        check(set_scale(then), f"display scale is {then}%")
+        w.shot(f"zh-{first}-to-{then}-31-options")
+        inside(w, ZH["install"])
+        check(before == [(h, rect(h)[2] - rect(h)[0], rect(h)[3] - rect(h)[1]) for h in w.controls()], "every control keeps its size")
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
     set_scale(100)
     set_resolution(1024, 768)
     high_contrast(True)
