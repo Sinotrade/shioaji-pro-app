@@ -40,16 +40,17 @@ TEST_WATCHLIST = [
 CELLS = [
     ("assistant", 0, 0, 5, 30),
     ("watchlist", 5, 0, 4, 30),
-    ("intraday", 9, 0, 4, 20),
-    ("chart", 13, 0, 7, 20),
-    ("tape", 9, 20, 4, 10),
-    ("dock", 13, 20, 7, 10),
-    ("depth", 20, 0, 4, 7),
-    ("flash", 20, 7, 4, 23),
+    ("intraday", 9, 0, 4, 15),
+    ("chart", 13, 0, 7, 21),
+    ("depth", 9, 15, 4, 7),
+    ("tape", 9, 22, 4, 8),
+    ("dock", 13, 21, 7, 9),
+    ("flash", 20, 0, 4, 30),
 ]
 WS = {
     "blocks": [{"id": f"{t}-0", "type": t, "pin": None} for t, *_ in CELLS],
     "layout": [{"i": f"{t}-0", "x": x, "y": y, "w": w, "h": h, "minW": 2, "minH": 3} for t, x, y, w, h in CELLS],
+    "fillHeight": True,
 }
 
 BLOCKED_ORDER_PATHS = (
