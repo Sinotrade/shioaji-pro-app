@@ -1,5 +1,6 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { reloadAfterRecovery } from '../lib/chart-history-recovery';
 // src/components/intraday-wall.tsx — 當日走勢牆: a grid of compact
 // intraday (分時) charts driven by a chosen watchlist, with a
 // configurable layout (cols×rows) and paging when the list doesn't fit.
@@ -441,6 +442,7 @@ function MiniIntraday({
         setLoading(true);
         setEmpty(false);
         let cancelled = false;
+        let stopWaiting = () => {};
         // 價格/美國線/均價/量能資料清空（filler 時段軸另外處理）
         const clearSeries = () => {
             priceRef.current?.setData([]);
@@ -657,9 +659,12 @@ function MiniIntraday({
                 loadedRef.current = loadKey;
                 chartApiRef.current?.timeScale().fitContent();
             })
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (cancelled) return;
-                // 失敗 — 開空框架讓 live 直接畫，歷史由使用者手動更新
+                // 失敗 — 開空框架讓 live 直接畫，歷史由使用者手動更新；
+                // 連線還沒接上造成的，恢復後重抓一次（#398）
+                stopWaiting = reloadAfterRecovery(error,
+                    { contract, start: dateStrOffset(4), end: dateStrOffset(-1), revision: reloadSeq }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
             })
@@ -668,6 +673,7 @@ function MiniIntraday({
             });
         return () => {
             cancelled = true;
+            stopWaiting();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contract, reloadSeq, themeKey, dispKey]);

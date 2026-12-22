@@ -75,7 +75,8 @@ past success or conversation text.
   visible height. Keep existing panel `id`s to keep their hidden settings
   (accounts, quantities, indicators); a new `id` creates a panel. Always keep
   your own AI Agent panel. Settings in v1: chart `interval`
-  (`1m`/`5m`/`15m`/`60m`/`1D`), `session`, `ohlc`, `high_low`; intraday
+  (`<N>m` with N = 1-240, no leading zero, e.g. `1m`/`5m`/`15m`/`30m`/`60m`,
+  or `1D`), `session`, `ohlc`, `high_low`; intraday
   `session`; chainmap `view` (`rank`/`rotation`/`heat`) and `kind`
   (`all`/`chain`/`theme`/`industry`); holdingmap `form` (`bubble`/`lanes`) and
   `grouping` (`sector`/`chain`/`theme`). A chainmap or holdingmap setting

@@ -6,6 +6,7 @@ import type { Account } from '../lib/types/portfolio';
 
 const m = vi.hoisted(() => ({ result: { data: undefined as unknown, loading: false, error: null as string | null }, refresh: vi.fn(), simulation: false }));
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'X', signed: true, person_id: '', username: '' }];
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ loaded: true, accounts }) }));
 vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ ...m.result, refresh: m.refresh }) }));
 vi.mock('../lib/server-info-store', async orig => ({ ...await orig<object>(), useServerInfo: () => ({ simulation: m.simulation }) }));
