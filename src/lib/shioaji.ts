@@ -1430,7 +1430,7 @@ export function updateOrderQty(tradeId: string, quantity: number) {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_qty');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
-        return guardQtyChange(target.account, tradeId, () => {
+        return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity, () => {
             noteMutationIntent(tradeId, { kind: 'qty', quantity });
             return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
                 trade_id: target.tradeId,

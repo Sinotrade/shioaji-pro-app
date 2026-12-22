@@ -1071,7 +1071,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         // place_order reply was lost). Replay them as a late reply would.
                         else {
                             for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
-                            settleQtyChangesByUpdate(account, startedAt);
+                            settleQtyChangesByUpdate(account, startedAt, id => state.trades.find(t => t.order.id === id)?.status.cancel_quantity);
                         }
                     } catch (e) {
                         ordersOk = false;
@@ -1873,7 +1873,7 @@ function start() {
                 releasePendingDeals(report.id);
                 rememberOrderReport(report);
                 confirmMutation(report);
-                settleQtyChange(report.id);
+                settleQtyChange(report);
             } else {
                 const known = state.trades.some(t => t.order.id === report.id);
                 const previous = pendingOrders.get(key);

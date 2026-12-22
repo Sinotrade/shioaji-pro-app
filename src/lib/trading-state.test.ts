@@ -2220,10 +2220,19 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         it('改量結果不明後鎖住的委託，收到這筆的委託回報才放開', async () => {
             const known = await working();
             const { guardQtyChange } = await import('./qty-change-guard');
-            const send = () => guardQtyChange(known.account!, 'fx04', async () => 'sent');
-            await guardQtyChange(known.account!, 'fx04', async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+            const send = () => guardQtyChange(known.account!, 'fx04', 0, async () => 'sent');
+            await guardQtyChange(known.account!, 'fx04', 0, async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
             await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
-            await deliver(byId('v1:FO:FSTREAM:RESET1:10')); // UpdateQty
+            const as = (op_type: string, op_code: string, n: number) => {
+                const e = structuredClone(byId('v1:FO:FSTREAM:RESET1:10')) as unknown as { state: string; data: Record<string, { event_id: string; operation: { op_type: string; op_code: string; op_msg: string } }> };
+                Object.assign(e.data[e.state]!, { event_id: `v1:FO:FSTREAM:RESET1:${n}` });
+                Object.assign(e.data[e.state]!.operation, { op_type, op_code, op_msg: op_code === '00' ? '' : '拒絕' });
+                return e as unknown as Wire;
+            };
+            await deliver(as('UpdatePrice', '00', 10)); // 改價的回報看不出減量有沒有成立
+            await deliver(as('New', '00', 11));
+            await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+            await deliver(as('UpdateQty', '9999', 12)); // 減量被拒絕也是結果
             await expect(send()).resolves.toBe('sent');
         });
         it('clears the reason when the only unconfirmed change is confirmed', async () => {
@@ -2986,11 +2995,11 @@ describe('改量結果不明後的鎖', () => {
         status: { id: 'lock1', status: 'Submitted', status_code: '00', msg: '', order_ts: epoch, order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
     });
     it('更新委託完成才放開；查詢失敗、或在結果不明之前就開始的查詢都不算', async () => {
-        const { guardQtyChange } = await import('./qty-change-guard');
+        const { guardQtyChange, settleQtyChange } = await import('./qty-change-guard');
         const account = { ...mocks.account } as Account;
-        const send = () => guardQtyChange(account, 'lock1', async () => 'sent');
+        const send = () => guardQtyChange(account, 'lock1', 0, async () => 'sent');
         const update = () => act(async () => { vi.advanceTimersByTime(60_000); await store.refreshTradingState('orders'); });
-        const lock = () => guardQtyChange(account, 'lock1', async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        const lock = () => guardQtyChange(account, 'lock1', 0, async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
         let answer: ((rows: unknown[]) => void) | undefined;
         mocks.trades.mockImplementationOnce(() => new Promise(r => { answer = r as never; }));
         await act(async () => {
@@ -3006,8 +3015,19 @@ describe('改量結果不明後的鎖', () => {
         mocks.trades.mockRejectedValueOnce(new Error('503'));
         await update();
         await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        settleQtyChange({ kind: 'order', id: 'lock1', opType: 'UpdateQty' });
+        await lock();
+        mocks.trades.mockResolvedValue([row()]); // 已取消量沒變，而且離結果不明不到 5 秒
+        vi.advanceTimersByTime(2_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        mocks.trades.mockResolvedValue([{ ...row(), status: { ...row().status, cancel_quantity: 1 } }]);
+        vi.advanceTimersByTime(2_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await expect(send()).resolves.toBe('sent');
+        await lock();
         mocks.trades.mockResolvedValue([row()]);
-        await update();
+        await update(); // 一分鐘後才開始的查詢
         await expect(send()).resolves.toBe('sent');
     });
 });

@@ -302,7 +302,7 @@ export function refreshUsAccount(account: Account): Promise<void> {
         if (unapplied) merged = keepMonotonic(merged, account);
         tradesFrom.set(k, { base, simulation: modeNow ?? modeAtStart });
         publish({ trades: merged, updatedAt: Date.now(), error: null });
-        settleQtyChangesByUpdate(account, startedAt);
+        settleQtyChangesByUpdate(account, startedAt, id => merged.find(t => t.order.id === id)?.status.cancel_quantity);
         void fillMissingExchanges();
         if (unapplied) scheduleAccountRefetch(account);
         // 最後一個待對帳帳戶由單一帳戶重查完成（例如全部重查曾失敗）：重算提示；
@@ -579,7 +579,7 @@ function onUsReport(report: OrderEventReport) {
     const projected = projectUsReport(state.trades, report, account);
     if (projected) {
         publish({ trades: projected });
-        if (report.kind === 'order') settleQtyChange(report.id);
+        settleQtyChange(report);
         void fillMissingExchanges();
     }
     else scheduleAccountRefetch(account);

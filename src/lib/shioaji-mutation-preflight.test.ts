@@ -408,7 +408,7 @@ it('after an unknown quantity change the order takes no other one until settled;
     expect(sent('/api/v1/order/update_qty')).toBe(1);
     await cancelOrder('fixture');
     expect(sent('/api/v1/order/cancel_order')).toBe(1);
-    settleQtyChange('fixture');
+    settleQtyChange({ kind: 'order', id: 'fixture', opType: 'UpdateQty' });
     await updateOrderQty('fixture', 1);
     expect(sent('/api/v1/order/update_qty')).toBe(2);
 });
