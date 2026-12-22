@@ -12,7 +12,6 @@ import { useDialogFocus } from '../hooks/use-dialog-focus';
 import { useEscClose } from '../hooks/use-esc-close';
 import { getAccountState, subscribeAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
-import { classifyOrderError } from '../lib/order-outcome';
 import { orderNumber, orderStatusLabel } from '../lib/order-status-label';
 import { captureServerMode, subscribeServerInfo, type ServerModeGuard } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
