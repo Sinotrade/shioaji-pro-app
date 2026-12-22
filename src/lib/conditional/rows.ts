@@ -646,11 +646,12 @@ export function projectRows(s: Sources): Projection {
 /** 今日已觸發 in the background engine: every 觸價／時間 entry that sent its
  * order (a flash 觸價欄 trigger, a trigger that becomes a bracket's entry…)
  * and every protective exit that went out, of programs touched today. The
- * engine's programs do not outlive their session. */
+ * engine's programs do not outlive their session. A close made by 全平並取消
+ * (kind `flatten`) is no trigger: its 收盤前平倉 counts, from the ended list. */
 export function backgroundFiredToday(programs: readonly OrderProgram[], now: number): number {
     let n = 0;
     for (const p of programs) {
-        if (!sameTradingDay(p.updatedAt, now)) continue;
+        if (p.kind === 'flatten' || !sameTradingDay(p.updatedAt, now)) continue;
         for (const lv of p.levels) {
             if ((lv.entry.type === 'touch' || lv.entry.type === 'time') && lv.orders.some(o => o.role === 'entry')) n += 1;
             if (lv.orders.some(o => o.role === 'exit')) n += 1;

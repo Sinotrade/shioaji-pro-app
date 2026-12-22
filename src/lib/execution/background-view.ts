@@ -12,7 +12,7 @@
 import { contractMarket, isWarrantContract } from '../contract-market';
 import type { ContractBase, TickBand as ContractTickBand } from '../types/contract';
 import { warrantTickTable } from '../warrant-rules';
-import type { NewTrigger, RestoreReason as TriggerRestoreReason, TriggerOrder, TriggerSend } from '../trigger-engine';
+import type { EndedTrigger, NewTrigger, RestoreReason as TriggerRestoreReason, TriggerOrder, TriggerSend } from '../trigger-engine';
 import { accountRef, envKeyOf, programsFromTriggers } from './adapter';
 import { isPctProgram } from './background-bracket';
 import { bracketEntryWaiting } from './bracket-contract';
@@ -310,6 +310,24 @@ export function triggerRowsFromPrograms(programs: readonly OrderProgram[]): Back
         }
     }
     return out;
+}
+
+/** 收盤前平倉 the engine finished with, for 已結束（今日）: the main window
+ * drops a finished program from the engine right after, so what it was is
+ * kept there. Still armed or waiting for its turn: not in here. */
+export function endedFlattens(programs: readonly OrderProgram[]): Omit<EndedTrigger, 'id'>[] {
+    return programs.flatMap(p => p.kind !== 'trigger' ? [] : p.levels.flatMap((lv): Omit<EndedTrigger, 'id'>[] => {
+        if (lv.entry.type !== 'time' || !lv.entry.flatten || lv.phase !== 'done') return [];
+        const row = timeRow(p, { ...lv, phase: 'idle' });
+        if (!row) return [];
+        const { background: _ref, paused: _paused, ...trigger } = row;
+        const at = p.updatedAt;
+        if (lv.detail === 'flattenStarted') return [{ trigger, at, reason: 'fired', detail: '時間到，全平並取消' }];
+        // stopped before its time: by another 全平並取消 that covers it
+        if (lv.detail === 'stopped' && at < lv.entry.at) return [{ trigger, at, reason: 'cancelled' }];
+        return [{ trigger, at, reason: 'expired', detail: lv.detail === 'timeMissed'
+            ? '時間已過（App 當時沒有執行或連線中斷），沒有送出' : '時間到了但沒有輪到執行，沒有送出' }];
+    }));
 }
 
 /** The plan of a panel bracket's tiers (as the panel created it). */
