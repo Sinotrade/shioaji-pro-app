@@ -16,7 +16,7 @@ it talks directly to your local `shioaji server`.
 clone 下來就能 build 出完整的 Web 版終端。桌面版外殼（Tauri）、
 AI Agent 與策略回測為專屬模組，直接到 Releases 下載安裝檔即可使用。
 
-![Shioaji Pro — futures night session](docs/shot-terminal-dark.png)
+![Shioaji Pro 標準看盤：左邊自選，中間當日走勢與 K 線，右邊五檔與閃電下單（測試資料）](docs/shot-terminal-dark.png)
 
 ## Live Market Intelligence 即時市場情報
 
@@ -88,7 +88,8 @@ Shioaji 1.7.1 的即時計算指數、成分股與產業貢獻，現在整合成
   漲跌幅排序、迷你走勢圖（可開關）、拖曳排序
 - **自訂版面** — react-grid-layout 拖拉移動/縮放，面板可任意新增（多開 K 線圖）、
   每個面板可「連動自選」或「鎖定商品」、可彈出成獨立視窗（多螢幕）、
-  版面可命名儲存/載入，內建多組預設版面
+  版面可命名儲存/載入，內建多組預設版面；預設的「標準看盤」左邊是自選，
+  中間是當日走勢與 K 線、下面是成交明細與持倉，右邊是五檔與閃電下單，套用時排滿視窗
 - **通知中心 / 診斷面板** — 委託回報時間軸、系統事件、App 版本與連線診斷
 - **隱私模式** — 一鍵遮蔽帳號與金額（demo / 截圖 / 直播用）
 - **音效回報** — 成交/委託/警示分音色（可關閉）
@@ -102,9 +103,12 @@ Shioaji 1.7.1 的即時計算指數、成分股與產業貢獻，現在整合成
 ## Desktop App 桌面版（推薦）
 
 到 [Releases](https://github.com/Sinotrade/shioaji-pro-app/releases) 下載對應平台安裝檔
-（macOS `.dmg`、Windows `.exe`/`.msi`、Linux `.AppImage`/`.deb`/`.rpm`）。桌面版特色：
+（macOS `.dmg`、Windows `.exe`、Linux `.AppImage`/`.deb`/`.rpm`）。之前用 `.msi` 安裝的
+Windows 使用者不用重裝，會照常自動更新。
 
 系統需求：macOS 13.3+（Apple Silicon / Intel）、Windows 10/11 x64、Linux x86_64。
+
+桌面版特色：
 
 - **AI Agent** — 多供應商（Claude / Codex）agentic 對話、shioaji 技能市集、
   排程任務、操作觀察學習（桌面版專屬）
