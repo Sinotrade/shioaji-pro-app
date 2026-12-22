@@ -109,7 +109,7 @@ import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
-import { getTradingState } from './trading-state';
+import { getTradingState, parkedFuturesDeals } from './trading-state';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
 import { stepPrice } from './utils/ticksize';
@@ -310,6 +310,7 @@ function loadExecutorState() {
     sizedOn.clear();
     opened.clear();
     exitWaits.clear();
+    flatWaits.clear();
     sentAt.clear();
     countedExits.clear();
     for (const e of exits) dealt.set(e.id, { keys: new Set(Object.keys(e.fills ?? {})), quantity: e.filled });
@@ -1764,6 +1765,12 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
     // cost-estimate: the close is already taken off the quantity, only the
     // cost of what is left is estimated. Any other reason: quantity unknown.
     if (q.needsReconcile && !(q.reasons?.length && q.reasons.every(reason => reason === 'cost-estimate'))) return null;
+    return shownPosition(account, orderCode, action);
+}
+
+/** The quantity of the rows `action` would close, confirmed or not. */
+function shownPosition(account: AccountRef, orderCode: string, action: Action): number {
+    const state = getTradingState();
     const direction = action === 'Sell' ? 'Buy' : 'Sell';
     const rows = state.positions.filter(p => p.account && p.account.account_type === account.account_type
         && p.account.broker_id === account.broker_id && p.account.account_id === account.account_id
@@ -1772,6 +1779,48 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
         && (account.account_type !== 'S' || !('cond' in p) || !p.cond || p.cond === 'Cash'));
     // stock positions are held in shares
     return rows.reduce((s, p) => s + p.quantity, 0);
+}
+
+/** Past this, deals that still wait for their order no longer cap a stop. */
+export const PARKED_MS = 5000;
+/** The most contracts a futures close can still find while a deal of the last
+ * seconds waits for its order (資料暫缺): what is shown, plus deals that may
+ * have opened more, less the ones that closed some for certain. Null: no such
+ * short wait, the quantity is unknown. */
+function closableAtMost(account: AccountRef, orderCode: string, action: Action): number | null {
+    const q = getTradingState().queries?.positions;
+    if (account.account_type !== 'F' || !q || q.updatedAt === null || !q.needsReconcile || !q.reasons?.includes('metadata-missing')
+        || !q.reasons.every(reason => reason === 'metadata-missing' || reason === 'cost-estimate')) return null;
+    const deals = parkedFuturesDeals(account);
+    if (!deals.length || deals.some(d => Date.now() - d.at >= PARKED_MS)) return null;
+    // a report may name the product only: it can be this contract
+    const opened = deals.filter(d => d.action !== action && orderCode.startsWith(d.code)).reduce((s, d) => s + d.quantity, 0);
+    const closed = deals.filter(d => d.action === action && d.code === orderCode && !d.counted
+        && recentReportsFor(getApiBase(), d.tradeId).some(r => r.kind === 'order' && (r.ocType === 'Cover' || r.ocType === 'Auto')
+            && r.action === action && reportAccountMatches(r, account) !== false)).reduce((s, d) => s + d.quantity, 0);
+    // it may be the deal of an exit still being sent, whose lots are reserved
+    const sending = exits.filter(e => e.status === 'sending' && e.market === 'futures' && e.orderCode === orderCode && e.action === action
+        && accountRefKey(e.account) === accountRefKey(account)).reduce((s, e) => s + e.quantity, 0);
+    return Math.max(0, shownPosition(account, orderCode, action) + opened - Math.max(0, closed - sending));
+}
+
+/** A stop / take that finds nothing left by that count waits this long for the
+ * position to be confirmed, then goes out as set: it is never dropped on it. */
+export const FLAT_WAIT_MS = 2000;
+const flatWaits = new Map<string, number>();
+function waitsForPosition(t: TriggerOrder): boolean {
+    const until = flatWaits.get(t.id);
+    if (!(t.closeOnly || isCoverExit(t)) || t.bracketId || t.kind === 'alert' || t.time
+        || closablePosition(t.account!, t.orderCode!, t.action) !== null || closableAtMost(t.account!, t.orderCode!, t.action) !== 0) return false;
+    if (until !== undefined) return Date.now() < until;
+    flatWaits.set(t.id, Date.now() + FLAT_WAIT_MS);
+    setTimeout(() => {
+        const cur = triggers.find(x => x.id === t.id);
+        const price = cur && lastPrices.get(priceKeyOf(cur));
+        if (cur && price !== undefined && isPast(cur, price)) evaluateFeed(cur.code, price, feedOf(cur));
+        flatWaits.delete(t.id);
+    }, FLAT_WAIT_MS);
+    return true;
 }
 
 // ---- fills the position view does not show yet (#568) ----
@@ -2252,7 +2301,9 @@ function planFor(t: TriggerOrder, user = false) {
     // capped by what is still to cover from the order reports
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t, user);
     const reserveKey = reserveKeyFor(t);
-    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action) : null;
+    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action)
+        // never 0 by that count alone (see waitsForPosition)
+        ?? (t.bracketId ? null : closableAtMost(t.account!, t.orderCode!, t.action) || null) : null;
     const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
     if (t.account?.account_type !== 'S') return planExitQuantity(t, user ? 0 : isCoverExit(t) ? reservingExits(t).reduce((s, e) => s + e.quantity - e.filled, 0) : reservedQuantity(reserveKey), closable);
     // Stocks: holdings and reservations are compared in shares, then expressed
@@ -2321,6 +2372,7 @@ const ODD_PRICE_MISSING = '零股需要有效漲跌停價作為限價，未送�
 
 function fire(t: TriggerOrder, lastPrice: number) {
     settleFromView(t);
+    if (!exitWaits.has(t.id) && waitsForPosition(t)) return;
     if (waitForExits(t, lastPrice)) return;
     const r = reserve(t, lastPrice);
     if (r) void dispatch(t, r.rec, lastPrice);

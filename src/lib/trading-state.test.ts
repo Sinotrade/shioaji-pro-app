@@ -449,6 +449,10 @@ it('resolving one futures metadata report retains another pending report in the 
     } } })!);
     expect(store.getTradingState().positions[0]!.quantity).toBe(1);
     expect(store.getTradingState().queries.positions.reasons).toContain('metadata-missing');
+    // what the position view still lacks: the second deal only
+    const lacking = () => store.parkedFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'a' });
+    expect(lacking()).toEqual([expect.objectContaining({ tradeId: 'second', code: 'TXFI6', action: 'Buy', quantity: 1, counted: false })]);
+    expect(store.parkedFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'other' })).toEqual([]);
     expect(store.getTradingState().positionIssues).toHaveLength(1);
     await recovery();
     expect(mocks.positions).toHaveBeenCalledTimes(3);

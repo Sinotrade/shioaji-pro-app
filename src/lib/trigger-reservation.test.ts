@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
     refreshed: vi.fn(),
     dirty: false,
     reasons: [] as string[],
+    parked: [] as unknown[],
     updatedAt: 1,
     live: true,
     statusChanged: null as (() => void) | null,
@@ -45,7 +46,7 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accoun
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
-vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
+vi.mock('./trading-state', () => ({ parkedFuturesDeals: () => m.parked, getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.updatedAt, needsReconcile: m.dirty, error: null, reasons: m.reasons }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
 vi.mock('./shioaji', () => ({ fetchTrades: async (_t: string, _a: unknown, o: { refresh: boolean }) => o.refresh ? m.refreshed() : [] }));
 vi.mock('./protection-env', () => {
@@ -116,7 +117,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // a stop that waited is sent only in session
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1; m.live = true; m.cached = undefined;
+    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.parked = []; m.updatedAt = 1; m.live = true; m.cached = undefined;
     for (const f of [m.place, m.notify, m.ensure, m.refreshed]) f.mockReset();
     m.refreshed.mockResolvedValue([]);
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
@@ -545,7 +546,7 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         await tick('TMFR1', 22790);
         expect(sent()).toEqual([5]);
         m.dirty = false;
-        m.reasons = [];
+        m.reasons = []; m.parked = [];
         m.updatedAt = 2;
         hold(2);
         await tick('TMFR1', 22780);
@@ -1076,7 +1077,7 @@ describe('a futures stop placed as 平倉 (flash panel): closes only what is hel
             ['a take', 2, () => undefined, { kind: 'take', condition: 'above', price: 22900 }],
         ];
         for (const [name, held, state, over] of cases) {
-            m.dirty = false; m.reasons = []; m.updatedAt = 1;
+            m.dirty = false; m.reasons = []; m.parked = []; m.updatedAt = 1;
             await start(held);
             await flash(over);
             state();
@@ -1193,5 +1194,100 @@ describe('a futures stop placed as 平倉 (flash panel): closes only what is hel
         await go();
         expect(sent()).toEqual([1]);
         expect(bodies()).toMatch(/TMFR1 設定 2 口，只送出 1 口.*目前只確認還有 1 口可平/);
+    });
+});
+
+describe('a futures stop right after a manual close whose deal still waits for its order (資料暫缺)', () => {
+    const stop = { code: 'TMFR1', condition: 'below', price: 22900, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' } as const;
+    const parked = (over: Record<string, unknown> = {}) => ({ tradeId: 'hand', code: 'TMFL6', action: 'Sell', quantity: 1, at: Date.now(), counted: false, ...over });
+    /** The order report of the manual order. */
+    const byHand = (ocType: string, action = 'Sell') => emit(edit(fNew!, { order: { id: 'hand', quantity: 1, account: F1, action, oc_type: ocType },
+        contract: { code: 'TMFL6', full_code: '' }, event_id: `v1:FO:S:R:${++seq}` }));
+    async function start(kind: 'chart' | 'flash' = 'chart', held = 2) {
+        m.place.mockClear();
+        m.notify.mockClear();
+        m.dirty = false; m.reasons = []; m.parked = [];
+        orders = 0;
+        await boot();
+        hold(2);
+        await (kind === 'chart' ? engine.addChartExit : engine.addTrigger)(stop, TMF as never);
+        hold(held);
+        await tick('TMFR1', 23000);
+    }
+    const unsettled = (deals: unknown[], reasons = ['metadata-missing']) => { m.dirty = true; m.reasons = reasons; m.parked = deals; };
+    const settled = (held: number) => { m.dirty = false; m.reasons = []; m.parked = []; hold(held); };
+
+    it('sends only what is left, and says so', async () => {
+        for (const kind of ['chart', 'flash'] as const) for (const oc of ['Cover', 'Auto']) {
+            await start(kind);
+            await byHand(oc);
+            unsettled([parked()]);
+            await tick('TMFR1', 22900);
+            expect(sent(), `${kind} ${oc}`).toEqual([1]);
+            expect(m.notify.mock.calls.map(([n]) => (n as { body: string }).body).join('\n')).toMatch(/設定 2 口，只送出 1 口/);
+        }
+    });
+
+    it('a deal that did not close the holding for certain does not reduce it', async () => {
+        const cases: [string, unknown[], string?][] = [
+            ['New', [parked()], 'New'], // opened a short beside it
+            ['no order report', [parked()]],
+            ['may be in the snapshot already', [parked({ counted: true })], 'Cover'],
+            ['another month', [parked({ code: 'TMFA7' })], 'Cover'],
+            ['product only', [parked({ code: 'TMF' })], 'Cover'],
+        ];
+        for (const [name, deals, oc] of cases) {
+            await start();
+            if (oc) await byHand(oc);
+            unsettled(deals);
+            await tick('TMFR1', 22900);
+            expect(sent(), name).toEqual([2]);
+        }
+    });
+
+    it('lots just bought count, also when the view does not show them', async () => {
+        await start('chart', 1);
+        await byHand('New', 'Buy');
+        unsettled([parked({ action: 'Buy' })]);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([2]);
+    });
+
+    it('for a short time only, and not when anything else is uncertain', async () => {
+        for (const [name, age, reasons] of [['old', 5000, ['metadata-missing']], ['gap', 0, ['metadata-missing', 'sequence-gap']]] as const) {
+            await start();
+            await byHand('Cover');
+            unsettled([parked({ at: Date.now() - age })], [...reasons]);
+            await tick('TMFR1', 22900);
+            expect(sent(), name).toEqual([2]);
+        }
+    });
+
+    it('nothing left by that count: looks again within 2 s, and is never dropped on it', async () => {
+        const all = async () => { await start(); await byHand('Cover'); unsettled([parked({ quantity: 2 })]); await tick('TMFR1', 22900); expect(sent()).toEqual([]); expect(armed()).toHaveLength(1); };
+        await all(); // confirmed flat
+        settled(0);
+        await tick('TMFR1', 22890);
+        expect(sent()).toEqual([]);
+        expect(armed()).toEqual([]);
+        await all(); // confirmed, still held; no further tick
+        settled(2);
+        await wait(2000);
+        expect(sent()).toEqual([2]);
+        await all(); // never confirmed: goes out as set
+        await wait(2000);
+        expect(sent()).toEqual([2]);
+    });
+
+    it('the deal of an exit still being sent is not taken off twice', async () => {
+        await start();
+        m.place.mockImplementationOnce(() => new Promise(() => undefined));
+        await engine.addTrigger({ ...stop, quantity: 1, price: 22950 }, TMF as never);
+        await tick('TMFR1', 22950);
+        expect(sent()).toEqual([1]);
+        await byHand('Cover'); // its order report and deal come before the reply
+        unsettled([parked()]);
+        await tick('TMFR1', 22900);
+        expect(sent()).toEqual([1, 1]);
     });
 });
