@@ -2,9 +2,8 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/worki
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
-import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { classifyOrderError } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
@@ -487,14 +486,11 @@ export function OrdersPane({
         setCancelling(id);
         try {
             noteOrderTraceEntry([id], 'orders tab');
-            const trade = await cancelOrder(id);
+            const trade = await cancelOrder(id, { waitForUpdate: { onWaiting: () => notify(CANCEL_WAITING_NOTICE) } });
             notify({ title: '刪單結果', ...cancellationSummary([{ status: 'fulfilled', value: trade }]) });
             onChanged();
         } catch (error) {
-            notify(isCancelUnconfirmed(error)
-                ? { title: '刪單未確認', kind: 'err', body: error.message }
-                : isNoTradePermissionError(error) ? noTradePermissionNotice('刪單')
-                : { title: '刪單失敗或結果未知', kind: 'err', body: `${error instanceof Error ? error.message : String(error)}；請手動更新委託確認，勿自動重送` });
+            notify(cancelErrorNotice(error));
         } finally {
             setCancelling(null);
         }
