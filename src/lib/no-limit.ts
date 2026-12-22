@@ -79,7 +79,7 @@ export const ticketMarketNote = (contract: Listed): string => matchIntervalMin(c
  * may rest all day (no IOC there). One already saved still goes out. */
 export function restingOcoProblem(contract: Listed, t: { ocoMode?: 'trigger' | 'fill'; send?: { type: string }; orderLot?: StockOrderLot }): string | null {
     if (t.ocoMode !== 'fill' || t.send?.type !== 'LMT' || isOddLot(t.orderLot) || matchIntervalMin(contract) === null) return null;
-    return '這檔採分盤集合競價，限價委託可能整天掛著不成交，這段時間另一邊不會盯價。請把送出方式改成「市價」（這檔會以漲跌停價限價送出），或把另一邊改成「任一觸發就刪除」';
+    return '這檔採分盤集合競價，限價委託可能整天掛著不成交，這段時間另一邊不會盯價。請把送出方式改成「市價」（這檔會改送限價 ROD），或把另一邊改成「任一觸發就刪除」';
 }
 
 /** Why the exchange would refuse this order of such a stock; null: fine. */

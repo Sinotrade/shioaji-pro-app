@@ -37,7 +37,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('名單', () => {
-    it('起訖日包含今天才算（首日、末日都算），明天才開始的不算；跨日就變', async () => {
+    it('起訖日包含今天才算（首日、末日都算）；跨日就變', async () => {
         await loadPunishList();
         expect(['059664', '729186', '711809', '030001'].map(punishIntervalMin)).toEqual([2, 5, null, null]);
         at('2026-12-23T00:00:01');
@@ -50,6 +50,31 @@ describe('名單', () => {
         at('2026-12-23T08:00:00');
         await loadPunishList();
         expect(m.get).toHaveBeenCalledTimes(2);
+    });
+    it('午夜讀到的可能還是昨天的名單：08:00 後再讀一次，補上今天才開始的', async () => {
+        const tomorrow = { code: ['711809'], start_date: ['2026-12-23'], end_date: ['2026-12-29'], interval: ['2分鐘'] };
+        vi.stubGlobal('window', new EventTarget());
+        const stop = startPunishList();
+        await vi.advanceTimersByTimeAsync(0);
+        m.get.mockResolvedValue({ code: ['059664'], start_date: ['2026-12-21'], end_date: ['2026-12-28'], interval: ['2分鐘'] });
+        await vi.advanceTimersByTimeAsync(14 * 60 * 60_000 + 1000);
+        expect(m.get).toHaveBeenCalledTimes(2);
+        expect(['059664', '711809'].map(punishIntervalMin)).toEqual([2, null]);
+        m.get.mockResolvedValue(tomorrow);
+        await vi.advanceTimersByTimeAsync(8 * 60 * 60_000);
+        expect(m.get).toHaveBeenCalledTimes(3);
+        expect(punishIntervalMin('711809')).toBe(2);
+        stop();
+        vi.unstubAllGlobals();
+    });
+    it('08:00 的計時器沒響（電腦睡著）：第一筆單送出前補讀', async () => {
+        at('2026-12-23T00:00:01');
+        m.get.mockResolvedValueOnce({ code: ['1795'], start_date: [], end_date: [], interval: [] });
+        await loadPunishList();
+        at('2026-12-23T09:30:00');
+        await todaysContract(byCode('711809'));
+        expect(m.get).toHaveBeenCalledTimes(2);
+        expect(punishIntervalMin('711809')).toBe(2);
     });
     it.each([['空的', { code: [] }], ['格式不對', {}]])('%s：算讀不到，不記成今天的，之後會再讀', async (_l, body) => {
         m.get.mockResolvedValueOnce(body);
@@ -96,8 +121,8 @@ describe('處置中的權證', () => {
     it('查不到漲跌停價（只用代號查到）：用報價定價，不是不送', async () => {
         await loadPunishList();
         const p = await readNoLimitPrice(byCode('059664'), 'Sell', undefined, 1);
-        expect(p.price).toBeGreaterThan(0.89);
-        expect(p.price).toBeLessThan(1);
+        // 對手價 0.98 再讓 10%：下一次撮合是幾分鐘後，單一價格成交
+        expect(p.price).toBe(0.88);
         m.snapshots.mockResolvedValue([]);
         await expect(readNoLimitPrice(byCode('059664'), 'Sell')).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('分盤集合競價') });
     });
@@ -118,6 +143,16 @@ describe('送單前（todaysContract）', () => {
         m.warrants.mockClear();
         expect(await todaysContract(full)).toBe(full);
         expect(m.warrants).not.toHaveBeenCalled();
+    });
+    it('補不到今天的漲跌停價：不用昨天的，改用報價定價', async () => {
+        const old = { ...full, update_date: '2026-12-21', limit_down: 0.8 } as ContractBase;
+        for (const c of [old, { ...old, underlying_code: undefined } as ContractBase]) {
+            m.warrants.mockRejectedValue(new Error('offline'));
+            await vi.advanceTimersByTimeAsync(10_000);
+            const c2 = await todaysContract(c);
+            expect(c2).toMatchObject({ limit_up: 0, limit_down: 0 });
+            expect((await readNoLimitPrice(c2, 'Sell')).from).toBe('opposite');
+        }
     });
     it('名單讀不到或太慢：最多等一次，照原本的送', async () => {
         m.get.mockReturnValue(new Promise(() => undefined));

@@ -35,15 +35,16 @@ export interface NoLimitPrice { price: number; from: 'opposite' | 'trigger' | 'l
  * price ±3%: how old a best bid or ask is cannot always be told, and one left
  * from before the move would not fill. */
 export function noLimitPrice(contract: ContractBase, action: 'Buy' | 'Sell',
-    q: { bid?: number | null; ask?: number | null; trigger?: number | null; last?: number | null; reference?: number | null }): NoLimitPrice | null {
+    q: { bid?: number | null; ask?: number | null; trigger?: number | null; last?: number | null; reference?: number | null },
+    throughOpposite = THROUGH_OPPOSITE): NoLimitPrice | null {
     const known = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && !isPlaceholderPrice(v);
     const through = (base: number, by: number) => marketableTick(contract, base * (action === 'Sell' ? 1 - by : 1 + by), action);
     const opposite = action === 'Sell' ? q.bid : q.ask;
     let price: number;
     let from: NoLimitPrice['from'];
     if (known(opposite)) {
-        [price, from] = [through(opposite, THROUGH_OPPOSITE), 'opposite'];
-        if (known(q.trigger)) price = Math[action === 'Sell' ? 'min' : 'max'](price, through(q.trigger, THROUGH_OPPOSITE));
+        [price, from] = [through(opposite, throughOpposite), 'opposite'];
+        if (known(q.trigger)) price = Math[action === 'Sell' ? 'min' : 'max'](price, through(q.trigger, throughOpposite));
     } else if (known(q.trigger)) [price, from] = [through(q.trigger, THROUGH_LAST), 'trigger'];
     else if (known(q.last)) [price, from] = [through(q.last, THROUGH_LAST), 'last'];
     else if (known(q.reference)) [price, from] = [through(q.reference, THROUGH_LAST), 'reference'];
@@ -143,7 +144,9 @@ export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' |
         bid: live?.bid ?? num(firm?.buy_price), ask: live?.ask ?? num(firm?.sell_price), trigger: num(trigger),
         // a trade of another day is older than today's reference
         last: (traded ? close : null) ?? num(last), reference: reference ?? close,
-    });
+        // a call auction trades at one price: a wider limit costs nothing, and
+        // it must still be good at the next match, minutes away
+    }, periodic ? THROUGH_LAST : THROUGH_OPPOSITE);
     if (!price) throw notSent(periodic ? noLimits : NO_LIMIT_TEXT.noPrice);
     return price;
 }

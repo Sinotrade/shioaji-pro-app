@@ -53,8 +53,11 @@ export async function todaysContract<T extends ContractBase>(contract: T): Promi
 async function todaysWarrant<T extends ContractBase>(contract: T): Promise<T> {
     await waitPunishList(CONTRACT_WAIT_MS);
     const { limit_up, update_date: date, underlying_code: underlying } = contract as Partial<ContractInfo>;
-    if (matchIntervalMin(contract) === null || !underlying || (Number(limit_up) > 0 && date && isTodays(date))) return contract;
-    return freshOr(contract, readContract(contract.code,
+    if (matchIntervalMin(contract) === null || (date && isTodays(date) && Number(limit_up) > 0)) return contract;
+    // limits of another day are not used: without any it is priced by its quotes
+    const unlimited = Number(limit_up) > 0 ? { ...contract, limit_up: 0, limit_down: 0 } : contract;
+    if (!underlying) return unlimited;
+    return freshOr(unlimited, readContract(contract.code,
         () => fetchWarrants(underlying, { code: contract.code }).then(rows => rows.find(w => w.code === contract.code))));
 }
 

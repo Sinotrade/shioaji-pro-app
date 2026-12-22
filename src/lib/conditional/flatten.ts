@@ -572,7 +572,7 @@ async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', l
     const limit = c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;
     // a 處置 warrant whose limits are not known: priced by its quotes
     return limit ?? (isWarrantContract(contract) && matchIntervalMin(contract) !== null
-        ? readNoLimitPrice(contract, action, last).then(p => p.price, () => null) : null);
+        ? readNoLimitPrice({ ...contract, limit_up: 0, limit_down: 0 }, action, last).then(p => p.price, () => null) : null);
 }
 
 /** `last`: the last price in the position row just read (0: not known). */
