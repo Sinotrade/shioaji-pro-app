@@ -51,7 +51,7 @@ export function useDisplayBook(code: string, supplied?: Snapshot, suppliedContra
 
 /** 盤中零股的五檔（量以股計）：另一個撮合市場，沒有零股行情就是空的，不用整股或快照墊底；
  * 零股不收市價單，價格 0 的檔位不算市價量。code 是 null 時不訂閱 */
-export function useOddLotBook(code: string | null, targetCode?: string) {
+export function useOddLotBook(code: string | null, targetCode?: string | null) {
     const quote = useQuote(code, { oddLot: true });
     return useMemo(() => (code ? displayBook(code, undefined, quote?.bidask, targetCode) : undefined), [code, targetCode, quote?.bidask]);
 }
