@@ -102,6 +102,7 @@ import * as styles from './settings-dialog.css';
 import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
 import { Switch, Segmented } from '../ui';
+import { ApprovalTimeSetting } from './approval-time-setting';
 import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
@@ -835,6 +836,7 @@ function AgentSection() {
                 切換後失效。每次 App 重啟都會恢復為「逐筆確認」。此安全邊界與
                 「手動下單確認」（設定 → 風控）互相獨立。
             </span>
+            <ApprovalTimeSetting />
             {busy && (
                 <span className={hud.emptyHint}>
                     切換中…（若需重啟伺服器約 10–60 秒）

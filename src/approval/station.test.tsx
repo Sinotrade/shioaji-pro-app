@@ -1,0 +1,180 @@
+// @vitest-environment happy-dom
+// 核可頁：Agent Station 的單（來源、佇列、顯示後才起算、防連點），以及舊 AI
+// Agent 面板的核可照舊。掛載整頁，Rust 端用替身。
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+    pending: null as unknown,
+    shownFails: false,
+    calls: [] as [string, unknown][],
+    emit: () => {},
+}));
+vi.mock('@tauri-apps/api/core', () => ({
+    invoke: vi.fn(async (command: string, args?: unknown) => {
+        if (command === 'agent_approval_pending') return mocks.pending;
+        mocks.calls.push([command, args]);
+        if (command === 'agent_approval_shown' && mocks.shownFails) throw new Error('stale');
+        return undefined;
+    }),
+}));
+vi.mock('@tauri-apps/api/event', () => ({
+    listen: vi.fn(async (_: string, handler: () => void) => {
+        mocks.emit = handler;
+        return () => {};
+    }),
+}));
+
+type Request = import('./main').ApprovalRequest;
+
+const unmount: (() => void)[] = [];
+let fixtures: Record<string, Request>;
+
+async function open(first: Request) {
+    mocks.pending = first;
+    vi.resetModules();
+    document.body.innerHTML = '<div id="root"></div>';
+    // 開機守門的替身：借它的 onFail 卸載頁面
+    (window as { __sjApprovalBoot?: unknown }).__sjApprovalBoot = {
+        mounted: () => {},
+        fail: () => {},
+        isFailed: () => false,
+        onFail: (callback: () => void) => unmount.push(callback),
+    };
+    await act(async () => {
+        fixtures = (await import('./main')).APPROVAL_FIXTURES;
+    });
+    await act(async () => vi.advanceTimersByTime(0));
+}
+
+const push = (next: Request | null) =>
+    act(async () => {
+        mocks.pending = next;
+        mocks.emit();
+    });
+const tick = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+const button = (label: string) =>
+    [...document.querySelectorAll('button')].find((node) => node.textContent?.startsWith(label))!;
+const text = () => document.body.textContent ?? '';
+const responses = () => mocks.calls.filter(([command]) => command === 'agent_approval_respond');
+
+const order = (token: string, position = 1, length = 1): Request => ({
+    ...fixtures.station!,
+    id: `approval-${token}`,
+    stageToken: token,
+    queuePosition: position,
+    queueLength: length,
+    ttlMs: 30_000,
+});
+
+beforeEach(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    mocks.calls = [];
+    mocks.shownFails = false;
+    document.body.innerHTML = '';
+    fixtures = (await import('./main')).APPROVAL_FIXTURES;
+});
+
+afterEach(async () => {
+    await act(async () => unmount.splice(0).forEach((callback) => callback()));
+    vi.useRealTimers();
+});
+
+describe('核可頁：Agent Station', () => {
+    it('顯示來源；只有一筆時不顯示佇列位置', async () => {
+        await open(order('t1'));
+        expect(text()).toContain('Agent Station · Claude');
+        expect(text()).toContain('台指期盤中觀察');
+        expect(text()).toContain('模擬環境');
+        expect(text()).not.toContain('後面還有');
+        await push(order('t1', 1, 3));
+        expect(text()).toContain('第 1 筆，後面還有 2 筆');
+    });
+
+    it('畫出來後回報 shown；600 ms 內不能核准；以 stageToken 回覆', async () => {
+        await open(order('t1'));
+        expect(mocks.calls[0]).toEqual(['agent_approval_shown', { stageToken: 't1' }]);
+        expect(button('核准').disabled).toBe(true);
+        await tick(599);
+        expect(button('核准').disabled).toBe(true);
+        expect(button('拒絕').disabled).toBe(false);
+        await tick(1);
+        await act(async () => button('核准').click());
+        expect(responses()).toEqual([
+            ['agent_approval_respond', { stageToken: 't1', decision: 'approved' }],
+        ]);
+    });
+
+    it('換到下一筆：按鈕重新掛載、失去焦點，要再等 600 ms', async () => {
+        await open(order('t1', 1, 2));
+        await tick(600);
+        const first = button('核准');
+        first.focus();
+        expect(document.activeElement).toBe(first);
+        await push(order('t2', 2, 2));
+        expect(text()).toContain('第 2 筆，後面還有 0 筆');
+        const second = button('核准');
+        expect(second).not.toBe(first);
+        expect(document.activeElement).not.toBe(second);
+        expect(second.disabled).toBe(true);
+        await act(async () => second.click());
+        expect(responses()).toEqual([]);
+        await tick(600);
+        expect(second.disabled).toBe(false);
+        await act(async () => button('拒絕').click());
+        expect(responses()[0]![1]).toEqual({ stageToken: 't2', decision: 'denied' });
+    });
+
+    it('按住 Enter 的重複按鍵不算核准', async () => {
+        await open(order('t1'));
+        await tick(600);
+        const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+        button('核准').dispatchEvent(held);
+        expect(held.defaultPrevented).toBe(true);
+    });
+
+    it('沒回報成功就不開放核准，也不開始倒數', async () => {
+        mocks.shownFails = true;
+        await open(order('t1'));
+        await tick(5_000);
+        expect(button('核准').disabled).toBe(true);
+        expect(text()).toContain('未回應將於 30 秒後自動拒絕');
+    });
+
+    it('回報後才倒數；同一筆的排隊數更新不會收起細節', async () => {
+        await open(order('t1'));
+        await tick(2_000);
+        expect(text()).toContain('未回應將於 28 秒後自動拒絕');
+        await act(async () => button('顯示技術細節').click());
+        await push({ ...order('t1', 1, 2), ttlMs: 28_000 });
+        expect(text()).toContain('收合技術細節');
+        expect(button('核准').disabled).toBe(false);
+        await push(order('t2', 2, 2));
+        expect(text()).toContain('顯示技術細節');
+        expect(mocks.calls.filter(([command]) => command === 'agent_approval_shown')).toHaveLength(2);
+    });
+
+    it('正式環境下單不寫死 15 秒', async () => {
+        await open({ ...order('t1'), environment: 'production' });
+        expect(text()).toContain('正式環境');
+        expect(text()).not.toContain('15 秒');
+        expect(text()).toContain('報價若已跳動');
+    });
+});
+
+describe('核可頁：舊 AI Agent 面板照舊', () => {
+    it('立刻可核准、立刻倒數、用 id 回覆，不回報 shown', async () => {
+        await open(fixtures.place!);
+        expect(text()).toContain('codex-a1b2c3');
+        expect(text()).not.toContain('Agent Station');
+        expect(text()).toContain('且須在 15 秒內完成');
+        expect(button('核准').disabled).toBe(false);
+        await tick(1_000);
+        expect(text()).toContain('未回應將於 14 秒後自動拒絕');
+        await act(async () => button('核准').click());
+        expect(mocks.calls).toEqual([
+            ['agent_approval_respond', { id: 'approval-preview-place_order', approved: true }],
+        ]);
+    });
+});

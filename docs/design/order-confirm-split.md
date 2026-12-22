@@ -45,5 +45,15 @@ import，正式版核可頁初始化失敗而全白）；`scripts/approval-bundl
 3 秒後重新載入頁面讓下一筆恢復，連續失敗最多重載 3 次。目前 Rust 端把這種
 拒絕記成使用者拒絕；要讓 Agent 分辨「核可頁故障」需另加 native 結果類型。
 
+### Agent Station 的單（尚未開放）
+
+- 來源是 Agent Station 的單排隊核可，一次顯示一筆；頁面多顯示發起的對話與「第 n 筆，後面還有 N 筆」。
+  舊 AI Agent 面板不進佇列，內容、15 秒與行為都不變。
+- 頁面畫出內容後以 `agent_approval_shown({stageToken})` 回報，倒數從這時開始；回覆用
+  `agent_approval_respond({stageToken, decision})`，`stageToken` 每筆不同、只能用一次。
+- 顯示後 600 ms 內核准鈕停用，換一筆就重新掛載按鈕，連點與按住 Enter 不會核准到下一筆。
+- 關閉視窗＝顯示中與排隊中的全部拒絕；重新載入只作廢顯示中的那一筆。
+- 每筆的核可時間在設定 → Agent〈下單核可時間〉選（15／30／45／60 秒，預設 15），Agent Station 開放前不顯示。
+
 原生 CLI grant/exchange 仍拒絕正式環境。本版不提供 raw shell/CLI 的
 正式 Auto，也不讓 provider 取得 broker signing secret 或可重用 token。

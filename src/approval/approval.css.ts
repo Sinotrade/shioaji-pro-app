@@ -67,6 +67,13 @@ export const envBadge = styleVariants({
     },
 });
 
+// Agent Station：第幾筆、後面還有幾筆
+export const queue = style({
+    fontSize: vars.fontSize[3],
+    color: vars.color.mutedForeground,
+    fontVariantNumeric: 'tabular-nums',
+});
+
 export const card = style({
     display: 'flex',
     flexDirection: 'column',
@@ -123,11 +130,22 @@ export const value = style({
     color: vars.color.foreground,
 });
 
+// 對話標題可能很長：靠右換行，不擠壓欄名
+export const sessionTitle = style({
+    minWidth: 0,
+    marginLeft: vars.space[4],
+    textAlign: 'right',
+    overflowWrap: 'anywhere',
+    color: vars.color.foreground,
+});
+
 export const ttl = style({
     marginTop: '4px',
     fontSize: '0.7rem',
     color: vars.color.mutedForeground,
 });
+
+export const ttlExpiring = style([ttl, { color: vars.color.warning, fontWeight: 600 }]);
 
 export const detailToggle = style({
     alignSelf: 'flex-start',

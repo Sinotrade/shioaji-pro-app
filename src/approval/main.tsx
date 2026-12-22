@@ -9,9 +9,9 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { darkTwClass } from '../theme.css';
+import { darkTwClass, themeClasses } from '../theme.css';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
 import { hasOrderNo } from '../lib/order-status-label';
@@ -46,6 +46,39 @@ export interface ApprovalRequest {
     environment: string;
     payload: unknown;
     ttlMs: number;
+    // 以下只有 Agent Station 的單才有；舊 AI Agent 面板的請求沒有這些欄位
+    source?: ApprovalSource;
+    stageToken?: string;
+    queuePosition?: number;
+    queueLength?: number;
+}
+
+// 由 Rust 產生（標題與 client 已去除控制字元並限長）
+export interface ApprovalSource {
+    surface: 'agent_station';
+    sessionId: string;
+    sessionTitle: string;
+    provider: string;
+    runtimeId: string;
+    generation: number;
+    role: string;
+    origin: string;
+    transport: string;
+    client: string;
+}
+
+// 換到下一筆後，這段時間內核准鈕不能按（Rust 也會擋），避免連點或按住
+// Enter 核准到還沒看過的單。
+const APPROVE_GUARD_MS = 600;
+// Station 的倒數剩這麼多秒時改用警示色
+const EXPIRING_SECONDS = 5;
+
+const PROVIDER_LABEL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+
+function queueText(request: ApprovalRequest): string | null {
+    const position = request.queuePosition ?? 1;
+    const length = request.queueLength ?? 1;
+    return length > 1 ? `第 ${position} 筆，後面還有 ${length - position} 筆` : null;
 }
 
 type Obj = Record<string, unknown>;
@@ -316,6 +349,8 @@ export interface ApprovalViewProps {
     request: ApprovalRequest;
     remaining: number | null;
     busy: boolean;
+    // Station：這一筆已顯示滿 600 ms，可以核准
+    approveReady?: boolean;
     error: string | null;
     detailOpen: boolean;
     onToggleDetail: () => void;
@@ -326,6 +361,7 @@ export function ApprovalView({
     request,
     remaining,
     busy,
+    approveReady = true,
     error,
     detailOpen,
     onToggleDetail,
@@ -334,6 +370,8 @@ export function ApprovalView({
     const summary = summarizeApproval(request);
     const opLabel = OPERATION_LABEL[request.operation] ?? request.operation;
     const production = request.environment === 'production';
+    const { source } = request;
+    const queue = source ? queueText(request) : null;
 
     return (
         <div className={styles.shell}>
@@ -345,9 +383,10 @@ export function ApprovalView({
             <div className={styles.header}>
                 Agent 交易核可
                 <span className={styles.envBadge[production ? 'prod' : 'sim']}>
-                    {production ? '正式環境' : request.environment}
+                    {production ? '正式環境' : source ? '模擬環境' : request.environment}
                 </span>
             </div>
+            {queue && <div className={styles.queue}>{queue}</div>}
             <div className={styles.card}>
                 {request.kind === 'auto_session' && (
                     <div className={styles.hint}>
@@ -363,14 +402,36 @@ export function ApprovalView({
                 )}
                 <Row label="操作" value={opLabel} />
                 <Row label="帳戶" value={maskAccount(request.accountId)} />
-                <Row label="發起" value={request.runtimeId} />
-                {production && request.operation === 'place_order' && (
+                {source ? (
+                    <>
+                        <Row
+                            label="發起"
+                            value={`Agent Station · ${PROVIDER_LABEL[source.provider] ?? source.provider}`}
+                        />
+                        <div className={styles.row}>
+                            <span>對話</span>
+                            <span className={styles.sessionTitle}>{source.sessionTitle || '—'}</span>
+                        </div>
+                    </>
+                ) : (
+                    <Row label="發起" value={request.runtimeId} />
+                )}
+                {source && production && request.operation === 'place_order' && (
+                    <div className={styles.hint}>
+                        核准時的報價須與顯示時完全相同。報價若已跳動，本筆不會送出，請讓 Agent 依最新報價重新提案。
+                    </div>
+                )}
+                {!source && production && request.operation === 'place_order' && (
                     <div className={styles.hint}>
                         正式環境逐筆確認：核准時的報價須與提案時完全相同，且須在 15 秒內完成。報價若已跳動，本筆會退回並顯示「報價已變動，請重新確認」，請讓 Agent 依最新報價重新提案。
                     </div>
                 )}
                 {remaining !== null && (
-                    <div className={styles.ttl}>
+                    <div
+                        className={
+                            source && remaining <= EXPIRING_SECONDS ? styles.ttlExpiring : styles.ttl
+                        }
+                    >
                         {remaining > 0
                             ? `未回應將於 ${remaining} 秒後自動拒絕`
                             : '已逾時 — 本請求將被拒絕'}
@@ -391,6 +452,7 @@ export function ApprovalView({
                             accountId: request.accountId,
                             environment: request.environment,
                             ttlMs: request.ttlMs,
+                            ...(source && { source }),
                             payload: request.payload,
                         },
                         null,
@@ -398,7 +460,8 @@ export function ApprovalView({
                     )}
                 </pre>
             )}
-            <div className={styles.footer}>
+            {/* 換一筆就換一組按鈕：焦點、按住的鍵、跨筆的 keyup 都不會帶到下一筆 */}
+            <div className={styles.footer} key={request.stageToken}>
                 <button
                     className={styles.denyBtn}
                     disabled={busy}
@@ -408,7 +471,10 @@ export function ApprovalView({
                 </button>
                 <button
                     className={styles.approveBtn}
-                    disabled={busy || remaining === 0}
+                    disabled={busy || remaining === 0 || !approveReady}
+                    onKeyDown={
+                        source && ((event) => { if (event.repeat) event.preventDefault(); })
+                    }
                     onClick={() => onRespond(true)}
                 >
                     {request.kind === 'auto_session'
@@ -496,6 +562,33 @@ export const APPROVAL_FIXTURES: Record<string, ApprovalRequest> = {
     update_qty: fixture('update_qty', modification('update_qty', { quantity: 1 })),
 };
 
+const station = (position: number, length: number, over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+    ...APPROVAL_FIXTURES.place!,
+    id: 'approval-preview-station',
+    runtimeId: 'station-a1b2c3',
+    environment: 'simulation',
+    source: {
+        surface: 'agent_station',
+        sessionId: 'session-preview',
+        sessionTitle: '台指期盤中觀察',
+        provider: 'claude',
+        runtimeId: 'station-a1b2c3',
+        generation: 1,
+        role: 'main',
+        origin: 'desktop',
+        transport: 'broker_uds',
+        client: 'shioaji-cli',
+    },
+    stageToken: 'preview',
+    queuePosition: position,
+    queueLength: length,
+    ...over,
+});
+APPROVAL_FIXTURES.station = station(1, 1);
+APPROVAL_FIXTURES['station-queue'] = station(2, 5, { ttlMs: 30_000 });
+APPROVAL_FIXTURES['station-expiring'] = station(1, 3, { ttlMs: 5_000 });
+APPROVAL_FIXTURES['station-production'] = station(1, 1, { environment: 'production' });
+
 function previewRequest(): ApprovalRequest | null {
     if ('__TAURI_INTERNALS__' in window) return null;
     const params = new URLSearchParams(window.location.search);
@@ -511,13 +604,21 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
     const [remaining, setRemaining] = useState<number | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Station：已回報「畫出來了」、開始倒數的那一筆，與已過防連點時間的那一筆
+    const [shownToken, setShownToken] = useState<string | null>(null);
+    const [readyToken, setReadyToken] = useState<string | null>(null);
+    const currentId = useRef<string | null>(null);
+    const stageToken = request?.stageToken;
+    const counting = remaining !== null && (!stageToken || shownToken === stageToken);
 
     const refresh = (retries = PENDING_RETRIES): Promise<void> =>
         invoke<ApprovalRequest | null>('agent_approval_pending')
             .then((next) => {
                 setError(null);
                 setRequest(next);
-                setDetailOpen(false);
+                // Station 排隊數變動時會重查同一筆：展開的細節不要被收起
+                if (!next?.stageToken || next.id !== currentId.current) setDetailOpen(false);
+                currentId.current = next?.id ?? null;
                 setRemaining(
                     next
                         ? Math.ceil(Math.min(300_000, Math.max(0, next.ttlMs)) / 1000)
@@ -551,20 +652,49 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
         };
     }, []);
 
+    // Station：這一筆畫出來後才回報，Rust 收到才起算核可秒數。沒回報成功
+    // 就不開放核准，8 秒後由 Rust 自動拒絕。
+    useEffect(() => {
+        if (!stageToken) return;
+        let current = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const report = preview
+            ? Promise.resolve()
+            : invoke('agent_approval_shown', { stageToken });
+        report
+            .then(() => {
+                if (!current) return;
+                setShownToken(stageToken);
+                timer = setTimeout(() => setReadyToken(stageToken), APPROVE_GUARD_MS);
+            })
+            .catch(() => {
+                if (current) void refresh(0);
+            });
+        return () => {
+            current = false;
+            clearTimeout(timer);
+        };
+    }, [stageToken]);
+
     // TTL 倒數（顯示用 — 逾時由 Rust 端強制拒絕）
     useEffect(() => {
-        if (remaining === null) return;
+        if (!counting) return;
         const timer = setInterval(() => {
             setRemaining((r) => (r === null || r <= 0 ? r : r - 1));
         }, 1000);
         return () => clearInterval(timer);
-    }, [remaining !== null]);
+    }, [counting, stageToken]);
 
     const respond = (approved: boolean) => {
         if (!request || busy) return;
         setBusy(true);
         setError(null);
-        invoke('agent_approval_respond', { id: request.id, approved })
+        invoke(
+            'agent_approval_respond',
+            stageToken
+                ? { stageToken, decision: approved ? 'approved' : 'denied' }
+                : { id: request.id, approved },
+        )
             .catch((cause) => {
                 setError(cause instanceof Error ? cause.message : String(cause));
             })
@@ -587,6 +717,7 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
             request={request}
             remaining={remaining}
             busy={busy}
+            approveReady={!stageToken || readyToken === stageToken}
             error={error}
             detailOpen={detailOpen}
             onToggleDetail={() => setDetailOpen((open) => !open)}
@@ -600,7 +731,10 @@ const rootElement =
     typeof document === 'undefined' ? null : document.getElementById('root');
 // 開機守門已判定失敗（例如逾時）就不再渲染，保留它顯示的原因
 if (rootElement && !bootGuard()?.isFailed()) {
-    document.documentElement.classList.add(darkTwClass);
+    // 核可頁固定深色；?preview&theme=light 只供瀏覽器檢視
+    const preview = previewRequest();
+    const light = preview && new URLSearchParams(window.location.search).get('theme') === 'light';
+    document.documentElement.classList.add(light ? themeClasses['light-tw']! : darkTwClass);
     const root = createRoot(rootElement, {
         // 渲染崩潰會卸載整棵樹、留下白畫面：交給開機守門顯示並拒絕
         onUncaughtError: (error) => {
@@ -613,7 +747,7 @@ if (rootElement && !bootGuard()?.isFailed()) {
     bootGuard()?.onFail(() => queueMicrotask(() => root.unmount()));
     root.render(
         <StrictMode>
-            <ApprovalApp preview={previewRequest()} />
+            <ApprovalApp preview={preview} />
         </StrictMode>,
     );
 }
