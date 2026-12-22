@@ -22,7 +22,7 @@ import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal,
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
-import { hasOrderNo } from './order-status-label';
+import { hasOrderNo, unbookedKind } from './order-status-label';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { settleQtyChange, settleQtyChangesByUpdate } from './qty-change-guard';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
@@ -400,6 +400,7 @@ channel?.addEventListener('message', e => {
         if (!isStreamOwner()) markTradingMirrorSnapshot();
         publish();
     } else if (!isMirror && e.data?.kind === 'request') publish();
+    else if (!isMirror && e.data?.kind === 'release' && e.data.trade?.order?.id) releaseUnconfirmedOrder(e.data.trade);
     else if (!isMirror && e.data?.kind === 'refresh' && queryScopes.includes(e.data.scope)) void refreshTradingState(e.data.scope);
 });
 // Normal close/reload should revoke the mirror's trading lease immediately.
@@ -847,6 +848,24 @@ function idlessKey(t: Trade): string {
         t.status.order_ts ?? null, t.status.status_code ?? null, t.status.msg ?? null]);
 }
 
+/** 結果未確認、使用者已核對並釋放的委託；之後的更新若還是同一個樣子，照樣不算。只在這次執行期間有效。 */
+const releasedOrders = new Set<string>();
+const releaseKey = (account: Account, t: Trade) => `${accountKey(account)}:${t.order.id}:${t.status.order_ts ?? ''}`;
+
+/** 完成一次更新後仍未確認、還在佔持股的委託，才能由使用者釋放 */
+export function canReleaseOrder(trade: AccountedTrade): boolean {
+    return unbookedKind(trade) === 'unconfirmed' && trade.released === false && remainingWorkingOrderQuantity(trade) > 0;
+}
+/** 使用者核對後釋放一筆結果未確認的委託。只改本機的計算，不送出也不刪除任何委託。 */
+export function releaseUnconfirmedOrder(trade: AccountedTrade): void {
+    if (isMirror) { channel?.postMessage({ kind: 'release', trade }); return; }
+    const row = trade.account && findOrderRow(state.trades, trade.order.id, trade.account);
+    if (!row?.account || !canReleaseOrder(row)) return;
+    releasedOrders.add(releaseKey(row.account, row));
+    state = { ...state, trades: state.trades.map(t => t === row ? { ...t, released: true } : t) };
+    publish();
+}
+
 /** Merge one account's HTTP rows and replay reports received meanwhile.
  *  Returns whether the merge was applied; false keeps the previous view
  *  (a replay could not connect, or too many reports raced the read).
@@ -858,7 +877,10 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const incoming = trades
         .filter(t => !t.order.account || (t.order.account.account_id === account.account_id && t.order.account.broker_id === account.broker_id))
         // A row without a deals array (cache) must not put undefined into state.
-        .map(t => ({ ...t, account, status: { ...t.status, deals: Array.isArray(t.status.deals) ? t.status.deals : [] } }));
+        .map((t): AccountedTrade => ({ ...t, account, status: { ...t.status, deals: Array.isArray(t.status.deals) ? t.status.deals : [] } }))
+        // Only a completed authoritative read ('replace') can offer a release.
+        .map(t => unbookedKind(t) !== 'unconfirmed' ? t : { ...t, released: releasedOrders.has(releaseKey(account, t)) || (mode === 'replace' ? false
+            : state.trades.find(o => matches(o.account) && orderRowId(o) === orderRowId(t))?.released) });
     let merged: AccountedTrade[];
     if (mode === 'replace') merged = [...state.trades.filter(t => !matches(t.account)), ...incoming];
     else {
@@ -1839,7 +1861,7 @@ function start() {
                 rememberOrderReport(report);
                 confirmMutation(report);
                 settleQtyChange(report);
-                // 證券減量被拒的回報帶自己的編號，用書號認
+                // 證券減量被拒的回報帶自己的編號，用書號認。回報沒有請求編號：連送兩次減量時，前一次晚到的拒絕也會放開
                 if (report.kind === 'order' && report.failed && report.opType === 'UpdateQty') settleQtyChange({ ...report, id: state.trades.find(t => isOperationReportOf(t, report))?.order.id });
             } else {
                 const known = state.trades.some(t => t.order.id === report.id);

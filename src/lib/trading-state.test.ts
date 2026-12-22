@@ -2987,6 +2987,56 @@ it('a mode confirmed on another server does not hide this server’s rows', asyn
     } finally { base.mockRestore(); }
 });
 
+describe('結果未確認的證券委託（#637）', () => {
+    const placed = (over: Record<string, unknown> = {}, id = 'q1') => ({
+        contract: { code: '2330', security_type: 'STK', exchange: 'TSE' },
+        order: { id, seqno: id, ordno: '00000', action: 'Sell', price: 100, quantity: 3, order_lot: 'Common', account: mocks.account },
+        status: { id, status: 'PendingSubmit', status_code: '0', msg: '價格超過漲跌幅範圍', order_ts: epoch, order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [], ...over },
+    });
+    const row = () => store.getTradingState().trades.find(t => t.order.id === 'q1')!;
+    const update = () => act(async () => { vi.advanceTimersByTime(60_000); await store.refreshTradingState('orders'); });
+    const respond = () => act(async () => { mocks.response!({ trade: placed() as never, account: mocks.account as Account }); vi.advanceTimersByTime(50); });
+
+    it('can be released only after a completed update still shows it unsettled', async () => {
+        mocks.trades.mockResolvedValue([placed()]);
+        await respond();
+        expect(store.canReleaseOrder(row())).toBe(false);
+        store.releaseUnconfirmedOrder(row());
+        expect(remainingWorkingOrderQuantity(row())).toBe(3);
+        await update();
+        expect(store.canReleaseOrder(row())).toBe(true);
+        expect(remainingWorkingOrderQuantity(row())).toBe(3);
+        await act(async () => { store.releaseUnconfirmedOrder(row()); });
+        expect(remainingWorkingOrderQuantity(row())).toBe(0);
+        expect(store.canReleaseOrder(row())).toBe(false);
+        await update(); // the next update shows the same row: still released
+        expect(remainingWorkingOrderQuantity(row())).toBe(0);
+    });
+
+    it('an order that turns out to stand counts again after a release', async () => {
+        mocks.trades.mockResolvedValue([placed()]);
+        await respond();
+        await update();
+        await act(async () => { store.releaseUnconfirmedOrder(row()); });
+        mocks.trades.mockResolvedValue([placed({ status: 'Submitted', status_code: '00', msg: '' })]);
+        await update();
+        expect(remainingWorkingOrderQuantity(row())).toBe(3);
+    });
+
+    it('a failed update is no reason to release', async () => {
+        await respond();
+        mocks.trades.mockRejectedValue(new Error('503'));
+        await update();
+        expect(store.canReleaseOrder(row())).toBe(false);
+    });
+
+    it('missing from a completed update: the row and its shares are gone', async () => {
+        await respond();
+        await update();
+        expect(row()).toBeUndefined();
+    });
+});
+
 describe('改量結果不明後的鎖', () => {
     const row = () => ({
         contract: { code: '2330', security_type: 'STK', exchange: 'TSE' },

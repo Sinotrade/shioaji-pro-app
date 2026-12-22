@@ -155,6 +155,9 @@ it('a send is open until its answer, and after an unknown one until it is settle
     await failure(SENDS.stock());
     const listed = (status: string, msg = '') => [{ order: { ...probe, id: 'T9' }, status: { status, status_code: '99', msg } }];
     expect(openSendsLike(probe, listed('Failed'))).toBe(before + 1);
+    // #637: listed like a reservation but 結果未確認: its result is still open
+    const unconfirmed = (status: string) => listed(status).map(r => ({ ...r, order: { ...r.order, ordno: '00000' }, status: { ...r.status, status_code: '0', msg: '價格超過漲跌幅範圍' } }));
+    expect(openSendsLike(probe, unconfirmed('PendingSubmit'))).toBe(before + 1);
     expect(openSendsLike(probe, listed('Submitted'))).toBe(before);
 });
 
