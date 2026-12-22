@@ -60,6 +60,7 @@ const feed: OddSpreadFeed = {
         bids: [{ price: 1095, vol: 380 }, { price: 1090, vol: 1020 }, { price: 1085, vol: 640 }, { price: 1080, vol: 3410 }, { price: 1075, vol: 2200 }, { price: 1070, vol: 150 }],
     },
     roundLast: 1085, roundChange: 5, oddLast: 1095, oddChange: 15, oddTime: '10:52:57', oddAvailable: true,
+    roundTrial: null, oddTrial: null, roundBookTrial: false, oddBookTrial: false,
 };
 
 const text = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : text(c))).join('');
