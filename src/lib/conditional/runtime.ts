@@ -26,7 +26,7 @@ const codesOf = (t: Pick<TriggerOrder, 'code' | 'orderCode'>) => [t.code, t.orde
 /** A product this run leaves alone: the result of its last close is not known (#585). */
 type LeftAlone = (account: AccountRef, code: string) => boolean;
 const none: LeftAlone = () => false;
-const CLOSE_UNKNOWN = '前一張平倉的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉（「委託待確認」有列出的，請在那裡處理）';
+const CLOSE_UNKNOWN = '前一張委託的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉（「委託待確認」有列出的，請在那裡處理）';
 
 /** The product a trigger orders. One saved without it: its real month is looked
  * up; not known, the code itself (it is then stopped like the others — left

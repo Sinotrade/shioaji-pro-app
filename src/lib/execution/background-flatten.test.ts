@@ -56,13 +56,20 @@ it("the engine's flatten leaves a product alone: so does this window, and its un
     bg.startBackgroundExecution();
     await vi.waitFor(() => expect(m.handlers['execution://notice']).toBeTruthy());
     m.exits = [{ status: 'unknown', account: F, orderCode: 'TXFJ6' }];
-    const started = (except?: string[]) => m.handlers['execution://notice']!({ payload: [{ code: 'flatten.started',
-        detail: JSON.stringify({ programId: 'f2', account: A, codes: null, except }) }] });
+    const started = (except?: string[], ackExcept?: boolean) => m.handlers['execution://notice']!({ payload: [{ code: 'flatten.started',
+        detail: JSON.stringify({ programId: 'f2', account: A, codes: null, except, ackExcept }) }] });
     started(['TXFJ6']);
-    await vi.waitFor(() => expect(calls('execution_flatten_ack')).toEqual([{ programId: 'f2', ok: true, detail: '' }]));
+    await vi.waitFor(() => expect(calls('execution_flatten_ack')).toEqual([{ programId: 'f2', ok: true, detail: '', except: [] }]));
     const left = m.stop.mock.calls[0]![2] as (a: unknown, code: string) => boolean;
     expect([left(F, 'TXFJ6'), left(F, 'MXFJ6')]).toEqual([true, false]);
     expect(m.wait.mock.calls[0]![2]).toBe(left);
     started(); // none left alone: the unknown exit is the user's to decide first
     await vi.waitFor(() => expect(calls('execution_flatten_ack')[1]).toMatchObject({ ok: false }));
+    // an engine that can leave it alone too is told the product instead; another account's does not count
+    m.exits.push({ status: 'unknown', account: { ...F, account_id: '2' }, orderCode: 'MXFJ6' }, { status: 'unknown', acknowledged: true, account: F, orderCode: 'EXFJ6' });
+    m.stop.mockClear();
+    started(undefined, true);
+    await vi.waitFor(() => expect(calls('execution_flatten_ack')[2]).toEqual({ programId: 'f2', ok: true, detail: '', except: ['TXFJ6'] }));
+    const own = m.stop.mock.calls[0]![2] as (a: unknown, code: string) => boolean;
+    expect([own(F, 'TXFJ6'), own(F, 'MXFJ6')]).toEqual([true, false]);
 });

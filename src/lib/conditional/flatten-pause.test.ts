@@ -57,7 +57,7 @@ it.each(['manual', 'timed'])('%s 此帳戶: only the paused product of that acco
     expect(m.execute.mock.calls[0]![0]).toEqual({ type: 'account', account: F });
     const left = hooks(0).unsettled!;
     expect([left(F, 'TXFJ6'), left(F, 'MXFJ6'), left(G, 'TXFJ6')]).toEqual([true, false, false]);
-    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'warn', title: '全平並取消未完成', body: expect.stringContaining('TXFJ6：前一張平倉的結果不明') });
+    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'warn', title: '全平並取消未完成', body: expect.stringContaining('TXFJ6：前一張委託的結果不明') });
 });
 
 it('named once when the run already said so, and not when out of scope', async () => {
@@ -69,7 +69,7 @@ it('named once when the run already said so, and not when out of scope', async (
 
 it('its own 此商品: nothing runs — a manual one is refused, a 收盤前平倉 waits without a word; the hold is given back', async () => {
     m.paused = [TXF];
-    await expect(runFlatten({ type: 'code', codes: ['TXFR1', 'TXFJ6'], account: F })).rejects.toThrow('前一張平倉的結果不明');
+    await expect(runFlatten({ type: 'code', codes: ['TXFR1', 'TXFJ6'], account: F })).rejects.toThrow('前一張委託的結果不明');
     const begin = vi.fn(() => NOW + 300_000);
     await m.handler(timed('code'), begin);
     expect(begin).not.toHaveBeenCalled();
