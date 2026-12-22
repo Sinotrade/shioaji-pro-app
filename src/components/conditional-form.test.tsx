@@ -137,6 +137,24 @@ describe('NewConditionalDialog', () => {
         expect(m.add.mock.calls[0]![0]).toMatchObject({ action: 'Buy', send: { type: 'LMT', ticks: -3 } });
     });
 
+    it('觸價單 限價 outside today\'s 漲跌停: said at once, the limit price is offered, the typed ticks change only on that click', async () => {
+        const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+        const r = render({ ...STK, reference: 1000, limit_up: 1100, limit_down: 900, update_date: today });
+        const row = () => r.root.findAll(n => n.props['data-testid'] === 'cond-outside-limit');
+        await type(r, '觸發價', '902');
+        await click(r, '限價');
+        await type(r, '限價檔數', '-5');
+        expect(row()).toHaveLength(1);
+        expect(text(row()[0]!)).toContain('限價 897 低於今天跌停 900，今天觸發時不會送出');
+        expect(input(r, '限價檔數').props.value).toBe('-5');
+        expect(button(r, '建立').props.disabled).toBe(false); // a notice, not a refusal
+        await click(r, '改用跌停價 900');
+        expect(input(r, '限價檔數').props.value).toBe('−2');
+        expect(row()).toHaveLength(0);
+        await click(r, '建立');
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ price: 902, send: { type: 'LMT', ticks: -2 } });
+    });
+
     it('a price off the tick grid or a bad quantity cannot be created', async () => {
         const r = render();
         await type(r, '觸發價', '47900.5');
