@@ -5,7 +5,7 @@ import { notify } from '../lib/trade';
 import { BLOCK_META } from '../lib/workspace';
 import { useShortcutKeys } from './use-shortcut-keys';
 
-/** @param locate 捲到那一格並閃一下 */
+/** @param locate 立刻捲到那一格（不要平滑捲動：武裝中的閃電下單會在游標下移動）並閃一下 */
 export function usePanelShortcuts(locate: (blockId: string) => void) {
     useShortcutKeys({
         ...Object.fromEntries(Object.entries(PANEL_SHORTCUTS).map(([id, target]) => [id, () => {

@@ -12,7 +12,7 @@ const mem = vi.hoisted(() => {
 
 import { chordFromEvent, chordText, parseChord } from './keys';
 import { matchesShortcut } from './match';
-import { SHORTCUTS, checkBinding, defById, sanitizeOverrides } from './registry';
+import { SHORTCUTS, checkBinding, defById, effectiveKeys, sanitizeOverrides } from './registry';
 import { SHORTCUTS_STORAGE_KEY, __setShortcutPlatformForTests, changedShortcuts, clearBinding, getShortcutState, resetAllBindings, resetBinding, setBinding } from './store';
 
 const ev = (code: string, mods: Partial<Record<'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey', boolean>> = {}, key = '') =>

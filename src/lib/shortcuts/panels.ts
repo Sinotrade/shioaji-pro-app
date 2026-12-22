@@ -11,13 +11,15 @@ export type DockTab = 'positions' | 'orders' | 'account';
 export interface PanelTarget {
     type: BlockType;
     tab?: DockTab;
+    // 版面上沒有 type 時改找這一種。只放焦點，不換面板裡的模式，也不啟用閃電下單
+    fallback?: BlockType;
 }
 
 /** 登錄表的動作 id → 面板 */
 export const PANEL_SHORTCUTS: Readonly<Record<string, PanelTarget>> = {
     'panel.watchlist': { type: 'watchlist' },
     'panel.chart': { type: 'chart' },
-    'panel.ticket': { type: 'ticket' },
+    'panel.ticket': { type: 'ticket', fallback: 'flash' },
     'panel.flash': { type: 'flash' },
     'panel.positions': { type: 'dock', tab: 'positions' },
     'panel.orders': { type: 'dock', tab: 'orders' },
@@ -52,13 +54,18 @@ function focusBox(cell: HTMLElement) {
     el.focus({ preventScroll: true });
 }
 
-/** 切到版面上的面板，回傳那一格的 id；沒有這種面板是 null。目前就在這種面板時換下一個（由上到下、由左到右） */
-export function focusPanel({ type, tab }: PanelTarget): string | null {
-    const cells = [...document.querySelectorAll<HTMLElement>(`[data-block-type="${type}"]`)]
+// 由上到下、由左到右
+function cellsOf(type: BlockType): HTMLElement[] {
+    return [...document.querySelectorAll<HTMLElement>(`[data-block-type="${type}"]`)]
         .map((el) => ({ el, box: el.getBoundingClientRect() }))
         .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)
         .map(({ el }) => el);
-    if (!cells.length) return null;
+}
+
+/** 切到版面上的面板，回傳那一格的 id；沒有這種面板是 null。目前就在這種面板時換下一個（由上到下、由左到右） */
+export function focusPanel({ type, tab, fallback }: PanelTarget): string | null {
+    const cells = cellsOf(type);
+    if (!cells.length) return fallback ? focusPanel({ type: fallback }) : null;
     const at = cells.findIndex((el) => el.dataset.blockId === getFocusedPanel()?.id);
     const cell = cells[(at + 1) % cells.length]!;
     if (tab) window.dispatchEvent(new CustomEvent(DOCK_TAB_EVENT, { detail: tab }));

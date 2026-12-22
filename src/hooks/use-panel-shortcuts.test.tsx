@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // 切面板的下單安全：焦點不落在按鈕或輸入框、離開改價框不送出、連按兩下 Esc 不變
+import { readFileSync } from 'node:fs';
 import { act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -157,6 +158,33 @@ it('同一種面板有好幾個：再按一次換下一個；沒有的面板說�
     }
     await press(mod(1));
     expect(h.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '版面上沒有「自選清單」面板' }));
+});
+
+describe('⌘3 在沒有下單面板的版面', () => {
+    it('切到閃電下單面板，不按它的任何按鈕；有下單面板時不會去閃電', async () => {
+        await press(mod(3));
+        expect(locate).toHaveBeenLastCalledWith('t');
+        cell('t').removeAttribute('data-block-type');
+        const clicked = vi.fn();
+        cell('f').addEventListener('click', clicked);
+        await press(mod(3));
+        expect(document.activeElement).toBe(cell('f'));
+        expect(locate).toHaveBeenLastCalledWith('f');
+        for (const key of [{ code: 'Enter', key: 'Enter' }, { code: 'Space', key: ' ' }]) await press(key);
+        expect(clicked).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+    });
+    it('兩種都沒有：說明的是下單面板', async () => {
+        for (const id of ['t', 'f']) cell(id).removeAttribute('data-block-type');
+        await press(mod(3));
+        expect(h.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '版面上沒有「下單面板」面板' }));
+    });
+});
+
+it('快捷鍵切面板直接跳過去，不平滑捲動', () => {
+    const app = readFileSync('src/App.tsx', 'utf8');
+    expect(app).toContain("scrollToBlock(id, 'instant')");
+    expect(app).toContain('usePanelShortcuts(jumpToBlock)');
 });
 
 it('分頁：下一個、上一個，頭尾相接', async () => {
