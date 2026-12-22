@@ -56,7 +56,8 @@ import { reportBody } from './portfolio-projection';
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ensureContract, getCachedContract } from './contracts-cache';
-import { flattenClose, inSession, sessionEnd } from './conditional/session';
+import { flattenClose, sameSession } from './conditional/session';
+import { hasNightSession, supportsSessionSplit } from './intraday-session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
@@ -1854,6 +1855,9 @@ const exitWaits = new Map<string, { exits: Set<string>; checks: number }>();
 export const WAIT_SETTLE_MS = 3000;
 export const WAIT_RECHECK_MS = 10_000;
 export const WAIT_CHECKS = 3;
+/** A read without an answer for this long counts as failed; a later answer
+ * still updates the exit, and sends nothing once the trigger is 待確認. */
+export const WAIT_READ_MS = 10_000;
 /** Ended exits whose fills are all counted: refused, or a final listing row. */
 const countedExits = new Set<string>();
 
@@ -1924,8 +1928,10 @@ function stalePrice(t: TriggerOrder): { reason: RestoreReason; text: string } | 
     const now = Date.now();
     if (lastActivityAt === null || now - lastActivityAt > SILENT_STALL_MS) return { reason: 'disconnect', text: EXIT_HOLD_TEXT.silent };
     const market = t.account?.account_type === 'S' ? 'stock' : 'futures';
+    const contract = getCachedContract(t.code);
+    const longDay = !!contract && hasNightSession(contract.security_type) && !supportsSessionSplit(contract);
     const at = lastPriceAt.get(priceKeyOf(t));
-    if (at === undefined || !inSession(now, market) || sessionEnd(at, market) !== sessionEnd(now, market)) return { reason: 'resume', text: EXIT_HOLD_TEXT.closed };
+    if (at === undefined || !sameSession(at, now, market, longDay)) return { reason: 'resume', text: EXIT_HOLD_TEXT.closed };
     return null;
 }
 
@@ -1992,7 +1998,10 @@ function scheduleWaitCheck() {
     waitTimer = setTimeout(() => {
         const now = blocked();
         const ids = new Set(now.flatMap(uncertainExits));
-        void Promise.allSettled(exits.filter(e => ids.has(e.id)).map(e => reconcileExit(e))).then(() => {
+        const reads = Promise.allSettled(exits.filter(e => ids.has(e.id)).map(e => reconcileExit(e)));
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        void Promise.race([reads, new Promise<void>(done => { limit = setTimeout(done, WAIT_READ_MS); })]).then(() => {
+            clearTimeout(limit);
             waitTimer = null;
             for (const wait of now) wait.checks++;
             recheckWaits();

@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
     updatedAt: 1,
     live: true,
     statusChanged: null as (() => void) | null,
+    cached: undefined as unknown,
     heartbeat: null as (() => void) | null,
     tick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
     accounts: [] as Account[],
@@ -42,7 +43,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts,
     selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null, selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.updatedAt, needsReconcile: m.dirty, error: null, reasons: m.reasons }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
@@ -115,7 +116,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // a stop that waited is sent only in session
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1; m.live = true;
+    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.updatedAt = 1; m.live = true; m.cached = undefined;
     for (const f of [m.place, m.notify, m.ensure, m.refreshed]) f.mockReset();
     m.refreshed.mockResolvedValue([]);
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
@@ -744,6 +745,51 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
             await engine.resolvePendingTrigger(armed()[0]!.id, 'send');
             await wait(0);
             expect(sent(), how).toEqual([5, 2]);
+        }
+    });
+
+    it('a read that never answers counts as failed: 待確認; a late answer then sends nothing', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        let answer!: (rows: unknown[]) => void;
+        m.refreshed.mockReturnValue(new Promise(r => { answer = r; }));
+        await operation('Cancel');
+        await watch(2);
+        expect(pending()).toEqual([true]);
+        expect(body()).toContain('成交數量無法確認');
+        answer([row('Cancelled', 3, 2)]);
+        await wait(0);
+        await tick('TMFR1', 22790);
+        expect(sent()).toEqual([5]);
+        expect(pending()).toEqual([true]);
+    });
+
+    it('a slow answer while it still waits is used', async () => {
+        await waiting();
+        hold(2);
+        await deal(3);
+        let answer!: (rows: unknown[]) => void;
+        m.refreshed.mockReturnValue(new Promise(r => { answer = r; }));
+        await operation('Cancel');
+        await wait(20_000);
+        expect(sent()).toEqual([5]);
+        answer([row('Cancelled', 3, 2)]);
+        await wait(0);
+        expect(sent()).toEqual([5, 2]);
+    });
+
+    it('a product whose day session runs to 16:15 is not closed at 13:45', async () => {
+        for (const [kind, last, end, goes] of [['C', '13:44:50', '13:46:00', true], ['C', '14:00:00', '14:01:00', true],
+            ['C', '16:14:30', '16:15:30', false], ['I', '13:44:50', '13:46:00', false]] as const) {
+            const label = `${kind} ${last} ${end}`;
+            m.cached = { ...TMF, underlying_kind: kind };
+            vi.setSystemTime(new Date(`2026-12-22T${last}+08:00`));
+            await waiting();
+            await wait(Date.parse(`2026-12-22T${end}+08:00`) - Date.now());
+            await operation('Cancel', 5);
+            expect(sent(), label).toEqual(goes ? [5, 5] : [5]);
+            expect(pending(), label).toEqual(goes ? [] : [true]);
         }
     });
 
