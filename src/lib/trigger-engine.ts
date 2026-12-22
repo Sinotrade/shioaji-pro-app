@@ -114,6 +114,7 @@ import { notify, placeQuickOrder } from './trade';
 import { getTradingState } from './trading-state';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
+import { beyondWidenedLimits } from './limit-state';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
@@ -2337,7 +2338,11 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
     if (!Number.isFinite(price) || price <= 0) return '限價計算結果無效，未送出';
     const up = Number(contract.limit_up);
     const down = Number(contract.limit_down);
-    if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
+    if (contract.security_type === 'FUT' || contract.security_type === 'OPT') {
+        // their limits widen intraday and the contract states the first stage
+        // only: a stop in a fast market must still go out
+        if (beyondWidenedLimits(contract, price, Date.now())) return `限價 ${price} 離參考價太遠，未送出`;
+    } else if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
     // a 'fill' OCO takes off what filled: the order must end (IOC), not rest
     return { price, orderType: t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD' };
 }
