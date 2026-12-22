@@ -476,6 +476,7 @@ describe('交易模式與畫圖模式一次只有一種', () => {
         const onEnterDrawingMode = vi.fn();
         let api!: ChartDrawingsApi;
         await mount({ receive: (v) => (api = v), tradeArmed: true, onEnterDrawingMode });
+        onEnterDrawingMode.mockClear(); // 掛載本身也會讓武裝失效
         const d = addDrawing('TXF', 'horizontal', [{ time: 1, price: 100 }], DEFAULT_DRAWING_STYLE)!;
         await act(async () => {
             api.select(d.id, additive);

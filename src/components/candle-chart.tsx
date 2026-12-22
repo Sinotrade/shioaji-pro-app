@@ -2254,6 +2254,9 @@ export function CandleChart({
         // 委託線能不能接手這一下（見 orderLineMayTakePointer）。右側把手
         // 區＝價格軸上委託線自己的價格標籤（不含繪圖區）
         const mayTake = (e: MouseEvent) => {
+            // 看不到的委託線，換算出的 y 會落在主圖之外（副圖、時間軸）：那裡抓不到線
+            const pane = chartRef.current?.panes()[0]?.getHTMLElement()?.getBoundingClientRect();
+            if (pane && (e.clientY < pane.top || e.clientY > pane.bottom)) return false;
             const d = drawingsRef.current;
             const rect = host.getBoundingClientRect();
             const axis = chartRef.current?.priceScale('right').width() ?? 60;
