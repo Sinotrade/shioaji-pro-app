@@ -103,3 +103,15 @@ try {
   Move-Item nsis-output.exe "$Out/no-dark-theme-setup.exe" -Force
 } finally { Pop-Location }
 "old=$published" | Add-Content $env:GITHUB_OUTPUT
+
+# ---- the way back: the next version with the stock Tauri installer ----
+$conf = Get-Content "$t/tauri.conf.json" -Raw | ConvertFrom-Json
+$v = [version]$Version
+$conf.version = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+$conf | ConvertTo-Json -Depth 8 | Set-Content "$t/tauri.conf.json"
+Push-Location $root
+try {
+  node_modules/.bin/tauri bundle --bundles nsis --no-sign
+  if ($LASTEXITCODE) { throw "tauri bundle failed: $LASTEXITCODE" }
+} finally { Pop-Location }
+Copy-Item "$t/target/release/bundle/nsis/Shioaji Pro_$($conf.version)_x64-setup.exe" "$Out/stock_$($conf.version)_setup.exe" -Force
