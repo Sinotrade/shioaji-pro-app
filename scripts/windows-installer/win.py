@@ -268,9 +268,11 @@ class Window:
 
     def front(self):
         # A key tap lets this process change the foreground window.
-        u.keybd_event(0x12, 0, 0, 0)
-        u.SetForegroundWindow(self.h)
-        u.keybd_event(0x12, 0, 2, 0)
+        # F24: Alt would open the window menu and swallow the next key.
+        if u.GetForegroundWindow() != self.h:
+            u.keybd_event(0x87, 0, 0, 0)
+            u.keybd_event(0x87, 0, 2, 0)
+            u.SetForegroundWindow(self.h)
         u.SetWindowPos(self.h, W.HWND(-1), 0, 0, 0, 0, 3)
         time.sleep(0.4)
 
