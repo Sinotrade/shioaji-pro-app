@@ -108,7 +108,14 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | `src/components/flash-order-us.tsx`（解除美股閃電） | 在 `window` 監聽 Esc，沒有呼叫 `preventDefault`；這一下 Esc 已被別的元件用掉（`defaultPrevented`）時不解除 | 寫法和 `flash-order.tsx` 相同（判斷：沒有實測） |
 | `src/components/bottom-dock-us.tsx`（美股改價視窗） | 在 `window` 監聽 Esc，沒有呼叫 `preventDefault`，也不看 `defaultPrevented`；執行中不關 | 寫法和版面庫相同：焦點不在輸入框時，會算成雙擊 Esc 全部刪單的第一下（判斷：沒有實測） |
 | `src/components/assistant-fab.tsx`（首次設定的 AI 助理面板） | 在 `window` 監聽 Esc，沒有呼叫 `preventDefault`，也不看 `defaultPrevented` | 只在首次設定畫面出現，這時主畫面與 `use-hotkeys.ts` 沒有掛上，不會算進雙擊 Esc 全部刪單（判斷：讀程式推得，沒有實測） |
-| `src/components/bottom-dock-orders.tsx`（委託列改價、改量的輸入框）、`src/components/watchlist.tsx`（新增、改名自選清單的輸入框） | 在輸入框的 `onKeyDown` 處理 Esc，沒有呼叫 `preventDefault`；按 Esc 後輸入框移除 | 和 main 相同。判斷：讀程式推得，沒有實測：輸入框在 `use-hotkeys.ts` 判斷 `isTyping` 之前就移除時，會算成雙擊 Esc 全部刪單的第一下 |
+| `src/components/bottom-dock-orders.tsx`（委託列改價、改量的輸入框）、`src/components/watchlist.tsx`（新增、改名自選清單的輸入框；搜尋列、編輯模式、移除確認見表下說明） | 在輸入框的 `onKeyDown` 處理 Esc，沒有呼叫 `preventDefault`；按 Esc 後輸入框移除 | 和 main 相同。判斷：讀程式推得，沒有實測：輸入框在 `use-hotkeys.ts` 判斷 `isTyping` 之前就移除時，會算成雙擊 Esc 全部刪單的第一下 |
+
+自選清單的搜尋列、編輯模式、移除確認（#558）是面板裡常駐的狀態，不是蓋在最上層的視窗：Esc 只在焦點在自選清單裡時處理（`watchlist.tsx` 外框的 `onKeyDown`，順序是移除確認 → 搜尋結果與搜尋列 → 編輯模式；只開著搜尋列、焦點在清單的列上時不收，這下 Esc 照常算進雙擊 Esc），處理了就 `preventDefault`，不算進雙擊 Esc 全部刪單；
+沒有登記 `useEscClose`，因為登記了會讓整個 App 的 Esc 先被它吃掉（雙擊 Esc 全部刪單要多按一下、閃電下單的 Esc 解除與 K 線圖的 Esc 畫圖操作失效）。焦點在別的面板時按 Esc，和沒開這些狀態時相同。
+`src/ui` 的 `Tooltip` 收起時也不吃掉 Esc（ui-design-system.md〈提示框〉）。
+進入或離開編輯模式、關掉移除確認時，原本有焦點的按鈕會卸載；`watchlist.tsx` 把掉到 `<body>` 的焦點補回面板（編輯工具列、原本那一列或搜尋框；確認逾時收起時，使用者已離開面板就不補），下一下 Esc 才不會算成雙擊 Esc 全部刪單的第一下。
+編輯模式或移除確認開著、焦點仍掉到 `<body>` 時（按鈕停用、卸載，或 macOS 的 WKWebView 點按鈕不給焦點），最後一次操作（點選、按鍵、滾輪；程式還原的焦點不算）還在自選清單（含它的選單、對話框）就照樣由面板處理這下 Esc；最後一次操作在別處就不處理，照常解除閃電、算進雙擊 Esc。
+〈Esc 對照驗收〉結果（模擬，開啟雙擊 Esc 全部刪單，headless Chromium）：滑鼠停在自選清單按鈕上、提示框開著，連按兩下 Esc：提示框收起、照常刪單（main 用原生 `title`，結果相同）；搜尋列開著但焦點在別處，連按兩下 Esc：照常刪單、搜尋列不關；焦點在搜尋框按 Esc：搜尋列關閉、焦點回「加入商品」、不跳提示。編輯清單按「移除」後連按兩下 Esc：先取消移除確認、再離開編輯模式，都不跳提示、不刪單。
 
 ---
 
@@ -126,6 +133,8 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | Alt＋T／H／V／P／R／F／N／M | 切換畫圖工具 | 焦點在圖表 |
 | Ctrl／⌘＋Z、Ctrl／⌘＋Shift＋Z、Ctrl／⌘＋Y | 畫圖復原、重做 | 焦點在圖表 |
 | Delete／Backspace | 刪除選取的畫圖物件（不會刪委託線） | 焦點在圖表 |
+
+自選清單選到「庫存」時是唯讀的：焦點在自選清單內的加入（/）、移除（Delete／Backspace）、調整順序（Alt＋↑／↓）都不作用；庫存不寫入伺服器的自選清單，只有使用者按「加到其他清單…」才寫入指定的那一份。
 
 Esc 連按兩下的設定有兩個開關，名稱不同：設定視窗是「雙擊 Esc 全部刪單」（`settings-dialog.tsx`），條件單設定是「Esc 連按兩下取消全部委託」（`conditional-dialogs.tsx`）；兩個都改 `src/lib/risk.ts` 的 `escCancelAll`。
 
