@@ -5,7 +5,8 @@
 //    each to be confirmed cancelled or (single futures/options) gone;
 // 3. read the positions again (fills that happened meanwhile count) and close
 //    exactly what is held: futures with 範圍市價 + 平倉 (Cover), stocks (現股
-//    only) with market lots and a limit-price odd remainder.
+//    only) with market lots and a limit-price odd remainder; in the closing
+//    call auction whole lots go as a limit at the price limit too.
 // It never opens a position: every order closes a position that was just
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -21,12 +22,17 @@ import { orderLookupOrdno } from '../order-report';
 import { onOrderEvent } from '../stream';
 import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
-import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
+import { cancelVerifiedOrder, fetchPositions, fetchTrades, fetchWarrants, resolveContract } from '../shioaji';
+import { oddLotMarketablePrice } from '../odd-lot';
+import type { ContractInfo } from '../types/contract';
+import { roundToTick } from '../utils/ticksize';
+import { taipeiParts } from './session';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
 import { placeQuickOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
+import { inStockClosingAuction } from './flatten-text';
 
 export { closeHowText, quantityText } from './flatten-text';
 
@@ -439,7 +445,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 };
                 try {
                     guard();
-                    await sendClose(o, account, sameServer, guard);
+                    await sendClose(o, account, sameServer, guard, lastPriceOf(rows, o.code));
                 } catch (e) {
                     // Only our own pre-dispatch veto permits a second sizing attempt.
                     if (!stale || !(e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
@@ -453,7 +459,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                     if (!next.orders[0]) continue;
                     o = next.orders[0];
                     if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
-                    await sendClose(o, account, sameServer, guard);
+                    await sendClose(o, account, sameServer, guard, lastPriceOf(fresh, o.code));
                 }
                 result.sent.push({ code: o.code, action: o.action, quantity: o.quantity, market: o.market, account: o.account });
                 sentFor.push({ account, order: o });
@@ -525,10 +531,46 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
     return { left, unread };
 }
 
-async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void) {
+const lastPriceOf = (rows: readonly { code: string; last_price?: number }[], code: string) => Number(rows.find(r => r.code === code)?.last_price) || 0;
+
+/** No daily limits (foreign-asset ETFs, new listings): listed as 99999.95 or
+ * 99995 / 0.01, placeholders and not prices to send. The exchange takes no
+ * market order of these at any time (營業細則 58-8, docs/qa/warrant-rules.md). */
+const noDailyLimits = (c: { limit_up?: number; limit_down?: number }) => Number(c.limit_up) >= 99_000 && Number(c.limit_down) <= 0.01;
+/** How far through the last price such a product is closed. */
+const NO_LIMIT_THROUGH = 0.1;
+
+/** The limit that closes a stock like a market order: today's price limit
+ * (sell 跌停, buy 漲停). Read now: the App's copy of a contract may be
+ * yesterday's (the Mac slept through the day's update), whose limit the
+ * exchange refuses. null: not known — nothing is sent at it. */
+async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', last: number): Promise<number | null> {
+    const today = (c: ContractInfo) => {
+        const p = taipeiParts(Date.now());
+        return c.update_date?.replaceAll('/', '-') === `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+    };
+    const warrant = contract.security_type === 'WRT';
+    const lookup = async () => {
+        const c = await resolveContract(contract.code, contract.security_type ?? undefined);
+        const underlying = c.underlying_code ?? contract.underlying_code;
+        // a warrant's own lookup states no limits: its underlying's list does
+        return warrant && underlying ? (await fetchWarrants(underlying, { code: contract.code })).find(w => w.code === contract.code) : c;
+    };
+    const fresh = await bounded(lookup()).catch(() => null);
+    // not read: the App's copy, when it is today's
+    const c = fresh && oddLotMarketablePrice(fresh, action) !== null ? fresh : today(contract) ? contract : null;
+    if (!c || !noDailyLimits(c)) return c && oddLotMarketablePrice(c, action);
+    if (warrant) return null; // no limits, no market order: left to the user (權證規則)
+    const base = last > 0 ? last : Number(c.reference);
+    const p = base > 0 ? roundToTick(contract, base * (action === 'Sell' ? 1 - NO_LIMIT_THROUGH : 1 + NO_LIMIT_THROUGH)) : 0;
+    return Number.isFinite(p) && p > 0 ? p : null;
+}
+
+/** `last`: the last price in the position row just read (0: not known). */
+async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void, last: number) {
     const contract = await bounded(ensureContract(o.code)).catch(e => {
         throw Object.assign(new Error(`商品資料查詢失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
-    }) as Awaited<ReturnType<typeof ensureContract>> & { limit_up?: number; limit_down?: number };
+    });
     if (o.market === 'futures') {
         beforeSend();
         if (!['FUT', 'OPT'].includes(contract.security_type ?? '') || (contract.target_code || contract.code) !== o.code)
@@ -544,12 +586,24 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // IntradayOdd limit at the price limit (零股沒有市價)
     const lots = Math.floor(o.quantity / 1000);
     const odd = o.quantity % 1000;
-    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend });
+    // the price is read once, now, and only when one is needed
+    let read: Promise<number | null> | undefined;
+    const price = () => read ??= stockClosePrice(contract, o.action, last);
+    // no market order in the closing call auction (a limit at the price limit
+    // takes part in the 13:30 match instead), nor without daily limits
+    const auction = inStockClosingAuction();
+    const unlimited = contract.security_type !== 'WRT' && noDailyLimits(contract);
+    const lotPrice = lots > 0 && (auction || unlimited) ? await price() : null;
+    if (lots > 0 && lotPrice === null && (unlimited || inStockClosingAuction(Date.now(), 0)))
+        throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到成交價，未送出' : '收盤集合競價不收市價單，又查不到今天的漲跌停價，未送出'), { mutationNotStarted: true });
+    if (lots > 0) await placeQuickOrder(contract, o.action, lotPrice, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend,
+        // like a market order it does not rest, except into the auction
+        ...(lotPrice === null ? {} : { orderType: inStockClosingAuction() ? 'ROD' as const : 'IOC' as const }) });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};
-        const limit = o.action === 'Sell' ? contract.limit_down : contract.limit_up;
-        if (!limit || !(limit > 0)) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: true, ...partial });
+        const limit = await price();
+        if (limit === null) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: true, ...partial });
         try {
             await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend });
         } catch (e) {

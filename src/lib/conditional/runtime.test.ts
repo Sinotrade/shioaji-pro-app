@@ -26,7 +26,7 @@ vi.mock('../execution/background', () => ({ getBackgroundPrograms: () => m.progr
 vi.mock('../trade', () => ({ notify: vi.fn() }));
 vi.mock('./settings', () => ({ getConditionalSettings: () => ({ pauseStopsExits: m.pauseStopsExits }) }));
 
-const { pauseAll, stopConditionalInScope, waitInFlight } = await import('./runtime');
+const { pauseAll, remainingText, stopConditionalInScope, waitInFlight } = await import('./runtime');
 const { pauseAllButton } = await import('./pause-all');
 
 const t = (over: Partial<TriggerOrder>): TriggerOrder => ({ id: 'x', code: 'TXFR1', orderCode: 'TXFJ6', condition: 'below', price: 1,
@@ -137,6 +137,16 @@ describe('flattenSummary / leftovers (2330 QA 10/12)', () => {
         expect(masked).toContain('送出平倉 2330 賣 •••••');
         expect(masked).toContain('2330 仍有 多單 ••••• 未平倉');
         expect(masked).not.toMatch(/8 張|7 張/);
+    });
+
+    it('2330 still held in the closing call auction: it matches only at 13:30, so the user is told to check then', () => {
+        const left = { remaining: [{ code: '2330', action: 'Sell' as const, quantity: 7000, market: 'stock' as const, account: { ...F, account_type: 'S' as const } }] };
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T05:26:00Z'));
+        expect(remainingText(left)[0]).toContain('13:30 收盤才撮合');
+        vi.setSystemTime(new Date('2026-10-08T05:31:00Z'));
+        expect(remainingText(left)[0]).not.toContain('13:30');
+        vi.useRealTimers();
     });
 
     it('leftovers: a product fully closed later clears its entry; others stay', async () => {
