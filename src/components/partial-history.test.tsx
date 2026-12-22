@@ -30,7 +30,7 @@ import { CandleChart } from './candle-chart';
 import { resetChartHistoryCacheForTest } from '../lib/chart-history';
 
 const PARTIAL = '部分歷史沒有查到，請更新歷史';
-const USED = '今日行情流量已用完，08:00 恢復；即時行情不受影響';
+const USED = '今日 API 查詢流量已用完（含委託、帳務查詢），明天 08:00 恢復；即時推送不受影響';
 const usage = (remaining: number) => async () => ({ connections: 1, bytes: 1000 - remaining, limit_bytes: 1000, remaining_bytes: remaining });
 const future = (code = 'MXFR1') => ({ code, security_type: 'FUT', exchange: 'TAIFEX', target_code: 'MXFA7' }) as any;
 const stock = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null } as any;

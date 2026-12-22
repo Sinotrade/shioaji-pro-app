@@ -112,11 +112,11 @@ describe('流量用完時的空結果 (#650)', () => {
         const api = await import('./api');
         const usage = vi.spyOn(api, 'apiGet').mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });
         const { fetchChartHistory } = await import('./chart-history');
-        const { QUOTA_RECHECK_MS, QUOTA_USED_TEXT } = await import('./quote-quota');
+        const { QUOTA_RECHECK_MS, quotaUsedText } = await import('./quote-quota');
         mocks.fetch.mockResolvedValueOnce({ datetime: [], Close: [] });
         const ask = (now?: number) => fetchChartHistory(contract, '2026-09-01', '2026-09-12', undefined, now);
-        await expect(ask()).rejects.toThrow(QUOTA_USED_TEXT);
-        await expect(ask()).rejects.toThrow(QUOTA_USED_TEXT);
+        await expect(ask()).rejects.toThrow(quotaUsedText());
+        await expect(ask()).rejects.toThrow(quotaUsedText());
         expect(mocks.fetch).toHaveBeenCalledTimes(1);
         expect((await ask(Date.now() + QUOTA_RECHECK_MS)).datetime.length).toBe(1);
         expect(mocks.fetch).toHaveBeenCalledTimes(2);

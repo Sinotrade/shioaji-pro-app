@@ -90,7 +90,7 @@ function revisionOfReset(after: number): number {
 
 /**
  * 歷史查詢失敗時呼叫：是連線還沒接上造成的，就等恢復後用新的 revision 呼叫 reload 一次；
- * 是當日行情流量用完造成的，就等流量恢復後呼叫一次。
+ * 是當日查詢流量用完造成的，就等流量恢復後呼叫一次。
  * 傳回取消；圖換商品、換週期、關閉或使用者自己更新時一定要取消。
  */
 export function reloadAfterRecovery(

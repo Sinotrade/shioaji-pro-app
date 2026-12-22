@@ -3,7 +3,7 @@ import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome'
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
-import { checkQuoteQuota, EmptyAnswerError, emptyUnconfirmed, quotaMessage, QUOTA_CHECK_TTL_MS, QUOTA_RECHECK_MS, QUOTA_USED_TEXT } from '../lib/quote-quota';
+import { checkQuoteQuota, EmptyAnswerError, emptyUnconfirmed, quotaMessage, QUOTA_CHECK_TTL_MS, QUOTA_RECHECK_MS, quotaUsedText } from '../lib/quote-quota';
 import { PARTIAL_HISTORY_TEXT, scheduleRetry, sessionHistoryMissing } from '../lib/history-retry';
 import { getApiBase } from '../lib/runtime';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
@@ -1425,7 +1425,7 @@ export function CandleChart({
         const waitForReset = () => {
             if (cancelled) return;
             historyHoldRef.current = true;
-            setHistoryNotice(QUOTA_USED_TEXT);
+            setHistoryNotice(quotaUsedText());
             stopWaiting();
             stopWaiting = reloadAfterRecovery(new EmptyAnswerError('used'), { contract, start, end, revision }, reload);
         };
