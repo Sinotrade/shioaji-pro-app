@@ -480,7 +480,7 @@ export function CandleChart({
     // 僅日盤都共用同一份；換日就是另一份）；成交依來源（商品|美股盤別）計數，美股一筆成交算進每個收它的盤別
     const tradeSeqRef = useRef(new Map<string, number>());
     // 歷史 → 這份目前用的 revision、送出查詢時的成交筆數、查詢失敗
-    const historyMemoRef = useRef(new Map<string, { rev: number; seq: number; failed?: true }>());
+    const historyMemoRef = useRef(new Map<string, { rev: number; seq: number; failed?: boolean }>());
     const keyRevisionRef = useRef(new Map<string, number>());
     // 台股行情 store 的報價在換週期／盤別時會重播、掛上圖時已有的是之前的報價：
     // 只算這個商品掛上之後換過的新報價

@@ -398,7 +398,7 @@ export function IntradayChart({
     // 只記這張圖顯示過的商品：切走期間仍有行情（其他面板訂閱）時也算
     const tradeCountRef = useRef(new Map<string, TradeCount>());
     // 一份歷史（商品|美股盤別|日期範圍）→ 目前用的 revision、送出時的成交筆數、查詢失敗
-    const historyMemoRef = useRef(new Map<string, { rev: number; seen: TradeCount; failed?: true }>());
+    const historyMemoRef = useRef(new Map<string, { rev: number; seen: TradeCount; failed?: boolean }>());
     const [sessionPopOpen, setSessionPopOpen] = useState(false);
     const pickSessionMode = (m: IntradaySessionMode) => {
         setLocalSessionMode(m);
