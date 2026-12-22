@@ -212,6 +212,19 @@ describe('NewConditionalDialog', () => {
         expect(text(r.root)).toContain('整股市價、零股限價');
     });
 
+    it('futures 收盤前平倉 on the last trading day: 13:30 only for what TAIFEX closes then', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-21T02:00:00Z')); // 10:00 台北
+        try {
+            for (const [code, kind, shown] of [['TXFJ6', 'I', '最後交易日收盤 13:30'], ['CDFJ6', 'S', '最後交易日收盤 13:30'], ['UDFJ6', 'I', '日盤 13:45（今天最後交易）']] as const) {
+                const r = render({ ...TXF, code, target_code: undefined, underlying_kind: kind, last_trading_date: '2026-10-21' } as typeof TXF);
+                await click(r, '時間');
+                expect(text(r.root)).toContain(shown);
+                expect(text(r.root)).not.toContain('夜盤 05:00');
+            }
+        } finally { vi.useRealTimers(); }
+    });
+
     it('stocks 指定時間送單: 限價 then 盤中零股 is not blocked by the hidden send style (review)', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(new Date('2026-10-12T01:00:00Z')); // 09:00 台北

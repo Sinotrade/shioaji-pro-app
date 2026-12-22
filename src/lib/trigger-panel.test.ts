@@ -592,6 +592,19 @@ describe('#571 收盤前平倉 at the same time', () => {
         expect(r.ran).toEqual(['TXFJ6']);
     });
 
+    it('a US index future trades on after 13:30 on its last day: it still runs', async () => {
+        m.ensure.mockImplementation(async (code: string) => ({ ...TXF, code, underlying_kind: 'I', last_trading_date: '2026-10-07' }));
+        vi.setSystemTime(tpe(13, 24));
+        await boot();
+        const r = runner();
+        for (const c of ['TXFJ6', 'UDFJ6']) await add(c, tpe(13, 25));
+        await vi.advanceTimersByTimeAsync(6 * 60_000 + 2_000);
+        expect(warned('收盤前平倉沒有執行')).toHaveLength(0);
+        r.finish();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(r.ran).toEqual(['TXFJ6', 'UDFJ6']);
+    });
+
     it('a reload while it waits: it lapses, never runs later', async () => {
         await setUp(['TXFJ6', 'MXFJ6']);
         vi.clearAllTimers();
