@@ -168,8 +168,10 @@ it('an entry with an unknown code says nothing about protection', async () => {
     bg.__setBackgroundInvokeForTest((async (cmd: string) => cmd === 'execution_programs' ? { revision: 9, programs: [entry] } : null) as never, { desktop: true });
     m.exitNotify.mockClear(); m.notify.mockClear();
     m.handlers['execution://notice']!({ payload: [{ code: 'unconfirmed', programId: 'trg-1', levelId: 't0', detail: '' }] });
-    await vi.waitFor(() => expect(m.notify).toHaveBeenCalled());
-    expect(m.notify.mock.lastCall![0]).toEqual({ kind: 'err', title: '背景觸價單委託結果未確認（不會自動重送）',
+    // the 待確認 list cannot be read here (no App) and says so on its own
+    const shown = () => m.notify.mock.calls.map(c => c[0]).filter(n => n.title.includes('委託結果未確認'));
+    await vi.waitFor(() => expect(shown()).toHaveLength(1));
+    expect(shown()[0]).toEqual({ kind: 'err', title: '背景觸價單委託結果未確認（不會自動重送）',
         body: '委託可能已成立，核對前請勿重送；系統正在查詢委託清單，仍無法確認時會再通知一次' });
     expect(m.exitNotify).not.toHaveBeenCalled();
 });
