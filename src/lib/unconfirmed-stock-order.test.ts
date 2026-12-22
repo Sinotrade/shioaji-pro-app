@@ -16,6 +16,8 @@ import { orderErrorNotice } from './order-outcome';
 import { orderStatusWithNumber } from './order-status-label';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from './working-order-quantity';
 import { sellableShares } from './odd-spread';
+import { workingInScope } from './conditional/flatten';
+import { flashWorkingOrders } from './flash-order-totals';
 
 const RESERVED = '委託處理中, 請於交易時間確認委託狀態!';
 const REFUSED = '價格超過漲跌幅範圍';
@@ -59,12 +61,14 @@ it.each([
     await expect(place(trade)).resolves.toMatchObject({ order: { id: 'a1' } });
 });
 
-it.each(['Common', 'IntradayOdd', 'Odd', 'Fixing'])('%s: an unconfirmed row is not working and takes no shares', order_lot => {
+it.each(['Common', 'IntradayOdd', 'Odd', 'Fixing'])('%s: an unconfirmed row may be alive: it keeps its shares and can be cancelled', order_lot => {
     const t = row(REFUSED, { order: { order_lot, quantity: 1 } });
     expect(orderRowStatusLabel(t)).toBe('結果未確認');
     expect(orderStatusWithNumber(t)).toBe('結果未確認 #003627');
-    expect(remainingWorkingOrderQuantity(t)).toBe(0);
-    expect(sellableShares([{ code: '2890', direction: 'Buy', quantity: 2000, cond: 'Cash' }], [t], '2890')).toBe(2000);
+    expect(remainingWorkingOrderQuantity(t)).toBe(1);
+    expect(sellableShares([{ code: '2890', direction: 'Buy', quantity: 2000, cond: 'Cash' }], [t], '2890')).toBeLessThan(2000);
+    expect(workingInScope([t], { type: 'all' })).toEqual([t]);
+    expect(flashWorkingOrders([t], () => true, 0).sell).toEqual([t]);
 });
 
 it('a reservation is shown as reserved, still working and still takes its shares', () => {
@@ -76,7 +80,9 @@ it('a reservation is shown as reserved, still working and still takes its shares
 });
 
 it('a report or an update settles it', () => {
-    expect(orderRowStatusLabel(row(REFUSED, { status: { status: 'Failed', status_code: '88' } }))).toBe('失敗');
+    const refused = row(REFUSED, { status: { status: 'Failed', status_code: '88' } });
+    expect(orderRowStatusLabel(refused)).toBe('失敗');
+    expect(remainingWorkingOrderQuantity(refused)).toBe(0);
     const accepted = row('', { status: { status: 'Submitted', status_code: '00' }, order: { ordno: 'X00G3' } });
     expect(orderRowStatusLabel(accepted)).toBe('已委託');
     expect(remainingWorkingOrderQuantity(accepted)).toBe(100);

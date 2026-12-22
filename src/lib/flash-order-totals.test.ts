@@ -213,10 +213,3 @@ it('cover room of one account, stock and unit (整股／零股), from the report
     // yesterday's short sale is not today's
     expect(accountCoverRoom(trades, S, '2317', false, now + 86_400_000)).toBe(0);
 });
-
-it('a sell whose outcome is unconfirmed is in no total and is no cancel target', () => {
-    const row = (msg: string) => t('Sell', 3, 0, 0, 'PendingSubmit', { ordno: '00000' }, { status_code: '0', msg });
-    expect(T([row('價格超過漲跌幅範圍')])).toEqual(T([]));
-    expect(flashWorkingOrders([row('價格超過漲跌幅範圍')], all, 0).sell).toEqual([]);
-    expect(flashWorkingOrders([row('委託處理中, 請於交易時間確認委託狀態!')], all, 0).sell).toHaveLength(1);
-});
