@@ -31,8 +31,6 @@ export const dialog = style({
     background: vars.color.panelRaised,
     boxShadow: vars.shadow.dialog,
     padding: vars.space.md,
-    // 焦點在視窗本身，不是可以按的東西
-    outline: 'none',
 });
 
 export const body = style({

@@ -18,7 +18,6 @@ export const shell = style({
     transform: 'translateX(-50%)',
     zIndex: 213,
     width: 'min(680px, calc(100vw - 32px))',
-    outline: 'none',
 });
 
 export const dialog = style({
