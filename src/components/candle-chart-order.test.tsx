@@ -101,6 +101,7 @@ vi.mock('lightweight-charts', async () => {
     return { ...base, createChart: chart };
 });
 
+import { getPickedPrice } from '../lib/price-sync';
 import { Lock, LockOpen } from 'lucide-react';
 import { CandleChart } from './candle-chart';
 import { RefreshButton } from './refresh-button';
@@ -564,14 +565,31 @@ describe('chart order settings button', () => {
         expect(m.updatePrice).not.toHaveBeenCalled();
     });
 
-    it('未鎖定的零股委託線不能改價，點價照舊在該價位下單', async () => {
+    it.each(['滑鼠', '觸控'])('未鎖定的零股委託線不能改價，點價時%s點在線上不下單、維持點價，下一次點空白照常下單', async how => {
         const drag = await withOddLine();
         await act(async () => { button(view.root, '點價買').props.onClick(); });
-        const down = await pointClick(drag, paneX, 109);
-        expect(down.defaultPrevented).toBe(false);
+        if (how === '滑鼠') {
+            const down = await pointClick(drag, paneX, 109);
+            expect(down.defaultPrevented).toBe(true);
+            expect(down.cancelBubble).toBe(true);
+        } else {
+            await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 109 } }); });
+            await flush();
+        }
         expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(modeHint()).toBeDefined();
+        await pointClick(drag, paneX, 92);
         expect(m.place).toHaveBeenCalledOnce();
-        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 109, 1]);
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+    });
+
+    it('瀏覽模式點在副圖不把換算錯的價格帶到下單面板，點主圖照常帶價', async () => {
+        await orderDrag();
+        await act(async () => { m.click.at(-1)!({ paneIndex: 0, point: { x: paneX, y: 92 } }); });
+        expect(getPickedPrice()).toMatchObject({ code: stk.code, price: 92 });
+        await act(async () => { m.click.at(-1)!({ paneIndex: 1, point: { x: paneX, y: 50 } }); });
+        expect(getPickedPrice()).toMatchObject({ code: stk.code, price: 92 });
     });
 
     it('點價時點在副圖不下單並維持點價（副圖的 y 不是主圖價位）', async () => {

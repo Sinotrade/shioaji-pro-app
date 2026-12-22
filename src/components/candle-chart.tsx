@@ -956,18 +956,17 @@ export function CandleChart({
             // 尚未 render 或某入口未清模式，也不得進入 placeQuickOrder。
             if (m !== 'observe' && (armedDrawingSequenceRef.current === null ||
                 armedDrawingSequenceRef.current !== drawingsRef.current?.interactionSequence())) return;
-            if (!param.point) return;
+            // 副圖的 y 是該窗格自己的座標，換算成主圖價格會是別的價位：不下單、也不帶價
+            if (!param.point || param.paneIndex) return;
             if (m !== 'observe') {
-                // 副圖的 y 是該窗格自己的座標，換算成主圖價格會是別的價位
-                if (param.paneIndex) return;
                 // 委託線的滑鼠按下由下方拖曳 effect 接手，不會走到這裡；觸控沒有 mousedown，
                 // 或按在線旁、放開時落在線上，都在這裡擋。點在自己的委託線上不新增委託：
-                // 鎖定線維持點價，未鎖定（可改價）的線解除點價，與滑鼠一致
-                const locked = getRiskSettings().orderLineLock;
-                if (findOrderLine(param.point.y, locked ? 'all' : 'draggable')) {
-                    if (!locked) disarmTrade();
+                // 可改價的線解除點價，鎖定或不能改價（零股）的線維持點價，與滑鼠一致
+                if (!getRiskSettings().orderLineLock && findOrderLine(param.point.y, 'draggable')) {
+                    disarmTrade();
                     return;
                 }
+                if (findOrderLine(param.point.y, 'all')) return;
                 // 觸控可直接觸發圖表點擊，沒有先經過 mousedown。選取文字會同步解除點價。
                 const textId = drawingsRef.current?.editableTextAt(param.point);
                 if (textId) {
@@ -1082,7 +1081,7 @@ export function CandleChart({
                     );
                 });
             }
-            if (!param.point) return;
+            if (!param.point || param.paneIndex) return; // 副圖的 y 不是主圖價位
             const raw = candles.coordinateToPrice(param.point.y);
             if (raw === null) return;
             const c = contractRef.current;
@@ -2290,10 +2289,10 @@ export function CandleChart({
             if (e.button !== 0 || onOverlay(e)) return;
             // 武裝畫圖工具時這一下屬於畫圖，在委託價附近畫線不能變成改價；
             // 別的 handler 已經接手的一下也不能同時拖畫圖又送出改價
-            const hit = findOrderLine(yOf(e), locked ? 'all' : 'draggable');
-            if (!hit || !mayTake(e)) return;
-            if (locked) {
-                // 已武裝時仍吃掉委託線點擊，避免穿透成新委託。
+            const hit = locked ? null : findOrderLine(yOf(e), 'draggable');
+            if (!(hit || (armed && findOrderLine(yOf(e), 'all'))) || !mayTake(e)) return;
+            if (!hit) {
+                // 已武裝時，鎖定或不能改價（零股）的線仍吃掉點擊，避免穿透成新委託。
                 e.preventDefault();
                 e.stopPropagation();
                 return;
