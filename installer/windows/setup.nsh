@@ -75,7 +75,8 @@ Var SjBar
 !define SJ_FG "D5DBE8"      ; foreground
 !define SJ_MUTED "7E8798"   ; mutedForeground
 !define SJ_LINE "1A1F29"    ; border
-!define SJ_INPUT "1A1F29"   ; input: edge of the folder box, check boxes and radio buttons
+!define SJ_INPUT "1A1F29"   ; input: edge of the folder box
+!define SJ_EMPTY "7E8798"   ; edge of an empty check box or radio button: mutedForeground, input is too dark to see
 !define SJ_BRIGHT "2A3140"  ; borderBright
 !define SJ_INSET "040508"   ; inset
 !define SJ_ACCENT "E5E5E5"  ; accent
@@ -1230,9 +1231,7 @@ Function SjOnDrawCheck
   Push $R3
   System::Call 'user32::GetWindowLongW(p r1, i -16) i .r4'
   IntOp $4 $4 & 0xF
-  IntOp $0 $R0 & 0x41
-  StrCpy $R6 ${SJ_INPUT}
-  ${IfThen} $0 <> 0 ${|} StrCpy $R6 ${SJ_BRIGHT} ${|}
+  StrCpy $R6 ${SJ_EMPTY}
   ${If} $R9 = 1
   ${OrIf} $R8 = 1
     StrCpy $R6 ${SJ_ACCENT}
