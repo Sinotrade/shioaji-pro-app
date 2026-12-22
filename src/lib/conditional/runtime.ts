@@ -8,6 +8,8 @@ import { isLive } from '../bracket-core';
 import { beginWindowFlatten, endWindowFlatten, flattenPausedCloses, getBackgroundPrograms, keepWindowFlatten, stillHoldingFlatten, markBackgroundHandled, pauseBackgroundProgram,
     resumeBackgroundProgram } from '../execution/background';
 import { bracketViews } from '../execution/bracket-contract';
+import { readWithin } from '../cancel-verification';
+import { ensureContract, getCachedContract } from '../contracts-cache';
 import { currentProtectionEnv } from '../protection-env';
 import { secretMoney } from '../privacy';
 import { SHARED_ORDERS_PARTIAL } from '../shared-order';
@@ -24,6 +26,16 @@ const codesOf = (t: Pick<TriggerOrder, 'code' | 'orderCode'>) => [t.code, t.orde
 /** A product this run leaves alone: the result of its last close is not known (#585). */
 type LeftAlone = (account: AccountRef, code: string) => boolean;
 const none: LeftAlone = () => false;
+const CLOSE_UNKNOWN = '前一張平倉的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉（「委託待確認」有列出的，請在那裡處理）';
+
+/** The product a trigger orders. One saved without it: its real month is looked
+ * up; not known, the code itself (it is then stopped like the others — left
+ * armed it could open a position in a product that was closed). */
+async function orderCodeOf(t: Pick<TriggerOrder, 'code' | 'orderCode'>): Promise<string> {
+    if (t.orderCode) return t.orderCode;
+    const c = getCachedContract(t.code) ?? await readWithin(ensureContract(t.code), 3000).catch(() => null);
+    return c?.target_code || c?.code || t.code;
+}
 
 /** Step 1 of 全平並取消: stop every conditional order in scope (those of an
  * account `canClose` refuses, or that order a product `left` alone, stay:
@@ -40,7 +52,7 @@ export async function stopConditionalInScope(scope: FlattenScope, canClose: (acc
         // a due 收盤前平倉 waits for its turn: it still runs after this one (#571)
         if (t.time?.kind === 'flatten' && !t.paused && t.time.at <= now) continue;
         if (t.bracketId || !codesOf(t).some(c => inScope(scope, t.account, c)) || (t.account && !canClose(t.account))) continue;
-        if (t.account && left(t.account, t.orderCode || t.code)) continue;
+        if (left !== none && t.account && left(t.account, await orderCodeOf(t))) continue;
         // 二擇一: both legs in one step, so neither can fire in between
         if (t.group) { groups.set(`${t.env}|${t.group}`, [...(groups.get(`${t.env}|${t.group}`) ?? []), t.id]); continue; }
         await tryDo(`${t.code} 觸價單`, () => removeTriggerStrict(t.id));
@@ -112,6 +124,8 @@ export async function waitInFlight(scope: FlattenScope, maxMs = IN_FLIGHT_WAIT_M
 let flattening = false;
 /** Another 全平並取消 is running: nothing was done. */
 class FlattenBusy extends Error {}
+/** Only the product of this one keeps it from running (#585). */
+class FlattenPaused extends FlattenBusy {}
 const BUSY = '全平並取消正在執行（可能在其他視窗），請等它完成';
 /** One at a time across every window of this App (two runs could read the
  * same holdings and both close them). */
@@ -138,6 +152,8 @@ async function exclusively<T>(fn: () => Promise<T>): Promise<T> {
 let unsettled: { account: AccountRef; code: string; at: number }[] = [];
 /** When the background engine's last had the hold: the positions may lag its fills. */
 let engineBusyAt = 0;
+/** The same per product: when a close of it last had no result (#585). */
+let pausedSeen: { account: AccountRef; code: string; at: number }[] = [];
 export const FLATTEN_SETTLE_MS = 3000;
 /** A close of unknown result also counts for a 收盤前平倉 set this soon after it. */
 const UNKNOWN_CLOSE_MS = 30_000;
@@ -160,18 +176,21 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
         try {
             // a product with a close whose result is not known is left alone;
             // one of just that product does not run (a 收盤前平倉 waits)
-            const paused = flattenPausedCloses().filter(p => inScope(scope, p.account, p.code));
-            if (paused.length && scope.type === 'code' && scope.account) {
-                engineBusyAt = Date.now();
-                throw new FlattenBusy(`${paused[0]!.code} 前一張平倉的結果不明或尚未結束，未刪單也未平倉；請先核對委託與「委託待確認」`);
-            }
-            const settle = timed ? engineBusyAt + FLATTEN_SETTLE_MS - Date.now() : 0;
+            const same = (u: { account: AccountRef; code: string }, account: AccountRef, code: string) => u.code === code
+                && inScope({ type: 'account', account }, u.account, code);
+            const seen = Date.now();
+            const now = flattenPausedCloses();
+            const paused = now.filter(p => inScope(scope, p.account, p.code));
+            pausedSeen = [...pausedSeen.filter(s => seen - s.at < FLATTEN_SETTLE_MS && !now.some(p => same(p, s.account, s.code))),
+                ...now.map(p => ({ ...p, at: seen }))];
+            if (paused.length && scope.type === 'code' && scope.account) throw new FlattenPaused(`${paused[0]!.code} ${CLOSE_UNKNOWN}`);
+            // the position of a product that just got its result may lag the fill
+            const got = pausedSeen.filter(s => s.at !== seen && inScope(scope, s.account, s.code)).map(s => s.at);
+            const settle = timed ? Math.max(engineBusyAt, ...got) + FLATTEN_SETTLE_MS - Date.now() : 0;
             if (settle > 0) await new Promise(res => setTimeout(res, settle));
             const closeAt = timed?.begin();
             if (closeAt === null) return null;
             env = currentProtectionEnv();
-            const same = (u: { account: AccountRef; code: string }, account: AccountRef, code: string) => u.code === code
-                && inScope({ type: 'account', account }, u.account, code);
             // what an earlier run left unknown while a 收盤前平倉 waited is never closed twice
             const left: LeftAlone = (account, code) => paused.some(p => same(p, account, code))
                 || (!!timed && unsettled.some(u => u.at + UNKNOWN_CLOSE_MS >= timed.at && same(u, account, code)));
@@ -182,7 +201,7 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
                 ...(timed && closeAt !== undefined ? { closed: () => Date.now() >= closeAt } : {}) });
             for (const { code } of paused) {
                 if (!out.notSent.some(t => t.startsWith(`${code}：`)))
-                    out.notSent.push(`${code}：前一張平倉的結果不明或尚未結束，未刪單也未平倉；請核對委託與「委託待確認」`);
+                    out.notSent.push(`${code}：${CLOSE_UNKNOWN}`);
             }
             return out;
         } finally {
@@ -248,6 +267,7 @@ export function startConditionalRuntime(): void {
         try {
             await flattenNow(scope, { at: t.time!.at, begin });
         } catch (e) {
+            if (e instanceof FlattenPaused) return 'next';
             if (e instanceof FlattenBusy) return; // tried again until the close
             notify({ kind: 'err', title: '收盤前平倉沒有完成', body: e instanceof Error ? e.message : String(e) });
         }

@@ -29,6 +29,9 @@ vi.mock('../trade', () => ({ notify: m.notify }));
 vi.mock('./flatten', async orig => ({ ...(await orig<typeof import('./flatten')>()), executeFlatten: m.execute }));
 vi.mock('./settings', () => ({ getConditionalSettings: () => ({}) }));
 
+const c = vi.hoisted(() => ({ ensure: vi.fn(async (_code: string): Promise<unknown> => ({ code: 'TXFR1', target_code: 'TXFJ6' })) }));
+vi.mock('../contracts-cache', async orig => ({ ...(await orig<object>()), ensureContract: c.ensure, getCachedContract: () => undefined }));
+
 const { startConditionalRuntime, runFlatten, stopConditionalInScope, waitInFlight } = await import('./runtime');
 startConditionalRuntime();
 const NOW = Date.UTC(2026, 9, 7, 5, 40);
@@ -90,6 +93,16 @@ it('its conditional orders stay, those of the other products are stopped', async
     expect(m.remove.mock.calls.map(c => c[0])).toEqual(['watches', 'other', 'z']);
     expect(m.group).not.toHaveBeenCalled();
     expect(m.dismiss).not.toHaveBeenCalled();
+});
+
+it('a stop saved without its order month: the month is looked up; not known, it is stopped', async () => {
+    m.triggers = [stop({ orderCode: undefined })];
+    const left = (_: unknown, code: string) => code === 'TXFJ6';
+    await stopConditionalInScope({ type: 'account', account: F }, undefined, left);
+    expect(m.remove).not.toHaveBeenCalled();
+    c.ensure.mockRejectedValueOnce(new Error('x'));
+    await stopConditionalInScope({ type: 'account', account: F }, undefined, left);
+    expect(m.remove).toHaveBeenCalledTimes(1);
 });
 
 it('an order of it still leaving holds up nothing else', async () => {
