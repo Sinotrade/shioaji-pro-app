@@ -1,6 +1,7 @@
 // 閃電下單的委託條件：限價效期 ROD／IOC／FOK、期貨倉別與範圍市價，送出前照
 // 下單面板同一套規則檢查，確認視窗寫出所有非預設條件。
 import { beforeEach, expect, it, vi } from 'vitest';
+import '../test/server-mode-confirmed';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
 const m = vi.hoisted(() => ({ confirm: vi.fn(), stock: vi.fn(), future: vi.fn(), accounts: [] as Account[], confirmOn: true }));

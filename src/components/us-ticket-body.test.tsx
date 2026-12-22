@@ -1,5 +1,6 @@
 // 下單面板的美股分支：同一個 OrderTicket，美股合約只走美股下單路徑
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../lib/types/contract';
