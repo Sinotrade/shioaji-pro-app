@@ -7,7 +7,9 @@
 // 列的 key 一律帶 `us:` 前綴與帳戶，不和台股裸代碼／委託 id 撞名。
 
 import { ArrowRight, CheckCircle2, Circle, Loader2, XCircle } from 'lucide-react';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
+import { useEscClose } from '../hooks/use-esc-close';
 import { getAccountState, subscribeAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { orderNumber, orderStatusLabel } from '../lib/order-status-label';
@@ -246,11 +248,10 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
     const problem = priceChangeProblem(row, price);
     const started = step1.state !== 'pending';
 
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !running) onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [running, onClose]);
+    // 走 modal stack：這一下 Esc 算用掉了（處理中也是），不會湊成 Esc-Esc 全部刪單
+    useEscClose(() => { if (!running) onClose(); });
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, true);
 
     const runCancel = async () => {
         if (problem) return;
@@ -294,7 +295,7 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
     };
 
     return (
-        <div className={styles.backdrop} role='dialog' aria-modal='true' aria-label='美股改價'>
+        <div ref={dialogRef} tabIndex={-1} className={styles.backdrop} role='dialog' aria-modal='true' aria-label='美股改價'>
             <div className={styles.dialog}>
                 <div className={styles.dialogTitle}>改價 {row.contract.code}（刪單後重下）</div>
                 <div className={styles.notice}>
@@ -318,7 +319,7 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
                 <StepLine n={1} step={step1} />
                 <StepLine n={2} step={step2} />
                 <div className={styles.dialogActions}>
-                    <button className={styles.smallBtn} disabled={running} onClick={onClose}>{step2.state === 'ok' || step1.state === 'err' || step2.state === 'err' ? '關閉' : '取消'}</button>
+                    <button className={styles.smallBtn} autoFocus disabled={running} onClick={onClose}>{step2.state === 'ok' || step1.state === 'err' || step2.state === 'err' ? '關閉' : '取消'}</button>
                     {!started && <button className={styles.smallBtn} disabled={running || !!problem} onClick={() => void runCancel()}>確認刪除原委託</button>}
                     {next && step2.state === 'pending' && <button className={styles.smallBtn} disabled={running} onClick={() => void runPlace()}>送出新委託</button>}
                 </div>

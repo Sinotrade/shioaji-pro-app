@@ -1,6 +1,6 @@
 // src/hooks/use-dialog-focus.ts — 自己畫的視窗（不是 src/ui 的 Dialog）開著時，焦點留在視窗裡
 //
-// 打開時焦點移到視窗本身，Tab 在視窗裡繞，不會走到後面的面板：焦點落在後面的
+// 打開時焦點移到視窗本身（會送單、刪單或平倉的視窗用 autoFocus 放在「取消」或「關閉」），Tab 在視窗裡繞，不會走到後面的面板：焦點落在後面的
 // 「確認買進」時，按 Enter 會在視窗後面送單（UX-TRADE-6）。
 // 新的視窗用 src/ui 的 Dialog，它已經做到這些。
 
@@ -15,7 +15,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open: boolean
         const node = ref.current;
         if (!open || !node) return;
         const previous = document.activeElement as HTMLElement | null;
-        node.focus({ preventScroll: true });
+        // 視窗用 autoFocus 把焦點放在「取消」或「關閉」時照它的
+        if (!node.contains(previous)) node.focus({ preventScroll: true });
         const onKeydown = (e: KeyboardEvent) => {
             if (e.key !== 'Tab' || e.defaultPrevented) return;
             const items = [...node.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
