@@ -26,6 +26,7 @@ import { hasOrderNo } from './order-status-label';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
+import { createTradingFrames, createTradingReceiver, type TradingFrame } from './trading-broadcast';
 import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
 import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
@@ -272,10 +273,16 @@ let publishTimer: ReturnType<typeof setTimeout> | null = null;
 // Mirrors (popouts) have no report ledger; they borrow the main window's
 // cache-continuity verdict for cancel confirmation (cancelCacheTrusted).
 let mirroredCacheContinuous = false;
-function publish() {
+// Popouts get the whole state once, then only what changed (trading-broadcast.ts).
+const nextFrame = createTradingFrames(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
+function publish(whole = false) {
     listeners.forEach(l => l());
-    if (!isMirror) channel?.postMessage({ kind: 'state', state, cacheContinuous: tradeCacheContinuous() });
+    if (!isMirror) channel?.postMessage(nextFrame(state, tradeCacheContinuous(), whole));
 }
+/** Popout: the main window's state as it sent it, before this window's own revocations. */
+const mainCopy = createTradingReceiver((s): s is TradingState =>
+    Array.isArray((s as TradingState | undefined)?.positions) && Array.isArray((s as TradingState).trades));
+let wholeAskedAt = 0;
 function schedulePublish() {
     if (!publishTimer) publishTimer = setTimeout(() => { publishTimer = null; publish(); }, 50);
 }
@@ -385,10 +392,17 @@ channel?.addEventListener('message', e => {
     if (isMirror && e.data?.kind === 'main-gone') {
         invalidateTradingMirror();
         mirroredCacheContinuous = false;
+        mainCopy.forget();
         invalidateOrdersSnapshot();
-    } else if (isMirror && e.data?.kind === 'state' && Array.isArray(e.data.state?.positions)
-        && Array.isArray(e.data.state?.trades)) {
-        const incoming = e.data.state as TradingState;
+    } else if (isMirror && (e.data?.kind === 'state' || e.data?.kind === 'state-patch' || e.data?.kind === 'state-same')) {
+        // An unchanged state is applied again too: this window may have
+        // revoked its provenance since, which the same read can restore.
+        const incoming = mainCopy.accept(e.data as TradingFrame);
+        if (!incoming) {
+            // Not a continuation of the copy here: it renews nothing until the whole state is back.
+            if (Date.now() - wholeAskedAt >= 500) { wholeAskedAt = Date.now(); channel.postMessage({ kind: 'request' }); }
+            return;
+        }
         const completedAt = incoming.queries?.orders?.updatedAt;
         // Receiving a heartbeat is not a new authoritative read. A delayed
         // frame cannot restore provenance revoked by this window.
@@ -397,7 +411,7 @@ channel?.addEventListener('message', e => {
         mirroredCacheContinuous = e.data.cacheContinuous === true;
         if (!isStreamOwner()) markTradingMirrorSnapshot();
         publish();
-    } else if (!isMirror && e.data?.kind === 'request') publish();
+    } else if (!isMirror && e.data?.kind === 'request') publish(true);
     else if (!isMirror && e.data?.kind === 'refresh' && queryScopes.includes(e.data.scope)) void refreshTradingState(e.data.scope);
 });
 // Normal close/reload should revoke the mirror's trading lease immediately.
@@ -1617,7 +1631,7 @@ function start() {
     if (started) return;
     started = true;
     if (isMirror) { channel?.postMessage({ kind: 'request' }); return; }
-    const stateHeartbeat = setInterval(publish, 1000);
+    const stateHeartbeat = setInterval(() => publish(), 1000);
     // 模擬回報背景重試（#507）：狀態變了就更新委託、持倉（及帳務，若它也記著訂閱失敗）的狀態文字。
     // 重試成功時先改成「正在重新對帳」，等對帳讀取成功才由它清掉（訂閱中斷期間可能漏了回報）
     const subscribeScopes = (): [TradingQueryScope, ReconcileReason][] => [
