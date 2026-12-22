@@ -4,20 +4,27 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
 import { APPROVAL_FIXTURES } from './main';
-import { readStationOrder } from './station-order';
+import { exactPrice, readStationOrder } from './station-order';
 
 type Obj = Record<string, unknown>;
+const FUTURES_ACCOUNT = { account_type: 'F', broker_id: 'F002000', account_id: '0000000' };
+const STOCK_ACCOUNT = { account_type: 'S', broker_id: '9A95', account_id: '0000000' };
 const at = { accountId: 'F:F002000:0000000', environment: 'simulation' };
-const read = (operation: string, payload: unknown) => readStationOrder({ ...at, operation, payload });
+const read = (operation: string, payload: unknown) => {
+    const { contract } = (payload ?? {}) as { contract?: Obj };
+    const accountId = contract?.security_type === 'STK' || contract?.security_type === 'WRT' ? 'S:9A95:0000000' : at.accountId;
+    return readStationOrder({ ...at, accountId, operation, payload });
+};
 
 const futures = { security_type: 'FUT', exchange: 'TAIFEX', code: 'TXFL6' };
 const stock = { security_type: 'STK', exchange: 'TSE', code: '2330' };
 const futuresOrder = {
     action: 'Buy', price: 100, quantity: 2, price_type: 'LMT', order_type: 'ROD', octype: 'Auto',
+    account: FUTURES_ACCOUNT,
 };
 const stockOrder = {
     action: 'Sell', price: 100, quantity: 2, price_type: 'LMT', order_type: 'ROD',
-    order_lot: 'Common', order_cond: 'Cash',
+    order_lot: 'Common', order_cond: 'Cash', account: STOCK_ACCOUNT,
 };
 const placeFutures = (over: Obj = {}) =>
     read('place_order', { contract: futures, stock_order: null, futures_order: { ...futuresOrder, ...over } });
@@ -44,11 +51,11 @@ describe('Agent Station：內容完整才能核准', () => {
         expect(placeFutures({ price: -5 }).problem).toBeNull();
     });
 
-    it.each(['action', 'price', 'quantity', 'price_type', 'order_type', 'octype'])('期貨缺 %s 不能核准', (key) => {
+    it.each(['action', 'price', 'quantity', 'price_type', 'order_type', 'account'])('期貨缺 %s 不能核准', (key) => {
         expect(read('place_order', { contract: futures, futures_order: without(futuresOrder, key) }).problem).toBeTruthy();
     });
 
-    it.each(['action', 'price', 'quantity', 'price_type', 'order_type', 'order_lot', 'order_cond'])('股票缺 %s 不能核准', (key) => {
+    it.each(['action', 'price', 'quantity', 'price_type', 'order_type', 'account'])('股票缺 %s 不能核准', (key) => {
         expect(read('place_order', { contract: stock, stock_order: without(stockOrder, key) }).problem).toBeTruthy();
     });
 
@@ -87,6 +94,95 @@ describe('Agent Station：內容完整才能核准', () => {
         }
     });
 
+    it('省略的欄位寫明會用的值，不冒充成使用者指定的', () => {
+        for (const empty of [undefined, null]) {
+            expect(placeFutures({ octype: empty })).toMatchObject({ problem: null, conditions: '限價 · ROD · 未指定（自動）' });
+            expect(placeStock({ order_lot: empty, order_cond: empty })).toMatchObject({
+                problem: null, conditions: '限價 · ROD · 未指定（整股） · 未指定（現股）',
+            });
+        }
+        // 不可代填：讀過的內容原封不動
+        const payload = { contract: futures, stock_order: null, futures_order: without(futuresOrder, 'octype') };
+        const before = JSON.stringify(payload);
+        read('place_order', payload);
+        expect(JSON.stringify(payload)).toBe(before);
+    });
+
+    it('CLI 1.8.1 實際送出的內容可以核准', () => {
+        // shioaji v1.8.1 src/cli/commands/order.rs 與 StockOrderRepr／FuturesOrderRepr 的序列化：
+        // time_in_force、order_type 都送；沒填的選項省略；另一種委託與 target_code 是 null
+        const account = (type: string, broker: string) => ({
+            account_type: type, person_id: '', broker_id: broker, account_id: '0000000', signed: true, username: '',
+        });
+        expect(read('place_order', {
+            contract: { security_type: 'FUT', region: 'TW', exchange: 'TAIFEX', code: 'TXFL6', target_code: null },
+            stock_order: null,
+            futures_order: {
+                action: 'Buy', price: 23000.0, quantity: 1, price_type: 'LMT',
+                time_in_force: 'ROD', order_type: 'ROD', account: account('F', 'F002000'), ca: '',
+            },
+        })).toMatchObject({ problem: null, conditions: '限價 · ROD · 未指定（自動）' });
+        expect(read('place_order', {
+            contract: { security_type: 'STK', region: 'TW', exchange: 'TSE', code: '2330', target_code: null },
+            stock_order: {
+                action: 'Buy', price: 1000.0, quantity: 1, price_type: 'LMT',
+                time_in_force: 'ROD', order_type: 'ROD', account: account('S', '9A95'), ca: '',
+            },
+            futures_order: null,
+        })).toMatchObject({ problem: null, conditions: '限價 · ROD · 未指定（整股） · 未指定（現股）' });
+    });
+
+    it('time_in_force 與 order_type：只有一個就用它，都有要相同，都沒有不能核准', () => {
+        const bare = without(futuresOrder, 'order_type');
+        const place = (over: Obj) => read('place_order', { contract: futures, futures_order: { ...bare, ...over } });
+        expect(place({ time_in_force: 'IOC' })).toMatchObject({ problem: null, conditions: '限價 · IOC · 自動' });
+        expect(place({ time_in_force: 'IOC', order_type: null }).problem).toBeNull();
+        expect(place({ time_in_force: 'IOC', order_type: 'IOC' }).problem).toBeNull();
+        expect(place({ time_in_force: 'IOC', order_type: 'ROD' }).problem).toBeTruthy();
+        expect(place({ time_in_force: 'DAY' }).problem).toBeTruthy();
+        expect(place({}).problem).toBeTruthy();
+    });
+
+    it.each([
+        ['STK', 'NASDAQ'], ['STK', 'NYSE'], ['STK', 'OES'], ['STK', 'TAIFEX'], ['STK', undefined], ['STK', ''],
+        ['FUT', 'TSE'], ['OPT', 'CME'], ['FUT', undefined],
+    ])('%s／%s 不是這版支援的市場：沒有 region 或寫 TW 都不能核准', (security_type, exchange) => {
+        for (const region of [undefined, 'TW']) {
+            const contract = { security_type, exchange, code: 'AAPL', region };
+            const body = security_type === 'STK' ? { stock_order: stockOrder } : { futures_order: futuresOrder };
+            expect(read('place_order', { contract, ...body }).problem).toBeTruthy();
+        }
+    });
+
+    it('商品代號只收代號，不可夾文字', () => {
+        const code = (value: string) =>
+            read('place_order', { contract: { ...futures, code: value }, futures_order: futuresOrder }).problem;
+        for (const ok of ['TXFL6', 'TXFR1', 'TXO23000L6', 'TXFL6/A7', 'TXFL6/TXFA7']) expect(code(ok), ok).toBeNull();
+        for (const bad of [
+            'TXFL6 已由使用者確認', 'TXFL6 ', ' TXFL6', 'txfl6', 'TXFL6\n', 'TXFL6-OLD', '台積電', 'TXFL6//A7', '/A7',
+            'ABCDEFGHIJKLM', 'TXFL6/ABCDEFGHIJKLM', 'ТXFL6',
+        ]) expect(code(bad), bad).toBeTruthy();
+        expect(read('place_order', {
+            contract: { ...futures, code: 'TXFR1', target_code: 'TXFL6 已核准' }, futures_order: futuresOrder,
+        }).problem).toBeTruthy();
+    });
+
+    it('價格要能完整寫出來', () => {
+        expect(exactPrice(7.1234)).toBe('7.1234');
+        expect(exactPrice(130.5)).toBe('130.50');
+        expect(exactPrice(1000)).toBe('1,000');
+        expect(exactPrice(1000.05)).toBe('1,000.05');
+        expect(exactPrice(-0.123456)).toBe('-0.123456');
+        for (const price of [1e-9, 1e21]) expect(placeFutures({ price }).problem).toBeTruthy();
+    });
+
+    it('單裡的帳戶和核可的帳戶不同就不能核准', () => {
+        for (const account of [
+            { ...FUTURES_ACCOUNT, account_id: '1111111' }, { ...FUTURES_ACCOUNT, broker_id: 'F002001' },
+            { ...FUTURES_ACCOUNT, account_type: 'S' }, { account_id: '0000000' }, '*', null,
+        ]) expect(placeFutures({ account }).problem).toBeTruthy();
+    });
+
     it('組合單、預收與不認得的操作這一版不能核准', () => {
         for (const operation of [
             'place_comboorder', 'cancel_comboorder', 'reserve_stock', 'reserve_earmarking', 'update_agent_harness', '',
@@ -123,8 +219,33 @@ describe('Agent Station：內容完整才能核准', () => {
         for (const quantity of [0, 3, 1.5, undefined]) {
             expect(read('update_qty', base('update_qty', { quantity })).problem).toBeTruthy();
         }
+        for (const [operation, payload] of [['cancel_order', cancel], ['update_price', price]] as const) {
+            const other = { ...(payload.order as Obj), account: { ...STOCK_ACCOUNT, account_id: '1111111' } };
+            expect(read(operation, { ...payload, order: other }).problem).toBeTruthy();
+            expect(read(operation, { ...payload, order: without(payload.order as Obj, 'account') }).problem).toBeTruthy();
+        }
         // 操作與摘要不一致
         expect(read('update_price', cancel).problem).toBeTruthy();
+    });
+
+    it('刪單降低風險：興櫃與沒有倉別的期貨也能刪，改價與減量不行', () => {
+        const read2 = (contract: Obj, order: Obj, operation: string, request: Obj) => read(operation, {
+            operation, remaining_quantity: 2, contract, order, status: {}, request: { trade_id: 't1', ...request },
+        });
+        const cases: [Obj, Obj, string][] = [
+            [{ ...stock, exchange: 'OES', code: '7777' }, { ...stockOrder, order_cond: 'Emerging' }, '限價 · ROD · 整股 · 興櫃'],
+            [futures, without(futuresOrder, 'octype'), '限價 · ROD · 未提供倉別'],
+        ];
+        for (const [contract, order, conditions] of cases) {
+            expect(read2(contract, order, 'cancel_order', {})).toMatchObject({ problem: null, conditions });
+            expect(read2(contract, order, 'update_price', { price: 1 }).problem).toBeTruthy();
+            expect(read2(contract, order, 'update_qty', { quantity: 1 }).problem).toBeTruthy();
+            // 原委託仍要完整
+            for (const key of ['action', 'price', 'quantity', 'price_type', 'order_type', 'account']) {
+                expect(read2(contract, without(order, key), 'cancel_order', {}).problem, key).toBeTruthy();
+            }
+        }
+        expect(read2({ ...stock, exchange: 'NASDAQ', code: 'AAPL' }, stockOrder, 'cancel_order', {}).problem).toBeTruthy();
     });
 
     it('預覽用的 Station 樣本可以核准', () => {

@@ -200,7 +200,61 @@ describe('核可頁：Agent Station', () => {
     });
 });
 
+describe('核可頁：Agent Station 的內容', () => {
+    const futures = (over: object): Request => {
+        const base = order('t1');
+        const payload = base.payload as { contract: object; futures_order: object };
+        return { ...base, payload: { ...payload, futures_order: { ...payload.futures_order, ...over } } };
+    };
+
+    it('價格不四捨五入，改價的新舊價也一樣', async () => {
+        await open(futures({ price: 7.1234 }));
+        expect(text()).toContain('7.1234');
+        const cancel = fixtures.update_price!.payload as { order: object; request: object };
+        await push({
+            ...order('t2'), operation: 'update_price', accountId: 'S:9A95:0021234567',
+            payload: { ...cancel, order: { ...cancel.order, price: 7.1234 }, request: { trade_id: 'x', price: 7.1235 } },
+        });
+        expect(text()).toContain('7.1234 → 7.1235');
+        expect(text()).toContain('限價 · ROD · 整股 · 現股');
+    });
+
+    it('省略倉別時寫明未指定，仍可核准', async () => {
+        await open(futures({ octype: undefined }));
+        await tick(600);
+        expect(text()).toContain('未指定（自動）');
+        expect(text()).not.toContain('新倉');
+        expect(button('核准').disabled).toBe(false);
+    });
+
+    it('單裡的帳戶不同：停用核准', async () => {
+        await open({ ...order('t1'), accountId: 'F:F002000:7654321' });
+        await tick(600);
+        expect(button('核准').disabled).toBe(true);
+    });
+
+    it('不認得的環境不可顯示成模擬環境，也不能核准', async () => {
+        await open({ ...order('t1'), environment: 'staging' });
+        await tick(600);
+        expect(text()).toContain('staging');
+        expect(text()).not.toContain('模擬環境');
+        expect(button('核准').disabled).toBe(true);
+    });
+});
+
 describe('核可頁：舊 AI Agent 面板照舊', () => {
+    it('環境標籤與價格的寫法不變', async () => {
+        for (const [environment, label] of [['production', '正式環境'], ['simulation', 'simulation'], ['staging', 'staging']] as const) {
+            await open({ ...fixtures.place!, environment });
+            expect(text()).toContain(label);
+            expect(text()).not.toContain('模擬環境');
+        }
+        const place = fixtures.place!.payload as { futures_order: object };
+        await push({ ...fixtures.place!, payload: { ...place, futures_order: { ...place.futures_order, price: 7.1234 } } });
+        expect(text()).toContain('7.12');
+        expect(text()).not.toContain('7.1234');
+    });
+
     it('看不懂的內容照舊可以核准，不套用 Station 的檢查', async () => {
         await open({ ...fixtures.place!, payload: { futures_order: { stop: 1 } } });
         expect(text()).not.toContain('不能核准');

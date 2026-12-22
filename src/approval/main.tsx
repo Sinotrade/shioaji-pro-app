@@ -16,7 +16,7 @@ import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
 import { hasOrderNo } from '../lib/order-status-label';
 import * as styles from './approval.css';
-import { readStationOrder, type StationOrder } from './station-order';
+import { exactPrice, readStationOrder, type StationOrder } from './station-order';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // public/approval-boot-guard.js（approval.html 先載入的一般 script）
@@ -266,9 +266,9 @@ function qty(value: number | null, unit: string): string {
 }
 
 // 市價只由 price_type 決定；限價卻缺價格時顯示 —，不猜成市價。
-function priceLabel(market: boolean, price: number | null): string {
+function priceLabel(market: boolean, price: number | null, format: (price: number) => string = fmtPrice): string {
     if (market) return '市價';
-    return price === null ? '—' : fmtPrice(price);
+    return price === null ? '—' : format(price);
 }
 
 function sideLabel(action: 'Buy' | 'Sell' | null): string {
@@ -293,7 +293,9 @@ function ModifyDetails({ summary, station, title }: {
     title: TitleProps;
 }) {
     const { original, unit, remaining } = summary;
-    const originalPrice = station?.priceText ?? priceLabel(original.market, original.price);
+    // Station 的單顯示完整數值；舊面板的寫法不變
+    const format = station ? exactPrice : fmtPrice;
+    const originalPrice = station?.priceText ?? priceLabel(original.market, original.price, format);
     return (
         <>
             <div className={styles.opLine} {...title}>
@@ -312,6 +314,7 @@ function ModifyDetails({ summary, station, title }: {
                 label="原委託"
                 value={`${sideLabel(original.action)} ${originalPrice} × ${qty(original.quantity, unit)}`}
             />
+            {station?.conditions && <Row label="委託條件／倉別或交易單位" value={station.conditions} />}
             {summary.orderNo && <Row label="委託書號" value={summary.orderNo} />}
             {summary.seqno && <Row label="委託序號" value={summary.seqno} />}
             {summary.operation === 'cancel_order' ? (
@@ -322,7 +325,7 @@ function ModifyDetails({ summary, station, title }: {
             {summary.operation === 'update_price' && (
                 <Row
                     label="改價"
-                    value={`${originalPrice} → ${summary.newPrice === null ? '—' : fmtPrice(summary.newPrice)}`}
+                    value={`${originalPrice} → ${summary.newPrice === null ? '—' : format(summary.newPrice)}`}
                 />
             )}
             {summary.operation === 'update_qty' && (
@@ -358,7 +361,7 @@ function NewOrderDetails({ summary, station, title }: {
             </div>
             <Row
                 label="價格"
-                value={station?.priceText ?? priceLabel(summary.market, summary.price)}
+                value={station?.priceText ?? priceLabel(summary.market, summary.price, station ? exactPrice : fmtPrice)}
             />
             <Row label="數量" value={qty(summary.quantity, summary.unit)} />
             <Row
@@ -547,7 +550,19 @@ const FIXTURE_ORDER = {
     price_type: 'LMT',
     order_type: 'ROD',
     order_lot: 'Common',
+    order_cond: 'Cash',
+    account: { account_type: 'S', broker_id: '9A95', account_id: '0021234567' },
 };
+const FIXTURE_FUTURES_ORDER = {
+    action: 'Buy',
+    price: 130.5,
+    quantity: 2,
+    price_type: 'LMT',
+    order_type: 'ROD',
+    octype: 'Auto',
+};
+// Agent Station 的核可會核對單裡的帳戶
+const FIXTURE_ACCOUNT = { account_type: 'F', broker_id: 'F002000', account_id: '0021234567' };
 const FIXTURE_STATUS = {
     id: 'a1b2c3d4',
     status: 'PartFilled',
@@ -581,14 +596,7 @@ const modification = (operation: string, request: Obj) => ({
 export const APPROVAL_FIXTURES: Record<string, ApprovalRequest> = {
     place: fixture('place_order', {
         contract: { code: 'CCFI6', security_type: 'FUT', exchange: 'TAIFEX' },
-        futures_order: {
-            action: 'Buy',
-            price: 130.5,
-            quantity: 2,
-            price_type: 'LMT',
-            order_type: 'ROD',
-            octype: 'Auto',
-        },
+        futures_order: FIXTURE_FUTURES_ORDER,
     }),
     cancel: fixture('cancel_order', modification('cancel_order', {})),
     // 舊版 native payload（無 operation／remaining_quantity）也不得顯示成新單
@@ -607,6 +615,11 @@ const station = (position: number, length: number, over: Partial<ApprovalRequest
     id: 'approval-preview-station',
     runtimeId: 'station-a1b2c3',
     environment: 'simulation',
+    accountId: 'F:F002000:0021234567',
+    payload: {
+        contract: { code: 'CCFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        futures_order: { ...FIXTURE_FUTURES_ORDER, account: FIXTURE_ACCOUNT },
+    },
     source: {
         surface: 'agent_station',
         sessionId: 'session-preview',
@@ -630,6 +643,12 @@ APPROVAL_FIXTURES['station-expiring'] = station(1, 3, { ttlMs: 5_000 });
 APPROVAL_FIXTURES['station-last'] = station(5, 5, { ttlMs: 30_000 });
 APPROVAL_FIXTURES['station-last'].source!.sessionTitle = '台指期夜盤與美股科技股連動觀察，含每日早上整理的重點與後續追蹤事項';
 APPROVAL_FIXTURES['station-incomplete'] = station(1, 3, { operation: 'place_comboorder', payload: {} });
+APPROVAL_FIXTURES['station-default'] = station(1, 1, {
+    payload: {
+        contract: { code: 'CCFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        futures_order: { ...FIXTURE_FUTURES_ORDER, octype: undefined, account: FIXTURE_ACCOUNT },
+    },
+});
 APPROVAL_FIXTURES['station-production'] = station(1, 1, { environment: 'production' });
 
 function previewRequest(): ApprovalRequest | null {
