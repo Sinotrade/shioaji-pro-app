@@ -55,6 +55,12 @@ describe('怎麼拆', () => {
         // the user's own 「拆單送出」 of a held condition
         expect(splitParts(TXF, { price_type: 'MKT', quantity: 6, entry: false }, { now: NIGHT, auto: true })).toEqual({ parts: [5, 1] });
     });
+
+    it('收盤後還不收單的時段用日盤的上限：不先用夜盤上限擋，由不收單的檢查說明', () => {
+        const gap = Date.parse('2026-12-22T14:00:00+08:00');
+        expect(splitParts(TXF, { price_type: 'MKT', order_type: 'IOC', quantity: 8, entry: false }, { now: gap, auto: false })).toEqual({ parts: [8] });
+        expect(splitParts(TXF, { price_type: 'MKT', order_type: 'IOC', quantity: 8, entry: false }, { now: Date.parse('2026-12-22T15:30:00+08:00'), auto: true })).toEqual({ parts: [5, 3] });
+    });
     it('knows when an order becomes a reservation', () => {
         expect([['2026-12-26', '10:00'], ['2026-12-27', '10:00'], ['2026-12-22', '05:01'], ['2026-12-22', '08:29']].map(([d, t]) => reservationTime(TXF, tpe(d!, t!))))
             .toEqual([true, true, true, true]);

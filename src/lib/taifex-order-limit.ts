@@ -13,6 +13,7 @@
 // 這裡只有規則與文字，不送單。
 
 import { exchangeNow } from './exchange-clock';
+import { futuresGap } from './futures-gap';
 import { secretMoney } from './privacy';
 import { supportsSessionSplit } from './intraday-session';
 import { taipeiParts } from './conditional/session';
@@ -71,7 +72,9 @@ export function lotLimitProblem(c: LimitContract, o: { price_type: FuturesPriceT
     const bound = lotBound(c);
     if (o.quantity > bound) return `期交所規定每筆最多 ${bound} 口，這筆 ${o.quantity} 口沒有送出；請減少口數分次送`;
     if (o.price_type !== 'MKT') return null;
-    const { session } = taifexSession(c, now);
+    // 收盤後還不收單的時段照剛收的日盤算：不收單由 futures-gap 說明（停損會繼續盯價），
+    // 不在這裡先用夜盤上限擋下
+    const session = futuresGap(c, now, 0) ? 'day' : taifexSession(c, now).session;
     const limit = MARKET_LIMIT[session];
     return o.quantity > limit
         ? `${SESSION_WORD[session]}市價單每筆最多 ${limit} 口（期交所規定），這筆 ${o.quantity} 口沒有送出；可改選「範圍市價」（每筆最多 ${bound} 口），或減少口數`

@@ -14,7 +14,7 @@ import { sameTradingDay, taipeiParts } from './conditional/session';
 import { getApiBase } from './runtime';
 import { knownServerInfo } from './server-info-store';
 import { exchangeNow } from './exchange-clock';
-import { futuresGapNotice } from './futures-gap';
+import { futuresGap, futuresGapNotice } from './futures-gap';
 import { classifyOrderError } from './order-outcome';
 import { unknownOrderId } from './order-refusal';
 import { trackSplit, type RunningSplit } from './order-split-stop';
@@ -56,10 +56,13 @@ const isTaifex = (c: ContractBase) => c.security_type === 'FUT' || c.security_ty
 const SESSION = { day: '日盤', night: '盤後' } as const;
 const KIND = { MKT: '市價', LMT: '限價', MKP: '範圍市價' } as const;
 
+/** 上限看哪一盤：收盤後還不收單的時段照剛收的日盤（同 lotLimitProblem），不收單由 futures-gap 說明。 */
+const limitSession = (c: ContractBase, now: number) => futuresGap(c, now, 0) ? 'day' as const : taifexSession(c, now).session;
+
 /** 現在這個單別每筆最多幾口。 */
 export function partLimit(c: ContractBase, price_type: FuturesPriceType, now = exchangeNow()): number {
     const bound = isTaifex(c) ? lotBound(c) : Number.POSITIVE_INFINITY;
-    return price_type === 'MKT' && isTaifex(c) ? Math.min(bound, MARKET_LIMIT[taifexSession(c, now).session]) : bound;
+    return price_type === 'MKT' && isTaifex(c) ? Math.min(bound, MARKET_LIMIT[limitSession(c, now)]) : bound;
 }
 
 /** 現在送的是預約單（週末、05:01–08:30、沒有夜盤的商品收盤後）：不拆。國定假日不知道。 */
@@ -74,7 +77,7 @@ export function reservationTime(c: ContractBase, now = exchangeNow()): boolean {
 }
 
 const limitText = (c: ContractBase, t: FuturesPriceType, now: number) =>
-    `${t === 'MKT' ? SESSION[taifexSession(c, now).session] : ''}${KIND[t]}每筆最多 ${partLimit(c, t, now)} 口`;
+    `${t === 'MKT' ? SESSION[limitSession(c, now)] : ''}${KIND[t]}每筆最多 ${partLimit(c, t, now)} 口`;
 
 /** 這筆委託怎麼送：每筆的口數，或不能送的原因。沒有超過上限就是原本的一筆。 */
 export function splitParts(c: ContractBase, o: SplitOrder, opts: { auto?: boolean; now?: number } = {}): { parts: number[] } | { problem: string } {

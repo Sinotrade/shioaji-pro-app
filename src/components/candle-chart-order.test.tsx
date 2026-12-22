@@ -30,6 +30,8 @@ const m = vi.hoisted(() => ({
     skipDisarm: false,
     skipInvalidate: false,
     updatePrice: vi.fn(),
+    changeResult: vi.fn(async (): Promise<string> => 'confirmed'),
+    notApplied: vi.fn(async (): Promise<boolean> => false),
     dragEvents: false,
     historyFails: false,
     recover: null as ((revision: number) => void) | null,
@@ -53,6 +55,7 @@ vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('../lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('../lib/api')>(), apiPost: m.creditPost }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: m.updatePrice }));
+vi.mock('../lib/change-confirm', async (orig) => ({ ...await orig<typeof import('../lib/change-confirm')>(), changeResult: m.changeResult, changeNotAppliedLater: m.notApplied }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, addChartExit: m.addChartExit, removeTrigger: vi.fn(), useTriggers: () => m.triggers }));
 vi.mock('../lib/protection-env', async (orig) => ({ ...await orig<typeof import('../lib/protection-env')>(), currentProtectionEnv: () => 'srv|simulation' }));
 // the positions the chart reads (the shared trading-state is mocked out above)
@@ -431,6 +434,19 @@ describe('chart order settings button', () => {
         const drag = await orderDrag();
         await drag.start(); await drag.release(); await drag.release();
         expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 105);
+    });
+
+    it.each([['confirmed', 105, 1, false], ['refused', 100, 1, false], ['unconfirmed', 105, 2, false], ['unconfirmed', 100, 2, true]])('改價送出後 %s：線在 %s', async (result, price, notices, unchangedLater) => {
+        m.changeResult.mockResolvedValueOnce(result);
+        m.notApplied.mockResolvedValueOnce(unchangedLater);
+        const drag = await orderDrag();
+        await drag.start(); await drag.release();
+        expect(m.changeResult).toHaveBeenCalledWith(expect.objectContaining({ order: expect.objectContaining({ id: 'drag-order' }) }), { kind: 'price', price: 105 }, expect.any(Number));
+        expect(m.lines.at(-1)!.options().price).toBe(price);
+        expect(m.notify).toHaveBeenNthCalledWith(1, expect.objectContaining({ title: '改價已送出', body: expect.stringContaining('等待確認') }));
+        expect(m.notify).toHaveBeenCalledTimes(notices);
+        if (result !== 'unconfirmed') m.notApplied.mockReset().mockResolvedValue(false);
+        if (notices === 2) expect(m.notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: '未確認改價', body: expect.stringContaining('請看委託列') }));
     });
 
     it.each([['下方', 450, 790], ['右側', 105, 900], ['上方', -5, 790], ['左側', 105, -5]])('拖曳後在圖外（%s）放開視為取消，不送改價、線回原價', async (_side, y, x) => {

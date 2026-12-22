@@ -4,8 +4,9 @@
 // 第一級只有交易員要看的東西：方向、商品、價格、數量、環境 —
 // 不是 raw payload（docs/design/order-confirm-split.md）。
 
-import { useSyncExternalStore } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
 import { useEscClose } from '../hooks/use-esc-close';
 import {
     getPendingOrderConfirm,
@@ -23,6 +24,8 @@ import * as styles from './order-confirm-dialog.css';
 function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
     // Esc＝取消，走 modal stack（不誤武裝 Esc-Esc 全刪單）
     useEscClose(() => resolveOrderConfirm(false));
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, true);
     const pendingPrices = usePendingPrices();
     const priv = usePrivacyMode();
     const livePrice = request.livePriceCode ? pendingPrices[request.livePriceCode] : undefined;
@@ -37,8 +40,10 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
             }}
         >
             <div
+                ref={dialogRef}
                 className={styles.dialog}
                 role="dialog"
+                tabIndex={-1}
                 aria-modal="true"
                 aria-labelledby="order-confirm-title"
             >

@@ -29,10 +29,12 @@ import { canTrade } from '../lib/account-tradable';
 import { plainText, secretAccount } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { EXPECTED_SERVER_VERSION, sameServerVersion } from '../lib/runtime';
-import { diagnoseOutput, errorLines, validateDesktopSettings, validateProfileSettings } from '../lib/server-diagnostics';
+import { diagnoseOutput, errorLines, LOGIN_LIMITED_RE, LOGIN_LIMITED_TEXT, validateDesktopSettings, validateProfileSettings } from '../lib/server-diagnostics';
 import { describeServerEnvNotice, type ServerSwitchTarget } from '../lib/server-env-notice';
+import { loginWaitLabel, useLoginWait } from '../lib/login-wait';
 import { serverStartErrorCopy } from '../lib/server-start-error';
 import { clearStoredSpawnKeyHash } from '../lib/spawn-keys';
+import { contractRefreshDiagnostics } from '../lib/contract-refresh-log';
 import { orderTraceDiagnostics } from '../lib/order-trace';
 import {
     STALE_RUN_MS,
@@ -137,6 +139,9 @@ function fmtTokenRemaining(seconds: unknown): string {
 // 指示點：綠（ok）、黃閃（warn）、紅閃（down）；三種都是同一個點，只換顏色
 const LED_OF_TONE: Record<IndicatorTone, 'live' | 'connecting' | 'down'> = { ok: 'live', warn: 'connecting', down: 'down' };
 
+/** 啟動或重啟時登入被拒絕：舊的伺服器已經停了，不會自己再啟動 */
+const LOGIN_REFUSED_STOPPED_TEXT = '伺服器目前沒有運行，要自己按「啟動」；啟動前條件單不會觸發';
+
 export function ServerManager({
     open,
     onToggle,
@@ -202,6 +207,7 @@ export function ServerManager({
     // new server, or the user takes over with 啟動／重啟／停止 after a failure
     const [switchTarget, setSwitchTarget] = useState<ServerSwitchTarget | null>(null);
     const restartError = useRef('');
+    const loginWait = useLoginWait();
     // in-flight start/restart/stop/switch run (issue #142) + a 1 s tick so
     // the elapsed seconds move while it lasts
     const timingRun = useSyncExternalStore(
@@ -395,6 +401,7 @@ export function ServerManager({
             lastOutput ? `--- log ---\n${lastOutput}` : '',
             timingDiagnostics(),
             orderTraceDiagnostics(),
+            contractRefreshDiagnostics(),
             agentRuntimeDiagnostics(),
         ].filter(Boolean);
         try {
@@ -485,6 +492,8 @@ export function ServerManager({
                         res.foreign ? `（${res.foreign.text}，未使用）` : ''}`
                     : res.error?.kind === 'sidecar_missing' || res.error?.kind === 'port_in_use'
                       ? serverStartErrorCopy(res.error).body + (res.error.kind === 'sidecar_missing' ? `\n${res.error.path}` : '')
+                      : res.error?.kind === 'login_limited'
+                      ? `${LOGIN_LIMITED_TEXT}。${LOGIN_REFUSED_STOPPED_TEXT}`
                       : diagnoseOutput(res.output) ||
                       errorLines(res.output) ||
                       res.output.slice(-120),
@@ -988,19 +997,19 @@ export function ServerManager({
                         <div className={styles.settingGroup}>
                             <button
                                 className={styles.opt.off}
-                                disabled={busy || switching || !settingsLoaded || !!status?.running}
+                                disabled={busy || switching || !settingsLoaded || !!status?.running || loginWait > 0}
                                 onClick={() => { setSwitchTarget(null); void doStart(); }}
                             >
                                 <Play size={11} style={{ verticalAlign: '-1px' }} />{' '}
-                                啟動
+                                {loginWaitLabel('啟動', loginWait)}
                             </button>
                             <button
                                 className={styles.opt.off}
-                                disabled={busy || switching || !settingsLoaded || !status?.running}
+                                disabled={busy || switching || !settingsLoaded || !status?.running || loginWait > 0}
                                 onClick={() => { setSwitchTarget(null); void doRestart(); }}
                             >
                                 <RotateCcw size={11} style={{ verticalAlign: '-1px' }} />{' '}
-                                重啟
+                                {loginWaitLabel('重啟', loginWait)}
                             </button>
                             <button
                                 className={styles.opt.off}
@@ -1099,7 +1108,7 @@ export function ServerManager({
                                 尚未設定 API 金鑰 — 請開啟設定完成初始化
                             </span>
                         )}
-                        {lastOutput && diagnoseOutput(lastOutput) && (
+                        {lastOutput && diagnoseOutput(lastOutput) && !(status?.running && LOGIN_LIMITED_RE.test(lastOutput)) && (
                             <span
                                 className={styles.emptyHint}
                                 style={{
@@ -1107,7 +1116,11 @@ export function ServerManager({
                                     fontWeight: 600,
                                 }}
                             >
-                                ⚠ {reveal(diagnoseOutput(lastOutput) ?? '')}
+                                ⚠ {!LOGIN_LIMITED_RE.test(lastOutput)
+                                    ? reveal(diagnoseOutput(lastOutput) ?? '')
+                                    : loginWait > 0
+                                      ? `${LOGIN_LIMITED_TEXT}。${LOGIN_REFUSED_STOPPED_TEXT}`
+                                      : `剛才券商暫時不接受登入，現在可以再試。${LOGIN_REFUSED_STOPPED_TEXT}`}
                             </span>
                         )}
                         {lastOutput && errorLines(lastOutput) && (

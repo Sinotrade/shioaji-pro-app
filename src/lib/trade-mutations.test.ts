@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { cancellationOutcome, cancellationSummary, observeTradeMutation, onTradeMutation } from './trade-mutations';
+import { cancelErrorNotice, cancellationOutcome, cancellationSummary, observeTradeMutation, onTradeMutation } from './trade-mutations';
 import type { Trade } from './types/order';
 const trade = (status: string) => ({ order: { id: 'fixture' }, status: { status } }) as Trade;
 beforeEach(() => {
@@ -116,4 +116,10 @@ it('counts a zero-remaining Submitted read-back as confirmed and shows the broke
     expect(summary([{ status: 'fulfilled', value: row }])).toEqual({ kind: 'ok', body: '已確認取消 1 筆（1 筆券商狀態仍為已委託，取消量已涵蓋全部）。' });
     const partial = { order: { id: 'fixture', quantity: 2 }, status: { status: 'Submitted', cancel_quantity: 1, deal_quantity: 0 } } as unknown as Trade;
     expect(outcome(partial)).toBe('pending');
+});
+
+it('a refused cancel reads 刪單被拒 with the reason, alone and in a batch', () => {
+    const reason = Object.assign(new Error('該筆委託已無剩餘量，請檢查是否已成交'), { orderRefused: true });
+    expect(cancelErrorNotice(reason)).toEqual({ kind: 'err', title: '刪單被拒', body: `${reason.message}；請看委託列` });
+    expect(cancellationSummary([{ status: 'rejected', reason }])).toMatchObject({ kind: 'err', body: expect.stringContaining('刪單被拒 1 筆（該筆委託已無剩餘量，請檢查是否已成交）') });
 });

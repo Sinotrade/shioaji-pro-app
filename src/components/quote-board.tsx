@@ -47,6 +47,7 @@ import {
 } from '../lib/index-volume';
 import { recalledIndexClose } from '../lib/index-close-quote';
 import { hasPriceLimits, limitsSameDay, limitStateOf, quoteReference } from '../lib/limit-state';
+import { useSessionValues } from '../hooks/use-session-values';
 import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { focusSector } from '../lib/sector-sync';
 import { fetchKbars, fetchSnapshots } from '../lib/shioaji';
@@ -221,11 +222,12 @@ export function QuoteBoard({
     // 參考價跟著報價自己推（現價減漲跌）：盤前開 App 或 App 跨夜開著時，合約已換成新交易日的參考價與漲跌停，
     // 快照或即時成交卻還是前一天的，拿新的參考價算漲跌幅、畫區間軌會對不上（沒成交的 0／0 快照照用合約參考價）
     const quoteRef = quoteReference(tick, snapshot);
+    const sessionValues = useSessionValues(contract);
     // 美股：參考價取這個交易日的快照 reference／適用的合約檔參考價
     const usRef = isUs ? pickUsReference(tick, usSnap, contract).price : null;
-    const ref = isUs ? (usRef ? Number(usRef) : undefined) : index ? Number(index.reference) : quoteRef ?? contract.reference;
+    const ref = isUs ? (usRef ? Number(usRef) : undefined) : index ? Number(index.reference) : quoteRef ?? sessionValues.reference ?? undefined;
     // 漲跌停跟著合約走：報價推出的參考價和合約差超過半個跳動時，兩者不是同一個交易日，不判停板、不畫區間軌
-    const sameDay = isUs || limitsSameDay(contract, quoteRef);
+    const sameDay = isUs || sessionValues.known && limitsSameDay(contract, quoteRef);
     const chg = isUs
         // 沒有成交價（剛上市還沒成交）就沒有漲跌
         ? usView?.main?.chg
@@ -515,7 +517,9 @@ export function QuoteBoard({
         timeText ? `更新 ${timeText}` : undefined,
     ].filter(Boolean).join('\n') || undefined;
     // 停板組取自合約，和報價不是同一個交易日時註明（不判斷誰新誰舊：盤前是報價舊，期貨夜盤合約沒換時是合約舊）
-    const limitTitle = sameDay || !hasPriceLimits(contract) ? undefined : `漲跌停取自合約（參考 ${boardPrice(contract.reference)}），和現價不是同一個交易日`;
+    const limitTitle = sameDay || !hasPriceLimits(contract) ? undefined
+        : !sessionValues.known ? '漲跌停是日盤的，選擇權夜盤沒有提供'
+        : `漲跌停取自合約（參考 ${boardPrice(contract.reference)}），和現價不是同一個交易日`;
     // 讀屏：指數的快照說明在價格提示、讀回註記在家數組提示，標題屬性讀屏多半不念，一併放進補充文字
     const details = [
         ref ? `參考 ${boardPrice(ref)}` : undefined,

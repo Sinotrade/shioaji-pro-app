@@ -235,8 +235,8 @@ type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>
 const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
 
 /** How a futures close would leave now, or why it cannot (交易所不收單的時段、每筆口數上限). */
-export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow()): { futuresPriceType: 'MKT' | 'MKP'; parts: number[] } | { problem: string } {
-    const problem = futuresGapProblem(contract, {}, now);
+export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow(), slackMs?: number): { futuresPriceType: 'MKT' | 'MKP'; parts: number[] } | { problem: string } {
+    const problem = futuresGapProblem(contract, { slackMs }, now);
     if (problem) return { problem };
     const futuresPriceType = flattenPrice(contract, now);
     const how = splitParts(contract, { price_type: futuresPriceType, order_type: 'IOC', quantity, entry: false }, { now });
@@ -279,7 +279,9 @@ async function cannotClose(accounts: readonly Account[], scope: FlattenScope): P
             for (const o of planFlatten(raw.map(r => ({ ...r, account })), scope).orders) {
                 const contract = await readWithin(ensureContract(o.code), CHECK_TIMEOUT_MS);
                 // 自動拆單關閉：同方向的掛單可能在刪單前成交，讓部位超過上限。那時停損停利已經停了，所以先算進去
-                const how = futuresCloseNow(contract, o.quantity + (getAutoSplit() ? 0 : await addable(account, o, query)), now);
+                // no slack: nothing is stopped yet, so a "no" a few seconds too long costs nothing.
+                // sendClose keeps it: by then the stops are gone and the close must get its chance
+                const how = futuresCloseNow(contract, o.quantity + (getAutoSplit() ? 0 : await addable(account, o, query)), now, 0);
                 if ('problem' in how) out.set(prefix + o.code, `${o.code}：${how.problem}；${KEPT}`);
             }
         } catch (e) {

@@ -136,6 +136,22 @@ describe('exits above the market-order limit', () => {
     });
 });
 
+it('8 口停損在收盤前一刻觸發、送出時已收盤：沒有用掉，繼續盯價', async () => {
+    at('2026-12-22T13:44:50+08:00');
+    await boot();
+    expect(await addStop({ quantity: 8 })).toBeTruthy();
+    await tick(48300);
+    const { FuturesGapError } = await import('./futures-gap');
+    m.place.mockRejectedValueOnce(new FuturesGapError('這筆沒有送出，夜盤 14:50 起可下單'));
+    at('2026-12-22T13:45:04+08:00'); // 還在時鐘誤差的 5 秒內，照樣觸發
+    m.ensure.mockImplementation(async () => { at('2026-12-22T13:45:06+08:00'); return TXF; });
+    m.tick!({ code: 'TXFR1', close: 47990, date: '2026-12-22', time: '13:44:59.500000' } as never);
+    await flush();
+    expect(m.place).toHaveBeenCalledOnce();
+    expect(engine.getTriggers()).toHaveLength(1);
+    expect(said()).not.toContain('觸價單未送出');
+});
+
 describe('when set', () => {
     it('平倉用途超過夜盤上限：建立時就說會送不出去', async () => {
         await boot();

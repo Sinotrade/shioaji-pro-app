@@ -259,7 +259,7 @@ export function positionEffect(held: number, action: Action, qty: number): Posit
 /** The trigger condition of a ladder click at `price`, from the price the
  * trigger watches; a string when it cannot be placed there. */
 export function clickCondition(price: number, ref: number | null): 'above' | 'below' | string {
-    if (ref === null || !Number.isFinite(ref) || ref <= 0) return '尚未收到成交價，無法判斷觸價方向';
+    if (ref === null || !Number.isFinite(ref) || ref <= 0) return '這個時段尚未收到成交價，無法判斷觸價方向；可到條件單面板新增觸價單，自己選方向';
     if (Math.abs(price - ref) < 1e-9) return '觸發價等於目前成交價，會立刻觸發；請改用限價或選其他價位';
     return price > ref ? 'above' : 'below';
 }
@@ -481,7 +481,7 @@ export function dragProblem(m: Pick<LadderMark, 'editable' | 'condition' | 'pric
     if (!m.editable) return '這張觸價單請到條件單面板修改';
     if (Math.abs(price - m.price) < 1e-9) return null;
     if (m.priceLocked) return PCT_PRICE_LOCKED;
-    if (ref === null) return '尚未收到成交價，無法確認新觸發價';
+    if (ref === null) return '這個時段尚未收到成交價，無法確認新觸發價；可到條件單面板修改這張觸價單';
     const cond = clickCondition(price, ref);
     if (cond !== 'above' && cond !== 'below') return cond;
     if (cond !== m.condition) return '不能拖過目前成交價（會立刻觸發）；請刪除後重新設定';

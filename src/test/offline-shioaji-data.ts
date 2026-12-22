@@ -13,3 +13,20 @@ if (typeof realFetch === 'function') {
         return realFetch(input, init);
     }) as typeof fetch;
 }
+
+// Futures orders are refused between the day close and the night session
+// (lib/futures-gap.ts). Tests that place orders without setting a time must
+// pass at any hour, so a run in those hours sees a clock 4 hours ahead.
+// Tests that set the time (fake timers) are not affected.
+const realNow = Date.now.bind(Date);
+const taipei = new Date(realNow() + 8 * 3600_000);
+const minute = taipei.getUTCHours() * 60 + taipei.getUTCMinutes();
+if (minute >= 13 * 60 + 30 && minute < 17 * 60 + 30) {
+    const now = () => realNow() + 4 * 3600_000;
+    Date.now = now;
+    // `new Date()` and `Date()` read the clock themselves
+    globalThis.Date = new Proxy(Date, {
+        construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [now()], newTarget) as object,
+        apply: target => new target(now()).toString(),
+    });
+}

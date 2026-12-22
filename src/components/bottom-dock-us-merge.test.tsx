@@ -57,12 +57,14 @@ const usTrade = {
     status: { id: 'u1', status: 'PartFilled', status_code: '00', order_ts: 1790000010, order_quantity: '10', deal_quantity: '2', cancel_quantity: '0', msg: '', deals: [], avg_price: '173.95' },
 };
 
+/** A deliberate second press: past the 0.5 s that ignores a double-click. */
+const pause = () => { const at = Date.now() + 600; vi.spyOn(Date, 'now').mockReturnValue(at); };
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
 });
-afterEach(async () => { await act(async () => view?.unmount()); view = undefined; vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(async () => { await act(async () => view?.unmount()); view = undefined; vi.spyOn(Date, 'now').mockRestore(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 const ordersProps = (over: Record<string, unknown> = {}) => ({
     trades: [twTrade, futTrade], initialStatus: 'ready' as const, mode: 'merged' as const, market: 'all' as const,
@@ -271,6 +273,7 @@ it.each(['grouped', 'merged'])('#563 %s 保留兩筆同 id、停用刪改；批�
     if (mode === 'merged') await act(async () => view!.root.findAllByType('input').find(i => i.props.title?.includes('全選有效單'))!.props.onChange());
     const batch = buttons().find(b => text(b).startsWith(mode === 'merged' ? '刪除已選' : '全刪'))!;
     await act(async () => batch.props.onClick());
+    pause();
     await act(async () => batch.props.onClick());
     expect(m.cancelTw).toHaveBeenCalledExactlyOnceWith('f1');
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) }));
@@ -297,6 +300,7 @@ it.each(['grouped', 'merged'])('#563 %s 有其他通路委託的帳戶只提醒�
             vi.mocked(notify).mockClear();
             const batch = () => buttons().filter(b => /^(全刪|確認刪)/.test(text(b)))[i]!;
             await act(async () => batch().props.onClick());
+            pause();
             await act(async () => batch().props.onClick());
             const n = vi.mocked(notify).mock.calls.at(-1)![0];
             expect([n.kind, n.body!.includes(PARTIAL)]).toEqual([partial ? 'warn' : 'ok', partial]);

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     tradeListener: null as null | (() => void),
     infoListener: null as null | (() => void),
     quotes: new Map<string, unknown>(),
+    quoteListeners: new Map<string, Set<() => void>>(),
     main: true,
     executor: true,
     base: 'http://127.0.0.1:21322',
@@ -68,7 +69,13 @@ vi.mock('./server-info-store', () => ({
     subscribeServerInfo: (l: () => void) => { mocks.infoListener = l; return () => undefined; },
 }));
 vi.mock('./runtime', () => ({ getApiBase: () => mocks.base }));
-vi.mock('./stream', () => ({ getQuote: (code: string, odd = false) => mocks.quotes.get(`${code}:${odd}`), streamConnectionEpoch: () => mocks.epoch, getLastHeartbeat: () => mocks.heartbeat, HEARTBEAT_PERIOD_MS: 30_000, subscribeStatusStore: () => () => undefined }));
+vi.mock('./stream', () => ({ getQuote: (code: string, odd = false) => mocks.quotes.get(`${code}:${odd}`), streamConnectionEpoch: () => mocks.epoch, getLastHeartbeat: () => mocks.heartbeat, HEARTBEAT_PERIOD_MS: 30_000, subscribeStatusStore: () => () => undefined,
+    subscribeQuoteStore: (code: string, l: () => void, odd = false) => {
+        const key = `${code}:${odd}`;
+        const set = mocks.quoteListeners.get(key) ?? new Set();
+        mocks.quoteListeners.set(key, set.add(l));
+        return () => { set.delete(l); };
+    } }));
 vi.mock('./quote-ownership', () => ({ retainContractQuotes: () => () => undefined }));
 vi.mock('./main-window-commands', () => ({
     isMainWindow: () => mocks.main,
@@ -96,6 +103,7 @@ import {
     oddSpreadExecUnavailable,
     pruneRecords,
     reconcile,
+    refreshHedgeOrders,
     resetOddSpreadServiceForTest,
     slotTag,
     spreadExecAction,
@@ -140,6 +148,11 @@ const saved = (): SpreadExecRecord[] => JSON.parse(store.get('sj-pro-odd-spread-
 const record = (): SpreadExecRecord => saved().at(-1)!;
 const tagOf = (key: string) => slotTag(record().tagBase, key);
 
+/** 只固定日期時間（計時器照常走），心跳跟著更新 */
+const setClock = (time: string, day = '2026-12-22') => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(`${day}T${time}+08:00`) });
+    mocks.heartbeat = Date.now();
+};
 beforeEach(() => {
     vi.clearAllMocks();
     resetOddSpreadServiceForTest();
@@ -152,7 +165,8 @@ beforeEach(() => {
     mocks.base = 'http://127.0.0.1:21322';
     mocks.info = { simulation: true };
     mocks.epoch = 1;
-    mocks.heartbeat = Date.now();
+    // 13:25 起不自動補第二腳：時鐘固定在盤中，測試不受執行時間影響
+    setClock('10:00:00');
     mocks.serverSim = undefined;
     mocks.serverTrades = undefined;
     mocks.serverRows = [];
@@ -161,11 +175,12 @@ beforeEach(() => {
     mocks.authTrades = undefined;
     mocks.authFail = 0;
     mocks.quotes.clear();
+    mocks.quoteListeners.clear();
     mocks.quotes.set('2330:false', { bidask: { code: '2330', date: '2026/09/30', time: '10:00:00', bid_price: ['1080'], bid_volume: [100], ask_price: ['1085'], ask_volume: [100] } });
     mocks.cancel.mockResolvedValue([{ status: 'fulfilled', value: {} }]);
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 it('每筆委託帶唯一標記（≤6 字元英數），同一執行不同筆、不同執行不同前綴', async () => {
     let n = 0;
@@ -871,4 +886,143 @@ it('下單前檢查被 403 擋下（帶 mutationNotStarted）仍說明權限，�
     expect(record().state.phase).toBe('failed');
     const n = mocks.notify.mock.calls.map(c => c[0]).find(x => /委託未送出/.test(x.title));
     expect(n?.body).toContain('此金鑰沒有交易權限');
+});
+
+// 試撮的五檔不能成交，不拿來替第二腳定價
+const roundBook = (time: string, ask: number, simtrade: boolean) => ({ bidask: { code: '2330', date: '2026/12/22', time, bid_price: [String(ask - 5)], bid_volume: [100], ask_price: [String(ask)], ask_volume: [100], simtrade } });
+const setRoundBook = async (time: string, ask: number, simtrade: boolean, day?: string) => {
+    setClock(time, day);
+    mocks.quotes.set('2330:false', roundBook(time, ask, simtrade));
+    for (const l of [...(mocks.quoteListeners.get('2330:false') ?? [])]) l();
+    await flush();
+    await flush();
+};
+/** 零股兩筆都成交，此時整股五檔是試撮 */
+async function filledDuringTrial(time: string, simtrade = true, clock = time) {
+    setClock(clock);
+    let n = 0;
+    mocks.place.mockImplementation(async (_c: unknown, _a: string, price: number, quantity: number) => trade(`T${++n}`, price, quantity, 0, 'Submitted', undefined));
+    startSpreadExecution(req());
+    await flush();
+    await flush();
+    mocks.quotes.set('2330:false', roundBook(time, 1085, simtrade));
+    setTrades([trade('T1', 1095, 380, 380, 'Filled', tagOf('odd:0')), trade('T2', 1090, 620, 620, 'Filled', tagOf('odd:1'))]);
+    await flush();
+    await flush();
+}
+
+it('整股試撮中：第二腳先不送並通知；試撮五檔再來也不送，第一筆真五檔到了以真價自動補一次', async () => {
+    await filledDuringTrial('08:59:55.000000');
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(record().state.pendingHedge?.reason).toContain('試撮');
+    expect(mocks.notify.mock.calls.some(c => String(c[0].body).includes('試撮'))).toBe(true);
+    await setRoundBook('09:00:00.000000', 1075, true);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    await setRoundBook('09:00:05.000000', 1080, false);
+    expect(mocks.place).toHaveBeenCalledTimes(3);
+    expect(mocks.place.mock.calls[2]!.slice(1, 4)).toEqual(['Buy', 1080, 1]);
+    await setRoundBook('09:00:10.000000', 1085, false);
+    expect(mocks.place).toHaveBeenCalledTimes(3);
+});
+
+it('等待中重新整理：還沒收到五檔時繼續等，真五檔到了才補', async () => {
+    await filledDuringTrial('08:59:55.000000');
+    mocks.serverTrades = [trade('T1', 1095, 380, 380, 'Filled', tagOf('odd:0')), trade('T2', 1090, 620, 620, 'Filled', tagOf('odd:1'))];
+    mocks.quoteListeners.clear();
+    mocks.quotes.clear();
+    resetOddSpreadServiceForTest();
+    startOddSpreadService();
+    await flush();
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(record().state.pendingHedge?.reason).toContain('試撮');
+    await setRoundBook('09:00:05.000000', 1085, false);
+    expect(mocks.place).toHaveBeenCalledTimes(3);
+});
+
+it('等待後真五檔已超出滑價上限：不自動補，再通知一次請使用者決定', async () => {
+    await filledDuringTrial('08:59:55.000000');
+    mocks.notify.mockClear();
+    await setRoundBook('09:00:05.000000', 1150, false);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(record().state.phase).toBe('hedgeDecision');
+    expect(operationNotice(mocks.notify, '整零價差：未配對待處理').body).toContain('超過 2 檔');
+});
+
+it.each([['一開始就在收盤前', '13:26:00.000000'], ['暫停交易一路等到收盤前', '13:20:00.000000']])('收盤前試撮（13:25 起）之後沒有盤中五檔：不等、請使用者處理，收盤後也不自動送（%s）', async (_l, time) => {
+    await filledDuringTrial(time);
+    if (time < '13:25') await setRoundBook('13:25:05.000000', 1085, true);
+    expect(record().state.phase).toBe('hedgeDecision');
+    expect(operationNotice(mocks.notify, '整零價差：未配對待處理').body).toContain('收盤前試撮');
+    await setRoundBook('13:30:00.000000', 1085, false);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+});
+
+/** 重新整理：五檔與記憶體狀態都清掉，只剩本機保存的紀錄 */
+async function reload() {
+    mocks.serverTrades = [trade('T1', 1095, 380, 380, 'Filled', tagOf('odd:0')), trade('T2', 1090, 620, 620, 'Filled', tagOf('odd:1'))];
+    mocks.quoteListeners.clear();
+    mocks.quotes.clear();
+    resetOddSpreadServiceForTest();
+    startOddSpreadService();
+    await flush();
+}
+
+it('等待跨日：隔天早上第一筆真五檔到了也不自動送，請使用者決定', async () => {
+    await filledDuringTrial('13:20:00.000000');
+    expect(record().state.pendingHedge?.waiting).toBeTruthy();
+    mocks.notify.mockClear();
+    setClock('08:50:00', '2026-12-23');
+    await reload();
+    expect(record().state.pendingHedge?.waiting).toBeUndefined();
+    expect(operationNotice(mocks.notify, '整零價差：未配對待處理').body).toContain('已跨日');
+    await setRoundBook('09:00:05.000000', 1085, false, '2026-12-23');
+    await setRoundBook('09:00:10.000000', 1085, false, '2026-12-23');
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+});
+
+it('App 開著跨日、中間沒有五檔：隔天第一筆真五檔也不自動送', async () => {
+    await filledDuringTrial('13:20:00.000000');
+    await setRoundBook('09:00:05.000000', 1085, false, '2026-12-23');
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(record().state.phase).toBe('hedgeDecision');
+    expect(record().state.pendingHedge?.waiting).toBeUndefined();
+});
+
+it('手上是 13:24:59 的真五檔、成交 13:25 後才到：不自動送；使用者仍可用真五檔補單', async () => {
+    await filledDuringTrial('13:24:59.000000', false, '13:25:01');
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(operationNotice(mocks.notify, '整零價差：未配對待處理').body).toContain('13:25');
+    const p = record().state.pendingHedge!;
+    expect(p.waiting).toBeUndefined();
+    const orders = refreshHedgeOrders(record().id)!;
+    expect(orders).toEqual([expect.objectContaining({ price: 1085, quantity: 1 })]);
+    expect(acceptHedge(record().id, { version: p.version, leg: p.leg, action: p.action, quantity: p.quantity, orders })).toBe(true);
+    await flush();
+    await flush();
+    expect(mocks.place).toHaveBeenCalledTimes(3);
+});
+
+it('電腦時間還沒到 13:25、五檔時間已到：不自動送', async () => {
+    await filledDuringTrial('13:25:00.500000', false, '13:24:58');
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(record().state.phase).toBe('hedgeDecision');
+});
+
+it('等待中沒收到 13:25 的試撮，第一筆是 13:30 的真五檔：不自動送', async () => {
+    await filledDuringTrial('13:20:00.000000');
+    await setRoundBook('13:30:00.000000', 1085, false);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(record().state.phase).toBe('hedgeDecision');
+});
+
+it.each([['一直開著', false], ['等待中重新整理', true]])('到了 13:25 沒有任何新五檔：也立刻結束等待並通知（%s）', async (_l, restart) => {
+    await filledDuringTrial('13:24:59.900');
+    if (restart) await reload();
+    expect(record().state.pendingHedge?.waiting).toBeTruthy();
+    mocks.notify.mockClear();
+    setClock('13:25:00.200');
+    await new Promise(r => setTimeout(r, 350));
+    expect(record().state.pendingHedge?.waiting).toBeUndefined();
+    expect(operationNotice(mocks.notify, '整零價差：未配對待處理').body).toMatch(/13:25|收盤前試撮/);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
 });

@@ -16,6 +16,7 @@ import * as ticket from './order-ticket.css';
 import * as styles from './opt-payoff.css';
 import { AsyncStatus } from './async-status';
 import { useTradingState } from '../lib/trading-state';
+import { useLastingQuery } from '../hooks/use-lasting-query';
 import { queryDisplayState } from '../lib/query-display-state';
 
 interface Leg {
@@ -48,7 +49,7 @@ export function OptPayoff({ positions = [] }: { positions?: Position[] }) {
     const [legs, setLegs] = useState<Leg[]>([]);
     const [month, setMonth] = useState('');
     const [loadingPos, setLoadingPos] = useState(true);
-    const positionsQuery = useTradingState().queries.positions;
+    const positionsQuery = useLastingQuery(useTradingState().queries.positions);
     const positionsState = queryDisplayState(positionsQuery);
     const positionsFailed = positionsState === 'failed';
     const positionsPending = positionsState === 'loading';

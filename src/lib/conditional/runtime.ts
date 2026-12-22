@@ -174,7 +174,7 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
     const ended = Date.now();
     unsettled = [...unsettled.filter(u => ended - u.at < 24 * 3600_000), ...(r.unsettled ?? []).map(u => ({ ...u, at: ended }))];
     // what is still held after the read-back goes to 需要你處理 (with 再平倉)
-    if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env);
+    if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env, ended, r.unsettled);
     // the 委託／持倉 panels show what the broker has now (QA 10/12: stale rows after a flatten)
     if (r.sent.length || r.cancelled || r.gone) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
     const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial || !!r.noTrade?.length || !!r.untouched?.length;

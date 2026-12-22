@@ -56,3 +56,12 @@ it('follows a clock that is set right while the App runs, and keeps the offset w
     expect(measured(T + 80_000)).toBe(-120_050);
     expect(measured(T + 3_600_000)).toBe(-120_050);
 });
+
+it('one quote with a time far ahead does not move the clock; quotes that keep saying so do', () => {
+    live(T, 5, 0);
+    clock.noteQuoteTime(quote(T + 5000 + 3_600_000), T + 5000);
+    expect(measured(T + 5000)).toBe(-50);
+    live(T + 6000, 2, 120_000); // the wrong one does not get in the way of the rest
+    live(T + 70_000, 5, -3_600_000);
+    expect(measured(T + 75_000)).toBe(3_599_950);
+});

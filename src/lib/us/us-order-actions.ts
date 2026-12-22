@@ -9,6 +9,8 @@
 
 import { getAccountState } from '../account-store';
 import { canTrade } from '../account-tradable';
+import { classifyOrderError } from '../order-outcome';
+import { guardQtyChange } from '../qty-change-guard';
 import { checkUsOrderAllowed } from '../risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../server-info-store';
 import { ensureServerMode } from '../server-mode-ready';
@@ -167,14 +169,33 @@ export async function reduceUsTrade(row: AccountedUsTrade, reduceBy: number): Pr
         throw Object.assign(new Error(`減量股數需在 1 到 ${remaining} 之間`), { mutationNotStarted: true as const });
     }
     try {
-        const trade = await reduceUsOrderQty(row.order.id, reduceBy, account);
+        const trade = await guardQtyChange(account, row.order.id, (findRow(row) ?? row).status.cancel_quantity,
+            () => reduceUsOrderQty(row.order.id, reduceBy, account));
         if (trade?.order?.id) observeUsTrade(trade, account);
         void refreshUsAccount(account).catch(() => undefined);
         return trade;
     } catch (error) {
         if (isUsCancelTooEarly(error instanceof Error ? error.message : String(error))) throw new UsCancelTooEarlyError();
-        throw Object.assign(new Error(usErrorText(error)), { cause: error });
+        const kind = classifyOrderError(error);
+        // 可能已經減了：重查帳戶，畫面才會是新的剩餘股數
+        if (kind === 'unknown') void refreshUsAccount(account).catch(() => undefined);
+        throw Object.assign(new Error(usErrorText(error)), { cause: error,
+            ...(kind === 'unknown' ? { mutationOutcomeUnknown: true } : kind === 'not-sent' ? { mutationNotStarted: true } : {}) });
     }
+}
+
+/** 減量送出後回讀：已取消股數增加了，或委託已結束。200 不代表券商接受。 */
+export async function usReductionConfirmed(before: AccountedUsTrade, reduceBy: number, delayMs = 1000): Promise<boolean> {
+    const env = captureServerMode();
+    const target = decAdd(qty(before.status.cancel_quantity), String(reduceBy)) ?? '0';
+    for (let i = 0; i < 3; i++) {
+        await sleep(delayMs);
+        if (!env()) return false;
+        try { await refreshUsAccount(currentAccount(before)); } catch { continue; }
+        const now = findRow(before);
+        if (now && (decCompare(qty(now.status.cancel_quantity), target) >= 0 || !decIsPositive(usRemaining(now)))) return true;
+    }
+    return false;
 }
 
 /** 改價第二步要重下的委託（依第一步實際取消的股數） */
