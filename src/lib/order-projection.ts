@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import type { OrderEventReport } from './order-report';
+import { isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
@@ -15,8 +15,10 @@ function statusOf(quantity: number, deals: number, cancelled: number): OrderStat
 // Display projection from documented raw reports; native trading continues to
 // validate against broker state. Null means insufficient/ambiguous evidence.
 /** `codeHint`: the full code of an order this window did not send (the
- * background engine's), used only for a New report without full_code. */
-export function projectOrderReport(rows: AccountedTrade[], report: OrderEventReport, accounts: Account[], codeHint?: string | null): AccountedTrade[] | null {
+ * background engine's), used only for a New report without full_code.
+ *  `counted`: replaying a futures UpdateQty onto a row a read returned, which may
+ *  hold it already: the cancelled total known locally, taken instead of adding. */
+export function projectOrderReport(rows: AccountedTrade[], report: OrderEventReport, accounts: Account[], codeHint?: string | null, counted?: number): AccountedTrade[] | null {
     // 美股委託另由 us-trading-state 投影；台股委託列不收
     if (report.kind !== 'order' || report.market === 'us') return null;
     const body = reportBody(report);
@@ -37,6 +39,8 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (!code || (old && (old.contract.target_code || old.contract.code) !== code)) return null;
     if (report.failed && report.opType !== 'New') return rows; // rejected cancel/change must not erase a working order
     if (!old && report.opType !== 'New') return null;
+    const reserved = isFuturesReservation(report);
+    if (old && reserved && !['Inactive', 'PendingSubmit'].includes(old.status.status)) return rows;
     // Callback status.order_quantity can be the reduced quantity (UpdateQty),
     // while HTTP Trade stores the original quantity alongside cumulative cancels.
     // Keep that Trade invariant; never subtract cancelled quantity twice.
@@ -47,19 +51,36 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     const futuresOperationQuantity = report.market === 'futures'
         && ['UpdateQty', 'Cancel'].includes(report.opType)
         && report.quantity > 0 && report.quantity <= quantity;
-    if (old && report.quantity !== quantity && !futuresOperationQuantity) return null;
     const deals = old?.status.deal_quantity ?? 0;
-    if (old && ['Cancelled', 'Filled'].includes(old.status.status)) return rows;
     let cancelled = old?.status.cancel_quantity ?? 0;
+    if (old && isExchangeReturn(report)) {
+        // Reject ends the order but states no order terms or cancelled lots.
+        if (old.order.action !== report.action || (old.order.ordno && report.ordno && old.order.ordno !== report.ordno)) return null;
+        if (old.status.status === 'Filled') return rows;
+        return rows.map(t => t !== old ? t : { ...t, status: { ...t.status,
+            status: 'Cancelled', msg: ['交易所退單', report.opMsg].filter(Boolean).join(' ') } });
+    }
+    if (old && report.quantity !== quantity && !futuresOperationQuantity) return null;
+    if (old?.status.status === 'Filled') return rows;
+    if (old?.status.status === 'Cancelled') {
+        // The accompanying Cancel may arrive second. Only accept the exact balance once.
+        if (report.market !== 'futures' || report.opType !== 'Cancel' || report.opCode !== '00' || deals + cancelled === quantity) return rows;
+        if ((old.order.ordno && old.order.ordno !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
+        return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: cancelled + report.cancelQuantity } });
+    }
     if (report.opType === 'UpdateQty') {
-        // Native 1.7.5 and 1.7.6 report cancel_quantity as this operation's
-        // reduction (1.7.6 simulation: quantity 2 → UpdateQty cancel 1, order 1).
-        // With no fills, its post-reduction order_quantity gives an idempotent
-        // absolute total. Its meaning after fills is not yet wire-verified.
-        if (deals > 0 || !num(rec(body?.status)?.order_quantity) || report.orderQuantity > quantity) return null;
-        const absoluteCancelled = quantity - report.orderQuantity;
-        if (absoluteCancelled < cancelled || report.cancelQuantity > absoluteCancelled) return null;
-        cancelled = absoluteCancelled;
+        if (report.cancelQuantity <= 0) return null;
+        if (report.market === 'futures') {
+            // order_quantity 在正式是這次減的口數、在模擬是剩餘口數；cancel_quantity 兩邊都是這次減的口數。
+            cancelled = counted === undefined ? cancelled + report.cancelQuantity : Math.max(cancelled, counted);
+        } else {
+            // 證券 order_quantity 是不含成交的剩餘量。興櫃整股會被除以 1000 捨去，空值會變 0：
+            // 和已知刪單量＋這次減量對不上（未成交時的重播除外）就交給對帳，不推算。
+            if (!num(rec(body?.status)?.order_quantity) || (contract.exchange === 'OES' && report.orderLot !== 'Odd')) return null;
+            const total = quantity - deals - report.orderQuantity;
+            if (total !== cancelled + report.cancelQuantity && (deals > 0 || total !== cancelled)) return null;
+            cancelled = total;
+        }
     } else if (report.opType === 'Cancel') {
         // Only confirm when known fills and this cancellation account for the
         // whole original order; missing reports require manual reconciliation.
@@ -67,6 +88,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         if (cancelled + deals !== quantity) return null;
     }
     if (!quantity || deals + cancelled > quantity) return null;
+    const status = statusOf(quantity, deals, cancelled);
+    const stillReserved = old?.status.status === 'PreSubmitted' && report.market === 'futures'
+        && (report.opType === 'UpdatePrice' || report.opType === 'UpdateQty');
     const next: AccountedTrade = {
         account,
         contract: { code, security_type: contract.security_type as 'STK' | 'FUT' | 'OPT' | 'WRT',
@@ -80,7 +104,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             ...(['ROD', 'IOC', 'FOK'].includes(report.orderType) ? { order_type: report.orderType as 'ROD' | 'IOC' | 'FOK' } : {}),
             ...(typeof order.custom_field === 'string' ? { custom_field: order.custom_field } : {}) },
         status: { ...old?.status, id: report.id, order_ts: old?.status.order_ts ?? report.ts,
-            status: report.failed ? 'Failed' : statusOf(quantity, deals, cancelled),
+            status: report.failed ? 'Failed' : status === 'Submitted' && (reserved || stillReserved) ? 'PreSubmitted' : status,
             status_code: report.opCode, msg: report.opMsg, order_quantity: quantity,
             deal_quantity: deals, cancel_quantity: cancelled, modified_price: report.modifiedPrice,
             deals: old?.status.deals ?? [] },
@@ -126,7 +150,9 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (quantity === old.status.deal_quantity) {
         return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deals: [...held, detail] } });
     }
+    const status = statusOf(old.order.quantity, quantity, old.status.cancel_quantity);
     return rows.map(t => t !== old ? t : { ...t, ...(cond ? { order: { ...t.order, order_cond: cond } } : {}), status: { ...t.status, deal_quantity: quantity,
-        status: statusOf(t.order.quantity, quantity, t.status.cancel_quantity),
+        // 退單後補到的部分成交不會讓委託變回有效
+        status: report.market === 'futures' && t.status.status === 'Cancelled' && status === 'PartFilled' ? 'Cancelled' : status,
         deals: [...held, detail] } });
 }

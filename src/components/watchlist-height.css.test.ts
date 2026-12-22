@@ -34,6 +34,14 @@ it('標準條列的美股列固定 46px，高度不看有沒有盤前盤後價�
     for (const rule of byExt) expect(rule.body).not.toMatch(/height|padding|margin/);
 });
 
+it('標誌選「大」時台股、美股列都是 48px，蓋過美股列的 46px', () => {
+    const tall = rules().filter(r => r.selector.includes('[data-tall]'));
+    expect(tall).toHaveLength(1);
+    // 兩個 class 加一個屬性，和美股列的一個 class 加兩個屬性比，class 多的優先
+    expect(tall[0]!.selector).toMatch(/^(\.watchlist_base__\w+)\1\[data-tall\]$/);
+    expect(Number(/min-height:\s*([\d.]+)rem/.exec(tall[0]!.body)![1]) * ROOT_PX).toBeCloseTo(48, 3);
+});
+
 it('只有多一行盤前盤後價時數字才對齊第一行的基線，其他列照格線置中', () => {
     const baseline = rules().filter(r => /align-self:\s*baseline/.test(r.body));
     expect(baseline).toHaveLength(1);

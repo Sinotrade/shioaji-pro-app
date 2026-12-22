@@ -1,4 +1,4 @@
-import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
+import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
@@ -561,10 +561,10 @@ export function OrdersPane({
         const st = t.status.status;
         return (
             <span
-                title={t.status.msg || `狀態 ${orderStatusLabel(st)}`}
+                title={t.status.msg || `狀態 ${orderStatusLabel(st, t.order.ordno)}`}
                 className={styles.statusChip[statusKind(st)]}
             >
-                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st)}
+                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st, t.order.ordno)}
             </span>
         );
     };
@@ -668,12 +668,12 @@ export function OrdersPane({
                             <td className={styles.td}>{fillCell(t)}</td>
                             <td className={styles.td}>
                                 <span
-                                    title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                    title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                     className={
                                         styles.statusChip[statusKind(st)]
                                     }
                                 >
-                                    {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                    {orderRowStatusLabel(t)}
                                 </span>
                             </td>
                             {size === 'wide' && (
@@ -808,10 +808,10 @@ export function OrdersPane({
                             </span>
                             <span className={styles.cardSpacer} />
                             <span
-                                title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
-                                {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                {orderRowStatusLabel(t)}
                             </span>
                         </div>
                         <div className={styles.cardLine}>

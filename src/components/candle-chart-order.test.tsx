@@ -25,10 +25,12 @@ const m = vi.hoisted(() => ({
     roundClose: 100 as number | null,
     oddClose: 100 as number | null,
     drawingBusy: false,
+    textHit: null as string | null,
     skipDisarm: false,
     skipInvalidate: false,
     updatePrice: vi.fn(),
     dragEvents: false,
+    drawingGeometry: false,
     dragHost: null as EventTarget | null,
     hostNode: null as { style: { cursor?: string } } | null,
     lines: [] as { options: () => { price: number }; applyOptions: (p: { price: number }) => void }[],
@@ -41,7 +43,8 @@ vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
         const api = real.useChartDrawings({ ...args[0], onEnterDrawingMode: () => {
             if (!m.skipDisarm) args[0].onEnterDrawingMode();
         }, onInvalidateInteraction: () => !m.skipInvalidate && (args[0].onInvalidateInteraction?.() ?? false) });
-        return { ...api, drawingBusy: () => m.drawingBusy || api.drawingBusy() };
+        return { ...api, drawingBusy: () => m.drawingBusy || api.drawingBusy(),
+            editableTextAt: (pt: { x: number; y: number }) => m.textHit ?? api.editableTextAt(pt) };
     } };
 });
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
@@ -76,6 +79,13 @@ vi.mock('lightweight-charts', async () => {
                 return new Proxy(s, { get: (t, q) => {
                     if (q === 'coordinateToPrice') return (y: number) => m.dragEvents ? y : 100;
                     if (q === 'priceToCoordinate' && m.dragEvents) return (p: number) => p;
+                    // 替身沒有時間軸與畫布：畫圖層改用 x = 時間 - 1000、y = 價格，命中判斷仍走真的幾何
+                    if (q === 'attachPrimitive' && m.drawingGeometry) return (layer: any) => {
+                        if (typeof layer.noteCanvas !== 'function') return;
+                        layer.noteCanvas({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 400 }) }, { width: 800, height: 400 });
+                        layer.projector = () => ({ xOfTime: (t: number) => t - 1000, yOfPrice: (p: number) => p,
+                            timeOfX: (x: number) => x + 1000, priceOfY: (y: number) => y });
+                    };
                     if (q === 'createPriceLine' && m.dragEvents) return (options: { price: number }) => {
                         const opts = { ...options };
                         const line = { options: () => opts, applyOptions: (p: { price: number }) => Object.assign(opts, p) };
@@ -91,6 +101,7 @@ vi.mock('lightweight-charts', async () => {
     return { ...base, createChart: chart };
 });
 
+import { getPickedPrice } from '../lib/price-sync';
 import { Lock, LockOpen } from 'lucide-react';
 import { CandleChart } from './candle-chart';
 import { RefreshButton } from './refresh-button';
@@ -174,9 +185,10 @@ beforeEach(() => {
     m.accounts = [S1, S2, F1];
     m.roundClose = 100; m.oddClose = 100;
     m.drawingBusy = false;
+    m.textHit = null;
     m.skipDisarm = false;
     m.skipInvalidate = false;
-    m.dragEvents = false; m.dragHost = null; m.hostNode = null; m.lines.length = 0;
+    m.dragEvents = false; m.drawingGeometry = false; m.dragHost = null; m.hostNode = null; m.lines.length = 0;
     m.paneRect = { left: 0, top: 0, right: 800, bottom: 400 };
     m.updatePrice.mockReset().mockResolvedValue(undefined);
     __resetDrawingsForTest();
@@ -452,46 +464,222 @@ describe('chart order settings button', () => {
         expect(m.updatePrice).not.toHaveBeenCalled();
     });
 
-    it.each([100, 790])('委託線鎖住且武裝買時 x=%s 吃掉命中線的按下，未命中則放行', async x => {
-        const drag = await orderDrag();
+    const withOddLine = () => orderDrag(t => [{ ...t, order: { id: 'odd-order', action: 'Sell', price: 109, quantity: 5, order_lot: 'IntradayOdd' } }]);
+    // host 寬 800，chart-session.test-harness 的價格軸寬 500，主圖 x 必須小於 300。
+    const paneX = 100;
+    const axisX = 790;
+    // 圖表替身不會自己觸發 subscribeClick。只在主圖收到 mousedown 後，依放開位置模擬點擊。
+    async function pointClick(drag: Awaited<ReturnType<typeof orderDrag>>, x: number, y: number, upY = y) {
+        const down = drag.mouse('mousedown', y, x);
+        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        if (upY !== y) await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', upY, x)); });
+        await act(async () => {
+            drag.documentEvents.dispatchEvent(drag.mouse('mouseup', upY, x));
+            if (!down.cancelBubble && x === paneX && Math.abs(upY - y) < 5) m.click.at(-1)!({ point: { x, y: upY } });
+        });
+        await flush();
+        return down;
+    }
+
+    it.each([[100, paneX], [100, axisX], [109, paneX], [109, axisX]])('鎖定時攔截委託線 y=%s、x=%s，保留點價給下一次未命中的點擊', async (y, x) => {
+        const drag = await withOddLine();
         act(() => setRiskSettings({ orderLineLock: true }));
         await act(async () => { button(view.root, '點價買').props.onClick(); });
-        const line = m.lines.at(-1)!;
-        const sequence = drawingApi().interactionSequence();
-        const down = drag.mouse('mousedown', 100, x);
-        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        const down = await pointClick(drag, x, y, y + 1);
         expect(down.defaultPrevented).toBe(true);
-        // lightweight-charts 不看 defaultPrevented；擋住傳遞才不會變成 subscribeClick 點價單
         expect(down.cancelBubble).toBe(true);
-        expect(drawingApi().interactionSequence()).toBe(sequence);
-        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', 105, x)); });
-        await drag.release();
+        expect(m.place).not.toHaveBeenCalled();
         expect(m.updatePrice).not.toHaveBeenCalled();
-        expect(line.options().price).toBe(100);
-        const miss = drag.mouse('mousedown', 150, x);
-        await act(async () => { m.dragHost!.dispatchEvent(miss); });
+        expect(modeHint()).toBeDefined();
+        const miss = await pointClick(drag, paneX, 92);
         expect(miss.defaultPrevented).toBe(false);
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+        expect(modeHint()).toBeUndefined();
     });
 
-    it('委託線鎖住且武裝買時，點在零股委託線（不能改價）上也吃掉，不穿透成新委託', async () => {
-        const drag = await orderDrag(() => [{ contract: stk, order: { id: 'odd-order', action: 'Sell', price: 120, quantity: 5, order_lot: 'IntradayOdd' },
-            status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, modified_price: 0 } }]);
-        const oddY = m.lines.find(l => l.options().price === 120)!;
-        expect(oddY).toBeDefined();
-        await act(async () => { button(view.root, '點價買').props.onClick(); });
-        // 未鎖：零股線不可拖，點下去放行（照舊點價）
-        const open = drag.mouse('mousedown', 120);
-        await act(async () => { m.dragHost!.dispatchEvent(open); });
-        expect(open.cancelBubble).toBe(false);
+    it.each([100, 109])('鎖定時圖表直接收到委託線 y=%s 的 click，不送單且下一次點空白仍能點價', async y => {
+        await withOddLine();
         act(() => setRiskSettings({ orderLineLock: true }));
-        const down = drag.mouse('mousedown', 120);
-        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(modeHint()).toBeDefined();
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 92 } }); });
+        await flush();
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+    });
+
+    it.each([paneX, axisX])('未鎖定時點價按在委託線 x=%s 是改價拖曳：只送改價、不新增委託，並解除點價', async x => {
+        const drag = await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100, x)); });
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        const down = await pointClick(drag, x, 100, 110);
         expect(down.defaultPrevented).toBe(true);
         expect(down.cancelBubble).toBe(true);
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 110);
+        expect(modeHint()).toBeUndefined();
+        // 就算圖表仍收到同一個手勢的 click，也不能再送一筆
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 110 } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('未鎖定時點價在委託線上按一下就放開，不改價、不新增委託；重新點價後點空白照常下單', async () => {
+        const drag = await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await pointClick(drag, paneX, 100);
         expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(modeHint()).toBeUndefined();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await pointClick(drag, paneX, 92);
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+        expect(m.updatePrice).not.toHaveBeenCalled();
+    });
+
+    it.each(['點價買', '點價賣', '停損', '停利', '警示'])('%s時觸控點在未鎖定的委託線（沒有 mousedown），不新增委託、不改價，解除點價', async side => {
+        await orderDrag();
+        await act(async () => { button(view.root, side).props.onClick(); });
+        expect(modeHint()).toBeDefined();
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 103 } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.addTrigger).not.toHaveBeenCalled();
+        expect(m.addChartExit).not.toHaveBeenCalled();
+        expect(m.notify).not.toHaveBeenCalled();
+        expect(modeHint()).toBeUndefined();
+    });
+
+    it('按在委託線旁、放開時落在未鎖定的線上，不新增委託', async () => {
+        const drag = await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        const down = await pointClick(drag, paneX, 93, 96);
+        expect(down.cancelBubble).toBe(false);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.updatePrice).not.toHaveBeenCalled();
+    });
+
+    it.each(['滑鼠', '觸控'])('未鎖定的零股委託線不能改價，點價時%s點在線上不下單、維持點價，下一次點空白照常下單', async how => {
+        const drag = await withOddLine();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        if (how === '滑鼠') {
+            const down = await pointClick(drag, paneX, 109);
+            expect(down.defaultPrevented).toBe(true);
+            expect(down.cancelBubble).toBe(true);
+        } else {
+            await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 109 } }); });
+            await flush();
+        }
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(modeHint()).toBeDefined();
+        await pointClick(drag, paneX, 92);
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+    });
+
+    it('瀏覽模式點在副圖不把換算錯的價格帶到下單面板，點主圖照常帶價', async () => {
+        await orderDrag();
+        await act(async () => { m.click.at(-1)!({ paneIndex: 0, point: { x: paneX, y: 92 } }); });
+        expect(getPickedPrice()).toMatchObject({ code: stk.code, price: 92 });
+        await act(async () => { m.click.at(-1)!({ paneIndex: 1, point: { x: paneX, y: 50 } }); });
+        expect(getPickedPrice()).toMatchObject({ code: stk.code, price: 92 });
+    });
+
+    it('點價時點在副圖不下單並維持點價（副圖的 y 不是主圖價位）', async () => {
+        await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await act(async () => { m.click.at(-1)!({ paneIndex: 1, point: { x: paneX, y: 50 } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(modeHint()).toBeDefined();
+        await act(async () => { m.click.at(-1)!({ paneIndex: 0, point: { x: paneX, y: 92 } }); });
+        await flush();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+    });
+
+    // 客戶回報的情境：價位被自己畫的方框蓋住（方框 x 50–250、價格 80–120，委託線在 100）
+    async function withBox() {
+        m.drawingGeometry = true;
+        const drag = await orderDrag();
+        let id!: string;
+        await act(async () => { id = addDrawing(stk.code, 'box', [{ time: 1050, price: 120 }, { time: 1250, price: 80 }], DEFAULT_DRAWING_STYLE)!.id; });
+        return { drag, id };
+    }
+
+    it('點價買時按在方框內，不選取方框，依點的價位送出委託', async () => {
+        const { drag, id } = await withBox();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        const down = await pointClick(drag, paneX, 92);
+        expect(down.defaultPrevented).toBe(false);
+        expect(drawingApi().selectedIds).toEqual([]);
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+        // 瀏覽模式下同一點確實按得到方框（確認上面不是按空）
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 92, paneX)); });
+        expect(drawingApi().selectedIds).toEqual([id]);
+    });
+
+    it('未鎖定的委託線與方框重疊時，點價按在線上是改價拖曳，不選取方框、不新增委託；觸控也不下單', async () => {
+        const { drag, id } = await withBox();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100, paneX)); });
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        await pointClick(drag, paneX, 100, 110);
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 110);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(drawingApi().selectedIds).toEqual([]);
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 110 } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+        // 瀏覽模式不變：重疊處歸方框
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 110, paneX)); });
+        expect(drawingApi().selectedIds).toEqual([id]);
+        expect(m.updatePrice).toHaveBeenCalledOnce();
+    });
+
+    it('鎖定的委託線與方框重疊時，點價按在線上不送單、不選取方框，仍保持點價', async () => {
+        const { drag, id } = await withBox();
+        act(() => setRiskSettings({ orderLineLock: true }));
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        const down = await pointClick(drag, paneX, 100);
+        expect(down.defaultPrevented).toBe(true);
+        // 觸控略過 mousedown 時圖表直接收到 click，也不能穿透成新委託
+        await act(async () => { m.click.at(-1)!({ point: { x: paneX, y: 100 } }); });
+        await flush();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(drawingApi().selectedIds).toEqual([]);
+        expect(modeHint()).toBeDefined();
+        await pointClick(drag, paneX, 92);
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(m.place.mock.calls[0]!.slice(1, 4)).toEqual(['Buy', 92, 1]);
+        // 瀏覽模式下鎖定線讓出滑鼠，同一點按到的是底下的方框
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 100, paneX)); });
+        expect(drawingApi().selectedIds).toEqual([id]);
     });
 
     const modeHint = () => view.root.findAll(n => n.type === 'div' && n.children[0] === '交易模式 · ')[0];
+
+    it('觸控略過 mousedown 直接點到可編輯文字，選取並解除點價，不送單', async () => {
+        await mount({ contract: stk });
+        let id!: string;
+        await act(async () => { id = addDrawing(stk.code, 'text', [{ time: 1000, price: 98 }], DEFAULT_DRAWING_STYLE, { text: '文字' })!.id; });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        // 圖表替身沒有繪圖畫布，座標命中由 hook 的測試驗證。
+        m.textHit = id;
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(drawingApi().selectedIds).toEqual([id]);
+        expect(modeHint()).toBeUndefined();
+    });
 
     it.each([false, true])('武裝提示排在左上角圖例欄的流裡、委託列之前，不疊在 CANCEL 上（鎖定=%s）', async (locked) => {
         const trade = { contract: stk, order: { id: 'hint-order', action: 'Buy', price: 100, quantity: 1 },
@@ -525,12 +713,35 @@ describe('chart order settings button', () => {
         expect(text(modeHint()!).includes('委託線鎖定中：點在線上不下單')).toBe(shown);
     });
 
+    it('未鎖定時啟用點價，委託線仍可改價：把手與鎖定鈕維持原樣', async () => {
+        await orderDrag();
+        const lockButton = () => view.root.find(n => n.type === 'button' && n.props['aria-label'] === '委託線鎖定');
+        const lineCount = m.lines.length;
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        expect(m.lines).toHaveLength(lineCount); // 切換點價不重建委託線
+        expect(m.lines.at(-1)!.options()).toMatchObject({ title: '買1 ⠿' });
+        expect(lockButton().props.title).toContain('委託線可拖曳改價');
+        expect(lockButton().props.className).toBe(styles.orderLockBtn.live);
+    });
+
     it('委託線未鎖時滑過顯示改價游標，鎖住後滑過清掉', async () => {
         const drag = await orderDrag();
         await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100)); });
         expect(m.hostNode!.style.cursor).toBe('ns-resize');
         act(() => setRiskSettings({ orderLineLock: true }));
         await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100)); });
+        expect(m.hostNode!.style.cursor).toBe('');
+    });
+
+    it('瀏覽模式拖曳委託線期間維持改價游標，放開後才收回', async () => {
+        const drag = await orderDrag();
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100)); });
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        await drag.start();
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 105)); });
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        await drag.release();
         expect(m.hostNode!.style.cursor).toBe('');
     });
 

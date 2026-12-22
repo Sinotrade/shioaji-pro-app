@@ -13,7 +13,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { getCachedContract, ensureContract } from '../contracts-cache';
-import type { OrderEventReport } from '../order-report';
+import { orderLookupOrdno, type OrderEventReport } from '../order-report';
 import { retainQuote } from '../quote-ownership';
 import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
@@ -456,7 +456,7 @@ function reportAccount(ev: OrderEventReport): IntentAccount | null {
 function ordnoKey(ev: OrderEventReport): string {
     if (!ev.ordno) return '';
     const acct = reportAccount(ev);
-    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${ev.ordno}`;
+    return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${orderLookupOrdno(ev)}`;
 }
 
 /**
@@ -615,7 +615,7 @@ function onOrderEventReport(ev: OrderEventReport) {
     markReportSpoken(ev.code, fullCode);
     // 取消屬於「下單交易」：這一句已經講了「取消…」，同一次操作的「刪單結果」
     // 通知就不必再念（見 takeSpokenCancelEcho）。失敗的取消不記 —— 那時念的是
-    // 「委託失敗…」，不是取消成功。
+    // 「刪單失敗…」，不是取消成功。
     // 正式環境期貨回報 code 可能只有根代碼（QEF），通知寫完整代碼（QEFI6）→ 兩個都記
     if (ev.kind === 'order' && ev.opType === 'Cancel' && !ev.failed)
         markCancelReportSpoken(ev.code, fullCode);

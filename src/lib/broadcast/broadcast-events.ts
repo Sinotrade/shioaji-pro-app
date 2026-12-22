@@ -8,7 +8,8 @@
 // 只吃「已經整理好的資料」→ 純函式、可單獨測試。
 
 import type { Action } from '../types/order';
-import type { OrderEventReport, OrderMarket } from '../order-report';
+import { isFuturesReservation, orderFailureTitle, type OrderEventReport, type OrderMarket } from '../order-report';
+import { hasOrderNo } from '../order-status-label';
 
 /** 通知事件（與 lib/trade.ts 的 AppNotice 同形，這裡只宣告需要的欄位） */
 export interface BroadcastNotice {
@@ -142,7 +143,7 @@ export function describeOrderVoice(
 
     // 委託類
     if (ev.failed || ev.opType === 'Reject') {
-        return `委託失敗 ${code}${act ? ` ${act}` : ''}，請檢查`;
+        return `${orderFailureTitle(ev)} ${code}${act ? ` ${act}` : ''}，請檢查`;
     }
 
     switch (ev.opType) {
@@ -162,8 +163,9 @@ export function describeOrderVoice(
             // OrderEventReport 裡，算不出可信的剩餘量。實測 21 筆 UpdatePrice／UpdateQty
             // （2026-12 實測）全部帶 work>0，這個後備沒有樣本可驗證，
             // 寧可少講一個數字，也不要講一個可能是舊值的數字。
+            // 正式期貨的改價回報一律帶原委託口數，不扣成交與減量：和 quantity 相同時不念。
             const qtyPart =
-                ev.orderQuantity > 0 ? ` ${speakNumber(ev.orderQuantity)} ${unit}` : '';
+                ev.orderQuantity > 0 && !(ev.market === 'futures' && ev.orderQuantity === ev.quantity) ? ` ${speakNumber(ev.orderQuantity)} ${unit}` : '';
             return `改價${cover}${act} ${code}${qtyPart} ${speakNumber(to)}`.trim();
         }
         case 'UpdateQty': {
@@ -178,6 +180,9 @@ export function describeOrderVoice(
             // 記的是 Native 1.7.5／1.7.6 的行為，且「成交後」的語意尚未 wire 驗證），
             // 拿去當累計取消量做 `quantity − cancelQuantity`，第二次減量就會算錯；
             // 而成交後的剩餘量需要 deal_quantity，OrderEventReport 沒有這個欄位。
+            // 正式期貨三個數量都是這次減的口數（模擬的 quantity 是原委託口數），不知道剩多少。
+            if (ev.market === 'futures' && ev.cancelQuantity > 0 && ev.quantity === ev.cancelQuantity)
+                return `減量${cover}${act} ${code} ${speakNumber(ev.cancelQuantity)} ${unit}`.trim();
             const remain = ev.orderQuantity > 0 ? ev.orderQuantity : 0;
             return remain > 0
                 ? `改量${cover}${act} ${code} ${speakNumber(remain)} ${unit}`.trim()
@@ -186,7 +191,7 @@ export function describeOrderVoice(
         default: {
             // 語序：語意放在「委託」前面 —— «反手委託 買進 MXFL6 2 口 市價»
             // （放在動作前面會變成「委託 反手買進」，聽起來不像人話）
-            const parts = [cover ? `${cover}委託` : '委託', act, code];
+            const parts = [cover + (isFuturesReservation(ev) && !hasOrderNo(ev.ordno) ? '委託預約中' : '委託'), act, code];
             if (qty) parts.push(`${qty} ${unit}`);
             // 市價單的 price 是 0（或未提供）→ 念「市價」。
             // 實測：市價賣出被念成「委託 買進 MXFL6 1 口 0」，聽起來像價格為零。
@@ -215,7 +220,7 @@ export function describeOrderVoice(
 export function isMarketNewOrder(ev: OrderEventReport): boolean {
     if (ev.kind !== 'order') return false;
     if (ev.opType !== 'New') return false;
-    if (ev.failed) return false;
+    if (ev.failed || isFuturesReservation(ev)) return false;
     if (ev.priceType === 'MKT' || ev.priceType === 'MKP') return true;
     return !(ev.price > 0);
 }
