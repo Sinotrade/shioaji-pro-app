@@ -28,7 +28,9 @@ vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: m.stop, flash
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useTradingLive: () => true, useQuote: () => ({ tick: { close: '100', volume: 1 } }) }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: { tick: { close: '100', volume: 1 } }, snapshot: undefined, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ isUsContract: () => false, fetchInfo: () => new Promise(() => undefined), cancelOrder: m.cancel, cancelOrders: m.cancel, updateOrder: m.update, placeFuturesOrder: m.future, placeStockOrder: m.stock }));
-vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.quick, placeStockExitByShares: m.exit }));
+vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.quick,
+    // 股票平倉：確認價格之後、送單之前才取消停損停利
+    placeStockExitByShares: async (...args: unknown[]) => { await (args[4] as { beforeOrders?: () => Promise<void> } | undefined)?.beforeOrders?.(); return m.exit(...args); } }));
 vi.mock('../lib/order-confirm', () => ({
     requestOrderConfirm: vi.fn(async () => true), accountConfirmLabel: (a: Account) => a.account_id,
     subscribeOrderConfirm: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; }, getPendingOrderConfirm: () => m.pending,
