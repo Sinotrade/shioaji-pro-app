@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../ui', () => import('../ui/test-double'));
-import { created, kbars } from './chart-session.test-harness';
+import { created, emitTick, kbars } from './chart-session.test-harness';
 
 vi.hoisted(() => {
     const ls = { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 };
@@ -99,6 +99,25 @@ describe.each([
         mount(el(a));
         await wait(600_000);
         expect(asked(a)).toBe(2);
+    });
+    it('recovers again when switching back during a second outage too short for /health to show', async () => {
+        const r = mount(el(a));
+        await wait(1000);
+        fetchKbars.mockResolvedValue(DATA);
+        fetchHealth.mockResolvedValue(up);
+        await wait(10_000);
+        expect(asked(a)).toBe(2);
+        // 恢復之後收過成交，切走再切回來會換新的 revision 重抓；這次剛好又斷線
+        act(() => emitTick({ code: a, date: '2026-09-25', time: '10:00:45', close: 1021, volume: 1, total_volume: 5000, price_chg: 0 } as any));
+        act(() => r.update(el(b)));
+        await wait(1000);
+        fetchKbars.mockImplementationOnce(lost);
+        act(() => r.update(el(a)));
+        await wait(10_000);
+        expect(asked(a)).toBe(4);
+        expect(drawn()).toBeGreaterThan(0);
+        await wait(600_000);
+        expect(asked(a)).toBe(4);
     });
     it('a closed panel asks nothing more', async () => {
         const r = mount(el(a));

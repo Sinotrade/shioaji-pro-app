@@ -1397,7 +1397,7 @@ export function IntradayChart({
                 // 讓 live tick 從現在開始畫，歷史由使用者手動更新；
                 // 連線還沒接上造成的，恢復後重抓一次（#398）
                 stopWaiting = reloadAfterRecovery(error,
-                    { contract, start: recentStart, end: dateStrOffset(-1), revision: historyRevision, usSessions }, setReloadSeq);
+                    { contract, start: recentStart, end: recentEnd, revision: recentRevision, usSessions }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
                 setHistoryError(true);
