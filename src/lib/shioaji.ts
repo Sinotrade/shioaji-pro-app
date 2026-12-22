@@ -1038,7 +1038,12 @@ export function sendOrderMutation<T>(
         assertAccountCurrent();
         opts?.beforeDispatch?.();
     };
-    return apiPost<T>(path, body, { ...opts, beforeDispatch });
+    return apiPost<T>(path, body, { ...opts, beforeDispatch }).catch((e: unknown) => { throw withSentFrom(e, account); });
+}
+/** An error says which account it was sent from: after an unknown result only
+ * that one is read again. */
+function withSentFrom(e: unknown, account: Account | undefined): unknown {
+    return account && e && typeof e === 'object' ? Object.assign(e, { sentFrom: account }) : e;
 }
 
 // R1/R2 continuous-month aliases are data-only — orders must target the
@@ -1088,7 +1093,7 @@ const sentOrder = (code: string, { action, price, quantity, price_type, custom_f
  * later report or 更新委託 corrects the same row. */
 const answeredTrade = (account: Account | undefined) => (trade: Trade): Trade => {
     if (isResultUnknown(trade, true) && trade.order?.id) observeTradeResponse(withUnknownResult(trade, true), account);
-    return ensureAccepted(trade);
+    try { return ensureAccepted(trade); } catch (e) { throw withSentFrom(e, account); }
 };
 
 // `account` routes the order to an explicit account (split orders / 分倉);
@@ -1132,7 +1137,9 @@ export function placeFuturesOrder(
     const problem = futuresOrderProblem(order);
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
-    return rememberSent(sentOrder(orderableKey(contract).code, order), sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    // Production lists futures and options without custom_field: a tag cannot
+    // tell a 鋪單 order from a 觸價單 order with the same content.
+    return rememberSent(sentOrder(orderableKey(contract).code, { ...order, custom_field: undefined }), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
     }, selected, opts).then(answeredTrade(selected)).then(trade => observeTradeResponse(trade, selected)));

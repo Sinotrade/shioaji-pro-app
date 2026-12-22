@@ -38,6 +38,20 @@ describe('price alert system notification', () => {
         expect(m.send).toHaveBeenCalledWith('plugin:notification|notify', { title: '到價警示 2330 跌破 1,000', body: '現價 995　09:05:07' });
     });
 
+    it('a stop that may not have gone out: product and what to do, no quantity or account', async () => {
+        expect(await sn.sendExitProblemSystemNotification('TXFR1', '停損', 'unknown')).toBe(true);
+        expect(m.send).toHaveBeenLastCalledWith('plugin:notification|notify',
+            { title: 'TXFR1 停損可能沒有送出', body: '部位可能沒有保護，請立刻開啟 Shioaji Pro 核對委託與持倉' });
+        await sn.sendExitProblemSystemNotification('TXFR1', '停損', 'not-sent');
+        expect(m.send.mock.lastCall![1].title).toBe('TXFR1 停損未送出');
+        // the price alert switch does not turn it off; no permission does
+        m.on = false; m.send.mockReset();
+        expect(await sn.sendExitProblemSystemNotification('TXFR1', '停損', 'unknown')).toBe(true);
+        m.granted = false; m.send.mockReset();
+        expect(await sn.sendExitProblemSystemNotification('TXFR1', '停損', 'unknown')).toBe(false);
+        expect(m.send).not.toHaveBeenCalled();
+    });
+
     it('setting off (default) → nothing', async () => {
         m.on = false;
         expect(await sn.sendPriceAlertSystemNotification(notice)).toBe(false);

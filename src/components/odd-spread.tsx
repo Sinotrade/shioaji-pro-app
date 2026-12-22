@@ -390,7 +390,7 @@ export function OddSpreadView({
             const text = `${contract.code} ${side} @ ${fmtPrice(price)}：${sent.length > 0 ? `已送出 ${sent.join('、')}；` : ''}${failedPart}${notStarted ? '未送出' : '結果未確認（可能已送出）'}${rest}`;
             if (lockId) updateClickLock(lockId, text);
             else addClickLock(contract.code, captured, text);
-            if (!notStarted) reconcileAfterUnknownOutcome();
+            if (!notStarted) reconcileAfterUnknownOutcome(captured);
             notify({
                 kind: 'err',
                 title: sent.length > 0 ? '零股拆單只送出部分' : '點價委託結果未確認',

@@ -24,6 +24,8 @@ import { isMainWindow } from '../main-window-commands';
 import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
+import { unknownExitText } from '../order-outcome';
+import { sendExitProblemSystemNotification } from '../system-notification';
 import { notify } from '../trade';
 import { secretMoney } from '../privacy';
 import { envKeyOf } from './adapter';
@@ -534,6 +536,8 @@ const NOTICE_TEXT: Record<string, string> = {
     'partition.failed': '背景執行資料無法寫入，已停止',
 };
 
+const NOT_LISTED = '委託清單找不到這筆，請到「委託待確認」處理';
+
 const BRACKET_FIRED_TEXT: Record<string, string> = {
     fired: '背景括號單出場已觸發',
     needsConfirm: '背景括號單待確認：恢復盯價時已穿價，未自動送單',
@@ -698,6 +702,51 @@ function riskWanted(): boolean {
 }
 
 let started = false;
+/** One notice of the engine. `reread`: its program was not in the list, which
+ * has been read again. */
+function showNotice(n: Notice, reread = false): void {
+    // 收盤前平倉 run by the engine: this window stops its own conditional orders in scope
+    if (n.code === 'flatten.started') { void stopWindowConditionals(n.detail); return; }
+    const owner = programs.find(p => p.id === n.programId);
+    // a panel bracket's entry level (its 觸價 entry) is no exit
+    const entryLevel = !!owner && owner.levels.some(lv => lv.id === n.levelId && lv.exit === null);
+    const bracket = (owner?.kind === 'bracket' && !entryLevel)
+        || n.code.startsWith('bracket.') || n.code === 'protectedAgain';
+    // an order went out and was not found: no 「未自動送單」
+    const notFound = n.code === 'needsConfirm' && !!n.detail?.endsWith('unknownNotSent');
+    const code = notFound ? 'unknown' : n.code;
+    const risky = code === 'unknown' || code === 'notSent';
+    // it can fire before the list has it
+    if (risky && !owner && n.programId && !reread) { void settled().finally(() => showNotice(n, true)); return; }
+    const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];
+    const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
+    const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
+    if (!title) return;
+    if (n.code === 'flatten.failed' || n.code === 'flatten.done') {
+        notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
+        return;
+    }
+    // a stop / take that may not have gone out: the position may have no protection
+    const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
+    if (exit && owner && risky) {
+        const quote = owner.binding.contract.quoteCode;
+        const why = notFound ? `。${NOT_LISTED}` : body ? `（${body.replace(/^背景執行：/, '')}）` : '';
+        notify({ kind: 'err', title, body: `${quote} ${code === 'unknown' ? unknownExitText('出場單') : '部位可能沒有保護，請立刻處理'}${why}` });
+        if (!notFound) void sendExitProblemSystemNotification(quote, '出場單', code === 'unknown' ? 'unknown' : 'not-sent');
+        return;
+    }
+    if (risky && (notFound || !owner)) {
+        const maybe = owner ? '' : '若是停損停利，部位可能沒有保護，請立刻核對委託與持倉';
+        notify({ kind: 'err', title, body: [notFound ? NOT_LISTED : body, maybe].filter(Boolean).join('；') });
+        return;
+    }
+    // #479 a reduced send is a partial protection: a warning; the
+    // title already says 背景, the engine's 「背景執行：」 is dropped
+    if (n.code === 'flatten.waiting') notify({ kind: 'warn', title, body: body.replace(/^背景執行：/, '') });
+    else if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
+    else notify({ kind: INFO_NOTICES.has(code) ? 'info' : 'err', title, body });
+}
+
 /** Every window mirrors; the main window also keeps quotes, shows notices
  * and drops finished triggers. A no-op outside the desktop App. */
 export function startBackgroundExecution(): void {
@@ -715,28 +764,7 @@ export function startBackgroundExecution(): void {
         void listen('execution://changed', () => void refreshBackground()).then(() => refreshBackground());
         if (main) {
             void listen<Notice[]>('execution://notice', e => {
-                for (const n of e.payload ?? []) {
-                    // 收盤前平倉 run by the engine: this window stops its own conditional orders in scope
-                    if (n.code === 'flatten.started') { void stopWindowConditionals(n.detail); continue; }
-                    const owner = programs.find(p => p.id === n.programId);
-                    // a panel bracket's entry level (its 觸價 entry) is no exit
-                    const entryLevel = !!owner && owner.levels.some(lv => lv.id === n.levelId && lv.exit === null);
-                    const bracket = (owner?.kind === 'bracket' && !entryLevel)
-                        || n.code.startsWith('bracket.') || n.code === 'protectedAgain';
-                    const title = bracket ? (BRACKET_NOTICE_TEXT[n.code] ?? BRACKET_FIRED_TEXT[n.code]) : NOTICE_TEXT[n.code];
-                    const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
-                    const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
-                    if (!title) continue;
-                    if (n.code === 'flatten.failed' || n.code === 'flatten.done') {
-                        notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
-                        continue;
-                    }
-                    // #479 a reduced send is a partial protection: a warning; the
-                    // title already says 背景, the engine's 「背景執行：」 is dropped
-                    if (n.code === 'flatten.waiting') notify({ kind: 'warn', title, body: body.replace(/^背景執行：/, '') });
-                    else if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
-                    else notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body });
-                }
+                for (const n of e.payload ?? []) showNotice(n);
             });
         }
     }).catch(() => undefined);

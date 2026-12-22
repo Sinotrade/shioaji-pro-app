@@ -3191,3 +3191,132 @@ describe('holdings when the server comes back in the other mode', () => {
         expect(store.getTradingState().positions.map(p => p.code)).toEqual(['2317']);
     });
 });
+
+describe('reconcileOrdersOnce of one account (after an unknown send)', () => {
+    const futures = { account_type: 'F', broker_id: 'fixture', account_id: 'f', person_id: 'fixture', signed: true, username: 'fixture' } as Account;
+    const row = (id: string, account: unknown) => ({ contract: { code: '2330' }, order: { id, seqno: id, ordno: id, account, action: 'Buy', price: 100, quantity: 3 },
+        status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, deals: [] } });
+    const ids = () => store.getTradingState().trades.map(t => t.order.id).sort();
+    let list: Record<string, unknown[]>;
+    beforeEach(async () => {
+        mocks.extraAccounts = [futures];
+        list = { S: [row('s1', mocks.account)], F: [row('f1', futures)] };
+        mocks.trades.mockImplementation(async (type: string) => list[type]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); await store.refreshTradingState('orders'); });
+        expect(ids()).toEqual(['f1', 's1']);
+        mocks.trades.mockClear();
+    });
+
+    it('reads that account only, right away; the other keeps its rows', async () => {
+        list = { S: [], F: [row('f1', futures), row('f2', futures)] };
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        expect(mocks.trades.mock.calls.map(c => c[0])).toEqual(['F']);
+        expect(mocks.trades.mock.calls[0]![2]).toEqual({ refresh: true });
+        expect(ids()).toEqual(['f1', 'f2', 's1']);
+    });
+
+    it('keeps a report that came while it read', async () => {
+        const answer = deferred<unknown[]>();
+        mocks.trades.mockImplementationOnce(() => answer.promise);
+        const read = store.reconcileOrdersOnce(mocks.account as Account);
+        await flush();
+        await emit(order('late'));
+        await act(async () => { answer.resolve([row('s1', mocks.account)]); await read; });
+        expect(ids()).toEqual(['f1', 'late', 's1']);
+    });
+
+    it('a refresh asked for meanwhile still reads every account', async () => {
+        const answer = deferred<unknown[]>();
+        mocks.trades.mockImplementationOnce(() => answer.promise);
+        const read = store.reconcileOrdersOnce(futures);
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        const all = store.refreshTradingState('orders');
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        await act(async () => { answer.resolve([row('f1', futures)]); await read; });
+        await act(async () => { await all; });
+        expect(mocks.trades).toHaveBeenCalledTimes(3);
+    });
+
+    const reasons = () => store.getTradingState().queries.orders.reasons;
+    const ref = () => ({ account_type: 'S' as const, broker_id: 'fixture', account_id: 'a' });
+
+    it.each([[1, []], [2, ['overflow']]] as const)('an answer during %i read(s): read once more, then say so', async (times, left) => {
+        list = { S: [row('s1', mocks.account), row('unknown', mocks.account)], F: [] };
+        let answers = 0;
+        mocks.trades.mockImplementation(async (type: string) => {
+            if (answers++ < times) mocks.response!({ trade: { ...row(`other${answers}`, futures), contract: { code: 'TXFI6' } } as never, account: futures });
+            return list[type];
+        });
+        await act(async () => { await store.reconcileOrdersOnce(mocks.account as Account); });
+        expect(mocks.trades.mock.calls.map(c => c[0])).toEqual(['S', 'S']);
+        expect(ids().includes('unknown')).toBe(times === 1);
+        expect(reasons()).toEqual(left);
+    });
+
+    it('a listing asked for before the latest report is not used', async () => {
+        const { refreshProtectionTrades } = await import('./bracket-reports');
+        const { currentProtectionEnv } = await import('./protection-env');
+        const old = deferred<unknown[]>();
+        mocks.trades.mockImplementationOnce(() => old.promise);
+        const look = refreshProtectionTrades(currentProtectionEnv() ?? 'http://fixture.invalid', ref());
+        await emit(order('late'));
+        list = { S: [row('s1', mocks.account), row('late', mocks.account)], F: [] };
+        const read = store.reconcileOrdersOnce(mocks.account as Account);
+        await act(async () => { old.resolve([row('s1', mocks.account)]); await look; await read; });
+        expect(mocks.trades).toHaveBeenCalledTimes(2);
+        expect(ids()).toEqual(['f1', 'late', 's1']);
+    });
+
+    it('settles an unknown change of an order it lists, not of another account', async () => {
+        const { observeTradeMutation } = await import('./trade-mutations');
+        await act(async () => { for (const id of ['s1', 'f1']) await observeTradeMutation(id, () => Promise.reject(new Error('timeout'))).catch(() => undefined); });
+        expect(reasons()).toEqual(['mutation-outcome']);
+        await act(async () => { await store.reconcileOrdersOnce(mocks.account as Account); });
+        expect(reasons()).toEqual(['mutation-outcome']);
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        expect(reasons()).toEqual([]);
+    });
+
+    it('settles an unknown reduction it shows, unless the listing was asked for before it', async () => {
+        const { guardQtyChange, settleQtyChange } = await import('./qty-change-guard');
+        const { refreshProtectionTrades } = await import('./bracket-reports');
+        const { currentProtectionEnv } = await import('./protection-env');
+        const send = () => guardQtyChange(futures, 'f1', 0, async () => 'sent');
+        const lock = () => guardQtyChange(futures, 'f1', 0, async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        const reduced = [{ ...row('f1', futures), status: { ...row('f1', futures).status, cancel_quantity: 1 } }];
+        const old = deferred<unknown[]>();
+        mocks.trades.mockImplementationOnce(() => old.promise);
+        const look = refreshProtectionTrades(currentProtectionEnv() ?? 'http://fixture.invalid', { account_type: 'F', broker_id: 'fixture', account_id: 'f' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        await lock();
+        const read = store.reconcileOrdersOnce(futures);
+        await act(async () => { old.resolve(reduced); await look; await read; });
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        list.F = reduced;
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        await expect(send()).resolves.toBe('sent');
+        settleQtyChange({ kind: 'order', id: 'f1', opType: 'UpdateQty' });
+    });
+
+    it('several asked for while a read runs become one more read', async () => {
+        const answer = deferred<unknown[]>();
+        mocks.trades.mockImplementationOnce(() => answer.promise);
+        const read = store.reconcileOrdersOnce(futures);
+        await flush();
+        const more = [store.reconcileOrdersOnce(futures), store.reconcileOrdersOnce({ ...futures })];
+        await act(async () => { answer.resolve([row('f1', futures)]); await read; await Promise.all(more); });
+        expect(mocks.trades).toHaveBeenCalledTimes(2);
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        expect(mocks.trades).toHaveBeenCalledTimes(3);
+    });
+
+    it('a failed read keeps the rows and says so', async () => {
+        mocks.trades.mockRejectedValueOnce(new Error('x'));
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        expect(ids()).toEqual(['f1', 's1']);
+        expect(mocks.trades).toHaveBeenCalledTimes(1);
+        expect(reasons()).toEqual(['query-failed']);
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        expect(reasons()).toEqual([]);
+    });
+});
