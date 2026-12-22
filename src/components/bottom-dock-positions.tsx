@@ -11,6 +11,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { once, watchHeld } from '../lib/held-watch';
+import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -55,6 +56,8 @@ import {
     usScopeVisible,
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
 import {
@@ -290,7 +293,10 @@ export function PositionsPane({
     // 確認視窗開著、或批次排隊時停損可能已經成交：送出前持倉要和按下時一樣
     const watchRow = (p: AccountedPosition) => p.account
         ? watchHeld(p.account, [p.code], p.direction === 'Buy' ? 'Sell' : 'Buy', () => latestPositions?.() ?? rowsRef.current) : () => undefined;
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', unchanged = watchRow(p)) => {
+    // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
+    // 批次平倉整批用按下時的同一個 serverMode
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode(), unchanged = watchRow(p)) => {
+        await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -303,7 +309,7 @@ export function PositionsPane({
         if (isStockPosition(p) && (mode2 === 'reverse' || !('cond' in p) || p.cond !== 'Cash')) {
             throw new Error('股票反手或信用持倉請分開確認交易條件，未送出委託');
         }
-        const contract = await ensureContract(p.code);
+        const contract = await readWithin(ensureContract(p.code), ORDER_CONTRACT_WAIT_MS);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
         const firstUnchanged = once(unchanged);
@@ -321,6 +327,7 @@ export function PositionsPane({
             await placeStockExitByShares(contract, exit, p.quantity, account, {
                 beforeSend,
                 voiceLabel: voiceLabel ?? undefined,
+                serverMode,
             });
         } else {
             const voice = voiceIntentSend(
@@ -329,7 +336,7 @@ export function PositionsPane({
             );
             try {
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend });
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
             } catch (e) {
                 voice.settle(e);
                 throw e;
@@ -379,10 +386,11 @@ export function PositionsPane({
         let ok = 0;
         let notSent = 0;
         let firstErr = '';
+        const serverMode = captureServerMode();
         const watches = targets.map(watchRow);
         for (const [i, p] of targets.entries()) {
             try {
-                await closeOne(p, 'close', watches[i]);
+                await closeOne(p, 'close', serverMode, watches[i]);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;

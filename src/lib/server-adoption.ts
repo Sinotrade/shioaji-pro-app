@@ -131,7 +131,8 @@ export function useServerAttachment(): ServerAttachment {
     return useSyncExternalStore(subscribeServerAttachment, getServerAttachment, getServerAttachment);
 }
 
-/** Header wording for a server this App did not start. */
-export function externalServerLabel(a: Extract<ServerAttachment, { kind: 'external' }>): string {
-    return `已連上另一個程式啟動的${a.simulation ? '模擬' : '正式'}伺服器（:${a.port}）`;
+/** Header wording for a server this App did not start. The mode is the one
+ * known now, not the one it had when it was adopted: it may have restarted. */
+export function externalServerLabel(a: Extract<ServerAttachment, { kind: 'external' }>, simulation: boolean | undefined): string {
+    return `已連上另一個程式啟動的${simulation === undefined ? '' : simulation ? '模擬' : '正式'}伺服器（:${a.port}）`;
 }

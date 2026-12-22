@@ -9,6 +9,8 @@ import { beginWindowFlatten, endWindowFlatten, getBackgroundPrograms, keepWindow
     resumeBackgroundProgram } from '../execution/background';
 import { bracketViews } from '../execution/bracket-contract';
 import { currentProtectionEnv } from '../protection-env';
+import { captureServerMode } from '../server-info-store';
+import { ensureServerMode } from '../server-mode-ready';
 import { secretMoney } from '../privacy';
 import { SHARED_ORDERS_PARTIAL } from '../shared-order';
 import { notify } from '../trade';
@@ -143,7 +145,10 @@ let unsettled: { account: AccountRef; code: string; at: number }[] = [];
 let engineBusyAt = 0;
 export const FLATTEN_SETTLE_MS = 3000;
 
-export function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
+/** Pressed by the user: with the mode unknown nothing is touched (stops stay armed) until /info has
+ * confirmed the same mode. A 收盤前平倉 (automatic) does not come through here. */
+export async function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
+    await ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' });
     return flattenNow(scope) as Promise<FlattenResult>; // only a 收盤前平倉 can be off
 }
 

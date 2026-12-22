@@ -20,6 +20,8 @@ import { accountMatches, CASH_CREDIT, DEFAULT_ORDER_OPTS, normalizeFlashOrderOpt
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCond } from '../lib/credit-eligibility';
 import { getApiBase } from '../lib/runtime';
 import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
 import { useFlashLadder } from '../hooks/use-flash-ladder';
@@ -54,13 +56,14 @@ import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { isSharedOrder, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
 import { useTickBandsVersion } from '../lib/tick-bands';
 import { once, watchHeld } from '../lib/held-watch';
+import { realTrade, trialTick } from '../lib/trial-frame';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type OrderType, type Trade } from '../lib/types/order';
@@ -81,7 +84,7 @@ import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrde
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
-import { BookLockLabel } from './book-lock-label';
+import { BookLockLabel, TrialBadge } from './book-lock-label';
 import { FitVol } from './fit-vol';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 import { LadderMine } from './flash-split-qty';
@@ -795,7 +798,10 @@ function FlashOrderTw({
     // 零股的試撮五檔會被誤標成鎖漲停（book-lock.ts）
     const lock = useBookLock(odd ? undefined : display, contract, quote, initialSnapshot);
     // 零股約每 5 秒撮合一次 — 顯示最近一次撮合（零股成交）時間
-    const oddMatchTime = odd ? fmtClock(oddQuote?.tick?.time) : '';
+    // 08:30～09:00 的試撮不是成交：現價、單量、置中、觸價參考都不用，只在橫幅與提示列標「試撮」
+    const oddTrade = odd ? realTrade(oddQuote) : undefined;
+    const oddTrial = odd ? trialTick(oddQuote) : undefined;
+    const oddMatchTime = fmtClock(oddTrade?.time);
     const [armed, setArmed] = useState(false);
     const triggerRef = useRef({ setting: triggerSendSetting, block: triggerBlock });
     triggerRef.current = { setting: triggerSendSetting, block: triggerBlock };
@@ -810,12 +816,12 @@ function FlashOrderTw({
         ? Number(quote.tick.close)
         : initialSnapshot?.close || contract.reference || null;
     const last = odd
-        ? (oddQuote?.tick ? Number(oddQuote.tick.close) : null)
+        ? (oddTrade ? Number(oddTrade.close) : null)
         : lotLast;
     // 價差對照只用成交價（即時或快照），不拿參考價充數
     const tradedLast = quote?.tick ? Number(quote.tick.close) : initialSnapshot?.close || null;
     const lastVol = odd
-        ? (oddQuote?.tick?.volume ?? 0)
+        ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
     // ladder centre: the shown unit's last trade, else the regular-lot price
     const centerPrice = last ?? lotLast;
@@ -1212,7 +1218,7 @@ function FlashOrderTw({
     heldRef.current = { held: pos ? (market === 'S' && !odd ? pos.net / 1000 : pos.net) : 0, exitSafe: !!pos?.safeExit, coverRoom };
     // 觸價方向只看真正的成交價（零股看零股成交），不拿參考價充數
     const triggerPriceRef = useRef<number | null>(null);
-    triggerPriceRef.current = odd ? (oddQuote?.tick ? Number(oddQuote.tick.close) : null) : tradedLast;
+    triggerPriceRef.current = odd ? last : tradedLast;
     const lastTradeRef = useRef<number | null>(null);
     lastTradeRef.current = tradedLast;
     const ladder = useFlashLadder({ code: contract.code, odd, account: activeAccount }, market === 'F');
@@ -1293,6 +1299,12 @@ function FlashOrderTw({
         try {
             // 伺服器模式在點下去的當下（任何等待之前）就固定，送出前比對
             const serverMode = captureServerMode();
+            const prot = protectRef.current;
+            await ensureServerMode(serverMode, { dialog: true });
+            // 等待期間改了數量、帳戶或商品：不送
+            if (Math.max(1, qtyRef.current) !== q || !isContextCurrent() || !accountMatches(accountRef.current, capturedAccount)) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
+            // 等 /info 的那一下若已鎖定，就不送
+            if (!armedRef.current) throw new Error('閃電下單已鎖定，這筆沒有送出');
             // 信用檢查（與 K 線圖共用）：融資買進／融券賣出先看可否融資券（查詢失敗不擋，
             // 由券商端決定）；確認之後再重查；確認視窗跨日或換伺服器、現沖跨日都不送
             const gate = creditOn ? await prepareCreditOrder(capturedContract, action, clickCredit) : null;
@@ -1311,7 +1323,6 @@ function FlashOrderTw({
                 if (!accountMatches(accountRef.current, capturedAccount)) throw new Error('帳戶已變更，已停止後續下單');
             };
             // #216 自動停損停利：進場（開倉或加碼）附括號單；減倉照送不附；反手不送
-            const prot = protectRef.current;
             // a 新倉 order always opens (a separate position): it gets protection
             const effectNow = () => protectEffect(positionEffect(heldRef.current.held, action, q), futures ? 'F' : 'S', clickOrder.octype);
             const effect = effectNow();
@@ -1659,7 +1670,7 @@ function FlashOrderTw({
         let results: PromiseSettledResult<Trade>[];
         const endHold = hold();
         try {
-            results = await cancelEligible(targets, eligible => cancelOrders(eligible, undefined, cancelGuard()));
+            results = await cancelEligible(targets, eligible => cancelOrders(eligible, undefined, cancelGuard(), undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
         } catch (e) {
             release(ids);
             throw e;
@@ -1700,7 +1711,7 @@ function FlashOrderTw({
             return;
         }
         noteOrderTraceEntry(targets.map((t) => t.order.id), 'flash 全刪');
-        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
+        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
         const summary = cancellationSummary(results, mine.some(isSharedOrder));
         notify({
             kind: summary.kind,
@@ -1733,7 +1744,7 @@ function FlashOrderTw({
                 return;
             }
             noteOrderTraceEntry(targets.map((t) => t.order.id), side === 'buy' ? 'flash 買全刪' : 'flash 賣全刪');
-            const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard));
+            const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, guard, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
             const summary = cancellationSummary(results, mine.some(isSharedOrder));
             notify({ kind: summary.kind, title, body: `${code}：${summary.body}` });
             onOrdersChangedRef.current?.();
@@ -1761,6 +1772,7 @@ function FlashOrderTw({
             if (pausedRef.current) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
             if (!accountMatches(accountRef.current, account)) throw new Error('帳戶已變更，已停止後續下單');
         };
+        const serverMode = captureServerMode();
         const action = pos.net > 0 ? 'Sell' : 'Buy';
         // 確認視窗開著時停損可能已經成交：送出前持倉要和按下時一樣
         const unchanged = watchHeld(account, [contract.code, contract.target_code].filter((x): x is string => !!x), action);
@@ -1820,13 +1832,15 @@ function FlashOrderTw({
                 unchanged();
             };
             try {
+                // the server mode first: a close that cannot go out never costs the protections
+                await ensureServerMode(serverMode, { notDone: '平倉沒有送出，停損停利維持不變' });
                 // a stock is priced and confirmed first: not going out, it keeps its 停損停利
                 if (!stock) await endProtections();
                 let closeId: string | null = null;
                 if (stock) {
-                    await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, beforeOrders: endProtections });
+                    await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode, beforeOrders: endProtections });
                 } else {
-                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend });
+                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
                     closeId = trade?.order?.id ?? null;
                 }
                 const stop = ended.stop;
@@ -2245,7 +2259,9 @@ function FlashOrderTw({
                 <div className={styles.oddBanner} title='盤中零股與整股分開撮合，成交價可能與整股五檔不同'>
                     盤中零股 · 以股計 · 只限價 ROD · 僅現股；五檔與成交為零股行情（股）
                     {(panelCredit.cond !== 'Cash' || panelCredit.daytradeShort) && ' · 面板的信用條件在切回整股時恢復'}
-                    {oddMatchTime && <span className={styles.oddMatchTime} title='盤中零股約每 5 秒撮合一次；五檔與成交價在撮合時更新'> · 最近撮合 {oddMatchTime}</span>}
+                    {oddTrial
+                        ? <span className={styles.oddMatchTime}> · <TrialBadge /> {fmtPrice(oddTrial.close)} {fmtClock(oddTrial.time)}</span>
+                        : oddMatchTime && <span className={styles.oddMatchTime} title='盤中零股約每 5 秒撮合一次；五檔與成交價在撮合時更新'> · 最近撮合 {oddMatchTime}</span>}
                 </div>
             )}
             {creditTag && !paused && (
@@ -2380,6 +2396,7 @@ function FlashOrderTw({
                 重算列數、頂端價格位移一檔，游標下的價位會換掉（可能點錯價下單或刪單） */}
             <div className={styles.totalsRow} data-testid='flash-notices'>
                 {lock && <BookLockLabel lock={lock} />}
+                {odd && display?.simtrade && <TrialBadge />}
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
                 {([['buy', mktBid, MKT_UP, '買'], ['sell', mktAsk, MKT_DOWN, '賣']] as const).map(([side, v, row, word]) => {

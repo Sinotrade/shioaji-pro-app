@@ -1,6 +1,7 @@
 // #204 閃電下單設定：零股切換移進一顆設定按鈕，彈出面板只列閃電下單真的會用到
 // 的設定（單位、數量），底部一句話說明送出內容；Esc 只關面板，不觸發面板熱鍵
 import { createElement, StrictMode } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));

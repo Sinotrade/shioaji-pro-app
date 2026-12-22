@@ -2,6 +2,7 @@
 // selection change in this window while the dialog is open aborts instead of
 // rerouting the order
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';
@@ -27,6 +28,7 @@ vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' 
 vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
 vi.mock('../lib/allocation', () => ({ allocateByRatio: (t: number, w: number[]) => w.map(() => t), loadAllocPresets: () => [], saveAllocPreset: () => [], deleteAllocPreset: () => [] }));
 import { OrderTicket } from './order-ticket';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
 
 const contract = { code: 'TMF', name: 'TMF', security_type: 'FUT', exchange: 'TAIFEX', reference: 100 } as unknown as ContractInfo;
@@ -162,4 +164,54 @@ it('does not send when the server mode changes while the confirmation is open (s
     await armAndSend();
     expect(m.future).not.toHaveBeenCalled();
     expect(feedback()).toContain('伺服器');
+});
+
+it('the environment beside the account follows the server, not the first answer', async () => {
+    const mode = (simulation: boolean) => act(async () => { observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo); });
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    expect(feedback()).toContain('環境未確認');
+    await mode(true);
+    expect(feedback()).not.toMatch(/環境未確認|正式/);
+    await act(async () => { forgetServerInfo(''); });
+    expect(feedback()).toContain('環境未確認');
+    await mode(false);
+    expect(feedback()).toContain('正式');
+    expect(feedback()).not.toContain('環境未確認');
+});
+
+it('a first click made in simulation is not completed by the next click in production', async () => {
+    const mode = (simulation: boolean) => act(async () => { observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo); });
+    await mode(true);
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    await act(async () => { await exec().props.onClick(); });
+    await mode(false);
+    await act(async () => { await exec().props.onClick(); });
+    expect(m.future).not.toHaveBeenCalled();
+    expect(m.confirm).not.toHaveBeenCalled();
+    await act(async () => { await exec().props.onClick(); });
+    expect(m.future).toHaveBeenCalledTimes(1);
+});
+
+// 按下送出、等 /info 的那一下（確認視窗還沒開）
+it.each([true, false])('refuses when the account is switched while the mode is being asked (confirmation %s)', async confirmOn => {
+    m.confirmOn = confirmOn;
+    vi.mocked(ensureServerMode).mockImplementationOnce(async () => { m.selected = 'B'; });
+    await armAndSend();
+    expect(m.confirm).not.toHaveBeenCalled();
+    expect(m.future).not.toHaveBeenCalled();
+    expect(feedback()).toContain('帳戶已變更');
+});
+
+it('refuses when the quantity is changed while the mode is being asked', async () => {
+    m.confirmOn = false;
+    let answered!: () => void;
+    vi.mocked(ensureServerMode).mockImplementationOnce(() => new Promise<void>(resolve => { answered = resolve; }));
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    await act(async () => { await exec().props.onClick(); });
+    let sending!: Promise<void>;
+    await act(async () => { sending = exec().props.onClick(); });
+    await act(async () => { view.root.findAllByType('input').find(i => i.props.inputMode === 'numeric')!.props.onChange({ target: { value: '3' } }); });
+    await act(async () => { answered(); await sending; });
+    expect(m.future).not.toHaveBeenCalled();
+    expect(feedback()).toContain('委託內容已變更');
 });

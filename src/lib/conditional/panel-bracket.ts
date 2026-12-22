@@ -30,7 +30,8 @@ import { addTrigger, type BracketEntryPlan, type TriggerSend, type TriggerValidi
 import type { ContractInfo } from '../types/contract';
 import type { Account } from '../types/portfolio';
 import type { OrderType } from '../types/order';
-import type { ServerModeGuard } from '../server-info-store';
+import { captureServerMode, type ServerModeGuard } from '../server-info-store';
+import { ensureServerMode } from '../server-mode-ready';
 
 export type PanelEntry =
     | { type: 'LMT'; price: number }
@@ -86,7 +87,10 @@ function entryOrderOptions(r: PanelBracketRequest, futures: boolean, guard: () =
 
 /** 'placed': entry sent and protection registered; 'trigger': the 觸價
  * entry is armed; a string: what went wrong (shown to the user). */
-export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed' | 'trigger' | { error: string }> {
+export async function placePanelBracket(request: PanelBracketRequest): Promise<'placed' | 'trigger' | { error: string }> {
+    // fixed at the press, before /info is asked: a mode learned below is compared with it
+    const serverMode = request.order?.serverMode ?? captureServerMode();
+    const r: PanelBracketRequest = { ...request, order: { ...request.order, serverMode } };
     const market = contractMarket(r.contract.security_type);
     if (!market) return { error: '此商品不支援括號單' };
     const futures = market === 'F';
@@ -97,6 +101,12 @@ export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed
         ?? (r.entry.type === 'touch' ? warrantTriggerProblem(r.contract, { send: r.entry.send, price: r.entry.price }) : null)
         ?? bracketPlanProblem(r.plan) ?? derivedPriceProblem(r) ?? timeExitProblem(r);
     if (problem) return { error: problem };
+    try {
+        // a 觸價 entry is armed without the order confirmation
+        await ensureServerMode(serverMode, { notDone: '括號單沒有送出', dialog: r.entry.type !== 'touch' });
+    } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e) };
+    }
     const qty = r.plan.tiers.reduce((s, t) => s + t.quantity, 0);
     // #226: with 「背景持續執行」 on, a futures / options bracket runs in the
     // background (one owner, decided before anything is sent)
