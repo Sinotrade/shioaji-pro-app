@@ -58,6 +58,7 @@ import {
 import { reportBody } from './portfolio-projection';
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades } from './bracket-reports';
 import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
+import { ORDER_CONTRACT_WAIT_MS, readWithin } from './cancel-verification';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose, flattenLastDay, lastDayTo1330, sameSession, sessionOver } from './conditional/session';
 import { hasNightSession, supportsSessionSplit } from './intraday-session';
@@ -2612,7 +2613,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
 async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: ContractBase; account: Account } | string> {
     let contract: ContractBase;
     try {
-        contract = await ensureContract(t.code);
+        contract = await readWithin(ensureContract(t.code), ORDER_CONTRACT_WAIT_MS);
     } catch {
         return '商品資料取得失敗';
     }
