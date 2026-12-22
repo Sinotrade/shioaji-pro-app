@@ -10,6 +10,7 @@ import { noteMutationIntent } from './mutation-intent';
 import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
+import { lotLimitProblem } from './taifex-order-limit';
 import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type CancelWait } from './trade-mutations';
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
@@ -1102,13 +1103,19 @@ export function placeFuturesOrder(
 ) {
     if (isUsContract(contract)) return Promise.reject(Object.assign(new Error(US_TW_ORDER_PATH), { mutationNotStarted: true as const }));
     // 倉別／效期／價別不在下單面板提供的範圍就不送（與下單面板、閃電同一套規則）
-    const problem = futuresOrderProblem(order);
+    // 每筆口數上限（期交所）：送出當下的盤別決定，排隊等送出時換盤也再看一次
+    const lots = () => lotLimitProblem(contract, order);
+    const problem = futuresOrderProblem(order) ?? lots();
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
+    }, selected, { ...opts, beforeDispatch: () => {
+        const late = lots();
+        if (late) throw Object.assign(new Error(late), { mutationNotStarted: true as const });
+        opts?.beforeDispatch?.();
+    } }).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
 }
 
 /** Preflight for cancel/update. Shioaji 1.7.6 fixed Sinotrade/Shioaji#235

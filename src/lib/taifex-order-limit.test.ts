@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, exitWithinLimit, lotBound, lotLimitProblem, taifexSession } from './taifex-order-limit';
+
+const c = (root: string, kind?: string, st: 'FUT' | 'OPT' | 'STK' = 'FUT') => ({ code: `${root}A7`, root, security_type: st, ...(kind ? { underlying_kind: kind } : {}) });
+const TXF = c('TXF', 'I');
+const at = (d: string) => Date.parse(`${d}:00+08:00`);
+
+describe('盤別：台指、長日盤（匯率、黃金）、東證', () => {
+    it.each([
+        ['TXF', 'I', '2026-12-22T08:44', 'day', false],
+        ['TXF', 'I', '2026-12-22T08:45', 'day', true],
+        ['TXF', 'I', '2026-12-22T13:44', 'day', true],
+        ['TXF', 'I', '2026-12-22T13:45', 'night', false],
+        ['TXF', 'I', '2026-12-22T14:55', 'night', false],
+        ['TXF', 'I', '2026-12-22T15:00', 'night', true],
+        ['TXF', 'I', '2026-12-23T04:59', 'night', true],
+        ['TXF', 'I', '2026-12-23T05:00', 'day', false],
+        ['TXF', 'I', '2026-12-26T04:00', 'night', true], // 週六凌晨＝週五夜盤
+        ['TXF', 'I', '2026-12-26T10:00', 'day', false],
+        ['TXF', 'I', '2026-12-28T03:00', 'day', false], // 週一凌晨沒有夜盤
+        ['RHF', 'E', '2026-12-22T16:00', 'day', true],
+        ['GDF', undefined, '2026-12-22T16:14', 'day', true],
+        ['RHF', 'E', '2026-12-22T16:15', 'night', false],
+        ['RHF', 'E', '2026-12-22T17:25', 'night', true],
+        ['TJF', 'I', '2026-12-22T08:10', 'day', true],
+        ['TJF', 'I', '2026-12-22T15:30', 'day', true],
+    ] as const)('%s %s %s → %s，盤中 %s', (root, kind, time, session, trading) => {
+        expect(taifexSession(c(root, kind), at(time))).toEqual({ session, trading });
+    });
+});
+
+it('限價與範圍市價上限：期貨 100、選擇權 200、股票類 499、類別不明取 499', () => {
+    expect([lotBound(TXF), lotBound(c('TXO', 'I', 'OPT')), lotBound(c('CDF', 'S')), lotBound(c('CDO', 'S', 'OPT')), lotBound(c('XXF'))]).toEqual([100, 200, 499, 499, 499]);
+});
+
+it('股票不受這個規定影響', () => {
+    const s = c('233', undefined, 'STK');
+    expect(lotLimitProblem(s, { price_type: 'MKT', quantity: 1000 })).toBeNull();
+    expect(exitWithinLimit(s, 1000)).toEqual({});
+    expect(conditionLimitProblem(s, { entry: true, quantity: 1000, market: true })).toBeNull();
+});
+
+it('平倉：上限內市價；超過改範圍市價；盤前超過、或超過 100 口就說明不能送', () => {
+    const night = at('2026-12-22T21:00');
+    expect(exitWithinLimit(TXF, 5, night)).toEqual({});
+    expect(exitWithinLimit(TXF, 100, night)).toMatchObject({ futuresPriceType: 'MKP', note: expect.stringContaining('夜盤') });
+    expect(exitWithinLimit(TXF, 101, night)).toMatchObject({ problem: expect.stringContaining('100 口') });
+    expect(exitWithinLimit(TXF, 10, at('2026-12-22T08:35'))).toEqual({});
+    expect(exitWithinLimit(TXF, 11, at('2026-12-22T08:35'))).toMatchObject({ problem: expect.stringContaining('盤前') });
+});
+
+it('條件單：市價進場依有效期內的盤別判斷，平倉用途只提醒', () => {
+    const day = at('2026-12-22T10:00');
+    const night = at('2026-12-22T21:00');
+    const entry = (quantity: number, untilMs: number | undefined, now: number) => conditionLimitProblem(TXF, { entry: true, market: true, quantity, untilMs }, now);
+    expect(entry(8, at('2026-12-22T13:45'), day)).toBeNull();
+    expect(entry(11, undefined, day)).toContain('範圍市價');
+    expect(entry(8, at('2026-12-23T05:00'), night)).toContain('夜盤');
+    expect(entry(8, at('2026-12-23T13:45'), night)).toBeNull(); // 明天日盤送得出去
+    expect(conditionLimitProblem(TXF, { entry: true, market: true, quantity: 8, atMs: night }, day)).toContain('夜盤');
+    expect(conditionLimitProblem(TXF, { entry: true, market: true, quantity: 8, atMs: day }, day)).toBeNull();
+    expect(conditionLimitProblem(TXF, { entry: false, market: true, quantity: 60 }, day)).toBeNull();
+    expect(conditionLimitProblem(TXF, { entry: false, market: true, quantity: 101 }, day)).toContain('100 口');
+    expect([exitLimitNotice(TXF, 5), entryLimitNotice(TXF, 5)]).toEqual([null, null]);
+    expect(exitLimitNotice(TXF, 6)).toContain('範圍市價');
+});

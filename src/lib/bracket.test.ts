@@ -990,8 +990,8 @@ describe('#564 — 20 lots, 12 executed, 8 returned', () => {
 
     async function pair() {
         await engine.addTriggerGroup([
-            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
-            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill', send: { type: 'MKP' } },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 20, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill', send: { type: 'MKP' } },
         ], TXF as never);
         await tick(48200);
         await tick(48400);

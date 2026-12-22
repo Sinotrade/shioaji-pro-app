@@ -48,6 +48,7 @@ import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT,
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
+import { exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
 import { contractLinkKey } from '../lib/contract-key';
@@ -401,7 +402,8 @@ function TwOrderTicket({
                 () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
+                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
+                    ?? lotLimitProblem(contract, { price_type: priceType as 'LMT' | 'MKT' | 'MKP', quantity: qty });
                 if (problem) throw new Error(problem);
             }
             if (!isFutures) {
@@ -474,7 +476,7 @@ function TwOrderTicket({
                     price: priceType === 'LMT' ? p : null,
                     quantity: qty,
                     unit: orderQtyUnit(isFutures, orderLot),
-                    note: `${orderType}${!isFutures && orderLot !== 'Common' ? `・${lotLabel(orderLot)}` : ''}${
+                    note: `${priceType === 'MKP' ? '範圍市價 ' : ''}${orderType}${!isFutures && orderLot !== 'Common' ? `・${lotLabel(orderLot)}` : ''}${
                         !isFutures && orderCond !== 'Cash'
                             ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
                             : ''
@@ -550,6 +552,8 @@ function TwOrderTicket({
                 text: '',
                 placed: { trade, account: orderAccount },
             });
+            const exitNotice = bracketOn && isFutures ? exitLimitNotice(contract, qty) : null;
+            if (exitNotice) notify({ kind: 'info', title: '停損停利的口數上限', body: `${contract.code}：${exitNotice}` });
             if (bracketOn && entryAccount && bracketEnv && bracketOwner === 'background') {
                 const seq = trade.order.seqno || trade.order.id.slice(0, 8);
                 const request = bracketRequestFor({

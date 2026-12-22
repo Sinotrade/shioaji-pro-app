@@ -119,6 +119,7 @@ import { beyondWidenedLimits } from './limit-state';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
+import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, exitWithinLimit, RANGE_REFUSED_HINT, stillOpenText, type LimitContract } from './taifex-order-limit';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
@@ -889,7 +890,8 @@ function applyModify(id: string, patch: TriggerPatch): TriggerOrder {
         else delete next.validity;
         changes.push(patch.validity ? '修改有效期' : '有效期改為直到取消');
     }
-    const optionProblem = triggerOptionsProblem(next) ?? storedWarrantProblem(next);
+    const optionProblem = triggerOptionsProblem(next) ?? storedWarrantProblem(next)
+        ?? (patch.quantity !== undefined || patch.send !== undefined ? lotProblemOf(next, getCachedContract(next.code)) : null);
     if (optionProblem) throw new Error(optionProblem.replace('，未建立', ''));
     if (!changes.length) return t;
     // A new price may already be crossed: like a restore, the first tick
@@ -1155,6 +1157,22 @@ function handleCommand(cmd: Command): unknown {
     throw new Error('未知指令');
 }
 
+/** 期交所每筆口數上限：建立／修改時就知道一定會被退的條件單。收盤前平倉的口數到時才決定，不在此列。 */
+function lotProblemOf(t: Pick<TriggerOrder, 'kind' | 'role' | 'quantity' | 'send' | 'validity' | 'time'>, contract: LimitContract | undefined): string | null {
+    if (!contract || t.kind === 'alert' || t.time?.kind === 'flatten') return null;
+    return conditionLimitProblem(contract, { entry: t.role === 'entry', quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT',
+        ...(t.validity ? { untilMs: t.validity.until } : {}), ...(t.time ? { atMs: t.time.at } : {}) });
+}
+
+/** 建立市價條件單時先說口數上限會怎麼處理（不擋）。 */
+function noticeLotLimit(legs: readonly NewTrigger[], contract: ContractBase | undefined) {
+    if (!contract) return;
+    const texts = legs.filter(t => t.kind !== 'alert' && t.time?.kind !== 'flatten' && (t.send?.type ?? 'MKT') === 'MKT')
+        .map(t => (t.role === 'entry' ? entryLimitNotice : exitLimitNotice)(contract, t.quantity));
+    const text = texts.find(x => x !== null);
+    if (text) notify({ kind: 'info', title: '條件單口數上限', body: `${contract.code}：${text}` });
+}
+
 /** Capture the fixed execution context for a manual stop/take trigger. */
 /** `account`: a panel's own account (chart order settings, #204) instead of
  * the app-wide selection — it must still be a tradable account of the market. */
@@ -1168,6 +1186,8 @@ function withContext(t: NewTrigger, contract?: ContractBase, account?: Account):
     // 權證：整張、外國標的觸價後只能限價、限價的觸發價在權證升降單位上
     const warrant = warrantTriggerProblem(contract, { orderLot: t.orderLot, send: t.send, ...(t.time ? {} : { price: t.price }) });
     if (warrant) return warrant;
+    const lots = lotProblemOf(t, contract);
+    if (lots) return `${lots}，觸價單未建立`;
     const s = getAccountState();
     const selected = account
         ? s.accounts.find(a => canTrade(a) && a.account_type === account.account_type
@@ -1190,6 +1210,7 @@ export async function addTrigger(t: NewTrigger, contract?: ContractBase, opts?: 
         notify({ kind: 'err', title: '觸價單未建立', body: prepared });
         return null;
     }
+    noticeLotLimit([prepared], contract);
     // #201: with 「背景持續執行」 on, a new futures / options stop or take
     // runs in the background engine and never enters this engine (one owner)
     if (backgroundSupported() && backgroundEligible(prepared, contract)) {
@@ -1223,6 +1244,7 @@ export async function addTriggerGroup(legs: NewTrigger[], contract: ContractBase
         const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : newId();
         prepared.push({ ...p, requestId });
     }
+    noticeLotLimit(prepared, contract);
     // #226: with 「背景持續執行」 on, both legs run as one background program (one owner)
     if (backgroundSupported() && backgroundGroupEligible(prepared, contract)) {
         const owner = await backgroundOwnerForNew();
@@ -1319,6 +1341,7 @@ export async function addChartExit(t: NewTrigger, contract: ContractBase, opts?:
         notify({ kind: 'err', title: '觸價單未建立', body: prepared });
         return null;
     }
+    noticeLotLimit([prepared], contract);
     const position = prepared as TriggerOrder;
     const inWindow = snapshot.triggers.some(x => sameChartPosition(x, position));
     const inBackground = backgroundRows().some(x => sameChartPosition(x, position));
@@ -1554,7 +1577,7 @@ export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<vo
     if (patch.price !== undefined && (!Number.isFinite(patch.price) || patch.price <= 0)) throw new Error('觸發價必須是正數');
     if (patch.price !== undefined && patch.price !== row.price && row.bracketPlan?.fromPct) throw new Error(PCT_PRICE_LOCKED);
     if (patch.quantity !== undefined && (!Number.isSafeInteger(patch.quantity) || patch.quantity <= 0)) throw new Error('數量必須是正整數');
-    const problem = triggerOptionsProblem(next)
+    const problem = triggerOptionsProblem(next) ?? lotProblemOf(next, contract)
         ?? (next.kind === 'alert' ? null : warrantTriggerProblem(contract, { orderLot: next.orderLot, send: next.send, ...(next.time ? {} : { price: next.price }) }));
     if (problem) throw new Error(problem.replace('，未建立', ''));
     // never armed already crossed: refused here (a crossing one waits for a
@@ -2415,6 +2438,29 @@ export interface OrderPlan {
     price: number | null;
     futuresPriceType?: 'MKP';
     orderType?: 'ROD' | 'IOC';
+    /** 市價改成範圍市價的原因（期交所口數上限） */
+    limitNote?: string;
+}
+/** 平倉用途的市價單超過期交所上限：同一張改範圍市價 IOC（進場單不改價別，送單前會擋下）。 */
+function withinLotLimit(t: Pick<TriggerOrder, 'role'>, contract: ContractBase, op: OrderPlan, quantity: number): OrderPlan | string {
+    if (t.role === 'entry' || op.price !== null || op.futuresPriceType) return op;
+    const how = exitWithinLimit(contract, quantity);
+    if ('problem' in how) return `${how.problem}；${stillOpenText(secretMoney(`${quantity} 口`))}`;
+    return how.note ? { ...op, futuresPriceType: 'MKP', limitNote: how.note } : op;
+}
+/** 改用範圍市價送出、還沒有結果的出場單：沒全部成交要馬上說還有幾口。只記在執行的視窗。 */
+const rangeExits = new Set<string>();
+function noteRangeEnd(e: ExitRecord) {
+    if (e.status !== 'incomplete' && e.status !== 'filled') return;
+    if (!rangeExits.delete(e.id)) return;
+    // the end may be reported before its last fills: count those first
+    if (exitAccounted(e)) tellRangeRest(e);
+    else setTimeout(() => { const now = exits.find(x => x.id === e.id); if (now) tellRangeRest(now); }, 1500);
+}
+function tellRangeRest(e: ExitRecord) {
+    if (e.filled >= e.quantity) return;
+    notify({ kind: 'err', title: '出場沒有全部成交，部位還在', body: `${e.orderCode} 範圍市價成交 ${secretMoney(`${e.filled} 口`)}${
+        e.filled ? '' : `（${RANGE_REFUSED_HINT}）`}；${stillOpenText(secretMoney(`${e.quantity - e.filled} 口`))}` });
 }
 export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'price' | 'send' | 'ocoMode' | 'group'>,
     contract: ContractBase & { limit_up?: number; limit_down?: number }): OrderPlan | string {
@@ -2467,6 +2513,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
     if (changed) {
         noteUnshown(changed);
         commit();
+        noteRangeEnd(changed);
         emitExit(changed);
         settleOco(changed);
         if (isResolved(changed)) recheckWaits();
@@ -2502,6 +2549,7 @@ const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
     const orderId = trade.order.id;
     const odd = isOddLot(t.orderLot);
+    if (op?.limitNote) rangeExits.add(rec.id);
     const resting = !odd && op?.price !== null && op?.price !== undefined && op.orderType === 'ROD';
     updateExit(rec.id, e => ({ ...e, status: e.filled >= e.quantity ? 'filled' : 'working', orderId, at: Date.now(),
         // odd-lot exits are ROD limits at the price limit: the rest keeps
@@ -2516,7 +2564,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         }
     }
     if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
-        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
+        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.limitNote ? '範圍市價' : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）${op?.limitNote ? `；${op.limitNote}` : ''}` });
 }
 
 function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
@@ -2538,7 +2586,8 @@ const notStarted = (e: unknown) => !!(e as { mutationNotStarted?: boolean })?.mu
 async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     const ctx = await sendContext(t, rec.env);
     if (typeof ctx === 'string') { notSentExit(t, rec, ctx); return; }
-    const op = orderPlanFor(t, ctx.contract);
+    const planned = orderPlanFor(t, ctx.contract);
+    const op = typeof planned === 'string' ? planned : withinLotLimit(t, ctx.contract, planned, rec.quantity);
     if (typeof op === 'string') { notSentExit(t, rec, op); return; }
     // the condition may have lapsed while the contract was being checked
     if (t.validity && Date.now() >= t.validity.until) { notSentExit(t, rec, '有效期已過，未送出'); return; }
@@ -2572,7 +2621,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
         exitSent(t, rec, trade, lastPrice, op);
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        if (notStarted(e)) notSentExit(t, rec, message);
+        if (notStarted(e)) notSentExit(t, rec, op.limitNote ? `${message}；${stillOpenText(secretMoney(`${rec.quantity} 口`))}` : message);
         else exitUnknown(t, rec, message);
     }
 }
@@ -2610,7 +2659,9 @@ async function sendPending(id: string, allowUnpast: boolean) {
     if (capped && freshExits(first).length) { refused(`另一張出場委託剛送出，還在等結果（${names}）；請稍後再送出`); return; }
     const planned = planFor(first, true);
     if (planned.quantity <= 0) { refused(`${planned.detail ?? '沒有可送出的數量'}${names ? `；另一張出場委託還沒有結束（${names}），請先到委託核對或刪單` : ''}`); return; }
-    const op = orderPlanFor(first, ctx.contract);
+    const style = orderPlanFor(first, ctx.contract);
+    // the order type is decided before the confirmation, never after it
+    const op = typeof style === 'string' ? style : withinLotLimit(first, ctx.contract, style, planned.quantity);
     if (typeof op === 'string') { refused(op); return; }
     // A manual trigger may be an entry: it is a user order (risk checks,
     // manual confirm). Bracket exits stay protective.
@@ -2630,7 +2681,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
             ...(op.futuresPriceType ? { futuresPriceType: op.futuresPriceType } : {}),
             ...(op.orderType && op.price !== null ? { orderType: op.orderType } : {}),
             confirmLivePriceCode: userOrder ? priceKeyOf(first) : undefined,
-            ...(names ? { confirmNote: `另一張出場委託還沒有結束（${names}），若它之後成交，可能平掉超過持倉的數量` } : {}),
+            ...(names || op.limitNote ? { confirmNote: [op.limitNote,
+                names && `另一張出場委託還沒有結束（${names}），若它之後成交，可能平掉超過持倉的數量`].filter(Boolean).join('・') } : {}),
             beforeSend: () => {
                 const cur = triggers.find(x => x.id === id);
                 if (!cur?.pending) throw new Error('已不在待確認（OCO 另一邊可能已觸發或已被處理），未送出');

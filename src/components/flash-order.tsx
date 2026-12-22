@@ -77,6 +77,8 @@ import * as styles from './flash-order.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
+import { openAfterRefusal, watchRangeExit } from '../lib/range-exit-watch';
+import { exitWithinLimit } from '../lib/taifex-order-limit';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
 import { FlashTotalsRow } from './flash-totals-bar';
 import { BookLockLabel } from './book-lock-label';
@@ -1765,6 +1767,13 @@ function FlashOrderTw({
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${exitProblem}；停損停利維持不變` });
             return;
         }
+        // 期交所市價單口數上限：先決定怎麼送；送不出去就不動停損停利
+        const how = stock ? {} : exitWithinLimit(contract, Math.abs(pos.net));
+        if ('problem' in how) {
+            inflightRef.current.delete(key);
+            notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${openAfterRefusal(new Error(how.problem), Math.abs(pos.net))}；停損停利維持不變` });
+            return;
+        }
         const unit = stock ? '張' : '口';
         const codes = [contract.code, contract.target_code].filter((x): x is string => !!x);
         const net = pos.net;
@@ -1810,7 +1819,8 @@ function FlashOrderTw({
                 if (stock) {
                     await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend });
                 } else {
-                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend });
+                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend,
+                        ...(how.note ? { futuresPriceType: how.futuresPriceType, confirmNote: how.note } : {}) });
                     closeId = trade?.order?.id ?? null;
                 }
                 // quantities in the product's unit (口／張／股), not a count of orders
@@ -1819,7 +1829,7 @@ function FlashOrderTw({
                 const protectedText = stock && shares
                     ? `已先取消停損停利（${lots} 張、${shares} 股）；`
                     : lots > 0 ? `已先取消停損停利（${lots} ${unit}）；` : stop.stopped ? '已先取消停損停利；' : '';
-                notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${protectedText}請以委託與成交回報確認結果${
+                notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${how.note ? `${how.note}；` : ''}${protectedText}請以委託與成交回報確認結果${
                     restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
                 onOrdersChangedRef.current?.();
                 // 平倉單已送出；之後的核對與恢復停損停利不靠面板，切換不影響
@@ -1828,6 +1838,9 @@ function FlashOrderTw({
                 else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
                     await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
+                } else if (how.note) {
+                    // 範圍市價可能只成交一部分或被退：說清楚還有幾口
+                    await watchRangeExit({ account, orderId: closeId ?? undefined, code: contract.code, held: Math.abs(net), sent: Math.abs(net) }, notify);
                 }
             } catch (error) {
                 release();
@@ -1837,7 +1850,7 @@ function FlashOrderTw({
                 if (accountChangedBeforeSend(error)) notifyAccountChangedBeforeSend();
                 else if (denied) notify(noTradePermissionNotice('⚡ 平倉'));
                 // 確定一筆都沒送出（例如確認期間伺服器模式變更）：照實說未送出
-                else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: error instanceof Error ? error.message : String(error) });
+                else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: how.note ? openAfterRefusal(error, Math.abs(net)) : error instanceof Error ? error.message : String(error) });
                 else {
                     notify({ kind: 'err', title: '⚡ 平倉未完整確認', body: `可能已有部分委託送出或結果未知，請手動核對委託，勿直接重送。${error instanceof Error ? error.message : String(error)}` });
                     reconcileAfterUnknownOutcome();

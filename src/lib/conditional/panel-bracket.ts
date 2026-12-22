@@ -9,6 +9,7 @@ import { bracketPlanProblem, tierSpecs, timeExitProblem } from './bracket-rules'
 import { stepPrice } from '../utils/ticksize';
 import { contractMarket } from '../contract-market';
 import { warrantProtectProblem, warrantTriggerProblem } from '../warrant-rules';
+import { conditionLimitProblem, exitLimitNotice } from '../taifex-order-limit';
 
 /** Stop / take prices at the reference price must be valid prices. */
 export function derivedPriceProblem(r: Pick<PanelBracketRequest, 'contract' | 'action' | 'plan' | 'refPrice'>): string | null {
@@ -87,6 +88,14 @@ function entryOrderOptions(r: PanelBracketRequest, futures: boolean, guard: () =
 /** 'placed': entry sent and protection registered; 'trigger': the 觸價
  * entry is armed; a string: what went wrong (shown to the user). */
 export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed' | 'trigger' | { error: string }> {
+    const result = await placeBracket(r);
+    // 停損停利以市價出場：超過夜盤上限時先說清楚（每一批是一張單）
+    const text = typeof result === 'string' ? exitLimitNotice(r.contract, Math.max(...r.plan.tiers.map(t => t.quantity))) : null;
+    if (text) notify({ kind: 'info', title: '停損停利的口數上限', body: `${r.contract.code}：${text}` });
+    return result;
+}
+
+async function placeBracket(r: PanelBracketRequest): Promise<'placed' | 'trigger' | { error: string }> {
     const market = contractMarket(r.contract.security_type);
     if (!market) return { error: '此商品不支援括號單' };
     const futures = market === 'F';
@@ -98,6 +107,9 @@ export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed
         ?? bracketPlanProblem(r.plan) ?? derivedPriceProblem(r) ?? timeExitProblem(r);
     if (problem) return { error: problem };
     const qty = r.plan.tiers.reduce((s, t) => s + t.quantity, 0);
+    const lots = r.entry.type === 'touch' ? conditionLimitProblem(r.contract, { entry: true, quantity: qty,
+        market: r.entry.send.type === 'MKT', untilMs: r.entry.validity?.until }) : null;
+    if (lots) return { error: lots };
     // #226: with 「背景持續執行」 on, a futures / options bracket runs in the
     // background (one owner, decided before anything is sent)
     // (stocks too: 現股 整股 — the panel's brackets are whole lots in cash)

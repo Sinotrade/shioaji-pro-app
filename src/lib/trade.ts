@@ -15,6 +15,7 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
+import { lotLimitProblem } from './taifex-order-limit';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
 import {
@@ -232,6 +233,9 @@ export async function placeQuickOrder(
     const daytradeShort = opts?.daytradeShort === true && action === 'Sell';
     // 委託條件（效期、價別、期貨倉別）同樣在確認前用下單面板的同一套規則檢查
     const futuresPriceType = price === null && opts?.futuresPriceType === 'MKP' ? 'MKP' : 'MKT';
+    // 每筆口數上限（期交所）：確認視窗之前就擋；價別在確認之後不再改
+    const lotProblem = () => (isFuturesContract(contract)
+        ? lotLimitProblem(contract, { price_type: price === null ? futuresPriceType : 'LMT', quantity }) : null);
     if (isFuturesContract(contract)) {
         if (orderCond || opts?.daytradeShort) throw mutationNotStartedError('信用條件（融資、融券、當沖先賣）只適用股票');
         const problem = futuresOrderProblem({
@@ -240,6 +244,8 @@ export async function placeQuickOrder(
             octype: opts?.ocType ?? 'Auto',
         });
         if (problem) throw mutationNotStartedError(problem);
+        const lots = lotProblem();
+        if (lots) throw mutationNotStartedError(lots);
     } else {
         if (opts?.futuresPriceType === 'MKP') throw mutationNotStartedError('範圍市價（MKP）只適用期貨');
         const problem = warrantOrderProblem(contract, {
@@ -317,6 +323,8 @@ export async function placeQuickOrder(
         if (getApiBase() !== startedBase) throw mutationNotStartedError('確認期間伺服器已切換，請重新確認');
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     }
+    const lotsNow = lotProblem();
+    if (lotsNow) throw mutationNotStartedError(`確認期間已換盤，請重新確認：${lotsNow}`);
     if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
     if (capturedAccount && !getAccountState().accounts.some(a => canTrade(a) && a.account_type === capturedAccount.account_type && a.broker_id === capturedAccount.broker_id && a.account_id === capturedAccount.account_id)) throw mutationNotStartedError('帳戶已不可用，請重新確認');
     if (!opts?.bypassRisk) { const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, await exitCheck()); if (blocked) throw mutationNotStartedError(blocked); }
