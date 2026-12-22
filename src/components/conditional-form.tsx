@@ -20,6 +20,7 @@ import { futuresGap } from '../lib/futures-gap';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { optionTypoAgainst } from '../lib/limit-state';
 import { contractLabel } from '../lib/pending-trigger-view';
+import { sidePrice } from '../lib/side-price';
 import { getQuote } from '../lib/stream';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
@@ -696,7 +697,10 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         if (problem || !c || !target.account || ref === null) return false;
         const late = timeExitProblem({ contract: c, plan, entry: { type: entryType } });
         if (late) throw new Error(late);
-        const touchCondition: 'below' | 'above' = last !== undefined && p !== null && p < last ? 'below' : 'above';
+        // 方向看現價在觸發價的哪一邊；沒有這個時段的成交價就不猜（#677）
+        const now = entryType === 'touch' ? await sidePrice(c, () => getQuote(c.code)) : null;
+        if (entryType === 'touch' && now === null) throw new Error('這個時段還沒有成交價，無法判斷是漲到還是跌到觸發價才進場；請等第一筆成交後再建立，或改用限價進場');
+        const touchCondition: 'below' | 'above' = now !== null && p! < now ? 'below' : 'above';
         const touchValidity: TriggerValidity = typeof validityValue === 'string' || !validityValue ? { type: 'session', until: sessionEnd(Date.now(), market) } : validityValue;
         const entry: PanelEntry = entryType === 'LMT' ? { type: 'LMT', price: p! } : entryType === 'MKT' ? { type: 'MKT' }
             : { type: 'touch', price: p!, condition: touchCondition, send: { type: target.futures ? 'MKP' : 'MKT' },

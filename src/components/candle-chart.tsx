@@ -73,6 +73,7 @@ import {
     useDrawingNotices,
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
+import { useLastOpen } from '../hooks/use-session-values';
 import { useQuote } from '../hooks/use-stream';
 import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../lib/stream';
 import { useChartFills } from '../hooks/use-chart-fills';
@@ -126,7 +127,8 @@ import { changeNotAppliedLater, changeResult, changeUnconfirmedNotice } from '..
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
-import { realTrade } from '../lib/trial-frame';
+import { sessionPrices } from '../lib/session-price';
+import { sidePrice } from '../lib/side-price';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -848,14 +850,17 @@ export function CandleChart({
     const contractRef = useRef(contract);
     contractRef.current = contract;
     const lastPriceRef = useRef<number | null>(null);
+    const quoteRef = useRef(quote);
+    quoteRef.current = quote;
     // 零股停損停利：觸價引擎看零股成交價，建立時判斷在現價上方／下方也必須
     // 用零股成交價（#204），否則兩市場價格分處觸發價兩側時方向會判反
     const oddChartQuote = useQuote(
         orderMarket === 'S' && orderSettings.lot === 'IntradayOdd' ? contract.code : null,
         { oddLot: true },
     );
+    const opened = useLastOpen(contract);
     const oddLastRef = useRef<number | null>(null);
-    oddLastRef.current = Number(realTrade(oddChartQuote)?.close) || null; // 試撮不算成交
+    oddLastRef.current = sessionPrices(oddChartQuote, undefined, opened).traded; // 試撮、上一個時段的價不算成交
 
     // legend readout — crosshair position when hovering, latest bar otherwise
     const fmtLegendVal = (v: number, precision?: number) =>
@@ -1016,60 +1021,73 @@ export function CandleChart({
             // stop / take triggers — direction inferred from click vs last
             // alerts stay on the round-lot price; odd-lot stops/takes decide
             // their side from the odd-lot trade price they will fire on
-            const ref = m !== 'alert' && odd ? oddLast : last;
-            if (ref === null) {
-                notify({
-                    kind: 'err',
-                    title: '無法掛觸價單',
-                    body: m !== 'alert' && odd ? '等待零股行情：尚未收到盤中零股成交價' : '尚未收到即時成交價',
+            const arm = (ref: number | null) => {
+                if (ref === null) {
+                    notify({
+                        kind: 'err',
+                        title: '無法掛觸價單',
+                        body: m !== 'alert' && odd ? '等待零股行情：尚未收到盤中零股成交價'
+                            : `這個時段還沒有成交價，無法判斷這個價位在現價的哪一邊。請等第一筆成交後再點${m === 'alert' ? '' : '，或到條件單面板新增觸價單，自己選方向'}`,
+                    });
+                    return;
+                }
+                const below = price <= ref;
+                if (m === 'alert') {
+                    addTrigger({
+                        code: c.code,
+                        condition: below ? 'below' : 'above',
+                        price,
+                        action: 'Sell', // unused for alerts
+                        quantity: 0,
+                        kind: 'alert',
+                    });
+                    return;
+                }
+                // 停損停利只送現股：信用條件生效時不建立（按鈕已停用，這裡再擋一次）；
+                // 外國標的權證觸發後的市價不會被接受，同樣不建立
+                const exitBlock = (warrantMarketOrderBlock(c) ? WARRANT_FLASH_TEXT.chartForeign : null) ?? chartExitBlocked(settings, market);
+                if (exitBlock) {
+                    notify({ kind: 'err', title: '無法掛觸價單', body: exitBlock });
+                    return;
+                }
+                // 只保護現有部位（chart-exit）：方向與數量看持倉，沒有持倉不建立；
+                // 停損與停利由觸價引擎配成二擇一
+                const fields = chartTriggerFields(settings, market);
+                const fixed = view.following ? undefined : { account };
+                const plan = chartExitPlan({
+                    market, kind: m, account: account as Account, orderCode: c.target_code || c.code,
+                    label: c.code, price, ref, qty,
+                    ...(fields.orderLot ? { orderLot: fields.orderLot } : {}),
                 });
-                return;
-            }
-            const below = price <= ref;
-            if (m === 'alert') {
-                addTrigger({
+                if (!plan.ok) {
+                    notify({ kind: 'err', title: `${m === 'stop' ? '停損' : '停利'}未建立`, body: plan.reason });
+                    return;
+                }
+                if (plan.quantity < qty) {
+                    notify({ kind: 'info', title: `${m === 'stop' ? '停損' : '停利'}數量依持倉調整`,
+                        body: `設定 ${qty} ${plan.unit}，持倉只有 ${plan.held} ${plan.unit}，以 ${plan.quantity} ${plan.unit} 建立` });
+                }
+                void addChartExit({
                     code: c.code,
-                    condition: below ? 'below' : 'above',
+                    condition: plan.condition,
                     price,
-                    action: 'Sell', // unused for alerts
-                    quantity: 0,
-                    kind: 'alert',
-                });
-                return;
-            }
-            // 停損停利只送現股：信用條件生效時不建立（按鈕已停用，這裡再擋一次）；
-            // 外國標的權證觸發後的市價不會被接受，同樣不建立
-            const exitBlock = (warrantMarketOrderBlock(c) ? WARRANT_FLASH_TEXT.chartForeign : null) ?? chartExitBlocked(settings, market);
-            if (exitBlock) {
-                notify({ kind: 'err', title: '無法掛觸價單', body: exitBlock });
-                return;
-            }
-            // 只保護現有部位（chart-exit）：方向與數量看持倉，沒有持倉不建立；
-            // 停損與停利由觸價引擎配成二擇一
-            const fields = chartTriggerFields(settings, market);
-            const fixed = view.following ? undefined : { account };
-            const plan = chartExitPlan({
-                market, kind: m, account: account as Account, orderCode: c.target_code || c.code,
-                label: c.code, price, ref, qty,
-                ...(fields.orderLot ? { orderLot: fields.orderLot } : {}),
+                    action: plan.action,
+                    quantity: plan.quantity,
+                    kind: m,
+                    ...fields,
+                }, c, fixed);
+            };
+            // 指數沒有成交時段的分別，照用最新的值
+            if (m !== 'alert' && odd) arm(oddLast);
+            else if (quoteRef.current?.index && !quoteRef.current.tick) arm(last);
+            else void sidePrice(c, () => quoteRef.current).then(ref => {
+                // 查快照的期間換了商品或帳戶：不建立，並說明
+                if (contractRef.current.code !== c.code || (m !== 'alert' && !(account && isAccountCurrent()))) {
+                    notify({ kind: 'err', title: '觸價單未建立', body: '等待行情時切換了商品或帳戶，沒有建立；請重新點選' });
+                    return;
+                }
+                arm(ref);
             });
-            if (!plan.ok) {
-                notify({ kind: 'err', title: `${m === 'stop' ? '停損' : '停利'}未建立`, body: plan.reason });
-                return;
-            }
-            if (plan.quantity < qty) {
-                notify({ kind: 'info', title: `${m === 'stop' ? '停損' : '停利'}數量依持倉調整`,
-                    body: `設定 ${qty} ${plan.unit}，持倉只有 ${plan.held} ${plan.unit}，以 ${plan.quantity} ${plan.unit} 建立` });
-            }
-            void addChartExit({
-                code: c.code,
-                condition: plan.condition,
-                price,
-                action: plan.action,
-                quantity: plan.quantity,
-                kind: m,
-                ...fields,
-            }, c, fixed);
         });
 
         chart.subscribeCrosshairMove((param) => {
