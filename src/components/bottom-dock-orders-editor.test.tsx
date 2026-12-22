@@ -9,6 +9,7 @@ vi.mock('./bottom-dock-us', () => ({ usAccountGroupKey: () => '', UsOrderActions
 vi.mock('../lib/us/us-trading-state', () => ({ usRemaining: () => '0' }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 import { OrderEditor } from './bottom-dock-orders';
+import { updateOrderPrice } from '../lib/shioaji';
 let view: ReactTestRenderer | undefined;
 afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 async function mount(quantity: number, deal_quantity = 0, cancel_quantity = 0) {
@@ -36,4 +37,22 @@ it.each([undefined, '3', '4', '0', '-1', '1.5', ''])('does not send unchanged, i
     await mount(3); await submit(value);
     expect(mocks.qty).not.toHaveBeenCalled();
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({title:'未送出減量', body:expect.stringContaining('全部取消請使用刪單')}));
+});
+
+async function reprice(value: string) {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const trade = { order: { id: 'fixture', quantity: 1, price: 38000 }, contract: { code: 'TXFA7' }, status: { status: 'Submitted', modified_price: 0 } } as Trade;
+    await act(async () => { view = create(createElement(OrderEditor, { trade, field: 'price', onChanged: vi.fn() })); });
+    await act(async () => view!.root.findByType('button').props.onClick());
+    await submit(value);
+}
+it('送出前擋下的改價寫「未送出改價」與原因，不寫結果未知', async () => {
+    vi.mocked(updateOrderPrice).mockRejectedValueOnce(Object.assign(new Error('委託價 3,800,038,010 超出漲跌停（34,000～42,000），未送出改價'), { mutationNotStarted: true }));
+    await reprice('3800038010');
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'err', title: '未送出改價', body: '委託價 3,800,038,010 超出漲跌停（34,000～42,000），未送出改價' });
+});
+it('改價送出的通知標題不帶 emoji（圖示由通知元件顯示）', async () => {
+    vi.mocked(updateOrderPrice).mockResolvedValueOnce({} as Trade);
+    await reprice('38001');
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '改價已送出' }));
 });
