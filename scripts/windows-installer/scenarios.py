@@ -425,9 +425,10 @@ def uninstall_box(who):
     for state, file, tick in (("published", release_file(OLD_VERSION), False), ("off", NEW, False), ("on", NEW, True)):
         say(f"-- uninstall: {state}")
         marker(who)
-        # Named, because the installer goes back to the folder of the /D= test above.
-        check(run(who, f"{file} /S /D={me_dir(who)}") == 0, "installed in the usual folder")
-        who.start(f'"{me_dir(who)}\\uninstall.exe"')
+        # Both installers go back to the folder of the /D= test above; the published one even with /D=.
+        check(run(who, f"{file} /S") == 0, "installed")
+        folder = snapshot(who)["apps"][0]["location"].strip('"')
+        who.start(f'"{folder}\\uninstall.exe"')
         found = wait_for("uninstaller", with_box, 30)
         if not check(bool(found), "the uninstaller asks"):
             dump()
@@ -446,7 +447,7 @@ def uninstall_box(who):
             if setups():
                 setups()[0].grab(f"uninstall-2-progress-{state}-{i}")
             time.sleep(1)
-        wait_for("App gone", lambda: not Path(me_dir(who), APP).exists(), 40)
+        wait_for("App gone", lambda: not Path(folder, APP).exists(), 40)
         time.sleep(3)
         found = wait_for("Close button", close_button, 30)
         if not check(bool(found), "the last page has a Close button that works"):
@@ -463,7 +464,7 @@ def uninstall_box(who):
         check(not setups(), "Close ends the uninstaller")
         check(esc_closes[state] == esc_closes["published"], f"Esc does the same as in the published uninstaller (closes it: {esc_closes[state]})")
         s = snapshot(who)
-        check(not s["apps"] and not s["exes"] and not s["links"], "entry, files and shortcuts are gone")
+        check(not s["apps"] and not s["exes"] and not s["links"] and not Path(folder).exists(), "entry, files and shortcuts are gone")
         check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
         check(agent.exists(), ".shioaji-pro is kept")
 
