@@ -18,6 +18,9 @@ export const inPanel = style({ padding: `0 ${vars.space.sm}`, borderBottom: `1px
 
 export const lines = style({ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' });
 const text = style({ minWidth: 0, overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, textWrap: 'pretty' });
+/** 平倉的內容自己一行、用整列寬度，高度不變 */
+export const twoLines = style({ flexWrap: 'wrap', alignContent: 'center', rowGap: 0 });
+export const closeLine = style({ flexBasis: '100%' });
 /** 兩段一起出現時各占一行 */
 export const single = style({ WebkitLineClamp: 1, wordBreak: 'break-all' });
 export const line = styleVariants({

@@ -49,10 +49,9 @@ export function OrderSplitRow({ contract, order, inPanel, closeLots = 0 }: {
     const line = unfinished ? { text: splitRecordText(unfinished), tone: 'warn' as const } : splitLine(contract, order, { auto });
     const close = closeLots > 0 && !unfinished ? closeSplitLine(contract, closeLots) : null;
     return (
-        <div className={`${styles.row} ${inPanel ? styles.inPanel : ''}`} data-testid='order-split-row'>
+        <div className={`${styles.row} ${inPanel ? styles.inPanel : ''} ${close ? styles.twoLines : ''}`} data-testid='order-split-row'>
             <span className={styles.lines} title={[line?.text, privMoney ? null : close].filter(Boolean).join('\n')} role='status'>
-                {(line || !close) && <span className={`${styles.line[line?.tone ?? 'muted']} ${close ? styles.single : ''}`}>{line?.text}</span>}
-                {close && <span className={`${styles.line.info} ${line ? styles.single : ''}`}>{maskMoney(close, privMoney)}</span>}
+                <span className={`${styles.line[line?.tone ?? 'muted']} ${close ? styles.single : ''}`}>{line?.text}</span>
             </span>
             {unfinished && (
                 <button type='button' className={styles.dismiss} aria-label='知道了，收起這則拆單紀錄' title='知道了' onClick={() => dismissSplitRecord(unfinished.id)}>
@@ -64,6 +63,7 @@ export function OrderSplitRow({ contract, order, inPanel, closeLots = 0 }: {
                 <Switch checked={auto} label='自動拆單' onChange={on => { void toggle(on); }}
                     title={auto ? '超過期交所每筆口數上限時，自動拆成幾筆依序送出；總口數、價別、價格都不變' : '關閉：超過期交所每筆口數上限的委託不送出'} />
             </label>
+            {close && <span className={`${styles.line.info} ${styles.single} ${styles.closeLine}`}>{maskMoney(close, privMoney)}</span>}
         </div>
     );
 }
