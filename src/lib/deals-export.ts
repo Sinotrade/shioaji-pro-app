@@ -213,29 +213,35 @@ export function csvIdCell(v: string): string {
     return csvCell(v);
 }
 
+/** 組 CSV 文字：UTF-8 BOM、CRLF 換行；每一格由呼叫端先經過 csvCell／csvIdCell */
+export function csvText(headers: readonly string[], rows: readonly (readonly string[])[]): string {
+    return `\uFEFF${[headers, ...rows].map(r => r.join(',')).join('\r\n')}\r\n`;
+}
+
 /** 產生 CSV 文字（含 UTF-8 BOM，CRLF 換行） */
 export function buildDealsCsv(rows: readonly DealExportRow[]): string {
-    const lines = [HEADERS.join(',')];
-    for (const r of rows) {
-        lines.push([
-            csvCell(fmtDealTime(r.tsMs)), csvCell(r.market), csvIdCell(r.account), csvIdCell(r.code), csvCell(r.name), csvCell(r.action),
-            csvCell(r.price), csvCell(r.quantity), csvCell(r.unit), csvCell(r.currency), csvCell(r.detail),
-            csvIdCell(r.ordno), csvIdCell(r.seqno), csvIdCell(r.dealSeq), csvCell(r.note),
-        ].join(','));
-    }
-    return `﻿${lines.join('\r\n')}\r\n`;
+    return csvText(HEADERS, rows.map(r => [
+        csvCell(fmtDealTime(r.tsMs)), csvCell(r.market), csvIdCell(r.account), csvIdCell(r.code), csvCell(r.name), csvCell(r.action),
+        csvCell(r.price), csvCell(r.quantity), csvCell(r.unit), csvCell(r.currency), csvCell(r.detail),
+        csvIdCell(r.ordno), csvIdCell(r.seqno), csvIdCell(r.dealSeq), csvCell(r.note),
+    ]));
 }
 
-export function dealsFileName(at: Date): string {
-    return `成交明細-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}.csv`;
+/** 匯出檔名：<名稱>-YYYYMMDD-HHmm.csv */
+export function exportFileName(label: string, at: Date): string {
+    return `${label}-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}.csv`;
 }
+
+export const dealsFileName = (at: Date): string => exportFileName('成交明細', at);
+
+export const saveDealsCsv = (csv: string, fileName: string): Promise<string | null> => saveCsv(csv, fileName, '匯出成交明細');
 
 /** 存檔：桌面版開存檔對話框；網頁版直接下載。使用者取消回傳 null */
-export async function saveDealsCsv(csv: string, fileName: string): Promise<string | null> {
+export async function saveCsv(csv: string, fileName: string, title: string): Promise<string | null> {
     if (isTauri) {
         const { save } = await import('@tauri-apps/plugin-dialog');
         const path = await save({
-            title: '匯出成交明細',
+            title,
             defaultPath: fileName,
             filters: [{ name: 'CSV（Excel 可開）', extensions: ['csv'] }],
         });
