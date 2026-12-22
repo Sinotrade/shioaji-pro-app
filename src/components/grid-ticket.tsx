@@ -10,6 +10,7 @@ import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } 
 import { canTrade } from '../lib/account-tradable';
 
 import { RefreshCw, Zap } from 'lucide-react';
+import { mayBeWorking } from '../lib/order-refusal';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
@@ -37,7 +38,6 @@ import { getAliasFor } from '../lib/stream';
 import { isFuturesContract, notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import {
-    ACTIVE_ORDER_STATUSES,
     type Action,
     type Trade,
 } from '../lib/types/order';
@@ -209,7 +209,7 @@ export function GridTicket({
         () =>
             trades.filter(
                 (t) =>
-                    ACTIVE_ORDER_STATUSES.has(t.status.status) && !unconfirmedOver(t) &&
+                    mayBeWorking(t) && !unconfirmedOver(t) &&
                     t.order.custom_field === GRID_TAG &&
                     (t.contract.code === contract.code ||
                         getAliasFor(t.contract.code) === contract.code),
@@ -466,7 +466,7 @@ export function GridTicket({
                 const owners = readOwners();
                 const same = tradesRef.current.filter(
                     (t) =>
-                        ACTIVE_ORDER_STATUSES.has(t.status.status) && !unconfirmedOver(t) &&
+                        mayBeWorking(t) && !unconfirmedOver(t) &&
                         t.order.custom_field === GRID_TAG &&
                         t.order.action === cycle.side &&
                         isOddLot(t.order.order_lot) === followOdd &&

@@ -20,6 +20,7 @@ import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -30,7 +31,7 @@ import { placeUsOrder, usErrorText } from '../lib/us/us-api';
 import { cancelUsTrade, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
 import { buildUsOrderReq, usOrderProblem } from '../lib/us/us-order-rules';
 import { usRoundToTick, usStepPrice } from '../lib/us/us-tick';
-import { observeUsTrade, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
+import { observeUsTrade, refreshUsAccount, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
 import * as styles from './flash-order.css';
 import * as us from './flash-order-us.css';
@@ -241,7 +242,10 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             observeUsTrade(trade, orderAccount);
             notify({ kind: 'ok', title: `⚡ 美股限價${side}`, body: `${contract.code} ${order.quantity} 股 @ ${order.price} USD（DAY）` });
         } catch (e) {
-            notify({ kind: 'err', title: `⚡ 美股委託失敗 ${contract.code}`, body: usErrorText(e) });
+            const unknown = classifyOrderError(e) === 'unknown';
+            // 委託可能已成立：不說失敗，更新委託一次
+            notify({ kind: 'err', title: `⚡ 美股委託${unknown ? '結果不確定' : '失敗'} ${contract.code}`, body: unknown ? orderErrorNotice('', e).body : usErrorText(e) });
+            if (unknown) void refreshUsAccount(orderAccount).catch(() => undefined);
         }
     };
 
@@ -263,7 +267,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                         : { kind: 'info', title: '⚡ 美股刪單', body: `${contract.code} @ ${fmtUsPrice(price)}：已送出刪單，結果待確認，請到委託分頁核對` });
             } catch (e) {
                 const body = e instanceof UsCancelTooEarlyError ? e.message : usErrorText(e);
-                notify({ kind: 'err', title: '⚡ 美股刪單失敗', body: `${contract.code} @ ${fmtUsPrice(price)}：${body}` });
+                notify({ kind: 'err', title: `⚡ 美股刪單${classifyOrderError(e) === 'unknown' ? '結果不確定' : '失敗'}`, body: `${contract.code} @ ${fmtUsPrice(price)}：${body}` });
             }
         }
         release();

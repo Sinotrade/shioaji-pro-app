@@ -1,4 +1,5 @@
 import { dayEnd } from './conditional/session';
+import { mayBeWorking } from './order-refusal';
 import { tradeStatusLabel, unbookedKind } from './order-status-label';
 import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type Trade } from './types/order';
 
@@ -12,7 +13,7 @@ export function unconfirmedOver(trade: AccountedTrade): boolean {
 
 /** 委託顯示用剩餘量；減量累計在 cancel_quantity，不會改寫原始 order.quantity。 */
 export function remainingWorkingOrderQuantity(trade: Trade): number {
-    if (!ACTIVE_ORDER_STATUSES.has(trade.status.status) || unconfirmedOver(trade)) return 0;
+    if (!mayBeWorking(trade) || unconfirmedOver(trade)) return 0;
     const { quantity } = trade.order;
     const { deal_quantity, cancel_quantity } = trade.status;
     if (![quantity, deal_quantity, cancel_quantity].every(n => Number.isFinite(n) && n >= 0)) return 0;

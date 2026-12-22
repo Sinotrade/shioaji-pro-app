@@ -1,6 +1,7 @@
 import { canTrade } from './account-tradable';
 import { hasBookNo, isDealOf, isSharedOrder } from './shared-order';
 import { isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
+import { isRefusalReport } from './order-refusal';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
@@ -109,7 +110,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             ...(['ROD', 'IOC', 'FOK'].includes(report.orderType) ? { order_type: report.orderType as 'ROD' | 'IOC' | 'FOK' } : {}),
             ...(typeof order.custom_field === 'string' ? { custom_field: order.custom_field } : {}) },
         status: { ...old?.status, id: report.id, order_ts: old?.status.order_ts ?? report.ts,
-            status: report.failed ? 'Failed' : status === 'Submitted' && (reserved || stillReserved) ? 'PreSubmitted' : status,
+            status: isRefusalReport(report) ? 'Failed' : report.failed ? 'Inactive' : status === 'Submitted' && (reserved || stillReserved) ? 'PreSubmitted' : status,
             status_code: report.opCode, msg: report.opMsg, order_quantity: quantity,
             deal_quantity: deals, cancel_quantity: cancelled, modified_price: report.modifiedPrice,
             deals: old?.status.deals ?? [] },

@@ -230,6 +230,7 @@ describe('shortStatus (the table shows a short label; the sentence on hover)', (
         expect(shortStatus('已觸發 · 委託未成交，已結束：委託價格超出漲跌停')).toBe('未成交');
         expect(shortStatus('已觸發 · 委託未送出：超過單筆上限')).toBe('委託未送出');
         expect(shortStatus('已觸發 · 委託被拒絕')).toBe('委託被拒');
+        expect(shortStatus('已觸發 · 委託被拒絕：委託價格超出漲跌停')).toBe('委託被拒');
         expect(shortStatus('已觸發 · 委託已送出 1/2')).toBe('委託中');
         expect(shortStatus('已觸發（只通知）')).toBe('已觸發');
         expect(shortStatus('某個沒見過的很長的狀態說明，後面還有')).toBe('某個沒見過的…');
