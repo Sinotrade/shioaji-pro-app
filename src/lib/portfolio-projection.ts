@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import { bookNo, isDealOf, otherBookNo } from './shared-order';
+import { isDealOf, otherBookNo } from './shared-order';
 import { orderLookupOrdno, type OrderEventReport } from './order-report';
 import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
@@ -65,7 +65,7 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     if (!code || !report.tradeId) return null;
     // Request-only flags: recorded when this App window sent the order, or the
     // background engine program that sent it (QA 12/03).
-    const recorded = type === 'S' ? stockOrderConditions(account, { seqno: report.seqno, ordno: bookNo({ id: report.tradeId, ordno: report.ordno }) })
+    const recorded = type === 'S' ? stockOrderConditions(account, { id: report.tradeId, seqno: report.seqno, ordno: report.ordno })
         ?? orderConditionsHint(report.tradeId, account) ?? undefined : undefined;
     return {
         key: `${type}:${account.broker_id}:${account.account_id}:${Math.floor(report.ts / 86400)}:${text(body.exchange_seq)}:${report.tradeId}`,

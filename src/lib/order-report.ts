@@ -403,7 +403,7 @@ export function describeOrderReport(r: OrderEventReport, remaining?: number): Re
     }
 
     const meta = orderMeta(r);
-    const reserved = isFuturesReservation(r) && !hasOrderNo(r.ordno);
+    const reserved = isFuturesReservation(r) && !hasOrderNo(r.ordno, r.id);
     return {
         kind: reserved ? 'info' : 'ok',
         title: `${reserved ? '委託預約中' : OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,

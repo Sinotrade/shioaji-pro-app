@@ -101,7 +101,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         account,
         contract: { code, security_type: contract.security_type as 'STK' | 'FUT' | 'OPT' | 'WRT',
             exchange: contract.exchange as 'TSE' | 'OTC' | 'OES' | 'TAIFEX', target_code: null },
-        order: { ...old?.order, id: report.id, seqno: old && isSharedOrder(old) ? old.order.seqno : report.seqno, ordno: report.ordno,
+        order: { ...old?.order, id: report.id, seqno: old && isSharedOrder(old) ? old.order.seqno : report.seqno,
+            // 回報沒有書號（空白、00）不會抹掉已知的書號
+            ordno: bookNo(report) || (old && bookNo(old.order)) || report.ordno,
             action: report.action as 'Buy' | 'Sell', price: report.price, quantity,
             order_lot: report.orderLot, octype: report.ocType, account,
             // 股票委託回報帶 order_cond（不帶 daytrade_short）：SSE 比 HTTP 回應早到時也有信用條件

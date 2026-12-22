@@ -49,7 +49,7 @@ describe('#561 ordinary and simulation reports', () => {
         // 有真的書號就是已委託；書號空白或 00000 才是預約中
         expect(describeOrderReport(reserved)).toMatchObject({ kind: 'ok', title: describeOrderReport(accepted).title });
         expect(describeOrderVoice(reserved)).toBe(describeOrderVoice(accepted));
-        for (const ordno of ['', '     ', '00000']) {
+        for (const ordno of ['', '     ', '00000', reserved.id]) {
             expect(describeOrderReport({ ...reserved, ordno })).toMatchObject({ kind: 'info', title: '委託預約中 TXF' });
             expect(describeOrderVoice({ ...reserved, ordno })).toContain('委託預約中');
         }
@@ -83,6 +83,11 @@ describe('#561 ordinary and simulation reports', () => {
         const known = project([], accepted);
         expect(positionFill(deal(future, { ordno: 'ord-2' }), [future], known)).toBeNull();
         expect(project(known, { ...reject, ordno: 'ord-2' })).toBeNull();
+    });
+    it.each(['00000', '00', '', 'trade-1'])('a report with an ordno of %j keeps the number already known', none => {
+        const rows = project([], order(future, 'New', { ordno: 'v000F' }));
+        expect(project(rows, order(future, 'UpdatePrice', { ordno: none }))[0]!.order.ordno).toBe('v000F');
+        expect(project(project([], order(future, 'New', { ordno: none })), order(future, 'UpdatePrice', { ordno: 'v000F' }))[0]!.order.ordno).toBe('v000F');
     });
     it('ends on Reject, keeps fills including late ones, and counts only the matching Cancel', () => {
         const rows = project([], accepted);
