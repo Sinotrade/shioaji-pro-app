@@ -25,7 +25,7 @@ vi.mock('../hooks/use-product-search', () => ({
     }),
 }));
 
-import { expiredMembers } from '../lib/watchlist-expired';
+import { expiredMembers, failedLookups } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
 vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
@@ -33,7 +33,7 @@ vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 import { watchQuote } from './watchlist-quotes';
 import { HOLDINGS_ID } from '../lib/watchlist-holdings';
-import { writeWatchPrefs } from '../lib/watchlist-prefs';
+import { defaultConfig, saveView, writeWatchPrefs } from '../lib/watchlist-prefs';
 import * as styles from './watchlist.css';
 
 function item(code: string, over: Record<string, unknown> = {}, snapshot?: Record<string, unknown>) {
@@ -158,6 +158,40 @@ it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，�
     // 一般列照常可選
     act(() => rowOf('2330').props.onClick());
     expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
+it.each(['list', 'compact', 'expanded', 'big', 'table', 'chart', 'grid'] as const)('查不到商品資料的成員在 %s 呈現方式都看得到代碼、「無法載入」與原因，可移除、可移動', (mode) => {
+    saveView('w', mode, defaultConfig);
+    const gone = item('TXFL6', { name: '沒有查詢權限', security_type: 'FUT', reference: 0 });
+    expiredMembers.add(gone.contract);
+    const { onSelect, onRemove, onReorder } = render([item('2330'), gone, item('2317')]);
+    const row = r!.root.find((n) => (n.type === 'div' || n.type === 'tr') && n.props['data-code'] === 'TXFL6');
+    expect(row.props['data-mode']).toBe(mode);
+    const shown = text(row).split('|');
+    expect(shown).toEqual(expect.arrayContaining(['TXFL6', '無法載入', '沒有查詢權限']));
+    expect(text(row)).not.toMatch(/—|0\.00/);
+    act(() => row.props.onClick());
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(row.props.draggable).toBe(true);
+    act(() => row.props.onKeyDown({ key: 'ArrowUp', altKey: true, target: row, currentTarget: row, preventDefault: vi.fn() }));
+    expect(onReorder).toHaveBeenLastCalledWith(gone.contract, expect.objectContaining({ code: '2330' }));
+    act(() => row.props.onKeyDown({ key: 'Delete', target: row, currentTarget: row, preventDefault: vi.fn() }));
+    act(() => button('確認移除 1 檔').props.onClick());
+    expect(onRemove).toHaveBeenCalledWith(gone.contract);
+});
+
+it('部分商品資料讀取失敗時提供重試，清單照樣能編輯；沒有權限的不要求重試', () => {
+    const failed = item('2330');
+    const onReload = vi.fn();
+    render([failed, item('2317')], { onReload });
+    expect(text(r!.root)).not.toContain('部分商品資料讀取失敗');
+    failedLookups.add(failed.contract);
+    rerender([failed, item('2317')]);
+    expect(text(r!.root)).toContain('部分商品資料讀取失敗');
+    act(() => button('重試').props.onClick());
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(button('編輯清單').props.disabled).toBeFalsy();
+    expect(button('新增清單').props.disabled).toBeFalsy();
 });
 
 it('已到期或下市的替代列不訂閱報價、不抓走勢圖，但留著走勢圖欄位', () => {
