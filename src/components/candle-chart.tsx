@@ -1437,8 +1437,9 @@ export function CandleChart({
                     remember(keyRevisionRef.current, historyKey, next);
                     setRecoverySeq(next);
                 });
-                // 更新失敗、這一組已經有畫：留著（含即時畫的），接上載入期間的成交（#650）
-                if (barsRef.current.length) {
+                // 流量用完、更新拿到空的結果，這一組已經有畫：留著（含即時畫的），接上載入期間的成交（#650）
+                const quota = quotaMessage(error);
+                if (quota && barsRef.current.length) {
                     const bars = barsRef.current;
                     const raw = rawRef.current;
                     // 重抓時補進來的「行情 store 目前那一筆」早就畫過，不重複加量
@@ -1450,14 +1451,14 @@ export function CandleChart({
                     loadedKeyRef.current = loadKey;
                     if (pagedDaysRef.current.key === loadKey) oldestDay = pagedDaysRef.current.days;
                     loadMoreRef.current = loadMore;
-                    notify({ kind: 'err', title: 'K 線歷史沒有更新，保留原本的資料', body: quotaMessage(error) ?? '請稍後再更新' });
+                    notify({ kind: 'err', title: 'K 線歷史沒有更新，保留原本的資料', body: quota });
                     return;
                 }
                 // 保留即時作畫；其他原因的失敗由使用者手動更新。
                 clearSeries();
                 setEmpty(true);
                 setHistoryError(true);
-                setHistoryQuota(quotaMessage(error));
+                setHistoryQuota(quota);
                 // 失敗也照畫即時：載入期間的成交全部補上（有成交就會清掉空狀態）
                 drawPendingOnly();
             })

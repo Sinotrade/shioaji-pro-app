@@ -361,7 +361,7 @@ export function IntradayChart({
     const [empty, setEmpty] = useState(false);
     const [historyError, setHistoryError] = useState(false);
     const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
-    // 上一次成功的歷史、之後收到的即時分鐘：更新失敗時用這兩份留著原本的走勢（#650）
+    // 上一次成功的歷史、之後收到的即時分鐘：流量用完、更新拿到空的結果時用這兩份留著原本的走勢（#650）
     const goodHistoryRef = useRef<{ key: string; bars: MinBar[] }>({ key: '', bars: [] });
     const liveMinutesRef = useRef<{ key: string; minutes: Map<number, MinBar> }>({ key: '', minutes: new Map() });
     const [reloadSeq, setReloadSeq] = useState(0);
@@ -1142,17 +1142,19 @@ export function IntradayChart({
         if (memo?.rev !== recentRevision) remember(historyMemoRef.current, historyKey, { rev: recentRevision, seen: { ...traded } });
         const goodKey = `${drawnKey}|${stream}`;
         if (liveMinutesRef.current.key !== goodKey) liveMinutesRef.current = { key: goodKey, minutes: new Map() };
-        // 更新失敗：上一次成功的歷史＋之後收到的即時分鐘；都沒有就照失敗處理
+        // 流量用完（或查不到流量）拿到空的結果：上一次成功的歷史＋之後收到的即時分鐘；
+        // 都沒有、或其他原因的失敗（403 等）就照失敗處理，清掉舊的走勢
         const keepOld = (error: unknown): MinBar[] => {
             const good = goodHistoryRef.current;
             const bars = new Map((good.key === goodKey ? good.bars : []).map((b) => [b.time, b]));
             for (const b of liveMinutesRef.current.minutes.values()) bars.set(b.time, b);
-            if (cancelled || !bars.size) throw error;
+            const why = quotaMessage(error);
+            if (cancelled || !why || !bars.size) throw error;
             stopWaiting();
             stopWaiting = reloadAfterRecovery(error,
                 { contract, start: recentStart, end: recentEnd, revision: recentRevision, usSessions }, setReloadSeq);
             void import('../lib/trade').then(({ notify }) =>
-                notify({ kind: 'err', title: '走勢歷史沒有更新，保留原本的資料', body: quotaMessage(error) ?? '請稍後再更新' }));
+                notify({ kind: 'err', title: '走勢歷史沒有更新，保留原本的資料', body: why }));
             return [...bars.values()].map((b) => ({ ...b })).sort((a, b) => a.time - b.time);
         };
         let kept = false;
