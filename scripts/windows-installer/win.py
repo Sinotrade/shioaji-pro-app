@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import ImageGrab
 
 u, k, a = C.WinDLL("user32", use_last_error=True), C.WinDLL("kernel32", use_last_error=True), C.WinDLL("advapi32", use_last_error=True)
+os.environ.pop("PSModulePath", None)  # that of PowerShell 7 breaks Windows PowerShell
 u.SetProcessDpiAwarenessContext(C.c_void_p(-4))
 T = Path(r"C:\t")
 OUT = T / "out"
