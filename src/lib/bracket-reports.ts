@@ -12,6 +12,7 @@
 
 import { createAccountQuery } from './account-query';
 import { accountRefKey, type AccountRef } from './bracket-core';
+import { readWithin } from './cancel-verification';
 import { fetchTrades } from './shioaji';
 import type { Trade } from './types/order';
 import type { OrderEventReport } from './order-report';
@@ -81,13 +82,16 @@ import.meta.hot?.dispose(() => { stop?.(); stop = null; });
 
 // One authoritative listing for concurrent entry, exit and OCO checks.
 const refreshing = new Map<string, Promise<Trade[]>>();
+/** A read that never answers counts as failed: retries would join it, and what
+ * waits for it (stops on hold) would wait for good. */
+export const REFRESH_TIMEOUT_MS = 15_000;
 export function refreshProtectionTrades(env: string, account: AccountRef) {
     const query = createAccountQuery();
     const key = [env, query.version, accountRefKey(account)].join('|');
     const running = refreshing.get(key);
     if (running) return running;
-    const task = query.read(account.account_type, account, current =>
-        fetchTrades(account.account_type, current, { refresh: true })).finally(() => refreshing.delete(key));
+    const task = readWithin(query.read(account.account_type, account, current =>
+        fetchTrades(account.account_type, current, { refresh: true })), REFRESH_TIMEOUT_MS).finally(() => refreshing.delete(key));
     refreshing.set(key, task);
     return task;
 }
