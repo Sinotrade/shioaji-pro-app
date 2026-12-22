@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ensureContract,
+    keepWarrantDetails,
     primeContract,
 } from '../lib/contracts-cache';
 import {
@@ -119,6 +120,8 @@ async function resolveContract(
 ): Promise<ContractInfo> {
     // 美股 `US:CODE` 一律走美股商品資訊，不打 region=TW 查詢
     if (isUsKey(code)) return ensureContract(code);
+    // 權證只憑代碼查不到詳細資料：之前拿到過的留著
+    if (type === 'WRT') return keepWarrantDetails(await resolveContractV2(code, type));
     if (type) return resolveContractV2(code, type);
     return ensureContract(code);
 }

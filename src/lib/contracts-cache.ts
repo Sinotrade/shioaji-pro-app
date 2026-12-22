@@ -37,16 +37,30 @@ function typedKey(code: string, type: SecurityType | undefined) {
     return `${type ?? 'AUTO'}:${code}`;
 }
 
-function rememberContract(contract: ContractInfo, requestedCode = contract.code) {
+/** 只憑代碼查權證時拿不到詳細資料（要先知道標的）：名稱是代碼，參考價、漲跌停、日期都是空的 */
+const bareWarrant = (c: ContractInfo) => c.security_type === 'WRT' && !c.update_date && !c.reference && !c.limit_up;
+
+/** 查到的權證沒有詳細資料、但之前已經從權證搜尋拿到過：留著原本的詳細資料，只更新識別欄位 */
+export function keepWarrantDetails(contract: ContractInfo): ContractInfo {
+    if (!bareWarrant(contract)) return contract;
+    const known = typedCache.get(typedKey(contract.code, 'WRT'));
+    if (!known || bareWarrant(known)) return contract;
+    return { ...known, exchange: contract.exchange, target_code: contract.target_code };
+}
+
+/** 回傳實際存下來的那一份 */
+function rememberContract(found: ContractInfo, requestedCode = found.code): ContractInfo {
+    const contract = keepWarrantDetails(found);
     // 美股只存 `US:CODE`（指數 `US:IND:CODE`）：不可佔用裸代碼，否則台股同名代碼會解析成美股
     if (contract.region === 'US') {
         cache.set(contractLinkKey(contract), contract);
-        return;
+        return contract;
     }
     cache.set(requestedCode, contract);
     cache.set(contract.code, contract);
     typedCache.set(typedKey(requestedCode, contract.security_type), contract);
     typedCache.set(typedKey(contract.code, contract.security_type), contract);
+    return contract;
 }
 
 async function resolveTypedContract(code: string, type?: SecurityType) {
@@ -71,6 +85,8 @@ export function primeContract(contract: ContractInfo) {
     emit();
 }
 
+/** 重讀時同時送出的查詢數 */
+const REFRESH_AT_ONCE = 8;
 const refreshSeq = new Map<string, number>();
 let refreshes = 0;
 
@@ -94,16 +110,30 @@ export async function refreshCachedContracts(
             contract,
         );
     }
+    // 第一次查詢還在路上的，回來的可能是異動前的資料：讀完再讀一次
+    if (!only) {
+        for (const { task } of pending.values()) {
+            void task.then(c => {
+                if (c.region === 'US' || (securityType && c.security_type !== securityType)) return;
+                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)]));
+            }).catch(() => undefined);
+        }
+    }
     if (targets.size === 0) return [];
     const seq = ++refreshes;
     for (const key of targets.keys()) refreshSeq.set(key, seq);
 
     const targetList = [...targets.values()];
-    const refreshed = await Promise.allSettled(
-        targetList.map((contract) =>
-            resolveTypedContract(contract.code, contract.security_type ?? undefined),
-        ),
-    );
+    const refreshed: PromiseSettledResult<ContractInfo>[] = [];
+    // 看過整份選擇權表的視窗可能有幾百個商品：一次最多讀幾個
+    let at = 0;
+    await Promise.all(Array.from({ length: Math.min(REFRESH_AT_ONCE, targetList.length) }, async () => {
+        while (at < targetList.length) {
+            const index = at++;
+            const { code, security_type } = targetList[index]!;
+            [refreshed[index]] = await Promise.allSettled([resolveTypedContract(code, security_type ?? undefined)]);
+        }
+    }));
     let changed = false;
     const failed: string[] = [];
     refreshed.forEach((result, index) => {
@@ -116,8 +146,10 @@ export async function refreshCachedContracts(
             if ((result.reason as { status?: unknown } | null)?.status !== 404) failed.push(key);
             return;
         }
-        const next = result.value;
-        if (sameContract(typedCache.get(key) ?? previous, next)) return;
+        const next = keepWarrantDetails(result.value);
+        const held = [cache, typedCache].flatMap(entries => [...entries.values()])
+            .filter(c => c.code === previous.code && c.security_type === previous.security_type);
+        if (held.every(c => sameContract(c, next))) return;
         for (const entries of [cache, typedCache]) {
             for (const [key, cached] of entries) {
                 if (
@@ -171,8 +203,7 @@ export async function ensureContract(
     })() : (async () => {
         // Contract V2 get() searches all security types when no type is
         // supplied, so auto-detection is one request instead of four 404s.
-        const contract = await resolveTypedContract(code, type);
-        rememberContract(contract, code);
+        const contract = rememberContract(await resolveTypedContract(code, type), code);
         if (contract.target_code) {
             registerCodeAlias(contract.target_code, contract.code);
         }
