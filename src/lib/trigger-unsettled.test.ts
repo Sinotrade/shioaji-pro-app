@@ -246,7 +246,7 @@ describe('a futures stop in the second after a manual close', () => {
     ] as const) for (const answers of [true, false]) {
         it(`touched just before the ${name} session closes, the position ${answers ? 'answers after it' : 'never answers'}: not sent, armed for the next session`, async () => {
             await close();
-            await boot(new Date(`${touched}+08:00`).getTime());
+            await boot(new Date(`${touched}+08:00`).getTime() - 2000); // boot takes 2 s
             if (answers) slowRead(() => 1, 1200);
             else m.positions.mockRejectedValue(new Error('offline'));
             await deal(1);
