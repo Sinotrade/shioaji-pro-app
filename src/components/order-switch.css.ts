@@ -26,7 +26,7 @@ export const depthCaption = style({
     height: '20px',
     lineHeight: '20px',
     padding: `0 ${vars.space.sm}`,
-    fontSize: '0.68rem',
+    fontSize: vars.fontSize[1],
     color: vars.color.mutedForeground,
     whiteSpace: 'nowrap',
     overflow: 'hidden',

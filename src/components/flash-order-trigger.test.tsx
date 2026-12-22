@@ -57,10 +57,10 @@ const hold: OrderPanelHold = () => {
 };
 
 const position = (net: number) => [{ account: accounts[0], id: 1, code: 'TXFR1', direction: net > 0 ? 'Buy' as const : 'Sell' as const, quantity: Math.abs(net), price: 100, last_price: 100, pnl: 0 }];
-const mount = async (opts: { order?: FlashOrderOpts; net?: number } = {}) => {
+const mount = async (opts: { order?: FlashOrderOpts; net?: number; held?: boolean } = {}) => {
     let r!: ReactTestRenderer;
-    const el = createElement(OrderPanelHoldContext.Provider, { value: hold },
-        createElement(FlashOrder, { contract: fut, trades: [], positions: opts.net ? position(opts.net) : [], orderOpts: opts.order, onOrderOptsChange: vi.fn() }));
+    const panel = createElement(FlashOrder, { contract: fut, trades: [], positions: opts.net ? position(opts.net) : [], orderOpts: opts.order, onOrderOptsChange: vi.fn() });
+    const el = opts.held ? createElement(OrderPanelHoldContext.Provider, { value: hold }, panel) : panel;
     await act(async () => {
         r = create(el, { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 21 * 22, addEventListener() {}, removeEventListener() {} }) });
     });
@@ -759,7 +759,7 @@ it.each([
     m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
     const back = deferred<string>();
     m.watch.mockReturnValue(back.promise);
-    const r = await mount({ order: PROTECT, net: 2 });
+    const r = await mount({ order: PROTECT, net: 2, held: true });
     await arm(r);
     await act(async () => { pressing(r); });
     expect(m.watch).toHaveBeenCalledTimes(1);
@@ -775,7 +775,7 @@ it('觸價單 place, move and delete hold the switch until answered, also when t
     m.add.mockReturnValue(add.promise);
     m.marks = new Map([['105.00', { buy: [{ id: 'tg-9', side: 'buy', price: 105, quantity: 1, kind: 'trigger', protects: false, paused: false, pending: false,
         editable: true, condition: 'above', title: '' } as unknown as LadderMark], sell: [] }]]);
-    const r = await mount();
+    const r = await mount({ held: true });
     await arm(r);
     await act(async () => { void r.root.findAll(n => n.type === 'div' && n.props['data-trigger'] === 'buy')[4]!.props.onClick(); });
     expect(m.add).toHaveBeenCalledTimes(1);
