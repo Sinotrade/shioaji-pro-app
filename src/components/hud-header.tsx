@@ -237,7 +237,7 @@ export function HudHeader({
 
     useEffect(() => {
         let cleanup: (() => void) | undefined;
-        listenTrayEvents(() => setServerMgrOpen(true)).then((un) => {
+        listenTrayEvents(openAwayFromFocus(() => setServerMgrOpen(true))).then((un) => {
             cleanup = un;
         });
         const t = setTimeout(() => checkForUpdates(true), 8000);

@@ -20,7 +20,7 @@ export function worksWhileTyping(e: KeyboardEvent): boolean {
 
 // ---- 對話框 ----
 
-// 設定、指令面板沒有 role，用 data-blocks-shortcuts 標示
+// 指令面板沒有 role，用 data-blocks-shortcuts 標示
 const LAYER = '[aria-modal="true"], [role="dialog"], [role="alertdialog"], [data-blocks-shortcuts]';
 
 // 委託確認、對話框、選單或浮層開著，或正在拖曳分頁：快捷鍵不作用
