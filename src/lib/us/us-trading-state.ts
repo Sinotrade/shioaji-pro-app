@@ -21,6 +21,7 @@ import { usReportLedger } from '../report-ledger';
 import { getApiBase } from '../runtime';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from '../server-info-store';
 import { serverReadsReady, subscribeServerIdentity } from '../server-identity';
+import { settleQtyChange, settleQtyChangesByUpdate } from '../qty-change-guard';
 import { ensureStream, getStreamStatus, onAnyTick, onOrderEvent, onUsTickStreamReset, subscribeStatusStore } from '../stream';
 import { retainQuote } from '../quote-ownership';
 import { isUsIndexKey, usLinkKey } from '../contract-key';
@@ -264,6 +265,7 @@ export function refreshUsAccount(account: Account): Promise<void> {
     const generation = hintGeneration;
     const buffer: OrderEventReport[] = [];
     duringQuery.set(k, buffer);
+    const startedAt = Date.now();
     const run = fetchUsTrades(account, true).then(rows => {
         // 換了伺服器：結果作廢；模式穩定後的重查由 startUsTradingState 觸發
         if (base !== getApiBase()) return;
@@ -278,6 +280,7 @@ export function refreshUsAccount(account: Account): Promise<void> {
         // 期間的回報有套不上的：快照可能比回報舊 → 數量取較大值不倒退，再查一次確認
         if (unapplied) merged = keepMonotonic(merged, account);
         publish({ trades: merged, updatedAt: Date.now(), error: null });
+        settleQtyChangesByUpdate(account, startedAt);
         void fillMissingExchanges();
         if (unapplied) scheduleAccountRefetch(account);
         // 最後一個待對帳帳戶由單一帳戶重查完成（例如全部重查曾失敗）：重算提示；
@@ -552,7 +555,11 @@ function onUsReport(report: OrderEventReport) {
     if (!account) return; // 不是本 App 可交易的 H 帳戶
     duringQuery.get(keyOf(account))?.push(report);
     const projected = projectUsReport(state.trades, report, account);
-    if (projected) { publish({ trades: projected }); void fillMissingExchanges(); }
+    if (projected) {
+        publish({ trades: projected });
+        if (report.kind === 'order') settleQtyChange(report.id);
+        void fillMissingExchanges();
+    }
     else scheduleAccountRefetch(account);
     // 成交會改變庫存（美股委託回報只有新單／刪單／減量，不改成交量）
     if (report.kind === 'deal') scheduleDealPositionsRefresh();

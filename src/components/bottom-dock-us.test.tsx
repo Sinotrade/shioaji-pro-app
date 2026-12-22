@@ -77,6 +77,17 @@ it('reduces by whole shares through the US reduce action', async () => {
     expect(all()).toContain('減量 3 股已送出');
 });
 
+it('an unknown reduction closes the box and says to check first', async () => {
+    m.reduce.mockRejectedValue(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }));
+    await mount();
+    await act(async () => { btn(/^減量$/)!.props.onClick(); });
+    const input = () => view.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '減少股數')[0];
+    await act(async () => { input()!.props.onChange({ target: { value: '3' } }); });
+    await act(async () => { await btn(/確認減量/)!.props.onClick(); });
+    expect(input()).toBeUndefined();
+    expect(all()).toContain('減量結果不確定，可能已減少 3 股');
+});
+
 it('changes price in two confirmed steps and shows both results', async () => {
     m.cancel.mockResolvedValue({ confirmed: true, cancelled: '8' });
     m.place.mockResolvedValue({ order: { id: 't2', seqno: '21157800' }, status: { status: 'PendingSubmit' } });

@@ -9,6 +9,7 @@
 
 import { getAccountState } from '../account-store';
 import { canTrade } from '../account-tradable';
+import { classifyOrderError } from '../order-outcome';
 import { checkUsOrderAllowed } from '../risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../server-info-store';
 import type { Account } from '../types/portfolio';
@@ -170,7 +171,11 @@ export async function reduceUsTrade(row: AccountedUsTrade, reduceBy: number): Pr
         return trade;
     } catch (error) {
         if (isUsCancelTooEarly(error instanceof Error ? error.message : String(error))) throw new UsCancelTooEarlyError();
-        throw Object.assign(new Error(usErrorText(error)), { cause: error });
+        const kind = classifyOrderError(error);
+        // 可能已經減了：重查帳戶，畫面才會是新的剩餘股數
+        if (kind === 'unknown') void refreshUsAccount(account).catch(() => undefined);
+        throw Object.assign(new Error(usErrorText(error)), { cause: error,
+            ...(kind === 'unknown' ? { mutationOutcomeUnknown: true } : kind === 'not-sent' ? { mutationNotStarted: true } : {}) });
     }
 }
 

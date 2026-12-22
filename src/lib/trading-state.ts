@@ -23,6 +23,7 @@ import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { hasOrderNo } from './order-status-label';
 import { takeMutationIntent, type MutationIntent } from './mutation-intent';
+import { settleQtyChange, settleQtyChangesByUpdate } from './qty-change-guard';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
@@ -1029,6 +1030,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                     if (readOrders) try {
                         // Initial/manual reconciliation stays authoritative:
                         // refresh:true runs update_status(account) (accounting quota).
+                        const startedAt = Date.now();
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
                         const awaiting = ordersAwaitedByDeals(account);
@@ -1036,7 +1038,10 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
                         // #489: the read supplied an order its parked fills waited for (its
                         // place_order reply was lost). Replay them as a late reply would.
-                        else for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                        else {
+                            for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                            settleQtyChangesByUpdate(account, startedAt);
+                        }
                     } catch (e) {
                         ordersOk = false;
                         failed.add('orders');
@@ -1837,6 +1842,7 @@ function start() {
                 releasePendingDeals(report.id);
                 rememberOrderReport(report);
                 confirmMutation(report);
+                settleQtyChange(report.id);
             } else {
                 const known = state.trades.some(t => t.order.id === report.id);
                 const previous = pendingOrders.get(key);

@@ -10,6 +10,7 @@ import { ArrowRight, CheckCircle2, Circle, Loader2, XCircle } from 'lucide-react
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getAccountState, subscribeAccounts, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
+import { classifyOrderError } from '../lib/order-outcome';
 import { orderNumber, orderStatusLabel } from '../lib/order-status-label';
 import { captureServerMode, subscribeServerInfo, type ServerModeGuard } from '../lib/server-info-store';
 import type { AccountedUsTrade, UsOrderReq } from '../lib/types/us';
@@ -124,7 +125,12 @@ export function UsOrderActions({ t }: { t: AccountedUsTrade }) {
             setReducing(false);
             setReduceQty('');
         } catch (e) {
-            setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+            const text = e instanceof Error ? e.message : String(e);
+            if (classifyOrderError(e) === 'unknown') {
+                setReducing(false);
+                setReduceQty('');
+                setMsg({ kind: 'err', text: `減量結果不確定，可能已減少 ${n} 股；請先更新委託再決定是否重送（${text}）` });
+            } else setMsg({ kind: 'err', text });
         } finally { setBusy(false); }
     };
 

@@ -396,3 +396,18 @@ it('#563 直接傳入 id 清單也逐筆拒絕，兩筆不能互相搶鎖或被�
     ]);
     expect(m.post.mock.calls.filter(([p]) => p.endsWith('/cancel_order')).map(([, b]) => b.trade_id)).toEqual(['fixture']);
 });
+
+it('after an unknown quantity change the order takes no other one until settled; cancel still goes out', async () => {
+    const { settleQtyChange } = await import('./qty-change-guard');
+    const sent = (path: string) => m.post.mock.calls.filter(c => c[0] === path).length;
+    m.post.mockRejectedValueOnce(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }));
+    await expect(updateOrderQty('fixture', 1)).rejects.toMatchObject({ mutationOutcomeUnknown: true });
+    // the list still shows the old remainder: the same target would reduce twice
+    await expect(updateOrderQty('fixture', 1)).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('上一次改量') });
+    expect(sent('/api/v1/order/update_qty')).toBe(1);
+    await cancelOrder('fixture');
+    expect(sent('/api/v1/order/cancel_order')).toBe(1);
+    settleQtyChange('fixture');
+    await updateOrderQty('fixture', 1);
+    expect(sent('/api/v1/order/update_qty')).toBe(2);
+});

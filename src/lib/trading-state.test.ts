@@ -2209,6 +2209,15 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
             await deliver(byId('v1:FO:FSTREAM:RESET1:10')); // UpdateQty cancel_quantity 1
             expect(reasons('orders')).toContain('mutation-outcome'); // 'other' still unconfirmed
         });
+        it('改量結果不明後鎖住的委託，收到這筆的委託回報才放開', async () => {
+            const known = await working();
+            const { guardQtyChange } = await import('./qty-change-guard');
+            const send = () => guardQtyChange(known.account!, 'fx04', async () => 'sent');
+            await guardQtyChange(known.account!, 'fx04', async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+            await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+            await deliver(byId('v1:FO:FSTREAM:RESET1:10')); // UpdateQty
+            await expect(send()).resolves.toBe('sent');
+        });
         it('clears the reason when the only unconfirmed change is confirmed', async () => {
             const known = await working();
             const { observeTradeMutation } = await import('./trade-mutations');
@@ -2960,4 +2969,37 @@ it('a mode confirmed on another server does not hide this server’s rows', asyn
         info.forgetServerInfo(home);
         expect(store.positionRowsCurrent(account)).toBe(true);
     } finally { base.mockRestore(); }
+});
+
+describe('改量結果不明後的鎖', () => {
+    const row = () => ({
+        contract: { code: '2330', security_type: 'STK', exchange: 'TSE' },
+        order: { id: 'lock1', seqno: 'lock1', ordno: 'X0001', action: 'Sell', price: 100, quantity: 3, order_lot: 'Common', account: mocks.account },
+        status: { id: 'lock1', status: 'Submitted', status_code: '00', msg: '', order_ts: epoch, order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
+    });
+    it('更新委託完成才放開；查詢失敗、或在結果不明之前就開始的查詢都不算', async () => {
+        const { guardQtyChange } = await import('./qty-change-guard');
+        const account = { ...mocks.account } as Account;
+        const send = () => guardQtyChange(account, 'lock1', async () => 'sent');
+        const update = () => act(async () => { vi.advanceTimersByTime(60_000); await store.refreshTradingState('orders'); });
+        const lock = () => guardQtyChange(account, 'lock1', async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        let answer: ((rows: unknown[]) => void) | undefined;
+        mocks.trades.mockImplementationOnce(() => new Promise(r => { answer = r as never; }));
+        await act(async () => {
+            vi.advanceTimersByTime(60_000);
+            const early = store.refreshTradingState('orders');
+            for (let i = 0; i < 50 && !answer; i++) await Promise.resolve();
+            vi.advanceTimersByTime(1_000);
+            await lock();
+            answer!([row()]);
+            await early;
+        });
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        mocks.trades.mockRejectedValueOnce(new Error('503'));
+        await update();
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        mocks.trades.mockResolvedValue([row()]);
+        await update();
+        await expect(send()).resolves.toBe('sent');
+    });
 });

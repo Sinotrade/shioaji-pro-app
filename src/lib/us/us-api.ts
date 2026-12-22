@@ -13,6 +13,7 @@
 // 每個帳戶請求都明確帶 account_type "H"：H 與 S 可能共用 broker／account id。
 // 美股不呼叫 observeTradeResponse：台股委託狀態只收 S／F。
 
+import { guardQtyChange } from '../qty-change-guard';
 import { createAccountQuery } from '../account-query';
 import { apiGet, apiPost } from '../api';
 import { sendOrderMutation } from '../shioaji';
@@ -115,7 +116,7 @@ export function reduceUsOrderQty(tradeId: string, reduceBy: number, account: Acc
     if (!Number.isSafeInteger(reduceBy) || reduceBy < 1) {
         return Promise.reject(Object.assign(new Error('減量股數至少 1 股'), { mutationNotStarted: true as const }));
     }
-    return afterUsMutation(sendOrderMutation<UsTrade>('/api/v1/order/update_qty', { trade_id: tradeId, quantity: reduceBy }, h));
+    return afterUsMutation(guardQtyChange(h, tradeId, () => sendOrderMutation<UsTrade>('/api/v1/order/update_qty', { trade_id: tradeId, quantity: reduceBy }, h)));
 }
 
 /** 美股下單／刪單／減量之後（成功或結果不明）：可下單金額會變，重查美股餘額 */

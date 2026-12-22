@@ -157,6 +157,17 @@ describe('reduceUsTrade', () => {
         await expect(reduceUsTrade(row(), 1)).rejects.toBeInstanceOf(UsCancelTooEarlyError);
     });
 
+    it('an unknown result stays unknown for the caller and the account is read again', async () => {
+        m.reduce.mockRejectedValue(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }));
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationOutcomeUnknown: true });
+        expect(m.refresh).toHaveBeenCalledWith(H);
+    });
+
+    it('a change that was not sent stays "not sent"', async () => {
+        m.reduce.mockRejectedValue(Object.assign(new Error('上一次改量的結果還沒確認'), { mutationNotStarted: true }));
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationNotStarted: true });
+    });
+
     it('refuses to reduce an order with nothing left', async () => {
         await expect(reduceUsTrade(row({ status: 'Filled', deal_quantity: '10' }), 1)).rejects.toThrow('1 到 0');
         expect(m.reduce).not.toHaveBeenCalledWith('t1', 1, H);

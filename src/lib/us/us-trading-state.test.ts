@@ -77,6 +77,31 @@ describe('UpdateQty is idempotent (order_quantity sets the absolute state)', () 
     });
 });
 
+describe('減量結果不明後的鎖', () => {
+    const lock = async () => {
+        const { guardQtyChange } = await import('../qty-change-guard');
+        await guardQtyChange(H, '4cb2f7e1', async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        return () => guardQtyChange(H, '4cb2f7e1', async () => 'sent');
+    };
+    it('重查完成才放開', async () => {
+        const send = await lock();
+        m.trades.mockRejectedValueOnce(new Error('503'));
+        await us.refreshUsAccount(H).catch(() => undefined);
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        m.trades.mockResolvedValueOnce([row()]);
+        await us.refreshUsAccount(H);
+        await expect(send()).resolves.toBe('sent');
+    });
+    it('收到這筆的減量回報就放開', async () => {
+        us.startUsTradingState();
+        m.trades.mockResolvedValueOnce([row()]);
+        await us.refreshUsAccount(H);
+        const send = await lock();
+        m.onEvent!(normalizeOrderEvent(fx.orderUpdateQty));
+        await expect(send()).resolves.toBe('sent');
+    });
+});
+
 describe('refresh boundaries', () => {
     it('re-applies reports received while the snapshot query was in flight', async () => {
         us.startUsTradingState();
