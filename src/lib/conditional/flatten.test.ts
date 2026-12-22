@@ -22,7 +22,7 @@ const m = vi.hoisted(() => ({
     cancelOpts: null as unknown,
     tradesOpts: null as unknown,
 }));
-vi.mock('../stream', () => ({ onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
+vi.mock('../stream', () => ({ getQuote: () => undefined, onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
 vi.mock('../server-info-store', () => ({ captureServerMode: () => () => m.same }));
 vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: m.accounts ?? [F, S] }) }));
 vi.mock('../account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
@@ -44,7 +44,10 @@ const pos = (over: Partial<AccountedPosition> & Record<string, unknown>): Accoun
 const working = (id: string, code: string, account: Account) => ({ contract: { code, target_code: code }, order: { id, account, quantity: 1 },
     status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, deals: [] } });
 
+/** a weekday, every product trading */
+const DAY = new Date('2026-12-22T10:00:00+08:00');
 beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: DAY });
     m.same = true;
     m.accounts = m.contract = null;
     m.before.mockReset();
@@ -53,6 +56,72 @@ beforeEach(() => {
     m.trades.mockResolvedValue([]);
     m.positions.mockResolvedValue([]);
     m.place.mockResolvedValue({ order: { id: 'x' }, status: { status: 'PendingSubmit' } });
+});
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe('outside trading hours (期交所盤前不收範圍市價；13:45–14:50 不收單)', () => {
+    const at = (iso: string) => vi.setSystemTime(new Date(`${iso}:00+08:00`));
+    const acct = { account_type: 'F' as const, broker_id: 'bf', account_id: 'f1' };
+    const hold = (...rows: [string, number][]) => {
+        m.positions.mockImplementation(async (a: Account) => a === F ? rows.map(([code, quantity], id) => ({ id, code, direction: 'Buy', quantity })) : []);
+        m.trades.mockImplementation(async (a: Account) => a === F ? rows.map(([code]) => working(`w-${code}`, code, F)) : []);
+        m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }]);
+    };
+    /** which of these products' conditional orders were stopped */
+    const run = async (scope: Parameters<typeof executeFlatten>[0], codes: string[]) => {
+        const stopped: string[] = [];
+        const r = await executeFlatten(scope, { sleep: noWait, stopConditional: async canClose => {
+            stopped.push(...codes.filter(c => canClose(acct, [c])));
+            return { stopped: stopped.length, failed: [] };
+        } });
+        return { r, stopped, touched: m.order.filter(o => o.startsWith('cancel') || o.startsWith('place')) };
+    };
+
+    it.each([['2026-12-22T14:55', 5], ['2026-12-22T08:35', 10]])('%s, %i lots: closed at market, not range market', async (time, quantity) => {
+        at(time);
+        hold(['TXFJ6', quantity]);
+        const { stopped } = await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+        expect(stopped).toEqual(['TXFJ6']);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]![3]).toBe(quantity);
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover', futuresPriceType: 'MKT' });
+    });
+
+    it.each([['2026-12-22T14:55', 6, '5 口'], ['2026-12-22T08:35', 11, '10 口'], ['2026-12-22T14:00', 1, '14:50']])(
+        '%s, %i lots: cannot be closed now — its conditions and orders stay, and it says why', async (time, quantity, why) => {
+            at(time);
+            hold(['TXFJ6', quantity]);
+            const { r, stopped, touched } = await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+            expect([stopped, touched]).toEqual([[], []]);
+            expect(r.untouched!.join()).toContain(why);
+            expect(r.untouched!.join()).toContain('條件單與委託保留');
+        });
+
+    it('此帳戶 before the night open: only the product above the limit is left alone', async () => {
+        at('2026-12-22T14:55');
+        hold(['TXFJ6', 6], ['MXFJ6', 2]);
+        const { r, stopped, touched } = await run({ type: 'account', account: acct }, ['TXFJ6', 'MXFJ6']);
+        expect(stopped).toEqual(['MXFJ6']);
+        expect(touched).toEqual(['cancel:w-MXFJ6', 'place:MXFJ6']);
+        expect(r.untouched).toHaveLength(1);
+    });
+
+    it('the positions cannot be read before the open: nothing is touched', async () => {
+        at('2026-12-22T14:55');
+        hold(['TXFJ6', 1]);
+        m.positions.mockRejectedValue(new Error('timeout'));
+        const { r, stopped, touched } = await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+        expect([stopped, touched]).toEqual([[], []]);
+        expect(r.untouched!.join()).toContain('持倉查詢失敗');
+    });
+
+    it('in trading hours the positions are not read twice', async () => {
+        hold(['TXFJ6', 6]);
+        await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ futuresPriceType: 'MKP' });
+        expect(m.order.indexOf('cancel:w-TXFJ6')).toBeLessThan(m.order.indexOf('positions:f1'));
+    });
 });
 
 describe('planFlatten', () => {
@@ -476,7 +545,7 @@ describe('flatten hardening', () => {
         await vi.advanceTimersByTimeAsync(ms);
         return r;
     };
-    beforeEach(() => { vi.useFakeTimers(); stopConditional.mockClear(); });
+    beforeEach(() => { vi.useFakeTimers({ now: DAY }); stopConditional.mockClear(); });
     afterEach(() => { vi.useRealTimers(); });
 
     it('an order listing that never answers ends after 15 s: that account is not closed, the others are', async () => {

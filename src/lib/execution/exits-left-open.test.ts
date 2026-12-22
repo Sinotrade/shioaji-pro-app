@@ -12,14 +12,14 @@ const working = [program({ status: 'working', filled: 0 })];
 
 it('an exit that ended with lots left says how many are still open, once', () => {
     const ended = [program({ status: 'ended', filled: 5 })];
-    expect(exitsLeftOpen(working, ended)).toEqual([{ code: 'TXFJ6', filled: 5, left: 7 }]);
+    expect(exitsLeftOpen(working, ended)).toEqual([{ code: 'TXFJ6', filled: 5, left: 7, range: false }]);
     expect(exitsLeftOpen(ended, ended)).toEqual([]);
     expect(exitsLeftOpen([], ended)).toEqual([]);
 });
 
 it('an exit that was placed and ended between two reads is told too', () => {
     const idle = [{ ...working[0]!, levels: [{ ...working[0]!.levels[0]!, orders: [] }] }];
-    expect(exitsLeftOpen(idle, [program({ status: 'ended', filled: 0 })])).toEqual([{ code: 'TXFJ6', filled: 0, left: 12 }]);
+    expect(exitsLeftOpen(idle, [program({ status: 'ended', filled: 0 })])).toEqual([{ code: 'TXFJ6', filled: 0, left: 12, range: false }]);
 });
 
 it('a filled exit, an opening entry, 收盤前平倉 and an order that ended with its session say nothing here', () => {
@@ -31,5 +31,5 @@ it('a filled exit, an opening entry, 收盤前平倉 and an order that ended wit
 
 it('a stop or take trigger (its entry order closes) counts as an exit', () => {
     expect(exitsLeftOpen(working, [program({ status: 'ended', filled: 0, kind: 'trigger', role: 'entry' })]))
-        .toEqual([{ code: 'TXFJ6', filled: 0, left: 12 }]);
+        .toEqual([{ code: 'TXFJ6', filled: 0, left: 12, range: false }]);
 });

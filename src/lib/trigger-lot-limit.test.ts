@@ -1,5 +1,4 @@
-// 期交所每筆委託口數上限在觸價引擎：停損停利超過市價單上限改送範圍市價 IOC（一張、不拆單、
-// 不自動補送）；進場單不改價別。券商 I/O 全部是假的，沒有送出委託。
+// 期交所每筆委託口數上限在觸價引擎：超過就整張不送、不改價別，馬上說部位還在。券商 I/O 全部是假的，沒有送出委託。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 
@@ -112,14 +111,18 @@ describe('exits above the market-order limit', () => {
     it.each([
         ['夜盤 6 口', '2026-12-22T21:00:00+08:00', 6],
         ['日盤 11 口', '2026-12-22T10:00:00+08:00', 11],
-    ])('%s：一張範圍市價 IOC，並說明原因', async (_name, time, quantity) => {
+    ])('%s：不送、不改價別，立刻說部位還在與口數', async (_name, time, quantity) => {
         at(time);
         await fire({ quantity });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(said()).toContain('觸價單未送出');
+        expect(said()).toContain(`仍有 ${quantity} 口`);
+    });
+
+    it('使用者選範圍市價：上限內照送範圍市價', async () => {
+        await fire({ quantity: 8, send: { type: 'MKP' } });
         expect(m.place).toHaveBeenCalledOnce();
-        expect(place()[2]).toBeNull();
-        expect(place()[3]).toBe(quantity);
         expect(place()[4]).toMatchObject({ futuresPriceType: 'MKP' });
-        expect(said()).toContain('改用範圍市價');
     });
 
     it.each([
@@ -131,34 +134,14 @@ describe('exits above the market-order limit', () => {
         expect(m.place).toHaveBeenCalledOnce();
         expect(place()[4]).not.toHaveProperty('futuresPriceType');
     });
-
-    it('沒有收單：立刻說部位仍在與口數，不補送', async () => {
-        m.place.mockRejectedValue(Object.assign(new Error('無同方限價委託'), { mutationNotStarted: true }));
-        await fire({ quantity: 8 });
-        expect(m.place).toHaveBeenCalledOnce();
-        expect(said()).toContain('無同方限價委託');
-        expect(said()).toContain('仍有 8 口');
-    });
-
-    it('只成交一部分：說剩下幾口，不補送', async () => {
-        await fire({ quantity: 8 });
-        (m as unknown as { trades: unknown[] }).trades = [{ contract: { code: 'TXFJ6', security_type: 'FUT' },
-            order: { id: 'exit-1', action: 'Sell', quantity: 8, account: F1 },
-            status: { id: 'exit-1', status: 'Cancelled', deal_quantity: 3, cancel_quantity: 5, deals: [{ seq: '1', price: 47990, quantity: 3, ts: Date.now() / 1000 }] } }];
-        await vi.advanceTimersByTimeAsync(3100);
-        await flush();
-        (m as unknown as { trades: unknown[] }).trades = [];
-        expect(said()).toContain('仍有 5 口');
-        expect(m.place).toHaveBeenCalledOnce();
-    });
 });
 
 describe('when set', () => {
-    it('平倉用途超過夜盤上限：建立時就說會改用範圍市價', async () => {
+    it('平倉用途超過夜盤上限：建立時就說會送不出去', async () => {
         await boot();
         expect(await addStop({ quantity: 6 })).toBeTruthy();
         expect(said()).toContain('夜盤 5 口');
-        expect(said()).toContain('範圍市價');
+        expect(said()).toContain('不會送出');
     });
     it('市價進場超過日夜盤上限：不建立，提示範圍市價', async () => {
         await boot();

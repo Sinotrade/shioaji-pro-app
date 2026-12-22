@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, exitWithinLimit, lotBound, lotLimitProblem, taifexSession } from './taifex-order-limit';
+import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, exitLimitProblem, flattenPrice, lotBound, lotLimitProblem, taifexSession } from './taifex-order-limit';
 
 const c = (root: string, kind?: string, st: 'FUT' | 'OPT' | 'STK' = 'FUT') => ({ code: `${root}A7`, root, security_type: st, ...(kind ? { underlying_kind: kind } : {}) });
 const TXF = c('TXF', 'I');
@@ -43,7 +43,7 @@ it('限價與範圍市價上限：期貨 100、選擇權 200、股票類 499、�
 it('股票不受這個規定影響', () => {
     const s = c('233', undefined, 'STK');
     expect(lotLimitProblem(s, { price_type: 'MKT', quantity: 1000 })).toBeNull();
-    expect(exitWithinLimit(s, 1000)).toEqual({});
+    expect(exitLimitProblem(s, { price_type: 'MKT', quantity: 1000 })).toBeNull();
     expect(conditionLimitProblem(s, { entry: true, quantity: 1000, market: true })).toBeNull();
 });
 
@@ -53,13 +53,23 @@ it('沒有夜盤的股票期貨：收盤後的單算下一個日盤，上限 10 
     expect(lotLimitProblem(stock, { price_type: 'MKT', quantity: 11 }, at('2026-12-22T14:00'))).toContain('日盤');
 });
 
-it('平倉：上限內市價；超過改範圍市價；盤前超過、或超過 100 口就說明不能送', () => {
+const plain = (t: string | null) => t?.replace(/[\u2060-\u2064]/g, '');
+it('平倉超過上限：說明原因、部位還在、還有幾口；反手寫持有的口數', () => {
     const night = at('2026-12-22T21:00');
-    expect(exitWithinLimit(TXF, 5, night)).toEqual({});
-    expect(exitWithinLimit(TXF, 100, night)).toMatchObject({ futuresPriceType: 'MKP', note: expect.stringContaining('夜盤') });
-    expect(exitWithinLimit(TXF, 101, night)).toMatchObject({ problem: expect.stringContaining('100 口') });
-    expect(exitWithinLimit(TXF, 10, at('2026-12-22T08:35'))).toEqual({});
-    expect(exitWithinLimit(TXF, 11, at('2026-12-22T08:35'))).toMatchObject({ problem: expect.stringContaining('盤前') });
+    expect(exitLimitProblem(TXF, { price_type: 'MKT', quantity: 5 }, night)).toBeNull();
+    expect(plain(exitLimitProblem(TXF, { price_type: 'MKT', quantity: 6 }, night))).toMatch(/夜盤市價單每筆最多 5 口.*仍有 6 口/);
+    expect(plain(exitLimitProblem(TXF, { price_type: 'MKT', quantity: 6, held: 3 }, night))).toContain('仍有 3 口');
+    expect(plain(exitLimitProblem(TXF, { price_type: 'MKP', quantity: 101 }, night))).toContain('100 口');
+});
+
+it('全平並取消：盤中範圍市價，盤前（日盤、夜盤 15:00、夜盤 17:25）市價；超過上限就說送不出去', () => {
+    expect(flattenPrice(TXF, 11, at('2026-12-22T10:00'))).toEqual({ futuresPriceType: 'MKP' });
+    expect(flattenPrice(TXF, 6, at('2026-12-22T15:00'))).toEqual({ futuresPriceType: 'MKP' });
+    expect(flattenPrice(TXF, 5, at('2026-12-22T14:59'))).toEqual({ futuresPriceType: 'MKT' });
+    expect(flattenPrice(TXF, 6, at('2026-12-22T14:59'))).toMatchObject({ problem: expect.stringContaining('5 口') });
+    expect(flattenPrice(TXF, 10, at('2026-12-22T08:35'))).toEqual({ futuresPriceType: 'MKT' });
+    expect(flattenPrice(TXF, 11, at('2026-12-22T08:35'))).toMatchObject({ problem: expect.stringContaining('10 口') });
+    expect(flattenPrice(c('RHF', 'E'), 5, at('2026-12-22T17:20'))).toEqual({ futuresPriceType: 'MKT' });
 });
 
 it('條件單：市價進場依有效期內的盤別判斷，平倉用途只提醒', () => {
@@ -75,5 +85,5 @@ it('條件單：市價進場依有效期內的盤別判斷，平倉用途只提�
     expect(conditionLimitProblem(TXF, { entry: false, market: true, quantity: 60 }, day)).toBeNull();
     expect(conditionLimitProblem(TXF, { entry: false, market: true, quantity: 101 }, day)).toContain('100 口');
     expect([exitLimitNotice(TXF, 5), entryLimitNotice(TXF, 5)]).toEqual([null, null]);
-    expect(exitLimitNotice(TXF, 6)).toContain('範圍市價');
+    expect(exitLimitNotice(TXF, 6)).toContain('不會送出');
 });
