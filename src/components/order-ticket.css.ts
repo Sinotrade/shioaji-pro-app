@@ -519,6 +519,13 @@ export const feedback = style({
 });
 
 // 括號單 損/利：兩個價格欄在窄面板（~200px）時換行成兩列，不裁切數字
+const runsIn = style({ fontSize: vars.fontSize[1], minHeight: vars.controlHeight.sm, display: 'flex', alignItems: 'center' });
+/** 括號單的停損停利由哪裡執行 */
+export const bracketRunsIn = styleVariants({
+    background: [runsIn, { color: vars.color.mutedForeground }],
+    window: [runsIn, { color: vars.color.warning }],
+});
+
 export const bracketInputs = style({
     display: 'flex',
     flexWrap: 'wrap',

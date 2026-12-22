@@ -257,7 +257,7 @@ export async function placeQuickOrder(
     const futuresPriceType = price === null && opts?.futuresPriceType === 'MKP' ? 'MKP' : 'MKT';
     // 每筆口數上限（期交所）：確認視窗之前就擋；價別在確認之後不再改
     // 呼叫端看得懂多筆委託時，超過的拆成幾筆，不改價別與總口數
-    const lotOrder = { price_type: price === null ? futuresPriceType : 'LMT' as const, quantity };
+    const lotOrder: { price_type: 'LMT' | 'MKT' | 'MKP'; quantity: number } = { price_type: price === null ? futuresPriceType : 'LMT', quantity };
     const planParts = (): number[] => {
         if (!isFuturesContract(contract)) return [quantity];
         if (!opts?.split) {

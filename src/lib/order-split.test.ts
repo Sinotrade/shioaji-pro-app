@@ -11,7 +11,7 @@ const tpe = (d: string, t: string) => new Date(`${d}T${t}:00+08:00`).getTime();
 const DAY = tpe('2026-12-22', '10:00');
 const NIGHT = tpe('2026-12-22', '21:00');
 const TXF = { code: 'TXFR1', target_code: 'TXFA7', security_type: 'FUT', exchange: 'TAIFEX', underlying_kind: 'I' } as ContractBase;
-const TXO = { code: 'TXO27000A7', security_type: 'OPT', exchange: 'TAIFEX', underlying_kind: 'I' } as ContractBase;
+const TXO = { code: 'TXO27000A7', security_type: 'OPT', exchange: 'TAIFEX', underlying_kind: 'I' } as unknown as ContractBase;
 const ACCOUNT = { account_type: 'F' as const, broker_id: 'F1', account_id: 'demo' };
 const job = (parts: number[]) => ({ contract: TXF, account: ACCOUNT, action: 'Sell' as const, parts });
 const trade = (id: string) => ({ order: { id }, status: { status: 'PendingSubmit' } }) as unknown as Trade;

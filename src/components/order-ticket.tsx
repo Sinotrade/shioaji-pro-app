@@ -24,7 +24,7 @@ import {
 } from '../lib/bracket';
 import { BracketStatusList } from './bracket-status';
 import { ConditionalBracketCards } from './conditional-panel';
-import { backgroundOwnerForNew, createBackgroundBracket } from '../lib/execution/background';
+import { backgroundOwnerForNew, createBackgroundBracket, useBackgroundSetting } from '../lib/execution/background';
 import { backgroundBracketEligible, bracketRequestFor } from '../lib/execution/background-bracket';
 import { usePickedPrice } from '../lib/price-sync';
 import { maskAccountId, maskName, secretAccount, usePrivacyMode } from '../lib/privacy';
@@ -48,7 +48,7 @@ import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT,
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
-import { getAutoSplit, sendParts, splitConfirmNote, splitParts, splitStoppedText } from '../lib/order-split';
+import { getAutoSplit, mayNeedSplit, sendParts, splitConfirmNote, splitParts, splitStoppedText, STAYS_IN_WINDOW } from '../lib/order-split';
 import { exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
 import { OrderSplitRow } from './order-split-row';
 import type { AccountRef } from '../lib/bracket-core';
@@ -219,6 +219,11 @@ function TwOrderTicket({
     const [armed, setArmed] = useState(false);
     const [busy, setBusy] = useState(false);
     const [bracketOn, setBracketOn] = useState(false);
+    const backgroundOn = useBackgroundSetting() === true;
+    // 自動拆單: the background engine sends an exit as one order only, so a
+    // bracket whose market exit may need several stays in this window
+    const bracketNeedsSplit = isFutures && mayNeedSplit(contract, { quantity: qty, market: true });
+    const bracketStays = bracketOn && backgroundOn && bracketNeedsSplit;
     const [stopPrice, setStopPrice] = useState('');
     const [takePrice, setTakePrice] = useState('');
     const [feedback, setFeedback] = useState<{
@@ -498,7 +503,7 @@ function TwOrderTicket({
                 if (!bracketEnv) {
                     throw new Error('伺服器模式（模擬／正式）尚未確認，括號單未送出');
                 }
-                if (backgroundBracketEligible(isFutures, contract.security_type)) {
+                if (backgroundBracketEligible(isFutures, contract.security_type) && !bracketNeedsSplit) {
                     const owner = await backgroundOwnerForNew({ liveOn: bracketEnv });
                     if (typeof owner === 'object') throw new Error(`${owner.refused}；進場單未送出`);
                     bracketOwner = owner;
@@ -525,7 +530,7 @@ function TwOrderTicket({
                             ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
                             : ''
                     }${!isFutures && daytradeShort && action === 'Sell' ? '・現股當沖' : ''}${
-                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : ''}${parts.length > 1 ? `・${splitConfirmNote(parts)}` : ''}`,
+                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : bracketStays ? `・${STAYS_IN_WINDOW}` : ''}${parts.length > 1 ? `・${splitConfirmNote(parts)}` : ''}`,
                     accountLabel: accountConfirmLabel(orderAccount),
                 }, { serverMode: sameServerMode });
                 if (!approved) throw new Error(CONFIRM_CANCELLED);
@@ -615,7 +620,7 @@ function TwOrderTicket({
                 placed: { trade, account: orderAccount },
             });
             const exitNotice = bracketOn && isFutures ? exitLimitNotice(contract, qty, getAutoSplit()) : null;
-            if (exitNotice) notify({ kind: 'info', title: '停損停利的口數上限', body: `${contract.code}：${exitNotice}` });
+            if (exitNotice) notify({ kind: 'info', title: '停損停利的口數上限', body: `${contract.code}：${exitNotice}${bracketStays ? `。${STAYS_IN_WINDOW}` : ''}` });
             if (bracketOn && entryAccount && bracketEnv && bracketOwner === 'background') {
                 const seq = trade.order.seqno || trade.order.id.slice(0, 8);
                 const request = bracketRequestFor({
@@ -1429,6 +1434,12 @@ function TwOrderTicket({
                                 onChange={(e) => setTakePrice(e.target.value)}
                             />
                         </div>
+                    </div>
+                )}
+                {/* 背景持續執行開著才有這一行；一直占位，改口數時按鈕不移位 */}
+                {!splitOpen && bracketOn && isFutures && backgroundOn && (
+                    <div className={styles.bracketRunsIn[bracketStays ? 'window' : 'background']} role='status' data-testid='ticket-bracket-runs-in'>
+                        {bracketStays ? STAYS_IN_WINDOW : '停損停利由背景執行'}
                     </div>
                 )}
 

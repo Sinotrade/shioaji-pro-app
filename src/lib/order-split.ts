@@ -153,6 +153,11 @@ export function conditionProblem(c: ContractBase, t: Parameters<typeof condition
 export const mayNeedSplit = (c: ContractBase, t: { quantity: number; market: boolean }) =>
     isTaifex(c) && t.quantity > (t.market ? Math.min(MARKET_LIMIT.night, lotBound(c)) : lotBound(c));
 
+/** 背景持續執行開著、但這張留在本視窗時要先說清楚 */
+export const STAYS_IN_WINDOW = '這筆超過單筆上限，需要拆單，請保持 App 開啟';
+/** 已經在背景的條件單不能變成要拆單的口數 */
+export const BACKGROUND_NO_SPLIT = '背景執行還不會拆單，這個口數觸發時可能超過期交所每筆上限而送不出去；請先取消背景的這張，再重新設定（由本視窗執行，需保持 App 開啟）';
+
 // ---- 紀錄（當天） ----
 
 const RECORDS_KEY = 'sj-pro-order-splits';

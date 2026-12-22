@@ -77,7 +77,7 @@ import * as styles from './flash-order.css';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { dayShortCoverRoom, flashOrderTotals, flashTotalsSince, flashWorkingOrders, sameContractMonth } from '../lib/flash-order-totals';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
-import { splitParts, splitStoppedText, stopSplits, type SplitOutcome } from '../lib/order-split';
+import { mayNeedSplit, splitParts, splitStoppedText, STAYS_IN_WINDOW, stopSplits, type SplitOutcome } from '../lib/order-split';
 import { OrderSplitRow } from './order-split-row';
 import { stillOpenText } from '../lib/taifex-order-limit';
 import { useStockOrderConditionsVersion } from '../lib/stock-order-conditions';
@@ -1342,7 +1342,9 @@ function FlashOrderTw({
                 const beyond = protectWarnings(prot.protect, { contract: capturedContract, price: refPrice,
                     limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
                 const beyondText = beyond.length ? `・提醒：${beyond.join('；')}` : '';
-                const background = ladderBackgroundRef.current;
+                // 停損停利可能要拆單：背景執行一次只送一筆，留在本視窗（panel-bracket 同一套判斷）
+                const stays = ladderBackgroundRef.current && mayNeedSplit(capturedContract, { quantity: q, market: true });
+                const background = ladderBackgroundRef.current && !stays;
                 const result = await flashPlaceBracket({
                     contract: capturedContract,
                     account: capturedAccount,
@@ -1356,7 +1358,7 @@ function FlashOrderTw({
                         beforeSend: guarded,
                         isAccountCurrent: stillPanelAccount(capturedAccount),
                         serverMode,
-                        confirmNote: `附自動停損停利（${flashProtectText(prot.protect, ticks, background)}${background ? '・背景執行' : ''}）${beyondText}`,
+                        confirmNote: `附自動停損停利（${flashProtectText(prot.protect, ticks, background)}${background ? '・背景執行' : ''}）${stays ? `・${STAYS_IN_WINDOW}` : ''}${beyondText}`,
                     },
                 });
                 if (result === 'placed' || result === 'trigger') {
@@ -1486,7 +1488,7 @@ function FlashOrderTw({
                 const beyond = protectWarnings(prot.protect, { contract: capturedContract, price,
                     limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
                 // the window engine announces its own triggers; the background one does not
-                if (ladderBackgroundRef.current) {
+                if (ladderBackgroundRef.current && !mayNeedSplit(capturedContract, { quantity: q, market: true })) {
                     notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks, true)}${beyond.length ? `・提醒：${beyond.join('；')}` : ''}` });
                 } else if (beyond.length) {
                     notify({ kind: 'info', title: '觸價單的停損停利提醒', body: `${capturedContract.code} ${beyond.join('；')}` });
@@ -2167,7 +2169,7 @@ function FlashOrderTw({
                     )}
                 </button>
             </div>
-            {market === 'F' && <OrderSplitRow inPanel contract={contract} order={{ price_type: panelOrder.priceType ?? 'MKT', order_type: 'IOC', quantity: qty, entry: true }} />}
+            {market === 'F' && <OrderSplitRow inPanel contract={contract} order={{ price_type: panelOrder.futuresPriceType, order_type: 'IOC', quantity: qty, entry: panelOrder.octype !== 'Cover' }} />}
             <div className={styles.actionBar}>
                 <button
                     className={`${styles.mktBtn.buy} ${armedView && !odd && !warrantMarketBlock && !buyBlock ? '' : styles.disabledCell} ${warrantMarketBlock ? styles.ruleLocked : ''}`}

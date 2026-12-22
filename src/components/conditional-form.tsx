@@ -20,7 +20,8 @@ import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
 import { conditionLimitProblem, entryLimitNotice, exitLimitNotice, lotLimitProblem } from '../lib/taifex-order-limit';
-import { conditionProblem, getAutoSplit } from '../lib/order-split';
+import { conditionProblem, getAutoSplit, STAYS_IN_WINDOW } from '../lib/order-split';
+import { useBackgroundSetting } from '../lib/execution/background';
 import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
@@ -372,6 +373,11 @@ function lotLimitOf(target: Target, quantity: number, send: TriggerSend | string
 const lotNoteOf = (target: Target, quantity: number, send: TriggerSend | string) =>
     target.contract && typeof send !== 'string' && send.type === 'MKT' ? entryLimitNotice(target.contract, quantity, getAutoSplit()) : null;
 
+/** 背景持續執行開著時：這張可能要拆單，留在本視窗 */
+function StaysNote() {
+    return useBackgroundSetting() ? <>{STAYS_IN_WINDOW}。</> : null;
+}
+
 /** 外國標的權證：市價選項停用的原因 */
 const marketBlockOf = (target: Target) =>
     isWarrantContract(target.contract) && isForeignUnderlyingWarrant(target.contract?.code) ? WARRANT_FLASH_TEXT.foreignTriggerMenu : null;
@@ -450,7 +456,7 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
                         {typeof sendValue !== 'string' && sendValue.type === 'LMT' ? '（觸價後限價，未成交會留在委託中）' : ''}。
                         {validityValue && typeof validityValue !== 'string' ? `${fmtUntil(validityValue.until)} 前有效。` : ''}
                         {cross ? '價格要先在另一側、再穿過才算。' : ''}
-                        {lotNote ? `${lotNote}。` : ''}
+                        {lotNote ? <>{lotNote}。<StaysNote /></> : ''}
                         {APPROVAL}
                         {crossed && <span className={styles.tone.err}> 目前價已在觸發價這一側，建立後下一筆成交就會觸發。</span>}
                     </>
@@ -533,7 +539,7 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
                         {mode === 'trigger' ? '任一邊觸發，另一邊立刻刪除。' : odd
                             ? '任一邊成交多少，另一邊就扣掉多少股；零股以漲跌停價限價（ROD）送出，這筆委託結束前另一邊暫停盯價。'
                             : `任一邊成交多少，另一邊就扣掉多少${unit === '張' ? '張' : '口數'}，其餘繼續盯價（限價以 IOC 送出）。`}
-                        {lotNote ? `${lotNote}。` : ''}
+                        {lotNote ? <>{lotNote}。<StaysNote /></> : ''}
                         {APPROVAL}
                         {outside && <span className={styles.tone.err}> 目前價不在兩個價格之間，建立後下一筆成交就會觸發一邊。</span>}
                     </>
@@ -797,7 +803,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
                         {timeExit ? `${'at' in timeExit ? `${fmtUntil(timeExit.at)} ` : `成交後 ${timeExit.afterMin} 分鐘`}還沒出場的部分以市價出場，成交後才撤掉停損停利${
                             entryType === 'LMT' ? '（還沒成交完的進場限價單不會自動刪除，之後再成交的部位沒有停損停利，請記得刪單）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。${'at' in timeExit ? '' : '到時不能送市價單（收盤後、股票 13:25 起）就不會時間出場，會通知你。'}` : ''}
-                        {exitNote ? `${exitNote}。` : ''}
+                        {exitNote ? <>{exitNote}。<StaysNote /></> : ''}
                         {APPROVAL}
                     </>
                 )}

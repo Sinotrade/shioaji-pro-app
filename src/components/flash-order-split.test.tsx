@@ -30,11 +30,11 @@ const row = () => r.root.findAll(n => n.props['data-testid'] === 'order-split-ro
 const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); };
 const said = () => plain(mocks.notify.mock.calls.map(([n]) => `${n.title} ${n.body}`).join('\n'));
 const outcome = (o: object) => ({ order: { id: 'a' }, status: { status: 'PendingSubmit' }, split: { trades: [], parts: 3, total: 12, sent: 12, unknown: 0, unsent: 0, ...o } });
-async function market(qty: number) {
-    await act(async () => { r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [] } as never)); });
+async function market(qty: number, orderOpts?: object) {
+    await act(async () => { r = create(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts } as never)); });
     await act(async () => { button('啟用閃電下單').props.onClick(); });
     await act(async () => { r.root.findAll(n => n.type === 'input' && n.props.inputMode === 'numeric')[0]!.props.onChange({ target: { value: String(qty) } }); });
-    await act(async () => { button('市價買').props.onClick(); });
+    await act(async () => { r.root.findAllByType('button').find(b => /市價買$/.test(text(b)))!.props.onClick(); });
     await flush();
 }
 
@@ -76,4 +76,11 @@ it('關掉開關：存起來，並說有幾張停損停利受影響', async () =
     expect(mocks.store.get('sj-pro-order-auto-split')).toBe('0');
     await vi.waitFor(() => expect(said()).toContain('有 1 張停損停利'));
     expect(row()).toHaveLength(1); // 這一行一直都在，按鈕不會移位
+});
+
+it('範圍市價照它自己的上限（100 口），不是市價的上限', async () => {
+    mocks.place.mockResolvedValue(outcome({}));
+    await market(150, { orderType: 'ROD', octype: 'Auto', futuresPriceType: 'MKP' });
+    expect(mocks.place.mock.calls[0]![4]).toMatchObject({ futuresPriceType: 'MKP' });
+    expect(plain(text(row()[0]!))).toContain('每筆最多 100 口，將拆成 2 筆');
 });

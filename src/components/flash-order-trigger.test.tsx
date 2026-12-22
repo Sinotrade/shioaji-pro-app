@@ -25,7 +25,7 @@ vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => (m.noTrade ?
     : { quote: { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: m.marks, protectedQty: m.protectedQty, background: m.background }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModifyTrigger: m.modify, flashRemoveTrigger: m.remove, flashPlaceBracket: m.bracket, flashStopProtections: m.stop,
-    flashReadHeld: m.readHeld, flashRestoreProtection: m.restoreProt, flashReadClose: m.readClose, flashLastPrice: async () => 100, flashEnvIs: async () => true }));
+    flashReadHeld: m.readHeld, flashRestoreProtection: m.restoreProt, flashReadCloses: m.readClose, flashLastPrice: async () => 100, flashEnvIs: async () => true }));
 vi.mock('../lib/flash-flatten-restore', async orig => ({ ...(await orig<typeof import('../lib/flash-flatten-restore')>()), restoreAfterUnfilledClose: m.watch }));
 vi.mock('../lib/shioaji', () => ({ cancelOrders: m.cancel }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
@@ -603,7 +603,7 @@ it('平倉 ends this panel\'s 停損停利 first, then closes; an exit out or un
     // it waits for the close order itself (by its id) to be final
     m.readClose.mockResolvedValue({ final: true, filled: 0 });
     expect(await deps.readClose()).toEqual({ final: true, filled: 0 });
-    expect(m.readClose).toHaveBeenCalledWith(accounts[0], 'c');
+    expect(m.readClose).toHaveBeenCalledWith(accounts[0], ['c']);
 
     m.stop.mockResolvedValue({ stopped: 0, blocked: ['TXFR1 停損停利的出場單結果未知'], failed: [], restore: [] });
     await act(async () => { await button(r, '平倉')!.props.onClick(); });

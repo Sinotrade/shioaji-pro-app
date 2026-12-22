@@ -85,6 +85,7 @@ import {
     createBackgroundTrigger,
     getBackgroundPrices,
     getBackgroundPrograms,
+    getBackgroundSetting,
     pauseBackgroundProgram,
     refreshBackground,
     replaceBackgroundBracket,
@@ -128,7 +129,7 @@ import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { entryLimitNotice, exitLimitNotice, stillOpenText, type LimitContract } from './taifex-order-limit';
-import { conditionProblem, getAutoSplit, partsText, splitParts, splitStoppedText, type SplitOrder, type SplitOutcome } from './order-split';
+import { BACKGROUND_NO_SPLIT, conditionProblem, getAutoSplit, mayNeedSplit, partsText, splitParts, splitStoppedText, STAYS_IN_WINDOW, type SplitOrder, type SplitOutcome } from './order-split';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
@@ -997,6 +998,7 @@ export async function modifyTriggerGroup(patches: { id: string; patch: TriggerPa
     const [up, down] = [legs.find(l => l.condition === 'above'), legs.find(l => l.condition === 'below')];
     if (up && down && up.price <= down.price) throw new Error('上方價格必須高於下方價格');
     const contract = await ensureContract(rows[0]!.code);
+    if (legs.some((l, i) => growsIntoSplit(rows[i]!, l, contract))) throw new Error(BACKGROUND_NO_SPLIT);
     const table = await backgroundTickTable(contract);
     if (legs.some(l => l.send?.type === 'LMT' && l.send.ticks !== 0) && !table) throw new Error('背景執行：跳動點級距尚未取得，無法計算觸價後限價，請稍後再試');
     const group = `${legs[0]!.id}`;
@@ -1186,12 +1188,21 @@ function lotProblemOf(t: Pick<TriggerOrder, 'bracketPlan' | 'kind' | 'role' | 'q
 }
 
 /** 建立市價條件單時先說口數上限會怎麼處理（不擋）。 */
+/** May this trigger's order (a bracket: its market exits) need several orders?
+ * The background engine sends one only. */
+const needsSplit = (t: NewTrigger, contract: ContractBase) => t.kind !== 'alert' && t.time?.kind !== 'flatten'
+    && mayNeedSplit(contract, { quantity: t.quantity, market: !!t.bracketPlan || (t.send?.type ?? 'MKT') === 'MKT' });
+/** Would a change make a background trigger need several orders? One that
+ * already does may still change its price or get smaller. */
+const growsIntoSplit = (was: NewTrigger, next: NewTrigger, contract: ContractBase) =>
+    needsSplit(next, contract) && (next.quantity > was.quantity || !needsSplit(was, contract));
+
 function noticeLotLimit(legs: readonly NewTrigger[], contract: ContractBase | undefined) {
     if (!contract) return;
     const texts = legs.filter(t => t.kind !== 'alert' && t.time?.kind !== 'flatten' && (t.send?.type ?? 'MKT') === 'MKT')
         .map(t => (t.role === 'entry' ? entryLimitNotice : exitLimitNotice)(contract, t.quantity, getAutoSplit() && !t.bracketPlan));
     const text = texts.find(x => x !== null);
-    if (text) notify({ kind: 'info', title: '條件單口數上限', body: `${contract.code}：${text}` });
+    if (text) notify({ kind: 'info', title: '條件單口數上限', body: `${contract.code}：${text}${getBackgroundSetting() ? `。${STAYS_IN_WINDOW}` : ''}` });
 }
 
 /** Capture the fixed execution context for a manual stop/take trigger. */
@@ -1362,10 +1373,16 @@ export async function addChartExit(t: NewTrigger, contract: ContractBase, opts?:
         notify({ kind: 'err', title: '觸價單未建立', body: prepared });
         return null;
     }
-    noticeLotLimit([prepared], contract);
     const position = prepared as TriggerOrder;
     const inWindow = snapshot.triggers.some(x => sameChartPosition(x, position));
     const inBackground = backgroundRows().some(x => sameChartPosition(x, position));
+    // 自動拆單: the pair is in the background and stays whole; an exit that
+    // may need several orders cannot join or replace it there
+    if (!inWindow && inBackground && needsSplit(prepared, contract)) {
+        notify({ kind: 'err', title: `${exitWord(prepared)}未建立`, body: BACKGROUND_NO_SPLIT });
+        return null;
+    }
+    noticeLotLimit([prepared], contract);
     if (backgroundSupported() && !inWindow && (inBackground || backgroundEligible(prepared, contract))) {
         const owner = await backgroundOwnerForNew();
         if (owner === 'background') return addBackgroundChartExit(prepared, contract);
@@ -1601,6 +1618,7 @@ export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<vo
     const problem = triggerOptionsProblem(next) ?? lotProblemOf(next, contract)
         ?? (next.kind === 'alert' ? null : warrantTriggerProblem(contract, { orderLot: next.orderLot, send: next.send, ...(next.time ? {} : { price: next.price }) }));
     if (problem) throw new Error(problem.replace('，未建立', ''));
+    if (growsIntoSplit(row, next, contract)) throw new Error(BACKGROUND_NO_SPLIT);
     // never armed already crossed: refused here (a crossing one waits for a
     // new crossing anyway), and the engine's first tick decides like a
     // restore (already past → 待確認)
