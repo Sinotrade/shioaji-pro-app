@@ -15,7 +15,7 @@ import { observeServerInfo, beginServerInfoRequest, forgetServerInfo } from './s
 import { fetchTrades, placeComboOrder, placeFuturesOrder, placeStockOrder, type ServerInfo } from './shioaji';
 import { listingRowFinality } from './bracket-core';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
-import { isRefusalReport, ordersLike, sentOrderOf } from './order-refusal';
+import { closeSend, isRefusalReport, openSendsLike, ordersLike, sentOrderOf } from './order-refusal';
 import { onTradeResponse } from './trade-observations';
 import { placeUsOrder, fetchUsTrades } from './us/us-api';
 
@@ -85,12 +85,13 @@ it.each([
     ['88 without a reason', { status_code: '88', msg: '' }, '', true],
     ['outside trading hours', { status_code: '74009', msg: '非交易時間' }, '', true],
     ['listed as refused with another code and no reason', { status_code: '99', msg: '' }, 'X00G3', true],
+    ['listed as refused without a reason or a number', { status_code: '99', msg: '', listed: true }, '', true],
     ['accepted, no message', { status: 'PendingSubmit', status_code: '00', msg: '' }, 'X00G3', false],
 ])('%s is never an unknown result', async (_name, over, ordno, refused) => {
     const row = answer(over);
     row.order.ordno = ordno;
     answers(row);
-    if (refused) expect(classifyOrderError(await failure(SENDS.stock()))).not.toBe('unknown');
+    if ('listed' in over) { /* as the answer of a send it is unknown, see above */ } else if (refused) expect(classifyOrderError(await failure(SENDS.stock()))).not.toBe('unknown');
     else await expect(SENDS.stock()).resolves.toBeTruthy();
     answers([row]);
     expect((await fetchTrades('F', F1, { refresh: true }))[0]!.status.status).toBe(refused ? 'Failed' : 'PendingSubmit');
@@ -127,6 +128,27 @@ it('an unknown row takes its quantity and can be cancelled only while it has an 
     answers([answer(), answer({}, ''), answer({ status_code: '88', msg: '額度不足' })]);
     const rows = await fetchTrades('F', F1, { refresh: true });
     expect(rows.map(remainingWorkingOrderQuantity)).toEqual([1, 0, 0]);
+});
+
+it('a send is open until its answer, and after an unknown one until it is settled', async () => {
+    const probe = { at: Date.now(), code: '2890', action: 'Buy', price: 100, quantity: 1, price_type: 'LMT', order_lot: 'Common' };
+    const before = openSendsLike(probe);
+    let reply!: (r: Response) => void;
+    fetchMock.mockImplementation(() => new Promise(r => { reply = r; }));
+    const send = SENDS.stock();
+    expect(openSendsLike(probe)).toBe(before + 1);
+    await vi.waitFor(() => expect(reply).toBeTruthy());
+    reply(new Response(JSON.stringify(answer({ status: 'Submitted', status_code: '00', msg: '' }))));
+    await send;
+    expect(openSendsLike(probe)).toBe(before);
+    answers(answer({ status_code: '88', msg: '額度不足' }));
+    await failure(SENDS.stock());
+    expect(openSendsLike(probe)).toBe(before);
+    answers(answer({}, ''));
+    const sent = sentOrderOf(await failure(SENDS.stock()))!;
+    expect(openSendsLike(probe)).toBe(before + 1);
+    closeSend(sent);
+    expect(openSendsLike(probe)).toBe(before);
 });
 
 it('a stock send without an id is found by its content', async () => {

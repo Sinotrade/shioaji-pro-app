@@ -20,14 +20,14 @@ const saysUnknown = (code: unknown, msg: string) =>
     UNKNOWN_CODES.has(String(code ?? '').trim()) || UNKNOWN_TEXTS.some(text => msg.includes(text));
 
 /** Failed (or a row `withUnknownResult` marked) without saying whether the
- * order stands. A code with neither a message nor an order number: the server
- * does not know it either (with a number the broker did answer). */
-export function isResultUnknown(t: Answered | null | undefined): boolean {
+ * order stands. `placed`: the answer of a send, where a code with neither a
+ * message nor an order number is unknown too: the server does not know it. */
+export function isResultUnknown(t: Answered | null | undefined, placed = t?.status?.status === 'Inactive'): boolean {
     const s = t?.status;
     if (s?.status !== 'Failed' && s?.status !== 'Inactive') return false;
     const msg = String(s.msg ?? '').trim();
     return saysUnknown(s.status_code, msg)
-        || (!msg && s.status_code != null && !t?.order?.ordno?.trim() && !REFUSED_CODES.has(String(s.status_code).trim()));
+        || (placed && !msg && s.status_code != null && !t?.order?.ordno?.trim() && !REFUSED_CODES.has(String(s.status_code).trim()));
 }
 
 /** The broker really refused the order: it does not stand. */
@@ -40,8 +40,8 @@ export const isRefusalReport = (r: { kind: string; opType?: string; failed?: boo
 
 /** An order row whose Failed does not settle it reads 未確認 (Inactive, not
  * final) until a later report or read corrects the same id. */
-export function withUnknownResult<T extends Answered>(trade: T): T {
-    return trade?.status?.status === 'Failed' && isResultUnknown(trade)
+export function withUnknownResult<T extends Answered>(trade: T, placed = false): T {
+    return trade?.status?.status === 'Failed' && isResultUnknown(trade, placed)
         ? { ...trade, status: { ...trade.status, status: 'Inactive' } } : trade;
 }
 
@@ -69,6 +69,7 @@ export function mayBeWorking(t: { order: { id?: string | null; ordno?: string | 
 /** What a send asked for. An answer without an order id leaves only this to
  * find the order by: if it stands, it is listed later under a new id. */
 export interface SentOrder {
+    id?: string; // of the send, set by rememberSent
     at: number; // ms, before the request left
     code: string;
     action: string;
@@ -84,20 +85,43 @@ interface ListedOrder {
     status: Answer & { order_ts?: number };
 }
 
-const unknownSends: SentOrder[] = [];
-const CONTENT = ['code', 'action', 'price', 'quantity', 'price_type', 'order_lot', 'order_cond', 'custom_field'] as const;
-/** Sends of this window with an unknown result and the same content, this one
- * included: with two, one listed order could be either. */
-export const unknownSendsLike = (s: SentOrder): number =>
-    unknownSends.filter(x => CONTENT.every(k => (x[k] ?? '') === (s[k] ?? ''))).length;
+/** Sends whose order is not known yet: still waiting for the answer, or
+ * answered without a result. Every window tells the others. */
+const openSends = new Map<string, SentOrder>();
+const OPEN_MS = 12 * 3600_000; // no longer than the session of the order
+const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('sj-open-sends') : null;
+channel?.addEventListener('message', ({ data }) => {
+    if (typeof data?.id === 'string') setOpen(data.id, data.sent);
+});
+function setOpen(id: string, sent: SentOrder | undefined, tell = false) {
+    if (sent) openSends.set(id, sent); else openSends.delete(id);
+    if (tell) try { channel?.postMessage({ id, sent }); } catch { /* a closed channel cannot fail an order */ }
+}
+import.meta.hot?.dispose(() => channel?.close());
 
-/** `send`, its error carrying what was sent when the order may stand. */
-export async function rememberSent<T>(sent: SentOrder, send: Promise<T>): Promise<T> {
-    try { return await send; } catch (e) {
-        if (e && typeof e === 'object' && !(e as { mutationNotStarted?: boolean }).mutationNotStarted) {
-            Object.assign(e, { sentOrder: sent });
-            unknownSends.push(sent);
-        }
+const CONTENT = ['code', 'action', 'price', 'quantity', 'price_type', 'order_lot', 'order_cond', 'custom_field'] as const;
+/** Such sends with the same content, this one included: with two, one listed
+ * order could be either. */
+export function openSendsLike(s: SentOrder): number {
+    for (const [id, x] of openSends) if (Date.now() - x.at > OPEN_MS) openSends.delete(id);
+    return [...openSends.values()].filter(x => CONTENT.every(k => (x[k] ?? '') === (s[k] ?? ''))).length;
+}
+/** The order of this send was found, or the user settled it. */
+export const closeSend = (sent: SentOrder) => { if (sent.id) setOpen(sent.id, undefined, true); };
+
+/** `send`, open until its answer; its error carries what was sent when the
+ * order may stand. */
+export async function rememberSent<T>(order: SentOrder, send: Promise<T>): Promise<T> {
+    const id = `${Date.now()}-${Math.random()}`; // randomUUID needs a secure page
+    const sent = { ...order, id };
+    setOpen(id, sent, true);
+    try {
+        const answer = await send;
+        closeSend(sent);
+        return answer;
+    } catch (e) {
+        if (!e || typeof e !== 'object' || (e as { mutationNotStarted?: boolean }).mutationNotStarted) closeSend(sent);
+        else Object.assign(e, { sentOrder: sent });
         throw e;
     }
 }

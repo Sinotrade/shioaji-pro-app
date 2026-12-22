@@ -520,10 +520,11 @@ describe('the server gave no answer in time: the order may stand', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['two listed orders', 'two unknown sends', 'an order this app got an answer for'])('no id and %s: nothing is guessed', async why => {
+    it.each(['two listed orders', 'two unknown sends', 'the same order placed by hand, its answer on the way', 'an order this app got an answer for'])('no id and %s: nothing is guessed', async why => {
         const refusal = await pairWithoutId();
         list(late('new-id'), ...(why === 'two listed orders' ? [late('new-id-2')] : []));
         if (why === 'two unknown sends') await refusal.rememberSent({ ...sent, at: Date.now() }, Promise.reject(new Error('timeout'))).catch(() => undefined);
+        if (why.startsWith('the same')) void refusal.rememberSent({ ...sent, at: Date.now() }, new Promise(() => undefined));
         if (why.startsWith('an order')) (await import('./trade-observations')).observeTradeResponse(late('new-id') as never);
         await looked();
         expect(engine.getExits()[0]).toMatchObject({ status: 'unknown' });

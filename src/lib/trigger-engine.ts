@@ -54,7 +54,7 @@ import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose } from './conditional/session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
-import { ordersLike, sentOrderOf, unknownOrderId, unknownSendsLike, type SentOrder } from './order-refusal';
+import { closeSend, openSendsLike, ordersLike, sentOrderOf, unknownOrderId, type SentOrder } from './order-refusal';
 import { onTradeResponse } from './trade-observations';
 import type { OrderEventReport } from './order-report';
 import {
@@ -1023,6 +1023,7 @@ function handleCommand(cmd: Command): unknown {
         exits = exits.map(e => e.id === cmd.id && e.status === 'unknown' ? { ...e, acknowledged: true, at: Date.now() } : e);
         const rec = exits.find(e => e.id === cmd.id);
         commit();
+        if (rec?.sent) closeSend(rec.sent);
         if (rec) { emitExit(rec); settleOco(rec); }
         return true;
     }
@@ -2022,15 +2023,16 @@ const isUnsettled = (e: ExitRecord) => e.status === 'unknown' && !e.acknowledged
 /** Order ids this app got as the answer of a send: never someone else's. */
 const answered = new Set<string>();
 /** The answer had no order id: bind the one listed order that has the same
- * content and came after the send. None, several, or two such sends: the user
- * settles it (我已核對). */
+ * content and came after the send. None, several, or another such send without
+ * its answer yet: look again later, at last the user settles it (我已核對). */
 async function findSent({ id, env, account }: ExitRecord): Promise<boolean> {
     const rows = await refreshProtectionTrades(env, account);
     const rec = exits.find(e => e.id === id);
-    if (!rec?.sent || rec.orderId || !isUnsettled(rec) || currentProtectionEnv() !== env || unknownSendsLike(rec.sent) !== 1) return false;
+    if (!rec?.sent || rec.orderId || !isUnsettled(rec) || currentProtectionEnv() !== env || openSendsLike(rec.sent) !== 1) return false;
     const found = ordersLike(rec.sent, rows).filter(t => isExitRow(t, rec) && !answered.has(t.order.id) && !exits.some(e => e.orderId === t.order.id));
     const orderId = found[0]?.order.id;
     if (!orderId || found.length !== 1) return false;
+    closeSend(rec.sent);
     updateExit(id, x => ({ ...x, orderId }));
     for (const report of recentReportsFor(envBase(env), orderId)) applyExitReport(report, envBase(env));
     return reconcileExit(exits.find(e => e.id === id)!);
