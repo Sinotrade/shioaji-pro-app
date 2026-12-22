@@ -95,6 +95,22 @@ export function sessionStart(now = Date.now()): number {
         : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
 }
 
+/** 這個商品前後幾天的開盤時刻（週末不算；國定假日不知道，照平日算）。個股期多半沒有夜盤，只算日盤 */
+function opens(type: ContractInfo['security_type'] | undefined, stockFuture: boolean, now: number): number[] {
+    const p = taipeiParts(now);
+    const futures = type === 'FUT' || type === 'OPT';
+    const minutes = futures ? (stockFuture ? [DAY_OPEN] : [DAY_OPEN, OPTION_VALUES_TO]) : [9 * 60];
+    return [-3, -2, -1, 0, 1, 2, 3].flatMap(d => minutes.map(m => taipeiInstant(p.y, p.mo, p.d + d, 0, m)))
+        .filter(t => taipeiParts(t).dow % 6 !== 0);
+}
+
+/** 最近一次開盤：在這之前的成交價不是這個時段的。收盤後、週末仍是上一個時段（那時的價還能用） */
+export const lastOpen = (type: ContractInfo['security_type'] | undefined, stockFuture = false, now = Date.now()): number =>
+    opens(type, stockFuture, now).filter(t => t <= now).at(-1)!;
+
+export const nextOpen = (type: ContractInfo['security_type'] | undefined, stockFuture = false, now = Date.now()): number =>
+    opens(type, stockFuture, now).find(t => t > now)!;
+
 /** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品） */
 export function nextSessionChange(type: ContractInfo['security_type'] | undefined, now = Date.now()): number {
     const p = taipeiParts(now);

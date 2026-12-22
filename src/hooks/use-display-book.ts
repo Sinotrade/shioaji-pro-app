@@ -41,9 +41,10 @@ export function useSnapshotBaseline(code: string, supplied?: Snapshot, suppliedC
     return { snapshot: baseline, contract };
 }
 
-export function useDisplayBook(code: string, supplied?: Snapshot, suppliedContract?: ContractBase) {
+/** since：見 useSnapshotBaseline */
+export function useDisplayBook(code: string, supplied?: Snapshot, suppliedContract?: ContractBase, since?: number) {
     const quote = useQuote(code);
-    const { snapshot: baseline, contract } = useSnapshotBaseline(code, supplied, suppliedContract);
+    const { snapshot: baseline, contract } = useSnapshotBaseline(code, supplied, suppliedContract, since);
     const allowSigned = !!(contract && 'combo' in contract && contract.combo);
     // 市價檔只有上市櫃整股股票：權證、興櫃、期權、美股、組合商品價格 0 的檔位不算市價
     const marketLevels = hasMarketLevel(contract);

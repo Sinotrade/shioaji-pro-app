@@ -17,6 +17,8 @@ const m = vi.hoisted(() => ({ readClose: vi.fn(), watch: vi.fn(), readHeld: vi.f
     marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(), background: false, protectedQty: 0,
     /** 今天還沒有任何成交（開盤前）：沒有即時成交、沒有快照 */
     noTrade: false,
+    /** 給行情 hook 的「這個時刻之前的不算」 */
+    since: undefined as unknown,
     /** 指定這筆行情（試撮用） */
     quote: undefined as unknown,
     /** 設定的字級（html font-size＝16px×字級） */
@@ -24,7 +26,7 @@ const m = vi.hoisted(() => ({ readClose: vi.fn(), watch: vi.fn(), readHeld: vi.f
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'F5678', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: undefined, selectedFutures: accounts[0] }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
-vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => (m.noTrade ? { quote: undefined, snapshot: undefined, book: undefined }
+vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: (...args: unknown[]) => (m.since = args[3], m.noTrade ? { quote: undefined, snapshot: undefined, book: undefined }
     : { quote: m.quote ?? { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: m.marks, protectedQty: m.protectedQty, background: m.background }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModifyTrigger: m.modify, flashRemoveTrigger: m.remove, flashPlaceBracket: m.bracket, flashStopProtections: m.stop,
@@ -827,11 +829,31 @@ it('a trial price is never the trigger reference: refused with the reason until 
 it('a trial phase during the day uses the last real trade of the day as the reference', async () => {
     // 試撮價 100、最後成交 107：105 在成交價下方
     m.quote = { tick: { ...trialTick, time: '13:25:05.000000' }, lastTrade: { ...trialTick, time: '13:24:58.000000', close: '107', simtrade: false } };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-22T13:25:06+08:00'));
     try {
         const r = await mount();
         await arm(r);
         await trig(r, 'buy', 105);
         expect(m.add).toHaveBeenCalledTimes(1);
         expect(m.add.mock.calls[0]![0]).toMatchObject({ condition: 'below', price: 105 });
-    } finally { m.quote = undefined; }
+    } finally { m.quote = undefined; now.mockRestore(); }
+});
+
+it('開盤後還沒有成交：上一個時段的成交價不決定觸價方向，也不要上一個時段的快照', async () => {
+    const at = (time: string) => Date.parse(`${time}+08:00`);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at('2026-12-23T08:46:00'));
+    m.quote = { tick: { close: '100', volume: 1, date: '2026-12-23', time: '04:59:00' } };
+    try {
+        const r = await mount();
+        expect(m.since).toBe(at('2026-12-23T08:45:00'));
+        await arm(r);
+        await trig(r, 'buy', 105);
+        expect(m.add).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '⚡ 觸價單未建立')).toMatchObject({ body: expect.stringContaining('尚未收到成交價') });
+        now.mockReturnValue(at('2026-12-23T05:30:00')); // 夜盤剛收：這個價還能用
+        const closed = await mount();
+        await arm(closed);
+        await trig(closed, 'buy', 105);
+        expect(m.add).toHaveBeenCalledOnce();
+    } finally { m.quote = undefined; now.mockRestore(); }
 });
