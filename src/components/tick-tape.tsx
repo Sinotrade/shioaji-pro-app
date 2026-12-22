@@ -12,6 +12,7 @@ import { retainQuote } from '../lib/quote-ownership';
 import { Funnel } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { contractLinkKey } from '../lib/contract-key';
+import { createFrameBatch } from '../lib/frame-batch';
 import { fetchLastTicks } from '../lib/shioaji';
 import { onAnyTick } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
@@ -142,9 +143,17 @@ export function TickTape({ contract }: { contract: ContractBase }) {
     const usDetailRef = useRef(usDetail);
     usDetailRef.current = usDetail;
 
+    // 即時成交每個畫面更新只併一次進列表：成交再密也只重畫一次，每一筆都還在
+    const [waiting] = useState(() => createFrameBatch<TapeRow>((fresh) => {
+        setHistoryError(false);
+        const newestFirst = [...fresh].reverse();
+        setRows((prev) => [...newestFirst, ...prev].slice(0, MAX_ROWS));
+    }, MAX_ROWS));
+
     // history preload, then live stream on top
     useEffect(() => {
         let cancelled = false;
+        waiting.clear(); // 還沒併進來的屬於換掉的這份列表
         setRows([]);
         setLoading(true);
         setHistoryError(false);
@@ -175,6 +184,7 @@ export function TickTape({ contract }: { contract: ContractBase }) {
         history
             .then((merge) => {
                 if (cancelled) return;
+                waiting.flush(); // 先併入等待中的即時列，和歷史一起去重
                 setRows(merge);
             })
             .catch((e) => {
@@ -188,15 +198,11 @@ export function TickTape({ contract }: { contract: ContractBase }) {
         return () => {
             cancelled = true;
         };
-    }, [contract, isUs, historyDetail, retrySeq]);
+    }, [contract, isUs, historyDetail, retrySeq, waiting]);
 
     // 即時逐筆：與歷史分開，切換成交種類只重抓歷史，不重新訂閱
     useEffect(() => {
         const releaseQuote = retainQuote(contract, 'Tick');
-        const push = (row: TapeRow) => {
-            setHistoryError(false);
-            setRows((prev) => [row, ...prev].slice(0, MAX_ROWS));
-        };
         const key = contractLinkKey(contract);
         // 美股：每筆成交的通知（recordUsTick）帶微秒時間與內外盤；行情 store
         // 會合併相近的多筆，不能拿來列明細
@@ -207,11 +213,11 @@ export function TickTape({ contract }: { contract: ContractBase }) {
                   const row = usTapeRowFromMeta(meta);
                   // 一般成交：改訂完成前 TickFull 多出來的成交不列
                   if (!usTapeRowShown(row, usDetailRef.current)) return;
-                  push(row);
+                  waiting.push(row);
               })
             : onAnyTick((tick) => {
                   if (tick.code !== contract.code) return;
-                  push({
+                  waiting.push({
                       id: nextTapeRowId(),
                       time: fmtTickTime(tick.time),
                       close: tick.close,
@@ -221,9 +227,10 @@ export function TickTape({ contract }: { contract: ContractBase }) {
               });
         return () => {
             off();
+            waiting.clear();
             releaseQuote();
         };
-    }, [contract, isUs]);
+    }, [contract, isUs, waiting]);
 
     // big-lot threshold from the rolling average of visible rows
     const bigThreshold = useMemo(() => {
