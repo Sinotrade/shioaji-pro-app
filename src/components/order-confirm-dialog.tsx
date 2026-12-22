@@ -15,6 +15,7 @@ import {
     subscribeOrderConfirm,
     type OrderConfirmRequest,
 } from '../lib/order-confirm';
+import { partsList, planSummary } from '../lib/order-split';
 import { usePrivacyMode } from '../lib/privacy';
 import { usePendingPrices } from '../lib/trigger-engine';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
@@ -64,7 +65,7 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
                 </div>
                 <div className={styles.body}>
                     <div className={styles.actionLine[dir]}>
-                        {actionText}
+                        {request.reverse ? `反手 ${actionText}` : actionText}
                         <span className={styles.contractName}>
                             {request.name || request.code}
                         </span>
@@ -101,6 +102,23 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
                             {fmtNum(request.quantity)} {request.unit}
                         </span>
                     </div>
+                    {request.reverse && (
+                        <div className={styles.detailRow}>
+                            <span>部位</span>
+                            <span className={styles.detailValue}>{request.reverse.result}</span>
+                        </div>
+                    )}
+                    {request.plan && (
+                        <div className={styles.plan} data-testid='order-confirm-plan'>
+                            {request.plan.steps.map((s, i) => (
+                                <div key={i} className={styles.detailRow}>
+                                    <span>{request.plan!.steps.length > 1 ? `${i + 1}. ` : ''}{privacyAccountLabel(s.label, priv)}</span>
+                                    <span className={styles.planParts}>{partsList(s.parts)}</span>
+                                </div>
+                            ))}
+                            <span className={styles.planNote}>{planSummary(request.plan)}</span>
+                        </div>
+                    )}
                     {request.note && (
                         <span className={styles.note}>{request.note}</span>
                     )}
@@ -119,7 +137,7 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
                         title={request.awaitingMode ? '正在確認伺服器模式（模擬／正式），請稍候' : undefined}
                         onClick={() => resolveOrderConfirm(true)}
                     >
-                        確認{actionText}
+                        {request.reverse ? '確認反手' : `確認${actionText}`}
                     </button>
                 </div>
             </div>

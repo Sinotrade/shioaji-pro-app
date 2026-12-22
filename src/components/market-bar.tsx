@@ -1,6 +1,7 @@
 // src/components/market-bar.tsx — index / futures basis strip in the header
 
 import { useCallback } from 'react';
+import { confirmEmpty, noRows, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { useQuery } from '../hooks/use-query';
 import { useQuote } from '../hooks/use-stream';
 import { ensureContract } from '../lib/contracts-cache';
@@ -19,16 +20,17 @@ export function MarketBar() {
 }
 function VisibleMarketBar() {
     const headerItems = useHeaderItems();
-    const { data } = useQuery<Snapshot[]>(
+    const { data, error, refresh } = useQuery<Snapshot[]>(
         useCallback(async () => {
             const contracts = await Promise.all([
                 ensureContract('IX0001', 'IND'),
                 ensureContract('TXFR1', 'FUT'),
             ]);
-            return fetchSnapshots(contracts);
+            return confirmEmpty(fetchSnapshots(contracts), noRows);
         }, []),
         'header-market-snapshots',
     );
+    useReloadAfterQuotaReset(error, () => void refresh());
     const indexLive = useQuote('IX0001');
     const txfLive = useQuote('TXFR1');
 

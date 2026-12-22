@@ -12,6 +12,7 @@ import { getAccountState } from './account-store';
 import { captureServerMode, currentServerInfoSequence, knownServerInfo, serverInfoFreshSince, SERVER_MODE_CHANGED_MESSAGE, subscribeServerInfo, type ServerModeGuard } from './server-info-store';
 import { getApiBase } from './runtime';
 import { getPrivacyMode, maskAccountId } from './privacy';
+import type { SendPlan } from './order-split';
 import type { Action } from './types/order';
 import type { Account } from './types/portfolio';
 
@@ -31,6 +32,10 @@ export interface OrderConfirmRequest {
     accountLabel?: string;
     // 額外說明（盤中零股、平倉等）
     note?: string;
+    // 反手：標題與按鈕寫「反手」，並列出部位的變化（「多 8 口 → 空 8 口」）
+    reverse?: { result: string };
+    // 拆成幾筆送出：依序列出每一筆，與之後照著送的是同一份
+    plan?: SendPlan;
     // 股票信用條件（融資／融券／現沖）：寫進動作名稱（融券賣出、確認融券賣出）
     credit?: string;
     // true=模擬、false=正式、null=未知（server 未回應）

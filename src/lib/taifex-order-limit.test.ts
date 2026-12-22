@@ -62,14 +62,12 @@ it('平倉超過上限：說明原因、部位還在、還有幾口；反手寫�
     expect(plain(exitLimitProblem(TXF, { price_type: 'MKP', quantity: 101 }, night))).toContain('100 口');
 });
 
-it('全平並取消：盤中範圍市價，盤前（日盤、夜盤 15:00、夜盤 17:25）市價；超過上限就說送不出去', () => {
-    expect(flattenPrice(TXF, 11, at('2026-12-22T10:00'))).toEqual({ futuresPriceType: 'MKP' });
-    expect(flattenPrice(TXF, 6, at('2026-12-22T15:00'))).toEqual({ futuresPriceType: 'MKP' });
-    expect(flattenPrice(TXF, 5, at('2026-12-22T14:59'))).toEqual({ futuresPriceType: 'MKT' });
-    expect(flattenPrice(TXF, 6, at('2026-12-22T14:59'))).toMatchObject({ problem: expect.stringContaining('5 口') });
-    expect(flattenPrice(TXF, 10, at('2026-12-22T08:35'))).toEqual({ futuresPriceType: 'MKT' });
-    expect(flattenPrice(TXF, 11, at('2026-12-22T08:35'))).toMatchObject({ problem: expect.stringContaining('10 口') });
-    expect(flattenPrice(c('RHF', 'E'), 5, at('2026-12-22T17:20'))).toEqual({ futuresPriceType: 'MKT' });
+it('全平並取消：盤中範圍市價，盤前（日盤、夜盤 15:00、夜盤 17:25）市價', () => {
+    expect(flattenPrice(TXF, at('2026-12-22T10:00'))).toBe('MKP');
+    expect(flattenPrice(TXF, at('2026-12-22T15:00'))).toBe('MKP');
+    expect(flattenPrice(TXF, at('2026-12-22T14:59'))).toBe('MKT');
+    expect(flattenPrice(TXF, at('2026-12-22T08:35'))).toBe('MKT');
+    expect(flattenPrice(c('RHF', 'E'), at('2026-12-22T17:20'))).toBe('MKT');
 });
 
 it('條件單：市價進場依有效期內的盤別判斷，平倉用途只提醒', () => {

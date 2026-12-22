@@ -40,6 +40,7 @@ vi.mock('./conditional-panel', () => ({ ConditionalBracketCards: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' } }), useTradingLive: () => true }));
 vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
+vi.mock('../ui', () => import('../ui/test-double'));
 
 type Fields = Record<string, unknown>;
 type Market = 'F' | 'S' | 'Odd';

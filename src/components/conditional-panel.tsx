@@ -28,7 +28,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { acknowledgeBracketExit, dismissBracket, modifyBracket, reconcileBracket } from '../lib/bracket';
-import { ensureContract, useContract } from '../lib/contracts-cache';
+import { ensureContract, getCachedContract, useContract } from '../lib/contracts-cache';
+import { mayNeedSplit, planText } from '../lib/order-split';
+import { secretMoney } from '../lib/privacy';
 import { isMainWindow } from '../lib/main-window-commands';
 import {
     markBackgroundHandled,
@@ -47,6 +49,7 @@ import {
     removeTrigger,
     requestPendingPrices,
     setTriggerGroup,
+    pendingSendPlan,
     resolvePendingTrigger,
     setTriggerPaused,
     type HistoryEntry,
@@ -82,6 +85,7 @@ export const NARROW_PX = 640;
 /** Clicks this soon after a button changed meaning are ignored. */
 const CONFIRM_GUARD_MS = PRESS_GUARD_MS;
 const CONFIRM_TIMEOUT_MS = 10_000;
+const PLAN_UNKNOWN = '部位確認中，還不知道會拆成幾筆，沒有送出；請稍候再按一次';
 
 // ---- small hooks ----
 
@@ -194,8 +198,14 @@ function RunnerTag({ row }: { row: CondRow }) {
     const runner = on ? rowRunner(row) : null;
     if (!runner) return null;
     const Icon = runner === 'background' ? Server : AppWindow;
+    const legs = row.source.type === 'trigger' ? [row.source.trigger] : row.source.type === 'oco' ? row.source.triggers : [];
+    const split = runner === 'window' && legs.some(t => {
+        const c = t.account?.account_type === 'F' ? getCachedContract(t.code) : undefined;
+        return !!c && mayNeedSplit(c, { quantity: t.quantity, market: (t.send?.type ?? 'MKT') === 'MKT' });
+    });
+    const text = split ? `${RUNNER_TEXT.window}：口數可能超過每筆上限，背景執行還不能拆單` : RUNNER_TEXT[runner];
     return (
-        <span className={styles.runner[runner]} title={RUNNER_TEXT[runner]} aria-label={RUNNER_TEXT[runner]} role='img'>
+        <span className={styles.runner[runner]} title={text} aria-label={text} role='img'>
             <Icon size={11} aria-hidden />
         </span>
     );
@@ -214,7 +224,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
     onToggle: () => void;
     compact?: boolean;
 }) {
-    const { busy, message, run } = useRun();
+    const { busy, message, setMessage, run } = useRun();
     const confirm = useConfirmStep<Step>();
     const messageSettled = usePressGuard(message?.text ?? '');
     const src = row.source;
@@ -250,9 +260,14 @@ function RowActions({ row, expanded, onToggle, compact }: {
             else for (const t of triggers) await removeTrigger(t.id);
         });
     };
-    const pendingId = src.type === 'trigger' && src.trigger.pending ? src.trigger.id
-        : src.type === 'bracket' ? src.legs.find(l => l.pending)?.id
-            : src.type === 'oco' ? src.triggers.find(l => l.pending)?.id : undefined;
+    const pendingRow = src.type === 'trigger' && src.trigger.pending ? src.trigger
+        : src.type === 'bracket' ? src.legs.find(l => l.pending)
+            : src.type === 'oco' ? src.triggers.find(l => l.pending) : undefined;
+    const pendingId = pendingRow?.id;
+    // 按「送出」時列出來的各筆口數，送出時帶回去核對
+    // 還沒有內容（null）就不送
+    const shownParts = useRef<readonly number[] | null>([]);
+    const planAsk = useRef(0);
     const bg = src.type === 'bgBracket' ? src.view : null;
     const send = (allowUnpast = false) => {
         if (bg) {
@@ -265,12 +280,28 @@ function RowActions({ row, expanded, onToggle, compact }: {
         if (!pendingId) return;
         if (confirm.step !== 'send' && !allowUnpast) {
             confirm.arm('send');
-            void requestPendingPrices().catch(() => undefined);
+            // 拆成幾筆時先列出來，再按一次才送
+            // 內容由主視窗算（只有它讀持倉）：先請它重算，收到才列出來
+            const ask = ++planAsk.current;
+            // 現在看來不必拆的：還沒收到就按第二次也照送，不讓使用者多按一次；送出時引擎會再核對，要拆就不送
+            shownParts.current = pendingRow && pendingSendPlan(pendingRow) === null ? [] : null;
+            setMessage(null);
+            const unknown = () => { shownParts.current = null; setMessage({ tone: 'err', text: PLAN_UNKNOWN }); };
+            void requestPendingPrices().then(() => {
+                if (ask !== planAsk.current) return;
+                const plan = pendingRow ? pendingSendPlan(pendingRow) : null;
+                if (plan === undefined) { unknown(); return; }
+                shownParts.current = plan ? plan.steps[0]!.parts : [];
+                if (plan) setMessage({ tone: 'muted', text: `送出時會拆單：${secretMoney(planText(plan))}` });
+            }).catch(() => { if (ask === planAsk.current) unknown(); });
             return;
         }
         if (!allowUnpast && !confirm.settled()) return;
+        const parts = shownParts.current;
+        planAsk.current++; // 按下去之後才到的回覆不再改畫面
+        if (!parts) { confirm.arm(null); setMessage({ tone: 'err', text: PLAN_UNKNOWN }); return; }
         confirm.arm(null);
-        void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast }));
+        void run(() => resolvePendingTrigger(pendingId, 'send', { allowUnpast, parts }));
     };
     const retry = () => {
         if (src.type !== 'leftover') return;

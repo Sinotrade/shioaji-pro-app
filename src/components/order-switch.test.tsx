@@ -33,7 +33,7 @@ vi.mock('../lib/order-confirm', () => ({
     requestOrderConfirm: vi.fn(async () => true), accountConfirmLabel: (a: Account) => a.account_id,
     subscribeOrderConfirm: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; }, getPendingOrderConfirm: () => m.pending,
 }));
-vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }) }));
+vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }), useRiskSettings: () => ({ confirmManualOrders: m.confirmOn }) }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));

@@ -109,6 +109,32 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('chart stop / take in the background engine', () => {
+    it('an exit that may need several orders cannot join, replace or grow in the background: refused, the old one stays', async () => {
+        await boot();
+        await chart('stop', 22900);
+        const before = JSON.stringify(m.programs);
+        m.notify.mockClear();
+        expect(await chart('stop', 22950, 8)).toBeNull();
+        expect(await chart('take', 23100, 8)).toBeNull();
+        expect(JSON.stringify(m.programs)).toBe(before);
+        expect(engine.getTriggers()).toHaveLength(0);
+        const said = m.notify.mock.calls.map(([n]) => n.body as string);
+        expect(said).toHaveLength(2);
+        for (const s of said) expect(s).toContain('背景執行還不會拆單');
+        await expect(engine.modifyTrigger(row('stop').id, { quantity: 8 })).rejects.toThrow('背景執行還不會拆單');
+        await chart('take', 23100);
+        await expect(engine.modifyTriggerGroup([{ id: row('stop').id, patch: { quantity: 8 } }])).rejects.toThrow('背景執行還不會拆單');
+        expect(calls('execution_replace')).toHaveLength(1); // only the pairing
+    });
+
+    it('the first exit above the limit stays in this window from the start, and says so', async () => {
+        await boot();
+        await chart('stop', 22900, 8);
+        expect(m.programs).toHaveLength(0);
+        expect(engine.getTriggers()).toHaveLength(1);
+        expect(m.notify.mock.calls.map(([n]) => n.body).join()).toContain('請保持 App 開啟');
+    });
+
     it('the first side is its own program (Cover); the other side joins it as one 二擇一 in one replace', async () => {
         await boot();
         await chart('stop', 22900);

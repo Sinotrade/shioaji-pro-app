@@ -35,14 +35,15 @@ export function parseSubscriptions(value: SubscriptionsReport): SubscriptionsRep
     return value;
 }
 export function parseUsage(value: Usage): Usage {
-    if (!value || ![value.connections, value.bytes, value.limit_bytes, value.remaining_bytes]
-        .every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0)) throw new Error('用量格式不相容');
+    if (!value || ![value.connections, value.bytes, value.limit_bytes].every(count)
+        // 超過上限時剩餘是負的
+        || !Number.isFinite(value.remaining_bytes)) throw new Error('用量格式不相容');
     return value;
 }
 export function quotaState(usage: Usage | null) {
     if (!usage || usage.limit_bytes <= 0) return { percent: null, label: '額度未知', tone: 'muted' } as const;
     const percent = usage.bytes / usage.limit_bytes * 100;
-    if (usage.remaining_bytes === 0 || percent >= 100) return { percent, label: '流量額度已耗盡', tone: 'danger' } as const;
+    if (usage.remaining_bytes <= 0 || percent >= 100) return { percent, label: '流量額度已耗盡', tone: 'danger' } as const;
     if (percent >= 80) return { percent, label: '流量接近上限', tone: 'warning' } as const;
     return { percent, label: '流量尚有餘額', tone: 'normal' } as const;
 }

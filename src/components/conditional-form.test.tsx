@@ -11,6 +11,7 @@ const TXF = { code: 'TXFJ6', name: '臺股期貨', security_type: 'FUT', exchang
 const S = { ...F, account_type: 'S', account_id: '1234567' };
 const STK = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', tick: 5, target_code: null };
 const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown, quote: { tick: { close: 48212 } } as unknown }));
+vi.mock('../lib/execution/background', () => ({ useBackgroundSetting: () => false }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.add, addTriggerGroup: m.group }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (c: string | null) => c ? (m.contract ?? TXF) : undefined, ensureContract: async () => m.contract ?? TXF }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: F, selectedStock: S }) }));

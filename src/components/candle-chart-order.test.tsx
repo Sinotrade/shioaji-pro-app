@@ -1966,3 +1966,15 @@ describe('權證：K 線圖停損停利（觸發後市價）', () => {
         expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ code: '030392', kind: 'stop', action: 'Sell', quantity: 1 });
     });
 });
+
+it('點價口數超過限價上限：提示列出各筆，送出時帶著同一份', async () => {
+    const big = { ...fut, underlying_kind: 'I' };
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T10:00:00+08:00') });
+    try {
+        await mount({ contract: big, orderSettings: { F: { qty: 120, lot: 'Common', orderType: 'ROD', octype: 'Auto' } }, onOrderSettingsChange: () => undefined });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        expect(text(view.root)).toContain('限價拆 2 筆：100 口、20 口');
+        await clickChart();
+        expect(m.place.mock.calls[0]![4].split.parts).toEqual([100, 20]);
+    } finally { vi.useRealTimers(); }
+});

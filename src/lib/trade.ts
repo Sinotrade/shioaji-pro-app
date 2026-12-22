@@ -16,9 +16,13 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
+import { PLAN_CHANGED, priceTypeText, sendParts, stepLabel, splitParts, splitStoppedText, stopSplits, type SendPlan, type SplitOutcome } from './order-split';
+import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { lotLimitProblem } from './taifex-order-limit';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
+import type { AccountRef } from './bracket-core';
+import { secretMoney } from './privacy';
 import {
     cancelOrders,
     fetchTrades,
@@ -147,6 +151,7 @@ async function confirmManualOrder(
     livePriceCode?: string,
     credit?: string,
     serverMode?: ServerModeGuard,
+    plan?: SendPlan,
 ): Promise<boolean> {
     if (!getRiskSettings().confirmManualOrders) return false;
     const approved = await requestOrderConfirm({
@@ -161,12 +166,16 @@ async function confirmManualOrder(
         note,
         livePriceCode,
         ...(credit ? { credit } : {}),
+        ...(plan ? { plan } : {}),
     }, serverMode ? { serverMode } : undefined);
     if (!approved) throw new OrderConfirmCancelled();
     return true;
 }
 
 const CREDIT_NOTE: Record<CreditLabel, string> = { 融資: '融資', 融券: '融券', 借券: '借券', 借券豁免: '借券豁免', 現沖: '現股當沖' };
+
+/** 拆成幾筆時回傳第一筆委託，另外帶整張單的結果。 */
+export type PlacedOrder = Trade & { split?: SplitOutcome };
 
 export async function placeQuickOrder(
     contract: ContractBase,
@@ -192,7 +201,24 @@ export async function placeQuickOrder(
         isAccountCurrent?: () => boolean;
         // Runs once at dispatch, after confirmation/risk checks and
         // transport loading. Throwing refuses the order (nothing is sent).
-        beforeSend?: () => void;
+        // A split order: once before each part (its index).
+        beforeSend?: (part: number) => void;
+        // 期貨、選擇權超過每筆口數上限時拆成幾筆（自動拆單）。沒有帶：照舊整筆擋下。
+        // 只給看得懂多筆委託的呼叫端：回傳的是第一筆，全部在 `split`。
+        // `force`：使用者對這一筆選了「拆單送出」，不看開關
+        split?: {
+            force?: boolean;
+            // 使用者看過的各筆口數：送出當下算出來的不同就不送
+            parts?: readonly number[];
+            // 會增加部位（有筆數上限）；缺省看倉別：平倉以外都算
+            entry?: boolean;
+            // 保護性出場：持倉畫面可能落後，不因此停止（平倉超過由券商端擋下）
+            unchecked?: boolean;
+            onPart?: (quantity: number, part: number) => void;
+            onPartSent?: (trade: Trade, quantity: number, part: number) => void;
+            // 中途停止由呼叫端自己通知（缺省：這裡通知並更新委託一次）
+            quiet?: boolean;
+        };
         // 待確認觸價單在人工確認視窗顯示持續更新的目前成交價。
         confirmLivePriceCode?: string;
         // 股票委託的 custom_field 標記（整零價差用來對回自己送出的委託）
@@ -212,7 +238,7 @@ export async function placeQuickOrder(
         // 確認視窗多顯示一句（例如閃電下單附自動停損停利，#216）
         confirmNote?: string;
     },
-): Promise<Trade> {
+): Promise<PlacedOrder> {
     const startedBase = getApiBase();
     // 伺服器模式代次：確認期間模擬重啟成正式（同一位址）也不送
     const sameServerMode = opts?.serverMode ?? captureServerMode();
@@ -240,8 +266,22 @@ export async function placeQuickOrder(
     // 委託條件（效期、價別、期貨倉別）同樣在確認前用下單面板的同一套規則檢查
     const futuresPriceType = price === null && opts?.futuresPriceType === 'MKP' ? 'MKP' : 'MKT';
     // 每筆口數上限（期交所）：確認視窗之前就擋；價別在確認之後不再改
-    const lotProblem = () => (isFuturesContract(contract)
-        ? lotLimitProblem(contract, { price_type: price === null ? futuresPriceType : 'LMT', quantity }) : null);
+    // 呼叫端看得懂多筆委託時，超過的拆成幾筆，不改價別與總口數
+    const lotOrder: { price_type: 'LMT' | 'MKT' | 'MKP'; quantity: number } = { price_type: price === null ? futuresPriceType : 'LMT', quantity };
+    const planParts = (): number[] => {
+        if (!isFuturesContract(contract)) return [quantity];
+        if (!opts?.split) {
+            const lots = lotLimitProblem(contract, lotOrder);
+            if (lots) throw mutationNotStartedError(lots);
+            return [quantity];
+        }
+        const how = splitParts(contract, { ...lotOrder, order_type: price === null ? 'IOC' : (opts.orderType ?? 'ROD'),
+            entry: opts.split.entry ?? opts.ocType !== 'Cover' }, opts.split.force ? { auto: true } : {});
+        if ('problem' in how) throw mutationNotStartedError(how.problem);
+        if (opts.split.parts && String(opts.split.parts) !== String(how.parts)) throw mutationNotStartedError(PLAN_CHANGED);
+        return how.parts;
+    };
+    let parts = [quantity];
     if (isFuturesContract(contract)) {
         if (orderCond || opts?.daytradeShort) throw mutationNotStartedError('信用條件（融資、融券、當沖先賣）只適用股票');
         const problem = futuresOrderProblem({
@@ -250,8 +290,7 @@ export async function placeQuickOrder(
             octype: opts?.ocType ?? 'Auto',
         });
         if (problem) throw mutationNotStartedError(problem);
-        const lots = lotProblem();
-        if (lots) throw mutationNotStartedError(lots);
+        parts = planParts();
     } else {
         if (opts?.futuresPriceType === 'MKP') throw mutationNotStartedError('範圍市價（MKP）只適用期貨');
         const problem = warrantOrderProblem(contract, {
@@ -293,8 +332,9 @@ export async function placeQuickOrder(
         const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, await exitCheck());
         if (blocked) throw mutationNotStartedError(blocked);
     }
+    let asked = false;
     if ((opts?.source ?? 'manual') === 'manual') {
-        await confirmManualOrder(
+        asked = await confirmManualOrder(
             contract,
             action,
             price,
@@ -314,6 +354,8 @@ export async function placeQuickOrder(
             credit,
             // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
             sameServerMode,
+            parts.length > 1 ? { steps: [{ label: stepLabel(action, opts?.ocType), parts }],
+                type: priceTypeText(lotOrder.price_type, price === null ? undefined : (opts?.orderType ?? 'ROD')) } : undefined,
         );
     }
     assertTradingLive();
@@ -329,63 +371,87 @@ export async function placeQuickOrder(
         if (getApiBase() !== startedBase) throw mutationNotStartedError('確認期間伺服器已切換，請重新確認');
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     }
-    const lotsNow = lotProblem();
-    if (lotsNow) throw mutationNotStartedError(`確認期間已換盤，請重新確認：${lotsNow}`);
+    const confirmed = parts;
+    try { parts = planParts(); } catch (e) { throw mutationNotStartedError(`確認期間已換盤，請重新確認：${(e as Error).message}`); }
+    if (asked && String(parts) !== String(confirmed)) throw mutationNotStartedError('確認期間已換盤，拆單的筆數不同，請重新確認');
     if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
     if (capturedAccount && !getAccountState().accounts.some(a => canTrade(a) && a.account_type === capturedAccount.account_type && a.broker_id === capturedAccount.broker_id && a.account_id === capturedAccount.account_id)) throw mutationNotStartedError('帳戶已不可用，請重新確認');
     if (!opts?.bypassRisk) { const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, await exitCheck()); if (blocked) throw mutationNotStartedError(blocked); }
+    const total = quantity;
     // #478 the close admitted at dispatch holds its quantity until the
     // position view shows it (see holdManualExit)
-    let settleHold: ((orderId: string | null | undefined) => void) | null = null;
-    const beforeDispatch = () => {
-        if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
-        try {
-            opts?.beforeSend?.();
-        } catch (e) {
-            // refused by the caller before sending: nothing was sent
-            throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
-        }
-        if (!opts?.bypassRisk) {
-            // a repeated call replaces this order's hold, never adds a second
-            settleHold?.(null);
-            settleHold = null;
-            lastExit = null;
-            const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, opts?.riskRole === 'entry' ? undefined : exitFn());
-            if (blocked) throw mutationNotStartedError(blocked);
-            if ((lastExit as ManualExitCheck | null)?.role === 'exit' && exitMod) settleHold = exitMod.holdManualExit(exitShape);
-        }
+    const sendPart = async (quantity: number, part: number): Promise<Trade> => {
+        let settleHold: ((orderId: string | null | undefined) => void) | null = null;
+        let noted = false;
+        const partShape = { ...exitShape, quantity };
+        const exitFn = () => exitMod ? () => (lastExit = exitMod!.manualExitCheck(partShape)) : undefined;
+        const beforeDispatch = () => {
+            // 拆單送出期間可能斷線：每一筆都再看一次
+            if (parts.length > 1) assertTradingLive();
+            if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+            try {
+                opts?.beforeSend?.(part);
+                // 送出前記一次；呼叫端可能在 beforeSend 才建立自己的紀錄
+                if (parts.length > 1 && !noted) { noted = true; opts?.split?.onPart?.(quantity, part); }
+            } catch (e) {
+                // refused by the caller before sending: nothing was sent
+                throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
+            }
+            if (!opts?.bypassRisk) {
+                // a repeated call replaces this order's hold, never adds a second
+                settleHold?.(null);
+                settleHold = null;
+                lastExit = null;
+                const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, opts?.riskRole === 'entry' ? undefined : exitFn());
+                if (blocked) throw mutationNotStartedError(blocked);
+                if ((lastExit as ManualExitCheck | null)?.role === 'exit' && exitMod) settleHold = exitMod.holdManualExit(partShape);
+            }
+        };
+        if (part === 0) trackActivity(
+            '下單',
+            `${contract.code} ${credit ?? ''}${action === 'Buy' ? '買' : '賣'} ${total}${odd ? '股（零股）' : ''} @${price ?? '市價'}${parts.length > 1 ? `（拆 ${parts.length} 筆）` : ''}`,
+        );
+        const market = price === null;
+        const sent = sendOrder(
+            contract,
+            action,
+            price,
+            quantity,
+            market,
+            opts?.orderLot,
+            opts?.source === 'agent',
+            capturedAccount,
+            opts?.agentCallId
+                ? { agentCallId: opts.agentCallId, agentAuto: opts.agentAuto }
+                : undefined,
+            opts?.ocType,
+            opts?.orderType,
+            opts?.customField,
+            opts?.onResponse,
+            beforeDispatch,
+            { orderCond, daytradeShort, futuresPriceType },
+        );
+        return sent.then((trade) => {
+            settleHold?.(trade?.order?.id ?? undefined);
+            return trade;
+        }, (e: unknown) => {
+            settleHold?.((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted ? null : unknownOrderId(e));
+            throw e;
+        });
     };
-    trackActivity(
-        '下單',
-        `${contract.code} ${credit ?? ''}${action === 'Buy' ? '買' : '賣'} ${quantity}${odd ? '股（零股）' : ''} @${price ?? '市價'}`,
-    );
-    const market = price === null;
-    const sent = sendOrder(
-        contract,
-        action,
-        price,
-        quantity,
-        market,
-        opts?.orderLot,
-        opts?.source === 'agent',
-        capturedAccount,
-        opts?.agentCallId
-            ? { agentCallId: opts.agentCallId, agentAuto: opts.agentAuto }
-            : undefined,
-        opts?.ocType,
-        opts?.orderType,
-        opts?.customField,
-        opts?.onResponse,
-        beforeDispatch,
-        { orderCond, daytradeShort, futuresPriceType },
-    );
-    return sent.then((trade) => {
-        settleHold?.(trade?.order?.id ?? undefined);
+    if (parts.length === 1) return sendPart(quantity, 0);
+    // 拆成幾筆：前一筆被接受才送下一筆；每一筆送出前用本機資料再看一次
+    exitMod ??= await import('./conditional/exit-intent');
+    const closing = !(opts?.split?.entry ?? opts?.ocType !== 'Cover');
+    const outcome = await sendParts({ contract, account: capturedAccount as AccountRef, action, parts }, async (q, i) => {
+        const trade = await sendPart(q, i);
+        opts?.split?.onPartSent?.(trade, q, i);
         return trade;
-    }, (e: unknown) => {
-        settleHold?.((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted ? null : unknownOrderId(e));
-        throw e;
-    });
+    }, (q, sentIds) => exitMod!.splitPartProblem({ ...exitShape, quantity: q, closing: closing && !opts?.split?.unchecked }, sentIds));
+    const stopped = opts?.split?.quiet ? null : splitStoppedText(outcome, closing ? secretMoney : undefined);
+    if (stopped) notify({ kind: 'err', title: '拆單中途停止', body: `${contract.code} ${action === 'Buy' ? '買' : '賣'} 共 ${closing ? secretMoney(`${total} 口`) : `${total} 口`}：${stopped}` });
+    if (outcome.unknown > 0 && !opts?.split?.quiet) reconcileAfterUnknownOutcome();
+    return Object.assign({ ...outcome.trades[0]! }, { split: outcome });
 }
 
 async function sendOrder(
@@ -568,6 +634,8 @@ export async function placeStockExitByShares(
 // cancel every working order across stock + futures accounts
 export async function cancelAllOrders(): Promise<number> {
     trackActivity('全刪委託');
+    // 拆單還沒送出的各筆先停，不會在刪單之後又送出
+    stopSplits({}, '已按全部刪單');
     const query = createAccountQuery();
     // 與 tradesPoll 同款帳戶 fan-out（issue #19）— dock 看得到的委託，
     // 全刪就必須刪得到；只查選中帳戶會靜默漏掉其他帳戶的掛單，通知

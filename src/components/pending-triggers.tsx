@@ -7,7 +7,8 @@
 import { triggerCreditText } from '../lib/trigger-credit';
 import { useEffect, useState } from 'react';
 import { dismissBracket } from '../lib/bracket';
-import { exitHoldText } from '../lib/bracket-core';
+import { exitHoldText, heldForSplit } from '../lib/bracket-core';
+import { planText } from '../lib/order-split';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import {
     actionLabel,
@@ -19,7 +20,7 @@ import {
     sendButtonTitle,
     sendOutcomeText,
 } from '../lib/pending-trigger-view';
-import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
 import { useServerInfo } from '../lib/server-info-store';
@@ -30,6 +31,7 @@ import {
     requestPendingPrices,
     resolvePendingTrigger,
     usePendingPrices,
+    usePendingSendPlan,
     useSendingTriggers,
     useTriggers,
     type PendingChoice,
@@ -62,6 +64,7 @@ function Row({ trigger, listed, price, envNow, sending }: {
     sending: boolean; // the main window is still processing a 送出 (e.g. its confirm dialog)
 }) {
     const priv = usePrivacyMode();
+    const privMoney = usePrivacyMoney();
     const reveal = useRevealText();
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
@@ -71,8 +74,12 @@ function Row({ trigger, listed, price, envNow, sending }: {
     // the tick feed belongs to the current environment only
     const shown = here ? price : undefined;
     const unpast = shown !== undefined && isPendingUnpast(trigger, shown);
+    // 送出要拆成幾筆：和按鈕一起顯示，送出時照這份核對
+    const sendPlan = usePendingSendPlan(trigger);
+    const plan = here ? sendPlan : null;
     // not the price: it moves no button, and a press must count while it crosses
-    const settled = usePressGuard([listed, confirm, busy, sending, message].join('|'), true);
+    // the parts line comes and goes above the buttons, and names what is sent
+    const settled = usePressGuard([listed, confirm, busy, sending, message, plan === undefined ? '?' : plan && planText(plan)].join('|'), true);
     // no current price (stream down, environment changed): disarm 送出
     useEffect(() => {
         if (shown === undefined) setConfirm(c => c === 'send' || c === 'send-unpast' ? null : c);
@@ -96,7 +103,7 @@ function Row({ trigger, listed, price, envNow, sending }: {
         }
     };
     const resolve = (choice: PendingChoice, allowUnpast = false) =>
-        void run(() => resolvePendingTrigger(trigger.id, choice, { allowUnpast }));
+        void run(() => resolvePendingTrigger(trigger.id, choice, { allowUnpast, ...(choice === 'send' ? { parts: plan?.steps[0]!.parts ?? [] } : {}) }));
     const contract = useContract(trigger.code);
     useEffect(() => { void ensureContract(trigger.code).catch(() => undefined); }, [trigger.code]);
     const name = contractLabel(trigger.code, contract);
@@ -105,7 +112,7 @@ function Row({ trigger, listed, price, envNow, sending }: {
     const credit = triggerCreditText(trigger);
     const now = shown === undefined ? '' : fmtPrice(shown);
     const sendLabels = {
-        plain: `立即送出${style}單`,
+        plain: heldForSplit(trigger) ? '拆單送出' : `立即送出${style}單`,
         send: `再按一次確認：${style}${act}（目前 ${now}）`,
         'send-unpast': `目前已未穿價：再按一次仍${style}${act}（目前 ${now}）`,
         sending: '送出處理中',
@@ -159,11 +166,13 @@ function Row({ trigger, listed, price, envNow, sending }: {
             <span className={styles.hint}>
                 {[acct, trigger.env ? `${protectionEnvLabel(trigger.env)}環境` : '環境未知'].filter(Boolean).join(' · ')}
             </span>
+            {plan === undefined && !sending && <span className={styles.note}>部位確認中，稍候再送出</span>}
+            {plan && !sending && <span className={styles.note} data-testid='pending-split-plan'>送出時會拆單：{maskMoney(planText(plan), privMoney)}</span>}
             <div className={styles.actions}>
                 <button
                     className={styles.send}
-                    disabled={busy || sending || shown === undefined}
-                    title={sendButtonTitle(trigger)}
+                    disabled={busy || sending || shown === undefined || plan === undefined}
+                    title={heldForSplit(trigger) ? '照原本的口數與價別，拆成幾筆依序送出（只有這一次，不會打開自動拆單）' : sendButtonTitle(trigger)}
                     onClick={() => {
                         if (!settled()) return;
                         if (confirm !== 'send' && confirm !== 'send-unpast') {

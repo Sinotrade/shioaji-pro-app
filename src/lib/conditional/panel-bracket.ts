@@ -10,6 +10,7 @@ import { stepPrice } from '../utils/ticksize';
 import { contractMarket } from '../contract-market';
 import { warrantProtectProblem, warrantTriggerProblem } from '../warrant-rules';
 import { conditionLimitProblem, exitLimitNotice } from '../taifex-order-limit';
+import { getAutoSplit, mayNeedSplit, STAYS_IN_WINDOW } from '../order-split';
 
 /** Stop / take prices at the reference price must be valid prices. */
 export function derivedPriceProblem(r: Pick<PanelBracketRequest, 'contract' | 'action' | 'plan' | 'refPrice'>): string | null {
@@ -23,7 +24,7 @@ export function derivedPriceProblem(r: Pick<PanelBracketRequest, 'contract' | 'a
 }
 import { currentProtectionEnv } from '../protection-env';
 import { notify, placeQuickOrder } from '../trade';
-import { backgroundOwnerForNew, backgroundSupported, createBackgroundBracket } from '../execution/background';
+import { backgroundOwnerForNew, backgroundSupported, createBackgroundBracket, getBackgroundSetting } from '../execution/background';
 import { panelBracketRequest, rememberPctProgram } from '../execution/background-bracket';
 import { tickTableOf } from '../execution/background-view';
 import { ensureTickBands } from '../tick-bands';
@@ -91,8 +92,8 @@ function entryOrderOptions(r: PanelBracketRequest, futures: boolean, guard: () =
 export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed' | 'trigger' | { error: string }> {
     const result = await placeBracket(r);
     // 停損停利以市價出場：超過夜盤上限時先說清楚（每一批是一張單）
-    const text = typeof result === 'string' ? exitLimitNotice(r.contract, Math.max(...r.plan.tiers.map(t => t.quantity))) : null;
-    if (text) notify({ kind: 'info', title: '停損停利的口數上限', body: `${r.contract.code}：${text}` });
+    const text = typeof result === 'string' ? exitLimitNotice(r.contract, Math.max(...r.plan.tiers.map(t => t.quantity)), getAutoSplit()) : null;
+    if (text) notify({ kind: 'info', title: '停損停利的口數上限', body: `${r.contract.code}：${text}${getBackgroundSetting() ? `。${STAYS_IN_WINDOW}` : ''}` });
     return result;
 }
 
@@ -123,7 +124,9 @@ async function placeBracket(request: PanelBracketRequest): Promise<'placed' | 't
     // #226: with 「背景持續執行」 on, a futures / options bracket runs in the
     // background (one owner, decided before anything is sent)
     // (stocks too: 現股 整股 — the panel's brackets are whole lots in cash)
-    if (backgroundSupported()) {
+    // 自動拆單: that engine sends each batch's exit as one order only, so a
+    // batch that may need several keeps the whole bracket in this window
+    if (backgroundSupported() && !r.plan.tiers.some(t => mayNeedSplit(r.contract, { quantity: t.quantity, market: true }))) {
         const env = currentProtectionEnv();
         if (!env) return { error: '伺服器模式（模擬／正式）尚未確認，括號單未送出' };
         const owner = await backgroundOwnerForNew({ liveOn: env });

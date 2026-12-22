@@ -5,7 +5,7 @@ import { afterEach, vi } from 'vitest';
 // boot and try to subscribe with those incomplete mocks, possibly in a later test.
 // Service/subscription behaviour stays covered by the lib integration tests.
 const mocks = vi.hoisted(() => ({ reconcileOrdersOnce: vi.fn(async () => {}) }));
-vi.mock('../lib/trading-state', () => ({ reconcileOrdersOnce: mocks.reconcileOrdersOnce }));
+vi.mock('../lib/trading-state', () => ({ canReleaseOrder: () => false, reconcileOrdersOnce: mocks.reconcileOrdersOnce }));
 export const reconcileOrdersOnce = mocks.reconcileOrdersOnce;
 
 afterEach(async () => {

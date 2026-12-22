@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
     bgOn: false as boolean | null,
     flatten: vi.fn(async (_scope: unknown) => ({ remaining: [], notSent: [], cancelFailed: [] })),
     views: [] as unknown[],
+    plan: null as object | null | undefined,
 }));
 
 vi.mock('../lib/conditional/use-conditional', async () => {
@@ -35,7 +36,7 @@ vi.mock('../lib/conditional/use-conditional', async () => {
 vi.mock('../lib/trigger-engine', () => ({
     setTriggerPaused: m.pause,
     removeTrigger: m.remove,
-    resolvePendingTrigger: m.resolve,
+    pendingSendPlan: () => m.plan, resolvePendingTrigger: m.resolve,
     modifyTrigger: m.modify,
     setTriggerGroup: m.group,
     modifyTriggerGroup: m.modify,
@@ -52,7 +53,7 @@ vi.mock('../lib/privacy', async (orig) => ({
     usePrivacyMode: () => m.priv,
     maskAccountId: (id: string, priv: boolean) => priv ? `•••••${id.slice(-2)}` : id,
 }));
-vi.mock('../lib/contracts-cache', () => ({ useContract: () => undefined, ensureContract: async () => undefined }));
+vi.mock('../lib/contracts-cache', () => ({ useContract: () => undefined, getCachedContract: () => undefined, ensureContract: async () => undefined }));
 vi.mock('../lib/stream', () => ({ getQuote: () => ({ tick: { close: 48212 } }), subscribeQuoteStore: () => () => undefined,
     subscribeStatusStore: () => () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../lib/execution/background', () => ({
@@ -172,13 +173,51 @@ describe('ConditionalPanel', () => {
         expect(m.pause).toHaveBeenCalledWith('tg-1', false);
     });
 
+    it('要拆單的待確認：主視窗算好才列出來；還不知道就不送，再按一次重新詢問', async () => {
+        m.sources = sources({ triggers: [trig({ quantity: 8, pending: { price: 47800, at: 1, reason: 'restart' } })] });
+        const r = render();
+        m.plan = undefined;
+        await click(button(r, '現在送出'));
+        await click(button(r, '確認送出'));
+        expect(m.resolve).not.toHaveBeenCalled();
+        expect(text(r.root)).toContain('部位確認中');
+        m.plan = { steps: [{ label: '平倉賣出', parts: [5, 1] }], type: '市價' };
+        try {
+            await click(button(r, '現在送出'));
+            expect(text(r.root).replace(/[\u2060-\u2064]/g, '')).toContain('平倉賣出 5 口、1 口，共 2 筆');
+            await click(button(r, '確認送出'));
+            expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [5, 1] });
+        } finally { m.plan = null; }
+    });
+
+    it('不必拆的待確認：主視窗還沒回覆就按第二次，照送、不說部位確認中；要拆的仍等列出來', async () => {
+        const { requestPendingPrices } = await import('../lib/trigger-engine');
+        m.sources = sources({ triggers: [trig({ pending: { price: 47800, at: 1, reason: 'restart' } })] });
+        const r = render();
+        try {
+            vi.mocked(requestPendingPrices).mockReturnValueOnce(new Promise(() => undefined));
+            await click(button(r, '現在送出'));
+            await click(button(r, '確認送出'));
+            expect(text(r.root)).not.toContain('部位確認中');
+            // 帶空的各筆口數回去核對：其實要拆的話，引擎會擋下
+            expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [] });
+            m.resolve.mockClear();
+            m.plan = { steps: [{ label: '平倉賣出', parts: [5, 1] }], type: '市價' };
+            vi.mocked(requestPendingPrices).mockReturnValueOnce(new Promise(() => undefined));
+            await click(button(r, '現在送出'));
+            await click(button(r, '確認送出'));
+            expect(m.resolve).not.toHaveBeenCalled();
+            expect(text(r.root)).toContain('部位確認中');
+        } finally { m.plan = null; }
+    });
+
     it('a 待確認 trigger: 現在送出 needs a confirm click; 保留盯價 keeps it', async () => {
         m.sources = sources({ triggers: [trig({ pending: { price: 47800, at: 1, reason: 'restart' } })] });
         const r = render();
         await click(button(r, '現在送出'));
         expect(m.resolve).not.toHaveBeenCalled();
         await click(button(r, '確認送出'));
-        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false, parts: [] });
         // 保留盯價: the secondary action, in the primary slot's menu
         await click(byLabel(r, '其他動作')[0]!);
         await click(button(r, '保留盯價'));
@@ -195,7 +234,7 @@ describe('ConditionalPanel', () => {
         await act(async () => { button(r, '仍要送出').props.onClick(); });
         expect(m.resolve).not.toHaveBeenCalled();
         await click(button(r, '仍要送出'));
-        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true });
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true, parts: [] });
     });
 
     it('the pencil opens the edit form and history; saving sends a modify', async () => {
@@ -242,7 +281,7 @@ describe('ConditionalPanel', () => {
         const r = render();
         await click(button(r, '現在送出'));
         await click(button(r, '確認送出'));
-        expect(m.resolve).toHaveBeenCalledWith('d', 'send', { allowUnpast: false });
+        expect(m.resolve).toHaveBeenCalledWith('d', 'send', { allowUnpast: false, parts: [] });
     });
 
     it('header: 設定 and 全平並取消 open their dialogs; 全部暫停 pauses (entries by default)', async () => {

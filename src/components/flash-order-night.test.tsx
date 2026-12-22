@@ -13,7 +13,7 @@ vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote:
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 502 }, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
-vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
+vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getQuote: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { FlashOrder } from './flash-order';

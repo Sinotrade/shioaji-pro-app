@@ -16,6 +16,7 @@ function Say($s) { $line = "$(Get-Date -Format HH:mm:ss) $s"; Write-Host $line; 
 $rel = @((Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=20" -MaximumRetryCount 6 -RetryIntervalSec 20) |
   Where-Object { -not $_.draft -and -not $_.prerelease } | Sort-Object { [version]$_.tag_name.TrimStart('v') } -Descending)
 $to = $rel[0].tag_name.TrimStart('v'); $from = $rel[1].tag_name.TrimStart('v')
+if ($env:NEW_VERSION -and $env:NEW_VERSION -ne $to) { $from = $to; $to = $env:NEW_VERSION } # a test build newer than the last release
 if ($Scenario -like '3*') { $from = '0.1.40' }
 function Get-Asset($v, $kind) {
   $n = if ($kind -eq 'msi') { "Shioaji.Pro_${v}_x64_en-US.msi" } else { "Shioaji.Pro_${v}_x64-setup.exe" }

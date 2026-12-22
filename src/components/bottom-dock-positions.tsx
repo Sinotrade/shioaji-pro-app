@@ -10,13 +10,17 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
-import { ensureContract } from '../lib/contracts-cache';
+import { ensureContract, useContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
-import { exitLimitProblem } from '../lib/taifex-order-limit';
+import { CloseSplitNote } from './order-split-row';
+import { useRiskSettings } from '../lib/risk';
+import { MARKET_LIMIT } from '../lib/taifex-order-limit';
+import { reversePlan, splitParts, splitStoppedText } from '../lib/order-split';
+import { stillOpenText } from '../lib/taifex-order-limit';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
 import {
     notify,
-    placeQuickOrder,
+    placeQuickOrder, type PlacedOrder,
     placeStockExitByShares,
 } from '../lib/trade';
 import type { AccountedPosition } from '../lib/types/portfolio';
@@ -148,6 +152,7 @@ export function PositionsPane({
     const yesterdayNotice = yesterdayQuantityNotice(useServerInfo());
     const priv = usePrivacyMode();
     const privMoney = usePrivacyMoney();
+    const confirmOn = useRiskSettings().confirmManualOrders;
     const [armed, setArmed] = useState(false);
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
     // 庫存列展開的逐筆明細（list_position_detail）：台股、美股同一種互動
@@ -326,15 +331,28 @@ export function PositionsPane({
             });
         } else {
             // 期交所市價單口數上限：反手以送出的總口數算；超過就在確認之前擋下
-            const over = exitLimitProblem(contract, { price_type: 'MKT', quantity: qty, held: p.quantity });
-            if (over) throw Object.assign(new Error(over), { mutationNotStarted: true });
+            // 自動拆單開啟時，平倉拆成幾筆；反手分成先平倉、再開倉
+            const how = splitParts(contract, { price_type: 'MKT', order_type: 'IOC', quantity: qty, entry: mode2 === 'reverse' });
+            if ('problem' in how) throw Object.assign(new Error(`${how.problem}；${stillOpenText(secretMoney(`${p.quantity} 口`))}`), { mutationNotStarted: true });
+            const apart = mode2 === 'reverse' ? reversePlan(contract, p.quantity) : null;
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
                 () => blockIfReconciling(p),
             );
             try {
-                await placeQuickOrder(contract, exit, null, qty,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
+                if (apart) {
+                    // 少用到的路徑：用到才載入；載入失敗時還沒有送出任何委託
+                    const { reverseInParts } = await import('../lib/reverse-split').catch((e: unknown) => {
+                        throw Object.assign(new Error(`反手程式載入失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
+                    });
+                    await reverseInParts(contract, { direction: p.direction as 'Buy' | 'Sell', quantity: p.quantity }, account, apart, { beforeSend: voice.beforeSend, serverMode });
+                    return { exit, qty };
+                }
+                const placed: PlacedOrder | undefined = await placeQuickOrder(contract, exit, null, qty,
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: (part = 0) => { if (part === 0) voice.beforeSend(); }, serverMode,
+                        ...(mode2 === 'close' ? { split: { entry: false, quiet: true, parts: how.parts } } : {}) });
+                const stopped = placed?.split && splitStoppedText(placed.split, secretMoney);
+                if (stopped) throw new Error(stopped);
             } catch (e) {
                 voice.settle(e);
                 throw e;
@@ -725,6 +743,9 @@ export function PositionsPane({
                                     >
                                         反
                                     </button>
+                                    {!confirmOn && p.account?.account_type === 'F' && p.quantity > MARKET_LIMIT.night && (
+                                        <CloseSplitNote code={p.code} quantity={p.quantity} />
+                                    )}
                                 </td>
                             )}
                         </tr>
@@ -936,6 +957,9 @@ export function PositionsPane({
                 )}
             </div>
             <div className={styles.batchBar}>
+                {/* 沒有開下單確認：選到的期貨持倉要拆成幾筆，先寫在平倉鈕上方 */}
+                {!confirmOn && rows.filter(p => selected.has(posKey(p)) && p.account?.account_type === 'F' && p.quantity > MARKET_LIMIT.night)
+                    .map(p => <CloseSplitNote key={posKey(p)} code={p.code} quantity={p.quantity} batch />)}
                 <ArmLockButton
                     armed={armed}
                     onToggle={() => setArmed((v) => !v)}

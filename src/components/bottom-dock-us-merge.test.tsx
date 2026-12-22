@@ -22,7 +22,7 @@ vi.mock('../lib/us/us-order-actions', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-order-actions')>('../lib/us/us-order-actions');
     return { ...real, cancelUsTrade: m.cancelUs };
 });
-vi.mock('../lib/risk', () => ({ checkUsOrderAllowed: () => null }));
+vi.mock('../lib/risk', () => ({ checkUsOrderAllowed: () => null, useRiskSettings: () => ({ confirmManualOrders: false }) }));
 vi.mock('./us-account-panels', () => ({ UsPositionDetail: ({ detailId }: { detailId: number }) => `DETAIL#${detailId}` }));
 vi.mock('./tw-account-detail', () => ({
     TwPositionDetail: ({ market, row, version }: { market: string; row: { id: number; code: string; direction: string; cond?: string; quantity: number }; version: number }) =>

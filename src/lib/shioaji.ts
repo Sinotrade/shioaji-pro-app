@@ -1,3 +1,4 @@
+import { stopSplits } from './order-split-stop';
 import { isSharedOrder, SharedOrderError } from './shared-order';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
@@ -17,6 +18,7 @@ import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type 
 import { createCancelBatch, isCancelUnconfirmed, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
+import { unbookedKind } from './order-status-label';
 import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult, type SentOrder } from './order-refusal';
 import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
@@ -1072,6 +1074,16 @@ function ensureAccepted<
     return t;
 }
 
+// 被風控擋下的證券委託可能和預約單回一樣的欄位，只差在 msg（unbookedKind）。
+// 不是預約單的文字就不當成已送出：照「結果不確定」處理，顯示原因、更新委託一次。
+// 委託列已先記下，回報或更新委託會決定它的狀態。
+function ensureStockOutcome(trade: Trade): Trade {
+    if (unbookedKind(trade) === 'unconfirmed') {
+        throw resultUnknownError(trade);
+    }
+    return trade;
+}
+
 const sentOrder = (code: string, { action, price, quantity, price_type, custom_field, order_lot, order_cond }: FuturesOrderReq & Partial<Pick<StockOrderReq, 'order_lot' | 'order_cond'>>
     | StockOrderReq): SentOrder => ({ at: Date.now(), code, action, price, quantity, price_type, custom_field, order_lot, order_cond });
 
@@ -1108,7 +1120,7 @@ export function placeStockOrder(
     }, selected, opts).then(answeredTrade(selected)).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
         noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
-        return observeTradeResponse(trade, selected);
+        return ensureStockOutcome(observeTradeResponse(trade, selected));
     })).finally(requestDone);
 }
 
@@ -1263,6 +1275,8 @@ export function cancelOrder(
     },
 ) {
     const { batch, beforeSend, waitForUpdate, ...requestOpts } = opts ?? {};
+    // 刪掉拆單的其中一筆：還沒送出的各筆也不再送
+    stopSplits({ orderId: tradeId }, '已刪單');
     // A batch member that fails before verification still arrives, so the
     // batch's shared confirmation read is not held back.
     return observeCancel(tradeId, requestOpts, batch, beforeSend, waitForUpdate).finally(() => batch?.arrive());

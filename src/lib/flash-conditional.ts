@@ -110,6 +110,14 @@ export async function flashReadClose(account: Account, orderId: string): Promise
     return { final, filled: Math.max(Number(t.status?.deal_quantity) || 0, deals) };
 }
 
+/** 自動拆單: a close that went out as several orders — final when all are. */
+export async function flashReadCloses(account: Account, orderIds: readonly string[]): Promise<{ final: boolean; filled: number } | null> {
+    if (!orderIds.length) return null;
+    const all = await Promise.all(orderIds.map(id => flashReadClose(account, id)));
+    if (all.some(r => r === null)) return null;
+    return { final: all.every(r => r!.final), filled: all.reduce((n, r) => n + r!.filled, 0) };
+}
+
 /** #216 the traded price of `code` now (null: no tick yet). */
 export async function flashLastPrice(code: string): Promise<number | null> {
     const { getQuote } = await import('./stream');

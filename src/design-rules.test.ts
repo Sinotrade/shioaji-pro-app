@@ -66,7 +66,8 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
             'src/components/flash-order.tsx': 8,
             'src/components/grid-ticket.tsx': 4,
             'src/components/odd-spread.tsx': 3,
-            'src/components/order-ticket.tsx': 8,
+            // 自動拆單：同一張單的各筆（確認視窗先列出每一筆）；維護者 2026-12-22 核准
+            'src/components/order-ticket.tsx': 9,
             'src/components/pending-triggers.tsx': 3,
             'src/components/us-ticket-body.tsx': 2,
             'src/lib/conditional/flatten.ts': 5,
@@ -75,6 +76,8 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
             'src/lib/execution/background.ts': 5,
             'src/lib/flash-conditional.ts': 4,
             'src/lib/odd-spread-service.ts': 2,
+            // 超過口數上限的反手：確認一次並列出每一筆後，分平倉、開倉送出；維護者 2026-12-22 核准
+            'src/lib/reverse-split.ts': 2,
             'src/lib/shioaji.ts': 3,
             'src/lib/trade.ts': 8,
             'src/lib/trigger-engine.ts': 12,
@@ -136,6 +139,8 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
             'src/components/odd-spread.tsx': 1,
             'src/lib/conditional/flatten.ts': 3,
             'src/lib/odd-spread-service.ts': 1,
+            // 同上（反手）：已經用 requestOrderConfirm 確認過整張，兩段不再各問一次
+            'src/lib/reverse-split.ts': 1,
             'src/lib/trade.ts': 2,
             'src/lib/trigger-engine.ts': 2,
         },

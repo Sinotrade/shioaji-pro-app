@@ -27,7 +27,7 @@ vi.mock('../lib/bracket', () => ({ ensureBracketHost: m.host, registerBracket: m
     validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => createElement('section', { 'data-cards': 'window' }) }));
 vi.mock('./conditional-panel', () => ({ ConditionalBracketCards: () => createElement('section', { 'data-cards': 'background' }) }));
-vi.mock('../lib/execution/background', () => ({ backgroundOwnerForNew: m.owner, createBackgroundBracket: m.create }));
+vi.mock('../lib/execution/background', () => ({ backgroundOwnerForNew: m.owner, createBackgroundBracket: m.create, useBackgroundSetting: () => true }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'http://127.0.0.1:1|simulation' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' } }), useTradingLive: () => true }));
 vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
@@ -202,4 +202,24 @@ it('the send time is the dispatch after the confirmation, across the day-session
     expect(sentAt).toBeGreaterThanOrEqual(dayCut);
     expect(sessionOf(opened)).toMatch(/day$/);
     expect(sessionOf(sentAt)).toMatch(/night$/);
+});
+
+it('8 lots: the exit may need several orders, which the background does not do yet: this window protects it, said before sending', async () => {
+    m.owner.mockResolvedValue('background');
+    h.confirmManualOrders = true;
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T10:00:00+08:00') });
+    const runsIn = () => text(view.root.findAll(n => n.props['data-testid'] === 'ticket-bracket-runs-in')[0]!);
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    await act(async () => { button(/停損停利保護/).props.onClick(); });
+    expect(runsIn()).toBe('停損停利由背景執行');
+    await act(async () => { view.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '數量（口）')[0]!.props.onChange({ target: { value: '8' } }); });
+    expect(runsIn()).toContain('請保持 App 開啟');
+    await act(async () => { view.root.findAll(n => n.type === 'input' && n.props.placeholder === '停損價')[0]!.props.onChange({ target: { value: '95' } }); });
+    for (let i = 0; i < 2; i++) await act(async () => { await button(/買進下單|確認買進/).props.onClick(); });
+    vi.useRealTimers();
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ note: expect.stringContaining('請保持 App 開啟') }), expect.anything());
+    expect(m.future).toHaveBeenCalledOnce();
+    expect(m.create).not.toHaveBeenCalled();
+    expect(m.host).toHaveBeenCalledOnce();
+    expect(m.register).toHaveBeenCalledOnce();
 });

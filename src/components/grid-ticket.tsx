@@ -44,6 +44,7 @@ import {
     type Action,
     type Trade,
 } from '../lib/types/order';
+import { unconfirmedOver } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
 import { nextSessionChange, sessionLimits, sessionStart } from '../lib/limit-state';
@@ -228,7 +229,7 @@ export function GridTicket({
         () =>
             trades.filter(
                 (t) =>
-                    mayBeWorking(t) &&
+                    mayBeWorking(t) && !unconfirmedOver(t) &&
                     t.order.custom_field === GRID_TAG &&
                     (t.contract.code === contract.code ||
                         getAliasFor(t.contract.code) === contract.code),
@@ -513,7 +514,7 @@ export function GridTicket({
                 const owners = readOwners();
                 const same = tradesRef.current.filter(
                     (t) =>
-                        mayBeWorking(t) &&
+                        mayBeWorking(t) && !unconfirmedOver(t) &&
                         t.order.custom_field === GRID_TAG &&
                         t.order.action === cycle.side &&
                         isOddLot(t.order.order_lot) === followOdd &&

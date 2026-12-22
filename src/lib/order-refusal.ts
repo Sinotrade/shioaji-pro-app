@@ -3,11 +3,13 @@
 // result, like our own HTTP timeout, never a refusal: nothing is sent again,
 // and the order's reports or the order list settle it.
 
+import { unbookedKind } from './order-status-label';
+import { knownServerInfo } from './server-info-store';
 import { ACTIVE_ORDER_STATUSES } from './types/order';
 
 interface Answer { status?: string | null; status_code?: string | number | null; msg?: string | null }
 /** A place answer or a listed order. */
-interface Answered { status: Answer; order?: { id?: string | null; ordno?: string | null } | null }
+interface Answered { status: Answer; order?: { id?: string | null; ordno?: string | null } | null; contract?: { security_type?: string | null } | null }
 
 // 74010-74014: 「處理中, 請再確認委託狀態」, without any order id. 74015: 「忙線中」.
 // The others may stand too, as far as we know.
@@ -19,6 +21,15 @@ const UNKNOWN_TEXTS = ['請再確認委託狀態', '忙線中'];
 const saysUnknown = (code: unknown, msg: string) =>
     UNKNOWN_CODES.has(String(code ?? '').trim()) || UNKNOWN_TEXTS.some(text => msg.includes(text));
 
+/** A futures code that says the order was refused: 99xx, over VPN just "99".
+ * In simulation the codes differ, and a reason makes it a refusal. Any other
+ * code is not known to us: the order may stand. */
+function isFuturesRefusalCode(code: unknown, msg: string): boolean {
+    const c = String(code ?? '').trim();
+    return c.startsWith('99') || REFUSED_CODES.has(c)
+        || (knownServerInfo()?.simulation === true && !!msg.trim() && !['0000', '8014'].includes(c));
+}
+
 /** Failed (or a row `withUnknownResult` marked) without saying whether the
  * order stands. `placed`: the answer of a send, where a code with neither a
  * message nor an order number is unknown too: the server does not know it. */
@@ -27,6 +38,8 @@ export function isResultUnknown(t: Answered | null | undefined, placed = t?.stat
     if (s?.status !== 'Failed' && s?.status !== 'Inactive') return false;
     const msg = String(s.msg ?? '').trim();
     return saysUnknown(s.status_code, msg)
+        // a futures row left by a report with a code we do not know
+        || (s.status === 'Inactive' && !!s.status_code && ['FUT', 'OPT'].includes(t?.contract?.security_type ?? '') && !isFuturesRefusalCode(s.status_code, msg))
         || (placed && !msg && s.status_code != null && !t?.order?.ordno?.trim() && !REFUSED_CODES.has(String(s.status_code).trim()));
 }
 
@@ -35,8 +48,9 @@ export const isOrderRefused = (t: Answered | null | undefined): boolean => t?.st
 
 /** A new-order report that says the order was refused. A report is the broker's
  * own answer, so one without a message still counts. */
-export const isRefusalReport = (r: { kind: string; opType?: string; failed?: boolean; opCode?: string; opMsg?: string }): boolean =>
-    r.kind === 'order' && r.opType === 'New' && !!r.failed && !saysUnknown(r.opCode, r.opMsg ?? '');
+export const isRefusalReport = (r: { kind: string; market?: string; opType?: string; failed?: boolean; opCode?: string; opMsg?: string }): boolean =>
+    r.kind === 'order' && r.opType === 'New' && !!r.failed && !saysUnknown(r.opCode, r.opMsg ?? '')
+    && (r.market !== 'futures' || isFuturesRefusalCode(r.opCode, r.opMsg ?? ''));
 
 /** An order row whose Failed does not settle it reads 未確認 (Inactive, not
  * final) until a later report or read corrects the same id. */
@@ -60,7 +74,7 @@ export function unknownOrderId(e: unknown): string | undefined {
 /** 仍可能在場上：有效的委託，以及送單結果不明但有委託編號的（佔持股、可刪單，
  * 直到回報或查詢確認）。沒有編號的不算：真的成立時會以另一筆新委託出現，由那
  * 一筆計入，同一批股數不會佔兩次。SDK 的空白佔位列（沒有代碼也沒有訊息）不算 */
-export function mayBeWorking(t: { order: { id?: string | null; ordno?: string | null }; status: Answer }): boolean {
+export function mayBeWorking(t: { order: { id?: string | null; ordno?: string | null }; status: Answer; contract?: Answered['contract'] }): boolean {
     const s = t.status;
     return ACTIVE_ORDER_STATUSES.has(s.status ?? '')
         || (s.status === 'Inactive' && !!t.order.id && !!(s.status_code || s.msg) && isResultUnknown(t));
@@ -107,7 +121,7 @@ const CONTENT = ['code', 'action', 'price', 'quantity', 'price_type', 'order_lot
 export function openSendsLike(s: SentOrder, rows: readonly ListedOrder[] = []): number {
     for (const [id, x] of openSends) {
         if (Date.now() - x.at > OPEN_MS) openSends.delete(id);
-        else if (x.orderId && rows.some(r => r.order.id === x.orderId && !isResultUnknown(r, true))) closeSend(x);
+        else if (x.orderId && rows.some(r => r.order.id === x.orderId && !isResultUnknown(r, true) && unbookedKind(r) !== 'unconfirmed')) closeSend(x);
     }
     return [...openSends.values()].filter(x => CONTENT.every(k => (x[k] ?? '') === (s[k] ?? ''))).length;
 }

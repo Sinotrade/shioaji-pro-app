@@ -15,7 +15,7 @@ vi.mock('../trigger-engine', () => ({ addTrigger: m.add }));
 vi.mock('../tick-bands', () => ({ ensureTickBands: async () => [{ min: 0, max: 10, tick: 0.1 }, { min: 10, max: null, tick: 0.5 }],
     prefetchTickBands: () => undefined, bandTickFor: (_r: string, p: number) => (p < 10 ? 0.1 : 0.5) }));
 vi.mock('../execution/background', () => ({ backgroundSupported: () => true, backgroundOwnerForNew: async () => m.owner,
-    createBackgroundBracket: m.create }));
+    createBackgroundBracket: m.create, getBackgroundSetting: () => true }));
 
 const { placePanelBracket } = await import('./panel-bracket');
 const TXF = { code: 'TXFR1', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX', tick: 1 };
@@ -33,6 +33,22 @@ beforeEach(() => {
 });
 
 describe('panel bracket in the background', () => {
+    it('a batch above 5 lots may need several exit orders: the whole bracket stays in this window, and says so', async () => {
+        const big = { ...plan, tiers: [{ quantity: 8, takeTicks: 10 }, { quantity: 2, takeTicks: null }] };
+        expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', plan: big, refPrice: 20000,
+            entry: { type: 'LMT', price: 20000 } })).toBe('placed');
+        expect(m.create).not.toHaveBeenCalled();
+        expect(m.register).toHaveBeenCalledTimes(2);
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringMatching(/自動拆成幾筆.*請保持 App 開啟/) }));
+    });
+
+    it('batches of 5 lots or fewer still go to the background, whatever the total', async () => {
+        const small = { ...plan, tiers: [{ quantity: 5, takeTicks: 10 }, { quantity: 5, takeTicks: null }] };
+        await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', plan: small, refPrice: 20000, entry: { type: 'LMT', price: 20000 } });
+        expect(m.create).toHaveBeenCalledOnce();
+        expect(m.register).not.toHaveBeenCalled();
+    });
+
     it('a 觸價 entry is fired by the engine (an opening order) with the tiers; nothing in this window', async () => {
         const validity = { type: 'today' as const, until: Date.now() + 60_000 };
         expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', plan, refPrice: 20000,

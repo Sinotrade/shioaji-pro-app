@@ -4,7 +4,7 @@
 // that owns the order.
 
 import { dismissBracket, getBrackets } from '../bracket';
-import { isLive } from '../bracket-core';
+import { exitLeaving, isLive } from '../bracket-core';
 import { beginWindowFlatten, endWindowFlatten, getBackgroundPrograms, keepWindowFlatten, stillHoldingFlatten, markBackgroundHandled, pauseBackgroundProgram,
     resumeBackgroundProgram } from '../execution/background';
 import { bracketViews } from '../execution/bracket-contract';
@@ -88,7 +88,7 @@ export function remainingText(r: Pick<FlattenResult, 'remaining'>): string[] {
 export const IN_FLIGHT_WAIT_MS = 10_000;
 /** A conditional order that already fired is sending its order: wait for its answer. */
 export async function waitInFlight(scope: FlattenScope, maxMs = IN_FLIGHT_WAIT_MS): Promise<boolean> {
-    const busy = () => getExits().some(e => e.status === 'sending' && inScope(scope, e.account, e.orderCode))
+    const busy = () => getExits().some(e => exitLeaving(e) && inScope(scope, e.account, e.orderCode))
         // background programs: an order still leaving
         || getBackgroundPrograms().some(p => {
             const a = p.binding.account;

@@ -24,6 +24,7 @@ import { backgroundSupported } from '../lib/execution/background';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { setRiskSettings, useRiskSettings } from '../lib/risk';
+import { partsList, useAutoSplit } from '../lib/order-split';
 import { useTradingState } from '../lib/trading-state';
 import type { ContractInfo } from '../lib/types/contract';
 import { AlertSystemNotifySetting } from './alert-system-notify-setting';
@@ -120,6 +121,8 @@ function scopeOf(kind: ScopeKind, contract: ContractInfo | null, account: Accoun
     return { type: 'code', codes: [...new Set([contract.code, contract.target_code || contract.code])], account: null };
 }
 
+const splitOf = (parts: readonly number[]) => parts.length > 1 ? `，拆 ${parts.length} 筆：${partsList(parts)}，成交價可能不同` : '';
+
 const KIND_WORD: Record<string, string> = { trigger: '觸價', oco: '二擇一', bracket: '括號', time: '時間', grid: '蛛網' };
 
 export function FlattenDialog({ contract: given, rows, onClose }: { contract: ContractInfo | null; rows: CondRow[]; onClose: () => void }) {
@@ -164,6 +167,12 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         const t = setTimeout(() => setArmed(false), 10_000);
         return () => clearTimeout(t);
     }, [armed]);
+    const autoSplit = useAutoSplit();
+    const [minute, setMinute] = useState(0);
+    useEffect(() => {
+        const id = setInterval(() => setMinute(n => n + 1), 5_000);
+        return () => clearInterval(id);
+    }, []);
     const preview = useMemo(() => {
         if (!scope) return null;
         const unable = demo ? [] : noTradeAccounts(scope);
@@ -184,11 +193,14 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         };
         const unsendable = plan.orders.flatMap(o => { const how = price(o); return 'problem' in how ? [{ ...o, problem: how.problem }] : []; });
         const preOpen = (o: { code: string; quantity: number; market: string }) => { const how = price(o); return 'futuresPriceType' in how && how.futuresPriceType === 'MKT'; };
+        // 平倉會拆成幾筆（與送出時同一個算法；按下後重新查詢持倉，持倉變了筆數跟著變）
+        const partsOf = (o: { code: string; quantity: number; market: string }) => { const how = price(o); return 'parts' in how ? how.parts : []; };
         // 有刪不掉的委託，該帳戶的該商品不平倉（同 executeFlatten）
         const closes = plan.orders.filter(o => !kept.some(t => (t.contract.target_code || t.contract.code) === o.code
             && t.order.account?.account_id === o.account.account_id) && !unsendable.some(u => u.code === o.code && u.account.account_id === o.account.account_id));
-        return { unsendable, preOpen, conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
-    }, [scope, rows, source.trades, source.positions]);
+        return { unsendable, preOpen, partsOf, conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
+    // autoSplit、minute：開關與換盤都會改變能不能平倉
+    }, [scope, rows, source.trades, source.positions, autoSplit, minute]);
     const go = () => {
         if (!scope) return;
         if (!settled()) return; // a double-click never passes both steps
@@ -288,7 +300,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, preview.preOpen(o))}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, preview.preOpen(o))}{splitOf(preview.partsOf(o))}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {uncheckedCloses.length > 0 && <><br /><b className={styles.tone.err}>{codes(uncheckedCloses)} 前一張平倉結果不明，可能已成立，請先核對委託；確認全平會再送一次</b></>}
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}

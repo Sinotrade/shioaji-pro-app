@@ -44,6 +44,7 @@ import {
     allocatedFill,
     averageFillPrice,
     timeExitAtOf,
+    exitOrderIds,
 } from './bracket-core';
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
@@ -481,6 +482,7 @@ function onExit(rec: ExitRecord) {
             fillTs: rec.fillTs, fillConflict: rec.fillConflict, orderId: rec.orderId, acknowledged: rec.acknowledged,
             detail: rec.acknowledged ? `${rec.detail ?? ''}（使用者已確認處理）` : rec.detail, at: rec.at,
             ...(rec.timed ? { timed: true } : {}),
+            ...(rec.parts ? { parts: rec.parts } : {}),
         }, updatedAt: Date.now() };
         return rec.fillConflict
             ? addIssue(next, 'report-mismatch', '出場成交回報與委託快取無法對應為同一筆（可能重複計算）；請對帳', Date.now())
@@ -618,8 +620,10 @@ async function reconcile(id: string, automatic?: { restore: boolean }): Promise<
                 restoringDo(automatic?.restore ?? false, () => update(p.id, x => applyEntryTrade(x, trade, now, 'refreshed')));
             }
             if (p.exit?.orderId && (!automatic || p.exit.status === 'incomplete')) {
-                const exits = trades.filter(t => t.order.id === p.exit?.orderId);
-                if (exits.length === 1) applyExitTrade(exits[0]!, { account: plan.account });
+                for (const orderId of exitOrderIds(p.exit)) {
+                    const exits = trades.filter(t => t.order.id === orderId);
+                    if (exits.length === 1) applyExitTrade(exits[0]!, { account: plan.account });
+                }
             }
         }
         // Automatic settlement must not acknowledge unrelated stream warnings.

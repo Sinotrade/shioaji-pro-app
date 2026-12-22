@@ -13,6 +13,7 @@
 import { positionEffect, triggerIntent } from '../flash-trigger';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 import { accountCoverRoom } from '../flash-order-totals';
+import { isResultUnknown } from '../order-refusal';
 import { isOddLot, SHARES_PER_LOT } from '../odd-lot';
 import { getTradingState, type TradingState } from '../trading-state';
 import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot } from '../types/order';
@@ -152,6 +153,23 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
         if (orderId === null) { holds = holds.filter(x => x.id !== h.id); return; }
         holds = holds.map(x => x.id !== h.id ? x : { ...x, orderId: orderId ?? null, sent: true, until: Date.now() + HOLD_SENT_MS });
     };
+}
+
+/** 拆單：後面那一筆送出前，用本機資料再看一次（不查伺服器）。null：可以送。
+ * 前面任何一筆已經被退、或結果不明就停；平倉時還要持倉足夠這一筆（沒有確認的持倉不擋，由券商端把關）。 */
+export function splitPartProblem(o: ManualOrderShape & { closing: boolean }, sentIds: readonly string[], state: TradingState = getTradingState()): string | null {
+    const a = o.account;
+    const sent = state.trades.filter(t => sentIds.includes(t.order.id) && (t.account ? sameAccount(t.account, a!) : true));
+    // 伺服器沒等到結果（#645）：可能已經成立，不能說被退回，也不能接著送
+    const unknown = sent.find(t => (t.status.status_code || t.status.msg) && isResultUnknown(t));
+    if (unknown) return `前一筆的結果不明${unknown.status.msg ? `（${unknown.status.msg}）` : ''}，請先核對委託`;
+    const failed = sent.find(t => t.status.status === 'Failed');
+    if (failed) return `前一筆被退回${failed.status.msg ? `（${failed.status.msg}）` : ''}`;
+    if (!o.closing || !a || !queryKnown(state.queries?.positions)) return null;
+    const direction = o.action === 'Sell' ? 'Buy' : 'Sell';
+    const held = state.positions.filter(p => p.account && sameAccount(p.account, a) && p.code === o.orderCode && p.direction === direction)
+        .reduce((s, p) => s + p.quantity, 0);
+    return held < o.quantity ? '持倉已經少於這一筆的口數' : null;
 }
 
 /** Test hook: forget every hold. */

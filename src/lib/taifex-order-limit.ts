@@ -89,22 +89,23 @@ export function exitLimitProblem(c: LimitContract, o: { price_type: FuturesPrice
 }
 
 /** 全平並取消、收盤前平倉怎麼送（App 自己選的價別，不是使用者的設定）：盤中用範圍市價 IOC；
- * 盤前交易所不收範圍市價，用市價 IOC。送不出去回 problem，要在停止條件單、刪單之前先問。 */
-export function flattenPrice(c: LimitContract, quantity: number, now = exchangeNow()): { futuresPriceType: 'MKT' | 'MKP' } | { problem: string } {
-    const futuresPriceType = taifexSession(c, now).trading ? 'MKP' : 'MKT';
-    const problem = lotLimitProblem(c, { price_type: futuresPriceType, quantity }, now);
-    return problem ? { problem } : { futuresPriceType };
-}
+ * 盤前交易所不收範圍市價，用市價 IOC。口數上限與拆單見 futuresCloseNow。 */
+export const flattenPrice = (c: LimitContract, now = exchangeNow()): 'MKT' | 'MKP' => taifexSession(c, now).trading ? 'MKP' : 'MKT';
+
+const splitNotice = (quantity: number) =>
+    `期交所市價單每筆上限：日盤 ${MARKET_LIMIT.day} 口、夜盤 ${MARKET_LIMIT.night} 口。這張 ${quantity} 口觸發時若超過，會自動拆成幾筆依序送出，每筆成交價可能不同`;
 
 /** 掛條件單、設停損停利時先說清楚（市價、超過夜盤上限才有）。觸發時照當時的盤別再判斷一次。 */
-export function exitLimitNotice(c: LimitContract, quantity: number): string | null {
+export function exitLimitNotice(c: LimitContract, quantity: number, autoSplit = false): string | null {
     if (!isTaifex(c) || quantity <= MARKET_LIMIT.night) return null;
+    if (autoSplit) return splitNotice(quantity);
     return `期交所市價單每筆上限：日盤 ${MARKET_LIMIT.day} 口、夜盤 ${MARKET_LIMIT.night} 口。這張 ${quantity} 口觸發時若超過就不會送出、部位會留著，並馬上通知你；建議分成幾張`;
 }
 
 /** 進場用途的市價條件單，夜盤超過上限時不會送出。 */
-export function entryLimitNotice(c: LimitContract, quantity: number): string | null {
+export function entryLimitNotice(c: LimitContract, quantity: number, autoSplit = false): string | null {
     if (!isTaifex(c) || quantity <= MARKET_LIMIT.night) return null;
+    if (autoSplit) return splitNotice(quantity);
     return `期交所市價單每筆上限：日盤 ${MARKET_LIMIT.day} 口、夜盤 ${MARKET_LIMIT.night} 口；超過時觸發也不會送出，建議改選範圍市價`;
 }
 
