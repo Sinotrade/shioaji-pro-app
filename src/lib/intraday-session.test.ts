@@ -429,6 +429,19 @@ describe('supportsSessionSplit (只開給日盤 08:45–13:45 的期/選)', () =
         expect(supportsSessionSplit({ security_type: 'STK' })).toBe(false);
         expect(supportsSessionSplit({ security_type: 'IND' })).toBe(false);
     });
+
+    it('Brent crude closes at 13:45, unlike the other commodities', () => {
+        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'C', root: 'BRF' })).toBe(true);
+        expect(supportsSessionSplit({ security_type: 'FUT', category: 'BRF' })).toBe(true);
+        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'C', root: 'GDF' })).toBe(false);
+    });
+
+    it('TOPIX and foreign-stock ETF futures trade until 16:15', () => {
+        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'I', root: 'TJF' })).toBe(false);
+        for (const root of ['RZF', 'OAF', 'USF']) expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'S', root })).toBe(false);
+        expect(supportsSessionSplit({ security_type: 'OPT', underlying_kind: 'S', root: 'OAO' })).toBe(false);
+        for (const root of ['CDF', 'NYF', 'SRF', 'UDF']) expect(supportsSessionSplit({ security_type: 'FUT', root })).toBe(true);
+    });
 });
 
 describe('past-session reference (晚上回顧日盤)', () => {
