@@ -1712,11 +1712,10 @@ Function SjNewPage
   Pop $SjPage
   !insertmacro SjKeepScale $SjPage
   !insertmacro SjColor $SjPage ${SJ_FG} ${SJ_PAGE}
-  ; Up to the bottom of the window, for our own buttons.
-  System::Call '*(i, i, i, i) p .r9'
-  System::Call 'user32::GetClientRect(p $HWNDPARENT, p r9)'
-  System::Call '*$9(i, i, i .r7, i .r8)'
-  System::Free $9
+  ; Up to the bottom of the window, for our own buttons. Not the size of now: a
+  ; changed scale may have made it smaller, SjKeepSize puts that right.
+  StrCpy $7 $SjWide
+  StrCpy $8 $SjHigh
   System::Call 'user32::SetWindowPos(p $SjPage, p 0, i 0, i 0, i r7, i r8, i 0x10)' ; on top
   Call SjRow
   ; With the focus in a page control, Enter and Esc go to the page, which has no
