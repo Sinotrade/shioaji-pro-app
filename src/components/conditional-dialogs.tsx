@@ -139,7 +139,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<FlattenResult | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const settled = usePressGuard([kind, armed, busy, result !== null].join('|'));
+    const settled = usePressGuard([armed, busy, result !== null].join('|'));
     const runEnv = useRef<string | null>(null);
     const scope = scopeOf(kind, contract, account);
     useEffect(() => { setArmed(false); }, [kind]);
