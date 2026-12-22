@@ -30,7 +30,7 @@ interface PlacedRow {
 
 /** 證券下單回應 PendingSubmit／"0"／書號 00000 有兩種：預約單，或已被風控擋下，
  * 只差在 msg。只認得預約單的固定文字；其他文字不猜，算結果未確認，
- * 等回報或更新委託決定。其他委託回 null。 */
+ * 等回報或更新委託決定。在那之前委託可能還在：照樣佔持股、可以刪單。其他委託回 null。 */
 export function unbookedKind(trade: PlacedRow): 'reserved' | 'unconfirmed' | null {
     const { status, order } = trade;
     const msg = status?.msg?.replace(/\s/g, '');

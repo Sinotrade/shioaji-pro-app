@@ -9,7 +9,6 @@
 // 月份的商品（sameContractMonth）、同一單位（整股／零股分開，#204）、本交易日
 // （/order/trades 會帶前一時段的成交）：期貨用 futures-fifo 的 tradingDayStart
 // （前一日 15:00 夜盤起），股票用台北時間當日 00:00（flashTotalsSince）。
-import { unbookedKind } from './order-status-label';
 import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type Trade } from './types/order';
 import type { ContractBase } from './types/contract';
 import { stockDayStart, stockOrderConditions, type StockOrderConditions } from './stock-order-conditions';
@@ -80,9 +79,9 @@ function isToday(t: Trade, since: number): boolean {
     return true;
 }
 
-/** 合計計入的委託：面板範圍、不是送單失敗或結果未確認、本交易日、數量合法 */
+/** 合計計入的委託：面板範圍、不是送單失敗、本交易日、數量合法 */
 function counted(t: Trade, matches: (t: Trade) => boolean, since: number): boolean {
-    if (!matches(t) || t.status.status === 'Failed' || unbookedKind(t) === 'unconfirmed' || !isToday(t, since)) return false;
+    if (!matches(t) || t.status.status === 'Failed' || !isToday(t, since)) return false;
     if (t.order.action !== 'Buy' && t.order.action !== 'Sell') return false;
     return [t.order.quantity, t.status.deal_quantity, t.status.cancel_quantity].every(ok);
 }

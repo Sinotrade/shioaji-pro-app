@@ -66,8 +66,7 @@ const STATUS_FILTERS = ['active', 'filled', 'dead', 'all'] as const;
 
 function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
     const st = t.status.status;
-    // 結果未確認的留在「有效」分頁讓人看得到（不能勾選刪單，也不計入未成交）
-    if (remainingWorkingOrderQuantity(t) > 0 || unbookedKind(t) === 'unconfirmed') return 'active';
+    if (remainingWorkingOrderQuantity(t) > 0) return 'active';
     if (st === 'Filled') return 'filled';
     return 'dead';
 }
