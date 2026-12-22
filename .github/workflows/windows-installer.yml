@@ -23,6 +23,9 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      new: ${{ steps.build.outputs.published }}
+      old: ${{ steps.build.outputs.old }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +39,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build the test installer
+        id: build
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,3 +49,65 @@ jobs:
           name: test-installer
           path: ${{ runner.temp }}/installer
           retention-days: 5
+
+  try:
+    needs: build
+    name: ${{ matrix.scenario }}${{ matrix.os == 'windows-2022' && ' (Windows 10 generation)' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        scenario:
+          - pages-zh-100
+          - pages-en-100
+          - pages-zh-150
+          - pages-en-150
+          - update-me
+          - update-0.1.40
+          - update-all-admin
+          - update-all-refused
+          - wizard-all
+          - silent
+          - from-msi
+          - two-copies
+          - looks
+        include:
+          - os: windows-2022
+            scenario: pages-zh-100
+          - os: windows-2022
+            scenario: looks
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # snapshot.ps1 / marker.ps1 of the published-release tests, until that branch is merged
+      - name: Fetch the shared snapshot scripts
+        if: hashFiles('scripts/installer-test/snapshot.ps1') == ''
+        run: |
+          git fetch -q --depth 1 https://github.com/${{ github.repository }}.git test/windows-installer-updates
+          git checkout FETCH_HEAD -- scripts/installer-test
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-installer
+          path: C:\t
+      - name: Run
+        shell: pwsh
+        env:
+          NEW_VERSION: ${{ needs.build.outputs.new }}
+          OLD_VERSION: ${{ needs.build.outputs.old }}
+          SCENARIO: ${{ matrix.scenario }}
+          PYTHONUTF8: '1'
+        run: |
+          Copy-Item scripts/installer-test/*.ps1 C:\t
+          uv run --no-project --python 3.12 --with pillow scripts/windows-installer/scenarios.py $env:SCENARIO
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.scenario }}-${{ matrix.os }}
+          path: C:\t\out
+          retention-days: 14

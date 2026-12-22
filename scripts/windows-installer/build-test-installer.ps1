@@ -63,3 +63,14 @@ $built = "$t/target/release/bundle/nsis/Shioaji Pro_${Version}_x64-setup.exe"
 Copy-Item $built "$Out/Shioaji.Pro_${Version}_x64-setup.exe" -Force
 Copy-Item "$t/target/release/nsis/x64/installer.nsi" $Out -Force
 "published=$published" | Add-Content $env:GITHUB_OUTPUT
+
+# ---- same installer without the undocumented dark button theme (fallback look) ----
+$nsis = "$env:LOCALAPPDATA/tauri/NSIS/makensis.exe"
+Push-Location "$t/target/release/nsis/x64"
+try {
+  & $nsis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 -DSJPRO_TEST_NO_DARK_THEME installer.nsi
+  if ($LASTEXITCODE) { throw "makensis failed: $LASTEXITCODE" }
+  Move-Item nsis-output.exe "$Out/no-dark-theme-setup.exe" -Force
+} finally { Pop-Location }
+$old = gh release list -R Sinotrade/shioaji-pro-app --exclude-drafts --exclude-pre-releases --limit 2 --json tagName --jq '.[1].tagName'
+"old=$($old.TrimStart('v'))" | Add-Content $env:GITHUB_OUTPUT
