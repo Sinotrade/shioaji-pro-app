@@ -9,7 +9,7 @@
 
 import { useMemo } from 'react';
 import { useBookLock } from '../hooks/use-book-lock';
-import { useDisplayBook } from '../hooks/use-display-book';
+import { useDisplayBook, useOddLotBook } from '../hooks/use-display-book';
 import { contractLinkKey } from '../lib/contract-key';
 import { contractMarket } from '../lib/contract-market';
 import type { ContractBase, ContractInfo } from '../lib/types/contract';
@@ -30,10 +30,12 @@ const US_LEVELS = [0];
 /** 五檔的一列；market＝市價委託（交易所五檔裡價格 0 的那一檔） */
 type Row = { price: number; vol: number; market?: boolean };
 
-export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
+export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPrice }: {
     code: string;
     snapshot?: Snapshot;
     contract?: ContractBase;
+    /** 盤中零股的五檔（股），不是整股的 */
+    oddLot?: boolean;
     /** 點有價格的檔位（市價列、美股不算）：帶價之外另外通知，App 用來開閃電下單視窗 */
     onPickPrice?: (price: number) => void;
 }) {
@@ -45,9 +47,12 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
         setPickedPrice(code, price);
         onPickPrice?.(price);
     };
-    const { book, quote, snapshot: baseline } = useDisplayBook(key, snapshot, contract);
+    const { book: lotBook, quote, snapshot: baseline } = useDisplayBook(key, snapshot, contract);
+    const oddBook = useOddLotBook(oddLot ? code : null, contract?.target_code);
+    const book = oddLot ? oddBook : lotBook;
+    // 零股不判定鎖漲跌停（同閃電下單：沒有市價委託，試撮的五檔會被誤標）
     // 鎖漲停／鎖跌停（同閃電下單的判定）；呼叫端傳的是完整合約才有漲跌停與參考價
-    const lock = useBookLock(book, contract && 'limit_up' in contract ? (contract as ContractInfo) : undefined, quote, baseline);
+    const lock = useBookLock(oddLot ? undefined : book, contract && 'limit_up' in contract ? (contract as ContractInfo) : undefined, quote, baseline);
     const fmt = (v: number) => (isUs ? fmtUsPrice(v) : fmtPrice(v));
 
     const { bids, asks, maxVol, totalBid, totalAsk, spread, spreadRef } = useMemo(() => {
@@ -83,7 +88,7 @@ export function DepthLadder({ code, snapshot, contract, onPickPrice }: {
     const levels = isUs ? US_LEVELS : TW_LEVELS;
     const bookLabel = book?.source === 'snapshot' ? '快照一檔' : isUs ? '最佳一檔' : '五檔';
     // 量欄放不下時改寫成萬或「…」（不切最高位），tooltip 寫完整數字與單位
-    const unit = isUs ? '股' : contractMarket(contract?.security_type) === 'F' ? '口' : '張';
+    const unit = isUs || oddLot ? '股' : contractMarket(contract?.security_type) === 'F' ? '口' : '張';
     const bidTotalTitle = isUs ? undefined : depthTotalTitle('buy', totalBid, book?.bidMarket ?? 0, unit);
     const askTotalTitle = isUs ? undefined : depthTotalTitle('sell', totalAsk, book?.askMarket ?? 0, unit);
 
