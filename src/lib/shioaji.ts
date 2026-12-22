@@ -1245,7 +1245,8 @@ export function cancelVerifiedOrder(
     row: Trade,
     account: Account,
     opts?: { beforeSend?: () => void; onResponse?: (res: Response) => void;
-        /** longest wait for each confirmation read (default: no limit) */
+        /** longest wait for each confirmation read (default: no limit); the
+         * reads then do not wait for the warrant table either */
         readTimeoutMs?: number },
 ): Promise<Trade> {
     if (isSharedOrder({ order: row.order, account })) return Promise.reject(new SharedOrderError());
@@ -1278,7 +1279,7 @@ export function cancelVerifiedOrder(
                 if (base !== getApiBase()) throw new Error('刪單後伺服器已切換');
                 query.assertCurrent();
             },
-            readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh })),
+            readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh, ...(opts?.readTimeoutMs ? { waitWarrants: false } : {}) })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
         }, { readTimeoutMs: opts?.readTimeoutMs });
         query.assertCurrent();
@@ -1398,6 +1399,9 @@ export interface FetchTradesOptions {
      *  update_status(account) — the authoritative reconciliation. Omitted keeps
      *  the server default (`true`). Cache rows are not a reconciliation. */
     refresh?: boolean;
+    /** `false`: do not wait (up to 15 s) for the warrant table (#409). A warrant
+     *  order may then read as STK; for reads that only cancel and size (全平並取消). */
+    waitWarrants?: boolean;
 }
 
 export function fetchTrades(
@@ -1416,7 +1420,7 @@ export function fetchTrades(
     };
     // 證券帳戶：這個 sidecar 第一次查委託成交前先載入權證合約表，權證委託才會
     // 標 WRT（#409）；載過之後照原本同步送出
-    if (accountType === 'S' && !warrantContractsReady()) return ensureWarrantContracts().then(query);
+    if (accountType === 'S' && options?.waitWarrants !== false && !warrantContractsReady()) return ensureWarrantContracts().then(query);
     return query();
 }
 

@@ -121,3 +121,9 @@ it('account not available: the notice is not 已送出 and does not claim the st
     expect(n.body).toContain('沒有刪單也沒有平倉');
     expect(n.body).not.toContain('沒有停損停利');
 });
+
+it('one account of 全部帳戶 cannot trade: the notice is not 已送出', async () => {
+    m.execute.mockResolvedValueOnce({ ...done, noTrade: ['證券帳戶 X 不能交易'] });
+    await runFlatten({ type: 'all' });
+    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'warn', title: '全平並取消未完成', body: expect.stringContaining('證券帳戶 X') });
+});

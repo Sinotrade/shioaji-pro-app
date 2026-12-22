@@ -19,7 +19,8 @@ import { reportAccountMatches, reportCode, type AccountRef } from '../bracket-co
 import { reportBody } from '../portfolio-projection';
 import { orderLookupOrdno } from '../order-report';
 import { onOrderEvent } from '../stream';
-import { ensureContract } from '../contracts-cache';
+import { ensureContract, getCachedContract } from '../contracts-cache';
+import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
 import { placeQuickOrder } from '../trade';
@@ -106,8 +107,9 @@ export function ordersMayBePartial(trades: readonly Trade[], scope: FlattenScope
 }
 
 export interface FlattenHooks {
-    /** step 1: stop the conditional orders in scope; returns how many */
-    stopConditional(): Promise<{ stopped: number; failed: string[] }>;
+    /** step 1: stop the conditional orders in scope; returns how many. Those of
+     * an account `canClose` refuses stay: its positions are not closed either */
+    stopConditional(canClose: (account: AccountRef) => boolean): Promise<{ stopped: number; failed: string[] }>;
     /** wait until no conditional order in scope is still sending; false: still sending */
     waitInFlight?(): Promise<boolean>;
     /** tests: the wait before each read-back */
@@ -135,6 +137,8 @@ export interface FlattenResult {
     /** closes that may have gone out and whose result is not known (no answer, or the read-back failed) */
     unsettled?: { account: AccountRef; code: string }[];
     skipped: string[];
+    /** accounts in scope that cannot trade: nothing of theirs was touched (their conditional orders stay) */
+    noTrade?: string[];
     /** Read back after sending: what is still held of a product a close was
      * sent for (an IOC market order may fill only partly). */
     remaining: RemainingOrder[];
@@ -186,11 +190,28 @@ function accountsFor(scope: FlattenScope): Account[] {
     return all;
 }
 
-/** Longest wait for one order / position / contract read: a read that never
+/** Longest wait for one position / contract read: a read that never
  * answers must not keep every other 全平並取消 waiting. */
 export const FLATTEN_READ_TIMEOUT_MS = 10_000;
 const bounded = <T>(read: Promise<T>) => readWithin(read, FLATTEN_READ_TIMEOUT_MS);
 const NO_ACCOUNT = '帳戶不存在或不能交易，沒有刪單也沒有平倉；請確認帳戶後手動處理';
+
+/** The order listing is slower with many orders, and giving it up leaves the
+ * account unclosed with its stops already removed: it may take longer. */
+export const FLATTEN_LISTING_TIMEOUT_MS = 15_000;
+
+type ScopedAccount = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
+const has = (accounts: readonly ScopedAccount[], a: AccountRef) => accounts.some(x => sameAccount(x as AccountRef, a));
+const accountName = (a: ScopedAccount) => `${a.account_type === 'F' ? '期貨' : '證券'}帳戶 ${secretAccount(a.account_id)}`;
+
+/** Accounts in scope that cannot trade (此商品: only of the product's market). */
+export function noTradeAccounts(scope: FlattenScope): Account[] {
+    const types = scope.type === 'code' ? new Set(scope.codes.map(c => getCachedContract(c)?.security_type)
+        .map(t => !t ? null : t === 'FUT' || t === 'OPT' ? 'F' : 'S')) : null;
+    return getAccountState().accounts.filter(a => (a.account_type === 'S' || a.account_type === 'F') && !canTrade(a)
+        && (scope.type === 'all' || !scope.account || sameAccount(a as AccountRef, scope.account))
+        && (!types || types.has(null) || types.has(a.account_type)));
+}
 
 /** A fill just reported: the position is read again this long after it. */
 const REREAD_DELAY_MS = 1000;
@@ -233,7 +254,7 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
     for (const [seq, q] of seen) if (seq && Number.isSafeInteger(q) && q > 0) remaining -= q;
     let off: (() => void) | undefined;
     try {
-        const row = await cancelVerifiedOrder(t, account, { readTimeoutMs: FLATTEN_READ_TIMEOUT_MS, beforeSend: () => {
+        const row = await cancelVerifiedOrder(t, account, { readTimeoutMs: FLATTEN_LISTING_TIMEOUT_MS, beforeSend: () => {
             if (!sameServer()) throw new Error('伺服器或模擬／正式模式已切換，未刪單');
             if (!eligible || off) return;
             off = onOrderEvent(r => {
@@ -284,13 +305,25 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         return true;
     };
     const unsettled = (account: Account, code: string) => !!hooks.unsettled?.(account as AccountRef, code);
-    // checked before anything is touched: the stops of an account it cannot close stay
-    if (!accountsFor(scope).length) {
+    // decided before anything is touched: the stops of an account it cannot close stay
+    const usable = accountsFor(scope);
+    if (!usable.length) {
         result.stopFailed = true;
         result.skipped.push(NO_ACCOUNT);
         return result;
     }
-    const stop = await hooks.stopConditional();
+    const kept = new Map(noTradeAccounts(scope).map(a => [`${a.account_type}:${a.broker_id}:${a.account_id}`, a as ScopedAccount]));
+    const nameKept = () => {
+        if (kept.size) result.noTrade = [...kept.values()].map(a => `${accountName(a)} 不能交易，條件單保留，沒有刪單也沒有平倉`);
+    };
+    nameKept();
+    const canClose = (a: AccountRef) => {
+        if (has(usable, a)) return true;
+        kept.set(`${a.account_type}:${a.broker_id}:${a.account_id}`, a);
+        nameKept();
+        return false;
+    };
+    const stop = await hooks.stopConditional(canClose);
     result.stopped = stop.stopped;
     if (stop.failed.length) {
         // one still armed could fire after the close: stop here
@@ -304,7 +337,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
     }
     if (hooks.waitInFlight) {
         // an order that just went out may have armed new protection: stop again
-        const again = await hooks.stopConditional();
+        const again = await hooks.stopConditional(canClose);
         result.stopped += again.stopped;
         if (again.failed.length) {
             result.stopFailed = true;
@@ -313,11 +346,10 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         }
     }
     if (halted()) return result;
-    const accounts = accountsFor(scope);
-    if (!accounts.length) {
-        result.skipped.push(NO_ACCOUNT);
-        return result;
-    }
+    const now = accountsFor(scope);
+    const accounts = usable.filter(a => has(now, a as AccountRef));
+    result.skipped.push(...usable.filter(a => !accounts.includes(a)).map(a => `${accountName(a)}：${NO_ACCOUNT}`));
+    if (!accounts.length) return result;
     const query = createAccountQuery();
     // 2. cancel working orders, per account, and wait for each answer
     const { blocked } = watch;
@@ -325,7 +357,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         const type = account.account_type as 'S' | 'F';
         let trades: Trade[];
         try {
-            trades = await bounded(query.read(type, account, current => fetchTrades(type, current, { refresh: true })));
+            trades = await readWithin(query.read(type, account, current => fetchTrades(type, current, { refresh: true, waitWarrants: false })), FLATTEN_LISTING_TIMEOUT_MS);
         } catch (e) {
             result.cancelFailed.push(`${account.account_type === 'F' ? '期貨' : '證券'}帳戶委託查詢失敗：${e instanceof Error ? e.message : String(e)}`);
             blocked.add(`${type}:${account.broker_id}:${account.account_id}:*`);

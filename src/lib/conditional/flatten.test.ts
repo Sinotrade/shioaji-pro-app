@@ -20,16 +20,17 @@ const m = vi.hoisted(() => ({
     listeners: new Set<(e: OrderEventReport) => void>(),
     before: vi.fn(),
     cancelOpts: null as unknown,
+    tradesOpts: null as unknown,
 }));
 vi.mock('../stream', () => ({ onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
 vi.mock('../server-info-store', () => ({ captureServerMode: () => () => m.same }));
 vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: m.accounts ?? [F, S] }) }));
 vi.mock('../account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
 vi.mock('../account-query', () => ({ createAccountQuery: () => ({ read: (_t: string, a: Account, f: (a: Account) => unknown) => f(a) }) }));
-vi.mock('../contracts-cache', () => ({ ensureContract: async (code: string) => m.contract ? await m.contract : code === '2330'
+vi.mock('../contracts-cache', () => ({ getCachedContract: (code: string) => ({ security_type: code === '2330' ? 'STK' : 'FUT' }), ensureContract: async (code: string) => m.contract ? await m.contract : code === '2330'
     ? { code, security_type: 'STK', limit_up: 1100, limit_down: 900 } : { code, security_type: 'FUT', target_code: code } }));
 vi.mock('../shioaji', () => ({
-    fetchTrades: (t: string, a: Account) => { m.order.push(`trades:${a.account_id}`); return m.trades(a); },
+    fetchTrades: (t: string, a: Account, o: unknown) => { m.tradesOpts = o; m.order.push(`trades:${a.account_id}`); return m.trades(a); },
     fetchPositions: (t: string, a: Account) => { m.order.push(`positions:${a.account_id}`); return m.positions(a); },
     cancelVerifiedOrder: (row: { order: { id: string } }, _a: Account, opts: { beforeSend(): void }) => { m.cancelOpts = opts; m.before(); opts.beforeSend(); m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
 }));
@@ -478,10 +479,11 @@ describe('flatten hardening', () => {
     beforeEach(() => { vi.useFakeTimers(); stopConditional.mockClear(); });
     afterEach(() => { vi.useRealTimers(); });
 
-    it('an order listing that never answers ends after 10 s: that account is not closed, the others are', async () => {
+    it('an order listing that never answers ends after 15 s: that account is not closed, the others are', async () => {
         m.trades.mockImplementation((a: Account) => a === F ? hung() : Promise.resolve([]));
         m.positions.mockImplementation(async (a: Account) => a === F ? held() : [{ id: 1, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }]);
-        const r = await within(10_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        const r = await within(15_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        expect(m.tradesOpts).toEqual({ refresh: true, waitWarrants: false });
         expect(r!.cancelFailed.join()).toContain('期貨帳戶委託查詢失敗：查詢逾時');
         expect(r!.sent.map(s => s.code)).toEqual(['2330']);
     });
@@ -516,7 +518,7 @@ describe('flatten hardening', () => {
         m.trades.mockImplementation(async (a: Account) => a === F ? [working('w1', 'TXFJ6', F)] : []);
         m.cancel.mockResolvedValue([{ status: 'fulfilled', value: { status: { status: 'Cancelled' } } }]);
         await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional });
-        expect(m.cancelOpts).toMatchObject({ readTimeoutMs: 10_000 });
+        expect(m.cancelOpts).toMatchObject({ readTimeoutMs: 15_000 });
     });
 
     it.each(['report', 'read-back', 'none', 'another product'])('an ordinary cancel, partial fill seen by %s: waits before the position is read', async how => {
@@ -542,6 +544,44 @@ describe('flatten hardening', () => {
         expect(r.skipped.join()).toContain('沒有刪單也沒有平倉');
         expect(stopConditional).not.toHaveBeenCalled();
         expect(m.order).toEqual([]);
+    });
+
+    it('全部帳戶 with one account that cannot trade: the others are closed, its conditional orders stay and it is named', async () => {
+        const other = { account_type: 'S' as const, broker_id: 'bs', account_id: 'gone' };
+        m.accounts = [F, { ...S, signed: false }];
+        m.positions.mockImplementation(async (a: Account) => a === F ? held() : []);
+        const kept: boolean[] = [];
+        const r = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional: async canClose => {
+            kept.push(...[F, S, other].map(a => !canClose(a as typeof other)));
+            return { stopped: 1, failed: [] };
+        } });
+        expect(kept).toEqual([false, true, true]);
+        expect(r.sent.map(s => s.code)).toEqual(['TXFJ6']);
+        expect(r.noTrade).toHaveLength(2); // the one listed, and one no longer listed whose order was kept
+        expect(r.noTrade!.join()).toContain('s1');
+        expect(r.noTrade!.join()).toContain('gone');
+        expect(r.noTrade!.join()).toContain('條件單保留');
+    });
+
+    it('此商品 names only an account of its own market; it is named when the run stops early too', async () => {
+        m.accounts = [F, { ...S, signed: false }];
+        const run = (codes: string[]) => executeFlatten({ type: 'code', codes, account: null }, { sleep: noWait, stopConditional: async () => ({ stopped: 0, failed: ['x'] }) });
+        expect((await run(['TXFJ6'])).noTrade).toBeUndefined();
+        expect((await run(['2330'])).noTrade).toHaveLength(1);
+    });
+
+    it('an account that stops being tradable midway is reported; one that starts to is left alone', async () => {
+        const T = { ...F, account_id: 'f2', signed: false };
+        m.accounts = [F, S, T];
+        m.positions.mockImplementation(async (a: Account) => a.account_type === 'F' ? held() : []);
+        const r = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional: async () => {
+            m.accounts = [F, { ...S, signed: false }, { ...T, signed: true }];
+            return { stopped: 1, failed: [] };
+        } });
+        expect(r.sent.map(s => s.account.account_id)).toEqual(['f1']);
+        expect(r.skipped.join()).toContain('s1');
+        expect(r.noTrade).toHaveLength(1);
+        expect(r.noTrade![0]).toContain('f2');
     });
 
     it('account gone while the conditional orders were stopped: says nothing was closed', async () => {
