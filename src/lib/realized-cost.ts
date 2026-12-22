@@ -13,16 +13,17 @@ export interface RealizedCost {
     net: number;
 }
 
-const finite = (v: unknown): number | null => {
+/** 券商數字欄：缺值或不是數字回 null（和 0 不同） */
+export const finiteOrNull = (v: unknown): number | null => {
     const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
     return Number.isFinite(n) ? n : null;
 };
 
 /** 期貨／選擇權一列的手續費、稅與淨損益；任一欄缺值回 null */
 export function futuresCost(row: { pnl: unknown; fee?: unknown; tax?: unknown }): RealizedCost | null {
-    const fee = finite(row.fee);
-    const tax = finite(row.tax);
-    const pnl = finite(row.pnl);
+    const fee = finiteOrNull(row.fee);
+    const tax = finiteOrNull(row.tax);
+    const pnl = finiteOrNull(row.pnl);
     if (fee === null || tax === null || pnl === null) return null;
     return { fee: Math.abs(fee), tax: Math.abs(tax), net: pnl - Math.abs(fee) - Math.abs(tax) };
 }
