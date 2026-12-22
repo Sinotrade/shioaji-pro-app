@@ -160,6 +160,8 @@ describe('NewConditionalDialog', () => {
     });
 
     it('括號單 時間出場: 成交後 N 分鐘 goes out with the plan; the summary says it in one sentence', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
         const r = render();
         await click(r, '括號單');
         await type(r, '進場限價', '48150');
@@ -176,6 +178,24 @@ describe('NewConditionalDialog', () => {
         await click(r, '建立');
         expect(m.bracket).toHaveBeenCalledTimes(1);
         expect(m.bracket.mock.calls[0]![0].plan).toMatchObject({ stopTicks: 40, timeExit: { afterMin: 30 } });
+        vi.useRealTimers();
+    });
+
+    it('括號單 時間出場: a time that takes no market order cannot be created, with the reason', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
+        const r = render();
+        await click(r, '括號單');
+        await type(r, '進場限價', '48150');
+        await type(r, '停損檔數', '40');
+        await type(r, '第 1 層停利檔數', '30');
+        await act(async () => { r.root.findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '時間出場')[0]!.props.onClick(); });
+        await type(r, '時間出場的時間', '13:50');
+        expect(text(r.root)).toContain('不在交易時段');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        await type(r, '時間出場的時間', '13:40');
+        expect(button(r, '建立').props.disabled).toBe(false);
+        vi.useRealTimers();
     });
 
     it('stocks: 整股／盤中零股 like the order ticket; 盤後零股 and 融資券 say why they are not offered (QA 10/12)', async () => {

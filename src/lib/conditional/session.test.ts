@@ -1,6 +1,6 @@
 // src/lib/conditional/session.test.ts — trading-session clock (#226).
 import { describe, expect, it } from 'vitest';
-import { dateEnd, dayEnd, fmtUntil, inSession, sessionEnd, taipeiInstant, tradingDayKey } from './session';
+import { dateEnd, dayEnd, fmtUntil, inSession, marketOrderBlock, sessionEnd, taipeiInstant, tradingDayKey } from './session';
 
 const tpe = (y: number, mo: number, d: number, h: number, mi = 0) => taipeiInstant(y, mo, d, h, mi);
 
@@ -50,5 +50,22 @@ describe('session clock', () => {
         const now = tpe(2026, 10, 8, 10);
         expect(fmtUntil(tpe(2026, 10, 8, 13, 45), now)).toBe('13:45');
         expect(fmtUntil(tpe(2026, 10, 9, 5), now)).toBe('10/09 05:00');
+    });
+
+    it('when a market order can go out: stocks until 13:25 (closing call auction), futures while in session, the last trading day until 13:30', () => {
+        expect(marketOrderBlock(tpe(2026, 10, 8, 13, 24), 'stock')).toBeNull();
+        expect(marketOrderBlock(tpe(2026, 10, 8, 13, 25), 'stock')).toContain('集合競價');
+        expect(marketOrderBlock(tpe(2026, 10, 8, 13, 30), 'stock')).toBe('不在交易時段');
+        expect(marketOrderBlock(tpe(2026, 10, 8, 8, 59), 'stock')).toBe('不在交易時段');
+        expect(marketOrderBlock(tpe(2026, 10, 8, 13, 44), 'futures')).toBeNull();
+        expect(marketOrderBlock(tpe(2026, 10, 8, 13, 45), 'futures')).toBe('不在交易時段');
+        expect(marketOrderBlock(tpe(2026, 10, 8, 15), 'futures')).toBeNull();
+        expect(marketOrderBlock(tpe(2026, 10, 9, 5), 'futures')).toBe('不在交易時段');
+        expect(marketOrderBlock(tpe(2026, 10, 10, 10), 'futures')).toBe('不在交易時段'); // Saturday
+        for (const last of ['2026-10-08', '2026/10/08', '20261008']) {
+            expect(marketOrderBlock(tpe(2026, 10, 8, 13, 29), 'futures', last)).toBeNull();
+            expect(marketOrderBlock(tpe(2026, 10, 8, 13, 30), 'futures', last)).toContain('最後交易日');
+            expect(marketOrderBlock(tpe(2026, 10, 8, 15, 30), 'futures', last)).toContain('最後交易日'); // no night session
+        }
     });
 });

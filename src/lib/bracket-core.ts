@@ -75,6 +75,9 @@ export interface BracketExit {
     acknowledged?: boolean; // user confirmed an unknown outcome by hand
     /** 時間出場: sent because its time came (the stop leg's send style) */
     timed?: boolean;
+    /** 時間出場 that ended without closing everything: the stop / take, on
+     * hold meanwhile, watch what is left again */
+    released?: boolean;
     at: number;
 }
 
@@ -136,6 +139,11 @@ export interface BracketPlan {
     refPrice?: number;
     /** 時間出場: when (ms) it is due — fixed at the first protected fill, never moved */
     timeExitAt?: number;
+    /** 時間出場 is not (or no longer) armed: why. Never armed again. */
+    timeExitOff?: string;
+    /** closed by a 時間出場 that did not close everything: the stop / take
+     * watch the rest again */
+    timeExitFilled?: number;
     createdAt: number;
     updatedAt: number;
 }
@@ -199,11 +207,18 @@ export function averageFillPrice(p: Pick<BracketPlan, 'fills' | 'fillPx' | 'late
     return q > 0 ? v / q : null;
 }
 
+/** A 時間出場 still being settled: the stop / take are on hold and come back
+ * for whatever it did not close. */
+function timeExitPending(p: Pick<BracketPlan, 'exit'>): boolean {
+    const e = p.exit;
+    return !!e?.timed && e.status !== 'filled' && !(e.status === 'unknown' && e.acknowledged);
+}
+
 export type BracketPhase = 'waiting' | 'protected' | 'exiting' | 'done' | 'closed';
 
 export function bracketPhase(p: BracketPlan): BracketPhase {
     if (p.exit) {
-        if (p.exit.status === 'sending' || p.exit.status === 'working') return 'exiting';
+        if (p.exit.status === 'sending' || p.exit.status === 'working' || (p.exit.status !== 'unknown' && timeExitPending(p))) return 'exiting';
         return 'done';
     }
     if (allocatedFill(p) > 0) return 'protected';
@@ -225,7 +240,7 @@ export function protectionQuantity(p: BracketPlan): number {
     if (p.exit) return 0;
     // a rules bracket protects nothing until its prices exist
     if (p.rules && p.base === undefined) return 0;
-    return allocatedFill(p);
+    return Math.max(0, allocatedFill(p) - (p.timeExitFilled ?? 0));
 }
 
 /** Filled entry quantity no longer covered: late fills after an exit was
@@ -233,10 +248,10 @@ export function protectionQuantity(p: BracketPlan): number {
  * `unknown` exit counts as covering its quantity but is flagged separately. */
 export function unprotectedQuantity(p: BracketPlan): number {
     const late = lateFillQuantity(p);
-    if (!p.exit) return late;
+    if (!p.exit || timeExitPending(p)) return late;
     const counted = p.exit.status === 'not-sent' ? 0
         : p.exit.status === 'incomplete' ? p.exit.filled : p.exit.quantity;
-    return late + Math.max(0, allocatedFill(p) - counted);
+    return late + Math.max(0, allocatedFill(p) - (p.timeExitFilled ?? 0) - counted);
 }
 
 /** Entry quantity still working after the exit fired: any later fill of it

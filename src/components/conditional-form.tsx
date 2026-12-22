@@ -10,7 +10,7 @@ import { useAccounts } from '../lib/account-store';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { addTrigger, addTriggerGroup, type BracketEntryPlan, type TriggerSend, type TriggerValidity } from '../lib/trigger-engine';
-import { bracketPlanProblem, TIME_EXIT_MAX_MIN } from '../lib/conditional/bracket-rules';
+import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
@@ -575,7 +575,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         : Number.isSafeInteger(afterN) ? { afterMin: afterN } : null;
     const timeProblem = !timeOn ? null
         : timeMode === 'at'
-            ? (timeAtMs === null ? '請輸入時間出場的時間（例：13:20）' : timeAtMs <= nowMs ? '時間出場的時間已過，請設定還沒到的時間' : null)
+            ? (timeAtMs === null ? '請輸入時間出場的時間（例：13:20）' : null)
             : (!Number.isSafeInteger(afterN) || afterN < 1 || afterN > TIME_EXIT_MAX_MIN ? `時間出場要填成交後 1～${TIME_EXIT_MAX_MIN} 分鐘` : null);
     const plan: BracketEntryPlan = {
         tiers: tiers.map(t => ({ quantity: int(t.qty), takeTicks: t.trail ? null : int(t.ticks) })),
@@ -599,13 +599,15 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         ?? (entryType !== 'MKT' ? priceProblem(target, p, entryType === 'LMT' ? '限價' : '觸發價') : last === undefined ? '市價進場需要現價' : null)
         ?? timeProblem
         ?? bracketPlanProblem(plan)
+        ?? (c ? timeExitProblem({ contract: c, plan, entry: { type: entryType } }, nowMs) : null)
         ?? (c && ref !== null ? derivedPriceProblem({ contract: c, action, plan, refPrice: ref }) : null)
         ?? (tierSum !== total ? `各層數量合計 ${tierSum}，要等於進場 ${total} ${unit}` : null)
         ?? (entryType === 'touch' && typeof validityValue === 'string' ? validityValue : null);
     const setTier = (i: number, patch: Partial<TierRow>) => setTiers(ts => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)));
     const create = () => void submit(async () => {
         if (problem || !c || !target.account || ref === null) return false;
-        if (timeExit && 'at' in timeExit && timeExit.at <= Date.now()) throw new Error('時間出場的時間已過，請設定還沒到的時間');
+        const late = timeExitProblem({ contract: c, plan, entry: { type: entryType } });
+        if (late) throw new Error(late);
         const touchCondition: 'below' | 'above' = last !== undefined && p !== null && p < last ? 'below' : 'above';
         const touchValidity: TriggerValidity = typeof validityValue === 'string' || !validityValue ? { type: 'session', until: sessionEnd(Date.now(), market) } : validityValue;
         const entry: PanelEntry = entryType === 'LMT' ? { type: 'LMT', price: p! } : entryType === 'MKT' ? { type: 'MKT' }
@@ -760,8 +762,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                             : `${action === 'Buy' ? '+' : '−'}${Number.isFinite(t.takeTicks) ? t.takeTicks : '?'} 檔停利 ${Number.isFinite(t.quantity) ? t.quantity : '?'} ${unit}${i < plan.tiers.length - 1 ? '、' : '；'}`)}
                         {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（距最${action === 'Buy' ? '高' : '低'} ${trail.distance || '?'} 檔、${trail.mode === 'tick' ? '每跳動點都調整' : `每 ${trail.step || '?'} 檔移動`}，只往有利方向）。` : ''}
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
-                        {timeExit ? `${'at' in timeExit ? `${fmtUntil(timeExit.at)} ` : `成交後 ${timeExit.afterMin} 分鐘`}還沒出場的部分以市價出場，停損停利一起撤掉${
-                            entryType === 'LMT' ? '（沒成交的進場單不會自動刪除）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。` : ''}
+                        {timeExit ? `${'at' in timeExit ? `${fmtUntil(timeExit.at)} ` : `成交後 ${timeExit.afterMin} 分鐘`}還沒出場的部分以市價出場，成交後才撤掉停損停利${
+                            entryType === 'LMT' ? '（沒成交的進場單不會自動刪除）' : entryType === 'touch' && 'at' in timeExit ? '（觸價進場最晚到這個時間）' : ''}。${'at' in timeExit ? '' : '到時不能送市價單（收盤後、股票 13:25 起）就不會時間出場，會通知你。'}` : ''}
                         {APPROVAL}
                     </>
                 )}
