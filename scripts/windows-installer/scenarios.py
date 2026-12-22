@@ -569,14 +569,17 @@ def msi_restart():
     # Otherwise Windows Installer ends the program that holds the file.
     policy = "'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer'"
     ps(f"New-Item -Force {policy} | Out-Null; Set-ItemProperty {policy} DisableAutomaticApplicationShutdown 1")
-    for share, name in ((5, "can be moved away"), (1, "cannot be moved")):
-        say(f"-- a file in use that {name}")
+    for running, name in ((True, "a program that still runs"), (False, "a file that another program has locked")):
+        say(f"-- {name}")
         run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
-        code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
-                f"print(k.CreateFileW(r'{PF}\\mkcert.exe',0x80000000,{share},None,3,0,None),flush=True);time.sleep(120)")
-        holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
-                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
-        say(f"  handle {holder.stdout.readline().strip()}")
+        if running:  # started but not going on: Windows can move the file, not delete it
+            holder = subprocess.Popen([f"{PF}\\mkcert.exe"], creationflags=4)
+        else:
+            code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
+                    f"print(k.CreateFileW(r'{PF}\\mkcert.exe',0x80000000,1,None,3,0,None),flush=True);time.sleep(120)")
+            holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+            say(f"  handle {holder.stdout.readline().strip()}")
         trace.unlink(missing_ok=True)
         result = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
         lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
@@ -586,14 +589,14 @@ def msi_restart():
         doomed = [x for x in pending if PF.lower() in x.lower()]
         say(f"  to be deleted at the restart: {[x for x in pending if x and '~nsu' not in x]}")
         check("3010" in removal, "Windows Installer asked for a restart")
-        if share == 5:
+        if running:
             check(result == 0 and Path(PF, APP).exists(), "restart needed is not a failure")
             check(not [x for x in doomed if x.lower().endswith(".exe")], "the restart deletes none of the new programs")
         else:
             check(result not in (0, None), "stops when the restart would delete the new file")
         holder.terminate()
         holder.wait()
-        if share == 5:
+        if running:
             run(Me(), f'"{PF}\\uninstall.exe" /S')
             time.sleep(6)
 
