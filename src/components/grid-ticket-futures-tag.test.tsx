@@ -201,6 +201,32 @@ it('the same numbers on another day, account, product or side are another order'
     expect(owned(reserved)).toEqual([reserved]);
 });
 
+it('list times dated one day late: own orders of the night before stay known, others of today do not become ours', () => {
+    const at = (r: Trade, time: string) => ({ ...r, status: { ...r.status, order_ts: Date.parse(time) / 1000 } });
+    const missing = (t: Trade) => matchGridOrders([t]).missing(account as Account, 'grid:p1', contract).length;
+    const own = ordno(row('f1', 99, ''), 'v0001');
+    // laid in the night session: the same order day until 06:40, whatever date the list shows
+    vi.setSystemTime(new Date('2026-12-23T22:00:00+08:00'));
+    rec('f1', { seqno: 's-f1', ordno: 'v0001' });
+    vi.setSystemTime(new Date('2026-12-24T03:00:00+08:00'));
+    expect(owned(at(own, '2026-12-24T22:00:01+08:00'))).toHaveLength(1);
+    // after 08:00 the next day the list dates it to-day 22:00
+    vi.setSystemTime(new Date('2026-12-24T08:50:00+08:00'));
+    expect(owned(at(own, '2026-12-24T22:00:01+08:00'))).toHaveLength(1);
+    // laid at 05:30, before the day changes: dated tomorrow 05:30
+    vi.setSystemTime(new Date('2026-12-24T05:30:00+08:00'));
+    rec('f1', { seqno: 's-f1', ordno: 'v0001' });
+    vi.setSystemTime(new Date('2026-12-24T08:50:00+08:00'));
+    expect(owned(at(own, '2026-12-25T05:30:01+08:00'))).toHaveLength(1);
+    // somebody else's order of to-day with the same numbers, at the time of day of yesterday's own order
+    vi.setSystemTime(new Date('2026-12-23T09:00:00+08:00'));
+    rec('f1', { seqno: 's-f1', ordno: 'v0001' });
+    vi.setSystemTime(new Date('2026-12-24T09:30:00+08:00'));
+    const today = at(own, '2026-12-24T09:00:01+08:00');
+    expect(owned(today)).toEqual([]);
+    expect(missing(today)).toBe(1);
+});
+
 it('a reservation whose order time changed on release: not touched, but reported as not found', () => {
     rec('f1', { seqno: 's-f1', ordno: 'v0001' });
     vi.setSystemTime(new Date('2026-12-24T08:50:00+08:00'));

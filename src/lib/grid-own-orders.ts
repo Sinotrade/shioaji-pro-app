@@ -104,7 +104,12 @@ const RESERVED_LAG_MS = 5 * 60_000;
  * 預約單，也可能是重複的編號：不動它，但要當作有單沒認出來 */
 function isOrderOf(e: OwnedOrder, t: Trade): boolean | 'unclear' {
     if (!sameNumbers(e, t)) return false;
-    if (orderDay(e.at) === orderDay(Date.now()) || Math.abs((t.status.order_ts ?? 0) * 1000 - e.at) < RESERVED_LAG_MS) return true;
+    if (orderDay(e.at) === orderDay(Date.now())) return true;
+    // 期貨列表的日期是查詢當下的 UTC 日期補的：前一晚或 08:00 前的單，08:00 後查會多一天，
+    // 變成還沒到的時間。只有這時退一天；不能只比時分秒，今天同一時間別人的單會被當成昨天那筆
+    const ts = (t.status.order_ts ?? 0) * 1000;
+    const orderedAt = ts > Date.now() + RESERVED_LAG_MS ? ts - 86_400_000 : ts;
+    if (Math.abs(orderedAt - e.at) < RESERVED_LAG_MS) return true;
     return mayBeWorking(t) && 'unclear';
 }
 function sameNumbers(e: OwnedOrder, t: Trade): boolean {
