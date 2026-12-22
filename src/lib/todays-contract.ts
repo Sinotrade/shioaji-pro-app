@@ -37,7 +37,8 @@ function readContract(code: string): { until: number; read: Promise<ContractInfo
     return entry;
 }
 
-/** null: the App's copy is old and today's could not be read in time. */
+/** null: the App's copy is old and reading it again from the server failed or
+ * took too long. What the server answers is taken as today's. */
 export async function readTodaysContract<T extends ContractBase>(contract: T): Promise<T | null> {
     const date = (contract as Partial<ContractInfo>).update_date;
     if (contract.security_type !== 'STK' || contract.region === 'US' || !date || isTodays(date)) return contract;

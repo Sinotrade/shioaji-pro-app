@@ -59,17 +59,45 @@ it('keeps the captured stock account on both legs after selection changes during
 describe('手動平倉前重讀今天的商品資料', () => {
     // 每個案例換一個代碼：同一檔 5 秒內不重讀
     const old = (code: string) => ({ ...contract, code, update_date: '2020-01-02' });
-    it.each([['整張', 1000], ['零股', 200], ['整張＋零股', 1200]] as const)('讀取失敗：%s不送出，說明原因，保護單不動', async (_n, shares) => {
-        m.resolve.mockReset().mockRejectedValue(new Error('offline'));
+    const offline = () => m.resolve.mockReset().mockRejectedValue(new Error('offline'));
+    it('讀取失敗：整張市價照樣送出', async () => {
+        offline();
+        await placeStockExitByShares(old('F1000'), 'Sell', 1000, account);
+        expect(m.stock).toHaveBeenCalledOnce();
+        expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 1, price_type: 'MKT', order_lot: 'Common' });
+    });
+    it.each([
+        ['零股', 200, {}, /零股 200 股.*未送出/],
+        ['分盤整張', 1000, { disposition_match_interval_min: 5 }, /整張（分盤集合競價限價）.*未送出/],
+        ['分盤整張＋零股', 1200, { disposition_match_interval_min: 5 }, /整張（分盤集合競價限價）、零股 200 股.*未送出/],
+    ] as const)('讀取失敗：%s要用昨天的漲跌停價，不送出，說明是哪一部分，保護單不動', async (name, shares, extra, text) => {
+        offline();
         const beforeOrders = vi.fn();
-        await expect(placeStockExitByShares(old(`F${shares}`), 'Sell', shares, account, { beforeOrders }))
-            .rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('讀不到今天的商品資料') });
-        expect(m.resolve).toHaveBeenCalledOnce();
+        await expect(placeStockExitByShares({ ...old(`R${name}`), ...extra }, 'Sell', shares, account, { beforeOrders }))
+            .rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringMatching(text) });
         expect(m.confirm).not.toHaveBeenCalled();
         expect(beforeOrders).not.toHaveBeenCalled();
         expect(m.stock).not.toHaveBeenCalled();
     });
-    it('超過等待時間也不送出', async () => {
+    it('讀取失敗：整張＋零股只送整張，沒開下單確認也先問，結果說零股未送出', async () => {
+        offline();
+        m.settings.confirmManualOrders = false;
+        try {
+            await expect(placeStockExitByShares(old('BOTH'), 'Sell', 1200, account)).rejects.toSatisfy((e: Error & { mutationNotStarted?: boolean }) =>
+                !e.mutationNotStarted && /整張分單已送出，零股 200 股.*未送出/.test(e.message));
+        } finally { m.settings.confirmManualOrders = true; }
+        expect(m.confirm).toHaveBeenCalledOnce();
+        expect(m.confirm.mock.calls[0]![0]).toMatchObject({ quantity: 1000, note: expect.stringMatching(/只送 1 張市價.*零股 200 股.*不送/) });
+        expect(m.stock).toHaveBeenCalledOnce();
+        expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 1, order_lot: 'Common' });
+    });
+    it('讀取失敗：在確認視窗取消就什麼都不送', async () => {
+        offline();
+        m.confirm.mockResolvedValue(false);
+        await expect(placeStockExitByShares(old('NO'), 'Sell', 1200, account)).rejects.toBeTruthy();
+        expect(m.stock).not.toHaveBeenCalled();
+    });
+    it('超過等待時間：零股不送出', async () => {
         m.resolve.mockReset().mockReturnValue(new Promise(() => undefined));
         await expect(placeStockExitByShares(old('SLOW'), 'Sell', 200, account)).rejects.toMatchObject({ mutationNotStarted: true });
         expect(m.stock).not.toHaveBeenCalled();

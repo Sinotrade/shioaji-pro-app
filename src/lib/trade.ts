@@ -15,7 +15,7 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
-import { matchIntervalMin, nextMatchText, noLimitOrderProblem, refusesMarket } from './no-limit';
+import { hasNoDailyLimits, matchIntervalMin, nextMatchText, noLimitOrderProblem, refusesMarket } from './no-limit';
 import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
 import { readTodaysContract, todaysContract } from './todays-contract';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
@@ -505,16 +505,23 @@ export async function placeStockExitByShares(
     const odd = shares % 1000;
     const warrantProblem = warrantExitBySharesProblem(contract, shares);
     if (warrantProblem) throw mutationNotStartedError(`${warrantProblem}，尚未送出任何分單`);
-    // 手動平倉不用昨天的漲跌停價與撮合方式：讀不到就不送（停損照樣送，見 trigger-engine）
     const today = await readTodaysContract(contract);
-    if (!today) throw mutationNotStartedError('讀不到今天的商品資料，無法確認漲跌停價與撮合方式，尚未送出任何分單，請過幾秒再按一次平倉');
-    contract = today;
+    contract = today ?? contract;
     // 沒有漲跌幅限制：整張與零股都送同一個限價（漲跌停欄位是 99999.95／0.01，不是價格）；
     // 分盤集合競價：漲跌停價限價 ROD，等下一次撮合
     const every = lots > 0 ? matchIntervalMin(contract) : null;
+    // 讀不到今天的商品資料：整張市價照樣送；要用昨天漲跌停價的部分（零股、分盤限價）不送。
+    // 沒有漲跌幅限制的依現在的報價，不受影響
+    const oldLimits = !today && !hasNoDailyLimits(contract);
+    const oddLeft = oldLimits && odd > 0 ? `零股 ${odd} 股` : null;
+    const NOT_READ = '需要今天的漲跌停價，目前讀不到';
+    if (oldLimits && (every !== null || lots === 0)) {
+        const parts = [every !== null ? '整張（分盤集合競價限價）' : null, oddLeft].filter(Boolean).join('、');
+        throw mutationNotStartedError(`${parts}${NOT_READ}，未送出；請等 5 秒再按一次平倉`);
+    }
     const noLimit = refusesMarket(contract) ? await readNoLimitPrice(contract, action) : null;
     const limitPrice = noLimit ? noLimit.price : action === 'Sell' ? contract.limit_down : contract.limit_up;
-    if (odd && (!Number.isFinite(limitPrice) || !limitPrice || limitPrice <= 0)) throw mutationNotStartedError('零股需要有效漲跌停價，尚未送出任何分單');
+    if (odd && !oddLeft && (!Number.isFinite(limitPrice) || !limitPrice || limitPrice <= 0)) throw mutationNotStartedError('零股需要有效漲跌停價，尚未送出任何分單');
     // #478 under the daily-loss limit the whole share count must be closable
     // before either leg goes out (never the 整股 leg alone)
     const wholeExitBlocked = async (): Promise<string | null> => {
@@ -533,16 +540,16 @@ export async function placeStockExitByShares(
         contract,
         action,
         noLimit ? noLimit.price : null,
-        shares,
+        oddLeft ? lots * 1000 : shares,
         'IntradayOdd',
-        [lots > 0 && odd > 0
+        [oddLeft ? `只送 ${lots} 張市價；${oddLeft}${NOT_READ}，這次不送` : lots > 0 && odd > 0
             ? `拆為 ${lots} 張${noLimit ? '限價' : '市價'}＋${odd} 股盤中零股限價`
             : undefined, every !== null ? nextMatchText(every) : undefined, noLimit ? noQuoteText(noLimit) : undefined].filter(Boolean).join('・') || undefined,
         capturedAccount,
         undefined,
         undefined,
         serverMode,
-        !!noLimit && !!noQuoteText(noLimit),
+        !!oddLeft || (!!noLimit && !!noQuoteText(noLimit)),
     );
     const stillAllowed = async () => {
         assertTradingLive();
@@ -589,6 +596,7 @@ export async function placeStockExitByShares(
             throw e;
         }
     }
+    if (oddLeft) throw new Error(`整張分單已送出，${oddLeft}${NOT_READ}，未送出；請自行處理零股`);
     if (odd > 0) {
         if (getApiBase() !== base) {
             if (out.length === 0) throw mutationNotStartedError('伺服器已切換，尚未送出任何分單');
