@@ -78,10 +78,13 @@ Var SjBar
 !macro SjTrace TEXT
   !ifdef SJPRO_TEST_TRACE
     Push $0
+    Push $1
+    StrCpy $1 "${TEXT}" ; before $0 changes, the text may contain it
     FileOpen $0 "$TEMP\sj-trace.txt" a
     FileSeek $0 0 END
-    FileWrite $0 "${TEXT}$\r$\n"
+    FileWrite $0 "$1$\r$\n"
     FileClose $0
+    Pop $1
     Pop $0
   !endif
 !macroend
@@ -717,6 +720,19 @@ Function SjPrepareFolder
   ${AndIf} $SjMsiCode == ""
     Call SjMakeShared
     ${IfThen} $0 <> 1 ${|} Abort "$(sjSharedFolder)" ${|}
+  ${EndIf}
+
+  ${If} $SjMsiCode != ""
+    ; Enough room for the new version? Afterwards the old one is gone.
+    StrCpy $0 $INSTDIR 3
+    IntOp $R5 ${ESTIMATEDSIZE} + 1023
+    IntOp $R5 $R5 / 1024
+    System::Call 'kernel32::GetDiskFreeSpaceExW(w r0, *l .r2, p 0, p 0) i .r1'
+    ${If} $1 <> 0
+      System::Int64Op $2 / 1048576
+      Pop $R6
+      ${IfThen} $R6 < $R5 ${|} Abort "$(sjNoSpace)" ${|}
+    ${EndIf}
   ${EndIf}
 
   Call SjFindApp

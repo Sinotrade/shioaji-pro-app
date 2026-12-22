@@ -34,7 +34,27 @@ tauri = "2"
 'fn main() {}' | Set-Content "$t/src/main.rs"
 Copy-Item "$root/public/favicon.ico" "$t/icons/icon.ico"
 # The real hooks.nsh is private; its own test is in desktop-agent-build.yml.
-"!macro NSIS_HOOK_PREINSTALL`n  DetailPrint `"test hook`"`n!macroend" | Set-Content "$t/windows/hooks.nsh"
+# This one has the same shape: both hooks, LogicLib, saved registers, nsExec.
+@'
+!macro SJTEST_HOOK
+  Push $R8
+  Push $R9
+  StrCpy $R8 "$SYSDIR\cmd.exe"
+  ${If} ${FileExists} "$WINDIR\Sysnative\cmd.exe"
+    StrCpy $R8 "$WINDIR\Sysnative\cmd.exe"
+  ${EndIf}
+  nsExec::Exec `"$R8" /c exit 0`
+  Pop $R9
+  Pop $R9
+  Pop $R8
+!macroend
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro SJTEST_HOOK
+!macroend
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro SJTEST_HOOK
+!macroend
+'@ | Set-Content "$t/windows/hooks.nsh"
 $plugins = Test-Path "$work/files/plugins"
 if ($plugins) { Copy-Item "$work/files/plugins" $t -Recurse -Force }
 @{

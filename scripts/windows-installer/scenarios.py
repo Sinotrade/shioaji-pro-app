@@ -370,6 +370,15 @@ def from_msi():
     ps(f"Remove-ItemProperty {policy} DisableMSI")
     check(code not in (0, None), f"stops with an error (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
+    say("-- silent, but the disk is full")
+    filler = Path(r"C:\sjfiller")
+    size = shutil.disk_usage("C:\\").free - 30 * 2**20
+    subprocess.run(["fsutil", "file", "createnew", str(filler), str(size)], stdout=subprocess.DEVNULL, check=True)
+    say(f"  free: {shutil.disk_usage('C:' + chr(92)).free // 2**20} MB")
+    code = run(Me(), f"{NEW} /S")
+    filler.unlink()
+    check(code not in (0, None), f"stops before the .msi copy is removed (exit {code})")
+    expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, as administrator")
     check(run(Me(), f"{NEW} /S") == 0, "administrator /S over .msi")
     expect_one(snapshot(who), NEW_VERSION, "all", PF)
@@ -575,7 +584,7 @@ def msi_restart():
         say(f"  {removal}, holder still running: {holder.poll() is None}")
         pending = read_hklm(r"SYSTEM\CurrentControlSet\Control\Session Manager", "PendingFileRenameOperations") or []
         doomed = [x for x in pending if PF.lower() in x.lower()]
-        say(f"  to be deleted at the restart: {[x for x in pending if x][:8]}")
+        say(f"  to be deleted at the restart: {[x for x in pending if x and '~nsu' not in x]}")
         check("3010" in removal, "Windows Installer asked for a restart")
         if share == 5:
             check(result == 0 and Path(PF, APP).exists(), "restart needed is not a failure")
