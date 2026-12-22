@@ -834,7 +834,8 @@ export function ConditionalPanel({ contract }: { contract?: ContractInfo | null 
             {creating && <NewConditionalDialog contract={contract ?? null} onClose={() => setCreating(false)} defaults={{ ...FORM_DEFAULTS,
                 send: settings.defaultSend, validity: settings.defaultValidity, ocoMode: settings.ocoMode, quickQty: settings.quickQty }} />}
             {dialog === 'settings' && <ConditionalSettingsDialog onClose={() => setDialog(null)} />}
-            {dialog === 'flatten' && <FlattenDialog contract={contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
+            {/* a US product is no scope here: 全平並取消 only covers Taiwan accounts */}
+            {dialog === 'flatten' && <FlattenDialog contract={contract?.region === 'US' ? null : contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
         </div>
     );
 }

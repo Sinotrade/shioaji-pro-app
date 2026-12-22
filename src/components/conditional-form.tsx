@@ -7,13 +7,14 @@ import { Info, Plus, Shield, X } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
+import { isUsKey } from '../lib/contract-key';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { addTrigger, addTriggerGroup, type BracketEntryPlan, type TriggerSend, type TriggerValidity } from '../lib/trigger-engine';
 import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
-import { dateEnd, dayEnd, fmtNum, fmtUntil, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
+import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { contractLabel } from '../lib/pending-trigger-view';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
@@ -23,10 +24,12 @@ import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
 import { Dialog, useLastPrice } from './conditional-ui';
+import { icon } from './controls.css';
 import * as styles from './conditional-panel.css';
 
 export type CondFormType = 'trigger' | 'oco' | 'bracket' | 'time';
 const QUICK_QTY = [1, 5, 10];
+const US_TEXT = '美股暫不支援條件單';
 
 export function isFuturesLike(c: Pick<ContractInfo, 'security_type'> | null | undefined): boolean {
     return c?.security_type === 'FUT' || c?.security_type === 'OPT';
@@ -42,7 +45,9 @@ const accountKey = (a: Account) => `${a.account_type}:${a.broker_id}:${a.account
 function useTarget(initial: ContractInfo | null) {
     const demo = conditionalDemoActive();
     if (demo) primeConditionalDemo();
-    const first = initial?.code ?? (demo ? 'TXFJ6' : '');
+    // a US product has no conditional orders: start empty, with the note in TargetRows
+    const us = initial?.region === 'US';
+    const first = us ? '' : initial?.code ?? (demo ? 'TXFJ6' : '');
     const [code, setCodeRaw] = useState(first);
     const [resolved, setResolved] = useState<string | null>(first || null);
     const asked = useRef(first);
@@ -63,6 +68,7 @@ function useTarget(initial: ContractInfo | null) {
         asked.current = c;
         setLookupError(null);
         setResolved(null);
+        if (isUsKey(c)) { setLookupError(US_TEXT); return; }
         // only the latest lookup counts
         void ensureContract(c).then(() => { if (asked.current === c) setResolved(c); })
             .catch(() => { if (asked.current === c) setLookupError(`找不到商品 ${c}`); });
@@ -72,7 +78,7 @@ function useTarget(initial: ContractInfo | null) {
     const [lotRaw, setLot] = useState<StockLot>('Common');
     // 權證（WRT 或標成 STK 的權證代號）沒有零股：固定整張
     const lot: StockLot = futures || isWarrantContract(contract) ? 'Common' : lotRaw;
-    return { code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
+    return { us, code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
 }
 
 export type StockLot = 'Common' | 'IntradayOdd';
@@ -105,6 +111,11 @@ function TargetRows({ target }: { target: Target }) {
     const name = target.resolved ? contractLabel(target.resolved, target.contract) : '';
     return (
         <>
+            {target.us && !target.contract && (
+                <div className={styles.formRow} data-testid='cond-us-note'>
+                    <Info aria-hidden className={icon.sm} />{US_TEXT}，請輸入台股或期權代碼
+                </div>
+            )}
             <div className={styles.formRow}>
                 <span className={styles.label}>商品</span>
                 <input className={styles.inputWide} value={target.code} aria-label='商品代碼'
@@ -831,12 +842,13 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
     const { busy, error, submit } = useSubmit();
     const unit = unitOf(target);
     const odd = !target.futures && target.lot === 'IntradayOdd';
-    // expiry day (last trading day): futures close at 13:30, no night session
-    const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date;
+    // last trading day: most futures close at 13:30, the others (US indexes, currencies) do not trade until 05:00 either
+    const lastDay = (target.contract as { last_trading_date?: string } | undefined)?.last_trading_date?.replaceAll('/', '-');
     const today = (() => { const p = taipeiParts(Date.now()); return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; })();
     const expiryDay = !!lastDay && lastDay === today;
+    const dayClose = expiryDay && flattenLastDay(target.contract) ? '13:30' : '13:45';
     const closeAt = target.futures
-        ? (expiryDay ? taipeiTimeToday('13:30') : session === 'day' ? taipeiTimeToday('13:45') : taipeiTimeToday('05:00', Date.now(), true))
+        ? (expiryDay || session === 'day' ? taipeiTimeToday(dayClose) : taipeiTimeToday('05:00', Date.now(), true))
         : taipeiTimeToday('13:30');
     const leadN = Number(lead);
     const at = mode === 'send' ? taipeiTimeToday(time) : closeAt !== null && Number.isSafeInteger(leadN) && leadN >= 1 && leadN <= 60 ? closeAt - leadN * 60_000 : null;
@@ -895,7 +907,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                         {target.futures && !expiryDay ? (
                             <Seg label='盤別' value={session} onChange={setSession}
                                 options={[{ id: 'day', label: '日盤 13:45' }, { id: 'night', label: '夜盤 05:00' }]} />
-                        ) : <span>{expiryDay ? '最後交易日收盤 13:30' : '收盤 13:30'}</span>}
+                        ) : <span>{!expiryDay ? '收盤 13:30' : dayClose === '13:30' ? '最後交易日收盤 13:30' : '日盤 13:45（今天最後交易）'}</span>}
                         <span>提前</span>
                         <input className={styles.inputNarrow} value={lead} inputMode='numeric' aria-label='提前分鐘' onChange={e => setLead(e.target.value)} />
                         <span>分鐘</span>
