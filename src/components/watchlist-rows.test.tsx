@@ -465,7 +465,7 @@ it('面板有自己的預設：沒存過設定時不放走勢線，打開走勢�
     const defaults = { spark: false, columns: ['chg'] };
     render([item('2330')], { defaults });
     expect(text(rowOf('2330'))).not.toContain('SPARK');
-    act(() => saveView('w', 'list', { ...defaultConfig, spark: true }, false, ['columns']));
+    act(() => saveView('w', 'list', { spark: true }));
     expect(text(rowOf('2330'))).toContain('SPARK');
     act(() => r!.unmount());
     store.clear();

@@ -124,30 +124,40 @@ export function rowMode(value: unknown): RowMode {
     if (value === 'pager') return 'big';
     return value === 'compact' || value === 'expanded' || value === 'big' || value === 'table' || value === 'chart' || value === 'grid' ? value : 'list';
 }
-/** `panel`：這些值來自面板的預設，使用者沒有選：不存進清單，同一份清單在其他面板才不會跟著變 */
-export function saveView(id: string, mode: RowMode, config: Config, all = false, panel: readonly PanelKey[] = []) {
+/** 只存 config 裡有的欄位；沒存的照上一層（所有清單、面板預設、一般預設） */
+export function saveView(id: string, mode: RowMode, config: Config, all = false) {
     if (all) {
         // 原有的全域 key 照原本的格式寫，較早的版本讀得懂，改了也算數；各模式的細項放在保留的 '*'，清掉各清單自己的設定。
-        const { spark, primary, ...rest } = normalize(config);
-        writeWatchPrefs({ view: mode, spark: spark ? '1' : '0', primary, columns: JSON.stringify(baseColumns(rest.columns)),
+        const { spark, primary, ...full } = normalize(config);
+        const rest = Object.fromEntries(Object.entries(full).filter(([key]) => config[key as keyof Config] !== undefined));
+        writeWatchPrefs({ view: mode, primary,
+            spark: config.spark === undefined ? null : spark ? '1' : '0',
+            columns: config.columns === undefined ? null : JSON.stringify(baseColumns(full.columns)),
             lists: JSON.stringify({ [ALL]: { mode, config: rest } }) });
     } else if (id) {
-        const own = { ...config };
-        for (const key of panel) delete own[key];
-        writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config: own } }) });
+        writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config } }) });
     }
 }
-/** 恢復預設。有自己預設的面板回到面板的預設，而不是一般預設。 */
+const configOf = (view?: { config: Config }): Config => view?.config && typeof view.config === 'object' ? view.config : {};
+/** 使用者存過的欄位：這份清單自己的；`all` 時連同所有清單的。改一項時以此為底，沒選過的不跟著存 */
+export function savedConfig(id: string, all = false): Config {
+    const { [ALL]: shared, [id]: view } = byList();
+    if (!all) return { ...configOf(view) };
+    const { spark, columns, primary } = getWatchPrefs('').config;
+    const keys = savedKeys(configOf(shared));
+    return {
+        ...configOf(shared), ...(keys.includes('spark') ? { spark } : {}), ...(keys.includes('columns') ? { columns } : {}),
+        ...(read('primary') === null ? {} : { primary }), ...configOf(view),
+    };
+}
+/** 恢復預設：拿掉存過的走勢線與加欄，不寫進面板自己的預設，其他面板才不會跟著變。 */
 export function resetView(id: string, all = false, defaults?: WatchDefaults) {
-    if (!defaults) { saveView(id, 'list', defaultConfig, all); return; }
-    if (all) {
-        const { spark: _s, primary, columns: _c, ...rest } = normalize(defaultConfig);
-        writeWatchPrefs({ view: 'list', spark: null, columns: null, primary, lists: JSON.stringify({ [ALL]: { mode: 'list', config: rest } }) });
-        return;
-    }
-    // 「所有清單」存過的值會蓋過面板預設：這份清單要寫明
-    const shared = savedKeys();
-    saveView(id, 'list', { ...defaultConfig, ...defaults }, false, panelKeys.filter(key => key in defaults && !shared.includes(key)));
+    const { spark, columns, ...rest } = defaultConfig;
+    if (all) { saveView(id, 'list', rest, true); return; }
+    // 「所有清單」存過的值還在：一般面板寫明預設值才回得去；有自己預設的面板不寫
+    const shared = savedKeys(configOf(byList()[ALL]));
+    const needs = (key: PanelKey) => shared.includes(key) && defaults?.[key] === undefined;
+    saveView(id, 'list', { ...rest, ...(needs('spark') ? { spark } : {}), ...(needs('columns') ? { columns } : {}) });
 }
 export function relocateView(id: string, next?: string, keep = false) {
     const views = byList();
@@ -168,17 +178,16 @@ function columnsOf(value: unknown) {
 }
 /** 較早的版本認得的欄位；多一個不認得的，它整組都不採用 */
 const baseColumns = (value: unknown) => columnsOf(value).filter(col => (priorities as readonly Priority[]).includes(col));
-/** 使用者存過的設定：所有清單的，或這份清單（view）的 */
-function savedKeys(view?: Config): PanelKey[] {
-    const shared = byList()[ALL]?.config;
-    return panelKeys.filter(key => read(key) !== null || shared?.[key] !== undefined || view?.[key] !== undefined);
+/** 走勢線與加欄中使用者存過的：全域 key，或傳入的清單設定裡有的 */
+function savedKeys(...configs: Config[]): PanelKey[] {
+    return panelKeys.filter(key => read(key) !== null || configs.some(config => config[key] !== undefined));
 }
 export function getWatchPrefs(id: string, defaults?: WatchDefaults) {
     const { [ALL]: shared, [id]: view } = byList();
     const columns = parse(read('columns'));
     // 原有的 key 被較早的版本改過，就照它的，不用 '*' 裡的舊值
     const all = JSON.stringify(baseColumns(shared?.config?.columns)) === JSON.stringify(columns);
-    const saved = savedKeys(view?.config);
+    const saved = savedKeys(configOf(shared), configOf(view));
     const panel = panelKeys.filter(key => defaults?.[key] !== undefined && !saved.includes(key));
     const config = normalize({
         logo: read('logo') !== 'off', ...shared?.config, ...(all ? {} : { columns }),
@@ -189,8 +198,7 @@ export function getWatchPrefs(id: string, defaults?: WatchDefaults) {
     return {
         mode: rowMode(view?.mode ?? read('view')), config, primary: config.primary, logo: config.logo,
         sort: parseSort(read('sort')), grouped: read('group') === 'type',
-        /** 面板有自己的預設，以及其中正在採用的 */
-        defaults, panel,
+        defaults,
         flash: (flash === 'none' || flash === 'price' ? flash : 'row') as Flash,
     };
 }
