@@ -109,7 +109,7 @@ import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
-import { getTradingState, recentFuturesDeals } from './trading-state';
+import { getTradingState, recentFuturesDeals, refreshTradingState } from './trading-state';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
 import { stepPrice } from './utils/ticksize';
@@ -1833,6 +1833,8 @@ function waitsForPosition(t: TriggerOrder, lastPrice: number): boolean {
     if (until === undefined) {
         flatWaits.set(t.id, Date.now() + FLAT_WAIT_MS);
         setTimeout(() => lookAgain(t.id), FLAT_LOOK_MS);
+        // a deal that came during a read may get no other read by itself
+        setTimeout(() => { if (flatWaits.has(t.id)) void refreshTradingState('positions').catch(() => undefined); }, FLAT_WAIT_MS / 2);
         return true;
     }
     if (most && Date.now() < until) return true;

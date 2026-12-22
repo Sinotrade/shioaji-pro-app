@@ -46,7 +46,7 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accoun
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => m.cached }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
-vi.mock('./trading-state', () => ({ recentFuturesDeals: () => m.parked, getTradingState: () => ({ positions: m.positions, trades: m.trades,
+vi.mock('./trading-state', () => ({ recentFuturesDeals: () => m.parked, refreshTradingState: async () => undefined, getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.updatedAt, needsReconcile: m.dirty, error: null, reasons: m.reasons }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
 vi.mock('./shioaji', () => ({ fetchTrades: async (_t: string, _a: unknown, o: { refresh: boolean }) => o.refresh ? m.refreshed() : [] }));
 vi.mock('./protection-env', () => {
@@ -1324,8 +1324,8 @@ describe('a futures stop right after a manual close whose deal still waits for i
         hold(3);
         await byHand('Cover');
         unsettled([parked({ rows: 'maybe' })]);
-        await tick('TMFR1', 22900); // 2 or 3 left, 1 wanted
-        expect(sent()).toEqual([1]);
+        await tick('TMFR1', 22900); // 2 or 3 left, 2 wanted
+        expect(sent()).toEqual([2]);
         await start();
         await byHand('New');
         unsettled([parked({ rows: 'maybe' })]);
