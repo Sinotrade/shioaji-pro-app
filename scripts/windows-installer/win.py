@@ -38,7 +38,7 @@ def check(ok, what):
 
 def ps(script):
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True)
-    if r.returncode:
+    if r.returncode or r.stderr.strip():
         say(f"powershell: {r.stderr.strip()[:400]}")
     return r.stdout.strip()
 
@@ -82,6 +82,7 @@ class User:
         subprocess.run(["powershell", "-NoProfile", "-Command",
             f"$p = ConvertTo-SecureString $env:SJ_PW -AsPlainText -Force; New-LocalUser {name} -Password $p | Out-Null;"
             f"Add-LocalGroupMember -SID {group} -Member {name}"], env=env, check=True)
+        self.start("cmd.exe /c exit").wait(90)  # first sign-in: Windows makes the profile now
 
     def start(self, command):
         info, si = PROCESS_INFORMATION(), STARTUPINFO()
@@ -112,11 +113,43 @@ class Me:
         return ps(script)
 
 
+class PROCESSENTRY32W(C.Structure):
+    _fields_ = [("size", W.DWORD), ("usage", W.DWORD), ("pid", W.DWORD), ("heap", C.c_void_p), ("module", W.DWORD),
+        ("threads", W.DWORD), ("parent", W.DWORD), ("pri", W.LONG), ("flags", W.DWORD), ("exe", C.c_wchar * 260)]
+
+
+k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = W.HANDLE
+k.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+
+
+def owner(handle):
+    token, need = W.HANDLE(), W.DWORD()
+    if not a.OpenProcessToken(W.HANDLE(handle), 8, C.byref(token)):
+        return "?"
+    buffer = C.create_string_buffer(256)
+    a.GetTokenInformation(token, 1, buffer, 256, C.byref(need))
+    sid = C.c_void_p.from_buffer(buffer)
+    name, domain, n, d, use = C.create_unicode_buffer(256), C.create_unicode_buffer(256), W.DWORD(256), W.DWORD(256), W.DWORD()
+    a.LookupAccountSidW(None, sid, name, C.byref(n), domain, C.byref(d), C.byref(use))
+    return name.value
+
+
 def processes():
-    out = ps("Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*\\Shioaji Pro\\*' } | ForEach-Object {"
-             " [ordered]@{ pid=$_.ProcessId; path=$_.ExecutablePath; owner=(Invoke-CimMethod $_ GetOwner).User } } | ConvertTo-Json")
-    r = json.loads(out) if out else []
-    return r if isinstance(r, list) else [r]
+    """Everything that runs from a Shioaji Pro folder."""
+    found, snap, e = [], W.HANDLE(k.CreateToolhelp32Snapshot(2, 0)), PROCESSENTRY32W()
+    e.size = C.sizeof(e)
+    more = k.Process32FirstW(snap, C.byref(e))
+    while more:
+        h = k.OpenProcess(0x1000, False, e.pid)
+        if h:
+            path, n = C.create_unicode_buffer(1024), W.DWORD(1024)
+            k.QueryFullProcessImageNameW(W.HANDLE(h), 0, path, C.byref(n))
+            if f"\\{PRODUCT}\\".lower() in path.value.lower():
+                found.append({"pid": e.pid, "path": path.value, "owner": owner(h)})
+            k.CloseHandle(W.HANDLE(h))
+        more = k.Process32NextW(snap, C.byref(e))
+    k.CloseHandle(snap)
+    return found
 
 
 def apps():
@@ -207,10 +240,20 @@ class Window:
     def button(self, id_):
         return u.GetDlgItem(self.h, id_)
 
+    def press_button(self, h):
+        """A real mouse click: also proves that nothing covers the control."""
+        self.front()
+        l, t, r, b = rect(h)
+        u.SetCursorPos((l + r) // 2, (t + b) // 2)
+        time.sleep(0.2)
+        u.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(0.05)
+        u.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(0.5)
+
     def click(self, label):
         say(f"  click {label}")
-        u.PostMessageW(self.find(label, "Button"), 0xF5, 0, 0)
-        time.sleep(0.5)
+        self.press_button(self.find(label, "Button"))
 
     def checked(self, label):
         return send(self.find(label, "Button"), 0xF0) == 1
@@ -244,6 +287,16 @@ class Window:
         say(f"  screenshot {name}.png {r.right - r.left}x{r.bottom - r.top}")
 
 
+def dump():
+    """Everything there is to know about the installer windows, for the log."""
+    for w in setups():
+        say(f"  window {w.h:#x} pid={w.pid} enabled={u.IsWindowEnabled(w.h)} hung={u.IsHungAppWindow(w.h)} {text(w.h)!r}")
+        found = []
+        u.EnumChildWindows(w.h, ENUM(lambda h, _: found.append(h) or True), 0)
+        for h in found:
+            say(f"    {h:#x} id={u.GetDlgCtrlID(h)} parent={u.GetParent(h):#x} {cls(h)} visible={u.IsWindowVisible(h)} enabled={u.IsWindowEnabled(h)} {rect(h)} {text(h)[:80]!r}")
+
+
 def setups():
     """Visible installer windows, message boxes last."""
     found = []
@@ -258,7 +311,10 @@ def setups():
 
 
 def window(part, seconds=40):
-    return wait_for(f"window with {part!r}; now: {[w.texts() for w in setups()]}", lambda: next((w for w in setups() if w.has(part)), None), seconds)
+    found = wait_for(f"window with {part!r}; now: {[w.texts() for w in setups()]}", lambda: next((w for w in setups() if w.has(part)), None), seconds)
+    if not found:
+        dump()
+    return found
 
 
 def press(vk, times=1):
@@ -269,6 +325,19 @@ def press(vk, times=1):
 
 
 TAB, ENTER, ESC, SPACE, DOWN = 9, 13, 27, 32, 40
+
+
+class DEVMODE(C.Structure):
+    _fields_ = [("name", C.c_wchar * 32), ("v", W.WORD * 2), ("size", W.WORD), ("extra", W.WORD), ("fields", W.DWORD),
+        ("u", C.c_byte * 16), ("c", C.c_short * 5), ("form", C.c_wchar * 32), ("logpixels", W.WORD), ("bits", W.DWORD),
+        ("width", W.DWORD), ("height", W.DWORD), ("flags", W.DWORD), ("hz", W.DWORD), ("rest", W.DWORD * 8)]
+
+
+def set_resolution(width, height):
+    d = DEVMODE()
+    d.size, d.fields, d.width, d.height = C.sizeof(DEVMODE), 0x180000, width, height
+    say(f"resolution {width}x{height}: {u.ChangeDisplaySettingsW(C.byref(d), 0)}")
+    time.sleep(3)
 
 
 def set_scale(percent):
@@ -291,6 +360,9 @@ def high_contrast(on):
     hc = HIGHCONTRAST(C.sizeof(HIGHCONTRAST), 1 if on else 0, "High Contrast Black" if on else "")
     u.SystemParametersInfoW(0x43, C.sizeof(hc), C.byref(hc), 3)
     time.sleep(6)
+    now = HIGHCONTRAST(C.sizeof(HIGHCONTRAST), 0, None)
+    u.SystemParametersInfoW(0x42, C.sizeof(now), C.byref(now), 0)
+    say(f"high contrast asked {on}, flags now {now.flags:#x}")
 
 
 # ---- state ----------------------------------------------------------------
@@ -322,6 +394,8 @@ def snapshot(who):
         say(f"  copy  {e['version']} {e['path']}")
     for e in result["links"]:
         say(f"  link  {e['link']} -> {e['target']}")
+    for e in result["settings"]:
+        say(f"  settings {e['file']} {e['ok']}")
     say(f"  start at sign-in: user={result['run_user']!r} all={result['run_all']!r}")
     return result
 

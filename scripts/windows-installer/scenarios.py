@@ -49,7 +49,9 @@ def run(who, command, seconds=240):
 
 
 def marker(who):
-    who.ps(f"& '{T}\\marker.ps1'", "marker")
+    said = who.ps(f"& '{T}\\marker.ps1' *>&1", "marker")
+    if said:
+        say(f"marker: {said[:400]}")
 
 
 def expect_one(s, version, scope, folder):
@@ -59,7 +61,7 @@ def expect_one(s, version, scope, folder):
         e = s["apps"][0]
         check(e["version"] == version, f"version is {version} (found {e['version']})")
         check(e["hive"].startswith("HKLM" if scope == "all" else "HKCU"), f"scope is {scope} (found {e['hive']})")
-        check((e["location"] or "").strip('"').lower() == folder.lower(), f"folder is {folder} (found {e['location']})")
+        check((e["location"] or "").strip('"').rstrip("\\").lower() == folder.lower(), f"folder is {folder} (found {e['location']})")
 
 
 def kept(s):
@@ -100,6 +102,7 @@ def pages(lang, percent):
     L, lcid = (ZH, 1028) if lang == "zh" else (EN, 1033)
     n = f"{lang}-{percent}"
     if percent != 100:
+        set_resolution(1920, 1080)  # Windows offers 150% only on larger screens
         check(set_scale(percent), f"display scale is {percent}%")
     who = User("sjtest", admin=False)
     marker(who)
@@ -208,6 +211,7 @@ def update_me(version=None):
     folder = before["apps"][0]["location"].strip('"')
     for x in desktop(before):
         Path(x["link"]).unlink()
+    who.ps("New-Item 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ErrorAction SilentlyContinue", "mkrun")
     who.ps(f"Set-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '{PRODUCT}' -Value 'keep-me'", "setrun")
     check(run(who, f"{NEW} {UPDATE}") == 0, "updater exit code 0")
     app_opened(who)
@@ -231,6 +235,7 @@ def update_all_admin():
     # v0.1.65 ignores /D= (fixed later upstream): move it like an own folder choice.
     stop_apps()
     shutil.move(PF, folder)
+    ps(f"Remove-Item 'C:\\Users\\Public\\Desktop\\{PRODUCT}.lnk','C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\{PRODUCT}.lnk'")
     ps(f"$k='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{PRODUCT}';"
        f"Set-ItemProperty $k InstallLocation '\"{folder}\"'; Set-ItemProperty $k UninstallString '\"{folder}\\uninstall.exe\"';"
        f"Set-Item 'HKLM:\\SOFTWARE\\sinotrade\\{PRODUCT}' '{folder}'")
@@ -285,7 +290,7 @@ def wizard_all():
     w = window(L["finished"], 120)
     check(w.pid == p.pid, "finish page is back in the first copy")
     w.shot("zh-100-12-all-users-finish")
-    u.PostMessageW(w.button(1), 0xF5, 0, 0)
+    w.press_button(w.button(1))
     check(p.wait(20) == 0, "exit code 0")
     app_opened(who)
     stop_apps()
@@ -360,8 +365,16 @@ def from_msi():
     kept(s)
     run(who, f'"{PF}\\uninstall.exe" /S')
     gone(who, "after msi")
-    say("-- silent, as administrator")
+    say("-- silent, but Windows Installer is busy and cannot remove the .msi copy")
     run(Me(), msi)
+    k.CreateMutexW.restype = W.HANDLE  # noqa: F405
+    busy = k.CreateMutexW(None, True, "Global\\_MSIExecute")
+    code = run(Me(), f"{NEW} /S")
+    k.ReleaseMutex(W.HANDLE(busy))  # noqa: F405
+    k.CloseHandle(W.HANDLE(busy))  # noqa: F405
+    check(code not in (0, None), f"stops with an error (exit {code})")
+    expect_one(snapshot(who), OLD_VERSION, "all", PF)
+    say("-- silent, as administrator")
     check(run(Me(), f"{NEW} /S") == 0, "administrator /S over .msi")
     expect_one(snapshot(who), NEW_VERSION, "all", PF)
 
@@ -390,9 +403,18 @@ def looks():
     marker(who)
     nodark = f'"{T}\\no-dark-theme-setup.exe"'
     p = who.start(f"{nodark} /SJLANG=1028")
-    window(ZH["me"]).shot("zh-100-15-no-dark-theme")
+    w = window(ZH["me"])
+    w.shot("zh-100-15-no-dark-theme")
+    w.click(ZH["open"])
+    w.click(ZH["install"])
+    if check(window(ZH["finished"], 60), "installs without the dark button theme"):
+        setups()[-1].shot("zh-100-19-no-dark-theme-finish")
     press(ESC)
     p.wait(10)
+    trace = Path(rf"C:\Users\{who.name}\AppData\Local\Temp\sj-trace.txt")
+    say(trace.read_text(errors="replace") if trace.exists() else "no trace")
+    run(who, f'"{me_dir(who)}\\uninstall.exe" /S')
+    time.sleep(5)
     p = who.start(f"{NEW} /SJLANG=2052")
     check(window(ZH["me"]), "Simplified Chinese Windows gets Chinese")
     press(ESC)

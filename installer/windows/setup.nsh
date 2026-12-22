@@ -68,6 +68,18 @@ Var SjBar
 
 !define SJ_WS_STATIC 0x54000080   ; WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|SS_NOPREFIX
 
+; Test builds only: one line per step in $TEMP\sj-trace.txt.
+!macro SjTrace TEXT
+  !ifdef SJPRO_TEST_TRACE
+    Push $0
+    FileOpen $0 "$TEMP\sj-trace.txt" a
+    FileSeek $0 0 END
+    FileWrite $0 "${TEXT}$\r$\n"
+    FileClose $0
+    Pop $0
+  !endif
+!macroend
+
 ; ---------------------------------------------------------------- start-up ---
 
 ; First lines of .onInit.
@@ -111,6 +123,7 @@ Var SjBar
 
 ; Same match as the upstream PageReinstall: name + publisher + msiexec.
 Function SjFindMsi
+  !insertmacro SjTrace "SjFindMsi"
   StrCpy $SjMsiCode ""
   StrCpy $0 0
   ${Do}
@@ -129,11 +142,13 @@ Function SjFindMsi
       ${ExitDo}
     ${EndIf}
   ${Loop}
+  !insertmacro SjTrace "SjFindMsi end"
 FunctionEnd
 
 ; $0 = 1 when the installer runs as another account than the desktop, for
 ; example IT typed an administrator's password on an employee's computer.
 Function SjIsOtherAccount
+  !insertmacro SjTrace "SjIsOtherAccount"
   StrCpy $0 0
   System::Call 'user32::GetShellWindow() p .r1'
   ${If} $1 P<> 0
@@ -149,10 +164,12 @@ Function SjIsOtherAccount
       StrCpy $0 1
     ${EndIf}
   ${EndIf}
+  !insertmacro SjTrace "SjIsOtherAccount end"
 FunctionEnd
 
 ; in $3 = pid, out $4 = account SID or ""
 Function SjProcessSid
+  !insertmacro SjTrace "SjProcessSid"
   StrCpy $4 ""
   System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r3) p .r6'
   ${If} $6 P<> 0
@@ -170,20 +187,24 @@ Function SjProcessSid
     ${EndIf}
     System::Call 'kernel32::CloseHandle(p r6)'
   ${EndIf}
+  !insertmacro SjTrace "SjProcessSid end"
 FunctionEnd
 
 Function SjApplyScope
+  !insertmacro SjTrace "SjApplyScope"
   StrCpy $MultiUser.InstallMode $SjScope
   ${If} $SjScope == "AllUsers"
     SetShellVarContext all
   ${Else}
     SetShellVarContext current
   ${EndIf}
+  !insertmacro SjTrace "SjApplyScope end"
 FunctionEnd
 
 ; Replaces MULTIUSER_INIT: finds the existing install, else picks scope and
 ; folder. Unlike upstream the installer starts without administrator rights.
 Function SjInit
+  !insertmacro SjTrace "SjInit"
   UserInfo::GetAccountType
   Pop $MultiUser.Privileges
 
@@ -332,11 +353,13 @@ Function SjInit
       Quit
     ${EndIf}
   ${EndIf}
+  !insertmacro SjTrace "SjInit end"
 FunctionEnd
 
 ; Starts this installer again as administrator, hides this window and waits.
 ; Out: $0 = exit code of that copy, or "refused".
 Function SjElevate
+  !insertmacro SjTrace "SjElevate"
   StrCpy $R1 "/SJELEV /AllUsers /SJLANG=$LANGUAGE /SJDESK=$SjDesktop /SJLOGIN=$SjLogin"
   ${IfThen} ${Silent} ${|} StrCpy $R1 "$R1 /S" ${|}
   ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|}
@@ -357,6 +380,7 @@ Function SjElevate
     System::Call 'kernel32::CloseHandle(p r2)'
   ${EndIf}
   System::Free $9
+  !insertmacro SjTrace "SjElevate end"
 FunctionEnd
 
 ; ------------------------------------------------------------- running App ---
@@ -364,6 +388,7 @@ FunctionEnd
 ; $SjAppPid = a running App whose file is in $INSTDIR, or 0. Upstream compares
 ; the file name only, which also matches another copy somewhere else.
 Function SjFindApp
+  !insertmacro SjTrace "SjFindApp"
   StrCpy $SjAppPid 0
   System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p .r1'
   System::Alloc 556
@@ -387,12 +412,14 @@ Function SjFindApp
   ${Loop}
   System::Free $2
   System::Call 'kernel32::CloseHandle(p r1)'
+  !insertmacro SjTrace "SjFindApp end"
 FunctionEnd
 
 ; Ends every App running from $INSTDIR. $SjAppPid = 0 when none is left. The
 ; path is checked again through the handle that is used to end the process, so
 ; a reused process id can never end another program.
 Function SjCloseApp
+  !insertmacro SjTrace "SjCloseApp"
   StrCpy $R2 0
   ${Do}
     Call SjFindApp
@@ -408,6 +435,7 @@ Function SjCloseApp
     ${EndIf}
     IntOp $R2 $R2 + 1
   ${LoopUntil} $R2 > 5
+  !insertmacro SjTrace "SjCloseApp end"
 FunctionEnd
 
 ; First step of the install section: nothing may hold files in $INSTDIR, and an
@@ -417,6 +445,7 @@ FunctionEnd
 !macroend
 
 Function SjPrepareFolder
+  !insertmacro SjTrace "SjPrepareFolder"
   Call SjFindApp
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
@@ -452,6 +481,7 @@ Function SjPrepareFolder
       Abort "$(sjMsiFailed)"
     ${EndIf}
   ${EndIf}
+  !insertmacro SjTrace "SjPrepareFolder end"
 FunctionEnd
 
 ; Last step of the install section, in place of the upstream desktop shortcut.
@@ -502,7 +532,7 @@ FunctionEnd
 
 !macro SjColor HWND FG BG
   ${If} $SjContrast <> 1
-    SetCtlColors ${HWND} ${FG} ${BG}
+    SetCtlColors ${HWND} "${FG}" "${BG}"
   ${EndIf}
 !macroend
 
@@ -677,6 +707,7 @@ FunctionEnd
 
 !define MUI_CUSTOMFUNCTION_GUIINIT SjGuiInit
 Function SjGuiInit
+  !insertmacro SjTrace "SjGuiInit"
   ; HIGHCONTRAST
   System::Call '*(i 12, i 0, p 0) p .r9'
   System::Call 'user32::SystemParametersInfoW(i 0x42, i 12, p r9, i 0)'
@@ -787,6 +818,7 @@ Function SjGuiInit
   Call SjDarkButton
   GetDlgItem $1 $HWNDPARENT 2
   Call SjDarkButton
+  !insertmacro SjTrace "SjGuiInit end"
 FunctionEnd
 
 ; $0 = pixel size at 100% in, $1 = semibold font out
@@ -816,6 +848,7 @@ FunctionEnd
 
 ; Shield on the first button and the note next to it, when "all users" needs a prompt.
 Function SjShowShield
+  !insertmacro SjTrace "SjShowShield"
   StrCpy $R5 0
   ${If} $SjScope == "AllUsers"
   ${AndIf} $MultiUser.Privileges != "Admin"
@@ -830,12 +863,15 @@ Function SjShowShield
     ShowWindow $SjNote ${SW_HIDE}
     ShowWindow $SjShield ${SW_HIDE}
   ${EndIf}
+  !insertmacro SjTrace "SjShowShield end"
 FunctionEnd
 Function SjHideShield
+  !insertmacro SjTrace "SjHideShield"
   GetDlgItem $R4 $HWNDPARENT 1
   SendMessage $R4 0x160C 0 0
   ShowWindow $SjNote ${SW_HIDE}
   ShowWindow $SjShield ${SW_HIDE}
+  !insertmacro SjTrace "SjHideShield end"
 FunctionEnd
 
 ; Out: $7 = width of the page in pixels
@@ -848,6 +884,7 @@ FunctionEnd
 
 ; Coloured strip at the top. $0 = height at 100%.
 Function SjStrip
+  !insertmacro SjTrace "SjStrip"
   Call SjScale
   StrCpy $4 $0
   Call SjPageWidth
@@ -858,10 +895,12 @@ Function SjStrip
   StrCpy $6 $SjPage
   Call SjMakeStatic
   !insertmacro SjColor $0 "" ${SJ_BAND}
+  !insertmacro SjTrace "SjStrip end"
 FunctionEnd
 
 ; Header of the question pages: $R1 title, $R2 second line.
 Function SjBand
+  !insertmacro SjTrace "SjBand"
   StrCpy $0 75
   Call SjStrip
   Call SjPageWidth
@@ -890,10 +929,12 @@ Function SjBand
   !insertmacro SjColor $R3 "FFFFFF" ${SJ_BAND}
   !insertmacro SjLabelEx $R3 420 230 1700 90 "$R2" 0
   !insertmacro SjColor $R3 ${SJ_BAND_SUB} ${SJ_BAND}
+  !insertmacro SjTrace "SjBand end"
 FunctionEnd
 
 ; Tall header of the progress and finish pages.
 Function SjHero
+  !insertmacro SjTrace "SjHero"
   StrCpy $0 195
   Call SjStrip
   Call SjPageWidth
@@ -917,6 +958,7 @@ Function SjHero
   StrCpy $5 "hero-logo"
   StrCpy $6 $SjPage
   Call SjImage
+  !insertmacro SjTrace "SjHero end"
 FunctionEnd
 
 ; Icon at a dialog-unit place.
@@ -935,15 +977,18 @@ FunctionEnd
 !macroend
 
 Function SjNewPage
+  !insertmacro SjTrace "SjNewPage"
   nsDialogs::Create 1018
   Pop $SjPage
   !insertmacro SjColor $SjPage ${SJ_FG} ${SJ_PAGE}
+  !insertmacro SjTrace "SjNewPage end"
 FunctionEnd
 
 ; ------------------------------------------------- page 1: options / update ---
 
 Page custom SjOptionsPage SjOptionsLeave
 Function SjOptionsPage
+  !insertmacro SjTrace "SjOptionsPage"
   ${If} $PassiveMode = 1
   ${OrIf} $SjElevated = 1
     Abort
@@ -956,9 +1001,11 @@ Function SjOptionsPage
   ${EndIf}
   Call SjShowShield
   nsDialogs::Show
+  !insertmacro SjTrace "SjOptionsPage end"
 FunctionEnd
 
 Function SjOptionsContent
+  !insertmacro SjTrace "SjOptionsContent"
   StrCpy $R1 "$(sjInstallTitle)"
   StrCpy $R2 "$(sjVersion)"
   Call SjBand
@@ -994,6 +1041,7 @@ Function SjOptionsContent
     StrCpy $6 $SjPage
     Call SjMakeStatic
     SetCtlColors $0 "" ${SJ_INSET}
+    StrCpy $R3 $0
     Pop $5
     StrCpy $0 7
     Call SjScale
@@ -1009,7 +1057,12 @@ Function SjOptionsContent
   ${EndIf}
   nsDialogs::CreateControl EDIT "$5" 0 $1 $2 $3 $4 "$INSTDIR"
   Pop $SjEdit
-  System::Call 'user32::SetWindowPos(p $SjEdit, p 0, i 0, i 0, i 0, i 0, i 0x13)'
+  ; Frame and background go below the edit box, not the edit box above them:
+  ; the stacking order is also the Tab order.
+  ${If} $SjContrast <> 1
+    System::Call 'user32::SetWindowPos(p R3, p 1, i 0, i 0, i 0, i 0, i 0x13)'
+  ${EndIf}
+  System::Call 'user32::SetWindowPos(p $SjFrame, p 1, i 0, i 0, i 0, i 0, i 0x13)'
   !insertmacro SjColor $SjEdit ${SJ_FG} ${SJ_INSET}
   ${NSD_OnChange} $SjEdit SjOnEdit
   !insertmacro SjControl $R3 Button 2670 1075 500 140 "$(sjChange)"
@@ -1027,9 +1080,11 @@ Function SjOptionsContent
   !insertmacro SjCheck $SjCheckLogin CheckBox 1180 1588 1020 "$(sjLogin)" $SjLogin
   !insertmacro SjCheck $SjCheckOpen CheckBox 2220 1588 950 "$(sjOpen)" $SjOpen
   Call SjValidate
+  !insertmacro SjTrace "SjOptionsContent end"
 FunctionEnd
 
 Function SjUpdateContent
+  !insertmacro SjTrace "SjUpdateContent"
   ${If} $SjCompare = 1
     StrCpy $R1 "$(sjUpdateTitle)"
   ${ElseIf} $SjCompare = 0
@@ -1065,9 +1120,11 @@ Function SjUpdateContent
   !insertmacro SjLabel $R3 140 1210 580 90 "$(sjKeep)" ${SJ_MUTED}
   !insertmacro SjLabel $R3 740 1210 2430 90 "$(sjKeepWhat)" ${SJ_FG}
   !insertmacro SjCheck $SjCheckOpen CheckBox 140 1448 1500 "$(sjOpenUpdated)" $SjOpen
+  !insertmacro SjTrace "SjUpdateContent end"
 FunctionEnd
 
 Function SjOptionsLeave
+  !insertmacro SjTrace "SjOptionsLeave"
   ${NSD_GetState} $SjCheckOpen $SjOpen
   ${If} $SjExisting <> 1
     ${NSD_GetState} $SjCheckDesktop $SjDesktop
@@ -1081,11 +1138,13 @@ Function SjOptionsLeave
   ${IfThen} $SjAppPid <> 0 ${|} Return ${|} ; next: the "still running" page
   Call SjInstallAsAdmin
   ${IfThen} $0 <> 0 ${|} Abort ${|}
+  !insertmacro SjTrace "SjOptionsLeave end"
 FunctionEnd
 
 ; "All users" without administrator rights: install in an administrator copy.
 ; Out: $0 = 0 go on, 1 stay (refused, cancelled or failed; nothing is lost).
 Function SjInstallAsAdmin
+  !insertmacro SjTrace "SjInstallAsAdmin"
   StrCpy $0 0
   ${If} $SjScope != "AllUsers"
   ${OrIf} $MultiUser.Privileges == "Admin"
@@ -1099,17 +1158,21 @@ Function SjInstallAsAdmin
     BringToFront
     StrCpy $0 1
   ${EndIf}
+  !insertmacro SjTrace "SjInstallAsAdmin end"
 FunctionEnd
 
 Function SjTrimDir
+  !insertmacro SjTrace "SjTrimDir"
   ${Do}
     StrCpy $0 $INSTDIR 1 -1
     ${IfThen} $0 != "\" ${|} ${ExitDo} ${|}
     StrCpy $INSTDIR $INSTDIR -1
   ${Loop}
+  !insertmacro SjTrace "SjTrimDir end"
 FunctionEnd
 
 Function SjOnScope
+  !insertmacro SjTrace "SjOnScope"
   Pop $0
   ${NSD_GetText} $SjEdit $R0
   ${NSD_GetState} $SjRadioAll $0
@@ -1130,14 +1193,18 @@ Function SjOnScope
   Call SjApplyScope
   Call SjShowShield
   Call SjValidate
+  !insertmacro SjTrace "SjOnScope end"
 FunctionEnd
 
 Function SjOnEdit
+  !insertmacro SjTrace "SjOnEdit"
   Pop $0
   Call SjValidate
+  !insertmacro SjTrace "SjOnEdit end"
 FunctionEnd
 
 Function SjOnDefault
+  !insertmacro SjTrace "SjOnDefault"
   Pop $0
   ${If} $SjScope == "AllUsers"
     ${NSD_SetText} $SjEdit $SjStdAll
@@ -1145,9 +1212,11 @@ Function SjOnDefault
     ${NSD_SetText} $SjEdit $SjStdMe
   ${EndIf}
   ${NSD_SetFocus} $SjEdit
+  !insertmacro SjTrace "SjOnDefault end"
 FunctionEnd
 
 Function SjOnBrowse
+  !insertmacro SjTrace "SjOnBrowse"
   Pop $0
   ${NSD_GetText} $SjEdit $R0
   nsDialogs::SelectFolderDialog "$(sjPickFolder)" "$R0"
@@ -1165,11 +1234,13 @@ Function SjOnBrowse
     ${EndIf}
     ${NSD_SetText} $SjEdit $R0
   ${EndIf}
+  !insertmacro SjTrace "SjOnBrowse end"
 FunctionEnd
 
 ; Checks the folder without creating anything. Sets $SjError and the line below
 ; the folder, and enables or disables the install button.
 Function SjValidate
+  !insertmacro SjTrace "SjValidate"
   ${NSD_GetText} $SjEdit $R0
   StrCpy $SjError ""
   StrCpy $R9 ""
@@ -1305,12 +1376,14 @@ Function SjValidate
   ${EndIf}
   System::Call 'user32::InvalidateRect(p $SjHint, p 0, i 1)'
   System::Call 'user32::InvalidateRect(p $SjFrame, p 0, i 1)'
+  !insertmacro SjTrace "SjValidate end"
 FunctionEnd
 
 ; ------------------------------------------------ page 2: App still running ---
 
 Page custom SjRunningPage SjRunningLeave
 Function SjRunningPage
+  !insertmacro SjTrace "SjRunningPage"
   ${If} $PassiveMode = 1
   ${OrIf} $SjDone = 1
     Abort
@@ -1334,9 +1407,11 @@ Function SjRunningPage
   Call SjDarkButton
   ${NSD_OnClick} $R3 SjOnCloseApp
   nsDialogs::Show
+  !insertmacro SjTrace "SjRunningPage end"
 FunctionEnd
 
 Function SjOnCloseApp
+  !insertmacro SjTrace "SjOnCloseApp"
   Pop $0
   Call SjCloseApp
   ${If} $SjAppPid = 0
@@ -1344,9 +1419,11 @@ Function SjOnCloseApp
   ${Else}
     SendMessage $SjBody ${WM_SETTEXT} 0 "STR:$(sjCannotClose)"
   ${EndIf}
+  !insertmacro SjTrace "SjOnCloseApp end"
 FunctionEnd
 
 Function SjRunningLeave
+  !insertmacro SjTrace "SjRunningLeave"
   Call SjFindApp
   ${If} $SjAppPid <> 0
     ; Closing the window only hides the App in the notification area.
@@ -1358,19 +1435,23 @@ Function SjRunningLeave
     SendMessage $HWNDPARENT 0x408 -1 0 ; refused: back to the first page
     Abort
   ${EndIf}
+  !insertmacro SjTrace "SjRunningLeave end"
 FunctionEnd
 
 ; --------------------------------------------------------- page 3: progress ---
 
 ; Hooks of the upstream MUI_PAGE_INSTFILES.
 Function SjProgressPre
+  !insertmacro SjTrace "SjProgressPre"
   ${If} $SjDone = 1
     SetAutoClose true ; the administrator copy did it, skip this page
     Abort
   ${EndIf}
+  !insertmacro SjTrace "SjProgressPre end"
 FunctionEnd
 
 Function SjProgressShow
+  !insertmacro SjTrace "SjProgressShow"
   Call SjHideShield
   FindWindow $SjPage "#32770" "" $HWNDPARENT
   GetDlgItem $SjStatus $SjPage 1006
@@ -1401,17 +1482,21 @@ Function SjProgressShow
     SendMessage $SjBar 0x2001 0 0x33261F ; PBM_SETBKCOLOR
   ${EndIf}
   !insertmacro SjButtons "" 500 "$(^CancelBtn)"
+  !insertmacro SjTrace "SjProgressShow end"
 FunctionEnd
 
 Function SjProgressLeave
+  !insertmacro SjTrace "SjProgressLeave"
   IfAbort 0 +2
     SendMessage $SjTitle ${WM_SETTEXT} 0 "STR:$(sjFailed)"
+  !insertmacro SjTrace "SjProgressLeave end"
 FunctionEnd
 
 ; ----------------------------------------------------------- page 4: finish ---
 
 Page custom SjFinishPage SjFinishLeave
 Function SjFinishPage
+  !insertmacro SjTrace "SjFinishPage"
   ${If} $PassiveMode = 1
   ${OrIf} $SjElevated = 1
     Abort
@@ -1440,10 +1525,13 @@ Function SjFinishPage
     !insertmacro SjLabel $R3 320 1470 2850 90 "$(sjWhereStart)" ${SJ_MUTED}
   ${EndIf}
   nsDialogs::Show
+  !insertmacro SjTrace "SjFinishPage end"
 FunctionEnd
 
 Function SjFinishLeave
+  !insertmacro SjTrace "SjFinishLeave"
   Call RunMainBinary
+  !insertmacro SjTrace "SjFinishLeave end"
 FunctionEnd
 
 ; ------------------------------------------------------------- uninstaller ---
