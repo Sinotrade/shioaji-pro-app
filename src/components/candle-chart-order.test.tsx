@@ -1675,6 +1675,20 @@ describe('chart order credit conditions', () => {
         expect(m.place.mock.calls[1]![4].afterConfirm).toBeUndefined();
     });
 
+    it('#263 模擬環境選融資／融券：設定面板提示不分信用別', async () => {
+        const { beginServerInfoRequest, forgetServerInfo, observeServerInfo } = await import('../lib/server-info-store');
+        const { SIM_CREDIT_HINT } = await import('../lib/credit-close');
+        const { getApiBase } = await import('../lib/runtime');
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as import('../lib/shioaji').ServerInfo);
+        await mount({ contract: stkDT });
+        await openPop();
+        expect(text(view.root)).not.toContain(SIM_CREDIT_HINT);
+        await pick('融券');
+        expect(text(view.root)).toContain(SIM_CREDIT_HINT);
+        await act(async () => { forgetServerInfo(getApiBase()); });
+        expect(text(view.root)).not.toContain(SIM_CREDIT_HINT);
+    });
+
     it('融券／借券 only sell: 點價買 is disabled and says why; sell sends the condition', async () => {
         await mount({ contract: stkDT });
         await openPop();

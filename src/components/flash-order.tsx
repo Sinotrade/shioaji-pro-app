@@ -18,7 +18,8 @@ import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
 import { accountMatches, CASH_CREDIT, DEFAULT_ORDER_OPTS, normalizeFlashOrderOpts, type FlashOrderOpts, flashAccountKey, isFlashLot, normalizeFlashCredit, resolveFlashAccount, scopedFlashRows, type FlashAccountKeys, type FlashCredit, type FlashLot, type FlashMarket } from '../lib/flash-account';
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCond } from '../lib/credit-eligibility';
 import { getApiBase } from '../lib/runtime';
-import { captureServerMode } from '../lib/server-info-store';
+import { SIM_CREDIT_HINT } from '../lib/credit-close';
+import { captureServerMode, useServerInfo } from '../lib/server-info-store';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
 import { useFlashLadder } from '../hooks/use-flash-ladder';
@@ -694,6 +695,7 @@ function FlashOrderTw({
     const sellCredit = creditLabel('Sell', credit.cond, credit.daytradeShort) ?? '';
     const creditTag = creditApplies ? (credit.cond !== 'Cash' ? creditName : credit.daytradeShort ? '現沖' : '') : '';
     const creditBad = !!creditBlocked || !!dayTradeBlocked;
+    const simulated = useServerInfo()?.simulation === true;
     // 送單時的固定規則（融券不能買、不可當沖）；可否融資券在送出前重新查詢，
     // 不沿用畫面上可能過時的結果
     const ruleBlockRef = useRef<Record<Action, string | null>>({ Buy: null, Sell: null });
@@ -2220,6 +2222,7 @@ function FlashOrderTw({
                               : '現股當沖先賣：點賣為現沖賣出，當日需回補')}
                         {creditCheck === 'unknown' && ' · 無法確認可否融資券（不擋單，由券商端決定）'}
                         {creditCheck === 'loading' && ' · 確認可否融資券中…'}
+                        {simulated && (credit.cond === 'MarginTrading' || credit.cond === 'ShortSelling') && ` · ${SIM_CREDIT_HINT}`}
                     </span>
                 </div>
             )}

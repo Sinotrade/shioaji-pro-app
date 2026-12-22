@@ -13,6 +13,7 @@
 import { positionEffect, triggerIntent } from '../flash-trigger';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 import { accountCoverRoom } from '../flash-order-totals';
+import { creditCloseCond, creditCloseRoom } from '../credit-close';
 import { isOddLot, SHARES_PER_LOT } from '../odd-lot';
 import { getTradingState, type TradingState } from '../trading-state';
 import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot } from '../types/order';
@@ -93,6 +94,9 @@ export interface ManualExitCheck {
 export interface ManualOrderShape extends PanelOrderShape {
     /** futures: the position effect it goes out with (缺省 自動) */
     octype?: FuturesOCType;
+    /** #263 了結信用部位（持倉「平」、下單面板「融券回補」）：依那本信用帳的
+     * 持倉判斷是不是平倉。沒帶時融資／融券委託照舊算新倉 */
+    creditClose?: boolean;
 }
 
 type AccountKey = { account_type: string; broker_id: string; account_id: string };
@@ -122,18 +126,20 @@ let holds: ExitHold[] = [];
 let holdSeq = 0;
 const HOLD_PENDING_MS = 120_000;
 const HOLD_SENT_MS = 60_000;
-const holdKey = (a: AccountKey, code: string, action: Action) => `${a.account_type}|${a.broker_id}|${a.account_id}|${code}|${action}`;
+const holdKey = (a: AccountKey, code: string, action: Action, cond: string) => `${a.account_type}|${a.broker_id}|${a.account_id}|${code}|${action}|${cond}`;
+/** the stock book an order closes: 現股, or the credit book of a credit close */
+const bookOf = (o: ManualOrderShape): string => (o.creditClose && creditCloseCond(o.action, o.orderCond)) || 'Cash';
 
-/** Signed held quantity (shares for 現股 rows, contracts for futures). */
-function signedHeld(state: TradingState, a: AccountKey, code: string): number {
+/** Signed held quantity (shares of one stock book, contracts for futures). */
+function signedHeld(state: TradingState, a: AccountKey, code: string, cond = 'Cash'): number {
     return state.positions.filter(p => p.account && sameAccount(p.account, a) && p.code === code
-        && (a.account_type !== 'S' || ('cond' in p && p.cond === 'Cash')))
+        && (a.account_type !== 'S' || ('cond' in p && p.cond === cond)))
         .reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
 }
 
-function liveHolds(state: TradingState, a: AccountKey, code: string, action: Action, nowMs: number): ExitHold[] {
-    const held = signedHeld(state, a, code);
-    const key = holdKey(a, code, action);
+function liveHolds(state: TradingState, a: AccountKey, code: string, action: Action, nowMs: number, cond = 'Cash'): ExitHold[] {
+    const held = signedHeld(state, a, code, cond);
+    const key = holdKey(a, code, action, cond);
     holds = holds.filter(h => h.until > nowMs && !(h.key === key && h.sent && h.held !== held));
     return holds.filter(h => h.key === key);
 }
@@ -145,7 +151,7 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
     const a = o.account;
     if (!a || !o.orderCode || !(o.quantity > 0)) return () => undefined;
     const units = a.account_type === 'S' && !isOddLot(o.orderLot) ? o.quantity * SHARES_PER_LOT : o.quantity;
-    const h: ExitHold = { id: ++holdSeq, key: holdKey(a, o.orderCode, o.action), units, held: signedHeld(state, a, o.orderCode),
+    const h: ExitHold = { id: ++holdSeq, key: holdKey(a, o.orderCode, o.action, bookOf(o)), units, held: signedHeld(state, a, o.orderCode, bookOf(o)),
         orderId: null, sent: false, until: nowMs + HOLD_PENDING_MS };
     holds = [...holds, h];
     return (orderId) => {
@@ -165,7 +171,8 @@ export function resetManualExitHolds() { holds = []; }
  * and less what working orders of the same side already take:
  * - futures: 自動 or 平倉, opposite the net position, within it;
  * - a 現股 sell within the plain 現股 shares held;
- * - a 現股 buy within today's 當沖先賣 still to cover (`accountCoverRoom`).
+ * - a 現股 buy within today's 當沖先賣 still to cover (`accountCoverRoom`);
+ * - a credit close (`creditClose`, #263) within that credit book.
  * More than that is an entry as a whole (never reduced to fit); unknown
  * positions or orders are an entry.
  */
@@ -196,6 +203,18 @@ export function manualExitCheck(o: ManualOrderShape, state: TradingState = getTr
             return { role: 'exit', room, unit };
         }
         return entry('over', { room, working: Math.min(working, Math.abs(net)) });
+    }
+    const creditCond = o.creditClose && !odd && !o.daytradeShort ? creditCloseCond(o.action, o.orderCond) : null;
+    if (creditCond) {
+        // #263 only that credit book counts, less what already closes it
+        const pending = liveHolds(state, a, code, o.action, nowMs, creditCond);
+        const r = creditCloseRoom({ account: a, code, cond: creditCond }, state, new Set(pending.flatMap(h => h.orderId ? [h.orderId] : [])));
+        if (!r.known || !ordersKnown) return entry('unknown');
+        if (r.heldShares <= 0) return entry('none', { room: 0 });
+        const working = r.workingShares + pending.reduce((s, h) => s + h.units, 0);
+        const room = Math.max(0, Math.floor((r.heldShares - working) / SHARES_PER_LOT));
+        return o.quantity <= room ? { role: 'exit', room, unit }
+            : entry('over', { room, working: Math.ceil(Math.min(working, r.heldShares) / SHARES_PER_LOT) });
     }
     const credit = { orderCond: o.orderCond, daytradeShort: o.daytradeShort };
     if ((o.orderCond && o.orderCond !== 'Cash') || o.daytradeShort) return entry('credit');

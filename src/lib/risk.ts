@@ -128,7 +128,7 @@ function dailyLossText(quantity: number, exit: ManualExitCheck | null | undefine
         case 'unknown':
             return `${head}。持倉或委託尚未確認，無法判斷這筆是否為平倉，暫不放行；請等持倉與委託更新完成後再送。${LOSS_LIMIT_EXIT_HOW}`;
         case 'credit':
-            return `${head}。融資、融券與當沖先賣不算平倉。${LOSS_LIMIT_EXIT_HOW}`;
+            return `${head}。這裡的融資、融券與當沖先賣不算平倉；融資、融券持倉請用持倉的「平」。${LOSS_LIMIT_EXIT_HOW}`;
         case 'octype':
             return `${head}。期貨倉別「新倉」「當沖」不算平倉，平倉請把倉別改成自動或平倉`;
         case 'mixed':

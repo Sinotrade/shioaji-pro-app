@@ -1069,7 +1069,9 @@ export function placeStockOrder(
     contract: ContractBase,
     order: StockOrderReq,
     account?: Account,
-    opts?: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; beforeDispatch?: () => void; onResponse?: (res: Response) => void },
+    opts?: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; beforeDispatch?: () => void; onResponse?: (res: Response) => void;
+        /** #263 融券回補（買進＋融券）的持倉檢查：回傳不能送的原因。沒有帶就一律擋下融券買進；送出前一刻再問一次 */
+        shortCover?: () => string | null },
 ) {
     // 美股不走這條路（grid／括號單／觸價／背景引擎／Agent 都經過這裡）：
     // 這裡的 order_lot／order_cond／custom_field 美股都會被拒
@@ -1077,16 +1079,24 @@ export function placeStockOrder(
     // 零股不支援的組合（融資券／當沖／市價／IOC／超過 999 股）與整股信用規則
     // （融券買進、不可當沖的當沖先賣）一律在送出前擋下（#204）
     // 權證：沒有零股、只能現股、外國標的不收市價（docs/qa/warrant-rules.md）
+    const { shortCover, ...sendOpts } = opts ?? {};
+    const cover = order.action === 'Buy' && order.order_cond === 'ShortSelling' ? shortCover : undefined;
     const problem = warrantOrderProblem(contract, order)
-        ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade });
+        ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade, short_cover: !!cover })
+        ?? cover?.() ?? null;
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('S');
     // 回應前先到的現股賣出成交可能是當沖先賣：送單期間持倉等這個回應補旗標
     const requestDone = beginStockOrderRequest(selected);
+    const beforeDispatch = cover ? () => {
+        const gone = cover();
+        if (gone) throw Object.assign(new Error(gone), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+        sendOpts.beforeDispatch?.();
+    } : undefined;
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
         stock_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => {
+    }, selected, beforeDispatch ? { ...sendOpts, beforeDispatch } : opts).then(ensureAccepted).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
         noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, selected);

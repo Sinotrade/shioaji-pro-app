@@ -61,6 +61,8 @@ export interface StockOrderShape {
     action?: 'Buy' | 'Sell' | string;
     /** 合約的可當沖別（contract.day_trade）；當沖先賣只限 'Yes' */
     day_trade?: string;
+    /** 呼叫端會核對融券持倉（#263 融券回補）；沒帶就照舊擋下融券買進 */
+    short_cover?: boolean;
 }
 
 export const ODD_LOT_TEXT = {
@@ -75,7 +77,7 @@ export const ODD_LOT_TEXT = {
 // - 買進只能現股或融資；融券、借券、借券豁免只在賣出。
 // - 現股當沖先賣只限「賣出＋整股＋現股＋contract.day_trade === 'Yes'」。
 export const CREDIT_TEXT = {
-    shortBuy: '融券、借券只能賣出；買進請改用現股或融資',
+    shortBuy: '融券、借券只能賣出；買進請改用現股或融資（要回補融券持倉，請用持倉的「平」或下單面板的「融券回補」）',
     daytradeSide: '現股當沖先賣只能用在賣出',
     daytradeCond: '現股當沖先賣只限現股；請把信用條件改回現股，或取消當沖',
     daytradeStock: '此股票不能現股當沖先賣（只能先買後賣或不可當沖）；請取消當沖',
@@ -96,7 +98,8 @@ export function creditLabel(action: 'Buy' | 'Sell', orderCond?: StockOrderCond |
 const SELL_ONLY_CONDS: ReadonlySet<string> = new Set(['ShortSelling', 'SBLShort', 'SBLShortPriceExempt']);
 
 function creditProblem(o: StockOrderShape): string | null {
-    if (o.action === 'Buy' && o.order_cond && SELL_ONLY_CONDS.has(o.order_cond)) return CREDIT_TEXT.shortBuy;
+    if (o.action === 'Buy' && o.order_cond && SELL_ONLY_CONDS.has(o.order_cond)
+        && !(o.order_cond === 'ShortSelling' && o.short_cover === true)) return CREDIT_TEXT.shortBuy;
     if (o.daytrade_short) {
         if (o.action !== undefined && o.action !== 'Sell') return CREDIT_TEXT.daytradeSide;
         if (o.order_lot !== undefined && o.order_lot !== 'Common') return CREDIT_TEXT.daytradeLot;
