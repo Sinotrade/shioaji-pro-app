@@ -86,8 +86,17 @@ describe('workspaceToSpec', () => {
     it('reads the standard preset losslessly on 288 columns; an explicit 24 still packs without overlap', () => {
         const xw = (columns?: 24) => Object.fromEntries(workspaceToSpec(DEFAULT_WORKSPACE, columns).panels.map((p) => [p.id, [p.x, p.w]]));
         expect(workspaceToSpec(DEFAULT_WORKSPACE).columns).toBe(288);
-        expect(xw()).toMatchObject({ 'watchlist-0': [0, 66], 'intraday-0': [66, 61], 'chart-0': [127, 101], 'flash-0': [228, 60] });
-        expect(xw(24)).toMatchObject({ 'watchlist-0': [0, 6], 'intraday-0': [6, 5], 'chart-0': [11, 8], 'flash-0': [19, 5] });
+        expect(xw()).toMatchObject({ 'watchlist-0': [0, 55], 'intraday-0': [55, 60], 'chart-0': [115, 113], 'flash-0': [228, 60] });
+        expect(xw(24)).toMatchObject({ 'watchlist-0': [0, 5], 'intraday-0': [5, 5], 'chart-0': [10, 9], 'flash-0': [19, 5] });
+    });
+
+    it('the watchlist defaults of the panel are not in the spec: a kept panel keeps them, the spec cannot set them', () => {
+        const spec = workspaceToSpec(DEFAULT_WORKSPACE);
+        expect(JSON.stringify(spec)).not.toMatch(/watchDefaults|spark/);
+        const next = buildWorkspaceFromSpec(DEFAULT_WORKSPACE, valid(spec, DEFAULT_WORKSPACE).normalized);
+        expect(next.blocks).toEqual(DEFAULT_WORKSPACE.blocks);
+        const wrong = { ...spec, panels: spec.panels.map((p) => p.type === 'watchlist' ? { ...p, settings: { watchDefaults: {} } } : p) };
+        expect(checkWorkspaceSpec(wrong, DEFAULT_WORKSPACE)).toMatchObject({ valid: false, errors: [{ code: 'unknown_setting' }] });
     });
 
     it('falls back to 288 columns when a panel is off the coarse grid', () => {

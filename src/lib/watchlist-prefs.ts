@@ -38,6 +38,23 @@ type Config = Partial<Omit<typeof defaultConfig, 'symbolWidth' | 'session' | 'ch
     chartType: 'intraday' | 'daily';
 }>;
 
+/** 面板自己的預設（存在版面的 watchDefaults）：使用者沒存過的設定才採用 */
+export type WatchDefaults = { spark?: boolean; columns?: Priority[] };
+const panelKeys = ['spark', 'columns'] as const;
+type PanelKey = typeof panelKeys[number];
+
+/** 版面檔可能是任意內容：不認得的值略過，沒有一項可用就當作沒有 */
+export function watchDefaultsOf(value: unknown): WatchDefaults | undefined {
+    if (!value || typeof value !== 'object') return undefined;
+    const { spark, columns } = value as Record<string, unknown>;
+    const known = Array.isArray(columns) ? [...new Set(columns.filter((c): c is Priority => optionalColumns.includes(c)))] : [];
+    const out: WatchDefaults = {
+        ...(typeof spark === 'boolean' ? { spark } : {}),
+        ...(Array.isArray(columns) && (known.length || !columns.length) ? { columns: known } : {}),
+    };
+    return Object.keys(out).length ? out : undefined;
+}
+
 function validColumns(input: unknown): Column[] {
     if (!Array.isArray(input)) return [];
     return [...new Set(input.filter((key): key is Column => typeof key === 'string' && Object.prototype.hasOwnProperty.call(labels, key)))];
@@ -83,9 +100,13 @@ function subscribe(fn: () => void) {
 function read(key: Key) {
     try { return localStorage.getItem(keys[key]); } catch { return null; }
 }
-export function writeWatchPrefs(changes: Partial<Record<Key, string>>) {
+/** null = 拿掉這個設定 */
+export function writeWatchPrefs(changes: Partial<Record<Key, string | null>>) {
     try {
-        for (const [key, value] of Object.entries(changes)) localStorage.setItem(keys[key as Key], value);
+        for (const [key, value] of Object.entries(changes)) {
+            if (value === null) localStorage.removeItem(keys[key as Key]);
+            else localStorage.setItem(keys[key as Key], value);
+        }
     } catch {
         // 本機設定儲存失敗不能讓已提交的伺服器操作被當成失敗。
     } finally {
@@ -103,15 +124,30 @@ export function rowMode(value: unknown): RowMode {
     if (value === 'pager') return 'big';
     return value === 'compact' || value === 'expanded' || value === 'big' || value === 'table' || value === 'chart' || value === 'grid' ? value : 'list';
 }
-export function saveView(id: string, mode: RowMode, config: Config, all = false) {
+/** `panel`：這些值來自面板的預設，使用者沒有選：不存進清單，同一份清單在其他面板才不會跟著變 */
+export function saveView(id: string, mode: RowMode, config: Config, all = false, panel: readonly PanelKey[] = []) {
     if (all) {
         // 原有的全域 key 照原本的格式寫，較早的版本讀得懂，改了也算數；各模式的細項放在保留的 '*'，清掉各清單自己的設定。
         const { spark, primary, ...rest } = normalize(config);
         writeWatchPrefs({ view: mode, spark: spark ? '1' : '0', primary, columns: JSON.stringify(baseColumns(rest.columns)),
             lists: JSON.stringify({ [ALL]: { mode, config: rest } }) });
     } else if (id) {
-        writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config } }) });
+        const own = { ...config };
+        for (const key of panel) delete own[key];
+        writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config: own } }) });
     }
+}
+/** 恢復預設。有自己預設的面板回到面板的預設，而不是一般預設。 */
+export function resetView(id: string, all = false, defaults?: WatchDefaults) {
+    if (!defaults) { saveView(id, 'list', defaultConfig, all); return; }
+    if (all) {
+        const { spark: _s, primary, columns: _c, ...rest } = normalize(defaultConfig);
+        writeWatchPrefs({ view: 'list', spark: null, columns: null, primary, lists: JSON.stringify({ [ALL]: { mode: 'list', config: rest } }) });
+        return;
+    }
+    // 「所有清單」存過的值會蓋過面板預設：這份清單要寫明
+    const shared = savedKeys();
+    saveView(id, 'list', { ...defaultConfig, ...defaults }, false, panelKeys.filter(key => key in defaults && !shared.includes(key)));
 }
 export function relocateView(id: string, next?: string, keep = false) {
     const views = byList();
@@ -132,25 +168,35 @@ function columnsOf(value: unknown) {
 }
 /** 較早的版本認得的欄位；多一個不認得的，它整組都不採用 */
 const baseColumns = (value: unknown) => columnsOf(value).filter(col => (priorities as readonly Priority[]).includes(col));
-export function getWatchPrefs(id: string) {
+/** 使用者存過的設定：所有清單的，或這份清單（view）的 */
+function savedKeys(view?: Config): PanelKey[] {
+    const shared = byList()[ALL]?.config;
+    return panelKeys.filter(key => read(key) !== null || shared?.[key] !== undefined || view?.[key] !== undefined);
+}
+export function getWatchPrefs(id: string, defaults?: WatchDefaults) {
     const { [ALL]: shared, [id]: view } = byList();
     const columns = parse(read('columns'));
     // 原有的 key 被較早的版本改過，就照它的，不用 '*' 裡的舊值
     const all = JSON.stringify(baseColumns(shared?.config?.columns)) === JSON.stringify(columns);
+    const saved = savedKeys(view?.config);
+    const panel = panelKeys.filter(key => defaults?.[key] !== undefined && !saved.includes(key));
     const config = normalize({
         logo: read('logo') !== 'off', ...shared?.config, ...(all ? {} : { columns }),
         primary: read('primary') as Primary, spark: read('spark') !== '0', ...view?.config,
+        ...Object.fromEntries(panel.map(key => [key, defaults![key]])),
     });
     const flash = read('flash');
     return {
         mode: rowMode(view?.mode ?? read('view')), config, primary: config.primary, logo: config.logo,
         sort: parseSort(read('sort')), grouped: read('group') === 'type',
+        /** 面板有自己的預設，以及其中正在採用的 */
+        defaults, panel,
         flash: (flash === 'none' || flash === 'price' ? flash : 'row') as Flash,
     };
 }
 export type WatchPrefs = ReturnType<typeof getWatchPrefs>;
 const snapshot = () => JSON.stringify((Object.keys(keys) as Key[]).map(read));
-export function useWatchPrefs(id: string) {
+export function useWatchPrefs(id: string, defaults?: unknown) {
     const version = useSyncExternalStore(subscribe, snapshot);
-    return useMemo(() => getWatchPrefs(id), [id, version]);
+    return useMemo(() => getWatchPrefs(id, watchDefaultsOf(defaults)), [id, defaults, version]);
 }

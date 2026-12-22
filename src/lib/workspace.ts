@@ -159,6 +159,9 @@ export interface Block {
     chainKind?: ChainKind;
     holdingForm?: HoldingForm;
     holdingGrouping?: import('./portfolio-sector').Grouping;
+    // 自選面板的預設呈現（走勢線、加欄）：使用者沒存過該設定時才採用，存過的一律優先；缺省 = 一般預設。
+    // 有這個欄位的面板，標準條列放不下加欄時會先縮間距。不在 workspace spec 裡，保留的面板照舊帶著。
+    watchDefaults?: import('./watchlist-prefs').WatchDefaults;
     // 語音播報面板要播報的商品代碼 — 每個面板各一份，跟版面一起持久化
     broadcastCodes?: string[];
 }
@@ -653,12 +656,12 @@ const STANDARD_DEPTH_ROWS = 7;
 const STANDARD_DOCK_ROWS = 9;
 const STANDARD_TAPE_ROWS = 8;
 // 欄寬：自選／走勢五檔明細／K 線持倉／閃電。兩條邊界放在 288 格上，寬窗（1800px 以上，
-// 每半欄一格）是 5.5／5／8.5／5，較窄的視窗（每欄一格）是 6／5／8／5：
-// - 自選：不放走勢線時，完整名稱、成交、漲跌、漲跌幅剛好放得下
+// 每半欄一格）是 4.5／5／9.5／5，較窄的視窗（每欄一格）是 5／5／9／5：
+// - 自選：不放走勢線（watchDefaults），成交、漲跌、漲跌幅都在，只有很長的名稱會截短
 // - 中間：再窄一欄（1440 寬時 4 欄）成交明細的量會被截
 // - 閃電：1440 寬（字級 1.0）仍有觸價欄、帳號不截字的最小寬度
-const STANDARD_WATCH_W = 66 / GRID_LEGACY_SCALE;
-const STANDARD_CHART_X = 127 / GRID_LEGACY_SCALE;
+const STANDARD_WATCH_W = 55 / GRID_LEGACY_SCALE;
+const STANDARD_CHART_X = 115 / GRID_LEGACY_SCALE;
 const STANDARD_FLASH_W = 5;
 const STANDARD_CHART_W = GRID_LEGACY_COLS - STANDARD_FLASH_W - STANDARD_CHART_X;
 
@@ -680,7 +683,7 @@ function rawStandardWorkspace(rows: number): Workspace {
     const midX = STANDARD_WATCH_W, midW = STANDARD_CHART_X - STANDARD_WATCH_W;
     return {
         blocks: [
-            { id: 'watchlist-0', type: 'watchlist', pin: null },
+            { id: 'watchlist-0', type: 'watchlist', pin: null, watchDefaults: { spark: false, columns: ['chg'] } },
             { id: 'intraday-0', type: 'intraday', pin: null },
             { id: 'chart-0', type: 'chart', pin: null },
             { id: 'depth-0', type: 'depth', pin: null },

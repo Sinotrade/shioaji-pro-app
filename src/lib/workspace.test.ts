@@ -667,7 +667,7 @@ describe('標準看盤（預設版面）', () => {
     }
 
     // [自選, 走勢, K 線, 閃電] 的欄數；1440（密度 1）閃電少於 5 欄時帳號截字、中間少於 5 欄時成交量截字
-    for (const [width, widths] of [[1428, [6, 5, 8, 5]], [1908, [5.5, 5, 8.5, 5]]] as const) {
+    for (const [width, widths] of [[1428, [5, 5, 9, 5]], [1908, [4.5, 5, 9.5, 5]]] as const) {
         it(`格線寬 ${width}：欄寬與每一列剛好排滿`, () => {
             const density = gridDensity(width);
             const shown = desktopGridLayout(standardWorkspace(25), width, density);
@@ -680,6 +680,20 @@ describe('標準看盤（預設版面）', () => {
             for (const l of shown) expect(l.w, l.i).toBeGreaterThanOrEqual(l.minW!);
         });
     }
+
+    it('只有標準看盤的自選帶自己的預設；存進版面庫再讀回來都在，沒有這個欄位的舊版面不會多出來', () => {
+        const watch = (w: Workspace) => w.blocks.find((b) => b.type === 'watchlist')!;
+        expect(watch(DEFAULT_WORKSPACE).watchDefaults).toEqual({ spark: false, columns: ['chg'] });
+        for (const p of LAYOUT_PRESETS) {
+            for (const b of p.workspace.blocks) expect(!!b.watchDefaults, `${p.name} ${b.id}`).toBe(p.name === '標準看盤' && b.type === 'watchlist');
+        }
+        const old = structuredClone(DEFAULT_WORKSPACE);
+        delete watch(old).watchDefaults;
+        saveProfiles([{ name: '新', workspace: DEFAULT_WORKSPACE }, { name: '舊', workspace: old }]);
+        const [a, b] = loadProfiles();
+        expect(watch(a!.workspace)).toEqual(watch(DEFAULT_WORKSPACE));
+        expect('watchDefaults' in watch(b!.workspace)).toBe(false);
+    });
 
     it('視窗變高時，多的列只給自選、走勢／K 線與閃電', () => {
         const [a, b] = [standardWorkspace(27), standardWorkspace(38)];

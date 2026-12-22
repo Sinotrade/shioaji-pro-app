@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getWatchPrefs, nextSort, relocateView, rowMode, saveView, writeWatchPrefs } from './watchlist-prefs';
+import { defaultConfig, getWatchPrefs, nextSort, relocateView, resetView, rowMode, saveView, watchDefaultsOf, writeWatchPrefs } from './watchlist-prefs';
 
 const storage = new Map<string, string>();
 beforeEach(() => {
     storage.clear();
-    vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) });
+    vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v),
+        removeItem: (k: string) => storage.delete(k) });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -101,4 +102,55 @@ it('starts compact without logos or sparklines and keeps its priorities separate
     expect(changed.compactColumns).toEqual(['time']);
     expect(changed.columns).toEqual(initial.columns);
     expect(changed.compactSpark).toBe(true);
+});
+
+const panel = { spark: false, columns: ['chg' as const] };
+const shown = (id: string, defaults?: typeof panel) => { const { spark, columns } = getWatchPrefs(id, defaults).config; return { spark, columns }; };
+const usual = { spark: true, columns: defaultConfig.columns };
+
+it('a panel default counts only for a setting never saved; panels without one stay as they are', () => {
+    expect(shown('a', panel)).toEqual(panel);
+    expect(shown('a')).toEqual(usual);
+    writeWatchPrefs({ spark: '1' }); // saved for all lists, by any version
+    expect(shown('a', panel)).toEqual({ spark: true, columns: ['chg'] });
+    writeWatchPrefs({ columns: '["vol"]' });
+    expect(shown('a', panel)).toEqual({ spark: true, columns: ['vol'] });
+    storage.clear();
+    writeWatchPrefs({ lists: JSON.stringify({ a: { mode: 'list', config: { spark: true, columns: ['time'] } } }) });
+    expect(shown('a', panel)).toEqual({ spark: true, columns: ['time'] });
+    expect(shown('b', panel)).toEqual(panel);
+});
+
+it('changing one thing on such a panel saves only that: other panels showing the list do not follow its defaults', () => {
+    const p = getWatchPrefs('a', panel);
+    expect(p.panel).toEqual(['spark', 'columns']);
+    saveView('a', 'list', { ...p.config, spark: true }, false, ['columns']); // the user turns the trend line on
+    expect(shown('a', panel)).toEqual({ spark: true, columns: ['chg'] });
+    expect(shown('a')).toEqual(usual);
+    saveView('b', 'list', { ...p.config, logo: false }, false, p.panel);
+    expect(getWatchPrefs('b').config).toMatchObject({ ...usual, logo: false });
+    // 套用到所有清單：照這個面板看到的存
+    saveView('b', 'list', getWatchPrefs('b', panel).config, true, ['spark', 'columns']);
+    expect(shown('c')).toEqual(panel);
+});
+
+it('reset goes back to the default of the panel, for this list and for all lists', () => {
+    saveView('a', 'compact', { spark: true, columns: ['vol'] });
+    resetView('a', false, panel);
+    expect(getWatchPrefs('a', panel)).toMatchObject({ mode: 'list', config: panel });
+    expect(shown('a')).toEqual(usual);
+    saveView('a', 'grid', { spark: true, columns: ['vol'] }, true);
+    resetView('a', false, panel); // a value saved for all lists would win: this list says it itself
+    expect(shown('a', panel)).toEqual(panel);
+    resetView('a', true, panel);
+    expect(getWatchPrefs('z', panel)).toMatchObject({ mode: 'list', config: panel });
+    expect(shown('z')).toEqual(usual);
+    resetView('a', false);
+    expect(shown('a', panel)).toEqual(usual);
+});
+
+it('ignores panel defaults it does not know', () => {
+    for (const bad of [undefined, null, 5, 'x', [], {}, { spark: 'no', columns: 'chg' }, { columns: ['nope', '__proto__'] }]) expect(watchDefaultsOf(bad)).toBeUndefined();
+    expect(watchDefaultsOf({ spark: false, columns: ['chg', 'nope', 'chg'], more: 1 })).toEqual(panel);
+    expect(watchDefaultsOf({ columns: [] })).toEqual({ columns: [] });
 });

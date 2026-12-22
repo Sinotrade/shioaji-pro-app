@@ -5,7 +5,7 @@ import {
 import { useRef, useState, type ComponentProps } from 'react';
 import { Collapsible, RadioGroup, Dialog, Menu, Segmented, Switch, Tooltip } from '../ui';
 import { labels, optionalColumns, quoteColumns, type Column, type Priority, type RowMode } from '../lib/watchlist-layout';
-import { saveView, defaultConfig, type ViewMode, type WatchPrefs } from '../lib/watchlist-prefs';
+import { resetView, saveView, type ViewMode, type WatchPrefs } from '../lib/watchlist-prefs';
 import { button, icon, iconButton, input, radio, radioItem, tag } from './controls.css';
 import * as css from './watchlist.css';
 
@@ -151,15 +151,15 @@ function CardSettings({ config, change, chart }: { config: Config; change: Chang
 export function ViewMenu({ id, prefs, settings, setSettings }: {
     id: string; prefs: WatchPrefs; settings: boolean; setSettings: (next: boolean) => void;
 }) {
-    const { mode, config, primary, logo } = prefs;
+    const { mode, config, primary, logo, panel } = prefs;
     const [Glyph, title] = modes[mode];
     const [all, setAll] = useState(false);
-    const change: Change = patch => saveView(id, mode, { ...config, ...patch }, all);
+    const change: Change = patch => saveView(id, mode, { ...config, ...patch }, all, panel.filter(key => !(key in patch)));
     const scope = (applyAll: boolean) => {
         setAll(applyAll);
-        saveView(id, mode, config, applyAll);
+        saveView(id, mode, config, applyAll, panel);
     };
-    const reset = () => saveView(id, 'list', defaultConfig, all);
+    const reset = () => resetView(id, all, prefs.defaults);
     const first = <div className={css.setting}>第一行
         <Segmented label="第一行" value={primary} onChange={primary => change({ primary })}
             options={[{ value: 'auto', label: '自動' }, { value: 'name', label: '名稱' }, { value: 'code', label: '代碼' }]} />
@@ -173,7 +173,7 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
         <Menu label="呈現方式" triggerLabel={`呈現方式：${title}`} tooltip triggerClassName={iconButton()}
             trigger={<Glyph className={icon.sm} aria-hidden />} disabled={!id} align="end"
             groups={[
-                { label: '呈現方式', value: mode, onChange: value => saveView(id, value as RowMode, config, all),
+                { label: '呈現方式', value: mode, onChange: value => saveView(id, value as RowMode, config, all, panel),
                     radios: available.map(value => ({
                         value, label: modes[value][1], description: modes[value][2], icon: <Thumbnail mode={value} />,
                     })) },
