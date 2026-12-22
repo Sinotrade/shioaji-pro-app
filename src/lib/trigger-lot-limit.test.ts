@@ -143,7 +143,8 @@ it('8 口停損在收盤前一刻觸發、送出時已收盤：沒有用掉，�
     await tick(48300);
     const { FuturesGapError } = await import('./futures-gap');
     m.place.mockRejectedValueOnce(new FuturesGapError('這筆沒有送出，夜盤 14:50 起可下單'));
-    at('2026-12-22T13:45:01+08:00');
+    at('2026-12-22T13:45:04+08:00'); // 還在時鐘誤差的 5 秒內，照樣觸發
+    m.ensure.mockImplementation(async () => { at('2026-12-22T13:45:06+08:00'); return TXF; });
     m.tick!({ code: 'TXFR1', close: 47990, date: '2026-12-22', time: '13:44:59.500000' } as never);
     await flush();
     expect(m.place).toHaveBeenCalledOnce();

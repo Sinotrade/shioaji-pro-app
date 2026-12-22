@@ -124,6 +124,20 @@ it('split orders stop after the mode changes to production mid-batch', async () 
     expect(feedback()).toContain('1/2');
 });
 
+it('split orders: one account above the exchange limit stops the whole batch before the confirmation', async () => {
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    const button = (label: string) => view.root.findAllByType('button').find(b => text(b).includes(label))!;
+    await act(async () => { button('多帳戶分倉').props.onClick(); });
+    await act(async () => { button('固定').props.onClick(); });
+    for (const [i, value] of ['500', '3'].entries())
+        await act(async () => { view.root.findAll(n => n.type === 'input' && n.props.placeholder === '0')[i]!.props.onChange({ target: { value } }); });
+    await act(async () => { await button('分倉買進').props.onClick(); });
+    await act(async () => { await button('確認分倉').props.onClick(); });
+    expect(m.confirm).not.toHaveBeenCalled();
+    expect(m.future).not.toHaveBeenCalled();
+    expect(feedback()).toContain('499 口');
+});
+
 it.each(['confirmation', 'first order', 'dispatch', 'unmount', 'switch back'])(
     'stops split orders when the symbol changes during %s', async phase => {
         let release!: () => void;

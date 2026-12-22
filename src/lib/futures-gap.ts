@@ -128,9 +128,9 @@ export class FuturesGapError extends Error {
     readonly mutationNotStarted = true as const;
 }
 
-/** 手動送單前：現在送會被退 → 給使用者看的原因；否則 null。 */
-export function futuresGapProblem(c: ContractBase, o: { rangeMarket?: boolean } = {}, now = exchangeNow()): string | null {
-    const why = futuresGap(c, now, CLOCK_SLACK_MS, o.rangeMarket);
+/** 手動送單前：現在送會被退 → 給使用者看的原因；否則 null。`slackMs`：時段頭尾讓多少（時鐘誤差）。 */
+export function futuresGapProblem(c: ContractBase, o: { rangeMarket?: boolean; slackMs?: number } = {}, now = exchangeNow()): string | null {
+    const why = futuresGap(c, now, o.slackMs ?? CLOCK_SLACK_MS, o.rangeMarket);
     return why && !noTradeInSession(c, now) ? `這筆沒有送出，${why}` : null;
 }
 

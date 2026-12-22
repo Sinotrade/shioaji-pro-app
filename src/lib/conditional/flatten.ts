@@ -233,8 +233,8 @@ type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>
 const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
 
 /** How a futures close would leave now, or why it cannot (交易所不收單的時段、每筆口數上限). */
-export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow()): ReturnType<typeof flattenPrice> {
-    const problem = futuresGapProblem(contract, {}, now);
+export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow(), slackMs?: number): ReturnType<typeof flattenPrice> {
+    const problem = futuresGapProblem(contract, { slackMs }, now);
     return problem ? { problem } : flattenPrice(contract, quantity, now);
 }
 
@@ -266,7 +266,9 @@ async function cannotClose(accounts: readonly Account[], scope: FlattenScope): P
             const raw = await readWithin(query.read('F', account, current => fetchPositions('F', current)), CHECK_TIMEOUT_MS);
             for (const o of planFlatten(raw.map(r => ({ ...r, account })), scope).orders) {
                 const contract = await readWithin(ensureContract(o.code), CHECK_TIMEOUT_MS);
-                const how = futuresCloseNow(contract, o.quantity, now);
+                // no slack: nothing is stopped yet, so a "no" a few seconds too long costs nothing.
+                // sendClose keeps it: by then the stops are gone and the close must get its chance
+                const how = futuresCloseNow(contract, o.quantity, now, 0);
                 if ('problem' in how) out.set(prefix + o.code, `${o.code}：${how.problem}；${KEPT}`);
             }
         } catch (e) {

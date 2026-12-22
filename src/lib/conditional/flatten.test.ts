@@ -98,6 +98,14 @@ describe('outside trading hours (期交所盤前不收範圍市價；13:45–14:
             expect(r.untouched!.join()).toContain('條件單與委託保留');
         });
 
+    it.each([['13:45:02', 1], ['13:45:02', 8], ['14:49:57', 1], ['14:49:57', 8]])('%s, %i lots: within seconds of the hours no order is taken — nothing is touched', async (time, quantity) => {
+        vi.setSystemTime(new Date(`2026-12-22T${time}+08:00`));
+        hold(['TXFJ6', quantity]);
+        const { r, stopped, touched } = await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+        expect([stopped, touched]).toEqual([[], []]);
+        expect(r.untouched!.join()).toContain('14:50');
+    });
+
     it('此帳戶 before the night open: only the product above the limit is left alone', async () => {
         at('2026-12-22T14:55');
         hold(['TXFJ6', 6], ['MXFJ6', 2]);

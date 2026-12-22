@@ -764,7 +764,10 @@ function TwOrderTicket({
             await ensureServerMode(sameServerMode, { dialog: true });
             assertInputUnchanged(isContextCurrent);
             if (isFutures) {
-                const problem = futuresGapProblem(contract, { rangeMarket: priceType === 'MKP' }) ?? futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
+                const problem = futuresGapProblem(contract, { rangeMarket: priceType === 'MKP' })
+                    ?? futuresOrderProblem({ price_type: priceType, order_type: orderType, octype })
+                    // 每一戶是一張單：有一戶超過口數上限，整批都不送
+                    ?? lotLimitProblem(contract, { price_type: priceType as 'LMT' | 'MKT' | 'MKP', quantity: Math.max(...allocation.map(e => e.qty)) });
                 if (problem) throw new Error(problem);
             }
             if (!isFutures) {

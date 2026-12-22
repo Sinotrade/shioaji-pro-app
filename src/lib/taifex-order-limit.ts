@@ -72,8 +72,8 @@ export function lotLimitProblem(c: LimitContract, o: { price_type: FuturesPriceT
     const bound = lotBound(c);
     if (o.quantity > bound) return `期交所規定每筆最多 ${bound} 口，這筆 ${o.quantity} 口沒有送出；請減少口數分次送`;
     if (o.price_type !== 'MKT') return null;
-    // 收盤後還不收單的時段（含剛收盤那幾秒）照剛收的日盤算：不收單由 futures-gap 說明，
-    // 停損會繼續盯價；在這裡先用夜盤上限擋下，6～10 口的停損就用掉了
+    // 收盤後還不收單的時段照剛收的日盤算：不收單由 futures-gap 說明（停損會繼續盯價），
+    // 不在這裡先用夜盤上限擋下
     const session = futuresGap(c, now, 0) ? 'day' : taifexSession(c, now).session;
     const limit = MARKET_LIMIT[session];
     return o.quantity > limit
