@@ -41,7 +41,8 @@ beforeEach(async () => {
         requests.push(url.pathname);
         if (url.pathname.endsWith('/warrants') || mode === 'catalog-failure' && url.pathname.endsWith('/warrants/underlyings')) {
             held.push(response);
-            response.on('close', () => { if (!response.writableEnded) closedBeforeReply++; });
+            const mine = held; // the end of a test closes its connections: not counted in the next one
+            response.on('close', () => { if (mine === held && !response.writableEnded) closedBeforeReply++; });
             if (mode === 'catalog-failure' && failingBase) reply(failingBase, { message: 'synthetic Base failure' }, 503);
         } else if (url.pathname.endsWith('/warrants/underlyings')) {
             reply(response, [{ underlying_code: '2330', name: '台積電' }]);
@@ -75,8 +76,10 @@ afterEach(async () => {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 });
 
-describe('search cancellation reaches real loopback fetch', () => {
-    it('last reader cancels an in-flight HTTP response after primary results are available', async () => {
+// The server loads contract data for everybody inside the request that asked
+// first: closing that request leaves the data loading for ever.
+describe('search cancellation leaves the contract read to finish', () => {
+    it('the last reader stops waiting at once, the HTTP request goes on', async () => {
         const { searchProducts } = await import('./product-search');
         const signal = controller();
         const onUpdate = vi.fn();
@@ -88,7 +91,9 @@ describe('search cancellation reaches real loopback fetch', () => {
         });
         signal.abort();
         await rejected;
-        await vi.waitFor(() => expect(closedBeforeReply).toBe(1));
+        await new Promise(done => { setTimeout(done, 50); });
+        expect(closedBeforeReply).toBe(0);
+        expect(held[0]?.destroyed).toBe(false);
         // A direct stock code also reads the shared stock catalog for same-prefix stocks.
         expect(requests).toEqual(expect.arrayContaining([
             '/api/v1/data/contracts/2330', '/api/v1/data/contracts/2330/info',
@@ -117,16 +122,15 @@ describe('search cancellation reaches real loopback fetch', () => {
         expect(requests.filter(path => path.endsWith('/warrants'))).toHaveLength(1);
     });
 
-    it('an early Base failure releases the composite catalog reader and closes its remaining HTTP source', async () => {
+    it('an early Base failure releases the composite catalog reader, its other HTTP source goes on', async () => {
         mode = 'catalog-failure';
         const { searchProducts } = await import('./product-search');
         const pending = searchProducts('不存在商品', 8, { includeWarrants: true });
         await expect(pending).rejects.toThrow('商品搜尋暫時無法完成');
         expect(held).toHaveLength(1);
-        // Must close before the source's 1000 ms natural deadline; otherwise
-        // the old orphaned-reader implementation could pass by timing out.
-        await vi.waitFor(() => expect(held[0]?.destroyed).toBe(true), { timeout: 500, interval: 5 });
-        expect(closedBeforeReply).toBe(1);
+        await new Promise(done => { setTimeout(done, 50); });
+        expect(held[0]?.destroyed).toBe(false);
+        expect(closedBeforeReply).toBe(0);
         expect(requests.filter(path => path.endsWith('/futures'))).toHaveLength(0);
     });
 });

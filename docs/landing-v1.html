@@ -553,9 +553,9 @@
 </header>
 
 <div class="shot wrap">
-  <div class="shot-frame"><img id="shot-img" src="shot-terminal-dark.png" alt="Shioaji Pro 交易終端 — 期貨夜盤實況" /></div>
+  <div class="shot-frame"><img id="shot-img" src="shot-terminal-dark.png" alt="Shioaji Pro 標準看盤版面：自選、當日走勢、K 線、五檔與閃電下單" /></div>
   <div class="shot-tabs">
-    <button class="shot-tab on" data-src="shot-terminal-dark.png">期貨夜盤實況</button>
+    <button class="shot-tab on" data-src="shot-terminal-dark.png">標準看盤</button>
     <button class="shot-tab" data-src="shot-terminal-light.png">淺色主題</button>
   </div>
 </div>
@@ -908,8 +908,7 @@
         <h3>Windows</h3>
         <div class="arch">x64</div>
         <div class="dl-links" id="dl-win">
-          <a class="dl-link" href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">安裝程式 <span class="ext">.msi</span></a>
-          <a class="dl-link" href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">Setup <span class="ext">.exe</span></a>
+          <a class="dl-link" href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">安裝程式 <span class="ext">.exe</span></a>
         </div>
       </div>
       <div class="dl-card">
@@ -1282,7 +1281,7 @@
         });
       }
       setLinks('dl-mac', [/aarch64\.dmg$/, /x64\.dmg$/]);
-      setLinks('dl-win', [/\.msi$/, /setup\.exe$/i]);
+      setLinks('dl-win', [/setup\.exe$/i]);
       setLinks('dl-linux', [/\.AppImage$/, /\.deb$/, /\.rpm$/]);
 
       // primary CTA follows the visitor's platform
@@ -1294,7 +1293,7 @@
         url = asset(/aarch64\.dmg$/); label = '下載 macOS 版 (Apple Silicon)';
         note.textContent = 'macOS 13.3+ ・ Intel Mac 請至下方下載區 ・ 已簽章公證';
       } else if (/Windows/.test(ua)) {
-        url = asset(/\.msi$/); label = '下載 Windows 版 (.msi)';
+        url = asset(/setup\.exe$/i); label = '下載 Windows 版 (.exe)';
       } else if (/Linux/.test(ua)) {
         url = asset(/\.AppImage$/); label = '下載 Linux 版 (.AppImage)';
       }

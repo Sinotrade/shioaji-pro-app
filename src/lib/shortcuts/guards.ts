@@ -104,6 +104,8 @@ export function trackFocusedPanel(): () => void {
 const OPEN_EVENT = 'sj-open-shortcut-settings';
 export const requestShortcutSettings = () => window.dispatchEvent(new Event(OPEN_EVENT));
 export function onShortcutSettingsRequest(fn: () => void): () => void {
+    // 沒有瀏覽器的測試環境
+    if (typeof window === 'undefined') return () => undefined;
     window.addEventListener(OPEN_EVENT, fn);
     return () => window.removeEventListener(OPEN_EVENT, fn);
 }

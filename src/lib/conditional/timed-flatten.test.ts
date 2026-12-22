@@ -2,6 +2,8 @@
 // waits while another 全平並取消 (another window's, the background engine's)
 // runs. Broker I/O is mocked: no order is sent.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
+import { ensureServerMode } from '../server-mode-ready';
 import type { TriggerOrder } from '../trigger-engine';
 import type { FlattenHooks, FlattenResult, FlattenScope } from './flatten';
 
@@ -45,6 +47,7 @@ it('while another one runs here it does not begin and says nothing; a manual 全
     let finish!: (r: FlattenResult) => void;
     m.execute.mockReturnValueOnce(new Promise(r => { finish = r; }));
     const first = runFlatten({ type: 'code', codes: ['MXFJ6'], account: F });
+    await vi.advanceTimersByTimeAsync(0);
     const begin = vi.fn(() => NOW + 300_000);
     await m.handler(timed(), begin);
     expect(begin).not.toHaveBeenCalled();
@@ -101,4 +104,43 @@ it("after the background engine's it lets the positions settle before it begins"
     await vi.advanceTimersByTimeAsync(1100);
     await run;
     expect(m.execute).toHaveBeenCalledTimes(1);
+});
+
+it('without an account it says nothing was closed; cancelled meanwhile it says nothing', async () => {
+    await m.handler(timed({ account: undefined }), () => null);
+    expect(m.notify).not.toHaveBeenCalled();
+    await m.handler(timed({ account: undefined }), () => NOW + 300_000);
+    expect(m.execute).not.toHaveBeenCalled();
+    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', title: '收盤前平倉沒有執行', body: expect.stringContaining('沒有刪單也沒有平倉') });
+});
+
+it('account not available: the notice is not 已送出 and does not claim the stops are gone', async () => {
+    vi.setSystemTime(NOW + 60_000);
+    m.execute.mockResolvedValueOnce({ ...done, stopFailed: true, skipped: ['帳戶不存在或不能交易，沒有刪單也沒有平倉'] });
+    await m.handler(timed(), () => NOW + 300_000);
+    const n = m.notify.mock.calls[0]![0] as { kind: string; title: string; body: string };
+    expect(n).toMatchObject({ kind: 'warn', title: '全平並取消未完成' });
+    expect(n.body).toContain('未送出平倉單');
+    expect(n.body).toContain('沒有刪單也沒有平倉');
+    expect(n.body).not.toContain('沒有停損停利');
+});
+
+it('one account of 全部帳戶 cannot trade: the notice is not 已送出', async () => {
+    m.execute.mockResolvedValueOnce({ ...done, noTrade: ['證券帳戶 X 不能交易'] });
+    await runFlatten({ type: 'all' });
+    expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'warn', title: '全平並取消未完成', body: expect.stringContaining('證券帳戶 X') });
+});
+
+it('the mode cannot be confirmed: a manual 全平並取消 touches nothing; the timed one does not ask', async () => {
+    vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
+    await expect(runFlatten({ type: 'all' })).rejects.toThrow('還無法確認');
+    expect(m.begin).not.toHaveBeenCalled();
+    expect(m.remove).not.toHaveBeenCalled();
+    expect(m.execute).not.toHaveBeenCalled();
+    vi.mocked(ensureServerMode).mockClear();
+    const run = m.handler(timed(), () => NOW + 300_000);
+    await vi.advanceTimersByTimeAsync(4000); // the engine's run in an earlier test may still settle
+    await run;
+    expect(m.execute).toHaveBeenCalledTimes(1);
+    expect(ensureServerMode).not.toHaveBeenCalled();
 });

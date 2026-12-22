@@ -622,12 +622,15 @@ describe('標準看盤（預設版面）', () => {
         return w.layout.find((l) => l.i === id)!;
     };
 
-    it('面板組成：左自選；中走勢、K 線、明細、持倉；右五檔、閃電', () => {
+    it('面板組成：左自選；中左走勢、五檔、明細；中 K 線、持倉；右閃電整欄高', () => {
         expect(DEFAULT_WORKSPACE.blocks.map((b) => b.type)).toEqual(
-            ['watchlist', 'intraday', 'chart', 'tape', 'dock', 'depth', 'flash'],
+            ['watchlist', 'intraday', 'chart', 'depth', 'tape', 'dock', 'flash'],
         );
         expect(LAYOUT_PRESETS.find((p) => p.name === STANDARD_PRESET_NAME)!.workspace).toEqual(DEFAULT_WORKSPACE);
         expect(standardWorkspace(null)).toEqual(DEFAULT_WORKSPACE);
+        const [flash, intraday, depth, tape] = ['flash', 'intraday', 'depth', 'tape'].map((t) => cellOf(DEFAULT_WORKSPACE, t));
+        expect(flash!.h).toBe(Math.max(...DEFAULT_WORKSPACE.layout.map((l) => l.y + l.h)));
+        expect([depth!.x, tape!.x, depth!.y, tape!.y]).toEqual([intraday!.x, intraday!.x, intraday!.h, intraday!.h + depth!.h]);
         expect(cellOf(DEFAULT_WORKSPACE, 'chart').w).toBeGreaterThan(cellOf(DEFAULT_WORKSPACE, 'intraday').w);
     });
 
@@ -642,7 +645,7 @@ describe('標準看盤（預設版面）', () => {
         it(`視窗高 ${height}：鋪滿、不重疊、底部對齊、不小於最小高度`, () => {
             const rows = gridViewportRows(height - HEADER)!;
             const w = standardWorkspace(rows);
-            const total = Math.max(rows, 15); // 五檔 7＋閃電 8，再矮就捲動
+            const total = Math.max(rows, 16); // 走勢 5＋五檔 7＋明細 4，再矮就捲動
             const typeOf = new Map(w.blocks.map((b) => [b.id, b.type]));
             const filled = new Set<string>();
             let area = 0;
@@ -665,8 +668,32 @@ describe('標準看盤（預設版面）', () => {
     it('視窗變高時，多的列只給自選、走勢／K 線與閃電', () => {
         const [a, b] = [standardWorkspace(27), standardWorkspace(38)];
         const grow = (t: string) => cellOf(b, t).h - cellOf(a, t).h;
-        for (const t of ['watchlist', 'intraday', 'chart', 'flash']) expect(grow(t), t).toBe(11);
-        for (const t of ['dock', 'tape', 'depth']) expect(grow(t), t).toBe(0);
+        for (const t of ['watchlist', 'chart', 'flash']) expect(grow(t), t).toBe(11);
+        for (const t of ['dock', 'depth']) expect(grow(t), t).toBe(0);
+        expect(grow('intraday') + grow('tape')).toBe(11);
+        expect(cellOf(b, 'tape').h).toBeLessThanOrEqual(8);
+    });
+
+    it('自動滿版只給標準看盤，其他內建版面照固定列高', () => {
+        expect(standardWorkspace(27).fillHeight).toBe(true);
+        for (const p of LAYOUT_PRESETS) expect(p.workspace.fillHeight, p.name).toBe(p.name === STANDARD_PRESET_NAME ? true : undefined);
+    });
+
+    it('下單方式與自動滿版跟著版面存、讀回不變；沒有這兩個欄位的舊版面不會被加上', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (k: string) => store.get(k) ?? null,
+            setItem: (k: string, v: string) => void store.set(k, v),
+        });
+        const next = standardWorkspace(27);
+        next.blocks = next.blocks.map((b) => (b.type === 'flash' ? { ...b, flashView: 'ticket' as const } : b));
+        saveWorkspace(next);
+        expect(loadSavedWorkspace()).toEqual(next);
+        const old: Workspace = { blocks: next.blocks.map(({ flashView: _view, ...b }) => b), layout: next.layout };
+        const raw = JSON.stringify(old);
+        store.set('sj-pro-workspace-v3', raw);
+        expect(JSON.stringify(loadSavedWorkspace())).toBe(raw);
+        expect(store.get('sj-pro-workspace-v3')).toBe(raw);
     });
 
     it('已存的版面原樣讀回，和改版前的預設版面相同的也不換', () => {

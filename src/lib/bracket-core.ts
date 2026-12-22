@@ -73,7 +73,17 @@ export interface BracketExit {
     orderId?: string;
     detail?: string;
     acknowledged?: boolean; // user confirmed an unknown outcome by hand
+    /** 時間出場: sent because its time came (the stop leg's send style) */
+    timed?: boolean;
+    /** 時間出場 that ended without closing everything: the stop / take, on
+     * hold meanwhile, watch what is left again */
+    released?: boolean;
     at: number;
+}
+
+/** The leg an exit came from: 停損, 停利, or 時間到 (時間出場). */
+export function exitKindWord(e: Pick<BracketExit, 'kind' | 'timed'>): string {
+    return e.timed ? '時間到' : e.kind === 'stop' ? '停損' : '停利';
 }
 
 export interface BracketPlan {
@@ -127,6 +137,13 @@ export interface BracketPlan {
     fillPx?: Record<string, number>;
     /** a price for the cost basis when fills carry none (limit / last) */
     refPrice?: number;
+    /** 時間出場: when (ms) it is due — fixed at the first protected fill, never moved */
+    timeExitAt?: number;
+    /** 時間出場 is not (or no longer) armed: why. Never armed again. */
+    timeExitOff?: string;
+    /** closed by a 時間出場 that did not close everything: the stop / take
+     * watch the rest again */
+    timeExitFilled?: number;
     createdAt: number;
     updatedAt: number;
 }
@@ -141,6 +158,25 @@ export interface BracketRules {
     /** 保本: after tier `afterTier` (1-based) has taken profit, the stop
      * moves to cost + offset ticks */
     breakeven: { afterTier: number; offsetTicks: number } | null;
+    /** 時間出場: what is still held then leaves the way the stop does (market) */
+    timeExit?: BracketTimeExit | null;
+}
+
+/** 時間出場: a time (`at`, ms), or `afterMin` minutes after the entry's first fill. */
+export type BracketTimeExit = { at: number } | { afterMin: number };
+
+/** When (ms) a plan's 時間出場 is due: `at` as set; `afterMin` counted from
+ * the entry's first fill (its exchange time — now when no fill carries one,
+ * or when it is later than now). null without a 時間出場. */
+export function timeExitAtOf(p: Pick<BracketPlan, 'rules' | 'fillTs' | 'lateKeys'>, now: number): number | null {
+    const te = p.rules?.timeExit;
+    if (!te) return null;
+    if ('at' in te) return te.at;
+    const firsts = Object.entries(p.fillTs ?? {})
+        .filter(([key, ts]) => !p.lateKeys?.includes(key) && Number.isFinite(ts) && ts > 0)
+        .map(([, ts]) => ts * 1000);
+    const first = firsts.length ? Math.min(now, ...firsts) : now;
+    return first + te.afterMin * 60_000;
 }
 
 /** Entry fills this plan protects (a tier: its share, in order). Fills
@@ -171,11 +207,18 @@ export function averageFillPrice(p: Pick<BracketPlan, 'fills' | 'fillPx' | 'late
     return q > 0 ? v / q : null;
 }
 
+/** A 時間出場 still being settled: the stop / take are on hold and come back
+ * for whatever it did not close. */
+function timeExitPending(p: Pick<BracketPlan, 'exit'>): boolean {
+    const e = p.exit;
+    return !!e?.timed && e.status !== 'filled' && !(e.status === 'unknown' && e.acknowledged);
+}
+
 export type BracketPhase = 'waiting' | 'protected' | 'exiting' | 'done' | 'closed';
 
 export function bracketPhase(p: BracketPlan): BracketPhase {
     if (p.exit) {
-        if (p.exit.status === 'sending' || p.exit.status === 'working') return 'exiting';
+        if (p.exit.status === 'sending' || p.exit.status === 'working' || (p.exit.status !== 'unknown' && timeExitPending(p))) return 'exiting';
         return 'done';
     }
     if (allocatedFill(p) > 0) return 'protected';
@@ -197,7 +240,7 @@ export function protectionQuantity(p: BracketPlan): number {
     if (p.exit) return 0;
     // a rules bracket protects nothing until its prices exist
     if (p.rules && p.base === undefined) return 0;
-    return allocatedFill(p);
+    return Math.max(0, allocatedFill(p) - (p.timeExitFilled ?? 0));
 }
 
 /** Filled entry quantity no longer covered: late fills after an exit was
@@ -205,10 +248,10 @@ export function protectionQuantity(p: BracketPlan): number {
  * `unknown` exit counts as covering its quantity but is flagged separately. */
 export function unprotectedQuantity(p: BracketPlan): number {
     const late = lateFillQuantity(p);
-    if (!p.exit) return late;
+    if (!p.exit || timeExitPending(p)) return late;
     const counted = p.exit.status === 'not-sent' ? 0
         : p.exit.status === 'incomplete' ? p.exit.filled : p.exit.quantity;
-    return late + Math.max(0, allocatedFill(p) - counted);
+    return late + Math.max(0, allocatedFill(p) - (p.timeExitFilled ?? 0) - counted);
 }
 
 /** Entry quantity still working after the exit fired: any later fill of it
@@ -389,8 +432,37 @@ export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
     return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
 }
 
+/** History line of a stop / take that waits for another exit of its position. */
+export const EXIT_WAIT_TEXT = '可平倉數量已被其他出場委託保留，等它結束後依剩餘部位送出';
+
+/** History line of a stop that was touched and waits for the position. */
+export const POSITION_WAIT_TEXT = '已觸價，剛有成交，等持倉更新後送出';
+
+/** Why a stop that waited is held as 待確認 instead of sent. */
+export const EXIT_HOLD_TEXT = {
+    working: '前一張出場委託一直沒有結束',
+    fills: '前一張出場委託的成交數量無法確認',
+    position: '前一張出場委託結束後，剩餘部位無法確認',
+    unsettled: '剛成交的委託還沒算進持倉，剩餘部位無法確認',
+    touched: '已觸價，等持倉更新時程式重新啟動或行情中斷',
+    resting: '可平倉數量被掛單中的限價出場單保留',
+    silent: '前一張出場委託結束時行情已中斷',
+    closed: '前一張出場委託結束時已收盤',
+} as const;
+
+/** The EXIT_HOLD_TEXT a held trigger's last history line states, if any. */
+export function exitHoldText(history: readonly { text: string }[] | undefined): string | undefined {
+    const last = history?.at(-1)?.text;
+    return last && Object.values(EXIT_HOLD_TEXT).find(text => last.startsWith(text));
+}
+
+/** Lots the exit's Cancel report said were returned (that operation only). */
+export function exitCancelled(e: BracketExit) {
+    return e[cancelled] ?? 0;
+}
+
 export function exitAccounted(e: BracketExit) {
-    return e.filled + (e[cancelled] ?? 0) === e.quantity && !e.fillConflict;
+    return e.filled + exitCancelled(e) === e.quantity && !e.fillConflict;
 }
 
 /** Entry order report: terminal operations close the entry. */
@@ -536,4 +608,11 @@ export function applyExitOrderReport<E extends BracketExit>(exit: E, report: Ord
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
     return { ...exit, [cancelled]: qty, status: 'incomplete', at: now,
         detail: report.failed ? (report.opMsg || '出場委託失敗') : `出場委託已結束，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
+}
+
+/** A working exit whose lots are all filled or taken off by 減量 has ended:
+ * no Cancel report follows. `reduced`: lots its 減量 reports took off. */
+export function endReducedExit<E extends BracketExit>(exit: E, reduced: number, now: number): E {
+    if (exit.status !== 'working' || !(reduced > 0) || exit.filled + reduced !== exit.quantity) return exit;
+    return { ...exit, [cancelled]: reduced, status: 'incomplete', at: now, detail: `出場委託已結束，成交 ${exit.filled}、減量 ${reduced}` };
 }

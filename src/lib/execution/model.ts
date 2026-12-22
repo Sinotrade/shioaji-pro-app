@@ -187,6 +187,8 @@ export interface OrderSlot {
      * protect (after the order was reported closed / of another session). */
     fillPx?: Record<string, number>;
     excluded?: number;
+    /** Background engine: the broker refused the order. Absent: not known. */
+    rejected?: boolean;
 }
 
 export type RestoreReason = 'restart' | 'disconnect' | 'env' | 'resume' | 'unknownNotSent';
