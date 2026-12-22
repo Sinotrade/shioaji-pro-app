@@ -10,7 +10,8 @@
 
 import { taipeiInstant, taipeiParts } from './conditional/session';
 import type { ContractInfo } from './types/contract';
-import type { Snapshot, SseTick } from './types/market';
+import { marketTime } from './display-book';
+import type { Snapshot, SseBidAsk, SseTick } from './types/market';
 import { tickDecimals, tickSizeFor } from './utils/ticksize';
 
 export type LimitState = 'up' | 'down' | null;
@@ -111,6 +112,43 @@ export function beyondWidenedLimits(
     const [ref, up, down] = [Number(c.reference), Number(c.limit_up), Number(c.limit_down)];
     if (!(down > 0 && up > down && ref >= down && ref <= up) || !limitsCurrent(c, now)) return false;
     return price > ref + WIDEST_STAGES * (up - ref) || price < ref - WIDEST_STAGES * (ref - down);
+}
+
+/** 選擇權打錯價的門檻：差到這個倍數，而且差超過 100 點，兩個都成立才擋。
+ * 深度價外的選擇權幾點就能翻好幾倍，所以光看倍數不行（2 點掛 50 點是正常的）；高價的選擇權一天
+ * 也會動幾百點，所以光看點數也不行。多打或少打一個 0 正好是 10 倍。 */
+const TYPO_RATIO = 10;
+const TYPO_POINTS = 100;
+
+type LiveQuote = {
+    tick?: Pick<SseTick, 'close' | 'date' | 'time' | 'simtrade'>;
+    bidask?: Pick<SseBidAsk, 'bid_price' | 'ask_price' | 'date' | 'time' | 'simtrade'>;
+};
+
+/** 這個時段（08:45 日盤、15:00 夜盤起）的即時價：最後成交，沒有就用買賣中價；都沒有是 null。
+ * 試撮不算。賣價是買價兩倍以上時中價沒有意義（例如買 0.1、賣 3000），當成不知道 */
+function sessionLivePrice(quote: LiveQuote | undefined, now: number): number | null {
+    const p = taipeiParts(now);
+    const minute = p.h * 60 + p.mi;
+    const start = minute >= OPTION_VALUES_TO ? taipeiInstant(p.y, p.mo, p.d, 15, 0)
+        : minute >= 8 * 60 + 45 ? taipeiInstant(p.y, p.mo, p.d, 8, 45)
+        : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
+    const { tick, bidask } = quote ?? {};
+    if (tick && !tick.simtrade && marketTime(tick.date, tick.time) >= start && Number(tick.close) > 0) return Number(tick.close);
+    if (!bidask || bidask.simtrade || !(marketTime(bidask.date, bidask.time) >= start)) return null;
+    const [bid, ask] = [Number(bidask.bid_price[0]), Number(bidask.ask_price[0])];
+    return bid > 0 && ask >= bid && ask <= bid * 2 ? (bid + ask) / 2 : null;
+}
+
+/**
+ * 選擇權沒有這個時段的漲跌停可比時（夜盤），拿這個時段的即時價抓明顯打錯的價格（#659）。
+ * 打錯時回傳比對用的即時價；沒問題、不適用或沒有即時價（不知道）回 null。
+ */
+export function optionTypoAgainst(c: DatedContract, price: number, quote: LiveQuote | undefined, now: number): number | null {
+    if (c.security_type !== 'OPT' || limitsCurrent(c, now)) return null;
+    const live = sessionLivePrice(quote, now);
+    if (live === null || Math.abs(price - live) <= TYPO_POINTS) return null;
+    return price >= live * TYPO_RATIO || price * TYPO_RATIO <= live ? live : null;
 }
 
 export function limitStateOf(

@@ -1,7 +1,7 @@
 // #659 選擇權夜盤的參考價、漲跌停不是這個時段的：各面板共用的判斷
 import { expect, it } from 'vitest';
 import {
-    beyondWidenedLimits, inNightSession, limitsCurrent, limitStateOf, nextSessionValuesChange,
+    beyondWidenedLimits, inNightSession, limitsCurrent, limitStateOf, nextSessionValuesChange, optionTypoAgainst,
     sessionLimits, sessionReference, sessionValuesKnown, windowValues,
 } from './limit-state';
 import type { ContractInfo } from './types/contract';
@@ -66,4 +66,33 @@ it('a quote belongs to tonight from the last 15:00 on', () => {
     expect(inNightSession(at('2026-12-22T22:00'), at('2026-12-23T02:00'))).toBe(true);
     expect(inNightSession(at('2026-12-22T13:44'), at('2026-12-23T02:00'))).toBe(false);
     expect(inNightSession(Number.NaN)).toBe(false);
+});
+
+const NIGHT = at('2026-12-22T21:00');
+const tick = (close: number, time = '20:59:00', patch = {}) => ({ tick: { close: String(close), date: '2026-12-22', time, ...patch } });
+const book = (bid: number, ask: number, patch = {}) => ({ bidask: { bid_price: [String(bid)], ask_price: [String(ask)], date: '2026-12-22', time: '20:59:00', ...patch } });
+
+it.each([
+    [500, 5000, true], [500, 50, true], [500, 4990, false], [500, 51, false], // 10 倍
+    [2, 50, false], [5, 105, false], [5, 106, true], [101, 1, false], [102, 1, true], // 而且差超過 100 點
+])('option typo at night: live %s, price %s -> refused %s', (live, price, refused) => {
+    expect(optionTypoAgainst(TXO, price, tick(live), NIGHT)).toBe(refused ? live : null);
+});
+
+it('the live price: a real trade of this session, else the middle of a usable book, else nothing to compare', () => {
+    const against = (quote: Parameters<typeof optionTypoAgainst>[2], now = NIGHT) => optionTypoAgainst(TXO, 9000, quote, now);
+    expect(against({ ...tick(20), ...book(38, 42) })).toBe(20);
+    expect(against({ ...tick(20, '13:44:00'), ...book(38, 42) })).toBe(40); // 日盤的成交不算
+    expect(against({ ...tick(20, undefined, { simtrade: true }), ...book(38, 42) })).toBe(40);
+    expect(against(book(0.1, 3000))).toBeNull(); // 價差太大，中價沒有意義
+    expect(against(book(0, 42))).toBeNull();
+    expect(against(book(38, 42, { simtrade: true }))).toBeNull();
+    expect(against(undefined)).toBeNull();
+    expect(against(tick(20), at('2026-12-23T02:00'))).toBe(20); // 過午夜還是同一個夜盤
+    expect(against(tick(20), at('2026-12-23T09:00'))).toBeNull(); // 昨晚的不能和今天比
+});
+
+it('valid day limits, and other products, are not compared with the live price', () => {
+    expect(optionTypoAgainst(TXO, 9000, tick(20, '09:59:00'), at('2026-12-22T10:00'))).toBeNull();
+    expect(optionTypoAgainst(TXF, 9000, tick(20), NIGHT)).toBeNull();
 });
