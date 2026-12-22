@@ -1,6 +1,6 @@
 // 零股撿便宜排行榜：候選名單 → 照額度訂閱（零股五檔＋整股或股期 Tick）→ 讀行情暫存 → 兩個排行；換排行換訂閱；關掉面板全部退訂
 import { createElement } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SseBidAsk, SseTick } from '../lib/types/market';
 
@@ -56,17 +56,17 @@ vi.mock('../lib/stock-index', () => ({
 }));
 
 const m2 = vi.hoisted(() => ({
-    forms: [] as { target: { code: string; name: string; exchange: string; ask: number | null; askVolume: number | null; nonce: number } | null }[],
+    sent: [] as { code: string; lot?: string; action?: string; price?: number }[],
     market: null as null | Record<string, { close: number | null; market_cap_twd: number | null; shares: number | null }>,
     marketFails: false,
 }));
-// 下單區另外測（odd-order-form.test.tsx）：這裡只看排行帶了什麼過去
-vi.mock('./odd-order-form', () => ({
-    OddOrderForm: (props: (typeof m2.forms)[number]) => {
-        m2.forms.push(props);
-        return null;
+// 下單匣那一邊另外測：這裡只看排行帶了什麼過去（不送單）
+vi.mock('../lib/ticket-intent', () => ({
+    sendToTicket: (i: (typeof m2.sent)[number]) => {
+        m2.sent.push(i);
     },
 }));
+vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('../lib/company-data', () => ({
     companyData: {
         getMarket: () =>
@@ -87,6 +87,10 @@ const T = '11:00:00.000000';
 const oddAsk = (code: string, price: string, vol: number) => m.quotes.set(`${code}|odd`, { bidask: { code, date: D, time: T, bid_price: [], bid_volume: [], ask_price: [price], ask_volume: [vol], intraday_odd: true } });
 const last = (code: string, close: string) =>
     m.quotes.set(`${code}|reg`, { tick: { code, date: D, time: T, open: close, high: close, low: close, close, volume: 2, total_volume: 100, tick_type: 1 } as SseTick });
+const textOf = (n: ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
+/** 排行的一列（表格的 tr，帶 data-code） */
+const rows = () => view!.root.findAll((n) => n.type === 'tr' && typeof n.props['data-code'] === 'string');
+const rowOf = (code: string) => rows().find((n) => n.props['data-code'] === code)!;
 function tab(label: string) {
     return view!.root.findAll((n) => n.type === 'button' && n.props.role === 'tab' && n.children.includes(label))[0]!;
 }
@@ -130,7 +134,7 @@ beforeEach(() => {
     m.marketData = 45;
     m.scan = ['2454', '1101'];
     __resetOddRankCache();
-    m2.forms = [];
+    m2.sent = [];
     m2.market = null;
     m2.marketFails = false;
     try {
@@ -168,7 +172,7 @@ describe('零股撿便宜排行榜', () => {
         last('2454', '1500');
         await tickSecond();
         const t = text();
-        for (const s of ['點擊下方切換', '零股比整股便宜排行', '股期與零股正價差排行', '整股現價', '零股委賣', '折價幅度', '委賣量(股)', '合規防呆：盤中零股每 5 秒集合競價']) expect(t).toContain(s);
+        for (const s of ['零股比整股便宜排行', '股期與零股正價差排行', '整股現價', '零股委賣', '折價幅度', '委賣量(股)', '合規防呆：盤中零股每 5 秒集合競價']) expect(t).toContain(s);
         expect(t).toContain('2,130');
         expect(t).toContain('2,120');
         expect(t).toContain('-0.47%');
@@ -178,9 +182,9 @@ describe('零股撿便宜排行榜', () => {
         expect(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1]!))).toBe(true);
         expect(t).not.toContain('"2454"');
 
-        const row = view!.root.findAll((n) => n.type === 'div' && typeof n.props.onClick === 'function' && String(n.props.title ?? '').startsWith('2890'))[0]!;
-        act(() => row.props.onClick());
+        act(() => rowOf('2890').props.onClick());
         expect(picked).toEqual(['2890']);
+        expect(rowOf('2890').props['aria-selected']).toBe(true);
 
         act(() => view!.unmount());
         view = undefined;
@@ -249,8 +253,7 @@ describe('零股撿便宜排行榜', () => {
             last(c, '100');
         }
         await tickSecond();
-        const rows = view!.root.findAll((n) => n.type === 'div' && typeof n.props.onClick === 'function' && /^\d{4} /.test(String(n.props.title ?? '')));
-        expect(rows).toHaveLength(5);
+        expect(rows()).toHaveLength(5);
 
         // 前 50 名 → 最多 160 個，但別人用剩 135 個 → 67 檔：候選 36 檔全部訂回來
         await act(async () => {
@@ -261,22 +264,55 @@ describe('零股撿便宜排行榜', () => {
         expect(held().filter((k) => k.endsWith(':Tick:false'))).toHaveLength(36);
     });
 
-    it('下單：每一列最右邊有「下單」，按了右邊的零股下單區換成那一檔（帶委賣價、委賣量），也會換商品；同一檔再按一次重新帶入', async () => {
+    it('下單：排行面板不放下單區；每一列的「下單」換主畫面商品，並帶進下單匣（盤中零股、買進、價格帶零股委賣一），不送單', async () => {
         const picked: string[] = [];
         await mount((c) => picked.push(c));
-        expect(text()).toContain('下單');
-        expect(m2.forms.at(-1)!.target).toBeNull();
+        expect(view!.root.findAll((n) => n.type === 'aside')).toHaveLength(0);
         oddAsk('2330', '2120', 420);
         last('2330', '2130');
         await tickSecond();
-        const orderBtn = () => view!.root.findAll((n) => n.type === 'button' && String(n.props.title ?? '').startsWith('2330 台積電'))[0]!;
+        const orderBtn = () => view!.root.findAll((n) => n.type === 'button' && String(n.props['aria-label'] ?? '').startsWith('2330 台積電：帶進下單匣'))[0]!;
         let stopped = 0;
         act(() => orderBtn().props.onClick({ stopPropagation: () => stopped++ }));
         expect(stopped).toBe(1);
         expect(picked).toEqual(['2330']);
-        expect(m2.forms.at(-1)!.target).toEqual({ code: '2330', name: '台積電', exchange: 'TSE', ask: 2120, askVolume: 420, nonce: 1 });
-        act(() => orderBtn().props.onClick({ stopPropagation: () => stopped++ }));
-        expect(m2.forms.at(-1)!.target!.nonce).toBe(2);
+        expect(m2.sent).toEqual([{ code: '2330', lot: 'IntradayOdd', action: 'Buy', price: 2120 }]);
+        expect(text()).toContain('已帶進下單匣');
+        expect(text()).toContain('數量與送出請在下單匣確認');
+    });
+
+    it('範圍：寫出這次排的是自選＋熱門＋成交值共幾檔；熱門名單可以自己改（存起來，候選照新名單重排）', async () => {
+        await mount();
+        const t = text();
+        // 自選 6488 → 熱門 0050、2330、2454、2317、2890 → 排行 1101
+        expect(t).toContain('自選 1＋熱門 5＋成交值 1');
+        expect(t).toContain('熱門 ');
+        expect(t).toContain('熱門名單 60 檔（預設）');
+        const area = view!.root.findAll((n) => n.type === 'textarea' && n.props.id === 'oddrank-hot')[0]!;
+        act(() => area.props.onChange({ target: { value: '2330、1101, abc 2330' } }));
+        expect(text()).toContain('2 檔（最多 150）');
+        const save = view!.root.findAll((n) => n.type === 'button' && n.children.includes('套用'))[0]!;
+        await act(async () => {
+            save.props.onClick();
+            await flush();
+        });
+        expect(localStorage.getItem('sj-oddrank-hot')).toBe('["2330","1101"]');
+        // 自選 6488 → 熱門 2330、1101 → 排行 2454
+        expect(text()).toContain('自選 1＋熱門 2＋成交值 1');
+        expect(text()).toContain('熱門名單 2 檔（改過）');
+        expect(held().filter((k) => k.endsWith(':BidAsk:true')).sort()).toEqual(['1101:BidAsk:true', '2330:BidAsk:true', '2454:BidAsk:true', '6488:BidAsk:true']);
+    });
+
+    it('扣費後：便宜排行多一欄，跟整零價差同一套手續費與證交稅；費用吃掉折價時是正的', async () => {
+        await mount();
+        oddAsk('2330', '2120', 420);
+        last('2330', '2130');
+        await tickSecond();
+        const t = text();
+        expect(t).toContain('扣費後');
+        // 零股 2120 買 1,000 股（999＋1 兩筆）手續費 3,021、整股 2130 賣 1 張手續費 3,035＋證交稅 6,390：每股 −2.446 元 → +0.11%
+        expect(rowOf('2330').findAll((n) => n.type === 'td').map(textOf)).toContain('+0.11%');
+        expect(t).toContain('扣兩邊手續費與賣出證交稅後還剩的折價');
     });
 
     it('市值：只訂市值夠的股票（ETF 不篩、查不到市值的股票不列）；讀不到市值先不篩', async () => {

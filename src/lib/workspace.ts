@@ -638,11 +638,11 @@ export const BLOCK_META: Record<
     },
     oddrank: {
         label: '零股撿便宜排行榜',
-        description: '盤中零股委賣比整股便宜、股期比零股正價差的排行（依有訂閱的自選與熱門股計算），右邊直接零股下單；可篩市值、調更新頻率',
+        description: '盤中零股委賣比整股便宜、股期比零股正價差的排行（依有訂閱的自選、熱門名單與成交值排行計算，熱門名單可以自己改），「下單」帶進下單匣；可篩市值、調更新頻率',
         category: 'market',
         pinnable: false,
         singleton: true,
-        defaultSize: { w: 11, h: 18, minW: 4, minH: 8 },
+        defaultSize: { w: 10, h: 18, minW: 4, minH: 8 },
     },
 };
 

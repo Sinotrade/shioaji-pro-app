@@ -27,6 +27,7 @@ import { ConditionalBracketCards } from './conditional-panel';
 import { backgroundOwnerForNew, createBackgroundBracket } from '../lib/execution/background';
 import { backgroundBracketEligible, bracketRequestFor } from '../lib/execution/background-bracket';
 import { usePickedPrice } from '../lib/price-sync';
+import { freshTicketIntent, useTicketIntent } from '../lib/ticket-intent';
 import { maskAccountId, maskName, secretAccount, usePrivacyMode } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import {
@@ -355,6 +356,41 @@ function TwOrderTicket({
             setArmed(false);
         }
     }, [picked]);
+
+    // 別的面板「帶進下單匣」（零股排行每列的「下單」）：換單位、帶方向與價格，每一筆只套用一次。
+    // 放在換商品重設與帶價的 effect 後面：同一次換檔時這裡最後設，不會被重設蓋掉。
+    // 只帶不送：送出照常按兩下（開啟確認時跳委託確認視窗）。
+    const intent = useTicketIntent(contract.code);
+    const appliedIntent = useRef(0);
+    useEffect(() => {
+        if (!freshTicketIntent(intent) || intent.seq === appliedIntent.current) return;
+        appliedIntent.current = intent.seq;
+        if (intent.lot && !isFutures && !warrant) {
+            // 跟手動切單位一樣：單位換了數量歸 1（股數不會變成張數），零股只能現股限價 ROD（#204）
+            if (orderLotRef.current !== intent.lot) {
+                setQty(1);
+                setFixedQty({});
+            }
+            lotPreferences.current.set(contract.code, intent.lot);
+            setOrderLot(intent.lot);
+            if (isOddLot(intent.lot)) {
+                setPriceType('LMT');
+                setOrderType('ROD');
+                setOrderCond('Cash');
+                setDaytradeShort(false);
+                if (intent.lot === 'Odd') setBracketOn(false);
+            }
+        }
+        if (intent.action) setAction(intent.action);
+        if (intent.price !== undefined && intent.price > 0) {
+            priceTouched.current = true;
+            setPriceType('LMT');
+            setPrice(String(intent.price));
+        }
+        setArmed(false);
+        setSplitArmed(false);
+        setFeedback(null);
+    }, [intent, contract.code, isFutures, warrant]);
 
     // 確認期間同一檔合約更新成不可當沖：現沖賣就不送（照最新合約再檢查）
     const latestContractRef = useRef(contract);

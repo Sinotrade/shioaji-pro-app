@@ -1,323 +1,179 @@
-// src/components/odd-rank.css.ts — 零股撿便宜排行榜（版面照設計稿：說明列、兩顆排行切換、五欄表格、合規防呆）
+// src/components/odd-rank.css.ts — 零股撿便宜排行榜
+//
+// 按鈕、輸入框、下拉選單、分頁、表格、標籤用 controls.css.ts；這裡只放版面與文字顏色，
+// 值一律用設計變數（docs/design/ui-design-system.md，UI-KIT-1）。
 
-import { createContainer, style, styleVariants } from '@vanilla-extract/css';
+import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
-// ---- 外框：左邊排行、右邊零股下單（窄的時候下單區在下面，按「下單」才出來） ----
-export const shell = styleVariants({
-    wide: { display: 'flex', height: '100%', minHeight: 0 },
-    narrow: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-});
-export const sideWide = style({
-    width: '14.5rem',
-    flexShrink: 0,
-    overflowY: 'auto',
-    borderLeft: `1px solid ${vars.color.border}`,
-    background: vars.color.panel,
-});
-export const sideNarrow = style({
-    flexShrink: 0,
-    maxHeight: '62%',
-    overflowY: 'auto',
-    borderTop: `2px solid ${vars.color.accent}`,
-    background: vars.color.panel,
-});
-
-export const wrap = style({
+export const shell = style({
     display: 'flex',
     flexDirection: 'column',
-    flex: 1,
-    minWidth: 0,
+    gap: vars.space[3],
     height: '100%',
     minHeight: 0,
-    fontFamily: vars.font.body,
+    padding: vars.space[3],
+    boxSizing: 'border-box',
+    fontSize: vars.fontSize[2],
     color: vars.color.foreground,
 });
 
-// ---- 第一列：切換說明、依幾檔、前幾名、重選名單（窄面板自動換行） ----
-export const topRow = style({
+// 工具列：放不下時整個控制項換到下一列，不擠成兩行（〈寬度不夠時〉）
+export const toolbar = style({
     display: 'flex',
     flexWrap: 'wrap',
     alignItems: 'center',
-    gap: '4px 8px',
-    padding: `5px ${vars.space.sm}`,
-    fontSize: '0.62rem',
-    color: vars.color.mutedForeground,
-    flexShrink: 0,
-});
-
-export const hint = style({
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
+    gap: vars.space[3],
 });
 
 export const spacer = style({ flex: 1 });
 
-export const coverage = style({
+// 「前 N 名」「更新」「市值 ≥ … 億」：文字＋控制項
+export const field = style({
     display: 'inline-flex',
     alignItems: 'center',
-    gap: '4px',
+    gap: vars.space[2],
+    color: vars.color.mutedForeground,
     whiteSpace: 'nowrap',
-    cursor: 'help',
 });
 
+// 原生下拉選單預設跟著容器撐滿；工具列裡只要選項的寬度
+export const fitSelect = style({ width: 'auto' });
+export const capInput = style({ width: '5em' });
+
+export const scope = style({ color: vars.color.mutedForeground, whiteSpace: 'nowrap' });
 export const strong = style({
     color: vars.color.foreground,
-    fontWeight: 600,
     fontFamily: vars.font.mono,
     fontVariantNumeric: 'tabular-nums',
-});
-
-// 「前 N 名」：每個排行列幾檔（也決定最多訂閱幾檔）
-export const topPick = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '3px',
-    whiteSpace: 'nowrap',
-});
-
-export const topSelect = style({
-    fontFamily: vars.font.mono,
-    fontSize: '0.64rem',
-    color: vars.color.foreground,
-    background: vars.color.inset,
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
-    padding: '0 2px',
-    outline: 'none',
-    cursor: 'pointer',
-    ':focus': { borderColor: vars.color.accent },
-});
-
-export const help = style({
-    display: 'inline-flex',
-    color: vars.color.mutedForeground,
-    cursor: 'help',
-    ':hover': { color: vars.color.foreground },
-});
-
-// ---- 兩顆排行切換：選中的深色實心、另一顆淡色 ----
-export const tabs = style({
-    display: 'flex',
-    gap: vars.space.xs,
-    padding: `0 ${vars.space.sm} 6px`,
-    borderBottom: `1px solid ${vars.color.border}`,
-    flexShrink: 0,
-});
-
-const tabBase = style({
-    flex: 1,
-    minWidth: 0,
-    fontFamily: vars.font.body,
-    fontSize: '0.68rem',
     fontWeight: 600,
-    padding: '5px 6px',
-    borderRadius: vars.radius.sm,
-    border: '1px solid transparent',
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    ':focus': { outline: 'none' },
-    ':focus-visible': { outline: `1px solid ${vars.color.accent}`, outlineOffset: 1 },
 });
+export const muted = style({ color: vars.color.mutedForeground });
+export const warnText = style({ color: vars.color.warning });
 
-export const tab = styleVariants({
-    on: [tabBase, { color: vars.color.panel, background: vars.color.foreground }],
-    off: [tabBase, { color: vars.color.mutedForeground, background: 'transparent', ':hover': { color: vars.color.foreground, background: vars.color.muted } }],
-});
-
-// 一行提示（收盤集合競價、收盤後…）
-export const notice = styleVariants({
-    info: {
-        padding: `3px ${vars.space.sm}`,
-        fontSize: '0.62rem',
-        lineHeight: 1.45,
-        color: vars.color.mutedForeground,
-        background: vars.color.inset,
-        borderBottom: `1px solid ${vars.color.border}`,
-        flexShrink: 0,
-    },
-    warn: {
-        padding: `3px ${vars.space.sm}`,
-        fontSize: '0.62rem',
-        lineHeight: 1.45,
-        color: vars.color.warning,
-        background: vars.color.inset,
-        borderBottom: `1px solid ${vars.color.border}`,
-        flexShrink: 0,
-    },
-});
-
-// ---- 表格：標的｜整股現價（股期現價）｜零股委賣｜折價幅度（正價差幅度）｜委賣量(股) ----
-const list = createContainer();
-const NARROW = `${list} (max-width: 22rem)`;
-
-export const listWrap = style({
-    flex: 1,
-    minHeight: 0,
+// 說明（HoverPopover 裡）：多行說明的行高 1.5
+export const help = style({
     display: 'flex',
     flexDirection: 'column',
-    containerName: list,
-    containerType: 'inline-size',
+    gap: vars.space[3],
+    fontSize: vars.fontSize[2],
+    lineHeight: 1.5,
 });
+export const helpText = style({ margin: 0 });
+export const helpTitle = style({ fontWeight: 600 });
 
-const grid = style({
-    display: 'grid',
-    gridTemplateColumns: 'minmax(6rem, 1.6fr) repeat(4, minmax(3.6rem, 1fr)) 2.9rem',
-    alignItems: 'center',
-    columnGap: vars.space.xs,
-    padding: `5px ${vars.space.sm}`,
-    whiteSpace: 'nowrap',
-    borderBottom: `1px solid ${vars.color.border}`,
-    '@container': {
-        [NARROW]: { gridTemplateColumns: 'minmax(4.6rem, 1.4fr) repeat(4, minmax(3rem, 1fr)) 2.6rem' },
-    },
-});
-
-export const head = style([
-    grid,
-    {
-        fontSize: '0.6rem',
-        color: vars.color.mutedForeground,
-        padding: `4px ${vars.space.sm}`,
-        flexShrink: 0,
-        userSelect: 'none',
-    },
-]);
-
-export const row = style([
-    grid,
-    {
-        fontSize: '0.72rem',
-        cursor: 'pointer',
-        ':hover': { background: vars.color.muted },
-    },
-]);
-
-export const rowPicked = style({ background: vars.color.accentDim });
-
-// 標的：代號＋名稱（窄面板名稱放到下一行）
-export const sym = style({
+// 熱門名單：展開後的內容留內距，焦點外框不會被切掉
+export const hotPanel = style({
     display: 'flex',
-    alignItems: 'baseline',
-    gap: '5px',
-    minWidth: 0,
-    overflow: 'hidden',
-    '@container': { [NARROW]: { flexDirection: 'column', gap: 0 } },
+    flexDirection: 'column',
+    gap: vars.space[3],
+    padding: vars.space[3],
+});
+export const hotText = style({
+    boxSizing: 'border-box',
+    width: '100%',
+    minHeight: '4.5em',
+    padding: `${vars.space[3]} ${vars.space[4]}`,
+    resize: 'vertical',
+    fontFamily: vars.font.mono,
+    fontSize: vars.fontSize[2],
+    lineHeight: 1.5,
+    color: vars.color.foreground,
+    background: vars.color.inset,
+    border: `1px solid ${vars.color.input}`,
+    borderRadius: vars.radius.sm,
+    boxShadow: vars.shadow.xs,
+    selectors: {
+        '&:hover:not(:focus)': { borderColor: vars.color.borderBright },
+        '&::placeholder': { color: vars.color.mutedForeground },
+    },
+    // 和 controls.css.ts 的輸入框同一種焦點外框：外框換強調色＋3px ring，outline 換成透明（不是拿掉）
+    ':focus-visible': {
+        outline: '2px solid transparent',
+        outlineOffset: '2px',
+        borderColor: vars.color.accent,
+        boxShadow: `0 0 0 3px ${vars.color.ring}`,
+    },
+});
+export const hotActions = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: vars.space[3],
+    color: vars.color.mutedForeground,
 });
 
+// 帶進下單匣、集合競價、收盤的提示
+const noticeBase = {
+    padding: `${vars.space[2]} ${vars.space[4]}`,
+    borderRadius: vars.radius.sm,
+    lineHeight: 1.5,
+} as const;
+export const notice = styleVariants({
+    info: { ...noticeBase, color: vars.color.infoForeground, background: vars.color.infoBg },
+    warn: { ...noticeBase, color: vars.color.warningForeground, background: vars.color.warningBg },
+});
+
+// 分頁的外層與內容：表格只在這裡面捲動，不撐出面板（字級 150% 也一樣）
+export const tabs = style({
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    minHeight: 0,
+});
+export const tabPanel = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space[3],
+    flex: 1,
+    minHeight: 0,
+    paddingTop: vars.space[3],
+});
+export const tableWrap = style({
+    flex: 1,
+    minHeight: 0,
+    overflow: 'auto',
+});
+// 表頭固定在上方（〈表格〉）
+export const stickyHead = style({
+    position: 'sticky',
+    top: 0,
+    zIndex: 1,
+    background: vars.color.panel,
+});
+export const right = style({ textAlign: 'right' });
+export const row = style({ cursor: 'pointer' });
+export const sym = style({
+    display: 'inline-flex',
+    alignItems: 'baseline',
+    gap: vars.space[3],
+});
 export const code = style({
     fontFamily: vars.font.mono,
     fontVariantNumeric: 'tabular-nums',
     fontWeight: 600,
-    flexShrink: 0,
 });
-
 export const name = style({
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    '@container': { [NARROW]: { fontSize: '0.62rem', color: vars.color.mutedForeground, maxWidth: '100%' } },
-});
-
-export const paused = style({ display: 'inline-flex', marginLeft: 4, color: vars.color.mutedForeground });
-
-export const num = style({
-    fontFamily: vars.font.mono,
-    fontVariantNumeric: 'tabular-nums',
-    minWidth: 0,
+    color: vars.color.mutedForeground,
+    maxWidth: '8em',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
 });
-
-// 零股委賣：用「漲」的顏色強調（台股配色是紅色）
-export const ask = style({ color: vars.color.up, fontWeight: 600 });
-
-// 折價幅度、正價差幅度：淡底小框
-export const pill = style({
-    display: 'inline-block',
-    padding: '0 5px',
-    borderRadius: vars.radius.sm,
-    color: vars.color.up,
-    background: vars.color.upDim,
-    fontWeight: 600,
+export const ask = style({ fontWeight: 600 });
+// 扣費後：負的＝扣完還是比較便宜（跟漲跌一樣，負號用 down 色）；正的＝費用吃掉了折價
+export const net = styleVariants({
+    cheaper: { color: vars.color.down },
+    gone: { color: vars.color.mutedForeground },
+});
+export const empty = style({
+    display: 'flex',
+    justifyContent: 'center',
+    padding: vars.space[6],
 });
 
-// ---- 合規防呆（表格下面，左邊一條線） ----
 export const compliance = style({
-    flexShrink: 0,
-    margin: `6px ${vars.space.sm} 8px`,
-    padding: '4px 8px',
-    borderLeft: `3px solid ${vars.color.foreground}`,
-    fontSize: '0.6rem',
-    lineHeight: 1.55,
+    margin: 0,
     color: vars.color.mutedForeground,
-});
-
-export const emptyBox = style({
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    gap: vars.space.xs,
-    padding: '1rem 0.75rem',
-    fontSize: '0.66rem',
-    lineHeight: 1.6,
-    color: vars.color.mutedForeground,
-    textAlign: 'center',
-});
-
-export const retryBtn = style({
-    fontFamily: vars.font.body,
-    fontSize: '0.66rem',
-    color: vars.color.accent,
-    background: 'transparent',
-    border: `1px solid ${vars.color.accent}`,
-    borderRadius: vars.radius.sm,
-    padding: '2px 12px',
-    cursor: 'pointer',
-});
-
-// ---- 第二列：市值篩選、更新頻率 ----
-export const filterRow = style({
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: '3px 10px',
-    padding: `3px ${vars.space.sm}`,
-    fontSize: '0.66rem',
-    color: vars.color.mutedForeground,
-    borderBottom: `1px solid ${vars.color.border}`,
-    flexShrink: 0,
-});
-export const capInput = style({
-    width: '4.8em',
-    padding: '1px 4px',
-    borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.border}`,
-    background: vars.color.inset,
-    color: vars.color.foreground,
-    fontFamily: vars.font.mono,
-    fontSize: '0.66rem',
-    textAlign: 'right',
-    '::placeholder': { color: vars.color.mutedForeground },
-});
-export const capOn = style({ borderColor: vars.color.accent, color: vars.color.accent, fontWeight: 600 });
-export const warnText = style({ color: vars.color.warning });
-
-// ---- 每一列最右邊的「下單」 ----
-export const orderCell = style({ display: 'flex', justifyContent: 'flex-end' });
-export const orderBtn = style({
-    padding: '1px 6px',
-    borderRadius: vars.radius.sm,
-    border: `1px solid ${vars.color.up}`,
-    background: 'transparent',
-    color: vars.color.up,
-    fontSize: '0.62rem',
-    fontWeight: 700,
+    fontSize: vars.fontSize[1],
     lineHeight: 1.5,
-    cursor: 'pointer',
-    ':hover': { background: vars.color.up, color: '#fff' },
 });

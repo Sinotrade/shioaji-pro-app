@@ -10,8 +10,11 @@
 // 零股五檔只能 subscribe(BidAsk, intraday_odd)，而一個連線最多 200 個訂閱，
 // 所以只排得了有訂閱的幾十檔，畫面要寫清楚「依 N 檔」，不是全市場。
 
-import type { ContractBase } from './types/contract';
+import { planLeg, type FeeSettings, type OddSpreadPrefs } from './odd-spread';
+import { SHARES_PER_LOT } from './odd-lot';
+import type { ContractBase, ContractInfo } from './types/contract';
 import type { SseBidAsk, SseTick } from './types/market';
+import { stockTaxRate } from './utils/contract-cost';
 
 export type CheapTab = 'cheap' | 'futures';
 
@@ -148,6 +151,57 @@ export const HOT_ODD_CODES: readonly string[] = [
     '2884', '2892', '2890', '5880', '3008', '2303', '3711', '2603', '3231', '2357', '6669',
     '3661', '5269', '2379', '3034', '2345', '2327', '6505', '2002', '1301', '1216',
 ];
+
+// ---- 熱門名單：使用者可以改，預設是上面那份（存在 localStorage） ----
+
+export const HOT_CODES_KEY = 'sj-oddrank-hot';
+/** 熱門名單最多幾檔（再多也訂不到：訂閱額度只夠幾十檔） */
+export const HOT_MAX = 150;
+
+/** 把使用者打的名單拆成股票代號：空白、逗號、頓號、換行都可以分開；重複的只留一個，最多 HOT_MAX 檔 */
+export function parseHotCodes(text: string): string[] {
+    const out: string[] = [];
+    for (const raw of text.split(/[\s,，、;；]+/)) {
+        const code = raw.trim().toUpperCase();
+        if (!/^[0-9][0-9A-Z]{3,5}$/.test(code) || out.includes(code)) continue;
+        out.push(code);
+        if (out.length >= HOT_MAX) break;
+    }
+    return out;
+}
+
+/** 讀使用者的熱門名單；沒改過（或讀不到）就是預設那份 */
+export function loadHotCodes(): string[] {
+    try {
+        const raw = localStorage.getItem(HOT_CODES_KEY);
+        if (raw === null) return [...HOT_ODD_CODES];
+        const v: unknown = JSON.parse(raw);
+        return Array.isArray(v) ? parseHotCodes(v.filter((x) => typeof x === 'string').join(' ')) : [...HOT_ODD_CODES];
+    } catch {
+        return [...HOT_ODD_CODES];
+    }
+}
+
+/** 存熱門名單；codes 跟預設一模一樣時拿掉設定（之後預設名單更新也跟得到） */
+export function saveHotCodes(codes: readonly string[]): void {
+    try {
+        if (sameCodes(codes, HOT_ODD_CODES)) localStorage.removeItem(HOT_CODES_KEY);
+        else localStorage.setItem(HOT_CODES_KEY, JSON.stringify(codes));
+    } catch {
+        /* 記不住也沒關係，這次照用 */
+    }
+}
+
+export function sameCodes(a: readonly string[], b: readonly string[]): boolean {
+    return a.length === b.length && a.every((c, i) => c === b[i]);
+}
+
+/** 排行範圍：訂到的股票各來自哪裡（自選、熱門、整股成交值排行） */
+export function scopeOf(list: readonly Pick<PoolEntry, 'from'>[]): Record<PoolSource, number> {
+    const n: Record<PoolSource, number> = { watch: 0, hot: 0, scan: 0 };
+    for (const p of list) n[p.from] += 1;
+    return n;
+}
 
 /** 外幣計價的 ETF（第 6 碼 K／M／S／C）：零股成交價不是台幣，先不排 */
 export function isForeignCurrencyEtf(code: string): boolean {
@@ -360,26 +414,24 @@ export function capPasses(p: Pick<PoolEntry, 'etf'>, capTwd: number | null, minY
     return capTwd !== null && capTwd >= minYi * YI;
 }
 
-/** 市值寫成「1,234 億」「56.7 億」 */
-export function fmtYi(capTwd: number): string {
-    const yi = capTwd / YI;
-    return yi >= 100 ? `${Math.round(yi).toLocaleString('en-US')} 億` : `${yi.toFixed(1)} 億`;
-}
+// ---- 扣費後折價：跟「整零價差」同一套費用（lib/odd-spread） ----
 
-// ── 零股下單 ──
-
-/** 盤中零股一筆最多 999 股 */
-export const ODD_QTY_MAX = 999;
-export const QTY_DEFAULT = 1;
-
-export function normQty(v: unknown): number {
-    const n = Math.floor(Number(v));
-    return Number.isFinite(n) && n >= 1 ? Math.min(n, ODD_QTY_MAX) : QTY_DEFAULT;
-}
-
-/** 按「下單」帶進去的股數：預設股數；勾了「不超過委賣量」再跟委賣量取小的 */
-export function quickQty(defaultQty: number, askVolume: number | null, capToAsk: boolean): number {
-    const q = normQty(defaultQty);
-    if (!capToAsk || askVolume === null || !(askVolume > 0)) return q;
-    return Math.max(1, Math.min(q, Math.floor(askVolume)));
+/**
+ * 扣費後的折價幅度（%）：照整零價差「零股賣一 → 整股買一」的算法，零股照委賣一買 1,000 股、
+ * 整股照現價賣 1 張，扣兩邊手續費（折數、每筆最低手續費照整零價差的設定）與賣出證交稅後，
+ * 每股還剩多少，再除以整股現價。負的＝扣完費用還是比較便宜；正的＝費用吃掉了折價。
+ * 證交稅率沒設時照商品（一般股票 0.3%、ETF 0.1%、債券 ETF 停徵期間 0）。
+ */
+export function netCheapPct(row: Pick<CheapRow, 'code' | 'ask' | 'ref'>, prefs: OddSpreadPrefs, now: number = Date.now()): number | null {
+    if (!(row.ask.price > 0) || !(row.ref.close > 0)) return null;
+    // 證交稅率只看代號與商品別（股票、ETF、債券 ETF）
+    const taxRate = prefs.taxRate ?? stockTaxRate({ code: row.code, security_type: 'STK' } as ContractInfo, now);
+    const fees: FeeSettings = { discount: prefs.discount, taxRate, minFeeRound: prefs.minFeeRound, minFeeOdd: prefs.minFeeOdd };
+    // 只算最佳一檔的價格（量當成夠），跟整零價差面板「淨價差」那一格同一個算法
+    const buy = planLeg({ bids: [], asks: [{ price: row.ask.price, vol: SHARES_PER_LOT }] }, true, 'Buy', SHARES_PER_LOT, fees);
+    const sell = planLeg({ bids: [{ price: row.ref.close, vol: 1 }], asks: [] }, false, 'Sell', SHARES_PER_LOT, fees);
+    if (buy.short || sell.short) return null;
+    const pnl = Math.round((sell.notionalCents - buy.notionalCents) / 100) - buy.fee - sell.fee - buy.tax - sell.tax;
+    const netPerShare = pnl / SHARES_PER_LOT;
+    return Math.round((-netPerShare / row.ref.close) * 10_000) / 100;
 }

@@ -1,4 +1,4 @@
-// src/hooks/use-odd-rank-feed.ts — 零股撿便宜排行榜的資料：挑候選名單，照訂閱額度訂零股五檔（委賣一），
+// src/hooks/use-odd-rank-feed.ts — 零股撿便宜排行榜的資料：挑候選名單（自選、熱門名單、整股成交值排行），照訂閱額度訂零股五檔（委賣一），
 // 再看畫面停在哪個排行：便宜排行另外訂整股 Tick、正價差排行另外訂個股期貨近月 Tick（一檔兩個訂閱）。
 // 照使用者選的更新頻率（預設每秒）從行情暫存（stream.ts 的 getQuote）算一次排行。
 // 有設市值門檻時，候選名單先照 Sinotrade 公開資料（shioaji-data 的 tw/market）的收盤市值篩過，再分訂閱額度。
@@ -11,6 +11,7 @@ import { companyData } from '../lib/company-data';
 import {
     HOT_ODD_CODES,
     ODD_SUB_MIN,
+    scopeOf,
     REFRESH_DEFAULT,
     buildPool,
     capOf,
@@ -33,11 +34,12 @@ import {
     type LastTrade,
     type OddAsk,
     type PoolEntry,
+    type PoolSource,
 } from '../lib/odd-rank';
 import { retainQuote } from '../lib/quote-ownership';
 import { parseSubscriptions, type SubscriptionsReport } from '../lib/server-monitor';
 import { fetchFutures, fetchScanner, fetchWatchlists, type ServerWatchlist } from '../lib/shioaji';
-import { loadStockCatalog } from '../lib/stock-index';
+import { loadStockCatalog, type StockMeta } from '../lib/stock-index';
 import { getQuote, registerCodeAlias } from '../lib/stream';
 import type { ScannerItem } from '../lib/types/market';
 
@@ -49,6 +51,8 @@ export interface OddRankOptions {
     capMin?: number;
     /** 排行幾秒重算一次（讀行情暫存，不打任何 API）；1＝一有就更新 */
     refreshSec?: number;
+    /** 熱門名單（使用者可以改）；沒給就是預設那份 */
+    hot?: readonly string[];
 }
 
 export type CapState = 'off' | 'loading' | 'ok' | 'error';
@@ -62,6 +66,8 @@ export interface OddRankFeed {
     date: string;
     /** 訂了零股五檔的檔數 */
     subscribed: number;
+    /** 排行範圍：訂到的股票裡，自選、熱門、整股成交值排行各幾檔 */
+    scope: Record<PoolSource, number>;
     /** 訂了整股（便宜排行）或股期（正價差排行）行情的檔數 */
     sideSubscribed: number;
     /** 這個排行的候選數（正價差排行＝候選裡有個股期貨的） */
@@ -127,10 +133,13 @@ export function __resetOddRankCache() {
 export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: OddRankOptions = {}): OddRankFeed {
     const capMin = opts.capMin ?? 0;
     const refreshSec = opts.refreshSec ?? REFRESH_DEFAULT;
+    const hot = opts.hot ?? HOT_ODD_CODES;
     const heldOdd = useRef(new Map<string, () => void>());
     const heldSide = useRef(new Map<string, () => void>());
     const chosen = useRef<PoolEntry[]>([]);
-    const [pool, setPool] = useState<PoolEntry[]>([]);
+    // 查回來的原始名單；熱門名單改了只重排候選，不再查一次
+    const [src, setSrc] = useState<{ cat: Map<string, StockMeta>; watch: string[]; scan: string[] } | null>(null);
+    const pool = useMemo<PoolEntry[]>(() => (src ? buildPool({ watch: src.watch, hot, scan: src.scan }, src.cat) : []), [src, hot]);
     const [futs, setFuts] = useState<Map<string, FutLeg>>(() => new Map());
     const [futLoading, setFutLoading] = useState(true);
     const [avail, setAvail] = useState(ODD_SUB_MIN);
@@ -139,13 +148,14 @@ export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: O
     const [loadSeq, setLoadSeq] = useState(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [view, setView] = useState<{ rows: CheapRow[]; clock: number; date: string; withAsk: number; held: number; side: number }>({
+    const [view, setView] = useState<{ rows: CheapRow[]; clock: number; date: string; withAsk: number; held: number; side: number; scope: Record<PoolSource, number> }>({
         rows: [],
         clock: NaN,
         date: '',
         withAsk: 0,
         held: 0,
         side: 0,
+        scope: { watch: 0, hot: 0, scan: 0 },
     });
     const tabRef = useRef(tab);
     const topRef = useRef(top);
@@ -154,7 +164,7 @@ export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: O
     topRef.current = top;
     futsRef.current = futs;
 
-    // 候選名單：自選 → 熱門零股 → 整股成交值前 200（只在打開和按「重選名單」時查）
+    // 候選名單：自選 → 熱門名單 → 整股成交值前 200（只在打開和按「重選名單」時查）
     useEffect(() => {
         let alive = true;
         setLoading(true);
@@ -172,7 +182,7 @@ export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: O
                 .flatMap((l) => l.contracts)
                 .filter((c) => (c.region ?? 'TW') === 'TW' && c.security_type === 'STK')
                 .map((c) => c.code);
-            setPool(buildPool({ watch, hot: HOT_ODD_CODES, scan: scan.map((s) => s.code) }, cat));
+            setSrc({ cat, watch, scan: scan.map((s) => s.code) });
         })()
             .catch((e: unknown) => {
                 if (alive) setError(e instanceof Error ? e.message : '候選名單載入失敗');
@@ -288,7 +298,7 @@ export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: O
         }
         const rows = isFut ? rankFutures(list, ask, side, futsRef.current, clock, topRef.current) : rankCheap(list, ask, side, clock, topRef.current);
         const date = Number.isFinite(clock) ? twDate(clock) : '';
-        setView({ rows, clock, date, withAsk: ask.size, held: heldOdd.current.size, side: heldSide.current.size });
+        setView({ rows, clock, date, withAsk: ask.size, held: heldOdd.current.size, side: heldSide.current.size, scope: scopeOf(list) });
     }, []);
 
     // 照名單、排行、額度訂閱：前 N 檔訂零股五檔，另外訂整股（便宜排行）或股期近月（正價差排行）的 Tick
@@ -330,7 +340,7 @@ export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: O
         compute();
     }, [top, compute]);
 
-    // 面板關掉：全部退訂
+    // 面板關掉：退掉這個面板自己訂的（retainQuote 有計數：別的面板也訂著的同一檔不會被退）
     useEffect(() => {
         const odd = heldOdd.current;
         const side = heldSide.current;
@@ -358,6 +368,7 @@ export function useOddRankFeed(tab: CheapTab, top: number = TOP_DEFAULT, opts: O
         clock: view.clock,
         date: view.date,
         subscribed: view.held,
+        scope: view.scope,
         sideSubscribed: view.side,
         candidates,
         cap,

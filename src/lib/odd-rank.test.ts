@@ -1,15 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     FRESH_MS,
     FUT_FRESH_MS,
+    HOT_CODES_KEY,
+    HOT_ODD_CODES,
     buildPool,
+    loadHotCodes,
+    netCheapPct,
+    parseHotCodes,
+    saveHotCodes,
+    scopeOf,
     capOf,
     capPasses,
-    fmtYi,
     normCapMin,
-    normQty,
     normRefresh,
-    quickQty,
     refreshLabel,
     isForeignCurrencyEtf,
     lastTradeFromTick,
@@ -228,17 +232,62 @@ describe('更新頻率、市值篩選、下單股數', () => {
         expect(capPasses({ etf: false }, null, 1000)).toBe(false);
         expect(capPasses({ etf: true }, null, 1000)).toBe(true);
         expect(capPasses({ etf: false }, null, 0)).toBe(true);
-        expect(fmtYi(5.5e13)).toBe('550,000 億');
-        expect(fmtYi(5.67e9)).toBe('56.7 億');
+    });
+});
+
+describe('熱門名單（使用者可以改）', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const memStore = () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (k: string) => store.get(k) ?? null,
+            setItem: (k: string, v: string) => void store.set(k, String(v)),
+            removeItem: (k: string) => void store.delete(k),
+        });
+        return store;
+    };
+
+    it('拆代號：空白、逗號、頓號、換行都能分；大小寫統一；不像代號的、重複的不要', () => {
+        expect(parseHotCodes('0050, 2330、2890\n00631l 2330 abc 12 1234567')).toEqual(['0050', '2330', '2890', '00631L']);
+        expect(parseHotCodes('')).toEqual([]);
     });
 
-    it('下單股數：1～999；按「下單」帶預設股數，勾了不超過委賣量再取小的', () => {
-        expect(normQty('12.7')).toBe(12);
-        expect(normQty(0)).toBe(1);
-        expect(normQty(5000)).toBe(999);
-        expect(quickQty(100, 30, true)).toBe(30);
-        expect(quickQty(100, 30, false)).toBe(100);
-        expect(quickQty(10, null, true)).toBe(10);
-        expect(quickQty(10, 0, true)).toBe(10);
+    it('沒改過＝預設那份；存了就用存的；跟預設一樣時拿掉設定', () => {
+        const store = memStore();
+        expect(loadHotCodes()).toEqual([...HOT_ODD_CODES]);
+        saveHotCodes(['2330', '1101']);
+        expect(store.get(HOT_CODES_KEY)).toBe('["2330","1101"]');
+        expect(loadHotCodes()).toEqual(['2330', '1101']);
+        saveHotCodes([]);
+        expect(loadHotCodes()).toEqual([]);
+        saveHotCodes([...HOT_ODD_CODES]);
+        expect(store.has(HOT_CODES_KEY)).toBe(false);
+        store.set(HOT_CODES_KEY, '壞掉的');
+        expect(loadHotCodes()).toEqual([...HOT_ODD_CODES]);
+    });
+
+    it('排行範圍：訂到的各來自自選、熱門、成交值幾檔', () => {
+        expect(scopeOf([{ from: 'watch' }, { from: 'hot' }, { from: 'hot' }, { from: 'scan' }])).toEqual({ watch: 1, hot: 2, scan: 1 });
+    });
+});
+
+describe('扣費後折價（同整零價差的費用算法）', () => {
+    const prefs = { discount: 1, taxRate: null, minFeeRound: 20, minFeeOdd: 1, maxSlipTicks: 2 };
+    const row = (code: string, ask: number, ref: number) => ({ code, ask: { price: ask, volume: 100, at: 0, date: '' }, ref: { close: ref, at: 0, date: '' } });
+
+    it('股票：零股買 1,000 股、整股賣 1 張，扣兩邊手續費與 0.3% 證交稅；折價不夠時是正的', () => {
+        // 零股 2120 × 1,000（999＋1 兩筆）手續費 3,018＋3；整股 2130 賣手續費 3,035、稅 6,390 → 每股 −2.446 元
+        expect(netCheapPct(row('2330', 2120, 2130), prefs)).toBe(0.11);
+    });
+
+    it('ETF 證交稅 0.1%；手續費打折後扣完還便宜就是負的', () => {
+        // 0050：200 買、204 賣，6 折：零股手續費 0.6×(199.8k×0.1425%＝284.7→171、200×…→0.17→1 元)… 只看正負與大小
+        const v = netCheapPct(row('0050', 200, 204), { ...prefs, discount: 0.6 })!;
+        expect(v).toBeLessThan(0);
+        expect(v).toBeGreaterThan(-1.96);
+    });
+
+    it('沒有價格就不算', () => {
+        expect(netCheapPct(row('2330', 0, 2130), prefs)).toBeNull();
     });
 });
