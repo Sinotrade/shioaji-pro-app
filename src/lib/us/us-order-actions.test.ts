@@ -54,6 +54,12 @@ describe('cancelUsTrade', () => {
         await expect(cancelUsTrade(row())).rejects.toThrow('剛送出的委託稍後再刪');
     });
 
+    it('a cancel with an unknown result says so', async () => {
+        m.rows = [row()];
+        m.cancel.mockRejectedValue(Object.assign(new Error('委託結果不確定'), { mutationOutcomeUnknown: true }));
+        await expect(cancelUsTrade(row())).rejects.toMatchObject({ mutationOutcomeUnknown: true });
+    });
+
     it('confirms by read-back and reports shares actually cancelled (fills meanwhile excluded)', async () => {
         server(row(), row({ status: 'Cancelled', deal_quantity: '2', cancel_quantity: '8' }));
         const r = await cancelUsTrade(row(), { readDelayMs: 0 });
@@ -198,6 +204,12 @@ describe('price change = cancel then re-place', () => {
         let same = true;
         m.place.mockImplementation(async (_c, _o, _a, opts: { beforeDispatch: () => void }) => { same = false; opts.beforeDispatch(); return {}; });
         await expect(placeReplacement(row(), order, env(() => same))).rejects.toThrow('刪單時不同');
+    });
+
+    it('step 2 with an unknown result says so, so the window does not offer a resend', async () => {
+        m.place.mockRejectedValue(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId: 'late' }));
+        await expect(placeReplacement(row(), order, env(() => true))).rejects.toMatchObject({ mutationOutcomeUnknown: true, orderId: 'late' });
+        expect(m.place).toHaveBeenCalledOnce();
     });
 
     it('step 2 passes the contract type, so placeUsOrder can refuse an index', async () => {
