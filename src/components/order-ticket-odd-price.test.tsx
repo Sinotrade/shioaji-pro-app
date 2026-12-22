@@ -95,3 +95,14 @@ it('odd 500 股 → futures → stock: quantity resets per unit and instrument c
     await act(async () => { view.update(createElement(OrderTicket, { contract: fut, onPlaced: vi.fn() })); });
     expect(qtyInput().props.value).toBe(1); // 5 股 never becomes 5 口
 });
+
+// #575 價格欄跟著所選價別，選範圍市價不再顯示 MKT
+it('the locked price field names the selected price type', async () => {
+    const fut = { code: 'TXFR1', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX', reference: 100 } as unknown as ContractInfo;
+    await act(async () => { view = create(createElement(OrderTicket, { contract: fut, onPlaced: vi.fn() })); });
+    const locked = () => view.root.findAll(n => n.type === 'input' && n.props.disabled === true && /^MK/.test(String(n.props.value))).map(n => n.props.value);
+    await act(async () => { btn('MKP').props.onClick(); });
+    expect(locked()).toEqual(['MKP']);
+    await act(async () => { btn('MKT').props.onClick(); });
+    expect(locked()).toEqual(['MKT']);
+});
