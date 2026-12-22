@@ -365,6 +365,27 @@ it('remembers each symbol and reloads its unit without carrying quantities acros
     expect(text(view.root)).toContain('每檔量(張)');
 });
 
+it('全撤 leaves out an unconfirmed order the user has released (#637)', async () => {
+    m.confirm.mockResolvedValue(true);
+    recordGridOwner(h.account as Account, 'live90', 'grid:p1');
+    recordGridOwner(h.account as Account, 'gone99', 'grid:p1');
+    const gone = gridTrade(99, 'gone99', 'IntradayOdd');
+    const unconfirmed = { ...gone, contract: { ...gone.contract, security_type: 'STK' }, order: { ...gone.order, ordno: '00000' },
+        status: { ...gone.status, status: 'PendingSubmit', status_code: '0', msg: '價格超過漲跌幅範圍' } } as Trade;
+    const cancelled = async (row: Trade) => {
+        m.cancelMany.mockClear();
+        await act(async () => { view = create(createElement(GridTicket, { panelId: 'p1', contract, trades: [gridTrade(90, 'live90', 'IntradayOdd'), row] })); });
+        const b = (label: string) => view!.root.findAllByType('button').find(x => text(x).includes(label))!;
+        await act(async () => { b('盤中零股').props.onClick(); });
+        await act(async () => { b('解鎖鋪單').props.onClick(); });
+        await act(async () => { await b('全撤').props.onClick(); });
+        return m.cancelMany.mock.calls[0]?.[0];
+    };
+    expect(await cancelled(unconfirmed)).toEqual(['live90', 'gone99']);
+    await act(async () => view!.unmount());
+    expect(await cancelled({ ...unconfirmed, released: true } as Trade)).toEqual(['live90']);
+});
+
 it('動態跟隨 stops with a notice when the session changes; the user starts it again (#659)', async () => {
     vi.setSystemTime(new Date('2026-12-22T13:44:57+08:00'));
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [] })); });

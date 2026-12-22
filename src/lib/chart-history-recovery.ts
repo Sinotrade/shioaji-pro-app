@@ -6,6 +6,7 @@
 // - 重抓後又失敗的，要再看到一次斷線、恢復才會再抓；/health 正常但查詢一直失敗
 //   （例如金鑰沒有行情權限）時不會反覆重打。
 import { nextChartHistoryRevision } from './chart-history';
+import { EmptyAnswerError, onQuotaReset, QUOTA_RECHECK_MS } from './quote-quota';
 import { getApiBase } from './runtime';
 import { serverHealthReady } from './server-health';
 import { fetchHealth } from './shioaji';
@@ -80,8 +81,16 @@ async function drain() {
     draining = false;
 }
 
+// 流量重置後同一批重抓的圖共用一個 revision，同一份歷史只查一次（#650）
+let resetRevision = { at: 0, revision: 0 };
+function revisionOfReset(after: number): number {
+    if (Date.now() - resetRevision.at >= QUOTA_RECHECK_MS / 2 || resetRevision.revision <= after) resetRevision = { at: Date.now(), revision: nextChartHistoryRevision() };
+    return resetRevision.revision;
+}
+
 /**
- * 歷史查詢失敗時呼叫：是連線還沒接上造成的，就等恢復後用新的 revision 呼叫 reload 一次。
+ * 歷史查詢失敗時呼叫：是連線還沒接上造成的，就等恢復後用新的 revision 呼叫 reload 一次；
+ * 是當日查詢流量用完造成的，就等流量恢復後呼叫一次。
  * 傳回取消；圖換商品、換週期、關閉或使用者自己更新時一定要取消。
  */
 export function reloadAfterRecovery(
@@ -89,6 +98,9 @@ export function reloadAfterRecovery(
     query: { contract: ContractBase; start: string; end: string; revision: number; usSessions?: readonly string[] },
     reload: (revision: number) => void,
 ): () => void {
+    if (error instanceof EmptyAnswerError && error.quota === 'used') {
+        return onQuotaReset(() => reload(revisionOfReset(query.revision)));
+    }
     if (!isSessionDownError(error)) return () => undefined;
     const { contract, start, end, revision, usSessions } = query;
     const key = JSON.stringify([getApiBase(), contract, start, end, contract.region === 'US' ? usSessions ?? null : null]);

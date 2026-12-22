@@ -10,6 +10,7 @@
 // normalizeOrderEvent unwraps that (and tolerates legacy flat payloads) into
 // a discriminated union every consumer can rely on.
 
+import { isRefusalReport } from './order-refusal';
 import { hasOrderNo } from './order-status-label';
 import type { Action } from './types/order';
 import { fmtInt, fmtPrice } from './utils/format';
@@ -94,11 +95,11 @@ export function isExchangeReturn(r: OrderReport): boolean {
 export function orderFailureTitle(r: OrderReport): string {
     if (r.market !== 'us') {
         if (isExchangeReturn(r)) return '交易所退單';
-        if (r.opType === 'Cancel') return '刪單失敗';
-        if (r.opType === 'UpdatePrice') return '改價失敗';
-        if (r.opType === 'UpdateQty') return '減量失敗';
+        if (r.opType === 'Cancel') return '刪單被拒';
+        if (r.opType === 'UpdatePrice') return '改價被拒';
+        if (r.opType === 'UpdateQty') return '減量被拒';
     }
-    return '委託失敗';
+    return r.opType === 'New' && r.failed && !isRefusalReport(r) ? '委託結果未確認' : '委託失敗';
 }
 
 type Rec = Record<string, unknown>;

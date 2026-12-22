@@ -29,7 +29,8 @@ export function useSnapshotBaseline(code: string, supplied?: Snapshot, suppliedC
     // Parent watchlist snapshots may carry a newer Tick timestamp while their
     // L1 still comes from an older BidAsk. Compare depth against raw HTTP time.
     const recent = (s: Snapshot | undefined) => s && (since === undefined || marketTime(s.datetime) >= since) ? s : undefined;
-    const snapshot = recent(cached ?? suppliedSnapshot);
+    const latest = cached ?? suppliedSnapshot;
+    const snapshot = recent(latest);
     const key = JSON.stringify([contract?.security_type, contract?.exchange, contract?.target_code || code, ...(since === undefined ? [] : [since])]);
     const query = useQuery(useCallback(async () => {
         if (!contract) return [];
@@ -38,17 +39,18 @@ export function useSnapshotBaseline(code: string, supplied?: Snapshot, suppliedC
         return existing ? [existing] : pendingMarketSnapshot(contract) ?? fetchSnapshots([contract]);
     }, [key, contract]), `display-snapshot:${key}`, !!contract && !snapshot && !isUs);
     const baseline = isUs ? usBaseline : snapshot ?? recent(query.data?.find(s => matchesSnapshot(s, code, contract?.target_code)));
-    return { snapshot: baseline, contract };
+    return { snapshot: baseline, contract, latest };
 }
 
-export function useDisplayBook(code: string, supplied?: Snapshot, suppliedContract?: ContractBase) {
+/** since：見 useSnapshotBaseline。latest：手上最近的快照，不管 since（可能是上一個時段的） */
+export function useDisplayBook(code: string, supplied?: Snapshot, suppliedContract?: ContractBase, since?: number) {
     const quote = useQuote(code);
-    const { snapshot: baseline, contract } = useSnapshotBaseline(code, supplied, suppliedContract);
+    const { snapshot: baseline, contract, latest } = useSnapshotBaseline(code, supplied, suppliedContract, since);
     const allowSigned = !!(contract && 'combo' in contract && contract.combo);
     // 市價檔只有上市櫃整股股票：權證、興櫃、期權、美股、組合商品價格 0 的檔位不算市價
     const marketLevels = hasMarketLevel(contract);
     const book = useMemo(() => displayBook(code, baseline, quote?.bidask, contract?.target_code, allowSigned, marketLevels), [code, baseline, quote?.bidask, contract?.target_code, allowSigned, marketLevels]);
-    return { quote, snapshot: baseline, book };
+    return { quote, snapshot: baseline, latest, book };
 }
 
 /** 盤中零股的五檔（量以股計）：另一個撮合市場，沒有零股行情就是空的，不用整股或快照墊底；

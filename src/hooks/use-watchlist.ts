@@ -4,8 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ensureContract,
+    keepWarrantDetails,
     primeContract,
-    refreshCachedContracts,
 } from '../lib/contracts-cache';
 import {
     addWatchlistContracts,
@@ -23,6 +23,7 @@ import {
 } from '../lib/shioaji';
 import { contractLinkKey, isUsKey, usIndexLinkKey, usLinkKey } from '../lib/contract-key';
 import { canReplaceSnapshotTime } from '../lib/display-book';
+import { createSnapshotRetry, type SnapshotRetry } from '../lib/snapshot-retry';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
@@ -120,6 +121,8 @@ async function resolveContract(
 ): Promise<ContractInfo> {
     // 美股 `US:CODE` 一律走美股商品資訊，不打 region=TW 查詢
     if (isUsKey(code)) return ensureContract(code);
+    // 權證只憑代碼查不到詳細資料：之前拿到過的留著
+    if (type === 'WRT') return keepWarrantDetails(await resolveContractV2(code, type));
     if (type) return resolveContractV2(code, type);
     return ensureContract(code);
 }
@@ -336,12 +339,21 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         }
     }, []);
 
+    // 伺服器沒有回的列（例如流量用完，#650）：合成一批再查，見 snapshot-retry
+    const snapshotRetry = useRef<SnapshotRetry>(null!);
+    snapshotRetry.current ??= createSnapshotRetry(
+        (contract) => itemsRef.current.some((i) => i.contract === contract && !i.snapshot),
+        (contracts) => attachRef.current(contracts),
+    );
+    useEffect(() => { snapshotRetry.current.start(); return () => snapshotRetry.current.stop(); }, []);
+    const attachRef = useRef<(all: ContractInfo[]) => void>(() => undefined);
     const attachSnapshots = useCallback((all: ContractInfo[]) => {
         attachUsSnapshots(all);
         const contracts = all.filter((contract) => !isUsMember(contract) && !expiredMembers.has(contract));
         if (contracts.length === 0) return;
         fetchSnapshots(contracts)
             .then((snaps) => {
+                snapshotRetry.current.answered(contracts, snaps);
                 const byCode = new Map(snaps.map((s) => [s.code, s]));
                 setItems((prev) =>
                     prev.map((i) => {
@@ -359,6 +371,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             .catch(() => undefined);
     }, [attachUsSnapshots]);
 
+    attachRef.current = attachSnapshots;
     const members = useHoldingsItems(inventory?.keys, items, setItems, attachSnapshots);
     const unread = inventory?.unread ?? 0;
     const readHoldings = useRef(inventory?.read);
@@ -1395,25 +1408,17 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     }, [retryKey]);
 
     useEffect(() => {
+        // 商品快取由 contract-refresh 在每個視窗重讀，這裡只重讀清單
         let timer: ReturnType<typeof setTimeout> | null = null;
-        let pendingType: SecurityType | null | undefined;
         const off = onContractEvent((event) => {
             if (!event.base_changed && !event.info_changed) return;
-            const eventType = event.security_type as SecurityType | null;
-            if (!timer) {
-                pendingType = eventType;
-            } else if (pendingType !== eventType) {
-                pendingType = null;
-            }
             if (timer) clearTimeout(timer);
             timer = setTimeout(() => {
                 const id = activeIdRef.current;
-                void refreshCachedContracts(pendingType ?? undefined);
                 if (id === HOLDINGS_ID) void refreshHeld.current();
                 else if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
                 else replayContractEvent.current(id);
                 timer = null;
-                pendingType = undefined;
             }, 250);
         });
         return () => {

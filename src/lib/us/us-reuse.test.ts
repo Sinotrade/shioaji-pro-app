@@ -5,6 +5,7 @@ const fetchUsKbars = vi.hoisted(() => vi.fn());
 const fetchKbars = vi.hoisted(() => vi.fn());
 vi.mock('./us-history', async (orig) => ({ ...(await orig<object>()), fetchUsKbars }));
 vi.mock('../shioaji', () => ({ fetchKbars }));
+vi.mock('../api', async (orig) => ({ ...(await orig<object>()), apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }) })); // 流量還有
 
 import { fmtUsAvgPrice, fmtUsChange, fmtUsPrice, usPriceDecimals } from './decimal';
 import { roundToTick, stepPrice, tickDecimals, tickSizeFor } from '../utils/ticksize';

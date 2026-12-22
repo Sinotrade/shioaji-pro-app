@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { confirmEmpty, noRows, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { useQuery } from './use-query';
 import { fetchSnapshots } from '../lib/shioaji';
 import { getQuote, subscribeQuoteStore } from '../lib/stream';
@@ -31,7 +32,8 @@ export function useLiveSnapshots(allContracts: ContractBase[], fetcher?: () => P
     const key = keyOf(contracts);
     const tracked = live ?? contracts;
     const liveKey = live ? keyOf(live) : key;
-    const query = useQuery(useCallback(() => fetcher ? fetcher() : fetchSnapshots(contracts), [key]), `snapshots:${key}`, contracts.length > 0);
+    const query = useQuery(useCallback(() => confirmEmpty(fetcher ? fetcher() : fetchSnapshots(contracts), noRows), [key]), `snapshots:${key}`, contracts.length > 0);
+    useReloadAfterQuotaReset(query.error, () => void query.refresh());
     const [sequence, setSequence] = useState(0);
     const [entered, setEntered] = useState<{ key: string; rows: Map<string, { row: Snapshot; over: Snapshot[] | null | undefined }> } | null>(null);
     const fullData = useRef(query.data);
