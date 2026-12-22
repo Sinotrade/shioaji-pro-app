@@ -444,10 +444,17 @@ export function ComboTicket() {
             ? { bid, ask }
             : null;
     })();
+    const synth = useSynthetic(legs, effectiveType);
+    // 已經開盤：組合或任何一腳收過這個時段的報價
+    const leg0Quote = useQuote(legs[0]?.contract?.code ?? null);
+    const leg1Quote = useQuote(legs[1]?.contract?.code ?? null);
+    const legContract = legs[0]?.contract;
+    const opened = legContract ? lastOpen(legContract) : 0;
+    const reopened = [nativeQuote, leg0Quote, leg1Quote].some(q => sessionOpened(q, undefined, opened));
     const snapL1 =
         comboSnapshot &&
         // 已經開盤就不用上一個時段的帶價
-        !(marketTime(comboSnapshot.datetime) < lastOpen('FUT') && sessionOpened(nativeQuote, undefined, lastOpen('FUT'))) &&
+        !(reopened && marketTime(comboSnapshot.datetime) < opened) &&
         sideOk(comboSnapshot.buy_price, comboSnapshot.buy_volume) &&
         sideOk(comboSnapshot.sell_price, comboSnapshot.sell_volume)
             ? {
@@ -455,7 +462,6 @@ export function ComboTicket() {
                   ask: comboSnapshot.sell_price,
               }
             : null;
-    const synth = useSynthetic(legs, effectiveType);
     // 淨價自動帶入：原生即時 → 快照 → 合成（快照只用於帶價，不觸發）
     const refQuote = liveL1 ?? snapL1 ?? synth;
     // 到價監控基準：只用即時資料

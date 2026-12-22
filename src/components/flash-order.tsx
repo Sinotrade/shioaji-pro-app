@@ -533,7 +533,7 @@ function FlashOrderTw({
     paused?: string;
 }) {
     // 上一個時段的快照與成交不用：觸價方向、停損停利會照舊價算
-    const opened = useLastOpen(contract.security_type, isStockFuture(contract));
+    const opened = useLastOpen(contract);
     const { quote, snapshot: initialSnapshot, book: lotDisplay } = useDisplayBook(contract.code, snapshot, contract, opened);
     // 真實月份個股期沒有最後交易日：無法判斷到期，跟查詢中一樣暫停（照選取、彈出視窗也一樣）
     const paused = pausedProp ?? (isStockFuture(contract) && !contract.target_code && expiryTime(contract) === null ? '個股期到期日無法確認，暫停送單' : undefined);

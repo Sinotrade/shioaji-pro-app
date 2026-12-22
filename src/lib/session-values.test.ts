@@ -105,14 +105,19 @@ it('valid day limits, and other products, are not compared with the live price',
     expect(optionTypoAgainst(TXF, 9000, tick(20), NIGHT)).toBeNull();
 });
 
+const GOLD = { security_type: 'FUT', underlying_kind: 'C', category: 'TGF' } as const;
+const STOCK_FUTURE = { security_type: 'FUT', underlying_kind: 'S', underlying_code: '2330' } as const;
 it.each([
-    ['FUT', false, '2026-12-22T14:00', '2026-12-22T08:45', '2026-12-22T15:00'],
-    ['FUT', false, '2026-12-23T02:00', '2026-12-22T15:00', '2026-12-23T08:45'],
-    ['FUT', true, '2026-12-22T20:00', '2026-12-22T08:45', '2026-12-23T08:45'], // 個股期晚上仍是日盤的價
-    ['STK', false, '2026-12-23T08:59', '2026-12-22T09:00', '2026-12-23T09:00'],
-    ['STK', false, '2026-12-20T12:00', '2026-12-18T09:00', '2026-12-21T09:00'], // 週日
-    ['OPT', false, '2026-12-21T08:00', '2026-12-18T15:00', '2026-12-21T08:45'], // 週一早上
-] as const)('%s (stock future: %s) at %s: the last open is %s, the next %s', (type, stockFuture, now, last, next) => {
-    expect(lastOpen(type, stockFuture, at(now))).toBe(at(last));
-    expect(nextOpen(type, stockFuture, at(now))).toBe(at(next));
+    ['台指期', TXF, '2026-12-22T14:00', '2026-12-22T08:45', '2026-12-22T15:00'],
+    ['台指期', TXF, '2026-12-23T02:00', '2026-12-22T15:00', '2026-12-23T08:45'],
+    ['個股期', STOCK_FUTURE, '2026-12-22T20:00', '2026-12-22T08:45', '2026-12-23T08:45'], // 晚上仍是日盤的價
+    ['股票', STOCK, '2026-12-23T08:59', '2026-12-22T09:00', '2026-12-23T09:00'],
+    ['股票', STOCK, '2026-12-20T12:00', '2026-12-18T09:00', '2026-12-21T09:00'], // 週日
+    ['選擇權', TXO, '2026-12-21T08:00', '2026-12-18T15:00', '2026-12-21T08:45'], // 週一早上
+    ['黃金', GOLD, '2026-12-22T15:05', '2026-12-22T08:45', '2026-12-22T17:25'], // 日盤到 16:15，15:00 沒有開盤
+    ['黃金', GOLD, '2026-12-22T17:30', '2026-12-22T17:25', '2026-12-23T08:45'],
+    ['東證', { security_type: 'FUT', underlying_kind: 'I', root: 'TJF' }, '2026-12-22T08:10', '2026-12-22T08:00', '2026-12-22T17:25'],
+] as const)('%s: last and next open (%#)', (_, contract, now, last, next) => {
+    expect(lastOpen(contract, at(now))).toBe(at(last));
+    expect(nextOpen(contract, at(now))).toBe(at(next));
 });
