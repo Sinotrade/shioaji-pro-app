@@ -131,7 +131,7 @@ describe.each([
         await refresh(r);
         expect(drawn()).toBeGreaterThanOrEqual(before);
         expect(text(r)).not.toContain(USED);
-        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining(USED) }));
+        await vi.waitFor(() => expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining(USED) })));
     });
     it('更新前的即時成交也留著', async () => {
         m.kbars.mockResolvedValue(DATA);

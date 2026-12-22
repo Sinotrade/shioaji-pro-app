@@ -3,7 +3,7 @@ import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome'
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
-import { EmptyAnswerError, nextQuotaReset, quotaMessage, QUOTA_CHECK_TTL_MS } from '../lib/quote-quota';
+import { EmptyAnswerError, emptyUnconfirmed, nextQuotaReset, quotaMessage, QUOTA_CHECK_TTL_MS } from '../lib/quote-quota';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
 
@@ -1431,7 +1431,7 @@ export function CandleChart({
             .catch((error: unknown) => {
                 // 失敗照舊沿用（不因切回來重打），等使用者手動更新；連線還沒接上的，恢復後重抓一次
                 const failed = historyMemoRef.current.get(historyKey);
-                if (failed?.rev === revision) failed.failed = true;
+                if (failed?.rev === revision) failed.failed = !emptyUnconfirmed(error);
                 if (cancelled) return;
                 stopWaiting = reloadAfterRecovery(error, { contract, start, end, revision, usSessions }, (next) => {
                     remember(keyRevisionRef.current, historyKey, next);

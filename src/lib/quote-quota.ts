@@ -24,6 +24,9 @@ export function quotaMessage(error: unknown): string | null {
     return text === QUOTA_USED_TEXT || text === QUOTA_UNKNOWN_TEXT ? text : null;
 }
 
+/** 空的結果、流量也查不到：可能真的沒有資料，圖表之後收到成交時照空結果的規則再查 */
+export const emptyUnconfirmed = (error: unknown) => error instanceof EmptyAnswerError && error.quota === 'unknown';
+
 /** 同一段時間內的多個空結果共用一次流量查詢 */
 export const QUOTA_CHECK_TTL_MS = 60_000;
 const QUOTA_TIMEOUT_MS = 10_000;

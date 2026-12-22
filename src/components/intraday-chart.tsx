@@ -1,8 +1,7 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
-import { quotaMessage } from '../lib/quote-quota';
-import { notify } from '../lib/trade';
+import { emptyUnconfirmed, quotaMessage } from '../lib/quote-quota';
 // src/components/intraday-chart.tsx — 當日走勢圖 (intraday time-price
 // chart): baseline line vs 昨收參考價 with red/green fills, VWAP-style
 // average line, volume strip, fixed full-session time axis. History from
@@ -1152,14 +1151,15 @@ export function IntradayChart({
             stopWaiting();
             stopWaiting = reloadAfterRecovery(error,
                 { contract, start: recentStart, end: recentEnd, revision: recentRevision, usSessions }, setReloadSeq);
-            notify({ kind: 'err', title: '走勢歷史沒有更新，保留原本的資料', body: quotaMessage(error) ?? '請稍後再更新' });
+            void import('../lib/trade').then(({ notify }) =>
+                notify({ kind: 'err', title: '走勢歷史沒有更新，保留原本的資料', body: quotaMessage(error) ?? '請稍後再更新' }));
             return [...bars.values()].map((b) => ({ ...b })).sort((a, b) => a.time - b.time);
         };
         let kept = false;
         fetchChartHistory(contract, recentStart, recentEnd, { revision: recentRevision, usSessions })
             .then(kbarsToMinBars, (e: unknown) => {
                 const failed = historyMemoRef.current.get(historyKey);
-                if (failed?.rev === recentRevision) failed.failed = true;
+                if (failed?.rev === recentRevision) failed.failed = !emptyUnconfirmed(e);
                 kept = true;
                 return keepOld(e);
             })
