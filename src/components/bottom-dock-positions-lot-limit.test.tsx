@@ -30,7 +30,7 @@ async function click(label: string) {
     await act(async () => { await button.props.onClick({ stopPropagation: vi.fn() }); });
 }
 const at = (iso: string) => vi.setSystemTime(new Date(iso));
-const said = () => mocks.notify.mock.calls.map(([n]) => `${n.title} ${n.body}`).join('\n');
+const said = () => mocks.notify.mock.calls.map(([n]) => `${n.title} ${n.body}`).join('\n').replace(/[\u2060-\u2064]/g, '');
 const opts = () => mocks.place.mock.calls[0]![4] as { futuresPriceType?: string; confirmNote?: string };
 
 it.each([

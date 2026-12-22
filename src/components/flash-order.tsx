@@ -1771,7 +1771,7 @@ function FlashOrderTw({
         const how = stock ? {} : exitWithinLimit(contract, Math.abs(pos.net));
         if ('problem' in how) {
             inflightRef.current.delete(key);
-            notify({ kind: 'err', title: '⚡ 平倉未送出', body: `${openAfterRefusal(new Error(how.problem), Math.abs(pos.net))}；停損停利維持不變` });
+            notify({ kind: 'err', title: '平倉未送出', body: `${openAfterRefusal(new Error(how.problem), Math.abs(pos.net))}；停損停利維持不變` });
             return;
         }
         const unit = stock ? '張' : '口';

@@ -100,7 +100,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 
 const place = () => m.place.mock.calls[0]!;
-const said = () => m.notify.mock.calls.map(([n]) => `${(n as { title: string }).title} ${(n as { body: string }).body}`).join('\n');
+const said = () => m.notify.mock.calls.map(([n]) => `${(n as { title: string }).title} ${(n as { body: string }).body}`).join('\n').replace(/[\u2060-\u2064]/g, '');
 async function fire(over: Record<string, unknown>) {
     await boot();
     expect(await addStop(over)).toBeTruthy();
