@@ -42,6 +42,7 @@ vi.mock('./components/order-confirm-dialog', () => ({ OrderConfirmHost: () => nu
 vi.mock('./components/bottom-dock-us', () => ({ UsRepriceHost: () => null }));
 vi.mock('./components/pending-triggers', () => ({ PendingTriggers: () => null }));
 vi.mock('./components/pending-confirm', () => ({ PendingConfirmPanel: () => null }));
+vi.mock('./components/quit-confirm', () => ({ QuitConfirmHost: () => null }));
 vi.mock('react-grid-layout', async (orig) => ({
     ...await orig<object>(),
     useContainerWidth: () => ({ width: 1200, containerRef: { current: null }, mounted: false }),

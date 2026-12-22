@@ -70,7 +70,6 @@ import {
     openLatestRelease,
     reloadIfConfiguredServerHealthy,
     reloadWhenHealthy,
-    restartAndInstallUpdate,
     saveDesktopSettings,
     saveCredentialProfile,
     selectCredentialProfile,
@@ -773,7 +772,7 @@ export function ServerManager({
         updateState.phase === 'installing';
     const runUpdateAction = () => {
         if (updateState.phase === 'ready') {
-            void restartAndInstallUpdate();
+            void import('../lib/conditional/quit-guard').then(q => q.updateAfterConfirm());
         } else if (updateState.phase === 'external') {
             void openLatestRelease();
         } else {

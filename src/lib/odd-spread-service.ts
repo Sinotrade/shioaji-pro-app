@@ -699,6 +699,13 @@ export function hasLiveSpreadExecution(): boolean {
     return records.some(r => r.state.started && !isTerminalPhase(r.state.phase));
 }
 
+/** 目前連線環境下還沒結束的價差單（模式未知時只比對伺服器）：關閉 App 後不會再送另一腳 */
+export function runningSpreadExecutions(): number {
+    const now = currentEnv();
+    return records.filter(r => r.state.started && !isTerminalPhase(r.state.phase) && r.env.base === now.base
+        && (now.simulation === undefined || now.simulation === r.env.simulation)).length;
+}
+
 /** 開始一筆兩腳價差單；同商品同帳戶已有執行中（含結果不明）時拒絕 */
 export function startSpreadExecution(req: StartSpreadRequest): string {
     const unavailable = oddSpreadExecUnavailable();
@@ -775,7 +782,7 @@ export function dismissSpreadExecution(id: string) {
     emit();
 }
 
-function subscribe(l: () => void) {
+export function subscribeSpreadExecutions(l: () => void) {
     listeners.add(l);
     return () => { listeners.delete(l); };
 }
@@ -791,7 +798,7 @@ export function executionsFor(all: SpreadExecRecord[], code: string, account: Ac
 
 /** 面板顯示：此商品／帳戶每一筆需要看／處理的執行（含較早的） */
 export function useSpreadExecutions(code: string, account: Account | undefined): SpreadExecRecord[] {
-    const all = useSyncExternalStore(subscribe, getRecords);
+    const all = useSyncExternalStore(subscribeSpreadExecutions, getRecords);
     return useMemo(() => executionsFor(all, code, account), [all, code, account]);
 }
 

@@ -31,6 +31,7 @@ import { EventToasts } from './components/event-toasts';
 import { PendingTriggers } from './components/pending-triggers';
 import { ConditionalPanel, OPEN_CONDITIONAL_PANEL_EVENT } from './components/conditional-panel';
 import { PendingConfirmPanel } from './components/pending-confirm';
+import { QuitConfirmHost } from './components/quit-confirm';
 import { FeatureGate } from './components/feature-gate';
 import { FlashOrder } from './components/flash-order';
 import { GridTicket } from './components/grid-ticket';
@@ -1951,6 +1952,7 @@ function MainApp() {
             <UsRepriceHost />
             <PendingTriggers />
             <PendingConfirmPanel />
+            <QuitConfirmHost />
             <CommandPalette
                 open={paletteOpen}
                 onClose={() => setPaletteOpen(false)}

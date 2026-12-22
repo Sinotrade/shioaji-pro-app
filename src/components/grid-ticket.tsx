@@ -13,6 +13,7 @@ import { canTrade } from '../lib/account-tradable';
 
 import { RefreshCw, Zap } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useRunningTask } from '../lib/running-tasks';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
@@ -146,6 +147,7 @@ export function GridTicket({
     const captureContext = useOrderContext(contract, lot);
     const [armed, setArmed] = useState(false);
     const [follow, setFollow] = useState(false);
+    useRunningTask('鋪單跟隨', follow && armed);
     // 跟隨中但伺服器模式未知：暫停，確認後自己繼續
     const [followPaused, setFollowPaused] = useState(false);
     const [busy, setBusy] = useState(false);

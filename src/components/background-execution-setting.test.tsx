@@ -36,6 +36,7 @@ it('is off until the App says on, and says so without jargon', () => {
     expect(toggle(r).props['aria-pressed']).toBe(false);
     expect(toggle(r).props.disabled).toBe(true); // no status: cannot change it
     expect(text(r)).toContain('預設關閉');
+    expect(text(r)).toContain('結束 App 後就不會盯價');
     expect(text(r)).not.toContain('原生');
 });
 
