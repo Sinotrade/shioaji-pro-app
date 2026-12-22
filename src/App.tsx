@@ -71,6 +71,7 @@ import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
 import { ShortcutHelpHost } from './components/shortcuts/shortcut-help';
+import { usePanelShortcuts } from './hooks/use-panel-shortcuts';
 import { trackFocusedPanel } from './lib/shortcuts/guards';
 import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
@@ -1438,11 +1439,11 @@ function MainApp() {
 
     // jump-to-existing-panel from the panel library: scroll the grid cell
     // into view and pulse its outline once
-    const locateBlock = useCallback((id: string) => {
+    const scrollToBlock = useCallback((id: string, behavior: ScrollBehavior) => {
         requestAnimationFrame(() => {
             const cell = document.querySelector(`[data-block-id="${id}"]`);
             if (!cell) return;
-            cell.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            cell.scrollIntoView({ behavior, block: 'center' });
             cell.classList.remove(libraryStyles.blockFlash);
             // restart the animation even when re-triggered back to back
             void (cell as HTMLElement).offsetWidth;
@@ -1453,6 +1454,9 @@ function MainApp() {
             );
         });
     }, []);
+    const locateBlock = useCallback((id: string) => scrollToBlock(id, 'smooth'), [scrollToBlock]);
+    // 快捷鍵切面板：直接跳過去。慢慢捲時，武裝中的閃電下單會在游標下移動，點下去的價格就不對
+    const jumpToBlock = useCallback((id: string) => scrollToBlock(id, 'instant'), [scrollToBlock]);
     const openWatchChart = useCallback((key: string, alert: boolean) => {
         const id = addBlock('chart', key);
         if (!id) return;
@@ -1865,6 +1869,7 @@ function MainApp() {
     });
     // 快捷鍵一覽把目前面板的按鍵排最前面
     useEffect(() => trackFocusedPanel(), []);
+    usePanelShortcuts(jumpToBlock);
 
     const jumpToCode = useCallback(
         async (key: string, securityType?: SecurityType) => {

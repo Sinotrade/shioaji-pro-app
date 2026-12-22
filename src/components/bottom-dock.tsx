@@ -64,6 +64,7 @@ import * as c from './controls.css';
 import * as panel from './panel.css';
 import { Segmented, Tabs } from '../ui';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
+import { useDockTabRequest } from '../lib/shortcuts/panels';
 import { useLastingQuery } from '../hooks/use-lasting-query';
 
 type TabKey = 'positions' | 'orders' | 'account';
@@ -104,6 +105,7 @@ export function BottomDock({
     const queryError = tab === 'orders'
         && queryStatus.error === '刪單／改單結果待確認；請手動更新委託，不要自動重送'
         ? null : queryStatus.error;
+    useDockTabRequest(setTab);
     const tabLabel = { positions: '持倉', orders: '委託', account: '帳務' }[tab];
     const refreshTab = () => {
         void refreshTradingState(tab);

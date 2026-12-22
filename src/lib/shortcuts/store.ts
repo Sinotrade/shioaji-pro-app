@@ -6,7 +6,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { detectPlatform, type Platform } from './keys';
-import { SHORTCUTS, checkBinding, defById, isUsableOverride, sanitizeOverrides, yieldDefaults, type BindingCheck, type Overrides, type ShortcutDef } from './registry';
+import { SHORTCUTS, checkBinding, defById, isUsableOverride, sanitizeOverrides, toBinding, yieldDefaults, type BindingCheck, type Overrides, type ShortcutDef } from './registry';
 
 export const SHORTCUTS_STORAGE_KEY = 'sj-pro-shortcuts';
 
@@ -102,9 +102,10 @@ function withKeys(overrides: Overrides, d: ShortcutDef, keys: readonly string[])
 }
 
 // 套用改鍵。replace：已經用這個鍵的動作改成未設定。沒有傳 replace 又有衝突、或不能用時不改，回傳檢查結果
-export function setBinding(id: string, chord: string, replace = false): BindingCheck {
+export function setBinding(id: string, pressed: string, replace = false): BindingCheck {
     const d = defById(id);
     if (!d) return { level: 'block', message: '這個按鍵不能使用' };
+    const chord = toBinding(d, pressed);
     refresh();
     const check = checkBinding(d, chord, state.overrides, state.platform);
     if (check.level === 'block' || (check.level === 'conflict' && !replace)) return check;
