@@ -44,7 +44,7 @@ export function WarrantPanel({
     onAdd,
 }: {
     onPick: (code: string) => void;
-    onAdd: (contract: ContractInfo) => Promise<unknown>;
+    onAdd?: (contract: ContractInfo) => Promise<unknown>;
 }) {
     const [underlying, setUnderlying] = useState<StockMeta | null>(null);
     const [contracts, setContracts] = useState<ContractInfo[]>([]);
@@ -279,10 +279,10 @@ export function WarrantPanel({
                                                 className={styles.iconButton}
                                                 title='加入目前自選清單'
                                                 aria-label={`將 ${contract.code} 加入自選`}
-                                                disabled={!contractsReady}
+                                                disabled={!contractsReady || !onAdd}
                                                 onClick={(event) => {
                                                     event.stopPropagation();
-                                                    if (!contractsReady || getProductCatalogVersion() !== version) return;
+                                                    if (!onAdd || !contractsReady || getProductCatalogVersion() !== version) return;
                                                     void onAdd(contract)
                                                         .then(() =>
                                                             notify({

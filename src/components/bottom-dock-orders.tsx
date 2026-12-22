@@ -1,6 +1,8 @@
-import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
+import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { SharedOrderLock } from './shared-order-lock';
+import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
+import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -73,7 +75,7 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
  *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
  *  不讓多筆空序號共用同一個 key。 */
 export function twOrderRowKey(t: Trade, index: number): string {
-    return t.order.id || `idless:${index}:${t.contract.code}`;
+    return isUnidentified(t) ? `idless:${index}:${t.contract.code}` : orderRowId(t);
 }
 
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */
@@ -359,6 +361,12 @@ export function OrdersPane({
         });
     }, [trades, market, scopeKey, fallback]);
 
+    // 委託可能不完整的帳戶（#563）：不看狀態篩選，看得到的那一筆可能已成交，沒回來的還掛著
+    const partialAccounts = useMemo(() => new Map(scoped.filter(isSharedOrder).map(t => {
+        const ref = tradeAccountRef(t, fallback);
+        return [refKey(ref), accountRefLabel(ref, priv)] as const;
+    })), [scoped, fallback, priv]);
+
     // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
     // 篩證券／期貨或選了單一台股帳戶時不顯示
     const usRows = useMemo<OrderRow[]>(() => {
@@ -459,21 +467,13 @@ export function OrdersPane({
         setSelected(new Set());
     }, [scopeKey, market, statusFilter]);
 
-    const activeIds = useMemo(
-        () =>
-            new Set(
-                // 批次刪單只含台股；美股逐筆走美股刪單
-                rows
-                    .filter((r): r is Extract<OrderRow, { kind: 'tw' }> => r.kind === 'tw')
-                    .filter((r) => remainingWorkingOrderQuantity(r.t) > 0)
-                    .map((r) => r.t.order.id),
-            ),
-        [rows],
-    );
+    // 全選按列計數（含略過的委託）；美股逐筆走美股刪單。
+    const activeIds = useMemo(() => new Map(rows.flatMap(r =>
+        r.kind === 'tw' && remainingWorkingOrderQuantity(r.t) > 0 ? [[r.key, r.t] as const] : [])), [rows]);
     const selCount = [...selected].filter((id) => activeIds.has(id)).length;
     const allSelected = activeIds.size > 0 && selCount === activeIds.size;
     const toggleAll = () => {
-        setSelected(allSelected ? new Set() : new Set(activeIds));
+        setSelected(allSelected ? new Set() : new Set(activeIds.keys()));
     };
 
     const doCancel = async (id: string) => {
@@ -496,17 +496,18 @@ export function OrdersPane({
 
     // 批次刪單：同時送出各筆 cancelOrder（每筆各自回讀確認，同帳戶讀取共用），
     // 逐筆完成時更新進度，最後回報確認筆數
-    const runBatchCancel = async (ids: string[]) => {
-        if (ids.length === 0 || busy || cancelling) return;
-        setBusy({ done: 0, total: ids.length });
-        noteOrderTraceEntry(ids, 'orders tab');
-        const results: PromiseSettledResult<Trade>[] = await cancelOrders(ids,
-            () => setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b)));
+    const runBatchCancel = async (targets: Trade[], partial = false) => {
+        if (targets.length === 0 || busy || cancelling) return;
+        setBusy({ done: 0, total: targets.length });
+        const results = await cancelEligible(targets, ids => {
+            noteOrderTraceEntry(ids, 'orders tab');
+            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b));
+        });
         setBusy(null);
         setSelected(new Set());
         notify({
             title: '批次刪單結果',
-            ...cancellationSummary(results),
+            ...cancellationSummary(results, partial),
         });
         onChanged();
     };
@@ -561,28 +562,28 @@ export function OrdersPane({
         const st = t.status.status;
         return (
             <span
-                title={t.status.msg || `狀態 ${orderStatusLabel(st)}`}
+                title={t.status.msg || `狀態 ${orderStatusLabel(st, t.order.ordno)}`}
                 className={styles.statusChip[statusKind(st)]}
             >
-                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st)}
+                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st, t.order.ordno)}
             </span>
         );
     };
 
-    const selectionCell = (t: Trade) => {
+    const selectionCell = (t: Trade, key: string) => {
         const active = remainingWorkingOrderQuantity(t) > 0;
         return (
             <input
                 type='checkbox'
                 className={styles.chk}
-                disabled={!armed || !active || busy !== null}
-                checked={active && selected.has(t.order.id)}
+                disabled={!armed || !active || busy !== null || isSharedOrder(t)}
+                checked={active && selected.has(key)}
                 onClick={(e) => e.stopPropagation()}
                 onChange={() =>
                     setSelected((prev) => {
                         const next = new Set(prev);
-                        if (next.has(t.order.id)) next.delete(t.order.id);
-                        else next.add(t.order.id);
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
                         return next;
                     })
                 }
@@ -599,6 +600,7 @@ export function OrdersPane({
 
     const actionsCell = (t: Trade, withEditors: boolean) => {
         if (remainingWorkingOrderQuantity(t) <= 0) return null;
+        if (isSharedOrder(t)) return <span onClick={e => e.stopPropagation()}><SharedOrderLock /></span>;
         return (
             <>
                 {withEditors && (
@@ -649,7 +651,7 @@ export function OrdersPane({
                                 className={styles.td}
                                 onClick={(e) => e.stopPropagation()}
                             >
-                                {selectionCell(t)}
+                                {selectionCell(t, key)}
                             </td>
                             <td className={styles.td}>{t.contract.code}</td>
                             <td
@@ -668,12 +670,12 @@ export function OrdersPane({
                             <td className={styles.td}>{fillCell(t)}</td>
                             <td className={styles.td}>
                                 <span
-                                    title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                    title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                     className={
                                         styles.statusChip[statusKind(st)]
                                     }
                                 >
-                                    {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                    {orderRowStatusLabel(t)}
                                 </span>
                             </td>
                             {size === 'wide' && (
@@ -790,7 +792,7 @@ export function OrdersPane({
                     >
                         <div className={styles.cardLine}>
                             <span onClick={(e) => e.stopPropagation()}>
-                                {selectionCell(t)}
+                                {selectionCell(t, key)}
                             </span>
                             <span className={styles.cardCode}>
                                 {t.contract.code}
@@ -808,10 +810,10 @@ export function OrdersPane({
                             </span>
                             <span className={styles.cardSpacer} />
                             <span
-                                title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
-                                {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                {orderRowStatusLabel(t)}
                             </span>
                         </div>
                         <div className={styles.cardLine}>
@@ -929,6 +931,9 @@ export function OrdersPane({
                         {us.error}
                     </div>
                 )}
+                {[...partialAccounts].map(([key, label]) => (
+                    <div key={key} className={styles.usNote} role='status'>{label} {SHARED_ORDERS_PARTIAL}</div>
+                ))}
                 {rows.length === 0 ? (
                     <div className={styles.emptyState}>
                         {initialStatus !== 'ready' ? (
@@ -1029,11 +1034,7 @@ export function OrdersPane({
                                                         : '已鎖定 — 點下方鎖頭解鎖批次刪單'
                                                 }
                                                 onConfirm={() =>
-                                                    void runBatchCancel(
-                                                        gActive.map(
-                                                            (t) => t.order.id,
-                                                        ),
-                                                    )
+                                                    void runBatchCancel(gActive, partialAccounts.has(g.key))
                                                 }
                                             />
                                         </span>
@@ -1088,9 +1089,7 @@ export function OrdersPane({
                         }
                         onConfirm={() =>
                             void runBatchCancel(
-                                [...selected].filter((id) =>
-                                    activeIds.has(id),
-                                ),
+                                [...selected].flatMap(id => activeIds.get(id) ?? []),
                             )
                         }
                     />

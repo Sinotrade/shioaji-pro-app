@@ -68,7 +68,7 @@ import {
 } from './paper-report-subscription';
 import { timedAutostart } from './server-actions';
 import { autoRestartVerdict, clearAutoRestarts, isDevkitShell, noteAutoRestart, TOO_MANY_RESTARTS_NOTICE, versionMismatchNotice } from './boot-auto-restart';
-import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
+import { refreshTradingStateForModeChange, reportedOrderRemaining, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
@@ -214,7 +214,7 @@ export function bootstrap() {
         if (ev.kind === 'deal') setTrayStatus('filled');
         else if (ev.failed) setTrayStatus('error');
         else if (ev.opType === 'New') setTrayStatus('order');
-        const d = describeOrderReport(ev);
+        const d = describeOrderReport(ev, reportedOrderRemaining(ev));
         logNotice({
             kind: d.kind === 'err' ? 'err' : 'info',
             title: d.title,

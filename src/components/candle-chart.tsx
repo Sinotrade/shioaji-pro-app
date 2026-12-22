@@ -120,6 +120,8 @@ import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
 import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
+import { isSharedOrder, orderRowId } from '../lib/shared-order';
+import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
@@ -257,7 +259,7 @@ const REFRESH_HINT = typeof location !== 'undefined' && new URLSearchParams(loca
 export type { ChartSessionMode };
 
 export function CandleChart({
-    panelId,
+    panelId, startAlert,
     contract,
     trades = [],
     onOrdersChanged,
@@ -282,6 +284,8 @@ export function CandleChart({
     fillsEnv = null,
 }: {
     panelId?: string;
+    /** 自選清單開啟的單次到價警示，仍由使用者點選價位。 */
+    startAlert?: () => void;
     contract: ContractBase;
     trades?: Trade[];
     onOrdersChanged?: () => void;
@@ -784,6 +788,27 @@ export function CandleChart({
     const workingOrdersRef = useRef(workingOrders);
     workingOrdersRef.current = workingOrders;
     const orderLinesRef = useRef(new Map<string, IPriceLine>());
+    // 'all'：連不能改價的線（零股）也算 — 鎖定時「點在線上不下單」要涵蓋圖上每一條委託線
+    // 'draggable'：只找可改價的線；零股委託不能改價（#204）。離游標最近的是不能改價的共用編號
+    // 委託（#563）時當作沒有，不改抓旁邊那條
+    const findOrderLine = (y: number, scope: 'all' | 'draggable') => {
+        const series = candleSeriesRef.current;
+        if (!series) return null;
+        // 兩條線很近時抓離游標最近的那條；距離相同取先出現的，但不能改價的（#563）讓給可以改的
+        let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
+        for (const t of workingOrdersRef.current) {
+            if (scope === 'draggable' && !canUpdateOrderPrice(t.order)) continue;
+            const line = orderLinesRef.current.get(orderRowId(t));
+            if (!line) continue;
+            const coord = series.priceToCoordinate(line.options().price);
+            if (coord !== null && Math.abs(coord - y) <= 6 &&
+                (!best || Math.abs(coord - y) < Math.abs(best.coord - y)
+                    || (Math.abs(coord - y) === Math.abs(best.coord - y) && isSharedOrder(best.trade) && !isSharedOrder(t)))) {
+                best = { trade: t, line, coord };
+            }
+        }
+        return scope === 'draggable' && best && isSharedOrder(best.trade) ? null : best;
+    };
     const onOrdersChangedRef = useRef(onOrdersChanged);
     onOrdersChangedRef.current = onOrdersChanged;
 
@@ -800,6 +825,12 @@ export function CandleChart({
         armedTradeKeyRef.current = tradeKey;
         armedDrawingSequenceRef.current = next === 'observe' ? null : drawingsRef.current?.interactionSequence() ?? null;
         setMode(next);
+    };
+    // 只碰 ref 與 setMode，事件處理器可直接呼叫；同一個事件內的 click 不等 render 就已解除
+    const disarmTrade = () => {
+        modeRef.current = 'observe';
+        armedDrawingSequenceRef.current = null;
+        setMode('observe');
     };
     // 美股圖沒有交易工具：從台股切過來時連警示模式也一併解除
     const disarm = mode !== 'observe' && (isUs || (mode !== 'alert' && armedTradeKeyRef.current !== tradeKey));
@@ -930,7 +961,24 @@ export function CandleChart({
             // 尚未 render 或某入口未清模式，也不得進入 placeQuickOrder。
             if (m !== 'observe' && (armedDrawingSequenceRef.current === null ||
                 armedDrawingSequenceRef.current !== drawingsRef.current?.interactionSequence())) return;
-            if (!param.point) return;
+            // 副圖的 y 是該窗格自己的座標，換算成主圖價格會是別的價位：不下單、也不帶價
+            if (!param.point || param.paneIndex) return;
+            if (m !== 'observe') {
+                // 委託線的滑鼠按下由下方拖曳 effect 接手，不會走到這裡；觸控沒有 mousedown，
+                // 或按在線旁、放開時落在線上，都在這裡擋。點在自己的委託線上不新增委託：
+                // 可改價的線解除點價，鎖定或不能改價（零股）的線維持點價，與滑鼠一致
+                if (!getRiskSettings().orderLineLock && findOrderLine(param.point.y, 'draggable')) {
+                    disarmTrade();
+                    return;
+                }
+                if (findOrderLine(param.point.y, 'all')) return;
+                // 觸控可直接觸發圖表點擊，沒有先經過 mousedown。選取文字會同步解除點價。
+                const textId = drawingsRef.current?.editableTextAt(param.point);
+                if (textId) {
+                    drawingsRef.current?.select(textId);
+                    return;
+                }
+            }
             const raw = candles.coordinateToPrice(param.point.y);
             if (raw === null) return;
             const c = contractRef.current;
@@ -1038,7 +1086,7 @@ export function CandleChart({
                     );
                 });
             }
-            if (!param.point) return;
+            if (!param.point || param.paneIndex) return; // 副圖的 y 不是主圖價位
             const raw = candles.coordinateToPrice(param.point.y);
             if (raw === null) return;
             const c = contractRef.current;
@@ -2117,7 +2165,7 @@ export function CandleChart({
     // draw working-order price lines (buy=up color / sell=down color)
     const orderKey = JSON.stringify(
         workingOrders.map((t) => [
-            t.order.id,
+            orderRowId(t),
             t.status.modified_price || t.order.price,
             remainingWorkingOrderQuantity(t),
         ]),
@@ -2130,7 +2178,7 @@ export function CandleChart({
             const price = t.status.modified_price || t.order.price;
             const remaining = remainingWorkingOrderQuantity(t);
             lines.set(
-                t.order.id,
+                orderRowId(t),
                 series.createPriceLine({
                     price,
                     color: t.order.action === 'Buy' ? colors.up : colors.down,
@@ -2138,7 +2186,7 @@ export function CandleChart({
                     lineStyle: 0, // solid
                     axisLabelVisible: true,
                     // 非現股的委託標出信用條件（融資買2、現沖賣1）
-                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
+                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || isSharedOrder(t) || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
                 }),
             );
         }
@@ -2204,26 +2252,6 @@ export function CandleChart({
         const yOf = (e: MouseEvent) =>
             e.clientY - host.getBoundingClientRect().top;
 
-        // includeFixed：連不能改價的線（零股）也算 — 鎖定時「點在線上不下單」要涵蓋圖上每一條委託線
-        const findNear = (y: number, includeFixed = false) => {
-            const series = candleSeriesRef.current;
-            if (!series) return null;
-            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的
-            let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
-            for (const t of workingOrdersRef.current) {
-                // 零股委託不能改價（#204）：委託線不可拖曳
-                if (!includeFixed && !canUpdateOrderPrice(t.order)) continue;
-                const line = orderLinesRef.current.get(t.order.id);
-                if (!line) continue;
-                const coord = series.priceToCoordinate(line.options().price);
-                if (coord !== null && Math.abs(coord - y) <= 6 &&
-                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
-                    best = { trade: t, line, coord };
-                }
-            }
-            return best;
-        };
-
         // 畫圖的浮動工具列／文字框蓋在委託線上時，那一下屬於它們
         const onOverlay = (e: MouseEvent) =>
             !!(e.target as HTMLElement | null)?.closest?.('[data-drawing-overlay]');
@@ -2231,6 +2259,9 @@ export function CandleChart({
         // 委託線能不能接手這一下（見 orderLineMayTakePointer）。右側把手
         // 區＝價格軸上委託線自己的價格標籤（不含繪圖區）
         const mayTake = (e: MouseEvent) => {
+            // 看不到的委託線，換算出的 y 會落在主圖之外（副圖、時間軸）：那裡抓不到線
+            const pane = chartRef.current?.panes()[0]?.getHTMLElement()?.getBoundingClientRect();
+            if (pane && (e.clientY < pane.top || e.clientY > pane.bottom)) return false;
             const d = drawingsRef.current;
             const rect = host.getBoundingClientRect();
             const axis = chartRef.current?.priceScale('right').width() ?? 60;
@@ -2240,7 +2271,8 @@ export function CandleChart({
                 drawingArmed: drawingArmedRef.current,
                 defaultPrevented: e.defaultPrevented,
                 // 價格軸上沒有畫圖物件（只畫在繪圖區）；線端的命中容差不算
-                drawingHit: onLabel ? null : (d?.drawingAt(e) ?? null),
+                // 點價時畫圖物件不收滑鼠，重疊處由委託線接手
+                drawingHit: onLabel || modeRef.current !== 'observe' ? null : (d?.drawingAt(e) ?? null),
                 drawingBusy: d?.drawingBusy() ?? false,
                 inGrip: onLabel,
             });
@@ -2249,7 +2281,7 @@ export function CandleChart({
         const hover = (e: MouseEvent) => {
             if (dragging || onOverlay(e)) return;
             // 防拖中不找線，下面一併清掉改價游標
-            const near = getRiskSettings().orderLineLock ? null : findNear(yOf(e));
+            const near = getRiskSettings().orderLineLock ? null : findOrderLine(yOf(e), 'draggable');
             // 武裝畫圖工具、或這個位置歸畫圖物件時委託線不接手，游標交給畫圖
             if (!near || !mayTake(e)) {
                 if (host.style.cursor === 'ns-resize') host.style.cursor = '';
@@ -2259,20 +2291,23 @@ export function CandleChart({
         };
 
         const down = (e: MouseEvent) => {
-            if (getRiskSettings().orderLineLock && modeRef.current === 'observe') return;
-            if (e.button !== 0 || onOverlay(e)) return;
-            // 「委託線優先」只在瀏覽模式：武裝畫圖工具時這一下屬於畫圖，
-            // 在委託價附近畫線不能變成改價；別的 handler 已經接手的一下
-            // 也不能同時拖畫圖又送出改價
+            const armed = modeRef.current !== 'observe';
             const locked = getRiskSettings().orderLineLock;
-            const hit = findNear(yOf(e), locked);
-            if (!hit || !mayTake(e)) return;
-            if (locked) {
-                // 已武裝時仍吃掉委託線點擊，避免穿透成新委託。
+            if (locked && !armed) return;
+            if (e.button !== 0 || onOverlay(e)) return;
+            // 武裝畫圖工具時這一下屬於畫圖，在委託價附近畫線不能變成改價；
+            // 別的 handler 已經接手的一下也不能同時拖畫圖又送出改價
+            const hit = locked ? null : findOrderLine(yOf(e), 'draggable');
+            if (!(hit || (armed && findOrderLine(yOf(e), 'all'))) || !mayTake(e)) return;
+            if (!hit) {
+                // 已武裝時，鎖定或不能改價（零股、共用編號）的線仍吃掉點擊，避免穿透成新委託。
                 e.preventDefault();
                 e.stopPropagation();
                 return;
             }
+            // 開始改價就結束這次點價：下面的 prepareOrderDrag 會使武裝序號失效，
+            // 不一起解除的話提示還在、之後點圖卻不會下單
+            if (armed) disarmTrade();
             // 價格軸把手可接手，但不能與未結束的畫圖拖曳／文字／量測共存。
             drawingsRef.current?.prepareOrderDrag();
             e.preventDefault();
@@ -2395,6 +2430,11 @@ export function CandleChart({
     });
     drawingArmedRef.current = drawings.tool !== null;
     drawingsRef.current = drawings;
+    useEffect(() => {
+        if (!startAlert) return;
+        if (!isUs) setTradeMode('alert');
+        startAlert();
+    }, [startAlert]);
 
     // 畫圖存不進 localStorage（配額滿）— 畫面上的物件還在，但關掉就沒了。
     // 多張圖同時訂閱，notice 只由第一張拿到的圖發出
@@ -2791,7 +2831,7 @@ export function CandleChart({
                     type='button'
                     // 放在下單區塊開頭：委託線是下單互動，與點價買／賣同一組。
                     // 鎖定＝按下；未鎖定時只有圖上真的有拖得動的委託線才用強調色提醒
-                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
+                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => !isSharedOrder(t) && canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
                     onClick={() => setRiskSettings({ orderLineLock: !orderLineLock })}
                     title={orderLineLock
                         ? `委託線已鎖定（所有圖表）：按住線只會平移圖表，點價時點在線上不下單 — 點擊或按 ${orderLockShortcut} 解鎖`
@@ -3004,7 +3044,7 @@ export function CandleChart({
                             const remaining = remainingWorkingOrderQuantity(t);
                             return (
                                 <div
-                                    key={t.order.id}
+                                    key={orderRowId(t)}
                                     className={styles.triggerRow}
                                 >
                                     <span
@@ -3019,7 +3059,7 @@ export function CandleChart({
                                         委{t.order.action === 'Buy' ? '買' : '賣'}
                                         {remaining} @{fmtPrice(price)}
                                     </span>
-                                    <button
+                                    {isSharedOrder(t) ? <SharedOrderLock /> : <button
                                         className={styles.orderCancel}
                                         title='刪單'
                                         onClick={() =>
@@ -3048,7 +3088,7 @@ export function CandleChart({
                                         }
                                     >
                                         CANCEL
-                                    </button>
+                                    </button>}
                                 </div>
                             );
                         })}

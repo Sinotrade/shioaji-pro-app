@@ -281,6 +281,8 @@ export interface ChartDrawingsApi {
     // 委託線拖曳判斷用：游標下有沒有畫圖物件（選取中／其他）、畫圖是否
     // 正在用滑鼠（有選取、量測顯示中）
     drawingAt: (ev: { clientX: number; clientY: number }) => DrawingHit;
+    // 主圖座標，供未經滑鼠按下事件的點擊（例如觸控）檢查。
+    editableTextAt: (pt: Point) => string | null;
     drawingBusy: () => boolean;
     // 游標（clientY）是否在畫圖物件的價格軸標籤範圍內
     drawingLabelAt: (clientY: number) => boolean;
@@ -300,6 +302,8 @@ function handlesVisible(selectedIds: readonly string[], d: Pick<Drawing, 'id' | 
     return selectedIds.includes(d.id) && (selectedIds.length > 1 || !d.locked);
 }
 
+const isEditableText = (d: Drawing) => d.tool === 'text' && !d.locked;
+
 export function useChartDrawings(opts: {
     contract: ContractBase;
     // 週期／交易時段等會替換投影資料的 context。
@@ -310,8 +314,7 @@ export function useChartDrawings(opts: {
     getTimes: () => number[];
     // 磁吸用的 K 棒（開高低收）
     getBars?: () => readonly OhlcBar[];
-    // 交易模式（點價買賣／停損／停利／警示）武裝時交出滑鼠 — 那一下
-    // 點擊屬於下單，畫圖不能攔截
+    // 交易模式（點價買賣／停損／停利／警示）優先，只有可編輯的文字保留雙擊編輯。
     tradeArmed: boolean;
     // 使用者動了左側工具列 = 要回畫圖／瀏覽模式，請頂端解除交易模式。
     // 兩種模式一次只能有一種生效。
@@ -693,7 +696,10 @@ export function useChartDrawings(opts: {
     cancelTextRef.current = cancelText;
 
     const cancelInteractions = useCallback((submitText = false, invalidate = true) => {
-        if (invalidate) invalidateInteraction();
+        // 視窗失去焦點、換週期、重載歷史等都走這裡：武裝序號失效時一併解除交易模式，
+        // 畫面不會停在「點價中」、點下去卻不下單
+        if (invalidate && stateRef.current.tradeArmed) enterDrawingMode();
+        else if (invalidate) invalidateInteraction();
         else onInvalidateInteractionRef.current?.();
         beginOperation();
         cancelDragRef.current?.();
@@ -710,7 +716,7 @@ export function useChartDrawings(opts: {
         const host = hostRef.current;
         if (host && ['grab', 'move', 'pointer', 'crosshair'].includes(host.style.cursor)) host.style.cursor = '';
         pushState();
-    }, [beginOperation, cancelText, clearMeasure, hostRef, pushState, invalidateInteraction]);
+    }, [beginOperation, cancelText, clearMeasure, hostRef, pushState, invalidateInteraction, enterDrawingMode]);
     cancelInteractionsRef.current = cancelInteractions;
 
     // 切換商品時清掉選取、繪製中的物件、量測與復原紀錄 — 殘留的 draft
@@ -741,6 +747,20 @@ export function useChartDrawings(opts: {
     }, []);
 
     // ── 滑鼠 ─────────────────────────────────────────────────────────
+    const pick = useCallback((projector: Projector, pt: Point) => {
+        const layer = layerRef.current;
+        if (!layer) return null;
+        const { drawings: list, selectedIds: sel } = stateRef.current;
+        return pickDrawing(list, projector, layer.paneSize, pt, undefined, layer.formatPrice, (d) => handlesVisible(sel, d));
+    }, []);
+
+    const editableTextAt = useCallback((pt: Point) => {
+        if (!stateRef.current.drawings.some(isEditableText)) return null;
+        const projector = layerRef.current?.projector();
+        const hit = projector && pick(projector, pt);
+        return hit && isEditableText(hit.drawing) ? hit.drawing.id : null;
+    }, [pick]);
+
     useEffect(() => {
         const host = hostRef.current;
         if (!host) return;
@@ -771,13 +791,6 @@ export function useChartDrawings(opts: {
                 bars: getBarsRef.current?.(),
                 snapPrice: (price) => snapPrice(t, price),
             });
-
-        const pick = (projector: Projector, pt: Point) => {
-            const layer = layerOf();
-            if (!layer) return null;
-            const sel = stateRef.current.selectedIds;
-            return pickDrawing(stateRef.current.drawings, projector, layer.paneSize, pt, undefined, layer.formatPrice, (d) => handlesVisible(sel, d));
-        };
 
         const measureLabel = (a: DrawingAnchor, b: DrawingAnchor) => {
             const layer = layerOf();
@@ -1010,6 +1023,9 @@ export function useChartDrawings(opts: {
             }
 
             const picked = pick(projector, pt);
+            // 雙擊編輯前，圖表在第一次 mouseup 就會點價。可編輯文字從第一次
+            // 按下就走選取流程，其他物件（含鎖定文字與方框內部）讓給點價。
+            if (stateRef.current.tradeArmed && (!picked || !isEditableText(picked.drawing))) return;
             const cur = stateRef.current.selectedIds;
             if (!picked) {
                 // 空白處按下 = 取消選取，但不攔截 — 圖表照常可以平移
@@ -1153,7 +1169,7 @@ export function useChartDrawings(opts: {
             const projector = layer?.projector();
             if (!layer || !pt || !projector) return;
             const picked = pick(projector, pt);
-            if (picked?.drawing.tool !== 'text' || picked.drawing.locked) return;
+            if (!picked || !isEditableText(picked.drawing)) return;
             enterDrawingMode();
             beginOperation();
             e.preventDefault();
@@ -1288,7 +1304,7 @@ export function useChartDrawings(opts: {
             if (frame !== null) cancelRaf(frame);
             if (drag) setChartInteractive(true); // 拖曳中被卸載 — 別讓圖表卡住
         };
-    }, [hostRef, chartRef, seriesRef, pushState, token, clearMeasure, beginOperation, bumpHistory, writer, cancelText, enterDrawingMode, syncCrosshairMode]);
+    }, [hostRef, chartRef, seriesRef, pushState, token, clearMeasure, beginOperation, bumpHistory, writer, cancelText, enterDrawingMode, syncCrosshairMode, pick]);
 
     // 交易模式武裝時收起畫圖工具、量測並取消選取：兩者不會同時吃同一下
     // 點擊，武裝點價買賣時按 Delete 也不會刪到剛才選著的畫圖物件
@@ -1813,12 +1829,10 @@ export function useChartDrawings(opts: {
         const pt = layer?.pointOf(ev);
         const projector = layer?.projector();
         if (!layer || !pt || !projector) return null;
-        const { drawings: list, selectedIds: sel } = stateRef.current;
-        if (!list.length) return null;
-        const picked = pickDrawing(list, projector, layer.paneSize, pt, undefined, layer.formatPrice, (d) => handlesVisible(sel, d));
+        const picked = pick(projector, pt);
         if (!picked) return null;
-        return sel.includes(picked.drawing.id) ? 'selected' : 'other';
-    }, []);
+        return stateRef.current.selectedIds.includes(picked.drawing.id) ? 'selected' : 'other';
+    }, [pick]);
     // 量測完成後還顯示著的那段時間也算：這時點一下是「清除量測」，
     // 不能被委託線接去改價
     const drawingBusy = useCallback(
@@ -1904,6 +1918,7 @@ export function useChartDrawings(opts: {
         focusChart,
         formatPrice,
         drawingAt,
+        editableTextAt,
         drawingBusy,
         drawingLabelAt,
     };

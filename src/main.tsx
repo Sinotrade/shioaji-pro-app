@@ -5,6 +5,7 @@
 import './lib/polyfills';
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { TooltipProvider } from './ui';
 import { AppGate } from './app-gate';
 import { AppErrorBoundary } from './components/app-error-boundary';
 import './index.css';
@@ -56,7 +57,7 @@ rootHost.__shioajiRoot = root;
 root.render(
     <StrictMode>
         <AppErrorBoundary>
-            <AppGate />
+            <TooltipProvider><AppGate /></TooltipProvider>
         </AppErrorBoundary>
     </StrictMode>,
 );

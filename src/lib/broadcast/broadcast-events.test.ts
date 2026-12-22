@@ -192,6 +192,13 @@ describe('委託語音', () => {
         ).toBe('改量買進 MXFL6 3 口');
     });
 
+    it('正式期貨的回報不含剩餘口數：改量念減掉的口數，改價不念口數', () => {
+        // 正式一般連線 12 口減 4 口：UpdateQty 三個數量都是 4，之後 UpdatePrice 都是原委託 12
+        const tx = { market: 'futures', code: 'TXFL6' } as const;
+        expect(describeOrderVoice(order({ ...tx, opType: 'UpdateQty', quantity: 4, orderQuantity: 4, cancelQuantity: 4 }))).toBe('減量買進 TXFL6 4 口');
+        expect(describeOrderVoice(order({ ...tx, opType: 'UpdatePrice', quantity: 12, orderQuantity: 12, modifiedPrice: 38899 }))).toBe('改價買進 TXFL6 38899');
+    });
+
     it('改量：事件沒帶 order_quantity 時，不自己算（退回既有中性句）', () => {
         // 回報的 cancel_quantity 是「這一次減了多少」，不是累計取消量
         // （order-projection.ts:55-62 記的 Native 1.7.5／1.7.6 行為，成交後的語意未 wire 驗證），

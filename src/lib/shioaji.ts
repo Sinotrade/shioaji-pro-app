@@ -1,3 +1,4 @@
+import { isSharedOrder, SharedOrderError } from './shared-order';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getApiBase, isTauri } from './runtime';
@@ -1136,7 +1137,14 @@ function traceEndpoint(trace: OrderTraceRecord | null, path: string) {
             : `http ${getApiBase()}${path}`,
     });
 }
-function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace: OrderTraceRecord | null) => Promise<Trade>): Promise<Trade> {
+async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace: OrderTraceRecord | null) => Promise<Trade>): Promise<Trade> {
+    // 先於跨視窗鎖與「送出中」廣播拒絕，取鎖後仍由 prepareOrderMutation 重查。
+    if (kind !== 'cancel_verified') {
+        const base = getApiBase();
+        const { trades } = (await loadTradingState()).getTradingState();
+        if (base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
+        if (trades.some(t => t.order.id === tradeId && isSharedOrder(t))) throw new SharedOrderError();
+    }
     const trace = beginOrderTrace(kind, tradeId);
     return finishOrderTrace(trace, observeTradeMutation(tradeId, () => run(trace)));
 }
@@ -1150,6 +1158,7 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
     const { getTradingState, hasOrdersBaseline } = tradingState;
     if (base !== getApiBase()) refuse('伺服器已切換，未送出改刪單');
     const matches = getTradingState().trades.filter(t => t.order.id === tradeId);
+    if (matches.some(isSharedOrder)) throw new SharedOrderError();
     if (matches.length !== 1) refuse('委託或帳戶歸屬不明，請先手動更新委託；未送出改刪單');
     const trade = matches[0]!;
     if (trade.account && trade.order.account && (['account_type', 'broker_id', 'account_id'] as const).some(
@@ -1181,6 +1190,7 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
         query.assertCurrent();
         const candidates = rows.filter(r => (!r.order.account || (r.order.account.broker_id === account!.broker_id && r.order.account.account_id === account!.account_id))
             && ((seqno && r.order.seqno === seqno) || (ordno && r.order.ordno === ordno)));
+        if (candidates.some(t => isSharedOrder({ order: t.order, account: account! }))) throw new SharedOrderError();
         const found = candidates[0];
         if (candidates.length !== 1 || !found
             || (seqno && found.order.seqno && found.order.seqno !== seqno) || (ordno && found.order.ordno && found.order.ordno !== ordno)
@@ -1236,6 +1246,7 @@ export function cancelVerifiedOrder(
     account: Account,
     opts?: { beforeSend?: () => void; onResponse?: (res: Response) => void },
 ): Promise<Trade> {
+    if (isSharedOrder({ order: row.order, account })) return Promise.reject(new SharedOrderError());
     const tradeId = row.order.id;
     return tracedMutation('cancel_verified', tradeId, async trace => {
         traceTrade(trace, row, account);
@@ -1843,9 +1854,10 @@ export function placeComboOrder(
     }, acc).then(ensureAccepted);
 }
 
-export function cancelComboOrder(tradeId: string) {
+export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno'>) {
+    if (isSharedOrder({ order, account: { account_type: 'F' } })) return Promise.reject(new SharedOrderError());
     return sendOrderMutation<ComboTrade>('/api/v1/order/cancel_comboorder', {
-        trade_id: tradeId,
+        trade_id: order.id,
     }, accountFor('F'));
 }
 

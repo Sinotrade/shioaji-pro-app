@@ -6,10 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Trade } from '../lib/types/order';
 import type { AccountedPosition } from '../lib/types/portfolio';
 
+vi.mock('../ui', () => import('../ui/test-double'));
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const S = { ...H, account_type: 'S' };
 const m = vi.hoisted(() => ({ cancelTw: vi.fn(), cancelUs: vi.fn(), us: null as unknown, funds: undefined as unknown }));
-vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancelTw, cancelOrders: vi.fn(), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn() }));
+vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancelTw, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancelTw(id))), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn() }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: '', security_type: code === 'TXFL6' ? 'FUT' : 'STK' }) }));
@@ -253,3 +254,56 @@ it('expands a TW position row into its lot detail with the same toggle, keyed by
 
 // 美股帳務另見 us-account-panels.test.tsx
 
+
+it.each(['grouped', 'merged'])('#563 %s 保留兩筆同 id、停用刪改；批次只送一般單並顯示略過筆數', async mode => {
+    const { notify } = await import('../lib/trade');
+    const normal = { ...futTrade, account: futTrade.order.account };
+    const blocked = (mode === 'merged' ? ['', ''] : ['A0001', 'A0002']).map(ordno => ({ ...normal, order: { ...normal.order, id: 'shared', seqno: '000000', ordno } }));
+    m.cancelTw.mockResolvedValue({ status: { status: 'Cancelled' } });
+    await act(async () => { view = create(createElement(OrdersPane, ordersProps({ mode, trades: [normal, ...blocked], us: null }))); });
+    const buttons = () => view!.root.findAllByType('button');
+    const locks = buttons().filter(b => b.props['aria-label']?.includes('原下單通路'));
+    expect(locks).toHaveLength(2);
+    expect(locks.every(b => b.props['aria-disabled'] && b.props.tabIndex !== -1)).toBe(true);
+    expect(buttons().filter(b => text(b) === 'CANCEL')).toHaveLength(1);
+    expect(buttons().filter(b => ['改價', '改量'].includes(text(b)))).toHaveLength(2);
+    await act(async () => buttons().find(b => b.props.title?.includes('預設鎖定'))!.props.onClick());
+    if (mode === 'merged') await act(async () => view!.root.findAllByType('input').find(i => i.props.title?.includes('全選有效單'))!.props.onChange());
+    const batch = buttons().find(b => text(b).startsWith(mode === 'merged' ? '刪除已選' : '全刪'))!;
+    await act(async () => batch.props.onClick());
+    await act(async () => batch.props.onClick());
+    expect(m.cancelTw).toHaveBeenCalledExactlyOnceWith('f1');
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) }));
+});
+
+it.each(['grouped', 'merged'])('#563 %s 有其他通路委託的帳戶只提醒一行，被狀態篩選隱藏時也在；切到別的帳戶就不顯示', async mode => {
+    const { notify } = await import('../lib/trade');
+    const PARTIAL = '其他通路的委託可能不完整，請到原下單通路核對';
+    const normal = { ...futTrade, account: futTrade.order.account };
+    const filled = ['A0001', 'A0002'].map(ordno => ({ ...normal, order: { ...normal.order, id: 'shared', seqno: '000000', ordno },
+        status: { ...normal.status, status: 'Filled', deal_quantity: 1 } }));
+    const show = (over: object) => act(async () => {
+        const el = createElement(OrdersPane, ordersProps({ mode, us: null, ...over }));
+        if (view) view.update(el); else view = create(el);
+    });
+    const lines = () => view!.root.findAll(n => n.type === 'div' && n.props.role === 'status' && text(n).includes(PARTIAL)).map(text);
+    await show({ trades: [twTrade, normal, ...filled] });
+    expect(lines()).toEqual([`[期] F002-9 ${PARTIAL}`]);
+    if (mode === 'grouped') {
+        m.cancelTw.mockResolvedValue({ status: { status: 'Cancelled' } });
+        const buttons = () => view!.root.findAllByType('button');
+        await act(async () => buttons().find(b => b.props.title?.includes('預設鎖定'))!.props.onClick());
+        for (const [i, partial] of [true, false].entries()) {
+            vi.mocked(notify).mockClear();
+            const batch = () => buttons().filter(b => /^(全刪|確認刪)/.test(text(b)))[i]!;
+            await act(async () => batch().props.onClick());
+            await act(async () => batch().props.onClick());
+            const n = vi.mocked(notify).mock.calls.at(-1)![0];
+            expect([n.kind, n.body!.includes(PARTIAL)]).toEqual([partial ? 'warn' : 'ok', partial]);
+        }
+    }
+    await show({ trades: [twTrade, normal, ...filled], scopeKey: 'S:9A95-0000001' });
+    expect(lines()).toEqual([]);
+    await show({ trades: [twTrade, normal] });
+    expect(lines()).toEqual([]);
+});

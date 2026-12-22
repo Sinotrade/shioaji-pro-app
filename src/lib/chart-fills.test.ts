@@ -702,6 +702,14 @@ describe('projectChartFills 每張委託的快取（盤中每筆回報只重算�
     const bars = [bar('2026-10-13T09:05:00'), bar('2026-10-13T09:10:00')];
     const input = (trades: readonly AccountedTrade[], over: Partial<Parameters<typeof projectChartFills>[0]> = {}) =>
         ({ trades, contract: stock, account, bars, minutes: 5, dayOnly: false, ...over });
+    it('#563 共用 id 的期權委託各自沿用，沒有變動時不重算', () => {
+        const shared = ['a0001', 'a0002'].map((ordno, i) => trade([deal(String(i))], { account: futureAccount,
+            contract: future, order: { ...trade().order, id: '64e88605', seqno: '000000', ordno, account: futureAccount } } as never));
+        const futureInput = input(shared, { contract: future, account: futureAccount });
+        const first = project(futureInput).fills;
+        expect(first).toHaveLength(2);
+        expect(project({ ...futureInput, trades: [...shared] }).fills).toBe(first);
+    });
     it('同一個委託物件、同一情境沿用上次的成交物件；換成新的委託物件（多一筆成交）才重算那一張', () => {
         const a = trade([deal('1')]);
         const b = trade([deal('1', '2026-10-13T09:06:00', { price: 105 })], { order: { ...a.order, id: 'order-2' } });

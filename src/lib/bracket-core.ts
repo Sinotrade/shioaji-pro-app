@@ -19,7 +19,7 @@
 //   become explicit unprotected quantity. Nothing here resends orders.
 
 import type { TrailRules } from './conditional/trailing';
-import type { OrderEventReport } from './order-report';
+import { isExchangeReturn, type OrderEventReport, type OrderReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -58,7 +58,11 @@ export type ExitStatus =
     | 'not-sent' // refused before any broker request
     | 'unknown'; // request outcome unknown — never auto-resent
 
+// A report is only evidence for this run. After reload, re-read pending
+// orders instead of persisting an inferred count.
+const cancelled = Symbol('cancelled');
 export interface BracketExit {
+    [cancelled]?: number;
     status: ExitStatus;
     kind: 'stop' | 'take';
     quantity: number; // requested exit quantity
@@ -106,7 +110,8 @@ export interface BracketPlan {
     /** fill identities of those late fills — never part of the cost basis */
     lateKeys?: string[];
     entryClosed: boolean;
-    entryCancel?: 'sending' | 'unconfirmed'; // user-requested cancel of the working rest
+    [cancelled]?: number;
+    entryCancel?: 'sending' | 'unconfirmed'; // cancel requested or return awaiting fills
     exit: BracketExit | null;
     issues: BracketIssue[];
     dismissed?: boolean;
@@ -387,19 +392,47 @@ export function applyEntryFill(p: BracketPlan, fill: FillEvidence, now: number):
     if (next.filled > cap) next = addIssue(next, 'overfill', `成交累計 ${next.filled} 超過委託量 ${cap}，保護量以委託量為上限`, now);
     // Protection is only extended while no exit has started; after that a
     // late fill shows up in unprotectedQuantity().
-    return next;
+    return next.entryCancel === 'unconfirmed' && next.filled + (next[cancelled] ?? 0) === cap
+        ? closeEntry(next, now) : next;
+}
+
+const pendingDetail = '刪單或退單數量待確認，請手動更新委託';
+
+export function closeEntry(p: BracketPlan, now: number): BracketPlan {
+    return { ...p, entryClosed: true, entryCancel: undefined, updatedAt: now,
+        issues: p.issues.filter(i => i.detail !== pendingDetail) };
+}
+
+function endsRemainder(r: OrderReport) {
+    return (r.opType === 'Cancel' && r.opCode === '00') || isExchangeReturn(r);
+}
+
+function cancellation(r: OrderReport, account: AccountRef) {
+    if (r.opType !== 'Cancel' || !reportAccountMatches(r, account)) return undefined;
+    const status = reportBody(r)?.status as { cancel_quantity?: unknown } | undefined;
+    return exactQuantity(status?.cancel_quantity, true) ?? undefined;
+}
+
+export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
+    return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
+}
+
+export function exitAccounted(e: BracketExit) {
+    return e.filled + (e[cancelled] ?? 0) === e.quantity && !e.fillConflict;
 }
 
 /** Entry order report: terminal operations close the entry. */
 export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, now: number): BracketPlan {
     if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market) return p;
     if (reportAccountMatches(report, p.account) === false) return p;
-    // a Cancel closes it only when it explicitly succeeded (op_code 00): a
-    // report without a code is no evidence (#177)
-    if ((report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && report.opCode === '00')) {
-        return p.entryClosed ? p : { ...p, entryClosed: true, entryCancel: undefined, updatedAt: now };
-    }
-    return p;
+    if (p.entryClosed) return p;
+    if (report.opType === 'New' && report.failed) return closeEntry(p, now);
+    if (!endsRemainder(report)) return p;
+    const qty = cancellation(report, p.account) ?? p[cancelled];
+    if (p.filled + (qty ?? 0) === (p.tier?.entryQuantity ?? p.quantity)) return closeEntry(p, now);
+    if (p.entryCancel === 'unconfirmed' && p[cancelled] === qty && p.issues.some(i => i.detail === pendingDetail)) return p;
+    return addIssue({ ...p, [cancelled]: qty, entryCancel: 'unconfirmed', updatedAt: now },
+        'report-mismatch', pendingDetail, now);
 }
 
 /**
@@ -413,12 +446,13 @@ export function applyEntryTrade(p: BracketPlan, trade: Trade, now: number, sourc
     let next = p;
     for (const fill of fillsFromTrade(trade)) next = applyEntryFill(next, fill, now);
     const listed = fillsFromTrade(trade).reduce((s, f) => s + f.quantity, 0);
-    if (trade.status.deal_quantity > listed) {
+    if (trade.status.deal_quantity > Math.max(listed, next.filled)) {
         next = addIssue(next, 'lookup-failed', `委託顯示成交 ${trade.status.deal_quantity}，但成交明細只有 ${listed}；請對帳`, now);
     }
-    if (source !== 'refreshed' || next.entryClosed) return next;
-    const finality = listingRowFinality(trade);
-    if (finality === 'ended' || finality === 'filled') return { ...next, entryClosed: true, updatedAt: now };
+    if (source !== 'refreshed') return next;
+    if (next.entryClosed) return next.entryCancel === 'unconfirmed' ? closeEntry(next, now) : next;
+    const finality = listingRowFinality(trade, next.filled, next[cancelled]);
+    if (finality === 'ended' || finality === 'filled') return closeEntry(next, now);
     if (finality === 'inconsistent') {
         next = addIssue(next, 'report-mismatch', '對帳結果的委託數量彼此不一致，未據此判斷委託已結束；請至委託分頁確認', now);
     }
@@ -462,7 +496,7 @@ function optionalQuantity(v: unknown): number | undefined | null {
  *   status: still working;
  * - counts that contradict each other: inconsistent (no evidence).
  */
-export function listingRowFinality(row: unknown): ListingFinality {
+export function listingRowFinality(row: unknown, refreshedHeld?: number, reportedCancel = 0): ListingFinality {
     const r = (row ?? {}) as { order?: { quantity?: unknown }; status?: Record<string, unknown> };
     const st = r.status ?? {};
     const qty = exactQuantity(r.order?.quantity, true);
@@ -486,9 +520,16 @@ export function listingRowFinality(row: unknown): ListingFinality {
     }
     const filled = deals.reduce((s, d) => s + d.qty, 0);
     const gone = filled + (cancelled ?? 0);
-    if ((dealt !== undefined && dealt !== filled) || gone > qty || new Set(deals.map(d => d.seq)).size !== deals.length) {
-        return 'inconsistent';
+    if (gone > qty || new Set(deals.map(d => d.seq)).size !== deals.length) return 'inconsistent';
+    // A successful update_status can report Filled for a partial execution
+    // without stating the returned balance. Never infer fills from the total.
+    // A reported cancellation that leaves lots unexplained proves the count stale.
+    if (st.status === 'Filled' && refreshedHeld !== undefined && dealt !== undefined) {
+        if (reportedCancel > 0 && dealt + Math.max(cancelled ?? 0, reportedCancel) < qty) return 'inconsistent';
+        return dealt > 0 && refreshedHeld === dealt && filled <= dealt && dealt + (cancelled ?? 0) <= qty
+            ? 'filled' : 'inconsistent';
     }
+    if (dealt !== undefined && dealt !== filled) return 'inconsistent';
     const status = st.status;
     if (status === 'Filled') {
         if (filled === qty || (counted && filled > 0 && gone === qty)) return 'filled';
@@ -512,13 +553,15 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
         ...(merged.conflict ? { fillConflict: true } : {}) };
 }
 
-/** Exit order report: a failed New or a successful Cancel ends the exit. */
+/** Exit order report: an ended remainder may still have trailing deals. */
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
     if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
-    const ended = (report.opType === 'New' && report.failed) || (report.opType === 'Cancel' && !report.failed);
-    if (!ended || exit.status === 'filled' || exit.status === 'incomplete') return exit;
+    const ended = (report.opType === 'New' && report.failed) || endsRemainder(report);
+    if (!ended || exit.status === 'filled') return exit;
+    const qty = cancellation(report, account) ?? exit[cancelled];
+    if (exit.status === 'incomplete' && qty === exit[cancelled]) return exit;
     if (exit.filled >= exit.quantity) return { ...exit, status: 'filled', at: now };
-    return { ...exit, status: 'incomplete', at: now,
+    return { ...exit, [cancelled]: qty, status: 'incomplete', at: now,
         detail: report.failed ? (report.opMsg || '出場委託失敗') : `出場委託已結束，剩餘 ${exit.quantity - exit.filled} 待確認；請按「對帳」確認` };
 }

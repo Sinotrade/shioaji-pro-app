@@ -10,6 +10,7 @@ import { beginWindowFlatten, endWindowFlatten, getBackgroundPrograms, keepWindow
 import { bracketViews } from '../execution/bracket-contract';
 import { currentProtectionEnv } from '../protection-env';
 import { secretMoney } from '../privacy';
+import { SHARED_ORDERS_PARTIAL } from '../shared-order';
 import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
@@ -57,11 +58,12 @@ export function flattenSummary(r: FlattenResult): string {
         `停止條件單 ${r.stopped} 張`,
         `刪除委託 ${r.cancelled} 筆`,
         // 平倉量／剩餘量＝持倉數量：遮金額時不露，畫面渲染時可重遮（#268）
-        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : '沒有需要平倉的部位',
+        r.sent.length ? `送出平倉 ${r.sent.map(s => `${s.code} ${s.action === 'Buy' ? '買' : '賣'} ${secretMoney(quantityText(s.market, s.quantity))}`).join('、')}` : r.cancelFailed.length ? '未送出平倉單' : '沒有需要平倉的部位',
     ];
     const problems = [
         ...remainingText(r),
-        ...r.cancelFailed, ...r.notSent, ...r.skipped];
+        ...r.cancelFailed, ...r.notSent, ...r.skipped,
+        ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
     return `${parts.join('；')}${problems.length ? `。需要你處理：${problems.join('；')}` : ''}`;
 }
 
@@ -131,7 +133,7 @@ export async function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
     if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env);
     // the 委託／持倉 panels show what the broker has now (QA 10/12: stale rows after a flatten)
     if (r.sent.length || r.cancelled) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
-    const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0;
+    const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial;
     notify({ kind: bad ? 'err' : 'ok', title: bad ? '全平並取消未完全完成' : '全平並取消已送出', body: flattenSummary(r) });
     return r;
 }

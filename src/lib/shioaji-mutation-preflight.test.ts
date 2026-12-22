@@ -3,6 +3,8 @@ import type { Account } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
 const m = vi.hoisted(() => ({ base: 'fixture', rows: [] as AccountedTrade[], accounts: [] as Account[], post: vi.fn(), trusted: true, baseline: true, lostMark: 0,
     readback: null as null | ((body: Record<string, unknown>) => unknown) }));
+vi.mock('./trade', () => ({ placeQuickOrder: vi.fn() }));
+vi.mock('./contracts-cache', () => ({ ensureContract: vi.fn() }));
 vi.mock('./runtime', async original => ({ ...await original<object>(), getApiBase: () => m.base }));
 vi.mock('./api', () => ({ apiPost: m.post, apiGet: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }));
 vi.mock('./account-store', () => ({ accountFor: vi.fn(() => { throw new Error('no selected fallback'); }), getAccountState: () => ({ accounts: m.accounts }) }));
@@ -53,7 +55,7 @@ it('refuses a price update on an odd-lot order before sending; reduce quantity s
 });
 it('sends stock mutations directly as before', async () => {
     const stock = { ...account, account_type: 'S' }; m.accounts = [stock];
-    m.rows = [{ ...row(), account: stock, order: { ...row().order, account: stock }, contract: { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null } } as AccountedTrade];
+    m.rows = [{ ...row(), account: stock, order: { ...row().order, account: stock, seqno: '000000' }, contract: { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null } } as AccountedTrade];
     m.readback = () => [{ ...m.rows[0]!, status: { ...m.rows[0]!.status, status: 'Cancelled', cancel_quantity: 3 } }];
     await cancelOrder('fixture');
     expect(m.post.mock.calls.map(c => c[0])).toEqual(['/api/v1/order/cancel_order', '/api/v1/order/trades']);
@@ -335,4 +337,62 @@ it('cancelVerifiedOrder: beforeSend refusal sends nothing', async () => {
     await expect(cancelVerifiedOrder({ ...row(), order: { ...row().order, id: 'X' } }, stock, { beforeSend: () => { throw new Error('環境已切換'); } }))
         .rejects.toMatchObject({ mutationNotStarted: true, message: '環境已切換' });
     expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('#563 重新對帳才發現共用 id 時不能繼續改單', async () => {
+    m.baseline = false;
+    m.rows[0]!.order.seqno = '';
+    m.readback = () => [{ ...row(), order: { ...row().order, seqno: '000000' } }];
+    await expect(updateOrderQty('fixture', 1)).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('其他通路') });
+    expect(m.post.mock.calls.map(c => c[0])).toEqual(['/api/v1/order/trades']);
+});
+
+it('#563 全平並取消只送一般單的刪單，兩筆共用 id 的同商品都算失敗，不送平倉', async () => {
+    const { executeFlatten } = await import('./conditional/flatten');
+    const { placeQuickOrder } = await import('./trade');
+    const blocked = ['a0001', 'a0002'].map(ordno => ({ ...row(), order: { ...row().order, id: 'shared', seqno: '000000', ordno } }));
+    m.post.mockImplementation(async (path, body) => {
+        if (path.endsWith('/position_unit')) return [{ code: 'QEFI6', direction: 'Buy', quantity: 1 }];
+        if (path.endsWith('/trades')) return body.refresh ? [row(), ...blocked] : m.readback!(body);
+        return row();
+    });
+    const result = await executeFlatten({ type: 'all' }, { stopConditional: async () => ({ stopped: 0, failed: [] }) });
+    expect(m.post.mock.calls.filter(([p]) => p.endsWith('/cancel_order')).map(([, b]) => b.trade_id)).toEqual(['fixture']);
+    expect(result.cancelled).toBe(1);
+    expect(result.cancelFailed.join()).toMatch(/未刪單 2 筆.*原下單通路/);
+    expect(result.notSent.join()).toContain('未平倉');
+    expect(placeQuickOrder).not.toHaveBeenCalled();
+});
+
+it.each(['Submitted', 'Filled'])('#563 其他通路委託（%s）只擋自己的商品：別的商品照平，結果提醒可能不完整，不多查詢', async status => {
+    const { executeFlatten, ordersMayBePartial } = await import('./conditional/flatten');
+    const { placeQuickOrder } = await import('./trade');
+    const { flattenSummary } = await import('./conditional/runtime');
+    vi.mocked(placeQuickOrder).mockClear();
+    vi.mocked((await import('./contracts-cache')).ensureContract).mockResolvedValue({ code: 'QEFI6', security_type: 'FUT' } as never);
+    const other = { ...row(), contract: { ...row().contract, code: 'MXFI6', target_code: null }, order: { ...row().order, id: 'shared', seqno: '000000', ordno: 'a0001' }, status: { ...row().status, status, deal_quantity: status === 'Filled' ? 3 : 0 } } as AccountedTrade;
+    m.post.mockImplementation(async (path, body) => {
+        if (path.endsWith('/position_unit')) return [{ code: 'QEFI6', direction: 'Buy', quantity: 1 }];
+        if (path.endsWith('/trades')) return body.refresh ? [other] : m.readback!(body);
+        return row();
+    });
+    const result = await executeFlatten({ type: 'all' }, { stopConditional: async () => ({ stopped: 0, failed: [] }), sleep: async () => undefined });
+    expect(placeQuickOrder).toHaveBeenCalledTimes(1);
+    expect(result.ordersMayBePartial).toBe(true);
+    expect(flattenSummary(result)).toContain('其他通路的委託可能不完整，請到原下單通路核對');
+    expect(m.post.mock.calls.filter(([p]) => p.endsWith('/trades'))).toHaveLength(1);
+    const trades = [{ ...other, order: { ...other.order, account } }];
+    expect(ordersMayBePartial(trades, { type: 'account', account: account as never })).toBe(true);
+    expect(ordersMayBePartial(trades, { type: 'account', account: { ...account, account_id: 'x' } as never })).toBe(false);
+    expect(ordersMayBePartial([row()], { type: 'all' })).toBe(false);
+});
+
+it('#563 直接傳入 id 清單也逐筆拒絕，兩筆不能互相搶鎖或被當成結果未知', async () => {
+    const blocked = ['a0001', 'a0002'].map(ordno => ({ ...row(), order: { ...row().order, id: 'shared', seqno: '000000', ordno } }));
+    m.rows.push(...blocked);
+    const results = await cancelOrders(['shared', 'fixture', 'shared']);
+    expect(results.map(r => r.status === 'rejected' ? r.reason.message : r.value.order.id)).toEqual([
+        expect.stringContaining('原下單通路'), 'fixture', expect.stringContaining('原下單通路'),
+    ]);
+    expect(m.post.mock.calls.filter(([p]) => p.endsWith('/cancel_order')).map(([, b]) => b.trade_id)).toEqual(['fixture']);
 });

@@ -93,6 +93,24 @@ describe('FlattenDialog', () => {
         expect(button(r, '確認全平').props.disabled).toBe(false);
     });
 
+    it('#563 其他通路的委託：不算進刪除筆數、該商品不列平倉，並提醒可能不完整', async () => {
+        const PARTIAL = '其他通路的委託可能不完整，請到原下單通路核對';
+        const r = render();
+        await settle();
+        expect(text(r.root)).not.toContain(PARTIAL);
+        const t = FRESH.trades[0]!;
+        m.preview.mockResolvedValue({ ...FRESH, positions: [...FRESH.positions, { ...FRESH.positions[0]!, id: 2, code: 'MXFJ6' }],
+            trades: [t, { ...t, order: { ...t.order, id: 'shared', seqno: '000000' } }] });
+        await act(async () => { button(r, '全部帳戶').props.onClick(); });
+        await settle();
+        const all = text(r.root);
+        expect(all).toContain('刪除 1 張未成交委託');
+        expect(all).toContain('TXFJ6 未刪單 1 筆');
+        expect(all).not.toContain('TXFJ6 多單');
+        expect(all).toContain('MXFJ6 多單 1 口');
+        expect(all).toContain(PARTIAL);
+    });
+
     it('a failed query says so and falls back to what the window shows', async () => {
         m.preview.mockResolvedValue({ positions: [], trades: [], failed: ['期貨帳戶查詢失敗：timeout'] });
         const r = render();

@@ -5,6 +5,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BracketPlan } from '../lib/bracket-core';
 
+vi.mock('../ui', () => import('../ui/test-double'));
 const m = vi.hoisted(() => ({ privMoney: false, plans: [] as unknown[] }));
 vi.mock('../lib/bracket', () => ({
     acknowledgeBracketExit: vi.fn(), bracketSnapshotStale: () => false, cancelRemainingEntry: vi.fn(),
@@ -48,4 +49,11 @@ it('hides the OCO protected quantity under 遮金額', async () => {
     m.privMoney = true;
     await render();
     expect(text(view.root)).toContain('OCO 保護 •••••');
+});
+
+it('#563 括號單剩餘進場單為共用 id 時顯示停用原因', async () => {
+    m.plans = [plan({ seqno: '000000', filled: 1, entryClosed: false, exit: { status: 'working', kind: 'stop', quantity: 1, filled: 0, fills: {}, at: 1 } })];
+    await render();
+    expect(text(view.root)).not.toContain('刪除剩餘進場單');
+    expect(view.root.findAllByType('button').some(b => b.props['aria-disabled'] && b.props['aria-label']?.includes('原下單通路'))).toBe(true);
 });

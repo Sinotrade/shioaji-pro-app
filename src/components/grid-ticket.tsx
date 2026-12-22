@@ -24,7 +24,8 @@ import { accountMatches } from '../lib/flash-account';
 import { useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { isSharedOrder, SHARED_ORDER_REASON, SharedOrderError } from '../lib/shared-order';
+import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import {
     cancelOrder,
@@ -387,7 +388,7 @@ export function GridTicket({
             return;
         }
         setBusy(true);
-        const results = await cancelOrders(targets.map((t) => t.order.id));
+        const results = await cancelEligible(targets, cancelOrders);
         const summary = cancellationSummary(results);
         notify({
             kind: summary.kind,
@@ -491,9 +492,11 @@ export function GridTicket({
                     const k = keyOf(t.status.modified_price || t.order.price);
                     if (!desired.has(k) && !unresolvedCancels.current.has(t.order.id)) {
                         ops += 1;
+                        if (isSharedOrder(t)) { stop(SHARED_ORDER_REASON); return; }
                         const denied = await cancelOrder(t.order.id, { beforeSend: beforeDispatch }).then(() => false, (error: unknown) => {
                             // 403：金鑰沒有交易權限，sw 擋下、委託仍在；重試不會好 → 停止跟隨。
                             // 先於 mutationNotStarted 判斷：刪單前回讀委託被 403 擋下也會帶這個旗標
+                            if (error instanceof SharedOrderError) { stop(error.message); return false; }
                             if (isNoTradePermissionError(error)) return true;
                             // A refusal before sending may be retried next
                             // cycle; anything else may have reached the broker.

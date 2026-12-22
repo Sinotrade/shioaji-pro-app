@@ -8,6 +8,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../lib/types/contract';
 
+vi.mock('../ui', () => import('../ui/test-double'));
 const m = vi.hoisted(() => {
     // risk.ts reads localStorage and listens on window at module load
     const store = new Map<string, string>();
@@ -18,14 +19,14 @@ const m = vi.hoisted(() => {
     });
     vi.stubGlobal('window', { addEventListener: () => undefined, removeEventListener: () => undefined });
     return {
-        place: vi.fn(),
+        working: [] as unknown[], place: vi.fn(),
         notify: vi.fn(),
         quotes: {} as Record<string, unknown>,
         account: { account_type: 'F', broker_id: 'BR', account_id: 'A', signed: true, person_id: '', username: '' },
     };
 });
 
-vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: [], loading: false, error: null, refresh: vi.fn() }) }));
+vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: m.working, loading: false, error: null, refresh: vi.fn() }) }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code ? m.quotes[code] : undefined), useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
 vi.mock('../hooks/use-hotkeys', () => ({ TICKET_ACTION_EVENT: 'sj-ticket-action' }));
@@ -167,4 +168,13 @@ describe('到價監控 auto-send', () => {
         expect(operationNotice(m.notify, '到價監控未啟動')).toMatchObject({ kind: 'err', title: '到價監控未啟動', body: expect.stringMatching(reason) });
         expect(btn('啟動監控')).toBeDefined();
     });
+});
+
+it('#563 在途組合單的共用 id 不可刪單', async () => {
+    m.working = [{ contract: { legs: [] }, order: { id: 'shared', seqno: '000000', action: 'Buy', quantity: 1, price: 10 }, status: { status: 'Submitted' } }];
+    try {
+        await render();
+        expect(btn('刪單')).toBeUndefined();
+        expect(view.root.findAllByType('button').some(b => b.props['aria-disabled'] && b.props['aria-label']?.includes('原下單通路'))).toBe(true);
+    } finally { m.working = []; }
 });

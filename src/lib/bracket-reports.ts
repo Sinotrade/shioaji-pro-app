@@ -10,6 +10,10 @@
 // reaches the main window, and flags reports whose event_id cannot be
 // tracked (empty / unsupported, e.g. pre-1.7.6 servers).
 
+import { createAccountQuery } from './account-query';
+import { accountRefKey, type AccountRef } from './bracket-core';
+import { fetchTrades } from './shioaji';
+import type { Trade } from './types/order';
 import type { OrderEventReport } from './order-report';
 import { parseEventId } from './report-ledger';
 import { getApiBase } from './runtime';
@@ -74,3 +78,16 @@ export function onTrackedReport(listener: TrackedListener): () => void {
 }
 
 import.meta.hot?.dispose(() => { stop?.(); stop = null; });
+
+// One authoritative listing for concurrent entry, exit and OCO checks.
+const refreshing = new Map<string, Promise<Trade[]>>();
+export function refreshProtectionTrades(env: string, account: AccountRef) {
+    const query = createAccountQuery();
+    const key = [env, query.version, accountRefKey(account)].join('|');
+    const running = refreshing.get(key);
+    if (running) return running;
+    const task = query.read(account.account_type, account, current =>
+        fetchTrades(account.account_type, current, { refresh: true })).finally(() => refreshing.delete(key));
+    refreshing.set(key, task);
+    return task;
+}

@@ -7,6 +7,7 @@ vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: vi.fn(async (
 import type { Account } from '../lib/types/portfolio';
 import type { Trade } from '../lib/types/order';
 import type { ContractInfo } from '../lib/types/contract';
+vi.mock('../ui', () => import('../ui/test-double'));
 const mocks = vi.hoisted(() => ({ cancel: vi.fn(), notify: vi.fn(), trace: vi.fn(), hold: null as Promise<void> | null }));
 const accounts: Account[] = [['S', 'A'], ['S', 'B'], ['F', 'FA']].map(([account_type, account_id]) => ({ account_type, broker_id: 'BR', account_id, signed: true, person_id: '', username: '' }) as Account);
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[2] }) }));
@@ -200,4 +201,40 @@ it('a rollover of the continuous month while cancels wait sends nothing', async 
     await act(async () => view.update(createElement(FlashOrder, { contract: mxf('MXFR1', 'MXFJ6'), trades: [fut('i6', { code: 'MXFR1', target_code: 'MXFI6' }, 'Buy')], positions: [] })));
     await act(async () => { release(); });
     expect(mocks.cancel).not.toHaveBeenCalled();
+});
+
+const sharedBuys = ['W0001', 'W0002'].map(ordno => {
+    const t = fut('shared', { code: 'MXFJ6' }, 'Buy');
+    return { ...t, order: { ...t.order, price: 100, ordno, seqno: '000000' } };
+});
+it.each(['同價', '全刪', '買全刪'])('#563 閃電%s 略過兩筆，正常單照刪', async action => {
+    const normal = fut('normal', { code: 'MXFJ6' }, 'Buy');
+    normal.order.price = 100;
+    await render({ contract: { ...mxf('MXFJ6', null), reference: 100, limit_up: 110, limit_down: 90 }, trades: [normal, ...sharedBuys] });
+    await arm();
+    const target = action === '買全刪' ? cell('buy') : action === '全刪' ? button('全刪')
+        : view.root.findAllByType('button').find(b => b.props['data-testid'] === 'flash-cell-buy-cancel')!;
+    await act(async () => { target.props.onClick(); });
+    expect(cancelled()).toEqual(['normal']);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', body: expect.stringMatching(/未刪單 2 筆.*原下單通路/) }));
+});
+
+it.each(['全刪', '買全刪'])('#563 閃電%s：帳戶另一商品有其他通路的委託時，提醒可能不完整', async action => {
+    const normal = fut('normal', { code: 'MXFJ6' }, 'Buy');
+    normal.order.price = 100;
+    const elsewhere = { ...sharedBuys[0]!, contract: { ...sharedBuys[0]!.contract, code: 'TXFJ6' } };
+    await render({ contract: { ...mxf('MXFJ6', null), reference: 100, limit_up: 110, limit_down: 90 }, trades: [normal, elsewhere] });
+    await arm();
+    await act(async () => { (action === '全刪' ? button('全刪') : cell('buy')).props.onClick(); });
+    expect(cancelled()).toEqual(['normal']);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('其他通路的委託可能不完整，請到原下單通路核對') }));
+});
+
+it.each(['split', 'compact'])('#563 閃電 %s 只含其他通路時保留數量、停用點價刪單', async orderCells => {
+    await render({ contract: { ...mxf('MXFJ6', null), reference: 100, limit_up: 110, limit_down: 90 }, trades: sharedBuys, orderOpts: { orderCells } });
+    const locked = view.root.findAllByType('button').find(b => b.props['aria-label']?.includes('原下單通路'));
+    expect(locked?.props['aria-disabled']).toBe(true);
+    expect(text(locked!)).toContain('4');
+    expect(locked?.props.onClick).toBeUndefined();
+    expect(locked?.props['data-seg']).toBe('working');
 });
