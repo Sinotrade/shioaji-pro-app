@@ -469,3 +469,15 @@ it('表頭和列用同一組欄寬、同一種靠右樣式：一般清單、唯�
     render([item('2330')], { activeListId: HOLDINGS_ID, holdings });
     expect(check()).toBe('span');
 });
+
+it('面板有自己的預設：沒存過設定時不放走勢線，打開走勢線就照使用者的', () => {
+    const defaults = { spark: false, columns: ['chg'] };
+    render([item('2330')], { defaults });
+    expect(text(rowOf('2330'))).not.toContain('SPARK');
+    act(() => saveView('w', 'list', { spark: true }));
+    expect(text(rowOf('2330'))).toContain('SPARK');
+    act(() => r!.unmount());
+    store.clear();
+    render([item('2330')]);
+    expect(text(rowOf('2330'))).toContain('SPARK');
+});

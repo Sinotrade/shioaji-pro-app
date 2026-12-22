@@ -154,6 +154,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         logo: mode === 'compact' ? config.compactLogo : config.logo, logoSize: config.logoSize,
         spark: mode === 'compact' ? config.compactSpark : config.spark,
         columns: mode === 'compact' ? config.compactColumns : config.columns,
+        columnsFirst: !!prefs.defaults,
         tableColumns: config.tableGroups[config.tableGroup]!.columns,
     }), [width, panelWidth, metrics, mode, primary, config, edit]);
     return { list, markActive, layout, rows, opened };

@@ -23,6 +23,8 @@ export type LayoutOptions = {
     logo: boolean;
     logoSize?: LogoChoice;
     columns: readonly Priority[];
+    /** 面板有自己的預設（watchDefaults）：標準條列放不下加欄時先縮間距，不先拿掉欄位 */
+    columnsFirst?: boolean;
     edit?: boolean;
     tableColumns?: Column[];
     symbolWidth?: 'narrow' | 'standard' | 'wide';
@@ -171,26 +173,35 @@ export function watchlistLayout(width: number, metrics: ReturnType<typeof measur
     const freeOf = ({ step, widths }: typeof metrics.narrow[number]) =>
         Math.floor(width) - step.inset - lead - end - widths.price - (step.stack ? 0 : widths.pct);
     const choices = [metrics, ...metrics.narrow];
-    const chosen = choices.find(m => freeOf(m) >= m.need) ?? choices[choices.length - 1]!;
-    const { step, widths, ideal } = chosen;
-    const free = freeOf(chosen);
-    // 最窄的排法還是放不下：寧可截短代碼（滑過看得到），也不讓漲跌幅跑出畫面
-    const minCode = free < chosen.need ? Math.min(chosen.minCode, Math.max(48, free)) : chosen.minCode;
-    const sparkWidth = auto && spark && width >= 340 ? (width >= 600 ? 84 : 60) : 0;
-    const line = sparkWidth && free - sparkWidth - 4 >= Math.max(48, minCode) ? sparkWidth + 4 : 0;
-    let available = free - line;
-    const fitMin = Math.max(minCode, Math.min(ideal, mode === 'list' ? 104 : 140));
-    const on = new Set<Column>(['price', 'pct']);
     const order: readonly Priority[] = mode === 'expanded' ? ['chg'] : columns;
-    if (width >= 340 && mode !== 'big') {
-        for (const group of order) {
-            const cols: Column[] = group === 'bidAsk' ? ['bid', 'ask'] : [group];
-            const need = cols.reduce((sum, col) => sum + widths[col], 0);
-            if (available - need < fitMin) break;
-            cols.forEach(col => on.add(col));
-            available -= need;
+    /** 用這種排法時的走勢線、加欄與名稱寬。`tight`：名稱看得到前四個字就先放加欄 */
+    const plan = (m: typeof metrics.narrow[number], tight = false) => {
+        const free = freeOf(m);
+        // 最窄的排法還是放不下：寧可截短代碼（滑過看得到），也不讓漲跌幅跑出畫面
+        const minCode = free < m.need ? Math.min(m.minCode, Math.max(48, free)) : m.minCode;
+        const sparkWidth = auto && spark && width >= 340 ? (width >= 600 ? 84 : 60) : 0;
+        const line = sparkWidth && free - sparkWidth - 4 >= Math.max(48, minCode) ? sparkWidth + 4 : 0;
+        let available = free - line;
+        const fitMin = tight ? m.need : Math.max(minCode, Math.min(m.ideal, mode === 'list' ? 104 : 140));
+        const added: Column[] = [];
+        if ((tight || width >= 340) && mode !== 'big') {
+            for (const group of order) {
+                const cols: Column[] = group === 'bidAsk' ? ['bid', 'ask'] : [group];
+                const need = cols.reduce((sum, col) => sum + m.widths[col], 0);
+                if (available - need < fitMin) break;
+                added.push(...cols);
+                available -= need;
+            }
         }
+        return { ...m, minCode, line, available, added };
+    };
+    let chosen = plan(choices.find(m => freeOf(m) >= m.need) ?? choices[choices.length - 1]!);
+    if (options.columnsFirst && mode === 'list') {
+        const dense = plan(metrics.narrow[0]!, true);
+        if (dense.added.length > chosen.added.length) chosen = dense;
     }
+    const { step, widths, ideal, minCode, line, available } = chosen;
+    const on = new Set<Column>(['price', 'pct', ...chosen.added]);
     const cols = numbers.filter(col => on.has(col));
     const symbol = Math.max(minCode, 48, mode === 'big' ? available : Math.min(available, ideal));
     const slack = Math.max(0, available - symbol);
