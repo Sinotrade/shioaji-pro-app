@@ -907,11 +907,11 @@ it('整股試撮中：第二腳先不送並通知；試撮五檔再來也不送�
     expect(mocks.place).toHaveBeenCalledTimes(2);
     expect(record().state.pendingHedge?.reason).toContain('試撮');
     expect(mocks.notify.mock.calls.some(c => String(c[0].body).includes('試撮'))).toBe(true);
-    await setRoundBook('09:00:00.000000', 1080, true);
+    await setRoundBook('09:00:00.000000', 1075, true);
     expect(mocks.place).toHaveBeenCalledTimes(2);
-    await setRoundBook('09:00:05.000000', 1090, false);
+    await setRoundBook('09:00:05.000000', 1080, false);
     expect(mocks.place).toHaveBeenCalledTimes(3);
-    expect(mocks.place.mock.calls[2]!.slice(1, 4)).toEqual(['Buy', 1090, 1]);
+    expect(mocks.place.mock.calls[2]!.slice(1, 4)).toEqual(['Buy', 1080, 1]);
     await setRoundBook('09:00:10.000000', 1085, false);
     expect(mocks.place).toHaveBeenCalledTimes(3);
 });

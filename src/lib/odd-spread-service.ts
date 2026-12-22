@@ -44,7 +44,8 @@ import {
 import { retainContractQuotes } from './quote-ownership';
 import { cancelVerifiedOrder, fetchInfo, fetchTrades } from './shioaji';
 import { checkInstance, instanceFromResponse, type InstanceCheck } from './server-instance';
-import { getLastHeartbeat, getQuote, HEARTBEAT_PERIOD_MS, streamConnectionEpoch, subscribeStatusStore } from './stream';
+import { getLastHeartbeat, getQuote, HEARTBEAT_PERIOD_MS, streamConnectionEpoch, subscribeQuoteStore, subscribeStatusStore } from './stream';
+import { isTrialFrame } from './trial-frame';
 import { notify, placeQuickOrder } from './trade';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, NO_TRADE_PERMISSION_TEXT } from './trade-permission';
 import { getTradingState, subscribeTradingState } from './trading-state';
@@ -182,12 +183,28 @@ function bookOf(rec: SpreadExecRecord, odd: boolean): SideBook {
     return { bids: b?.bids ?? [], asks: b?.asks ?? [] };
 }
 
+const TRIAL_WAIT_TEXT = '試撮中，等第一筆真正的五檔再補單';
+const TRIAL_CLOSING_TEXT = '收盤前試撮，之後沒有盤中五檔可以定價，請自行決定是否下單補足';
+/** 收盤集合競價開始：這之後的試撮等不到盤中的真五檔 */
+const CLOSING_AUCTION = '13:25';
+
+/** 這一腳的五檔不能拿來定價（試撮不能成交）；wait＝之後會有真五檔，先等。可以定價回 null */
+function trialHold(rec: SpreadExecRecord, odd: boolean): { reason: string; wait: boolean } | null {
+    const book = getQuote(rec.contract.code, odd)?.bidask;
+    // 等待中重新整理：還沒收到任何五檔就繼續等
+    if (!book) return rec.state.pendingHedge?.waiting ? { reason: TRIAL_WAIT_TEXT, wait: true } : null;
+    if (!isTrialFrame(book)) return null;
+    return (book.time ?? '') >= CLOSING_AUCTION ? { reason: TRIAL_CLOSING_TEXT, wait: false } : { reason: TRIAL_WAIT_TEXT, wait: true };
+}
+
 function contextFor(rec: SpreadExecRecord): ExecContext {
     return {
         currentGen,
         quoteHedge: (leg: LegKind, action, quantity) => {
             const plan = rec.state.plan;
             const odd = leg === 'odd';
+            const hold = trialHold(rec, odd);
+            if (hold) return { ok: false, orders: [], ...hold };
             // 計畫中最差的那一檔（買取最高、賣取最低）
             const oddPrices = plan.oddOrders.map(o => o.price);
             const plannedPrice = !odd ? plan.roundPrice
@@ -234,15 +251,39 @@ function update(id: string, event: ExecEvent) {
     for (const c of commands) run(next, c);
     if (isTerminalPhase(state.phase)) releaseQuotes(id);
     else retainQuotes(next);
+    watchTrialEnd(id);
+}
+
+// 等試撮結束的執行：補單那一腳的五檔一可以定價（或進入收盤前試撮、不必再等）就重算一次
+const trialWatches = new Map<string, { leg: LegKind; stop: () => void }>();
+
+function watchTrialEnd(id: string) {
+    const rec = records.find(r => r.id === id);
+    const p = rec?.state.pendingHedge;
+    const leg = p?.waiting ? p.leg : undefined;
+    const cur = trialWatches.get(id);
+    if (cur?.leg === leg) return;
+    cur?.stop();
+    trialWatches.delete(id);
+    if (!rec || !leg) return;
+    const odd = leg === 'odd';
+    const stop = subscribeQuoteStore(rec.contract.code, () => {
+        const now = records.find(r => r.id === id);
+        if (now && envMatches(now.env) && !trialHold(now, odd)?.wait) update(id, { type: 'refresh' });
+    }, odd);
+    trialWatches.set(id, { leg, stop });
 }
 
 function announce(rec: SpreadExecRecord, before: ExecState) {
     const { phase } = rec.state;
-    if (phase === before.phase) return;
+    const waiting = !!rec.state.pendingHedge?.waiting;
+    if (phase === before.phase && waiting === !!before.pendingHedge?.waiting) return;
     const code = rec.contract.code;
     const sum = execSummary(rec.state);
     if (phase === 'unknown') {
         notify({ kind: 'err', title: '整零價差：委託結果未確認', body: `${code}：有委託可能已送出但未收到回應，已暫停第二腳，請核對委託；勿直接重送` });
+    } else if (phase === 'hedgeDecision' && waiting) {
+        notify({ kind: 'info', title: '整零價差：試撮中，先不補第二腳', body: `${code}：第一腳已成交、第二腳還沒送；${TRIAL_WAIT_TEXT}，到時自動送出` });
     } else if (phase === 'hedgeDecision') {
         notify({ kind: 'err', title: '整零價差：未配對待處理', body: `${code}：${rec.state.pendingHedge?.reason ?? ''}；請在面板選擇補單或取消` });
     } else if (isTerminalPhase(phase)) {
@@ -613,7 +654,7 @@ export function startOddSpreadService() {
     subscribeStatusStore(() => { void reconcile(); });
     resumeHeld();
     // 接回後以總量重算一次（例如重新發出因重新整理遺失回應的多餘補單刪單）
-    for (const r of records) if (!isSettled(r)) update(r.id, { type: 'refresh' });
+    for (const r of records) if (!isSettled(r)) { update(r.id, { type: 'refresh' }); watchTrialEnd(r.id); }
 }
 
 export interface StartSpreadRequest {
@@ -827,6 +868,8 @@ export function setAuthRetryBaseForTest(ms: number) {
 
 export function resetOddSpreadServiceForTest() {
     for (const id of [...releases.keys()]) releaseQuotes(id);
+    for (const w of trialWatches.values()) w.stop();
+    trialWatches.clear();
     records = [];
     started = false;
     listeners.clear();

@@ -646,3 +646,15 @@ it('確認期間變成試撮：不送出', async () => {
     await act(async () => { answer(true); });
     expect(mocks.start).not.toHaveBeenCalled();
 });
+
+it('第二腳等試撮結束：顯示等待補單，不能以最新價補單，仍可取消', async () => {
+    await render({ execs: [rec({
+        phase: 'hedgeDecision',
+        slots: [{ key: 'odd:0', leg: 'odd', action: 'Sell', price: 1095, quantity: 1000, status: 'filled', filled: 1000, orderId: 'A' }],
+        pendingHedge: { leg: 'round', action: 'Buy', quantity: 1, reason: '試撮中，等第一筆真正的五檔再補單', orders: [], version: 2, waiting: true },
+    })] });
+    expect(text(view.root)).toContain('試撮中，等待補單');
+    expect(button('以最新價補單').props.disabled).toBe(true);
+    await act(async () => { button('取消').props.onClick(); });
+    expect(mocks.action).toHaveBeenCalledWith('os-1', { type: 'hedgeDecline', version: 2 });
+});

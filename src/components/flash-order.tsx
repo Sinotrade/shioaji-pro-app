@@ -814,8 +814,9 @@ function FlashOrderTw({
     const last = odd
         ? (oddTrade ? Number(oddTrade.close) : null)
         : lotLast;
-    // 價差對照只用成交價（即時或快照），不拿參考價充數
-    const tradedLast = quote?.tick ? Number(quote.tick.close) : initialSnapshot?.close || null;
+    // 價差對照與觸價方向只用成交價（即時或快照），不拿參考價充數；試撮中用當天最後一筆真成交，沒有就沒有
+    const lotTrade = realTrade(quote);
+    const tradedLast = lotTrade ? Number(lotTrade.close) : quote?.tick ? null : initialSnapshot?.close || null;
     const lastVol = odd
         ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
@@ -2367,7 +2368,7 @@ function FlashOrderTw({
                 重算列數、頂端價格位移一檔，游標下的價位會換掉（可能點錯價下單或刪單） */}
             <div className={styles.totalsRow} data-testid='flash-notices'>
                 {lock && <BookLockLabel lock={lock} />}
-                {odd && display?.simtrade && <TrialBadge />}
+                {!lock && display?.simtrade && <TrialBadge />}
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
                 {([['buy', mktBid, MKT_UP, '買'], ['sell', mktAsk, MKT_DOWN, '賣']] as const).map(([side, v, row, word]) => {

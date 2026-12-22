@@ -108,6 +108,8 @@ export interface PendingHedge {
     reason: string;
     /** 以最新委託簿建議的補單 */
     orders: LegOrder[];
+    /** 補單的五檔還在試撮：等第一筆真五檔到了自動補（不需要使用者決定） */
+    waiting?: boolean;
     /** 決定版本：腳、方向或數量改變就換版本，舊的確認一律拒絕 */
     version: number;
 }
@@ -126,10 +128,10 @@ export interface ExecState {
     hedgeSeq?: number;
 }
 
-export type HedgeQuote = { ok: true; orders: LegOrder[] } | { ok: false; reason: string; orders: LegOrder[] };
+export type HedgeQuote = { ok: true; orders: LegOrder[] } | { ok: false; reason: string; orders: LegOrder[]; wait?: boolean };
 
 export interface ExecContext {
-    /** 以當下委託簿為補單定價；ok=false 時不自動送 */
+    /** 以當下委託簿為補單定價；ok=false 時不自動送；wait＝正在試撮，之後有真五檔再重算（refresh） */
     quoteHedge: (leg: LegKind, action: 'Buy' | 'Sell', quantity: number) => HedgeQuote;
     /** 目前的伺服器身分（連線世代）；null＝無法判定。省略時視為委託編號都可信（純測試用） */
     currentGen?: () => string | null;
@@ -400,8 +402,8 @@ function advance(state: ExecState, commands: ExecCommand[], ctx: ExecContext): E
         const q = ctx.quoteHedge(leg, action, gap);
         // 補單被拒或被使用者刪掉（非為多出而刪）→ 不自動重送
         const rejectedBefore = s.slots.some(x => x.leg === leg && x.hedge && !x.surplus && (x.status === 'failed' || x.status === 'cancelled') && x.filled < x.quantity);
-        const auto = s.plan.mode === 'sequential' && !rejectedBefore && !s.pendingHedge && q.ok;
-        if (auto) {
+        const mayAuto = s.plan.mode === 'sequential' && !rejectedBefore && (!s.pendingHedge || !!s.pendingHedge.waiting);
+        if (mayAuto && q.ok) {
             const made = makeSlots(s, leg, fitOrders(q.orders, gap), true);
             s = { ...s, seq: made.seq, slots: sendUnsent([...s.slots, ...made.slots], commands) };
         } else {
@@ -411,7 +413,7 @@ function advance(state: ExecState, commands: ExecCommand[], ctx: ExecContext): E
             const prev = s.pendingHedge;
             const same = prev && prev.leg === leg && prev.action === action && prev.quantity === gap;
             const version = same ? prev.version : (s.hedgeSeq ?? 0) + 1;
-            pending = { leg, action, quantity: gap, reason, orders: fitOrders(q.orders, gap), version };
+            pending = { leg, action, quantity: gap, reason, orders: fitOrders(q.orders, gap), version, ...(mayAuto && !q.ok && q.wait ? { waiting: true } : {}) };
             s = { ...s, hedgeSeq: Math.max(s.hedgeSeq ?? 0, version) };
         }
     }
