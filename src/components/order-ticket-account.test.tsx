@@ -176,3 +176,16 @@ it('the environment beside the account follows the server, not the first answer'
     expect(feedback()).toContain('正式');
     expect(feedback()).not.toContain('環境未確認');
 });
+
+it('a first click made in simulation is not completed by the next click in production', async () => {
+    const mode = (simulation: boolean) => act(async () => { observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo); });
+    await mode(true);
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    await act(async () => { await exec().props.onClick(); });
+    await mode(false);
+    await act(async () => { await exec().props.onClick(); });
+    expect(m.future).not.toHaveBeenCalled();
+    expect(m.confirm).not.toHaveBeenCalled();
+    await act(async () => { await exec().props.onClick(); });
+    expect(m.future).toHaveBeenCalledTimes(1);
+});

@@ -640,7 +640,8 @@ function TwOrderTicket({
     useEffect(() => {
         setArmed(false);
         setSplitArmed(false);
-    }, [activeAccountKey]);
+        // so does a mode change: the first click was for the other environment
+    }, [activeAccountKey, simulation]);
     const acctTag = isFutures ? '[期]' : '[證]';
     // 同市場的可交易帳戶可分倉；模擬模式允許未簽署帳戶。
     const routable = accounts.filter(

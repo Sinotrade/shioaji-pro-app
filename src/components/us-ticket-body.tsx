@@ -18,7 +18,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -98,8 +98,9 @@ export function UsTicketBody({
         if (usPriceTypeBlockReason(action, tif, priceType)) setPriceType('LMT');
     }, [action, tif, priceType]);
 
-    // 方向、時效、價別、價量、帳戶任一變動都要重新確認
-    useEffect(() => { setArmed(false); }, [action, tif, priceType, price, qty, account ? acctKey(account) : '']);
+    // 方向、時效、價別、價量、帳戶、模擬／正式任一變動都要重新確認
+    const simulation = useServerInfo()?.simulation;
+    useEffect(() => { setArmed(false); }, [action, tif, priceType, price, qty, account ? acctKey(account) : '', simulation]);
 
     // 即時報價（美股只有最佳一檔）；第一筆 tick 前顯示前一日參考價
     const lastRaw = quote?.tick?.close;
