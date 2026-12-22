@@ -94,9 +94,9 @@ export function isExchangeReturn(r: OrderReport): boolean {
 export function orderFailureTitle(r: OrderReport): string {
     if (r.market !== 'us') {
         if (isExchangeReturn(r)) return '交易所退單';
-        if (r.opType === 'Cancel') return '刪單失敗';
-        if (r.opType === 'UpdatePrice') return '改價失敗';
-        if (r.opType === 'UpdateQty') return '減量失敗';
+        if (r.opType === 'Cancel') return '刪單被拒';
+        if (r.opType === 'UpdatePrice') return '改價被拒';
+        if (r.opType === 'UpdateQty') return '減量被拒';
     }
     return '委託失敗';
 }

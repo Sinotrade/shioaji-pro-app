@@ -19,7 +19,7 @@ vi.mock('./us-trading-state', async () => {
     return { usRemaining: real.usRemaining, observeUsTrade: vi.fn(), refreshUsAccount: m.refresh, getUsTradingState: () => ({ trades: m.rows }) };
 });
 
-import { cancelUsTrade, mergeMonotonic, placeReplacement, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError } from './us-order-actions';
+import { cancelUsTrade, mergeMonotonic, placeReplacement, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError, usReductionConfirmed } from './us-order-actions';
 import type { AccountedUsTrade } from '../types/us';
 import type { ServerModeGuard } from '../server-info-store';
 
@@ -148,6 +148,19 @@ describe('cancelUsTrade', () => {
         const r = await cancelUsTrade(row(), { readAttempts: 2, readDelayMs: 0 });
         expect(r.confirmed).toBe(false);
         expect(m.refresh).toHaveBeenCalledTimes(3);
+    });
+});
+
+describe('usReductionConfirmed', () => {
+    it.each([
+        ['the cancelled shares grew by the reduction', { cancel_quantity: '4' }, true],
+        ['the order ended', { status: 'Filled', deal_quantity: '10' }, true],
+        ['nothing changed', {}, false],
+        ['only part of it shows', { cancel_quantity: '3' }, false],
+    ] as const)('%s: %s', async (_name, after, confirmed) => {
+        m.rows = [row(after as never)];
+        expect(await usReductionConfirmed(row(), 4, 0)).toBe(confirmed);
+        expect(m.refresh).toHaveBeenCalledTimes(confirmed ? 1 : 3);
     });
 });
 
