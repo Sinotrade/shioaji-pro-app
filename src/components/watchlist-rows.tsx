@@ -1,6 +1,6 @@
 import {
     ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Bell, ChartCandlestick,
-    Copy, FolderPlus, GripVertical, Trash2, Undo2,
+    CircleAlert, Copy, FolderPlus, GripVertical, Trash2, Undo2,
 } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type KeyboardEvent, type Ref } from 'react';
 import { useQuote } from '../hooks/use-stream';
@@ -110,7 +110,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
                 const key = memberOf(item);
                 if (frozen.has(key)) continue;
                 const c = item.contract;
-                const value = col === 'symbol' ? (codeFirst(primary, c.region === 'US') ? c.code : c.name)
+                const value = col === 'symbol' ? (isExpiredMember(c) || codeFirst(primary, c.region === 'US') ? c.code : c.name)
                     : watchQuote(item, currentQuote(item), clock, opened.get(key)).values[col];
                 if (typeof value === 'string' || (value !== undefined && Number.isFinite(value))) frozen.set(key, value);
             }
@@ -132,8 +132,9 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
     }, [items, sort, frozen, primary, grouped, clock]);
 
     const metrics = useMemo(() => measureWatchlist(mode === 'chart' ? [] : items.map(item => {
+        const codeOnly = isExpiredMember(item.contract);
         // 方格只用名稱決定欄數
-        if (mode === 'grid') return { ...item.contract, us: item.contract.region === 'US', cells: {} };
+        if (mode === 'grid') return { ...item.contract, us: item.contract.region === 'US', codeOnly, cells: {} };
         const q = watchQuote(item, currentQuote(item), clock);
         const cells = formatted(item, q, mode === 'table');
         // 尚未收到第一筆快照時也替價格及正負號留空間。
@@ -145,7 +146,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         if (cells.pct.length < 6) cells.pct = '+0.00%';
         if (cells.chg.length < 5) cells.chg = '+0.00';
         if (cells.time === '—') cells.time = '00:00:00';
-        return { ...item.contract, us: item.contract.region === 'US', cells, ext: q.ext ? extValues(q.ext) : undefined };
+        return { ...item.contract, us: item.contract.region === 'US', codeOnly, cells, ext: q.ext ? extValues(q.ext) : undefined };
     }), { mode, primary }), [items, mode, primary, grouping, clock]);
     const layout = useMemo(() => watchlistLayout(width, metrics, {
         mode, primary, edit, panelWidth, symbolWidth: config.symbolWidth,
@@ -286,7 +287,8 @@ function RowBody({
     const { mode, primary, sort } = prefs;
     const card = mode === 'chart' || mode === 'grid';
     const cells = formatted(item, q, mode === 'table' || mode === 'expanded');
-    const first = codeFirst(primary, c.region === 'US');
+    // 查不到商品資料的列沒有名稱（name 是原因）：代碼一定要看得到
+    const first = expired || codeFirst(primary, c.region === 'US');
     const limit = useLimitStyle();
     const lit = limit === 'none' ? null : atLimit;
     const limitLabel = lit === 'up' ? '漲停' : '跌停';
@@ -312,6 +314,10 @@ function RowBody({
     // 漲跌幅已經疊成第二行時放不下，改放滑過的提示
     const twoLine = mode === 'list' && !layout.stack && ext;
     const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
+    // 沒有報價可放：報價的位置標「無法載入」，原因在商品旁（放不下時滑過看得到）
+    const unavailable = expired && <Tooltip label={c.name}>
+        <span className={tag({ tone: 'warning' })}><CircleAlert className={icon.inline} aria-hidden />無法載入</span>
+    </Tooltip>;
     const grip = <GripVertical className={icon.sm} aria-hidden />;
     const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
         if (event.target !== event.currentTarget || edit) return;
@@ -330,7 +336,7 @@ function RowBody({
     const limitClass = solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : '';
     const events = {
         ...trigger, 'data-code': c.code, 'data-key': key, 'data-region': c.region === 'US' ? 'US' : undefined,
-        'data-limit': atLimit ?? undefined, 'data-mode': mode, 'data-tall': layout.tall || undefined, 'data-fit': layout.fit, 'data-ext': twoLine ? '' : undefined, 'data-drop': drop ?? undefined,
+        'data-limit': atLimit ?? undefined, 'data-mode': mode, 'data-tall': layout.tall || undefined, 'data-fit': layout.fit, 'data-ext': twoLine ? '' : undefined, 'data-drop': drop ?? undefined, 'data-unavailable': expired && !edit ? '' : undefined,
         draggable: canDrag, tabIndex: edit ? undefined : 0, 'aria-current': selected || undefined,
         'aria-keyshortcuts': readOnly ? 'Shift+F10' : 'Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown',
         onClick: chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick),
@@ -357,7 +363,7 @@ function RowBody({
                 {lit && <span className={css.srOnly}>{limitLabel}</span>}
                 {prefs.flash === 'row' && overlay}
             </td>
-            {layout.cols.map((col, i) => {
+            {unavailable ? <td className={controls.td} colSpan={layout.cols.length}>{unavailable}</td> : layout.cols.map((col, i) => {
                 const lockedCell = block && mainQuote(col);
                 const edge = lockedCell ? [!mainQuote(layout.cols[i - 1]) && 'start', !mainQuote(layout.cols[i + 1]) && 'end'].filter(Boolean).join(' ') : undefined;
                 const compare = col === 'open' || col === 'high' || col === 'low';
@@ -382,7 +388,8 @@ function RowBody({
             {prefs.flash === 'row' && overlay}
             <div className={css.cardQuote}>
                 {edit && <div className={css.editCard}>{check}{canDrag && grip}</div>}
-                {identity}
+                {expired ? <span className={`${panel.mono} ${css.primary} ${css.name}`} title={c.code}>{c.code}</span> : identity}
+                {unavailable ? <><span>{unavailable}</span><span className={css.secondary}>{c.name}</span></> : <>
                 <span className={`${css.cardPrice} ${color}`} data-long={cells.price.length >= 9 || undefined}
                     data-extra={cells.price.length >= 10 || undefined}>
                     {prefs.flash === 'price' && overlay}{cells.price}
@@ -395,6 +402,7 @@ function RowBody({
                     {chart && <span><span className={css.volumeLabel}>單量 </span>{cells.qty}</span>}
                     <span><span className={css.volumeLabel}>總量 </span>{cells.vol}</span>
                 </div>}
+                </>}
             </div>
             {chart && !expired && <WatchChart key={memberOf(item)} contract={c} trade={trade} reference={ref} trend={direction(values.chg)}
                 session={session} daily={chartType === 'daily'} solid={!!solid} />}
@@ -420,7 +428,7 @@ function RowBody({
         {prefs.flash === 'row' && overlay}
         <div className={css.grid} style={{ gridTemplateColumns }}>
             {edit ? check : !!layout.lead && <span className={css.logo}>
-                <SymbolLogo code={c.code} name={c.name} region={c.region} type={c.security_type} size={layout.logoSize} />{canDrag && grip}
+                <SymbolLogo code={c.code} name={expired ? c.code : c.name} region={c.region} type={c.security_type} size={layout.logoSize} />{canDrag && grip}
             </span>}
             {identity}
             {!!layout.line && <span className={css.sparkCell}>
@@ -429,17 +437,20 @@ function RowBody({
                     <Sparkline contract={c} inheritColor={!!solid} last={quote?.tick?.simtrade ? undefined : values.price}
                         reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
             </span>}
-            {lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}
-            {other.map(col => <span className={`${col === 'bid' || col === 'ask' ? css.change : css.small} ${css.quoteCell}`} key={col}>{cells[col]}</span>)}
+            {unavailable ? <span className={css.unavailable} style={{ gridColumn: `span ${layout.stack ? 1 : layout.cols.length}` }}>{unavailable}</span>
+                : lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}
+            {!unavailable && other.map(col => <span className={`${col === 'bid' || col === 'ask' ? css.change : css.small} ${css.quoteCell}`} key={col}>{cells[col]}</span>)}
             {edit && canDrag && <span className={css.handle}>{grip}</span>}
         </div>
         {mode === 'expanded' && <div className={css.details}>
             {first ? name : code}
+            {!expired && <>
             {!main.includes('chg') && <span>漲跌 <b className={color}>{cells.chg}</b></span>}
             {ext && <span>{extended}{extCells?.price} {extCells?.pct}</span>}
             {prefs.config.details.map(col => <span key={col}>
                 {({ bid: '買', ask: '賣', high: '高', low: '低', vol: '量' } as Record<string, string>)[col] ?? labels[col]} <b>{cells[col]}</b>
             </span>)}
+            </>}
         </div>}
     </div>;
 }

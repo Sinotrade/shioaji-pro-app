@@ -432,8 +432,13 @@ export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
     return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
 }
 
+/** Lots the exit's Cancel report said were returned (that operation only). */
+export function exitCancelled(e: BracketExit) {
+    return e[cancelled] ?? 0;
+}
+
 export function exitAccounted(e: BracketExit) {
-    return e.filled + (e[cancelled] ?? 0) === e.quantity && !e.fillConflict;
+    return e.filled + exitCancelled(e) === e.quantity && !e.fillConflict;
 }
 
 /** Entry order report: terminal operations close the entry. */
