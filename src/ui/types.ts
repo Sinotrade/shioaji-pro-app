@@ -177,6 +177,7 @@ export interface SegmentedProps<T extends string | number> {
     label: string;
     /** 高度（預設 md 28px）；工具列、面板標題列裡用 sm（24px，〈控制項高度〉） */
     size?: 'sm' | 'md';
+    disabled?: boolean;
 }
 
 /**

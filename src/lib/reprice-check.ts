@@ -4,10 +4,9 @@
 // 只擋確定不合法的價格：查不到商品、沒有漲跌停、漲跌停不是當天的、級距未載入時
 // 一律放行，由券商判斷。
 
-import { taipeiParts } from './conditional/session';
 import { isWarrantContract } from './contract-market';
 import { ensureContract } from './contracts-cache';
-import { hasPriceLimits } from './limit-state';
+import { beyondWidenedLimits, hasPriceLimits, limitsCurrent } from './limit-state';
 import { resolveContract } from './shioaji';
 import { bandTickFor, ensureTickBands } from './tick-bands';
 import type { ContractInfo } from './types/contract';
@@ -18,34 +17,13 @@ import { roundToTick } from './utils/ticksize';
 /** 整個檢查最多這麼久；逾時視為不知道，不耽誤改價 */
 export const REPRICE_CHECK_MS = 1_000;
 
-/** 期貨選擇權的漲跌停盤中會放寬（例如 7／13／20%、8／12／16%），商品資訊只有第一階段：
- * 離參考價超過第一階段幅度的這個倍數才算打錯 */
-const TYPO_STAGES = 3;
-
-const isDerivative = (c: ContractInfo) => c.security_type === 'FUT' || c.security_type === 'OPT';
-
-/** 漲跌停是現在這個交易時段的：update_date 是商品檔的產出日（台北）。期貨夜盤跨午夜，
- * 到早上換檔（07:45）前，前一個日曆日產出的仍然有效。 */
-function limitsCurrent(c: ContractInfo, now: number): boolean {
-    const day = (ms: number) => {
-        const p = taipeiParts(ms);
-        return `${p.y}${String(p.mo).padStart(2, '0')}${String(p.d).padStart(2, '0')}`;
-    };
-    const updated = (c.update_date ?? '').replace(/\D/g, '').slice(0, 8);
-    if (updated === day(now)) return true;
-    return isDerivative(c) && taipeiParts(now).h < 7 && updated === day(now - 24 * 3600_000);
-}
-
 function limitProblem(c: ContractInfo, price: number, now: number): string | null {
+    if (c.security_type === 'FUT' || c.security_type === 'OPT') {
+        return beyondWidenedLimits(c, price, now) ? `委託價 ${fmtNum(price)} 離參考價 ${fmtNum(c.reference)} 太遠，請確認有沒有打錯，未送出改價` : null;
+    }
     if (!hasPriceLimits(c) || !limitsCurrent(c, now)) return null;
     const up = Number(c.limit_up);
     const down = Number(c.limit_down);
-    if (isDerivative(c)) {
-        const ref = Number(c.reference);
-        if (!(ref >= down && ref <= up)) return null;
-        return price > ref + TYPO_STAGES * (up - ref) || price < ref - TYPO_STAGES * (ref - down)
-            ? `委託價 ${fmtNum(price)} 離參考價 ${fmtNum(ref)} 太遠，請確認有沒有打錯，未送出改價` : null;
-    }
     return price > up || price < down ? `委託價 ${fmtNum(price)} 超出漲跌停（${fmtNum(down)}～${fmtNum(up)}），未送出改價` : null;
 }
 

@@ -2,7 +2,7 @@
 // depth-ladder click) to order tickets of the same symbol. External store
 // so high-frequency hover updates only re-render subscribed tickets.
 
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { getChartHoverPricePick } from './chart-price-prefs';
 
 export interface PickedPrice {
@@ -45,12 +45,14 @@ export function getPickedPrice(): PickedPrice | null {
     return current;
 }
 
-export function usePickedPrice(code: string | null): PickedPrice | null {
+/** sinceMount：只收元件掛上之後的帶價（面板剛切換出來時，之前點過的舊價不帶入） */
+export function usePickedPrice(code: string | null, { sinceMount = false }: { sinceMount?: boolean } = {}): PickedPrice | null {
+    const [mountSeq] = useState(() => current?.seq ?? 0);
     return useSyncExternalStore(
         (l) => {
             listeners.add(l);
             return () => listeners.delete(l);
         },
-        () => (current && code === current.code ? current : null),
+        () => (current && code === current.code && !(sinceMount && current.seq <= mountSeq) ? current : null),
     );
 }

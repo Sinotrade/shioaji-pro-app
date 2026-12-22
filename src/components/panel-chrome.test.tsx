@@ -113,3 +113,10 @@ it('flash panels show only the tag after the code; pin draft hides it', () => {
     act(() => p.root.findByType('input').props.onChange({ target: { value: 'txfr' } }));
     expect(byClass(p, styles.symbolTag.afterLabel)).toHaveLength(0);
 });
+
+it('marks a short code so a narrow linked panel keeps its panel name', () => {
+    const at = (symbolCode: string) => bar(render({ title: '五檔', symbolCode, symbolName: '臺股期貨 近月', pinnable: true, pin: null, onPinChange: () => undefined })).props['data-code'];
+    expect(at('TXFR1')).toBe('short');
+    expect(at('2330')).toBe('short');
+    expect(at('TXO23300A7')).toBeUndefined();
+});

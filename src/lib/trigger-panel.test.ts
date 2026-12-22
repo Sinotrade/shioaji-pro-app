@@ -8,6 +8,7 @@ const F1: Account = { account_type: 'F', broker_id: 'fixture-broker-F', account_
     person_id: '', signed: true, username: '' };
 const TXF = { code: 'TXFR1', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX' };
 const SIM = 'http://sim.invalid|simulation';
+const TEN = Date.UTC(2026, 11, 22, 2, 0); // 12/22（二）10:00 台北
 
 const m = vi.hoisted(() => ({
     status: 'live' as string,
@@ -347,8 +348,22 @@ describe('condition kinds (#226)', () => {
         expect(placeOpts(1).futuresPriceType).toBe('MKP');
     });
 
-    it('a limit outside the price band is refused, nothing sent', async () => {
-        m.ensure.mockResolvedValue({ ...TXF, limit_up: 49000, limit_down: 47999 });
+    // 國外指數等期貨盤中會放寬漲跌停，商品資訊只有第一階段
+    it('a futures stop below the first-stage limit still goes out (limits widen intraday)', async () => {
+        vi.setSystemTime(TEN);
+        m.ensure.mockResolvedValue({ ...TXF, reference: 48500, limit_up: 49000, limit_down: 48000, tick: 1, update_date: '2026-12-22' });
+        await boot();
+        await entry({ send: { type: 'LMT', ticks: -5 } });
+        await tick(48300);
+        await tick(47990);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]![2]).toBe(47995);
+        expect(engine.getExits()[0]!.status).toBe('working');
+    });
+
+    it('a futures limit far beyond any widened limit is refused, nothing sent', async () => {
+        vi.setSystemTime(TEN);
+        m.ensure.mockResolvedValue({ ...TXF, reference: 51000, limit_up: 51500, limit_down: 50500, tick: 1, update_date: '2026-12-22' });
         await boot();
         await entry({ send: { type: 'LMT', ticks: -5 } });
         await tick(48300);
@@ -627,6 +642,51 @@ describe('#571 收盤前平倉 at the same time', () => {
 });
 
 describe('orderPlanFor (#226)', () => {
+    const lmt = (price: number, action: 'Buy' | 'Sell' = 'Sell') => ({ orderLot: undefined, action, price, send: { type: 'LMT' as const, ticks: 0 } });
+    /** 第一階段 7%，盤中放寬到 13%、20% */
+    const UNF = { code: 'UNFC7', security_type: 'FUT', exchange: 'TAIFEX', underlying_kind: 'I', tick: 1, reference: 28089, limit_up: 30055, limit_down: 26123, update_date: '2026-12-22' };
+
+    it.each([[25500, 'Sell'], [22472, 'Sell'], [31740, 'Buy'], [33706, 'Buy']] as const)('futures: %s, legal once the limits widened, is sent', async (price, action) => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(price, action), UNF as never)).toEqual({ price, orderType: 'ROD' });
+    });
+    it.each([[2809, 'Sell'], [280890, 'Buy']] as const)('futures: a clear typo (%s) is not', async (price, action) => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(price, action), UNF as never)).toEqual(expect.stringContaining('未送出'));
+    });
+    /** 第一階段 5%：布蘭特原油到期月份最後一個盤後時段放寬到 4.3 倍 */
+    const BRF = { code: 'BRFA7', security_type: 'FUT', exchange: 'TAIFEX', tick: 0.5, reference: 2000, limit_up: 2100, limit_down: 1900, update_date: '2026-12-22' };
+    /** ETF 期貨 5／10／15%：第一階段的價格取整後，15% 會略超過 3 倍 */
+    const ETF = { code: 'ETFA7', security_type: 'FUT', exchange: 'TAIFEX', tick: 0.01, reference: 41.37, limit_up: 43.43, limit_down: 39.31, update_date: '2026-12-22' };
+    it.each([
+        ['4.3x down', BRF, 1570, 'Sell'], ['4.3x up', BRF, 2430, 'Buy'],
+        ['last tick of a rounded third stage, up', ETF, 47.57, 'Buy'], ['and down', ETF, 35.17, 'Sell'],
+    ] as const)('futures: the widest legal limits are sent (%s)', async (_n, c, price, action) => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(price, action), c as never)).toEqual({ price, orderType: 'ROD' });
+    });
+    it.each([[BRF, 157, 'Sell'], [BRF, 200, 'Sell'], [BRF, 24300, 'Buy'], [ETF, 4.13, 'Sell'], [ETF, 413.7, 'Buy']] as const)('futures: a missing or extra digit is refused (%#)', async (c, price, action) => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(price, action), c as never)).toEqual(expect.stringContaining('未送出'));
+    });
+    it.each(['2026-12-21', '', undefined])('futures: limits not of today (%s) are not used', async update_date => {
+        vi.setSystemTime(TEN);
+        await boot();
+        expect(engine.orderPlanFor(lmt(20000), { ...UNF, update_date } as never)).toEqual({ price: 20000, orderType: 'ROD' });
+    });
+    it('stocks: their limits never widen, refused beyond them as before', async () => {
+        vi.setSystemTime(TEN);
+        await boot();
+        const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', reference: 1000, limit_up: 1100, limit_down: 900, update_date: '2026-12-22' };
+        expect(engine.orderPlanFor(lmt(1105, 'Buy'), stk as never)).toBe('限價 1105 超出漲跌停（900～1100），未送出');
+        expect(engine.orderPlanFor(lmt(899), stk as never)).toBe('限價 899 超出漲跌停（900～1100），未送出');
+        expect(engine.orderPlanFor(lmt(900), stk as never)).toEqual({ price: 900, orderType: 'ROD' });
+    });
+
     it('a limit on a banded product waits for the exchange band table (never a guessed tick)', async () => {
         await boot();
         const t = { orderLot: undefined, action: 'Buy' as const, price: 50, send: { type: 'LMT' as const, ticks: 2 } };

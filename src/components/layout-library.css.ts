@@ -358,3 +358,5 @@ export const iconOpt = styleVariants({
         },
     ],
 });
+
+export const fillRow = style({ display: 'flex', alignItems: 'center', gap: vars.space[2], fontSize: '0.72rem' });

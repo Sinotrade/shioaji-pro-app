@@ -15,6 +15,7 @@ import {
     unprotectedQuantity,
     lateFillQuantity,
     workingEntryAfterExit,
+    exitKindWord,
     type AccountRef,
     type BracketPlan,
 } from '../bracket-core';
@@ -216,7 +217,7 @@ function timeCondition(t: TriggerOrder): string {
     const time = t.time!;
     return time.kind === 'flatten'
         ? `${fmtUntil(time.at)} 全平並取消（${time.scope === 'code' ? '此商品' : '此帳戶'}）`
-        : `${fmtUntil(time.at)} 送出`;
+        : t.bracketId ? `${fmtUntil(time.at)} 括號單時間出場` : `${fmtUntil(time.at)} 送出`;
 }
 
 function triggerRow(t: TriggerOrder, s: Sources): CondRow {
@@ -327,24 +328,24 @@ function bracketStatus(p: BracketPlan, legs: TriggerOrder[], s: Sources): { text
     if (unprotected > 0) return { text: `未受保護 ${secretMoney(`${unprotected} ${unit}`)}，請對帳後處理`, tone: 'err', attention: true };
     if (workingEntryAfterExit(p) > 0) return { text: `已出場，進場單仍有 ${workingEntryAfterExit(p)} ${unit}未成交`, tone: 'err', attention: true };
     if (p.exit && (p.exit.status === 'not-sent' || p.exit.status === 'incomplete')) {
-        return { text: `${p.exit.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit.status]}`, tone: 'err', attention: true };
+        return { text: `${exitKindWord(p.exit)}${EXIT_TEXT[p.exit.status]}`, tone: 'err', attention: true };
     }
     if (isLive(p) && p.env !== s.envNow) return { text: s.envNow ? '屬於其他伺服器或模式，目前不執行' : '伺服器模式未確認，暫停保護', tone: 'warn', attention: false };
     if (isLive(p) && !s.streamLive) return { text: '連線中斷，暫停保護', tone: 'warn', attention: false };
     if (isLive(p) && !s.executing) return { text: '主視窗未執行，暫停保護', tone: 'warn', attention: false };
-    if (phase === 'exiting') return { text: `${p.exit?.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit?.status ?? 'sending']}`, tone: 'ok', attention: false };
+    if (phase === 'exiting') return { text: `${p.exit ? exitKindWord(p.exit) : '停利'}${EXIT_TEXT[p.exit?.status ?? 'sending']}`, tone: 'ok', attention: false };
     if (p.issues.length > 0 && isLive(p)) return { text: `保護未確認，請對帳 · 成交 ${filled}/${p.quantity}`, tone: 'warn', attention: false };
     if (phase === 'protected') return { text: `保護中 · 成交 ${filled}/${p.quantity}`, tone: 'ok', attention: false };
     if (phase === 'waiting') return { text: '等待進場成交', tone: 'ok', attention: false };
     if (phase === 'closed') return { text: '進場未成交，已結束', tone: 'muted', attention: false };
-    return { text: p.exit ? `${p.exit.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit.status]}` : '已結束', tone: 'muted', attention: false };
+    return { text: p.exit ? `${exitKindWord(p.exit)}${EXIT_TEXT[p.exit.status]}` : '已結束', tone: 'muted', attention: false };
 }
 
 function bracketHistory(p: BracketPlan): HistoryEntry[] {
     const out: HistoryEntry[] = [{ at: p.createdAt, text: `建立 · ${p.action === 'Buy' ? '買進' : '賣出'} ${p.quantity} 成交後掛停損停利` }];
     for (const e of p.edits ?? []) out.push({ at: e.at, text: e.text });
     for (const i of p.issues) out.push({ at: i.at, text: i.detail, tone: 'warn' });
-    if (p.exit) out.push({ at: p.exit.at, text: `${p.exit.kind === 'stop' ? '停損' : '停利'}${EXIT_TEXT[p.exit.status] ?? p.exit.status} ${p.exit.filled}/${p.exit.quantity}`,
+    if (p.exit) out.push({ at: p.exit.at, text: `${exitKindWord(p.exit)}${EXIT_TEXT[p.exit.status] ?? p.exit.status} ${p.exit.filled}/${p.exit.quantity}`,
         tone: p.exit.status === 'filled' ? 'ok' : p.exit.status === 'sending' || p.exit.status === 'working' ? undefined : 'err' });
     return out.sort((a, b) => a.at - b.at);
 }
@@ -354,7 +355,7 @@ function bracketRow(p: BracketPlan, legs: TriggerOrder[], s: Sources): CondRow {
     const live = isLive(p);
     const unit = unitOf(p.account, p.orderLot);
     // the armed stop may have moved (移動停損／保本)
-    const stopLeg = legs.find(l => l.kind === 'stop');
+    const stopLeg = legs.find(l => l.kind === 'stop' && !l.time);
     const stop = stopLeg?.price ?? p.stopPrice;
     const waitingRules = p.rules && p.base === undefined;
     const parts = waitingRules
@@ -362,6 +363,11 @@ function bracketRow(p: BracketPlan, legs: TriggerOrder[], s: Sources): CondRow {
             p.rules!.takeTicks !== null ? `停利 ${p.action === 'Buy' ? '+' : '−'}${p.rules!.takeTicks} 檔` : null]
         : [stop !== null ? `停損 ${fmtNum(stop)}${stopLeg?.trail?.active ? '（移動中）' : ''}` : null, p.takePrice !== null ? `停利 ${fmtNum(p.takePrice)}` : null];
     if (p.rules?.trail && !parts.some(x => x?.includes('移動'))) parts.push('移動停損');
+    // 時間出場: the armed leg's time; before the first fill, as set
+    const timeLeg = legs.find(l => l.time);
+    const te = p.rules?.timeExit;
+    if (timeLeg?.time) parts.push(`${fmtUntil(timeLeg.time.at, s.now)} 時間出場`);
+    else if (te && p.timeExitAt === undefined && !p.exit) parts.push('at' in te ? `${fmtUntil(te.at, s.now)} 時間出場` : `成交後 ${te.afterMin} 分鐘出場`);
     const pendingLeg = legs.find(l => l.pending);
     return {
         id: `bracket:${p.id}`,
