@@ -1,6 +1,8 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
+import { quotaMessage } from '../lib/quote-quota';
+import { notify } from '../lib/trade';
 // src/components/intraday-chart.tsx — 當日走勢圖 (intraday time-price
 // chart): baseline line vs 昨收參考價 with red/green fills, VWAP-style
 // average line, volume strip, fixed full-session time axis. History from
@@ -97,6 +99,7 @@ interface MinBar {
     amt: number;
 }
 
+const NO_KBARS: KBars = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
 function kbarsToMinBars(k: KBars): MinBar[] {
     const out: MinBar[] = [];
     for (let i = 0; i < k.datetime.length; i++) {
@@ -358,6 +361,10 @@ export function IntradayChart({
     const [loading, setLoading] = useState(false);
     const [empty, setEmpty] = useState(false);
     const [historyError, setHistoryError] = useState(false);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
+    // 上一次成功的歷史、之後收到的即時分鐘：更新失敗時用這兩份留著原本的走勢（#650）
+    const goodHistoryRef = useRef<{ key: string; bars: MinBar[] }>({ key: '', bars: [] });
+    const liveMinutesRef = useRef<{ key: string; minutes: Map<number, MinBar> }>({ key: '', minutes: new Map() });
     const [reloadSeq, setReloadSeq] = useState(0);
     // 時段：自動（依資料）/ 手動鎖日盤或夜盤 — 只對有夜盤的期/選有意義
     // 存檔值只認 auto|day|night，其餘退回自動
@@ -1134,15 +1141,31 @@ export function IntradayChart({
         }
         // 送出時就記：查詢還在路上時切回來不重複送
         if (memo?.rev !== recentRevision) remember(historyMemoRef.current, historyKey, { rev: recentRevision, seen: { ...traded } });
+        const goodKey = `${drawnKey}|${stream}`;
+        if (liveMinutesRef.current.key !== goodKey) liveMinutesRef.current = { key: goodKey, minutes: new Map() };
+        // 更新失敗：上一次成功的歷史＋之後收到的即時分鐘；都沒有就照失敗處理
+        const keepOld = (error: unknown): MinBar[] => {
+            const good = goodHistoryRef.current;
+            const bars = new Map((good.key === goodKey ? good.bars : []).map((b) => [b.time, b]));
+            for (const b of liveMinutesRef.current.minutes.values()) bars.set(b.time, b);
+            if (cancelled || !bars.size) throw error;
+            stopWaiting();
+            stopWaiting = reloadAfterRecovery(error,
+                { contract, start: recentStart, end: recentEnd, revision: recentRevision, usSessions }, setReloadSeq);
+            notify({ kind: 'err', title: '走勢歷史沒有更新，保留原本的資料', body: quotaMessage(error) ?? '請稍後再更新' });
+            return [...bars.values()].map((b) => ({ ...b })).sort((a, b) => a.time - b.time);
+        };
+        let kept = false;
         fetchChartHistory(contract, recentStart, recentEnd, { revision: recentRevision, usSessions })
-            .catch((e: unknown) => {
+            .then(kbarsToMinBars, (e: unknown) => {
                 const failed = historyMemoRef.current.get(historyKey);
                 if (failed?.rev === recentRevision) failed.failed = true;
-                throw e;
+                kept = true;
+                return keepOld(e);
             })
-            .then(async (k) => {
+            .then(async (loaded) => {
                 if (cancelled || !priceSeriesRef.current) return;
-                let all = kbarsToMinBars(k);
+                let all = loaded;
                 // 美股參考價一律取一般盤：只留一般盤的 K 棒（延長時段時歷史本身
                 // 就有延長時段），免得前一天盤後的最後一筆被當成昨收
                 const usRegular = isUs ? all.filter((b) => isUsRegularLabel(b.time)) : all;
@@ -1159,9 +1182,9 @@ export function IntradayChart({
                     }
                 };
                 const lastRecent = all[all.length - 1];
-                const needNight = sessionMode === 'night' ||
+                const needNight = !kept && (sessionMode === 'night' ||
                     (sessionMode === 'auto' && lastRecent !== undefined &&
-                        sessionWindowFor(sk, lastRecent.time).night);
+                        sessionWindowFor(sk, lastRecent.time).night));
                 if (needNight) {
                     const lastNight = [...all].reverse().find((b) =>
                         sessionWindowFor(sk, b.time).night,
@@ -1171,12 +1194,22 @@ export function IntradayChart({
                         const older = kbarsToMinBars(await fetchChartHistory(
                             contract, dateStrOffset(29), recentStart,
                             { revision: historyRevision, usSessions },
-                        ));
+                        ).catch((e: unknown) => {
+                            // 流量在這兩次查詢之間用完：照畫已經查到的（#650）
+                            if (quotaMessage(e)) return NO_KBARS;
+                            throw e;
+                        }));
                         if (cancelled || !priceSeriesRef.current) return;
                         // The boundary date is intentionally queried twice.
                         all = [...new Map([...older, ...all].map((b) => [b.time, b])).values()]
                             .sort((a, b) => a.time - b.time);
                     }
+                }
+                // 下面會改動這些物件，存一份
+                if (!kept && all.length) {
+                    goodHistoryRef.current = { key: goodKey, bars: all.map((b) => ({ ...b })) };
+                    const covered = all[all.length - 1]!.time;
+                    for (const t of liveMinutesRef.current.minutes.keys()) if (t <= covered) liveMinutesRef.current.minutes.delete(t);
                 }
                 const last = all[all.length - 1];
                 const pend =
@@ -1401,6 +1434,7 @@ export function IntradayChart({
                 scaffoldEmptyFrame();
                 setEmpty(true);
                 setHistoryError(true);
+                setHistoryQuota(quotaMessage(error));
                 replayPending();
             })
             .finally(() => {
@@ -1593,6 +1627,7 @@ export function IntradayChart({
         const time = label as UTCTimestamp;
         const ohlc = minOhlcRef.current ? { ...minOhlcRef.current } : null;
         const minuteVol = minuteVolRef.current;
+        if (ohlc) liveMinutesRef.current.minutes.set(label, { time: label, ...ohlc, vol: isIndex ? 0 : minuteVol, amt: isIndex ? minuteVol : 0 });
         const volColor = p >= prevMinCloseRef.current ? colors.upVol : colors.downVol;
         const draw = () => {
             try {
@@ -2253,7 +2288,7 @@ export function IntradayChart({
                 {empty && !loading && (
                     <div className={styles.emptyMsg}>
                         <AsyncStatus phase={historyError ? 'error' : 'empty'}
-                            text={historyError ? '走勢歷史無法取得，請更新歷史' : '本時段尚無成交資料'}
+                            text={historyError ? historyQuota ?? '走勢歷史無法取得，請更新歷史' : '本時段尚無成交資料'}
                             className={panel.mono} />
                     </div>
                 )}

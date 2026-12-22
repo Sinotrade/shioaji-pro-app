@@ -12,6 +12,7 @@ import { retainQuote } from '../lib/quote-ownership';
 import { Funnel } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { contractLinkKey } from '../lib/contract-key';
+import { confirmEmpty, noTimes, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { fetchLastTicks } from '../lib/shioaji';
 import { onAnyTick } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
@@ -130,9 +131,11 @@ export function TickTape({ contract }: { contract: ContractBase }) {
     const [rows, setRows] = useState<TapeRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [historyError, setHistoryError] = useState(false);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     // 美股：這個 SDK 沒有美股歷史成交（舊版）— 只列開啟後的逐筆
     const [historyUnavailable, setHistoryUnavailable] = useState(false);
     const [retrySeq, setRetrySeq] = useState(0);
+    useReloadAfterQuotaReset(historyQuota, () => setRetrySeq(n => n + 1));
 
     // 美股：歷史與即時訂閱用同一個成交種類（漏斗鈕）；切換時重抓歷史（即時
     // 訂閱由 stream.ts 改訂），兩邊才一致。台股不看這個設定
@@ -148,6 +151,7 @@ export function TickTape({ contract }: { contract: ContractBase }) {
         setRows([]);
         setLoading(true);
         setHistoryError(false);
+        setHistoryQuota(null);
         setHistoryUnavailable(false);
 
         const history: Promise<(live: TapeRow[]) => TapeRow[]> = isUs
@@ -156,7 +160,7 @@ export function TickTape({ contract }: { contract: ContractBase }) {
                   // 載入期間的即時列可能與歷史重疊 — 同價同量、時間差 ≤1 µs 去重
                   return (live: TapeRow[]) => mergeUsTape(live, hist, MAX_ROWS);
               })
-            : loadHistory(contract, MAX_ROWS).then((h) => {
+            : confirmEmpty(loadHistory(contract, MAX_ROWS), noTimes).then((h) => {
                   const hist: TapeRow[] = [];
                   for (let i = h.datetime.length - 1; i >= 0; i--) {
                       const dt = h.datetime[i];
@@ -180,7 +184,10 @@ export function TickTape({ contract }: { contract: ContractBase }) {
             .catch((e) => {
                 if (cancelled) return;
                 if (isUs && isUsHistoryUnavailable(e)) setHistoryUnavailable(true);
-                else setHistoryError(true);
+                else {
+                    setHistoryError(true);
+                    setHistoryQuota(quotaMessage(e));
+                }
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
@@ -249,7 +256,7 @@ export function TickTape({ contract }: { contract: ContractBase }) {
                             {loading ? (
                                 <AsyncStatus phase='loading' text='載入歷史成交…' />
                             ) : historyError ? (
-                                <AsyncStatus phase='error' text='歷史成交無法取得'
+                                <AsyncStatus phase='error' text={historyQuota ?? '歷史成交無法取得'}
                                     action={<button type='button' onClick={() => setRetrySeq(n => n + 1)}>重試</button>} />
                             ) : historyUnavailable ? (
                                 <AsyncStatus phase='empty' text='這個 SDK 版本沒有美股歷史成交，只顯示開啟後的逐筆' />

@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
+import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
 import { useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
@@ -119,18 +120,30 @@ export function Sparkline({
         };
     }, [contract]);
 
-    // 第一次看得到才查；之後捲走、捲回都不重查
+    // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，08:00 重置後再查一次（#650）
+    const [retrySeq, setRetrySeq] = useState(0);
+    const stopReset = useRef(() => {});
+    useEffect(() => () => stopReset.current(), [contract]);
     useEffect(() => {
         if (!visible || asked.current === contract) return;
         return queueVisibleLoad(async () => {
             asked.current = contract;
             const { closes, end: loaded } = await loadSession(contract);
             // 沒有資料時留著已經接上的成交
-            if (asked.current !== contract || !closes.length) return;
+            if (asked.current !== contract) return;
+            if (!closes.length) {
+                if (contract.region === 'US' || await checkQuoteQuota() !== 'used' || asked.current !== contract) return;
+                stopReset.current();
+                stopReset.current = onQuotaReset(() => {
+                    asked.current = null;
+                    setRetrySeq((n) => n + 1);
+                });
+                return;
+            }
             end.current = loaded;
             setPts(closes);
         });
-    }, [contract, visible]);
+    }, [contract, visible, retrySeq]);
 
     // stretch mode follows the container width
     useEffect(() => {

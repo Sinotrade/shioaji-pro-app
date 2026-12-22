@@ -1,6 +1,7 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
+import { quotaMessage } from '../lib/quote-quota';
 // src/components/intraday-wall.tsx — 當日走勢牆: a grid of compact
 // intraday (分時) charts driven by a chosen watchlist, with a
 // configurable layout (cols×rows) and paging when the list doesn't fit.
@@ -235,6 +236,7 @@ function MiniIntraday({
     } | null>(null);
     const [reloadSeq, setReloadSeq] = useState(0);
     const [empty, setEmpty] = useState(false);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     const [loading, setLoading] = useState(true);
 
     const quote = useQuote(contract.code);
@@ -441,6 +443,7 @@ function MiniIntraday({
             disp.scale === 'mem' ? resolveScaleMode(contract) : disp.scale;
         setLoading(true);
         setEmpty(false);
+        setHistoryQuota(null);
         let cancelled = false;
         let stopWaiting = () => {};
         // 價格/美國線/均價/量能資料清空（filler 時段軸另外處理）
@@ -667,6 +670,7 @@ function MiniIntraday({
                     { contract, start: dateStrOffset(4), end: dateStrOffset(-1), revision: reloadSeq }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
+                setHistoryQuota(quotaMessage(error));
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
@@ -796,7 +800,7 @@ function MiniIntraday({
             )}
             {empty && !loading && (
                 <div className={styles.centerMsg} style={{ position: 'absolute', inset: 0 }}>
-                    <AsyncStatus phase='empty' text='無資料' className={panel.mono} />
+                    <AsyncStatus phase={historyQuota ? 'error' : 'empty'} text={historyQuota ?? '無資料'} className={panel.mono} />
                 </div>
             )}
         </div>

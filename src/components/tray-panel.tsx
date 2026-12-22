@@ -14,6 +14,7 @@ import { useWatchlist } from '../hooks/use-watchlist';
 import { failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { contractLinkKey } from '../lib/contract-key';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
+import { confirmEmpty, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { isTauri } from '../lib/runtime';
 import {
     fetchScanner
@@ -164,12 +165,13 @@ export function TrayPanel() {
         useCallback(
             () =>
                 sections.has('movers')
-                    ? fetchScanner('ChangePercentRank', 6, true)
+                    ? confirmEmpty(fetchScanner('ChangePercentRank', 6, true), noRows)
                     : Promise.resolve([]),
             [sections],
         ),
         'tray-movers', sections.has('movers'),
     );
+    useReloadAfterQuotaReset(moversPoll.error, () => void moversPoll.refresh());
 
     const positions = portfolio.positions;
     const positionsState = queryDisplayState(positionsQuery);
@@ -387,7 +389,7 @@ export function TrayPanel() {
                             <span className={styles.empty}>
                                 <AsyncStatus
                                     phase={moversPoll.error ? 'error' : moversPoll.updatedAt === null ? 'loading' : 'empty'}
-                                    text={moversPoll.error ? '排行尚未取得' : moversPoll.updatedAt === null ? '載入排行…' : '目前沒有排行資料'}
+                                    text={moversPoll.error ? quotaMessage(moversPoll.error) ?? '排行尚未取得' : moversPoll.updatedAt === null ? '載入排行…' : '目前沒有排行資料'}
                                 />
                             </span>
                         )}
