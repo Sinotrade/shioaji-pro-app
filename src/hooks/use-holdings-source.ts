@@ -9,6 +9,7 @@ import { positionRowsCurrent, positionRowsUnconfirmed, retryPositions, type Trad
 import type { Account } from '../lib/types/portfolio';
 import { getUsTradingState, refreshUsPositions, subscribeUsTradingState } from '../lib/us/us-trading-state';
 import { accountKey, holdingsView, type WatchlistHoldings } from '../lib/watchlist-holdings';
+import { useLastingQuery } from './use-lasting-query';
 
 const FILTER = 'sj-pro-watchlist-holdings-account';
 
@@ -82,7 +83,7 @@ export function useHoldingsSource(trading: TradingState): WatchlistHoldings {
     }, [missing, connected, loadError, positionsNeverRead]);
     // A query failure can be isolated by account. A stream gap or pending
     // reconciliation invalidates the shared baseline.
-    const unreconciled = q.reasons.some(reason => reason !== 'query-failed' && reason !== 'cost-estimate');
+    const unreconciled = useLastingQuery(q).reasons.some(reason => reason !== 'query-failed' && reason !== 'cost-estimate');
     const view = useMemo(() => {
         function status(a: Account) {
             const key = accountKey(a);

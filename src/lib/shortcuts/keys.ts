@@ -4,6 +4,7 @@
 // - Mod 在 macOS 是 ⌘，其他平台是 Ctrl；`Ctrl` 只出現在 macOS 的 ⌃。
 // - 主鍵用 KeyboardEvent.code 的名稱。e.key 是英文字母時照字母（Dvorak 等配置跟著鍵帽走）；
 //   其他情況看實體鍵位：注音輸入法、macOS 的 Option 會把 e.key 變成別的字。
+// - `Digit1-9` 是上排數字鍵 1 到 9 一組（K 線週期），一次改九個的修飾鍵。
 // - `*2` 結尾表示 0.6 秒內連按兩次（目前只有全部刪單）。
 // 修飾鍵固定排序 Ctrl → Mod → Alt → Shift，字串相等即同一個組合。
 
@@ -44,7 +45,7 @@ export function parseChord(chord: string): ParsedChord | null {
 const NAMED = new Set([
     'Escape', 'Enter', 'Tab', 'Space', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown',
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Backslash', 'Comma', 'Period', 'Semicolon',
-    'Quote', 'BracketLeft', 'BracketRight', 'Minus', 'Equal', 'Backquote',
+    'Quote', 'BracketLeft', 'BracketRight', 'Minus', 'Equal', 'Backquote', 'Digit1-9',
 ]);
 
 function isValidCode(code: string): boolean {
@@ -91,7 +92,7 @@ const KEY_CAP: Record<string, string> = {
 
 function keyCap(code: string, platform: Platform): string {
     if (code.startsWith('Key')) return code.slice(3);
-    if (code.startsWith('Digit')) return code.slice(5);
+    if (code.startsWith('Digit')) return code.slice(5).replace('-', '–');
     if (code.startsWith('Numpad')) return `Num ${code.slice(6)}`;
     if (platform === 'mac' && code === 'Backspace') return '⌫';
     return KEY_CAP[code] ?? code;
@@ -146,3 +147,9 @@ export function chordFromEvent(e: KeyEventLike, platform: Platform): string | nu
 }
 
 export const baseChord = (chord: string) => chord.replace(/\*2$/, '');
+
+// 實際會觸發的組合：`Alt+Digit1-9` → 九個，其他就是自己
+export const expandChord = (chord: string): string[] => {
+    const base = baseChord(chord);
+    return base.endsWith('Digit1-9') ? Array.from({ length: 9 }, (_, i) => base.replace('1-9', String(i + 1))) : [base];
+};

@@ -1953,7 +1953,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(api().tool).toBe('trend');
         await key({ key: '˙', code: 'KeyH', altKey: true });
         expect(api().tool).toBe('horizontal');
-        expect(toolShortcutOf({ code: 'KeyF', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toBe('fib');
+        expect(toolShortcutOf({ code: 'KeyF', key: 'ƒ', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toBe('fib');
         expect(undoKeyOf({ key: 'z', code: 'KeyZ', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false })).toBeNull();
     });
 

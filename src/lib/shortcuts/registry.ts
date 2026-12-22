@@ -6,11 +6,12 @@
 //
 // 這裡不放會送單的動作。要加，先讀 docs/design/README.md 的 UX-KEY-1、UX-TRADE-3、UX-TRADE-10。
 
-import { baseChord, chordText, isValidChord, parseChord, type Platform } from './keys';
+import { DRAWING_TOOL_DEFS } from '../chart-drawings';
+import { chordText, expandChord, isValidChord, parseChord, type Platform } from './keys';
 
 // 作用範圍：global＝視窗內任何地方；其餘＝焦點在那一種面板時
 export type Scope = 'global' | 'chart' | 'watchlist';
-export type Group = 'general' | 'drawing' | 'order' | 'list';
+export type Group = 'general' | 'panels' | 'tabs' | 'chart' | 'drawing' | 'order' | 'list';
 
 export interface ShortcutDef {
     id: string;
@@ -29,6 +30,9 @@ export interface ShortcutDef {
 
 export const GROUP_LABEL: Record<Group, string> = {
     general: '一般',
+    panels: '切到面板',
+    tabs: '面板裡的分頁',
+    chart: 'K 線圖',
     drawing: '畫圖工具',
     order: '下單與委託',
     list: '清單與視窗',
@@ -37,12 +41,15 @@ export const GROUP_LABEL: Record<Group, string> = {
 // 寫在標題旁邊：什麼時候按得到
 export const GROUP_WHEN: Record<Group, string> = {
     general: '打字時也可以',
+    panels: '打字時也可以；有好幾個時，再按一次換下一個',
+    tabs: '打字時也可以',
+    chart: '焦點在 K 線圖時',
     drawing: '焦點在 K 線圖時',
     order: '',
     list: '',
 };
 
-export const GROUP_ORDER: readonly Group[] = ['general', 'drawing', 'order', 'list'];
+export const GROUP_ORDER: readonly Group[] = ['general', 'panels', 'tabs', 'chart', 'drawing', 'order', 'list'];
 
 const edit = (id: string, label: string, group: Group, scope: Scope, key: string | null, extra: Partial<ShortcutDef> = {}): ShortcutDef =>
     ({ id, label, group, scope, keys: key ? [key] : [], editable: true, ...extra });
@@ -57,14 +64,25 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
     mainOnly(edit('settings.open', '開啟設定', 'general', 'global', 'Mod+Comma')),
     mainOnly(edit('layouts.open', '開啟版面庫', 'general', 'global', null)),
 
-    fixed('draw.trend', '趨勢線', 'drawing', 'chart', 'Alt+KeyT'),
-    fixed('draw.horizontal', '水平線', 'drawing', 'chart', 'Alt+KeyH'),
-    fixed('draw.vertical', '垂直線', 'drawing', 'chart', 'Alt+KeyV'),
-    fixed('draw.channel', '平行通道', 'drawing', 'chart', 'Alt+KeyP'),
-    fixed('draw.box', '方框', 'drawing', 'chart', 'Alt+KeyR'),
-    fixed('draw.fib', '斐波那契回撤', 'drawing', 'chart', 'Alt+KeyF'),
-    fixed('draw.text', '文字註記', 'drawing', 'chart', 'Alt+KeyN'),
-    fixed('draw.measure', '價差量測', 'drawing', 'chart', 'Alt+KeyM'),
+    mainOnly(edit('panel.watchlist', '自選清單', 'panels', 'global', 'Mod+Digit1')),
+    mainOnly(edit('panel.chart', 'K 線圖', 'panels', 'global', 'Mod+Digit2')),
+    mainOnly(edit('panel.ticket', '下單面板', 'panels', 'global', 'Mod+Digit3')),
+    mainOnly(edit('panel.flash', '閃電下單', 'panels', 'global', 'Mod+Digit4')),
+    mainOnly(edit('panel.positions', '持倉', 'panels', 'global', 'Mod+Digit5')),
+    mainOnly(edit('panel.orders', '委託', 'panels', 'global', 'Mod+Digit6')),
+    mainOnly(edit('panel.account', '帳務', 'panels', 'global', null)),
+    mainOnly(edit('panel.depth', '五檔', 'panels', 'global', null)),
+    mainOnly(edit('panel.tape', '成交明細', 'panels', 'global', null)),
+    mainOnly(edit('panel.conditional', '條件單管理', 'panels', 'global', null)),
+    mainOnly(edit('panel.assistant', 'AI Agent', 'panels', 'global', null)),
+
+    mainOnly(edit('tab.prev', '上一個分頁', 'tabs', 'global', 'Mod+Shift+BracketLeft')),
+    mainOnly(edit('tab.next', '下一個分頁', 'tabs', 'global', 'Mod+Shift+BracketRight')),
+
+    edit('chart.interval', '第 1–9 個常用週期', 'chart', 'chart', 'Alt+Digit1-9'),
+    edit('chart.hideDrawings', '隱藏／顯示全部畫圖', 'chart', 'chart', 'Alt+Shift+KeyH'),
+
+    ...DRAWING_TOOL_DEFS.map((t) => edit(`draw.${t.tool}`, t.label, 'drawing', 'chart', t.shortcut ? `Alt+Key${t.shortcut}` : null)),
     ctrlToo(fixed('draw.undo', '復原畫圖', 'drawing', 'chart', 'Mod+KeyZ')),
     ctrlToo(fixed('draw.redo', '重做畫圖', 'drawing', 'chart', 'Mod+Shift+KeyZ', 'Mod+KeyY')),
     fixed('draw.delete', '刪除選取的畫圖', 'drawing', 'chart', 'Delete', 'Backspace'),
@@ -83,10 +101,14 @@ export const defById = (id: string) => BY_ID.get(id);
 
 // 面板類型（BLOCK_META 的 key）→ 一覽裡排最前面的群組
 export const PANEL_GROUPS: Partial<Record<string, readonly Group[]>> = {
-    chart: ['drawing'],
+    chart: ['chart', 'drawing'],
     ticket: ['order'],
     combo: ['order'],
     watchlist: ['list'],
+    dock: ['tabs'],
+    conditional: ['tabs'],
+    company: ['tabs'],
+    assistant: ['tabs'],
 };
 
 export type Overrides = Readonly<Record<string, readonly string[]>>;
@@ -185,12 +207,17 @@ function takenKeys(d: ShortcutDef, overrides: Overrides, platform: Platform): re
 
 // 這個鍵在 d 的作用範圍內還給了哪些動作（以目前生效的鍵為準）
 export function findConflicts(d: ShortcutDef, chord: string, overrides: Overrides, platform: Platform): ShortcutDef[] {
-    const c = baseChord(chord);
+    const mine = new Set(expandChord(chord));
     return SHORTCUTS.filter((o) =>
-        o.id !== d.id && scopesOverlap(d.scope, o.scope) && takenKeys(o, overrides, platform).some((k) => baseChord(k) === c));
+        o.id !== d.id && scopesOverlap(d.scope, o.scope) && takenKeys(o, overrides, platform).some((k) => expandChord(k).some((c) => mine.has(c))));
 }
 
 export const quoteLabels = (defs: readonly ShortcutDef[]) => defs.map((d) => `「${d.label}」`).join('、');
+
+// 錄到的按鍵 → 要存的：數字一組的動作按 ⌥3 也是改成 ⌥1–9
+export const toBinding = (d: ShortcutDef, chord: string) =>
+    (isDigitGroup(d) ? chord.replace(/Digit[1-9]$/, 'Digit1-9') : chord);
+const isDigitGroup = (d: ShortcutDef) => !!d.keys[0]?.endsWith('Digit1-9');
 
 // 不看衝突的規則：回傳不能用的原因
 function invalidReason(d: ShortcutDef, chord: string, platform: Platform): string | null {
@@ -198,8 +225,11 @@ function invalidReason(d: ShortcutDef, chord: string, platform: Platform): strin
     if (!d.editable || !p || p.twice) return '這個按鍵不能使用';
     const text = chordText(chord, platform);
     if (NAVIGATION.test(p.code)) return `${text} 用來操作按鈕、清單與輸入框，不能使用`;
-    const reserved = reservedReason(chord, platform);
-    if (reserved) return `${text} 是${reserved}，不能使用`;
+    if (isDigitGroup(d) !== (p.code === 'Digit1-9')) return '這個動作用上排的數字鍵 1–9，請按修飾鍵加一個數字';
+    for (const c of expandChord(chord)) {
+        const reserved = reservedReason(c, platform);
+        if (reserved) return `${chordText(c, platform)} 是${reserved}，不能使用`;
+    }
     const functionKey = /^F\d+$/.test(p.code);
     if (functionKey) return null;
     const mod = p.mods.includes('Mod') || p.mods.includes('Ctrl');

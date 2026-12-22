@@ -5,7 +5,7 @@
 // shows the full, collapsible list; popouts only a compact badge.
 
 import { triggerCreditText } from '../lib/trigger-credit';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { dismissBracket } from '../lib/bracket';
 import { exitHoldText } from '../lib/bracket-core';
 import { ensureContract, useContract } from '../lib/contracts-cache';
@@ -37,11 +37,9 @@ import {
 } from '../lib/trigger-engine';
 import { fmtPrice } from '../lib/utils/format';
 import { focusMainWindow } from '../lib/window-role';
+import { StableLabel, usePressGuard } from './confirm-press';
 import * as styles from './pending-triggers.css';
 
-/** Clicks this soon after a button entered its confirm state are ignored: a
- * double-click must never pass a two-step confirmation. */
-export const CONFIRM_GUARD_MS = 400;
 /** An armed confirmation falls back to the plain button after this. */
 export const CONFIRM_TIMEOUT_MS = 10_000;
 
@@ -54,8 +52,11 @@ function detectedAt(at: number): string {
         : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${time}`;
 }
 
-function Row({ trigger, price, envNow, sending }: {
+const SENDING_TEXT = '送出處理中…（若開啟下單確認，請在主視窗確認）';
+
+function Row({ trigger, listed, price, envNow, sending }: {
     trigger: TriggerOrder;
+    listed: string; // the rows now shown: one leaving moves the others
     price: number | undefined;
     envNow: string | null;
     sending: boolean; // the main window is still processing a 送出 (e.g. its confirm dialog)
@@ -65,26 +66,21 @@ function Row({ trigger, price, envNow, sending }: {
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
     // two-step; the armed label follows the latest price until the 2nd click
-    const [confirm, setConfirmState] = useState<ConfirmStep | null>(null);
-    const armedAt = useRef(0);
-    const setConfirm = (step: ConfirmStep | null) => {
-        armedAt.current = Date.now();
-        setConfirmState(step);
-    };
-    /** false for a click that lands right after the button changed meaning */
-    const settled = () => Date.now() - armedAt.current >= CONFIRM_GUARD_MS;
+    const [confirm, setConfirm] = useState<ConfirmStep | null>(null);
     const here = !!trigger.env && trigger.env === envNow;
     // the tick feed belongs to the current environment only
     const shown = here ? price : undefined;
     const unpast = shown !== undefined && isPendingUnpast(trigger, shown);
+    // not the price: it moves no button, and a press must count while it crosses
+    const settled = usePressGuard([listed, confirm, busy, sending, message].join('|'), true);
     // no current price (stream down, environment changed): disarm 送出
     useEffect(() => {
-        if (shown === undefined) setConfirmState(c => c === 'send' || c === 'send-unpast' ? null : c);
+        if (shown === undefined) setConfirm(c => c === 'send' || c === 'send-unpast' ? null : c);
     }, [shown]);
     // an armed confirmation does not wait forever
     useEffect(() => {
         if (!confirm) return;
-        const timer = setTimeout(() => setConfirmState(null), CONFIRM_TIMEOUT_MS);
+        const timer = setTimeout(() => setConfirm(null), CONFIRM_TIMEOUT_MS);
         return () => clearTimeout(timer);
     }, [confirm]);
     const run = async (fn: () => Promise<unknown>) => {
@@ -107,6 +103,21 @@ function Row({ trigger, price, envNow, sending }: {
     const act = actionLabel(trigger);
     const style = exitStyleLabel(trigger);
     const credit = triggerCreditText(trigger);
+    const now = shown === undefined ? '' : fmtPrice(shown);
+    const sendLabels = {
+        plain: `立即送出${style}單`,
+        send: `再按一次確認：${style}${act}（目前 ${now}）`,
+        'send-unpast': `目前已未穿價：再按一次仍${style}${act}（目前 ${now}）`,
+        sending: '送出處理中',
+    };
+    const cancelLabels = trigger.bracketId ? { plain: '移除括號單', armed: '再按一次：移除括號單保護' }
+        : { plain: '取消這筆', armed: '再按一次：取消這筆' };
+    const unpastText = `目前已未穿價：現在送出仍${sendOutcomeText(trigger)}，需要多確認一次。`;
+    const note = message ? reveal(message)
+        : sending ? SENDING_TEXT
+            : !envNow ? '伺服器模式尚未確認，暫時不能送出'
+                : !here ? '這筆不屬於目前的伺服器環境，切回該環境才能送出'
+                    : unpast ? unpastText : '';
     const distance = shown === undefined ? null : distanceLabel(trigger, shown);
     const acct = trigger.account
         ? `${trigger.account.account_type === 'F' ? '期貨' : '證券'}帳戶 ${maskAccountId(trigger.account.account_id, priv)}`
@@ -148,41 +159,30 @@ function Row({ trigger, price, envNow, sending }: {
             <span className={styles.hint}>
                 {[acct, trigger.env ? `${protectionEnvLabel(trigger.env)}環境` : '環境未知'].filter(Boolean).join(' · ')}
             </span>
-            {!here && (
-                <span className={styles.message}>
-                    {envNow ? '這筆不屬於目前的伺服器環境，切回該環境才能送出' : '伺服器模式尚未確認，暫時不能送出'}
-                </span>
-            )}
-            {unpast && (
-                <span className={styles.message}>目前已未穿價：價格已經回到觸發價另一側。現在送出仍{sendOutcomeText(trigger)}，需要多確認一次。</span>
-            )}
-            {sending && <span className={styles.message}>送出處理中…（若開啟下單確認，請在主視窗確認）</span>}
-            {message && <span className={styles.message}>{reveal(message)}</span>}
             <div className={styles.actions}>
                 <button
-                    className={styles.primary}
+                    className={styles.send}
                     disabled={busy || sending || shown === undefined}
                     title={sendButtonTitle(trigger)}
                     onClick={() => {
+                        if (!settled()) return;
                         if (confirm !== 'send' && confirm !== 'send-unpast') {
                             setConfirm('send');
                             void requestPendingPrices().catch(() => undefined);
                             return;
                         }
-                        if (!settled()) return;
                         if (confirm === 'send' && unpast) { setConfirm('send-unpast'); return; }
                         resolve('send', confirm === 'send-unpast');
                     }}
                 >
-                    {sending ? '送出處理中'
-                        : confirm === 'send-unpast' ? `目前已未穿價：再按一次仍${style}${act}（目前 ${fmtPrice(shown)}）`
-                            : confirm === 'send' ? `再按一次確認：${style}${act}（目前 ${fmtPrice(shown)}）` : `立即送出${style}單`}
+                    <StableLabel all={Object.values(sendLabels)}
+                        label={sendLabels[sending ? 'sending' : confirm === 'send' || confirm === 'send-unpast' ? confirm : 'plain']} />
                 </button>
                 <button
                     className={styles.button}
                     disabled={busy}
                     title='先不送單；價格回到觸發價另一側、再次穿過時才會觸發'
-                    onClick={() => resolve('keep')}
+                    onClick={() => { if (settled()) resolve('keep'); }}
                 >
                     保留，等再次穿價
                 </button>
@@ -191,17 +191,20 @@ function Row({ trigger, price, envNow, sending }: {
                     disabled={busy}
                     title={trigger.bracketId ? '移除此括號單的追蹤與保護（同組停損停利一併移除）' : '刪除這筆觸價單，不送單'}
                     onClick={() => {
-                        if (confirm !== 'cancel') { setConfirm('cancel'); return; }
                         if (!settled()) return;
+                        if (confirm !== 'cancel') { setConfirm('cancel'); return; }
                         void run(() => trigger.bracketId
                             ? dismissBracket(trigger.bracketId)
                             : resolvePendingTrigger(trigger.id, 'cancel'));
                     }}
                 >
-                    {confirm === 'cancel'
-                        ? trigger.bracketId ? '再按一次：移除括號單保護' : '再按一次：取消這筆'
-                        : trigger.bracketId ? '移除括號單' : '取消這筆'}
+                    <StableLabel all={Object.values(cancelLabels)} label={confirm === 'cancel' ? cancelLabels.armed : cancelLabels.plain} />
                 </button>
+            </div>
+            {/* keeps its space while empty: the panel hangs from the bottom of
+              * the window, so a line coming or going would move the buttons */}
+            <div data-testid='pending-note'>
+                <StableLabel className={styles.note} label={note} all={[unpastText, SENDING_TEXT]} />
             </div>
         </div>
     );
@@ -237,7 +240,7 @@ export function PendingTriggers({ compact = false }: { compact?: boolean }) {
                     <div className={styles.hint}>
                         App 恢復盯價時，價格已經穿過這些單的觸發價。為了避免意外成交，系統先不送單，請逐筆決定。同一組停損停利（OCO）送出其中一筆後，其餘會自動取消。
                     </div>
-                    {pending.map(t => <Row key={t.id} trigger={t} price={prices[priceKeyOf(t)]} envNow={envNow} sending={sending.includes(t.id)} />)}
+                    {pending.map(t => <Row key={t.id} trigger={t} listed={pending.map(p => p.id).join(',')} price={prices[priceKeyOf(t)]} envNow={envNow} sending={sending.includes(t.id)} />)}
                 </>
             )}
         </div>

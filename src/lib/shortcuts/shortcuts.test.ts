@@ -12,7 +12,7 @@ const mem = vi.hoisted(() => {
 
 import { chordFromEvent, chordText, parseChord } from './keys';
 import { matchesShortcut } from './match';
-import { SHORTCUTS, checkBinding, defById, sanitizeOverrides } from './registry';
+import { SHORTCUTS, checkBinding, defById, effectiveKeys, sanitizeOverrides } from './registry';
 import { SHORTCUTS_STORAGE_KEY, __setShortcutPlatformForTests, changedShortcuts, clearBinding, getShortcutState, resetAllBindings, resetBinding, setBinding } from './store';
 
 const ev = (code: string, mods: Partial<Record<'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey', boolean>> = {}, key = '') =>
@@ -196,4 +196,17 @@ describe('存檔', () => {
 it('顯示：macOS 用符號，Windows 用文字', () => {
     expect(chordText('Mod+Shift+KeyZ', 'mac').replace(/\s/g, '')).toBe('⌘⇧Z');
     expect(chordText('Mod+Slash', 'win')).toBe('Ctrl+/');
+});
+
+describe('K 線週期：數字一組', () => {
+    it('和九個數字裡的任何一個重複都算衝突', () => {
+        expect(setBinding('chart.interval', 'Mod+Digit9')).toMatchObject({ level: 'conflict', others: expect.arrayContaining([defById('panel.chart')]) as unknown });
+        expect(setBinding('draw.ray', 'Alt+Digit5').level).toBe('conflict');
+    });
+    it('只能用數字鍵；其中一個被系統用掉就不能設', () => {
+        expect(setBinding('chart.interval', 'Alt+KeyG').level).toBe('block');
+        expect(setBinding('chart.interval', 'Mod+Shift+Digit1')).toMatchObject({ level: 'block', message: expect.stringContaining('截圖') as string });
+        expect(setBinding('chart.interval', 'Alt+Shift+Digit2').level).toBe('ok');
+        expect(chordText(effectiveKeys(defById('chart.interval')!, getShortcutState().overrides)[0]!, 'mac')).toBe('⌥⇧1–9');
+    });
 });

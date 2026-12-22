@@ -51,6 +51,13 @@ it('減量回 400（沒有回報）：被拒，可以再改', async () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
+it('減量回 400 但原因是閘道錯誤：結果不明，不說被拒', async () => {
+    answers({ message: '502: Bad Gateway' }, 400);
+    const e = await failure(updateOrderQty(id, 1));
+    expect(e).toMatchObject({ mutationOutcomeUnknown: true });
+    expect(e).not.toHaveProperty('orderRefused');
+});
+
 describe('證券刪單被拒：回報的編號是刪單自己的，書號才是原委託的', () => {
     const refusal = (over: Record<string, unknown> = {}) => ({ kind: 'order', market: 'stock', id: 'own-id', ordno: 'X0001', code: '2890', action: 'Sell', opType: 'Cancel', opCode: '88',
         opMsg: '該筆委託已無剩餘量，請檢查是否已成交', failed: true, raw: { state: 'StockOrder', data: { StockOrder: { order: { account: S }, contract: { code: '2890' } } } }, ...over });

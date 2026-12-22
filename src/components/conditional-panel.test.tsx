@@ -185,6 +185,19 @@ describe('ConditionalPanel', () => {
         expect(m.resolve).toHaveBeenCalledWith('tg-1', 'keep');
     });
 
+    it('「仍要送出」 replacing 確認送出 under the pointer: a quick press does not send', async () => {
+        m.sources = sources({ triggers: [trig({ pending: { price: 47800, at: 1, reason: 'restart' } })] });
+        m.resolve.mockRejectedValueOnce(new Error('目前已未穿價'));
+        const r = render();
+        await click(button(r, '現在送出'));
+        await click(button(r, '確認送出'));
+        m.resolve.mockClear();
+        await act(async () => { button(r, '仍要送出').props.onClick(); });
+        expect(m.resolve).not.toHaveBeenCalled();
+        await click(button(r, '仍要送出'));
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true });
+    });
+
     it('the pencil opens the edit form and history; saving sends a modify', async () => {
         m.sources = sources({ triggers: [trig({ history: [{ at: 1, text: '建立 · 測試' }] })] });
         const r = render();

@@ -9,7 +9,8 @@
 // 月份的商品（sameContractMonth）、同一單位（整股／零股分開，#204）、本交易日
 // （/order/trades 會帶前一時段的成交）：期貨用 futures-fifo 的 tradingDayStart
 // （前一日 15:00 夜盤起），股票用台北時間當日 00:00（flashTotalsSince）。
-import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type Trade } from './types/order';
+import { mayBeWorking } from './order-refusal';
+import type { AccountedTrade, Trade } from './types/order';
 import type { ContractBase } from './types/contract';
 import { stockDayStart, stockOrderConditions, type StockOrderConditions } from './stock-order-conditions';
 import { tradingDayStart } from './futures-fifo';
@@ -88,7 +89,7 @@ function counted(t: Trade, matches: (t: Trade) => boolean, since: number): boole
 /** 有效委託量＝原始委託 − 已刪，至少是已成交 */
 const effectiveQty = (t: Trade) => Math.max(t.status.deal_quantity, t.order.quantity - t.status.cancel_quantity);
 /** 仍在場上未成交的量（合計的「未成交」） */
-const workingQty = (t: Trade) => ACTIVE_ORDER_STATUSES.has(t.status.status) ? Math.max(0, effectiveQty(t) - t.status.deal_quantity) : 0;
+const workingQty = (t: Trade) => mayBeWorking(t) ? Math.max(0, effectiveQty(t) - t.status.deal_quantity) : 0;
 
 /** 合計「未成交」算到的委託，逐筆列出：買全刪／賣全刪的目標就是這一組（同一個
  * 判斷，按鈕上的筆數＝實際送出的刪單） */

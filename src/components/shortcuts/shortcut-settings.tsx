@@ -16,6 +16,7 @@ import {
     effectiveKeys,
     matchesQuery,
     quoteLabels,
+    toBinding,
     type BindingCheck,
     type ShortcutDef,
 } from '../../lib/shortcuts/registry';
@@ -112,7 +113,7 @@ function Row({ d, recording, onRecord, onStop }: { d: ShortcutDef; recording: bo
 
     const attempt = (chord: string, apply: (replace: boolean) => BindingCheck) => {
         const check = apply(false);
-        setPending(check.level === 'ok' ? null : { chord, check, apply });
+        setPending(check.level === 'ok' ? null : { chord: toBinding(d, chord), check, apply });
     };
     const mods = useRecorder(recording, platform, (chord) => {
         onStop();

@@ -15,7 +15,12 @@ export const cell = style({
     display: 'flex',
     flexDirection: 'column',
     minHeight: 0,
+    // 用快捷鍵切過來時才會拿到焦點（lib/shortcuts/panels.ts）
+    borderRadius: vars.radius.md,
+    ':focus-visible': { outline: `1px solid ${vars.color.accent}` },
 });
+// 自選清單的焦點在面板外框（data-panel-focus），K 線圖在圖表本體：外觀要一樣。用滑鼠點的不畫
+globalStyle(`${cell} [data-panel-focus]:focus-visible`, { outline: `1px solid ${vars.color.accent}`, borderRadius: vars.radius.md });
 
 globalStyle(`${cell} > *`, {
     flex: 1,

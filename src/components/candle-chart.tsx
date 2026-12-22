@@ -57,6 +57,7 @@ import {
 } from '../lib/chart-interval';
 import { anchoredBarTime, bucketAnchorKind } from '../lib/chart-bucket-anchor';
 import { ChartIntervalPicker } from './chart-interval-picker';
+import { useChartShortcuts } from '../hooks/use-chart-shortcuts';
 import {
     chartHasFocus,
     inOrderLabelArea,
@@ -2740,6 +2741,11 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+    useChartShortcuts(hostRef, `.${styles.wrap}`, {
+        interval: (n) => { const id = favoriteIntervals[n - 1]; if (id) pickInterval(id); },
+        // 和工具列的按鈕一樣：沒有畫圖時不作用
+        hideDrawings: () => { if (drawings.allHidden || drawings.drawings.length) drawings.setAllHidden(!drawings.allHidden); },
+    });
     // 隱藏全部畫圖中（#406）：圖上寫明，免得以為畫圖不見了。各自隱藏的物件不算在內
     const hiddenDrawings = drawings.allHidden ? drawings.drawings.filter((d) => !d.hidden).length : 0;
     const fillTip = showFills && fillsEnabled && !fillListOpen && shownMode === 'observe' && !drawings.tool && fillView.hoveredFills.length > 0;
@@ -2977,7 +2983,7 @@ export function CandleChart({
             </div>
             <div className={styles.chartRow}>
             <ChartDrawingTools api={drawings} />
-            <div ref={hostRef} className={styles.chartHost}>
+            <div ref={hostRef} className={styles.chartHost} data-panel-focus>
                 {fillTip && <ChartFillDetails
                     fills={fillView.hoveredFills} bar={fillView.hoveredBar} accountId={orderAccountView.active?.account_id} allAccounts={!!fillAccounts}
                     privacy={privacy} up={fillColors.buy} down={fillColors.sell} decimalsFor={ohlcDecimals} tooltip compact={hostWidth > 0 && hostWidth < 380} dateless={hostWidth > 0 && hostWidth < 380 && tf.minutes < 1440}

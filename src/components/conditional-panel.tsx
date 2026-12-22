@@ -57,7 +57,7 @@ import { useConditionalView, useStreamStatus, type ConditionalView } from '../li
 import { useConditionalSettings } from '../lib/conditional/settings';
 import { useBracketPolicy } from '../lib/conditional/bracket-policy';
 import { flattenSummary, pauseAll, pauseAllEligible, runFlatten } from '../lib/conditional/runtime';
-import { dismissFlattenLeftover } from '../lib/conditional/flatten-leftovers';
+import { dismissFlattenLeftover, isCloseUnknown } from '../lib/conditional/flatten-leftovers';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
@@ -71,6 +71,7 @@ import { BracketRearm } from './background-bracket-status';
 import { ConditionalSettingsDialog, FlattenDialog } from './conditional-dialogs';
 import { FORM_DEFAULTS, NewConditionalDialog, SendControl, sendOf, ValidityControl, validityOf, type SendState, type ValidityState } from './conditional-form';
 import { useLastPrice } from './conditional-ui';
+import { PRESS_GUARD_MS, usePressGuard } from './confirm-press';
 import * as styles from './conditional-panel.css';
 
 /** Window event: show (or open) the 條件單管理 panel. */
@@ -79,7 +80,7 @@ export const OPEN_CONDITIONAL_PANEL_EVENT = 'sj:open-conditional-panel';
 /** Width below which the panel switches to cards (dock / narrow column). */
 export const NARROW_PX = 640;
 /** Clicks this soon after a button changed meaning are ignored. */
-const CONFIRM_GUARD_MS = 400;
+const CONFIRM_GUARD_MS = PRESS_GUARD_MS;
 const CONFIRM_TIMEOUT_MS = 10_000;
 
 // ---- small hooks ----
@@ -215,6 +216,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
 }) {
     const { busy, message, run } = useRun();
     const confirm = useConfirmStep<Step>();
+    const messageSettled = usePressGuard(message?.text ?? '');
     const src = row.source;
     // the App takes background bracket decisions from the main window only
     const elsewhere = src.type === 'bgBracket' && !isMainWindow();
@@ -279,6 +281,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
         void run(async () => {
             await ensureServerMode(captureServerMode(), { notDone: '沒有再平倉' });
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
+            if (isCloseUnknown(o, src.leftover.env)) throw new Error('前一張平倉結果不明，請先核對委託；未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
@@ -286,7 +289,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
     // 操作欄：主要文字鈕｜其他動作｜編輯｜暫停／繼續｜刪除，靠右排（欄寬見 opsWidth）
     type Act = { key: string; label: string; title: string; run: () => void; tone?: 'primary' | 'danger' | 'plain'; expands?: boolean };
     const acts: Act[] = [];
-    if (message?.text.includes('未穿價') && pendingId) acts.push({ key: 'force', label: '仍要送出', title: '目前已未穿價；仍要依原設定送出一次', run: () => send(true), tone: 'danger' });
+    if (message?.text.includes('未穿價') && pendingId) acts.push({ key: 'force', label: '仍要送出', title: '目前已未穿價；仍要依原設定送出一次', run: () => { if (messageSettled()) send(true); }, tone: 'danger' });
     if (a.send) acts.push({ key: 'send', label: confirm.step === 'send' ? '確認送出' : '現在送出', title: '重新檢查行情、環境與帳戶後，依原設定送出一次', run: () => send(), tone: confirm.step === 'send' ? 'danger' : 'primary' });
     if (a.confirm) acts.push({ key: 'confirm', label: '確認成交', title: '展開確認這筆委託的結果', run: onToggle, tone: 'primary', expands: true });
     if (a.rearm) acts.push({ key: 'rearm', label: '重新啟用', title: '重新查詢持倉、確認口數後，在這個盤別重新開始盯停損停利；不會立即送單', run: onToggle, tone: 'primary', expands: true });
