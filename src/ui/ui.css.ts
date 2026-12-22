@@ -467,6 +467,22 @@ export const editorTabButton = style({
     '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px', justifyContent: 'center' } },
 });
 
+// 改名中：分頁維持開始改名時的寬度（元件寫在 style），太短的標題至少 10rem 才打得下字
+globalStyle(`${editorTab}[data-renaming]`, { minWidth: '10rem' });
+
+export const editorTabRename = style({
+    selectors: {
+        // 疊在 controls.css.ts 的 input 上：字和分頁標題一樣，焦點外框畫在裡面（分頁列會捲動，畫在外面會被切掉）
+        [`${editorTab} &`]: {
+            flex: 1,
+            minWidth: 0,
+            marginRight: vars.space[3],
+            padding: `0 ${vars.space[2]}`,
+        },
+        [`${editorTab} &:focus-visible`]: { boxShadow: `inset 0 0 0 1px ${vars.color.accent}` },
+    },
+});
+
 export const editorTabIcon = style({ display: 'inline-flex', flexShrink: 0 });
 
 export const editorTabLabel = style({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
