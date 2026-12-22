@@ -65,10 +65,11 @@ export function priceAlertNotification(n: PriceAlertNotice): { title: string; bo
 }
 
 export function sendPriceAlertSystemNotification(n: PriceAlertNotice): Promise<boolean> {
-    return send(() => priceAlertNotification(n));
+    return send(() => priceAlertNotification(n), () => getConditionalSettings().alertSystemNotify);
 }
 
-/** A stop / take (`word`) with an unknown result, or one that was not sent. */
+/** A stop / take (`word`) with an unknown result, or one that was not sent. Always:
+ * the price alert switch does not turn it off. */
 export function sendExitProblemSystemNotification(code: string, word: string, result: 'unknown' | 'not-sent'): Promise<boolean> {
     return send(() => ({
         title: `${code} ${word}${result === 'unknown' ? '可能沒有送出' : '未送出'}`,
@@ -76,12 +77,12 @@ export function sendExitProblemSystemNotification(code: string, word: string, re
     }));
 }
 
-/** Fire-and-forget: setting off, browser, no permission or any IPC error → nothing. */
-async function send(options: () => { title: string; body: string }): Promise<boolean> {
+/** Fire-and-forget: `wanted` false, browser, no permission or any IPC error → nothing. */
+async function send(options: () => { title: string; body: string }, wanted = () => true): Promise<boolean> {
     // everything inside the try: this runs from the trigger engine's firing
     // path, and nothing here may ever throw into it
     try {
-        if (!isTauri || !getConditionalSettings().alertSystemNotify) return false;
+        if (!isTauri || !wanted()) return false;
         const { isPermissionGranted } = await plugin();
         if (!(await isPermissionGranted())) return false;
         // the plugin's sendNotification() fires the IPC without awaiting it (an
