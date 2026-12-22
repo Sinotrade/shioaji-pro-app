@@ -287,6 +287,16 @@ function Row({ label, value }: { label: string; value: string }) {
 // Station：換筆後焦點移到這裡（不放在核准鈕），螢幕閱讀器會念出新的一筆
 type TitleProps = HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> };
 
+// Station 的委託條件可能很長（零股、信用、未指定），欄名不斷行、內容靠右換行
+function ConditionsRow({ value }: { value: string }) {
+    return (
+        <div className={styles.row}>
+            <span className={styles.rowLabel}>委託條件／倉別或交易單位</span>
+            <span className={styles.conditions}>{value}</span>
+        </div>
+    );
+}
+
 function ModifyDetails({ summary, station, title }: {
     summary: ModifySummary;
     station: StationOrder | null;
@@ -314,7 +324,7 @@ function ModifyDetails({ summary, station, title }: {
                 label="原委託"
                 value={`${sideLabel(original.action)} ${originalPrice} × ${qty(original.quantity, unit)}`}
             />
-            {station?.conditions && <Row label="委託條件／倉別或交易單位" value={station.conditions} />}
+            {station?.conditions && <ConditionsRow value={station.conditions} />}
             {summary.orderNo && <Row label="委託書號" value={summary.orderNo} />}
             {summary.seqno && <Row label="委託序號" value={summary.seqno} />}
             {summary.operation === 'cancel_order' ? (
@@ -364,10 +374,14 @@ function NewOrderDetails({ summary, station, title }: {
                 value={station?.priceText ?? priceLabel(summary.market, summary.price, station ? exactPrice : fmtPrice)}
             />
             <Row label="數量" value={qty(summary.quantity, summary.unit)} />
-            <Row
-                label="委託條件／倉別或交易單位"
-                value={station?.conditions ?? `${summary.orderType} · ${summary.effect}`}
-            />
+            {station?.conditions ? (
+                <ConditionsRow value={station.conditions} />
+            ) : (
+                <Row
+                    label="委託條件／倉別或交易單位"
+                    value={`${summary.orderType} · ${summary.effect}`}
+                />
+            )}
         </>
     );
 }
@@ -445,7 +459,7 @@ export function ApprovalView({
                             value={`Agent Station · ${PROVIDER_LABEL[source.provider] ?? source.provider}`}
                         />
                         <div className={styles.row}>
-                            <span className={styles.sessionLabel}>對話</span>
+                            <span className={styles.rowLabel}>對話</span>
                             <span className={styles.sessionTitle}>
                                 {source.sessionTitle ? quoted(source.sessionTitle) : '—'}
                             </span>
@@ -643,10 +657,20 @@ APPROVAL_FIXTURES['station-expiring'] = station(1, 3, { ttlMs: 5_000 });
 APPROVAL_FIXTURES['station-last'] = station(5, 5, { ttlMs: 30_000 });
 APPROVAL_FIXTURES['station-last'].source!.sessionTitle = '台指期夜盤與美股科技股連動觀察，含每日早上整理的重點與後續追蹤事項';
 APPROVAL_FIXTURES['station-incomplete'] = station(1, 3, { operation: 'place_comboorder', payload: {} });
+// CLI 沒填選項時的股票新單
 APPROVAL_FIXTURES['station-default'] = station(1, 1, {
+    accountId: 'S:9A95:0021234567',
     payload: {
-        contract: { code: 'CCFI6', security_type: 'FUT', exchange: 'TAIFEX' },
-        futures_order: { ...FIXTURE_FUTURES_ORDER, octype: undefined, account: FIXTURE_ACCOUNT },
+        contract: FIXTURE_CONTRACT,
+        stock_order: {
+            action: 'Buy',
+            price: 1000,
+            quantity: 1,
+            price_type: 'LMT',
+            time_in_force: 'ROD',
+            order_type: 'ROD',
+            account: FIXTURE_ORDER.account,
+        },
     },
 });
 APPROVAL_FIXTURES['station-production'] = station(1, 1, { environment: 'production' });

@@ -135,7 +135,7 @@ export const value = style({
 });
 
 // 對話標題可能很長：靠右換行，欄名不斷行
-export const sessionLabel = style({ flexShrink: 0, whiteSpace: 'nowrap' });
+export const rowLabel = style({ flexShrink: 0, whiteSpace: 'nowrap' });
 
 export const sessionTitle = style({
     minWidth: 0,
@@ -144,6 +144,8 @@ export const sessionTitle = style({
     overflowWrap: 'anywhere',
     color: vars.color.mutedForeground,
 });
+
+export const conditions = style([value, { minWidth: 0, marginLeft: vars.space[4], textAlign: 'right' }]);
 
 // Agent Station：畫面說不清楚的單，不能核准的原因
 export const blocked = style({ fontSize: vars.fontSize[3], color: vars.color.danger });
