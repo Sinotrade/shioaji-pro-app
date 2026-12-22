@@ -1,12 +1,15 @@
 // src/hooks/use-hotkeys.ts — global trading hotkeys.
 // B/S: switch order tickets to buy/sell · Esc Esc: cancel all orders
-// (opt-in via 風控 settings, default off) · Cmd/Ctrl+K: symbol palette.
+// (opt-in via 風控 settings, default off) · Cmd/Ctrl+K: symbol palette
+// （這一個可以在 設定 → 快捷鍵 改鍵；其他「隨時可用」的動作在 use-shortcut-keys.ts）.
 // Ignored while typing in form fields.
 // 改 Esc 或快捷鍵之前，先讀 docs/design/ux-guidelines.md〈Esc〉〈鍵盤與快捷鍵〉。
 
 import { useEffect } from 'react';
 import { noteEscPress, resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { getRiskSettings } from '../lib/risk';
+import { isComposingKey, keyboardHeld, layerOpen, worksWhileTyping } from '../lib/shortcuts/guards';
+import { matchesShortcut } from '../lib/shortcuts/match';
 import { cancelAllOrders, notify } from '../lib/trade';
 
 export const TICKET_ACTION_EVENT = 'sj-ticket-action';
@@ -58,9 +61,13 @@ export function useHotkeys({
             // OS key auto-repeat must never count — holding Esc a beat too
             // long would otherwise arm AND fire cancel-all in one press
             if (e.repeat) return;
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            if (matchesShortcut('palette.open', e)) {
+                // 組字中的按鍵屬於輸入法
+                if (isComposingKey(e) || keyboardHeld()) return;
+                if (!worksWhileTyping(e) && isTyping()) return;
                 e.preventDefault();
-                onOpenPalette();
+                // 委託確認或對話框開著時不疊開
+                if (!layerOpen()) onOpenPalette();
                 return;
             }
             if (e.key === 'Escape') {

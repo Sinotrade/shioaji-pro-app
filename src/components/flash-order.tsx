@@ -51,6 +51,8 @@ import { displayBook } from '../lib/display-book';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
 import { useBookLock } from '../hooks/use-book-lock';
+import { useSessionValues } from '../hooks/use-session-values';
+import { sessionLimits, sessionReference } from '../lib/limit-state';
 import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
 import type { Snapshot } from '../lib/types/market';
@@ -816,15 +818,16 @@ function FlashOrderTw({
     const last = odd
         ? (oddTrade ? Number(oddTrade.close) : null)
         : lotLast;
-    // 價差對照只用成交價（即時或快照），不拿參考價充數
-    const tradedLast = quote?.tick ? Number(quote.tick.close) : initialSnapshot?.close || null;
+    // 價差對照與觸價方向只用成交價（即時或快照），不拿參考價充數；試撮中用當天最後一筆真成交，沒有就沒有
+    const lotTrade = realTrade(quote);
+    const tradedLast = lotTrade ? Number(lotTrade.close) : quote?.tick ? null : initialSnapshot?.close || null;
     const lastVol = odd
         ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
     // ladder centre: the shown unit's last trade, else the regular-lot price
     const centerPrice = last ?? lotLast;
-    const limitUp = contract.limit_up || 0;
-    const limitDown = contract.limit_down || 0;
+    // 選擇權夜盤不知道漲跌停：0＝不限制（#659）
+    const { up: limitUp, down: limitDown, reference: sessionRef } = useSessionValues(contract);
 
     // refs so hot-path callbacks stay referentially stable (rows are memo'd)
     const contractRef = useRef(contract);
@@ -844,7 +847,8 @@ function FlashOrderTw({
     // 啟用時的商品與單位：換商品或單位一變（含外部改變）立即失效，不等
     // effect 解除，數量保留時也不會把上一檔的啟用帶到新商品。
     // 面板寬度換了點法（收起／展開觸價欄）也一樣：Alt＋點不能從觸價單變成限價單
-    const armKey = `${contract.code}:${unitKey}:${creditKey}:${orderKey}:${linkKey}:${paused ? 'paused' : ''}:${triggerLayout}`;
+    // 漲跌停變了（換檔、選擇權進夜盤）價位列會移動：同一個位置不再是原本的價，也要重新啟用
+    const armKey = `${contract.code}:${unitKey}:${creditKey}:${orderKey}:${linkKey}:${paused ? 'paused' : ''}:${triggerLayout}:${limitUp}:${limitDown}`;
     const armedKey = useRef(armKey);
     const armedQtyCurrent = armedMemQty.current === rememberedQty;
     armedRef.current = armed && armedAccountKey.current === accountKey && armedKey.current === armKey && armedQtyCurrent && !paused;
@@ -872,7 +876,7 @@ function FlashOrderTw({
     // Account and unit changes still disarm an active ladder.
     useEffect(() => {
         setArmed(false);
-    }, [contract.code, accountKey, lot, creditKey, orderKey, linkKey, paused, triggerLayout]);
+    }, [contract.code, accountKey, lot, creditKey, orderKey, linkKey, paused, triggerLayout, limitUp, limitDown]);
     // 記住的數量被外部改掉（例如切換版面）：點價下單解除
     useEffect(() => {
         if (armed && !armedQtyCurrent) setArmed(false);
@@ -1064,8 +1068,10 @@ function FlashOrderTw({
                 const c = contractRef.current;
                 let n = stepPrice(c, a, -ticks);
                 // scrolling stops at the price limits
-                if (c.limit_up > 0 && n > c.limit_up) n = c.limit_up;
-                if (c.limit_down > 0 && n < c.limit_down) n = c.limit_down;
+                const limits = sessionLimits(c);
+                if (n <= 0) return a;
+                if (limits.up > 0 && n > limits.up) n = limits.up;
+                if (limits.down > 0 && n < limits.down) n = limits.down;
                 return n;
             });
         };
@@ -1263,6 +1269,7 @@ function FlashOrderTw({
         if (!armedRef.current || !capturedAccount) return;
         const oddLot = oddRef.current;
         const capturedContract = contractRef.current;
+        const capturedLimits = sessionLimits(capturedContract);
         const isContextCurrent = captureContext();
         const q = Math.max(1, qtyRef.current);
         if (expiredNow()) {
@@ -1337,7 +1344,7 @@ function FlashOrderTw({
                 // 市價：最近成交價；還沒有成交（開盤前、零股還沒撮合）用最佳買賣價、整股成交價，
                 // 都沒有就用交易所今天的參考價（平盤價，商品資料裡就有）
                 const refPrice = price === null
-                    ? triggerPriceRef.current ?? (action === 'Buy' ? ask : bid) ?? lastTradeRef.current ?? (Number(capturedContract.reference) || null)
+                    ? triggerPriceRef.current ?? (action === 'Buy' ? ask : bid) ?? lastTradeRef.current ?? sessionReference(capturedContract)
                     : action === 'Buy' && ask !== null && price > ask ? ask
                     : action === 'Sell' && bid !== null && price < bid ? bid : price;
                 if (!refPrice) throw new Error('沒有成交價、五檔或參考價，無法計算停損停利，這筆沒有送出');
@@ -1346,7 +1353,7 @@ function FlashOrderTw({
                 if (typeof ticks === 'string') throw new Error(ticks);
                 // 超出漲跌停只提醒（確認框、送出通知都寫），不擋單
                 const beyond = protectWarnings(prot.protect, { contract: capturedContract, price: refPrice,
-                    limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
+                    limitUp: capturedLimits.up, limitDown: capturedLimits.down }, [action]).map(w => w.text);
                 const beyondText = beyond.length ? `・提醒：${beyond.join('；')}` : '';
                 const background = ladderBackgroundRef.current;
                 const result = await flashPlaceBracket({
@@ -1432,6 +1439,7 @@ function FlashOrderTw({
         const capturedAccount = accountRef.current;
         if (!armedRef.current || !capturedAccount) return;
         const capturedContract = contractRef.current;
+        const capturedLimits = sessionLimits(capturedContract);
         const fail = (body: string) => notify({ kind: 'err', title: '⚡ 觸價單未建立', body });
         if (pausedRef.current) return;
         if (expiredNow()) { fail(CONTRACT_EXPIRED); return; }
@@ -1481,7 +1489,7 @@ function FlashOrderTw({
                 if (typeof result === 'object') { fail(result.error); return; }
                 // 超出漲跌停只提醒（觸價單沒有確認框）
                 const beyond = protectWarnings(prot.protect, { contract: capturedContract, price,
-                    limitUp: capturedContract.limit_up, limitDown: capturedContract.limit_down }, [action]).map(w => w.text);
+                    limitUp: capturedLimits.up, limitDown: capturedLimits.down }, [action]).map(w => w.text);
                 // the window engine announces its own triggers; the background one does not
                 if (ladderBackgroundRef.current) {
                     notify({ kind: 'info', title: '⚡ 觸價單已掛・附停損停利（背景執行）', body: `${capturedContract.code} 成交價 ${condition === 'above' ? '≥' : '≤'} ${fmtPrice(price)} → ${action === 'Buy' ? '買' : '賣'} ${q}・${flashProtectText(prot.protect, ticks, true)}${beyond.length ? `・提醒：${beyond.join('；')}` : ''}` });
@@ -2198,7 +2206,7 @@ function FlashOrderTw({
                     <FlashProtectStrip
                         compact
                         openRef={openProtectRef}
-                        quote={{ contract, price: triggerPriceRef.current ?? (Number(contract.reference) || null), limitUp, limitDown }}
+                        quote={{ contract, price: triggerPriceRef.current ?? sessionRef, limitUp, limitDown }}
                         protect={panelOrder.protect}
                         block={protectBlock}
                         protectedQty={ladder.protectedQty > 0 ? maskMoney(String(ladder.protectedQty), privMoney) : null}
@@ -2377,7 +2385,7 @@ function FlashOrderTw({
                 重算列數、頂端價格位移一檔，游標下的價位會換掉（可能點錯價下單或刪單） */}
             <div className={styles.totalsRow} data-testid='flash-notices'>
                 {lock && <BookLockLabel lock={lock} />}
-                {odd && display?.simtrade && <TrialBadge />}
+                {!lock && display?.simtrade && <TrialBadge />}
                 {display?.source === 'snapshot' && <span title={display.time}>快照一檔</span>}
                 {/* 市價委託在梯子上看不到（漲停／跌停價不在畫面上、試撮時段）就寫在這裡 */}
                 {([['buy', mktBid, MKT_UP, '買'], ['sell', mktAsk, MKT_DOWN, '賣']] as const).map(([side, v, row, word]) => {

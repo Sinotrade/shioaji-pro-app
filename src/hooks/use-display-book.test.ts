@@ -96,3 +96,24 @@ it('上市股票 2316、7765：價格 0 的檔位照算市價量', async () => {
     expect(book.bidMarket).toBe(1539);
     expect(book.bids).toEqual([{ price: 369, vol: 368 }, { price: 368.5, vol: 1 }, { price: 367, vol: 1 }, { price: 366, vol: 4 }]);
 });
+
+it('since: a stored snapshot from before is not used and the server is asked once (#659)', async () => {
+    const { useSnapshotBaseline } = await import('./use-display-book');
+    const store = await import('../lib/market-snapshot-store');
+    const c = mocks.contract('TXO1');
+    const at = (datetime: string, close: number) => ({ ...snap('TXO1'), datetime, close }) as Snapshot;
+    const day = Promise.resolve([at('2026-12-22 13:44:00', 500)]);
+    store.observeMarketSnapshots([c], day);
+    await day;
+    mocks.fetch.mockResolvedValue([at('2026-12-22 19:00:00', 300)]);
+    let shown: Snapshot | undefined;
+    function Night({ since }: { since: number }) { shown = useSnapshotBaseline('TXO1', undefined, c, since).snapshot; return null; }
+    let root!: ReactTestRenderer;
+    const since = Date.parse('2026-12-22T15:00:00+08:00');
+    await act(async () => { root = create(createElement(Night, { since })); }); roots.push(root);
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    expect(shown?.close).toBe(300);
+    await act(async () => { root.update(createElement(Night, { since: since + 86_400_000 })); }); // 下一晚：再問一次，舊的不算
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(shown).toBeUndefined();
+});

@@ -15,6 +15,7 @@ import { vars } from '../theme.css';
 import { contractMarket } from '../lib/contract-market';
 import type { IntlPosition, UsAmount } from '../lib/types/us';
 import { decIsPositive, fmtDec } from '../lib/us/decimal';
+import { StableLabel, usePressGuard } from './confirm-press';
 import * as styles from './bottom-dock.css';
 
 export const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
@@ -226,6 +227,7 @@ export function ConfirmButton({
     onConfirm: () => void;
 }) {
     const [confirming, setConfirming] = useState(false);
+    const settled = usePressGuard(String(confirming));
     useEffect(() => {
         if (!confirming) return;
         const t = setTimeout(() => setConfirming(false), 3000);
@@ -240,6 +242,7 @@ export function ConfirmButton({
             disabled={disabled}
             title={title}
             onClick={() => {
+                if (!settled()) return;
                 if (confirming) {
                     setConfirming(false);
                     onConfirm();
@@ -248,7 +251,7 @@ export function ConfirmButton({
                 }
             }}
         >
-            {confirming ? confirmLabel : label}
+            <StableLabel label={confirming ? confirmLabel : label} all={[label, confirmLabel]} />
         </button>
     );
 }

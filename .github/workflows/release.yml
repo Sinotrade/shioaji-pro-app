@@ -94,7 +94,8 @@ jobs:
             target: x86_64-pc-windows-msvc
             sidecar: Windows-x86_64.zip
             mkcert: windows-amd64.exe
-            args: ''
+            # .exe 安裝程式的頁面與範本（installer/windows/README.md）；.msi 不受影響
+            args: '--config installer/windows/tauri.conf.json'
 
     runs-on: ${{ matrix.platform }}
     steps:

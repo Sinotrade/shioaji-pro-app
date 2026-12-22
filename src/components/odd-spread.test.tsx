@@ -173,6 +173,8 @@ it.each(['買整 → 賣零', '買零 → 賣整'])('未達成本（%s）：第�
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(text(executeButton(direction))).toContain('再按一次確認 · 虧損');
     expect(executeButton(direction).props.className).not.toBe(warningClass);
+    await act(async () => { executeButton(direction).props.onClick(); }); // a double-click never sends
+    expect(mocks.start).not.toHaveBeenCalled();
     await act(async () => { vi.advanceTimersByTime(4999); executeButton(direction).props.onClick(); });
     expect(mocks.start).toHaveBeenCalledTimes(1);
     expect(mocks.start.mock.calls[0]![0].plan.direction).toBe(direction === '買整 → 賣零' ? 'buyRoundSellOdd' : 'buyOddSellRound');
@@ -279,7 +281,9 @@ it('虧損第二次確認後仍依設定跳委託確認，期間價差改變則�
     mocks.confirm.mockImplementationOnce(() => new Promise(resolve => { approve = resolve; }));
     await render({ feed: lossFeed });
     await act(async () => { executeButton().props.onClick(); });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600);
     await act(async () => { executeButton().props.onClick(); });
+    now.mockRestore();
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
     expect(mocks.start).not.toHaveBeenCalled();
     await rerender({ feed: { ...lossFeed, odd: { ...lossFeed.odd, bids: [{ price: 1075, vol: 5000 }] } } });
@@ -646,4 +650,16 @@ it('確認期間變成試撮：不送出', async () => {
     await rerender({ feed: { ...feed, oddBookTrial: true } as OddSpreadFeed });
     await act(async () => { answer(true); });
     expect(mocks.start).not.toHaveBeenCalled();
+});
+
+it('第二腳等試撮結束：顯示等待補單，不能以最新價補單，仍可取消', async () => {
+    await render({ execs: [rec({
+        phase: 'hedgeDecision',
+        slots: [{ key: 'odd:0', leg: 'odd', action: 'Sell', price: 1095, quantity: 1000, status: 'filled', filled: 1000, orderId: 'A' }],
+        pendingHedge: { leg: 'round', action: 'Buy', quantity: 1, reason: '試撮中，等第一筆真正的五檔再補單', orders: [], version: 2, waiting: 1 },
+    })] });
+    expect(text(view.root)).toContain('試撮中，等待補單');
+    expect(button('以最新價補單').props.disabled).toBe(true);
+    await act(async () => { button('取消').props.onClick(); });
+    expect(mocks.action).toHaveBeenCalledWith('os-1', { type: 'hedgeDecline', version: 2 });
 });

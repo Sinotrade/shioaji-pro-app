@@ -142,7 +142,8 @@ export async function cancelUsTrade(row: AccountedUsTrade, opts: { readAttempts?
         if (trade?.order?.id) observeUsTrade(trade, account);
     } catch (error) {
         if (isUsCancelTooEarly(error instanceof Error ? error.message : String(error))) throw new UsCancelTooEarlyError();
-        throw Object.assign(new Error(usErrorText(error)), { cause: error });
+        const unknown = (error as { mutationOutcomeUnknown?: boolean } | null)?.mutationOutcomeUnknown === true;
+        throw Object.assign(new Error(usErrorText(error)), { cause: error, ...(unknown ? { mutationOutcomeUnknown: true as const } : {}) });
     }
     const attempts = opts.readAttempts ?? 3;
     for (let i = 0; i < attempts; i++) {

@@ -2740,22 +2740,28 @@ function lookUpUnknown(id: string, n = 0) {
 }
 /** An unknown send listed as Failed without a reason or a number: the list may
  * not have caught up. It is a refusal only at the last lookup. */
-const tooEarly = (rec: ExitRecord, trade: Trade) => isUnsettled(rec) && trade.status.status === 'Failed' && isResultUnknown(trade, true)
-    && Date.now() - rec.at < UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) - 1000;
+const tooEarly = (rec: ExitRecord, trade: Trade) => isUnsettled(rec) && trade.status.status === 'Failed' && isResultUnknown(trade, true) && !lastLookup(rec);
+const lastLookup = (rec: ExitRecord) => Date.now() - rec.at >= UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) - 1000;
 const isUnsettled = (e: ExitRecord) => e.status === 'unknown' && !e.acknowledged;
 
 /** Order ids this app got as the answer of a send: never someone else's. */
 const answered = new Set<string>();
 /** The answer had no order id: bind the one listed order that has the same
  * content and came after the send. None, several, or another such send without
- * its answer yet: look again later, at last the user settles it (我已核對). */
+ * its answer yet: look again later, at last the user settles it (我已核對).
+ * One that ended unfilled frees the other side, and may be the user's own
+ * while this send's order is not listed yet: only at the last lookup. */
+const ANSWER_LAG_MS = 10_000; // an order placed later than this after the answer is another one
 async function findSent({ id, env, account }: ExitRecord): Promise<boolean> {
     const rows = await refreshProtectionTrades(env, account);
     const rec = exits.find(e => e.id === id);
     if (!rec?.sent || rec.orderId || !isUnsettled(rec) || currentProtectionEnv() !== env || openSendsLike(rec.sent, rows) !== 1) return false;
-    const found = ordersLike(rec.sent, rows).filter(t => isExitRow(t, rec) && !answered.has(t.order.id) && !exits.some(e => e.orderId === t.order.id));
-    const orderId = found[0]?.order.id;
-    if (!orderId || found.length !== 1) return false;
+    const found = ordersLike(rec.sent, rows).filter(t => isExitRow(t, rec) && !answered.has(t.order.id) && !exits.some(e => e.orderId === t.order.id)
+        && (t.status.order_ts ?? 0) * 1000 <= rec.at + ANSWER_LAG_MS);
+    const row = found[0];
+    if (!row || found.length !== 1) return false;
+    if ((row.status.cancel_quantity > 0 || ['Cancelled', 'Failed'].includes(row.status.status)) && !lastLookup(rec)) return false;
+    const orderId = row.order.id;
     closeSend(rec.sent);
     updateExit(id, x => ({ ...x, orderId }));
     for (const report of recentReportsFor(envBase(env), orderId)) applyExitReport(report, envBase(env));

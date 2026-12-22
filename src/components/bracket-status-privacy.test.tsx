@@ -51,6 +51,22 @@ it('hides the OCO protected quantity under 遮金額', async () => {
     expect(text(view.root)).toContain('OCO 保護 •••••');
 });
 
+it('a double-click never removes a live protection', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        const { dismissBracket } = await import('../lib/bracket');
+        m.plans = [plan()];
+        await render();
+        const press = async (re: RegExp) => act(async () => { view.root.findAllByType('button').find(b => re.test(text(b)))!.props.onClick(); });
+        await press(/移除追蹤/);
+        await press(/再按一次：移除並撤銷保護/);
+        expect(dismissBracket).not.toHaveBeenCalled();
+        vi.setSystemTime(Date.now() + 600);
+        await press(/再按一次：移除並撤銷保護/);
+        expect(dismissBracket).toHaveBeenCalledWith('bk-1');
+    } finally { vi.useRealTimers(); }
+});
+
 it('#563 括號單剩餘進場單為共用 id 時顯示停用原因', async () => {
     m.plans = [plan({ seqno: '000000', filled: 1, entryClosed: false, exit: { status: 'working', kind: 'stop', quantity: 1, filled: 0, fills: {}, at: 1 } })];
     await render();
