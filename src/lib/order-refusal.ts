@@ -3,6 +3,8 @@
 // result, like our own HTTP timeout, never a refusal: nothing is sent again,
 // and the order's reports or the order list settle it.
 
+import { ACTIVE_ORDER_STATUSES } from './types/order';
+
 interface Answer { status?: string | null; status_code?: string | number | null; msg?: string | null }
 
 // 74010-74014: 「處理中, 請再確認委託狀態」, without any order id. 74015: 「忙線中」.
@@ -14,11 +16,11 @@ const saysUnknown = (code: unknown, msg: string) =>
     UNKNOWN_CODES.has(String(code ?? '').trim()) || UNKNOWN_TEXTS.some(text => msg.includes(text));
 
 /** Failed (or a row `withUnknownResult` marked) without saying whether the
- * order stands. No message at all: the server did not know the code either. */
+ * order stands. A code without any message: the server does not know it either. */
 export function isResultUnknown(s: Answer | null | undefined): boolean {
     if (s?.status !== 'Failed' && s?.status !== 'Inactive') return false;
     const msg = String(s.msg ?? '').trim();
-    return !msg || saysUnknown(s.status_code, msg);
+    return (!msg && s.status_code != null) || saysUnknown(s.status_code, msg);
 }
 
 /** The broker really refused the order: it does not stand. */
@@ -46,4 +48,62 @@ export function resultUnknownError(trade: { status: Answer; order?: { id?: strin
 export function unknownOrderId(e: unknown): string | undefined {
     const x = e as { mutationOutcomeUnknown?: boolean; orderId?: unknown } | null;
     return x?.mutationOutcomeUnknown === true && typeof x.orderId === 'string' && x.orderId ? x.orderId : undefined;
+}
+
+/** 仍可能在場上：有效的委託，以及送單結果不明但有委託編號的（佔持股、可刪單，
+ * 直到回報或查詢確認）。沒有編號的不算：真的成立時會以另一筆新委託出現，由那
+ * 一筆計入，同一批股數不會佔兩次。SDK 的空白佔位列（沒有代碼也沒有訊息）不算 */
+export function mayBeWorking({ order, status: s }: { order: { id?: string | null }; status: Answer }): boolean {
+    return ACTIVE_ORDER_STATUSES.has(s.status ?? '')
+        || (s.status === 'Inactive' && !!order.id && !!(s.status_code || s.msg) && isResultUnknown(s));
+}
+
+/** What a send asked for. An answer without an order id leaves only this to
+ * find the order by: if it stands, it is listed later under a new id. */
+export interface SentOrder {
+    at: number; // ms, before the request left
+    code: string;
+    action: string;
+    price: number;
+    quantity: number;
+    price_type: string;
+    order_lot?: string;
+    order_cond?: string;
+    custom_field?: string;
+}
+interface ListedOrder {
+    order: { id: string; action: string; price: number; quantity: number; price_type?: string; order_lot?: string; order_cond?: string; custom_field?: string };
+    status: Answer & { order_ts?: number };
+}
+
+const unknownSends: SentOrder[] = [];
+const CONTENT = ['code', 'action', 'price', 'quantity', 'price_type', 'order_lot', 'order_cond', 'custom_field'] as const;
+/** Sends of this window with an unknown result and the same content, this one
+ * included: with two, one listed order could be either. */
+export const unknownSendsLike = (s: SentOrder): number =>
+    unknownSends.filter(x => CONTENT.every(k => (x[k] ?? '') === (s[k] ?? ''))).length;
+
+/** `send`, its error carrying what was sent when the order may stand. */
+export async function rememberSent<T>(sent: SentOrder, send: Promise<T>): Promise<T> {
+    try { return await send; } catch (e) {
+        if (e && typeof e === 'object' && !(e as { mutationNotStarted?: boolean }).mutationNotStarted) {
+            Object.assign(e, { sentOrder: sent });
+            unknownSends.push(sent);
+        }
+        throw e;
+    }
+}
+export const sentOrderOf = (e: unknown): SentOrder | undefined => (e as { sentOrder?: SentOrder } | null)?.sentOrder;
+
+/** Listed orders that can be this send, by content and time (the caller checks
+ * account and product). Not exactly one: the user decides. */
+export function ordersLike<T extends ListedOrder>(sent: SentOrder, rows: readonly T[]): T[] {
+    return rows.filter(({ order: o, status }) => !!o.id && !isResultUnknown(status)
+        && o.action === sent.action && o.quantity === sent.quantity
+        && (o.price_type ?? sent.price_type) === sent.price_type
+        && (sent.price_type !== 'LMT' || o.price === sent.price)
+        && (o.order_lot || 'Common') === (sent.order_lot || 'Common')
+        && (o.order_cond || 'Cash') === (sent.order_cond || 'Cash')
+        && (o.custom_field || '') === (sent.custom_field || '')
+        && (status.order_ts ?? 0) * 1000 >= sent.at - 2000);
 }

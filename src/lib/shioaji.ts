@@ -14,7 +14,7 @@ import { markConfirmedCancellation, observeTradeMutation } from './trade-mutatio
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
-import { isResultUnknown, resultUnknownError, withUnknownResult } from './order-refusal';
+import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult, type SentOrder } from './order-refusal';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
@@ -1067,6 +1067,9 @@ function ensureAccepted<
     return t;
 }
 
+const sentOrder = (code: string, { action, price, quantity, price_type, custom_field, order_lot, order_cond }: FuturesOrderReq & Partial<Pick<StockOrderReq, 'order_lot' | 'order_cond'>>
+    | StockOrderReq): SentOrder => ({ at: Date.now(), code, action, price, quantity, price_type, custom_field, order_lot, order_cond });
+
 /** An order whose result is unknown is listed as 未確認 when it has an id: a
  * later report or 更新委託 corrects the same row. */
 const answeredTrade = (account: Account) => (trade: Trade): Trade => {
@@ -1094,14 +1097,14 @@ export function placeStockOrder(
     const selected = account ?? accountFor('S');
     // 回應前先到的現股賣出成交可能是當沖先賣：送單期間持倉等這個回應補旗標
     const requestDone = beginStockOrderRequest(selected);
-    return sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    return rememberSent(sentOrder(contractKey(contract).code, order), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
         stock_order: { ...order, account: selected },
     }, selected, opts).then(answeredTrade(selected)).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
         noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, selected);
-    }).finally(requestDone);
+    })).finally(requestDone);
 }
 
 export function placeFuturesOrder(
@@ -1115,10 +1118,10 @@ export function placeFuturesOrder(
     const problem = futuresOrderProblem(order);
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
-    return sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    return rememberSent(sentOrder(orderableKey(contract).code, order), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
-    }, selected, opts).then(answeredTrade(selected)).then(trade => observeTradeResponse(trade, selected));
+    }, selected, opts).then(answeredTrade(selected)).then(trade => observeTradeResponse(trade, selected)));
 }
 
 /** Preflight for cancel/update. Shioaji 1.7.6 fixed Sinotrade/Shioaji#235

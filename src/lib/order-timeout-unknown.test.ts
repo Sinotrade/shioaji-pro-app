@@ -14,7 +14,8 @@ import { classifyOrderError } from './order-outcome';
 import { observeServerInfo, beginServerInfoRequest, forgetServerInfo } from './server-info-store';
 import { fetchTrades, placeComboOrder, placeFuturesOrder, placeStockOrder, type ServerInfo } from './shioaji';
 import { listingRowFinality } from './bracket-core';
-import { isRefusalReport } from './order-refusal';
+import { remainingWorkingOrderQuantity } from './working-order-quantity';
+import { isRefusalReport, ordersLike, sentOrderOf } from './order-refusal';
 import { onTradeResponse } from './trade-observations';
 import { placeUsOrder, fetchUsTrades } from './us/us-api';
 
@@ -103,4 +104,21 @@ it('a listed row or a report ends an order only when it is a real refusal', () =
     expect(isRefusalReport(report)).toBe(true);
     expect(isRefusalReport({ ...report, opMsg: '' })).toBe(true); // the broker's own answer
     expect(isRefusalReport({ ...report, opCode: '74010', opMsg: '處理中, 請再確認委託狀態' })).toBe(false);
+});
+
+it('an unknown row takes its quantity and can be cancelled only while it has an id', async () => {
+    answers([answer(), answer({}, ''), answer({ status_code: '88', msg: '額度不足' })]);
+    const rows = await fetchTrades('F', F1, { refresh: true });
+    expect(rows.map(remainingWorkingOrderQuantity)).toEqual([1, 0, 0]);
+});
+
+it('a stock send without an id is found by its content', async () => {
+    answers(answer({}, ''));
+    const sent = sentOrderOf(await failure(SENDS.stock()))!;
+    const listed = (over: object = {}, ts = sent.at / 1000 + 1) => ({ order: { id: 'new', action: 'Buy', price: 100, quantity: 1, price_type: 'LMT', order_lot: 'Common', order_cond: 'Cash', ...over },
+        status: { status: 'Submitted', order_ts: ts } });
+    expect(ordersLike(sent, [listed()])).toHaveLength(1);
+    for (const over of [{ price: 101 }, { quantity: 2 }, { action: 'Sell' }, { order_lot: 'IntradayOdd' }, { order_cond: 'MarginTrading' }, { custom_field: 'grid' }, { id: '' }])
+        expect(ordersLike(sent, [listed(over)])).toHaveLength(0);
+    expect(ordersLike(sent, [listed({}, sent.at / 1000 - 60)])).toHaveLength(0);
 });

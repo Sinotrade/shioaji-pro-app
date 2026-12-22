@@ -460,6 +460,25 @@ describe('the server gave no answer in time: the order may stand', () => {
         unknown(orderId);
         await tick(48400);
     };
+    const sent = { at: 0, code: 'TXFJ6', action: 'Buy', price: 0, quantity: 2, price_type: 'MKP' };
+    const late = (id: string, over: Record<string, unknown> = {}, ts = Date.now() / 1000) => ({ contract: { code: 'TXFJ6' },
+        order: { id, account: null, action: 'Buy', price: 0, quantity: 2, price_type: 'MKP', ...over },
+        status: { status: 'Filled', order_ts: ts, deal_quantity: 2, cancel_quantity: 0, deals: [{ seq: 's1', quantity: 2, price: 48400, ts: 1 }] } });
+    /** As placeQuickOrder fails when the answer has no order id. */
+    const pairWithoutId = async () => {
+        list();
+        await boot();
+        const refusal = await import('./order-refusal');
+        m.place.mockImplementationOnce(() => refusal.rememberSent({ ...sent, at: Date.now() }, Promise.reject(
+            refusal.resultUnknownError({ status: { status: 'Failed', status_code: '74010', msg: '處理中, 請再確認委託狀態' }, order: { id: '' } }))));
+        await engine.addTriggerGroup([
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+        ], TXF as never);
+        await tick(48200);
+        await tick(48400);
+        return refusal;
+    };
     const looked = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) + 100);
     afterEach(() => list());
 
@@ -488,6 +507,28 @@ describe('the server gave no answer in time: the order may stand', () => {
         await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[2]! + 10);
         expect(engine.getExits()[0]!.status).toBe('filled');
         expect(engine.getTriggers()).toHaveLength(0);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('no id in the answer: the one listed order with the same content settles it', async () => {
+        await pairWithoutId();
+        const before = Date.now() / 1000 - 60;
+        list(late('earlier', {}, before), late('other-size', { quantity: 1 }), late('tagged', { custom_field: 'grid' }), late('new-id'));
+        await looked();
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'new-id', status: 'filled' });
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['two listed orders', 'two unknown sends', 'an order this app got an answer for'])('no id and %s: nothing is guessed', async why => {
+        const refusal = await pairWithoutId();
+        list(late('new-id'), ...(why === 'two listed orders' ? [late('new-id-2')] : []));
+        if (why === 'two unknown sends') await refusal.rememberSent({ ...sent, at: Date.now() }, Promise.reject(new Error('timeout'))).catch(() => undefined);
+        if (why.startsWith('an order')) (await import('./trade-observations')).observeTradeResponse(late('new-id') as never);
+        await looked();
+        expect(engine.getExits()[0]).toMatchObject({ status: 'unknown' });
+        expect(engine.getExits()[0]!.orderId).toBeUndefined();
+        expect(only().ocoLock).toBeTruthy();
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
