@@ -7,9 +7,10 @@
 // Shioaji 1.7.7 sidecar 會把 409 轉成 400（訊息帶 `OrderOutcomeUnknown: ...`），
 // 503／504 轉成 500；1.7.8 起原樣回 409／503／504，並在 `details.error_code`
 // 帶閘道錯誤碼。兩種都要認：
-//   - 結果不確定：409、`OrderOutcomeUnknown`（error_code 或訊息）、502／504／其他 5xx、
+//   - 結果不確定：409、408、`OrderOutcomeUnknown`（error_code 或訊息）、502／504／其他 5xx、
 //     送單逾時（api.ts runWithTimeout 標的 mutationOutcomeUnknown）
-//   - 未送出：送出前就擋下（mutationNotStarted）、503、`NotConnected`
+//     （503 沒有 `NotConnected` 也算：可能是送出後、收到回覆前斷線）
+//   - 未送出：送出前就擋下（mutationNotStarted）、`NotConnected`
 //   - 其他（券商拒單、4xx 參數錯誤）：下單失敗
 //
 // 任何結果都不會自動重送；結果不確定時只自動「更新委託」一次做對帳。
@@ -30,8 +31,7 @@ export function classifyHttpOrderError(
 ): 'unknown' | 'not-sent' | null {
     if (errorCode === OUTCOME_UNKNOWN_CODE || message.includes(OUTCOME_UNKNOWN_CODE)) return 'unknown';
     if (errorCode === NOT_CONNECTED_CODE || message.includes(NOT_CONNECTED_CODE)) return 'not-sent';
-    if (status === 409) return 'unknown';
-    if (status === 503) return 'not-sent';
+    if (status === 409 || status === 408) return 'unknown';
     if (status >= 500) return 'unknown';
     return null;
 }

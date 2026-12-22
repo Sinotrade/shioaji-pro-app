@@ -31,12 +31,15 @@ describe('classifyHttpOrderError (#249)', () => {
     it.each([
         [409, 'OrderOutcomeUnknown', 'order outcome unknown', 'unknown'],
         [409, undefined, 'conflict', 'unknown'],
+        [409, undefined, 'OrderOutcomeUnknown', 'unknown'], // only code and message in the body
+        [408, undefined, 'request timeout', 'unknown'],
         [400, undefined, 'OrderOutcomeUnknown: write timeout', 'unknown'], // SDK 1.7.7
         [504, undefined, 'gateway timeout', 'unknown'],
         [502, undefined, 'bad gateway', 'unknown'],
         [500, undefined, 'internal', 'unknown'],
         [503, 'NotConnected', 'not connected', 'not-sent'],
-        [503, undefined, 'unavailable', 'not-sent'],
+        [503, undefined, 'unavailable', 'unknown'], // the connection may have been lost after the send
+        [503, 'Unavailable', 'Unavailable: maintenance', 'unknown'],
         [500, undefined, 'NotConnected: gateway', 'not-sent'], // SDK 1.7.7
         [400, undefined, 'price out of range', null],
         [422, undefined, 'bad params', null],
@@ -51,6 +54,7 @@ describe('apiPost order errors (#249)', () => {
         { name: 'SDK 1.7.7 400 with code in message', res: () => json(400, { code: 400, message: 'OrderOutcomeUnknown: no ack in 5s' }), kind: 'unknown' },
         { name: 'SDK 504', res: () => json(504, { code: 504, message: 'gateway timeout' }), kind: 'unknown' },
         { name: 'SDK 503 NotConnected', res: () => json(503, { code: 503, message: 'not connected', details: { error_code: 'NotConnected' } }), kind: 'not-sent' },
+        { name: '503 maintenance', res: () => json(503, { code: 503, message: 'system maintenance' }), kind: 'unknown' },
         { name: 'SDK 1.7.7 500 NotConnected', res: () => json(500, { code: 500, message: 'NotConnected: gateway' }), kind: 'not-sent' },
         { name: 'broker rejection 400', res: () => json(400, { code: 400, message: 'price out of range' }), kind: 'rejected' },
     ] as const;
