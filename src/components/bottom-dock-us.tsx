@@ -12,8 +12,10 @@ import { getAccountState, subscribeAccounts, useAccounts } from '../lib/account-
 import { canTrade } from '../lib/account-tradable';
 import { orderNumber, orderStatusLabel } from '../lib/order-status-label';
 import { captureServerMode, subscribeServerInfo, type ServerModeGuard } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import type { AccountedUsTrade, UsOrderReq } from '../lib/types/us';
 import { decAdd, decIsPositive, decToInt, fmtDec, fmtUsPrice } from '../lib/us/decimal';
+import { classifyOrderError } from '../lib/order-outcome';
 import { cancelUsTrade, placeReplacement, US_FILLED_BEFORE_CANCEL, type UsCancelResult, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
 import { getUsTradingState, subscribeUsTradingState, usAccounts, usRemaining, type UsTradingState } from '../lib/us/us-trading-state';
 import * as styles from './bottom-dock-us.css';
@@ -256,6 +258,8 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
         setRunning(true);
         setStep1(s => ({ ...s, state: 'running' }));
         try {
+            // 改價會先刪單：先確認模式，免得刪了卻不能重下
+            await ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有改價' });
             const r = await cancelUsTrade(row);
             if (!r.confirmed) {
                 setStep1({ state: 'err', text: '刪單已送出但尚未確認，為避免重複下單不會重下；請稍後按更新查看' });
@@ -285,6 +289,12 @@ export function UsRepriceDialog({ row, onClose }: { row: AccountedUsTrade; onClo
             setStep2({ state: 'ok', text: `新委託已送出：${orderStatusLabel(t.status?.status)} #${orderNumber(t)}，${next.order.quantity} 股 @ ${fmtUsPrice(next.order.price)}` });
             setNext(null);
         } catch (e) {
+            if (classifyOrderError(e) === 'unknown') {
+                // 新委託可能已成立：不能再按一次重送
+                setNext(null);
+                setStep2({ state: 'err', text: `新委託結果不確定，請到委託分頁核對，確認前請勿重新下單（${e instanceof Error ? e.message : String(e)}）` });
+                return;
+            }
             // 拒單照原文顯示
             setStep2({ state: 'err', text: `新委託失敗：${e instanceof Error ? e.message : String(e)}（原委託已刪除）` });
         } finally { setRunning(false); }

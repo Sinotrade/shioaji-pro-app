@@ -1,6 +1,7 @@
 // 美股委託隨主動回報（IntlOrder／IntlDeal）即時更新、庫存隨即時成交重算未實現損益。
 // 對照台股：order-projection（New 回報建列、成交累加）與 trading-state（onAnyTick → markPosition）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const m = vi.hoisted(() => ({
     accounts: [] as unknown[],

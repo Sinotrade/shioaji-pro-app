@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const m = vi.hoisted(() => ({ cancel: vi.fn(), reduce: vi.fn(), place: vi.fn(), refresh: vi.fn(), rows: [] as unknown[], locked: false, sameEnv: true }));
@@ -52,6 +53,12 @@ describe('cancelUsTrade', () => {
         m.cancel.mockRejectedValue(new Error('400 此委託不存在 -2054'));
         await expect(cancelUsTrade(row())).rejects.toBeInstanceOf(UsCancelTooEarlyError);
         await expect(cancelUsTrade(row())).rejects.toThrow('剛送出的委託稍後再刪');
+    });
+
+    it('a cancel with an unknown result says so', async () => {
+        m.rows = [row()];
+        m.cancel.mockRejectedValue(Object.assign(new Error('委託結果不確定'), { mutationOutcomeUnknown: true }));
+        await expect(cancelUsTrade(row())).rejects.toMatchObject({ mutationOutcomeUnknown: true });
     });
 
     it('confirms by read-back and reports shares actually cancelled (fills meanwhile excluded)', async () => {
@@ -198,6 +205,12 @@ describe('price change = cancel then re-place', () => {
         let same = true;
         m.place.mockImplementation(async (_c, _o, _a, opts: { beforeDispatch: () => void }) => { same = false; opts.beforeDispatch(); return {}; });
         await expect(placeReplacement(row(), order, env(() => same))).rejects.toThrow('刪單時不同');
+    });
+
+    it('step 2 with an unknown result says so, so the window does not offer a resend', async () => {
+        m.place.mockRejectedValue(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId: 'late' }));
+        await expect(placeReplacement(row(), order, env(() => true))).rejects.toMatchObject({ mutationOutcomeUnknown: true, orderId: 'late' });
+        expect(m.place).toHaveBeenCalledOnce();
     });
 
     it('step 2 passes the contract type, so placeUsOrder can refuse an index', async () => {

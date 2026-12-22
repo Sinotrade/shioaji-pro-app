@@ -1,6 +1,7 @@
 // src/lib/conditional/panel-bracket.test.ts — 括號單 from the panel (#226):
 // rules and derived prices are refused before anything is sent.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const m = vi.hoisted(() => ({ place: vi.fn(), host: vi.fn(), register: vi.fn(), add: vi.fn(), env: 'http://x|simulation' as string | null }));
 vi.mock('../bracket', () => ({ ensureBracketHost: m.host, registerBracket: m.register, registrationFailureText: (e: unknown) => String(e) }));

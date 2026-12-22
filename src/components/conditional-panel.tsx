@@ -60,6 +60,8 @@ import { useBracketPolicy } from '../lib/conditional/bracket-policy';
 import { flattenSummary, pauseAll, pauseAllEligible, runFlatten } from '../lib/conditional/runtime';
 import { dismissFlattenLeftover } from '../lib/conditional/flatten-leftovers';
 import { currentProtectionEnv } from '../lib/protection-env';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { pauseAllButton } from '../lib/conditional/pause-all';
 import { useBackgroundPrograms, useBackgroundSetting } from '../lib/execution/background';
 import { bracketViews } from '../lib/execution/bracket-contract';
@@ -282,6 +284,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
         confirm.arm(null);
         const o = src.leftover.order;
         void run(async () => {
+            await ensureServerMode(captureServerMode(), { notDone: '沒有再平倉' });
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length || r.untouched?.length) throw new Error(flattenSummary(r));
@@ -297,7 +300,8 @@ function RowActions({ row, expanded, onToggle, compact }: {
     if (a.retry) acts.push({ key: 'retry', label: confirm.step === 'retry' ? '確認再平倉' : '再平倉', title: '重新查詢委託與持倉，刪除此商品未成交委託後再平倉剩餘部位', run: retry, tone: confirm.step === 'retry' ? 'danger' : 'primary' });
     if (a.keep && (pendingId || bg)) acts.push({ key: 'keep', label: '保留盯價', title: '先不送單；價格回到觸發價另一側、再次穿過時才會觸發',
         run: () => void run(() => bg ? resolveBackgroundTrigger(bg.programId, bg.levelId, 'keep') : resolvePendingTrigger(pendingId!, 'keep')) });
-    if (a.acknowledge) acts.push({ key: 'ack', label: '我已核對', title: '已在委託與持倉確認結果；不會送出任何委託',
+    if (a.acknowledge) acts.push({ key: 'ack', label: '我已核對', title: src.type === 'leftover' ? '已在委託與持倉確認結果；不會送出任何委託'
+            : '已在委託與持倉確認結果。確認後，若有停損停利正在等這張委託且仍穿價，會立即依剩餘部位送出',
         run: () => void run(async () => src.type === 'bracket' ? acknowledgeBracketExit(src.plan.id)
             : src.type === 'exit' ? acknowledgeExit(src.exit.id) : src.type === 'leftover' ? dismissFlattenLeftover(src.leftover.id) : undefined) });
     if (a.reconcile && row.attention && src.type === 'bracket') acts.push({ key: 'reconcile', label: '對帳', title: '向券商更新此帳戶委託（會使用查詢額度）',

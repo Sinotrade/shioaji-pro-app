@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
+import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { reversePlan, splitParts, splitStoppedText } from '../lib/order-split';
@@ -55,6 +56,8 @@ import {
     usScopeVisible,
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
 import {
@@ -287,7 +290,10 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
+    // 批次平倉整批用按下時的同一個 serverMode
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+        await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -300,7 +306,7 @@ export function PositionsPane({
         if (isStockPosition(p) && (mode2 === 'reverse' || !('cond' in p) || p.cond !== 'Cash')) {
             throw new Error('股票反手或信用持倉請分開確認交易條件，未送出委託');
         }
-        const contract = await ensureContract(p.code);
+        const contract = await readWithin(ensureContract(p.code), ORDER_CONTRACT_WAIT_MS);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
@@ -317,6 +323,7 @@ export function PositionsPane({
             await placeStockExitByShares(contract, exit, p.quantity, account, {
                 beforeSend: () => blockIfReconciling(p),
                 voiceLabel: voiceLabel ?? undefined,
+                serverMode,
             });
         } else {
             // 期交所市價單口數上限：反手以送出的總口數算；超過就在確認之前擋下
@@ -334,11 +341,11 @@ export function PositionsPane({
                     const { reverseInParts } = await import('../lib/reverse-split').catch((e: unknown) => {
                         throw Object.assign(new Error(`反手程式載入失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
                     });
-                    await reverseInParts(contract, { direction: p.direction as 'Buy' | 'Sell', quantity: p.quantity }, account, apart, { beforeSend: voice.beforeSend });
+                    await reverseInParts(contract, { direction: p.direction as 'Buy' | 'Sell', quantity: p.quantity }, account, apart, { beforeSend: voice.beforeSend, serverMode });
                     return { exit, qty };
                 }
                 const placed: PlacedOrder | undefined = await placeQuickOrder(contract, exit, null, qty,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: (part = 0) => { if (part === 0) voice.beforeSend(); },
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: (part = 0) => { if (part === 0) voice.beforeSend(); }, serverMode,
                         ...(mode2 === 'close' ? { split: { entry: false, quiet: true } } : {}) });
                 const stopped = placed?.split && splitStoppedText(placed.split, secretMoney);
                 if (stopped) throw new Error(stopped);
@@ -391,9 +398,10 @@ export function PositionsPane({
         let ok = 0;
         let notSent = 0;
         let firstErr = '';
+        const serverMode = captureServerMode();
         for (const p of targets) {
             try {
-                await closeOne(p, 'close');
+                await closeOne(p, 'close', serverMode);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;

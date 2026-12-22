@@ -16,6 +16,7 @@ import { knownServerInfo } from './server-info-store';
 import { exchangeNow } from './exchange-clock';
 import { futuresGapNotice } from './futures-gap';
 import { classifyOrderError } from './order-outcome';
+import { unknownOrderId } from './order-refusal';
 import { trackSplit, type RunningSplit } from './order-split-stop';
 import { conditionLimitProblem, LOT_BOUND, lotBound, MARKET_LIMIT, taifexSession } from './taifex-order-limit';
 import type { ContractBase } from './types/contract';
@@ -244,6 +245,8 @@ export interface SplitOutcome {
     unsent: number;
     /** 中途停止的原因 */
     stopped?: string;
+    /** 結果不明的那一筆的錯誤（可能帶委託編號、送出的內容），之後用來找到那筆委託 */
+    unknownError?: unknown;
 }
 
 /** 確定沒有送出；其他錯誤（逾時、伺服器沒等到券商結果）都當成可能已經成立。 */
@@ -288,9 +291,13 @@ export async function sendParts(job: { contract: ContractBase; account: AccountR
                 note({ sent: run.record.sent + quantity, orderIds: [...run.record.orderIds, trade.order.id] });
             } catch (e) {
                 // 逾時等：這一筆可能已經成立
-                if (!notStarted(e)) note({ unknown: quantity });
+                const unknown = !notStarted(e);
+                if (unknown) {
+                    const id = unknownOrderId(e);
+                    note({ unknown: quantity, ...(id ? { orderIds: [...run.record.orderIds, id] } : {}) });
+                }
                 const out = stopped(textOf(e));
-                if (i > 0) return out;
+                if (i > 0) return unknown ? { ...out, unknownError: e } : out;
                 if (parts.length > 1 && e instanceof Error) {
                     e.message += notStarted(e) ? `；拆單的 ${total} 口都沒有送出` : `；其餘 ${out.unsent} 口沒有送出，也不會自動補送`;
                 }

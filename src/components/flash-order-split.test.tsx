@@ -1,4 +1,5 @@
 // 自動拆單在閃電下單：總口數一次交給送單流程，結果不完整要說清楚；開關那一行一直占位。沒有送出委託。
+import '../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

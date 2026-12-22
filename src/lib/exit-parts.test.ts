@@ -31,7 +31,7 @@ it('a refused part ends the exit at what went out', () => {
 });
 
 it('an unknown part leaves the exit unknown and keeps its lots, whatever the others did', () => {
-    const e = endExitParts(settleExitPart(startExitPart(sent(exit(12), 5, 'a'), 5, T), 'unknown', T), T, '不明');
+    const e = endExitParts(settleExitPart(startExitPart(sent(exit(12), 5, 'a'), 5, T), { unknown: undefined }, T), T, '不明');
     expect([e.quantity, e.status]).toEqual([10, 'unknown']);
     expect(fill(e, 'a', 5)).toMatchObject({ status: 'unknown', filled: 5 });
 });

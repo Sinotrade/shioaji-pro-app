@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // 自動拆單在 placeQuickOrder：呼叫端明確打開才拆。券商 I/O 全部是假的，沒有送出委託。
+import '../test/server-mode-confirmed';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';

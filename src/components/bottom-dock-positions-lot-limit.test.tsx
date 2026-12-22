@@ -1,4 +1,5 @@
 // 持倉列「平」「反」的期交所口數上限：超過市價單上限就不送，說部位還在。沒有送出委託。
+import '../test/server-mode-confirmed';
 import '../test/mock-order-reconciliation';
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -9,7 +10,7 @@ vi.mock('../lib/trade', () => ({ placeQuickOrder: mocks.place, placeStockExitByS
 vi.mock('../lib/reverse-split', () => ({ reverseInParts: mocks.reverse }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: 'FUT', underlying_kind: 'I', root: code }) }));
-vi.mock('../lib/server-info-store', () => ({ useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }), subscribeServerInfo: () => () => undefined }));
+vi.mock('../lib/server-info-store', () => ({ captureServerMode: () => () => true, useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }), subscribeServerInfo: () => () => undefined }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: 1400 }) }));
 import { PositionsPane } from './bottom-dock-positions';
 import { ArmLockButton } from './bottom-dock-shared';

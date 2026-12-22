@@ -13,6 +13,7 @@
 import { positionEffect, triggerIntent } from '../flash-trigger';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 import { accountCoverRoom } from '../flash-order-totals';
+import { isResultUnknown } from '../order-refusal';
 import { isOddLot, SHARES_PER_LOT } from '../odd-lot';
 import { getTradingState, type TradingState } from '../trading-state';
 import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot } from '../types/order';
@@ -155,10 +156,14 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
 }
 
 /** 拆單：後面那一筆送出前，用本機資料再看一次（不查伺服器）。null：可以送。
- * 前面任何一筆已經被退就停；平倉時還要持倉足夠這一筆（沒有確認的持倉不擋，由券商端把關）。 */
+ * 前面任何一筆已經被退、或結果不明就停；平倉時還要持倉足夠這一筆（沒有確認的持倉不擋，由券商端把關）。 */
 export function splitPartProblem(o: ManualOrderShape & { closing: boolean }, sentIds: readonly string[], state: TradingState = getTradingState()): string | null {
     const a = o.account;
-    const failed = state.trades.find(t => sentIds.includes(t.order.id) && t.status.status === 'Failed' && (t.account ? sameAccount(t.account, a!) : true));
+    const sent = state.trades.filter(t => sentIds.includes(t.order.id) && (t.account ? sameAccount(t.account, a!) : true));
+    // 伺服器沒等到結果（#645）：可能已經成立，不能說被退回，也不能接著送
+    const unknown = sent.find(t => (t.status.status_code || t.status.msg) && isResultUnknown(t));
+    if (unknown) return `前一筆的結果不明${unknown.status.msg ? `（${unknown.status.msg}）` : ''}，請先核對委託`;
+    const failed = sent.find(t => t.status.status === 'Failed');
     if (failed) return `前一筆被退回${failed.status.msg ? `（${failed.status.msg}）` : ''}`;
     if (!o.closing || !a || !queryKnown(state.queries?.positions)) return null;
     const direction = o.action === 'Sell' ? 'Buy' : 'Sell';

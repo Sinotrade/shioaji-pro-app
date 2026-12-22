@@ -10,7 +10,7 @@ import { partsText, reversePlan, splitStoppedText, type ReversePlan } from './or
 import { trackSplit } from './order-split-stop';
 import { secretMoney } from './privacy';
 import { checkOrderAllowed } from './risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from './server-info-store';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
 import { taifexSession } from './taifex-order-limit';
 import { OrderConfirmCancelled, placeQuickOrder } from './trade';
 import type { ContractBase } from './types/contract';
@@ -31,10 +31,10 @@ const heldText = (net: number) => net === 0 ? '目前沒有部位' : `目前${ne
 
 /** 送出分開的反手。沒有全部送完就丟出說明（含讀回的持倉）；確定一筆都沒送的帶 mutationNotStarted。 */
 export async function reverseInParts(contract: ContractBase, p: { direction: 'Buy' | 'Sell'; quantity: number }, account: Account, plan: ReversePlan,
-    opts: { beforeSend?: () => void; waitMs?: number; pollMs?: number } = {}): Promise<void> {
+    opts: { beforeSend?: () => void; serverMode?: ServerModeGuard; waitMs?: number; pollMs?: number } = {}): Promise<void> {
     const action = p.direction === 'Buy' ? 'Sell' as const : 'Buy' as const;
     const { quantity } = p;
-    const serverMode = captureServerMode();
+    const serverMode = opts.serverMode ?? captureServerMode();
     // 風控先看整筆：平掉之後才發現不能開倉，就變成只平倉
     const blocked = checkOrderAllowed(quantity * 2);
     if (blocked) throw refuse(blocked);

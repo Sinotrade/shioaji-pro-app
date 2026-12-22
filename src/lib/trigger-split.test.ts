@@ -41,7 +41,7 @@ vi.mock('./trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }))
 vi.mock('./activity', () => ({ trackActivity: () => undefined }));
 vi.mock('./order-confirm', () => ({ requestOrderConfirm: async () => true, accountConfirmLabel: () => '' }));
 vi.mock('./risk', () => ({ dailyLossLimitReached: () => false, checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: false }) }));
-vi.mock('./server-info-store', () => ({ captureServerMode: () => () => true, knownServerInfo: () => ({ simulation: true }), SERVER_MODE_CHANGED_MESSAGE: '' }));
+vi.mock('./server-info-store', () => ({ captureServerMode: () => () => true, knownServerInfo: () => ({ simulation: true }), getServerModeVersion: () => 1, SERVER_MODE_CHANGED_MESSAGE: '' }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => ({ code: 'TXFR1', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX', underlying_kind: 'I', root: 'TXF' }) }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: [], trades: [],
@@ -189,4 +189,66 @@ it('進場單附停損停利：超過上限不拆也不送', async () => {
     await fire({ role: 'entry', quantity: 6, bracketPlan: { tiers: [{ quantity: 6, stopTicks: 10, takeTicks: null }] } });
     expect(m.place).not.toHaveBeenCalled();
     expect(said()).toContain('附停損停利的進場單還不能拆單');
+});
+
+describe('第二筆的伺服器回覆逾時（74010）', () => {
+    const list = (...rows: object[]) => { (m as unknown as { trades?: unknown[] }).trades = rows; };
+    const row = (id: string, quantity: number, status: string, filled = 0) => ({ contract: { code: 'TXFJ6' },
+        order: { id, account: null, action: 'Sell', price: 0, quantity, price_type: 'MKT' },
+        status: { status, order_ts: Date.now() / 1000, deal_quantity: filled, cancel_quantity: 0,
+            deals: filled ? [{ seq: `${id}-s`, quantity: filled, price: 47990, ts: 1 }] : [] } });
+    const lateAnswer = async (id: string) => {
+        list();
+        await boot();
+        const refusal = await import('./order-refusal');
+        const sent = { at: Date.now(), code: 'TXFJ6', action: 'Sell', price: 0, quantity: 5, price_type: 'MKT' };
+        results = [() => accepted(1), () => refusal.rememberSent(sent, Promise.reject(refusal.resultUnknownError(
+            { status: { status: 'Failed', status_code: '74010', msg: '處理中, 請再確認委託狀態' }, order: { id } })))];
+        await addStop({ quantity: 12 });
+        await tick(48300);
+        await tick(47990);
+        expect(lots()).toEqual([5, 5]); // 第三筆不送
+        expect(said()).toMatch(/5 口結果不明.*2 口沒有送出/);
+        expect(said()).not.toContain('退回');
+    };
+    const looked = async (n: number) => { await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[n]! + 10); await flush(); };
+    afterEach(() => list());
+
+    it('回覆帶委託編號：記在那一筆上，之後從委託查到就接回來', async () => {
+        await lateAnswer('late');
+        expect(engine.getExits()[0]).toMatchObject({ quantity: 10, status: 'unknown', parts: [{ orderId: 'exit-1', status: 'working' }, { orderId: 'late', status: 'unknown' }] });
+        expect(JSON.parse(store.get('sj-pro-order-splits')!)[0]).toMatchObject({ sent: 5, unknown: 5, orderIds: ['exit-1', 'late'] });
+        list(row('exit-1', 5, 'Filled', 5), row('late', 5, 'Submitted'));
+        await looked(0);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'working', filled: 5 });
+        list(row('exit-1', 5, 'Filled', 5), row('late', 5, 'Filled', 5));
+        await looked(1);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'filled', filled: 10 });
+        expect(m.place).toHaveBeenCalledTimes(2);
+    });
+
+    it('回覆沒有委託編號：內容相同的那一筆委託接到結果不明的那一筆，第一筆不變', async () => {
+        await lateAnswer('');
+        expect(engine.getExits()[0]!.parts![1]!.orderId).toBeUndefined();
+        list(row('exit-1', 5, 'Filled', 5), row('new-id', 5, 'Filled', 5));
+        await looked(0);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'filled', filled: 10, parts: [{ orderId: 'exit-1' }, { orderId: 'new-id' }] });
+    });
+});
+
+describe('拆單的下一筆送出前看前一筆', () => {
+    const order = { account: F1, orderCode: 'TXFJ6', action: 'Sell' as const, quantity: 5, closing: false };
+    const state = (status: object) => ({ trades: [{ account: F1, order: { id: 'a' }, status }], positions: [], queries: {} }) as never;
+    it.each([
+        ['回報 74010（列為未確認）', { status: 'Inactive', status_code: '74010', msg: '處理中, 請再確認委託狀態' }, /結果不明/],
+        ['清單是 Failed 74010', { status: 'Failed', status_code: '74010', msg: '處理中, 請再確認委託狀態' }, /結果不明/],
+        ['券商退回', { status: 'Failed', status_code: '88', msg: '保證金不足' }, /退回/],
+    ])('%s：停下', async (_name, status, text) => {
+        const { splitPartProblem } = await import('./conditional/exit-intent');
+        expect(splitPartProblem(order as never, ['a'], state(status))).toMatch(text);
+    });
+    it.each([['已送出', { status: 'Submitted' }], ['空白的佔位列', { status: 'Inactive', status_code: '', msg: '' }]])('%s：接著送', async (_name, status) => {
+        const { splitPartProblem } = await import('./conditional/exit-intent');
+        expect(splitPartProblem(order as never, ['a'], state(status))).toBeNull();
+    });
 });

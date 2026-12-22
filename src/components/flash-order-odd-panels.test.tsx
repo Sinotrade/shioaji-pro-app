@@ -1,6 +1,7 @@
 // #204 單位是面板自己的：同一檔的零股面板與整股面板並排時，行情、數量與
 // 下單各自獨立 — 零股面板讀零股 store（五檔／成交以股計），整股面板不受影響
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));

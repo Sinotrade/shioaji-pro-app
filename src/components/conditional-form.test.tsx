@@ -11,6 +11,7 @@ const TXF = { code: 'TXFJ6', name: '臺股期貨', security_type: 'FUT', exchang
 const S = { ...F, account_type: 'S', account_id: '1234567' };
 const STK = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', tick: 5, target_code: null };
 const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown }));
+vi.mock('../lib/execution/background', () => ({ useBackgroundSetting: () => false }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.add, addTriggerGroup: m.group }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (c: string | null) => c ? (m.contract ?? TXF) : undefined, ensureContract: async () => m.contract ?? TXF }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: F, selectedStock: S }) }));
@@ -107,6 +108,34 @@ describe('NewConditionalDialog', () => {
             role: 'entry', cross: true, send: { type: 'LMT', ticks: -2 }, validity: { type: 'session' } });
         expect(req.validity.until).toBeGreaterThan(Date.now());
         expect(opts.account.account_id).toBe('9804567');
+    });
+
+    it('觸價單 限價 before the user types ticks: 2 檔 on the filling side of the trigger, whichever way the side is switched', async () => {
+        const r = render();
+        await type(r, '觸發價', '47900');
+        await click(r, '限價');
+        expect(text(r.root)).toContain('賣出 1 口 限價 47,898');
+        await click(r, '買進');
+        expect(input(r, '限價檔數').props.value).toBe('+2');
+        expect(text(r.root)).toContain('買進 1 口 限價 47,902');
+        await click(r, '賣出');
+        expect(text(r.root)).toContain('賣出 1 口 限價 47,898');
+        await click(r, '買進');
+        await click(r, '建立');
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ action: 'Buy', price: 47900, send: { type: 'LMT', ticks: 2 } });
+    });
+
+    it('觸價單 限價: ticks the user typed stay when the side is switched', async () => {
+        const r = render();
+        await type(r, '觸發價', '47900');
+        await click(r, '限價');
+        await type(r, '限價檔數', '-3');
+        await click(r, '買進');
+        expect(input(r, '限價檔數').props.value).toBe('-3');
+        await click(r, '市價');
+        await click(r, '限價');
+        await click(r, '建立');
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ action: 'Buy', send: { type: 'LMT', ticks: -3 } });
     });
 
     it('a price off the tick grid or a bad quantity cannot be created', async () => {

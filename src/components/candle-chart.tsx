@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { reconcileAfterUnknownOutcome, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 import { splitStoppedText } from '../lib/order-split';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
@@ -125,6 +125,7 @@ import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
+import { realTrade } from '../lib/trial-frame';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -861,7 +862,7 @@ export function CandleChart({
         { oddLot: true },
     );
     const oddLastRef = useRef<number | null>(null);
-    oddLastRef.current = oddChartQuote?.tick && Number(oddChartQuote.tick.close) > 0 ? Number(oddChartQuote.tick.close) : null;
+    oddLastRef.current = Number(realTrade(oddChartQuote)?.close) || null; // 試撮不算成交
 
     // legend readout — crosshair position when hovering, latest bar otherwise
     const fmtLegendVal = (v: number, precision?: number) =>
@@ -2391,7 +2392,7 @@ export function CandleChart({
                             if (dragging?.line === d.line) dragging.originalPrice = orig;
                             else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
                         }
-                        reportOrderError('改價', err, notify);
+                        reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
                         onOrdersChangedRef.current?.();
                     });
             };
