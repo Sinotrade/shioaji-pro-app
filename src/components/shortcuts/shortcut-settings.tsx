@@ -182,7 +182,7 @@ function FixedRows({ defs, platform, escOn }: { defs: readonly ShortcutDef[]; pl
 }
 
 export function ShortcutSettings() {
-    const { overrides, platform } = useShortcutState();
+    const { overrides, platform, newerData } = useShortcutState();
     const escOn = useRiskSettings().escCancelAll;
     const [query, setQuery] = useState('');
     const [recordingId, setRecordingId] = useState<string | null>(null);
@@ -226,6 +226,7 @@ export function ShortcutSettings() {
                     </div>
                 </div>
             )}
+            {newerData && <p className={css.hint}>這台電腦存的快捷鍵來自較新的版本。在這裡改的，關掉 App 後不會保留。</p>}
             <div className={css.list}>
                 {groups.map(({ g, defs }) => (
                     <section key={g}>

@@ -12,7 +12,7 @@ const mem = vi.hoisted(() => {
 
 import { chordFromEvent, chordText, parseChord } from './keys';
 import { matchesShortcut } from './match';
-import { SHORTCUTS, checkBinding, defById, effectiveKeys, findConflicts, sanitizeOverrides } from './registry';
+import { SHORTCUTS, checkBinding, defById, sanitizeOverrides } from './registry';
 import { SHORTCUTS_STORAGE_KEY, __setShortcutPlatformForTests, changedShortcuts, clearBinding, getShortcutState, resetAllBindings, resetBinding, setBinding } from './store';
 
 const ev = (code: string, mods: Partial<Record<'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey', boolean>> = {}, key = '') =>
@@ -121,10 +121,75 @@ describe('衝突與還原', () => {
             nope: ['F2'], 'ticket.side': ['F2'], 'help.open': ['KeyB'], 'settings.open': ['Mod+KeyK'], 'layouts.open': 'F2', 'palette.open': ['Mod+KeyJ'],
         }, 'mac');
         expect(out).toEqual({ 'settings.open': ['Mod+KeyK'], 'palette.open': ['Mod+KeyJ'] });
-        // 沒有讓出 ⌘K：衝突的那一個回到預設
-        const both = sanitizeOverrides({ 'settings.open': ['Mod+KeyK'] }, 'mac');
-        for (const d of SHORTCUTS) if (d.editable) for (const k of effectiveKeys(d, both)) expect(findConflicts(d, k, both), d.id).toEqual([]);
+        // 兩個都是使用者設的：留登錄表順序在前的
+        expect(sanitizeOverrides({ 'settings.open': ['F2'], 'help.open': ['F2'] }, 'mac')).toEqual({ 'help.open': ['F2'] });
         for (const bad of [null, [], 'x', 3]) expect(sanitizeOverrides(bad, 'mac')).toEqual({});
+    });
+});
+
+describe('macOS：固定的 ⌘L、⌘Z、⌘Y 也接受 ⌃', () => {
+    it.each(['KeyL', 'KeyZ', 'KeyY', 'Shift+KeyZ'])('%s 的 ⌃ 與 ⌃⌘ 都不能設，存著的也不用', (key) => {
+        for (const chord of [`Ctrl+${key}`, `Ctrl+Mod+${key}`]) {
+            expect(checkBinding(defById('layouts.open')!, chord, {}, 'mac'), chord).toMatchObject({ level: 'block' });
+            expect(sanitizeOverrides({ 'layouts.open': [chord] }, 'mac'), chord).toEqual({});
+        }
+    });
+    it('其他 ⌃ 組合照樣可以', () => {
+        expect(checkBinding(defById('layouts.open')!, 'Ctrl+KeyU', {}, 'mac').level).toBe('ok');
+    });
+});
+
+describe('存檔', () => {
+    const save = (data: unknown) => {
+        mem.set(SHORTCUTS_STORAGE_KEY, JSON.stringify(data));
+    };
+    const reload = () => __setShortcutPlatformForTests('mac');
+
+    it('新增的預設鍵撞到使用者設的鍵：使用者的優先，那個動作未設定，也不寫進存檔', () => {
+        // 舊存檔只有使用者自己的 ⌘K，沒有把「搜尋商品」改成未設定
+        save({ v: 1, overrides: { 'layouts.open': ['Mod+KeyK'] } });
+        reload();
+        const e = ev('KeyK', { metaKey: true }, 'k');
+        expect(matchesShortcut('layouts.open', e)).toBe(true);
+        expect(matchesShortcut('palette.open', e)).toBe(false);
+        setBinding('help.open', 'F2');
+        expect(stored()).toEqual({ v: 1, overrides: { 'layouts.open': ['Mod+KeyK'], 'help.open': ['F2'] } });
+        // 使用者換掉之後，預設鍵回來
+        setBinding('layouts.open', 'F4');
+        expect(matchesShortcut('palette.open', e)).toBe(true);
+    });
+
+    it('存之前重讀：別的視窗剛改的不會被蓋掉', () => {
+        save({ v: 1, overrides: { 'settings.open': ['F4'] } });
+        setBinding('help.open', 'F2');
+        expect(stored()).toEqual({ v: 1, overrides: { 'settings.open': ['F4'], 'help.open': ['F2'] } });
+        // 撞到別的視窗剛設的鍵也要先問
+        save({ v: 1, overrides: { 'settings.open': ['F6'] } });
+        expect(setBinding('help.open', 'F6').level).toBe('conflict');
+        save({ v: 1, overrides: { 'settings.open': ['F6'] } });
+        clearBinding('palette.open');
+        expect(stored()).toEqual({ v: 1, overrides: { 'settings.open': ['F6'], 'palette.open': [] } });
+    });
+
+    it('未知的動作、看不懂的按鍵與欄位原樣留著，全部還原也不刪', () => {
+        const extra = { 'future.action': ['Mod+KeyU'], 'help.open': ['Hyper+KeyA'] };
+        save({ v: 1, note: 'x', overrides: extra });
+        reload();
+        setBinding('settings.open', 'F4');
+        expect(stored()).toEqual({ v: 1, note: 'x', overrides: { ...extra, 'settings.open': ['F4'] } });
+        resetAllBindings();
+        expect(stored()).toEqual({ v: 1, note: 'x', overrides: extra });
+    });
+
+    it('更新的格式不改寫；這次執行照樣能改、能連續改', () => {
+        const newer = { v: 2, bindings: [{ id: 'help.open' }] };
+        save(newer);
+        reload();
+        setBinding('help.open', 'F2');
+        setBinding('settings.open', 'F4');
+        expect(getShortcutState()).toMatchObject({ newerData: true, overrides: { 'help.open': ['F2'], 'settings.open': ['F4'] } });
+        resetAllBindings();
+        expect(stored()).toEqual(newer);
     });
 });
 

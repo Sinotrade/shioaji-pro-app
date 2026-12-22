@@ -21,6 +21,8 @@ export interface ShortcutDef {
     editable: boolean;
     // ⌘ 與 Ctrl 都接受（⌘K 改版前就是這樣，UX-KEY-1）
     eitherMod?: boolean;
+    // 固定鍵的程式在 macOS 也接受 ⌃（⌘L、⌘Z、⌘Y）：⌃ 與 ⌃⌘ 的組合也算用掉了
+    ctrlToo?: boolean;
     // 只有主視窗有（彈出視窗的一覽不列）
     mainOnly?: boolean;
 }
@@ -47,6 +49,7 @@ const edit = (id: string, label: string, group: Group, scope: Scope, key: string
 const mainOnly = (d: ShortcutDef): ShortcutDef => ({ ...d, mainOnly: true });
 const fixed = (id: string, label: string, group: Group, scope: Scope, ...keys: string[]): ShortcutDef =>
     ({ id, label, group, scope, keys, editable: false });
+const ctrlToo = (d: ShortcutDef): ShortcutDef => ({ ...d, ctrlToo: true });
 
 export const SHORTCUTS: readonly ShortcutDef[] = [
     edit('help.open', '快捷鍵一覽', 'general', 'global', 'Mod+Slash'),
@@ -62,12 +65,12 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
     fixed('draw.fib', '斐波那契回撤', 'drawing', 'chart', 'Alt+KeyF'),
     fixed('draw.text', '文字註記', 'drawing', 'chart', 'Alt+KeyN'),
     fixed('draw.measure', '價差量測', 'drawing', 'chart', 'Alt+KeyM'),
-    fixed('draw.undo', '復原畫圖', 'drawing', 'chart', 'Mod+KeyZ'),
-    fixed('draw.redo', '重做畫圖', 'drawing', 'chart', 'Mod+Shift+KeyZ', 'Mod+KeyY'),
+    ctrlToo(fixed('draw.undo', '復原畫圖', 'drawing', 'chart', 'Mod+KeyZ')),
+    ctrlToo(fixed('draw.redo', '重做畫圖', 'drawing', 'chart', 'Mod+Shift+KeyZ', 'Mod+KeyY')),
     fixed('draw.delete', '刪除選取的畫圖', 'drawing', 'chart', 'Delete', 'Backspace'),
 
     mainOnly(fixed('ticket.side', '下單面板切成買／賣', 'order', 'global', 'KeyB', 'KeyS')),
-    fixed('chart.lockOrders', '鎖定／解鎖委託線', 'order', 'chart', 'Mod+KeyL'),
+    ctrlToo(fixed('chart.lockOrders', '鎖定／解鎖委託線', 'order', 'chart', 'Mod+KeyL')),
     mainOnly(fixed('orders.cancelAll', '全部刪單', 'order', 'global', 'Escape*2')),
 
     fixed('watch.add', '自選清單：加入商品', 'list', 'watchlist', 'Slash'),
@@ -173,11 +176,18 @@ export type BindingCheck =
     | { level: 'conflict'; message: string; others: ShortcutDef[] } // 已經給了別的可改動作，可以改用
     | { level: 'block'; message: string }; // 不能用
 
+// 這個動作佔用的鍵：顯示的鍵，加上程式另外接受、沒有列出來的 ⌃ 寫法
+function takenKeys(d: ShortcutDef, overrides: Overrides, platform: Platform): readonly string[] {
+    const keys = effectiveKeys(d, overrides);
+    if (!d.ctrlToo || platform !== 'mac') return keys;
+    return keys.flatMap((k) => [k, k.replace('Mod', 'Ctrl'), k.replace('Mod', 'Ctrl+Mod')]);
+}
+
 // 這個鍵在 d 的作用範圍內還給了哪些動作（以目前生效的鍵為準）
-export function findConflicts(d: ShortcutDef, chord: string, overrides: Overrides): ShortcutDef[] {
+export function findConflicts(d: ShortcutDef, chord: string, overrides: Overrides, platform: Platform): ShortcutDef[] {
     const c = baseChord(chord);
     return SHORTCUTS.filter((o) =>
-        o.id !== d.id && scopesOverlap(d.scope, o.scope) && effectiveKeys(o, overrides).some((k) => baseChord(k) === c));
+        o.id !== d.id && scopesOverlap(d.scope, o.scope) && takenKeys(o, overrides, platform).some((k) => baseChord(k) === c));
 }
 
 export const quoteLabels = (defs: readonly ShortcutDef[]) => defs.map((d) => `「${d.label}」`).join('、');
@@ -203,7 +213,7 @@ function invalidReason(d: ShortcutDef, chord: string, platform: Platform): strin
 export function checkBinding(d: ShortcutDef, chord: string, overrides: Overrides, platform: Platform): BindingCheck {
     const invalid = invalidReason(d, chord, platform);
     if (invalid) return { level: 'block', message: invalid };
-    const others = findConflicts(d, chord, overrides);
+    const others = findConflicts(d, chord, overrides, platform);
     if (!others.length) return { level: 'ok' };
     const text = chordText(chord, platform);
     const locked = others.filter((o) => !o.editable);
@@ -211,22 +221,31 @@ export function checkBinding(d: ShortcutDef, chord: string, overrides: Overrides
     return { level: 'conflict', message: `${text} 已經是${quoteLabels(others)}`, others };
 }
 
-// 從 localStorage 讀回的改鍵：去掉未知動作、固定鍵、格式錯誤與不能用的鍵；互相衝突時留登錄表順序在前的
+// 這一版看得懂、也能用的改鍵。看不懂的（未知動作、固定鍵、格式不同）不使用，存檔時原樣留著
+export function isUsableOverride(id: string, keys: unknown, platform: Platform): keys is readonly string[] {
+    const d = defById(id);
+    return !!d?.editable && Array.isArray(keys) && keys.length <= 1 &&
+        keys.every((k) => typeof k === 'string' && isValidChord(k) && !invalidReason(d, k, platform));
+}
+
+// 從 localStorage 讀回的改鍵：只留能用的；撞到固定鍵的去掉，互相衝突時留登錄表順序在前的
 export function sanitizeOverrides(raw: unknown, platform: Platform): Record<string, readonly string[]> {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const out: Record<string, readonly string[]> = {};
     for (const d of SHORTCUTS) {
-        if (!Object.hasOwn(raw, d.id) || !d.editable) continue;
-        const keys = (raw as Record<string, unknown>)[d.id];
-        if (!Array.isArray(keys) || keys.length > 1) continue;
-        if (keys.some((k) => typeof k !== 'string' || !isValidChord(k) || invalidReason(d, k, platform))) continue;
-        out[d.id] = keys as string[];
+        const keys = Object.hasOwn(raw, d.id) ? (raw as Record<string, unknown>)[d.id] : undefined;
+        if (!isUsableOverride(d.id, keys, platform)) continue;
+        const clash = keys.some((k) => findConflicts(d, k, out, platform).some((o) => !o.editable || o.id in out));
+        if (!clash) out[d.id] = keys;
     }
-    // 丟掉一個改鍵會回到預設鍵，預設鍵可能又撞到別人，所以重複到沒有衝突為止（只減不增，必定結束）
-    for (;;) {
-        const drop = [...SHORTCUTS].reverse().find((d) =>
-            d.id in out && out[d.id]!.some((k) => findConflicts(d, k, out).length > 0));
-        if (!drop) return out;
-        delete out[drop.id];
+    return out;
+}
+
+// 使用者自己設的鍵優先：預設鍵（例如新版才加的動作）撞到時，那個動作變成未設定
+export function yieldDefaults(own: Overrides, platform: Platform): Overrides {
+    const out = { ...own };
+    for (const id of Object.keys(own)) for (const k of own[id]!) {
+        for (const o of findConflicts(defById(id)!, k, own, platform)) if (o.editable && !(o.id in own)) out[o.id] = [];
     }
+    return out;
 }
