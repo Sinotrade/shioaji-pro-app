@@ -136,17 +136,17 @@ function Row({ d, recording, onRecord, onStop }: { d: ShortcutDef; recording: bo
                     {changed && <span className={tag()}>已改</span>}
                 </span>
                 <span className={css.actions}>
+                    {keys.length > 0 && !recording && (
+                        <button type='button' className={`${iconButton()} ${css.reveal}`} aria-label={`清除「${d.label}」的按鍵`} title='清除'
+                            onClick={() => { done(); clearBinding(d.id); }}>
+                            <X className={icon.sm} />
+                        </button>
+                    )}
                     {changed && !recording && (
                         <button type='button' className={iconButton()} aria-label={`還原「${d.label}」的預設按鍵`}
                             title={`還原成${d.keys.length ? ` ${d.keys.map((k) => chordText(k, platform)).join('、')}` : '未設定'}`}
                             onClick={() => { done(); attempt(d.keys[0] ?? '', (replace) => resetBinding(d.id, replace)); }}>
                             <RotateCcw className={icon.sm} />
-                        </button>
-                    )}
-                    {keys.length > 0 && !recording && (
-                        <button type='button' className={`${iconButton()} ${css.reveal}`} aria-label={`清除「${d.label}」的按鍵`} title='清除'
-                            onClick={() => { done(); clearBinding(d.id); }}>
-                            <X className={icon.sm} />
                         </button>
                     )}
                 </span>
@@ -241,7 +241,11 @@ export function ShortcutSettings() {
                         <FixedRows defs={fixedDefs} platform={platform} escOn={escOn} />
                     </section>
                 ) : (
-                    <div className={css.fold}>
+                    // 在清單最下面：展開後捲進來，不然看不到展開的內容。等展開動畫（0.3 秒）結束
+                    <div className={css.fold} onClick={(e) => {
+                        const el = e.currentTarget;
+                        setTimeout(() => el.scrollIntoView?.({ block: 'nearest' }), 350);
+                    }}>
                         <Collapsible label={`不能改的按鍵（${fixedDefs.length}）`} triggerClassName={button({ tone: 'ghost', size: 'sm' })}>
                             <FixedRows defs={fixedDefs} platform={platform} escOn={escOn} />
                         </Collapsible>
