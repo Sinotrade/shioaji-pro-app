@@ -9,7 +9,7 @@ import type { FlattenResult } from '../lib/conditional/flatten';
 
 const S = { account_type: 'S' as const, broker_id: 'b', account_id: '9804567' };
 const m = vi.hoisted(() => ({ env: 'srv|production', execute: vi.fn(), preview: vi.fn() }));
-vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [], selectedFutures: null, selectedStock: S }) }));
+vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [], selectedFutures: null, selectedStock: S }), getAccountState: () => ({ accounts: [] }) }));
 vi.mock('../lib/trading-state', () => ({ useTradingState: () => ({ positions: [], trades: [] }), refreshTradingState: async () => undefined }));
 vi.mock('../lib/conditional/flatten', async orig => ({ ...(await orig<typeof import('../lib/conditional/flatten')>()),
     executeFlatten: m.execute, loadFlattenPreview: m.preview }));
@@ -20,6 +20,7 @@ vi.mock('../lib/execution/background', () => ({ backgroundSupported: () => false
 vi.mock('../lib/conditional/bracket-policy', () => ({ useBracketPolicy: () => ({}) }));
 vi.mock('../lib/conditional/settings', () => ({ getConditionalSettings: () => ({}), useConditionalSettings: () => ({}), setConditionalSettings: vi.fn() }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => m.env }));
+vi.mock('../lib/server-mode-ready', () => ({ ensureServerMode: async () => undefined }));
 vi.mock('../lib/shioaji', () => ({}));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/risk', () => ({ useRiskSettings: () => ({}), setRiskSettings: vi.fn() }));
