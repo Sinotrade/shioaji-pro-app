@@ -20,7 +20,8 @@ import {
     X,
     Zap,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
 import { labelChars, thumbRects } from '../lib/layout-thumb';
 import {
     BLOCK_META,
@@ -202,6 +203,9 @@ export function LayoutLibrary({
         return () => window.removeEventListener('keydown', onKey);
     }, [open, onClose]);
 
+    const shellRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(shellRef, open);
+
     if (!open) return null;
 
     const trimmed = saveName.trim();
@@ -249,8 +253,11 @@ export function LayoutLibrary({
         <>
             <div className={styles.backdrop} onClick={onClose} />
             <div
+                ref={shellRef}
                 className={styles.shell}
                 role='dialog'
+                aria-modal='true'
+                tabIndex={-1}
                 aria-label='版面庫'
             >
                 <div className={styles.dialog}>

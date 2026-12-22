@@ -93,6 +93,7 @@ import { BackgroundExecutionSetting } from './background-execution-setting';
 import { ExternalLink } from './external-link';
 import { icon } from './controls.css';
 import { ShortcutSettings } from './shortcuts/shortcut-settings';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
 import { keyboardHeld, onShortcutSettingsRequest } from '../lib/shortcuts/guards';
 import { Orb } from './orb';
 import * as hud from './hud-header.css';
@@ -899,6 +900,8 @@ export function SettingsDialog({
     closeRef.current = onClose;
     useEffect(() => onApplyGuideRequest(() => closeRef.current()), []);
     useEffect(() => onShortcutSettingsRequest(() => setTab('shortcuts')), []);
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, open);
 
     useEffect(() => {
         if (!open) return;
@@ -920,7 +923,7 @@ export function SettingsDialog({
     return (
         <>
             <div className={styles.backdrop} onClick={onClose} />
-            <div className={styles.dialog} data-blocks-shortcuts>
+            <div ref={dialogRef} className={styles.dialog} role='dialog' aria-modal='true' aria-label='設定' tabIndex={-1} data-blocks-shortcuts>
                 <div className={hud.srvDialogTitle}>
                     設定
                     <button
