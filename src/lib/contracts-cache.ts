@@ -97,15 +97,13 @@ let refreshes = 0;
 const sameContract = (a: ContractInfo, b: ContractInfo) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * 重新讀取這個視窗用到的商品；`only` 只讀這幾個（上次回傳的）。
- * 回傳沒讀到、值得再試的商品；404（下市、到期）不會因為再試而有，不列。
- * 第一次查詢還在路上的商品要等它回來才重讀，那些沒讀到的由 `late` 通知。
+ * 重新讀取這個視窗用到的商品；`only` 只讀這幾個。
+ * 讀不到的留著原本的內容、不再試，只記一行紀錄（每次重讀、同一種原因一行；不含商品與帳號）。
  */
 export async function refreshCachedContracts(
     securityType?: SecurityType,
     only?: ReadonlySet<string>,
-    late?: (failed: string[]) => void,
-): Promise<string[]> {
+): Promise<void> {
     const targets = new Map<string, ContractInfo>();
     for (const contract of typedCache.values()) {
         if (securityType && contract.security_type !== securityType) continue;
@@ -120,25 +118,27 @@ export async function refreshCachedContracts(
         for (const { task } of pending.values()) {
             void task.then(c => {
                 if (c.region === 'US' || (securityType && c.security_type !== securityType)) return;
-                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)])).then(late);
+                return refreshCachedContracts(undefined, new Set([typedKey(c.code, c.security_type)]));
             }).catch(() => undefined);
         }
     }
-    if (targets.size === 0) return [];
+    if (targets.size === 0) return;
     const seq = ++refreshes;
     for (const key of targets.keys()) refreshSeq.set(key, seq);
 
     const targetList = [...targets.values()];
-    const failed: string[] = [];
+    const logged = new Set<string>();
     // 讀到一個就換一個：其中一個卡住，不會讓其他商品跟著用舊的漲跌停
     const apply = (previous: ContractInfo, result: PromiseSettledResult<ContractInfo>) => {
-        const key = typedKey(previous.code, previous.security_type);
-        // 之後又重讀了一次：以那一次為準，晚到的舊回覆不能蓋回去
-        if (refreshSeq.get(key) !== seq) return;
         if (result.status !== 'fulfilled') {
-            if ((result.reason as { status?: unknown } | null)?.status !== 404) failed.push(key);
+            const error = result.reason as { status?: unknown; name?: unknown } | null;
+            const line = `type=${previous.security_type} status=${error?.status ?? 'none'} error=${error?.name ?? 'unknown'}`;
+            if (!logged.has(line)) console.warn(`[contracts] refresh failed: ${line}`);
+            logged.add(line);
             return;
         }
+        // 之後又重讀了一次：以那一次為準，晚到的舊回覆不能蓋回去
+        if (refreshSeq.get(typedKey(previous.code, previous.security_type)) !== seq) return;
         const next = keepWarrantDetails(result.value);
         const held = [cache, typedCache].flatMap(entries => [...entries.values()])
             .filter(c => c.code === previous.code && c.security_type === previous.security_type);
@@ -172,7 +172,6 @@ export async function refreshCachedContracts(
             apply(previous, result);
         }
     }));
-    return failed;
 }
 
 export async function ensureContract(

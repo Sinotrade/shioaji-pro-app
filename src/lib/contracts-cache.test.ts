@@ -263,7 +263,7 @@ describe('重讀不能讓資料變少（#660）', () => {
         const api = await import('./contracts-cache');
         api.primeContract(full);
         mocks.resolve.mockImplementation(async () => ({ ...bare }));
-        expect(await api.refreshCachedContracts()).toEqual([]);
+        await api.refreshCachedContracts();
         expect(api.getCachedContract('03001P')).toBe(full);
         api.primeContract({ ...bare });
         expect(api.getCachedContract('03001P')).toEqual(full);
@@ -300,16 +300,6 @@ describe('重讀不能讓資料變少（#660）', () => {
         await first;
         await vi.waitFor(() => expect(api.getCachedContract('TXFR1')!.reference).toBe(200));
         expect(mocks.resolve).toHaveBeenCalledTimes(2);
-    });
-
-    it('讀完再讀的那一次失敗：通知出去，之後再試', async () => {
-        const api = await import('./contracts-cache');
-        mocks.resolve.mockResolvedValueOnce(contract('TXFR1', 'FUT')).mockRejectedValueOnce(new Error('503'));
-        const late = vi.fn();
-        const first = api.ensureContract('TXFR1');
-        await api.refreshCachedContracts('FUT', undefined, late);
-        await first;
-        await vi.waitFor(() => expect(late).toHaveBeenCalledWith(['FUT:TXFR1']));
     });
 
     it('一次最多同時讀 8 個', async () => {

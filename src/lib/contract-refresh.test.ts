@@ -1,4 +1,4 @@
-// #660 每個視窗跟著商品異動重讀自己用到的商品；讀不到會再試
+// #660 每個視窗跟著商品異動重讀自己用到的商品；讀不到只記一行、不再試
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from './types/contract';
 const m = vi.hoisted(() => ({ resolve: vi.fn(), emit: undefined as undefined | ((e: unknown) => void) }));
@@ -40,26 +40,21 @@ it('a reconnect or maintenance (no type) re-reads everything; an event without c
     expect(asked().sort()).toEqual(['2330', 'TXFR1']);
 });
 
-it('a failed read is retried until it answers, also when another type changes meanwhile', async () => {
-    m.resolve.mockRejectedValue(new Error('503'));
+it('a failed read is asked once, keeps the old values and logs its type and status only', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    primeContract(c('MXFR1', 'FUT', 100));
+    m.resolve.mockRejectedValue(Object.assign(new Error('GET /contracts/TXFR1 500'), { status: 500 }));
     event('FUT');
-    await vi.advanceTimersByTimeAsync(300);
-    m.resolve.mockImplementation(async (code: string, type: string) => { if (type === 'FUT' && m.resolve.mock.calls.length < 4) throw new Error('503'); return c(code, type, 200); });
-    event('STK');
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(asked().sort()).toEqual(['MXFR1', 'TXFR1']);
     expect(getCachedContract('TXFR1')!.reference).toBe(100);
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(asked()).toEqual(['TXFR1', '2330', 'TXFR1']);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(getCachedContract('TXFR1')!.reference).toBe(200);
-    expect(asked()).toHaveLength(4); // 讀到就停
-});
-
-it('a delisted contract (404) is not asked again', async () => {
-    m.resolve.mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
+    expect(warn.mock.calls).toEqual([['[contracts] refresh failed: type=FUT status=500 error=Error']]);
+    // 下一次通知照常重讀
+    m.resolve.mockImplementation(async (code: string, type: string) => c(code, type, 200));
     event('FUT');
-    await vi.advanceTimersByTimeAsync(300_000);
-    expect(asked()).toEqual(['TXFR1']);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(getCachedContract('TXFR1')!.reference).toBe(200);
+    warn.mockRestore();
 });
 
 it('the same content keeps the object; a late answer of an older read does not win', async () => {
@@ -72,6 +67,6 @@ it('the same content keeps the object; a late answer of an older read does not w
     const old = refreshCachedContracts('FUT');
     await refreshCachedContracts('FUT');
     late(c('TXFR1', 'FUT', 150));
-    expect(await old).toEqual([]);
+    await old;
     expect(getCachedContract('TXFR1')!.reference).toBe(200);
 });
