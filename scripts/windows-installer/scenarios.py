@@ -621,15 +621,29 @@ def msi_restart():
     pending_list([x for i in range(0, len(before) - 1, 2) for x in before[i:i + 2] if PF.lower() not in "".join(before[i:i + 2]).lower()])
 
     say("-- any file that is left counts, not only programs")
-    run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
-    others = [x for x in Path(PF).rglob("*") if x.is_file() and x.suffix.lower() != ".exe"]
-    say(f"  other files of the .msi: {[str(x) for x in others]}")
-    if others:
-        holder = lock(others[0])
-        check(run(Me(), f"{NEW} /S") not in (0, None), f"stops while {others[0].name} is locked")
-        check(not Path(PF, APP).exists(), "nothing was installed")
+    # A shortcut is removed in another way; whatever Windows Installer does with
+    # it, setup may only go on when nothing in the folder is on the list.
+    for kind in (".json", ".lnk"):
+        pending_list([])
+        run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
+        file = next((x for x in Path(PF).rglob(f"*{kind}")), None)
+        if not check(file is not None, f"the .msi has a {kind} file"):
+            continue
+        holder = lock(file)
+        trace.unlink(missing_ok=True)
+        code = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
+        lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
+        removal = next((x for x in lines if x.startswith("msiexec")), "msiexec not run")
+        doomed = [x for x in pending_list() if PF.lower() in x.lower()]
+        say(f"  {file.name}: {removal}, exit {code}, still there: {file.exists()}, holder still running: {holder.poll() is None}, on the list: {doomed}")
+        if kind == ".json":
+            check("3010" in removal and code not in (0, None) and not Path(PF, APP).exists(), "stops, nothing was installed")
+        else:
+            check(code not in (0, None) or not doomed, "goes on only when the restart deletes nothing here")
         holder.terminate()
         holder.wait()
+        clean_up()
+    update_pending()
     pending_list([])
     clean_up()
     msi_folder()
@@ -662,6 +676,36 @@ def pending_list(new=None):
             import ctypes
             data = ("\0".join(new) + "\0\0").encode("utf-16-le")
             check(ctypes.windll.advapi32.RegSetValueExW(ctypes.c_void_p(int(key)), "PendingFileRenameOperations", 0, 7, data, len(data)) == 0, "list written")
+
+
+def update_pending():
+    """In-app update while Windows still has files to delete at the next restart."""
+    say("-- in-app update: a file of the App is on the list")
+    me = Me()
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    prefix = "\\??\\"
+    check(run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser") == 0, "old version")
+    size = Path(folder, APP).stat().st_size
+    for lang, said in ((1028, "請重新開機後再安裝一次"), (1033, "Restart the PC, then install again")):
+        pending_list([prefix + rf"{folder}\mkcert.exe", ""])
+        p = me.start(f"{NEW} /SJLANG={lang} {UPDATE}")
+        w = window(said, 40)
+        check(bool(w), f"the window tells the user what to do ({lang})")
+        for x in [w] if w else setups():
+            x.shot(f"{'zh' if lang == 1028 else 'en'}-100-22-update-restart-first")
+            check(x.has(said), "and stays open")
+        check(Path(folder, APP).stat().st_size == size, "the old version is untouched")
+        press(ESC)
+        check(p.wait(15) not in (0, None), "can be closed, ends with an error")
+    say("-- in-app update: only other programs are on the list")
+    pending_list([prefix + r"C:\Program Files\Other\a.dll", "", prefix + rf"{folder}2\mkcert.exe", "", "*1" + prefix + r"C:\Config.Msi\a.rbf", ""])
+    check(run(me, f"{NEW} {UPDATE}") == 0, "updates")
+    check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
+    wait_for("App opened", apps, 20)
+    stop_apps()
+    pending_list([])
+    run(me, f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
 
 
 def msi_folder():
