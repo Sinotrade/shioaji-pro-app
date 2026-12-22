@@ -78,6 +78,28 @@ describe('outside trading hours (期交所盤前不收範圍市價；13:45–14:
         return { r, stopped, touched: m.order.filter(o => o.startsWith('cancel') || o.startsWith('place')) };
     };
 
+    it('above the market limit before the open: split, and the rest of a stopped split is told', async () => {
+        at('2026-12-22T14:55');
+        hold(['TXFJ6', 6]);
+        m.place.mockResolvedValue({ order: { id: 'x' }, status: { status: 'PendingSubmit' }, split: { trades: [], parts: 2, total: 6, sent: 5, unknown: 0, unsent: 1, stopped: '被退' } });
+        const { r, stopped } = await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+        expect(stopped).toEqual(['TXFJ6']);
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ futuresPriceType: 'MKT', split: { entry: false } });
+        expect(r.sent).toMatchObject([{ code: 'TXFJ6', quantity: 5 }]);
+        expect(r.notSent.join().replace(/[\u2060-\u2064]/g, '')).toContain('已送出 5 口、1 口沒有送出');
+    });
+
+    it('splitting off: an order that could fill first and take the position above the limit counts', async () => {
+        vi.stubGlobal('localStorage', { getItem: (k: string) => k === 'sj-pro-order-auto-split' ? '0' : null, setItem: () => undefined });
+        try {
+            at('2026-12-22T14:55');
+            hold(['TXFJ6', 5]);
+            m.trades.mockImplementation(async (a: Account) => a === F ? [{ ...working('w', 'TXFJ6', F), order: { id: 'w', account: F, action: 'Buy', quantity: 1 } }] : []);
+            const { stopped, touched } = await run({ type: 'code', codes: ['TXFJ6'], account: null }, ['TXFJ6']);
+            expect([stopped, touched]).toEqual([[], []]);
+        } finally { vi.unstubAllGlobals(); }
+    });
+
     it.each([['2026-12-22T14:55', 5], ['2026-12-22T08:35', 10]])('%s, %i lots: closed at market, not range market', async (time, quantity) => {
         at(time);
         hold(['TXFJ6', quantity]);

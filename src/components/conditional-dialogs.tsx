@@ -21,6 +21,7 @@ import { backgroundSupported } from '../lib/execution/background';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { setRiskSettings, useRiskSettings } from '../lib/risk';
+import { useAutoSplit } from '../lib/order-split';
 import { useTradingState } from '../lib/trading-state';
 import type { ContractInfo } from '../lib/types/contract';
 import { AlertSystemNotifySetting } from './alert-system-notify-setting';
@@ -160,6 +161,12 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         const t = setTimeout(() => setArmed(false), 10_000);
         return () => clearTimeout(t);
     }, [armed]);
+    const autoSplit = useAutoSplit();
+    const [minute, setMinute] = useState(0);
+    useEffect(() => {
+        const id = setInterval(() => setMinute(n => n + 1), 5_000);
+        return () => clearInterval(id);
+    }, []);
     const preview = useMemo(() => {
         if (!scope) return null;
         const unable = demo ? [] : noTradeAccounts(scope);
@@ -184,7 +191,8 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         const closes = plan.orders.filter(o => !kept.some(t => (t.contract.target_code || t.contract.code) === o.code
             && t.order.account?.account_id === o.account.account_id) && !unsendable.some(u => u.code === o.code && u.account.account_id === o.account.account_id));
         return { unsendable, preOpen, conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
-    }, [scope, rows, source.trades, source.positions]);
+    // autoSplit、minute：開關與換盤都會改變能不能平倉
+    }, [scope, rows, source.trades, source.positions, autoSplit, minute]);
     const go = () => {
         if (!scope) return;
         if (!armed) { armedAt.current = Date.now(); setArmed(true); return; }

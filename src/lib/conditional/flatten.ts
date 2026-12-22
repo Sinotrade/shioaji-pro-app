@@ -33,7 +33,7 @@ import type { Trade } from '../types/order';
 import { secretMoney } from '../privacy';
 import { exchangeNow } from '../exchange-clock';
 import { futuresGapProblem } from '../futures-gap';
-import { splitParts, splitRunning, splitStoppedText, stopSplits } from '../order-split';
+import { getAutoSplit, splitParts, splitRunning, splitStoppedText, stopSplits } from '../order-split';
 import { flattenPrice, taifexSession } from '../taifex-order-limit';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 
@@ -258,6 +258,13 @@ function allTrading(scope: FlattenScope, now: number): boolean {
     return taifexSession({ code: 'TXF', security_type: 'FUT' }, now).trading && taifexSession({ code: 'DVF', security_type: 'FUT' }, now).trading;
 }
 
+/** Lots of working orders that would add to the position `o` closes. */
+async function addable(account: Account, o: FlattenOrder, query: ReturnType<typeof createAccountQuery>): Promise<number> {
+    const rows = await readWithin(query.read('F', account, current => fetchTrades('F', current, { refresh: false })), CHECK_TIMEOUT_MS).catch(() => []);
+    return rows.filter(t => (t.contract.target_code || t.contract.code) === o.code && t.order.action !== o.action)
+        .reduce((n, t) => n + remainingWorkingOrderQuantity(t), 0);
+}
+
 /** Before anything is touched, outside trading hours: the futures positions in
  * scope that cannot be closed now (`<broker>:<account>:<code>` → why). */
 async function cannotClose(accounts: readonly Account[], scope: FlattenScope): Promise<Map<string, string>> {
@@ -271,7 +278,8 @@ async function cannotClose(accounts: readonly Account[], scope: FlattenScope): P
             const raw = await readWithin(query.read('F', account, current => fetchPositions('F', current)), CHECK_TIMEOUT_MS);
             for (const o of planFlatten(raw.map(r => ({ ...r, account })), scope).orders) {
                 const contract = await readWithin(ensureContract(o.code), CHECK_TIMEOUT_MS);
-                const how = futuresCloseNow(contract, o.quantity, now);
+                // 自動拆單關閉：同方向的掛單可能在刪單前成交，讓部位超過上限。那時停損停利已經停了，所以先算進去
+                const how = futuresCloseNow(contract, o.quantity + (getAutoSplit() ? 0 : await addable(account, o, query)), now);
                 if ('problem' in how) out.set(prefix + o.code, `${o.code}：${how.problem}；${KEPT}`);
             }
         } catch (e) {

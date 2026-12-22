@@ -251,7 +251,9 @@ export async function sendParts(job: { contract: ContractBase; account: AccountR
     try {
         for (const [i, quantity] of parts.entries()) {
             if (i > 0) {
-                const why = run.stop ?? await check?.(quantity, run.record.orderIds) ?? run.stop;
+                let why = run.stop;
+                // 檢查本身出錯也停下：已經送出的口數要說得出來
+                try { why ??= await check?.(quantity, run.record.orderIds) ?? run.stop; } catch (e) { why = textOf(e); }
                 if (why) return stopped(why);
             }
             try {

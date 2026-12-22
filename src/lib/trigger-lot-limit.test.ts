@@ -60,7 +60,7 @@ let engine: typeof import('./trigger-engine');
 /** Launch (or reload) the main window; `keepStore` keeps persisted triggers. */
 async function boot(opts: { keepStore?: boolean } = {}) {
     vi.resetModules();
-    if (!opts.keepStore) store = new Map();
+    if (!opts.keepStore) store = new Map([['sj-pro-order-auto-split', '0']]); // 自動拆單關閉；開啟見 trigger-split.test
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
     vi.stubGlobal('location', { search: '' });
     vi.stubGlobal('navigator', { locks: { request: (_n: string, a: unknown, b?: (lock: object | null) => unknown) => {
