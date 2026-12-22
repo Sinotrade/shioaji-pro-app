@@ -3277,6 +3277,27 @@ describe('reconcileOrdersOnce of one account (after an unknown send)', () => {
         expect(reasons()).toEqual([]);
     });
 
+    it('settles an unknown reduction it shows, unless the listing was asked for before it', async () => {
+        const { guardQtyChange, settleQtyChange } = await import('./qty-change-guard');
+        const { refreshProtectionTrades } = await import('./bracket-reports');
+        const { currentProtectionEnv } = await import('./protection-env');
+        const send = () => guardQtyChange(futures, 'f1', 0, async () => 'sent');
+        const lock = () => guardQtyChange(futures, 'f1', 0, async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        const reduced = [{ ...row('f1', futures), status: { ...row('f1', futures).status, cancel_quantity: 1 } }];
+        const old = deferred<unknown[]>();
+        mocks.trades.mockImplementationOnce(() => old.promise);
+        const look = refreshProtectionTrades(currentProtectionEnv() ?? 'http://fixture.invalid', { account_type: 'F', broker_id: 'fixture', account_id: 'f' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        await lock();
+        const read = store.reconcileOrdersOnce(futures);
+        await act(async () => { old.resolve(reduced); await look; await read; });
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        list.F = reduced;
+        await act(async () => { await store.reconcileOrdersOnce(futures); });
+        await expect(send()).resolves.toBe('sent');
+        settleQtyChange({ kind: 'order', id: 'f1', opType: 'UpdateQty' });
+    });
+
     it('several asked for while a read runs become one more read', async () => {
         const answer = deferred<unknown[]>();
         mocks.trades.mockImplementationOnce(() => answer.promise);

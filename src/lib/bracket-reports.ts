@@ -81,7 +81,7 @@ export function onTrackedReport(listener: TrackedListener): () => void {
 import.meta.hot?.dispose(() => { stop?.(); stop = null; });
 
 // One authoritative listing for concurrent entry, exit and OCO checks.
-const refreshing = new Map<string, { task: Promise<Trade[]>; from: number }>();
+const refreshing = new Map<string, { task: Promise<Trade[]>; from: number; at: number }>();
 let changes = 0;
 /** The order view changed by a report or an answer: a listing asked for before
  * it may lack it. */
@@ -92,6 +92,9 @@ export function staleListing(env: string, account: AccountRef): Promise<unknown>
     const running = refreshing.get(listingKey(env, createAccountQuery().version, account));
     return running && running.from !== changes ? running.task : null;
 }
+/** When the listing a caller would get now was asked for (ms). */
+export const listingStartedAt = (env: string, account: AccountRef): number =>
+    refreshing.get(listingKey(env, createAccountQuery().version, account))?.at ?? Date.now();
 /** `limitMs`: how long this caller waits. Others on the same read keep waiting
  * (a slow answer is still used); the next caller asks anew, so a read that
  * never answers is not joined again. */
@@ -105,6 +108,6 @@ export function refreshProtectionTrades(env: string, account: AccountRef, limitM
     if (running) return limited(running.task);
     const task: Promise<Trade[]> = query.read(account.account_type, account, current =>
         fetchTrades(account.account_type, current, { refresh: true })).finally(() => forget(task));
-    refreshing.set(key, { task, from: changes });
+    refreshing.set(key, { task, from: changes, at: Date.now() });
     return limited(task);
 }

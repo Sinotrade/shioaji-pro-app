@@ -7,7 +7,7 @@ import { getAccountState, refreshAccounts, subscribeAccounts, useAccounts } from
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { getApiBase } from './runtime';
 import { currentProtectionEnv } from './protection-env';
-import { noteOrderChange, refreshProtectionTrades, staleListing } from './bracket-reports';
+import { listingStartedAt, noteOrderChange, refreshProtectionTrades, staleListing } from './bracket-reports';
 import { subscribeTradeReports } from './boot';
 import { serverReadsReady, subscribeServerIdentity } from './server-identity';
 import { retainQuote } from './quote-ownership';
@@ -1289,10 +1289,12 @@ function readOrdersOf(ref: AccountId): Promise<void> {
                 const clock = reasonClock;
                 queryEvents = [];
                 queryOverflow = false;
+                const startedAt = listingStartedAt(env, from); // a shared one began earlier
                 const trades = await refreshProtectionTrades(env, from);
                 const awaiting = ordersAwaitedByDeals(account);
                 if (mergeOrders(account, trades, tradableAccounts(), problems)) {
                     for (const id of awaiting) if (orderInView(id, account)) releasePendingDeals(id);
+                    settleQtyChangesByUpdate(account, startedAt, id => state.trades.find(t => t.order.id === id)?.status.cancel_quantity);
                     for (const t of trades) resolve('orders', ['mutation-outcome'], clock, `mutation:${t.order.id}`);
                     resolve('orders', ['query-failed'], clock, failure);
                 } else if (queryOverflow) {
