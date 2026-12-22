@@ -7,6 +7,7 @@ import {
     DEFAULT_WORKSPACE,
     LAYOUT_PRESETS,
     sanitizeWorkspace,
+    standardWorkspace,
     type Workspace,
 } from './workspace';
 import {
@@ -396,6 +397,20 @@ describe('workspace revisions', () => {
 });
 
 describe('buildWorkspaceFromSpec', () => {
+    it('keeps 自動滿版 and the 一般／閃電 choice, which the spec does not show', () => {
+        const current = standardWorkspace(27);
+        current.blocks = current.blocks.map((b) => (b.type === 'flash' ? { ...b, flashView: 'ticket' as const } : b));
+        const spec = workspaceToSpec(current);
+        expect(JSON.stringify(spec)).not.toMatch(/fillHeight|flashView/);
+        const checked = valid(spec, current);
+        const next = buildWorkspaceFromSpec(current, checked.normalized!);
+        expect(next.fillHeight).toBe(true);
+        expect(next.blocks.find((b) => b.type === 'flash')!.flashView).toBe('ticket');
+        const { fillHeight: _fill, ...plain } = current;
+        expect('fillHeight' in buildWorkspaceFromSpec(plain, checked.normalized!)).toBe(false);
+        expect(workspaceRevision(current)).not.toBe(workspaceRevision(plain));
+    });
+
     it('builds the issue #331 research layout (25% / 50% / 25%)', () => {
         const spec: WorkspaceSpecV1 = {
             version: 1,

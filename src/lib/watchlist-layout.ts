@@ -36,6 +36,8 @@ export type SizingRow = {
     us: boolean;
     cells: Partial<Record<Column, string>>;
     ext?: Partial<Record<Column, string>>;
+    /** 查不到商品資料：不管名稱代碼的設定，一律代碼在前 */
+    codeOnly?: boolean;
 };
 export function codeFirst(primary: Primary, us: boolean) {
     return primary === 'code' || (primary === 'auto' && us);
@@ -105,8 +107,8 @@ function measureStep(rows: SizingRow[], mode: RowMode, primary: Primary, step: S
     let ideal = 64;
     let minCode = 0;
     let need = 0;
-    for (const { name, code, us } of rows) {
-        const first = codeFirst(primary, us);
+    for (const { name, code, us, codeOnly } of rows) {
+        const first = codeOnly || codeFirst(primary, us);
         const a = textWidth(us ? name.slice(0, 12) : name, first ? small : size);
         const b = textWidth(code, first ? size : small, true);
         const oneLine = mode === 'compact' && step.code !== false;

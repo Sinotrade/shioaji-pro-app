@@ -176,6 +176,22 @@ export const drawHint = style([
     },
 ]);
 
+// 提示裡唯一接滑鼠的部分（畫圖隱藏提示的「恢復顯示」）
+export const drawHintAction = style({
+    font: 'inherit',
+    fontWeight: 600,
+    color: vars.color.accent,
+    background: 'transparent',
+    border: 'none',
+    padding: 0,
+    cursor: 'pointer',
+    pointerEvents: 'auto',
+    // 強調色和文字色很接近，底線讓人看得出可以按
+    textDecoration: 'underline',
+    textUnderlineOffset: '2px',
+    ':hover': { textDecorationThickness: '2px' },
+});
+
 export const triggerList = style({
     position: 'absolute',
     top: '8px',

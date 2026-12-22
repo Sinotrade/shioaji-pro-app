@@ -2,14 +2,15 @@
 // what it will do, and the second deliberate click.
 
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const F = { account_type: 'F', broker_id: 'b', account_id: '9804567', person_id: '', signed: true, username: '' };
 const TXF = { code: 'TXFJ6', target_code: 'TXFJ6', security_type: 'FUT', exchange: 'TAIFEX' };
-const m = vi.hoisted(() => ({ env: 'srv|simulation', run: vi.fn(), preview: vi.fn(), desktop: false, reachable: true, getPolicy: vi.fn(), setPolicy: vi.fn(), setLocal: vi.fn() }));
+const m = vi.hoisted(() => ({ more: [] as unknown[], env: 'srv|simulation', run: vi.fn(), preview: vi.fn(), desktop: false, reachable: true, getPolicy: vi.fn(), setPolicy: vi.fn(), setLocal: vi.fn() }));
 
-vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F], selectedFutures: F, selectedStock: null }) }));
+vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, ...m.more], selectedFutures: F, selectedStock: null }), getAccountState: () => ({ accounts: [F, ...m.more] }) }));
 vi.mock('../lib/trading-state', () => ({ useTradingState: () => ({
     positions: [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 2, price: 1, last_price: 1, pnl: 0, account: F }],
     trades: [{ contract: { code: 'TXFJ6', target_code: 'TXFJ6' }, order: { id: 'w1', account: F, quantity: 1 },
@@ -38,10 +39,10 @@ const { ConditionalSettingsDialog, FlattenDialog } = await import('./conditional
 const row = { id: 'r', kind: 'trigger', code: 'TXFJ6', orderCode: 'TXFJ6', account: { account_type: 'F', broker_id: 'b', account_id: '9804567' },
     actions: { cancel: true }, attention: false, source: { type: 'trigger' } } as never;
 
-function render() {
+function render(rows = [row]) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let r!: ReactTestRenderer;
-    act(() => { r = create(createElement(FlattenDialog, { contract: TXF as never, rows: [row], onClose: () => undefined })); });
+    act(() => { r = create(createElement(FlattenDialog, { contract: TXF as never, rows, onClose: () => undefined })); });
     return r;
 }
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
@@ -93,6 +94,20 @@ describe('FlattenDialog', () => {
         expect(button(r, '確認全平').props.disabled).toBe(false);
     });
 
+    it('an account that cannot trade: its conditional orders are not counted, and it is named', async () => {
+        m.more = [{ ...F, account_id: '9801122', signed: false }];
+        try {
+            const mine = row as unknown as { account: object };
+            const r = render([row, { ...mine, id: 'r2', account: { ...mine.account, account_id: '9801122' } } as never]);
+            await settle();
+            await act(async () => { button(r, '全部帳戶').props.onClick(); });
+            await settle();
+            expect(text(r.root)).toContain('暫停並取消 1 張條件單');
+            expect(text(r.root)).toContain('不能交易');
+            expect(text(r.root)).toContain('22');
+        } finally { m.more = []; }
+    });
+
     it('#563 其他通路的委託：不算進刪除筆數、該商品不列平倉，並提醒可能不完整', async () => {
         const PARTIAL = '其他通路的委託可能不完整，請到原下單通路核對';
         const r = render();
@@ -138,6 +153,10 @@ describe('FlattenDialog', () => {
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         expect(text(r.root).split('2330 仍有 7000')).toHaveLength(2); // once, not in the summary and again below it
+        m.run.mockClear();
+        await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); }); // it took the place of 確認全平: too fast
+        expect(m.run).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
         expect(m.run).toHaveBeenLastCalledWith({ type: 'code', codes: ['2330'], account: acct });
     });
@@ -156,6 +175,7 @@ describe('FlattenDialog', () => {
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         m.run.mockClear();
+        vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
         expect(m.run.mock.calls.map(c => c[0])).toEqual([
             { type: 'code', codes: ['2330'], account: a1 }, { type: 'code', codes: ['2317'], account: a2 }]);
@@ -172,6 +192,7 @@ describe('FlattenDialog', () => {
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         m.run.mockClear();
         m.env = 'srv|production';
+        vi.advanceTimersByTime(500);
         try {
             await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
             expect(m.run).not.toHaveBeenCalled();

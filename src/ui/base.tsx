@@ -387,7 +387,7 @@ export function Slider({ value, label, onChange, min, max, step = 1, disabled, v
     );
 }
 
-export function Segmented<T extends string | number>({ value, onChange, options, label, size }: SegmentedProps<T>) {
+export function Segmented<T extends string | number>({ value, onChange, options, label, size, disabled }: SegmentedProps<T>) {
     // shortcut: 選取塊的位置假設每段等寬（segmentGroup 的 gridAutoColumns 每格同寬）；要讓每段依文字長度不同寬時，改成量每段的位置
     const selected = options.findIndex((o) => o.value === value);
     return (
@@ -398,6 +398,7 @@ export function Segmented<T extends string | number>({ value, onChange, options,
                 if (hit) onChange(hit.value);
             }}
             aria-label={label}
+            disabled={disabled}
             className={segmentGroup}
         >
             {selected >= 0 && (

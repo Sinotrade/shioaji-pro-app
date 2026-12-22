@@ -11,7 +11,7 @@ import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import type { WatchItem } from '../hooks/use-watchlist';
 import { useWatchlist } from '../hooks/use-watchlist';
-import { isExpiredMember } from '../lib/watchlist-expired';
+import { failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { contractLinkKey } from '../lib/contract-key';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { isTauri } from '../lib/runtime';
@@ -32,6 +32,7 @@ import {
     fmtStockLots,
 } from '../lib/utils/format';
 import { AsyncStatus } from './async-status';
+import { useLastingQuery } from '../hooks/use-lasting-query';
 import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
 import * as styles from './tray-panel.css';
@@ -143,8 +144,8 @@ export function TrayPanel() {
     const privMoney = usePrivacyMoney();
     const { items, loading: watchlistLoading, loadError: watchlistError, retryLoad } = useWatchlist();
     // Only the main window creates the default list, and nothing polls: while
-    // the tray has no rows, read again each time it is shown.
-    const watchlistIdle = items.length === 0 && !watchlistLoading;
+    // the tray has no rows, or rows whose lookup failed, read again each time it is shown.
+    const watchlistIdle = !watchlistLoading && (items.length === 0 || items.some((item) => failedLookups.has(item.contract)));
     useEffect(() => {
         if (!watchlistIdle) return;
         const onShow = () => {
@@ -159,7 +160,7 @@ export function TrayPanel() {
     }, [watchlistIdle, retryLoad]);
 
     const portfolio = useTradingState();
-    const positionsQuery = portfolio.queries.positions;
+    const positionsQuery = useLastingQuery(portfolio.queries.positions);
     const moversPoll = useQuery<ScannerItem[]>(
         useCallback(
             () =>

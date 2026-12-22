@@ -443,7 +443,7 @@ describe('工具列提示：按鈕消失或按下後提示跟著消失（不殘�
     it('左側工具列：hover 清除全部 → 點擊 → 提示不存在', async () => {
         const toolsApi = {
             tool: null, drawings: [drawing()], favorites: [], groupLast: {}, magnet: false, allLocked: false,
-            canUndo: false, canRedo: false, objectListOpen: false,
+            canUndo: false, canRedo: false, objectListOpen: false, allHidden: false,
             onInteraction: vi.fn(), focusChart: vi.fn(), clearAll: vi.fn(), setTool: vi.fn(),
         } as unknown as ChartDrawingsApi;
         await act(async () => { view.update(createElement(ChartDrawingTools, { api: toolsApi })); });
@@ -452,6 +452,33 @@ describe('工具列提示：按鈕消失或按下後提示跟著消失（不殘�
         await act(async () => btn('清除全部').props.onClick());
         await act(async () => { view.update(createElement(ChartDrawingTools, { api: { ...toolsApi, drawings: [] } })); });
         expect(tooltips()).toHaveLength(0);
+    });
+
+    it('#406 隱藏全部畫圖：按鈕名稱固定、狀態寫在 aria-pressed；隱藏中不能清除全部，「全部顯示」可用', async () => {
+        const api = (over: Partial<ChartDrawingsApi>) => ({
+            tool: null, drawings: [drawing()], favorites: [], groupLast: {}, magnet: false, allLocked: false,
+            canUndo: false, canRedo: false, objectListOpen: false, allHidden: false, setAllHidden: vi.fn(),
+            onInteraction: vi.fn(), focusChart: vi.fn(), ...over,
+        }) as unknown as ChartDrawingsApi;
+        const show = async (a: ChartDrawingsApi) => act(async () => { view.update(createElement(ChartDrawingTools, { api: a })); });
+        const shown = api({});
+        await show(shown);
+        expect(btn('隱藏全部畫圖').props).toMatchObject({ 'aria-pressed': false, disabled: false });
+        expect(btn('全部顯示').props.disabled).toBe(true);
+        await act(async () => btn('隱藏全部畫圖').props.onClick());
+        expect(shown.setAllHidden).toHaveBeenCalledWith(true);
+        const hiddenApi = api({ allHidden: true });
+        await show(hiddenApi);
+        expect(btn('隱藏全部畫圖').props['aria-pressed']).toBe(true);
+        expect(btn('清除全部').props.disabled).toBe(true);
+        expect(btn('全部顯示').props.disabled).toBe(false);
+        await act(async () => btn('隱藏全部畫圖').props.onClick());
+        expect(hiddenApi.setAllHidden).toHaveBeenCalledWith(false);
+        // 換到沒有畫圖的商品：仍按得回來
+        await show(api({ allHidden: true, drawings: [] }));
+        expect(btn('隱藏全部畫圖').props.disabled).toBe(false);
+        await show(api({ drawings: [] }));
+        expect(btn('隱藏全部畫圖').props.disabled).toBe(true);
     });
 
     it('點任何地方（例如開啟圖表下單設定、指標等彈出面板）→ 殘留提示收掉', async () => {

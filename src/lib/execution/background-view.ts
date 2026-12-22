@@ -12,7 +12,7 @@
 import { contractMarket, isWarrantContract } from '../contract-market';
 import type { ContractBase, TickBand as ContractTickBand } from '../types/contract';
 import { warrantTickTable } from '../warrant-rules';
-import type { NewTrigger, RestoreReason as TriggerRestoreReason, TriggerOrder, TriggerSend } from '../trigger-engine';
+import type { EndedTrigger, NewTrigger, RestoreReason as TriggerRestoreReason, TriggerOrder, TriggerSend } from '../trigger-engine';
 import { accountRef, envKeyOf, programsFromTriggers } from './adapter';
 import { isPctProgram } from './background-bracket';
 import { bracketEntryWaiting } from './bracket-contract';
@@ -310,6 +310,85 @@ export function triggerRowsFromPrograms(programs: readonly OrderProgram[]): Back
         }
     }
     return out;
+}
+
+/** How the order of a background condition that went off stands, as a line
+ * for 已結束（今日）. `ok`: nothing for the user to check. */
+export const BG_ORDER_TEXT = {
+    sending: '委託送出中',
+    working: '委託已送出',
+    filled: '全部成交',
+    partial: '部分成交',
+    unfilled: '委託未成交，已結束',
+    rejected: '委託被拒絕',
+    notSent: '委託未送出',
+    unknown: '委託結果不明，請核對委託',
+    checked: '委託結果不明，已人工核對',
+} as const;
+
+/** An engine code is not for the user; the App's and the broker's text is. */
+const readable = (detail: string | null) => (detail && !/^[A-Za-z][\w.:-]*$/.test(detail) ? `：${detail}` : '');
+
+function orderResult(lv: Level): string | null {
+    const slot = lv.orders.filter(o => o.role === 'entry').at(-1);
+    if (!slot) return null;
+    const fill = `${slot.filled}/${slot.qty}`;
+    if (slot.status === 'notSent') return `${BG_ORDER_TEXT.notSent}${readable(slot.detail)}`;
+    if (slot.acknowledged) return BG_ORDER_TEXT.checked;
+    if (slot.status === 'unknown') return lv.phase === 'done' || lv.phase === 'disabled' ? BG_ORDER_TEXT.checked : BG_ORDER_TEXT.unknown;
+    if (slot.status === 'filled') return `${BG_ORDER_TEXT.filled} ${fill}`;
+    if (slot.status === 'pendingSubmit') return BG_ORDER_TEXT.sending;
+    if (slot.status === 'working') return slot.filled > 0 ? `${BG_ORDER_TEXT.working} ${fill}` : BG_ORDER_TEXT.working;
+    // without `rejected` a refusal with a reason cannot be told from a cancel: 未成交 and the reason
+    if (slot.filled === 0 && (slot.rejected || slot.detail === 'failed')) return `${BG_ORDER_TEXT.rejected}${readable(slot.detail)}`;
+    return slot.filled > 0 ? `${BG_ORDER_TEXT.partial} ${fill}，其餘已結束` : `${BG_ORDER_TEXT.unfilled}${readable(slot.detail)}`;
+}
+
+/** The order went out and nothing went wrong with it. */
+export const backgroundResultOk = (detail: string | undefined): boolean =>
+    !detail || !([BG_ORDER_TEXT.partial, BG_ORDER_TEXT.unfilled, BG_ORDER_TEXT.rejected, BG_ORDER_TEXT.notSent, BG_ORDER_TEXT.unknown, BG_ORDER_TEXT.checked] as const)
+        .some(t => detail.startsWith(t));
+
+type Ended = Omit<EndedTrigger, 'id'>;
+
+function endedFlatten(lv: Level, at: number, dueAt: number): Omit<Ended, 'trigger'> | null {
+    if (lv.phase !== 'done') return null;
+    if (lv.detail === 'flattenStarted') return { at, reason: 'fired', detail: '時間到，全平並取消' };
+    // stopped before its time: by another 全平並取消 that covers it
+    if (lv.detail === 'stopped' && at < dueAt) return { at, reason: 'cancelled' };
+    return { at, reason: 'expired', detail: lv.detail === 'timeMissed' ? TIME_MISSED_TEXT : '時間到了但沒有輪到執行，沒有送出' };
+}
+
+const TIME_MISSED_TEXT = '時間已過（App 當時沒有執行或連線中斷），沒有送出';
+
+function endedOrder(lv: Level, at: number): Omit<Ended, 'trigger'> | null {
+    // it went off: listed from the moment its order goes out, then updated
+    const result = orderResult(lv);
+    if (result) return { at, reason: 'fired', detail: result };
+    if (lv.phase !== 'done' && lv.phase !== 'disabled') return null;
+    switch (lv.detail) {
+        case 'ocoCancelled': return { at, reason: 'oco' };
+        case 'ocoFilled': return { at, reason: 'oco', detail: '另一邊的成交已達這一邊的數量' };
+        case 'expired': return { at, reason: 'expired' };
+        case 'timeMissed': return { at, reason: 'expired', detail: TIME_MISSED_TEXT };
+        case 'noTickTable': return { at, reason: 'fired', detail: `${BG_ORDER_TEXT.notSent}：跳動點級距尚未取得，無法計算限價` };
+        case 'cancelled': return { at, reason: 'cancelled', detail: '待確認時取消，沒有送單' };
+        default: return { at, reason: 'cancelled' };
+    }
+}
+
+/** 觸價單、二擇一、指定時間（送單／收盤前平倉） the engine is through with, for
+ * 已結束（今日）: the main window drops a finished program from the engine
+ * right after, so what it was is kept there. Still armed: not in here. */
+export function endedConditions(programs: readonly OrderProgram[]): Ended[] {
+    return programs.flatMap(p => p.kind !== 'trigger' ? [] : p.levels.flatMap((lv): Ended[] => {
+        const e = lv.entry;
+        const end = e.type === 'time' && e.flatten ? endedFlatten(lv, p.updatedAt, e.at) : endedOrder(lv, p.updatedAt);
+        const shown = end && row(p, { ...lv, phase: 'idle' });
+        if (!shown) return [];
+        const { background: _ref, paused: _paused, awaitingRecross: _recross, ocoLock: _lock, ...trigger } = shown;
+        return [{ trigger, ...end }];
+    }));
 }
 
 /** The plan of a panel bracket's tiers (as the panel created it). */

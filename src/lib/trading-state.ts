@@ -18,6 +18,7 @@ import { PositionJournal } from './position-replay';
 import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
+import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal, resetPositionLedger } from './position-ledger';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
@@ -210,8 +211,11 @@ function raise(scope: TradingQueryScope, reason: ReconcileReason, message: strin
     entry.delete(cause); // re-insert so newer causes list last
     entry.set(cause, { at: ++reasonClock, message });
     reasonState[scope].set(reason, entry);
+    if (scope === 'positions' && MISSED_DEALS.includes(reason)) resetPositionLedger();
     syncQuery(scope);
 }
+/** Deals may be missing or unidentified: they cannot be counted against a snapshot. */
+const MISSED_DEALS: readonly ReconcileReason[] = ['disconnect', 'sequence-gap', 'untrackable-event', 'overflow', 'not-subscribed'];
 /** Clear causes of `reasons` raised at or before `through`. With `message`,
  *  clear only that cause key (the one the caller just resolved). */
 function resolve(scope: TradingQueryScope, reasons: readonly ReconcileReason[], through = Number.POSITIVE_INFINITY, message?: string) {
@@ -293,13 +297,42 @@ const confirmedModes = new Map<string, boolean>();
 /** Which server and mode each account's position rows were read from. `confirmed` is false
  * when the mode was unknown during the read; `simulation` is then the next mode confirmed. */
 const positionRowsFrom = new Map<string, { base: string; simulation?: boolean; confirmed: boolean }>();
-function confirmMode() {
+/** The same for each account's order rows: set by a full (authoritative) orders read. */
+const orderRowsFrom = new Map<string, { base: string; simulation?: boolean }>();
+/** True when this server is now confirmed in the other mode than before. */
+function confirmMode(): boolean {
     const mode = knownServerInfo()?.simulation;
-    if (typeof mode !== 'boolean') return;
+    if (typeof mode !== 'boolean') return false;
     const base = getApiBase();
+    const switched = confirmedModes.has(base) && confirmedModes.get(base) !== mode;
     confirmedModes.set(base, mode);
     // Rows read while the mode was unknown can belong to this mode, never to a later one
-    for (const from of positionRowsFrom.values()) if (from.base === base) from.simulation ??= mode;
+    for (const from of [...positionRowsFrom.values(), ...orderRowsFrom.values()]) if (from.base === base) from.simulation ??= mode;
+    return switched;
+}
+/** simulation ↔ production on the same server: holdings, orders and funds of the
+ * other mode must not stay on screen (or count as today's P&L) until the new
+ * read ends. The tabs go back to not read yet; the mode change itself asks
+ * for that read. A reconnect in the same mode never gets here. */
+function dropOtherModeAccounts() {
+    // reports, baselines and issues of the old mode go first
+    ensurePositionEnvironment();
+    const gone = new Set([...positionRowsFrom].filter(([, from]) => from.base === getApiBase()
+        && from.simulation !== confirmedModes.get(from.base)).map(([key]) => key));
+    // reports may have added rows without a read: only an account read in this mode keeps its orders
+    const ordersKept = new Set([...orderRowsFrom].filter(([, from]) => from.base === getApiBase()
+        && from.simulation === confirmedModes.get(from.base)).map(([key]) => key));
+    // the authoritative orders read this App continued from was the other mode's
+    ordersBaseline = false; baselineLostMark = readMark();
+    state = { ...state,
+        trades: state.trades.filter(t => t.account && ordersKept.has(accountKey(t.account))),
+        positions: state.positions.filter(p => p.account && !gone.has(accountKey(p.account))),
+        positionStatusByAccount: Object.fromEntries(Object.entries(state.positionStatusByAccount ?? {}).filter(([key]) => !gone.has(key))),
+        funds: undefined, balance: undefined, margin: undefined, balanceAccount: undefined, marginAccount: undefined };
+    syncQuery('positions', { updatedAt: null, failure: null });
+    syncQuery('orders', { updatedAt: null, failure: null });
+    syncQuery('account', { updatedAt: null, failure: null });
+    publish();
 }
 confirmMode();
 // This notification is unknown → known (mode re-learned): an account-scope change in the same round records no invalidation time either
@@ -307,13 +340,14 @@ let ordersModeRelearned = false;
 const stopOrdersMode = subscribeServerInfo(() => {
     const version = getServerModeVersion();
     const known = typeof knownServerInfo()?.simulation === 'boolean';
-    confirmMode();
+    const switched = confirmMode();
     const invalidated = version !== ordersModeVersion || !known;
     ordersModeVersion = version;
     // A popout records the invalidation time only when leaving a known mode (rejecting authoritative reads completed before it).
     // Unknown → known only re-learns the mode: reads the main window completed meanwhile stay valid, or a late local /info
     // would leave the chart pending forever.
     if (invalidated) invalidateOrdersSnapshot(ordersModeKnown);
+    if (switched && !isMirror) dropOtherModeAccounts();
     if (known && !ordersModeKnown) {
         ordersModeRelearned = true;
         queueMicrotask(() => { ordersModeRelearned = false; });
@@ -500,6 +534,9 @@ function ensurePositionEnvironment() {
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear(); cancelGaps.clear();
     ++positionDealSequence;
+    resetPositionLedger();
+    for (const timer of unseenReads.values()) clearTimeout(timer);
+    unseenReads.clear();
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
     if (report.kind !== 'deal') return undefined;
@@ -623,6 +660,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     const key = accountKey(account);
     const version = accountDealVersions.get(key) ?? 0;
     const dealStart = positionDealSequence;
+    const readAt = Date.now();
     const parkedAtStart = new Map([...pendingDeals].filter(([pendingKey]) => positionMetaPending.has(pendingKey)));
     // A parked cash sell that only lacks the request-only 當沖先賣 flag waits
     // for this window's own place_order response. With none pending for the
@@ -655,6 +693,11 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         changedSnapshotBooks.set(key, changed);
         positionBaselines.set(key, rows);
         positionJournals.delete(key);
+        if (account.account_type === 'F') {
+            const net = new Map<string, number>();
+            for (const p of rows) net.set(p.code, (net.get(p.code) ?? 0) + (p.direction === 'Sell' ? -p.quantity : p.quantity));
+            readAgainFor(account, adoptLedgerSnapshot(account, net, readAt));
+        }
         const simulation = knownServerInfo()?.simulation;
         positionRowsFrom.set(key, { base: getApiBase(), simulation, confirmed: typeof simulation === 'boolean' });
         // Only classified reports may be retired by an authoritative read.
@@ -713,6 +756,21 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         if (followup && version !== (accountDealVersions.get(key) ?? 0)) queuePositionRead(account);
         else if (queuedPositionReads.has(key)) queuePositionRead(account);
     }
+}
+/** One more read for a snapshot that does not count a deal yet, late enough
+ * to be right about it (`latest`: when that deal arrived). */
+const unseenReads = new Map<string, ReturnType<typeof setTimeout>>();
+function readAgainFor(account: Account, latest: number | null) {
+    const key = accountKey(account);
+    clearTimeout(unseenReads.get(key));
+    unseenReads.delete(key);
+    if (latest === null) return;
+    unseenReads.set(key, setTimeout(() => {
+        unseenReads.delete(key);
+        ensurePositionEnvironment();
+        const now = tradableAccounts().find(a => accountKey(a) === key);
+        if (now && positionBaselines.has(key)) queuePositionRead(now);
+    }, Math.max(0, latest + LEDGER_TRUST_MS - Date.now())));
 }
 const recentPositionDeals = new Map<string, OrderEventReport>();
 /** A cash sell whose fill only lacks the request-only 當沖先賣 flag. */
@@ -830,6 +888,7 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
     const applied = !queryOverflow && !replayFailed;
     if (applied) {
         state = { ...state, trades: merged };
+        if (mode === 'replace') orderRowsFrom.set(accountKey(account), { base: getApiBase(), simulation: knownServerInfo()?.simulation });
         if (account.account_type === 'F') for (const t of incoming) {
             const id = orderRowId(t);
             const gap = t.status.cancel_quantity - (local.get(id) ?? 0);
@@ -1466,6 +1525,7 @@ function applyDeal(report: OrderEventReport, replayed = false) {
         rememberFill(fill.key);
         if (eventKey) rememberFill(eventKey);
         state = { ...state, positions: next };
+        ledgerDealInRows(fill.account, key);
         const book = positionJournals.get(accountKey(fill.account))?.book(snapshotBookKey(fill.code, fill.condition));
         clearPositionProblems(fill.account, fill.code, fill.condition, ['unknown-fill'], { has: reportKey => !!book?.hasReport(reportKey) });
         const split = next.find(p => 'costUncertain' in p && p.costUncertain && p.code === fill.code
@@ -1727,6 +1787,12 @@ function start() {
                     recentPositionDeals.delete(oldest); recentPositionDealVersions.delete(oldest);
                 }
                 recentPositionDeals.set(reportKey(report), report);
+                const body = reportBody(report);
+                if (account?.account_type === 'F' && canTrade(account) && !body?.subaccount && (report.action === 'Buy' || report.action === 'Sell')) {
+                    const row = body?.full_code ? undefined : state.trades.find(t => isDealOf(t, report) && t.account && accountKey(t.account) === accountKey(account));
+                    noteLedgerDeal(account, String(body?.full_code || row?.contract.target_code || row?.contract.code || report.code),
+                        { key: reportKey(report), tradeId: report.tradeId, action: report.action, quantity: report.quantity, at: Date.now() });
+                }
                 recentPositionDealVersions.set(reportKey(report), version);
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);

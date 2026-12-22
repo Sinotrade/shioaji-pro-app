@@ -92,3 +92,28 @@ it.each(['flatten.done', 'flatten.failed'])('#569 protects quantities in %s', as
     m.handlers['execution://notice']!({ payload: [{ code, detail: '送出平倉 TXFJ6 賣 2 口、2330 賣 3 張；未滿一張的 40 單位未平倉' }] });
     expect(m.notify.mock.calls.at(-1)![0].body.match(/\u2061/g)).toHaveLength(3);
 });
+
+it('the engine\'s English details are never shown', async () => {
+    await started();
+    const body = (code: string, detail: string, programId = 'x') => {
+        m.handlers['execution://notice']!({ payload: [{ code, programId, levelId: 't0', detail }] });
+        return m.notify.mock.calls.at(-1)![0].body as string;
+    };
+    expect(body('fired', 'entry @38528')).toBe('觸價 @38,528');
+    expect(body('fired', 'entry @38528', 'bkt-1')).toBe('TXFJ6 觸價 @38,528');
+    expect(body('fired', 'stop @101.55', 'bkt-1')).toBe('TXFJ6 停損 @101.55');
+    expect(body('fired', 'take x2 after the other exit ended', 'bkt-1')).toBe('TXFJ6 停利：另一邊的出場結束後送出');
+    expect(body('needsConfirm', 'entry restart @38528', 'bkt-1')).toBe('TXFJ6 觸價 @38,528：App 關閉或重新載入期間已穿價');
+    expect(body('needsConfirm', 'stop disconnect @38528')).toBe('停損 @38,528：行情中斷期間已穿價');
+    expect(body('needsConfirm', 'stop unknownNotSent @38528')).toBe('停損 @38,528：已確認前一次沒有送出');
+    expect(body('needsConfirm', 'stop unknownNotSent', 'bkt-1')).toBe('TXFJ6 停損：已確認前一次沒有送出');
+    expect(body('needsConfirm', 'stop someFutureReason @38528')).toBe('停損 @38,528');
+    expect(body('expired', 'timeMissed')).toBe('');
+    expect(body('notSent', 'notSent')).toBe('');
+    expect(body('unknown', 'unknown')).toBe('');
+    expect(body('protectionLapsed', '2 held, not protected in the new session')).toBe('');
+    expect(body('protectedAgain', '2 → rearm:bkt-1')).toBe('');
+    // the App's, the broker's and the server's own reason stays
+    expect(body('notSent', '保證金不足')).toBe('保證金不足');
+    expect(body('notSent', 'connection refused')).toBe('connection refused');
+});

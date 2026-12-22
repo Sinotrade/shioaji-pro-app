@@ -3,6 +3,7 @@
 // order conditions (效期、倉別、範圍市價) and guards, in this window and in
 // the background engine alike; the confirmation names the protection.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const m = vi.hoisted(() => ({ place: vi.fn(), host: vi.fn(), register: vi.fn(), add: vi.fn(), create: vi.fn(),
     supported: false, owner: 'background' as unknown, notify: vi.fn() }));

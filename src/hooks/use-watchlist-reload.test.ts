@@ -252,10 +252,9 @@ it('does not bring a deleted last list back when its load finishes late', async 
 
 it('clears a load error when the last list is deleted', async () => {
     server = [list('only', '我的自選', ['A', 'B'])];
-    mocks.info.mockImplementation(async (code: string) => {
-        if (code === 'B') throw Object.assign(new Error('boom'), { status: 500 });
-        return { code, security_type: 'STK', exchange: 'TSE', target_code: null };
-    });
+    // 舊代碼要轉換，但寫入失敗
+    mocks.info.mockImplementation(async (code: string) => ({ code: `${code}2`, security_type: 'STK', exchange: 'TSE', target_code: null }));
+    mocks.sync.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
     await act(async () => { root = create(createElement(Probe)); });
     expect(state).toMatchObject({ loading: false, loadError: true, activeListId: 'only' });
     server = [];
@@ -902,7 +901,7 @@ it('移除已載入的股票後，沒讀到的同代碼指數重試時仍會出�
         return typed(code, type);
     });
     await act(async () => { root = create(createElement(Probe)); });
-    expect(state.loadError).toBe(true);
+    expect(types()).toEqual(['STK:A', 'IND:A', 'STK:B']);
     mocks.remove.mockImplementation(async () => { server[0] = { ...server[0]!, contracts: [A_IND, B] }; });
     await act(async () => { await state.removeSymbol('A'); });
     mocks.info.mockImplementation(typed);
@@ -916,13 +915,13 @@ it('部分讀取的清單移除後重讀失敗，切走再切回也不會把移�
         return typed(code, type);
     });
     await act(async () => { root = create(createElement(Probe)); });
-    expect(codes()).toEqual(['A', 'B']);
+    expect(codes()).toEqual(['A', 'B', 'C']);
     mocks.fetchLists.mockRejectedValue(new Error('offline'));
     await act(async () => { await state.removeSymbol('A'); });
     expect(state.serverLists[0]!.contracts.map(c => c.code)).toEqual(['B', 'C']);
     await act(async () => { state.setActiveList('second'); });
     await act(async () => { state.setActiveList('first'); });
-    expect(codes()).toEqual(['B']);
+    expect(codes()).toEqual(['B', 'C']);
 });
 
 it('複製時保留自訂順序與來源清單的呈現方式', async () => {

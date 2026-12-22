@@ -10,17 +10,18 @@ import { noteMutationIntent } from './mutation-intent';
 import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
-import { markConfirmedCancellation, observeTradeMutation } from './trade-mutations';
+import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type CancelWait } from './trade-mutations';
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
-import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
+import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
 import { accountFor, getAccountState } from './account-store';
 import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
+import { isExpiredMember } from './watchlist-expired';
 import {
     registerCapabilitySubscription,
     registerSubscription,
@@ -1137,7 +1138,7 @@ function traceEndpoint(trace: OrderTraceRecord | null, path: string) {
             : `http ${getApiBase()}${path}`,
     });
 }
-async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace: OrderTraceRecord | null) => Promise<Trade>): Promise<Trade> {
+async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace: OrderTraceRecord | null) => Promise<Trade>, wait?: CancelWait): Promise<Trade> {
     // 先於跨視窗鎖與「送出中」廣播拒絕，取鎖後仍由 prepareOrderMutation 重查。
     if (kind !== 'cancel_verified') {
         const base = getApiBase();
@@ -1146,7 +1147,8 @@ async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace
         if (trades.some(t => t.order.id === tradeId && isSharedOrder(t))) throw new SharedOrderError();
     }
     const trace = beginOrderTrace(kind, tradeId);
-    return finishOrderTrace(trace, observeTradeMutation(tradeId, () => run(trace)));
+    return finishOrderTrace(trace, observeTradeMutation(tradeId, () => run(trace),
+        { cancel: kind === 'cancel' || kind === 'cancel_verified', wait }));
 }
 
 async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | null = null): Promise<{ base: string; tradeId: string; trade: Trade; account: Account; tradingState: typeof import('./trading-state') }> {
@@ -1224,12 +1226,15 @@ export function cancelOrder(
         // runs synchronously right before the HTTP cancel is sent; throwing
         // refuses it (mutationNotStarted) — e.g. the caller's bound environment changed
         beforeSend?: () => void;
+        // pressed by the user: behind a price/quantity change still without a
+        // result, wait for it (CANCEL_WAIT_MS) instead of being refused
+        waitForUpdate?: { onWaiting?: () => void };
     },
 ) {
-    const { batch, beforeSend, ...requestOpts } = opts ?? {};
+    const { batch, beforeSend, waitForUpdate, ...requestOpts } = opts ?? {};
     // A batch member that fails before verification still arrives, so the
     // batch's shared confirmation read is not held back.
-    return observeCancel(tradeId, requestOpts, batch, beforeSend).finally(() => batch?.arrive());
+    return observeCancel(tradeId, requestOpts, batch, beforeSend, waitForUpdate).finally(() => batch?.arrive());
 }
 
 /**
@@ -1244,7 +1249,10 @@ export function cancelOrder(
 export function cancelVerifiedOrder(
     row: Trade,
     account: Account,
-    opts?: { beforeSend?: () => void; onResponse?: (res: Response) => void },
+    opts?: { beforeSend?: () => void; onResponse?: (res: Response) => void;
+        /** longest wait for each confirmation read (default: no limit); the
+         * reads then do not wait for the warrant table either */
+        readTimeoutMs?: number },
 ): Promise<Trade> {
     if (isSharedOrder({ order: row.order, account })) return Promise.reject(new SharedOrderError());
     const tradeId = row.order.id;
@@ -1276,9 +1284,9 @@ export function cancelVerifiedOrder(
                 if (base !== getApiBase()) throw new Error('刪單後伺服器已切換');
                 query.assertCurrent();
             },
-            readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh })),
+            readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh, ...(opts?.readTimeoutMs ? { waitWarrants: false } : {}) })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
-        });
+        }, { readTimeoutMs: opts?.readTimeoutMs });
         query.assertCurrent();
         return markConfirmedCancellation({ ...trade, account });
     });
@@ -1287,10 +1295,14 @@ export function cancelVerifiedOrder(
 /** Cancel several orders: every request is sent first, then each account's
  *  cancels share one authoritative confirmation read (refresh:true) instead of
  *  one per order. Used by every batch path (flash 全刪, 鋪單全撤, 全部刪單,
- *  batch cancel). Single cancels use cancelOrder. */
-export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void): Promise<PromiseSettledResult<Trade>[]> {
+ *  batch cancel). Single cancels use cancelOrder. All of these are pressed by
+ *  the user, so each waits for a price/quantity change still in flight;
+ *  onWaiting runs once for the whole batch, when the first of them waits. */
+export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void, onWaiting?: () => void): Promise<PromiseSettledResult<Trade>[]> {
     const batch = createCancelBatch(tradeIds.length);
-    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse }).finally(() => onSettled?.())));
+    let told = false;
+    const waitForUpdate = { onWaiting: () => { if (!told) { told = true; onWaiting?.(); } } };
+    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate }).finally(() => onSettled?.())));
 }
 
 function observeCancel(
@@ -1298,7 +1310,9 @@ function observeCancel(
     opts: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; onResponse?: (res: Response) => void },
     batch: CancelBatchMember | undefined,
     beforeSend?: () => void,
+    waitForUpdate?: { onWaiting?: () => void },
 ) {
+    const wait = waitForUpdate && { ...waitForUpdate, stillValid: cancelStillWanted(tradeId) };
     return tracedMutation('cancel', tradeId, async trace => {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/cancel_order');
@@ -1342,11 +1356,60 @@ function observeCancel(
         // the Agent's order_id match. Status and quantities are the broker's.
         const confirmed = target.tradeId === tradeId ? trade : { ...trade, order: { ...trade.order, id: tradeId } };
         return markConfirmedCancellation({ ...confirmed, account });
-    });
+    }, wait);
 }
 
-export function updateOrderPrice(tradeId: string, price: number) {
+/** 刪單等到改價／改量的結果後，送出前再確認：同一個伺服器與模式、委託還沒結束 */
+function cancelStillWanted(tradeId: string): () => void {
+    const refuse = (message: string): never => { throw Object.assign(new Error(message), { mutationNotStarted: true }); };
+    const sameServerMode = captureServerMode();
+    const state = loadTradingState();
+    let current: Awaited<typeof state> | undefined;
+    void state.then(loaded => { current = loaded; }, () => undefined);
+    return () => {
+        if (!sameServerMode()) refuse('伺服器或模式已變更，刪單沒有送出');
+        const row = current?.getTradingState().trades.find(t => t.order.id === tradeId);
+        if (row && remainingWorkingOrderQuantity(row) <= 0) refuse('等待期間這筆委託已全部成交或已取消，不需要刪單，沒有送出');
+    };
+}
+
+/** 改價送出前檢查價格。不拿這筆委託的互斥鎖：查商品要等，期間刪單與全部刪單照常送出。
+ * 期間委託有任何刪單／改單、伺服器或模式改變，改價就不送。回傳取鎖後的最後確認。 */
+async function checkReprice(tradeId: string, price: number): Promise<() => void> {
+    const refuse = (message: string): never => { throw Object.assign(new Error(message), { mutationNotStarted: true }); };
+    const base = getApiBase();
+    const sameServerMode = captureServerMode();
+    let touched = false;
+    const off = onTradeMutation(e => { if (e.tradeId === tradeId && e.base === base) touched = true; });
+    try {
+        const { getTradingState } = await loadTradingState();
+        const find = () => getTradingState().trades.find(t => t.order.id === tradeId);
+        const named = find();
+        // 其他通路的委託、零股：後面有自己的拒絕原因
+        if (!named || isSharedOrder(named) || isOddLot(named.order.order_lot)) return () => {};
+        const working = remainingWorkingOrderQuantity(named) > 0;
+        const problem = await (await import('./reprice-check')).repriceProblem(named, price);
+        if (problem) refuse(problem);
+        if (touched) refuse('檢查價格期間，這筆委託已有刪單或改單送出，未送出改價');
+        return () => {
+            if (base !== getApiBase()) refuse('伺服器已切換，未送出改刪單');
+            if (!sameServerMode()) refuse('伺服器或模式已變更，未送出改價');
+            const current = find();
+            if (working && current && remainingWorkingOrderQuantity(current) <= 0) refuse('這筆委託已取消或已沒有未成交量，未送出改價');
+        };
+    } finally {
+        off();
+    }
+}
+
+export async function updateOrderPrice(tradeId: string, price: number) {
+    const sameServerMode = captureServerMode();
+    if (typeof knownServerInfo()?.simulation !== 'boolean') {
+        await (await import('./server-mode-ready')).ensureServerMode(sameServerMode, { notDone: '改價沒有送出' });
+    }
+    const stillValid = await checkReprice(tradeId, price);
     return tracedMutation('update_price', tradeId, async trace => {
+        stillValid();
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_price');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
@@ -1356,7 +1419,9 @@ export function updateOrderPrice(tradeId: string, price: number) {
         return sendOrderMutation<Trade>('/api/v1/order/update_price', {
         trade_id: target.tradeId,
         price,
-    }, target.account, { onResponse: traceResponse(trace) }); });
+    }, target.account, { onResponse: traceResponse(trace), beforeDispatch: () => {
+        if (!sameServerMode()) throw Object.assign(new Error('伺服器或模式已變更，未送出改價'), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+    } }); });
 }
 
 export function updateOrderQty(tradeId: string, quantity: number) {
@@ -1396,6 +1461,9 @@ export interface FetchTradesOptions {
      *  update_status(account) — the authoritative reconciliation. Omitted keeps
      *  the server default (`true`). Cache rows are not a reconciliation. */
     refresh?: boolean;
+    /** `false`: do not wait (up to 15 s) for the warrant table (#409). A warrant
+     *  order may then read as STK; for reads that only cancel and size (全平並取消). */
+    waitWarrants?: boolean;
 }
 
 export function fetchTrades(
@@ -1414,7 +1482,7 @@ export function fetchTrades(
     };
     // 證券帳戶：這個 sidecar 第一次查委託成交前先載入權證合約表，權證委託才會
     // 標 WRT（#409）；載過之後照原本同步送出
-    if (accountType === 'S' && !warrantContractsReady()) return ensureWarrantContracts().then(query);
+    if (accountType === 'S' && options?.waitWarrants !== false && !warrantContractsReady()) return ensureWarrantContracts().then(query);
     return query();
 }
 
@@ -1844,6 +1912,7 @@ export function placeComboOrder(
     order: ComboOrderReq,
     // explicit account captured by the caller; omitted = current selection
     account?: Account,
+    opts?: { beforeDispatch?: () => void },
 ) {
     const acc = account ?? accountFor('F');
     return sendOrderMutation<ComboTrade>('/api/v1/order/place_comboorder', {
@@ -1852,7 +1921,7 @@ export function placeComboOrder(
             ...(combo.combo_type ? { combo_type: combo.combo_type } : {}),
         },
         order: { ...order, account: acc },
-    }, acc).then(ensureAccepted);
+    }, acc, opts).then(ensureAccepted);
 }
 
 export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno'>) {
@@ -1878,6 +1947,7 @@ export interface ServerWatchlistContract {
     exchange: string;
     code: string;
     region?: Region;
+    target_code?: string | null;
 }
 
 export interface ServerWatchlist {
@@ -1889,7 +1959,8 @@ export interface ServerWatchlist {
 // 自選成員的 wire 格式：region 一律送（舊伺服器忽略）；美股必須帶實際
 // 交易所（NASDAQ／NYSE／BATS／TXSE），缺交易所就不送，避免存成無法還原的成員
 function watchlistContractKey(c: ContractBase) {
-    if (c.region === 'US' && !c.exchange) {
+    // 查不到商品資料的成員本來就在清單裡：照伺服器存的送回，才能移動、移除
+    if (c.region === 'US' && !c.exchange && !isExpiredMember(c as ContractInfo)) {
         throw new Error(`美股 ${c.code} 缺少交易所，無法加入自選`);
     }
     return contractKey(c);

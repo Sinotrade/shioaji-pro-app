@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../lib/types/contract';
 
 const m = vi.hoisted(() => ({ book: null as unknown, key: '' }));
-vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: (key: string) => { m.key = key; return { book: m.book }; } }));
+vi.mock('../hooks/use-display-book', () => ({ useOddLotBook: () => undefined, useDisplayBook: (key: string) => { m.key = key; return { book: m.book }; } }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 
 import { DepthLadder } from './depth-ladder';

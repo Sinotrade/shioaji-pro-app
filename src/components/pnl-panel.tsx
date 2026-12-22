@@ -2,18 +2,23 @@ import { canTrade } from '../lib/account-tradable';
 import { RefreshButton } from './refresh-button';
 // src/components/pnl-panel.tsx — realized P&L analytics (30 days)
 
-import { useCallback } from 'react';
+import { Download } from 'lucide-react';
+import { useCallback, useState } from 'react';
 import { useQuery } from '../hooks/use-query';
 import { useAccounts } from '../lib/account-store';
 import { apiPost } from '../lib/api';
 import { createAccountQuery } from '../lib/account-query';
 import type { Account } from '../lib/types/portfolio';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { fmtMoney, fmtNum, fmtSigned } from '../lib/utils/format';
+import { buildRealizedCsv, lookupRealizedNames, realizedFileName, saveRealizedCsv } from '../lib/realized-export';
+import { resolveRealizedName } from '../lib/realized-name';
+import { notify } from '../lib/trade';
+import { fmtInt, fmtMoney, fmtNum, fmtSigned } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
 import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
 import * as styles from './pnl-panel.css';
+import * as controlStyles from './controls.css';
 import { AsyncStatus } from './async-status';
 import { AccountQueryFailure } from './account-query-failure';
 import { classifyAccountQueryError } from '../lib/trading-limits-error';
@@ -120,6 +125,22 @@ export function PnlPanel() {
         <RefreshButton label="更新已實現損益" loading={loading} disabled={tradable.length === 0} onClick={() => void refresh()} />
     </div>;
     const rows = data ?? [];
+    // 匯出已實現損益（#405）：畫面上這份 30 日明細，一列一筆。資料不完整（查詢中，或上次更新失敗、
+    // 畫面是保留的舊資料）時不能匯出；期貨列缺手續費或稅仍可匯出，該欄留空
+    const [exporting, setExporting] = useState(false);
+    const exportRealized = async () => {
+        if (exporting || loading || error || rows.length === 0) return;
+        setExporting(true);
+        try {
+            const names = await lookupRealizedNames(rows, resolveRealizedName);
+            const saved = await saveRealizedCsv(buildRealizedCsv(rows, names), realizedFileName(new Date()));
+            if (saved) notify({ kind: 'ok', title: `已匯出已實現損益 ${fmtInt(rows.length)} 筆`, body: saved });
+        } catch (reason) {
+            notify({ kind: 'err', title: '已實現損益匯出失敗', body: reason instanceof Error ? reason.message : String(reason) });
+        } finally {
+            setExporting(false);
+        }
+    };
     const total = rows.reduce((s, r) => s + r.pnl, 0);
     // 期貨／選擇權列的手續費、期交稅（#405）；證券列 SDK 不分列
     const cost = futuresCostTotal(rows.filter(r => r.market === 'F').map(r => r.row));
@@ -211,7 +232,20 @@ export function PnlPanel() {
                 </div>
             </div>
             <section aria-label='台股已實現損益明細' className={dock.acctSection}>
-                <div className={dock.usNote}>台股 30 日已實現損益（點列展開沖銷明細）</div>
+                <div className={dock.usNote}>
+                    <span>台股 30 日已實現損益（點列展開沖銷明細）</span>
+                    <span className={dock.batchSpacer} />
+                    {error && !loading && <span>更新成功後才能匯出</span>}
+                    <button
+                        type='button'
+                        className={controlStyles.button({ tone: 'ghost', size: 'sm' })}
+                        disabled={exporting || loading || !!error}
+                        aria-busy={exporting}
+                        onClick={() => void exportRealized()}
+                    >
+                        <Download className={controlStyles.icon.inline} aria-hidden /> 匯出損益
+                    </button>
+                </div>
                 <TwRealizedTable rows={[...rows].reverse()} priv={privMoney} version={updatedAt ?? 0} />
             </section>
             {usSection}
