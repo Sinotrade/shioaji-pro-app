@@ -152,3 +152,19 @@ it('keys a TW T row and a US T row apart (no duplicate React key)', async () => 
     expect(err.mock.calls.flat().join(' ')).not.toMatch(/same key/);
     err.mockRestore();
 });
+
+it('an option at night: the change follows the quote, never the day reference (#659)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T20:00:00+08:00'));
+    try {
+        const contract = { code: 'TXO1', name: 'O', security_type: 'OPT', reference: 500, update_date: '2026-12-22' };
+        m.items = [{ contract, snapshot: { close: 330, change_price: 30, change_rate: 10 } }];
+        await render();
+        expect(text(row('TXO1'))).toContain('+10.00%');
+        await act(async () => view?.unmount());
+        m.items = [{ contract }];
+        m.useQuote.mockReturnValue({ tick: { close: '330' } }); // 報價沒帶漲跌：不知道
+        await render();
+        expect(text(row('TXO1'))).toBe('TXO1OSPARK330.00—');
+    } finally { vi.useRealTimers(); }
+});

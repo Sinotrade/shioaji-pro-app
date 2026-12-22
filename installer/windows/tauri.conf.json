@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "template": "../installer/windows/installer.nsi",
+        "installerHooks": "../installer/windows/hooks.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "languages": ["English", "TradChinese"]
+      }
+    }
+  }
+}
