@@ -2993,6 +2993,21 @@ describe('改量結果不明後的鎖', () => {
         order: { id: 'lock1', seqno: 'lock1', ordno: 'X0001', action: 'Sell', price: 100, quantity: 3, order_lot: 'Common', account: mocks.account },
         status: { id: 'lock1', status: 'Submitted', status_code: '00', msg: '', order_ts: epoch, order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
     });
+    it('證券減量被拒的回報編號不同：用書號認得，放開改量，委託列不變', async () => {
+        const { guardQtyChange } = await import('./qty-change-guard');
+        const account = { ...mocks.account } as Account;
+        const at = Date.now() / 1000;
+        mocks.trades.mockResolvedValue([{ ...row(), status: { ...row().status, order_ts: at } }]);
+        await act(async () => { vi.advanceTimersByTime(60_000); await store.refreshTradingState('orders'); });
+        const before = store.getTradingState().trades.find(t => t.order.id === 'lock1');
+        await guardQtyChange(account, 'lock1', 0, async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        const wire = order('own-id', 100, at + 70, 'UpdateQty').raw as { data: { StockOrder: { operation: Record<string, unknown>; order: Record<string, unknown> } } };
+        Object.assign(wire.data.StockOrder.operation, { op_code: '88', op_msg: '拒絕' });
+        Object.assign(wire.data.StockOrder.order, { ordno: 'X0001', action: 'Sell' });
+        await emit(normalizeOrderEvent(wire)!);
+        await expect(guardQtyChange(account, 'lock1', 0, async () => 'sent')).resolves.toBe('sent');
+        expect(store.getTradingState().trades.find(t => t.order.id === 'lock1')).toEqual(before);
+    });
     it('更新委託完成才放開；查詢失敗、或在結果不明之前就開始的查詢都不算', async () => {
         const { guardQtyChange, settleQtyChange } = await import('./qty-change-guard');
         const account = { ...mocks.account } as Account;

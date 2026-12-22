@@ -16,6 +16,7 @@ import { createCancelBatch, isCancelUnconfirmed, readMark, sharedAuthoritativeTr
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
 import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult, type SentOrder } from './order-refusal';
+import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
@@ -1325,6 +1326,7 @@ export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeS
 const cancelRefused = (row: Trade & { account: Account }, sentAt: number) => async (error: unknown): Promise<never> => {
     const reason = isCancelUnconfirmed(error)
         ? await import('./order-op-report').then(({ refusalSince }) => refusalSince(row, 'Cancel', sentAt)).catch(() => undefined) : undefined;
+    if (reason !== undefined) reconcileAfterUnknownOutcome(); // 清掉「刪單結果待確認」
     throw reason === undefined ? error : Object.assign(new Error(reason), { orderRefused: true as const, cause: error });
 };
 

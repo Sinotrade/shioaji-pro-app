@@ -28,7 +28,7 @@ import { settleQtyChange, settleQtyChangesByUpdate } from './qty-change-guard';
 import { cancelledByQuantity, findOrderRow, readMark } from './cancel-verification';
 import { getTradingMirrorFresh, invalidateTradingMirror, markTradingMirrorSnapshot } from './trading-mirror-lease';
 import { isDealOf, isSharedOrder, isUnidentified, orderRowId } from './shared-order';
-import './order-op-report'; // 每個視窗都要在送出刪改之前開始記被拒絕的回報
+import { isOperationReportOf } from './order-op-report'; // 每個視窗都要在送出刪改之前開始記被拒絕的回報
 import { isExchangeReturn, isFuturesReservation, type DealReport, type OrderEventReport, type OrderReport } from './order-report';
 import type { Account, AccountBalance, AccountedPosition, AccountFunds, Margin } from './types/portfolio';
 import type { AccountedTrade, Deal, Trade, TradeCacheHealth } from './types/order';
@@ -1839,6 +1839,8 @@ function start() {
                 rememberOrderReport(report);
                 confirmMutation(report);
                 settleQtyChange(report);
+                // 證券減量被拒的回報帶自己的編號，用書號認
+                if (report.kind === 'order' && report.failed && report.opType === 'UpdateQty') settleQtyChange({ ...report, id: state.trades.find(t => isOperationReportOf(t, report))?.order.id });
             } else {
                 const known = state.trades.some(t => t.order.id === report.id);
                 const previous = pendingOrders.get(key);
