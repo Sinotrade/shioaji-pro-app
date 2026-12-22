@@ -48,7 +48,6 @@ import {
 } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { displayBook } from '../lib/display-book';
-import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { beforeOpen, sessionPrices } from '../lib/session-price';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
@@ -534,7 +533,7 @@ function FlashOrderTw({
 }) {
     // 上一個時段的快照與成交不用：觸價方向、停損停利會照舊價算
     const opened = useLastOpen(contract);
-    const { quote, snapshot: initialSnapshot, book: lotDisplay } = useDisplayBook(contract.code, snapshot, contract, opened);
+    const { quote, snapshot: initialSnapshot, latest: latestSnapshot, book: lotDisplay } = useDisplayBook(contract.code, snapshot, contract, opened);
     // 真實月份個股期沒有最後交易日：無法判斷到期，跟查詢中一樣暫停（照選取、彈出視窗也一樣）
     const paused = pausedProp ?? (isStockFuture(contract) && !contract.target_code && expiryTime(contract) === null ? '個股期到期日無法確認，暫停送單' : undefined);
     const live = useTradingLive();
@@ -816,8 +815,8 @@ function FlashOrderTw({
     const [, force] = useReducer((c: number) => c + 1, 0);
 
     // 整股成交價：持倉損益估值與零股尚無成交前的梯形置中都用它
-    // initialSnapshot 只有這個時段的；還沒開盤（例如國定假日）時用存著的
-    const lotPrices = sessionPrices(quote, initialSnapshot ?? getMarketSnapshot(contract), opened);
+    // initialSnapshot 只有這個時段的；還沒開盤（例如國定假日）時用手上最近的
+    const lotPrices = sessionPrices(quote, initialSnapshot ?? latestSnapshot, opened);
     const lotLast = lotPrices.last ?? (contract.reference || null);
     const priced = lotPrices.last !== null; // 不是參考價
     const last = odd ? sessionPrices(oddQuote, undefined, opened).traded : lotLast;
