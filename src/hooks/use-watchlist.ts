@@ -29,7 +29,7 @@ import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../li
 import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
-import { expiredMembers, isExpiredMember } from '../lib/watchlist-expired';
+import { expiredMembers, failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { relocateView } from '../lib/watchlist-prefs';
 import { isChildWindow } from '../lib/window-role';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
@@ -105,6 +105,8 @@ function toWire(contract: ContractInfo): ServerWatchlistContract {
         exchange: contract.exchange ?? '',
         code: contract.code,
         ...(contract.region === 'US' ? { region: 'US' as const } : {}),
+        // 查不到商品資料的成員沒有別處可以補回這個欄位
+        ...(isExpiredMember(contract) && contract.target_code ? { target_code: contract.target_code } : {}),
     };
 }
 
@@ -134,8 +136,9 @@ async function restoreUsMember(base: MemberBase & { exchange?: string | null }):
     return contract;
 }
 
+// 沿用的舊資料不寫進商品快取：快取可能已經換成較新的
 const primeMember = (contract: ContractInfo) => {
-    if (!expiredMembers.has(contract)) primeContract(contract);
+    if (!expiredMembers.has(contract) && !failedLookups.has(contract)) primeContract(contract);
 };
 
 export function resolveWatchlistContract(
@@ -152,23 +155,43 @@ export function resolveWatchlistContract(
     // one expired or delisted contract cannot leave the list stuck in error.
     return lookup.catch((error: unknown) => {
         if ((error as { status?: unknown } | null)?.status !== 404) throw error;
-        const expired = {
-            ...base,
-            target_code: null,
-            name: '已到期或下市',
-            currency: 'TWD',
-            reference: 0,
-            limit_up: 0,
-            limit_down: 0,
-            day_trade: '',
-            update_date: '',
-            category: '',
-            margin_trading_balance: 0,
-            short_selling_balance: 0,
-        } as ContractInfo;
-        expiredMembers.add(expired);
-        return expired;
+        return placeholder(base, '已到期或下市');
     });
+}
+
+/** 查不到商品資料的成員：伺服器存的欄位原樣留著，整份清單存回時才不會弄丟或改掉它 */
+function placeholder(base: ServerWatchlistContract, reason: string): ContractInfo {
+    const contract = {
+        ...base,
+        target_code: base.target_code ?? null,
+        name: reason,
+        currency: isUsMember(base) ? 'USD' : 'TWD',
+        reference: 0,
+        limit_up: 0,
+        limit_down: 0,
+        day_trade: '',
+        update_date: '',
+        category: '',
+        margin_trading_balance: 0,
+        short_selling_balance: 0,
+    } as ContractInfo;
+    expiredMembers.add(contract);
+    return contract;
+}
+
+/** 一檔查不到不能讓整份清單失敗：沿用先前查到的商品資料（known），沒有就留一列標出原因 */
+async function resolveMember(base: ServerWatchlistContract, known?: ContractInfo): Promise<ContractInfo> {
+    try {
+        const contract = await resolveWatchlistContract(base);
+        failedLookups.delete(contract);
+        return contract;
+    } catch (error) {
+        // 沒有權限重試也不會好：和 404 一樣直接標在列上，不要求重試
+        if ((error as { status?: unknown } | null)?.status === 403) return placeholder(base, '沒有查詢權限');
+        const contract = known ?? placeholder(base, '資料讀取失敗');
+        failedLookups.add(contract);
+        return contract;
+    }
 }
 
 const membershipKey = (contract: MemberBase) =>
@@ -533,7 +556,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                         );
                         const authoritative = await Promise.all(list.contracts.map(
                             (base) => previous.get(membershipKey(base)) ??
-                                resolveWatchlistContract(base),
+                                resolveMember(base),
                         ));
                         desiredContracts.current.set(id, authoritative);
                         pendingServerContracts.current.set(id, list.contracts);
@@ -562,54 +585,49 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             canReplaceList.current = false;
             setLoading(true);
             setLoadError(false);
+            const known = new Map([
+                ...(desiredContracts.current.get(list.id) ?? []),
+                ...(preserveVisible ? itemsRef.current.map((item) => item.contract) : []),
+            ].filter((contract) => !isExpiredMember(contract)).map((contract) => [membershipKey(contract), contract]));
             if (!preserveVisible) setItems([]);
             try {
-                const resolutions = list.contracts.map(resolveWatchlistContract);
+                const resolutions = list.contracts.map((base) => resolveMember(base, known.get(membershipKey(base))));
                 // The linked panels only need one symbol to stop showing
                 // "等待商品…". Let the first available one render immediately;
                 // the full list can keep loading without holding the workspace.
                 // Editing stays locked until every contract has been checked.
                 let finished = false;
                 if (!preserveVisible) {
-                    // An expired placeholder must not be the row the panels open on.
+                    // A placeholder must not be the row the panels open on.
                     void Promise.any(resolutions.map((p) => p.then((c) => (isExpiredMember(c) ? Promise.reject(c) : c)))).then((first) => {
                         if (loadSeq.current !== seq || finished) return;
                         primeMember(first);
                         setItems([{ contract: first }]);
                     }).catch(() => undefined);
                 }
-                const results = await Promise.allSettled(resolutions);
+                const contracts = await Promise.all(resolutions);
                 finished = true;
                 if (loadSeq.current !== seq) return;
-                const contracts = results
-                    .filter(
-                        (r): r is PromiseFulfilledResult<ContractInfo> =>
-                            r.status === 'fulfilled',
-                    )
-                    .map((r) => r.value);
-                const resolveFailed = results.some((r) => r.status === 'rejected');
-                const migrated = !resolveFailed && contracts.some(
+                const migrated = contracts.some(
                     (contract, index) =>
                         contract.code !== list.contracts[index]?.code,
                 );
                 contracts.forEach(primeMember);
-                if (!preserveVisible || !resolveFailed) {
-                    setItems((prev) => {
-                        // A re-read keeps the prices on screen until the new snapshots
-                        // arrive; a changed reference makes the old TW snapshot wrong.
-                        const old = new Map(prev.map((item) => [membershipKey(item.contract), item]));
-                        return contracts.map((contract) => {
-                            const shown = old.get(membershipKey(contract));
-                            return {
-                                contract,
-                                snapshot: shown && !isExpiredMember(contract) && shown.contract.reference === contract.reference ? shown.snapshot : undefined,
-                                usSnapshot: shown?.usSnapshot,
-                            };
-                        });
+                setItems((prev) => {
+                    // A re-read keeps the prices on screen until the new snapshots
+                    // arrive; a changed reference makes the old TW snapshot wrong.
+                    const old = new Map(prev.map((item) => [membershipKey(item.contract), item]));
+                    return contracts.map((contract) => {
+                        const shown = old.get(membershipKey(contract));
+                        return {
+                            contract,
+                            snapshot: shown && !isExpiredMember(contract) && shown.contract.reference === contract.reference ? shown.snapshot : undefined,
+                            usSnapshot: shown?.usSnapshot,
+                        };
                     });
-                    attachSnapshots(contracts);
-                }
-                if (!resolveFailed && !migrated) desiredContracts.current.set(list.id, contracts);
+                });
+                attachSnapshots(contracts);
+                if (!migrated) desiredContracts.current.set(list.id, contracts);
                 if (migrated) {
                     // PUT 會換掉整份清單：和其他異動排同一個佇列，寫入前重讀。成員和這次載入的不同
                     // （例：剛從別的清單搬進來）就不寫，用新的內容重新載入一次；還是不同就當載入失敗。
@@ -637,8 +655,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     }
                 }
                 if (loadSeq.current === seq) {
-                    canReplaceList.current = !resolveFailed;
-                    setLoadError(resolveFailed);
+                    canReplaceList.current = true;
                 }
             } catch {
                 if (loadSeq.current === seq) setLoadError(true);
@@ -1029,7 +1046,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     // GET; recreate from confirmed local commits in either case.
                     const current = reconcileFailedMembership(id, raw);
                     const authoritative = recovering
-                        ? await Promise.all(current.contracts.map(resolveWatchlistContract))
+                        ? await Promise.all(current.contracts.map((base) => resolveMember(base)))
                         : null;
                     const { oldDeleted, ...created } = await renameWatchlist(current, trimmed);
                     oldKept = oldDeleted === false;

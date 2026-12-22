@@ -1877,6 +1877,7 @@ export interface ServerWatchlistContract {
     exchange: string;
     code: string;
     region?: Region;
+    target_code?: string | null;
 }
 
 export interface ServerWatchlist {
