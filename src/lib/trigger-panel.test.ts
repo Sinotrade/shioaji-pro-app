@@ -363,7 +363,7 @@ describe('condition kinds (#226)', () => {
 
     it('a futures limit far beyond any widened limit is refused, nothing sent', async () => {
         vi.setSystemTime(TEN);
-        m.ensure.mockResolvedValue({ ...TXF, reference: 50000, limit_up: 50500, limit_down: 49500, tick: 1, update_date: '2026-12-22' });
+        m.ensure.mockResolvedValue({ ...TXF, reference: 51000, limit_up: 51500, limit_down: 50500, tick: 1, update_date: '2026-12-22' });
         await boot();
         await entry({ send: { type: 'LMT', ticks: -5 } });
         await tick(48300);
