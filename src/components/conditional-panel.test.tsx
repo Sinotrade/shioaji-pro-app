@@ -298,6 +298,14 @@ describe('ConditionalPanel', () => {
         expect(r.root.findAll(n => n.type === 'td' && n.props.colSpan === 8)).toHaveLength(1);
     });
 
+    it.each([[700, 6], [800, 7], [900, 8], [1200, 9]])('at %spx the section rows span only the %s columns shown', (width, span) => {
+        m.sources = sources({ triggers: [trig({ pending: { price: 1, at: 1, reason: 'restart' } })] });
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let r!: ReactTestRenderer;
+        act(() => { r = create(createElement(ConditionalPanel, { contract: null }), { createNodeMock: () => ({ getBoundingClientRect: () => ({ width }) }) }); });
+        expect(r.root.find(n => n.type === 'td' && text(n) === '需要你處理').props.colSpan).toBe(span);
+    });
+
     it('背景持續執行 on: each row says where it runs; off: no label', () => {
         m.sources = sources({ triggers: [trig()] });
         m.bgOn = false;
