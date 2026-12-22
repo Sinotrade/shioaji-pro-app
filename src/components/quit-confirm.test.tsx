@@ -1,0 +1,38 @@
+import { createElement } from 'react';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+
+vi.mock('../ui', () => import('../ui/test-double'));
+vi.mock('../lib/trigger-engine', () => ({ getDisplayTriggers: () => [] }));
+vi.mock('../lib/bracket', () => ({ getBrackets: () => [] }));
+vi.mock('../lib/execution/background', () => ({ getBackgroundPrograms: () => [] }));
+vi.mock('../lib/execution/bracket-contract', () => ({ bracketViews: () => [] }));
+vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => null }));
+vi.mock('../lib/tauri', () => ({ isTauri: false, restartAndInstallUpdate: vi.fn() }));
+
+const { QuitConfirmHost } = await import('./quit-confirm');
+const { confirmLeaving } = await import('../lib/conditional/quit-guard');
+
+const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
+afterEach(() => vi.unstubAllGlobals());
+
+it('names how many, what they protect, and what quitting means', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let r!: ReactTestRenderer;
+    act(() => { r = create(createElement(QuitConfirmHost)); });
+    expect(r.root.findAllByType('button')).toHaveLength(0);
+    let quit!: Promise<boolean>;
+    act(() => { quit = confirmLeaving('quit', { total: 3, protective: 2 }); });
+    const all = text(r.root);
+    expect(all).toContain('還有 3 張條件單在盯價');
+    expect(all).toContain('其中 2 張是停損停利。');
+    expect(all).toContain('結束後沒有人盯價，停損停利不會觸發');
+    act(() => { r.root.findAllByType('button').find(b => text(b) === '仍要結束')!.props.onClick(); });
+    await expect(quit).resolves.toBe(true);
+    let update!: Promise<boolean>;
+    act(() => { update = confirmLeaving('update', { total: 1, protective: 0 }); });
+    expect(text(r.root)).toContain('仍要更新並重新啟動');
+    expect(text(r.root)).not.toContain('張是停損停利');
+    act(() => { r.root.findAllByType('button').find(b => text(b) === '取消')!.props.onClick(); });
+    await expect(update).resolves.toBe(false);
+});
