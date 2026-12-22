@@ -137,8 +137,6 @@ it('split orders, automatic split off: one account above the exchange limit stop
     expect(m.confirm).not.toHaveBeenCalled();
     expect(m.future).not.toHaveBeenCalled();
     expect(feedback()).toContain('499 口');
-    vi.unstubAllGlobals();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 });
 
 it.each(['confirmation', 'first order', 'dispatch', 'unmount', 'switch back'])(
