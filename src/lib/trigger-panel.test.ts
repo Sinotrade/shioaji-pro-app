@@ -476,6 +476,10 @@ describe('時間條件 (#226)', () => {
         engine.onTimedFlatten(t => seen.push(t.code));
         await engine.addTrigger({ code: 'TXFR1', condition: 'above', price: 0, action: 'Sell', quantity: 0, kind: 'stop',
             time: { kind: 'flatten', at: Date.now() + 2_000, scope: 'code' } }, TXF as never);
+        // the notice says what it is and when, not 停損單
+        const made = m.notify.mock.calls.at(-1)![0] as { title: string; body: string };
+        expect(made.title).toBe('收盤前平倉已設');
+        expect(made.body).toMatch(/^TXFR1 \d\d:\d\d 全平並取消（此商品）$/);
         await vi.advanceTimersByTimeAsync(3_000);
         expect(seen).toEqual(['TXFR1']);
         expect(m.place).not.toHaveBeenCalled();

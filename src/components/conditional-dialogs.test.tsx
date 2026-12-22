@@ -15,7 +15,7 @@ vi.mock('../lib/trading-state', () => ({ useTradingState: () => ({
     trades: [{ contract: { code: 'TXFJ6', target_code: 'TXFJ6' }, order: { id: 'w1', account: F, quantity: 1 },
         status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, deals: [] } }],
 }) }));
-vi.mock('../lib/conditional/runtime', () => ({ runFlatten: m.run, flattenSummary: () => '完成摘要',
+vi.mock('../lib/conditional/runtime', () => ({ runFlatten: m.run, flattenSummary: (r: { remaining: { code: string; quantity: number }[] }) => ['完成摘要', ...r.remaining.map(o => `${o.code} 仍有 ${o.quantity}`)].join('；'),
     remainingText: (r: { remaining: { code: string; quantity: number }[] }) => r.remaining.map(o => `${o.code} 仍有 ${o.quantity}`) }));
 vi.mock('../lib/conditional/flatten', async (orig) => ({ ...(await orig<typeof import('../lib/conditional/flatten')>()), loadFlattenPreview: m.preview }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => m.env }));
@@ -137,7 +137,7 @@ describe('FlattenDialog', () => {
         await act(async () => { button(r, '確認全平').props.onClick(); });
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
-        expect(text(r.root)).toContain('2330 仍有 7000');
+        expect(text(r.root).split('2330 仍有 7000')).toHaveLength(2); // once, not in the summary and again below it
         await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
         expect(m.run).toHaveBeenLastCalledWith({ type: 'code', codes: ['2330'], account: acct });
     });
