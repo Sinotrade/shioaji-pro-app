@@ -66,6 +66,9 @@
 // Nothing is sent or cancelled. Bracket protection that lapsed with its
 // session is turned back on from the bracket itself (bracket-contract.ts),
 // not from this card.
+// `order.priceType` may be `MKP` (範圍市價, no price), and a row this window
+// cannot read no longer hides the others: it is listed in `unreadable` and
+// shown as 「無法顯示，請在委託頁確認」.
 // Event (Tauri `listen`):
 //   execution://pending-confirm-changed         (payload ignored; re-list)
 
@@ -99,12 +102,16 @@ export interface PendingOrderSpec {
     action: 'Buy' | 'Sell';
     quantity: number; // positive integer, in `quantityUnit`
     quantityUnit: 'contract' | 'lot' | 'share'; // 口 (futures/options) / 張 / 股 (odd lot)
-    priceType: 'LMT' | 'MKT';
-    price: number | null; // required for LMT, null for MKT
+    priceType: 'LMT' | 'MKT' | 'MKP';
+    price: number | null; // required for LMT, null for MKT / MKP
     orderType: 'ROD' | 'IOC' | 'FOK';
     triggerPrice: number | null; // the trigger level that fired, if any
     triggerCondition: 'below' | 'above' | null; // v2; null in v1 / unknown
 }
+
+/** 市價／範圍市價 by name; null for a limit order. */
+export const marketName = (priceType: PendingOrderSpec['priceType']): string | null =>
+    priceType === 'MKP' ? '範圍市價' : priceType === 'MKT' ? '市價' : null;
 
 export const UNIT_LABEL: Record<PendingOrderSpec['quantityUnit'], string> = { contract: '口', lot: '張', share: '股' };
 
@@ -129,6 +136,12 @@ export interface PendingConfirmItem {
     rearmed: { programId: string; quantity: number; working: boolean } | null;
 }
 
+/** What could still be read of an unreadable row. */
+export interface UnreadableItem {
+    id: string | null;
+    code: string | null;
+}
+
 export interface PendingConfirmSnapshot {
     version: PendingConfirmContractVersion;
     runId: string; // new for every engine process
@@ -136,6 +149,9 @@ export interface PendingConfirmSnapshot {
     /** The previous App run did not shut down cleanly. */
     uncleanShutdown: boolean;
     items: PendingConfirmItem[];
+    /** Rows this window could not read: told to the user, never dropped
+     * silently and never decided here. Set by the parser, not on the wire. */
+    unreadable?: UnreadableItem[];
 }
 
 export interface ResolvePendingRequest {
@@ -168,8 +184,8 @@ export function resolutionAllowed(state: PendingConfirmState, resolution: Pendin
     return RESOLUTIONS[state].includes(resolution);
 }
 
-// ---- validation (fail closed: a malformed payload is an error, never a
-// silently shorter list) ----
+// ---- validation (fail closed: a malformed snapshot is an error, a malformed
+// row is listed as unreadable — never a silently shorter list) ----
 
 class ContractError extends Error {
     constructor(path: string, why: string) {
@@ -230,10 +246,10 @@ function parseItem(raw: unknown, path: string): PendingConfirmItem {
     const session = obj(o.session, `${path}.session`);
     const quantity = nonNegInt(order.quantity, `${path}.order.quantity`);
     if (quantity === 0) throw new ContractError(`${path}.order.quantity`, 'must be positive');
-    const priceType = oneOf(order.priceType, ['LMT', 'MKT'] as const, `${path}.order.priceType`);
+    const priceType = oneOf(order.priceType, ['LMT', 'MKT', 'MKP'] as const, `${path}.order.priceType`);
     const price = nullable(order.price, `${path}.order.price`, num);
     if (priceType === 'LMT' && (price === null || price <= 0)) throw new ContractError(`${path}.order.price`, 'LMT needs a positive price');
-    if (priceType === 'MKT' && price !== null) throw new ContractError(`${path}.order.price`, 'MKT must not carry a price');
+    if (priceType !== 'LMT' && price !== null) throw new ContractError(`${path}.order.price`, `${priceType} must not carry a price`);
     const tradingDay = calendarDay(session.tradingDay, `${path}.session.tradingDay`);
     const state = oneOf(o.state, ['needsConfirm', 'expired'] as const, `${path}.state`);
     const expiredAt = nullable(o.expiredAt, `${path}.expiredAt`, epochMs);
@@ -281,24 +297,41 @@ function parseItem(raw: unknown, path: string): PendingConfirmItem {
     };
 }
 
+/** Reads what it can of a bad row: enough to say which product it is. */
+function unreadableItem(raw: unknown): UnreadableItem {
+    const o = (typeof raw === 'object' && raw !== null ? raw : {}) as Obj;
+    const order = (typeof o.order === 'object' && o.order !== null ? o.order : {}) as Obj;
+    const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+    return { id: text(o.id), code: text(order.code) };
+}
+
 export function parsePendingConfirmSnapshot(raw: unknown): PendingConfirmSnapshot {
     const o = obj(raw, 'snapshot');
     if (!READABLE_VERSIONS.includes(o.version as PendingConfirmContractVersion)) {
         throw new ContractError('snapshot.version', `expected one of ${READABLE_VERSIONS.join('|')}`);
     }
     if (!Array.isArray(o.items)) throw new ContractError('snapshot.items', 'not an array');
-    const items = o.items.map((it, i) => parseItem(it, `snapshot.items[${i}]`));
-    const ids = new Set<string>();
-    for (const it of items) {
-        if (ids.has(it.id)) throw new ContractError('snapshot.items', `duplicate id ${it.id}`);
-        ids.add(it.id);
-    }
+    const read: PendingConfirmItem[] = [];
+    const unreadable: UnreadableItem[] = [];
+    o.items.forEach((it, i) => {
+        try {
+            read.push(parseItem(it, `snapshot.items[${i}]`));
+        } catch (e) {
+            if (!(e instanceof ContractError)) throw e;
+            unreadable.push(unreadableItem(it));
+        }
+    });
+    // a decision names its row by id: rows sharing one cannot be decided
+    const shared = (it: PendingConfirmItem) => read.some(x => x !== it && x.id === it.id);
+    const items = read.filter(it => !shared(it));
+    for (const it of read) if (shared(it)) unreadable.push({ id: it.id, code: it.order.code });
     return {
         version: o.version as PendingConfirmContractVersion,
         runId: str(o.runId, 'snapshot.runId'),
         sequence: nonNegInt(o.sequence, 'snapshot.sequence'),
         uncleanShutdown: bool(o.uncleanShutdown, 'snapshot.uncleanShutdown'),
         items,
+        unreadable,
     };
 }
 

@@ -12,7 +12,7 @@ import { useState } from 'react';
 import { requestOpenOrdersTab } from '../lib/dock-events';
 import { refreshPendingConfirm, resolvePendingConfirm, usePendingConfirm } from '../lib/execution/pending-confirm';
 import { useBackgroundSetting } from '../lib/execution/background';
-import { canMarkHandled, canRearm, UNIT_LABEL, type PendingConfirmItem, type PendingResolution } from '../lib/execution/pending-confirm-contract';
+import { canMarkHandled, canRearm, marketName, UNIT_LABEL, type PendingConfirmItem, type PendingResolution, type UnreadableItem } from '../lib/execution/pending-confirm-contract';
 import { checkRearmQuantity, fetchAccountPositions, rearmPlan, type PositionView, type RearmPlan } from '../lib/execution/rearm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
@@ -41,7 +41,7 @@ export function ownerLabel(item: PendingConfirmItem): string {
 }
 
 export function priceLabel(item: PendingConfirmItem): string {
-    return item.order.priceType === 'MKT' || item.order.price === null ? '市價' : `限價 ${fmtPrice(item.order.price)}`;
+    return marketName(item.order.priceType) ?? (item.order.price === null ? '限價' : `限價 ${fmtPrice(item.order.price)}`);
 }
 
 function Facts({ item }: { item: PendingConfirmItem }) {
@@ -84,6 +84,19 @@ function OpenOrdersButton() {
                 <span className={styles.note.warn}>目前版面沒有委託區，請從面板庫加入下方 Dock 後再核對</span>
             )}
         </>
+    );
+}
+
+/** A row this window cannot read: nothing to decide here, only where to look. */
+function UnreadableCard({ row }: { row: UnreadableItem }) {
+    return (
+        <div className={styles.cardConfirm}>
+            {row.code && <div className={styles.product}><span className={styles.productName}>{row.code}</span></div>}
+            <div className={styles.stepRow}>
+                <span className={`${styles.note.err} ${styles.grow}`}>無法顯示，請在委託頁確認</span>
+                <OpenOrdersButton />
+            </div>
+        </div>
     );
 }
 
@@ -260,7 +273,7 @@ function Rearm({ item, envNow }: { item: PendingConfirmItem; envNow: string | nu
         <div className={styles.cardConfirm} role='group' aria-label='重新啟用內容'>
             <div className={styles.cardTitle}><RotateCcw size={13} aria-hidden /><span className={styles.grow}>確認重新啟用的內容</span></div>
             <div className={styles.note.muted}>
-                {`${item.order.code} · 觸發價 ${item.order.triggerCondition === 'below' ? '≤' : '≥'} ${fmtPrice(item.order.triggerPrice ?? 0)} · 觸發後${item.order.priceType === 'MKT' ? '市價' : '限價'}${act}`}
+                {`${item.order.code} · 觸發價 ${item.order.triggerCondition === 'below' ? '≤' : '≥'} ${fmtPrice(item.order.triggerPrice ?? 0)} · 觸發後${marketName(item.order.priceType) ?? '限價'}${act}`}
             </div>
             {plan.notes.map(t => <div key={t} className={styles.note.warn}>{t}</div>)}
             {qty !== null && plan.quantity !== null && qty !== String(plan.quantity) && (
@@ -336,7 +349,8 @@ export function PendingConfirmPanel({ compact = false }: { compact?: boolean }) 
     const items = snapshot?.items ?? [];
     const confirm = items.filter(i => i.state === 'needsConfirm');
     const expired = items.filter(i => i.state === 'expired');
-    if (items.length === 0 && !error && !subscriptionError) return null;
+    const unreadable = snapshot?.unreadable ?? [];
+    if (items.length === 0 && unreadable.length === 0 && !error && !subscriptionError) return null;
     if (compact) {
         return (
             <div className={styles.badgeWrap} role='status'>
@@ -344,16 +358,17 @@ export function PendingConfirmPanel({ compact = false }: { compact?: boolean }) 
                     onClick={() => void focusMainWindow().catch(() => undefined)}>
                     <TriangleAlert size={12} aria-hidden />
                     {!snapshot || error ? '委託待確認狀態無法取得'
-                        : confirm.length === 0 && expired.length > 0 ? `委託已失效 ${expired.length} 筆`
-                            : `委託待確認 ${confirm.length} 筆`}
+                        : confirm.length + unreadable.length === 0 && expired.length > 0 ? `委託已失效 ${expired.length} 筆`
+                            : `委託待確認 ${confirm.length + unreadable.length} 筆`}
                     {subscriptionError ? '（不會自動更新）' : ''} · 請在主視窗處理
                 </button>
             </div>
         );
     }
     const envNow = currentProtectionEnv();
-    const quiet = confirm.length === 0 && !error && !subscriptionError;
-    const counts = [confirm.length > 0 && `待確認 ${confirm.length} 筆`, expired.length > 0 && `已失效 ${expired.length} 筆`]
+    const quiet = confirm.length === 0 && unreadable.length === 0 && !error && !subscriptionError;
+    const counts = [confirm.length > 0 && `待確認 ${confirm.length} 筆`, expired.length > 0 && `已失效 ${expired.length} 筆`,
+        unreadable.length > 0 && `無法顯示 ${unreadable.length} 筆`]
         .filter(Boolean).join(' · ');
     return (
         <div className={!open ? styles.panelCollapsed : quiet ? styles.panelQuiet : styles.panel} role='region' aria-label='委託待確認'>
@@ -385,6 +400,7 @@ export function PendingConfirmPanel({ compact = false }: { compact?: boolean }) 
                             </button>
                         </div>
                     )}
+                    {unreadable.map((row, i) => <UnreadableCard key={`${snapshot?.runId}:${row.id ?? i}:${i}`} row={row} />)}
                     {confirm.map(i => <ConfirmCard key={`${generation}:${snapshot?.runId}:${i.id}:${i.revision}`} item={i} envNow={envNow}
                         handled={!!snapshot && canMarkHandled(snapshot)} />)}
                     {expired.map(i => <ExpiredCard key={`${generation}:${snapshot?.runId}:${i.id}:${i.revision}`} item={i}

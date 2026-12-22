@@ -70,6 +70,12 @@ const side = (i: PendingConfirmItem) =>
 
 function announce(snapshot: PendingConfirmSnapshot) {
     if (!isMain()) return; // popouts only mirror; the main window speaks once
+    for (const row of snapshot.unreadable ?? []) {
+        const key = `unreadable:${row.id ?? ''}:${row.code ?? ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        notify({ kind: 'err', title: '委託待確認', body: `${row.code ? `${row.code} ` : ''}有一筆無法顯示，請在委託頁確認（不會自動重送）` });
+    }
     for (const item of snapshot.items) {
         const key = `${item.id}:${item.state}`;
         if (seen.has(key)) continue;
