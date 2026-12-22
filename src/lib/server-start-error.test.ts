@@ -37,6 +37,16 @@ describe('classifyServerStart', () => {
         expect(error.kind).toBe('auth_failed');
         expect(serverStartErrorCopy(error).body).toContain('API Key 不存在');
     });
+    it('a login refused for one minute is not blamed on the key', () => {
+        const error = classifyServerStart({ output: 'ERROR Failed to initialize server state: Authentication failed: request api/v1/auth/token_login 503: 操作異常，請1分鐘後再重新登入', stage: 'died', port: 1 });
+        expect(error.kind).toBe('login_limited');
+        const copy = serverStartErrorCopy(error);
+        expect(copy.title).toBe('請稍候再登入');
+        expect(copy.body).toContain('請等 60 秒再啟動');
+        expect(copy.body).not.toContain('請檢查金鑰');
+        // another 503 is no such refusal
+        expect(classifyServerStart({ output: 'Authentication failed: 503 系統維護中', stage: 'died', port: 1 }).kind).toBe('auth_failed');
+    });
     it('a Solace timeout wrapped as an auth failure is a network problem', () => {
         const error = classifyServerStart({ output: 'Authentication failed: Shioaji connect error: connection timed out', stage: 'died', port: 1 });
         expect(error).toMatchObject({ kind: 'network', timeout: true });
@@ -102,6 +112,7 @@ describe('serverStartErrorCopy', () => {
         { kind: 'sidecar_missing', binary: 'shioaji', path: '/p/shioaji', reason: 'not_executable' },
         { kind: 'port_in_use', port: 21322, lastLines: [] },
         { kind: 'sidecar_exited', lastLines: ['x'] },
+        { kind: 'login_limited', lastLines: [] },
         { kind: 'auth_failed', hint: null, lastLines: [] },
         { kind: 'account_setup', message: '' },
         { kind: 'ca_cert', hint: null, lastLines: [] },
