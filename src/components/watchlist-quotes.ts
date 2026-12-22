@@ -1,5 +1,5 @@
 import type { WatchItem } from '../hooks/use-watchlist';
-import { usSessionViewFor } from '../hooks/use-us-snapshot';
+import { pickUsReference, usSessionViewFor } from '../hooks/use-us-snapshot';
 import { contractLinkKey } from '../lib/contract-key';
 import { marketTime } from '../lib/display-book';
 import { limitStateOf } from '../lib/limit-state';
@@ -9,8 +9,9 @@ import type { Snapshot, SseBidAsk, SseIndexQuote, SseTick } from '../lib/types/m
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { usSnapshotToTw } from '../lib/us/us-adapter';
 import type { UsSnapshot } from '../lib/us/us-history';
-import type { UsClock, UsExtLine } from '../lib/us/us-session-view';
-import { fmtClock, fmtInt, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
+import { usTickTradeDate, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
+import { fmtVolumeRatio, ratioSnapshotStale, volumeRatioOf } from '../lib/volume-ratio';
+import { fmtClock, fmtInt, fmtNum, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { isExpiredMember } from '../lib/watchlist-expired';
 
@@ -57,8 +58,10 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
     const us = isUs(item.contract);
     const usIndex = isUsIndex(item.contract);
     const rowSnap = rowSnapshot(item);
-    const { tick, index } = quote ?? {};
-    const bidask = quote?.bidask === opened ? undefined : quote?.bidask;
+    const isIndex = item.contract.security_type === 'IND';
+    const tick = isIndex ? undefined : quote?.tick;
+    const index = isIndex ? quote?.index : undefined;
+    const bidask = isIndex || quote?.bidask === opened ? undefined : quote?.bidask;
     const session = us ? usSessionViewFor(item.contract, tick, item.usSnapshot ?? null, clock) : null;
     const main = session?.main;
     // 今天還沒成交的快照收盤是 0（同報價板）：當成沒有價格，不算成 -100%、不進走勢圖
@@ -108,26 +111,43 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
 
     const snapshot = item.usSnapshot;
     const outdated = tradedSince(tick, rowSnap, us ? snapshot : undefined);
+    // 美股同 usSessionViewFor：取成交與快照中較新那個交易日的參考價；沒有就留空，不從成交價倒推
+    const usDate = us ? [usTickTradeDate(tick), snapshot?.tradeDate ?? ''].sort().pop() : '';
+    const prev = us ? numeric(pickUsReference(usDate ? { date: usDate } : undefined, snapshot ?? null, item.contract).price) : ref;
+    const high = numeric(tick?.high ?? index?.high ?? rowSnap?.high ?? snapshot?.high);
+    const low = numeric(tick?.low ?? index?.low ?? rowSnap?.low ?? snapshot?.low);
+    const vol = tick?.total_volume ?? index?.vol_sum ?? rowSnap?.total_volume ?? snapshot?.totalVolume;
+    const yesterday = ratioSnapshotStale(tick?.us?.tradeDate ?? tick?.date ?? index?.date, rowSnap?.datetime ?? snapshot?.tradeDate)
+        ? undefined : rowSnap?.yesterday_volume ?? snapshot?.yesterdayVolume;
+    const underlying = numeric(tick?.underlying_price);
     const values = {
         price: us ? main?.price : close,
         chg: us ? main?.chg : chg,
         pct: us ? main?.pct : pct,
         bid: bidask ? firstPriced(bidask.bid_price, bidask.bid_volume) : outdated ? undefined : numeric((rowSnap?.buy_price ?? snapshot?.buyPrice) || undefined),
         ask: bidask ? firstPriced(bidask.ask_price, bidask.ask_volume) : outdated ? undefined : numeric((rowSnap?.sell_price ?? snapshot?.sellPrice) || undefined),
-        vol: tick?.total_volume ?? index?.vol_sum ?? rowSnap?.total_volume ?? snapshot?.totalVolume,
+        vol,
         qty: tick?.volume ?? index?.volume ?? rowSnap?.volume,
         time: fmtClock(tick?.time ?? index?.time ?? rowSnap?.datetime) || undefined,
-        high: numeric(tick?.high ?? index?.high ?? rowSnap?.high ?? snapshot?.high),
-        low: numeric(tick?.low ?? index?.low ?? rowSnap?.low ?? snapshot?.low),
+        high, low, prev, open: numeric(tick?.open ?? index?.open ?? rowSnap?.open ?? snapshot?.open),
+        amp: high && low && prev && high >= low ? (high - low) * 100 / prev : undefined,
+        yesterday, ratio: volumeRatioOf(vol, yesterday),
+        amount: numeric(tick?.total_amount || index?.amount_sum || item.snapshot?.total_amount),
+        avg: numeric(tick?.avg_price || item.snapshot?.average_price),
+        basis: item.contract.security_type === 'FUT' && underlying && close ? close - underlying : undefined,
+        expiry: item.contract.last_trading_date || item.contract.delivery_date || item.contract.expiry_date || undefined,
+        pre: session?.ext?.session === 'PreMarket' ? session.ext.price : undefined,
+        post: session?.ext?.session === 'AfterHours' ? session.ext.price : undefined,
+        extChg: session?.ext?.chg,
     };
-    return { values, us, ref, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
+    return { values, us, ref: prev ?? 0, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
 }
 
 export function extValues(ext: UsExtLine) {
     return { price: fmtUsPrice(ext.price), chg: fmtSigned(ext.chg, usPriceDecimals(ext.price)), pct: fmtPct(ext.pct) };
 }
 
-export function formatted(item: WatchItem, q: ReturnType<typeof watchQuote>) {
+export function formatted(item: WatchItem, q: ReturnType<typeof watchQuote>, detailed = false) {
     const { us, values: v, prev, priceDigits } = q;
     const price = (value?: number) => !value ? '—' : us ? fmtUsPrice(value) : fmtPrice(value, priceDigits);
     const reference = item.contract.us_reference;
@@ -136,6 +156,13 @@ export function formatted(item: WatchItem, q: ReturnType<typeof watchQuote>) {
         chg: prev ? '—' : fmtSigned(v.chg, us && v.price ? usPriceDecimals(v.price) : 2),
         pct: prev ? '昨收' : us && !v.price ? 'USD' : fmtPct(v.pct),
         bid: price(v.bid), ask: price(v.ask), high: price(v.high), low: price(v.low),
+        open: detailed ? price(v.open) : '—', prev: detailed ? price(v.prev) : '—',
+        amp: v.amp == null ? '—' : fmtNum(v.amp, { min: 2, max: 2 }) + '%',
+        yesterday: detailed ? fmtInt(v.yesterday) : '—', ratio: detailed ? fmtVolumeRatio(v.ratio) : '—',
+        amount: detailed ? fmtInt(v.amount) : '—', avg: detailed ? price(v.avg) : '—',
+        basis: detailed ? fmtSigned(v.basis) : '—', expiry: v.expiry ?? '—',
+        pre: detailed ? price(v.pre) : '—', post: detailed ? price(v.post) : '—',
+        extChg: detailed ? fmtSigned(v.extChg) : '—',
         vol: fmtInt(v.vol), qty: fmtInt(v.qty), time: v.time ?? '—',
     };
 }

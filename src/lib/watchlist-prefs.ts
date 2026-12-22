@@ -1,5 +1,5 @@
 import { useSyncExternalStore, useMemo } from 'react';
-import { labels, priorities, type Column, type Primary, type Priority, type RowMode } from './watchlist-layout';
+import { labels, optionalColumns, priorities, quoteColumns, type Column, type Primary, type Priority, type RowMode } from './watchlist-layout';
 
 const keys = {
     view: 'sj-pro-watchlist-view',
@@ -13,12 +13,62 @@ const keys = {
     flash: 'sj-pro-watchlist-flash',
 };
 type Key = keyof typeof keys;
-export type ViewMode = RowMode | 'table' | 'chart' | 'grid' | 'heat';
+export type ViewMode = RowMode | 'heat';
 export type SortColumn = Column | 'symbol';
 export type Sort = 'custom' | `${SortColumn}${'Desc' | 'Asc'}`;
 export type Flash = 'row' | 'price' | 'none';
-type Config = { spark?: boolean; columns?: Priority[] };
+type TableGroup = { name: string; columns: Column[] };
+const groups: TableGroup[] = [
+    { name: '行情', columns: quoteColumns },
+    { name: '成交', columns: ['vol', 'yesterday', 'ratio', 'amount', 'avg'] },
+    { name: '期權', columns: ['price', 'basis', 'expiry'] },
+    { name: '延長時段', columns: ['pre', 'post', 'extChg'] },
+];
+export const defaultConfig = {
+    spark: true, columns: [...priorities] as Priority[], primary: 'auto' as Primary, logo: true,
+    compactLogo: false, compactSpark: false, compactColumns: [...priorities] as Priority[],
+    tableGroups: groups, tableGroup: 0, symbolWidth: 'standard' as const,
+    session: 'all' as const, chartType: 'intraday' as const, chartColumns: 0, gridColumns: 0,
+    chartVolume: true, gridVolume: true, bigChange: true,
+    details: ['bid', 'ask', 'high', 'low', 'vol'] as Column[],
+};
+type Config = Partial<Omit<typeof defaultConfig, 'symbolWidth' | 'session' | 'chartType'> & {
+    symbolWidth: 'narrow' | 'standard' | 'wide';
+    session: 'all' | 'day';
+    chartType: 'intraday' | 'daily';
+}>;
+
+function validColumns(input: unknown): Column[] {
+    if (!Array.isArray(input)) return [];
+    return [...new Set(input.filter((key): key is Column => typeof key === 'string' && Object.prototype.hasOwnProperty.call(labels, key)))];
+}
+
+function normalize(config: Config): Required<Config> {
+    const choices = Array.isArray(config.tableGroups) ? config.tableGroups.flatMap(g => {
+        const columns = validColumns(g?.columns);
+        return columns.length && typeof g?.name === 'string' ? [{ name: g.name, columns }] : [];
+    }) : [];
+    const tableGroups = choices.length ? choices : groups;
+    const flag = (value?: boolean) => value !== false;
+    const count = (n: number | undefined, allowed: number[]) => n && allowed.includes(n) ? n : 0;
+    return {
+        columns: columnsOf(config.columns), spark: flag(config.spark), logo: flag(config.logo),
+        compactLogo: config.compactLogo === true, compactSpark: config.compactSpark === true,
+        compactColumns: columnsOf(config.compactColumns),
+        primary: config.primary === 'name' || config.primary === 'code' ? config.primary : 'auto',
+        tableGroups, tableGroup: Number.isInteger(config.tableGroup) && tableGroups[config.tableGroup!] ? config.tableGroup! : 0,
+        symbolWidth: config.symbolWidth === 'narrow' || config.symbolWidth === 'wide' ? config.symbolWidth : 'standard',
+        session: config.session === 'day' ? 'day' : 'all',
+        chartType: config.chartType === 'daily' ? 'daily' : 'intraday',
+        chartColumns: count(config.chartColumns, [1, 2, 3]), gridColumns: count(config.gridColumns, [2, 3, 4, 5]),
+        chartVolume: flag(config.chartVolume), gridVolume: flag(config.gridVolume), bigChange: flag(config.bigChange),
+        details: Array.isArray(config.details) ? validColumns(config.details) : defaultConfig.details,
+    };
+}
+
 type Views = Record<string, { mode: ViewMode; config: Config }>;
+/** by-list 裡「套用到所有清單」的那一筆；清單 id 由伺服器產生，不會是這個字 */
+const ALL = '*';
 const listeners = new Set<() => void>();
 function subscribe(fn: () => void) {
     listeners.add(fn);
@@ -50,12 +100,14 @@ function byList(): Views {
 }
 export function rowMode(value: unknown): RowMode {
     if (value === 'pager') return 'big';
-    return value === 'compact' || value === 'expanded' || value === 'big' ? value : 'list';
+    return value === 'compact' || value === 'expanded' || value === 'big' || value === 'table' || value === 'chart' || value === 'grid' ? value : 'list';
 }
 export function saveView(id: string, mode: RowMode, config: Config, all = false) {
     if (all) {
-        writeWatchPrefs({ view: mode, lists: '{}', spark: config.spark === false ? '0' : '1',
-            columns: JSON.stringify(config.columns ?? priorities) });
+        // 原有的全域 key 照原本的格式寫，較早的版本讀得懂，改了也算數；各模式的細項放在保留的 '*'，清掉各清單自己的設定。
+        const { spark, primary, ...rest } = normalize(config);
+        writeWatchPrefs({ view: mode, spark: spark ? '1' : '0', primary, columns: JSON.stringify(baseColumns(rest.columns)),
+            lists: JSON.stringify({ [ALL]: { mode, config: rest } }) });
     } else if (id) {
         writeWatchPrefs({ lists: JSON.stringify({ ...byList(), [id]: { mode, config } }) });
     }
@@ -75,21 +127,23 @@ function parseSort(value: string | null): Sort {
         ? value as Sort : 'custom';
 }
 function columnsOf(value: unknown) {
-    return Array.isArray(value) && value.every(v => priorities.includes(v)) ? [...new Set<Priority>(value)] : [...priorities];
+    return Array.isArray(value) && value.every(v => optionalColumns.includes(v)) ? [...new Set<Priority>(value)] : [...priorities];
 }
+/** 較早的版本認得的欄位；多一個不認得的，它整組都不採用 */
+const baseColumns = (value: unknown) => columnsOf(value).filter(col => (priorities as readonly Priority[]).includes(col));
 export function getWatchPrefs(id: string) {
-    const view = byList()[id];
-    const primary = read('primary');
+    const { [ALL]: shared, [id]: view } = byList();
+    const columns = parse(read('columns'));
+    // 原有的 key 被較早的版本改過，就照它的，不用 '*' 裡的舊值
+    const all = JSON.stringify(baseColumns(shared?.config?.columns)) === JSON.stringify(columns);
+    const config = normalize({
+        logo: read('logo') !== 'off', ...shared?.config, ...(all ? {} : { columns }),
+        primary: read('primary') as Primary, spark: read('spark') !== '0', ...view?.config,
+    });
     const flash = read('flash');
     return {
-        mode: rowMode(view?.mode ?? read('view')),
-        config: {
-            ...view?.config,
-            columns: columnsOf(view?.config?.columns ?? parse(read('columns'))),
-            spark: typeof view?.config?.spark === 'boolean' ? view.config.spark : read('spark') !== '0',
-        },
-        primary: (primary === 'code' || primary === 'name' ? primary : 'auto') as Primary,
-        sort: parseSort(read('sort')), logo: read('logo') !== 'off', grouped: read('group') === 'type',
+        mode: rowMode(view?.mode ?? read('view')), config, primary: config.primary, logo: config.logo,
+        sort: parseSort(read('sort')), grouped: read('group') === 'type',
         flash: (flash === 'none' || flash === 'price' ? flash : 'row') as Flash,
     };
 }

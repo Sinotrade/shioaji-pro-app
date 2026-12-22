@@ -326,11 +326,15 @@ it('編輯清單勾選兩檔，整批置頂與確認移除都依原順序', () =
     expect(remove.mock.calls.map(([list]) => list.map((c: { code: string }) => c.code))).toEqual([['2330', '2317']]);
 });
 
-it('呈現選單只提供四種列，切換清單、全部套用和還原各自生效', () => {
+it('呈現選單提供七種模式，切換清單、全部套用和還原各自生效', () => {
     render({ items: [ITEM] });
     const mode = () => r!.root.findByProps({ 'data-code': '2330' }).props['data-mode'];
     expect(mode()).toBe('list');
-    for (const title of ['欄位表', '多筆走勢格', '報價方格', '色塊熱圖']) expect(hasTitle(title)).toBe(false);
+    expect(hasTitle('色塊熱圖')).toBe(false);
+    for (const [title, value] of [['欄位表', 'table'], ['多筆走勢格', 'chart'], ['報價方格', 'grid']] as const) {
+        act(() => byText(title).props.onClick());
+        expect(mode()).toBe(value);
+    }
     click(byText('雙行列'));
     expect(mode()).toBe('expanded');
     act(() => r!.update(element({ activeListId: 'b', items: [ITEM] })));
@@ -405,4 +409,61 @@ it('庫存是唯一清單時，選單仍能回到一般自選的空畫面', () =
     render({ activeListId: HOLDINGS_ID, serverLists: [] });
     expect(hasTitle('回到自選清單')).toBe(true);
     expect(hasTitle(CREATE)).toBe(false);
+});
+
+it.each(['table', 'grid', 'chart'])('%s 庫存沒有欄名排序、拖曳或編輯入口，保留選取和商品選單', mode => {
+    store.set('sj-pro-watchlist-view', mode);
+    store.set('sj-pro-watchlist-sort', 'priceDesc');
+    const onSelect = vi.fn(), onReorder = vi.fn();
+    render({ activeListId: HOLDINGS_ID, items: [ITEM], onSelect, onReorder });
+    const row = r!.root.findByProps({ 'data-code': '2330' });
+    expect(row.props['data-mode']).toBe(mode);
+    expect(row.props.draggable).toBe(false);
+    for (const label of ['成交，高到低', '依成交排序', '編輯清單', '加入商品（/）', '從清單移除', '移到最上', '移到最下']) expect(hasTitle(label)).toBe(false);
+    expect(hasTitle('開啟 K 線')).toBe(true);
+    for (const key of ['Delete', 'Backspace', 'ArrowUp', 'Enter']) {
+        act(() => row.props.onKeyDown({ key, target: row, currentTarget: row, altKey: key === 'ArrowUp', preventDefault: vi.fn() }));
+    }
+    expect(onSelect).toHaveBeenCalledWith(ITEM.contract);
+    expect(onReorder).not.toHaveBeenCalled();
+    expect(shown()).not.toContain('確認移除');
+});
+
+it('呈現設定即時生效，套用到全部後繼續修改，再切回單份清單', () => {
+    store.set('sj-pro-watchlist-view', 'grid');
+    render({ items: [ITEM] });
+    const settings = r!.root.findAll(n => n.type === 'button' && n.children.join('') === '呈現設定…')[0]!;
+    act(() => settings.props.onClick());
+    const row = () => r!.root.findByProps({ 'data-code': '2330' });
+    const volume = () => JSON.stringify(row().findAllByType('span').map(n => n.children.filter(c => typeof c === 'string'))).includes('總量');
+    expect(volume()).toBe(true);
+    act(() => byTitle('顯示總量').props.onClick());
+    expect(volume()).toBe(false);
+    act(() => byText('所有清單').props.onClick());
+    act(() => byTitle('顯示總量').props.onClick());
+    expect(Object.keys(JSON.parse(store.get('sj-pro-watchlist-view-by-list')!))).toEqual(['*']);
+    act(() => byText('這份清單').props.onClick());
+    act(() => byTitle('顯示總量').props.onClick());
+    expect(volume()).toBe(false);
+    act(() => r!.update(element({ activeListId: 'b', items: [ITEM] })));
+    expect(volume()).toBe(true);
+});
+
+it.each(['table', 'grid', 'chart'])('%s 庫存待對帳時留著上次的列，可以重試；載入、沒有持倉、未登入照樣分開', mode => {
+    store.set('sj-pro-watchlist-view', mode);
+    const onRetryLoad = vi.fn();
+    const holdings = { phase: 'partial', retained: true, reconcile: true, options: [], selected: '', select: vi.fn() };
+    const props = { activeListId: HOLDINGS_ID, items: [ITEM], loadError: true, onRetryLoad, holdings };
+    render(props);
+    expect(shown()).toContain('部分帳號庫存待對帳，保留上次取得的資料');
+    expect(r!.root.findByProps({ 'data-code': '2330' }).props['data-mode']).toBe(mode);
+    const retry = r!.root.findAll(n => n.type === 'button' && n.children.join('') === '重試')[0]!;
+    act(() => retry.props.onClick());
+    expect(onRetryLoad).toHaveBeenCalledOnce();
+    const states = [['error', true, '庫存待對帳'], ['empty', false, '目前沒有持倉'], ['signedOut', false, '未登入']] as const;
+    for (const [phase, loadError, text] of states) {
+        act(() => r!.update(element({ ...props, items: [], loadError, holdings: { ...holdings, phase, retained: false } })));
+        expect(shown()).toContain(text);
+        expect(r!.root.findAllByProps({ 'data-code': '2330' })).toHaveLength(0);
+    }
 });

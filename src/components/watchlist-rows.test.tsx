@@ -32,6 +32,7 @@ vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 import { watchQuote } from './watchlist-quotes';
+import { HOLDINGS_ID } from '../lib/watchlist-holdings';
 import { writeWatchPrefs } from '../lib/watchlist-prefs';
 import * as styles from './watchlist.css';
 
@@ -400,4 +401,28 @@ it('依漲跌幅排序中移除一列或補上快照：其他列不換位，新�
     hovered = false;
     act(() => { vi.advanceTimersByTime(10000); });
     expect(codes()).toEqual(['A', 'D', 'B']);
+});
+
+it('表頭和列用同一組欄寬、同一種靠右樣式：一般清單、唯讀的庫存、編輯模式都一樣', () => {
+    const headOf = () => r!.root.find((n) => n.type === 'div' && n.props.className === styles.header);
+    // 列最外層的格線：第一個帶欄寬的 div
+    const gridOf = () => rowOf('2330').find((n) => n.type === 'div' && !!n.props.style?.gridTemplateColumns);
+    const check = () => {
+        const { gridTemplateColumns, ...rest } = headOf().props.style;
+        expect(rest).toEqual({});
+        expect(gridTemplateColumns).toBe(gridOf().props.style.gridTemplateColumns);
+        // 第一欄（商品）以外，每個欄名都帶靠右的 heading 樣式；唯讀清單的欄名不是按鈕，也不能例外
+        const names = headOf().children.slice(1).filter((n: any) => n.children.length) as any[];
+        expect(names.map((n) => n.children.at(-1))).toEqual(expect.arrayContaining(['成交', '漲跌幅']));
+        for (const n of names) expect(n.props.className.split(' ')).toContain(styles.heading);
+        return names[0].type;
+    };
+    const holdings = { keys: ['2330'], phase: 'ready', retained: false, reconcile: false, unread: 0, options: [], selected: '', read: vi.fn(), select: vi.fn(), retry: vi.fn() };
+    render([item('2330')]);
+    expect(check()).toBe('button');
+    act(() => button('編輯清單').props.onClick());
+    check();
+    act(() => r!.unmount());
+    render([item('2330')], { activeListId: HOLDINGS_ID, holdings });
+    expect(check()).toBe('span');
 });

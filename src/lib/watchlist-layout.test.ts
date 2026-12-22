@@ -110,3 +110,55 @@ describe('窄面板', () => {
         expect(at('expanded', 194).fit).toBe('tight');
     });
 });
+
+it('keeps all selected table columns even at 260 and leaves room for the sticky identity', () => {
+    const table = layout(260, { mode: 'table', tableColumns: ['time', 'open', 'pct', 'high', 'low', 'prev', 'amp'], symbolWidth: 'wide' });
+    expect(table.cols).toEqual(['time', 'open', 'pct', 'high', 'low', 'prev', 'amp']);
+    expect(table.overflow).toBeGreaterThan(0);
+    expect(table.symbol).toBeGreaterThan(layout(260, { mode: 'table', symbolWidth: 'narrow' }).symbol);
+    expect(table.line).toBe(0);
+});
+
+it('respects chart breakpoints and caps manual card counts by usable space', () => {
+    expect([260, 420, 599, 600, 720, 979, 980].map(w => layout(w, { mode: 'chart' }).count)).toEqual([1, 1, 1, 2, 2, 2, 3]);
+    expect([260, 420, 720].map(w => layout(w, { mode: 'grid' }).count)).toEqual([2, 3, 5]);
+    expect(layout(260, { mode: 'grid', gridColumns: 5 }).count).toBe(2);
+    expect(layout(720, { mode: 'grid', gridColumns: 2 }).count).toBe(2);
+    expect(layout(980, { mode: 'chart', chartColumns: 1 }).count).toBe(1);
+});
+
+it('keeps grid cells at least 118 CSS pixels at smaller font sizes and reserves late table values', () => {
+    expect(layout(300, { mode: 'grid', panelWidth: 250 }).count).toBe(1);
+    const table = layout(260, { mode: 'table', tableColumns: ['amount', 'expiry'] });
+    expect(table.sizes.amount).toBeGreaterThanOrEqual(140);
+    expect(table.sizes.expiry).toBeGreaterThanOrEqual(94);
+});
+
+describe('欄位表與報價方格的名稱', () => {
+    const names = (...rows: [string, string, boolean?][]) => rows.map(([name, code, us = false]): SizingRow => ({ ...row, name, code, us }));
+    const usual = names(['台積電', '2330'], ['元大台灣50', '0050'], ['臺股期貨 近月', 'TXFR1'], ['Apple', 'AAPL', true]);
+    const at = (rows: SizingRow[], width: number, patch: Partial<LayoutOptions> & Pick<LayoutOptions, 'mode'>) =>
+        watchlistLayout(width, measureWatchlist(rows, { mode: patch.mode, primary: 'auto' }), { ...options, ...patch });
+    // 臺股期貨 近月（6 個中文字加空白，13px）＋間距 6＋TXFR1（12px）
+    const text = 6 * 13 + 0.64 * 13 + 6 + 5 * 0.61 * 12;
+
+    it('面板夠寬時，商品欄放得下名稱加代碼；窄面板維持原本的寬度', () => {
+        expect(at(usual, 827, { mode: 'table' }).symbol).toBeGreaterThanOrEqual(text + 16);
+        for (const width of [260, 420, 520]) expect(at(usual, width, { mode: 'table' }).symbol, `${width}`).toBe(132);
+        // 短名稱不多佔；很長的名稱有上限；使用者自己選的窄、寬不變
+        expect(at(names(['台積電', '2330']), 827, { mode: 'table' }).symbol).toBe(132);
+        expect(at([long], 1600, { mode: 'table' }).symbol).toBe(190);
+        expect(at(usual, 827, { mode: 'table', symbolWidth: 'narrow' }).symbol).toBe(104);
+        expect(at(usual, 827, { mode: 'table', symbolWidth: 'wide' }).symbol).toBe(168);
+    });
+    it('面板夠寬時，自動欄數讓卡片放得下名稱加代碼；窄面板與手動欄數不變', () => {
+        const card = (width: number, count: number) => (width - 8) / count - 8;
+        const wide = at(usual, 827, { mode: 'grid' });
+        expect(card(827, wide.count)).toBeGreaterThanOrEqual(text + 18);
+        expect(wide.count).toBe(5);
+        expect(at(names(['台積電', '2330']), 827, { mode: 'grid' }).count).toBe(6);
+        expect(at([long], 827, { mode: 'grid' }).count).toBe(5);
+        expect([260, 420, 599].map(width => at(usual, width, { mode: 'grid' }).count)).toEqual([2, 3, 4]);
+        expect(at(usual, 980, { mode: 'grid', gridColumns: 5 }).count).toBe(5);
+    });
+});

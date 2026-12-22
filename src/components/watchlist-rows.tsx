@@ -25,6 +25,8 @@ import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
 import { UsSessionIcon } from './us-session-icon';
 import { currentQuote, extValues, formatted, watchQuote } from './watchlist-quotes';
+import * as controls from './controls.css';
+import { WatchChart } from './watchlist-chart';
 import { Tool } from './watchlist-view';
 import * as css from './watchlist.css';
 
@@ -41,6 +43,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
     const list = useRef<HTMLDivElement>(null);
     // 初次量到寬度前不掛載小線圖，避免窄面板也先抓一次分 K。
     const [width, setWidth] = useState(typeof ResizeObserver === 'undefined' ? 420 : 0);
+    const [panelWidth, setPanelWidth] = useState<number>();
     const [tick, setTick] = useState(0);
     const lastActive = useRef(0);
     const markActive = () => { lastActive.current = Date.now(); };
@@ -61,7 +64,10 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         if (!node || typeof ResizeObserver === 'undefined') return;
         const measure = () => {
             const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || ROOT_PX;
-            if (node.clientWidth) setWidth((node.clientWidth + 2) * ROOT_PX / root);
+            if (node.clientWidth) {
+                setWidth((node.clientWidth + 2) * ROOT_PX / root);
+                setPanelWidth(node.offsetWidth + 2);
+            }
         };
         measure();
         const observer = new ResizeObserver(measure);
@@ -124,9 +130,11 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         return [...groups.values()].flat();
     }, [items, sort, frozen, primary, grouped, clock]);
 
-    const metrics = useMemo(() => measureWatchlist(items.map(item => {
+    const metrics = useMemo(() => measureWatchlist(mode === 'chart' ? [] : items.map(item => {
+        // 方格只用名稱決定欄數
+        if (mode === 'grid') return { ...item.contract, us: item.contract.region === 'US', cells: {} };
         const q = watchQuote(item, currentQuote(item), clock);
-        const cells = formatted(item, q);
+        const cells = formatted(item, q, mode === 'table');
         // 尚未收到第一筆快照時也替價格及正負號留空間。
         if (cells.price === '—') cells.price = formatted(item, { ...q, values: { ...q.values, price: item.contract.reference } }).price;
         if (cells.bid === '—') cells.bid = cells.price;
@@ -138,24 +146,32 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         if (cells.time === '—') cells.time = '00:00:00';
         return { ...item.contract, us: item.contract.region === 'US', cells, ext: q.ext ? extValues(q.ext) : undefined };
     }), { mode, primary }), [items, mode, primary, grouping, clock]);
-    const layout = useMemo(() => watchlistLayout(width, metrics, { ...prefs, ...config, edit }), [width, metrics, prefs, config, edit]);
+    const layout = useMemo(() => watchlistLayout(width, metrics, {
+        mode, primary, edit, panelWidth, symbolWidth: config.symbolWidth,
+        chartColumns: config.chartColumns, gridColumns: config.gridColumns,
+        logo: mode === 'compact' ? config.compactLogo : config.logo,
+        spark: mode === 'compact' ? config.compactSpark : config.spark,
+        columns: mode === 'compact' ? config.compactColumns : config.columns,
+        tableColumns: config.tableGroups[config.tableGroup]!.columns,
+    }), [width, panelWidth, metrics, mode, primary, config, edit]);
     return { list, markActive, layout, rows, opened };
 }
 
 const rem = (px: number) => `${px / ROOT_PX}rem`;
 function tracks(layout: WatchLayout) {
     const { symbol, lead, line, cols, sizes, end } = layout;
-    const main = cols.filter(c => c === 'price' || c === 'chg' || c === 'pct');
+    const main = cols.filter(mainQuote);
     const other = cols.slice(main.length);
     // 漲跌幅疊在成交下面時兩者共用一欄（sizes.pct 是 0）
     const tracks = [lead, symbol, line, ...cols.map(c => sizes[c]), end].filter(Boolean);
     return { main, other, gridTemplateColumns: tracks.map(rem).join(' ') };
 }
 
-export function WatchHead({ layout, sort, readOnly }: { readOnly?: boolean; layout: WatchLayout; sort: WatchPrefs['sort'] }) {
+export function WatchHead({ layout, sort, readOnly, table }: { table?: boolean; readOnly?: boolean; layout: WatchLayout; sort: WatchPrefs['sort'] }) {
     const { gridTemplateColumns } = tracks(layout);
     const heading = (col: SortColumn) => {
         const name = col === 'symbol' ? '商品' : labels[col];
+        if (readOnly) return <span key={col} className={css.heading}>{name}</span>;
         const desc = sort === col + 'Desc';
         const active = desc || sort === col + 'Asc';
         const Arrow = desc ? ArrowDown : ArrowUp;
@@ -165,11 +181,18 @@ export function WatchHead({ layout, sort, readOnly }: { readOnly?: boolean; layo
             {active && <Arrow className={icon.sm} aria-hidden />}{name}
         </button>;
     };
+    const symbol = <span className={css.symbolHead} style={{ gridColumn: layout.lead ? 'span 2' : undefined }}>
+        {heading('symbol')}
+        {sort !== 'custom' && <Tool label={readOnly ? '回到部位查詢順序' : '回到自訂順序'} glyph={Undo2} onClick={() => writeWatchPrefs({ sort: 'custom' })} />}
+    </span>;
+    if (table) return <thead><tr>
+        <th scope="col" className={`${controls.th} ${css.pinned}`} style={{ width: rem(layout.symbol + layout.lead) }}>{symbol}</th>
+        {layout.cols.map(col => <th scope="col" className={controls.th} key={col} style={{ width: rem(layout.sizes[col]) }}>
+            {heading(col)}
+        </th>)}
+    </tr></thead>;
     return <div className={css.header} data-fit={layout.fit} style={{ gridTemplateColumns }}>
-        <span className={css.symbolHead} style={{ gridColumn: layout.lead ? 'span 2' : undefined }}>
-            {heading('symbol')}
-            {sort !== 'custom' && <Tool label={readOnly ? '回到部位查詢順序' : '回到自訂順序'} glyph={Undo2} onClick={() => writeWatchPrefs({ sort: 'custom' })} />}
-        </span>
+        {symbol}
         {!!layout.line && <span />}
         {layout.stack ? <span className={css.stackHead}>{layout.cols.map(heading)}</span> : layout.cols.map(heading)}
     </div>;
@@ -203,6 +226,7 @@ function useFlash(seq: number | undefined, direction: number, price: number | un
     }, [seq, direction, price, us, place]);
     return flash?.place === place ? flash : undefined;
 }
+const mainQuote = (col?: string) => col === 'price' || col === 'chg' || col === 'pct';
 const direction = (chg?: number) => !chg ? 'flat' : chg > 0 ? 'up' : 'down';
 
 // 右鍵選單只跟著列的屬性重畫；逐筆報價只重畫 RowBody（UX-PERF-1：ContextMenu 跟著每筆報價重畫，列的更新時間多約六成）。
@@ -239,7 +263,7 @@ export const WatchRow = memo(function WatchRow(props: RowProps) {
 });
 
 // ContextMenu 的 Trigger 把自己的屬性（ref、右鍵與觸控長按的事件）接到這裡；同名事件兩邊都要跑。
-type TriggerProps = Omit<HTMLAttributes<HTMLDivElement>, keyof RowProps> & { ref?: Ref<HTMLDivElement> };
+type TriggerProps = Omit<HTMLAttributes<HTMLElement>, keyof RowProps> & { ref?: Ref<HTMLElement> };
 function chain<E>(own: (event: E) => void, other: unknown) {
     return (event: E) => {
         own(event);
@@ -258,24 +282,26 @@ function RowBody({
     const q = watchQuote(item, quote, useUsMarketClock(), opened);
     const { us, ref, atLimit, values, ext } = q;
     const halt = useUsHalt(us ? c : null);
-    const cells = formatted(item, q);
     const { mode, primary, sort } = prefs;
+    const card = mode === 'chart' || mode === 'grid';
+    const cells = formatted(item, q, mode === 'table' || mode === 'expanded');
     const first = codeFirst(primary, c.region === 'US');
     const limit = useLimitStyle();
     const lit = limit === 'none' ? null : atLimit;
     const limitLabel = lit === 'up' ? '漲停' : '跌停';
-    const solid = lit && limit === 'solid';
+    const solid = lit && (limit === 'solid' || (card && limit === 'block'));
     const block = lit && limit === 'block';
     const flash = useFlash(quote?.flashSeq, quote?.lastDir ?? 0, values.price, us,
         prefs.flash === 'none' || solid ? null : `${prefs.flash}:${lit ?? ''}`);
     const overlay = flash && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
-    const { gridTemplateColumns, main, other } = tracks(layout);
     const canDrag = !readOnly && !locked && sort === 'custom';
     const act = (action: RowAction) => onAction(item, action);
-    const trial = !halt && !!quote?.tick?.simtrade;
+    // 編輯中的表格列還要放勾選框與把手：讓出位置給商品名稱
+    const status = !(edit && mode === 'table');
+    const trial = status && !halt && c.security_type !== 'IND' && !!quote?.tick?.simtrade;
     const code = <span className={`${panel.mono} ${first ? css.primary : css.secondary} ${css.code}`}>
         {(first || layout.code) && <span className={css.name}>{c.code}</span>}
-        {halt ? <Tooltip label={usHaltLabel(halt)}><span className={tag({ tone: 'warning' })}>停牌</span></Tooltip>
+        {halt && status ? <Tooltip label={usHaltLabel(halt)}><span className={tag({ tone: 'warning' })}>停牌</span></Tooltip>
             : trial && <span className={tag({ tone: 'warning' })}>試撮</span>}
     </span>;
     const name = <span className={`${first ? css.secondary : css.primary} ${css.name}`}>{c.name}</span>;
@@ -285,22 +311,8 @@ function RowBody({
     // 漲跌幅已經疊成第二行時放不下，改放滑過的提示
     const twoLine = mode === 'list' && !layout.stack && ext;
     const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
-    const numbers = <span className={`${css.numCell} ${css.quoteCell} ${block ? css.limitBlock[lit] : ''}`}
-        title={ext && layout.stack ? usExtTitle(ext, fmtUsPrice) : undefined}
-        style={{ gridColumn: `span ${layout.stack ? 1 : main.length}`, gridTemplateColumns: main.map(col => layout.sizes[col]).filter(Boolean).map(rem).join(' ') }}>
-        {main.map(col => <span key={col} className={`${col === 'price' ? css.price : css.change} ${color}`}>
-            {col === 'price' && prefs.flash === 'price' && overlay}
-            {col === 'price' && lit && <span className={css.srOnly}>{limitLabel} </span>}
-            <span>{cells[col]}</span>
-            {mode === 'big' && layout.change && col === 'pct' && <span className={css.small}>{cells.chg}</span>}
-            {twoLine && <span className={`${css.small} ${twoLine.closed ? css.closed : panel.dirText[direction(twoLine.chg)]}`}
-                data-us-ext={col === 'price' ? twoLine.closed ? 'closed' : twoLine.session : undefined}>
-                {col === 'price' && extended}{extCells?.[col as keyof typeof extCells]}
-            </span>}
-        </span>)}
-    </span>;
     const grip = <GripVertical className={icon.sm} aria-hidden />;
-    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
         if (event.target !== event.currentTarget || edit) return;
         if (event.altKey && canDrag && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
             event.preventDefault();
@@ -314,30 +326,102 @@ function RowBody({
             act('select');
         }
     };
-    return <div {...trigger} data-code={c.code} data-key={key} data-region={c.region === 'US' ? 'US' : undefined}
-        data-limit={atLimit ?? undefined} data-mode={mode} data-fit={layout.fit} data-ext={twoLine ? '' : undefined} data-drop={drop ?? undefined}
-        className={`${css.row[selected || checked ? 'selected' : 'normal']} ${solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : ''}`}
-        draggable={canDrag} tabIndex={edit ? undefined : 0} aria-current={selected || undefined}
-        aria-keyshortcuts={readOnly ? 'Shift+F10' : 'Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown'}
-        onClick={chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick)}
-        onKeyDown={chain(onKeyDown, trigger.onKeyDown)}
-        onDragStart={e => { if (canDrag) drag('start', item, e); }}
-        onDragOver={e => { if (canDrag) drag('over', item, e); }}
-        onDrop={e => { if (canDrag) drag('drop', item, e); }}
-        onDragEnd={e => drag('end', item, e)}>
+    const limitClass = solid ? css.limitSolid[lit] : lit && limit === 'tint' ? css.limitTint[lit] : '';
+    const events = {
+        ...trigger, 'data-code': c.code, 'data-key': key, 'data-region': c.region === 'US' ? 'US' : undefined,
+        'data-limit': atLimit ?? undefined, 'data-mode': mode, 'data-fit': layout.fit, 'data-ext': twoLine ? '' : undefined, 'data-drop': drop ?? undefined,
+        draggable: canDrag, tabIndex: edit ? undefined : 0, 'aria-current': selected || undefined,
+        'aria-keyshortcuts': readOnly ? 'Shift+F10' : 'Delete Backspace Shift+F10 Alt+ArrowUp Alt+ArrowDown',
+        onClick: chain(() => { if (edit) act('check'); else if (!expired) act('select'); }, trigger.onClick),
+        onKeyDown: chain(onKeyDown, trigger.onKeyDown),
+        onDragStart: (e: DragEvent) => { if (canDrag) drag('start', item, e); },
+        onDragOver: (e: DragEvent) => { if (canDrag) drag('over', item, e); },
+        onDrop: (e: DragEvent) => { if (canDrag) drag('drop', item, e); },
+        onDragEnd: (e: DragEvent) => drag('end', item, e),
+    };
+    const check = edit && <label className={css.checkLabel} onClick={e => e.stopPropagation()}>
+        <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
+            disabled={locked} checked={checked} onChange={() => act('check')} />
+    </label>;
+    const identity = <span className={css.symbol} data-status={(status && halt) || trial ? '' : undefined} title={`${c.name} ${c.code}`}>
+        {first ? code : name}
+        {/* 窄面板收掉代碼時，停牌與試撮照樣標示 */}
+        {mode !== 'expanded' && (first ? layout.code && name : (layout.code || halt || trial) && code)}
+    </span>;
+    if (mode === 'table') {
+        return <tr {...events} ref={trigger.ref as Ref<HTMLTableRowElement>} aria-selected={selected || checked}
+            className={`${controls.tr} ${css.tableRow} ${limitClass}`}>
+            <td className={`${controls.td} ${css.pinned}`}>
+                <div className={css.identity}>{check}{identity}{edit && canDrag && grip}</div>
+                {lit && <span className={css.srOnly}>{limitLabel}</span>}
+                {prefs.flash === 'row' && overlay}
+            </td>
+            {layout.cols.map((col, i) => {
+                const lockedCell = block && mainQuote(col);
+                const edge = lockedCell ? [!mainQuote(layout.cols[i - 1]) && 'start', !mainQuote(layout.cols[i + 1]) && 'end'].filter(Boolean).join(' ') : undefined;
+                const compare = col === 'open' || col === 'high' || col === 'low';
+                const delta = compare ? values[col] && ref ? values[col] - ref : undefined
+                    : mainQuote(col) ? values.chg
+                    : col === 'extChg' || col === 'basis' ? values[col] : undefined;
+                const tone = lockedCell ? css.tableBlock[lit] : solid || delta == null ? '' : panel.dirText[direction(delta)];
+                const value = <span>{cells[col]}</span>;
+                return <td key={col} data-col={col} data-edge={edge} className={`${controls.td} ${controls.numCell} ${tone}`}>
+                    {col === 'price' && lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{value}</Tooltip> : value}
+                    {(prefs.flash === 'row' || col === 'price') && overlay}
+                </td>;
+            })}
+        </tr>;
+    }
+    if (card) {
+        const chart = mode === 'chart';
+        const { chartVolume, gridVolume, session, chartType } = prefs.config;
+        const trade = c.security_type === 'IND' ? quote?.index : quote?.tick;
+        return <div {...events} ref={trigger.ref as Ref<HTMLDivElement>} data-checked={checked || undefined}
+            className={`${css.card} ${limitClass}`}>
+            {prefs.flash === 'row' && overlay}
+            <div className={css.cardQuote}>
+                {edit && <div className={css.editCard}>{check}{canDrag && grip}</div>}
+                {identity}
+                <span className={`${css.cardPrice} ${color}`} data-long={cells.price.length >= 9 || undefined}
+                    data-extra={cells.price.length >= 10 || undefined}>
+                    {prefs.flash === 'price' && overlay}{cells.price}
+                </span>
+                <div className={`${css.cardChange} ${color}`} data-lit={lit ?? undefined}>
+                    {lit && <span className={`${tag({ tone: 'outline' })} ${css.limitWord}`}>{limitLabel}</span>}
+                    {(chart || !lit) && <span>{cells.chg}</span>}<span>{cells.pct}</span>
+                </div>
+                {(chart ? chartVolume : gridVolume) && <div className={css.cardVolume}>
+                    {chart && <span><span className={css.volumeLabel}>單量 </span>{cells.qty}</span>}
+                    <span><span className={css.volumeLabel}>總量 </span>{cells.vol}</span>
+                </div>}
+            </div>
+            {chart && !expired && <WatchChart key={memberOf(item)} contract={c} trade={trade} reference={ref} trend={direction(values.chg)}
+                session={session} daily={chartType === 'daily'} solid={!!solid} />}
+        </div>;
+    }
+    const { gridTemplateColumns, main, other } = tracks(layout);
+    const numbers = <span className={`${css.numCell} ${css.quoteCell} ${block ? css.limitBlock[lit] : ''}`}
+        title={ext && layout.stack ? usExtTitle(ext, fmtUsPrice) : undefined}
+        style={{ gridColumn: `span ${layout.stack ? 1 : main.length}`, gridTemplateColumns: main.map(col => layout.sizes[col]).filter(Boolean).map(rem).join(' ') }}>
+        {main.map(col => <span key={col} className={`${col === 'price' ? css.price : css.change} ${color}`}>
+            {col === 'price' && prefs.flash === 'price' && overlay}
+            {col === 'price' && lit && <span className={css.srOnly}>{limitLabel} </span>}
+            <span>{cells[col]}</span>
+            {mode === 'big' && prefs.config.bigChange && layout.change && col === 'pct' && <span className={css.small}>{cells.chg}</span>}
+            {twoLine && <span className={`${css.small} ${twoLine.closed ? css.closed : panel.dirText[direction(twoLine.chg)]}`}
+                data-us-ext={col === 'price' ? twoLine.closed ? 'closed' : twoLine.session : undefined}>
+                {col === 'price' && extended}{extCells?.[col as keyof typeof extCells]}
+            </span>}
+        </span>)}
+    </span>;
+    return <div {...events} ref={trigger.ref as Ref<HTMLDivElement>}
+        className={`${css.row[selected || checked ? 'selected' : 'normal']} ${limitClass}`}>
         {prefs.flash === 'row' && overlay}
         <div className={css.grid} style={{ gridTemplateColumns }}>
-            {edit ? <label className={css.checkLabel} onClick={e => e.stopPropagation()}>
-                <input className={checkbox} type="checkbox" aria-label={`選取 ${c.name} ${c.code}`}
-                    disabled={locked} checked={checked} onChange={() => act('check')} />
-            </label> : !!layout.lead && <span className={css.logo} aria-hidden>
+            {edit ? check : !!layout.lead && <span className={css.logo} aria-hidden>
                 <span>{(us ? c.code : c.name || c.code).slice(0, 1)}</span>{canDrag && grip}
             </span>}
-            <span className={css.symbol} title={`${c.name} ${c.code}`}>
-                {first ? code : name}
-                {/* 窄面板收掉代碼時，停牌與試撮照樣標示 */}
-                {mode !== 'expanded' && (first ? layout.code && name : (layout.code || halt || trial) && code)}
-            </span>
+            {identity}
             {!!layout.line && <span className={css.sparkCell}>
                 {/* 沒有走勢可畫的列一律留空：美股、已到期和查不到資料的看起來一樣 */}
                 {c.region !== 'US' && !expired &&
@@ -352,8 +436,9 @@ function RowBody({
             {first ? name : code}
             {!main.includes('chg') && <span>漲跌 <b className={color}>{cells.chg}</b></span>}
             {ext && <span>{extended}{extCells?.price} {extCells?.pct}</span>}
-            <span>買 <b>{cells.bid}</b></span><span>賣 <b>{cells.ask}</b></span>
-            <span>高 <b>{cells.high}</b></span><span>低 <b>{cells.low}</b></span><span>量 <b>{cells.vol}</b></span>
+            {prefs.config.details.map(col => <span key={col}>
+                {({ bid: '買', ask: '賣', high: '高', low: '低', vol: '量' } as Record<string, string>)[col] ?? labels[col]} <b>{cells[col]}</b>
+            </span>)}
         </div>}
     </div>;
 }

@@ -27,6 +27,7 @@ vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
+import { dirText } from './panel.css';
 import * as styles from './watchlist.css';
 
 function contract(over: Record<string, unknown>) {
@@ -61,6 +62,7 @@ let r: ReactTestRenderer | null = null;
 afterEach(() => {
     act(() => r?.unmount());
     r = null;
+    store.clear();
     for (const k of Object.keys(quotes)) delete quotes[k];
     limitStyle = 'block';
 });
@@ -253,6 +255,7 @@ describe('watchlist 漲跌停亮燈', () => {
             expect(row.props['data-limit']).toBe('up');
             act(() => r?.unmount());
             r = null;
+    store.clear();
         }
     });
 
@@ -295,4 +298,30 @@ describe('watchlist 漲跌停亮燈', () => {
         expect(styles.limitTone.up).toBe(vars.color.up);
         expect(styles.limitTone.down).toBe(vars.color.down);
     });
+});
+
+describe.each(['chart', 'grid'])('%s 卡片漲跌停', mode => {
+    it.each(['block', 'solid', 'tint', 'none'])('%s 整格樣式和文字一致', style => {
+        store.set('sj-pro-watchlist-view', mode);
+        limitStyle = style;
+        tick('2330', 1100, 1000);
+        tick('2317', 900, 1000);
+        const root = render([{ contract: contract({}) }, { contract: contract({ code: '2317' }) }]);
+        for (const [code, dir, label] of [['2330', 'up', '漲停'], ['2317', 'down', '跌停']] as const) {
+            const row = rowOf(root, code);
+            expect(hasClass(row, styles.limitSolid[dir])).toBe(style === 'solid' || style === 'block');
+            expect(hasClass(row, styles.limitTint[dir])).toBe(style === 'tint');
+            expect(texts(row).includes(label)).toBe(style !== 'none');
+        }
+    });
+});
+
+it('欄位表只有開高低照昨收上色，買賣與量不上色', () => {
+    store.set('sj-pro-watchlist-view', 'table');
+    tick('2330', 1010, 1000);
+    const snapshot = { close: 1010, change_price: 10, open: 1005, high: 1020, low: 990, buy_price: 1010, sell_price: 1015, total_volume: 5 };
+    render([{ contract: contract({}), snapshot: snapshot as never }]);
+    const tones = Object.fromEntries(r!.root.findAll(n => n.type === 'td' && !!n.props['data-col'])
+        .map(n => [n.props['data-col'], ['up', 'down'].find(dir => String(n.props.className).includes(dirText[dir as 'up'])) ?? null]));
+    expect(tones).toMatchObject({ price: 'up', chg: 'up', high: 'up', low: 'down', bid: null, ask: null, vol: null, qty: null });
 });
