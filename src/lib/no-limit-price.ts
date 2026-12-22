@@ -26,65 +26,101 @@ export function marketableTick(contract: ContractBase, price: number, action: 'B
     return (action === 'Buy' ? Math.ceil(steps) : Math.floor(steps)) * tick / 10_000;
 }
 
-export interface NoLimitPrice { price: number; from: 'opposite' | 'last' | 'reference' }
+export interface NoLimitPrice { price: number; from: 'opposite' | 'trigger' | 'last' | 'reference' }
 
-/** Best opposite price ±3%, else the last ±10%, else the reference ±10%. */
+/** Best opposite price ±3%, else the price that fired the stop ±10%, else the
+ * last ±10%, else the reference ±10%. A stop never asks more than its trigger
+ * price ±3%: how old a best bid or ask is cannot always be told, and one left
+ * from before the move would not fill. */
 export function noLimitPrice(contract: ContractBase, action: 'Buy' | 'Sell',
-    q: { bid?: number | null; ask?: number | null; last?: number | null; reference?: number | null }): NoLimitPrice | null {
-    const known = (v: number | null | undefined) => typeof v === 'number' && Number.isFinite(v) && v > 0 && !isPlaceholderPrice(v);
+    q: { bid?: number | null; ask?: number | null; trigger?: number | null; last?: number | null; reference?: number | null }): NoLimitPrice | null {
+    const known = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && !isPlaceholderPrice(v);
+    const through = (base: number, by: number) => marketableTick(contract, base * (action === 'Sell' ? 1 - by : 1 + by), action);
     const opposite = action === 'Sell' ? q.bid : q.ask;
-    const from = known(opposite) ? 'opposite' : known(q.last) ? 'last' : known(q.reference) ? 'reference' : null;
-    if (from === null) return null;
-    const by = from === 'opposite' ? THROUGH_OPPOSITE : THROUGH_LAST;
-    const base = (from === 'opposite' ? opposite : from === 'last' ? q.last : q.reference) as number;
-    const price = marketableTick(contract, base * (action === 'Sell' ? 1 - by : 1 + by), action);
+    let price: number;
+    let from: NoLimitPrice['from'];
+    if (known(opposite)) {
+        [price, from] = [through(opposite, THROUGH_OPPOSITE), 'opposite'];
+        if (known(q.trigger)) price = Math[action === 'Sell' ? 'min' : 'max'](price, through(q.trigger, THROUGH_OPPOSITE));
+    } else if (known(q.trigger)) [price, from] = [through(q.trigger, THROUGH_LAST), 'trigger'];
+    else if (known(q.last)) [price, from] = [through(q.last, THROUGH_LAST), 'last'];
+    else if (known(q.reference)) [price, from] = [through(q.reference, THROUGH_LAST), 'reference'];
+    else return null;
     return price > 0 ? { price, from } : null;
+}
+
+const num = (v: unknown) => Number(v) || null;
+const seconds = () => {
+    const p = taipeiParts(Date.now());
+    return (p.h * 60 + p.mi) * 60 + Math.floor(Date.now() / 1000) % 60;
+};
+const today = () => {
+    const p = taipeiParts(Date.now());
+    return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+};
+
+/** What the live stream says of the continuous session (09:00 on): a halt
+ * (trial matching), or the best prices. Of the last trade and the last best
+ * prices the newer one decides: after the opening a thin ETF keeps its trial
+ * trade until somebody trades. */
+function liveQuote(code: string): { halted: boolean; bid?: number | null; ask?: number | null } {
+    type Frame = { date?: string; time?: string; simtrade?: boolean };
+    const made = (f: Frame | undefined) => {
+        const day = f?.date?.replaceAll('/', '-');
+        return f?.time && day === today() && f.time >= '09:00' ? f.time : '';
+    };
+    try {
+        const q = getQuote(code);
+        const [tick, book] = [made(q?.tick), made(q?.bidask)];
+        const newest = book && book >= tick ? q?.bidask : tick ? q?.tick : undefined;
+        if (newest?.simtrade) return { halted: true };
+        if (!book || q?.bidask?.simtrade) return { halted: false };
+        return { halted: false, bid: num(q?.bidask?.bid_price?.[0]), ask: num(q?.bidask?.ask_price?.[0]) };
+    } catch {
+        return { halted: false };
+    }
 }
 
 /** Matched by call auction now: before 09:00, from 13:25, and a halt in
  * between, which only the live quote tells. Its quotes are not firm orders,
  * and it takes no IOC. */
 function inCallAuction(code: string): boolean {
-    const p = taipeiParts(Date.now());
-    const minute = p.h * 60 + p.mi;
-    if (minute < 9 * 60 || minute >= 13 * 60 + 25) return true;
-    try {
-        const q = getQuote(code);
-        return !!(q?.bidask?.simtrade || q?.tick?.simtrade);
-    } catch {
-        return false;
-    }
+    const s = seconds();
+    return s < 9 * 3600 || s >= (13 * 60 + 25) * 60 || liveQuote(code).halted;
 }
 
-/** The snapshot's `datetime` is the time of the last trade; its best bid and
- * ask are the current ones, whatever that time (checked on thin ETFs whose
- * last trade was weeks old). So the date only says whether `close` is today's. */
+/** The snapshot's `datetime` is the time of the last trade, also for its best
+ * bid and ask: those have no time of their own, are not cleared overnight or
+ * in a halt, and are trial quotes from 08:30. Only a trade of today says that
+ * they are of today's session. */
 function tradedToday(datetime: unknown): boolean {
-    const m = /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(String(datetime ?? ''));
-    const p = taipeiParts(Date.now());
-    return !!m && Number(m[1]) === p.y && Number(m[2]) === p.mo && Number(m[3]) === p.d;
+    return String(datetime ?? '').slice(0, 10).replaceAll('/', '-') === today();
 }
 
 /** A stop does not wait longer for the quote. */
 export const SNAPSHOT_WAIT_MS = 1000;
-const num = (v: unknown) => Number(v) || null;
 
-/** The price now, from a snapshot read for this order (never a quote left in
- * the App). `last`: the last price the caller knows, when that read fails.
+/** The price now: the live best prices, else those of a snapshot read for
+ * this order. `last`: the last price the caller knows, when that read fails;
+ * `trigger`: the price that fired a stop.
  * Throws (nothing was sent) without any price. */
-export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' | 'Sell', last?: number | null): Promise<NoLimitPrice> {
+export async function readNoLimitPrice(contract: PricedContract, action: 'Buy' | 'Sell',
+    last?: number | null, trigger?: number | null): Promise<NoLimitPrice> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const snap = await Promise.race([
         Promise.resolve().then(() => fetchSnapshots([contract])).then(rows => rows.find(r => r.code === contract.code) ?? null),
         new Promise<null>(done => { timer = setTimeout(() => done(null), SNAPSHOT_WAIT_MS); }),
     ]).catch(() => null).finally(() => clearTimeout(timer));
-    const firm = snap && !inCallAuction(contract.code) ? snap : null;
+    const auction = inCallAuction(contract.code);
+    const live = auction ? null : liveQuote(contract.code);
+    const traded = tradedToday(snap?.datetime);
+    const firm = snap && traded && !auction && !inStockClosingAuction() ? snap : null;
     const reference = num(contract.reference);
     const close = num(snap?.close);
     const price = noLimitPrice(contract, action, {
-        bid: num(firm?.buy_price), ask: num(firm?.sell_price),
+        bid: live?.bid ?? num(firm?.buy_price), ask: live?.ask ?? num(firm?.sell_price), trigger: num(trigger),
         // a trade of another day is older than today's reference
-        last: (tradedToday(snap?.datetime) ? close : null) ?? num(last), reference: reference ?? close,
+        last: (traded ? close : null) ?? num(last), reference: reference ?? close,
     });
     if (!price) throw Object.assign(new Error(NO_LIMIT_TEXT.noPrice), { mutationNotStarted: true as const });
     return price;
@@ -96,4 +132,4 @@ export const noLimitOrderType = (code: string): 'ROD' | 'IOC' => inStockClosingA
 
 /** A manual order priced without a quote on the other side: why it is asked. */
 export const noQuoteText = (p: NoLimitPrice): string | undefined => p.from === 'opposite' ? undefined
-    : `沒有買賣報價，限價依${p.from === 'last' ? '最近成交價' : '參考價'} ±10% 計算，請確認價格`;
+    : `沒有買賣報價，限價依${{ trigger: '觸發價', last: '最近成交價', reference: '參考價' }[p.from]} ±10% 計算，請確認價格`;
