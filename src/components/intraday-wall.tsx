@@ -31,6 +31,7 @@ import { limitStateOf, windowValues } from '../lib/limit-state';
 import {
     CLOSE_GRACE,
     pastSessionReference,
+    sessionKindOf,
     sessionMinutes,
     sessionWindowFor,
     tickBucket,
@@ -484,7 +485,7 @@ function MiniIntraday({
                     ? pendingWinRef.current.start
                     : 0;
             const win = sessionWindowFor(
-                contract.security_type,
+                sessionKindOf(contract),
                 pend > 0 ? pend + 60 : nowWallClockUtc(),
             );
             const values = windowValues(contract, win);
@@ -521,11 +522,11 @@ function MiniIntraday({
                 // 資料驅動選時段；換時段重載帶目標時段（試搓/開盤，
                 // 新時段 kbar 未出）時目標較新就用目標
                 let win = sessionWindowFor(
-                    contract.security_type,
+                    sessionKindOf(contract),
                     last ? last.time : pend + 60,
                 );
                 if (pend > win.start) {
-                    win = sessionWindowFor(contract.security_type, pend + 60);
+                    win = sessionWindowFor(sessionKindOf(contract), pend + 60);
                 }
                 const bars = all.filter(
                     (b) =>
@@ -538,7 +539,7 @@ function MiniIntraday({
                 const values = windowValues(contract, win);
                 const ref =
                     Number(values.reference) ||
-                    (Number(contract.reference) > 0 ? pastSessionReference(contract.security_type, all, win) : null) ||
+                    (Number(contract.reference) > 0 ? pastSessionReference(sessionKindOf(contract), all, win) : null) ||
                     bars[0]?.open ||
                     last?.close ||
                     0;
@@ -707,7 +708,7 @@ function MiniIntraday({
         const t = wallClockToUtcPrecise(`${liveQuote.date}T${liveQuote.time}`);
         // 換時段（試搓 tick 也算數 — 08:30 就切新時段框架）
         if (t > win.end + CLOSE_GRACE) {
-            const next = sessionWindowFor(contract.security_type, t);
+            const next = sessionWindowFor(sessionKindOf(contract), t);
             if (
                 next.start !== win.start &&
                 Date.now() - lastReloadRef.current > 30_000

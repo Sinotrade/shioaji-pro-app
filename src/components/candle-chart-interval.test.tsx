@@ -269,16 +269,15 @@ describe('N 分 K 從開盤起算 (#421)', () => {
         expect(fetchMock.mock.calls.length).toBe(calls);
     });
 
-    it('long-day futures (FX) stay on the clock and do not rebuild', async () => {
+    it('long-day futures (FX) count from their own opening too', async () => {
         setNow('2026-09-25T10:50:00');
         fetchMock.mockResolvedValue(DAY);
         mount({ contract: { code: 'RHFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'RHFL6', category: 'RHF', root: 'RHF' }, interval: '60m', onIntervalChange: () => {} });
         await flush();
-        const calls = fetchMock.mock.calls.length;
+        expect(times()).toEqual(['09:00', '10:00', '11:00']);
         act(() => setChartBucketAnchor('session'));
         await flush();
-        expect(fetchMock.mock.calls.length).toBe(calls);
-        expect(times()).toEqual(['09:00', '10:00', '11:00']);
+        expect(times()).toEqual(['09:45', '10:45']);
     });
 
     it('an empty history that later drew live bars is refetched after switching (#545 marker is shared by both modes)', async () => {

@@ -71,10 +71,10 @@ async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Pr
     const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
-    // keep only the latest session day; 停在午夜後的夜盤從前一天 15:00 算起
+    // keep only the latest session day; 停在午夜後的夜盤從前一天的夜盤開盤算起
     const midnight = end - (end % 86400);
     const night = (contract.security_type === 'FUT' || contract.security_type === 'OPT') && end - midnight < 6 * 3600;
-    const start = night ? midnight - 9 * 3600 : midnight;
+    const start = night ? sessionWindowFor(sessionKindOf(contract), midnight).start : midnight;
     const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
     return { closes, end };
 }
