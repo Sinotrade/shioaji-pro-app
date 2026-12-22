@@ -34,6 +34,7 @@ import {
     knownUsReference,
     isUsRegularLabel,
     nyDateTime,
+    nyWallClockSec,
     subscribeUsSessionTicks,
 } from '../lib/us/us-quotes';
 import { createPriceFormatSync } from '../lib/chart-price-format';
@@ -47,6 +48,7 @@ import {
     usKbarSessions,
     usSessionKind,
     usReferenceCutoff,
+    usSessionAcceptsTrade,
 } from '../lib/us/us-chart-session';
 import { emptyCumulativeVolume, liveTradeVolume, PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
 import { onAnyTick, streamConnectionEpoch } from '../lib/stream';
@@ -264,6 +266,18 @@ const fmtClock = (t: number) => {
     return `${hh}:${mm}`;
 };
 
+/** 每張圖記住幾份歷史、幾個商品的成交筆數（同 chart-history 快取的筆數上限） */
+const HISTORY_MEMO_MAX = 100;
+function remember<V>(m: Map<string, V>, key: string, v: V) {
+    m.delete(key);
+    m.set(key, v);
+    if (m.size > HISTORY_MEMO_MAX) m.delete(m.keys().next().value!);
+}
+/** 這張圖收過的成交筆數：台股期權分日盤／夜盤，其他商品都記在 day */
+interface TradeCount { day: number; night: number }
+/** 成交來源：台股＝商品；美股＝商品|盤別（歷史照盤別查） */
+const tradeStreamKey = (quoteKey: string, us: boolean, usPick: string) => (us ? `${quoteKey}|${usPick}` : quoteKey);
+
 const SESSION_MODES: { key: IntradaySessionMode; label: string; title: string }[] = [
     { key: 'auto', label: '自動', title: '依資料所在自動切換日盤/夜盤' },
     { key: 'day', label: '日盤', title: '固定顯示最近一段日盤（盤後複盤）' },
@@ -371,6 +385,13 @@ export function IntradayChart({
         reloadSeq,
         revision: reloadSeq,
     });
+    // 切走再切回來（快取還沒過期）：快取的歷史停在當初查的時間點，之後的成交在重建時丟掉，
+    // 當下那一分鐘的量就少了。送出查詢之後收過這份歷史涵蓋的成交，就換新的 revision 重抓
+    // 一次；沒收過、查詢失敗照舊沿用（ADR 0002）。做法同 K 線 #552（candle-chart.tsx）。
+    // 只記這張圖顯示過的商品：切走期間仍有行情（其他面板訂閱）時也算
+    const tradeCountRef = useRef(new Map<string, TradeCount>());
+    // 一份歷史（商品|美股盤別|日期範圍）→ 目前用的 revision、送出時的成交筆數、查詢失敗
+    const historyMemoRef = useRef(new Map<string, { rev: number; seen: TradeCount; failed?: true }>());
     const [sessionPopOpen, setSessionPopOpen] = useState(false);
     const pickSessionMode = (m: IntradaySessionMode) => {
         setLocalSessionMode(m);
@@ -1095,8 +1116,28 @@ export function IntradayChart({
         // limits a kbars request to 30 calendar days, so the older chunk starts
         // 29 days back and overlaps the recent query at its boundary.
         const recentStart = dateStrOffset(4);
+        const recentEnd = dateStrOffset(-1);
         const usSessions = isUs ? usKbarSessions(usPick) : undefined;
-        fetchChartHistory(contract, recentStart, dateStrOffset(-1), { revision: historyRevision, usSessions })
+        // 只有含當日的這一份會過時；下面補抓的舊資料照用原本的 revision
+        const stream = tradeStreamKey(quoteKey, isUs, usPick);
+        const traded = tradeCountRef.current.get(stream) ?? { day: 0, night: 0 };
+        remember(tradeCountRef.current, stream, traded);
+        const historyKey = `${stream}|${recentStart}|${recentEnd}`;
+        const memo = historyMemoRef.current.get(historyKey);
+        let recentRevision = Math.max(historyRevision, memo?.rev ?? 0);
+        // 只看日盤（夜盤）時，另一個時段的成交不影響
+        if (memo?.rev === recentRevision && !memo.failed &&
+            ((sessionMode !== 'night' && traded.day > memo.seen.day) || (sessionMode !== 'day' && traded.night > memo.seen.night))) {
+            recentRevision = nextChartHistoryRevision();
+        }
+        // 送出時就記：查詢還在路上時切回來不重複送
+        if (memo?.rev !== recentRevision) remember(historyMemoRef.current, historyKey, { rev: recentRevision, seen: { ...traded } });
+        fetchChartHistory(contract, recentStart, recentEnd, { revision: recentRevision, usSessions })
+            .catch((e: unknown) => {
+                const failed = historyMemoRef.current.get(historyKey);
+                if (failed?.rev === recentRevision) failed.failed = true;
+                throw e;
+            })
             .then(async (k) => {
                 if (cancelled || !priceSeriesRef.current) return;
                 let all = kbarsToMinBars(k);
@@ -1608,6 +1649,9 @@ export function IntradayChart({
             const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
             if (trade) liveTradeVolume(liveCum(quoteKey), tick.total_volume, tick.volume, trade.time, twCumScope(tick.date));
         }
+        // 指數沒有逐筆通知，在這裡計數（剛換過來時 store 既有的那一筆不算）
+        const traded = quote?.index && !seed ? tradeCountRef.current.get(tradeStreamKey(quoteKey, isUs, usPick)) : undefined;
+        if (traded) traded.day += 1;
         processLiveRef.current(liveQuote, tick, quote?.index);
         // NOTE: 依賴 liveQuote 物件本身而非 quote.seq — seq 在 bidask 更新
         // 也會跳，若當 dep 會把同一筆 tick 的量重複累加
@@ -1619,6 +1663,8 @@ export function IntradayChart({
     useEffect(() => {
         if (isUs) return;
         return onAnyTick((tick) => {
+            const traded = tradeCountRef.current.get(tick.code);
+            if (traded) traded[tick.time < '06:00' || tick.time >= '14:55' ? 'night' : 'day'] += 1;
             if (tick.code !== quoteKey) return;
             const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
             if (!trade) return;
@@ -1641,6 +1687,14 @@ export function IntradayChart({
             const total = meta.totalVolume ?? 0;
             const missed = prev.key === quoteKey && prev.total > 0 && total > 0 && total - prev.total > meta.volume;
             usPrevTotalRef.current = { key: quoteKey, total };
+            // 這筆成交算進每個收它的盤別；牆鐘只有盤後要看（收盤競價歸一般盤）
+            const wall = meta.session === 'AfterHours' ? nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts) : 0;
+            if (meta.volume > 0) {
+                for (const s of US_CHART_SESSIONS) {
+                    const traded = tradeCountRef.current.get(tradeStreamKey(quoteKey, true, s.key));
+                    if (traded && usSessionAcceptsTrade(s.key, meta.session, wall)) traded.day += 1;
+                }
+            }
             // 依 session 欄位只畫選定盤別：一般盤＝一般盤＋收盤競價，盤後成交不能
             // 動到一般盤的收盤與量
             const trade = usChartTrade(meta, usPick);
