@@ -21,6 +21,7 @@ const m = vi.hoisted(() => ({
     before: vi.fn(),
     cancelOpts: null as unknown,
     tradesOpts: null as unknown,
+    noLimits: false,
 }));
 vi.mock('../stream', () => ({ onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
 vi.mock('../server-info-store', () => ({ captureServerMode: () => () => m.same }));
@@ -28,7 +29,7 @@ vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: m.accou
 vi.mock('../account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
 vi.mock('../account-query', () => ({ createAccountQuery: () => ({ read: (_t: string, a: Account, f: (a: Account) => unknown) => f(a) }) }));
 vi.mock('../contracts-cache', () => ({ getCachedContract: (code: string) => ({ security_type: code === '2330' ? 'STK' : 'FUT' }), ensureContract: async (code: string) => m.contract ? await m.contract : code === '2330'
-    ? { code, security_type: 'STK', limit_up: 1100, limit_down: 900 } : { code, security_type: 'FUT', target_code: code } }));
+    ? { code, security_type: 'STK', ...(m.noLimits ? {} : { limit_up: 1100, limit_down: 900 }) } : { code, security_type: 'FUT', target_code: code } }));
 vi.mock('../shioaji', () => ({
     fetchTrades: (t: string, a: Account, o: unknown) => { m.tradesOpts = o; m.order.push(`trades:${a.account_id}`); return m.trades(a); },
     fetchPositions: (t: string, a: Account) => { m.order.push(`positions:${a.account_id}`); return m.positions(a); },
@@ -45,15 +46,20 @@ const working = (id: string, code: string, account: Account) => ({ contract: { c
     status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, deals: [] } });
 
 beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 Taipei: continuous trading
     m.same = true;
     m.accounts = m.contract = null;
     m.before.mockReset();
+    m.noLimits = false;
     m.order = [];
     for (const f of [m.trades, m.positions, m.cancel, m.place]) f.mockReset();
     m.trades.mockResolvedValue([]);
     m.positions.mockResolvedValue([]);
     m.place.mockResolvedValue({ order: { id: 'x' }, status: { status: 'PendingSubmit' } });
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe('planFlatten', () => {
     it('closes exactly what is held, on the opposite side; never more, never a reversal', () => {
@@ -168,6 +174,42 @@ describe('executeFlatten', () => {
             ['Sell', null, 2, undefined], ['Sell', 900, 300, 'IntradayOdd']]);
     });
 
+    it('stocks in the closing call auction (from 13:25 no market / IOC order is taken): whole lots as a limit at the price limit', async () => {
+        const S_SCOPE = { type: 'account', account: { account_type: 'S', broker_id: 'bs', account_id: 's1' } } as const;
+        const hold = (direction: string, quantity: number) => m.positions.mockImplementation(async (a: Account) => a === S ? [{ id: 1, code: '2330', direction, quantity, cond: 'Cash' }] : []);
+        const sent = () => m.place.mock.calls.map(c => [c[1], c[2], c[3], (c[4] as { orderLot?: string }).orderLot]);
+        const run = async (utc: string) => {
+            vi.setSystemTime(new Date(utc));
+            m.place.mockClear();
+            await executeFlatten(S_SCOPE, { sleep: noWait, stopConditional });
+            return sent();
+        };
+        hold('Buy', 2300);
+        expect(await run('2026-10-08T05:25:00Z')).toEqual([['Sell', 900, 2, undefined], ['Sell', 900, 300, 'IntradayOdd']]);
+        expect(await run('2026-10-08T05:29:59Z')).toEqual([['Sell', 900, 2, undefined], ['Sell', 900, 300, 'IntradayOdd']]);
+        // moments before: a market order could arrive too late
+        expect((await run('2026-10-08T05:24:55Z'))[0]).toEqual(['Sell', 900, 2, undefined]);
+        expect((await run('2026-10-08T05:24:00Z'))[0]).toEqual(['Sell', null, 2, undefined]);
+        hold('Sell', 1000);
+        expect(await run('2026-10-08T05:26:00Z')).toEqual([['Buy', 1100, 1, undefined]]);
+    });
+
+    it('in the closing call auction without the price limits: nothing is sent, and it is said', async () => {
+        vi.setSystemTime(new Date('2026-10-08T05:26:00Z'));
+        m.noLimits = true;
+        m.positions.mockImplementation(async (a: Account) => a === S ? [{ id: 1, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }] : []);
+        const r = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(r.notSent.join()).toMatch(/未送出.*漲跌停價/);
+    });
+
+    it('futures at 13:25 still close at 範圍市價', async () => {
+        vi.setSystemTime(new Date('2026-10-08T05:26:00Z'));
+        m.positions.mockImplementation(async (a: Account) => a === F ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 1 }] : []);
+        await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional });
+        expect(m.place.mock.calls.map(c => [c[2], (c[4] as { futuresPriceType?: string }).futuresPriceType])).toEqual([[null, 'MKP']]);
+    });
+
     it('a conditional order that could not be stopped, or one still sending, blocks everything', async () => {
         m.positions.mockImplementation(async (a: Account) => a === F ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 2 }] : []);
         const r1 = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional: async () => ({ stopped: 0, failed: ['TXFJ6 觸價單：沒有回應'] }) });
@@ -274,6 +316,8 @@ describe('read-back after sending (2330 QA 10/12)', () => {
         expect(closeHowText('stock', 2000)).toBe('整股市價');
         expect(closeHowText('stock', 6)).toBe('零股限價');
         expect(closeHowText('futures', 1)).toBe('範圍市價');
+        expect(closeHowText('stock', 8006, true)).toBe('漲跌停限價，13:30 收盤撮合');
+        expect(closeHowText('futures', 1, true)).toBe('範圍市價');
     });
 });
 

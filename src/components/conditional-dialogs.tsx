@@ -9,7 +9,7 @@ import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
 import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
-import { remainingScopes } from '../lib/conditional/flatten-text';
+import { inStockClosingAuction, remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { isSharedOrder, SHARED_ORDER_REASON, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { setConditionalSettings, useConditionalSettings } from '../lib/conditional/settings';
@@ -265,7 +265,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, inStockClosingAuction())}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
                         {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}
