@@ -91,10 +91,26 @@ describe('credential profiles in server settings', () => {
             await click('啟動');
             expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '請稍候再登入', body: expect.stringContaining('請等 60 秒再啟動') }));
             expect(button('啟動（60 秒後）').props.disabled).toBe(true);
+            expect(text()).toContain('要自己按「啟動」；啟動前條件單不會觸發');
+            vi.setSystemTime(Date.now() - 3600_000); // 電腦時間被往回調
             await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
             expect(button('啟動（40 秒後）').props.disabled).toBe(true);
             await act(async () => { await vi.advanceTimersByTimeAsync(41_000); });
             expect(text()).not.toContain('秒後');
+            expect(text()).not.toContain('請等 60 秒');
+            expect(text()).toContain('現在可以再試。伺服器目前沒有運行');
+            expect(button('啟動').props.disabled).toBe(false);
+            expect(mocks.start).toHaveBeenCalledTimes(1);
+        } finally { vi.useRealTimers(); }
+    });
+    it('重啟時登入被拒絕：說明伺服器已經停了，要自己啟動', async () => {
+        vi.useFakeTimers();
+        try {
+            await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); await vi.advanceTimersByTimeAsync(0); });
+            mocks.start.mockImplementationOnce(async () => { startLoginWait(); mocks.status.mockResolvedValue({ running: false }); return { ok: false, output: '操作異常，請1分鐘後再重新登入', port: 12345, attached: false, error: { kind: 'login_limited', lastLines: [] } }; });
+            await click('重啟');
+            expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('伺服器目前沒有運行，要自己按「啟動」') }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
             expect(button('啟動').props.disabled).toBe(false);
             expect(mocks.start).toHaveBeenCalledTimes(1);
         } finally { vi.useRealTimers(); }

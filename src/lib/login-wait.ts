@@ -1,5 +1,6 @@
 // 券商回「操作異常，請1分鐘後再重新登入」時，60 秒內再登入一樣會被拒絕：
 // 倒數期間鎖住啟動／重啟鈕。只記在這個視窗的記憶體，不會自動登入。
+// 用 performance.now()：電腦時間被校正（往前或往後調）時倒數不受影響。
 import { useEffect, useState } from 'react';
 
 export const LOGIN_WAIT_MS = 60_000;
@@ -7,10 +8,10 @@ let until = 0;
 const listeners = new Set<() => void>();
 
 /** 還要等幾秒，0 是可以登入 */
-export const loginWaitLeft = () => Math.min(LOGIN_WAIT_MS / 1000, Math.max(0, Math.ceil((until - Date.now()) / 1000)));
+export const loginWaitLeft = () => Math.max(0, Math.ceil((until - performance.now()) / 1000));
 
 export function startLoginWait(): void {
-    until = Date.now() + LOGIN_WAIT_MS;
+    until = performance.now() + LOGIN_WAIT_MS;
     for (const l of [...listeners]) l();
 }
 

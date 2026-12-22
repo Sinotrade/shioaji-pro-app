@@ -29,7 +29,7 @@ import { canTrade } from '../lib/account-tradable';
 import { plainText, secretAccount } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { EXPECTED_SERVER_VERSION, sameServerVersion } from '../lib/runtime';
-import { diagnoseOutput, errorLines, validateDesktopSettings, validateProfileSettings } from '../lib/server-diagnostics';
+import { diagnoseOutput, errorLines, LOGIN_LIMITED_RE, LOGIN_LIMITED_TEXT, validateDesktopSettings, validateProfileSettings } from '../lib/server-diagnostics';
 import { describeServerEnvNotice, type ServerSwitchTarget } from '../lib/server-env-notice';
 import { loginWaitLabel, useLoginWait } from '../lib/login-wait';
 import { serverStartErrorCopy } from '../lib/server-start-error';
@@ -137,6 +137,9 @@ function fmtTokenRemaining(seconds: unknown): string {
 
 // 指示點：綠（ok）、黃閃（warn）、紅閃（down）；三種都是同一個點，只換顏色
 const LED_OF_TONE: Record<IndicatorTone, 'live' | 'connecting' | 'down'> = { ok: 'live', warn: 'connecting', down: 'down' };
+
+/** 啟動或重啟時登入被拒絕：舊的伺服器已經停了，不會自己再啟動 */
+const LOGIN_REFUSED_STOPPED_TEXT = '伺服器目前沒有運行，要自己按「啟動」；啟動前條件單不會觸發';
 
 export function ServerManager({
     open,
@@ -487,6 +490,8 @@ export function ServerManager({
                         res.foreign ? `（${res.foreign.text}，未使用）` : ''}`
                     : res.error?.kind === 'sidecar_missing' || res.error?.kind === 'port_in_use'
                       ? serverStartErrorCopy(res.error).body + (res.error.kind === 'sidecar_missing' ? `\n${res.error.path}` : '')
+                      : res.error?.kind === 'login_limited'
+                      ? `${LOGIN_LIMITED_TEXT}。${LOGIN_REFUSED_STOPPED_TEXT}`
                       : diagnoseOutput(res.output) ||
                       errorLines(res.output) ||
                       res.output.slice(-120),
@@ -1109,7 +1114,11 @@ export function ServerManager({
                                     fontWeight: 600,
                                 }}
                             >
-                                ⚠ {reveal(diagnoseOutput(lastOutput) ?? '')}
+                                ⚠ {!LOGIN_LIMITED_RE.test(lastOutput)
+                                    ? reveal(diagnoseOutput(lastOutput) ?? '')
+                                    : loginWait > 0
+                                      ? `${LOGIN_LIMITED_TEXT}。${LOGIN_REFUSED_STOPPED_TEXT}`
+                                      : `剛才券商暫時不接受登入，現在可以再試。${LOGIN_REFUSED_STOPPED_TEXT}`}
                             </span>
                         )}
                         {lastOutput && errorLines(lastOutput) && (
