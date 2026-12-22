@@ -987,3 +987,96 @@ describe('#226 step 5 review', () => {
         expect(req.request.binding.contract).toMatchObject({ securityType: 'STK', market: 'stock' });
     });
 });
+
+describe('a finished 收盤前平倉 shows under 已結束（今日） and in 今日已觸發', () => {
+    const AT = Date.UTC(2026, 11, 22, 4, 45);
+    const flat = (detail: string, over: Partial<OrderProgram> = {}): OrderProgram => {
+        const p = program({ phase: 'done', detail, entry: { type: 'time', at: AT, order: { priceType: 'MKT', timeInForce: 'IOC' }, flatten: 'code' } as never });
+        return { ...p, id: 'trg:flat', createdAt: AT - 60_000, updatedAt: AT + 200, ...over };
+    };
+    async function view() {
+        const { projectRows } = await import('./conditional/rows');
+        return projectRows({ triggers: engine.getDisplayTriggers(), brackets: [], exits: [], ended: engine.getEndedTriggers(),
+            pendingConfirm: [], bgPrograms: bg.getBackgroundPrograms(), feedMissing: [], executing: true, envNow: SIM, streamLive: true, now: Date.now() });
+    }
+    beforeEach(() => { vi.setSystemTime(AT + 1000); m.enabled = true; });
+
+    it('run by the background engine: kept after the finished program is dropped, counted once', async () => {
+        // the close it made is a program of its own: not another trigger
+        const close = { ...program({ phase: 'done', entry: { type: 'time', at: AT + 300, order: { priceType: 'MKP', timeInForce: 'IOC' } } as never,
+            orders: [{ role: 'entry', status: 'filled', filled: 1, fills: {} }] as never }), id: 'flat:trg:flat:0:1', kind: 'flatten', updatedAt: AT + 900 } as OrderProgram;
+        m.programs = [flat('flattenStarted'), close];
+        await boot();
+        expect(calls('execution_remove').map(([, a]) => (a as { programId: string }).programId)).toEqual(['trg:flat', close.id]);
+        expect((await view()).counts.firedToday).toBe(1);
+        m.programs = [];
+        await bg.refreshBackground();
+        const v = await view();
+        expect(v.counts).toMatchObject({ firedToday: 1, active: 0 });
+        expect(v.ended).toHaveLength(1);
+        expect(v.ended[0]).toMatchObject({ kind: 'time', code: 'TXFR1', side: { text: '平掉剩餘部位' }, status: { text: '已觸發' }, ended: true });
+        expect(v.ended[0]!.source).toMatchObject({ ended: { reason: 'fired', at: AT + 200 } });
+        expect(v.ended[0]!.history.map(h => h.at)).toEqual([AT - 60_000, AT + 200]);
+        // the window's engine never holds it, and it survives a reload
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(JSON.parse(localStorage.getItem('sj-pro-trigger-ended')!)).toHaveLength(1);
+    });
+
+    it.each([
+        ['missed while the App was not running', flat('timeMissed'), 'expired'],
+        ['dropped by the engine while it waited', flat('stopped', { status: 'stopped' }), 'expired'],
+        ['taken off by an earlier 全平並取消', flat('stopped', { status: 'stopped', updatedAt: AT - 5000 }), 'cancelled'],
+    ])('%s: listed, never as fired', async (_name, p, reason) => {
+        m.programs = [p];
+        await boot();
+        m.programs = [];
+        await bg.refreshBackground();
+        const v = await view();
+        expect(v.counts.firedToday).toBe(0);
+        expect(v.ended.map(r => (r.source as { ended: { reason: string } }).ended.reason)).toEqual([reason]);
+    });
+
+    it('one still waiting, or of another day, is not listed', async () => {
+        m.programs = [{ ...flat(''), levels: [{ ...flat('').levels[0]!, phase: 'idle', detail: null }] } as OrderProgram,
+            flat('flattenStarted', { id: 'trg:old', updatedAt: AT - 3 * 86_400_000 })];
+        await boot();
+        const v = await view();
+        expect(v.ended).toHaveLength(0);
+        expect(v.counts.firedToday).toBe(0);
+    });
+
+    it('run by this window', async () => {
+        m.enabled = false;
+        await boot();
+        engine.onTimedFlatten(async (_t, begin) => { begin(); });
+        await engine.addTrigger({ ...stop(), price: 0, quantity: 0, time: { kind: 'flatten', at: Date.now() + 2000, scope: 'code' } }, TXF as never);
+        await vi.advanceTimersByTimeAsync(4000);
+        const v = await view();
+        expect(v.counts.firedToday).toBe(1);
+        expect(v.ended.map(r => [r.kind, r.status.text])).toEqual([['time', '已觸發']]);
+    });
+});
+
+describe('指定時間送單 of this window is named as one in its notices', () => {
+    it.each(['sent', 'not sent'])('%s', async how => {
+        await boot();
+        if (how === 'not sent') m.place.mockRejectedValue(Object.assign(new Error('拒絕'), { mutationNotStarted: true }));
+        await engine.addTrigger({ ...stop(), price: 0, time: { kind: 'send', at: Date.now() + 2000 } }, TXF as never);
+        m.notify.mockClear();
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        const titles = m.notify.mock.calls.map(([n]) => (n as { title: string }).title);
+        expect(titles).toContain(how === 'sent' ? '指定時間送單已送出' : '指定時間送單未送出');
+        expect(titles.join()).not.toMatch(/停損|停利|觸價單/);
+    });
+
+    it('nothing left to close: 指定時間送單未送出', async () => {
+        await boot();
+        m.trading.queries.positions = { updatedAt: Date.now(), needsReconcile: false, error: null };
+        await engine.addTrigger({ ...stop(), price: 0, closeOnly: true, time: { kind: 'send', at: Date.now() + 2000 } } as never, TXF as never);
+        m.notify.mockClear();
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.notify.mock.calls.map(([n]) => (n as { title: string }).title)).toEqual(['指定時間送單未送出']);
+    });
+});
