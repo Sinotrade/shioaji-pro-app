@@ -148,6 +148,25 @@ export function sameSession(ms: number, now: number, market: SessionMarket, long
     return (end !== null || inSession(now, market)) && (longEnd(ms) ?? sessionEnd(ms, market)) === (end ?? sessionEnd(now, market));
 }
 
+const STOCK_AUCTION = 13 * 60 + 25;
+
+/** Why a 市價／範圍市價 order would be refused at `ms`; null: it can go out.
+ * Stocks: market / IOC / FOK orders exist only while trading is continuous,
+ * not in the closing call auction from 13:25 (證交所 O-001 一般交易、櫃買中心
+ * 等價交易 電腦作業手冊：集合競價時段不可輸入市價、IOC、FOK委託). Futures /
+ * options have no closing auction: the session itself, and `lastDay` (the
+ * contract's last trading day), which ends at 13:30. Exchange holidays and
+ * products with other hours are not known here: the broker's answer decides. */
+export function marketOrderBlock(ms: number, market: SessionMarket, lastDay?: string): string | null {
+    const p = taipeiParts(ms);
+    const m = minutes(p);
+    if (market === 'stock' && inSession(ms, market) && m >= STOCK_AUCTION) return '股票 13:25 起是收盤集合競價，不收市價單';
+    if (!inSession(ms, market)) return '不在交易時段';
+    const last = market === 'futures' ? /^(\d{4})[-/]?(\d{2})[-/]?(\d{2})/.exec(lastDay ?? '') : null;
+    if (last && ms >= taipeiInstant(Number(last[1]), Number(last[2]), Number(last[3]), 13, 30)) return '這個契約最後交易日 13:30 收盤';
+    return null;
+}
+
 /** `13:45`, or `10/03 13:45` when not on the trading day of `now`. */
 export function fmtUntil(until: number, now = Date.now()): string {
     const p = taipeiParts(until);
