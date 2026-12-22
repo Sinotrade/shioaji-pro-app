@@ -66,6 +66,7 @@ it('改價送出的通知標題不帶 emoji（圖示由通知元件顯示）', a
 });
 it.each([['unconfirmed', '未確認改價'], ['refused', undefined]])('改價送出後的結果是 %s', async (result, title) => {
     mocks.result.mockResolvedValueOnce(result);
+    vi.mocked(updateOrderPrice).mockResolvedValueOnce({} as Trade);
     await reprice('38001');
     expect(mocks.result).toHaveBeenCalledWith(expect.objectContaining({ order: expect.objectContaining({ id: 'fixture' }) }), { kind: 'price', price: 38001 }, expect.any(Number));
     expect(mocks.notify).toHaveBeenNthCalledWith(1, expect.objectContaining({ title: '改價已送出', body: 'TXFA7 → 38001；等待確認' }));

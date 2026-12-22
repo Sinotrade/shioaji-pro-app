@@ -9,7 +9,7 @@ import { changeNotAppliedLater, changeResult } from './change-confirm';
 
 const account = { account_type: 'S', broker_id: 'b', account_id: 'a' };
 const row = (status: Record<string, unknown> = {}) => ({ account, contract: { code: '2890', security_type: 'STK' },
-    order: { id: 'o1', ordno: 'X0001', action: 'Buy', price: 30, quantity: 3, account }, status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 1, modified_price: 0, deals: [], ...status } }) as unknown as AccountedTrade;
+    order: { id: 'o1', ordno: 'X0001', action: 'Buy', price: 30, quantity: 3, account }, status: { status: 'Submitted', order_ts: Date.now() / 1000, deal_quantity: 0, cancel_quantity: 1, modified_price: 0, deals: [], ...status } }) as unknown as AccountedTrade;
 const settle = async (change: Parameters<typeof changeResult>[1], ms = 30_000) => {
     let result: string | undefined;
     void changeResult(row(), change, Date.now()).then(r => { result = r; });
@@ -24,6 +24,9 @@ it('委託列一出現新價格或新的已取消量就確認，不多查', asyn
     expect(await settle({ kind: 'price', price: 31 }, 0)).toBe('confirmed');
     m.rows = [row({ cancel_quantity: 2 })];
     expect(await settle({ kind: 'qty', quantity: 1 }, 0)).toBe('confirmed');
+    // 減量超過剩餘：伺服器取消剩下的全部，也是成功
+    m.rows = [row({ status: 'Cancelled', cancel_quantity: 3 })];
+    expect(await settle({ kind: 'qty', quantity: 5 }, 0)).toBe('confirmed');
     expect(m.reconcile).not.toHaveBeenCalled();
 });
 it.each([{ kind: 'price', price: 31 }, { kind: 'qty', quantity: 1 }] as const)('3 秒內沒變就更新委託一次，仍沒變是未確認（$kind）', async change => {
@@ -58,6 +61,7 @@ it('收到這筆改價被拒的回報就是被拒；其他委託、帳戶或刪�
     await vi.advanceTimersByTimeAsync(600);
     expect(result).toBe('refused');
     // 回報比 HTTP 回應早到也算；再上一次的不算
+    m.report!(report());
     expect(await settle({ kind: 'price', price: 31 }, 0)).toBe('refused');
     vi.advanceTimersByTime(1);
     expect(await settle({ kind: 'price', price: 31 }, 0)).toBeUndefined();
@@ -80,11 +84,21 @@ it.each<[string, () => void, boolean | undefined]>([
     expect(result).toBe(expected);
 });
 
-it('書號相同但已結束的委託不算（書號隔日會重複）', async () => {
+it('書號相同，但已結束、不同交易日或不同單位的委託不算', async () => {
     const { isOperationReportOf } = await import('./order-op-report');
     const report = { kind: 'order', market: 'stock', id: 'own-id', ordno: 'X0001', code: '2890', action: 'Buy', opType: 'Cancel', opCode: '88', opMsg: '拒絕', failed: true,
         raw: { data: { StockOrder: { order: { account }, contract: { code: '2890' } } }, state: 'StockOrder' } } as unknown as OrderEventReport;
     expect(isOperationReportOf(row(), report)).toBe(true);
     expect(isOperationReportOf(row({ status: 'Cancelled' }), report)).toBe(false);
     expect(isOperationReportOf(row({ status: 'Filled', deal_quantity: 2 }), report)).toBe(false);
+    expect(isOperationReportOf(row(), { ...report, orderLot: 'IntradayOdd' } as OrderEventReport)).toBe(false);
+    expect(isOperationReportOf(row({ order_ts: undefined }), report)).toBe(false);
+    // 台北時間：前一天 14:30 後的預約單屬於當天，14:29 的不是
+    const at = (t: string) => Date.parse(`2026-12-${t}+08:00`) / 1000;
+    const today = { ...report, ts: at('22T09:05:00') } as OrderEventReport;
+    expect(isOperationReportOf(row({ order_ts: at('21T14:30:00') }), today)).toBe(true);
+    expect(isOperationReportOf(row({ order_ts: at('21T14:29:00') }), today)).toBe(false);
+    // 00000 不是書號
+    const none = row(); none.order.ordno = '00000';
+    expect(isOperationReportOf(none, { ...report, ordno: '00000' } as OrderEventReport)).toBe(false);
 });

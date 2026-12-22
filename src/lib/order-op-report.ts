@@ -1,5 +1,6 @@
 // src/lib/order-op-report.ts — 改價、減量、刪單的回報屬於哪一筆委託。
 import { reportAccountMatches, reportCode } from './bracket-core';
+import { tradingDayKey } from './conditional/session';
 import type { OrderEventReport, OrderReport } from './order-report';
 import { hasOrderNo } from './order-status-label';
 import { onOrderEvent } from './stream';
@@ -10,14 +11,26 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 type OpType = 'Cancel' | 'UpdatePrice' | 'UpdateQty';
 const OPS: readonly string[] = ['Cancel', 'UpdatePrice', 'UpdateQty'] satisfies OpType[];
 
-/** 證券被拒絕的刪改，回報的 id 是那次刪改自己的編號，不是原委託的，所以用書號認。
- * 書號不同市場、帳戶、日期會重複：帳戶、商品與買賣別也要相同，而且委託還沒結束。 */
+/** 證券的交易日從前一天 14:30（開始收預約單）算起；tradingDayKey 以 15:00 換日。 */
+const stockDay = (seconds: number) => tradingDayKey(seconds * 1000 + 30 * 60_000);
+
+/** 證券被拒絕的刪改，回報的 id 是那次刪改自己的編號，不是原委託的，所以用書號認
+ * （成功的刪改與期貨的回報都帶原委託的 id）。書號不同帳戶、市場、日期會重複：帳戶、
+ * 商品、買賣別、單位與交易日都要相同；任何一項不知道就不算。預約單釋出後書號會換，
+ * `row` 要用目前的委託列。 */
+export function sameStockOrder(row: Trade & { account?: Account }, r: OrderReport): boolean {
+    const account = row.account ?? row.order.account;
+    return r.market === 'stock' && account?.account_type === 'S' && hasOrderNo(r.ordno) && r.ordno === row.order.ordno
+        && r.action === row.order.action && reportCode(r) === row.contract.code
+        && (r.orderLot || 'Common') === (row.order.order_lot || 'Common')
+        && !!row.status.order_ts && stockDay(row.status.order_ts) === stockDay(r.ts || Date.now() / 1000)
+        && reportAccountMatches(r, { ...account, account_type: 'S' }) === true;
+}
+
+/** 這個刪改回報屬於這筆委託：先看 id；證券被拒絕的再用書號，已結束的委託不算。 */
 export function isOperationReportOf(row: Trade & { account?: Account }, r: OrderEventReport): boolean {
     if (r.kind !== 'order' || r.market === 'us' || !OPS.includes(r.opType)) return false;
-    if (r.id === row.order.id) return true;
-    const account = row.account ?? row.order.account;
-    return r.failed && r.market === 'stock' && remainingWorkingOrderQuantity(row) > 0 && !!account && account.account_type === 'S' && hasOrderNo(r.ordno) && r.ordno === row.order.ordno
-        && r.action === row.order.action && reportCode(r) === row.contract.code && reportAccountMatches(r, account) === true;
+    return r.id === row.order.id || (r.failed && remainingWorkingOrderQuantity(row) > 0 && sameStockOrder(row, r));
 }
 
 const refusals: { report: OrderReport; at: number }[] = [];

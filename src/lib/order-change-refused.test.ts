@@ -18,7 +18,7 @@ let id = '';
 const row = () => ({
     account: S, contract: { code: '2890', security_type: 'STK', exchange: 'TSE', target_code: null },
     order: { id, seqno: 's1', ordno: 'X0001', action: 'Sell', price: 30, quantity: 3, order_lot: 'Common', account: S },
-    status: { id, status: 'Submitted', status_code: '00', msg: '', order_ts: 1, order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
+    status: { id, status: 'Submitted', status_code: '00', msg: '', order_ts: Date.now() / 1000, order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, deals: [] },
 }) as unknown as AccountedTrade;
 const fetchMock = vi.fn();
 const answers = (body: unknown, status = 200) => fetchMock.mockImplementation(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
@@ -44,7 +44,7 @@ it('200 回的是伺服器記住的委託列，不是這次改量的結果：原
 });
 
 it('減量回 400（沒有回報）：被拒，可以再改', async () => {
-    answers({ detail: '無原委託內容' }, 400);
+    answers({ message: '無原委託內容' }, 400);
     const e = await failure(updateOrderQty(id, 1));
     expect(e).toMatchObject({ orderRefused: true, message: expect.stringContaining('無原委託內容') });
     await failure(updateOrderQty(id, 1));
