@@ -16,6 +16,7 @@ import { onOrderEvent } from '../lib/stream';
 import { useRevealText } from '../lib/privacy-text';
 import { useToastScale } from '../lib/toast-prefs';
 import { onNotice } from '../lib/trade';
+import { reportedOrderRemaining } from '../lib/trading-state';
 import * as styles from './event-toasts.css';
 import { icon } from './controls.css';
 
@@ -59,7 +60,7 @@ export function EventToasts({ onEvent }: { onEvent?: () => void }) {
             );
         };
         const offOrder = onOrderEvent((ev) => {
-            const d = describeOrderReport(ev);
+            const d = describeOrderReport(ev, reportedOrderRemaining(ev));
             push(d.kind, d.title, d.lines);
             if (d.kind === 'deal') playDeal();
             else if (d.kind === 'err') playError();
