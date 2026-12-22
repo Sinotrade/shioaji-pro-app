@@ -20,6 +20,8 @@ import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -85,6 +87,8 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const armed = armedFor === armKey && !paused;
     const armKeyRef = useRef(armKey);
     armKeyRef.current = armKey;
+    const qtyNowRef = useRef(qty);
+    qtyNowRef.current = qty;
     // 換商品、換帳戶、換連動或交易連線中斷：一律重新上鎖（之後換回來也不會自動恢復）
     useEffect(() => { setArmedFor(null); }, [armKey]);
     useEffect(() => { if (!live) setArmedFor(null); }, [live]);
@@ -209,6 +213,8 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
         const orderAccount = account;
         const side = action === 'Buy' ? '買' : '賣';
         try {
+            await ensureServerMode(sameServerMode, { dialog: true });
+            if (armKeyRef.current !== startKey || qtyNowRef.current !== qty) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
             const locked = checkUsOrderAllowed();
             if (locked) throw new Error(locked);
             const draft = { action, quantity: qty, priceType: 'LMT' as const, timeInForce: 'DAY' as const, price };

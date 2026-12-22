@@ -339,8 +339,8 @@ function orderResult(lv: Level): string | null {
     if (slot.status === 'filled') return `${BG_ORDER_TEXT.filled} ${fill}`;
     if (slot.status === 'pendingSubmit') return BG_ORDER_TEXT.sending;
     if (slot.status === 'working') return slot.filled > 0 ? `${BG_ORDER_TEXT.working} ${fill}` : BG_ORDER_TEXT.working;
-    // the broker refused it and gave no reason (with one, it cannot be told from a cancel)
-    if (slot.filled === 0 && slot.detail === 'failed') return BG_ORDER_TEXT.rejected;
+    // without `rejected` a refusal with a reason cannot be told from a cancel: 未成交 and the reason
+    if (slot.filled === 0 && (slot.rejected || slot.detail === 'failed')) return `${BG_ORDER_TEXT.rejected}${readable(slot.detail)}`;
     return slot.filled > 0 ? `${BG_ORDER_TEXT.partial} ${fill}，其餘已結束` : `${BG_ORDER_TEXT.unfilled}${readable(slot.detail)}`;
 }
 

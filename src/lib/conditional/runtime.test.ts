@@ -1,5 +1,6 @@
 // src/lib/conditional/runtime.test.ts — 全部暫停 and 全平並取消 step 1 (#226).
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 import type { TriggerOrder } from '../trigger-engine';
 
 const F = { account_type: 'F' as const, broker_id: 'b', account_id: 'a' };

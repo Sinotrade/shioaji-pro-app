@@ -378,7 +378,10 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
     const [price, setPrice] = useState('');
     const [action, setAction] = useState<'Buy' | 'Sell'>('Sell');
     const [qty, setQty] = useState('1');
-    const [send, setSend] = useState<SendState>({ type: target.futures ? defaults.send : isForeignUnderlyingWarrant(target.contract?.code) && isWarrantContract(target.contract) ? 'LMT' : 'MKT', ticks: '−2' });
+    // `ticks` null until the user types: 2 ticks to the filling side of the trigger, following 買賣
+    const [sendRaw, setSendRaw] = useState<{ type: SendState['type']; ticks: string | null }>({ type: target.futures ? defaults.send : isForeignUnderlyingWarrant(target.contract?.code) && isWarrantContract(target.contract) ? 'LMT' : 'MKT', ticks: null });
+    const send: SendState = { type: sendRaw.type, ticks: sendRaw.ticks ?? (action === 'Buy' ? '+2' : '−2') };
+    const setSend = (v: SendState) => setSendRaw({ type: v.type, ticks: v.ticks === send.ticks ? sendRaw.ticks : v.ticks });
     const [validity, setValidity] = useState<ValidityState>({ type: defaults.validity, date: '' });
     const { busy, error, submit } = useSubmit();
     const odd = !target.futures && target.lot === 'IntradayOdd';
