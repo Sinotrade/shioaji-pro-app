@@ -59,7 +59,7 @@
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
   - 網格（`grid-ticket.tsx`）、整零價差（`odd-spread.tsx`）、股票股數平倉（`placeStockExitByShares`）在送出前整批確認一次，之後各筆不再確認。
-  - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行；「再平倉剩餘部位」按一次就送出。
+  - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行，另一個平倉還在執行就排隊，等到收盤仍沒輪到就不送出並警告；「再平倉剩餘部位」按一次就送出。
 - 美股（複委託）：送單、刪單、改量在 `src/lib/us/us-api.ts`（`placeUsOrder`、`cancelUsOrder`、`reduceUsOrderQty`），不經過 `placeQuickOrder`；送出前的風控只檢查風控鎖（`src/lib/risk.ts` 的 `checkUsOrderAllowed`）。三個入口：
   - 下單面板（`src/components/us-ticket-body.tsx`）：按鈕要按兩下，第一下變成確認狀態，第二下才送出；「手動下單確認」開啟時，第二下之後再呼叫 `requestOrderConfirm`。
   - 閃電下單（`src/components/flash-order-us.tsx`）：點價送單要先啟用閃電；「手動下單確認」開啟時也呼叫 `requestOrderConfirm`。送出前一刻再檢查商品、帳戶、連動、環境與風控鎖有沒有變。點委託量會刪除這個價位、這一邊的委託，不必先啟用閃電，按一下就執行，沒有確認。

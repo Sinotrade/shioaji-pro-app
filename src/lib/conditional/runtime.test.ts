@@ -131,7 +131,7 @@ describe('flattenSummary / leftovers (2330 QA 10/12)', () => {
         const { plainText, revealText } = await import('../privacy');
         expect(plainText(text)).toContain('送出平倉 2330 賣 8 張＋6 股');
         expect(text).not.toContain('8006');
-        expect(plainText(text)).toContain('需要你處理：2330 仍有 多單 7 張 未平倉');
+        expect(plainText(text)).toContain('；2330 仍有 多單 7 張 未平倉');
         // #268: 平倉量／剩餘量是持倉數量，遮金額時（之後才開也一樣）不露
         const masked = revealText(text, { priv: false, privMoney: true });
         expect(masked).toContain('送出平倉 2330 賣 •••••');
@@ -149,4 +149,25 @@ describe('flattenSummary / leftovers (2330 QA 10/12)', () => {
         recordFlattenLeftovers([o('2330', 7000)], [], 'env', 2);
         expect(getFlattenLeftovers().map(l => l.order.code)).toEqual(['2317']);
     });
+});
+
+it('#569 separates gone orders from cancellations and warns about protection', async () => {
+    const { flattenSummary } = await import('./runtime');
+    const text = flattenSummary({ stopped: 1, gone: 2, cancelled: 1, cancelFailed: [], notSent: ['TXF 未平倉'], skipped: [], sent: [], remaining: [] });
+    expect(text).toContain('刪除委託 1 筆');
+    expect(text).toContain('2 筆已不在市場上（可能已成交或已取消）');
+    expect(text).toContain('沒有停損停利');
+    expect(text).not.toContain('沒有需要平倉');
+});
+
+it('#569 says the position is unprotected only when that is so', async () => {
+    const { flattenSummary } = await import('./runtime');
+    const base = { stopped: 0, cancelled: 0, cancelFailed: [], notSent: [], skipped: [], sent: [], remaining: [] };
+    // a second run: the first one already stopped the protection
+    expect(flattenSummary({ ...base, notSent: ['TXF 未平倉'] })).toContain('剩餘部位沒有停損停利');
+    // every product closed; only the order list may be incomplete
+    expect(flattenSummary({ ...base, stopped: 1, ordersMayBePartial: true })).not.toContain('沒有停損停利');
+    // some still armed
+    expect(flattenSummary({ ...base, stopped: 1, stopFailed: true, notSent: ['x'] })).toContain('部分停損停利已停止');
+    expect(flattenSummary({ ...base, stopFailed: true, notSent: ['x'] })).not.toContain('停損停利');
 });

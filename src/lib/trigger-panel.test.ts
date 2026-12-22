@@ -473,7 +473,7 @@ describe('時間條件 (#226)', () => {
     it('收盤前平倉 hands over to 全平並取消 at the time (no order from the engine itself)', async () => {
         await boot();
         const seen: string[] = [];
-        engine.onTimedFlatten(t => seen.push(t.code));
+        engine.onTimedFlatten(async (t, begin) => { if (begin()) seen.push(t.code); });
         await engine.addTrigger({ code: 'TXFR1', condition: 'above', price: 0, action: 'Sell', quantity: 0, kind: 'stop',
             time: { kind: 'flatten', at: Date.now() + 2_000, scope: 'code' } }, TXF as never);
         // the notice says what it is and when, not 停損單
@@ -503,6 +503,126 @@ describe('時間條件 (#226)', () => {
         const made = await engine.addTrigger({ code: 'TXFR1', condition: 'above', price: 0, action: 'Buy', quantity: 1, kind: 'stop',
             time: { kind: 'send', at: Date.now() - 1 } }, TXF as never);
         expect(made).toBeNull();
+    });
+});
+
+describe('#571 收盤前平倉 at the same time', () => {
+    // 2026-10-07 (Wed) Taipei
+    const tpe = (h: number, mi: number, s = 0) => Date.UTC(2026, 9, 7, h - 8, mi, s);
+    const add = (code: string, at: number) => engine.addTrigger({ code, condition: 'above', price: 0, action: 'Sell', quantity: 0, kind: 'stop',
+        time: { kind: 'flatten', at, scope: 'code' } }, { ...TXF, code, target_code: code } as never);
+    /** One 全平並取消 at a time, as the runtime does: another one is refused
+     * (never begins). `finish` ends the running one. */
+    function runner() {
+        const r = { ran: [] as string[], busy: false, finish: () => { r.busy = false; r.end?.(); }, end: undefined as (() => void) | undefined };
+        engine.onTimedFlatten(async (t, begin) => {
+            if (r.busy) return;
+            r.busy = true;
+            if (begin() === null) { r.busy = false; return; }
+            r.ran.push(t.code);
+            await new Promise<void>(res => { r.end = res; });
+            if (t.code === 'FAIL') throw new Error('failed');
+        });
+        return r;
+    }
+    const warned = (title: string) => m.notify.mock.calls.map(([n]) => n as { kind: string; title: string; body: string }).filter(n => n.title === title);
+    async function setUp(codes: string[]) {
+        vi.setSystemTime(tpe(13, 39));
+        await boot();
+        const r = runner();
+        for (const c of codes) await add(c, tpe(13, 40));
+        await vi.advanceTimersByTimeAsync(61_000);
+        return r;
+    }
+
+    it('the later one stays on the list, then runs as soon as the first is over — also past its minute', async () => {
+        const r = await setUp(['TXFJ6', 'MXFJ6']);
+        expect(r.ran).toEqual(['TXFJ6']);
+        expect(engine.getTriggers().map(t => t.code)).toEqual(['MXFJ6']);
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(r.ran).toEqual(['TXFJ6']);
+        expect(warned('收盤前平倉還沒開始')).toHaveLength(1); // told once that it still waits
+        r.finish();
+        await flush();
+        expect(r.ran).toEqual(['TXFJ6', 'MXFJ6']);
+        expect(engine.getTriggers()).toHaveLength(0);
+        r.finish();
+        await vi.advanceTimersByTimeAsync(400_000);
+        expect(r.ran).toHaveLength(2); // each once
+        expect(warned('收盤前平倉沒有執行')).toEqual([]);
+    });
+
+    it('the first one failing does not stop the second', async () => {
+        const r = await setUp(['FAIL', 'MXFJ6']);
+        r.finish();
+        await flush();
+        expect(r.ran).toEqual(['FAIL', 'MXFJ6']);
+    });
+
+    it('cancelled (or paused) while it waits: never runs', async () => {
+        const r = await setUp(['TXFJ6', 'MXFJ6', 'TMFJ6']);
+        const id = (code: string) => engine.getTriggers().find(t => t.code === code)!.id;
+        await engine.removeTriggerStrict(id('MXFJ6'));
+        await engine.setTriggerPaused(id('TMFJ6'), true);
+        r.finish();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(r.ran).toEqual(['TXFJ6']);
+    });
+
+    it('still waiting at the close: nothing runs, a warning', async () => {
+        const r = await setUp(['TXFJ6', 'MXFJ6']);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(warned('收盤前平倉沒有執行').map(n => [n.kind, n.body.includes('已過收盤')])).toEqual([['warn', true]]);
+        expect(engine.getTriggers()).toHaveLength(0);
+        r.finish();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(r.ran).toEqual(['TXFJ6']);
+    });
+
+    it('a product on its last trading day: its close is 13:30', async () => {
+        m.ensure.mockResolvedValue({ ...TXF, last_trading_date: '2026-10-07' });
+        vi.setSystemTime(tpe(13, 24));
+        await boot();
+        const r = runner();
+        for (const c of ['TXFJ6', 'MXFJ6']) await add(c, tpe(13, 25));
+        await vi.advanceTimersByTimeAsync(6 * 60_000 + 2_000);
+        expect(warned('收盤前平倉沒有執行')).toHaveLength(1);
+        r.finish();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(r.ran).toEqual(['TXFJ6']);
+    });
+
+    it('a reload while it waits: it lapses, never runs later', async () => {
+        await setUp(['TXFJ6', 'MXFJ6']);
+        vi.clearAllTimers();
+        await boot({ keepStore: true });
+        const r = runner();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(r.ran).toEqual([]);
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(titles()).toContain('時間條件單沒有執行');
+    });
+
+    it('another server or mode while it waits: dropped with a warning, also after switching back', async () => {
+        const r = await setUp(['TXFJ6', 'MXFJ6']);
+        await setEnv('http://sim.invalid|production');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(warned('收盤前平倉沒有執行').map(n => n.kind)).toEqual(['warn']);
+        await setEnv(SIM);
+        r.finish();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(r.ran).toEqual(['TXFJ6']);
+    });
+
+    it('a stream outage while it waits: runs once it is back', async () => {
+        const r = await setUp(['TXFJ6', 'MXFJ6']);
+        await setStatus('down');
+        r.finish();
+        await vi.advanceTimersByTimeAsync(70_000);
+        expect(r.ran).toEqual(['TXFJ6']);
+        await setStatus('live');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(r.ran).toEqual(['TXFJ6', 'MXFJ6']);
     });
 });
 
