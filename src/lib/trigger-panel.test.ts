@@ -700,6 +700,13 @@ describe('orderPlanFor (#226)', () => {
         expect(engine.orderPlanFor(lmt(900), stk as never)).toEqual({ price: 900, orderType: 'ROD' });
     });
 
+    it('options at night: a fired order always goes out, whatever the day limits say (#659)', async () => {
+        vi.setSystemTime(new Date('2026-12-22T21:01:00+08:00'));
+        await boot();
+        const opt = { code: 'TXO1', security_type: 'OPT', exchange: 'TAIFEX', reference: 5, limit_up: 6, limit_down: 4, update_date: '2026-12-22' };
+        expect(engine.orderPlanFor(lmt(300, 'Buy'), opt as never)).toEqual({ price: 300, orderType: 'ROD' });
+    });
+
     it('a limit on a banded product waits for the exchange band table (never a guessed tick)', async () => {
         await boot();
         const t = { orderLot: undefined, action: 'Buy' as const, price: 50, send: { type: 'LMT' as const, ticks: 2 } };

@@ -17,7 +17,9 @@ import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/c
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
+import { optionTypoAgainst } from '../lib/limit-state';
 import { contractLabel } from '../lib/pending-trigger-view';
+import { getQuote } from '../lib/stream';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
@@ -383,6 +385,19 @@ function priceProblem(target: Target, p: number | null, label: string, send?: Se
     return null;
 }
 
+/** 選擇權夜盤沒有漲跌停可比：價格離現價太遠時在欄位下方提醒（#659）。只提醒，不擋：遠的停損可能是故意的 */
+function FarPriceRow({ target, price, label }: { target: Target; price: number | null; label: string }) {
+    if (target.contract?.security_type !== 'OPT' || price === null || price <= 0) return null;
+    const live = optionTypoAgainst(target.contract, price, getQuote(target.contract.code));
+    if (live === null) return null;
+    return (
+        <div className={styles.formRow} role='status' data-testid='cond-far-price'>
+            <span className={styles.label} />
+            <span className={styles.tone.warn}>{label} {fmtNum(price)} 離現價 {fmtNum(live)} 很遠，請確認有沒有打錯</span>
+        </div>
+    );
+}
+
 /** A warrant's send rules (foreign underlying: limit only; whole lots);
  * the price itself is checked by priceProblem. */
 function warrantSendProblem(target: Target, send: TriggerSend | string): string | null {
@@ -453,6 +468,7 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
                     <span className={styles.muted}>{p - last > 0 ? '+' : p - last < 0 ? '−' : ''}{fmtNum(Math.abs(p - last))}</span>
                 )}
             </div>
+            <FarPriceRow target={target} price={p} label='觸發價' />
             <div className={styles.formRow}>
                 <span className={styles.label}>動作</span>
                 <Seg label='買賣' value={action} onChange={setAction} tone={id => id === 'Buy' ? 'buy' : 'sell'}
@@ -531,7 +547,9 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
     return (
         <>
             {side('上方', '≥', up, setUp, up.action === 'Buy' ? '突破' : '停利')}
+            <FarPriceRow target={target} price={pu} label='上方價' />
             {side('下方', '≤', down, setDown, down.action === 'Sell' ? '跌破' : '拉回')}
+            <FarPriceRow target={target} price={pd} label='下方價' />
             {!odd && <SendControl value={send} onChange={setSend} futures={target.futures} marketBlock={marketBlockOf(target)} />}
             {/* 檔數 is shared by both sides: only said here, no value offered */}
             <OutsideLimitRow target={target} trigger={pu} send={sendValue} label='上方：' />
@@ -685,6 +703,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         placeholder={entryType === 'LMT' ? '限價' : '觸發價'} onChange={e => setPrice(e.target.value)} />
                 )}
             </div>
+            {entryType !== 'MKT' && <FarPriceRow target={target} price={p} label={entryType === 'LMT' ? '限價' : '觸發價'} />}
             <div className={styles.subhead}>
                 <Shield size={13} aria-hidden />成交後自動保護
                 <span className={styles.muted} style={{ fontWeight: 400 }}>以實際成交價計算，每成交一口就補上</span>
