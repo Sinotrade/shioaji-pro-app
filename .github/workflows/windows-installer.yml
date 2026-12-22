@@ -1,0 +1,157 @@
+# Builds the Windows .exe installer around public release files and tries it on
+# throw-away runners. No secrets, no signing keys, no write access: the result
+# is an unsigned test build and never goes to a release.
+name: windows-installer
+
+on:
+  pull_request:
+    paths:
+      - 'installer/windows/**'
+      - 'scripts/windows-installer/**'
+      - 'scripts/installer-test/**'
+      - '.github/workflows/windows-installer.yml'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      new: ${{ steps.build.outputs.published }}
+      old: ${{ steps.build.outputs.old }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build the test installer
+        id: build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/windows-installer/build-test-installer.ps1 -Out "$env:RUNNER_TEMP/installer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-installer
+          path: ${{ runner.temp }}/installer
+          retention-days: 5
+
+  try:
+    needs: build
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Few runners on purpose: the queue is shared with every other PR.
+        include:
+          - { name: pages-zh, os: windows-latest, scenarios: pages-zh-100 pages-zh-150 }
+          - { name: pages-en, os: windows-latest, scenarios: pages-en-100 pages-en-150 }
+          - { name: updates, os: windows-latest, scenarios: update-me update-0.1.40 update-all-refused two-copies silent }
+          - { name: all-users, os: windows-latest, scenarios: update-all-admin wizard-all from-msi looks }
+          - { name: folders, os: windows-latest, scenarios: folders close-refused silent-all-users msi-restart }
+          - { name: windows-10-generation, os: windows-2022, scenarios: pages-zh-100 looks }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-installer
+          path: C:\t
+      - name: Run
+        shell: pwsh
+        env:
+          NEW_VERSION: ${{ needs.build.outputs.new }}
+          OLD_VERSION: ${{ needs.build.outputs.old }}
+          SCENARIOS: ${{ matrix.scenarios }}
+          PYTHONUTF8: '1'
+        run: |
+          Copy-Item scripts/installer-test/*.ps1 C:\t
+          uv run --no-project --python 3.12 --with pillow scripts/windows-installer/scenarios.py $env:SCENARIOS.Split(' ')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.name }}
+          path: C:\t\out
+          retention-days: 14
+
+  # The update scenarios written for the published installers, now against this
+  # one. One clean computer each, so only after the job above passed.
+  published-scenarios:
+    needs: [build, try]
+    name: ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        scenario:
+          - 1a-exe-per-user-admin-account
+          - 1b-exe-per-user-standard-user
+          - 2a-exe-all-users-updated-by-admin
+          - 2b-exe-all-users-updated-by-standard-user
+          - 3a-exe-0.1.40-admin-account
+          - 3b-exe-0.1.40-standard-user
+          - 5a-msi-then-exe-wizard
+          - 5b-msi-then-exe-silent
+          - 5c-msi-then-exe-updater-flags
+          - 5d-msi-then-exe-wizard-standard-user
+          - 5g-msi-then-exe-updater-flags-standard-user
+          - 5e-msi-removed-then-exe-all-users
+          - 5f-msi-removed-then-exe-per-user
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-installer
+          path: C:\t
+      - name: Run
+        shell: pwsh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          NEW_VERSION: ${{ needs.build.outputs.new }}
+        run: |
+          # our installer has the name of the newest release, so the script does not download that one
+          Get-Item "C:\t\Shioaji.Pro_${env:NEW_VERSION}_x64-setup.exe"
+          # nobody is here to answer the administrator prompt
+          Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System ConsentPromptBehaviorUser 0
+          ./scripts/installer-test/run.ps1 -Scenario $env:SCENARIO
+          $code = $LASTEXITCODE
+          $log = Get-Content C:\t\out\log.txt -Raw
+          # without administrator rights the right result is: nothing changed, one old App, no second copy
+          if ($env:SCENARIO -match '^(2b|5d|5g)') {
+            $ok = $log -match '== after .*: 1 entries, 1 copies' -and $log -notmatch 'settings folder was not kept'
+            if ($env:SCENARIO -notmatch '^5d') { $ok = $ok -and $log -match 'exit code 1' -and $log -match 'running after update' }
+            Write-Host "refused administrator prompt left the old App alone: $ok"
+            exit [int](-not $ok)
+          }
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-${{ matrix.scenario }}
+          path: C:\t\out
+          retention-days: 14
