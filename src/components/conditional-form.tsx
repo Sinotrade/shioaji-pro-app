@@ -7,6 +7,7 @@ import { Info, Plus, Shield, X } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
+import { isUsKey } from '../lib/contract-key';
 import { ensureContract, useContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { addTrigger, addTriggerGroup, type BracketEntryPlan, type TriggerSend, type TriggerValidity } from '../lib/trigger-engine';
@@ -22,10 +23,12 @@ import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
 import { Dialog, useLastPrice } from './conditional-ui';
+import { icon } from './controls.css';
 import * as styles from './conditional-panel.css';
 
 export type CondFormType = 'trigger' | 'oco' | 'bracket' | 'time';
 const QUICK_QTY = [1, 5, 10];
+const US_TEXT = '美股暫不支援條件單';
 
 export function isFuturesLike(c: Pick<ContractInfo, 'security_type'> | null | undefined): boolean {
     return c?.security_type === 'FUT' || c?.security_type === 'OPT';
@@ -41,7 +44,9 @@ const accountKey = (a: Account) => `${a.account_type}:${a.broker_id}:${a.account
 function useTarget(initial: ContractInfo | null) {
     const demo = conditionalDemoActive();
     if (demo) primeConditionalDemo();
-    const first = initial?.code ?? (demo ? 'TXFJ6' : '');
+    // a US product has no conditional orders: start empty, with the note in TargetRows
+    const us = initial?.region === 'US';
+    const first = us ? '' : initial?.code ?? (demo ? 'TXFJ6' : '');
     const [code, setCodeRaw] = useState(first);
     const [resolved, setResolved] = useState<string | null>(first || null);
     const asked = useRef(first);
@@ -62,6 +67,7 @@ function useTarget(initial: ContractInfo | null) {
         asked.current = c;
         setLookupError(null);
         setResolved(null);
+        if (isUsKey(c)) { setLookupError(US_TEXT); return; }
         // only the latest lookup counts
         void ensureContract(c).then(() => { if (asked.current === c) setResolved(c); })
             .catch(() => { if (asked.current === c) setLookupError(`找不到商品 ${c}`); });
@@ -71,7 +77,7 @@ function useTarget(initial: ContractInfo | null) {
     const [lotRaw, setLot] = useState<StockLot>('Common');
     // 權證（WRT 或標成 STK 的權證代號）沒有零股：固定整張
     const lot: StockLot = futures || isWarrantContract(contract) ? 'Common' : lotRaw;
-    return { code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
+    return { us, code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
 }
 
 export type StockLot = 'Common' | 'IntradayOdd';
@@ -104,6 +110,11 @@ function TargetRows({ target }: { target: Target }) {
     const name = target.resolved ? contractLabel(target.resolved, target.contract) : '';
     return (
         <>
+            {target.us && !target.contract && (
+                <div className={styles.formRow} data-testid='cond-us-note'>
+                    <Info aria-hidden className={icon.sm} />{US_TEXT}，請輸入台股或期權代碼
+                </div>
+            )}
             <div className={styles.formRow}>
                 <span className={styles.label}>商品</span>
                 <input className={styles.inputWide} value={target.code} aria-label='商品代碼'

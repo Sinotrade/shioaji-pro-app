@@ -73,7 +73,7 @@ vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => ENV }));
 vi.mock('../lib/conditional/runtime', () => ({ pauseAll: m.pauseAll, runFlatten: m.flatten, flattenSummary: () => '摘要',
     pauseAllEligible: (t: { role?: string; bracketId?: string }) => t.role === 'entry' && !t.bracketId }));
 vi.mock('./conditional-dialogs', () => ({ ConditionalSettingsDialog: () => createElement('div', { id: 'settings-dialog' }),
-    FlattenDialog: () => createElement('div', { id: 'flatten-dialog' }) }));
+    FlattenDialog: (p: { contract: { code: string } | null }) => createElement('div', { id: 'flatten-dialog', 'data-code': p.contract?.code ?? '' }) }));
 vi.mock('../lib/conditional/panel-bracket', () => ({ placePanelBracket: vi.fn() }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [], selectedFutures: null, selectedStock: null }) }));
 
@@ -90,10 +90,10 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     envNow: ENV, streamLive: true, now: Date.now(), ...over,
 });
 
-function render() {
+function render(contract: unknown = null) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let r!: ReactTestRenderer;
-    act(() => { r = create(createElement(ConditionalPanel, { contract: null })); });
+    act(() => { r = create(createElement(ConditionalPanel, { contract: contract as never })); });
     return r;
 }
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
@@ -119,6 +119,17 @@ describe('ConditionalPanel', () => {
         expect(text(r.root)).toContain('目前沒有條件單');
         await click(button(r, '新增條件單'));
         expect(r.root.findAll(n => n.props.id === 'new-dialog')).toHaveLength(1);
+    });
+
+    it('a US product selected: Taiwan conditions stay listed and work; 全平並取消 never takes the US code', async () => {
+        m.sources = sources({ triggers: [trig()] });
+        const r = render({ code: 'AAPL', name: 'Apple', security_type: 'STK', exchange: 'NASDAQ', region: 'US' });
+        expect(text(r.root)).toContain('TXFJ6');
+        expect(text(r.root)).toContain('盯價中');
+        await click(byLabel(r, '暫停')[0]!);
+        expect(m.pause).toHaveBeenCalledWith('tg-1', true);
+        await click(button(r, '全平並取消'));
+        expect(r.root.findAll(n => n.props.id === 'flatten-dialog')[0]!.props['data-code']).toBe('');
     });
 
     it('pins 需要你處理 above 執行中, masks accounts and counts per tab', () => {
