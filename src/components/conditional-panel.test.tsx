@@ -286,6 +286,18 @@ describe('ConditionalPanel', () => {
         }
     });
 
+    it('已結束 with nothing to press has no 操作 column; its details span the rest', async () => {
+        m.sources = sources({ triggers: [trig()], ended: [{ id: 'x', trigger: trig({ id: 'x' }), reason: 'cancelled', at: Date.now() }] });
+        const r = render();
+        const heads = () => r.root.findAll(n => n.type === 'th').map(text);
+        expect(heads()).toContain('操作');
+        await click(r.root.findAll(n => n.type === 'button' && n.props.role === 'tab').find(b => text(b).includes('已結束'))!);
+        expect(heads()).toEqual(['商品', '類型', '方向／數量', '條件', '現價／距離', '狀態', '結束時間', '帳戶']);
+        expect(r.root.findAll(n => n.type === 'col')).toHaveLength(8);
+        await act(async () => { r.root.find(n => n.type === 'tr' && n.props['aria-expanded'] === false).props.onClick(); });
+        expect(r.root.findAll(n => n.type === 'td' && n.props.colSpan === 8)).toHaveLength(1);
+    });
+
     it('背景持續執行 on: each row says where it runs; off: no label', () => {
         m.sources = sources({ triggers: [trig()] });
         m.bgOn = false;
