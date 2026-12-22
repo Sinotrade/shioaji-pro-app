@@ -266,6 +266,7 @@ export interface ExitRecord extends BracketExit {
     requested: number;
     acknowledged?: boolean;
     noLimit?: true; // went at a limit through the market (no-limit-price.ts)
+    rests?: true; // …which is good for the day: it waits for the next call auction
 }
 
 export type NewTrigger = Omit<TriggerOrder, 'id'>;
@@ -605,7 +606,10 @@ export const TIME_EXIT_SETTLE_MS = 10_000;
 /** A read without an answer for this long counts as failed: the stop / take
  * on hold would wait for it for good. */
 export const TIME_EXIT_READ_MS = 15_000;
+/** One that rests until the next call auction is read this often. */
+export const TIME_EXIT_REST_MS = 60_000;
 const timeExitReads = new Map<string, { tries: number; next: number }>(); // next: Infinity while reading
+const timeExitResting = new Set<string>(); // told that it waits in the book
 /** Its stop / take are on hold meanwhile, so it is read back from the broker
  * until it is settled (also after a reconnect or a reload), like
  * reconcileOcoExit; not known after three reads → the user is told. */
@@ -617,8 +621,14 @@ function settleTimeExits(env: string, now: number) {
         if (now < read.next) continue;
         const tries = read.tries + 1;
         timeExitReads.set(rec.id, { tries, next: Infinity });
-        void reconcileExit(rec, TIME_EXIT_READ_MS).catch(() => false).then(() => {
+        void readExit(rec, TIME_EXIT_READ_MS).catch(() => null).then(found => {
             if (exits.find(e => e.id === rec.id)?.status !== 'working') return;
+            // seen in the book, waiting for the next match: its result is known
+            if (rec.rests && found === 'open') {
+                timeExitReads.set(rec.id, { tries: 0, next: Date.now() + TIME_EXIT_REST_MS });
+                if (!timeExitResting.has(rec.id)) { timeExitResting.add(rec.id); timeExitRests(rec.id); }
+                return;
+            }
             timeExitReads.set(rec.id, { tries, next: Date.now() + OCO_RECHECK_MS });
             if (tries === 3) timeExitUnresolved(rec.id);
         });
@@ -769,20 +779,26 @@ function isExitRow(trade: Trade, rec: ExitRecord): boolean {
         && (!code || code === rec.orderCode) && (!action || action === rec.action);
 }
 
-async function reconcileExit(rec: ExitRecord, readLimitMs?: number) {
-    if (!rec.orderId || currentProtectionEnv() !== rec.env) return false;
+/** The order read back from the broker now; null: not known. */
+async function readExit(rec: ExitRecord, readLimitMs?: number): Promise<'final' | 'open' | null> {
+    if (!rec.orderId || currentProtectionEnv() !== rec.env) return null;
     const rows = await refreshProtectionTrades(rec.env, rec.account, readLimitMs);
-    if (currentProtectionEnv() !== rec.env) return false;
+    if (currentProtectionEnv() !== rec.env) return null;
     const matches = rows.filter(t => t.order.id === rec.orderId);
     const trade = matches[0];
-    if (!trade || matches.length !== 1) return false;
-    if (!isExitRow(trade, rec)) return false;
-    if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return false;
+    if (!trade || matches.length !== 1) return null;
+    if (!isExitRow(trade, rec)) return null;
+    if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return null;
     applyExitTrade(trade, { account: rec.account });
     const current = exits.find(e => e.id === rec.id);
-    if (!current || current.fillConflict) return false;
+    if (!current || current.fillConflict) return null;
     const finality = exitRowFinality(current, trade);
-    return finality === 'filled' || finality === 'ended';
+    if (finality === 'filled' || finality === 'ended') return 'final';
+    return finality === 'working' ? 'open' : null;
+}
+
+async function reconcileExit(rec: ExitRecord, readLimitMs?: number) {
+    return await readExit(rec, readLimitMs) === 'final';
 }
 
 function settleOco(rec: ExitRecord) {
@@ -853,6 +869,15 @@ function timeExitUnresolved(id: string) {
     const leg = triggers.find(t => t.ocoLock === id);
     if (!rec || !leg) return;
     notify({ kind: 'err', title: '時間出場結果待確認', body: `${leg.code} 還不能確認出場單成交多少，停損停利先暫停；請按「對帳」或到委託核對` });
+}
+
+/** A 時間出場 good for the day: nothing is wrong, but until it is matched its
+ * stop / take are on hold. */
+function timeExitRests(id: string) {
+    const rec = exits.find(e => e.id === id);
+    const leg = triggers.find(t => t.ocoLock === id);
+    if (!rec || !leg) return;
+    notify({ kind: 'warn', title: '時間出場單等待撮合', body: `${leg.code} 出場單已掛出（當日有效），等下一次撮合；等待期間停損停利先暫停，刪單後會恢復盯價` });
 }
 
 /** What the panel may change on a manual trigger (#226). */
@@ -2556,6 +2581,7 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         // odd-lot exits are ROD limits at the price limit: the rest keeps
         // working until filled or cancelled (reports / 對帳), no IOC settle
         ...(op?.noLimit ? { noLimit: true as const } : {}),
+        ...(op?.noLimit && op.orderType === 'ROD' ? { rests: true as const } : {}),
         ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以${op?.noLimit ? `限價 ${op.price}` : '漲跌停價限價'} ROD 送出，依成交回報更新` } : {}) }));
     for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     // a resting 觸價後限價 (ROD) settles by its reports / 對帳, not the IOC check
