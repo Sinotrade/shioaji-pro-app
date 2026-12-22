@@ -31,6 +31,13 @@ export interface LimitContract {
 const isTaifex = (c: LimitContract) => c.security_type === 'FUT' || c.security_type === 'OPT';
 const rootOf = (c: LimitContract) => (c.root || c.code.slice(0, 3)).toUpperCase();
 
+// 有夜盤的商品（taifex.com.tw/cht/4/aHIntroduction 與 cht/2/stockLists，2026-12-22 核對）。
+// 不在名單裡的沒有夜盤：日盤收盤後送的單進下一個日盤。
+// 15:00 開盤：臺股指數類（TX／MX 開頭含週契約）、美英指數、布蘭特原油
+const NIGHT_1500 = /^(?:TX.|MX.|TMF|EXF|ZEF|FXF|ZFF|SOF|M1F|UDF|SPF|UNF|SXF|F1F|BRF)$/;
+// 17:25 開盤：東證、匯率期貨、黃金，與六檔股票類期貨（台積電、聯電、台灣 50、美債 20 年）
+const NIGHT_1725 = /^(?:TJF|RHF|RTF|XEF|XJF|XBF|XAF|GDF|TGF|TGO|(?:CD|QF|CC|NY|SR|RZ)[F1-9])$/;
+
 /** 現在（或下一個）交易時段，與是否正在盤中逐筆撮合。收盤到下一盤開盤之間送的單進下一盤。
  * 國定假日這裡不知道：那天本來就不能送單。 */
 export function taifexSession(c: LimitContract, now = Date.now()): { session: 'day' | 'night'; trading: boolean } {
@@ -38,13 +45,14 @@ export function taifexSession(c: LimitContract, now = Date.now()): { session: 'd
     const m = p.h * 60 + p.mi;
     const root = rootOf(c);
     const tokyo = root === 'TJF'; // 東證期貨 08:00–16:15
-    const longDay = tokyo || !supportsSessionSplit({ ...c, root });
-    const [open, close, nightOpen] = [tokyo ? 480 : 525, longDay ? 975 : 825, longDay ? 1045 : 900];
+    const open = tokyo ? 480 : 525;
+    const close = tokyo || !supportsSessionSplit({ ...c, root }) ? 975 : 825;
+    const nightOpen = NIGHT_1500.test(root) ? 900 : NIGHT_1725.test(root) ? 1045 : null;
     // 夜盤跨日到 05:00：週一凌晨沒有，週六凌晨是週五的夜盤
-    if (m < 300 && p.dow !== 0 && p.dow !== 1) return { session: 'night', trading: true };
+    if (nightOpen !== null && m < 300 && p.dow !== 0 && p.dow !== 1) return { session: 'night', trading: true };
     if (p.dow === 0 || p.dow === 6 || m < open) return { session: 'day', trading: false };
     if (m < close) return { session: 'day', trading: true };
-    return { session: 'night', trading: m >= nightOpen };
+    return nightOpen === null ? { session: 'day', trading: false } : { session: 'night', trading: m >= nightOpen };
 }
 
 /** 限價與範圍市價的每筆上限。商品類別不明時用最寬的 499：這裡只擋一定會被退的單。 */

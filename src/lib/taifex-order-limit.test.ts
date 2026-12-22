@@ -24,6 +24,13 @@ describe('盤別：台指、長日盤（匯率、黃金）、東證', () => {
         ['RHF', 'E', '2026-12-22T17:25', 'night', true],
         ['TJF', 'I', '2026-12-22T08:10', 'day', true],
         ['TJF', 'I', '2026-12-22T15:30', 'day', true],
+        ['CDF', 'S', '2026-12-22T15:30', 'night', false], // 台積電期貨夜盤 17:25 開盤
+        ['CDF', 'S', '2026-12-22T17:25', 'night', true],
+        ['DVF', 'S', '2026-12-22T13:45', 'day', false], // 其他股票期貨沒有夜盤：下一盤是日盤
+        ['DVF', 'S', '2026-12-23T02:00', 'day', false],
+        ['CDO', 'S', '2026-12-22T18:00', 'day', false], // 股票選擇權沒有夜盤
+        ['TX4', 'I', '2026-12-22T15:00', 'night', true], // 週選擇權
+        ['UDF', 'I', '2026-12-22T15:00', 'night', true],
     ] as const)('%s %s %s → %s，盤中 %s', (root, kind, time, session, trading) => {
         expect(taifexSession(c(root, kind), at(time))).toEqual({ session, trading });
     });
@@ -38,6 +45,12 @@ it('股票不受這個規定影響', () => {
     expect(lotLimitProblem(s, { price_type: 'MKT', quantity: 1000 })).toBeNull();
     expect(exitWithinLimit(s, 1000)).toEqual({});
     expect(conditionLimitProblem(s, { entry: true, quantity: 1000, market: true })).toBeNull();
+});
+
+it('沒有夜盤的股票期貨：收盤後的單算下一個日盤，上限 10 口', () => {
+    const stock = c('DVF', 'S');
+    expect(lotLimitProblem(stock, { price_type: 'MKT', quantity: 10 }, at('2026-12-22T14:00'))).toBeNull();
+    expect(lotLimitProblem(stock, { price_type: 'MKT', quantity: 11 }, at('2026-12-22T14:00'))).toContain('日盤');
 });
 
 it('平倉：上限內市價；超過改範圍市價；盤前超過、或超過 100 口就說明不能送', () => {
