@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // #204 鋪單盤中零股：每檔以股計、送出 IntradayOdd 限價 ROD、跟隨只管同單位的網格單
 import { createElement } from 'react';
@@ -18,10 +19,11 @@ vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, account
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: m.risk, getRiskSettings: () => ({ confirmManualOrders: true }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: m.cancelMany, placeFuturesOrder: vi.fn(), placeStockOrder: m.stock }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, isFuturesContract: (c: { security_type?: string }) => c.security_type === 'FUT' || c.security_type === 'OPT' }));
-vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
+vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null, o?: { oddLot?: boolean }) => (o?.oddLot ? (code ? h.odd : undefined) : { tick: { close: '100' } }), useTradingLive: () => true }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => Math.round(p) }));
 import { GridTicket, gridBasePrice, gridOwnerOf, recordGridOwner } from './grid-ticket';
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { saveOrderLotPreference } from '../lib/order-lot-preference';
 
 const contract = { code: '2330', security_type: 'STK', exchange: 'TSE', reference: 100, limit_up: 0, limit_down: 0 } as unknown as ContractInfo;
@@ -45,6 +47,7 @@ beforeEach(() => {
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
     m.cancel.mockResolvedValue({});
     m.risk.mockReturnValue(null);
+    observeServerInfo(beginServerInfoRequest(), { simulation: true } as import('../lib/shioaji').ServerInfo); // 動態跟隨要先知道模式
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -242,6 +245,8 @@ it('全撤 only cancels this panel\'s own grid orders of its unit and account', 
     for (let i = 0; i < 2; i++) await act(async () => { views[i]!.update(createElement(GridTicket, { contract, trades })); });
     await act(async () => { await b(0, '全撤').props.onClick(); });
     expect(m.cancelMany).toHaveBeenCalledTimes(1);
+    (m.cancelMany.mock.calls[0]![4] as () => void)();
+    expect(m.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'info', title: '刪單等待中' }));
     expect(m.cancelMany.mock.calls[0]![0]).toEqual(placed.filter(p => p.lot === 'IntradayOdd').map(p => p.id));
     await act(async () => { await b(1, '全撤').props.onClick(); });
     expect(m.cancelMany.mock.calls[1]![0]).toEqual(placed.filter(p => p.lot === 'Common').map(p => p.id));
@@ -267,6 +272,23 @@ it('after a reload, follow only cancels orders this panel owns; ownerless and ot
     expect(m.stock.mock.calls.map(c => c[1].price).sort()).toEqual([95, 97, 98]);
     // new orders are recorded for p1 and survive in storage
     expect(gridOwnerOf(h.account as Account, 'placed-1')).toBe('grid:p1');
+});
+
+it.each(['unconfirmed', 'refused before sending'])('#654 follow adds no level while its own cancel is %s; it goes on once the order is gone', async how => {
+    for (const id of ['mine90', 'mine99']) recordGridOwner(h.account as Account, id, 'grid:p1');
+    const mine99 = gridTrade(99, 'mine99', 'Common');
+    m.cancel.mockRejectedValue(Object.assign(new Error('未確認'), how === 'unconfirmed' ? { code: 'CANCEL_UNCONFIRMED' } : { mutationNotStarted: true }));
+    await act(async () => { view = create(createElement(GridTicket, { panelId: 'p1', contract, trades: [gridTrade(90, 'mine90', 'Common'), mine99] })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(m.stock).not.toHaveBeenCalled();
+    // never resent when it may have reached the broker; a refusal here is tried again
+    if (how === 'unconfirmed') expect(m.cancel).toHaveBeenCalledOnce();
+    else expect(m.cancel.mock.calls.length).toBeGreaterThan(1);
+    await act(async () => { view.update(createElement(GridTicket, { panelId: 'p1', contract, trades: [mine99] })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(m.stock.mock.calls.map(c => c[1].price)).toEqual([98, 97, 96, 95]);
 });
 
 it('全撤 uses the account selected at click time and cancels nothing without an account', async () => {
@@ -341,4 +363,19 @@ it('remembers each symbol and reloads its unit without carrying quantities acros
     await render({ ...contract, code: '2317' });
     await render();
     expect(text(view.root)).toContain('每檔量(張)');
+});
+
+it('動態跟隨 stops with a notice when the session changes; the user starts it again (#659)', async () => {
+    vi.setSystemTime(new Date('2026-12-22T13:44:57+08:00'));
+    await act(async () => { view = create(createElement(GridTicket, { contract, trades: [] })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.stock).toHaveBeenCalledTimes(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); }); // 13:45 過了
+    expect(m.stock).toHaveBeenCalledTimes(4);
+    expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '鋪單跟隨已停止', body: expect.stringContaining('時段') }));
+    await act(async () => { btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(m.stock.mock.calls.length).toBeGreaterThan(4);
 });

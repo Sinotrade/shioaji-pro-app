@@ -1,6 +1,7 @@
 // #402 梯子每個價位的我的委託格接在真的 FlashOrder 上：分段膠囊（預設）、面板寬度不到 330px
 // 整個面板改精簡並在齒輪選單註明、精簡設定存檔、遮金額、同價多筆、刪單送出中、零股萬的寫法
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));

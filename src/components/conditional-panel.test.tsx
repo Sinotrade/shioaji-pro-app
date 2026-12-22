@@ -2,6 +2,7 @@
 // sections, tabs and the per-row actions (every one a command to the engine).
 
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TriggerOrder } from '../lib/trigger-engine';
@@ -77,7 +78,7 @@ vi.mock('./conditional-dialogs', () => ({ ConditionalSettingsDialog: () => creat
 vi.mock('../lib/conditional/panel-bracket', () => ({ placePanelBracket: vi.fn() }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [], selectedFutures: null, selectedStock: null }) }));
 
-const { ConditionalPanel, ConditionalBracketCards, OPEN_CONDITIONAL_PANEL_EVENT, RUNNER_TEXT } = await import('./conditional-panel');
+const { conditionParts, ConditionalPanel, ConditionalBracketCards, OPEN_CONDITIONAL_PANEL_EVENT, RUNNER_TEXT } = await import('./conditional-panel');
 const styles = await import('./conditional-panel.css');
 
 const trig = (over: Partial<TriggerOrder> = {}): TriggerOrder => ({
@@ -184,6 +185,19 @@ describe('ConditionalPanel', () => {
         expect(m.resolve).toHaveBeenCalledWith('tg-1', 'keep');
     });
 
+    it('「仍要送出」 replacing 確認送出 under the pointer: a quick press does not send', async () => {
+        m.sources = sources({ triggers: [trig({ pending: { price: 47800, at: 1, reason: 'restart' } })] });
+        m.resolve.mockRejectedValueOnce(new Error('目前已未穿價'));
+        const r = render();
+        await click(button(r, '現在送出'));
+        await click(button(r, '確認送出'));
+        m.resolve.mockClear();
+        await act(async () => { button(r, '仍要送出').props.onClick(); });
+        expect(m.resolve).not.toHaveBeenCalled();
+        await click(button(r, '仍要送出'));
+        expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: true });
+    });
+
     it('the pencil opens the edit form and history; saving sends a modify', async () => {
         m.sources = sources({ triggers: [trig({ history: [{ at: 1, text: '建立 · 測試' }] })] });
         const r = render();
@@ -277,24 +291,93 @@ describe('ConditionalPanel', () => {
         expect(m.remove).not.toHaveBeenCalled();
     });
 
-    it('the 操作 column stays pinned right; 帳戶／有效期／現價 give way first (QA 10/12 overflow)', () => {
-        m.sources = sources({ triggers: [trig()] });
-        const r = render();
-        const cells = r.root.findAll(n => n.type === 'td' && n.parent?.type === 'tr').filter(n => n.parent!.findAll(c => c.type === 'td').length === 9);
-        const last = cells.at(-1)!;
-        expect(last.props.className).toContain(styles.opsCell);
-        expect(last.findAll(n => n.type === 'button' && n.props['data-testid'] === 'cond-delete')).toHaveLength(1);
-        const ths = r.root.findAll(n => n.type === 'th');
-        expect(ths.at(-1)!.props.className).toContain(styles.opsCell);
-        const cls = (label: string) => String(ths.find(t => text(t).includes(label))!.props.className);
-        expect(cls('帳戶')).toContain(styles.colAccount);
-        expect(cls('有效期')).toContain(styles.colValidity);
-        expect(cls('現價')).toContain(styles.colPrice);
-        // the identifying columns never collapse
-        for (const label of ['商品', '類型', '方向', '條件', '狀態']) {
-            const c = String(ths.find(t => text(t).includes(label))!.props.className ?? '');
-            for (const hide of [styles.colAccount, styles.colValidity, styles.colPrice]) expect(c).not.toContain(hide);
+    const at = (width: number) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let r!: ReactTestRenderer;
+        act(() => { r = create(createElement(ConditionalPanel, { contract: null }), { createNodeMock: () => ({ getBoundingClientRect: () => ({ width }) }) }); });
+        return r;
+    };
+    const heads = (r: ReactTestRenderer) => r.root.findAll(n => n.type === 'th').map(text);
+    const ALL = ['商品', '類型', '方向／數量', '條件', '現價／距離', '狀態', '有效期', '帳戶', '操作'];
+    // 帳戶, 有效期, 現價 and then 類型 give way before 商品 (its month) or the price in 條件 is cut
+    it.each([[1200, []], [900, ['帳戶']], [820, ['帳戶', '有效期']], [760, ['帳戶', '有效期', '現價／距離']],
+        [660, ['帳戶', '有效期', '現價／距離', '類型']]] as [number, string[]][])('at %spx these columns give way: %s', (width, gone) => {
+        m.sources = sources({ triggers: [trig({ pending: { price: 1, at: 1, reason: 'restart' } })] });
+        const r = at(width);
+        const shown = ALL.filter(h => !gone.includes(h));
+        expect(heads(r)).toEqual(shown);
+        expect(r.root.findAll(n => n.type === 'col')).toHaveLength(shown.length);
+        expect(r.root.find(n => n.type === 'td' && text(n) === '需要你處理').props.colSpan).toBe(shown.length);
+        const cells = r.root.findAll(n => n.type === 'td' && n.parent!.props['aria-expanded'] === false);
+        expect(cells).toHaveLength(shown.length);
+        expect(cells.at(-1)!.props.className).toContain(styles.opsCell);
+        expect(cells.at(-1)!.findAll(n => n.type === 'button' && n.props['data-testid'] === 'cond-delete')).toHaveLength(1);
+        // fixed columns leave 條件 at least 150px
+        const fixed = r.root.findAll(n => n.type === 'col').reduce((w, c) => w + (c.props.style?.width ?? 0), 0);
+        expect(width - fixed).toBeGreaterThanOrEqual(150);
+    });
+
+    it('操作 is as wide as its widest row, not a fixed set of slots', () => {
+        const ops = () => at(1200).root.findAll(n => n.type === 'col').at(-1)!.props.style.width as number;
+        m.sources = sources({ triggers: [trig()] }); // 修改、暫停、刪除
+        const icons = ops();
+        m.sources = sources({ triggers: [trig({ pending: { price: 1, at: 1, reason: 'restart' } })] }); // 現在送出、其他、刪除
+        expect(icons).toBeLessThan(ops());
+        expect(ops()).toBeLessThan(196);
+    });
+
+    it.each([
+        ['≤ 47,900 停損', ['≤ 47,900', '停損']],
+        ['停損 47,900 · 停利 48,300', ['停損 47,900', '· 停利 48,300']],
+        ['對手價 ≤ 47,900 停損 · ≥ 48,300 停利', ['對手價 ≤ 47,900', '停損', '· ≥ 48,300', '停利']],
+        ['停損 成交價−50 檔 · 停利 +100 檔 · 移動停損', ['停損 成交價−50 檔', '· 停利 +100 檔', '· 移動停損']],
+        ['13:25 括號單時間出場', ['13:25', '括號單時間出場']],
+        ['全平並取消', ['全平並取消']],
+        ['停損 47,900（移動中） · 停利 48,300', ['停損 47,900', '（移動中）', '· 停利 48,300']],
+        ['13:25 全平並取消（此商品）', ['13:25', '全平並取消', '（此商品）']],
+    ])('條件 is cut between its parts, never inside a price: %s', (condition, parts) => {
+        expect(conditionParts(condition)).toEqual(parts);
+    });
+
+    it('「…」 follows the width 條件 really has: a new 待確認 row widens 操作 and takes it from 條件', () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let over = false;
+        const node = { getBoundingClientRect: () => ({ width: 700 }), clientHeight: 18, get scrollHeight() { return over ? 36 : 18; } };
+        const oco = [trig({ id: 'u', group: 'g', condition: 'above', price: 48400, action: 'Buy' }), trig({ id: 'd', group: 'g' })];
+        let r!: ReactTestRenderer;
+        m.sources = sources({ triggers: oco });
+        act(() => { r = create(createElement(ConditionalPanel, { contract: null }), { createNodeMock: () => node }); });
+        const more = () => r.root.findAll(n => n.type === 'span' && n.props.className === styles.conditionMore).length;
+        expect(more()).toBe(0);
+        over = true;
+        m.sources = sources({ triggers: [...oco, trig({ id: 'p', code: '2330', orderCode: '2330', price: 1080, pending: { price: 1, at: 1, reason: 'restart' } })] });
+        act(() => { r.update(createElement(ConditionalPanel, { contract: null })); });
+        expect(more()).toBe(2); // the old row too, not only the new one
+    });
+
+    it('the 背景／視窗 tag has its own room and is never cut with the text', () => {
+        const width = (r: ReactTestRenderer, head: string) => r.root.findAll(n => n.type === 'col')[heads(r).indexOf(head)]!.props.style.width as number;
+        m.sources = sources({ triggers: [trig({ pending: { price: 1, at: 1, reason: 'restart' } })] });
+        const plain = [width(at(660), '方向／數量'), width(at(1200), '類型')];
+        m.bgOn = true;
+        const narrow = at(660), wide = at(1200);
+        expect([width(narrow, '方向／數量'), width(wide, '類型')]).toEqual(plain.map(w => w + 16));
+        for (const r of [narrow, wide]) {
+            const tag = r.root.find(n => n.type === 'span' && n.props.role === 'img');
+            expect(tag.parent!.parent!.props.className).toBe(styles.withTag);
         }
+        m.bgOn = false;
+    });
+
+    it('已結束 with nothing to press has no 操作 column; its details span the rest', async () => {
+        m.sources = sources({ triggers: [trig()], ended: [{ id: 'x', trigger: trig({ id: 'x' }), reason: 'cancelled', at: Date.now() }] });
+        const r = render();
+        expect(heads(r)).toContain('操作');
+        await click(r.root.findAll(n => n.type === 'button' && n.props.role === 'tab').find(b => text(b).includes('已結束'))!);
+        expect(heads(r)).toEqual(['商品', '類型', '方向／數量', '條件', '現價／距離', '狀態', '結束時間', '帳戶']);
+        expect(r.root.findAll(n => n.type === 'col')).toHaveLength(8);
+        await act(async () => { r.root.find(n => n.type === 'tr' && n.props['aria-expanded'] === false).props.onClick(); });
+        expect(r.root.findAll(n => n.type === 'td' && n.props.colSpan === 8)).toHaveLength(1);
     });
 
     it('背景持續執行 on: each row says where it runs; off: no label', () => {

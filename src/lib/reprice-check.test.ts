@@ -1,16 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../test/server-mode-confirmed';
+import { ensureServerMode } from './server-mode-ready';
 import type { Account } from './types/portfolio';
 import type { ContractInfo } from './types/contract';
 import type { Trade } from './types/order';
 
-const m = vi.hoisted(() => ({ accounts: [] as Account[], trades: [] as Trade[], post: vi.fn(), get: vi.fn(), ensure: vi.fn() }));
+const m = vi.hoisted(() => ({ accounts: [] as Account[], trades: [] as Trade[], post: vi.fn(), get: vi.fn(), ensure: vi.fn(), quote: vi.fn() }));
+vi.mock('./stream', async original => ({ ...await original<object>(), getQuote: m.quote }));
 vi.mock('./api', async original => ({ ...await original<object>(), apiPost: m.post, apiGet: m.get }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }), hasOrdersBaseline: () => true, cancelCacheTrusted: vi.fn(), locallyCancelled: vi.fn() }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure }));
 import { cancelOrder, updateOrderPrice } from './shioaji';
 import { REPRICE_CHECK_MS } from './reprice-check';
-import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
+import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from './server-info-store';
+import { getApiBase } from './runtime';
 import { clearTickBands, setTickBands } from './tick-bands';
 
 const NOW = Date.UTC(2026, 11, 22, 2, 0); // 12/22（二）10:00 台北
@@ -36,6 +40,7 @@ const sent = () => m.post.mock.calls.filter(c => c[0] === '/api/v1/order/update_
 
 beforeEach(() => {
     vi.clearAllMocks();
+    m.quote.mockReset();
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     clearTickBands();
@@ -190,6 +195,17 @@ it('選擇權級距未載入不擋；載入後才檢查跳動點', async () => {
     await expect(updateOrderPrice('id', 25.5)).rejects.toMatchObject({ message: expect.stringContaining('不在跳動點上') });
     expect(sent()).toEqual([5.1, 5.2]);
 });
+it('選擇權夜盤：和即時價比，明顯打錯才擋；沒有即時價不擋，也不重查商品（#659）', async () => {
+    vi.setSystemTime(new Date('2026-12-22T21:00:00+08:00'));
+    setup({ ...TXF, code: 'TXO38000A7', security_type: 'OPT', reference: 72, limit_up: 3890, limit_down: 0.1 } as ContractInfo);
+    await updateOrderPrice('id', 5000);
+    m.quote.mockReturnValue({ tick: { close: '500', date: '2026-12-22', time: '20:59:00' } });
+    await updateOrderPrice('id', 4000);
+    expect(sent()).toEqual([5000, 4000]);
+    await expect(updateOrderPrice('id', 5000)).rejects.toMatchObject({ mutationNotStarted: true, message: '委託價 5,000 離現價 500 太遠，請確認有沒有打錯，未送出改價' });
+    expect(sent()).toEqual([5000, 4000]);
+    expect(m.get).not.toHaveBeenCalled();
+});
 it.each([['020000', 'TSE'], ['23301', 'TSE'], ['6999', 'OES']])('級距不確定的證券（%s，%s）不檢查跳動點', async (code, exchange) => {
     setup(stock({ code, exchange, limit_up: 0, limit_down: 0 } as never));
     await updateOrderPrice('id', 112.35);
@@ -202,4 +218,17 @@ it('查商品期間模擬／正式模式改變就不送', async () => {
     m.ensure.mockImplementation(async () => { mode(false); return TXF; });
     await expect(updateOrderPrice('id', 38000)).rejects.toMatchObject({ mutationNotStarted: true });
     expect(sent()).toEqual([]);
+});
+
+it('模式無法確認就不送改價；刪單不問模式', async () => {
+    forgetServerInfo(getApiBase());
+    setup(TXF);
+    vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
+    await expect(updateOrderPrice('id', 38000)).rejects.toMatchObject({ mutationNotStarted: true });
+    expect(m.post).not.toHaveBeenCalled();
+    vi.mocked(ensureServerMode).mockClear();
+    void cancelOrder('id').catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ensureServerMode).not.toHaveBeenCalled();
+    expect(m.post.mock.calls.map(c => c[0])).toContain('/api/v1/order/cancel_order');
 });

@@ -2,6 +2,7 @@
 // what it will do, and the second deliberate click.
 
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -152,6 +153,10 @@ describe('FlattenDialog', () => {
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         expect(text(r.root).split('2330 仍有 7000')).toHaveLength(2); // once, not in the summary and again below it
+        m.run.mockClear();
+        await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); }); // it took the place of 確認全平: too fast
+        expect(m.run).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
         expect(m.run).toHaveBeenLastCalledWith({ type: 'code', codes: ['2330'], account: acct });
     });
@@ -170,6 +175,7 @@ describe('FlattenDialog', () => {
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         m.run.mockClear();
+        vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
         expect(m.run.mock.calls.map(c => c[0])).toEqual([
             { type: 'code', codes: ['2330'], account: a1 }, { type: 'code', codes: ['2317'], account: a2 }]);
@@ -186,6 +192,7 @@ describe('FlattenDialog', () => {
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         m.run.mockClear();
         m.env = 'srv|production';
+        vi.advanceTimersByTime(500);
         try {
             await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
             expect(m.run).not.toHaveBeenCalled();

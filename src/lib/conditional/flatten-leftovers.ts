@@ -12,6 +12,9 @@ export interface FlattenLeftover {
     at: number;
     env: string | null;
     order: RemainingOrder;
+    /** #661 the last close's answer is not known: it may stand, so 再平倉 leaves
+     * this product out until the user has checked it */
+    unknown?: boolean;
 }
 
 let items: readonly FlattenLeftover[] = [];
@@ -23,13 +26,20 @@ const keyOf = (o: Pick<FlattenOrder, 'account' | 'code'>) => `${o.account.accoun
 /** After a run: the products it sent for now hold exactly `remaining`
  * (older entries for those products are replaced or cleared). */
 export function recordFlattenLeftovers(sentFor: readonly Pick<FlattenOrder, 'account' | 'code'>[],
-    remaining: readonly FlattenLeftover['order'][], env: string | null, now = Date.now()): void {
+    remaining: readonly FlattenLeftover['order'][], env: string | null, now = Date.now(),
+    unsettled: readonly Pick<FlattenOrder, 'account' | 'code'>[] = []): void {
+    const unknown = new Set(unsettled.map(keyOf));
     const touched = new Set([...sentFor, ...remaining].map(keyOf));
     items = [
         ...items.filter(i => !touched.has(keyOf(i.order))),
-        ...remaining.map(order => ({ id: `${keyOf(order)}@${now}`, at: now, env, order })),
+        ...remaining.map(order => ({ id: `${keyOf(order)}@${now}`, at: now, env, order, ...(unknown.has(keyOf(order)) ? { unknown: true } : {}) })),
     ];
     emit();
+}
+
+/** #661 the last close of this product may stand and nobody checked it yet. */
+export function isCloseUnknown(o: Pick<FlattenOrder, 'account' | 'code'>, env: string | null): boolean {
+    return items.some(i => i.unknown && i.env === env && keyOf(i.order) === keyOf(o));
 }
 
 export function dismissFlattenLeftover(id: string): void {

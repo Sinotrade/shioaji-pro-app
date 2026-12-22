@@ -42,3 +42,19 @@ export function mainFlashSelection(): { S: Account | null; F: Account | null } {
 }
 
 export const ACCOUNT_CHANGED_MESSAGE = '確認期間帳戶已變更或不可用，未送出，請重新確認';
+/** 按下送出後、等 /info 的那一下改了內容 */
+export const ORDER_INPUT_CHANGED_MESSAGE = '按下送出後帳戶、商品或委託內容已變更，這筆沒有送出，請重新確認';
+
+/**
+ * 按下當下記住選擇的帳戶；等待之後呼叫回傳的函式取得它，期間改選了就丟錯。
+ * 模式未知時未簽署的模擬帳戶暫時不可交易，所以這裡先記選擇，等待後才檢查能不能交易。
+ */
+export function pressedAccount(type: 'S' | 'F'): () => Account | undefined {
+    const pick = () => { const s = getAccountState(); return type === 'S' ? s.selectedStock : s.selectedFutures; };
+    const pressed = pick();
+    return () => {
+        const now = pick();
+        if (pressed ? !accountMatches(now, pressed) : now) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
+        return captureSelectedAccount(type);
+    };
+}

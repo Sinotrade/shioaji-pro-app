@@ -20,6 +20,7 @@
 
 import type { TrailRules } from './conditional/trailing';
 import { isExchangeReturn, type OrderEventReport, type OrderReport } from './order-report';
+import { isOrderRefused, isRefusalReport } from './order-refusal';
 import { reportBody } from './portfolio-projection';
 import type { Action, StockOrderLot, Trade } from './types/order';
 
@@ -429,17 +430,23 @@ function cancellation(r: OrderReport, account: AccountRef) {
 }
 
 export function exitRowFinality(e: BracketExit, trade: Trade): ListingFinality {
-    return listingRowFinality({ order: { quantity: e.quantity }, status: trade.status }, e.filled, e[cancelled]);
+    return listingRowFinality({ order: { quantity: e.quantity, ordno: trade.order?.ordno }, status: trade.status }, e.filled, e[cancelled]);
 }
 
 /** History line of a stop / take that waits for another exit of its position. */
 export const EXIT_WAIT_TEXT = '可平倉數量已被其他出場委託保留，等它結束後依剩餘部位送出';
+
+/** History line of a stop that was touched and waits for the position. */
+export const POSITION_WAIT_TEXT = '已觸價，剛有成交，等持倉更新後送出';
 
 /** Why a stop that waited is held as 待確認 instead of sent. */
 export const EXIT_HOLD_TEXT = {
     working: '前一張出場委託一直沒有結束',
     fills: '前一張出場委託的成交數量無法確認',
     position: '前一張出場委託結束後，剩餘部位無法確認',
+    unsettled: '剛成交的委託還沒算進持倉，剩餘部位無法確認',
+    touched: '已觸價，等持倉更新時程式重新啟動或行情中斷',
+    resting: '可平倉數量被掛單中的限價出場單保留',
     silent: '前一張出場委託結束時行情已中斷',
     closed: '前一張出場委託結束時已收盤',
 } as const;
@@ -464,7 +471,7 @@ export function applyEntryOrderReport(p: BracketPlan, report: OrderEventReport, 
     if (report.kind !== 'order' || report.id !== p.orderId || report.market !== p.market) return p;
     if (reportAccountMatches(report, p.account) === false) return p;
     if (p.entryClosed) return p;
-    if (report.opType === 'New' && report.failed) return closeEntry(p, now);
+    if (isRefusalReport(report)) return closeEntry(p, now);
     if (!endsRemainder(report)) return p;
     const qty = cancellation(report, p.account) ?? p[cancelled];
     if (p.filled + (qty ?? 0) === (p.tier?.entryQuantity ?? p.quantity)) return closeEntry(p, now);
@@ -535,7 +542,7 @@ function optionalQuantity(v: unknown): number | undefined | null {
  * - counts that contradict each other: inconsistent (no evidence).
  */
 export function listingRowFinality(row: unknown, refreshedHeld?: number, reportedCancel = 0): ListingFinality {
-    const r = (row ?? {}) as { order?: { quantity?: unknown }; status?: Record<string, unknown> };
+    const r = (row ?? {}) as { order?: { quantity?: unknown; ordno?: string }; status?: Record<string, unknown> };
     const st = r.status ?? {};
     const qty = exactQuantity(r.order?.quantity, true);
     const cancelled = optionalQuantity(st.cancel_quantity);
@@ -575,7 +582,7 @@ export function listingRowFinality(row: unknown, refreshedHeld?: number, reporte
     }
     if (status === 'PartFilled' && filled === 0) return 'inconsistent';
     if (status === 'Cancelled') return counted && gone === qty ? 'ended' : 'inconsistent';
-    if (status === 'Failed') return 'ended';
+    if (status === 'Failed') return isOrderRefused({ order: r.order, status: st }) ? 'ended' : 'working';
     if (counted && gone === qty) return filled === qty ? 'filled' : 'ended';
     return 'working';
 }
@@ -595,7 +602,7 @@ export function applyExitFill<E extends BracketExit>(exit: E, fill: FillEvidence
 export function applyExitOrderReport<E extends BracketExit>(exit: E, report: OrderEventReport, account: AccountRef, now: number): E {
     if (report.kind !== 'order' || report.id !== exit.orderId) return exit;
     if (reportAccountMatches(report, account) === false) return exit;
-    const ended = (report.opType === 'New' && report.failed) || endsRemainder(report);
+    const ended = isRefusalReport(report) || endsRemainder(report);
     if (!ended || exit.status === 'filled') return exit;
     const qty = cancellation(report, account) ?? exit[cancelled];
     if (exit.status === 'incomplete' && qty === exit[cancelled]) return exit;

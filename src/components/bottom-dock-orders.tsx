@@ -2,10 +2,10 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/worki
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
-import { CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
-import { classifyOrderError } from '../lib/order-outcome';
+import { classifyOrderError, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -19,6 +19,7 @@ import {
     updateOrderPrice,
     updateOrderQty,
 } from '../lib/shioaji';
+import { changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { notify } from '../lib/trade';
 import type { Trade } from '../lib/types/order';
@@ -229,6 +230,7 @@ export function OrderEditor({
         }
         if (valid) {
             noteOrderTraceEntry([trade.order.id], 'orders tab');
+            const sentAt = Date.now();
             const req =
                 field === 'qty'
                     ? updateOrderQty(trade.order.id, remaining - n)
@@ -237,10 +239,20 @@ export function OrderEditor({
                 notify({
                     kind: 'info',
                     title: field === 'qty' ? '改量已送出' : '改價已送出',
-                    body: `${trade.contract.code} → ${n}；等待回報確認，請手動更新委託核對`,
+                    body: `${trade.contract.code} → ${n}；等待確認`,
                 });
                 onChanged();
-            }).catch((err) =>
+                void changeResult(trade, field === 'qty' ? { kind: 'qty', quantity: remaining - n } : { kind: 'price', price: n }, sentAt)
+                    .then(r => { if (r === 'unconfirmed') notify(changeUnconfirmedNotice(field === 'qty' ? '減量' : '改價', `${trade.contract.code} → ${n}`)); });
+            }).catch((err) => {
+                if (classifyOrderError(err) === 'unknown') {
+                    reportOrderError(field === 'qty' ? '改量' : '改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                    return;
+                }
+                if ((err as { orderRefused?: boolean } | null)?.orderRefused) {
+                    notify({ kind: 'err', title: field === 'qty' ? '改量被拒' : '改價被拒', body: (err instanceof Error ? err.message : String(err)).replace(/^400\s+/, '') });
+                    return;
+                }
                 notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {
                     // 送出前就擋下（價格超出漲跌停、不在跳動點…）：確定沒送出，不寫「結果未知」
                     kind: 'err',
@@ -250,8 +262,8 @@ export function OrderEditor({
                     kind: 'err',
                     title: field === 'qty' ? '改量失敗或結果未知' : '改價失敗或結果未知',
                     body: `${err instanceof Error ? err.message : String(err)}；請手動更新委託確認，勿自動重送`,
-                }),
-            );
+                });
+            });
         }
         setEditing(false);
     };
@@ -503,7 +515,8 @@ export function OrdersPane({
         setBusy({ done: 0, total: targets.length });
         const results = await cancelEligible(targets, ids => {
             noteOrderTraceEntry(ids, 'orders tab');
-            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b));
+            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b),
+                undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE));
         });
         setBusy(null);
         setSelected(new Set());

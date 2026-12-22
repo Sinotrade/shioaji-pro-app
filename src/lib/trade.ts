@@ -1,3 +1,4 @@
+import { unknownOrderId } from './order-refusal';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { warrantExitBySharesProblem, warrantMarketOrderBlock, warrantOrderProblem } from './warrant-rules';
 import { canTrade } from './account-tradable';
@@ -6,7 +7,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
 import { voiceIntentSend } from './broadcast/broadcast-intent';
 import { isSharedOrder, isUnidentified, orderRowId } from './shared-order';
-import { cancelEligible, cancellationSummary } from './trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
@@ -27,6 +28,7 @@ import {
 import { getStreamStatus } from './stream';
 import { getTradingMirrorFresh } from './trading-mirror-lease';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
+import { ensureServerMode } from './server-mode-ready';
 import type { ContractBase, ContractInfo } from './types/contract';
 import type { Account } from './types/portfolio';
 import {
@@ -215,6 +217,7 @@ export async function placeQuickOrder(
     const sameServerMode = opts?.serverMode ?? captureServerMode();
     const capturedAccount = opts?.account ?? (isFuturesContract(contract) ? getAccountState().selectedFutures : getAccountState().selectedStock) ?? undefined;
     assertTradingLive();
+    if ((opts?.source ?? 'manual') === 'manual') await ensureServerMode(sameServerMode, { dialog: opts?.ocType !== 'Cover' });
     if (contract.security_type === 'IND') {
         throw mutationNotStartedError('指數商品僅提供行情，不可下單');
     }
@@ -377,7 +380,7 @@ export async function placeQuickOrder(
         settleHold?.(trade?.order?.id ?? undefined);
         return trade;
     }, (e: unknown) => {
-        settleHold?.((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted ? null : undefined);
+        settleHold?.((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted ? null : unknownOrderId(e));
         throw e;
     });
 }
@@ -443,13 +446,16 @@ export async function placeStockExitByShares(
          * （實測審查發現：平倉 1500 股只會念出零股那筆，還少了「平倉」）。
          */
         voiceLabel?: string;
+        /** 按下當下記好的伺服器模式閘門；缺省為現在 */
+        serverMode?: ServerModeGuard;
     },
 ): Promise<Trade[]> {
     const capturedAccount = account ?? getAccountState().selectedStock ?? undefined;
     const base = getApiBase();
     // 一次確認、兩腳送出：整批用同一個伺服器模式閘門，任一腳之前變了就不送
-    const serverMode = captureServerMode();
+    const serverMode = opts?.serverMode ?? captureServerMode();
     assertTradingLive();
+    await ensureServerMode(serverMode);
     if (!capturedAccount || capturedAccount.account_type !== 'S') throw mutationNotStartedError('缺少股票平倉帳戶');
     if (contractMarket(contract.security_type) !== 'S') throw mutationNotStartedError('股票股數平倉僅支援股票');
     if (!Number.isSafeInteger(shares) || shares <= 0) throw mutationNotStartedError('平倉股數必須是正整數');
@@ -589,7 +595,7 @@ export async function cancelAllOrders(): Promise<number> {
     const working = all.filter((t) =>
         remainingWorkingOrderQuantity(t) > 0,
     );
-    const results = await cancelEligible(working, cancelOrders);
+    const results = await cancelEligible(working, ids => cancelOrders(ids, undefined, undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
     const summary = cancellationSummary(results, all.some(isSharedOrder));
     const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
     notify({

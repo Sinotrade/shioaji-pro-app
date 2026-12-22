@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
@@ -57,6 +57,7 @@ import {
 } from '../lib/chart-interval';
 import { anchoredBarTime, bucketAnchorKind } from '../lib/chart-bucket-anchor';
 import { ChartIntervalPicker } from './chart-interval-picker';
+import { useChartShortcuts } from '../hooks/use-chart-shortcuts';
 import {
     chartHasFocus,
     inOrderLabelArea,
@@ -121,9 +122,11 @@ import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
 import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
+import { changeNotAppliedLater, changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
+import { realTrade } from '../lib/trial-frame';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -852,7 +855,7 @@ export function CandleChart({
         { oddLot: true },
     );
     const oddLastRef = useRef<number | null>(null);
-    oddLastRef.current = oddChartQuote?.tick && Number(oddChartQuote.tick.close) > 0 ? Number(oddChartQuote.tick.close) : null;
+    oddLastRef.current = Number(realTrade(oddChartQuote)?.close) || null; // 試撮不算成交
 
     // legend readout — crosshair position when hovering, latest bar otherwise
     const fmtLegendVal = (v: number, precision?: number) =>
@@ -2366,23 +2369,30 @@ export function CandleChart({
                 const orig =
                     d.trade.status.modified_price || d.trade.order.price;
                 if (d.price === orig) return;
+                const change = `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`;
+                // 委託價沒變時 orderKey 不變，畫線 effect 不會重跑。
+                const restoreLine = () => {
+                    if (orderLinesRef.current.get(d.trade.order.id) !== d.line) return;
+                    // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
+                    if (dragging?.line === d.line) dragging.originalPrice = orig;
+                    else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
+                };
+                const sentAt = Date.now();
                 updateOrderPrice(d.trade.order.id, d.price)
                     .then(() => {
-                        notify({
-                            kind: 'ok',
-                            title: '改價已送出',
-                            body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
-                        });
+                        notify({ kind: 'info', title: '改價已送出', body: `${change}；等待確認` });
                         onOrdersChangedRef.current?.();
+                        void changeResult(d.trade, { kind: 'price', price: d.price }, sentAt).then(r => {
+                            if (r === 'refused') restoreLine();
+                            if (r !== 'unconfirmed') return;
+                            // 可能只是慢：線先留在新價格，之後的回報或更新委託看出沒改成才拉回
+                            notify(changeUnconfirmedNotice('改價', change));
+                            void changeNotAppliedLater(d.trade, { kind: 'price', price: d.price }, sentAt).then(unchanged => { if (unchanged) restoreLine(); });
+                        });
                     })
                     .catch((err) => {
-                        // 失敗時委託價沒變，orderKey 不變，畫線 effect 不會重跑。
-                        if (orderLinesRef.current.get(d.trade.order.id) === d.line) {
-                            // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
-                            if (dragging?.line === d.line) dragging.originalPrice = orig;
-                            else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
-                        }
-                        reportOrderError('改價', err, notify);
+                        restoreLine();
+                        reportOrderError('改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
                         onOrdersChangedRef.current?.();
                     });
             };
@@ -2731,6 +2741,11 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+    useChartShortcuts(hostRef, `.${styles.wrap}`, {
+        interval: (n) => { const id = favoriteIntervals[n - 1]; if (id) pickInterval(id); },
+        // 和工具列的按鈕一樣：沒有畫圖時不作用
+        hideDrawings: () => { if (drawings.allHidden || drawings.drawings.length) drawings.setAllHidden(!drawings.allHidden); },
+    });
     // 隱藏全部畫圖中（#406）：圖上寫明，免得以為畫圖不見了。各自隱藏的物件不算在內
     const hiddenDrawings = drawings.allHidden ? drawings.drawings.filter((d) => !d.hidden).length : 0;
     const fillTip = showFills && fillsEnabled && !fillListOpen && shownMode === 'observe' && !drawings.tool && fillView.hoveredFills.length > 0;
@@ -2968,7 +2983,7 @@ export function CandleChart({
             </div>
             <div className={styles.chartRow}>
             <ChartDrawingTools api={drawings} />
-            <div ref={hostRef} className={styles.chartHost}>
+            <div ref={hostRef} className={styles.chartHost} data-panel-focus>
                 {fillTip && <ChartFillDetails
                     fills={fillView.hoveredFills} bar={fillView.hoveredBar} accountId={orderAccountView.active?.account_id} allAccounts={!!fillAccounts}
                     privacy={privacy} up={fillColors.buy} down={fillColors.sell} decimalsFor={ohlcDecimals} tooltip compact={hostWidth > 0 && hostWidth < 380} dateless={hostWidth > 0 && hostWidth < 380 && tf.minutes < 1440}

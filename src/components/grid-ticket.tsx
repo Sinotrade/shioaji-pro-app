@@ -7,9 +7,12 @@
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
 
 import { RefreshCw, Zap } from 'lucide-react';
+import { mayBeWorking } from '../lib/order-refusal';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
@@ -25,7 +28,7 @@ import { useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import { isSharedOrder, SHARED_ORDER_REASON, SharedOrderError } from '../lib/shared-order';
-import { cancelEligible, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationSummary } from '../lib/trade-mutations';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import {
     cancelOrder,
@@ -37,12 +40,16 @@ import { getAliasFor } from '../lib/stream';
 import { isFuturesContract, notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import {
-    ACTIVE_ORDER_STATUSES,
     type Action,
     type Trade,
 } from '../lib/types/order';
 import { fmtPrice } from '../lib/utils/format';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
+import { nextSessionChange, sessionLimits, sessionStart } from '../lib/limit-state';
+import { marketTime } from '../lib/display-book';
+import { taipeiParts } from '../lib/conditional/session';
+import { useSnapshotBaseline } from '../hooks/use-display-book';
+import { useSessionValues } from '../hooks/use-session-values';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from '../lib/order-lot-preference';
 import * as styles from './order-ticket.css';
@@ -144,6 +151,8 @@ export function GridTicket({
     const captureContext = useOrderContext(contract, lot);
     const [armed, setArmed] = useState(false);
     const [follow, setFollow] = useState(false);
+    // 跟隨中但伺服器模式未知：暫停，確認後自己繼續
+    const [followPaused, setFollowPaused] = useState(false);
     const [busy, setBusy] = useState(false);
     const unitLabelId = useId();
     // account pinned by the running 動態跟隨 loop (display only)
@@ -153,8 +162,17 @@ export function GridTicket({
     // 盤中零股網格以零股行情為基準（另一個撮合市場，#204）；沒有零股
     // 成交也沒有零股五檔時等待，不用整股價格
     const oddQuote = useQuote(odd ? contract.code : null, { oddLot: true });
-    const last = gridBasePrice(odd, quote, oddQuote, contract.reference, p => roundToTick(contract, p));
+    // 選擇權夜盤：商品資料的參考價是日盤的，不當基準（#659）。只用這個時段的成交（即時或快照），都沒有就等
+    const { known, reference } = useSessionValues(contract);
+    const since = sessionStart();
+    const current = quote?.tick && marketTime(quote.tick.date, quote.tick.time) >= since ? quote : undefined;
+    const { snapshot } = useSnapshotBaseline(known || current ? '' : contract.code, undefined, known || current ? undefined : contract, since);
+    const last = known
+        ? gridBasePrice(odd, quote, oddQuote, reference, p => roundToTick(contract, p))
+        : gridBasePrice(odd, current, oddQuote, snapshot?.close, p => roundToTick(contract, p));
     const waitingOdd = odd && last === null;
+    const waitingTrade = !known && last === null;
+    const night = taipeiParts(since).h === 15;
     const localId = useMemo(() => `grid-local-${Date.now().toString(36)}-${++gridInstanceSeq}`, []);
     const instanceId = panelId ? `grid:${panelId}` : localId;
     const instanceRef = useRef(instanceId);
@@ -208,7 +226,7 @@ export function GridTicket({
         () =>
             trades.filter(
                 (t) =>
-                    ACTIVE_ORDER_STATUSES.has(t.status.status) &&
+                    mayBeWorking(t) &&
                     t.order.custom_field === GRID_TAG &&
                     (t.contract.code === contract.code ||
                         getAliasFor(t.contract.code) === contract.code),
@@ -221,12 +239,13 @@ export function GridTicket({
         const p = paramsRef.current;
         const s = sideRef.current;
         const out: number[] = [];
+        const limits = sessionLimits(c);
         for (let i = 0; i < p.levels; i++) {
             const offset = p.startOff + i * p.step;
             const price = stepPrice(c, base, s === 'Buy' ? -offset : offset);
             if (price <= 0) break;
-            if (c.limit_down > 0 && price < c.limit_down) break;
-            if (c.limit_up > 0 && price > c.limit_up) break;
+            if (limits.down > 0 && price < limits.down) break;
+            if (limits.up > 0 && price > limits.up) break;
             out.push(price);
         }
         return out;
@@ -293,7 +312,11 @@ export function GridTicket({
         // 從確認到送完都鎖住單位切換
         setBusy(true);
         try {
+            // 只有手動鋪單；動態跟隨的補單是自動的，由 pinAutoSendMode 檢查
+            await ensureServerMode(serverMode, { notDone: '這批沒有送出', dialog: true });
             await sendBatch(prices, gridAccount, batch);
+        } catch (e) {
+            notify({ kind: 'err', title: '鋪單未送出', body: e instanceof Error ? e.message : String(e) });
         } finally {
             setBusy(false);
         }
@@ -388,7 +411,7 @@ export function GridTicket({
             return;
         }
         setBusy(true);
-        const results = await cancelEligible(targets, cancelOrders);
+        const results = await cancelEligible(targets, ids => cancelOrders(ids, undefined, undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
         const summary = cancellationSummary(results);
         notify({
             kind: summary.kind,
@@ -425,8 +448,22 @@ export function GridTicket({
             return;
         }
         setFollowAccountShown(followAccount);
+        // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
+        const until = nextSessionChange(followContract.security_type);
+        const sessionOver = () => {
+            if (Date.now() < until) return false;
+            stop('交易時段已經換了，跟隨不會延續到新的時段；要繼續請重新啟動');
+            return true;
+        };
+        // 模式未知時整輪暫停（不撤也不補，梯子留在原處）；換成另一個模式就停止
+        const mode = pinAutoSendMode(state => {
+            if (state === 'changed') stop(AUTO_SEND_MODE_CHANGED);
+            else if (active) setFollowPaused(state === 'unknown');
+        });
+        setFollowPaused(mode.state() === 'unknown');
         const timer = setInterval(async () => {
-            if (!active) return;
+            if (!active || sessionOver()) return;
+            if (mode.state() !== 'same') { mode.ask(); return; }
             if (cycleBusy.current) return;
             const base = lastRef.current;
             if (base === null) return;
@@ -435,7 +472,7 @@ export function GridTicket({
             const cycle = { qtyPer: paramsRef.current.qtyPer, odd: paramsRef.current.odd, side: sideRef.current };
             if (cycle.odd !== followOdd) return;
             const changed = () => {
-                if (!active) return true;
+                if (!active || sessionOver() || mode.state() !== 'same') return true;
                 if (!isContextCurrent() || paramsRef.current.odd !== cycle.odd || sideRef.current !== cycle.side) {
                     stop(ORDER_CONTEXT_CHANGED_MESSAGE);
                     return true;
@@ -465,7 +502,7 @@ export function GridTicket({
                 const owners = readOwners();
                 const same = tradesRef.current.filter(
                     (t) =>
-                        ACTIVE_ORDER_STATUSES.has(t.status.status) &&
+                        mayBeWorking(t) &&
                         t.order.custom_field === GRID_TAG &&
                         t.order.action === cycle.side &&
                         isOddLot(t.order.order_lot) === followOdd &&
@@ -486,6 +523,7 @@ export function GridTicket({
                     ),
                 );
                 let ops = 0;
+                let refused = false;
                 for (const t of mine) {
                     if (ops >= MAX_OPS_PER_CYCLE || changed()) break;
                     if (!canTrade(followAccount) || !usableCapturedAccount(followAccount)) { stop('跟隨啟動時的帳戶已不可用'); return; }
@@ -500,12 +538,12 @@ export function GridTicket({
                             if (isNoTradePermissionError(error)) return true;
                             // A refusal before sending may be retried next
                             // cycle; anything else may have reached the broker.
-                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) return false;
+                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) { refused = true; return false; }
                             unresolvedCancels.current.add(t.order.id);
                             notify({
                                 kind: 'err',
                                 title: '鋪單跟隨：刪單未確認',
-                                body: `${t.contract.code} @${fmtPrice(t.status.modified_price || t.order.price)}：${error instanceof Error ? error.message : String(error)}。此筆不再自動處理，請手動更新委託核對`,
+                                body: `${t.contract.code} @${fmtPrice(t.status.modified_price || t.order.price)}：${error instanceof Error ? error.message : String(error)}。此筆不再自動處理，確認前不補新的檔位；請手動更新委託核對`,
                             });
                             return false;
                         });
@@ -516,7 +554,10 @@ export function GridTicket({
                 for (const [k, ts] of recentPlace.current) {
                     if (now - ts > RECENT_MS) recentPlace.current.delete(k);
                 }
-                for (const k of desired) {
+                // one of ours may still work outside the range: another level
+                // now would be one order too many (#654)
+                const held = refused || mine.some(t => unresolvedCancels.current.has(t.order.id));
+                for (const k of held ? [] : desired) {
                     if (ops >= MAX_OPS_PER_CYCLE || changed()) break;
                     if (!canTrade(followAccount) || !usableCapturedAccount(followAccount)) { stop('跟隨啟動時的帳戶已不可用'); return; }
                     // skip levels visible in trades OR placed moments ago
@@ -530,6 +571,8 @@ export function GridTicket({
                         }
                         ops += 1;
                         const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, beforeDispatch }).then(() => null, (e: unknown) => e);
+                        // 送出前模式變成未知：沒有送，恢復後要能馬上補這一檔
+                        if (failure !== null && mode.state() === 'unknown' && (failure as { mutationNotStarted?: unknown }).mutationNotStarted === true) recentPlace.current.delete(k);
                         // 金鑰沒有交易權限（403）：之後每輪都會被擋，停止跟隨並說明
                         if (failure !== null && isNoTradePermissionError(failure)) { stop(NO_TRADE_PERMISSION_TEXT); return; }
                         // 結果不確定：委託可能已成立。停止跟隨，不然 recentPlace 過期後會把它當成缺單再補一次
@@ -548,6 +591,8 @@ export function GridTicket({
         return () => {
             active = false;
             clearInterval(timer);
+            mode.stop();
+            setFollowPaused(false);
             setFollowAccountShown(null);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -653,6 +698,14 @@ export function GridTicket({
                 </span>
             )}
 
+            {waitingTrade && (
+                <span className={styles.costRow}>
+                    {night
+                        ? '夜盤還沒有成交，日盤的參考價不能當鋪單基準；有成交後就能鋪單'
+                        : '還沒有今天的參考價，也還沒有成交；有成交後就能鋪單'}
+                </span>
+            )}
+
             <button
                 className={flash.armBtn[armed ? 'on' : 'off']}
                 onClick={() => {
@@ -682,6 +735,8 @@ export function GridTicket({
                         ? '⚠ 未連線'
                         : waitingOdd
                           ? '等待零股行情'
+                          : waitingTrade
+                          ? night ? '等待夜盤成交' : '等待成交'
                           : busy
                           ? '處理中…'
                           : `鋪 ${preview.length} 檔`}
@@ -705,12 +760,19 @@ export function GridTicket({
                 {follow ? (
                     <>
                         <RefreshCw size={10} style={{ verticalAlign: '-1px' }} />{' '}
-                        動態跟隨中（每 2.5s 校正）
+                        {followPaused ? '動態跟隨暫停中' : '動態跟隨中（每 2.5s 校正）'}
                     </>
                 ) : (
                     '動態跟隨現價'
                 )}
             </button>
+            {follow && followPaused && (
+                <span className={styles.costRow} role='status'>
+                    <span className={panel.statusText.err}>
+                        還無法確認伺服器是模擬還是正式環境，先不撤也不補；確認和啟動時相同後會自動繼續
+                    </span>
+                </span>
+            )}
             {follow && followAccountShown && (
                 <span className={styles.costRow} title='動態跟隨啟動時固定的下單帳戶'>
                     跟隨帳戶 {followAccountShown.broker_id}-{maskAccountId(followAccountShown.account_id, priv)}

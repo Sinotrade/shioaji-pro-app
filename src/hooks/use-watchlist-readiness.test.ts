@@ -29,7 +29,7 @@ vi.mock('../lib/shioaji', () => ({
 vi.mock('../lib/contracts-cache', () => ({
     ensureContract: mocks.resolve,
     primeContract: vi.fn(),
-    refreshCachedContracts: vi.fn(),
+    keepWarrantDetails: (c: unknown) => c,
 }));
 vi.mock('../lib/stream', () => ({
     onContractEvent: (handler: NonNullable<typeof mocks.contractEvent>) => {
