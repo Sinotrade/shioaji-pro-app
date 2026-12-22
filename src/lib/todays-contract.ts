@@ -37,7 +37,8 @@ function readContract(code: string): { until: number; read: Promise<ContractInfo
     return entry;
 }
 
-export async function todaysContract<T extends ContractBase>(contract: T): Promise<T> {
+/** null: the App's copy is old and today's could not be read in time. */
+export async function readTodaysContract<T extends ContractBase>(contract: T): Promise<T | null> {
     const date = (contract as Partial<ContractInfo>).update_date;
     if (contract.security_type !== 'STK' || contract.region === 'US' || !date || isTodays(date)) return contract;
     const { until, read } = readContract(contract.code);
@@ -46,5 +47,10 @@ export async function todaysContract<T extends ContractBase>(contract: T): Promi
         read,
         new Promise<null>(done => { timer = setTimeout(() => done(null), Math.max(0, until - Date.now())); }),
     ]).finally(() => clearTimeout(timer));
-    return fresh ? { ...contract, ...fresh } : contract;
+    return fresh ? { ...contract, ...fresh } : null;
+}
+
+/** For an order that goes out even so (a stop): the App's copy when today's is not read. */
+export async function todaysContract<T extends ContractBase>(contract: T): Promise<T> {
+    return await readTodaysContract(contract) ?? contract;
 }

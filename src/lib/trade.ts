@@ -17,7 +17,7 @@ import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrder
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
 import { matchIntervalMin, nextMatchText, noLimitOrderProblem, refusesMarket } from './no-limit';
 import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
-import { todaysContract } from './todays-contract';
+import { readTodaysContract, todaysContract } from './todays-contract';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
 import type { ManualExitCheck } from './conditional/exit-intent';
 import {
@@ -505,7 +505,10 @@ export async function placeStockExitByShares(
     const odd = shares % 1000;
     const warrantProblem = warrantExitBySharesProblem(contract, shares);
     if (warrantProblem) throw mutationNotStartedError(`${warrantProblem}，尚未送出任何分單`);
-    contract = await todaysContract(contract);
+    // 手動平倉不用昨天的漲跌停價與撮合方式：讀不到就不送（停損照樣送，見 trigger-engine）
+    const today = await readTodaysContract(contract);
+    if (!today) throw mutationNotStartedError('讀不到今天的商品資料，無法確認漲跌停價與撮合方式，尚未送出任何分單，請過幾秒再按一次平倉');
+    contract = today;
     // 沒有漲跌幅限制：整張與零股都送同一個限價（漲跌停欄位是 99999.95／0.01，不是價格）；
     // 分盤集合競價：漲跌停價限價 ROD，等下一次撮合
     const every = lots > 0 ? matchIntervalMin(contract) : null;

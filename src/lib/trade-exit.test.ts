@@ -3,14 +3,14 @@ import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
-const m = vi.hoisted(() => ({ base: 'fixture', live: 'live', confirm: vi.fn(), stock: vi.fn(), future: vi.fn(), fetch: vi.fn(), cancel: vi.fn(), health: vi.fn(), snapshots: vi.fn(), settings: { confirmManualOrders: true }, continuous: false, trades: [] as unknown[], risk: vi.fn(), accounts: [] as Account[], selected: undefined as Account | undefined }));
+const m = vi.hoisted(() => ({ base: 'fixture', live: 'live', confirm: vi.fn(), stock: vi.fn(), future: vi.fn(), fetch: vi.fn(), cancel: vi.fn(), resolve: vi.fn(), health: vi.fn(), snapshots: vi.fn(), settings: { confirmManualOrders: true }, continuous: false, trades: [] as unknown[], risk: vi.fn(), accounts: [] as Account[], selected: undefined as Account | undefined }));
 vi.mock('./runtime', () => ({ getApiBase: () => m.base }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedStock: m.selected, selectedFutures: m.selected?.account_type === 'F' ? m.selected : undefined }) }));
 vi.mock('./activity', () => ({ trackActivity: vi.fn() }));
 vi.mock('./order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('./risk', () => ({ dailyLossLimitReached: () => false, checkOrderAllowed: m.risk, getRiskSettings: () => m.settings }));
 vi.mock('./stream', () => ({ getStreamStatus: () => m.live }));
-vi.mock('./shioaji', () => ({ placeStockOrder: m.stock, fetchSnapshots: m.snapshots, placeFuturesOrder: m.future, fetchTrades: m.fetch, cancelOrder: m.cancel, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancel(id))), fetchTradeCacheHealth: m.health }));
+vi.mock('./shioaji', () => ({ resolveContract: m.resolve, placeStockOrder: m.stock, fetchSnapshots: m.snapshots, placeFuturesOrder: m.future, fetchTrades: m.fetch, cancelOrder: m.cancel, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancel(id))), fetchTradeCacheHealth: m.health }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, getTradingState: () => ({ trades: m.trades, positions: [], queries: {} }) }));
 import { placeStockExitByShares, placeQuickOrder, cancelAllOrders, onNotice } from './trade';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from './server-info-store';
@@ -55,6 +55,30 @@ it('keeps the captured stock account on both legs after selection changes during
     expect(m.stock.mock.calls.map(c => c[2])).toEqual([account,account]);
     expect(m.stock.mock.calls[0]![1]).toMatchObject({quantity:1,order_lot:'Common'});
     expect(m.stock.mock.calls[1]![1]).toMatchObject({quantity:200,order_lot:'IntradayOdd',price_type:'LMT'});
+});
+describe('手動平倉前重讀今天的商品資料', () => {
+    // 每個案例換一個代碼：同一檔 5 秒內不重讀
+    const old = (code: string) => ({ ...contract, code, update_date: '2020-01-02' });
+    it.each([['整張', 1000], ['零股', 200], ['整張＋零股', 1200]] as const)('讀取失敗：%s不送出，說明原因，保護單不動', async (_n, shares) => {
+        m.resolve.mockReset().mockRejectedValue(new Error('offline'));
+        const beforeOrders = vi.fn();
+        await expect(placeStockExitByShares(old(`F${shares}`), 'Sell', shares, account, { beforeOrders }))
+            .rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('讀不到今天的商品資料') });
+        expect(m.resolve).toHaveBeenCalledOnce();
+        expect(m.confirm).not.toHaveBeenCalled();
+        expect(beforeOrders).not.toHaveBeenCalled();
+        expect(m.stock).not.toHaveBeenCalled();
+    });
+    it('超過等待時間也不送出', async () => {
+        m.resolve.mockReset().mockReturnValue(new Promise(() => undefined));
+        await expect(placeStockExitByShares(old('SLOW'), 'Sell', 200, account)).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.stock).not.toHaveBeenCalled();
+    });
+    it('讀到了就用今天的跌停價', async () => {
+        m.resolve.mockReset().mockResolvedValue({ ...old('OK'), limit_down: 81, update_date: '2020-01-03' });
+        await placeStockExitByShares(old('OK'), 'Sell', 200, account);
+        expect(m.stock.mock.calls[0]![1]).toMatchObject({ price: 81, quantity: 200 });
+    });
 });
 it('股票拆單平倉：整張與零股兩腳各自標記語意（不是只有第一腳），帶帳戶', async () => {
     const intent = await import('./broadcast/broadcast-intent');
