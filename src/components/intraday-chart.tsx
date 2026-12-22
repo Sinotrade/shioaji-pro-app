@@ -37,7 +37,7 @@ import {
     subscribeUsSessionTicks,
 } from '../lib/us/us-quotes';
 import { createPriceFormatSync } from '../lib/chart-price-format';
-import { usChartTrade, usKindMinuteLabel } from '../lib/chart-trade';
+import { twChartTrade, usChartTrade, usKindMinuteLabel } from '../lib/chart-trade';
 import {
     US_CHART_SESSIONS,
     usChartSessionLabel,
@@ -48,7 +48,8 @@ import {
     usSessionKind,
     usReferenceCutoff,
 } from '../lib/us/us-chart-session';
-import { PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
+import { emptyCumulativeVolume, liveTradeVolume, PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
+import { onAnyTick, streamConnectionEpoch } from '../lib/stream';
 import { colorWithOpacity } from '../lib/indicator-defs';
 import { limitStateOf } from '../lib/limit-state';
 import {
@@ -764,6 +765,20 @@ export function IntradayChart({
     const livePendingRef = useRef<{ key: string; items: PendingLive[]; overflow: boolean }>({ key: '', items: [], overflow: false });
     // 補畫中途有一筆觸發了重載（換時段、漏收）：它和之後的成交留給下一次載入
     const liveCarryRef = useRef<{ code: string; items: PendingLive[] } | null>(null);
+    // 台股逐筆（#557）：每一筆先併進記憶體，畫面等行情 store 下一次通知（50ms 一批）再畫 —
+    // 每分鐘只留最後一次的畫法；參考價變了也等到那時才套到圖上。見 paintLive
+    const unpaintedRef = useRef(new Map<number, () => void>());
+    const refUnpaintedRef = useRef(false);
+    // 台股即時量的累計基準（liveTradeVolume，與 K 線同一套）：換商品、載入完歷史重新記
+    const liveCumRef = useRef({ key: '', state: emptyCumulativeVolume() });
+    const liveCum = (key: string) => {
+        if (liveCumRef.current.key !== key) liveCumRef.current = { key, state: emptyCumulativeVolume() };
+        return liveCumRef.current.state;
+    };
+    // 累計量的差只在同一條連線、同一天、同一個實際合約（連續月換約）內算
+    const twCumScope = (date: string) => `${streamConnectionEpoch()}|${date}|${targetCodeRef.current}`;
+    const targetCodeRef = useRef('');
+    targetCodeRef.current = contract.target_code ?? '';
     // 成交在這個時段框架的分鐘標籤：台股照 main 的 tickBucket；美股收盤
     // 競價（16:00:00–16:00:15）歸 16:00、各盤別夾在自己的框架（見 chart-trade）
     const liveLabel = (win: SessionWindow, t: number) =>
@@ -805,6 +820,11 @@ export function IntradayChart({
         if (!Number.isFinite(ref) || ref <= 0) return;
         if (Math.abs(ref - refPriceRef.current) < 1e-9) return;
         refPriceRef.current = ref;
+        paintRefPrice();
+    };
+    const paintRefPrice = () => {
+        const ref = refPriceRef.current;
+        refUnpaintedRef.current = false;
         priceSeriesRef.current?.applyOptions({
             baseValue: { type: 'price', price: ref },
         });
@@ -836,6 +856,9 @@ export function IntradayChart({
             items: carry && carry.code === contract.code ? carry.items : [],
             overflow: false,
         };
+        // 還沒畫的是舊的一組，不能再畫
+        unpaintedRef.current.clear();
+        refUnpaintedRef.current = false;
         fillerPendingRef.current = null;
         const now = sessionNow(sk);
         const current = sessionWindowFor(sk, now);
@@ -962,12 +985,21 @@ export function IntradayChart({
             if (pend.overflow) setReloadSeq(nextChartHistoryRevision());
             const covered = lastLabelRef.current;
             const win = sessionRef.current;
+            // 上一筆成交（不看試搓）已含在歷史裡：累計量重新記基準，下一筆的差不跨過歷史已有的量
+            //（上一筆是歷史之後的暫存成交就接著算）
+            let newest: PendingLive | undefined;
+            for (let i = pend.items.length - 1; i >= 0 && !newest; i--) {
+                const it = pend.items[i]!;
+                if (it.tick && !it.tick.simtrade) newest = it;
+            }
+            const newestT = newest ? (newest.opts?.t ?? wallClockToUtcPrecise(`${newest.lq.date}T${newest.lq.time}`)) : NaN;
+            if (!(win && liveLabel(win, newestT) > covered)) liveCumRef.current = { key: quoteKey, state: emptyCumulativeVolume() };
             const sink = new Map<number, () => void>();
             for (let i = 0; i < pend.items.length; i++) {
                 const it = pend.items[i]!;
                 const t = it.opts?.t ?? wallClockToUtcPrecise(`${it.lq.date}T${it.lq.time}`);
                 if (win && covered > 0 && t <= win.end + CLOSE_GRACE && liveLabel(win, t) <= covered) continue;
-                if (processLiveRef.current(it.lq, it.tick, it.index, { ...it.opts, t, sink })) {
+                if (processLiveRef.current(it.lq, it.tick, it.index, { ...it.opts, t, sink, defer: false })) {
                     liveCarryRef.current = { code: contract.code, items: pend.items.slice(i) };
                     break;
                 }
@@ -1344,15 +1376,17 @@ export function IntradayChart({
 
     // ---- live tick / index quote -> extend the current minute ----
     const liveQuote = quote?.tick ?? quote?.index;
-    // 一筆成交（或指數 quote_idx）併進目前這分鐘。台股從行情 store 進來；
-    // 美股從逐筆通知進來（見下方），tick 帶單筆量、不帶 price_chg
+    // 一筆成交（或指數 quote_idx）併進目前這分鐘。成交從逐筆通知進來（見下方；美股
+    // 的 tick 帶單筆量、不帶 price_chg），指數與試搓從行情 store 進來
     type LiveTick = SseTick | NonNullable<typeof quote>['index'];
     // opts.t：已算好的牆鐘秒數（美股用 µs 時間）；opts.missed：呼叫端自己
     // 判斷過有沒有漏收（美股累計量的定義和走勢的一般盤量不同）
     // opts.sink：補畫載入期間的成交時用 — 圖表更新先收進 sink（每分鐘留最後
     // 一次），呼叫端最後一次畫出
     // opts.volumeOnly：只加量、不動價格（美股完整成交裡的零股、特殊條件成交，見 isUsTiclTrade）
-    type LiveOpts = { t?: number; missed?: boolean; sink?: Map<number, () => void>; volumeOnly?: boolean };
+    // opts.volume：這筆要算的量（台股：累計量前後兩筆的差），沒給用 tick 的單筆量
+    // opts.defer：只併進記憶體，畫面等 paintLive（台股逐筆，UX-PERF-1）
+    type LiveOpts = { t?: number; missed?: boolean; sink?: Map<number, () => void>; volumeOnly?: boolean; volume?: number; defer?: boolean };
     type PendingLive = { lq: NonNullable<LiveTick>; tick: SseTick | undefined; index: NonNullable<typeof quote>['index']; opts?: LiveOpts };
     // 回傳 true＝這筆排了一次歷史重載而沒有入圖（補畫時要把它留給下一次載入）
     const processLiveRef = useRef<(lq: NonNullable<LiveTick>, tick: SseTick | undefined, index: NonNullable<typeof quote>['index'], opts?: LiveOpts) => boolean>(() => false);
@@ -1370,6 +1404,13 @@ export function IntradayChart({
         const win = sessionRef.current;
         const series = priceSeriesRef.current;
         if (!win || !series) return false;
+        const vol = opts?.volume ?? tick?.volume ?? 0;
+        const setRef = (v: number) => {
+            if (!opts?.defer) return applyRefPrice(v);
+            if (!Number.isFinite(v) || v <= 0 || Math.abs(v - refPriceRef.current) < 1e-9) return;
+            refPriceRef.current = v;
+            refUnpaintedRef.current = true;
+        };
         // 保留小數秒：10:01:00.5 屬於 10:02 那根，09:30:00.x 的開盤成交不能被當成開盤前
         const t = opts?.t ?? wallClockToUtcPrecise(`${liveQuote.date}T${liveQuote.time}`);
         const stale = lastLabelRef.current;
@@ -1427,7 +1468,7 @@ export function IntradayChart({
                 opts?.missed ??
                 (!tick ||
                     (tick.total_volume ?? 0) >
-                        cumVRef.current + (tick.volume ?? 0));
+                        cumVRef.current + vol);
             if (missedVolume) return throttledReload();
         }
         // 開盤那一刻：美股 09:30:00 整的成交歸 09:31；台股照 main 不收
@@ -1439,15 +1480,14 @@ export function IntradayChart({
         // tick 才帶 price_chg — 用它回推最新參考價（比合約快取新鮮）
         const chg = Number(tick?.price_chg);
         if (tick && Number.isFinite(chg)) {
-            applyRefPrice(p - chg);
+            setRef(p - chg);
         } else if (index) {
-            applyRefPrice(Number(index.reference));
+            setRef(Number(index.reference));
         }
         // 空框架還沒有參考價：第一筆成交先當基準，參考價（快照）到了會換掉
-        if (!(refPriceRef.current > 0)) applyRefPrice(p);
+        if (!(refPriceRef.current > 0)) setRef(p);
         const ref = refPriceRef.current;
 
-        const vol = tick?.volume ?? 0;
         const size = isIndex ? Number(index?.amount ?? 0) : vol;
         if (label > lastLabelRef.current) {
             prevMinCloseRef.current = liveRef.current?.price ?? ref;
@@ -1501,7 +1541,7 @@ export function IntradayChart({
             total: Math.max(prev?.total ?? 0, total),
         };
 
-        syncPricePrecision();
+        if (!opts?.defer) syncPricePrecision();
 
         const time = label as UTCTimestamp;
         const ohlc = minOhlcRef.current ? { ...minOhlcRef.current } : null;
@@ -1526,6 +1566,10 @@ export function IntradayChart({
             opts.sink.set(label, draw);
             return false;
         }
+        if (opts?.defer) {
+            unpaintedRef.current.set(label, draw);
+            return false;
+        }
         draw();
         // 空時段框架（試搓切換後等開盤）收到第一筆成交 → 清空狀態
         // chip；同值 setState React 會 bail out，逐筆呼叫無代價
@@ -1534,16 +1578,56 @@ export function IntradayChart({
         bumpLegendRef.current();
         return false;
     };
+    // 台股逐筆併好、還沒畫的：一次畫出，legend 只更新一次
+    const paintLive = () => {
+        if (refUnpaintedRef.current) paintRefPrice();
+        const unpainted = unpaintedRef.current;
+        if (unpainted.size === 0) return;
+        syncPricePrecision();
+        for (const draw of unpainted.values()) draw();
+        unpainted.clear();
+        setEmpty(false);
+        setHistoryError(false);
+        bumpLegendRef.current();
+    };
+    const seededKeyRef = useRef('');
     useEffect(() => {
+        paintLive();
+        // 剛掛上圖／換商品：逐筆通知還沒開始收，store 目前那一筆由這裡補進來
+        const seed = seededKeyRef.current !== quoteKey;
+        seededKeyRef.current = quoteKey;
         // 美股個股不走這裡：行情 store 會把相近的多筆合併成最後一筆（量會漏）。
         // 美股指數沒有逐筆，和台股指數一樣用 quote_idx（時間是美東牆鐘）
         if (isUs && !usIndex) return;
         if (!liveQuote || liveQuote.code !== quoteKey) return;
-        processLiveRef.current(liveQuote, quote?.tick, quote?.index);
+        // 台股成交同樣只看得到每批最後一筆（開高低、量會漏，#557）：每一筆由下方的逐筆
+        // 通知併入。這裡只處理逐筆通知不送的（試搓、量 0）與指數
+        const tick = quote?.tick;
+        if (tick && !tick.simtrade && tick.volume > 0) {
+            if (!seed) return;
+            const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
+            if (trade) liveTradeVolume(liveCum(quoteKey), tick.total_volume, tick.volume, trade.time, twCumScope(tick.date));
+        }
+        processLiveRef.current(liveQuote, tick, quote?.index);
         // NOTE: 依賴 liveQuote 物件本身而非 quote.seq — seq 在 bidask 更新
         // 也會跳，若當 dep 會把同一筆 tick 的量重複累加
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [liveQuote, quoteKey, isUs, usIndex]);
+    // 台股：每筆成交（onAnyTick，已排除試搓與零股）只併進記憶體，畫面跟著行情 store 的
+    // 通知一批畫（UX-PERF-1，known-exceptions.md；做法與 K 線 #555 相同）。量用累計量
+    // 前後兩筆的差；亂序晚到的不入圖
+    useEffect(() => {
+        if (isUs) return;
+        return onAnyTick((tick) => {
+            if (tick.code !== quoteKey) return;
+            const trade = twChartTrade(tick.date, tick.time, Number(tick.close), tick.volume);
+            if (!trade) return;
+            const volume = liveTradeVolume(liveCum(quoteKey), tick.total_volume, tick.volume, trade.time, twCumScope(tick.date));
+            if (volume === null) return;
+            processLiveRef.current(tick, tick, undefined, { t: trade.time, volume, defer: true });
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isUs, quoteKey]);
     // 美股：每筆成交（帶 session 與單筆量）。依選定盤別畫（usChartTrade）；
     // 參考價不從成交回推（price_chg 不帶），用快照／合約檔的參考價
     useEffect(() => {

@@ -37,6 +37,7 @@
 | `watchlist.tsx` 非自訂排序時每 10 秒重新排序的計時器、`debug-panel.tsx` 每秒更新的計時器 | UX-PERF-1 | 視窗隱藏時照樣執行 | 逐面板套用時處理 |
 | `tick-tape.tsx`、`vol-profile.tsx` | UX-PERF-1 | 用 `src/lib/stream.ts` 的 `onAnyTick` 逐筆更新畫面 | 逐面板套用時處理 |
 | `candle-chart.tsx` 的台股即時 K 棒 | UX-PERF-1 | 用 `onAnyTick` 收每一筆成交（#555：行情 store 一批只看得到最後一筆，開盤價與量會漏） | 核准的逐筆用法，條件：逐筆只併進記憶體裡的 K 棒，畫面（`series.update`、K 棒讀值、指標）仍跟著行情 store 每 50ms 的通知一批畫；缺口補抓那一筆例外（120 秒節流）。效能測試在 `candle-chart-live-perf.test.tsx`（commit 次數不隨成交筆數變多）。維護者 2026-12-19 核准 |
+| `intraday-chart.tsx` 的台股即時走勢 | UX-PERF-1 | 用 `onAnyTick` 收每一筆成交（#557：行情 store 一批只看得到最後一筆，每分鐘的開高低與量會漏） | 做法與條件同上一列（K 線）：逐筆只併進記憶體，畫面（`series.update`、參考價、讀值）跟著行情 store 每 50ms 的通知一批畫；測試在 `intraday-chart-session.test.tsx`（畫圖次數不隨成交筆數變多）。待維護者在 #557 的 PR 核准 |
 | 只放圖示、沒有 `aria-label` 的按鈕（清單與數量在 `src/design-rules.test.ts` 的 `ICON_ONLY_ALLOWED`） | UI-KIT-1 輸入與鍵盤 | 只有 `title` 或沒有名稱，螢幕閱讀器與語音控制叫不出來 | 補上 `aria-label` 時把清單數字改小 |
 | 閃電下單合計列（`flash-totals-bar.tsx`）的「買全刪／賣全刪」 | UX-TRADE-10 | 閃電下單啟用時按一下就刪除這個商品、這一邊（買或賣）的委託，沒有第二下確認，不取消停損停利（`flash-order.tsx` 的 `cancelSide`） | 既有行為，維持原樣；要改成兩段式先問維護者 |
 | 閃電下單（`flash-order.tsx`）的「全刪」 | UX-TRADE-10 | 按一下就刪除這個商品的委託，並取消這個面板的停損停利，沒有第二下確認 | 既有行為，維持原樣；要改成兩段式先問維護者 |
