@@ -70,6 +70,8 @@ import { WarrantPanel } from './components/warrant-panel';
 import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
+import { ShortcutHelpHost } from './components/shortcuts/shortcut-help';
+import { trackFocusedPanel } from './lib/shortcuts/guards';
 import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
 import { isExpiredMember } from './lib/watchlist-expired';
@@ -1071,6 +1073,7 @@ function PopoutView({
         <div className={styles.shell}>
             <EventToasts />
             <OrderConfirmHost />
+            <ShortcutHelpHost popoutType={type} />
             <UsRepriceHost />
             <PendingTriggers compact />
             <PendingConfirmPanel compact />
@@ -1860,6 +1863,8 @@ function MainApp() {
         onOpenPalette: openPalette,
         onAfterCancelAll: refreshTrading,
     });
+    // 快捷鍵一覽把目前面板的按鍵排最前面
+    useEffect(() => trackFocusedPanel(), []);
 
     const jumpToCode = useCallback(
         async (key: string, securityType?: SecurityType) => {
@@ -1936,6 +1941,7 @@ function MainApp() {
                     .map((i) => i.contract.code)}
             />
 <EventToasts />
+            <ShortcutHelpHost />
             <OrderConfirmHost />
             <UsRepriceHost />
             <PendingTriggers />
@@ -1972,6 +1978,7 @@ function MainApp() {
                             <div
                                 key={block.id}
                                 data-block-id={block.id}
+                                data-block-type={block.type}
                                 className={grid.cell}
                             >
                                 <BlockView
