@@ -136,7 +136,7 @@ describe('contract Info transport in the desktop WebView', () => {
                 });
             },
         })));
-        const oldPort = Array.from({ length: 4 }, () => apiGet(infoPath));
+        const oldPort = Array.from({ length: 4 }, (_, index) => apiGet(infoPath.replace('2330', String(2330 + index))));
         await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledTimes(4));
 
         mocks.port++;
@@ -181,6 +181,40 @@ describe('contract Info transport in the desktop WebView', () => {
         expect(calls).toHaveLength(1);
         expect((calls[0]![1] as RequestInit | undefined)?.signal).toBeUndefined();
         answer(new Response('{}')); // nobody waits: no unhandled rejection either
+    });
+
+    it('reads nobody waits for do not hold up another type: it goes over the native transport', async () => {
+        browserFetch.mockImplementation(() => new Promise<Response>(() => undefined)); // the server is still loading
+        mocks.nativeFetch.mockResolvedValue(new Response('{"code":"TXFR1"}'));
+        const given = new AbortController();
+        const stuck = Array.from({ length: 4 }, (_, index) => apiGet(infoPath.replace('2330', String(2330 + index)), { signal: given.signal }).catch(() => undefined));
+        await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledTimes(4));
+        const queued = apiGet(infoPath.replace('2330', 'TXFR1')); // waits for a slot that will never be free
+        given.abort();
+        await Promise.all(stuck);
+        await expect(queued).resolves.toEqual({ code: 'TXFR1' });
+        mocks.nativeFetch.mockResolvedValue(new Response('{"code":"MXFR1"}'));
+        await expect(apiGet(infoPath.replace('2330', 'MXFR1'))).resolves.toEqual({ code: 'MXFR1' });
+        expect(browserFetch).toHaveBeenCalledTimes(4);
+    });
+
+    it('identical reads share one request, also with one that was given up', async () => {
+        let answer!: (r: Response) => void;
+        browserFetch.mockImplementation(() => new Promise<Response>(resolve => { answer = resolve; }));
+        const given = new AbortController();
+        const first = apiGet(infoPath, { signal: given.signal }).catch(() => 'given up');
+        await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledTimes(1));
+        given.abort();
+        expect(await first).toBe('given up');
+        const [second, third] = [apiGet<{ code: string }>(infoPath), apiGet<{ code: string }>(infoPath)];
+        answer(new Response('{"code":"2330"}'));
+        expect(await second).toEqual({ code: '2330' });
+        expect(await third).not.toBe(await second);
+        expect(browserFetch).toHaveBeenCalledTimes(1);
+        const next = apiGet(infoPath); // finished: read again
+        await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledTimes(2));
+        answer(new Response('{}'));
+        await next;
     });
 
     it('a read given up before it was sent is not sent', async () => {

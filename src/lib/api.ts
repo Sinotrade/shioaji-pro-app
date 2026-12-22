@@ -68,7 +68,7 @@ export function shouldRejectUnsignedAgentMutation(
 
 const WEBVIEW_INFO_MAX_IN_FLIGHT = 4; // leave browser connections free for SSE reconnects
 const WEBVIEW_INFO_RETRY_MS = 5_000;
-const webviewInfoSlots = new Map<string, { inFlight: number; waiters: Array<() => void> }>();
+const WEB_CONTRACT_MAX_IN_FLIGHT = 3; // a browser opens 6 connections to one server: orders always find one free
 const webviewInfoRetryAt = new Map<string, number>();
 
 function loopbackContractInfoOrigin(url: string, init?: RequestInit): string | undefined {
@@ -89,54 +89,87 @@ function loopbackContractInfoOrigin(url: string, init?: RequestInit): string | u
 // request that started a load stops the load without ending it: every later
 // read of that data then waits for an answer that never comes, orders that
 // need the price limits included. So a contract read that was sent is always
-// left to finish; who no longer needs it only stops waiting (apiGet).
-const isContractRead = (url: string) => url.includes('/api/v1/data/contracts');
+// left to finish; who no longer needs it only stops waiting. Until it is sent
+// it is dropped as any other. Identical reads share one request.
+interface ContractRead {
+    result: Promise<unknown>;
+    waiting: number;
+    sent: boolean;
+    settled: boolean;
+    /** Aborted only while not sent. */
+    drop: AbortController;
+}
+const contractReads = new Map<string, ContractRead>();
+const isContractRead = (path: string) => path.startsWith('/api/v1/data/contracts');
 
 function abortReason(signal: AbortSignal): unknown {
     return signal.reason ?? new DOMException('aborted', 'AbortError');
 }
 
-async function withWebviewInfoSlot<T>(origin: string, signal: AbortSignal | undefined, request: () => Promise<T>): Promise<T> {
-    if (signal?.aborted) throw abortReason(signal);
-    let slots = webviewInfoSlots.get(origin);
-    if (!slots) {
-        slots = { inFlight: 0, waiters: [] };
-        webviewInfoSlots.set(origin, slots);
+/** Requests that hold a connection of the page, and those waiting for one. */
+class ReadSlots {
+    private readonly holders = new Set<ContractRead>();
+    private readonly waiters: Array<(slot: boolean) => void> = [];
+    /** `overflow`: another transport takes a read when only given-up ones hold the slots. */
+    constructor(private readonly max: number, private readonly overflow: boolean) {}
+
+    /** Null: no slot, use the other transport. */
+    async run<T>(read: ContractRead, request: () => Promise<T>): Promise<T | null> {
+        const signal = read.drop.signal;
+        if (signal.aborted) throw abortReason(signal);
+        if (this.holders.size < this.max) this.holders.add(read);
+        else if (this.stuck() || !await this.wait(read, signal)) return null;
+        try {
+            if (signal.aborted) throw abortReason(signal);
+            return await request();
+        } finally {
+            this.holders.delete(read);
+            this.waiters.shift()?.(true);
+        }
     }
-    if (slots.inFlight < WEBVIEW_INFO_MAX_IN_FLIGHT) {
-        slots.inFlight++;
-    } else {
-        await new Promise<void>((resolve, reject) => {
-            const grant = () => {
-                signal?.removeEventListener('abort', onAbort);
-                resolve(); // transfer the occupied slot to this waiter
+
+    /** Somebody stopped waiting for a read. */
+    recheck(): void {
+        if (this.stuck()) for (const go of this.waiters.splice(0)) go(false);
+    }
+
+    private stuck(): boolean {
+        return this.overflow && this.holders.size >= this.max && [...this.holders].every(read => read.waiting === 0);
+    }
+
+    private wait(read: ContractRead, signal: AbortSignal): Promise<boolean> {
+        return new Promise((resolve, reject) => {
+            const go = (slot: boolean) => {
+                signal.removeEventListener('abort', onAbort);
+                if (slot) this.holders.add(read); // the slot passes on at once
+                resolve(slot);
             };
             const onAbort = () => {
-                const index = slots.waiters.indexOf(grant);
-                if (index >= 0) slots.waiters.splice(index, 1);
-                reject(abortReason(signal!));
+                const index = this.waiters.indexOf(go);
+                if (index >= 0) this.waiters.splice(index, 1);
+                reject(abortReason(signal));
             };
-            slots.waiters.push(grant);
-            signal?.addEventListener('abort', onAbort, { once: true });
-            if (signal?.aborted) onAbort();
+            this.waiters.push(go);
+            signal.addEventListener('abort', onAbort, { once: true });
         });
-    }
-    try {
-        if (signal?.aborted) throw abortReason(signal);
-        return await request();
-    } finally {
-        const next = slots.waiters.shift();
-        if (next) next();
-        else {
-            slots.inFlight--;
-            if (slots.inFlight === 0) webviewInfoSlots.delete(origin);
-        }
     }
 }
 
-async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: string) => void): Promise<Response> {
-    const signal = init?.signal;
-    const sent = init && signal && isContractRead(url) ? { ...init, signal: undefined } : init;
+const webContractSlots = new Map<string, ReadSlots>();
+const webviewInfoSlots = new Map<string, ReadSlots>();
+function slotsOf(all: Map<string, ReadSlots>, origin: string, max: number, overflow: boolean): ReadSlots {
+    let slots = all.get(origin);
+    if (!slots) all.set(origin, slots = new ReadSlots(max, overflow));
+    return slots;
+}
+
+async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: string) => void, read?: ContractRead): Promise<Response> {
+    /** Right before a contract read leaves: from here on it is not dropped. */
+    const leave = () => {
+        if (!read) return;
+        if (read.drop.signal.aborted) throw abortReason(read.drop.signal);
+        read.sent = true;
+    };
     // #285: an App launch reads nothing until boot has checked the server
     const held = serverReadsHeld();
     if (held) {
@@ -154,14 +187,15 @@ async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: s
         // plugin-http queue. Keep the native transport for WebViews that reject
         // the local origin or certificate; never retry a caller-aborted request.
         const infoOrigin = loopbackContractInfoOrigin(url, init);
-        if (infoOrigin && Date.now() >= (webviewInfoRetryAt.get(infoOrigin) ?? 0)) {
+        if (read && infoOrigin && Date.now() >= (webviewInfoRetryAt.get(infoOrigin) ?? 0)) {
             try {
-                return await withWebviewInfoSlot(infoOrigin, init?.signal ?? undefined, async () => {
+                const answer = await slotsOf(webviewInfoSlots, infoOrigin, WEBVIEW_INFO_MAX_IN_FLIGHT, true).run(read, async () => {
                     if (Date.now() < (webviewInfoRetryAt.get(infoOrigin) ?? 0)) {
                         throw new Error('WebView Info transport unavailable');
                     }
+                    leave();
                     try {
-                        const response = await fetch(url, sent);
+                        const response = await fetch(url, init);
                         // fetch() resolves at headers. Buffer the small Info
                         // body before releasing this slot so slow bodies cannot
                         // occupy all browser connections during an SSE reconnect.
@@ -171,22 +205,23 @@ async function doFetch(url: string, init?: RequestInit, beforeDispatch?: (url: s
                             { status: response.status, statusText: response.statusText, headers: response.headers },
                         );
                     } catch (error) {
-                        if (!init?.signal?.aborted) webviewInfoRetryAt.set(infoOrigin, Date.now() + WEBVIEW_INFO_RETRY_MS);
+                        if (read.waiting > 0) webviewInfoRetryAt.set(infoOrigin, Date.now() + WEBVIEW_INFO_RETRY_MS);
                         throw error;
                     }
                 });
+                if (answer) return answer;
             } catch (error) {
-                if (init?.signal?.aborted) throw error;
+                if (read.waiting === 0) throw error;
             }
         }
         const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
-        if (sent !== init && signal?.aborted) throw abortReason(signal); // not sent yet
+        leave();
         beforeDispatch?.(url);
-        return tauriFetch(url, sent);
+        return tauriFetch(url, init);
     }
-    if (sent !== init && signal?.aborted) throw abortReason(signal);
+    leave();
     beforeDispatch?.(url);
-    return fetch(url, sent);
+    return fetch(url, init);
 }
 
 async function runWithTimeout<T>(
@@ -307,12 +342,56 @@ function markDispatchedOrderError(error: unknown, path: string, dispatched: bool
 }
 
 export async function apiGet<T>(path: string, opts?: { signal?: AbortSignal; headers?: HeadersInit }): Promise<T> {
-    const read = async () => {
-        const res = await doFetch(base() + path, opts);
+    if (isContractRead(path)) return contractGet<T>(path, opts);
+    const res = await doFetch(base() + path, opts);
+    if (!res.ok) await throwApiError(res);
+    return res.json() as Promise<T>;
+}
+
+function startContractRead(url: string, headers?: HeadersInit): ContractRead {
+    const read = { waiting: 0, sent: false, settled: false, drop: new AbortController() } as ContractRead;
+    const request = async () => {
+        const res = await doFetch(url, headers ? { headers } : undefined, undefined, read);
         if (!res.ok) await throwApiError(res);
-        return res.json() as Promise<T>;
+        return res.json() as Promise<unknown>;
     };
-    return opts?.signal && isContractRead(path) ? untilAborted(read(), opts.signal) : read();
+    read.result = (isTauri ? request() : slotsOf(webContractSlots, new URL(url, globalThis.location?.href ?? 'http://localhost').origin,
+        WEB_CONTRACT_MAX_IN_FLIGHT, false).run(read, request)).finally(() => {
+        read.settled = true;
+        if (contractReads.get(url) === read) contractReads.delete(url);
+    });
+    return read;
+}
+
+/** A read of contract data, see [`ContractRead`]. */
+async function contractGet<T>(path: string, opts?: { signal?: AbortSignal; headers?: HeadersInit }): Promise<T> {
+    const signal = opts?.signal;
+    if (signal?.aborted) throw abortReason(signal);
+    const url = base() + path;
+    const known = opts?.headers ? undefined : contractReads.get(url);
+    const read = known ?? startContractRead(url, opts?.headers);
+    if (!known && !opts?.headers && !read.settled) contractReads.set(url, read);
+    read.waiting++;
+    let left = false;
+    const leave = () => {
+        if (left) return;
+        left = true;
+        read.waiting--;
+        if (read.waiting > 0 || read.settled) return;
+        if (read.sent) for (const slots of webviewInfoSlots.values()) slots.recheck();
+        else {
+            if (contractReads.get(url) === read) contractReads.delete(url);
+            read.drop.abort();
+        }
+    };
+    signal?.addEventListener('abort', leave, { once: true });
+    try {
+        const value = await (signal ? untilAborted(read.result, signal) : read.result) as T;
+        return known ? JSON.parse(JSON.stringify(value)) as T : value; // nobody changes another's copy
+    } finally {
+        signal?.removeEventListener('abort', leave);
+        leave();
+    }
 }
 
 /** Stop waiting when aborted; what was asked for goes on. */
