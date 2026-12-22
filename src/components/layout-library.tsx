@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from '../hooks/use-dialog-focus';
+import { useEscClose } from '../hooks/use-esc-close';
 import { labelChars, thumbRects } from '../lib/layout-thumb';
 import {
     BLOCK_META,
@@ -191,14 +192,8 @@ export function LayoutLibrary({
         }
     }, [open]);
 
-    useEffect(() => {
-        if (!open) return;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [open, onClose]);
+    // 走 modal stack：這一下 Esc 算用掉了，不會湊成 Esc-Esc 全部刪單。改名時只取消改名
+    useEscClose(() => (renaming === null ? onClose() : setRenaming(null)), open);
 
     const shellRef = useRef<HTMLDivElement>(null);
     useDialogFocus(shellRef, open);
