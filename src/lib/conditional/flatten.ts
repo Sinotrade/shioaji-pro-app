@@ -5,7 +5,8 @@
 //    every cancel to be confirmed;
 // 3. read the positions again (fills that happened meanwhile count) and close
 //    exactly what is held: futures with 範圍市價 + 平倉 (Cover), stocks (現股
-//    only) with market lots and a limit-price odd remainder.
+//    only) with market lots and a limit-price odd remainder; in the closing
+//    call auction whole lots go as a limit at the price limit too.
 // It never opens a position: every order closes a position that was just
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -22,6 +23,7 @@ import { placeQuickOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
+import { inStockClosingAuction } from './flatten-text';
 
 export { closeHowText, quantityText } from './flatten-text';
 
@@ -333,7 +335,12 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // IntradayOdd limit at the price limit (零股沒有市價)
     const lots = Math.floor(o.quantity / 1000);
     const odd = o.quantity % 1000;
-    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, account, serverMode });
+    // no market order in the closing call auction: a limit at the price limit
+    // (ROD) takes part in the 13:30 match instead
+    const auction = lots > 0 && inStockClosingAuction();
+    const lotPrice = auction ? (o.action === 'Sell' ? contract.limit_down : contract.limit_up) : null;
+    if (auction && !(lotPrice && lotPrice > 0)) throw Object.assign(new Error('收盤集合競價不收市價單，又查不到漲跌停價，未送出'), { mutationNotStarted: true });
+    if (lots > 0) await placeQuickOrder(contract, o.action, lotPrice ?? null, lots, { source: 'auto', bypassRisk: true, account, serverMode });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};

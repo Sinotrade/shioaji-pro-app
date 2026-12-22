@@ -14,6 +14,7 @@ import { SHARED_ORDERS_PARTIAL } from '../shared-order';
 import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
+import { inStockClosingAuction } from './flatten-text';
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
 import { getConditionalSettings } from './settings';
@@ -71,7 +72,7 @@ export function flattenSummary(r: FlattenResult): string {
 export function remainingText(r: Pick<FlattenResult, 'remaining'>): string[] {
     return (r.remaining ?? []).map(o => o.unconfirmed
         ? `${o.code} 平倉結果未能確認，請到持倉核對`
-        : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉`);
+        : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉${o.market === 'stock' && inStockClosingAuction() ? '（13:30 收盤才撮合，請收盤後核對）' : ''}`);
 }
 
 export const IN_FLIGHT_WAIT_MS = 10_000;
