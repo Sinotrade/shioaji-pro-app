@@ -6,7 +6,7 @@
 
 import { isWarrantContract } from './contract-market';
 import { ensureContract } from './contracts-cache';
-import { beyondWidenedLimits, hasPriceLimits, limitsCurrent } from './limit-state';
+import { beyondWidenedLimits, hasPriceLimits, limitsCurrent, sessionValuesKnown } from './limit-state';
 import { resolveContract } from './shioaji';
 import { bandTickFor, ensureTickBands } from './tick-bands';
 import type { ContractInfo } from './types/contract';
@@ -50,6 +50,8 @@ async function contractProblem(trade: Pick<Trade, 'contract'>, price: number): P
     }
     // App 記著的可能是換檔前的參考價與漲跌停：不是當天的，或超出範圍時，以重新查到的為準
     const now = Date.now();
+    // 選擇權夜盤沒有自己的漲跌停，重查也一樣
+    if (!sessionValuesKnown({ security_type: contract.security_type }, now)) return null;
     if (limitsCurrent(contract, now) && !limitProblem(contract, price, now)) return null;
     return limitProblem(await resolveContract(code, type), price, now);
 }

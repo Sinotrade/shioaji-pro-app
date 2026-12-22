@@ -45,6 +45,10 @@ import {
 } from '../lib/types/order';
 import { fmtPrice } from '../lib/utils/format';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
+import { inNightSession, sessionLimits } from '../lib/limit-state';
+import { marketTime } from '../lib/display-book';
+import { useSnapshotBaseline } from '../hooks/use-display-book';
+import { useSessionValues } from '../hooks/use-session-values';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from '../lib/order-lot-preference';
 import * as styles from './order-ticket.css';
@@ -157,8 +161,16 @@ export function GridTicket({
     // 盤中零股網格以零股行情為基準（另一個撮合市場，#204）；沒有零股
     // 成交也沒有零股五檔時等待，不用整股價格
     const oddQuote = useQuote(odd ? contract.code : null, { oddLot: true });
-    const last = gridBasePrice(odd, quote, oddQuote, contract.reference, p => roundToTick(contract, p));
+    // 選擇權夜盤：商品資料的參考價是日盤的，不當基準（#659）。只用這個夜盤的成交（即時或快照），都沒有就等
+    const { known, reference } = useSessionValues(contract);
+    const tonight = quote?.tick && inNightSession(marketTime(quote.tick.date, quote.tick.time)) ? quote : undefined;
+    const { snapshot } = useSnapshotBaseline(known || tonight ? '' : contract.code, undefined, known || tonight ? undefined : contract);
+    const nightClose = snapshot && inNightSession(marketTime(snapshot.datetime)) ? snapshot.close : null;
+    const last = known
+        ? gridBasePrice(odd, quote, oddQuote, reference, p => roundToTick(contract, p))
+        : gridBasePrice(odd, tonight, oddQuote, nightClose, p => roundToTick(contract, p));
     const waitingOdd = odd && last === null;
+    const waitingNight = !known && last === null;
     const localId = useMemo(() => `grid-local-${Date.now().toString(36)}-${++gridInstanceSeq}`, []);
     const instanceId = panelId ? `grid:${panelId}` : localId;
     const instanceRef = useRef(instanceId);
@@ -225,12 +237,13 @@ export function GridTicket({
         const p = paramsRef.current;
         const s = sideRef.current;
         const out: number[] = [];
+        const limits = sessionLimits(c);
         for (let i = 0; i < p.levels; i++) {
             const offset = p.startOff + i * p.step;
             const price = stepPrice(c, base, s === 'Buy' ? -offset : offset);
             if (price <= 0) break;
-            if (c.limit_down > 0 && price < c.limit_down) break;
-            if (c.limit_up > 0 && price > c.limit_up) break;
+            if (limits.down > 0 && price < limits.down) break;
+            if (limits.up > 0 && price > limits.up) break;
             out.push(price);
         }
         return out;
@@ -676,6 +689,12 @@ export function GridTicket({
                 </span>
             )}
 
+            {waitingNight && (
+                <span className={styles.costRow}>
+                    夜盤還沒有成交，日盤的參考價不能當鋪單基準；有成交後就能鋪單
+                </span>
+            )}
+
             <button
                 className={flash.armBtn[armed ? 'on' : 'off']}
                 onClick={() => {
@@ -705,6 +724,8 @@ export function GridTicket({
                         ? '⚠ 未連線'
                         : waitingOdd
                           ? '等待零股行情'
+                          : waitingNight
+                          ? '等待夜盤成交'
                           : busy
                           ? '處理中…'
                           : `鋪 ${preview.length} 檔`}

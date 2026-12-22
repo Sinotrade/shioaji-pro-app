@@ -8,7 +8,7 @@
 //   tickSizeFor 會退回參考價所在級距，半檔可能大於停板附近的真實級距，
 //   把停板前一檔誤判成停板
 
-import { taipeiParts } from './conditional/session';
+import { taipeiInstant, taipeiParts } from './conditional/session';
 import type { ContractInfo } from './types/contract';
 import type { Snapshot, SseTick } from './types/market';
 import { tickDecimals, tickSizeFor } from './utils/ticksize';
@@ -19,7 +19,7 @@ export type LimitContract = Pick<
     ContractInfo,
     'code' | 'exchange' | 'security_type' | 'target_code' | 'limit_up' | 'limit_down'
 > &
-    Partial<Pick<ContractInfo, 'tick_rule' | 'tick' | 'underlying_kind'>>;
+    Partial<Pick<ContractInfo, 'tick_rule' | 'tick' | 'underlying_kind' | 'update_date'>>;
 
 // 商品有沒有有效的漲跌停價：指數、興櫃沒有；權證、組合商品退回值是 0／0；
 // 漲跌停價缺席或不合理（跌停 <= 0、漲停 <= 跌停）也視為沒有。看板據此決定要不要顯示停板組
@@ -32,17 +32,70 @@ export function hasPriceLimits(
     return Number.isFinite(lu) && Number.isFinite(ld) && ld > 0 && lu > ld;
 }
 
+type DatedContract = Partial<Pick<ContractInfo, 'security_type' | 'update_date'>>;
+
+const dayOf = (ms: number) => {
+    const p = taipeiParts(ms);
+    return `${p.y}${String(p.mo).padStart(2, '0')}${String(p.d).padStart(2, '0')}`;
+};
+const updatedDay = (c: DatedContract) => (c.update_date ?? '').replace(/\D/g, '').slice(0, 8);
+
+/** 選擇權的參考價與漲跌停只在早上產生一次（台北 07:45 起），15:00 夜盤開始後就不是這個時段的了 */
+const OPTION_VALUES_FROM = 7 * 60 + 45;
+const OPTION_VALUES_TO = 15 * 60;
+
+/**
+ * 商品資料的參考價、漲跌停是不是 now 這個時段的（#659，各面板共用這一份判斷）。
+ * 選擇權夜盤沒有自己的值，update_date 又仍是當天，所以要看時間：false 時一律當成不知道，
+ * 不限制價位、不亮燈、不當基準。其他商品夜盤前會換成新的，這裡一律 true（是不是當天的看 limitsCurrent）。
+ */
+export function sessionValuesKnown(c: DatedContract, now = Date.now()): boolean {
+    if (c.security_type !== 'OPT') return true;
+    const p = taipeiParts(now);
+    const minute = p.h * 60 + p.mi;
+    if (minute < OPTION_VALUES_FROM || minute >= OPTION_VALUES_TO) return false;
+    const updated = updatedDay(c);
+    return updated === '' || updated === dayOf(now);
+}
+
+/** sessionValuesKnown 下一次可能改變的時刻；不會隨時間變的商品是 null */
+export function nextSessionValuesChange(c: DatedContract, now = Date.now()): number | null {
+    if (c.security_type !== 'OPT') return null;
+    const p = taipeiParts(now);
+    const at = (minute: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, 0, minute);
+    return [at(OPTION_VALUES_FROM), at(OPTION_VALUES_TO)].find(t => t > now) ?? at(OPTION_VALUES_FROM, 1);
+}
+
+/** 這個時段的漲跌停；沒有或不知道的一邊是 0（不限制） */
+export function sessionLimits(c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down'>>, now = Date.now()): { up: number; down: number } {
+    if (!sessionValuesKnown(c, now)) return { up: 0, down: 0 };
+    return { up: Number(c.limit_up) || 0, down: Number(c.limit_down) || 0 };
+}
+
+/** 這個時段的參考價；沒有或不知道是 null */
+export function sessionReference(c: DatedContract & Partial<Pick<ContractInfo, 'reference'>>, now = Date.now()): number | null {
+    return sessionValuesKnown(c, now) ? Number(c.reference) || null : null;
+}
+
+/** 圖上那個時段（start 是台北牆鐘秒數）的漲跌停與參考價：畫日盤就用日盤的值，不管現在幾點 */
+export function windowValues(c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down' | 'reference'>>, win: { start: number }) {
+    const at = win.start * 1000 - 8 * 3600_000;
+    return { ...sessionLimits(c, at), reference: sessionReference(c, at) };
+}
+
+/** 這個時間的報價屬於現在的夜盤（最近一次 15:00 之後） */
+export function inNightSession(quotedAt: number, now = Date.now()): boolean {
+    const p = taipeiParts(now);
+    return quotedAt >= taipeiInstant(p.y, p.mo, p.h < 15 ? p.d - 1 : p.d, 15, 0);
+}
+
 /** 漲跌停是現在這個交易時段的：update_date 是商品檔的產出日（台北）。期貨夜盤跨午夜，
- * 到早上換檔（07:45）前，前一個日曆日產出的仍然有效。 */
-export function limitsCurrent(c: Partial<Pick<ContractInfo, 'security_type' | 'update_date'>>, now: number): boolean {
-    const day = (ms: number) => {
-        const p = taipeiParts(ms);
-        return `${p.y}${String(p.mo).padStart(2, '0')}${String(p.d).padStart(2, '0')}`;
-    };
-    const updated = (c.update_date ?? '').replace(/\D/g, '').slice(0, 8);
-    if (updated === day(now)) return true;
-    return (c.security_type === 'FUT' || c.security_type === 'OPT')
-        && taipeiParts(now).h < 7 && updated === day(now - 24 * 3600_000);
+ * 到早上換檔（07:45）前，前一個日曆日產出的仍然有效。選擇權夜盤見 sessionValuesKnown。 */
+export function limitsCurrent(c: DatedContract, now: number): boolean {
+    if (!sessionValuesKnown(c, now)) return false;
+    const updated = updatedDay(c);
+    if (updated === dayOf(now)) return true;
+    return c.security_type === 'FUT' && taipeiParts(now).h < 7 && updated === dayOf(now - 24 * 3600_000);
 }
 
 /** 期貨選擇權的漲跌停盤中會放寬（例如 7／13／20%、8／12／16%），商品資訊只有第一階段：
@@ -63,8 +116,9 @@ export function beyondWidenedLimits(
 export function limitStateOf(
     contract: LimitContract,
     price: number | undefined | null,
+    now = Date.now(),
 ): LimitState {
-    if (!hasPriceLimits(contract)) return null;
+    if (!hasPriceLimits(contract) || !sessionValuesKnown(contract, now)) return null;
     if (price === undefined || price === null || !Number.isFinite(price) || price <= 0) {
         return null;
     }
