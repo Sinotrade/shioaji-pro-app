@@ -32,6 +32,8 @@ export interface OrderConfirmRequest {
     accountLabel?: string;
     // 額外說明（盤中零股、平倉等）
     note?: string;
+    // 反手：標題與按鈕寫「反手」，並列出部位的變化（「多 8 口 → 空 8 口」）
+    reverse?: { result: string };
     // 拆成幾筆送出：依序列出每一筆，與之後照著送的是同一份
     plan?: SendPlan;
     // 股票信用條件（融資／融券／現沖）：寫進動作名稱（融券賣出、確認融券賣出）

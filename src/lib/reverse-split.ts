@@ -36,7 +36,8 @@ export async function reverseInParts(contract: ContractBase, p: { direction: 'Bu
     const blocked = checkOrderAllowed(quantity * 2);
     if (blocked) throw refuse(blocked);
     const approved = await requestOrderConfirm({ code: contract.code, name: (contract as { name?: string }).name, action, price: null, quantity: quantity * 2, unit: '口',
-        accountLabel: accountConfirmLabel(account), plan: reverseSendPlan(action, plan) }, { serverMode });
+        accountLabel: accountConfirmLabel(account), plan: reverseSendPlan(action, plan),
+        reverse: { result: p.direction === 'Buy' ? `多 ${quantity} 口 → 空 ${quantity} 口` : `空 ${quantity} 口 → 多 ${quantity} 口` } }, { serverMode });
     if (!approved) throw new OrderConfirmCancelled();
     if (!serverMode()) throw refuse(SERVER_MODE_CHANGED_MESSAGE);
     const now = reversePlan(contract, quantity);

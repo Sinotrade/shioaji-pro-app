@@ -40,7 +40,7 @@ it('is one order while 2N lots fit', () => {
 it('always asks, closes, sees the position at 0, then opens', async () => {
     m.held.mockResolvedValueOnce(2);
     await run();
-    expect(m.confirm.mock.calls[0]![0]).toMatchObject({ plan: { steps: [{ label: '平倉賣出', parts: [5, 1] }, { label: '開倉賣出', parts: [5, 1] }], type: '市價', note: '平倉沒有全部完成就不會開倉' } });
+    expect(m.confirm.mock.calls[0]![0]).toMatchObject({ plan: { steps: [{ label: '平倉賣出', parts: [5, 1] }, { label: '開倉賣出', parts: [5, 1] }], type: '市價', note: '平倉沒有全部完成就不會開倉' }, reverse: { result: '多 6 口 → 空 6 口' } });
     // 送出時帶著確認過的那一份
     expect(m.place.mock.calls.map(c => (c[4] as { split: { parts: number[] } }).split.parts)).toEqual([[5, 1], [5, 1]]);
     expect(sent()).toEqual([['Sell', 6, 'Cover'], ['Sell', 6, 'Auto']]);

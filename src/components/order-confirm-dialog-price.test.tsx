@@ -57,13 +57,16 @@ it('拆單：依序列出實際會送的每一筆、總筆數、單別與成交�
     vi.stubGlobal('document', { body: {} });
     const before = m.request;
     let rendered!: ReactTestRenderer;
-    m.request = { code: 'TXFR1', action: 'Sell', price: null, quantity: 16, unit: '口', simulation: true,
+    m.request = { code: 'TXFR1', action: 'Sell', price: null, quantity: 16, unit: '口', simulation: true, reverse: { result: '多 8 口 → 空 8 口' },
         plan: { steps: [{ label: '平倉賣出', parts: [5, 3] }, { label: '開倉賣出', parts: [5, 3] }], type: '市價', note: '平倉沒有全部完成就不會開倉' } } as never;
     try {
         await act(async () => { rendered = create(<OrderConfirmHost />); });
         const text = (n: { children: unknown[] }): string => n.children.map(c => typeof c === 'string' ? c : text(c as never)).join('');
         expect(text(rendered.root.findByProps({ 'data-testid': 'order-confirm-plan' })))
             .toBe('1. 平倉賣出5 口、3 口2. 開倉賣出5 口、3 口共 4 筆（市價），依序送出；各筆成交價可能不同。平倉沒有全部完成就不會開倉');
+        expect(text(rendered.root)).toContain('反手 賣出');
+        expect(text(rendered.root)).toContain('部位多 8 口 → 空 8 口');
+        expect(rendered.root.findAllByType('button').map(text)).toEqual(['取消', '確認反手']);
     } finally {
         if (rendered) await act(async () => rendered.unmount());
         m.request = before;
