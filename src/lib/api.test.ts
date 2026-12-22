@@ -39,7 +39,8 @@ describe('agent harness mutation routing', () => {
     });
 });
 
-it.each(['/api/v1/order/place_order', '/api/v1/order/cancel_order'])('aborts a queued %s request after three seconds and never sends it later', async path => {
+const TIMED = ['place_order', 'cancel_order', 'update_price', 'update_qty'].map(p => `/api/v1/order/${p}`);
+it.each(TIMED)('aborts a queued %s request after three seconds and never sends it later', async path => {
     vi.useFakeTimers();
     let sent = false;
     const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
@@ -56,7 +57,7 @@ it.each(['/api/v1/order/place_order', '/api/v1/order/cancel_order'])('aborts a q
     expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-it.each(['/api/v1/order/place_order', '/api/v1/order/cancel_order'])('times out %s even when response headers arrive but the body stalls', async path => {
+it.each(TIMED)('times out %s even when response headers arrive but the body stalls', async path => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
     vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
@@ -68,6 +69,14 @@ it.each(['/api/v1/order/place_order', '/api/v1/order/cancel_order'])('times out 
     await vi.advanceTimersByTimeAsync(3000);
     await failure;
     expect(signal?.aborted).toBe(true);
+});
+
+it.each([['update_price', '改單結果未確認'], ['update_qty', '改單結果未確認'], ['cancel_order', '委託送出結果未確認']])('%s without an answer is an unknown outcome: %s', async (path, text) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => undefined)));
+    const failure = expect(apiPost(`/api/v1/order/${path}`, {})).rejects.toMatchObject({ mutationOutcomeUnknown: true, message: expect.stringContaining(text) });
+    await vi.advanceTimersByTimeAsync(3000);
+    await failure;
 });
 
 it('apiPost rechecks before dispatch and hands raw response headers to onResponse before parsing', async () => {

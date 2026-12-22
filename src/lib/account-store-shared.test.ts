@@ -43,6 +43,26 @@ describe('unsigned simulation accounts (#228)', () => {
         expect(mod.accountFor('S')).toBe(unsigned);
     });
 
+    it('a choice made while the mode is unknown is kept when it is simulation again', async () => {
+        mode(true);
+        const futures = (account_id: string, signed = true) => ({ ...account, account_type: 'F', account_id, signed });
+        const [a, b, u] = [futures('a'), futures('b'), futures('u', false)];
+        fetchAccounts.mockResolvedValue([a, b, u, unsigned]);
+        await mod.loadAccountsShared();
+        mod.selectAccount(a);
+        info.forgetServerInfo('');
+        mod.selectAccount(b);
+        mode(true);
+        expect(mod.accountFor('F')).toBe(b);
+        expect(mod.accountFor('S')).toBe(unsigned); // the other type is still restored
+        // known production: the simulation choice stays its own
+        mod.selectAccount(u);
+        mode(false);
+        mod.selectAccount(a);
+        mode(true);
+        expect(mod.accountFor('F')).toBe(u);
+    });
+
     it('selects unsigned stock and futures accounts in simulation without changing signed', async () => {
         mode(true);
         const futures = { ...unsigned, account_type: 'F', account_id: 'f' };

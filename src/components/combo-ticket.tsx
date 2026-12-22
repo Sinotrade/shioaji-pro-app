@@ -45,8 +45,11 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
-import { captureSelectedAccount, usableCapturedAccount } from '../lib/order-account';
+import { captureSelectedAccount, ORDER_INPUT_CHANGED_MESSAGE, pressedAccount, usableCapturedAccount } from '../lib/order-account';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
@@ -211,6 +214,32 @@ export function ComboTicket() {
     // same account, for display next to the toggle while the watch runs
     const [watchAccount, setWatchAccount] = useState<Account | undefined>(undefined);
     const priv = usePrivacyMode();
+    // 監控啟動時的伺服器與模式：未知時不送單，確認是同一個才繼續，換了就停止
+    const watchModeRef = useRef<AutoSendModePin | null>(null);
+    const [watchPaused, setWatchPaused] = useState(false);
+    // 未知期間到過價：確認後用最新報價重新判斷一次
+    const watchHeldRef = useRef(false);
+    const [watchResumed, setWatchResumed] = useState(0);
+    useEffect(() => {
+        if (!watchOn) return;
+        const pin = pinAutoSendMode(state => {
+            setWatchPaused(state === 'unknown');
+            if (state === 'changed') {
+                setWatchOn(false);
+                notify({ kind: 'err', title: '🎯 到價監控停止', body: AUTO_SEND_MODE_CHANGED });
+            } else if (state === 'same' && watchHeldRef.current) {
+                setWatchResumed((n) => n + 1);
+            }
+        });
+        watchModeRef.current = pin;
+        watchHeldRef.current = false;
+        setWatchPaused(pin.state() === 'unknown');
+        return () => {
+            pin.stop();
+            watchModeRef.current = null;
+            setWatchPaused(false);
+        };
+    }, [watchOn]);
     const MAX_ATTEMPTS = 3;
     const COOLDOWN_MS = 5000;
 
@@ -517,6 +546,15 @@ export function ComboTicket() {
             action === 'Buy'
                 ? watchQuote.ask <= target
                 : watchQuote.bid >= target;
+        const mode = watchModeRef.current;
+        if (!mode || mode.state() === 'changed') return;
+        if (mode.state() === 'unknown') {
+            // 不算一次嘗試；問一次 /info，確認後再判斷
+            watchHeldRef.current = hit;
+            if (hit) mode.ask();
+            return;
+        }
+        watchHeldRef.current = false;
         if (!hit) return;
         const w = watchRef.current;
         if (w.firing || Date.now() - w.lastFire < COOLDOWN_MS) return;
@@ -562,7 +600,9 @@ export function ComboTicket() {
                     price_type: 'LMT',
                     order_type: 'IOC',
                     octype: 'Auto',
-                }, watchAccount);
+                }, watchAccount, { beforeDispatch: () => {
+                    if (mode.state() !== 'same') throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+                } });
                 notify({
                     kind: 'ok',
                     title: `🎯 到價觸發第 ${attempts + 1} 次`,
@@ -570,6 +610,13 @@ export function ComboTicket() {
                 });
                 // Active reports update normal orders; combo state can be reconciled manually.
             } catch (e) {
+                // 送出前模式變成未知或換了：沒有送出，不算一次嘗試（原因已顯示在面板或停止通知）
+                if (mode.state() !== 'same' && (e as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) {
+                    watchRef.current.lastFire = 0;
+                    watchHeldRef.current = true;
+                    setAttempts((a) => Math.max(0, a - 1));
+                    return;
+                }
                 // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
                 // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
                 if (reportOrderError('組合單到價下單', e, notify) === 'unknown' || isNoTradePermissionError(e)) setWatchOn(false);
@@ -578,7 +625,7 @@ export function ComboTicket() {
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [watchQuote?.bid, watchQuote?.ask, watchOn, watchPrice, action, qty, ready, attempts]);
+    }, [watchQuote?.bid, watchQuote?.ask, watchOn, watchPrice, action, qty, ready, attempts, watchResumed]);
 
     // disarm the watcher when the combo changes
     useEffect(() => {
@@ -587,6 +634,10 @@ export function ComboTicket() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey, effectiveType]);
 
+    // 使用者選的內容（自動帶入的淨價不算）：等 /info 期間改了就不送
+    const inputKey = [legKey, effectiveType, action, qty, orderType, priceTouched ? price : ''].join('|');
+    const inputKeyRef = useRef(inputKey);
+    inputKeyRef.current = inputKey;
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -613,9 +664,13 @@ export function ComboTicket() {
         }
         setBusy(true);
         try {
+            const sameServerMode = captureServerMode();
             assertTradingLive();
-            // 帳戶在送出這一刻固定並明確傳入（#139）
-            const comboAccount = captureSelectedAccount('F');
+            // 帳戶在按下這一刻固定並明確傳入（#139）
+            const comboAccountOf = pressedAccount('F');
+            await ensureServerMode(sameServerMode);
+            const comboAccount = comboAccountOf();
+            if (inputKeyRef.current !== inputKey) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
             if (!comboAccount) throw new Error('缺少有效的期貨下單帳戶');
             const trade = await placeComboOrder(buildOrderCombo(), {
                 action,
@@ -624,7 +679,9 @@ export function ComboTicket() {
                 price_type: 'LMT',
                 order_type: orderType,
                 octype: 'Auto',
-            }, comboAccount);
+            }, comboAccount, { beforeDispatch: () => {
+                if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+            } });
             notify({
                 kind: 'ok',
                 title: '🧩 組合單已送出',
@@ -966,7 +1023,7 @@ export function ComboTicket() {
                     {watchOn ? (
                         <>
                             <Crosshair size={10} style={{ verticalAlign: '-1px' }} />{' '}
-                            監控中 {attempts}/{MAX_ATTEMPTS}
+                            {watchPaused ? '監控暫停中' : '監控中'} {attempts}/{MAX_ATTEMPTS}
                         </>
                     ) : (
                         '啟動監控'
@@ -978,6 +1035,13 @@ export function ComboTicket() {
                     </span>
                 )}
             </div>
+            {watchOn && watchPaused && (
+                <span className={styles.costRow} role='status'>
+                    <span className={panel.statusText.err}>
+                        還無法確認伺服器是模擬還是正式環境，到價也不送單；確認和啟動時相同後會自動繼續
+                    </span>
+                </span>
+            )}
             {watchOn && (
                 <span className={styles.costRow}>
                     <span className={panel.statusText.err}>

@@ -54,6 +54,8 @@ import {
     usScopeVisible,
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
 import {
@@ -286,7 +288,10 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
+    // 批次平倉整批用按下時的同一個 serverMode
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+        await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -315,6 +320,7 @@ export function PositionsPane({
             await placeStockExitByShares(contract, exit, p.quantity, account, {
                 beforeSend: () => blockIfReconciling(p),
                 voiceLabel: voiceLabel ?? undefined,
+                serverMode,
             });
         } else {
             const voice = voiceIntentSend(
@@ -323,7 +329,7 @@ export function PositionsPane({
             );
             try {
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend });
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
             } catch (e) {
                 voice.settle(e);
                 throw e;
@@ -373,9 +379,10 @@ export function PositionsPane({
         let ok = 0;
         let notSent = 0;
         let firstErr = '';
+        const serverMode = captureServerMode();
         for (const p of targets) {
             try {
-                await closeOne(p, 'close');
+                await closeOne(p, 'close', serverMode);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;

@@ -66,17 +66,21 @@ export function classifyOrderError(e: unknown): OrderErrorKind {
 export const OUTCOME_UNKNOWN_GUIDANCE =
     '委託可能已經成立。請等待委託回報，或到「委託」分頁確認；確認前請勿重新下單。系統會自動更新委託一次。';
 
+/** 改價／改量用：原委託還在，重點是核對改了沒有 */
+export const UPDATE_UNKNOWN_GUIDANCE =
+    '修改可能已經生效。請等待委託回報，或到「委託」分頁確認；確認前請勿再改一次，要刪單可以直接刪。系統會自動更新委託一次。';
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * 下單錯誤的通知內容。`label` 是入口名稱（例：「⚡ 閃電下單」「圖表下單」），
  * 結果不確定的標題一律是「{label}結果不確定」，不會出現「失敗」。
  */
-export function orderErrorNotice(label: string, e: unknown): AppNotice & { outcome: OrderErrorKind } {
+export function orderErrorNotice(label: string, e: unknown, guidance = OUTCOME_UNKNOWN_GUIDANCE): AppNotice & { outcome: OrderErrorKind } {
     const outcome = classifyOrderError(e);
     const detail = errorText(e);
     if (outcome === 'unknown') {
-        return { kind: 'err', outcome, title: `${label}結果不確定`, body: `${OUTCOME_UNKNOWN_GUIDANCE}（${detail}）` };
+        return { kind: 'err', outcome, title: `${label}結果不確定`, body: `${guidance}（${detail}）` };
     }
     if (outcome === 'not-sent') {
         // 送出前檢查（例如確認後重查融資券）被 403 擋下：同樣說明沒有交易權限與處理方式
@@ -109,8 +113,9 @@ export function reportOrderError(
     label: string,
     e: unknown,
     notify: (n: AppNotice) => void,
+    guidance?: string,
 ): OrderErrorKind {
-    const { outcome, ...notice } = orderErrorNotice(label, e);
+    const { outcome, ...notice } = orderErrorNotice(label, e, guidance);
     notify(notice);
     if (outcome === 'unknown') reconcileAfterUnknownOutcome();
     return outcome;

@@ -4,7 +4,7 @@ const refresh = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('./trading-state', () => ({ reconcileOrdersOnce: refresh }));
 
 import { apiPost } from './api';
-import { classifyHttpOrderError, classifyOrderError, orderErrorNotice, reportOrderError } from './order-outcome';
+import { classifyHttpOrderError, classifyOrderError, orderErrorNotice, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from './order-outcome';
 
 afterEach(() => { vi.unstubAllGlobals(); refresh.mockClear(); });
 
@@ -141,6 +141,10 @@ describe('orderErrorNotice / reportOrderError (#249)', () => {
     it('timeout (runWithTimeout) counts as unknown; not-sent and rejected keep their wording and never reconcile', async () => {
         const timedOut = Object.assign(new Error('連線忙碌，委託送出結果未確認'), { mutationOutcomeUnknown: true, requestTimedOut: true });
         expect(orderErrorNotice('下單', timedOut).title).toBe('下單結果不確定');
+        const reprice = orderErrorNotice('改價', timedOut, UPDATE_UNKNOWN_GUIDANCE);
+        expect(reprice.title).toBe('改價結果不確定');
+        expect(reprice.body).toContain('要刪單可以直接刪');
+        expect(reprice.body).not.toContain('重新下單');
         const notify = vi.fn();
         reportOrderError('下單', Object.assign(new Error('503 not connected'), { status: 503, mutationNotStarted: true }), notify);
         reportOrderError('下單', Object.assign(new Error('400 price out of range'), { status: 400 }), notify);

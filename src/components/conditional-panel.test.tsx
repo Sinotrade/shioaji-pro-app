@@ -2,6 +2,7 @@
 // sections, tabs and the per-row actions (every one a command to the engine).
 
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TriggerOrder } from '../lib/trigger-engine';

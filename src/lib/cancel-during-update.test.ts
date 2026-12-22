@@ -9,7 +9,7 @@ vi.mock('./runtime', async original => ({ ...await original<object>(), getApiBas
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }), hasOrdersBaseline: () => true, cancelCacheTrusted: () => true, locallyCancelled: () => false }));
 import { cancelOrder, cancelOrders, updateOrderQty } from './shioaji';
-import { cancelErrorNotice } from './trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelErrorNotice } from './trade-mutations';
 import { SharedOrderError } from './shared-order';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 
@@ -147,6 +147,26 @@ it('單筆刪單開始等待時通知一次；不需要等就不通知', async (
     await Promise.all([cancelOrder('id', { waitForUpdate: { onWaiting } }), vi.advanceTimersByTimeAsync(3_000)]);
     expect(onWaiting).toHaveBeenCalledTimes(1);
 });
+it('批次刪單有幾筆在等都只通知一次；不需要等就不通知', async () => {
+    const other = { ...row(), order: { ...row().order, id: 'id2' }, status: { ...row().status, id: 'id2' } } as Trade;
+    m.trades = [row(), other];
+    const onWaiting = vi.fn();
+    const answers: ((t: Trade) => void)[] = [];
+    m.post.mockImplementation((path: string) => path === UPDATE ? new Promise<Trade>(r => { answers.push(r); })
+        : Promise.resolve(path === CANCEL ? row() : [row(CANCELLED)]));
+    const updates = [updateOrderQty('id', 1), updateOrderQty('id2', 1)];
+    await flush();
+    const waiting = cancelOrders(['id', 'id2'], undefined, undefined, undefined, onWaiting);
+    await flush();
+    expect(onWaiting).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect((await waiting).map(r => r.status)).toEqual(['rejected', 'rejected']);
+    answers.forEach(answer => answer(row()));
+    await Promise.all(updates);
+    await Promise.all([cancelOrders(['id'], undefined, undefined, undefined, onWaiting), vi.advanceTimersByTimeAsync(3_000)]);
+    expect(sent()).toEqual([UPDATE, UPDATE, CANCEL]);
+    expect(onWaiting).toHaveBeenCalledTimes(1);
+});
 it('自動化的刪單不等，說明沒有送出', async () => {
     void updateOrderQty('id', 1);
     await flush();
@@ -161,4 +181,20 @@ it('通知標題：確定沒送出的不說成結果未知', () => {
     expect(cancelErrorNotice(new SharedOrderError()).title).toBe('刪單未送出');
     expect(cancelErrorNotice(Object.assign(new Error('x'), { code: 'CANCEL_UNCONFIRMED', mutationOutcomeUnknown: true })).title).toBe('刪單未確認');
     expect(cancelErrorNotice(new Error('timeout'))).toMatchObject({ title: '刪單失敗或結果未知', body: expect.stringContaining('勿自動重送') });
+});
+it('改單結果不明之後按刪單：不用等，馬上送出', async () => {
+    const update = updateOrderQty('id', 1).catch((e: unknown) => e);
+    await flush();
+    answerUpdate.reject(Object.assign(new Error('改單結果未確認'), { mutationOutcomeUnknown: true }));
+    await update;
+    const onWaiting = vi.fn();
+    const cancel = cancelOrder('id', { waitForUpdate: { onWaiting } });
+    await flush();
+    expect(sent()).toEqual([UPDATE, CANCEL]);
+    expect(onWaiting).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await cancel;
+});
+it('等待中的通知提醒不要關閉視窗（關了就不會送出刪單）', () => {
+    for (const notice of [CANCEL_WAITING_NOTICE, CANCEL_ALL_WAITING_NOTICE]) expect(notice.body).toContain('請勿關閉視窗');
 });

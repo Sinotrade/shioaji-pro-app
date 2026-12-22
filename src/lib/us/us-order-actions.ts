@@ -11,6 +11,7 @@ import { getAccountState } from '../account-store';
 import { canTrade } from '../account-tradable';
 import { checkUsOrderAllowed } from '../risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../server-info-store';
+import { ensureServerMode } from '../server-mode-ready';
 import type { Account } from '../types/portfolio';
 import type { AccountedUsTrade, UsAmount, UsOrderReq, UsTimeInForce, UsTrade } from '../types/us';
 import { decAdd, decCompare, decIsPositive, decSub, decToInt } from './decimal';
@@ -193,6 +194,7 @@ export async function placeReplacement(row: AccountedUsTrade, order: UsOrderReq,
         if (blocked) throw Object.assign(new Error(blocked), { mutationNotStarted: true as const, tradingGateRejected: true });
         if (!env()) throw Object.assign(new Error('伺服器或模式已和刪單時不同，這筆沒有重下，請重新下單'), { mutationNotStarted: true as const, tradingGateRejected: true });
     };
+    await ensureServerMode(env);
     gate();
     const account = currentAccount(row);
     const exchange = usRowExchange(row);
