@@ -67,6 +67,32 @@ const dayShort = (qty: number) => ({ account: S, contract: { code: '2330' },
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('NewConditionalDialog', () => {
+    it('opened on a US product: says it is unavailable, creates nothing, and takes a Taiwan code', async () => {
+        const r = render({ ...STK, code: 'AAPL', name: 'Apple', region: 'US', exchange: 'NASDAQ' });
+        const note = () => r.root.findAll(n => n.props['data-testid'] === 'cond-us-note');
+        expect(note().map(text)).toEqual(['美股暫不支援條件單，請輸入台股或期權代碼']);
+        expect(input(r, '商品代碼').props.value).toBe('');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        m.contract = TXF;
+        await type(r, '商品代碼', 'TXFJ6');
+        await act(async () => { input(r, '商品代碼').props.onKeyDown({ key: 'Enter', target: { value: 'TXFJ6' } }); });
+        expect(note()).toHaveLength(0);
+        await type(r, '觸發價', '47900');
+        await click(r, '建立');
+        expect(m.add).toHaveBeenCalledTimes(1);
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ code: 'TXFJ6' });
+    });
+
+    it('a typed US key is refused, not looked up', async () => {
+        const r = render();
+        m.contract = { ...STK, code: 'AAPL', region: 'US' };
+        await type(r, '觸發價', '47900');
+        await type(r, '商品代碼', 'us:aapl');
+        await act(async () => { input(r, '商品代碼').props.onBlur({ target: { value: 'us:aapl' } }); });
+        expect(text(r.root)).toContain('美股暫不支援條件單');
+        expect(button(r, '建立').props.disabled).toBe(true);
+    });
+
     it('觸價單: 下穿, 限價 −2 檔, 本盤 — one entry trigger; the summary reads as a sentence', async () => {
         const r = render();
         await type(r, '觸發價', '47900');
@@ -249,6 +275,19 @@ describe('NewConditionalDialog', () => {
         const r = render(STK);
         await click(r, '時間');
         expect(text(r.root)).toContain('整股市價、零股限價');
+    });
+
+    it('futures 收盤前平倉 on the last trading day: 13:30 only for what TAIFEX closes then', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-21T02:00:00Z')); // 10:00 台北
+        try {
+            for (const [code, kind, shown] of [['TXFJ6', 'I', '最後交易日收盤 13:30'], ['CDFJ6', 'S', '最後交易日收盤 13:30'], ['UDFJ6', 'I', '日盤 13:45（今天最後交易）']] as const) {
+                const r = render({ ...TXF, code, target_code: undefined, underlying_kind: kind, last_trading_date: '2026-10-21' } as unknown as typeof TXF);
+                await click(r, '時間');
+                expect(text(r.root)).toContain(shown);
+                expect(text(r.root)).not.toContain('夜盤 05:00');
+            }
+        } finally { vi.useRealTimers(); }
     });
 
     it('stocks 指定時間送單: 限價 then 盤中零股 is not blocked by the hidden send style (review)', async () => {

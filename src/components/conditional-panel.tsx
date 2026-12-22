@@ -293,7 +293,8 @@ function RowActions({ row, expanded, onToggle, compact }: {
     if (a.retry) acts.push({ key: 'retry', label: confirm.step === 'retry' ? '確認再平倉' : '再平倉', title: '重新查詢委託與持倉，刪除此商品未成交委託後再平倉剩餘部位', run: retry, tone: confirm.step === 'retry' ? 'danger' : 'primary' });
     if (a.keep && (pendingId || bg)) acts.push({ key: 'keep', label: '保留盯價', title: '先不送單；價格回到觸發價另一側、再次穿過時才會觸發',
         run: () => void run(() => bg ? resolveBackgroundTrigger(bg.programId, bg.levelId, 'keep') : resolvePendingTrigger(pendingId!, 'keep')) });
-    if (a.acknowledge) acts.push({ key: 'ack', label: '我已核對', title: '已在委託與持倉確認結果；不會送出任何委託',
+    if (a.acknowledge) acts.push({ key: 'ack', label: '我已核對', title: src.type === 'leftover' ? '已在委託與持倉確認結果；不會送出任何委託'
+            : '已在委託與持倉確認結果。確認後，若有停損停利正在等這張委託且仍穿價，會立即依剩餘部位送出',
         run: () => void run(async () => src.type === 'bracket' ? acknowledgeBracketExit(src.plan.id)
             : src.type === 'exit' ? acknowledgeExit(src.exit.id) : src.type === 'leftover' ? dismissFlattenLeftover(src.leftover.id) : undefined) });
     if (a.reconcile && row.attention && src.type === 'bracket') acts.push({ key: 'reconcile', label: '對帳', title: '向券商更新此帳戶委託（會使用查詢額度）',
@@ -837,7 +838,8 @@ export function ConditionalPanel({ contract }: { contract?: ContractInfo | null 
             {creating && <NewConditionalDialog contract={contract ?? null} onClose={() => setCreating(false)} defaults={{ ...FORM_DEFAULTS,
                 send: settings.defaultSend, validity: settings.defaultValidity, ocoMode: settings.ocoMode, quickQty: settings.quickQty }} />}
             {dialog === 'settings' && <ConditionalSettingsDialog onClose={() => setDialog(null)} />}
-            {dialog === 'flatten' && <FlattenDialog contract={contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
+            {/* a US product is no scope here: 全平並取消 only covers Taiwan accounts */}
+            {dialog === 'flatten' && <FlattenDialog contract={contract?.region === 'US' ? null : contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
         </div>
     );
 }

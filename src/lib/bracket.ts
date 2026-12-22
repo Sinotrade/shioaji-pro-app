@@ -48,7 +48,7 @@ import {
 import { onTrackedReport, recentReportsFor, refreshProtectionTrades, type TrackedReportInfo } from './bracket-reports';
 import { claimExecutor, CommandNotAcknowledged, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import type { OrderEventReport } from './order-report';
-import { fmtUntil, marketOrderBlock } from './conditional/session';
+import { fmtUntil, lastDayTo1330, marketOrderBlock } from './conditional/session';
 import {
     currentProtectionEnv,
     envBase,
@@ -332,7 +332,7 @@ function withTimeExit(p: BracketPlan): BracketPlan {
     const at = timeExitAtOf(p, now);
     if (at === null) return p;
     const hm = fmtUntil(at, now);
-    const block = at <= now ? null : marketOrderBlock(at, p.market, (getCachedContract(p.quoteCode) as { last_trading_date?: string } | undefined)?.last_trading_date);
+    const block = at <= now ? null : marketOrderBlock(at, p.market, lastDayTo1330(getCachedContract(p.quoteCode)));
     if (at > now && !block) {
         return { ...p, timeExitAt: at, updatedAt: now,
             edits: [...(p.edits ?? []), { at: now, text: `時間出場 ${hm}：到時還沒出場的部位以市價出場` }] };

@@ -46,6 +46,13 @@ describe('projectRows', () => {
         expect(conditionText(trig({ condition: 'above', action: 'Sell', kind: 'take', price: 48600 }))).toBe('≥ 48,600 停利');
         expect(conditionText(trig({ condition: 'below', action: 'Buy', kind: 'take', price: 47000 }))).toBe('≤ 47,000 停利');
         expect(conditionText(trig({ kind: 'alert', price: 47000 }))).toBe('≤ 47,000 跌破通知');
+        // an entry protects nothing: never 停損 / 停利, whatever its kind
+        const entry = (condition: 'below' | 'above', action: 'Buy' | 'Sell', kind: 'stop' | 'take') =>
+            conditionText(trig({ condition, action, kind, role: 'entry', price: 47000 }));
+        expect(entry('below', 'Buy', 'take')).toBe('≤ 47,000 拉回買進');
+        expect(entry('above', 'Buy', 'stop')).toBe('≥ 47,000 突破');
+        expect(entry('below', 'Sell', 'stop')).toBe('≤ 47,000 跌破');
+        expect(entry('above', 'Sell', 'take')).toBe('≥ 47,000 反彈賣出');
     });
 
     it('a paused trigger offers resume; env / stream / executor states are not shown as watching', () => {
@@ -120,6 +127,13 @@ describe('projectRows', () => {
         expect(p.ended.map(r => r.status.text)).toEqual(['已觸發 · 已出場 1/1', '已取消']);
         expect(p.counts.firedToday).toBe(1);
         expect(p.counts.byTab.ended).toBe(2);
+        // an entry's order is no 出場
+        const of = (over: Partial<ExitRecord>) => projectRows(sources({ ended: [{ ...fired, trigger: trig({ id: 'tg-9', role: 'entry' }) }], exits: [{ ...exit, ...over }] })).ended[0]!;
+        expect(of({}).status).toEqual({ text: '已觸發 · 全部成交 1/1', tone: 'ok' });
+        expect(of({ status: 'incomplete', filled: 0 }).status).toEqual({ text: '已觸發 · 委託未成交，已結束 0/1', tone: 'err' });
+        expect(of({ status: 'incomplete', filled: 1, quantity: 2 }).status.text).toBe('已觸發 · 部分成交 1/2');
+        expect(of({ status: 'not-sent', filled: 0 }).status.text).toBe('已觸發 · 委託未送出');
+        expect(JSON.stringify(of({ status: 'not-sent', filled: 0 }).history)).not.toContain('出場');
     });
 
     it('background brackets: state words, 需要你處理 for lapsed, and only the contract\'s actions', () => {
@@ -209,6 +223,16 @@ describe('shortStatus (the table shows a short label; the sentence on hover)', (
         expect(shortStatus('盯價中')).toBe('盯價中');
         expect(shortStatus('停損出場結果不明（不會自動重送）')).toBe('結果不明');
         expect(shortStatus('仍有 7 張未平倉（可能無對手單或漲跌停）')).toBe('未平倉');
+        // 已結束: the result, not only that it went off
+        expect(shortStatus('已觸發 · 全部成交 2/2')).toBe('全部成交');
+        expect(shortStatus('已觸發 · 部分成交 1/2，其餘已結束')).toBe('部分成交 1/2');
+        expect(shortStatus('已觸發 · 委託未成交，已結束')).toBe('未成交');
+        expect(shortStatus('已觸發 · 委託未成交，已結束：委託價格超出漲跌停')).toBe('未成交');
+        expect(shortStatus('已觸發 · 委託未送出：超過單筆上限')).toBe('委託未送出');
+        expect(shortStatus('已觸發 · 委託被拒絕')).toBe('委託被拒');
+        expect(shortStatus('已觸發 · 委託被拒絕：委託價格超出漲跌停')).toBe('委託被拒');
+        expect(shortStatus('已觸發 · 委託已送出 1/2')).toBe('委託中');
+        expect(shortStatus('已觸發（只通知）')).toBe('已觸發');
         expect(shortStatus('某個沒見過的很長的狀態說明，後面還有')).toBe('某個沒見過的…');
     });
 });

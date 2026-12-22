@@ -6,7 +6,7 @@ import type { BracketSpec } from '../bracket';
 import { contractMarket } from '../contract-market';
 import type { BracketEntryPlan } from '../trigger-engine';
 import type { ContractBase } from '../types/contract';
-import { fmtUntil, inSession, marketOrderBlock } from './session';
+import { fmtUntil, inSession, lastDayTo1330, marketOrderBlock } from './session';
 
 /** #226: the per-tier specs of one panel bracket (entry order accepted). */
 export function tierSpecs(base: Omit<BracketSpec, 'quantity' | 'stopPrice' | 'takePrice' | 'tier' | 'rules'>, plan: BracketEntryPlan): BracketSpec[] {
@@ -62,11 +62,11 @@ export const TIME_EXIT_MAX_MIN = 1440;
 /** 時間出場 at a time that is past or takes no market order (null: fine).
  * 成交後 N 分鐘: for an entry sent now, during trading hours — a later fill
  * is checked when it comes. */
-export function timeExitProblem(r: { contract: ContractBase & { last_trading_date?: string }; plan: Pick<BracketEntryPlan, 'timeExit'>; entry: { type: 'LMT' | 'MKT' | 'touch' } }, now = Date.now()): string | null {
+export function timeExitProblem(r: { contract: ContractBase & { last_trading_date?: string; underlying_kind?: string }; plan: Pick<BracketEntryPlan, 'timeExit'>; entry: { type: 'LMT' | 'MKT' | 'touch' } }, now = Date.now()): string | null {
     const te = r.plan.timeExit;
     if (!te) return null;
     const market = contractMarket(r.contract.security_type) === 'F' ? 'futures' as const : 'stock' as const;
-    const blockAt = (ms: number) => marketOrderBlock(ms, market, r.contract.last_trading_date);
+    const blockAt = (ms: number) => marketOrderBlock(ms, market, lastDayTo1330(r.contract));
     if ('at' in te) {
         if (te.at <= now) return '時間出場的時間已過，請設定還沒到的時間';
         const block = blockAt(te.at);
