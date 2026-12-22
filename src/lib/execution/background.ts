@@ -18,7 +18,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { orderCodeHintsChanged, setOrderCodeHint, setOrderConditionsHint } from '../order-code-hints';
-import { MARKET_LIMIT, RANGE_REFUSED_HINT, stillOpenText } from '../taifex-order-limit';
+import { RANGE_REFUSED_HINT, stillOpenText } from '../taifex-order-limit';
 import { backgroundFills, backgroundFillsIncreased, exitsLeftOpen, orderCodeOf, orderConditionsOf } from './background-orders';
 import { ensureContract } from '../contracts-cache';
 import { isMainWindow } from '../main-window-commands';
@@ -211,7 +211,7 @@ export function refreshBackground(): Promise<void> {
                 orderCodeHintsChanged();
                 for (const x of open) {
                     notify({ kind: 'err', title: '背景出場沒有全部成交，部位還在', body: `${x.code} 成交 ${secretMoney(`${x.filled} 口`)}${
-                        x.filled || x.left <= MARKET_LIMIT.night ? '' : `（${RANGE_REFUSED_HINT}）`}；${stillOpenText(secretMoney(`${x.left} 口`))}` });
+                        x.filled || !x.range ? '' : `（${RANGE_REFUSED_HINT}）`}；${stillOpenText(secretMoney(`${x.left} 口`))}` });
                 }
                 if (isMainWindow() && hadPrograms && backgroundFillsIncreased(filledBefore, backgroundFills(programs))) afterBackgroundFill();
                 health = h;

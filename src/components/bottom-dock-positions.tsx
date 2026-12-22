@@ -11,8 +11,7 @@ import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
-import { openAfterRefusal, watchRangeExit } from '../lib/range-exit-watch';
-import { exitWithinLimit } from '../lib/taifex-order-limit';
+import { exitLimitProblem } from '../lib/taifex-order-limit';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
 import {
     notify,
@@ -305,7 +304,6 @@ export function PositionsPane({
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         const qty = mode2 === 'reverse' ? p.quantity * 2 : p.quantity;
-        let style = '市價';
         // 語音播報的語意：反手與「股票平倉」在回報裡看不出來
         //（反手用 ocType=Auto，與一般新倉相同；股票沒有 oc_type 欄位），
         // 由下單處標記，播報層才會念「反手委託 買進 …」「平倉賣出 …」。
@@ -320,30 +318,22 @@ export function PositionsPane({
                 voiceLabel: voiceLabel ?? undefined,
             });
         } else {
-            // 期交所市價單口數上限：反手以送出的總口數算；超過就在確認之前改成範圍市價
-            const how = exitWithinLimit(contract, qty);
-            if ('problem' in how) throw Object.assign(new Error(openAfterRefusal(new Error(how.problem), p.quantity)), { mutationNotStarted: true });
+            // 期交所市價單口數上限：反手以送出的總口數算；超過就在確認之前擋下
+            const over = exitLimitProblem(contract, { price_type: 'MKT', quantity: qty, held: p.quantity });
+            if (over) throw Object.assign(new Error(over), { mutationNotStarted: true });
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
                 () => blockIfReconciling(p),
             );
             try {
-                const trade = await placeQuickOrder(contract, exit, null, qty,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend,
-                        ...(how.note ? { futuresPriceType: how.futuresPriceType, confirmNote: how.note } : {}) });
-                if (how.note) {
-                    style = '範圍市價';
-                    void watchRangeExit({ account, orderId: trade?.order?.id, code: p.code, held: p.quantity, sent: qty }, notify);
-                }
+                await placeQuickOrder(contract, exit, null, qty,
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend });
             } catch (e) {
                 voice.settle(e);
-                if (how.note && (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) {
-                    throw Object.assign(new Error(openAfterRefusal(e, p.quantity)), { mutationNotStarted: true });
-                }
                 throw e;
             }
         }
-        return { exit, qty, style };
+        return { exit, qty };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
@@ -352,12 +342,12 @@ export function PositionsPane({
         if (busyCode || busy) return;
         setBusyCode(p.code);
         try {
-            const { exit, qty, style } = await closeOne(p, mode2);
+            const { exit, qty } = await closeOne(p, mode2);
             notify({
                 kind: 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
                 // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
-                body: `${p.code} ${style}${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
+                body: `${p.code} 市價${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
                     isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
                 )}`,
             });

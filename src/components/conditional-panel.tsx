@@ -277,7 +277,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
         void run(async () => {
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
-            if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
+            if (r.remaining.length || r.notSent.length || r.cancelFailed.length || r.untouched?.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
     };
     // 操作欄：固定格位（主要文字鈕｜其他動作｜編輯｜暫停／繼續｜刪除），沒有的動作留空

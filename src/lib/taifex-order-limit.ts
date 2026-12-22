@@ -3,16 +3,16 @@
 // 規定（期交所「每筆委託口數限制」，108/5/27 起，taifex.com.tw/cht/4/oamOrderlimit）：
 // - 市價單：一般交易時段（日盤）10 口、盤後交易時段（夜盤）5 口。
 // - 限價與範圍市價：期貨 100 口、選擇權 200 口、股票期貨與股票選擇權 499 口。
-// 範圍市價只在盤中逐筆撮合時收（盤前收單不收），效期只有 IOC／FOK，而且同一個買賣方向
+// 範圍市價只在盤中逐筆撮合時收（盤前收單不收，正式環境 14:50–15:00 送的全部被退），效期只有 IOC／FOK，而且同一個買賣方向
 // 要有限價委託，沒有就退回；所以可能只成交一部分，或整筆退回。
 //
 // 做法：
-// - 平倉用途（停損停利、平、反手、全平）的市價單超過上限 → 改成一張範圍市價 IOC（exitWithinLimit），
-//   在確認視窗之前就改好；剩下的不自動補送，寫明還有幾口沒平。
-// - 使用者自己選的市價單、進場單 → 不改價別，擋下並提示改用範圍市價（lotLimitProblem）。
-// - 超過 100／200／499 口 → 一律擋下，不拆單。
+// - 不改使用者選的價別、價格與口數：超過上限就在確認視窗與送出之前擋下並說明（lotLimitProblem）。
+// - 平倉用途（停損停利、平、反手）擋下時一定寫明部位還在、還有幾口（exitLimitProblem）。
+// - 全平並取消由 App 自己選價別：盤中範圍市價、盤前市價（flattenPrice）。
 // 這裡只有規則與文字，不送單。
 
+import { secretMoney } from './privacy';
 import { supportsSessionSplit } from './intraday-session';
 import { taipeiParts } from './conditional/session';
 import type { SecurityType } from './types/contract';
@@ -77,22 +77,25 @@ export function lotLimitProblem(c: LimitContract, o: { price_type: FuturesPriceT
         : null;
 }
 
-/** 平倉用途的市價單怎麼送：上限內照送市價；超過就改範圍市價 IOC 並附原因；改不了回 problem。 */
-export type ExitPrice = { futuresPriceType?: 'MKP'; note?: string } | { problem: string };
-export function exitWithinLimit(c: LimitContract, quantity: number, now = Date.now()): ExitPrice {
-    if (!isTaifex(c)) return {};
-    if (quantity > lotBound(c)) return { problem: lotLimitProblem(c, { price_type: 'MKP', quantity }, now)! };
-    const { session, trading } = taifexSession(c, now);
-    const limit = MARKET_LIMIT[session];
-    if (quantity <= limit) return {};
-    if (!trading) return { problem: `${SESSION_WORD[session]}盤前市價單每筆最多 ${limit} 口，盤前也不收範圍市價，這筆 ${quantity} 口沒有送出；請等開盤後再送，或用限價` };
-    return { futuresPriceType: 'MKP', note: `超過${SESSION_WORD[session]}市價單每筆 ${limit} 口上限，改用範圍市價 IOC，可能只成交一部分，剩下的不會自動補送` };
+/** 這筆平倉超過上限、不能送的原因（含部位還在、還有幾口）；可以送回 null。先問再動停損停利。
+ * `held`：持有的口數（反手送出的是 2 倍）。 */
+export function exitLimitProblem(c: LimitContract, o: { price_type: FuturesPriceType; quantity: number; held?: number }, now = Date.now()): string | null {
+    const why = lotLimitProblem(c, o, now);
+    return why && `${why}；${stillOpenText(secretMoney(`${o.held ?? o.quantity} 口`))}`;
+}
+
+/** 全平並取消、收盤前平倉怎麼送（App 自己選的價別，不是使用者的設定）：盤中用範圍市價 IOC；
+ * 盤前交易所不收範圍市價，用市價 IOC。送不出去回 problem，要在停止條件單、刪單之前先問。 */
+export function flattenPrice(c: LimitContract, quantity: number, now = Date.now()): { futuresPriceType: 'MKT' | 'MKP' } | { problem: string } {
+    const futuresPriceType = taifexSession(c, now).trading ? 'MKP' : 'MKT';
+    const problem = lotLimitProblem(c, { price_type: futuresPriceType, quantity }, now);
+    return problem ? { problem } : { futuresPriceType };
 }
 
 /** 掛條件單、設停損停利時先說清楚（市價、超過夜盤上限才有）。觸發時照當時的盤別再判斷一次。 */
 export function exitLimitNotice(c: LimitContract, quantity: number): string | null {
     if (!isTaifex(c) || quantity <= MARKET_LIMIT.night) return null;
-    return `期交所市價單每筆上限：日盤 ${MARKET_LIMIT.day} 口、夜盤 ${MARKET_LIMIT.night} 口。這張 ${quantity} 口觸發時若超過，會改用範圍市價 IOC，可能只成交一部分，剩下的不會自動補送`;
+    return `期交所市價單每筆上限：日盤 ${MARKET_LIMIT.day} 口、夜盤 ${MARKET_LIMIT.night} 口。這張 ${quantity} 口觸發時若超過就不會送出、部位會留著，並馬上通知你；建議分成幾張`;
 }
 
 /** 進場用途的市價條件單，夜盤超過上限時不會送出。 */
