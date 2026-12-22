@@ -2792,6 +2792,10 @@ const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
     if (!resumes) notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`, body: `${t.code} ${detail}（不會自動重送）` });
 };
 
+/** A limit in place of a market order: remembered also when the send has no
+ * answer, the order may be found later. */
+const limitMarks = (op?: OrderPlan) => (op?.noLimit ? { noLimit: true as const, ...(op.orderType === 'ROD' ? { rests: true as const } : {}) } : {});
+
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
     const orderId = trade.order.id;
     const odd = isOddLot(t.orderLot);
@@ -2799,9 +2803,8 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
     updateExit(rec.id, e => ({ ...e, status: e.filled >= e.quantity ? 'filled' : 'working', orderId, at: Date.now(),
         // odd-lot exits are ROD limits at the price limit: the rest keeps
         // working until filled or cancelled (reports / 對帳), no IOC settle
-        ...(op?.noLimit ? { noLimit: true as const } : {}),
+        ...limitMarks(op),
         ...(op?.every && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}分盤集合競價：限價 ${op.price} ROD，${nextMatchText(op.every)}` } : {}),
-        ...(op?.noLimit && op.orderType === 'ROD' ? { rests: true as const } : {}),
         ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以${op?.noLimit ? `限價 ${op.price}` : '漲跌停價限價'} ROD 送出，依成交回報更新` } : {}) }));
     for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     // a resting 觸價後限價 (ROD) settles by its reports / 對帳, not the IOC check
@@ -2815,10 +2818,10 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）${op?.every ? `；${nextMatchText(op.every)}${t.group && t.ocoMode === 'fill' ? '。成交或取消前，另一邊先不盯價' : ''}` : ''}` });
 }
 
-function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unknown) {
+function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unknown, op?: OrderPlan) {
     const orderId = unknownOrderId(e);
     const sent = sentOrderOf(e);
-    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
+    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...limitMarks(op), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
     notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     reconcileAfterUnknownOutcome();
@@ -2927,7 +2930,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (notStarted(e)) notSentExit(t, rec, message);
-        else exitUnknown(t, rec, message, e);
+        else exitUnknown(t, rec, message, e, op);
     }
 }
 
@@ -3020,7 +3023,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const message = e instanceof Error ? e.message : String(e);
         const f = box.fired;
         if (!f) { refused(message); return; } // nothing fired: still 待確認 (if it was)
-        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message, e); return; }
+        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message, e, op); return; }
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price

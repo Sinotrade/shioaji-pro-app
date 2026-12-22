@@ -160,6 +160,18 @@ describe('stops of a stock without daily limits', () => {
         expect(told[0]).toContain('成交數量還無法確認');
         expect(told[0]).not.toMatch(/剩餘 \d/);
     });
+    it('a send without an answer, found later: still a limit exit, so what did not fill is told', async () => {
+        await boot();
+        m.place.mockRejectedValueOnce(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true, orderId: 'exit-1' }));
+        await stop();
+        await tick(60.5);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'unknown', orderId: 'exit-1', noLimit: true });
+        m.rows = [{ contract: { code: '00646' }, order: { id: 'exit-1', account: ACCT, quantity: 3, action: 'Sell' },
+            status: { status: 'Cancelled', deal_quantity: 1, cancel_quantity: 2, deals: [{ seq: 'd1', price: 60, quantity: 1, ts: 1 }] } }];
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(bodies().filter(b => b.includes('出場單沒有全部成交'))).toEqual([expect.stringContaining('剩餘 2 張沒有成交')]);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
     it('what an IOC leaves unfilled is told, and not sent again', async () => {
         await boot();
         await stop();
