@@ -2,6 +2,10 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
+
 const mocks = vi.hoisted(() => ({ native: false, search: vi.fn(), fetch: vi.fn() }));
 vi.mock('../lib/runtime', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/runtime')>(),
@@ -49,6 +53,7 @@ describe.each([false, true])('真入口 runtime isTauri=%s', native => {
                 : createElement(Watchlist, watchlistProps(submit)));
         });
         views.push(view);
+        if (kind === 'watchlist') act(() => view.root.findByProps({ 'aria-label': '加入商品（/）' }).props.onClick());
         const notices = () => view.root.findAll(node => typeof node.type === 'string' && node.props.role === 'status' && text(node) === NOTICE);
         expect(notices()).toHaveLength(0);
         act(() => view.root.findByType('input').props.onChange({ target: { value: '2330' } }));

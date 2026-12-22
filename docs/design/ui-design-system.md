@@ -1,6 +1,6 @@
 # 視覺守則（Design System）
 
-最後修改：2026-12-18（`Tabs` 加 `actions`、`headerClassName`，`Segmented` 加 `size`，`tab` 加 `size`；底部面板改用 `Tabs`／`Segmented`，狀態說明改成摘要列的提示，#505）；2026-12-17（加 `src/ui` 的 `EditorTabs`、`Menu`；`@base-ui` 引用檢查涵蓋私有 `modules/`）；2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
+最後修改：2026-12-20（自選清單改版 #558：窄面板的排法、`src/ui` 加 `Tooltip`、`ContextMenu`、`ConfirmDialog`，`Menu` 加勾選項目；自選清單列高 40／46／28／50／62px、標題列改成工具列、「自選清單閃動」設定已做）；2026-12-18（`Tabs` 加 `actions`、`headerClassName`，`Segmented` 加 `size`，`tab` 加 `size`；底部面板改用 `Tabs`／`Segmented`，狀態說明改成摘要列的提示，#505）；2026-12-17（加 `src/ui` 的 `EditorTabs`、`Menu`；`@base-ui` 引用檢查涵蓋私有 `modules/`）；2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
 英文摘要：[README-en.md](README-en.md)。畫面用字：[terminology.md](terminology.md)。
 
 本文件是介面框架的參考：用哪個元件、有哪些設計變數、怎麼新增。規則在 [README.md](README.md)〈介面規範〉；操作方式、交易安全、Esc 與快捷鍵見
@@ -36,9 +36,9 @@ Shioaji Pro 是交易終端，App 使用者同時看大量跳動的數字。密�
 | 展開收合 | `src/ui` 的 `Collapsible` | — |
 | 下拉選單（選項只有文字） | 原生 `<select>`＋`controls.css.ts` 的 `select` | — |
 | 下拉選單（選項有色塊等內容） | `src/ui` 的 `Select` | — |
-| 選單（`role="menu"`、右鍵選單） | `src/ui` 的 `Menu`（＝shadcn DropdownMenu，外觀由元件處理）、`ContextMenu`（〈選單〉） | `ContextMenu` 還沒做；要用時先照〈新增 src/ui 元件或參數〉加。既有自己標 `role="menu"` 的選單逐面板換 |
+| 選單（`role="menu"`、右鍵選單） | `src/ui` 的 `Menu`（＝shadcn DropdownMenu，外觀由元件處理）、`ContextMenu`（〈選單〉） | 既有自己標 `role="menu"` 的選單逐面板換 |
 | 提示框（滑過顯示的說明） | `src/ui` 的 `Tooltip`（〈提示框〉）；原生 `title` 只用來顯示被截斷文字的全文 | 既有只有圖示的按鈕寫 `aria-label`＋`title` 的，逐面板換成 `Tooltip` |
-| 危險動作的確認 | 面板內、看得到對象的：按鈕兩段式；跨面板或不能復原的：確認對話框（〈危險動作的確認〉） | 兩個共用元件還沒做；要用時先照〈新增 src/ui 元件或參數〉加 |
+| 危險動作的確認 | 面板內、看得到對象的：按鈕兩段式；跨面板或不能復原的：確認對話框（`src/ui` 的 `ConfirmDialog`，〈危險動作的確認〉） | 按鈕兩段式還沒做成共用元件（自選清單的移除確認列是面板自己的寫法） |
 | 數字輸入＋步進鈕（−／＋） | 共用元件（Base UI NumberField，〈數字輸入〉）；先只給新畫面用，下單面板最後換 | 元件還沒做 |
 | 圖示 | `lucide-react`，大小用 `controls.css.ts` 的 `icon.sm`／`icon.md`／`icon.inline`（〈圖示〉）；不用 emoji 與符號字元 | — |
 | 按鈕 | `controls.css.ts` 的 `button`（`tone`：主要動作 `primary`（強調色實心）、一般 `neutral`（`muted` 底＋外框，同既有的 `btn`）、次要 `outline`（透明底＋外框）、工具列 `ghost`、危險動作 `danger`（實心）、買賣方向 `up`／`down`（實心）；`size`：`sm` 24px／`md` 28px／`lg` 32px）。處理中與完成的寫法見〈動態〉。既有畫面用的 `panel.css.ts` 的 `btn` 是舊樣式，新程式不用 | — |
@@ -337,6 +337,25 @@ shadcn 的 `destructive` 是 `danger`（字）／`dangerSolid`（白字實心）
 | `vars.rowHeight.base` | 24（＝`controlHeight.sm`） | 一般表格與清單（委託、成交、持倉、自選清單、選單項目） |
 | `vars.rowHeight.dense` | 22 | 五檔、閃電價梯、成交明細 |
 
+自選清單的列有自己的高度（使用者 2026-12-19 核准的改版，#558；寫在 `watchlist.css.ts`，用 rem 跟著字級縮放）：
+
+| 呈現方式 | px（預設） | 說明 |
+| --- | --- | --- |
+| 標準條列 `list` | 40 | 兩行：名稱 13px 粗體、代碼 12px 次要字色（美股相反） |
+| 標準條列的美股列 | 46 | 盤前盤後價放在成交、漲跌、漲跌幅的第二行，有沒有盤前盤後價列高都一樣；有第二行時其他數字對齊第一行的基線，沒有時全部置中 |
+| 緊湊條列 `compact` | 28（＝`controlHeight.md`） | 名稱與代碼同一行 |
+| 雙行列 `expanded` | 50 | 第二行放買賣、高低與量 |
+| 大字條列 `big` | 62 | 成交 20px、漲跌幅 18px |
+
+表頭與分區標題仍是 `rowHeight.base`。觸控時一律至少 44px。
+
+面板窄到放不下時（例：清單裡有 38,437.38 這種長的指數價格），整份清單一起換排法，列高不變、漲跌幅不裁切（`src/lib/watchlist-layout.ts` 的 `steps`；
+只在清單內容、呈現設定或寬度變動時重選，不跟著報價變）。約 200px 以下才左右捲：
+
+- 標準條列：字級縮到 12px，再窄就把漲跌幅疊到成交下面（這時美股的盤前盤後價改放滑過的提示）。
+- 緊湊條列：字級縮到 12px，再收起代碼（滑過名稱看得到），最後縮左右內距。雙行列相同，沒有代碼要收。
+- 大字條列：漲跌與漲跌幅疊到成交下面，讓名稱至少看得到四個字；再窄字級由 20px 縮到 16px，最後不放漲跌。
+
 - 列高寫成 `height` 或 `minHeight`，不用上下 padding 撐出高度；跟著字級縮放，字級 150% 時文字不被切。
 - 放進 22px 列裡的控制項（例：刪單鈕）用 `iconButton` 並把高度設成列高，不撐高列。
 
@@ -511,7 +530,7 @@ motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]
 - 節流：同一列或同一格 0.5 秒內最多閃一次。
 - 減少動態效果（`REDUCED_MOTION`）時不閃，只換字色。
 - 閃動只在已經節流的表格裡做，不另開計時器（UX-PERF-1）。
-- 「自選清單閃動」設定是已決定的新設定，還沒實作（known-exceptions.md〈待做〉）；目前自選清單整列閃，減少動態效果時照樣閃。
+- 「自選清單閃動」在設定〈外觀〉，存在 `sj-pro-watchlist-flash`（`row`／`price`／`none`）；自選清單已照 0.5 秒節流、減少動態效果時不閃。報價表、T 字報價還沒改（known-exceptions.md〈待做〉）。
 
 ### 買賣與用字（Buy / sell wording）
 
@@ -522,7 +541,7 @@ motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]
 ### 面板標題列（Panel title bar）
 
 維持現況（使用者 2026-12-10 決定：保留左邊的強調色短條）：`panel.css.ts` 的 `panelTitle`（字級 0.68rem、600、字距 0.08em、大寫、上下 7px、左右 `space.md`）與 `panelTitleDeco`（3×12px 強調色短條）。
-新面板一律用 `PanelChrome`＋`panelTitle`，不自己做標題列。〈字重、行高、字距〉的字距與大小寫規則不套用在標題列。
+新面板一律用 `PanelChrome`＋`panelTitle`，不自己做標題列。自選清單是例外（#558）：標題列整條換成工具列（`PanelChrome` 的 `toolbar`），左邊是 13px 粗體的清單名稱＋檔數，不是大寫小標題（known-exceptions.md）。〈字重、行高、字距〉的字距與大小寫規則不套用在標題列。
 
 ### 連動群組的顏色（Link group colors）
 
@@ -552,7 +571,7 @@ motion 的 `duration` 單位是秒：移動 0.32 秒、曲線 `[0.16, 1, 0.3, 1]
 
 ### 危險動作的確認（Dangerous-action confirmation）
 
-UX-TRADE-10 的兩段式，依範圍分兩種（使用者 2026-12-10 決定；兩個共用元件還沒做）：
+UX-TRADE-10 的兩段式，依範圍分兩種（使用者 2026-12-10 決定；確認對話框是 `src/ui` 的 `ConfirmDialog`，按鈕兩段式還沒做成共用元件）：
 
 | 種類 | 什麼時候用 | 外觀與行為 |
 | --- | --- | --- |
@@ -576,8 +595,8 @@ UX-TRADE-10 的兩段式，依範圍分兩種（使用者 2026-12-10 決定；�
 
 ### 選單（Menu）
 
-`src/ui` 的 `Menu`（＝shadcn DropdownMenu；`ContextMenu` 還沒做）：項目高 `rowHeight.base`（24px）、左右 `space[3]`、圖示 `icon.sm`、分隔線 `border`、右側快捷鍵字 `mutedForeground`、滑過 `muted`、圓角 `concentric()`、`vars.z.popover`。
-一組動作給 `items`；一組互斥的選項（例：權限模式、模型）給 `value`、`onChange`、`radios`，選中的那一項打勾。不能選的選項照樣列出、設 `disabled`，原因寫在 `description`，不要藏起來。
+`src/ui` 的 `Menu`（＝shadcn DropdownMenu）與 `ContextMenu`（右鍵、`Shift+F10`、`ContextMenu` 鍵開啟，項目寫法同 `Menu`）：項目高 `rowHeight.base`（24px）、左右 `space[3]`、圖示 `icon.sm`、分隔線 `border`、右側快捷鍵字 `mutedForeground`、滑過 `muted`、圓角 `concentric()`、`vars.z.popover`。
+一組動作給 `items`；開關項目（例：依類別分區）給 `checked`，畫成 `menuitemcheckbox`；一組互斥的選項（例：權限模式、模型）給 `value`、`onChange`、`radios`，選中的那一項打勾。不能選的選項照樣列出、設 `disabled`，原因寫在 `description`，不要藏起來。
 選單裡不放輸入框；輸入時跳出的候選清單（例：輸入 `/` 的指令清單）焦點要留在輸入框，不是 `Menu`。
 
 ### 數字輸入（Number field）

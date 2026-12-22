@@ -8,6 +8,9 @@ import { expect, vi, type Mock } from 'vitest';
 import type { ProductSuggestion } from '../lib/product-search';
 import { PRODUCT_SEARCH_DEBOUNCE_MS } from '../lib/search-request';
 import { CommandPalette } from './command-palette';
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 
 export type SurfaceKind = 'palette' | 'watchlist';
@@ -88,6 +91,7 @@ export function render(kind: SurfaceKind, {
             ? createElement(CommandPalette, { open: true, onClose: close, onJump: submit, onAddPanel: withCommands ? addPanel : undefined })
             : createElement(Watchlist, watchProps), createNodeMock ? { createNodeMock } : undefined);
     });
+    if (kind === 'watchlist') act(() => view.root.find(n => n.type === 'button' && n.props['aria-keyshortcuts'] === '/').props.onClick());
     mounted.push(view);
     return { view, submit, close, addPanel, watchProps };
 }
