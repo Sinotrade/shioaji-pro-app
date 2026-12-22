@@ -18,8 +18,13 @@ describe('usBlockRoute', () => {
         }
     });
     it('keeps panels without US data unsupported', () => {
-        for (const t of ['depthmap', 'volprofile', 'replay', 'chips', 'optchain', 'conditional', 'backtest'] as const) {
+        for (const t of ['depthmap', 'volprofile', 'replay', 'chips', 'grid', 'backtest'] as const) {
             expect(usBlockRoute(t, US)).toEqual({ kind: 'unsupported' });
+        }
+    });
+    it('never hides panels that do not follow the selected product: conditions, combo orders, option positions', () => {
+        for (const t of ['conditional', 'combo', 'optpnl', 'optchain', 'warrants', 'dock', 'pnl', 'holdingmap'] as const) {
+            expect(usBlockRoute(t, US), t).toBeNull();
         }
     });
     it('leaves ticket/flash to their own wrappers and never touches TW', () => {

@@ -102,9 +102,33 @@ export function dayEnd(ms: number, market: SessionMarket): number {
     return close > ms ? close : closeOfDay(tradingDayKey(close + 2 * 3600_000), 'futures');
 }
 
+// Taiwan index futures and options; TX / MX include the weeklies (TX4, TXU, MX4…)
+const TAIWAN_INDEX = /^(TX|MX|TMF|EXF|ZEF|FXF|ZFF|XIF|GTF|G2F|E4F|M1F|BTF|SHF|SOF|TEO|TFO)/;
+
+// US indexes, TOPIX, FTSE, currencies, gold and oil: other last-day times
+const OTHER_CLOSE = /^(UDF|SPF|UNF|SXF|TJF|F1F|XEF|XJF|XBF|XAF|RHF|RTF|RHO|RTO|GDF|TGF|TGO|BRF)/;
+
+type LastDayContract = { code?: string; underlying_kind?: string; last_trading_date?: string } | null | undefined;
+
+/** The last trading day of a contract that stops at 13:30 then: TAIFEX closes
+ * its futures and options on Taiwan indexes, stocks and ETFs at that time.
+ * The others stop at other times of the day (US indexes 21:30 or 22:30, FTSE
+ * 17:15 or 18:15, currencies 14:00) or at their usual close: undefined. */
+export function lastDayTo1330(c: LastDayContract): string | undefined {
+    if (!c?.last_trading_date || !(c.underlying_kind === 'S' || TAIWAN_INDEX.test(c.code ?? ''))) return undefined;
+    return c.last_trading_date.replaceAll('/', '-');
+}
+
+/** The same for 收盤前平倉, where a product nobody knows (no underlying_kind)
+ * counts too: out a little early does no harm, after the close it is refused. */
+export function flattenLastDay(c: LastDayContract): string | undefined {
+    if (c?.last_trading_date && !c.underlying_kind && !OTHER_CLOSE.test(c.code ?? '')) return c.last_trading_date.replaceAll('/', '-');
+    return lastDayTo1330(c);
+}
+
 /** 收盤前平倉 set for `at`: the close it is meant for (stocks 13:30; futures
- * 13:45 and 05:00). `lastDay`: a futures / options contract's last trading
- * day, over at 13:30. Nothing is sent from then on (#571). */
+ * 13:45 and 05:00). `lastDay`: the day a futures / options contract is over
+ * at 13:30, see [`flattenLastDay`]. Nothing is sent from then on (#571). */
 export function flattenClose(when: number, market: SessionMarket, lastDay?: string): number {
     const p = taipeiParts(when);
     const today = taipeiInstant(p.y, p.mo, p.d, 0, 0);
