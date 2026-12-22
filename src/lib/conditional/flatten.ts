@@ -12,7 +12,7 @@
 
 import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
 import { createAccountQuery } from '../account-query';
-import { readWithin } from '../cancel-verification';
+import { cancelledByQuantity, readWithin } from '../cancel-verification';
 import { canTrade } from '../account-tradable';
 import { getAccountState } from '../account-store';
 import { reportAccountMatches, reportCode, type AccountRef } from '../bracket-core';
@@ -218,18 +218,20 @@ export function noTradeAccounts(scope: FlattenScope): Account[] {
 const REREAD_DELAY_MS = 1000;
 /** Longest wait for the stock positions read before the cancels. */
 const BASELINE_TIMEOUT_MS = 3000;
+/** A stock fill younger than this may be missing from the positions. */
+const RECENT_FILL_MS = 5000;
 
 /** `fills` / `late` / `blocked`: account:code — a fill, a 9910, a refused cancel of a product this run closes.
  * `cancelled`: products with a confirmed cancel; `partial`: one of those orders filled in part meanwhile.
- * `stock`: shares (bought +, sold -) the cancelled stock orders filled since they were listed. */
-type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>; cancelled: Set<string>; partial: boolean; stock: Map<string, number>; release: (() => void)[] };
+ * `stock`: shares (bought +, sold -) stock orders filled that a position read may not show yet. */
+type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>; cancelled: Set<string>; partial: boolean; stock: { key: string; shares: () => number }[]; release: (() => void)[] };
 
 /** Filled since its position was read. A report without the full code names the product by its root. */
 const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
 
 /** The watch outlives cancel verification, through the last close dispatch. */
 export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): Promise<FlattenResult> {
-    const watch: Observation = { fills: new Set(), late: new Set(), blocked: new Set(), cancelled: new Set(), partial: false, stock: new Map(), release: [] };
+    const watch: Observation = { fills: new Set(), late: new Set(), blocked: new Set(), cancelled: new Set(), partial: false, stock: [], release: [] };
     watch.release.push(onOrderEvent(r => {
         if (r.market !== 'futures' || r.kind !== 'deal' || r.quantity <= 0) return;
         for (const a of accountsFor(scope)) {
@@ -319,6 +321,7 @@ async function cancelStockForFlatten(t: Trade, account: Account, sameServer: Ser
         listed.set(seq, r.quantity);
         reported += r.quantity;
     });
+    watch.release.push(off); // a report may still come after the answer
     let row: Trade | null = null, failure: unknown = null;
     try {
         row = await sendCancel(t, account, sameServer);
@@ -332,21 +335,45 @@ async function cancelStockForFlatten(t: Trade, account: Account, sameServer: Ser
             const same = rows.filter(x => x.order.id === order.id);
             if (same.length === 1) row = same[0]!;
         }
-    } finally { off(); }
-    const dealt = Math.max(before, reported, row?.status.deal_quantity || 0);
-    // a 融資券 order fills the credit position, which is left to the user
-    if (dealt > before && (order.order_cond ?? 'Cash') === 'Cash') {
-        const key = `S:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`;
-        const shares = unitsToShares(dealt - before, order.order_lot) * (order.action === 'Buy' ? 1 : -1);
-        watch.stock.set(key, (watch.stock.get(key) ?? 0) + shares);
     }
+    const dealtNow = () => Math.max(before, reported, row?.status.deal_quantity || 0);
+    const dealt = dealtNow();
+    watch.stock.push({ key: `S:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`,
+        shares: () => cashShares(t, dealtNow() - before) });
     const cancelled = Math.max(status.cancel_quantity || 0, row?.status.cancel_quantity || 0);
     const all = dealt + cancelled >= order.quantity;
-    if (row?.status.status === 'Cancelled' && (all || !failure)) return 'cancelled';
+    if (row && (row.status.status === 'Cancelled' || cancelledByQuantity(row)) && (all || !failure)) return 'cancelled';
     if (dealt > 0 && all && (reported + cancelled >= order.quantity || row?.status.status === 'Filled')) return 'gone';
     if (failure) throw failure;
     return 'blocked';
 }
+
+/** Shares (bought +, sold -) in `lots` of a stock order; a 融資券 order fills
+ * the credit position, which is left to the user. */
+const cashShares = ({ order }: Trade, lots: number) => (order.order_cond ?? 'Cash') !== 'Cash' ? 0
+    : unitsToShares(lots, order.order_lot) * (order.action === 'Buy' ? 1 : -1);
+
+const detailedLots = (t: Trade) => (t.status.deals ?? []).reduce((a, d) => a + d.quantity, 0);
+
+/** Shares per product filled so recently that the positions may not show them;
+ * a fill counted without its detail is one of them. */
+function recentFills(trades: Trade[], scope: FlattenScope, account: Account, now: number): Map<string, number> {
+    const recent = new Map<string, number>();
+    for (const t of trades) {
+        const code = t.contract.target_code || t.contract.code;
+        if (!inScope(scope, account as AccountRef, code)) continue;
+        const lots = (t.status.deals ?? []).reduce((a, d) => a + (d.ts > 0 && now - d.ts * 1000 < RECENT_FILL_MS ? d.quantity : 0), 0)
+            + Math.max(0, (t.status.deal_quantity || 0) - detailedLots(t));
+        const shares = cashShares(t, lots);
+        if (shares) recent.set(code, (recent.get(code) ?? 0) + shares);
+    }
+    return recent;
+}
+
+const sameFills = (a: Trade[], b: Trade[]) => {
+    const lots = (rows: Trade[]) => JSON.stringify(rows.map(t => [t.order.id, Math.max(t.status.deal_quantity || 0, detailedLots(t))]).filter(r => r[1]).sort());
+    return lots(a) === lots(b);
+};
 
 /** Cash shares held per product of one stock account: long +, short -. */
 function heldShares(plan: FlattenPlan): Map<string, number> {
@@ -416,24 +443,39 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
     for (const account of accounts) {
         const type = account.account_type as 'S' | 'F';
         let trades: Trade[];
+        const list = () => readWithin(query.read(type, account, current => fetchTrades(type, current, { refresh: true, waitWarrants: false })), FLATTEN_LISTING_TIMEOUT_MS);
         try {
-            trades = await readWithin(query.read(type, account, current => fetchTrades(type, current, { refresh: true, waitWarrants: false })), FLATTEN_LISTING_TIMEOUT_MS);
+            trades = await list();
         } catch (e) {
             result.cancelFailed.push(`${account.account_type === 'F' ? '期貨' : '證券'}帳戶委託查詢失敗：${e instanceof Error ? e.message : String(e)}`);
             blocked.add(`${type}:${account.broker_id}:${account.account_id}:*`);
             continue;
         }
-        const owned = trades.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } }));
+        const withAccount = (rows: Trade[]) => rows.map(t => ({ ...t, order: { ...t.order, account: t.order.account ?? account } }));
+        let owned = withAccount(trades);
+        // stock: what fills from here on is counted against the shares held now, a
+        // later read may not show it yet. Listed again after that read: a fill in
+        // between would be in both.
+        if (type === 'S' && (workingInScope(owned, scope).length || recentFills(owned, scope, account, Date.now()).size)) {
+            held.set(account, null);
+            for (let i = 0; i < 3; i++) {
+                const shares = await readWithin(query.read(type, account, a => fetchPositions(type, a, BASELINE_TIMEOUT_MS)), BASELINE_TIMEOUT_MS)
+                    .then(rows => heldShares(planFlatten(rows.map(r => ({ ...r, account })), scope)), () => null);
+                const again = shares && await list().catch(() => null);
+                if (!again) break;
+                const same = sameFills(owned, again);
+                owned = withAccount(again);
+                if (same) { held.set(account, shares); break; }
+            }
+            for (const [code, n] of recentFills(owned, scope, account, Date.now()))
+                watch.stock.push({ key: `S:${account.broker_id}:${account.account_id}:${code}`, shares: () => n });
+        }
         if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
         const working = workingInScope(owned, scope).filter(t => !unsettled(account, t.contract.target_code || t.contract.code));
         if (!working.length) continue;
         if (halted()) return result;
         if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
         // each cancel targets the row just read (verified, not resolved by id from older state)
-        // what the stock orders fill from here on is counted against this: a later
-        // position read may not show it yet
-        if (type === 'S') held.set(account, await readWithin(query.read(type, account, a => fetchPositions(type, a, BASELINE_TIMEOUT_MS)), BASELINE_TIMEOUT_MS)
-            .then(rows => heldShares(planFlatten(rows.map(r => ({ ...r, account })), scope)), () => null));
         const counts = new Map<string, number>();
         for (const { order } of owned) counts.set(order.id, (counts.get(order.id) ?? 0) + 1);
         const answers = await Promise.allSettled(working.map(t => type === 'S' && counts.get(t.order.id) === 1
@@ -460,7 +502,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
     // The fill of a 9910 comes up to 1 s after it, the position may lag the fill:
     // 2 s of quiet, once more if either still came. The same when an order
     // filled in part before its cancel took effect.
-    const settle = !!result.gone || watch.partial || watch.stock.size > 0 || [...watch.cancelled].some(key => filled(watch, key));
+    const settle = !!result.gone || watch.partial || watch.stock.some(f => f.shares() !== 0) || [...watch.cancelled].some(key => filled(watch, key));
     for (let i = 0; settle && i < 2; i++) {
         watch.late.clear();
         watch.fills.clear();
@@ -475,9 +517,12 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         if (blocked.has(prefix + '*')) continue;
         watch.fills.clear();
         // stock: held before the cancels, and what those orders filled since
-        const filledShares = [...watch.stock].filter(([key]) => key.startsWith(prefix)).map(([key, n]) => [key.slice(prefix.length), n] as const);
         const base = held.get(account);
-        const expected = new Map(filledShares.map(([code, n]) => [code, base ? (base.get(code) ?? 0) + n : null]));
+        const expected = new Map<string, number | null>();
+        for (const { key, shares } of watch.stock) {
+            const n = shares(), code = key.slice(prefix.length);
+            if (n && key.startsWith(prefix)) expected.set(code, base ? (expected.get(code) ?? base.get(code) ?? 0) + n : null);
+        }
         let plan: FlattenPlan;
         try {
             for (let i = 0; ; i++) {
@@ -499,7 +544,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             if (plan.skipped.some(s => s.code === code) || watch.blocked.has(prefix + code)) continue;
             if (n === null ? !now : now * n >= 0 && Math.abs(n) > Math.abs(now)) result.notSent.push(n === null
                 ? `${code}：刪單時有成交，剩餘股數無法核對；請核對持倉`
-                : `${code}：剛成交的 ${Math.abs(n) - Math.abs(now)} 股還沒出現在持倉，未平倉；請核對持倉`);
+                : `${code}：可能還有 ${Math.abs(n) - Math.abs(now)} 股還沒出現在持倉，未平倉；請核對持倉`);
         }
         for (let o of plan.orders) {
             const key = prefix + o.code;
@@ -520,7 +565,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 // never more than was held less what is known to have filled
                 const most = Math.max(0, o.action === 'Sell' ? left : -left);
                 if (most < o.quantity) {
-                    result.skipped.push(`${o.code}：持倉還沒扣掉剛才的成交，${most ? `只平倉 ${most} 股` : '未再平倉'}；請核對持倉`);
+                    result.skipped.push(`${o.code}：無法確認持倉已扣掉剛才的成交，${most ? `只平倉 ${most} 股` : '未平倉'}；請核對持倉後再平倉`);
                     if (!most) continue;
                     o = { ...o, quantity: most };
                 }

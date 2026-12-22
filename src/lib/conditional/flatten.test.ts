@@ -696,7 +696,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         const row = lots(5, { status: 'Filled', deal_quantity: 5 });
         if (how === 'read back') answered(row);
         else if (how === 'reported') m.cancel.mockImplementation(async () => { deal('1', 5); return [{ status: 'rejected', reason: unconfirmed }]; });
-        else { refused(new Error('無原委託內容')); m.trades.mockResolvedValueOnce([lots(5)]).mockResolvedValue([row]); }
+        else { refused(new Error('無原委託內容')); m.trades.mockResolvedValueOnce([lots(5)]).mockResolvedValueOnce([lots(5)]).mockResolvedValue([row]); }
         positions(10000, 10000, 5000);
         const r = await run();
         expect(placed()).toEqual([['Sell', 5, 'Common']]);
@@ -726,7 +726,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         positions(held);
         const r = await run();
         expect(placed()).toEqual(closes);
-        expect(r.notSent.join()).toContain(`剛成交的 ${missing} 股還沒出現在持倉，未平倉`);
+        expect(r.notSent.join()).toContain(`可能還有 ${missing} 股還沒出現在持倉，未平倉`);
     });
 
     it('still working, or unknown: its product is not closed', async () => {
@@ -746,6 +746,62 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         const r = await run();
         expect(m.place).not.toHaveBeenCalled();
         expect(r.notSent.join()).toContain('剩餘股數無法核對');
+    });
+
+    it('cancelled, though its status still says Submitted (simulation): closed', async () => {
+        answered(lots(5, { status: 'Submitted', cancel_quantity: 5 }));
+        positions(5000);
+        expect(await run()).toMatchObject({ cancelled: 1, cancelFailed: [] });
+        expect(placed()).toEqual([['Sell', 5, 'Common']]);
+    });
+
+    describe('3 of 5 filled just before 全平', () => {
+        const partly = (ago: number) => lots(5, { status: 'PartFilled', deal_quantity: 3, deals: [{ seq: '1', quantity: 3, ts: (Date.now() - ago) / 1000 }] });
+        beforeEach(() => {
+            m.trades.mockImplementation(async () => [partly(500)]);
+            answered(lots(5, { status: 'Cancelled', deal_quantity: 3, cancel_quantity: 2 }));
+        });
+
+        it.each([[[5000, 5000, 2000]], [[5000]]])('the position lags (%s): never more than the 2 left', async reads => {
+            positions(...reads);
+            const r = await run();
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            expect(r.skipped.join().includes('無法確認')).toBe(reads.length === 1);
+        });
+
+        it('the order is over already: the same', async () => {
+            m.trades.mockImplementation(async () => [lots(3, { status: 'Filled', deal_quantity: 3, deals: [{ seq: '1', quantity: 3, ts: Date.now() / 1000 }] })]);
+            positions(5000);
+            await run();
+            expect(m.cancel).not.toHaveBeenCalled();
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
+        });
+
+        it('older than a few seconds: the position is taken as it is, no wait', async () => {
+            m.trades.mockImplementation(async () => [partly(60_000)]);
+            positions(2000);
+            await run();
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            expect(sleep).not.toHaveBeenCalledWith(2000);
+        });
+    });
+
+    it('a fill between the listing and the first position read is not subtracted twice', async () => {
+        const old = { seq: '1', quantity: 3, ts: Date.now() / 1000 - 60 };
+        m.trades.mockResolvedValueOnce([lots(5)]).mockImplementation(async () => [lots(5, { status: 'PartFilled', deal_quantity: 3, deals: [old] })]);
+        answered(lots(5, { status: 'Cancelled', deal_quantity: 3, cancel_quantity: 2 }));
+        positions(2000);
+        const r = await run();
+        expect(placed()).toEqual([['Sell', 2, 'Common']]);
+        expect([...r.skipped, ...r.notSent]).toEqual([]);
+    });
+
+    it('a fill reported only after the cancel was answered still counts', async () => {
+        answered(lots(5, { status: 'Cancelled', deal_quantity: 2, cancel_quantity: 2 }));
+        sleep.mockImplementationOnce(async () => { deal('1', 3); });
+        positions(5000);
+        await run();
+        expect(placed()).toEqual([['Sell', 2, 'Common']]);
     });
 
     it('nothing filled: no wait before the close', async () => {
