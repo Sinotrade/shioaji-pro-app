@@ -17,7 +17,7 @@ const LABELS: Readonly<Record<OrderStatusName, string>> = {
     Inactive: '未確認',
 };
 
-/** 已有真的委託書號：空白或全 0（00000）是還沒給書號。 */
+/** 已有真的委託書號（或委託序號）：空白或全 0 不算。 */
 export function hasOrderNo(ordno: string | null | undefined): boolean {
     return /[^0\s]/.test(ordno ?? '');
 }

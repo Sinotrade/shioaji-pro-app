@@ -143,6 +143,27 @@ it('bracket registration failure is not replaced by the order status', async () 
     expect(line()).toEqual([expect.stringContaining('進場單已送出 #003627；保護未確認')]);
 });
 
+it('a response without an id never takes the status of another id-less row', async () => {
+    const shown = () => view!.root.findAll(n => n.type === 'span').map(text).filter(t => t.startsWith('▸'));
+    await place('F', [], response('F', 'Failed', { id: '' }));
+    await act(async () => { view!.unmount(); }); m.send.mockClear();
+    await place('F', [], response('F', 'PendingSubmit', { id: '', seqno: '' }));
+    expect(shown()).toEqual(['▸ 送出中']);
+});
+it.each(['', '000000'])('a row with seqno %j may be another order sharing the id: the line keeps the response', async seqno => {
+    await place('F', [], response('F', 'PendingSubmit', { seqno }));
+    const before = view!.root.findAll(n => n.type === 'span').map(text).filter(t => t.startsWith('▸'));
+    await emit(report('F', 'New', { seqno: '000000' }), deal('F', 3));
+    expect(store.getTradingState().trades[0]!.status.status).toBe('Filled');
+    expect(view!.root.findAll(n => n.type === 'span').map(text).filter(t => t.startsWith('▸'))).toEqual(before);
+    expect(before[0]).toContain('送出中');
+});
+it('an active order with nothing left reads like the order table', async () => {
+    const reply = response('F', 'Submitted');
+    await place('F', [], { ...reply, status: { ...reply.status, cancel_quantity: 3 } });
+    expect(line()).toEqual(['▸ 無未成交量 #003627']);
+});
+
 describe('改價成功 states what is still working', () => {
     const said = (r: OrderEventReport) => describeOrderReport(r, store.reportedOrderRemaining(r)).lines[0]!.text;
     // 期貨改價回報的數量是原委託口數，證券的 status.order_quantity 是剩餘量
@@ -154,6 +175,15 @@ describe('改價成功 states what is still working', () => {
         const price = report(k, 'UpdatePrice', { price: 101 }, { order_quantity: k === 'F' ? 3 : 1, modified_price: 101 });
         expect(said(price)).toBe(expected);
         await emit(price); expect(said(price)).toBe(expected);
+    });
+    it.each(['000000', ''])('orders sharing one id (seqno %j) never show each other\'s quantity', async seqno => {
+        await place('F');
+        const A = { id: 'shared', seqno: '000000', ordno: 'a0001' };
+        await emit(report('F', 'New', A));
+        const price = report('F', 'UpdatePrice', { ...A, seqno, ordno: 'b0002', quantity: 5, price: 101 }, { order_quantity: 5 });
+        expect(store.getTradingState().trades.some(t => t.order.id === 'shared')).toBe(true);
+        expect(said(price)).toBe('買進 TXF 改價 → 101.00');
+        await emit(price); expect(said(price)).toBe('買進 TXF 改價 → 101.00');
     });
     it('leaves the quantity out when the order row is unknown or already ended', async () => {
         await place('F');

@@ -75,7 +75,8 @@ import { fmtPrice } from '../lib/utils/format';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import * as panel from './panel.css';
 import * as styles from './order-ticket.css';
-import { orderStatusWithNumber } from '../lib/order-status-label';
+import { hasOrderNo, orderNumber, orderStatusWithNumber } from '../lib/order-status-label';
+import { orderRowStatusLabel } from '../lib/working-order-quantity';
 import { findOrderRow } from '../lib/cancel-verification';
 import { getTradingState, subscribeTradingState } from '../lib/trading-state';
 
@@ -101,11 +102,12 @@ type TicketStatus = { kind: 'ok' | 'err'; text: string };
 function usePlacedStatus(placed: PlacedOrder | undefined): TicketStatus | null {
     const [seen, setSeen] = useState<{ placed: PlacedOrder; status: TicketStatus } | null>(null);
     useEffect(() => {
-        if (!placed) return;
+        if (!placed?.trade.order.id) return;
         const sync = () => {
             const row = findOrderRow(getTradingState().trades, placed.trade.order.id, placed.account);
-            if (!row) return;
-            const status = placedStatusOf(row);
+            // 序號空白或 000000 的委託可能和別筆共用 id，不拿來更新
+            if (!row || !hasOrderNo(row.order.seqno)) return;
+            const status = placedStatusOf(row, `${orderRowStatusLabel(row)} #${orderNumber(row)}`);
             setSeen(prev => prev?.placed === placed && prev.status.text === status.text ? prev : { placed, status });
         };
         sync();
@@ -115,9 +117,9 @@ function usePlacedStatus(placed: PlacedOrder | undefined): TicketStatus | null {
     return seen?.placed === placed ? seen.status : placedStatusOf(placed.trade);
 }
 
-const placedStatusOf = (trade: Trade): TicketStatus => ({
+const placedStatusOf = (trade: Trade, text = orderStatusWithNumber(trade)): TicketStatus => ({
     kind: trade.status.status === 'Failed' ? 'err' : 'ok',
-    text: `▸ ${orderStatusWithNumber(trade)}`,
+    text: `▸ ${text}`,
 });
 
 /**
