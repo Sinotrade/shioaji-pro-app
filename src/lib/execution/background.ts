@@ -25,7 +25,7 @@ import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
 import { unknownExitText } from '../order-outcome';
-import { sendExitProblemSystemNotification } from '../system-notification';
+import { sendExitProblemSystemNotification, sendUnconfirmedExitSystemNotification } from '../system-notification';
 import { notify } from '../trade';
 import { secretMoney } from '../privacy';
 import { envKeyOf } from './adapter';
@@ -526,9 +526,6 @@ const NOTICE_TEXT: Record<string, string> = {
     // 「可賣出現股僅 X 張…其餘 Y 張未保護」, as the main window says)
     sentLess: '背景觸價單已減量送出：可賣出現股不足',
     unknown: '背景觸價單送出結果不明（不會自動重送）',
-    // its report has a code we do not know: the order may stand or not
-    unconfirmed: '背景觸價單委託結果未確認（不會自動重送）',
-    stillUnconfirmed: '背景觸價單委託結果查詢後仍未確認（不會自動重送）',
     'session.lapsed': '背景觸價單：盤別已結束',
     expired: '背景條件單已到期或時間已過，沒有送出',
     'flatten.started': '收盤前平倉：背景執行開始全平並取消',
@@ -546,8 +543,6 @@ const BRACKET_FIRED_TEXT: Record<string, string> = {
     needsConfirm: '背景括號單待確認：恢復盯價時已穿價，未自動送單',
     notSent: '背景括號單出場未送出',
     unknown: '背景括號單出場送出結果不明（不會自動重送）',
-    unconfirmed: '背景括號單出場委託結果未確認（不會自動重送）',
-    stillUnconfirmed: '背景括號單出場委託結果查詢後仍未確認（不會自動重送）',
 };
 
 /** The quantities of a reduced send (「2 張」「300 股」) are masked like the
@@ -556,11 +551,25 @@ function secretQuantities(text: string): string {
     return text.replace(/\d+ (?:[張股口]|單位)/g, q => secretMoney(q));
 }
 
-/** What the engine does about an order whose report did not settle it. */
-const UNCONFIRMED_TEXT: Record<string, string> = {
-    unconfirmed: '系統正在查詢委託清單，仍無法確認時會再通知一次',
-    stillUnconfirmed: '委託清單也無法確認，系統不會再通知',
-};
+/** An order whose report has a code we do not know: it may stand or not.
+ * `again`: still open after the last look at the order list. Short, with
+ * what to do first; `broker` (the broker's own words) only in the App. */
+function unconfirmedText(o: { owner: OrderProgram | undefined; exit: boolean; again: boolean; broker?: string }): { title: string; body: string } {
+    const timed = !!o.owner?.levels.some(lv => lv.entry.type === 'time');
+    const what = o.exit ? '停損停利單' : o.owner && !timed ? '觸價單' : '條件單';
+    const code = o.owner ? `${o.owner.binding.contract.quoteCode}：` : '';
+    if (o.again) {
+        return { title: `${what}仍無法確認`, body: `${code}請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。` };
+    }
+    const risk = o.exit ? '可能沒送出，部位可能沒有保護。'
+        : o.owner ? '委託可能已成立。'
+            : '可能沒送出。若是停損停利，部位可能沒有保護。';
+    const broker = o.broker?.trim().replace(/。$/, '');
+    return {
+        title: `${what}結果不明`,
+        body: `${code}${risk}請先到委託分頁核對，不要重送。\n${broker ? `券商回覆：${broker}。` : ''}正在查詢，仍不明會再通知。`,
+    };
+}
 
 const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
 
@@ -726,31 +735,36 @@ function showNotice(n: Notice, reread = false): void {
     // an order went out and was not found: no 「未自動送單」
     const notFound = n.code === 'needsConfirm' && !!n.detail?.endsWith('unknownNotSent');
     const code = notFound ? 'unknown' : n.code;
-    const looking = UNCONFIRMED_TEXT[code];
-    const risky = code === 'unknown' || code === 'notSent' || !!looking;
+    const unconfirmed = code === 'unconfirmed' || code === 'stillUnconfirmed';
+    const risky = unconfirmed || code === 'unknown' || code === 'notSent';
     // it can fire before the list has it
     if (risky && !owner && n.programId && !reread) { void settled().finally(() => showNotice(n, true)); return; }
+    // a stop / take that may not have gone out: the position may have no protection
+    const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
+    if (unconfirmed) {
+        const about = { owner, exit: exit && !!owner, again: code === 'stillUnconfirmed' };
+        notify({ kind: 'err', ...unconfirmedText({ ...about, broker: noticeBody(code, n.detail, false) ?? '' }) });
+        if (about.exit) void sendUnconfirmedExitSystemNotification(unconfirmedText(about));
+        return;
+    }
     const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];
     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
-    const text = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
-    const body = looking && text ? `券商回覆：${text}` : text;
+    const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
     if (!title) return;
     if (n.code === 'flatten.failed' || n.code === 'flatten.done') {
         notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
         return;
     }
-    // a stop / take that may not have gone out: the position may have no protection
-    const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
     if (exit && owner && risky) {
         const quote = owner.binding.contract.quoteCode;
-        const why = (notFound ? `。${NOT_LISTED}` : body ? (looking ? `。${body}` : `（${body.replace(/^背景執行：/, '')}）`) : '') + (looking ? `。${looking}` : '');
-        notify({ kind: 'err', title, body: `${quote} ${code !== 'notSent' ? unknownExitText('出場單') : '部位可能沒有保護，請立刻處理'}${why}` });
-        if (!notFound) void sendExitProblemSystemNotification(quote, '出場單', code === 'notSent' ? 'not-sent' : 'unknown');
+        const why = notFound ? `。${NOT_LISTED}` : body ? `（${body.replace(/^背景執行：/, '')}）` : '';
+        notify({ kind: 'err', title, body: `${quote} ${code === 'unknown' ? unknownExitText('出場單') : '部位可能沒有保護，請立刻處理'}${why}` });
+        if (!notFound) void sendExitProblemSystemNotification(quote, '出場單', code === 'unknown' ? 'unknown' : 'not-sent');
         return;
     }
-    if (risky && (notFound || looking || !owner)) {
-        const maybe = owner ? (looking ? '委託可能已成立，核對前請勿重送' : '') : '若是停損停利，部位可能沒有保護，請立刻核對委託與持倉';
-        notify({ kind: 'err', title, body: [notFound ? NOT_LISTED : body, maybe, looking].filter(Boolean).join('；') });
+    if (risky && (notFound || !owner)) {
+        const maybe = owner ? '' : '若是停損停利，部位可能沒有保護，請立刻核對委託與持倉';
+        notify({ kind: 'err', title, body: [notFound ? NOT_LISTED : body, maybe].filter(Boolean).join('；') });
         return;
     }
     // #479 a reduced send is a partial protection: a warning; the
