@@ -5,7 +5,7 @@
 // engine does not have these rules yet).
 
 import { ensureBracketHost, registerBracket, registrationFailureText } from '../bracket';
-import { bracketPlanProblem, tierSpecs } from './bracket-rules';
+import { bracketPlanProblem, tierSpecs, timeExitProblem } from './bracket-rules';
 import { stepPrice } from '../utils/ticksize';
 import { contractMarket } from '../contract-market';
 import { warrantProtectProblem, warrantTriggerProblem } from '../warrant-rules';
@@ -95,7 +95,7 @@ export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed
     // as a trigger of its own (觸價後限價 on the warrant tick grid)
     const problem = warrantProtectProblem(r.contract)
         ?? (r.entry.type === 'touch' ? warrantTriggerProblem(r.contract, { send: r.entry.send, price: r.entry.price }) : null)
-        ?? bracketPlanProblem(r.plan) ?? derivedPriceProblem(r);
+        ?? bracketPlanProblem(r.plan) ?? derivedPriceProblem(r) ?? timeExitProblem(r);
     if (problem) return { error: problem };
     const qty = r.plan.tiers.reduce((s, t) => s + t.quantity, 0);
     // #226: with 「背景持續執行」 on, a futures / options bracket runs in the
@@ -105,6 +105,8 @@ export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed
         const env = currentProtectionEnv();
         if (!env) return { error: '伺服器模式（模擬／正式）尚未確認，括號單未送出' };
         const owner = await backgroundOwnerForNew({ liveOn: env });
+        // the background engine has no 時間出場: refuse rather than miss the exit
+        if (owner === 'background' && r.plan.timeExit) return { error: '背景持續執行還不支援時間出場；請關閉背景持續執行，或取消時間出場' };
         if (owner === 'background') return placeBackgroundPanelBracket(r, qty, env);
         if (owner !== 'window') return { error: owner.refused };
     }
@@ -117,11 +119,16 @@ export async function placePanelBracket(r: PanelBracketRequest): Promise<'placed
     }
     const env = currentProtectionEnv();
     if (!env) return { error: '伺服器模式（模擬／正式）尚未確認，括號單未送出' };
+    const order = entryOrderOptions(r, futures, () => {
+        // the protection is registered for this environment: never send in another
+        if (currentProtectionEnv() !== env) throw new Error('伺服器或模擬／正式模式已切換，進場單未送出');
+        // the order confirmation may have stayed open past the 時間出場
+        const late = timeExitProblem(r);
+        if (late) throw new Error(`${late}，進場單未送出`);
+    });
     // the main window must be able to track it BEFORE the entry is sent
     await ensureBracketHost();
-    const trade = await placeQuickOrder(r.contract, r.action, r.entry.type === 'LMT' ? r.entry.price : null, qty,
-        // the protection is registered for this environment: never send in another
-        entryOrderOptions(r, futures, () => { if (currentProtectionEnv() !== env) throw new Error('伺服器或模擬／正式模式已切換，進場單未送出'); }));
+    const trade = await placeQuickOrder(r.contract, r.action, r.entry.type === 'LMT' ? r.entry.price : null, qty, order);
     const specs = tierSpecs({
         env,
         account: { account_type: futures ? 'F' : 'S', broker_id: r.account.broker_id, account_id: r.account.account_id },
