@@ -51,6 +51,8 @@ export function classifyHttpOrderError(
     // checked before anything is sent
     if (status === 401 && message.includes('Token is expired')) return 'not-sent';
     if (status === 503 && /STS Service Unavailable|CA verify service unavailable/.test(message)) return 'not-sent';
+    // the sidecar gave up while the order still waited for a running 更新委託
+    if (status === 500 && /(^|: )Waiting for explicit trade reconciliation$/.test(message.trim())) return 'not-sent';
     if (status >= 500) return 'unknown';
     return null;
 }
@@ -71,6 +73,12 @@ export function classifyOrderError(e: unknown): OrderErrorKind {
 
 export const OUTCOME_UNKNOWN_GUIDANCE =
     '委託可能已經成立。請等待委託回報，或到「委託」分頁確認；確認前請勿重新下單。系統會自動更新委託一次。';
+
+/** A stop / take whose result is unknown: it may stand or never have left, and
+ * the other side is on hold, so the position may have no protection. */
+export const unknownExitText = (word: string) =>
+    `這筆${word}可能沒有送出，部位可能沒有保護，請立刻核對委託與持倉（委託也可能已成立，核對前請勿重送）`;
+export const EXIT_UNKNOWN_STATUS = '出場結果不明：部位可能沒有保護，請立刻核對委託與持倉（不會自動重送）';
 
 /** 改價／改量用：原委託還在，重點是核對改了沒有 */
 export const UPDATE_UNKNOWN_GUIDANCE =

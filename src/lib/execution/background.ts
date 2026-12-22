@@ -24,6 +24,8 @@ import { isMainWindow } from '../main-window-commands';
 import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
+import { unknownExitText } from '../order-outcome';
+import { sendExitProblemSystemNotification } from '../system-notification';
 import { notify } from '../trade';
 import { secretMoney } from '../privacy';
 import { envKeyOf } from './adapter';
@@ -723,7 +725,10 @@ export function startBackgroundExecution(): void {
                     const entryLevel = !!owner && owner.levels.some(lv => lv.id === n.levelId && lv.exit === null);
                     const bracket = (owner?.kind === 'bracket' && !entryLevel)
                         || n.code.startsWith('bracket.') || n.code === 'protectedAgain';
-                    const title = bracket ? (BRACKET_NOTICE_TEXT[n.code] ?? BRACKET_FIRED_TEXT[n.code]) : NOTICE_TEXT[n.code];
+                    // an order went out and was not found: no 「未自動送單」
+                    const notFound = n.code === 'needsConfirm' && !!n.detail?.endsWith('unknownNotSent');
+                    const code = notFound ? 'unknown' : n.code;
+                    const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];
                     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
                     const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
                     if (!title) continue;
@@ -731,11 +736,20 @@ export function startBackgroundExecution(): void {
                         notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
                         continue;
                     }
+                    // a stop / take that may not have gone out: the position may have no protection
+                    const exit = bracket || (owner?.kind === 'trigger' && !owner.opens);
+                    if (exit && owner && (code === 'unknown' || code === 'notSent')) {
+                        const quote = owner.binding.contract.quoteCode;
+                        const why = !notFound && body ? `（${body.replace(/^背景執行：/, '')}）` : '';
+                        notify({ kind: 'err', title, body: `${quote} ${code === 'unknown' ? unknownExitText('出場單') : '部位可能沒有保護，請立刻處理'}${why}` });
+                        if (!notFound) void sendExitProblemSystemNotification(quote, '出場單', code === 'unknown' ? 'unknown' : 'not-sent');
+                        continue;
+                    }
                     // #479 a reduced send is a partial protection: a warning; the
                     // title already says 背景, the engine's 「背景執行：」 is dropped
                     if (n.code === 'flatten.waiting') notify({ kind: 'warn', title, body: body.replace(/^背景執行：/, '') });
                     else if (n.code === 'sentLess') notify({ kind: 'warn', title, body: secretQuantities(body.replace(/^背景執行：/, '')) });
-                    else notify({ kind: INFO_NOTICES.has(n.code) ? 'info' : 'err', title, body });
+                    else notify({ kind: INFO_NOTICES.has(code) ? 'info' : 'err', title, body });
                 }
             });
         }

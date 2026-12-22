@@ -10,10 +10,12 @@ const m = vi.hoisted(() => {
     return {
         handlers,
         notify: vi.fn(),
+        exitNotify: vi.fn(),
         listen: async (name: string, fn: (e: { payload: unknown }) => void) => { handlers[name] = fn; return () => undefined; },
     };
 });
 vi.mock('../trade', () => ({ notify: m.notify }));
+vi.mock('../system-notification', () => ({ sendExitProblemSystemNotification: m.exitNotify }));
 vi.mock('../main-window-commands', () => ({ isMainWindow: () => true }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: m.listen }));
 const bg = await import('./background');
@@ -116,4 +118,23 @@ it('the engine\'s English details are never shown', async () => {
     // the App's, the broker's and the server's own reason stays
     expect(body('notSent', '保證金不足')).toBe('保證金不足');
     expect(body('notSent', 'connection refused')).toBe('connection refused');
+});
+
+it('a bracket exit with an unknown result says the position may have no protection, also when the order is not found', async () => {
+    await started();
+    const fire = (code: string, detail: string) => {
+        m.handlers['execution://notice']!({ payload: [{ code, programId: 'bkt-1', levelId: 't0', detail }] });
+        return m.notify.mock.lastCall![0];
+    };
+    m.exitNotify.mockClear();
+    const n = fire('unknown', '背景執行：送出結果不明，請到委託查詢確認（HTTP 500）');
+    expect(n).toMatchObject({ kind: 'err', title: '背景括號單出場送出結果不明（不會自動重送）' });
+    expect(n.body).toContain('TXFR1 這筆出場單可能沒有送出，部位可能沒有保護，請立刻核對委託');
+    expect(m.exitNotify).toHaveBeenLastCalledWith('TXFR1', '出場單', 'unknown');
+    // it went out: never 「未自動送單」
+    const later = fire('needsConfirm', 'stop unknownNotSent');
+    expect(later).toMatchObject({ kind: 'err', title: '背景括號單出場送出結果不明（不會自動重送）' });
+    expect(m.exitNotify).toHaveBeenCalledTimes(1); // the system says it once
+    expect(fire('notSent', '背景執行：券商拒單（x）').body).toBe('TXFR1 部位可能沒有保護，請立刻處理（券商拒單（x））');
+    expect(m.exitNotify).toHaveBeenLastCalledWith('TXFR1', '出場單', 'not-sent');
 });

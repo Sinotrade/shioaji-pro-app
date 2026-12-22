@@ -1,5 +1,5 @@
 import { canTrade } from './account-tradable';
-import { reconcileAfterUnknownOutcome } from './order-outcome';
+import { reconcileAfterUnknownOutcome, unknownExitText } from './order-outcome';
 import { createAccountQuery } from './account-query';
 // src/lib/trigger-engine.ts — client-side stop-loss / take-profit triggers.
 // 改觸價判斷或送單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
@@ -111,7 +111,7 @@ import { trailStep, type TrailRules, type TrailState } from './conditional/trail
 import { pctToTicks } from './pct-ticks';
 import { PCT_PRICE_LOCKED } from './flash-trigger';
 import { getConditionalSettings } from './conditional/settings';
-import { sendPriceAlertSystemNotification } from './system-notification';
+import { sendExitProblemSystemNotification, sendPriceAlertSystemNotification } from './system-notification';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
@@ -2688,11 +2688,19 @@ async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: Co
     return { contract, account };
 }
 
-const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string) => {
+/** A stop / take (or 時間出場) of a position: while its order does not stand,
+ * the position may have no protection. */
+const protects = (t: TriggerOrder) => t.role !== 'entry' && (!t.time || !!t.bracketId);
+
+const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string, held = true) => {
     // 時間出場: its stop / take watch again, said in that one notice
     const resumes = triggers.some(x => x.bracketId && x.ocoLock === rec.id);
     updateExit(rec.id, e => ({ ...e, status: 'not-sent', detail, at: Date.now() }));
-    if (!resumes) notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`, body: `${t.code} ${detail}（不會自動重送）` });
+    if (resumes) return;
+    const warn = held && protects(t);
+    notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}未送出`,
+        body: `${t.code} ${detail}（不會自動重送）${warn ? `。這筆${roleWord(t)}沒有送出，部位可能沒有保護，請立刻處理` : ''}` });
+    if (warn) void sendExitProblemSystemNotification(t.code, roleWord(t), 'not-sent');
 };
 
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
@@ -2720,7 +2728,8 @@ function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unkno
     const sent = sentOrderOf(e);
     updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
     notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
-        body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
+        body: `${t.code} ${protects(t) ? `${unknownExitText(roleWord(t))}；系統不會自動重送（${message}）` : `${message} — 請至委託／持倉手動對帳；系統不會自動重送`}${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
+    if (protects(t)) void sendExitProblemSystemNotification(t.code, roleWord(t), 'unknown');
     reconcileAfterUnknownOutcome();
     if (orderId) for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     if (orderId || sent) lookUpUnknown(rec.id); // otherwise the user settles it: 我已核對
@@ -2799,7 +2808,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     // the entry's risk checks apply to it
     const opens = stockExitOpens(t, rec);
     // a chart stop / take only closes: never sent as a new position
-    if (opens && t.closeOnly) { notSentExit(t, rec, '觸發時已沒有對應的持股或待回補，圖表停損停利只平倉，未送出'); return; }
+    if (opens && t.closeOnly) { notSentExit(t, rec, '觸發時已沒有對應的持股或待回補，圖表停損停利只平倉，未送出', false); return; }
     if (opens) updateExit(rec.id, e => ({ ...e, detail: `${e.detail ? `${e.detail}；` : ''}觸發時已無對應的持股或待回補，依進場單套用風控` }));
     try {
         const trade = await placeQuickOrder(ctx.contract, t.action, op.price, rec.quantity, {
