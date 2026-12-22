@@ -101,7 +101,11 @@ Function un.SjFinishPage
   !insertmacro SjIcon $R3 "ok" 140 1186 22
   !insertmacro SjLabel $SjTitle 320 1180 2850 130 "$(sjRemoved)" ${SJ_FG}
   SendMessage $SjTitle ${WM_SETFONT} $SjFontHeading 1
-  !insertmacro SjLabel $R3 320 1350 2850 90 "$(sjRemovedWhat)" ${SJ_MUTED}
+  ; A file that is in use, or that somebody put there, stays.
+  StrCpy $R1 "$(sjRemovedWhat)"
+  ${IfThen} ${FileExists} "$INSTDIR\*.*" ${|} StrCpy $R1 "$(sjRemovedNotAll)" ${|}
+  !insertmacro SjLabelEx $R3 320 1350 2850 90 "$R1" 0x8000 ; SS_PATHELLIPSIS
+  !insertmacro SjColor $R3 ${SJ_MUTED} ${SJ_PAGE}
   ${If} $DeleteAppDataCheckboxState <> 1
     !insertmacro SjLabel $R3 320 1470 2850 90 "$(sjDataKept)" ${SJ_MUTED}
   ${EndIf}

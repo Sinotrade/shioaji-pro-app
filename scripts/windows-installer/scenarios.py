@@ -475,6 +475,7 @@ def uninstall_pages(who, lang, percent):
     w = window(L["removed"], 60)
     if not check(bool(w), "last page"):
         return
+    check(w.has(folder) and not w.has("還有檔案") and not w.has("Some files"), f"says where it was removed {w.texts()}")
     w.shot(f"{n}-45-uninstalled")
     inside(w, L["close"])
     if tick:
@@ -981,8 +982,18 @@ def locked_file():
     wait_for("App opened", apps, 20)
     stop_apps()
     check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
-    run(me, f'"{folder}\\uninstall.exe" /S')
-    time.sleep(6)
+    say("-- uninstall: a file is locked")
+    holder = lock(rf"{folder}\mkcert.exe")
+    me.start(f'"{folder}\\uninstall.exe" /SJLANG=1028')
+    window(ZH["data"]).click(ZH["remove"])
+    w = window(ZH["removed"], 60)
+    if check(bool(w), "last page"):
+        check(Path(folder, "mkcert.exe").exists() and w.has(f"還有檔案留在 {folder}"), f"says that files are left {w.texts()}")
+        w.shot("zh-100-49-uninstall-files-left")
+        w.click(ZH["close"])
+    holder.terminate()
+    holder.wait()
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def msi_folder():
