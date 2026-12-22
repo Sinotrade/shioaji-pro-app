@@ -525,6 +525,9 @@ export const numCell = style({ textAlign: 'right', fontFamily: vars.font.mono, f
 export const numText = style({ fontFamily: vars.font.mono, fontVariantNumeric: 'tabular-nums' });
 export const statusFull = style({ padding: '0 0 8px', lineHeight: 1.5, whiteSpace: 'normal', overflowWrap: 'anywhere' });
 
+/** text with the 背景／視窗 tag after it: only the text is cut */
+export const withTag = style({ display: 'flex', alignItems: 'center', minWidth: 0 });
+globalStyle(`${withTag} > :first-child`, { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
 /** 條件: parts that do not fit wrap to a second line, which is hidden */
 export const condition = style({ position: 'relative', display: 'block' });
 export const conditionParts = style({ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', height: '1.5em', lineHeight: '1.5em', overflow: 'hidden' });
@@ -601,6 +604,7 @@ globalStyle(`${rowSelected} td${opsCell}`, { background: vars.color.inset });
 const runnerBase = style({
     display: 'inline-flex',
     alignItems: 'center',
+    flex: 'none',
     marginLeft: '4px',
     verticalAlign: 'middle',
     cursor: 'help',

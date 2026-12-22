@@ -608,14 +608,14 @@ function StatusLabel({ row }: { row: CondRow }) {
 
 /** 條件 cut into the parts that must stay whole: a word with its price, then its label. */
 export function conditionParts(condition: string): string[] {
-    const parts = condition.split(/ (?=· )/).flatMap(p => {
+    return condition.split(/ (?=· )/).flatMap(p => {
         const m = /^(.*\d(?: 檔)?) ((?!檔$)\D+)$/.exec(p);
         return m ? [m[1]!, m[2]!] : [p];
-    });
-    return parts;
+    }).flatMap(p => p.split(/(?=（)/));
 }
 
-/** One line: whole parts drop from the end when there is no room (「…」, full text on hover), a price is never cut. */
+/** One line: whole parts drop from the end when there is no room (「…」, full text on hover), a price is never cut.
+ * `width` is the column's own, so 「…」 is measured again whenever another column takes from it. */
 function ConditionText({ text, width }: { text: string; width: number }) {
     const ref = useRef<HTMLSpanElement>(null);
     const [more, setMore] = useState(false);
@@ -626,7 +626,7 @@ function ConditionText({ text, width }: { text: string; width: number }) {
     return (
         <span className={styles.condition}>
             <span ref={ref} className={styles.conditionParts}>
-                {conditionParts(text).map((p, i) => <span key={i}>{i > 0 ? '\u00a0' : ''}{p}</span>)}
+                {conditionParts(text).map((p, i) => <span key={i}>{i > 0 && !p.startsWith('（') ? '\u00a0' : ''}{p}</span>)}
             </span>
             {more && <span className={styles.conditionMore} aria-hidden>…</span>}
         </span>
@@ -638,6 +638,8 @@ function ConditionText({ text, width }: { text: string; width: number }) {
 type Column = 'name' | 'kind' | 'side' | 'condition' | 'price' | 'status' | 'validity' | 'account' | 'ops';
 /** px; 商品 holds a futures name with its month, 條件 a word with its price */
 const COLUMN_PX = { name: 140, kind: 68, side: 92, condition: 150, price: 118, status: 92, validity: 80, account: 100 };
+
+const TAG_PX = 16;
 
 /** 操作 is as wide as the widest row's buttons (RowActions: one text button, then icons) */
 function opsWidth(rows: readonly CondRow[]): number {
@@ -651,33 +653,37 @@ function opsWidth(rows: readonly CondRow[]): number {
 
 /** The columns that fit and their widths. 帳戶, 有效期, 現價 and then 類型 give way
  * first; spare room goes to a second price in 條件, then to 商品 and 帳戶. 條件
- * has no width of its own: it gets what remains. */
-function columnsFor(width: number, ops: number | null): { show: Set<Column>; px: Partial<Record<Column, number>> } {
+ * has no width of its own: it gets what remains (`condition`). `tags`: room for the
+ * 背景／視窗 tag beside 類型, or beside 方向／數量 when 類型 is hidden. */
+function columnsFor(width: number, ops: number | null, tags: boolean): { show: Set<Column>; px: Partial<Record<Column, number>>; condition: number } {
+    const base = { ...COLUMN_PX, kind: COLUMN_PX.kind + (tags ? TAG_PX : 0) };
     const show = new Set<Column>(['name', 'side', 'condition', 'status']);
     let used = COLUMN_PX.name + COLUMN_PX.side + COLUMN_PX.condition + COLUMN_PX.status + (ops ?? 0);
     if (ops !== null) show.add('ops');
     for (const c of ['kind', 'price', 'validity', 'account'] as const) {
-        if (used + COLUMN_PX[c] > width) break;
-        used += COLUMN_PX[c];
+        if (used + base[c] > width) break;
+        used += base[c];
         show.add(c);
     }
+    if (tags && !show.has('kind')) { base.side += TAG_PX; used += TAG_PX; }
     // 50px: 停損 and 停利 with their prices on one line
     const spare = Math.max(0, width - used - 50);
-    return { show, px: { ...COLUMN_PX, condition: undefined, ops: ops ?? undefined,
-        name: COLUMN_PX.name + Math.min(60, Math.round(spare * 0.7)),
-        account: COLUMN_PX.account + (show.has('account') ? Math.min(26, Math.round(spare * 0.3)) : 0) } };
+    const name = Math.min(60, Math.round(spare * 0.7));
+    const account = show.has('account') ? Math.min(26, Math.round(spare * 0.3)) : 0;
+    return { show, condition: width - used - name - account + base.condition,
+        px: { ...base, condition: undefined, ops: ops ?? undefined, name: base.name + name, account: base.account + account } };
 }
 
-function TableRow({ row, columns, width, expanded, onToggle }: { row: CondRow; columns: Set<Column>; width: number; expanded: boolean; onToggle: () => void }) {
+function TableRow({ row, columns, condition, expanded, onToggle }: { row: CondRow; columns: Set<Column>; condition: number; expanded: boolean; onToggle: () => void }) {
     const cls = [row.attention ? styles.rowAlert : '', expanded ? styles.rowSelected : '', styles.rowClickable].filter(Boolean).join(' ');
     return (
         <>
             {/* the row opens its details (full status, edit, history) */}
             <tr className={cls} onClick={onToggle} aria-expanded={expanded}>
                 <td className={styles.nameCell}><ProductCell row={row} /></td>
-                {columns.has('kind') && <td>{KIND_LABEL[row.kind]}<RunnerTag row={row} /></td>}
-                <td><SideText side={row.side} />{!columns.has('kind') && <RunnerTag row={row} />}</td>
-                <td className={styles.numCell} title={columns.has('kind') ? row.condition : `${KIND_LABEL[row.kind]}：${row.condition}`}><ConditionText text={row.condition} width={width} /></td>
+                {columns.has('kind') && <td><span className={styles.withTag}><span>{KIND_LABEL[row.kind]}</span><RunnerTag row={row} /></span></td>}
+                <td><span className={styles.withTag}><SideText side={row.side} />{!columns.has('kind') && <RunnerTag row={row} />}</span></td>
+                <td className={styles.numCell} title={columns.has('kind') ? row.condition : `${KIND_LABEL[row.kind]}：${row.condition}`}><ConditionText text={row.condition} width={condition} /></td>
                 {columns.has('price') && <td className={styles.numCell}><PriceCell row={row} /></td>}
                 <td className={styles.statusCell}><StatusLabel row={row} /></td>
                 {columns.has('validity') && <td className={styles.muted}>{row.validity}</td>}
@@ -704,11 +710,12 @@ function Table({ rows, width, ended, expanded, onToggle }: {
     const running = rows.filter(r => !r.attention);
     // 已結束: usually nothing left to press, then its width goes to the other columns
     const ops = !ended || rows.some(r => Object.values(r.actions).some(Boolean));
-    const { show, px } = columnsFor(width, ops ? opsWidth(rows) : null);
+    const background = useBackgroundSetting() === true;
+    const { show, px, condition } = columnsFor(width, ops ? opsWidth(rows) : null, background && rows.some(r => rowRunner(r) !== null));
     const heads: [Column, string][] = [['name', '商品'], ['kind', '類型'], ['side', '方向／數量'], ['condition', '條件'], ['price', '現價／距離'],
         ['status', '狀態'], ['validity', ended ? '結束時間' : '有效期'], ['account', '帳戶'], ['ops', '操作']];
     const shown = heads.filter(([c]) => show.has(c));
-    const row = (r: CondRow) => <TableRow key={r.id} row={r} columns={show} width={width} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />;
+    const row = (r: CondRow) => <TableRow key={r.id} row={r} columns={show} condition={condition} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />;
     return (
         <table className={styles.table}>
             {/* one table, one set of widths: 需要你處理 and 執行中 line up */}

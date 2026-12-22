@@ -308,8 +308,40 @@ describe('ConditionalPanel', () => {
         ['停損 成交價−50 檔 · 停利 +100 檔 · 移動停損', ['停損 成交價−50 檔', '· 停利 +100 檔', '· 移動停損']],
         ['13:25 括號單時間出場', ['13:25', '括號單時間出場']],
         ['全平並取消', ['全平並取消']],
+        ['停損 47,900（移動中） · 停利 48,300', ['停損 47,900', '（移動中）', '· 停利 48,300']],
+        ['13:25 全平並取消（此商品）', ['13:25', '全平並取消', '（此商品）']],
     ])('條件 is cut between its parts, never inside a price: %s', (condition, parts) => {
         expect(conditionParts(condition)).toEqual(parts);
+    });
+
+    it('「…」 follows the width 條件 really has: a new 待確認 row widens 操作 and takes it from 條件', () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let over = false;
+        const node = { getBoundingClientRect: () => ({ width: 700 }), clientHeight: 18, get scrollHeight() { return over ? 36 : 18; } };
+        const oco = [trig({ id: 'u', group: 'g', condition: 'above', price: 48400, action: 'Buy' }), trig({ id: 'd', group: 'g' })];
+        let r!: ReactTestRenderer;
+        m.sources = sources({ triggers: oco });
+        act(() => { r = create(createElement(ConditionalPanel, { contract: null }), { createNodeMock: () => node }); });
+        const more = () => r.root.findAll(n => n.type === 'span' && n.props.className === styles.conditionMore).length;
+        expect(more()).toBe(0);
+        over = true;
+        m.sources = sources({ triggers: [...oco, trig({ id: 'p', code: '2330', orderCode: '2330', price: 1080, pending: { price: 1, at: 1, reason: 'restart' } })] });
+        act(() => { r.update(createElement(ConditionalPanel, { contract: null })); });
+        expect(more()).toBe(2); // the old row too, not only the new one
+    });
+
+    it('the 背景／視窗 tag has its own room and is never cut with the text', () => {
+        const width = (r: ReactTestRenderer, head: string) => r.root.findAll(n => n.type === 'col')[heads(r).indexOf(head)]!.props.style.width as number;
+        m.sources = sources({ triggers: [trig({ pending: { price: 1, at: 1, reason: 'restart' } })] });
+        const plain = [width(at(660), '方向／數量'), width(at(1200), '類型')];
+        m.bgOn = true;
+        const narrow = at(660), wide = at(1200);
+        expect([width(narrow, '方向／數量'), width(wide, '類型')]).toEqual(plain.map(w => w + 16));
+        for (const r of [narrow, wide]) {
+            const tag = r.root.find(n => n.type === 'span' && n.props.role === 'img');
+            expect(tag.parent!.parent!.props.className).toBe(styles.withTag);
+        }
+        m.bgOn = false;
     });
 
     it('已結束 with nothing to press has no 操作 column; its details span the rest', async () => {
