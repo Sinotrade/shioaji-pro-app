@@ -91,6 +91,16 @@ describe('手動平倉前重讀今天的商品資料', () => {
         expect(m.stock).toHaveBeenCalledOnce();
         expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 1, order_lot: 'Common' });
     });
+    it('讀取失敗：整張＋零股，會取消停損停利的平倉在確認視窗先說零股沒有保護；不會取消的不說', async () => {
+        offline();
+        const beforeOrders = vi.fn(async () => { expect(m.confirm).toHaveBeenCalledOnce(); });
+        await expect(placeStockExitByShares(old('PROT'), 'Sell', 1200, account, { beforeOrders })).rejects.toBeTruthy();
+        expect(beforeOrders).toHaveBeenCalledOnce();
+        expect(m.confirm.mock.calls[0]![0].note).toMatch(/停損停利會先取消，留下的 200 股沒有保護/);
+        m.confirm.mockClear();
+        await expect(placeStockExitByShares(old('PROT'), 'Sell', 1200, account)).rejects.toBeTruthy();
+        expect(m.confirm.mock.calls[0]![0].note).not.toMatch(/停損停利/);
+    });
     it('讀取失敗：在確認視窗取消就什麼都不送', async () => {
         offline();
         m.confirm.mockResolvedValue(false);

@@ -1870,11 +1870,15 @@ function FlashOrderTw({
                 // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
                 const denied = isNoTradePermissionError(error);
                 const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
+                const oddNotSent = !!(error as { oddNotSent?: boolean } | null)?.oddNotSent;
                 if (accountChangedBeforeSend(error)) notifyAccountChangedBeforeSend();
                 else if (denied) notify(noTradePermissionNotice('⚡ 平倉'));
                 // 確定一筆都沒送出（例如確認期間伺服器模式變更）：照實說未送出
                 else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: error instanceof Error ? error.message : String(error) });
-                else {
+                else if (oddNotSent) {
+                    notify({ kind: 'err', title: '平倉只送出整張', body: `${contract.code}：${(error as Error).message}` });
+                    onOrdersChangedRef.current?.();
+                } else {
                     notify({ kind: 'err', title: '⚡ 平倉未完整確認', body: `可能已有部分委託送出或結果未知，請手動核對委託，勿直接重送。${error instanceof Error ? error.message : String(error)}` });
                     reconcileAfterUnknownOutcome();
                 }
@@ -1883,7 +1887,9 @@ function FlashOrderTw({
                     if (stock) await stockWatch();
                     else await watch(() => Promise.resolve({ final: true, filled: 0 }));
                 } else if (stop && stop.restore.length) {
-                    notify({ kind: 'err', title: '⚡ 停損停利已取消（未受保護）', body: `${contract.code}：平倉結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
+                    notify({ kind: 'err', title: '⚡ 停損停利已取消（未受保護）', body: oddNotSent
+                        ? `${contract.code}：整張已送出，留下的零股沒有停損停利（平倉前已取消，不會自動恢復），請自行處理`
+                        : `${contract.code}：平倉結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
                 }
             }
         }).finally(release);

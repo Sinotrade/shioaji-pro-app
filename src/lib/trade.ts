@@ -542,7 +542,7 @@ export async function placeStockExitByShares(
         noLimit ? noLimit.price : null,
         oddLeft ? lots * 1000 : shares,
         'IntradayOdd',
-        [oddLeft ? `只送 ${lots} 張市價；${oddLeft}${NOT_READ}，這次不送` : lots > 0 && odd > 0
+        [oddLeft ? `只送 ${lots} 張市價；${oddLeft}${NOT_READ}，這次不送${opts?.beforeOrders ? `。這檔若有停損停利會先取消，留下的 ${odd} 股沒有保護` : ''}` : lots > 0 && odd > 0
             ? `拆為 ${lots} 張${noLimit ? '限價' : '市價'}＋${odd} 股盤中零股限價`
             : undefined, every !== null ? nextMatchText(every) : undefined, noLimit ? noQuoteText(noLimit) : undefined].filter(Boolean).join('・') || undefined,
         capturedAccount,
@@ -596,7 +596,8 @@ export async function placeStockExitByShares(
             throw e;
         }
     }
-    if (oddLeft) throw new Error(`整張分單已送出，${oddLeft}${NOT_READ}，未送出；請自行處理零股`);
+    // oddNotSent：結果是確定的（整張送出、零股刻意沒送），畫面不說結果不明
+    if (oddLeft) throw Object.assign(new Error(`整張分單已送出，${oddLeft}${NOT_READ}，未送出；請自行處理零股`), { oddNotSent: true as const });
     if (odd > 0) {
         if (getApiBase() !== base) {
             if (out.length === 0) throw mutationNotStartedError('伺服器已切換，尚未送出任何分單');
