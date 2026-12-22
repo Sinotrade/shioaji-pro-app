@@ -31,20 +31,20 @@ it('全部沒有回來：一分鐘後只問缺的一批，回來就停', async (
     await wait(3600_000);
     expect(ask.mock.calls).toEqual([[[a, b]]]);
 });
-it('一直沒有快照的商品：查三次就停', async () => {
+it('一直沒有快照的商品：再查一次就停', async () => {
     const { ask, retry } = setup(() => []);
     retry.answered([a], []);
     await wait(3600_000);
-    expect(ask).toHaveBeenCalledTimes(3);
+    expect(ask).toHaveBeenCalledTimes(1);
 });
-it('流量用完不問，08:00 重置後問一次', async () => {
+it('流量用完不問，恢復後問一次', async () => {
     m.usage.mockResolvedValue(usage(0));
     const { ask, retry } = setup(() => [{ code: 'A' }]);
     retry.answered([a], []);
     await wait(3600_000);
     expect(ask).not.toHaveBeenCalled();
     m.usage.mockResolvedValue(usage(100));
-    await wait(Date.parse('2026-12-23T00:05:00Z') - Date.now());
+    await wait(3600_000);
     expect(ask).toHaveBeenCalledTimes(1);
 });
 it('已經移出清單或面板關閉就不問', async () => {

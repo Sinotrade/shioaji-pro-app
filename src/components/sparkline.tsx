@@ -120,9 +120,9 @@ export function Sparkline({
         };
     }, [contract]);
 
-    // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，08:00 重置後再查一次（#650）
+    // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，恢復後再查一次（#650）
     const [retrySeq, setRetrySeq] = useState(0);
-    // 查到空的可能是連假，也可能是查詢太密集：不馬上往回多查，過一下再查一次就好
+    // 查到空的可能是連假，也可能是一時沒查到：不馬上往回多查，過一下再查一次就好
     const lookBack = useRef(false);
     const stopReset = useRef(() => {});
     useEffect(() => () => { stopReset.current(); lookBack.current = false; }, [contract]);
@@ -145,7 +145,7 @@ export function Sparkline({
                 stopReset.current();
                 if (quota === 'used') afterReset();
                 else if (!lookBack.current) {
-                    stopReset.current = scheduleRetry(`spark|${sourceOf(contract)}`, 0, () => { lookBack.current = true; again(); }, afterReset);
+                    stopReset.current = scheduleRetry(`spark|${sourceOf(contract)}`, () => { lookBack.current = true; again(); }, afterReset);
                 }
                 return;
             }

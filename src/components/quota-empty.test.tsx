@@ -1,5 +1,5 @@
 // #650 每日行情流量用完時，查詢回空的結果、沒有錯誤：畫面不能說「沒有成交」，
-// 也不能用空的結果蓋掉已經畫好的資料；08:00 重置後要自己再查一次。
+// 也不能用空的結果蓋掉已經畫好的資料；流量恢復後要自己再查一次。
 // 假的伺服器：歷史查詢回空，流量端點分別回「用完」「還有」「查不到」。
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -145,14 +145,14 @@ describe.each([
         const values = (created.filter((c) => c.kind === kind).at(-1)!.last as any[]).map(p => p.close ?? p.value);
         expect(values).toContain(1033);
     });
-    it('空的圖在 08:00 重置後自己查一次，之前不重查', async () => {
+    it('空的圖在流量恢復後自己查一次，之前不重查', async () => {
         await mount(el());
         const asked = m.kbars.mock.calls.length;
         await wait(3600_000);
         expect(m.kbars.mock.calls.length).toBe(asked);
         m.kbars.mockResolvedValue(DATA);
         m.usage.mockImplementation(left);
-        await wait(Date.parse('2026-09-26T00:03:00Z') - Date.now());
+        await wait(15 * 60_000);
         expect(drawn()).toBeGreaterThan(0);
         const after = m.kbars.mock.calls.length;
         await wait(600_000);

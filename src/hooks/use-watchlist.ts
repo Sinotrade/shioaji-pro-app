@@ -337,7 +337,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         }
     }, []);
 
-    // 伺服器沒有回的列（查詢太密集或流量用完，#650）：合成一批再查，見 snapshot-retry
+    // 伺服器沒有回的列（例如流量用完，#650）：合成一批再查，見 snapshot-retry
     const snapshotRetry = useRef<SnapshotRetry>(null!);
     snapshotRetry.current ??= createSnapshotRetry(
         (contract) => itemsRef.current.some((i) => i.contract === contract && !i.snapshot),

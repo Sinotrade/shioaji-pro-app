@@ -103,12 +103,12 @@ describe('K 線只有前幾天的歷史 (#650)', () => {
         await wait(900_000);
         expect(m.kbars).toHaveBeenCalledTimes(asked);
     });
-    it('一直沒有查到：最多再查三次，停下來說明；即時畫的 K 棒留著', async () => {
+    it('一直沒有查到：再查一次就停下來說明；即時畫的 K 棒留著', async () => {
         const r = await mount(future());
         await live();
         const before = m.kbars.mock.calls.length;
         await wait(3600_000);
-        expect(m.kbars.mock.calls.length - before).toBe(3);
+        expect(m.kbars.mock.calls.length - before).toBe(1);
         expect(text(r)).toContain(PARTIAL);
         expect(days()).toEqual(['12-18', '12-19', '12-22']);
         expect(m.notify).not.toHaveBeenCalled();
@@ -130,7 +130,7 @@ describe('K 線只有前幾天的歷史 (#650)', () => {
         await wait(900_000);
         expect(m.kbars).toHaveBeenCalledTimes(asked);
     });
-    it('流量用完：說明流量用完，不重查；08:00 重置後查一次', async () => {
+    it('流量用完：說明流量用完，不重查；流量恢復後查一次', async () => {
         m.usage.mockImplementation(usage(0));
         const r = await mount(future());
         await live();
@@ -141,7 +141,7 @@ describe('K 線只有前幾天的歷史 (#650)', () => {
         expect(m.kbars).toHaveBeenCalledTimes(before);
         m.usage.mockImplementation(usage(1000));
         m.kbars.mockResolvedValue(full);
-        await wait(Date.parse('2026-12-23T08:03:00+08:00') - Date.now());
+        await wait(15 * 60_000);
         expect(m.kbars.mock.calls.length).toBeGreaterThan(before);
         expect(text(r)).not.toContain(USED);
     });

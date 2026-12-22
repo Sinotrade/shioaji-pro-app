@@ -62,35 +62,23 @@ export async function confirmEmpty<T>(answer: Promise<T>, isEmpty: (value: T) =>
 export const noRows = (rows: readonly unknown[]) => rows.length === 0;
 export const noTimes = (answer: { datetime: readonly unknown[] }) => !answer.datetime.length;
 
-const DAY_MS = 86_400_000;
-/** 08:00 後這段時間內流量可能還沒歸零：仍等同一天的重置 */
-const RESET_GRACE_MS = 30 * 60_000;
-/** 下一次重置（台北 08:00＝UTC 0 點） */
-export function nextQuotaReset(now = Date.now()): number {
-    return (Math.floor((now - RESET_GRACE_MS) / DAY_MS) + 1) * DAY_MS;
-}
+/** 用完後每隔這段時間才再看一次流量（重置時刻伺服器會調整，不寫死） */
+export const QUOTA_RECHECK_MS = 10 * 60_000;
 
-interface Waiter { resetAt: number; run: () => void }
-const waiters = new Set<Waiter>();
+const waiters = new Set<() => void>();
 const SPACING_MS = 500;
 let timer: ReturnType<typeof setInterval> | undefined;
 let checking = false;
 
-// 每分鐘看一次時鐘（電腦睡眠過也對）；過了 08:00 才問流量，歸零了才通知
 async function tick() {
-    const due = () => [...waiters].filter(w => Date.now() >= w.resetAt);
-    if (checking || !due().length) return;
+    if (checking || !waiters.size) return;
     checking = true;
     try {
-        if (await checkQuoteQuota(true) === 'left') {
-            for (const w of due()) {
-                if (!waiters.delete(w)) continue; // 等的期間取消了
-                w.run();
-                await new Promise(resolve => setTimeout(resolve, SPACING_MS));
-            }
-        } else {
-            // 過了寬限還沒歸零：改等隔天，不整天追著問
-            for (const w of due()) w.resetAt = nextQuotaReset();
+        if (await checkQuoteQuota(true) !== 'left') return;
+        for (const run of [...waiters]) {
+            if (!waiters.delete(run)) continue; // 等的期間取消了
+            run();
+            await new Promise(resolve => setTimeout(resolve, SPACING_MS));
         }
     } finally {
         checking = false;
@@ -98,11 +86,11 @@ async function tick() {
     }
 }
 
-/** 流量重置後呼叫一次 run（錯開送出）；傳回取消 */
+/** 流量恢復後呼叫一次 run（錯開送出）；傳回取消 */
 export function onQuotaReset(run: () => void): () => void {
-    const waiter: Waiter = { resetAt: nextQuotaReset(), run };
+    const waiter = () => run();
     waiters.add(waiter);
-    timer ??= setInterval(() => void tick(), 60_000);
+    timer ??= setInterval(() => void tick(), QUOTA_RECHECK_MS);
     return () => {
         waiters.delete(waiter);
         if (!waiters.size && !checking) { clearInterval(timer); timer = undefined; }

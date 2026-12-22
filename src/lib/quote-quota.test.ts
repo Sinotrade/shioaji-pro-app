@@ -38,37 +38,26 @@ describe('空的查詢結果先確認流量 (#650)', () => {
     });
 });
 
-describe('08:00 重置 (#650)', () => {
-    it('重置時間是台北 08:00；剛過 08:00 仍算當天', () => {
-        const at = (s: string) => new Date(q.nextQuotaReset(Date.parse(s))).toISOString();
-        expect(at('2026-09-25T02:00:00Z')).toBe('2026-09-26T00:00:00.000Z');
-        expect(at('2026-09-25T23:59:00Z')).toBe('2026-09-26T00:00:00.000Z');
-        expect(at('2026-09-26T00:10:00Z')).toBe('2026-09-26T00:00:00.000Z');
-        expect(at('2026-09-26T00:30:00Z')).toBe('2026-09-27T00:00:00.000Z');
-    });
-    it('08:00 前不查流量；歸零後各通知一次，取消的不通知', async () => {
+describe('流量恢復 (#650)', () => {
+    it('每 10 分鐘看一次流量；恢復後各通知一次，取消的不通知，之後不再問', async () => {
         const [a, b, c] = [vi.fn(), vi.fn(), vi.fn()];
         q.onQuotaReset(a);
         q.onQuotaReset(b)();
         q.onQuotaReset(c);
-        await vi.advanceTimersByTimeAsync(Date.parse('2026-09-25T23:59:30Z') - Date.now());
-        expect(m.usage).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(5 * 60_000); // 還沒歸零
+        await vi.advanceTimersByTimeAsync(3600_000); // 還沒恢復
+        expect(m.usage).toHaveBeenCalledTimes(6);
         expect(a).not.toHaveBeenCalled();
         m.usage.mockResolvedValue(usage(100));
-        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        await vi.advanceTimersByTimeAsync(11 * 60_000);
         expect([a, b, c].map(f => f.mock.calls.length)).toEqual([1, 0, 1]);
-        const asked = m.usage.mock.calls.length;
         await vi.advanceTimersByTimeAsync(3600_000);
-        expect(m.usage).toHaveBeenCalledTimes(asked);
+        expect(m.usage).toHaveBeenCalledTimes(7);
     });
-    it('30 分鐘還沒歸零就等隔天，不整天追著問', async () => {
+    it('查不到流量不算恢復', async () => {
         const run = vi.fn();
+        m.usage.mockRejectedValue(new Error('503'));
         q.onQuotaReset(run);
-        await vi.advanceTimersByTimeAsync(Date.parse('2026-09-26T12:00:00Z') - Date.now());
-        expect(m.usage.mock.calls.length).toBeLessThan(35);
-        m.usage.mockResolvedValue(usage(100));
-        await vi.advanceTimersByTimeAsync(Date.parse('2026-09-27T00:03:00Z') - Date.now());
-        expect(run).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(3600_000);
+        expect(run).not.toHaveBeenCalled();
     });
 });

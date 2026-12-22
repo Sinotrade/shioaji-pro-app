@@ -1,15 +1,14 @@
-// #650 查詢被限流或流量用完時回空的、沒有錯誤：歷史只回得到本機存過的那幾天，自選列沒有快照。
-// 缺了資料的畫面隔一段時間各自再查，次數有限（ADR 0002），而且整個 App 共用一個節流：
+// #650 流量用完時查詢回空的、沒有錯誤：歷史只回得到本機存過的那幾天，自選列沒有快照。
+// 流量還有卻缺資料的畫面，過一分鐘各再查一次就停（ADR 0002），而且整個 App 共用一個節流：
 // - 每分鐘最多送一批（所有視窗合計，靠 Web Lock），一批最多 RETRY_BATCH_MAX 份、錯開送出。
-// - 送出前先看流量：用完了一份都不送，改等 08:00 重置。
+// - 送出前先看流量：用完了一份都不送，改等流量恢復。
 // - 同一份歷史的多張圖共用一個 revision，只查一次。
 import { nextChartHistoryRevision } from './chart-history';
 import { CLOSE_GRACE, sessionWindowFor, type SessionKind } from './intraday-session';
 import { checkQuoteQuota } from './quote-quota';
 
 export const PARTIAL_HISTORY_TEXT = '部分歷史沒有查到，請更新歷史';
-/** 第 1、2、3 次重查各等多久；都沒查到就停 */
-export const RETRY_DELAYS_MS: readonly number[] = [60_000, 120_000, 240_000];
+export const RETRY_DELAY_MS = 60_000;
 /** 各畫面再錯開一點，不同時到期 */
 export const RETRY_JITTER_MS = 15_000;
 export const RETRY_BATCH_GAP_MS = 60_000;
@@ -72,11 +71,11 @@ function arm() {
 }
 
 /**
- * 排第 tries+1 次重查（tries 從 0 起，次數用完由呼叫端停）。run 收到這一批的 revision；
+ * 排一次重查（只查一次，由呼叫端記住）。run 收到這一批的 revision；
  * 到期時流量已用完就改呼叫 used，不送查詢。傳回取消：畫面關閉、換商品、手動更新時一定要取消。
  */
-export function scheduleRetry(key: string, tries: number, run: (revision: number) => void, used: () => void): () => void {
-    const job: Job = { key, due: Date.now() + RETRY_DELAYS_MS[tries]! + Math.random() * RETRY_JITTER_MS, run, used };
+export function scheduleRetry(key: string, run: (revision: number) => void, used: () => void): () => void {
+    const job: Job = { key, due: Date.now() + RETRY_DELAY_MS + Math.random() * RETRY_JITTER_MS, run, used };
     jobs.add(job);
     arm();
     return () => { if (jobs.delete(job)) arm(); };

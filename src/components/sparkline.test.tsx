@@ -149,7 +149,7 @@ describe('Sparkline', () => {
     });
 
     // 重查排進共用的節流（history-retry），這裡直接呼叫它的 run
-    const later = async () => { act(() => (mocks.retry.mock.calls.at(-1)![2] as () => void)()); await dwell(); };
+    const later = async () => { act(() => (mocks.retry.mock.calls.at(-1)![1] as () => void)()); await dwell(); };
     it('查不到時不馬上再查（#650）；過一下只往回多查一次，仍然沒有就留空', async () => {
         mocks.kbars.mockResolvedValueOnce(kbars([])).mockResolvedValueOnce(kbars([10, 11], '2026-11-25 13:30:00'));
         await mount({ contract: contract('HOLIDAY') });

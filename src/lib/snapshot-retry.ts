@@ -1,6 +1,6 @@
-// 自選列的快照沒有回來（查詢太密集或流量用完，#650）：缺的合成一批再查，每檔最多三次；
-// 次數與節流見 history-retry。本來就沒有快照的商品查完三次就停。
-import { RETRY_DELAYS_MS, scheduleRetry } from './history-retry';
+// 自選列的快照沒有回來（例如流量用完，#650）：缺的合成一批，每檔只再查一次；
+// 節流見 history-retry。流量用完就等恢復後再查。本來就沒有快照的商品查過一次就停。
+import { scheduleRetry } from './history-retry';
 import { onQuotaReset } from './quote-quota';
 import type { ContractInfo } from './types/contract';
 import type { Snapshot } from './types/market';
@@ -11,25 +11,16 @@ let ids = 0;
 /** needed：這一列還在畫面上、還沒有快照；ask：送出一批（回來時一樣呼叫 answered） */
 export function createSnapshotRetry(needed: (contract: ContractInfo) => boolean, ask: (contracts: ContractInfo[]) => void) {
     const key = `snapshots|${++ids}`;
-    const missing = new Map<ContractInfo, number>();
+    const waiting = new Set<ContractInfo>();
+    const retried = new WeakSet<ContractInfo>();
     let cancel: (() => void) | undefined;
     let on = false;
-    const send = (count: boolean) => {
+    const send = () => {
         cancel = undefined;
-        const batch: ContractInfo[] = [];
-        for (const [contract, tries] of missing) {
-            if (!needed(contract)) missing.delete(contract);
-            else if (tries < RETRY_DELAYS_MS.length) {
-                if (count) missing.set(contract, tries + 1);
-                batch.push(contract);
-            }
-        }
+        const batch = [...waiting].filter(needed);
+        waiting.clear();
+        batch.forEach(contract => retried.add(contract));
         if (batch.length) ask(batch);
-    };
-    const arm = () => {
-        const left = [...missing.values()].filter(tries => tries < RETRY_DELAYS_MS.length);
-        if (cancel || !left.length) return;
-        cancel = scheduleRetry(key, Math.min(...left), () => send(true), () => { cancel = onQuotaReset(() => send(false)); });
     };
     return {
         start() { on = true; },
@@ -37,12 +28,14 @@ export function createSnapshotRetry(needed: (contract: ContractInfo) => boolean,
             if (!on) return; // 面板關閉後才回來的
             const codes = new Set(rows.map(row => row.code));
             for (const contract of asked) {
-                if (codes.has(contract.code) || (contract.target_code && codes.has(contract.target_code))) missing.delete(contract);
-                else if (!missing.has(contract)) missing.set(contract, 0);
+                if (codes.has(contract.code) || (contract.target_code && codes.has(contract.target_code))) {
+                    waiting.delete(contract);
+                    retried.delete(contract);
+                } else if (!retried.has(contract)) waiting.add(contract);
             }
-            if (!missing.size) { cancel?.(); cancel = undefined; }
-            arm();
+            if (!waiting.size) { cancel?.(); cancel = undefined; }
+            else cancel ??= scheduleRetry(key, send, () => { cancel = onQuotaReset(send); });
         },
-        stop() { on = false; cancel?.(); cancel = undefined; missing.clear(); },
+        stop() { on = false; cancel?.(); cancel = undefined; waiting.clear(); },
     };
 }
