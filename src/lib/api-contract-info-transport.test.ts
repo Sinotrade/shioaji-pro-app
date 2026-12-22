@@ -164,6 +164,32 @@ describe('contract Info transport in the desktop WebView', () => {
         expect(mocks.nativeFetch).not.toHaveBeenCalled();
     });
 
+    // The server loads the contracts of a type once, inside the request that
+    // asks first: closing that request leaves them loading for ever.
+    it.each([
+        ['an unmounted component', infoPath, () => { const c = new AbortController(); setTimeout(() => c.abort(), 5); return c.signal; }],
+        ['a timeout', infoPath, () => AbortSignal.timeout(5)],
+        ['a list', '/api/v1/data/contracts?security_type=WRT&region=TW&page=1&page_size=1', () => AbortSignal.timeout(5)],
+        ['a US stock', '/api/v1/data/contracts/NVDA/info?region=US', () => AbortSignal.timeout(5)],
+    ])('%s stops the wait, never the request', async (_, path, signal) => {
+        let answer!: (r: Response) => void;
+        const sent = async () => new Promise<Response>(resolve => { answer = resolve; });
+        browserFetch.mockImplementation(sent);
+        mocks.nativeFetch.mockImplementation(sent);
+        await expect(apiGet(path, { signal: signal() })).rejects.toThrow();
+        const calls = [...browserFetch.mock.calls, ...mocks.nativeFetch.mock.calls];
+        expect(calls).toHaveLength(1);
+        expect((calls[0]![1] as RequestInit | undefined)?.signal).toBeUndefined();
+        answer(new Response('{}')); // nobody waits: no unhandled rejection either
+    });
+
+    it('a read given up before it was sent is not sent', async () => {
+        await expect(apiGet(infoPath, { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(apiGet('/api/v1/data/contracts/2330', { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+        expect(browserFetch).not.toHaveBeenCalled();
+        expect(mocks.nativeFetch).not.toHaveBeenCalled();
+    });
+
     it('keeps other GETs on the native transport', async () => {
         mocks.nativeFetch.mockResolvedValue(new Response('{}'));
 
