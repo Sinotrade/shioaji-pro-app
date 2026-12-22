@@ -532,12 +532,20 @@ def from_msi():
     check(code not in (0, None), f"stops with an error (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, but the disk is full")
-    filler = Path(r"C:\sjfiller")
-    size = shutil.disk_usage("C:\\").free - 30 * 2**20
-    subprocess.run(["fsutil", "file", "createnew", str(filler), str(size)], stdout=subprocess.DEVNULL, check=True)
-    say(f"  free: {shutil.disk_usage('C:' + chr(92)).free // 2**20} MB")
+    # Windows may free space of its own when the disk gets full: fill that as well, until it stays full.
+    free, fillers, calm = lambda: shutil.disk_usage("C:\\").free // 2**20, [], 0
+    while calm < 5 and len(fillers) < 20:
+        if free() > 40:
+            fillers.append(Path(rf"C:\sjfiller{len(fillers)}"))
+            subprocess.run(["fsutil", "file", "createnew", str(fillers[-1]), str((free() - 30) * 2**20)], stdout=subprocess.DEVNULL, check=True)
+            calm = 0
+        time.sleep(2)
+        calm += 1
+    before = free()
     code = run(Me(), f"{NEW} /S")
-    filler.unlink()
+    say(f"  free before: {before} MB, after: {free()} MB, files to fill the disk: {len(fillers)}")
+    for filler in fillers:
+        filler.unlink()
     check(code not in (0, None), f"stops before the .msi copy is removed (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, as administrator")
