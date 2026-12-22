@@ -405,7 +405,8 @@ def uninstall_box(who):
         state = "on" if tick else "off"
         say(f"-- uninstall with the box {state}")
         marker(who)
-        run(who, f"{NEW} /S")
+        # Named, because the installer goes back to the folder of the /D= test above.
+        check(run(who, f"{NEW} /S /D={me_dir(who)}") == 0, "installed in the usual folder")
         who.start(f'"{me_dir(who)}\\uninstall.exe"')
         found = wait_for("uninstaller", with_box, 30)
         if not check(bool(found), "the uninstaller asks"):
@@ -528,7 +529,7 @@ def looks():
     p.wait(10)
     say("-- the other display scales")
     run(who, f"{release_file(OLD_VERSION)} /S")
-    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080)), (200, (2560, 1440))):
+    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080))):  # 200% needs a bigger screen than the runners have
         set_resolution(*size)
         if not check(set_scale(percent), f"display scale is {percent}%"):
             continue
