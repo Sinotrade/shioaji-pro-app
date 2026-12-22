@@ -109,9 +109,10 @@ export const sectionTitle = style({
     padding: `8px ${vars.space.md} 3px`,
 });
 
+// a long code (options) takes its width: the sparkline gives way first, then the name
 export const row = style({
     display: 'grid',
-    gridTemplateColumns: '3.6rem minmax(0,1fr) auto auto',
+    gridTemplateColumns: 'minmax(3.6rem,max-content) minmax(0,1fr) auto auto',
     alignItems: 'center',
     columnGap: vars.space.sm,
     width: '100%',
@@ -131,14 +132,14 @@ export const row = style({
 export const rowSpark = style([
     row,
     {
-        gridTemplateColumns: '3.3rem 4.6rem minmax(0,1fr) auto auto',
+        gridTemplateColumns: 'minmax(3.3rem,max-content) minmax(0,4.6rem) minmax(0,1fr) auto auto',
     },
 ]);
 
 // the same rows with a logo in front
 const logoTrack = `${LOGO_PX.small / ROOT_PX}rem`;
-export const rowLogo = style([row, { gridTemplateColumns: `${logoTrack} 3.6rem minmax(0,1fr) auto auto` }]);
-export const rowLogoSpark = style([row, { gridTemplateColumns: `${logoTrack} 3.3rem 4.6rem minmax(0,1fr) auto auto` }]);
+export const rowLogo = style([row, { gridTemplateColumns: `${logoTrack} minmax(3.6rem,max-content) minmax(0,1fr) auto auto` }]);
+export const rowLogoSpark = style([row, { gridTemplateColumns: `${logoTrack} minmax(3.3rem,max-content) minmax(0,4.6rem) minmax(0,1fr) auto auto` }]);
 
 export const code = style({
     fontWeight: 600,
