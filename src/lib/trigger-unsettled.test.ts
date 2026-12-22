@@ -11,7 +11,7 @@ const TMF = { code: 'TMFR1', target_code: 'TMFL6', security_type: 'FUT', exchang
 const m = vi.hoisted(() => ({
     order: new Set<(r: OrderEventReport) => void>(),
     tick: new Set<(t: { code: string; close: number }) => void>(),
-    response: null as ((v: unknown) => void) | null,
+    response: new Set<(v: unknown) => void>(),
     accounts: [] as Account[],
     positions: vi.fn(), place: vi.fn(), notify: vi.fn(),
 }));
@@ -21,7 +21,7 @@ vi.mock('./account-store', () => {
 });
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid', isTauri: false }));
 vi.mock('./boot', () => ({ subscribeTradeReports: async () => undefined }));
-vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: typeof m.response) => { m.response = cb; return () => undefined; } }));
+vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: (v: unknown) => void) => { m.response.add(cb); return () => m.response.delete(cb); } }));
 vi.mock('./contracts-cache', () => ({ ensureContract: async () => TMF, getCachedContract: () => TMF }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./shioaji', () => ({ fetchPositions: m.positions, fetchTrades: async () => [], fetchAccountBalance: async () => ({}), fetchMargin: async () => ({}),
@@ -54,9 +54,10 @@ const orderReport = (quantity: number, id = 'hand', action = 'Sell', oc = 'Cover
     status: { exchange_ts: Date.now() / 1000, order_quantity: quantity, cancel_quantity: 0, modified_price: 0 },
     contract: { code: full ? 'TMF' : 'TMFL6', full_code: full, security_type: 'FUT', exchange: 'TAIFEX' } });
 const orderReply = (quantity: number) => act(async () => {
-    m.response!({ account: F1, trade: { contract: { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' },
+    const response = { account: F1, trade: { contract: { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' },
         order: { id: 'hand', ...ids, account: F1, action: 'Sell', price: 0, quantity, order_type: 'IOC', price_type: 'MKT', octype: 'Cover' },
-        status: { status: 'PendingSubmit', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] } } });
+        status: { status: 'PendingSubmit', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] } } };
+    m.response.forEach(cb => cb(response));
     await vi.advanceTimersByTimeAsync(0);
 });
 const deal = (quantity: number, id = 'hand', action = 'Sell', full = '') => emit('FuturesDeal', { event_id: `v1:FD:S:R:${++seq}`, trade_id: id, seqno: id, ordno: id, exchange_seq: `f${seq}`,
@@ -76,7 +77,7 @@ async function boot(at = start) {
         const cb = (typeof a === 'function' ? a : b) as (lock: object | null) => unknown;
         if (typeof a === 'function' || !(a as { ifAvailable?: boolean }).ifAvailable) return new Promise(() => undefined);
         const r = cb({}); return Promise.resolve(r instanceof Promise ? undefined : r); } } });
-    m.order.clear(); m.tick.clear(); m.accounts = [F1];
+    m.order.clear(); m.tick.clear(); m.response.clear(); m.accounts = [F1];
     m.notify.mockReset();
     m.place.mockReset().mockImplementation(async () => ({ order: { id: 'stop-1' }, status: { status: 'PendingSubmit' } }));
     m.positions.mockReset().mockImplementation(async (type: string) => type === 'F' ? rows(2) : []);

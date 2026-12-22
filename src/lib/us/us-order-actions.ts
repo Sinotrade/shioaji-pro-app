@@ -15,6 +15,7 @@ import { ensureServerMode } from '../server-mode-ready';
 import type { Account } from '../types/portfolio';
 import type { AccountedUsTrade, UsAmount, UsOrderReq, UsTimeInForce, UsTrade } from '../types/us';
 import { decAdd, decCompare, decIsPositive, decSub, decToInt } from './decimal';
+import { isResultUnknown, unknownOrderId } from '../order-refusal';
 import { cancelUsOrder, placeUsOrder, reduceUsOrderQty, usErrorText } from './us-api';
 import { isUsCancelTooEarly, US_CANCEL_TOO_EARLY_MESSAGE, US_TIME_IN_FORCE_ENABLED, usOrderProblem } from './us-order-rules';
 import { getUsTradingState, observeUsTrade, refreshUsAccount, usRemaining } from './us-trading-state';
@@ -96,7 +97,7 @@ const TERMINAL_STATUS: ReadonlySet<string> = new Set(['Cancelled', 'Filled', 'Fa
  * 基準拉低，讓可重下股數算多。
  */
 export function mergeMonotonic(local: AccountedUsTrade, server: AccountedUsTrade): AccountedUsTrade {
-    const status = TERMINAL_STATUS.has(local.status.status) && !TERMINAL_STATUS.has(server.status.status)
+    const status = TERMINAL_STATUS.has(local.status.status) && !isResultUnknown(local) && !TERMINAL_STATUS.has(server.status.status)
         ? local.status.status
         : server.status.status;
     return {
@@ -203,7 +204,9 @@ export async function placeReplacement(row: AccountedUsTrade, order: UsOrderReq,
         observeUsTrade(trade, account);
         return trade;
     } catch (error) {
-        throw Object.assign(new Error(usErrorText(error)), { cause: error });
+        const unknown = (error as { mutationOutcomeUnknown?: boolean } | null)?.mutationOutcomeUnknown === true;
+        if (unknown) void refreshUsAccount(account).catch(() => undefined);
+        throw Object.assign(new Error(usErrorText(error)), { cause: error, ...(unknown ? { mutationOutcomeUnknown: true as const, orderId: unknownOrderId(error) } : {}) });
     }
 }
 

@@ -1751,7 +1751,7 @@ function start() {
         const pendingKey = `${account.account_type === 'S' ? 'stock' : 'futures'}:${account.broker_id}:${account.account_id}:${trade.order.id}`;
         const pendingOrder = pendingOrders.get(pendingKey);
         if (pendingOrder && !old
-            && ['PendingSubmit', 'PreSubmitted'].includes(trade.status.status)
+            && ['PendingSubmit', 'PreSubmitted', 'Inactive'].includes(trade.status.status)
             && (!pendingOrder.ts || pendingOrder.ts >= (orderTimes.get(pendingKey) ?? 0))) {
             const body = reportBody(pendingOrder);
             const eventContract = body?.contract as { code?: string; full_code?: string } | undefined;

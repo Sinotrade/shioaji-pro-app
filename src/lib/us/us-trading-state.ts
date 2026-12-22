@@ -15,6 +15,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { canTrade } from '../account-tradable';
 import { getAccountState, subscribeAccounts } from '../account-store';
+import { isRefusalReport, isResultUnknown } from '../order-refusal';
 import type { OrderEventReport } from '../order-report';
 import { reportBody } from '../portfolio-projection';
 import { usReportLedger } from '../report-ledger';
@@ -90,7 +91,7 @@ const TERMINAL: ReadonlySet<string> = new Set(['Cancelled', 'Filled', 'Failed', 
 
 /** 未成交股數（decimal 字串）；終態或資料不合法回 "0" */
 export function usRemaining(t: UsTrade): string {
-    if (TERMINAL.has(t.status.status)) return '0';
+    if (TERMINAL.has(t.status.status) && !isResultUnknown(t)) return '0';
     const left = decSub(t.order.quantity, decAdd(t.status.deal_quantity ?? '0', t.status.cancel_quantity ?? '0') ?? '0');
     return left && decIsPositive(left) ? left : '0';
 }
@@ -401,11 +402,11 @@ export function projectUsReport(rows: AccountedUsTrade[], report: OrderEventRepo
         if (!old) return report.opType === 'New' ? newRowFromReport(rows, report, account) : null;
         if (report.failed) {
             // 拒單：New 被拒標 Failed；刪改被拒保留原狀態，只記 op_msg 原文
-            const status = report.opType === 'New' ? { ...old.status, status: 'Failed' as const, msg: report.opMsg, status_code: report.opCode }
+            const status = report.opType === 'New' ? { ...old.status, status: isRefusalReport(report) ? 'Failed' as const : 'Inactive' as const, msg: report.opMsg, status_code: report.opCode }
                 : { ...old.status, msg: report.opMsg, status_code: report.opCode };
             return rows.map(t => t === old ? { ...t, status } : t);
         }
-        if (TERMINAL.has(old.status.status)) return rows;
+        if (TERMINAL.has(old.status.status) && !isResultUnknown(old)) return rows;
         const deals = old.status.deal_quantity ?? '0';
         let cancelled: UsAmount = old.status.cancel_quantity ?? '0';
         if (report.opType === 'Cancel' || report.opType === 'UpdateQty') {
@@ -497,7 +498,7 @@ function newRowFromReport(rows: AccountedUsTrade[], report: OrderEventReport, ac
     if (!order || !code || !quantity || !decIsPositive(quantity) || price === null
         || (report.action !== 'Buy' && report.action !== 'Sell')) return null;
     const cancelled = '0';
-    const status: OrderStatusName = report.failed ? 'Failed' : 'Submitted';
+    const status: OrderStatusName = isRefusalReport(report) ? 'Failed' : report.failed ? 'Inactive' : 'Submitted';
     const session = typeof order.session === 'string' && order.session ? order.session : undefined;
     const row: AccountedUsTrade = {
         account,

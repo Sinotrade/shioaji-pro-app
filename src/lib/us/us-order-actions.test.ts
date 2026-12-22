@@ -201,6 +201,12 @@ describe('price change = cancel then re-place', () => {
         await expect(placeReplacement(row(), order, env(() => same))).rejects.toThrow('刪單時不同');
     });
 
+    it('step 2 with an unknown result says so, so the window does not offer a resend', async () => {
+        m.place.mockRejectedValue(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId: 'late' }));
+        await expect(placeReplacement(row(), order, env(() => true))).rejects.toMatchObject({ mutationOutcomeUnknown: true, orderId: 'late' });
+        expect(m.place).toHaveBeenCalledOnce();
+    });
+
     it('step 2 passes the contract type, so placeUsOrder can refuse an index', async () => {
         m.place.mockResolvedValue({});
         await placeReplacement(row(), order, env(() => true));

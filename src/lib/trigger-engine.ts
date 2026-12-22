@@ -64,6 +64,8 @@ import { flattenClose, flattenLastDay, lastDayTo1330, sameSession, sessionOver }
 import { hasNightSession, supportsSessionSplit } from './intraday-session';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
+import { closeSend, isRefusalReport, isResultUnknown, openSendsLike, ordersLike, sentOrderOf, unknownOrderId, type SentOrder } from './order-refusal';
+import { onTradeResponse } from './trade-observations';
 import type { OrderEventReport } from './order-report';
 import {
     currentProtectionEnv,
@@ -127,7 +129,7 @@ import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
-import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
+import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type StockOrderCond, type StockOrderLot, type Trade } from './types/order';
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
 import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
 
@@ -269,6 +271,8 @@ export interface ExitRecord extends BracketExit {
     acknowledged?: boolean;
     /** Never sent, and its stop / take watch again (told to listeners only) */
     undone?: true;
+    /** What was sent, while the answer had no order id. */
+    sent?: SentOrder;
 }
 
 export type NewTrigger = Omit<TriggerOrder, 'id'>;
@@ -799,6 +803,7 @@ async function reconcileExit(rec: ExitRecord, readLimitMs?: number) {
     if (!trade || matches.length !== 1) return false;
     if (!isExitRow(trade, rec)) return false;
     if (trade.order.quantity != null && trade.order.quantity !== rec.quantity) return false;
+    if (tooEarly(rec, trade)) return false;
     applyExitTrade(trade, { account: rec.account });
     const current = exits.find(e => e.id === rec.id);
     if (!current || current.fillConflict) return false;
@@ -1174,6 +1179,7 @@ function handleCommand(cmd: Command): unknown {
         exits = exits.map(e => e.id === cmd.id && e.status === 'unknown' ? { ...e, acknowledged: true, at: Date.now() } : e);
         const rec = exits.find(e => e.id === cmd.id);
         commit();
+        if (rec?.sent) closeSend(rec.sent);
         if (rec) { emitExit(rec); settleOco(rec); recheckWaits(); }
         return true;
     }
@@ -2702,11 +2708,62 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
 }
 
-function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string) {
-    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now() }));
+function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unknown) {
+    const orderId = unknownOrderId(e);
+    const sent = sentOrderOf(e);
+    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
     notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${message} — 請至委託／持倉手動對帳；系統不會自動重送${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     reconcileAfterUnknownOutcome();
+    if (orderId) for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
+    if (orderId || sent) lookUpUnknown(rec.id); // otherwise the user settles it: 我已核對
+}
+
+/** Look an unknown send up until it is settled: by its order id, else by what
+ * was sent. Its reports settle it too, and the user can at any time. */
+export const UNKNOWN_LOOKUP_MS = [2000, 5000, 15_000, 60_000];
+function lookUpUnknown(id: string, n = 0) {
+    const wait = UNKNOWN_LOOKUP_MS[n];
+    if (wait === undefined) return;
+    setTimeout(() => {
+        const rec = exits.find(e => e.id === id);
+        if (!rec || !executing || !(isUnsettled(rec) || rec.status === 'working')) return;
+        void (rec.orderId ? reconcileExit(rec) : findSent(rec)).catch(() => false).then(done => { if (!done) lookUpUnknown(id, n + 1); });
+    }, wait);
+}
+/** An unknown send listed as Failed without a reason or a number: the list may
+ * not have caught up. It is a refusal only at the last lookup. */
+const tooEarly = (rec: ExitRecord, trade: Trade) => isUnsettled(rec) && trade.status.status === 'Failed' && isResultUnknown(trade, true)
+    && Date.now() - rec.at < UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) - 1000;
+const isUnsettled = (e: ExitRecord) => e.status === 'unknown' && !e.acknowledged;
+
+/** Order ids this app got as the answer of a send: never someone else's. */
+const answered = new Set<string>();
+/** The answer had no order id: bind the one listed order that has the same
+ * content and came after the send. None, several, or another such send without
+ * its answer yet: look again later, at last the user settles it (我已核對). */
+async function findSent({ id, env, account }: ExitRecord): Promise<boolean> {
+    const rows = await refreshProtectionTrades(env, account);
+    const rec = exits.find(e => e.id === id);
+    if (!rec?.sent || rec.orderId || !isUnsettled(rec) || currentProtectionEnv() !== env || openSendsLike(rec.sent, rows) !== 1) return false;
+    const found = ordersLike(rec.sent, rows).filter(t => isExitRow(t, rec) && !answered.has(t.order.id) && !exits.some(e => e.orderId === t.order.id));
+    const orderId = found[0]?.order.id;
+    if (!orderId || found.length !== 1) return false;
+    closeSend(rec.sent);
+    updateExit(id, x => ({ ...x, orderId }));
+    for (const report of recentReportsFor(envBase(env), orderId)) applyExitReport(report, envBase(env));
+    return reconcileExit(exits.find(e => e.id === id)!);
+}
+
+/** A new order was reported: it may be an unknown send, answered late. Wait
+ * for the answer of any other send it could belong to. */
+export const LATE_ORDER_MS = 1500;
+function lateOrderReported(report: OrderEventReport) {
+    if (report.kind !== 'order' || report.opType !== 'New' || report.failed) return;
+    for (const rec of exits) {
+        if (rec.sent && !rec.orderId && isUnsettled(rec) && report.action === rec.action && report.quantity === rec.quantity)
+            setTimeout(() => { if (executing) void findSent(rec).catch(() => undefined); }, LATE_ORDER_MS);
+    }
 }
 
 /** #263 placeQuickOrder's credit options of a stored trigger (it re-checks
@@ -2782,7 +2839,7 @@ async function dispatch(t: TriggerOrder, fired: Reserved, lastPrice: number) {
             putBack(withHistory(t, '已收盤，沒有送出，繼續盯價', 'warn'), fired);
             notify({ kind: 'warn', title: `${roleWord(t)}繼續盯價`, body: `${t.code} ${message}。開盤後第一筆行情再判斷` });
         } else if (notStarted(e)) notSentExit(t, rec, message);
-        else exitUnknown(t, rec, message);
+        else exitUnknown(t, rec, message, e);
     }
 }
 
@@ -2871,7 +2928,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const message = e instanceof Error ? e.message : String(e);
         const f = box.fired;
         if (!f) { refused(message); return; } // nothing fired: still 待確認 (if it was)
-        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message); return; }
+        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message, e); return; }
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price
@@ -2924,13 +2981,17 @@ function applyExitReport(report: OrderEventReport, base: string) {
     for (const rec of exits.slice()) {
         if (rec.orderId !== orderId || !reportEnvMatches(rec.env, base)) continue;
         if (report.kind === 'deal') noteDealt(rec, report);
-        else if (report.opType === 'New' && report.failed) countedExits.add(rec.id);
+        else if (isRefusalReport(report)) countedExits.add(rec.id);
         if (!acceptsFills(rec)) continue;
         // lots taken off by 減量, each report stating its own
         const reduced = recentReportsFor(base, orderId).reduce((s, x) => s + (x.kind === 'order' && x.opType === 'UpdateQty' && !x.failed
             && reportAccountMatches(x, rec.account) !== false ? x.cancelQuantity : 0), 0);
         const changed = updateExit(rec.id, e => {
-            if (report.kind === 'order') return endReducedExit(applyExitOrderReport(e, report, e.account, Date.now()), reduced, Date.now());
+            if (report.kind === 'order') {
+                if (report.opType === 'New' && !report.failed && isUnsettled(e) && reportAccountMatches(report, e.account) !== false)
+                    e = { ...e, status: 'working', detail: undefined, at: Date.now() };
+                return endReducedExit(applyExitOrderReport(e, report, e.account, Date.now()), reduced, Date.now());
+            }
             const m = matchDeal(report, orderId, e.account, e.market, e.orderCode, e.action);
             return m.kind === 'fill' ? endReducedExit(applyExitFill(e, m.fill, Date.now()), reduced, Date.now()) : e;
         });
@@ -2949,7 +3010,7 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
     for (const rec of exits.slice()) {
         if (rec.orderId !== trade.order.id || !acceptsFills(rec)) continue;
         if (opts.account && (rec.env !== currentProtectionEnv() || accountRefKey(opts.account) !== accountRefKey(rec.account))) continue;
-        if (!isExitRow(trade, rec)) continue;
+        if (!isExitRow(trade, rec) || tooEarly(rec, trade)) continue;
         updateExit(rec.id, e => {
             let next = e;
             for (const fill of fillsFromTrade(trade)) next = applyExitFill(next, fill, Date.now());
@@ -2957,7 +3018,9 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
             if (finality === 'ended' || finality === 'filled') { countedExits.add(rec.id); recheckWaits(); }
             const ended = FINAL.includes(trade.status.status)
                 || (opts.settle && trade.status.status === 'PartFilled');
-            if (next.status === 'working' && ended) {
+            // an unknown send is listed: it stands
+            if (isUnsettled(next) && ACTIVE_ORDER_STATUSES.has(trade.status.status)) next = { ...next, status: 'working', detail: undefined, at: Date.now() };
+            if ((next.status === 'working' || isUnsettled(next)) && ended) {
                 next = { ...next, status: 'incomplete', at: Date.now(),
                     detail: `出場委託${orderStatusLabel(trade.status.status, trade.order.ordno)}，剩餘 ${next.quantity - next.filled} 待確認；請按「對帳」確認` };
             }
@@ -3389,7 +3452,8 @@ function becomeExecutor() {
     setInterval(() => { if (expireDue()) commit(); }, EXPIRY_CHECK_MS);
     setInterval(() => checkTimed(), TIME_CHECK_MS);
     onStreamEvent('heartbeat', () => noteActivity());
-    onTrackedReport((report, _info, base) => { noteOpened(report, base); applyExitReport(report, base); });
+    onTrackedReport((report, _info, base) => { noteOpened(report, base); applyExitReport(report, base); lateOrderReported(report); });
+    onTradeResponse(({ trade }) => { if (trade.order?.id) answered.add(trade.order.id); });
     markRestore('restart');
     let prevEnv = currentProtectionEnv();
     onProtectionEnvChange(() => {
