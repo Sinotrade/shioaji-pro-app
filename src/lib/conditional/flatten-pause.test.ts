@@ -32,7 +32,7 @@ vi.mock('./settings', () => ({ getConditionalSettings: () => ({}) }));
 const c = vi.hoisted(() => ({ ensure: vi.fn(async (_code: string): Promise<unknown> => ({ code: 'TXFR1', target_code: 'TXFJ6' })) }));
 vi.mock('../contracts-cache', async orig => ({ ...(await orig<object>()), ensureContract: c.ensure, getCachedContract: () => undefined }));
 
-const { startConditionalRuntime, runFlatten, stopConditionalInScope, waitInFlight } = await import('./runtime');
+const { flattenSummary, startConditionalRuntime, runFlatten, stopConditionalInScope, waitInFlight } = await import('./runtime');
 startConditionalRuntime();
 const NOW = Date.UTC(2026, 9, 7, 5, 40);
 const stop = (over: Partial<TriggerOrder> = {}): TriggerOrder => ({ id: 's', code: 'TXFR1', orderCode: 'TXFJ6', condition: 'below', price: 1,
@@ -46,7 +46,7 @@ beforeEach(() => {
     vi.setSystemTime(NOW + 1000);
     for (const f of [m.remove, m.group, m.dismiss, m.end, m.execute, m.notify]) f.mockReset();
     m.triggers = []; m.exits = []; m.programs = []; m.brackets = []; m.paused = [];
-    m.execute.mockResolvedValue(done);
+    m.execute.mockImplementation(async () => structuredClone(done));
 });
 afterEach(() => vi.useRealTimers());
 
@@ -62,9 +62,38 @@ it.each(['manual', 'timed'])('%s 此帳戶: only the paused product of that acco
 
 it('named once when the run already said so, and not when out of scope', async () => {
     m.paused = [TXF, { account: G, code: 'MXFJ6' }];
-    m.execute.mockResolvedValue({ ...done, notSent: ['TXFJ6：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉'] });
+    m.execute.mockResolvedValue({ ...done, notSent: ['TXFJ6：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉'], leftAlone: [TXF] });
     const r = await runFlatten({ type: 'account', account: F });
     expect(r.notSent).toHaveLength(1);
+});
+
+it('only the paused product is left: its stops are still armed, so nothing says they are gone', async () => {
+    m.paused = [TXF];
+    const text = flattenSummary(await runFlatten({ type: 'account', account: F }));
+    expect(text).toContain('TXFJ6：前一張委託的結果不明');
+    expect(text).not.toContain('沒有停損停利');
+});
+
+it('the paused product and another failure: only the others have no stops', async () => {
+    m.paused = [TXF];
+    m.execute.mockResolvedValue({ ...done, notSent: ['MXFJ6：刪單未確認，未平倉；請核對委託後再試'] });
+    expect(flattenSummary(await runFlatten({ type: 'account', account: F })))
+        .toContain('除結果不明的商品外，剩餘部位沒有停損停利，請立即核對持倉並手動處理');
+    // the same product failed in another account: that one has no stops
+    m.execute.mockResolvedValue({ ...done, notSent: ['TXFJ6：刪單未確認，未平倉；請核對委託後再試'] });
+    const r = await runFlatten({ type: 'all' });
+    expect(r.notSent).toHaveLength(2);
+    expect(flattenSummary(r)).toContain('除結果不明的商品外，剩餘部位沒有停損停利');
+    expect(flattenSummary({ ...done, notSent: ['x'] })).toContain('需要你處理：剩餘部位沒有停損停利');
+});
+
+it('a trigger order of this window without a result pauses its product too, until the user decided', async () => {
+    const exit = (over = {}) => ({ status: 'unknown', env: 'e', account: F, orderCode: 'TXFJ6', ...over });
+    m.exits = [exit(), exit({ orderCode: 'MXFJ6', acknowledged: true }), exit({ orderCode: 'TMFJ6', env: 'other' }), exit({ orderCode: 'QEFJ6', status: 'filled' })];
+    await runFlatten({ type: 'account', account: F });
+    const left = hooks(0).unsettled!;
+    expect(['TXFJ6', 'MXFJ6', 'TMFJ6', 'QEFJ6'].map(code => left(F, code))).toEqual([true, false, false, false]);
+    await expect(runFlatten({ type: 'code', codes: ['TXFJ6'], account: F })).rejects.toThrow('前一張委託的結果不明');
 });
 
 it('its own 此商品: nothing runs — a manual one is refused, a 收盤前平倉 waits without a word; the hold is given back', async () => {

@@ -93,8 +93,10 @@ export function flattenSummary(r: FlattenResult): string {
         ...r.cancelFailed, ...r.notSent, ...r.skipped, ...r.noTrade ?? [],
         ...r.ordersMayBePartial ? [SHARED_ORDERS_PARTIAL] : []];
     // every conditional order in scope was stopped first (also by an earlier run): nothing protects what is left
-    const open = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0;
-    if (open && (!r.stopFailed || r.stopped)) problems.unshift(`${r.stopFailed ? '部分停損停利已停止' : '剩餘部位沒有停損停利'}，請立即核對持倉並手動處理`);
+    // (except of a product left alone, which keeps its own)
+    const kept = r.leftAlone?.length ?? 0;
+    const open = r.cancelFailed.length + r.notSent.length - kept + r.skipped.length + r.remaining.length > 0;
+    if (open && (!r.stopFailed || r.stopped)) problems.unshift(`${r.stopFailed ? '部分停損停利已停止' : `${kept ? '除結果不明的商品外，' : ''}剩餘部位沒有停損停利`}，請立即核對持倉並手動處理`);
     return `${parts.join('；')}${problems.length ? `。需要你處理：${problems.join('；')}` : ''}`;
 }
 
@@ -183,7 +185,12 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
             const same = (u: { account: AccountRef; code: string }, account: AccountRef, code: string) => u.code === code
                 && inScope({ type: 'account', account }, u.account, code);
             const seen = Date.now();
-            const now = flattenPausedCloses();
+            // also a trigger order of this window whose result is not known, as
+            // the background engine's 收盤前平倉 does
+            const now = [...flattenPausedCloses(), ...getExits()
+                .filter(e => e.status === 'unknown' && !e.acknowledged && (!env || e.env === env))
+                .map(e => ({ account: e.account, code: e.orderCode }))]
+                .filter((p, i, all) => all.findIndex(q => same(q, p.account, p.code)) === i);
             const paused = now.filter(p => inScope(scope, p.account, p.code));
             pausedSeen = [...pausedSeen.filter(s => seen - s.at < FLATTEN_SETTLE_MS && !now.some(p => same(p, s.account, s.code))),
                 ...now.map(p => ({ ...p, at: seen }))];
@@ -203,9 +210,10 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
                 stillOwned: stillHoldingFlatten,
                 ...(timed || paused.length ? { unsettled: left } : {}),
                 ...(timed && closeAt !== undefined ? { closed: () => Date.now() >= closeAt } : {}) });
-            for (const { code } of paused) {
-                if (!out.notSent.some(t => t.startsWith(`${code}：`)))
-                    out.notSent.push(`${code}：${CLOSE_UNKNOWN}`);
+            for (const p of paused) {
+                if (out.leftAlone?.some(l => same(l, p.account, p.code))) continue;
+                out.notSent.push(`${p.code}：${CLOSE_UNKNOWN}`);
+                (out.leftAlone ??= []).push({ account: p.account, code: p.code });
             }
             return out;
         } finally {
