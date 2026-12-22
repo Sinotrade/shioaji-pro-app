@@ -67,7 +67,7 @@ describe('標準看盤：先縮窄右欄，再拉寬自選', () => {
     it('按著滑鼠拉回去，鄰居回到一模一樣的位置與寬度', () => {
         const compactor = resizeCompactor(roomy, 'watchlist-0');
         const width = byId(roomy, 'watchlist-0').w;
-        let current: LayoutItem[] = [...roomy];
+        let current = roomy;
         for (const w of [width + 3, width + 12, width + 30, width + 8, width + 1, width]) {
             // RGL 的每一步：上一步的結果，加上被拉面板的新寬度
             current = compactor.compact(current.map(item => item.i === 'watchlist-0' ? { ...item, w } : item), 48);

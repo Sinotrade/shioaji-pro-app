@@ -11,7 +11,7 @@ const rowsOverlap = (a: LayoutItem, b: LayoutItem) => a.y < b.y + b.h && b.y < a
  *
  * 每次都從手勢開始時的 start 計算，不是接著上一步算：拉回去時鄰居一定回到原位。
  */
-export function resizePushingRight(start: Layout, id: string, w: number, h: number, cols: number): LayoutItem[] {
+export function resizePushingRight(start: Layout, id: string, w: number, h: number, cols: number): Layout {
     const active = start.find(item => item.i === id);
     if (!active) return verticalCompactor.compact(cloneLayout(start), cols);
     const edge = active.x + active.w;
