@@ -12,6 +12,7 @@
 // - 全平並取消由 App 自己選價別：盤中範圍市價、盤前市價（flattenPrice）。
 // 這裡只有規則與文字，不送單。
 
+import { exchangeNow } from './exchange-clock';
 import { secretMoney } from './privacy';
 import { supportsSessionSplit } from './intraday-session';
 import { taipeiParts } from './conditional/session';
@@ -40,7 +41,7 @@ const NIGHT_1725 = /^(?:TJF|RHF|RTF|XEF|XJF|XBF|XAF|GDF|TGF|TGO|(?:CD|QF|CC|NY|S
 
 /** 現在（或下一個）交易時段，與是否正在盤中逐筆撮合。收盤到下一盤開盤之間送的單進下一盤。
  * 國定假日這裡不知道：那天本來就不能送單。 */
-export function taifexSession(c: LimitContract, now = Date.now()): { session: 'day' | 'night'; trading: boolean } {
+export function taifexSession(c: LimitContract, now = exchangeNow()): { session: 'day' | 'night'; trading: boolean } {
     const p = taipeiParts(now);
     const m = p.h * 60 + p.mi;
     const root = rootOf(c);
@@ -65,7 +66,7 @@ export function lotBound(c: LimitContract): number {
 const SESSION_WORD = { day: '日盤', night: '夜盤' } as const;
 
 /** 這筆期貨／選擇權委託超過口數上限 → 白話原因；正常回 null（股票不在此列）。 */
-export function lotLimitProblem(c: LimitContract, o: { price_type: FuturesPriceType; quantity: number }, now = Date.now()): string | null {
+export function lotLimitProblem(c: LimitContract, o: { price_type: FuturesPriceType; quantity: number }, now = exchangeNow()): string | null {
     if (!isTaifex(c)) return null;
     const bound = lotBound(c);
     if (o.quantity > bound) return `期交所規定每筆最多 ${bound} 口，這筆 ${o.quantity} 口沒有送出；請減少口數分次送`;
@@ -79,14 +80,14 @@ export function lotLimitProblem(c: LimitContract, o: { price_type: FuturesPriceT
 
 /** 這筆平倉超過上限、不能送的原因（含部位還在、還有幾口）；可以送回 null。先問再動停損停利。
  * `held`：持有的口數（反手送出的是 2 倍）。 */
-export function exitLimitProblem(c: LimitContract, o: { price_type: FuturesPriceType; quantity: number; held?: number }, now = Date.now()): string | null {
+export function exitLimitProblem(c: LimitContract, o: { price_type: FuturesPriceType; quantity: number; held?: number }, now = exchangeNow()): string | null {
     const why = lotLimitProblem(c, o, now);
     return why && `${why}；${stillOpenText(secretMoney(`${o.held ?? o.quantity} 口`))}`;
 }
 
 /** 全平並取消、收盤前平倉怎麼送（App 自己選的價別，不是使用者的設定）：盤中用範圍市價 IOC；
  * 盤前交易所不收範圍市價，用市價 IOC。送不出去回 problem，要在停止條件單、刪單之前先問。 */
-export function flattenPrice(c: LimitContract, quantity: number, now = Date.now()): { futuresPriceType: 'MKT' | 'MKP' } | { problem: string } {
+export function flattenPrice(c: LimitContract, quantity: number, now = exchangeNow()): { futuresPriceType: 'MKT' | 'MKP' } | { problem: string } {
     const futuresPriceType = taifexSession(c, now).trading ? 'MKP' : 'MKT';
     const problem = lotLimitProblem(c, { price_type: futuresPriceType, quantity }, now);
     return problem ? { problem } : { futuresPriceType };
@@ -107,7 +108,7 @@ export function entryLimitNotice(c: LimitContract, quantity: number): string | n
 /** 條件單建立／修改時就擋：超過每筆上限，或市價進場在有效期內一定送不出去。
  * `untilMs`：有效期結束；在這一盤內結束就用這一盤的上限，否則日盤可能送得出去。
  * `atMs`：指定時間送單，用那個時間的盤別。 */
-export function conditionLimitProblem(c: LimitContract, t: { entry: boolean; quantity: number; market: boolean; untilMs?: number; atMs?: number }, now = Date.now()): string | null {
+export function conditionLimitProblem(c: LimitContract, t: { entry: boolean; quantity: number; market: boolean; untilMs?: number; atMs?: number }, now = exchangeNow()): string | null {
     if (!isTaifex(c)) return null;
     const bound = lotBound(c);
     if (t.quantity > bound) return `期交所規定每筆最多 ${bound} 口，這張 ${t.quantity} 口觸發也會被退；請減少口數`;

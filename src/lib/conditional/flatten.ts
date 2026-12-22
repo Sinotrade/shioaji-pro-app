@@ -30,6 +30,7 @@ import { placeQuickOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { ContractBase } from '../types/contract';
 import type { Trade } from '../types/order';
+import { exchangeNow } from '../exchange-clock';
 import { futuresGapProblem } from '../futures-gap';
 import { flattenPrice, taifexSession } from '../taifex-order-limit';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
@@ -232,7 +233,7 @@ type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>
 const filled = (watch: Observation, key: string) => [...watch.fills].some(f => key.startsWith(f));
 
 /** How a futures close would leave now, or why it cannot (交易所不收單的時段、每筆口數上限). */
-export function futuresCloseNow(contract: ContractBase, quantity: number, now = Date.now()): ReturnType<typeof flattenPrice> {
+export function futuresCloseNow(contract: ContractBase, quantity: number, now = exchangeNow()): ReturnType<typeof flattenPrice> {
     const problem = futuresGapProblem(contract, {}, now);
     return problem ? { problem } : flattenPrice(contract, quantity, now);
 }
@@ -256,7 +257,7 @@ function allTrading(scope: FlattenScope, now: number): boolean {
  * scope that cannot be closed now (`<broker>:<account>:<code>` → why). */
 async function cannotClose(accounts: readonly Account[], scope: FlattenScope): Promise<Map<string, string>> {
     const out = new Map<string, string>();
-    const now = Date.now();
+    const now = exchangeNow();
     if (allTrading(scope, now)) return out;
     const query = createAccountQuery();
     await Promise.all(accounts.filter(a => a.account_type === 'F').map(async account => {
